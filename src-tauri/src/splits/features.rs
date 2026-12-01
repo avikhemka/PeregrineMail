@@ -136,11 +136,10 @@ struct C {
 
 type Extract = (Option<Vec<C>>, Option<Vec<C>>, Option<Vec<C>>, Option<serde_json::Value>, Option<serde_json::Value>, Option<serde_json::Value>);
 
-/// One bulk read of every message in the given threads. The three header paths: the engine's
-/// own `hListUnsub` (MailProcessor, at body fetch) and raw extra headers if ever stored.
+/// One bulk read of every message in the given threads. The three header paths are the list
+/// headers engine patch 0005 stores at header sync: List-Unsubscribe, List-Id, Precedence.
 pub const MESSAGES_SQL: &str = "SELECT threadId, id, draft,
-        json_extract(data, '$.from', '$.to', '$.cc', '$.hListUnsub',
-                     '$.extraHeaders.\"List-Unsubscribe\"', '$.extraHeaders.\"List-Id\"')
+        json_extract(data, '$.from', '$.to', '$.cc', '$.hListUnsub', '$.hListId', '$.hPrec')
    FROM Message WHERE threadId IN rarray(?1)";
 pub const CATEGORIES_SQL: &str = "SELECT id, value FROM ThreadCategory WHERE id IN rarray(?1)";
 pub const META_BY_ROWID_SQL: &str = "SELECT rowid, id, version, unread, hasAttachments FROM Thread WHERE rowid IN rarray(?1)";

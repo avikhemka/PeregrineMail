@@ -130,6 +130,8 @@ export class Keymap {
   private bindings = new Map<string, string[]>();
   private prefixes = new Set<string>();
   private handlers = new Map<string, Handler[]>();
+  /** Commands hidden from `commands()` (the palette) while their predicate is false. */
+  private availability = new Map<string, () => boolean>();
   private pending: { seq: string; at: number } | null = null;
   private pendingListeners = new Set<(seq: string | null) => void>();
 
@@ -169,8 +171,13 @@ export class Keymap {
     return false;
   }
 
+  /** Hide a command from `commands()` while `fn()` is false (e.g. AI commands without a key). */
+  setAvailability(id: string, fn: () => boolean): void {
+    this.availability.set(id, fn);
+  }
+
   commands(): CommandInfo[] {
-    return [...this.defs.values()].map((d) => ({ ...d, keys: this.keysFor(d.id) }));
+    return [...this.defs.values()].filter((d) => this.availability.get(d.id)?.() ?? true).map((d) => ({ ...d, keys: this.keysFor(d.id) }));
   }
 
   /** Attach a handler; returns a detach function. */
@@ -257,7 +264,7 @@ export const M1_COMMANDS: CommandDef[] = [
   { id: "go.starred", title: "Go to Starred", keys: ["g s"], group: "Go to" },
   { id: "go.sent", title: "Go to Sent", keys: ["g t"], group: "Go to" },
   { id: "go.drafts", title: "Go to Drafts", keys: ["g d"], group: "Go to" },
-  { id: "go.all", title: "Go to All mail", keys: ["g a"], group: "Go to" },
+  { id: "go.all", title: "Go to All mail (Done)", keys: ["g a"], group: "Go to" },
   { id: "go.trash", title: "Go to Trash", keys: ["g #"], group: "Go to" },
   { id: "go.spam", title: "Go to Spam", keys: ["g !"], group: "Go to" },
   { id: "palette.open", title: "Command palette", keys: ["mod+k"], group: "General" },
@@ -285,9 +292,40 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
 ];
 
+/** M5: AI (AI-1..4). ai.compose and ai.summarize only list once an OpenRouter key is set. */
+export const M5_COMMANDS: CommandDef[] = [
+  { id: "ai.settings", title: "AI settings", group: "AI" },
+  { id: "ai.compose", title: "Draft or edit with AI (in the composer)", keys: ["mod+j"], group: "AI" },
+  { id: "ai.summarize", title: "Summarise conversation", keys: ["shift+s"], group: "AI" },
+];
+
+/** M4: snooze (SNZ-1/5/6), send later (SND-2/3), splits (SPL-1/4). */
+export const M4_COMMANDS: CommandDef[] = [
+  { id: "snooze.open", title: "Snooze…", keys: ["h"], group: "Triage" },
+  { id: "snooze.cancel", title: "Unsnooze (in Snoozed)", keys: ["backspace"], group: "Triage" },
+  { id: "go.snoozed", title: "Go to Snoozed", keys: ["g h"], group: "Go to" },
+  { id: "go.scheduled", title: "Go to Scheduled", keys: ["g o"], group: "Go to" },
+  { id: "scheduled.cancel", title: "Cancel scheduled send (in Scheduled)", keys: ["backspace"], group: "Compose" },
+  { id: "scheduled.sendNow", title: "Send now (in Scheduled)", keys: ["mod+enter"], group: "Compose" },
+  { id: "composer.sendLater", title: "Send later…", keys: ["mod+shift+l"], group: "Compose" },
+  { id: "composer.followUp", title: "Remind me if no reply", keys: ["mod+alt+r"], group: "Compose" },
+  { id: "split.next", title: "Next split", keys: ["tab"], group: "Navigate" },
+  { id: "split.prev", title: "Previous split", keys: ["shift+tab"], group: "Navigate" },
+  { id: "splits.edit", title: "Edit splits…", group: "Splits" },
+  { id: "splits.new", title: "New split…", group: "Splits" },
+];
+
+/** M3: search (SRC-1). NAV-4 go-tos: M1 + M4 (`go.snoozed`, `go.scheduled`); Done = `go.all`. */
+export const M3_COMMANDS: CommandDef[] = [
+  { id: "search.open", title: "Search mail", keys: ["/"], group: "Search" },
+];
+
 /** The app-wide keymap instance. */
 export const keymap = new Keymap();
 for (const c of [...M1_COMMANDS, ...M2_COMMANDS]) keymap.define(c);
+for (const c of M5_COMMANDS) keymap.define(c);
+for (const c of M3_COMMANDS) keymap.define(c);
+for (const c of M4_COMMANDS) keymap.define(c);
 
 /** True when the event target is a text field (keys belong to it, not to us). */
 export function isEditableTarget(t: EventTarget | null): boolean {

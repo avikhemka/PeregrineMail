@@ -1,0 +1,789 @@
+//! Workflow (M4): snooze (PRD SNZ-1..4, SNZ-6), follow-up reminders (SNZ-5) and the shared
+//! scheduler pass. Contract: docs/m1-design.md "Workflow (M4)".
+//!
+//! - State lives in the App DB (`snoozes`, `follow_ups`, settings); the engine only does the
+//!   server-side move (engine-protocol §6, §7 item 9), so a snoozed thread also leaves the
+//!   inbox on the phone.
+//! - One loop, one timer: compose's runner already sleeps until `AppDb::next_due_at` (sends,
+//!   snoozes and follow-ups) and is re-armed by `Compose::kick` (snooze changes, system wake).
+//!   This module runs as its post-pass hook (`Compose::set_tick_hook`), so there is no
+//!   second, competing scheduler.
+//! - SNZ-4 / SNZ-5 replies are detected from `mail:changed` Message deltas, and once at
+//!   launch for anything that arrived while the app was closed.
+//! - Returned threads are kept in a small persisted list: the UI shows a badge, and the inbox
+//!   order snapshot lifts them to the return time (`db::PinSource`), because the engine's
+//!   `lastMessageReceivedTimestamp` does not change when a thread is moved back.
+
+pub mod commands;
+mod moves;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tauri::{AppHandle, Emitter, Listener};
+
+use crate::appdb::{AppDb, AppDbError, FollowUp, NewSnooze, Snooze, SnoozeState};
+use crate::compose::{AccountsView, EngineQueue};
+use crate::db::{Db, InboxPin, PinSource};
+use crate::engine::protocol::Task;
+use crate::types::{
+    AccountStateEvent, CmdError, FollowUpView, MailChangedEvent, ReturnedView, SnoozeReturnedEvent,
+    SnoozeTarget, SnoozeView, SyncState,
+};
+
+pub use moves::SnoozeCats;
+
+pub const EVENT_SNOOZE_RETURNED: &str = "snooze:returned";
+/// Snoozes or follow-ups were added, edited, cancelled or returned (refresh the lists).
+pub const EVENT_SNOOZE_CHANGED: &str = "snooze:changed";
+
+/// Setting: tasks that could not be written yet (engine not ready), in order.
+const PENDING_TASKS_KEY: &str = "workflow.pendingTasks";
+/// Setting: threads that came back (badge + inbox pin).
+const RETURNED_KEY: &str = "workflow.returned";
+/// Setting: snoozeId → the categories it moved between.
+const SNOOZE_CATS_KEY: &str = "workflow.snoozeCats";
+/// Returned entries older than this are dropped (their inbox lift too).
+pub const RETURNED_RETENTION_SECS: i64 = 14 * 86_400;
+pub const MAX_FOLLOW_UP_DAYS: u32 = 365;
+
+pub const REASON_SNOOZE: &str = "snooze";
+pub const REASON_REPLY: &str = "reply";
+pub const REASON_FOLLOW_UP: &str = "followUp";
+
+// ---- seams ----------------------------------------------------------------------------------
+
+pub trait WorkflowEvents: Send + Sync {
+    fn returned(&self, ev: SnoozeReturnedEvent);
+    fn changed(&self);
+}
+
+pub struct TauriWorkflowEvents(pub AppHandle);
+
+impl WorkflowEvents for TauriWorkflowEvents {
+    fn returned(&self, ev: SnoozeReturnedEvent) {
+        if let Err(e) = self.0.emit(EVENT_SNOOZE_RETURNED, ev) {
+            log::warn!("emit {EVENT_SNOOZE_RETURNED}: {e}");
+        }
+    }
+    fn changed(&self) {
+        if let Err(e) = self.0.emit(EVENT_SNOOZE_CHANGED, serde_json::json!({})) {
+            log::warn!("emit {EVENT_SNOOZE_CHANGED}: {e}");
+        }
+    }
+}
+
+// ---- errors ---------------------------------------------------------------------------------
+
+#[derive(Debug, thiserror::Error)]
+pub enum WorkflowError {
+    #[error("{0} not found")]
+    NotFound(String),
+    #[error("{0}")]
+    Invalid(String),
+    /// Snooze needs the account's `snoozed` folder/label (engine helper folders).
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("app db: {0}")]
+    AppDb(#[from] AppDbError),
+    #[error("{0:#}")]
+    Other(#[from] anyhow::Error),
+}
+
+impl From<WorkflowError> for CmdError {
+    fn from(e: WorkflowError) -> Self {
+        let code = match &e {
+            WorkflowError::NotFound(_) => "not-found",
+            WorkflowError::Invalid(_) => "invalid",
+            WorkflowError::Unavailable(_) => "unavailable",
+            WorkflowError::AppDb(AppDbError::IllegalTransition { .. }) => "conflict",
+            WorkflowError::AppDb(_) => "app-db",
+            WorkflowError::Other(_) => "internal",
+        };
+        CmdError::new(code, e.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, WorkflowError>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReturnedEntry {
+    account_id: String,
+    thread_id: String,
+    returned_at: i64,
+    reason: String,
+    /// Lift it into the unified inbox even when it is not in an inbox category.
+    #[serde(default)]
+    inject: bool,
+}
+
+impl ReturnedEntry {
+    fn view(&self) -> ReturnedView {
+        ReturnedView {
+            account_id: self.account_id.clone(),
+            thread_id: self.thread_id.clone(),
+            returned_at: self.returned_at,
+            reason: self.reason.clone(),
+        }
+    }
+}
+
+// ---- the service ----------------------------------------------------------------------------
+
+pub struct Workflow {
+    appdb: Arc<AppDb>,
+    mail: Arc<Db>,
+    accounts: Arc<dyn AccountsView>,
+    engine: Arc<dyn EngineQueue>,
+    events: Arc<dyn WorkflowEvents>,
+    /// Re-arms the shared scheduler (`Compose::kick`).
+    kick: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Serialises every snooze / follow-up mutation.
+    op: Mutex<()>,
+}
+
+fn mail_err<T>(r: anyhow::Result<Option<T>>) -> Result<T> {
+    r?.ok_or_else(|| WorkflowError::Unavailable("the mail database is not ready yet".into()))
+}
+
+impl Workflow {
+    pub fn new(
+        appdb: Arc<AppDb>,
+        mail: Arc<Db>,
+        accounts: Arc<dyn AccountsView>,
+        engine: Arc<dyn EngineQueue>,
+        events: Arc<dyn WorkflowEvents>,
+    ) -> Arc<Self> {
+        Arc::new(Self { appdb, mail, accounts, engine, events, kick: Mutex::new(None), op: Mutex::new(()) })
+    }
+
+    pub fn set_kick(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *self.kick.lock() = Some(f);
+    }
+
+    fn kick(&self) {
+        let k = self.kick.lock().clone();
+        if let Some(k) = k {
+            k();
+        }
+    }
+
+    /// Subscribe to engine events: Message deltas (SNZ-4 / SNZ-5 replies) and engines
+    /// becoming ready (write tasks that waited).
+    pub fn listen(self: &Arc<Self>, app: &AppHandle) {
+        let me = self.clone();
+        app.listen_any(crate::engine::EVENT_MAIL_CHANGED, move |e| {
+            let Ok(ev) = serde_json::from_str::<MailChangedEvent>(e.payload()) else { return };
+            if ev.message_ids.is_empty() {
+                return;
+            }
+            let me = me.clone();
+            tauri::async_runtime::spawn_blocking(move || me.on_mail_changed(&ev, crate::appdb::now_unix()));
+        });
+        let me = self.clone();
+        app.listen_any(crate::engine::EVENT_ACCOUNT_STATE, move |e| {
+            let Ok(ev) = serde_json::from_str::<AccountStateEvent>(e.payload()) else { return };
+            if matches!(ev.state, SyncState::Syncing | SyncState::Idle) {
+                let me = me.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _g = me.op.lock();
+                    me.flush_pending();
+                });
+            }
+        });
+    }
+
+    fn me(&self) -> HashSet<String> {
+        let mut s: HashSet<String> = self.accounts.accounts().into_iter().map(|a| a.email.trim().to_lowercase()).collect();
+        if let Ok(ids) = self.appdb.identity_list(None) {
+            s.extend(ids.into_iter().map(|i| i.email.trim().to_lowercase()));
+        }
+        s
+    }
+
+    // ---- engine tasks (written now, or kept until the engine is ready) ----------------------
+
+    fn dispatch(&self, task: Task) {
+        if self.engine.ready(&task.aid) {
+            self.flush_pending();
+        }
+        let mut pending: Vec<Value> = self.appdb.setting_get(PENDING_TASKS_KEY).ok().flatten().unwrap_or_default();
+        // Keep per-account order: anything already waiting for this account goes first.
+        let blocked = pending.iter().any(|t| t["aid"].as_str() == Some(task.aid.as_str()));
+        if !blocked && self.engine.ready(&task.aid) {
+            match self.engine.queue(task.clone()) {
+                Ok(()) => return,
+                Err(e) => log::warn!("workflow: task not written, will retry: {e:#}"),
+            }
+        }
+        match serde_json::to_value(&task) {
+            Ok(v) => pending.push(v),
+            Err(e) => {
+                log::error!("workflow: task not serialisable: {e}");
+                return;
+            }
+        }
+        if let Err(e) = self.appdb.setting_set(PENDING_TASKS_KEY, &pending) {
+            log::error!("workflow: pending task not saved: {e}");
+        }
+    }
+
+    /// Write waiting tasks whose engine is ready (in order per account).
+    fn flush_pending(&self) {
+        let pending: Vec<Value> = match self.appdb.setting_get(PENDING_TASKS_KEY) {
+            Ok(Some(p)) => p,
+            _ => return,
+        };
+        if pending.is_empty() {
+            return;
+        }
+        let mut keep = Vec::new();
+        let mut stuck: HashSet<String> = HashSet::new();
+        for v in pending {
+            let aid = v["aid"].as_str().unwrap_or("").to_string();
+            if stuck.contains(&aid) || !self.engine.ready(&aid) {
+                stuck.insert(aid);
+                keep.push(v);
+                continue;
+            }
+            let task = match crate::engine::tasks::task_from_json(&v) {
+                Ok(t) => t,
+                Err(e) => {
+                    log::error!("workflow: dropping invalid pending task: {e:#}");
+                    continue;
+                }
+            };
+            if let Err(e) = self.engine.queue(task) {
+                log::warn!("workflow: pending task not written: {e:#}");
+                stuck.insert(aid);
+                keep.push(v);
+            }
+        }
+        if let Err(e) = self.appdb.setting_set(PENDING_TASKS_KEY, &keep) {
+            log::error!("workflow: pending tasks not saved: {e}");
+        }
+    }
+
+    // ---- returned list (badge + inbox lift) -------------------------------------------------
+
+    fn returned_entries(&self) -> Vec<ReturnedEntry> {
+        self.appdb.setting_get(RETURNED_KEY).ok().flatten().unwrap_or_default()
+    }
+
+    fn returned_save(&self, v: &[ReturnedEntry]) -> Result<()> {
+        self.appdb.setting_set(RETURNED_KEY, v)?;
+        self.mail.pins_changed();
+        Ok(())
+    }
+
+    fn returned_add(&self, add: &[ReturnedEntry]) -> Result<()> {
+        if add.is_empty() {
+            return Ok(());
+        }
+        let mut v = self.returned_entries();
+        v.retain(|e| !add.iter().any(|a| a.thread_id == e.thread_id && a.account_id == e.account_id));
+        v.extend(add.iter().cloned());
+        self.returned_save(&v)
+    }
+
+    fn returned_remove(&self, thread_ids: &[String]) -> Result<()> {
+        let mut v = self.returned_entries();
+        let n = v.len();
+        v.retain(|e| !thread_ids.contains(&e.thread_id));
+        if v.len() != n {
+            self.returned_save(&v)?;
+        }
+        Ok(())
+    }
+
+    pub fn returned_list(&self) -> Vec<ReturnedView> {
+        self.returned_entries().iter().map(ReturnedEntry::view).collect()
+    }
+
+    /// The UI dealt with these returned threads (opened / archived / done): drop the badge
+    /// and the inbox lift.
+    pub fn returned_clear(&self, thread_ids: &[String]) -> Result<()> {
+        let _g = self.op.lock();
+        self.returned_remove(thread_ids)
+    }
+
+    fn snooze_cats_map(&self) -> BTreeMap<String, SnoozeCats> {
+        self.appdb.setting_get(SNOOZE_CATS_KEY).ok().flatten().unwrap_or_default()
+    }
+
+    // ---- snooze -------------------------------------------------------------------------------
+
+    /// SNZ-1/2: snooze threads until `until`. All targets are resolved first; any unknown
+    /// thread or account without a snoozed folder fails the whole call before anything moves.
+    /// Re-snoozing an already snoozed thread only changes its time.
+    pub fn snooze_set(&self, items: &[SnoozeTarget], until: i64, now: i64) -> Result<Vec<SnoozeView>> {
+        if items.is_empty() {
+            return Err(WorkflowError::Invalid("nothing to snooze".into()));
+        }
+        if until <= now {
+            return Err(WorkflowError::Invalid("pick a time in the future".into()));
+        }
+        let _g = self.op.lock();
+        let plans = mail_err(self.mail.with_conn(|c| {
+            let mut out = Vec::new();
+            for it in items {
+                let info = moves::thread_info(c, &it.account_id, &it.thread_id)?;
+                let snoozed = moves::category(c, &it.account_id, "snoozed")?;
+                let inbox = moves::category(c, &it.account_id, "inbox")?;
+                out.push((it, info, snoozed, inbox));
+            }
+            Ok(out)
+        }))?;
+        let mut resolved = Vec::new();
+        for (it, info, snoozed, inbox) in plans {
+            let info = info.ok_or_else(|| WorkflowError::NotFound(format!("thread {}", it.thread_id)))?;
+            let snoozed = snoozed.ok_or_else(|| {
+                WorkflowError::Unavailable(
+                    "snooze is unavailable for this account: it has no Snoozed folder (helper folders off or not created yet)"
+                        .into(),
+                )
+            })?;
+            resolved.push((it, info, SnoozeCats { snoozed, inbox }));
+        }
+        let mut cats_map = self.snooze_cats_map();
+        let mut out = Vec::new();
+        for (it, info, cats) in resolved {
+            let existing = self.appdb.snooze_active_for_thread(&it.account_id, &it.thread_id)?;
+            let (folders, labels) = moves::original_placement(&info);
+            let s = self.appdb.snooze_create(
+                NewSnooze {
+                    account_id: it.account_id.clone(),
+                    thread_id: it.thread_id.clone(),
+                    until,
+                    original_folder_ids: folders.clone(),
+                    original_label_ids: labels,
+                },
+                now,
+            )?;
+            if existing.is_none() {
+                cats_map.insert(s.id.clone(), cats.clone());
+                self.dispatch(moves::snooze_task(&it.account_id, &it.thread_id, &cats, &folders));
+            }
+            out.push(view(&s, Some(&info)));
+        }
+        self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
+        let threads: Vec<String> = items.iter().map(|i| i.thread_id.clone()).collect();
+        self.returned_remove(&threads)?;
+        drop(_g);
+        self.events.changed();
+        self.kick();
+        Ok(out)
+    }
+
+    /// SNZ-6 edit: new return time for an active snooze.
+    pub fn snooze_edit(&self, id: &str, until: i64, now: i64) -> Result<SnoozeView> {
+        if until <= now {
+            return Err(WorkflowError::Invalid("pick a time in the future".into()));
+        }
+        let _g = self.op.lock();
+        let s = self.appdb.snooze_get(id).map_err(|e| match e {
+            AppDbError::NotFound { .. } => WorkflowError::NotFound(format!("snooze {id}")),
+            e => e.into(),
+        })?;
+        if s.state != SnoozeState::Active {
+            return Err(WorkflowError::NotFound(format!("active snooze {id}")));
+        }
+        let s = self.appdb.snooze_create(
+            NewSnooze {
+                account_id: s.account_id,
+                thread_id: s.thread_id,
+                until,
+                original_folder_ids: s.original_folder_ids,
+                original_label_ids: s.original_label_ids,
+            },
+            now,
+        )?;
+        let info = self.mail.with_conn(|c| moves::thread_info(c, &s.account_id, &s.thread_id)).ok().flatten().flatten();
+        drop(_g);
+        self.events.changed();
+        self.kick();
+        Ok(view(&s, info.as_ref()))
+    }
+
+    /// Unsnooze now (back to the inbox, no "returned" badge).
+    pub fn snooze_cancel(&self, thread_ids: &[String], now: i64) -> Result<()> {
+        let _g = self.op.lock();
+        let active = self.appdb.snooze_list_active()?;
+        let mut cats_map = self.snooze_cats_map();
+        for s in active.iter().filter(|s| thread_ids.contains(&s.thread_id)) {
+            self.move_back(&s, &mut cats_map);
+            self.appdb.snooze_cancel(&s.id, now)?;
+        }
+        self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
+        drop(_g);
+        self.events.changed();
+        self.kick();
+        Ok(())
+    }
+
+    pub fn snoozes_list(&self) -> Result<Vec<SnoozeView>> {
+        let active = self.appdb.snooze_list_active()?;
+        let infos: HashMap<String, moves::ThreadInfo> = self
+            .mail
+            .with_conn(|c| {
+                let mut m = HashMap::new();
+                for s in &active {
+                    if let Some(i) = moves::thread_info(c, &s.account_id, &s.thread_id)? {
+                        m.insert(s.id.clone(), i);
+                    }
+                }
+                Ok(m)
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Ok(active.iter().map(|s| view(s, infos.get(&s.id))).collect())
+    }
+
+    /// Queue the move back to the inbox (stored categories, else looked up now).
+    fn move_back(&self, s: &Snooze, cats_map: &mut BTreeMap<String, SnoozeCats>) {
+        let cats = cats_map.remove(&s.id).or_else(|| {
+            self.mail
+                .with_conn(|c| {
+                    Ok(moves::category(c, &s.account_id, "snoozed")?
+                        .map(|snoozed| (snoozed, moves::category(c, &s.account_id, "inbox").ok().flatten())))
+                })
+                .ok()
+                .flatten()
+                .flatten()
+                .map(|(snoozed, inbox)| SnoozeCats { snoozed, inbox })
+        });
+        match cats.and_then(|c| moves::unsnooze_task(&s.account_id, &s.thread_id, &c)) {
+            Some(t) => self.dispatch(t),
+            None => log::warn!("workflow: no inbox/snoozed category to return thread {} to", s.thread_id),
+        }
+    }
+
+    /// Due or replied-to: move back, mark woken, remember as returned.
+    fn return_snooze(&self, s: &Snooze, reason: &str, now: i64, cats_map: &mut BTreeMap<String, SnoozeCats>) -> Result<ReturnedEntry> {
+        self.move_back(s, cats_map);
+        self.appdb.snooze_wake(&s.id, now)?;
+        Ok(ReturnedEntry {
+            account_id: s.account_id.clone(),
+            thread_id: s.thread_id.clone(),
+            returned_at: now,
+            reason: reason.into(),
+            inject: false,
+        })
+    }
+
+    // ---- follow-ups ---------------------------------------------------------------------------
+
+    /// SNZ-5 on an existing thread: remind in `days` unless someone else replies. The
+    /// baseline is the user's latest message in the thread (else now).
+    pub fn follow_up_set(&self, account_id: &str, thread_id: &str, days: u32, now: i64) -> Result<FollowUpView> {
+        if !(1..=MAX_FOLLOW_UP_DAYS).contains(&days) {
+            return Err(WorkflowError::Invalid(format!("follow-up days must be 1 to {MAX_FOLLOW_UP_DAYS}")));
+        }
+        let me = self.me();
+        let _g = self.op.lock();
+        let (info, msgs) = mail_err(self.mail.with_conn(|c| {
+            Ok((moves::thread_info(c, account_id, thread_id)?, moves::thread_messages(c, account_id, thread_id)?))
+        }))?;
+        let info = info.ok_or_else(|| WorkflowError::NotFound(format!("thread {thread_id}")))?;
+        let mine = msgs.iter().rev().find(|m| !m.draft && m.from.iter().any(|e| me.contains(e)));
+        let f = self.appdb.follow_up_set(
+            account_id,
+            thread_id,
+            now + days as i64 * 86_400,
+            true,
+            mine.map(|m| m.id.as_str()),
+            now,
+        )?;
+        drop(_g);
+        self.events.changed();
+        self.kick();
+        Ok(fu_view(&f, &info.subject))
+    }
+
+    pub fn follow_up_cancel(&self, thread_ids: &[String], now: i64) -> Result<()> {
+        let _g = self.op.lock();
+        for f in self.appdb.follow_up_list_active()?.iter().filter(|f| thread_ids.contains(&f.thread_id)) {
+            self.appdb.follow_up_cancel(&f.id, now)?;
+        }
+        drop(_g);
+        self.events.changed();
+        self.kick();
+        Ok(())
+    }
+
+    pub fn follow_ups_list(&self) -> Result<Vec<FollowUpView>> {
+        let active = self.appdb.follow_up_list_active()?;
+        let subjects: HashMap<String, String> = self
+            .mail
+            .with_conn(|c| {
+                let mut m = HashMap::new();
+                for f in &active {
+                    if let Some(i) = moves::thread_info(c, &f.account_id, &f.thread_id)? {
+                        m.insert(f.id.clone(), i.subject);
+                    }
+                }
+                Ok(m)
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Ok(active.iter().map(|f| fu_view(f, subjects.get(&f.id).map(String::as_str).unwrap_or(""))).collect())
+    }
+
+    /// Baseline for "a reply arrived": the date of the message we sent, else the creation time.
+    fn follow_up_since(f: &FollowUp, msgs: &[moves::Msg]) -> i64 {
+        f.sent_message_id
+            .as_deref()
+            .and_then(|id| msgs.iter().find(|m| m.id == id))
+            .map(|m| m.date)
+            .unwrap_or(f.created_at)
+    }
+
+    /// Due: resolve as replied if someone answered meanwhile (e.g. while the app was closed),
+    /// else resurface the thread.
+    fn fire_follow_up(&self, f: &FollowUp, me: &HashSet<String>, now: i64) -> Result<Option<ReturnedEntry>> {
+        let looked = self
+            .mail
+            .with_conn(|c| {
+                Ok((
+                    moves::thread_info(c, &f.account_id, &f.thread_id)?,
+                    moves::thread_messages(c, &f.account_id, &f.thread_id)?,
+                    moves::category(c, &f.account_id, "inbox")?,
+                ))
+            })
+            .unwrap_or_else(|e| {
+                log::warn!("workflow: follow-up lookup failed: {e:#}");
+                None
+            });
+        let mut inject = true;
+        if let Some((info, msgs, inbox)) = looked {
+            let since = Self::follow_up_since(f, &msgs);
+            if f.cancel_on_reply && msgs.iter().any(|m| m.is_reply_from_other(me, since)) {
+                self.appdb.follow_up_reply_received(&f.account_id, &f.thread_id, now)?;
+                return Ok(None);
+            }
+            if let (Some(info), Some(inbox)) = (info, inbox) {
+                match moves::resurface_task(&f.account_id, &f.thread_id, &info, &inbox) {
+                    Some(t) => {
+                        self.dispatch(t);
+                        inject = false;
+                    }
+                    None => inject = !info.in_inbox(),
+                }
+            }
+        }
+        self.appdb.follow_up_fire(&f.id, now)?;
+        Ok(Some(ReturnedEntry {
+            account_id: f.account_id.clone(),
+            thread_id: f.thread_id.clone(),
+            returned_at: now,
+            reason: REASON_FOLLOW_UP.into(),
+            inject,
+        }))
+    }
+
+    // ---- scheduler pass, events, startup ------------------------------------------------------
+
+    fn announce(&self, returned: Vec<ReturnedEntry>) -> Result<()> {
+        if returned.is_empty() {
+            return Ok(());
+        }
+        self.returned_add(&returned)?;
+        let mut thread_ids: Vec<String> = returned.iter().map(|r| r.thread_id.clone()).collect();
+        thread_ids.dedup();
+        self.events.returned(SnoozeReturnedEvent { thread_ids, items: returned.iter().map(ReturnedEntry::view).collect() });
+        self.events.changed();
+        Ok(())
+    }
+
+    /// One pass (compose's scheduler hook; also on launch): write waiting tasks, return due
+    /// snoozes (SNZ-3, also everything overdue after sleep or a restart), fire due follow-ups.
+    /// Every due item leaves the due set even when its task must wait for the engine, so the
+    /// shared timer never spins on it.
+    pub fn tick(&self, now: i64) {
+        if let Err(e) = self.tick_inner(now) {
+            log::error!("workflow: scheduler pass failed: {e}");
+        }
+    }
+
+    fn tick_inner(&self, now: i64) -> Result<()> {
+        let _g = self.op.lock();
+        self.flush_pending();
+        let due = self.appdb.due_items(now)?;
+        let mut returned = Vec::new();
+        if !due.snoozes.is_empty() {
+            let mut cats_map = self.snooze_cats_map();
+            for s in &due.snoozes {
+                match self.return_snooze(s, REASON_SNOOZE, now, &mut cats_map) {
+                    Ok(r) => returned.push(r),
+                    Err(e) => log::error!("workflow: snooze {} not returned: {e}", s.id),
+                }
+            }
+            self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
+        }
+        if !due.follow_ups.is_empty() {
+            let me = self.me();
+            for f in &due.follow_ups {
+                match self.fire_follow_up(f, &me, now) {
+                    Ok(Some(r)) => returned.push(r),
+                    Ok(None) => {}
+                    Err(e) => log::error!("workflow: follow-up {} not fired: {e}", f.id),
+                }
+            }
+        }
+        // Prune old returned entries.
+        let entries = self.returned_entries();
+        if entries.iter().any(|e| now - e.returned_at > RETURNED_RETENTION_SECS) {
+            let keep: Vec<_> = entries.into_iter().filter(|e| now - e.returned_at <= RETURNED_RETENTION_SECS).collect();
+            self.returned_save(&keep)?;
+        }
+        self.announce(returned)
+    }
+
+    /// SNZ-4 / SNZ-5: new messages from someone else on snoozed or followed-up threads.
+    pub fn on_mail_changed(&self, ev: &MailChangedEvent, now: i64) {
+        if let Err(e) = self.on_mail_changed_inner(ev, now) {
+            log::error!("workflow: mail change handling failed: {e}");
+        }
+    }
+
+    fn on_mail_changed_inner(&self, ev: &MailChangedEvent, now: i64) -> Result<()> {
+        if ev.message_ids.is_empty() {
+            return Ok(());
+        }
+        let _g = self.op.lock();
+        let snoozes: Vec<Snooze> =
+            self.appdb.snooze_list_active()?.into_iter().filter(|s| s.account_id == ev.account_id).collect();
+        let follow: Vec<FollowUp> = self
+            .appdb
+            .follow_up_list_active()?
+            .into_iter()
+            .filter(|f| f.account_id == ev.account_id && f.cancel_on_reply)
+            .collect();
+        if snoozes.is_empty() && follow.is_empty() {
+            return Ok(());
+        }
+        let watched: HashSet<&str> =
+            snoozes.iter().map(|s| s.thread_id.as_str()).chain(follow.iter().map(|f| f.thread_id.as_str())).collect();
+        let Some(msgs) = self.mail.with_conn(|c| moves::messages(c, &ev.account_id, &ev.message_ids))? else {
+            return Ok(());
+        };
+        let msgs: Vec<moves::Msg> = msgs.into_iter().filter(|m| watched.contains(m.thread_id.as_str())).collect();
+        if msgs.is_empty() {
+            return Ok(());
+        }
+        let me = self.me();
+        let mut returned = Vec::new();
+        let mut cats_map = self.snooze_cats_map();
+        for s in &snoozes {
+            if msgs.iter().any(|m| m.thread_id == s.thread_id && m.is_reply_from_other(&me, s.created_at)) {
+                returned.push(self.return_snooze(s, REASON_REPLY, now, &mut cats_map)?);
+            }
+        }
+        self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
+        let mut follow_changed = false;
+        for f in &follow {
+            let hits: Vec<&moves::Msg> = msgs.iter().filter(|m| m.thread_id == f.thread_id).collect();
+            if hits.is_empty() {
+                continue;
+            }
+            let since = match &f.sent_message_id {
+                Some(_) => self
+                    .mail
+                    .with_conn(|c| moves::thread_messages(c, &f.account_id, &f.thread_id))?
+                    .map(|all| Self::follow_up_since(f, &all))
+                    .unwrap_or(f.created_at),
+                None => f.created_at,
+            };
+            if hits.iter().any(|m| m.is_reply_from_other(&me, since)) {
+                self.appdb.follow_up_reply_received(&f.account_id, &f.thread_id, now)?;
+                follow_changed = true;
+            }
+        }
+        let any_returned = !returned.is_empty();
+        self.announce(returned)?;
+        if follow_changed && !any_returned {
+            self.events.changed();
+        }
+        Ok(())
+    }
+
+    /// Launch: replies that arrived while the app was closed (SNZ-4 / SNZ-5); overdue items
+    /// are returned by the first scheduler pass right after (SNZ-3).
+    pub fn startup(&self, now: i64) {
+        if let Err(e) = self.startup_inner(now) {
+            log::error!("workflow: startup check failed: {e}");
+        }
+    }
+
+    fn startup_inner(&self, now: i64) -> Result<()> {
+        let _g = self.op.lock();
+        let snoozes = self.appdb.snooze_list_active()?;
+        let follow = self.appdb.follow_up_list_active()?;
+        if snoozes.is_empty() && follow.is_empty() {
+            return Ok(());
+        }
+        let me = self.me();
+        let mut returned = Vec::new();
+        let mut cats_map = self.snooze_cats_map();
+        for s in &snoozes {
+            let Some(msgs) = self.mail.with_conn(|c| moves::thread_messages(c, &s.account_id, &s.thread_id))? else {
+                return Ok(()); // mail DB not ready: the mail:changed path will catch replies
+            };
+            if msgs.iter().any(|m| m.is_reply_from_other(&me, s.created_at)) {
+                returned.push(self.return_snooze(s, REASON_REPLY, now, &mut cats_map)?);
+            }
+        }
+        self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
+        for f in follow.iter().filter(|f| f.cancel_on_reply) {
+            let Some(msgs) = self.mail.with_conn(|c| moves::thread_messages(c, &f.account_id, &f.thread_id))? else {
+                break;
+            };
+            let since = Self::follow_up_since(f, &msgs);
+            if msgs.iter().any(|m| m.is_reply_from_other(&me, since)) {
+                self.appdb.follow_up_reply_received(&f.account_id, &f.thread_id, now)?;
+            }
+        }
+        self.announce(returned)
+    }
+}
+
+impl PinSource for Workflow {
+    fn inbox_pins(&self) -> HashMap<String, InboxPin> {
+        self.returned_entries()
+            .into_iter()
+            .map(|e| (e.thread_id, InboxPin { sort_ts: e.returned_at, inject: e.inject }))
+            .collect()
+    }
+}
+
+fn view(s: &Snooze, info: Option<&moves::ThreadInfo>) -> SnoozeView {
+    SnoozeView {
+        id: s.id.clone(),
+        account_id: s.account_id.clone(),
+        thread_id: s.thread_id.clone(),
+        until: s.until,
+        created_at: s.created_at,
+        subject: info.map(|i| i.subject.clone()).unwrap_or_default(),
+        participants: info.map(|i| i.participants.clone()).unwrap_or_default(),
+        last_message_at: info.map(|i| i.last_message_at).unwrap_or(0),
+    }
+}
+
+fn fu_view(f: &FollowUp, subject: &str) -> FollowUpView {
+    FollowUpView {
+        id: f.id.clone(),
+        account_id: f.account_id.clone(),
+        thread_id: f.thread_id.clone(),
+        due: f.due,
+        created_at: f.created_at,
+        subject: subject.into(),
+    }
+}

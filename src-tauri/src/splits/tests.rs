@@ -260,6 +260,27 @@ fn important_means_direct_and_not_bulk() {
     }
 }
 
+#[test]
+fn feature_cache_persists() {
+    let e = small();
+    let path = e._dir.path().join("splits-features.json");
+    let me = || -> Box<super::MeFn> { Box::new(|| ME.iter().map(|s| s.to_string()).collect()) };
+    let a = SplitEngine::new(e.engine.appdb.clone(), me()).with_cache_path(path.clone());
+    let v = e.db.data_version().unwrap().unwrap();
+    let ma = a.membership(&e.db, v).unwrap().unwrap();
+    assert!(path.exists());
+    let b = SplitEngine::new(e.engine.appdb.clone(), me()).with_cache_path(path.clone());
+    let mb = b.membership(&e.db, v).unwrap().unwrap();
+    assert_eq!(b.store.lock().last_reread.0, 0, "loaded features are reused");
+    let totals = |m: &super::Membership| m.splits.iter().map(|s| (s.id.clone(), s.snap.len(), s.unread)).collect::<Vec<_>>();
+    assert_eq!(totals(&ma), totals(&mb));
+    // Other identities: the cache is ignored.
+    let c = SplitEngine::new(e.engine.appdb.clone(), Box::new(|| vec!["someone@else.test".into()])).with_cache_path(path);
+    c.membership(&e.db, v).unwrap();
+    let (reread, total) = c.store.lock().last_reread;
+    assert_eq!(reread, total);
+}
+
 // ------------------------------------------------------------------ timing (100k fixture)
 
 /// `cargo test --release --lib splits::tests::timing_100k -- --ignored --nocapture`
@@ -341,5 +362,21 @@ fn timing_100k() {
     let t = Instant::now();
     e.engine.list(&e.db).unwrap();
     println!("splits_list (cached): {:.2} ms", t.elapsed().as_secs_f64() * 1e3);
+
+    // Next launch with a persisted feature cache: load + version check only.
+    let cache = e._dir.path().join("splits-features.json");
+    let me = || -> Box<super::MeFn> { Box::new(|| ME.iter().map(|s| s.to_string()).collect()) };
+    let a = SplitEngine::new(e.engine.appdb.clone(), me()).with_cache_path(cache.clone());
+    a.membership(&e.db, v).unwrap();
+    println!("feature cache file: {} KB", std::fs::metadata(&cache).unwrap().len() / 1024);
+    let b = SplitEngine::new(e.engine.appdb.clone(), me()).with_cache_path(cache);
+    let t = Instant::now();
+    let m = b.membership(&e.db, v).unwrap().unwrap();
+    println!(
+        "launch with persisted cache: {:.1} ms (load+refresh {:.1}, re-read {})",
+        t.elapsed().as_secs_f64() * 1e3,
+        m.timings.0,
+        b.store.lock().last_reread.0
+    );
 }
 

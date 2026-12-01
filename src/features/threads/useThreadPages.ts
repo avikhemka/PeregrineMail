@@ -8,7 +8,7 @@ import { useFrameCoalesced } from "../../app/data";
 export const PAGE_SIZE = 200;
 
 /** `asOf` is captured before the query (the overlay's no-flicker rule). */
-function fetcherFor(view: View, asOf: () => number): PageFetcher<ThreadRow> {
+export function fetcherFor(view: View, asOf: () => number): PageFetcher<ThreadRow> {
   return async (offset, limit) => {
     const v = asOf();
     const page = await api.threadsPage(view, offset, limit);

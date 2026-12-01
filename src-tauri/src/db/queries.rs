@@ -325,6 +325,57 @@ impl Snapshot {
     }
 }
 
+/// `Some(true)` for the unified inbox, `Some(false)` for one account's inbox mailbox.
+fn inbox_view_kind(conn: &Connection, view: &View) -> Result<Option<bool>> {
+    Ok(match view {
+        View::Role { role } if role == "inbox" => Some(true),
+        View::Mailbox { id } if category_role(conn, id)?.as_deref() == Some("inbox") => Some(false),
+        _ => None,
+    })
+}
+
+impl Snapshot {
+    /// Inbox order with pins applied: a pinned thread sorts at `max(own, pin)` (stable for
+    /// everything else); with `inject`, pins flagged `inject` that are absent are added.
+    pub fn with_pins(self, pins: &HashMap<String, super::InboxPin>, inject: bool) -> Snapshot {
+        if !self.rowids.is_empty() {
+            return self;
+        }
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut rows: Vec<(i64, &str)> = (0..self.len())
+            .map(|i| {
+                let id = self.id(i);
+                let ts = match pins.get(id) {
+                    Some(p) => {
+                        seen.insert(id);
+                        p.sort_ts.max(self.ts[i])
+                    }
+                    None => self.ts[i],
+                };
+                (ts, id)
+            })
+            .collect();
+        if seen.is_empty() && !(inject && pins.values().any(|p| p.inject)) {
+            return self;
+        }
+        if inject {
+            for (id, p) in pins {
+                if p.inject && !seen.contains(id.as_str()) {
+                    rows.push((p.sort_ts, id.as_str()));
+                }
+            }
+        }
+        rows.sort_by(|a, b| b.0.cmp(&a.0));
+        let mut out = Snapshot { version: self.version, ..Default::default() };
+        for (ts, id) in rows {
+            out.arena.push_str(id);
+            out.ends.push(out.arena.len() as u32);
+            out.ts.push(ts);
+        }
+        out
+    }
+}
+
 fn read_ids(stmt: &mut rusqlite::CachedStatement<'_>, params: impl rusqlite::Params, dedupe: bool) -> Result<Snapshot> {
     let mut snap = Snapshot::default();
     let mut rows = stmt.query(params)?;
@@ -553,7 +604,15 @@ impl Db {
         if let Some(s) = self.snapshot_get(&key, version) {
             return Ok(Some(s));
         }
-        let Some(mut snap) = self.with_conn(|c| build_snapshot(c, &plan_for(c, view)?))? else {
+        let pins = self.inbox_pins();
+        let Some(mut snap) = self.with_conn(|c| {
+            let snap = build_snapshot(c, &plan_for(c, view)?)?;
+            Ok(match (&pins, inbox_view_kind(c, view)?) {
+                (Some(p), Some(unified)) => snap.with_pins(p, unified),
+                _ => snap,
+            })
+        })?
+        else {
             return Ok(None);
         };
         snap.version = version;

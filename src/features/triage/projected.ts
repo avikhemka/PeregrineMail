@@ -9,6 +9,7 @@
 import type { ThreadRow, View } from "../../lib/api";
 import type { Overlay } from "../../lib/overlay";
 import type { PageCache } from "../../lib/pageCache";
+import { snoozeStore } from "../snooze/store";
 
 /** What the list and the shell read rows through. */
 export interface RowSource {
@@ -39,6 +40,7 @@ export class ProjectedRows implements RowSource {
     view: View,
   ) {
     this.error = cache.error;
+    const hideSnoozed = snoozeStore.hiddenCount() > 0 && !(view.kind === "role" && view.role === "snoozed");
     const rawTotal = cache.total;
     if (rawTotal === null) {
       this.total = null;
@@ -55,7 +57,9 @@ export class ProjectedRows implements RowSource {
         at += rawLen;
         continue;
       }
-      const rows = overlay.project(raw.rows, view, raw.asOf, { offset: p * size, atEnd: p === pages - 1 });
+      let rows = overlay.project(raw.rows, view, raw.asOf, { offset: p * size, atEnd: p === pages - 1 });
+      // M4: conversations snoozed from this window leave every list but Snoozed at once (SNZ-1).
+      if (hideSnoozed) rows = rows.filter((r) => !snoozeStore.isHidden(r.id));
       this.push(at, rows.length, rows);
       this.removed += raw.rows.length - rows.length;
       at += rows.length;

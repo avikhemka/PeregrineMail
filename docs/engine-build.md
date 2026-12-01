@@ -16,9 +16,9 @@ account-wide scan (§4), and the fixtures replay the real stdin handshake (§7).
 |---|---|
 | Engine | [Foundry376/Mailspring-Sync](https://github.com/Foundry376/Mailspring-Sync), C++17, GPLv3 |
 | Pinned SHA | `beea1dba87d8a8cf82e1d34e06e4f19a75df0b50` (12 Nov 2026) |
-| Patches | `patches/engine/0001..0004` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `5929cdfd78de`) |
+| Patches | `patches/engine/0001..0005` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `4d41586158c5`) |
 | Output | `build/engine/mailsync` (arm64, ad-hoc signed) + `build/engine/icu-tzdata/` + `BUILD-INFO.txt` |
-| Binary size | 10,263,024 bytes (9.8 MiB), arm64 only. Links only system libraries and frameworks |
+| Binary size | 10,314,256 bytes (9.8 MiB), arm64 only. Links only system libraries and frameworks |
 | Idle RSS | ~11–15 MB once synced and idle; ~19–22 MB peak during a sync pass (14-message account) |
 | Clean build time | ~55 s wall on this machine (M-series, Xcode 27.2). An incremental no-op build takes ~7 s |
 
@@ -176,7 +176,7 @@ The build produces about 150 warnings (deprecated `sprintf`/SASL/`SecTrustEvalua
 
 ## 4. Patches (`patches/engine/`)
 
-All four are `git format-patch` files against `beea1db` (fixed author/date, zero `From`
+All five are `git format-patch` files against `beea1db` (fixed author/date, zero `From`
 hash), applied in order, one concern each. They are regenerated from commits in a scratch
 clone (`git format-patch --zero-commit --no-signature beea1db..HEAD`), never hand-edited.
 
@@ -186,6 +186,7 @@ clone (`git format-patch --zero-commit --no-signature beea1db..HEAD`), never han
 | `0002-body-sync-window-env.patch` | `5478a70e1d33778c30c2a5836d8a60994e237bf865208c3ff2d171b7b705de2e` |
 | `0003-remove-executable-path-check.patch` | `487a02d86a507fa07ee09b5f10054835b6c3becf63541e64331f84b81e23f684` |
 | `0004-upload-drafts.patch` | `bc582ac8675dc92e428f197a47b19f44a2f8f7aa8c615ead52e7a11387009cb2` |
+| `0005-list-headers.patch` | `da6440750f8bc789e6d60a7f9c62fb53d734a8eedf44d2841c50b08b3324c662` |
 
 ### 0001-optional-identity-server.patch: no Mailspring server traffic
 
@@ -412,6 +413,57 @@ the copy is APPENDed to All Mail with `\Draft`, which Gmail may not show as a dr
 `findUIDsOfRecentHeaderMessageID` only looks at the newest 16 messages, so a burst of mail
 arriving in All Mail during the upload can hide the copy until the next scan.
 
+### 0005-list-headers.patch: list headers at header sync (SPL-2, READ-6)
+
+Upstream header sync fetches the ENVELOPE plus `BODY.PEEK[HEADER.FIELDS (References)]`, so
+`List-Unsubscribe` reached `Message.data` (`hListUnsub`, `hListUnsubPost`) only when a body was
+fetched (`MailProcessor` body path), and `List-Id` / `Precedence` were never stored. A message
+outside the body window (patch 0002) therefore never looked like list mail. The patch:
+
+1. **Fetch.** Every sync fetch that requests headers (`syncFolderUIDRange`'s range scan and
+   heavy fetch, `syncFolderChangesViaCondstore`'s CONDSTORE/QRESYNC delta) passes
+   `MailUtils::syncExtraHeadersFor(kind)` as mailcore's extra headers, so the one header section
+   becomes `HEADER.FIELDS (References List-Unsubscribe List-Unsubscribe-Post List-Id
+   Precedence)`. Flags-only fetches (`kind` without `Headers`) stay flags-only. Same request on
+   Gmail (X-GM-* attributes unchanged) and plain IMAP. mailcore then parses the section with
+   `importHeadersData` instead of `importIMAPReferences`; that parser only sets fields present
+   in the section, so the envelope fields and `References` are unchanged, and the message id
+   hash (Date, Subject, recipients, Message-ID) is unaffected. Other header fetches
+   (TaskProcessor's move/sent-copy lookups) are untouched.
+2. **Store.** `Message::applyListHeaders(header)` writes `hListUnsub`, `hListUnsubPost`,
+   `hListId`, `hPrec`: the raw header value (MIME-decoded by mailcore), every whitespace run
+   (including CRLF folds) collapsed to one space, trimmed; a key is written only when the
+   header is present and non-empty. Header names match case-insensitively. These four headers
+   are **not** also copied into `extraHeaders` (which stays `{}` at header sync).
+3. **Body fetch.** The body path now calls the same function on the full parsed header (it set
+   `hListUnsub` / `hListUnsubPost` itself before). It adds keys (so messages synced before the
+   patch gain `hListId` / `hPrec` once their body is fetched) and never removes one; values are
+   normalized the same way, so a body fetch does not change them.
+
+**Cost.** The FETCH command grows by ~55 bytes (per command, not per message). The response
+already carried a header-fields literal for References, so a message without these headers
+costs nothing extra; a list message costs its header lines on the wire and typically 100–400
+bytes of JSON (`hListUnsub` dominates). No new table, column or index; existing rows are not
+backfilled except by a later body fetch (or a resync).
+
+**Harness** (in the patch; copy in `patches/engine/tests/`): `list-headers-at-header-sync`
+(fake:dovecot, fake:plain, fake:gmail, dovecot:qresync, dovecot:plain): messages 200 days old
+(outside the 90-day body window) get all four keys with no body stored, a folded
+`List-Unsubscribe` is unfolded, lower-case header names work, a message with no list headers
+gets no keys, `extraHeaders` stays `{}`, a recent list message keeps identical values after
+its body fetch, and a list message appended after the initial sync (delta / new-UID path) gets
+the keys. Harness addition: `message_data` expectation (`{Message-ID: {key: value | null,
+_body: bool}}`).
+
+Results (1 Dec 2026, `--servers fake,dovecot`): the new scenario passes on all five servers;
+`-k "list-headers or baseline or body or gmail or rules-ready or search-index or condstore or
+modseq or new-mail or remote-flag or thread or draft or send or sent-copy or two-folders or
+uidvalidity or heavy"`: **97 passed, 0 failed, 19 skipped** (Cyrus/Graph-only kinds) in 84 s
+(`build/harness-0005-targeted.log`).
+
+Limits: only these four headers; `List-Post`, `List-Archive`, `List-Help` and `Auto-Submitted`
+are not fetched. Values are stored as sent (not validated, not length-capped).
+
 ## 5. Integration harness
 
 The engine ships a black-box harness in `test/`. It contains a scriptable fake IMAP server,
@@ -535,7 +587,7 @@ from the summaries:
 
 ### Memory and size
 
-- Binary: 10,263,024 bytes (arm64, current patches); 10,232,080 for the first M0 build.
+- Binary: 10,314,256 bytes (arm64, current patches, 0001..0005); 10,232,080 for the first M0 build.
 - RSS of the idle, synced process on the small test account, sampled every 5 s over
   90–150 s:
 

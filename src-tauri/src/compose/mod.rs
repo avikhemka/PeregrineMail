@@ -49,6 +49,12 @@ use crate::types::{
 pub use ids::engine_draft_id;
 
 pub const EVENT_OUTBOX_UPDATE: &str = "outbox:update";
+/// SND-5 late-send hold (`OutboxLateEvent`).
+pub const EVENT_OUTBOX_LATE: &str = "outbox:late";
+/// Setting: scheduled sends more than this many minutes overdue (the Mac was off or asleep)
+/// are held for confirmation instead of sent (SND-5; default 60).
+pub const LATE_THRESHOLD_KEY: &str = "sendLateThresholdMinutes";
+pub const LATE_THRESHOLD_DEFAULT_MIN: i64 = 60;
 /// Setting: undo-send window in seconds (SND-1; default 10, clamped to 0..=30).
 pub const UNDO_KEY: &str = "undoSendSeconds";
 pub const UNDO_DEFAULT: u32 = 10;
@@ -84,6 +90,8 @@ impl EngineQueue for Supervisor {
 
 pub trait ComposeEvents: Send + Sync {
     fn outbox_update(&self, ev: OutboxUpdateEvent);
+    /// SND-5: a scheduled send was found too late and is held for the user.
+    fn outbox_late(&self, _ev: crate::types::OutboxLateEvent) {}
 }
 
 pub struct TauriEvents(pub AppHandle);
@@ -92,6 +100,11 @@ impl ComposeEvents for TauriEvents {
     fn outbox_update(&self, ev: OutboxUpdateEvent) {
         if let Err(e) = self.0.emit(EVENT_OUTBOX_UPDATE, ev) {
             log::warn!("emit {EVENT_OUTBOX_UPDATE}: {e}");
+        }
+    }
+    fn outbox_late(&self, ev: crate::types::OutboxLateEvent) {
+        if let Err(e) = self.0.emit(EVENT_OUTBOX_LATE, ev) {
+            log::warn!("emit {EVENT_OUTBOX_LATE}: {e}");
         }
     }
 }
@@ -340,7 +353,12 @@ pub struct Compose {
     inbound_rx: Mutex<Option<mpsc::UnboundedReceiver<Inbound>>>,
     wake: Notify,
     pub(crate) save_delay: Duration,
+    /// Runs after every scheduler pass (the workflow module's snooze / follow-up pass), so
+    /// one loop and one timer serve sends, snoozes and follow-ups (m1-design "Workflow").
+    tick_hook: Mutex<Option<TickHook>>,
 }
+
+pub type TickHook = Arc<dyn Fn(i64) + Send + Sync>;
 
 pub(crate) fn now_unix() -> i64 {
     crate::appdb::now_unix()
@@ -409,7 +427,19 @@ impl Compose {
             inbound_rx: Mutex::new(Some(rx)),
             wake: Notify::new(),
             save_delay: Duration::from_secs(2),
+            tick_hook: Mutex::new(None),
         })
+    }
+
+    /// Install the post-pass hook (see `tick_hook`).
+    pub fn set_tick_hook(&self, hook: TickHook) {
+        *self.tick_hook.lock() = Some(hook);
+    }
+
+    /// Re-arm the scheduler now: something due changed (snooze set/edited, follow-up set),
+    /// or the system woke (the timer is monotonic and does not count sleep).
+    pub fn kick(&self) {
+        self.wake.notify_one();
     }
 
     /// Feed an engine event to the runner (cheap; called from Tauri listeners).

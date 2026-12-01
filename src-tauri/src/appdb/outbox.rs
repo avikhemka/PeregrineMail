@@ -376,6 +376,28 @@ impl AppDb {
         })
     }
 
+    /// SND-5 late hold: a scheduled send found too late (the Mac was off) waits for the
+    /// user. Encoded as `scheduled` with `send_at = NULL`, so `due_items` / `next_due_at`
+    /// skip it; `outbox_release` (send now), `outbox_reschedule` or `outbox_cancel` resolve it.
+    pub fn outbox_hold_late(&self, id: &str, now: i64) -> Result<OutboxItem> {
+        self.write(|tx| {
+            let cur = get_in(tx, id)?;
+            if cur.state != OutboxState::Scheduled {
+                return Err(AppDbError::IllegalTransition {
+                    kind: "outbox",
+                    id: id.into(),
+                    from: cur.state.as_str().into(),
+                    to: "late-hold".into(),
+                });
+            }
+            tx.execute(
+                "UPDATE outbox SET send_at=NULL, updated_at=?2 WHERE id=?1",
+                params![id, now],
+            )?;
+            get_in(tx, id)
+        })
+    }
+
     /// Undo-send / cancel a scheduled send / discard a failed one: deletes the row and
     /// returns it (the caller restores the draft). Refused once the engine may hold it.
     pub fn outbox_cancel(&self, id: &str) -> Result<OutboxItem> {

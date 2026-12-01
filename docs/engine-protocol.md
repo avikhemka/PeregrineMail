@@ -990,6 +990,14 @@ X-GM-LABELS strings such as `\\Inbox` or `Work/Acme`), `files` (File JSON), `sni
 `plaintext` (both set when the body is fetched), `extraHeaders`, `metadata`, plus
 engine-internal `_sa`, `_suc`, `rr`, `_asc`.
 
+List headers (Peregrine patch 0005; engine-build §4): `hListUnsub` (List-Unsubscribe),
+`hListUnsubPost` (List-Unsubscribe-Post, e.g. `List-Unsubscribe=One-Click`, RFC 8058),
+`hListId` (List-Id) and `hPrec` (Precedence, e.g. `bulk` / `list`). Strings, set at **header
+sync** (no body fetch needed) and again at body fetch, unfolded and trimmed, present only when
+the message has that header (absent key = no header; read with `json_extract`, which gives
+NULL). They are not duplicated in `extraHeaders`. Rows synced before 0005 have them only after
+a body fetch (`hListUnsub` / `hListUnsubPost` were already set there upstream).
+
 The message `id` is a deterministic hash of headers, so it is stable across moves
 (`MailUtils.cpp:753-800`). Deletion stubs have ids starting `deleted-` and subject
 `Deleting...`. **Exclude them from views.**

@@ -66,7 +66,7 @@ pub fn compile(q: &Query, limit: u32, offset: u32, ctx: &Ctx) -> Compiled {
 
 /// True when the query asks for Trash, Spam or everything, anywhere in the tree (even under
 /// negation: `-in:trash` with the default filter would be redundant, without it correct).
-fn mentions_hidden_mailboxes(n: &Node) -> bool {
+pub(crate) fn mentions_hidden_mailboxes(n: &Node) -> bool {
     match n {
         Node::And(c) | Node::Or(c) => c.iter().any(mentions_hidden_mailboxes),
         Node::Not(c) => mentions_hidden_mailboxes(c),
@@ -122,7 +122,7 @@ pub fn fts_expr(n: &Node) -> Option<String> {
 
 /// From AND operands, the positive FTS expressions and the negated ones (`Not(fts)`).
 /// `None` when there is no positive FTS operand (FTS5 NOT needs a left side).
-fn split_fts_and(c: &[Node]) -> Option<(Vec<String>, Vec<String>)> {
+pub(crate) fn split_fts_and(c: &[Node]) -> Option<(Vec<String>, Vec<String>)> {
     let mut pos = Vec::new();
     let mut neg = Vec::new();
     for n in c {
@@ -142,7 +142,7 @@ fn split_fts_and(c: &[Node]) -> Option<(Vec<String>, Vec<String>)> {
     if pos.is_empty() { None } else { Some((pos, neg)) }
 }
 
-fn and_not(pos: &[String], neg: &[String]) -> String {
+pub(crate) fn and_not(pos: &[String], neg: &[String]) -> String {
     let mut s = if pos.len() == 1 { pos[0].clone() } else { format!("({})", pos.join(" AND ")) };
     for n in neg {
         s = format!("({s} NOT {n})");
@@ -150,8 +150,8 @@ fn and_not(pos: &[String], neg: &[String]) -> String {
     s
 }
 
-struct Builder {
-    params: Vec<Value>,
+pub(crate) struct Builder {
+    pub(crate) params: Vec<Value>,
     uses_fts: bool,
     ctx: Ctx,
 }
@@ -159,6 +159,10 @@ struct Builder {
 const ALL_FTS: &str = "T.id IN (SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH ";
 
 impl Builder {
+    pub(crate) fn new(ctx: Ctx) -> Builder {
+        Builder { params: Vec::new(), uses_fts: false, ctx }
+    }
+
     fn bind(&mut self, v: Value) -> String {
         self.params.push(v);
         format!("?{}", self.params.len())
@@ -253,6 +257,12 @@ impl Builder {
     /// `name` — exactly, or below Gmail's `[Gmail]/` or an IMAP `INBOX/` / `INBOX.` parent
     /// (the display names the sidebar shows). Case-insensitive.
     fn category_sql(&mut self, role: &str, name: &str) -> String {
+        format!("T.id IN ({})", self.category_ids_sql(role, name))
+    }
+
+    /// `SELECT TC.id FROM ThreadCategory …` for [`Self::category_sql`]'s rule (also used by
+    /// the in-memory evaluator, `eval.rs`).
+    pub(crate) fn category_ids_sql(&mut self, role: &str, name: &str) -> String {
         let r = self.bind(Value::Text(role.to_string()));
         let n = self.bind(Value::Text(name.to_string()));
         let esc = like_escape(name);
@@ -264,8 +274,8 @@ impl Builder {
              OR path LIKE {l2} ESCAPE '\\' OR path LIKE {l3} ESCAPE '\\'"
         );
         format!(
-            "T.id IN (SELECT TC.id FROM ThreadCategory AS TC WHERE TC.value IN \
-             (SELECT id FROM Folder WHERE {m} UNION ALL SELECT id FROM Label WHERE {m}))"
+            "SELECT TC.id FROM ThreadCategory AS TC WHERE TC.value IN \
+             (SELECT id FROM Folder WHERE {m} UNION ALL SELECT id FROM Label WHERE {m})"
         )
     }
 }

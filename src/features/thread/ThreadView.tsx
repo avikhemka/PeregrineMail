@@ -9,6 +9,7 @@ import { IconBack, IconFile, IconShield, IconStar } from "../../app/icons";
 import { MailFrame } from "./MailFrame";
 import { loadThread, onThreadChanges, peekThread, prefetchThread } from "./threadCache";
 import "./thread.css";
+import { AiSummary } from "../ai/AiSummary";
 
 interface Props {
   threadId: string;
@@ -167,6 +168,8 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                 )}
               </div>
             </header>
+
+            <AiSummary threadId={threadId} detail={detail} />
 
             <ol className="tv-msgs">
               {items.map((it) =>

@@ -129,7 +129,7 @@ fn malformed_never_panics() {
 
 const DEC1: i64 = 1_796_083_200; // 2026-12-01T00:00:00Z
 
-fn ctx() -> Ctx {
+pub(super) fn ctx() -> Ctx {
     Ctx { now: DEC1 + 18 * 3600, tz: Tz::Utc }
 }
 
@@ -243,7 +243,7 @@ struct T<'a> {
     cats: &'a [&'a str],
 }
 
-fn fixture() -> Connection {
+pub(super) fn fixture() -> Connection {
     let db = Connection::open_in_memory().unwrap();
     db.execute_batch(SCHEMA).unwrap();
     let cat = |table: &str, id: &str, acct: &str, path: &str, role: &str| {

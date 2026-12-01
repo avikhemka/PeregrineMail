@@ -110,7 +110,43 @@ export type Role =
   | "spam"
   | "snoozed";
 
-export type View = { kind: "role"; role: Role } | { kind: "mailbox"; id: string };
+export type View = { kind: "role"; role: Role } | { kind: "mailbox"; id: string } | SplitView;
+
+/** One inbox split (SPL-1); `id` is a split id or "other" (`threads_page`). Part of `View` since the M4 UI. */
+export type SplitView = { kind: "split"; id: string };
+
+// ---- Split inbox (M4, src-tauri/src/splits). Commands: splits_list, split_create {name, rules},
+// split_update {id, name, rules}, split_delete {id}, split_reorder {ids}, split_preview {rules}.
+
+/** Split rule (stored as JSON). Address lists take "a@b.com", "b.com" or "@b.com" (subdomains match). */
+export type SplitRule =
+  | { all: SplitRule[] }
+  | { any: SplitRule[] }
+  | { not: SplitRule }
+  | { account: string[] }
+  | { from: string[] }
+  | { to: string[] }
+  | { addressedToMe: boolean }
+  | { mailbox: string[] }
+  | { hasAttachment: boolean }
+  | { mailingList: boolean }
+  | { internal: "sender" | "any" };
+
+export interface SplitSummary {
+  id: string;
+  name: string;
+  unread: number;
+  total: number;
+  /** null for "Other" */
+  rules: SplitRule | null;
+  /** set when the stored rules do not parse (the split then matches nothing) */
+  error: string | null;
+}
+
+export interface SplitPreview {
+  count: number;
+  sample: ThreadRow[];
+}
 
 export interface Participant {
   name: string | null;
@@ -367,6 +403,8 @@ export interface SendOptions {
   undoWindowSec?: number;
   /** "Send and mark done" (CMP-8): result carries the thread id to archive. */
   archiveThread?: boolean;
+  /** SNZ-5: remind if no reply in N days (1..365); starts once the message is confirmed in Sent. */
+  followUpDays?: number;
 }
 
 export interface SendResult {
@@ -400,6 +438,9 @@ export interface OutboxItem {
   error: string | null;
   interrupted: boolean;
   attempts: number;
+  /** SND-5: held because it was found too late (the Mac was off); `sendAt` is null, `lateSendAt` keeps the time. */
+  needsConfirmation?: boolean;
+  lateSendAt?: number | null;
 }
 
 export interface OutboxUpdateEvent {
@@ -498,6 +539,16 @@ export const api = {
   outboxRetry: (outboxId: string) => call<OutboxItem>("outbox_retry", { outboxId }),
   contactsSearch: (query: string, limit = 8) =>
     call<Participant[]>("contacts_search", { query, limit }),
+
+  // Search (M3, SRC-1..5). Rows are shaped like threads_page rows, newest first. A call whose
+  // query text differs from the previous call's supersedes it: the older one rejects with
+  // code "superseded".
+  searchThreads: (query: string, offset: number, limit: number) =>
+    call<ThreadPage>("search_threads", { query, offset, limit }),
+  /** Recent searches, newest first (≤ 20). */
+  searchRecent: () => call<string[]>("search_recent"),
+  searchRecentAdd: (query: string) => call<string[]>("search_recent_add", { query }),
+  searchRecentClear: () => call<void>("search_recent_clear"),
 
   onMailChanged: async (cb: (e: MailChangedEvent) => void) =>
     (await backend()).listen<MailChangedEvent>("mail:changed", cb),

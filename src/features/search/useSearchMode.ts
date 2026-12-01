@@ -1,0 +1,87 @@
+// React glue for SearchSession: search mode on/off over the shell's one thread list.
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, type ThreadRow, type View } from "../../lib/api";
+import type { PageCache } from "../../lib/pageCache";
+import { fetcherFor } from "../threads/useThreadPages";
+import { SearchSession } from "./session";
+
+declare global {
+  interface Window {
+    /** Dev/measurement: keystroke → search results painted, ms. */
+    __pgSearchTimings?: number[];
+  }
+}
+
+/** What overlay actions and projections use as "the view" for search results: like Gmail,
+ *  results span all mail, so Mark done keeps a row and Trash / Spam remove it. */
+export const SEARCH_VIEW: View = { kind: "role", role: "all" };
+
+export interface SearchMode {
+  active: boolean;
+  session: SearchSession | null;
+  /** Bumps when the input should take focus (and select its text). */
+  focusTick: number;
+  open: (text?: string) => void;
+  close: () => void;
+  /** Re-render tick (session state changed). */
+  tick: number;
+}
+
+export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf: () => number; onResults: () => void }): SearchMode {
+  const live = useRef(o);
+  live.current = o;
+  const [session, setSession] = useState<SearchSession | null>(null);
+  const [focusTick, setFocusTick] = useState(0);
+  const [tick, setTick] = useState(0);
+
+  const open = useCallback(
+    (text?: string) => {
+      let s = session;
+      if (!s) {
+        s = new SearchSession({
+          search: (q, off, lim) => api.searchThreads(q, off, lim),
+          cache: live.current.cache,
+          baseFetcher: () => fetcherFor(live.current.view, live.current.asOf),
+          asOf: () => live.current.asOf(),
+          onChange: () => setTick((t) => t + 1),
+          onResults: () => {
+            live.current.onResults();
+            const t0 = s!.typedAt;
+            // post-paint: rAF runs before the paint, the message right after it
+            requestAnimationFrame(() => {
+              const ch = new MessageChannel();
+              ch.port1.onmessage = () => {
+                const arr = (window.__pgSearchTimings ??= []);
+                arr.push(performance.now() - t0);
+                if (arr.length > 500) arr.shift();
+              };
+              ch.port2.postMessage(0);
+            });
+          },
+        });
+        setSession(s);
+        // Warm the backend's search base so the first keystroke is as fast as the rest.
+        void api.searchThreads("", 0, 1).catch(() => {});
+      }
+      if (text !== undefined && text !== s.text) {
+        s.input(text);
+        void s.flush();
+      }
+      setFocusTick((t) => t + 1);
+    },
+    [session],
+  );
+
+  const close = useCallback(() => {
+    session?.close();
+    setSession(null);
+  }, [session]);
+
+  // Unmount: leave nothing running.
+  const sref = useRef(session);
+  sref.current = session;
+  useEffect(() => () => sref.current?.close(), []);
+
+  return { active: session !== null, session, focusTick, open, close, tick };
+}

@@ -1,9 +1,20 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import type { Mailbox, View } from "../lib/api";
 import { accountColor, ROLE_VIEWS, viewKey } from "../lib/format";
 import { displayKeys } from "../lib/keys";
 import type { AccountLive } from "./data";
 import { IconChevron, IconLabel, IconPlus, Mark, RoleIcon } from "./icons";
+
+/** A non-mail view in the unified list (M4: Scheduled), shown after the role named in `after`. */
+export interface SidebarExtra {
+  id: string;
+  title: string;
+  keys: string;
+  after: string;
+  active: boolean;
+  count?: number;
+  onClick: () => void;
+}
 
 interface Props {
   view: View;
@@ -11,12 +22,14 @@ interface Props {
   accounts: AccountLive[];
   mailboxes: Mailbox[];
   onAddAccount: () => void;
+  extras?: SidebarExtra[];
 }
 
 const ROLE_ORDER = ["inbox", "sent", "drafts", "all", "archive", "trash", "spam"];
 
-export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount }: Props) {
-  const current = viewKey(view);
+export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extras = [] }: Props) {
+  // A split is a tab of the inbox; an extra (Scheduled) replaces the view highlight.
+  const current = extras.some((x) => x.active) ? "" : view.kind === "split" ? "role:inbox" : viewKey(view);
   const inboxUnread = useMemo(
     () => mailboxes.filter((m) => m.role === "inbox").reduce((n, m) => n + m.unread, 0),
     [mailboxes],
@@ -36,7 +49,8 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount }: Pro
             const key = `role:${r.role}`;
             const count = r.role === "inbox" ? inboxUnread : 0;
             return (
-              <li key={r.role}>
+              <Fragment key={r.role}>
+              <li>
                 <button
                   className={`sb-item${current === key ? " is-active" : ""}`}
                   onClick={() => onView({ kind: "role", role: r.role })}
@@ -52,6 +66,25 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount }: Pro
                   )}
                 </button>
               </li>
+              {extras.filter((x) => x.after === r.role).map((x) => (
+                <li key={x.id}>
+                  <button
+                    className={`sb-item${x.active ? " is-active" : ""}`}
+                    onClick={x.onClick}
+                    title={`${x.title}  ·  ${displayKeys(x.keys).join(" then ")}`}
+                    aria-current={x.active ? "page" : undefined}
+                  >
+                    <RoleIcon role={x.id} className="sb-icon" />
+                    <span className="sb-label">{x.title}</span>
+                    {!!x.count && (
+                      <span className="sb-count" title={`${x.count.toLocaleString()} waiting`}>
+                        {x.count.toLocaleString()}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+              </Fragment>
             );
           })}
         </ul>

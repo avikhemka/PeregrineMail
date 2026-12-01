@@ -13,8 +13,26 @@ use crate::types::{
 };
 
 use super::{
-    Compose, ComposeError, DraftRecord, Inbound, Result, UNDO_DEFAULT, UNDO_KEY, load, now_unix,
+    Compose, ComposeError, DraftRecord, Inbound, LATE_THRESHOLD_DEFAULT_MIN, LATE_THRESHOLD_KEY, Result,
+    UNDO_DEFAULT, UNDO_KEY, load, now_unix,
 };
+
+/// Setting: hMsgId → follow-up to start once that send is confirmed (SNZ-5).
+const PENDING_FOLLOW_UPS_KEY: &str = "compose.pendingFollowUps";
+/// Setting: outboxId → original send time of a late-held send (SND-5).
+const LATE_HELD_KEY: &str = "compose.lateHeld";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingFollowUp {
+    account_id: String,
+    days: u32,
+    /// The reply's thread (fallback when the sent copy cannot be found).
+    thread_id: Option<String>,
+}
+
+type PendingFollowUps = std::collections::BTreeMap<String, PendingFollowUp>;
+type LateHeld = std::collections::BTreeMap<String, i64>;
 
 /// How long a completed send may take to show up in Sent before it is "unknown".
 pub const CONFIRM_WINDOW_SECS: i64 = 120;
@@ -87,6 +105,11 @@ impl Compose {
         .validate(&rec.account_id)
         .map_err(|e| ComposeError::Invalid(e.to_string()))?;
 
+        if let Some(d) = opts.follow_up_days
+            && !(1..=365).contains(&d)
+        {
+            return Err(ComposeError::Invalid("follow-up days must be 1 to 365".into()));
+        }
         let mode = match opts.send_at {
             Some(at) if at > now => SendMode::At { at },
             _ if window == 0 => SendMode::Now,
@@ -108,6 +131,18 @@ impl Compose {
             now,
         )?;
         self.saves.lock().remove(draft_id);
+        if let Some(days) = opts.follow_up_days {
+            let mut p: PendingFollowUps = self.appdb.setting_get(PENDING_FOLLOW_UPS_KEY)?.unwrap_or_default();
+            p.insert(
+                rec.header_message_id.clone(),
+                PendingFollowUp {
+                    account_id: rec.account_id.clone(),
+                    days,
+                    thread_id: rec.thread_id.clone().filter(|_| rec.thread_account_id.as_deref() == Some(&rec.account_id)),
+                },
+            );
+            self.appdb.setting_set(PENDING_FOLLOW_UPS_KEY, &p)?;
+        }
         rec.outbox_id = Some(item.id.clone());
         rec.updated_at = now;
         self.store(&rec)?;
@@ -145,6 +180,8 @@ impl Compose {
         }
         let rec = self.record_for_outbox(&item)?;
         let item = self.appdb.outbox_cancel(outbox_id)?;
+        self.forget_follow_up(&item.header_message_id)?;
+        self.forget_late(&item.id)?;
         self.emit_cancelled(&item);
         let mut rec = match rec {
             Some(r) => r,
@@ -237,8 +274,70 @@ impl Compose {
         Ok(self.view(&item, None))
     }
 
+    fn forget_follow_up(&self, hmid: &str) -> Result<()> {
+        let mut p: PendingFollowUps = self.appdb.setting_get(PENDING_FOLLOW_UPS_KEY)?.unwrap_or_default();
+        if p.remove(hmid).is_some() {
+            self.appdb.setting_set(PENDING_FOLLOW_UPS_KEY, &p)?;
+        }
+        Ok(())
+    }
+
+    fn forget_late(&self, outbox_id: &str) -> Result<()> {
+        let mut l: LateHeld = self.appdb.setting_get(LATE_HELD_KEY)?.unwrap_or_default();
+        if l.remove(outbox_id).is_some() {
+            self.appdb.setting_set(LATE_HELD_KEY, &l)?;
+        }
+        Ok(())
+    }
+
+    /// SND-5 threshold in seconds (setting `sendLateThresholdMinutes`, default 60, min 1).
+    pub fn late_threshold_secs(&self) -> i64 {
+        self.appdb
+            .setting_get::<i64>(LATE_THRESHOLD_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or(LATE_THRESHOLD_DEFAULT_MIN)
+            .max(1)
+            * 60
+    }
+
+    /// SND-3 "send now" for a held / scheduled send, and the "send anyway" answer to a
+    /// late hold (SND-5).
+    pub fn outbox_send_now(&self, outbox_id: &str) -> Result<OutboxItemView> {
+        let _g = self.op.lock();
+        let item = self.appdb.outbox_release(outbox_id, now_unix())?;
+        self.forget_late(outbox_id)?;
+        self.emit(&item);
+        self.wake.notify_one();
+        Ok(self.view(&item, None))
+    }
+
+    /// SND-3 reschedule of a held / scheduled send; also resolves a late hold. `sendAt` in
+    /// the past (or now) sends at once.
+    pub fn outbox_reschedule(&self, outbox_id: &str, send_at: i64) -> Result<OutboxItemView> {
+        let now = now_unix();
+        let _g = self.op.lock();
+        let item = self.appdb.outbox_reschedule(outbox_id, send_at.max(now), now)?;
+        self.forget_late(outbox_id)?;
+        self.emit(&item);
+        self.wake.notify_one();
+        Ok(self.view(&item, None))
+    }
+
     fn view(&self, i: &OutboxItem, draft_id: Option<String>) -> OutboxItemView {
+        let needs_confirmation = i.state == OutboxState::Scheduled && i.send_at.is_none();
+        let late_send_at = needs_confirmation
+            .then(|| {
+                self.appdb
+                    .setting_get::<LateHeld>(LATE_HELD_KEY)
+                    .ok()
+                    .flatten()
+                    .and_then(|l| l.get(&i.id).copied())
+            })
+            .flatten();
         OutboxItemView {
+            needs_confirmation,
+            late_send_at,
             id: i.id.clone(),
             account_id: i.account_id.clone(),
             header_message_id: i.header_message_id.clone(),
@@ -279,13 +378,38 @@ impl Compose {
         if let Err(e) = self.tick_inner(now) {
             log::error!("compose: outbox pass failed: {e}");
         }
+        let hook = self.tick_hook.lock().clone();
+        if let Some(h) = hook {
+            h(now);
+        }
     }
 
     fn tick_inner(&self, now: i64) -> Result<()> {
         let _g = self.op.lock();
         self.flush_destroys()?;
         let due = self.appdb.due_items(now)?;
+        let threshold = self.late_threshold_secs();
         for item in &due.sends_to_release {
+            // SND-5: a scheduled send found more than the threshold late (the Mac was off or
+            // asleep at its time) is held and the user asked. Undo-window holds always go.
+            if item.state == OutboxState::Scheduled
+                && let Some(at) = item.send_at
+                && now - at > threshold
+            {
+                let held = self.appdb.outbox_hold_late(&item.id, now)?;
+                let mut l: LateHeld = self.appdb.setting_get(LATE_HELD_KEY)?.unwrap_or_default();
+                l.insert(item.id.clone(), at);
+                self.appdb.setting_set(LATE_HELD_KEY, &l)?;
+                log::warn!("compose: scheduled send {} is {}s late; holding for confirmation", item.id, now - at);
+                self.emit(&held);
+                self.events.outbox_late(crate::types::OutboxLateEvent {
+                    outbox_id: held.id.clone(),
+                    account_id: held.account_id.clone(),
+                    send_at: at,
+                    late_by_sec: now - at,
+                });
+                continue;
+            }
             let item = self.appdb.outbox_release(&item.id, now)?;
             self.emit(&item);
         }
@@ -363,6 +487,9 @@ impl Compose {
     /// are kept (the engine's sent message may still reference them until it re-syncs).
     fn after_sent(&self, item: &OutboxItem) -> Result<()> {
         self.confirm_checked.lock().remove(&item.id);
+        if let Err(e) = self.start_follow_up(item) {
+            log::warn!("compose: follow-up for {} not started: {e}", item.id);
+        }
         for r in self.records()? {
             if r.header_message_id == item.header_message_id {
                 self.saves.lock().remove(&r.draft_id);
@@ -376,6 +503,36 @@ impl Compose {
         for id in leftovers {
             self.destroy_engine_draft(&item.account_id, &id)?;
         }
+        Ok(())
+    }
+
+    /// SNZ-5: the send carried `followUpDays`; start the reminder on the thread the sent copy
+    /// landed in, counting from now (the confirmed send), with the sent message as baseline.
+    fn start_follow_up(&self, item: &OutboxItem) -> Result<()> {
+        let mut p: PendingFollowUps = self.appdb.setting_get(PENDING_FOLLOW_UPS_KEY)?.unwrap_or_default();
+        let Some(f) = p.remove(&item.header_message_id) else { return Ok(()) };
+        self.appdb.setting_set(PENDING_FOLLOW_UPS_KEY, &p)?;
+        let sent = self
+            .mail
+            .with_conn(|c| load::sent_copy(c, &item.account_id, &item.header_message_id))?
+            .flatten();
+        let (msg_id, thread_id) = match sent {
+            Some((m, t)) => (Some(m), Some(t)),
+            None => (None, f.thread_id.clone()),
+        };
+        let Some(thread_id) = thread_id else {
+            log::warn!("compose: sent copy of {} has no thread; follow-up dropped", item.id);
+            return Ok(());
+        };
+        let now = now_unix();
+        self.appdb.follow_up_set(
+            &f.account_id,
+            &thread_id,
+            now + f.days as i64 * 86_400,
+            true,
+            msg_id.as_deref(),
+            now,
+        )?;
         Ok(())
     }
 

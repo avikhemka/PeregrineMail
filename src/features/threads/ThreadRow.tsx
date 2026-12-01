@@ -3,6 +3,8 @@ import type { ThreadRow as Row } from "../../lib/api";
 import { accountColor, participantsLabel } from "../../lib/format";
 import { formatFull, formatRelative } from "../../lib/time";
 import { IconCheck, IconClip, IconEnvelope, IconStar, IconTrash } from "../../app/icons";
+import { snoozeStore } from "../snooze/store";
+import "../snooze/snooze.css";
 
 export type RowAction = "archive" | "trash" | "star" | "unread";
 
@@ -94,6 +96,11 @@ export const ThreadRowView = memo(function ThreadRowView({
           {row.starred && (
             <span className="row-glyph row-glyph--star" title="Starred">
               <IconStar size={13} filled />
+            </span>
+          )}
+          {snoozeStore.isReturned(row.id) && (
+            <span className="row-returned" title="Back from snooze — it was due, someone replied, or nobody answered your follow-up">
+              Returned
             </span>
           )}
           <time className="row-time" title={formatFull(row.lastMessageAt)}>

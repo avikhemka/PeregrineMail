@@ -6,17 +6,23 @@
 //! ```
 //! Grammar: `parser.rs`. SQL strategy: `compile.rs`. Design notes: docs/m1-design.md "Search".
 
-// Not wired to a Tauri command yet; the bridge will call `search_thread_ids`.
+// `search_thread_ids` (the single-statement SQL path) is kept as the reference the
+// in-memory evaluator is tested against; the bridge uses `service` + `eval`.
 #![allow(dead_code)]
 
 pub mod ast;
+pub mod commands;
 pub mod compile;
 pub mod dates;
+pub mod eval;
 pub mod lexer;
 pub mod parser;
+pub mod service;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod eval_tests;
 
 #[allow(unused_imports)]
 pub use ast::{DateCmp, DateSpec, Mailbox, Node, Query, Role, Term, TextField};
@@ -24,6 +30,7 @@ pub use compile::{compile, Compiled, Ctx};
 #[allow(unused_imports)]
 pub use dates::Tz;
 pub use parser::parse;
+pub use service::SearchService;
 
 /// Parses `input`, compiles it and runs it. An empty query returns the newest threads.
 pub fn search_thread_ids(

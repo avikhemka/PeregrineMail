@@ -1,0 +1,312 @@
+/* Snooze / send-later picker, Snoozed view, follow-up control, "returned" badge.
+   Tokens only (docs/design-system.md). */
+
+/* ── Time picker ─────────────────────────────────────────────────────── */
+
+.when {
+  width: min(440px, 100%);
+}
+
+.when-head {
+  justify-content: space-between;
+}
+
+.when-input.is-shake {
+  animation: when-shake var(--dur-3) var(--ease-out);
+}
+
+@keyframes when-shake {
+  25% { transform: translateX(-3px); }
+  75% { transform: translateX(3px); }
+}
+
+/* The live resolution line: the answer to "when is that?" before Enter. */
+.when-resolved {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: 44px;
+  padding: var(--s-3) var(--s-5);
+  border-bottom: 1px solid var(--rule);
+}
+
+.when-resolved-label {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  letter-spacing: var(--tracking-display);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.when-resolved.is-ok .when-resolved-label {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.when-resolved-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.when-resolved-miss {
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+
+.when-resolved.is-bad .when-resolved-miss {
+  color: var(--ink-2);
+}
+
+.when-list.is-dim {
+  opacity: 0.55;
+}
+
+.palette-item.when-item {
+  grid-template-columns: 22px 1fr auto;
+  cursor: default;
+}
+
+.when-num {
+  justify-self: start;
+  min-width: 18px;
+  text-align: center;
+}
+
+.when-at {
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.when-item.is-active .when-at {
+  color: var(--ink-2);
+}
+
+/* Inside the composer: floats above the footer, no scrim. */
+.when-anchor {
+  position: absolute;
+  right: var(--s-4);
+  bottom: 56px;
+  z-index: 6;
+}
+
+.when--inline {
+  width: 380px;
+}
+
+/* ── Snoozed view ────────────────────────────────────────────────────── */
+
+.snz-list {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 0 var(--s-2) var(--s-5);
+}
+
+.snz-bucket {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: var(--s-4) 18px var(--s-1);
+  background: var(--surface);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.snz-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 8px minmax(90px, 180px) 1fr auto;
+  align-items: center;
+  gap: 14px;
+  height: 48px;
+  padding: 0 var(--s-4) 0 18px;
+  border-radius: var(--r-3);
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+
+.snz-row:hover {
+  background: var(--hover);
+}
+
+.snz-row.is-active,
+.snz-row.is-active:hover {
+  background: var(--accent-wash);
+}
+
+.snz-row.is-active::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.snz-dot {
+  width: 8px;
+  height: 8px;
+}
+
+.snz-from {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.snz-text {
+  display: flex;
+  gap: var(--s-2);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.snz-subject {
+  flex: none;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+
+.snz-snippet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-4);
+}
+
+.snz-due {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.snz-due svg {
+  color: var(--ink-4);
+}
+
+.snz-acts {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.snz-row:hover .snz-due {
+  display: none;
+}
+
+.snz-row:hover .snz-acts {
+  display: inline-flex;
+}
+
+.snz-act-text {
+  width: auto;
+  padding: 0 var(--s-2);
+  font-size: var(--text-xs);
+}
+
+.row-act:hover {
+  background: var(--press);
+  color: var(--ink);
+}
+
+.snz-row--skel {
+  display: flex;
+  justify-content: space-between;
+  opacity: 0;
+  animation: pg-fade var(--dur-3) var(--ease-out) 120ms forwards;
+}
+
+/* ── Follow-up control (composer footer) ─────────────────────────────── */
+
+.fu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-2);
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+
+.fu:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.fu:focus-within {
+  box-shadow: 0 0 0 2px var(--accent-wash-strong);
+}
+
+.fu.is-on {
+  color: var(--ink);
+  background: var(--sunken);
+}
+
+.fu.is-on svg {
+  color: var(--accent);
+}
+
+.fu-select {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  outline: none;
+  cursor: default;
+}
+
+/* ── "Returned" badge on thread rows (SNZ-3) ─────────────────────────── */
+
+.row-returned {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--state-warn-wash);
+  color: var(--state-warn);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.02em;
+}
+
+/* ── Composer: "Later" (send later, ⌘⇧L) ─────────────────────────────── */
+
+.cmp-later {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-2);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+}
+
+.cmp-later:hover,
+.cmp-later.is-open {
+  background: var(--hover);
+  color: var(--ink);
+}

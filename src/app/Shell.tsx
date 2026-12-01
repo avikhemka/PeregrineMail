@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type Mailbox, type Role, type ThreadRow, type View } from "../lib/api";
+import { api, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
 import { OverlayError, selectionAfterRemoval, type Action, type Notice } from "../lib/overlay";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
 import { keymap } from "../lib/keys";
@@ -18,11 +18,27 @@ import { loadIdentities } from "../features/composer/FromSwitcher";
 import { latestHeldSend, sendDraft, undoSend } from "../features/composer/sendController";
 import type { ComposeKind, DraftState } from "../features/composer/api-compose";
 import { dismissToastKey, showToast, ToastHost } from "./toasts";
-import { Palette } from "./Palette";
+import { Palette } from "../features/palette/Palette";
+import { SearchBar } from "../features/search/SearchBar";
+import { SearchEmpty } from "../features/search/SearchEmpty";
+import { SEARCH_VIEW, useSearchMode } from "../features/search/useSearchMode";
+import { addRecentSearch } from "../features/search/recent";
 import { useAppData, type AccountLive } from "./data";
 import { useCommand } from "./keyboard";
 import { accountColor } from "../lib/format";
 import { Sidebar } from "./Sidebar";
+// M4 workflow: snooze, scheduled sends, split inbox.
+import { WhenPicker } from "../features/snooze/WhenPicker";
+import { SnoozedView } from "../features/snooze/SnoozedView";
+import { clearReturnedBadge, lastSnoozeAt, snoozeThreads, startSnoozeEvents, undoLastSnooze } from "../features/snooze/controller";
+import { snoozeStore } from "../features/snooze/store";
+import { ScheduledView } from "../features/scheduled/ScheduledView";
+import { LatePrompt } from "../features/scheduled/LatePrompt";
+import { SplitTabs } from "../features/splits/SplitTabs";
+import { SplitEditor } from "../features/splits/SplitEditor";
+import { SplitEmpty } from "../features/splits/SplitEmpty";
+import { effectiveView, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
+import { AiHost } from "../features/ai/AiHost";
 
 interface Selection {
   index: number;
@@ -108,12 +124,36 @@ export function Shell() {
   useEffect(() => triage.overlay.subscribe(() => setOv((v) => v + 1)), [triage]);
   const asOf = useCallback(() => triage.overlay.version, [triage]);
 
-  const [view, setViewState] = useState<View>({ kind: "role", role: "inbox" });
-  const vkey = viewKey(view);
+  const [chosenView, setViewState] = useState<View>({ kind: "role", role: "inbox" });
+  // M4 (SPL-1): with splits, the inbox is shown one split at a time.
+  const { splits, reload: reloadSplits } = useSplits();
+  const baseView = useMemo(() => effectiveView(chosenView, splits), [chosenView, splits]);
+  const [panel, setPanel] = useState<"scheduled" | null>(null);
+  const [snoozePick, setSnoozePick] = useState<ThreadRow[] | null>(null);
+  const [splitEditor, setSplitEditor] = useState<string | null | false>(false);
+  const [, setSnoozeV] = useState(0);
+  useEffect(() => snoozeStore.subscribe(() => setSnoozeV((n) => n + 1)), []);
+  useEffect(() => startSnoozeEvents(), []);
+  const vkey = viewKey(baseView);
   const syncing = accountsArr.some((a) => a.state === "syncing" || a.state === "starting");
-  const { cache, version } = useThreadPages(view, vkey, asOf, syncing);
+  const { cache, version } = useThreadPages(baseView, vkey, asOf, syncing);
+  // M3 search (SRC-1..3): results replace the list through the same cache; triage, J/K and
+  // Enter act on them as in any view. `view` is what actions and projections see.
+  const search = useSearchMode({
+    cache,
+    view: baseView,
+    asOf,
+    onResults: () => {
+      setSel({ index: 0, id: null });
+      setChecked(new Map());
+    },
+  });
+  const view = search.active ? SEARCH_VIEW : baseView;
+  const savedSel = useRef<Selection | null>(null);
+  const closeSearchRef = useRef(search.close);
+  closeSearchRef.current = search.close;
   // What the list shows: pages with pending actions folded in.
-  const rows = useMemo(() => new ProjectedRows(cache, triage.overlay, view), [cache, version, ov, vkey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rows = useMemo(() => new ProjectedRows(cache, triage.overlay, view), [cache, version, ov, vkey, snoozeStore.version, search.active]); // eslint-disable-line react-hooks/exhaustive-deps
   const [sel, setSel] = useState<Selection>({ index: 0, id: null });
   const [checked, setChecked] = useState<Map<string, ThreadRow>>(() => new Map());
   const [openId, setOpenId] = useState<string | null>(null);
@@ -134,6 +174,8 @@ export function Shell() {
   useEffect(() => void loadIdentities().catch(() => {}), []);
 
   const setView = useCallback((v: View) => {
+    closeSearchRef.current();
+    setPanel(null);
     setViewState((prev) => (viewKey(prev) === viewKey(v) ? prev : v));
     setSel({ index: 0, id: null });
     setOpenId(null);
@@ -184,6 +226,7 @@ export function Shell() {
       if (!row) return;
       setSel({ index, id: row.id });
       setOpenId(row.id);
+      clearReturnedBadge([row.id]);
     },
     [rows],
   );
@@ -218,6 +261,7 @@ export function Shell() {
       return true;
     }
     lastTriageAt.current = Date.now();
+    clearReturnedBadge(targets.map((t) => t.id));
     const after = new ProjectedRows(cache, triage.overlay, view);
     const removed = new Set(targets.map((t) => t.id).filter((id) => after.indexOf(id) < 0));
     if (removed.size) {
@@ -245,6 +289,12 @@ export function Shell() {
   };
 
   const undo = () => {
+    const snoozedAt = lastSnoozeAt();
+    if (snoozedAt && snoozedAt > lastTriageAt.current && snoozedAt > (latestHeldSend()?.at ?? 0)) {
+      // The rows come back with the requery (the cancel moves them back on the server).
+      void undoLastSnooze().then(() => cache.refresh());
+      return true;
+    }
     const held = latestHeldSend();
     if (held && held.at > lastTriageAt.current) {
       void undoSend(held.outboxId);
@@ -369,7 +419,11 @@ export function Shell() {
   };
 
   // List/thread keys are inert while a modal owns the screen.
-  const listKeys = !adding && !palette && !picker;
+  const snoozedView = view.kind === "role" && view.role === "snoozed";
+  const modal = adding || palette || !!picker || !!snoozePick || splitEditor !== false;
+  // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
+  const ownList = (panel === "scheduled" || snoozedView) && !openId;
+  const listKeys = !modal && !ownList;
   useCommand("nav.down", () => move(1), listKeys);
   useCommand("nav.up", () => move(-1), listKeys);
   useCommand("thread.open", () => {
@@ -381,6 +435,7 @@ export function Shell() {
     if (adding) return setAdding(false);
     if (checked.size) return setChecked(new Map());
     if (openId) return setOpenId(null);
+    if (search.active) return closeSearch();
     return false;
   });
   const go = (role: Role) => () => setView({ kind: "role", role });
@@ -392,6 +447,83 @@ export function Shell() {
   useCommand("go.trash", go("trash"));
   useCommand("go.spam", go("spam"));
   useCommand("palette.open", () => setPalette(true));
+
+  // ── M3: search (SRC-1..3, SRC-5) ──
+  const openSearch = (text?: string) => {
+    if (!search.active) savedSel.current = sel;
+    setPanel(null);
+    setOpenId(null);
+    search.open(text);
+    return true;
+  };
+  /** Esc: back to the view search was opened from, cursor where it was. */
+  const closeSearch = () => {
+    search.close();
+    setChecked(new Map());
+    if (savedSel.current) setSel(savedSel.current);
+    savedSel.current = null;
+    return true;
+  };
+  useCommand("search.open", () => openSearch(), !modal);
+  // Opening a result remembers the query (recent searches).
+  useEffect(() => {
+    if (openId && search.session?.text.trim()) addRecentSearch(search.session.text);
+  }, [openId, search.session]);
+  const composeTo = (to: Participant) => {
+    if (composer && !composer.reopen) return openComposer("new");
+    setComposer({ key: ++keySeq.current, kind: "new", to: [to], openedAt: performance.now() });
+    return true;
+  };
+
+  // ── M4: snooze (SNZ-1), Snoozed / Scheduled views, splits (SPL-1/4) ──
+  useCommand("snooze.open", () => {
+    const t = targetRows();
+    if (!t.length) return false;
+    setSnoozePick(t);
+    return true;
+  }, listKeys);
+  useCommand("go.snoozed", go("snoozed"));
+  useCommand("go.scheduled", () => {
+    setOpenId(null);
+    setChecked(new Map());
+    setPanel("scheduled");
+    return true;
+  });
+  const splitKeys = !modal && !ownList && !openId && view.kind === "split" && splitsEnabled(splits);
+  const switchSplit = (dir: 1 | -1) => {
+    const id = splitsEnabled(splits) ? stepSplit(splits, view.kind === "split" ? view.id : null, dir) : null;
+    if (!id) return false;
+    setView({ kind: "split", id });
+    return true;
+  };
+  useCommand("split.next", () => switchSplit(1), splitKeys);
+  useCommand("split.prev", () => switchSplit(-1), splitKeys);
+  useCommand("splits.edit", () => {
+    setSplitEditor(view.kind === "split" && view.id !== "other" ? view.id : null);
+    return true;
+  });
+  useCommand("splits.new", () => {
+    setSplitEditor("new");
+    return true;
+  });
+
+  const applySnooze = (at: Date, label: string) => {
+    const targets = snoozePick ?? [];
+    setSnoozePick(null);
+    if (!targets.length) return;
+    // Move the cursor past the snoozed rows the way triage does (NAV-2).
+    const before = rows.loadedRows().map((r) => r.id);
+    const removed = new Set(targets.map((t) => t.id));
+    const cursor = openId ?? rows.get(sel.index)?.id ?? null;
+    const next = selectionAfterRemoval(before, removed, { cursor, selected: new Set(checked.keys()) });
+    lastTriageAt.current = 0;
+    void snoozeThreads(targets, at, label);
+    const after = new ProjectedRows(cache, triage.overlay, view);
+    const idx = next.cursor ? after.indexOf(next.cursor) : -1;
+    setSel(idx >= 0 ? { index: idx, id: next.cursor } : { index: Math.max(0, Math.min(sel.index, (after.total ?? 1) - 1)), id: null });
+    setChecked(new Map());
+    if (openId && removed.has(openId)) setOpenId(idx >= 0 ? next.cursor : null);
+  };
 
   // Triage (ACT-1, ACT-3, ACT-4)
   useCommand("triage.archive", () => act((t, o) => a().archive(t, o)), listKeys);
@@ -442,21 +574,32 @@ export function Shell() {
   const nextId = rows.get(sel.index + 1)?.id;
   const neighbours = useMemo(() => [nextId, prevId], [nextId, prevId]);
 
-  const title = viewTitle(view, mailboxes);
+  const title = panel === "scheduled" ? "Scheduled" : viewTitle(view, mailboxes);
+  const splitNames = useMemo(
+    () => ({
+      mailbox: (id: string) => mailboxes.find((m) => m.id === id)?.name ?? id,
+      account: (id: string) => accountsArr.find((a) => a.id === id)?.email ?? id,
+    }),
+    [mailboxes, accountsArr],
+  );
   const vAccount = viewAccount(view, mailboxes, accountsArr);
 
   return (
     <div className="shell">
       <Sidebar
-        view={view}
+        view={baseView}
         onView={setView}
+        extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: panel === "scheduled", onClick: () => keymap.run("go.scheduled") }]}
         accounts={accountsArr}
         mailboxes={mailboxes}
         onAddAccount={() => setAdding(true)}
       />
       <main className="main">
         <div className="main-bar" data-tauri-drag-region>
-          {!openId && (
+          {!openId && search.active && (
+            <SearchBar mode={search} mailboxes={mailboxes} accounts={accountsArr} onSubmit={() => setSel({ index: 0, id: rows.get(0)?.id ?? null })} />
+          )}
+          {!openId && !search.active && (
             <div className="main-title" data-tauri-drag-region>
               <h1 data-tauri-drag-region>{title}</h1>
               {vAccount && (
@@ -471,6 +614,7 @@ export function Shell() {
                   <kbd>Esc</kbd>
                 </span>
               ) : (
+                !panel &&
                 rows.total !== null &&
                 rows.total > 0 && (
                   <span className="main-sub" data-tauri-drag-region>
@@ -489,7 +633,24 @@ export function Shell() {
         </div>
 
         <div className="main-body" hidden={!!openId}>
-          <div className="main-col">
+          {panel === "scheduled" ? (
+            <ScheduledView accounts={accounts} now={now} active={!modal && !openId && !composer} onEdit={reopenDraft} />
+          ) : snoozedView ? (
+            <SnoozedView
+              accounts={accounts}
+              mine={myEmails}
+              now={now}
+              active={!modal && !openId}
+              onOpen={(id) => {
+                prefetchThread(id);
+                setOpenId(id);
+              }}
+            />
+          ) : (
+          <div className={`main-col${view.kind === "split" && splitsEnabled(splits) ? " main-col--split" : ""}`}>
+            {view.kind === "split" && splitsEnabled(splits) && (
+              <SplitTabs splits={splits} active={view.id} onSelect={(id) => setView({ kind: "split", id })} onEdit={() => keymap.run("splits.edit")} names={splitNames} />
+            )}
             <ThreadList
               cache={rows}
               checked={checked}
@@ -503,17 +664,26 @@ export function Shell() {
               accounts={accounts}
               mine={myEmails}
               now={now}
-              empty={<EmptyView view={view} syncing={accountsArr.some((a) => a.state === "syncing" || a.state === "starting")} />}
+              empty={
+                search.active ? (
+                  <SearchEmpty session={search.session} />
+                ) : view.kind === "split" && splitsEnabled(splits) ? (
+                  <SplitEmpty splits={splits} current={view.id} syncing={syncing} onGo={(id) => setView({ kind: "split", id })} />
+                ) : (
+                  <EmptyView view={view} syncing={syncing} />
+                )
+              }
               onRetry={() => void cache.refresh()}
             />
           </div>
+          )}
         </div>
 
         {openId && (
           <ThreadView
             key={openId}
             threadId={openId}
-            backLabel={title}
+            backLabel={search.active ? "Search" : title}
             neighbours={neighbours}
             accounts={accounts}
             mine={myEmails}
@@ -536,8 +706,34 @@ export function Shell() {
       </main>
 
       <ChordHint />
+      {snoozePick && (
+        <WhenPicker
+          title={snoozePick.length === 1 ? "Snooze until" : `Snooze ${snoozePick.length} conversations until`}
+          verb="Snooze"
+          onPick={applySnooze}
+          onClose={() => setSnoozePick(null)}
+        />
+      )}
+      {splitEditor !== false && (
+        <SplitEditor
+          accounts={accountsArr}
+          mailboxes={mailboxes}
+          initial={splitEditor}
+          onClose={() => setSplitEditor(false)}
+          onChanged={() => void reloadSplits().then(() => cache.refresh())}
+        />
+      )}
+      <LatePrompt onEdit={reopenDraft} />
       <ToastHost top={!!composer} />
-      {palette && <Palette onClose={() => setPalette(false)} />}
+      <AiHost />
+      {palette && (
+        <Palette
+          mailboxes={mailboxes}
+          accounts={accountsArr}
+          actions={{ navigate: setView, composeTo: (p) => void composeTo(p), search: (q) => void openSearch(q) }}
+          onClose={() => setPalette(false)}
+        />
+      )}
       {picker && (
         <MovePicker
           mailboxes={mailboxes}
@@ -633,6 +829,8 @@ function ChordHint() {
           <span><kbd>T</kbd> Sent</span>
           <span><kbd>D</kbd> Drafts</span>
           <span><kbd>A</kbd> All mail</span>
+          <span><kbd>H</kbd> Snoozed</span>
+          <span><kbd>O</kbd> Scheduled</span>
         </span>
       ) : (
         <span>…</span>

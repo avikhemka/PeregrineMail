@@ -22,6 +22,11 @@ import { hasOwnText, mergeServerDraft, provisionalFields, switchFrom, type Field
 import { RecipientField, type RecipientFieldHandle } from "./RecipientField";
 import { isValidEmail } from "./recipients";
 import "./composer.css";
+import { AiComposer } from "../ai/AiComposer";
+import { WhenPicker } from "../snooze/WhenPicker";
+import { FollowUpControl } from "../snooze/FollowUp";
+import { nextFollowUp } from "../snooze/model";
+import { IconClockSmall } from "../snooze/icons";
 
 declare global {
   interface Window {
@@ -39,6 +44,8 @@ export interface ComposeInit {
   reopen?: DraftState;
   /** performance.now() at the keypress, for the open-latency measurement. */
   openedAt?: number;
+  /** New mail only: prefilled recipients (palette "Write to …"). */
+  to?: Participant[];
 }
 
 export interface SendRequest {
@@ -47,6 +54,11 @@ export interface SendRequest {
   markDone: boolean;
   threadId: string | null;
   subject: string;
+  /** M4 send later (SND-2): unix seconds + its label for the toast. */
+  sendAt?: number;
+  sendAtLabel?: string;
+  /** M4 follow-up (SNZ-5): remind if no reply in N days. */
+  followUpDays?: number | null;
 }
 
 interface Props {
@@ -60,13 +72,13 @@ interface Props {
 
 type LocalAtt = DraftAttachment & { state: "ready" | "uploading" | "error"; error?: string };
 
-const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.discard", "nav.back"]);
+const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.followUp"]);
 const MAX_ATTACH = 25 * 1024 * 1024;
 
 export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
   const reopen = init.reopen;
   const initial = useMemo(
-    () => (reopen ? { to: reopen.to, cc: reopen.cc, bcc: reopen.bcc, subject: reopen.subject } : provisionalFields(init.kind, detail, mine)),
+    () => (reopen ? { to: reopen.to, cc: reopen.cc, bcc: reopen.bcc, subject: reopen.subject } : { ...provisionalFields(init.kind, detail, mine), ...(init.to ? { to: init.to } : {}) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
@@ -95,6 +107,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const [problem, setProblem] = useState<string | null>(null);
   const [confirmFrom, setConfirmFrom] = useState(false);
   const [markDone, setMarkDone] = useState(init.kind === "reply" || init.kind === "replyAll");
+  // M4: send later picker (⌘⇧L) and follow-up reminder (⌥⌘R).
+  const [laterOpen, setLaterOpen] = useState(false);
+  const [followUp, setFollowUp] = useState<number | null>(null);
   const [dragging, setDragging] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -113,7 +128,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   // Draft creation starts on the keypress, in parallel with the first paint.
   // useState initialisers run once per mount (memos re-run on Fast Refresh and would create a second draft).
   const [draftPromise] = useState<Promise<DraftState>>(() =>
-    reopen ? Promise.resolve(reopen) : composeApi.draftCreate({ kind: init.kind, threadId: init.threadId }),
+    reopen ? Promise.resolve(reopen) : composeApi.draftCreate({ kind: init.kind, threadId: init.threadId, ...(init.to ? { to: init.to } : {}) }),
   );
 
   /** Adopt the backend's view of From (CMP-3/4/10) unless the user chose one. */
@@ -235,7 +250,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     return p;
   };
 
-  const send = () => {
+  const send = (later?: { at: number; label: string }) => {
     if (finished.current) return true;
     const p = fullPatch();
     const all = [...(p.to ?? []), ...(p.cc ?? []), ...(p.bcc ?? [])];
@@ -272,11 +287,18 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       markDone,
       threadId: init.threadId ?? null,
       subject: p.subject ?? "",
+      sendAt: later?.at,
+      sendAtLabel: later?.label,
+      followUpDays: followUp,
     });
     return true;
   };
 
   const close = () => {
+    if (laterOpen) {
+      setLaterOpen(false);
+      return true;
+    }
     if (switcher) {
       setSwitcher(false);
       return true;
@@ -306,7 +328,15 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     return true;
   };
 
-  useCommand("composer.send", send);
+  useCommand("composer.send", () => send());
+  useCommand("composer.sendLater", () => {
+    setLaterOpen((o) => !o);
+    return true;
+  });
+  useCommand("composer.followUp", () => {
+    setFollowUp((d) => nextFollowUp(d));
+    return true;
+  });
   useCommand("composer.from", () => {
     setSwitcher((s) => !s);
     return true;
@@ -536,6 +566,18 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         onFiles={attachFiles}
       />
 
+      {/* M5: ⌘J draft / edit with AI (src/features/ai) */}
+      <AiComposer
+        editor={editor}
+        accountId={from.id?.accountId ?? detail?.accountId ?? init.accountId}
+        fromName={from.id?.name}
+        threadId={init.threadId}
+        draftId={() => draftRef.current?.draftId}
+        detail={detail}
+        isReply={init.kind === "reply" || init.kind === "replyAll"}
+        onBodyChange={(html) => edit("body", { bodyHtml: html })}
+      />
+
       {atts.length > 0 && (
         <ul className="cmp-atts" aria-label="Attachments">
           {atts.map((a) => (
@@ -556,9 +598,19 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       )}
 
       <footer className="cmp-foot">
-        <button className="cmp-send" onClick={send} title={`Send (${sendKeys.join("")}) — you can undo for 10 seconds`}>
+        <button className="cmp-send" onClick={() => send()} title={`Send (${sendKeys.join("")}) — you can undo for 10 seconds`}>
           Send <span className="cmp-send-keys">{sendKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
         </button>
+        <button
+          className={`cmp-later${laterOpen ? " is-open" : ""}`}
+          onClick={() => setLaterOpen((o) => !o)}
+          title={`Send later (${displayKeys(keymap.keysFor("composer.sendLater")[0] ?? "mod+shift+l").join("")})`}
+          aria-haspopup="dialog"
+          aria-expanded={laterOpen}
+        >
+          <IconClockSmall size={13} /> Later
+        </button>
+        <FollowUpControl days={followUp} onChange={setFollowUp} keys={displayKeys(keymap.keysFor("composer.followUp")[0] ?? "mod+alt+r")} />
         {(init.kind === "reply" || init.kind === "replyAll") && (
           <label className="cmp-done" title="Archive this conversation once the message has left the undo window">
             <input type="checkbox" checked={markDone} onChange={(e) => setMarkDone(e.target.checked)} />
@@ -566,6 +618,18 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           </label>
         )}
         {problem && <span className="cmp-problem" role="alert">{problem}</span>}
+        {laterOpen && (
+          <WhenPicker
+            inline
+            title="Send later"
+            verb="Schedule"
+            onClose={() => setLaterOpen(false)}
+            onPick={(at, label) => {
+              setLaterOpen(false);
+              send({ at: Math.floor(at.getTime() / 1000), label });
+            }}
+          />
+        )}
         <span className="cmp-spacer" />
         <button className="cmp-icon" onClick={() => fileInput.current?.click()} title="Attach files — or drop them here, or paste" aria-label="Attach files">
           <IconClip size={15} />

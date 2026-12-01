@@ -1,0 +1,370 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Tue, 1 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Fetch list headers at header sync: List-Unsubscribe, List-Id,
+ Precedence
+
+Header sync fetched only the envelope plus References, so List-Unsubscribe
+was stored (as hListUnsub) only once a body was fetched, and List-Id and
+Precedence were never stored. A client could not tell list mail from
+person-to-person mail for messages outside the body window.
+
+Every sync fetch that requests headers (the UID-range scan, the heavy
+fetch and the CONDSTORE/QRESYNC delta) now also asks for
+List-Unsubscribe, List-Unsubscribe-Post, List-Id and Precedence in the
+same BODY.PEEK[HEADER.FIELDS (...)] section as References
+(MailUtils::syncExtraHeadersFor). Flags-only fetches are unchanged.
+
+Message::applyListHeaders stores them as hListUnsub, hListUnsubPost,
+hListId and hPrec: unfolded, trimmed, only when present, and never also
+in extraHeaders. The body path calls the same function on the full
+header, so it fills the keys for messages synced before this change and
+never removes one. Message ids are unchanged (no hashed header is in the
+section).
+
+Harness: list-headers-at-header-sync (fake:dovecot, fake:plain,
+fake:gmail, dovecot:qresync, dovecot:plain) and a message_data
+expectation.
+---
+ MailSync/MailProcessor.cpp                    |  12 +--
+ MailSync/MailUtils.cpp                        |  16 +++
+ MailSync/MailUtils.hpp                        |   5 +
+ MailSync/Models/Message.cpp                   |  45 ++++++++
+ MailSync/Models/Message.hpp                   |   8 ++
+ MailSync/SyncWorker.cpp                       |   6 +-
+ test/harness/scenario.py                      |  25 +++++
+ .../list-headers-at-header-sync.yaml          | 101 ++++++++++++++++++
+ 8 files changed, 206 insertions(+), 12 deletions(-)
+ create mode 100644 test/scenarios/list-headers-at-header-sync.yaml
+
+diff --git a/MailSync/MailProcessor.cpp b/MailSync/MailProcessor.cpp
+index 17ae45a..e02423c 100644
+--- a/MailSync/MailProcessor.cpp
++++ b/MailSync/MailProcessor.cpp
+@@ -554,15 +554,9 @@ void MailProcessor::retrievedMessageBody(Message * message, MessageParser * pars
+         // during initial sync (which only fetches IMAP ENVELOPE)
+         MessageHeader * msgHeader = parser->header();
+         if (msgHeader != nullptr) {
+-            String * listUnsub = msgHeader->extraHeaderValueForName(MCSTR("List-Unsubscribe"));
+-            String * listUnsubPost = msgHeader->extraHeaderValueForName(MCSTR("List-Unsubscribe-Post"));
+-
+-            if (listUnsub != nullptr) {
+-                message->_data["hListUnsub"] = listUnsub->UTF8Characters();
+-            }
+-            if (listUnsubPost != nullptr) {
+-                message->_data["hListUnsubPost"] = listUnsubPost->UTF8Characters();
+-            }
++            // List-Unsubscribe(-Post), List-Id, Precedence (Peregrine 0005: also set at header
++            // sync; this adds them for messages synced before that and never removes a key).
++            message->applyListHeaders(msgHeader);
+ 
+             // Resolve message importance to a canonical "high" / "low" / "normal".
+             // Precedence: Importance > X-Priority > X-MSMail-Priority. The Importance
+diff --git a/MailSync/MailUtils.cpp b/MailSync/MailUtils.cpp
+index 9b7bc8f..2a93b22 100644
+--- a/MailSync/MailUtils.cpp
++++ b/MailSync/MailUtils.cpp
+@@ -17,6 +17,7 @@
+ #include "constants.h"
+ #include "File.hpp"
+ #include "Label.hpp"
++#include "Message.hpp"
+ #include "Account.hpp"
+ #include "Query.hpp"
+ #include "strlib.h"
+@@ -1125,6 +1126,21 @@ IMAPMessagesRequestKind MailUtils::messagesRequestKindFor(IndexSet * capabilitie
+     return IMAPMessagesRequestKind(IMAPMessagesRequestKindFlags);
+ }
+ 
++Array * MailUtils::syncExtraHeadersFor(IMAPMessagesRequestKind kind) {
++    if ((kind & IMAPMessagesRequestKindHeaders) == 0) {
++        return nullptr;
++    }
++    // Built once and never released; mailcore copies each name into the FETCH it sends.
++    static Array * names = [] {
++        Array * a = new Array();
++        for (const char * name : Message::LIST_HEADER_NAMES) {
++            a->addObject(String::stringWithUTF8Characters(name));
++        }
++        return a;
++    }();
++    return names;
++}
++
+ 
+ // *******************************
+ // Worker Sleep Implementation
+diff --git a/MailSync/MailUtils.hpp b/MailSync/MailUtils.hpp
+index 0849fd2..790c7d0 100644
+--- a/MailSync/MailUtils.hpp
++++ b/MailSync/MailUtils.hpp
+@@ -124,6 +124,11 @@ public:
+     
+     static IMAPMessagesRequestKind messagesRequestKindFor(IndexSet * capabilities, bool heavyOrNeedToComputeIDs);
+ 
++    // Peregrine (patches/engine/0005): the list headers fetched with the envelope when `kind`
++    // fetches headers (List-Unsubscribe, List-Unsubscribe-Post, List-Id, Precedence), else
++    // nullptr so a flags-only fetch stays flags-only. See Message::applyListHeaders.
++    static Array * syncExtraHeadersFor(IMAPMessagesRequestKind kind);
++
+     // Each wakeAllWorkers() advances the generation. A worker that reads it before a pass and
+     // sleeps with `sinceWake` returns at once if a wake arrived during the pass, which a bare
+     // notify would have delivered to nobody.
+diff --git a/MailSync/Models/Message.cpp b/MailSync/Models/Message.cpp
+index ab54a31..ae654bc 100644
+--- a/MailSync/Models/Message.cpp
++++ b/MailSync/Models/Message.cpp
+@@ -102,11 +102,18 @@ MailModel(MailUtils::idForMessage(folder.accountId(), folder.path(), msg), folde
+     for (unsigned int ii = 0; ii < extra->count(); ii ++) {
+         auto const key = (String *)extra->objectAtIndex(ii);
+         if (key == nullptr) continue;
++        bool listHeader = false;
++        for (const char * name : LIST_HEADER_NAMES) {
++            if (key->caseInsensitiveCompare(String::stringWithUTF8Characters(name)) == 0) listHeader = true;
++        }
++        if (listHeader) continue; // stored under terse keys by applyListHeaders
+         auto const val = msg->header()->extraHeaderValueForName(key);
+         if (val == nullptr) continue;
+         _data["extraHeaders"][key->UTF8Characters()] = val->UTF8Characters();
+     }
+     
++    applyListHeaders(msg->header());
++
+     // inflate the participant fields
+     _data["from"] = json::array();
+     if (msg->header()->from()) {
+@@ -622,3 +629,41 @@ json Message::toJSONDispatch() {
+     }
+     return j;
+ }
++
++// Peregrine (patches/engine/0005)
++
++const char * const Message::LIST_HEADER_NAMES[4] = {
++    "List-Unsubscribe", "List-Unsubscribe-Post", "List-Id", "Precedence",
++};
++
++void Message::applyListHeaders(mailcore::MessageHeader * header) {
++    static const char * const keys[4] = { "hListUnsub", "hListUnsubPost", "hListId", "hPrec" };
++    if (header == nullptr) {
++        return;
++    }
++    for (int ii = 0; ii < 4; ii++) {
++        String * value = header->extraHeaderValueForName(String::stringWithUTF8Characters(LIST_HEADER_NAMES[ii]));
++        if (value == nullptr) {
++            continue;
++        }
++        // Unfold: every run of whitespace (including CRLF folds) becomes one space; trim.
++        string raw = value->UTF8Characters();
++        string out;
++        out.reserve(raw.size());
++        bool space = false;
++        for (char c : raw) {
++            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
++                space = !out.empty();
++                continue;
++            }
++            if (space) {
++                out.push_back(' ');
++                space = false;
++            }
++            out.push_back(c);
++        }
++        if (!out.empty()) {
++            _data[keys[ii]] = out;
++        }
++    }
++}
+diff --git a/MailSync/Models/Message.hpp b/MailSync/Models/Message.hpp
+index 2b9ff6b..be26ff6 100644
+--- a/MailSync/Models/Message.hpp
++++ b/MailSync/Models/Message.hpp
+@@ -120,6 +120,14 @@ public:
+     void setFiles(vector<File> & files);
+     int fileCountForThreadList();
+ 
++    // Peregrine (patches/engine/0005): List-Unsubscribe, List-Unsubscribe-Post, List-Id and
++    // Precedence, stored as hListUnsub / hListUnsubPost / hListId / hPrec (unfolded, trimmed,
++    // only when present; never in extraHeaders). Set at header sync from the extra header
++    // fields fetched with the envelope, and again at body fetch from the full header, which
++    // adds but never removes a key.
++    static const char * const LIST_HEADER_NAMES[4];
++    void applyListHeaders(mailcore::MessageHeader * header);
++
+     bool isDraft();
+     void setDraft(bool d);
+     
+diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
+index e4a52db..1ef8021 100644
+--- a/MailSync/SyncWorker.cpp
++++ b/MailSync/SyncWorker.cpp
+@@ -1247,7 +1247,7 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
+     // Step 2: Fetch the remote attributes (unread, starred, etc.) for the same UID range
+     time_t syncDataTimestamp = time(0);
+     auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), heavyInitialRequest);
+-    Array * remote = session.fetchMessagesByUID(&path, kind, set, &cb, &err);
++    Array * remote = session.fetchMessagesByUIDWithExtraHeaders(&path, kind, set, &cb, MailUtils::syncExtraHeadersFor(kind), &err);
+     if (err) {
+         throw SyncException(err, "syncFolderUIDRange - fetchMessagesByUID");
+     }
+@@ -1356,7 +1356,7 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
+ 
+         syncDataTimestamp = time(0);
+         auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), true);
+-        remote = session.fetchMessagesByUID(&path, kind, heavyNeeded, &cb, &err);
++        remote = session.fetchMessagesByUIDWithExtraHeaders(&path, kind, heavyNeeded, &cb, MailUtils::syncExtraHeadersFor(kind), &err);
+         if (err != ErrorNone) {
+             throw SyncException(err, "syncFolderUIDRange - fetchMessagesByUID (heavy)");
+         }
+@@ -1460,7 +1460,7 @@ void SyncWorker::syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus
+     ErrorCode err = ErrorCode::ErrorNone;
+ 
+     auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), true);
+-    IMAPSyncResult * result = session.syncMessagesByUID(&path, kind, uids, modseq, &cb, &err);
++    IMAPSyncResult * result = session.syncMessagesByUIDWithExtraHeaders(&path, kind, uids, modseq, &cb, MailUtils::syncExtraHeadersFor(kind), &err);
+     if (err != ErrorCode::ErrorNone) {
+         throw SyncException(err, "syncFolderChangesViaCondstore - syncMessagesByUID");
+     }
+diff --git a/test/harness/scenario.py b/test/harness/scenario.py
+index befa117..5b67b8f 100644
+--- a/test/harness/scenario.py
++++ b/test/harness/scenario.py
+@@ -1071,6 +1071,31 @@ class ScenarioRun:
+                     out += [f"{mid} {where} contains {s!r}" for s in want.get("lacks", []) if s in text]
+         return out
+ 
++    def expect_message_data(self, arg: dict) -> list:
++        """{Message-ID: {key: value}}: keys of that message's Message.data (null: the key is
++        absent), plus `_body: bool`, whether its body is stored (a MessageBody value)."""
++        out = []
++        with self.ms.db() as c:
++            for mid, want in arg.items():
++                mid = normalize_message_id(mid)
++                row = c.execute("SELECT m.data, b.value IS NOT NULL AS has_body FROM Message m "
++                                "LEFT JOIN MessageBody b ON b.id = m.id WHERE m.headerMessageId = ?",
++                                (mid,)).fetchone()
++                if row is None:
++                    out.append(f"no Message with Message-ID {mid}")
++                    continue
++                data = json.loads(row["data"])
++                for key, value in want.items():
++                    if key == "_body":
++                        if bool(row["has_body"]) != bool(value):
++                            out.append(f"{mid}: body {'stored' if row['has_body'] else 'not stored'}, "
++                                       f"expected {'stored' if value else 'not stored'}")
++                    elif value is None and key in data:
++                        out.append(f"{mid}: data.{key} = {data[key]!r}, expected absent")
++                    elif value is not None and data.get(key) != value:
++                        out.append(f"{mid}: data.{key} = {data.get(key)!r}, expected {value!r}")
++        return out
++
+     def expect_files(self, arg: dict) -> list:
+         """{mailbox: {uid: bool}}: whether every attachment file of that message is on disk, in
+         the files/<id[0:2]>/<id[2:4]>/<id>/ directory MailUtils::pathForFile writes and the
+diff --git a/test/scenarios/list-headers-at-header-sync.yaml b/test/scenarios/list-headers-at-header-sync.yaml
+new file mode 100644
+index 0000000..baf28ab
+--- /dev/null
++++ b/test/scenarios/list-headers-at-header-sync.yaml
+@@ -0,0 +1,101 @@
++name: list-headers-at-header-sync
++description: >
++  List-Unsubscribe, List-Unsubscribe-Post, List-Id and Precedence are fetched with the envelope
++  at header sync (BODY.PEEK[HEADER.FIELDS (References List-Unsubscribe ...)]) and stored on the
++  Message as hListUnsub / hListUnsubPost / hListId / hPrec, unfolded and trimmed, only when
++  present and never in extraHeaders. A message outside the body window gets them without a body
++  fetch; mail that arrives after the initial sync (the CONDSTORE/QRESYNC delta or the new-UID
++  range) gets them too; a body fetch keeps them.
++source: "Peregrine patches/engine/0005-list-headers.patch (split inbox SPL-2, READ-6)"
++servers:
++  - {fake: dovecot}
++  - {fake: plain}
++  - {fake: gmail}
++  - {dovecot: qresync}
++  - {dovecot: plain}
++mailboxes:
++  INBOX: {messages: 2}
++setup:
++  # Outside the 90-day body window: header sync only.
++  - server.append:
++      mailbox: INBOX
++      messages:
++        count: 1
++        age_days: 200
++        message_id: "<list-old@lists.example.org>"
++        extra_headers:
++          List-Unsubscribe: "<https://lists.example.org/u?id=42>,\r\n\t<mailto:leave-42@lists.example.org>"
++          List-Unsubscribe-Post: "List-Unsubscribe=One-Click"
++          List-Id: "Example Announcements <announce.lists.example.org>"
++          Precedence: "bulk"
++  # Header names in lower case; no List-Unsubscribe-Post.
++  - server.append:
++      mailbox: INBOX
++      messages:
++        count: 1
++        age_days: 200
++        message_id: "<list-lower@lists.example.org>"
++        extra_headers:
++          list-id: "<dev.lists.example.org>"
++          precedence: "list"
++  - server.append:
++      mailbox: INBOX
++      messages: {count: 1, age_days: 200, message_id: "<plain-old@example.org>"}
++  # Inside the body window: the body fetch must not drop or change the fields.
++  - server.append:
++      mailbox: INBOX
++      messages:
++        count: 1
++        message_id: "<list-new@lists.example.org>"
++        extra_headers:
++          List-Unsubscribe: "<mailto:leave-7@lists.example.org>"
++          List-Id: "<news.lists.example.org>"
++steps:
++  - wait: quiescent
++  - server.append:
++      mailbox: INBOX
++      messages:
++        count: 1
++        age_days: 200
++        message_id: "<list-late@lists.example.org>"
++        extra_headers:
++          List-Unsubscribe: "<https://lists.example.org/u?id=99>"
++          List-Id: "<late.lists.example.org>"
++  - sync: pass
++  - wait: quiescent
++expect:
++  message_data:
++    "list-old@lists.example.org":
++      hListUnsub: "<https://lists.example.org/u?id=42>, <mailto:leave-42@lists.example.org>"
++      hListUnsubPost: "List-Unsubscribe=One-Click"
++      hListId: "Example Announcements <announce.lists.example.org>"
++      hPrec: "bulk"
++      extraHeaders: {}
++      _body: false
++    "list-lower@lists.example.org":
++      hListId: "<dev.lists.example.org>"
++      hPrec: "list"
++      hListUnsub: null
++      hListUnsubPost: null
++      extraHeaders: {}
++      _body: false
++    "plain-old@example.org":
++      hListUnsub: null
++      hListUnsubPost: null
++      hListId: null
++      hPrec: null
++      extraHeaders: {}
++      _body: false
++    "list-new@lists.example.org":
++      hListUnsub: "<mailto:leave-7@lists.example.org>"
++      hListId: "<news.lists.example.org>"
++      hListUnsubPost: null
++      hPrec: null
++      _body: true
++    "list-late@lists.example.org":
++      hListUnsub: "<https://lists.example.org/u?id=99>"
++      hListId: "<late.lists.example.org>"
++      # no _body: whether new mail is body-fetched at once depends on the server's path
++  db_matches_server: {}
++  log_absent: ["UNIQUE constraint", "\\[critical\\]"]
++  running: true

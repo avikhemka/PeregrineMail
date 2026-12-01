@@ -212,6 +212,17 @@ pub fn is_in_sent(conn: &Connection, account_id: &str, header_message_id: &str) 
         .query_row(params![header_message_id, account_id], |r| r.get(0))?)
 }
 
+/// `(messageId, threadId)` of the sent (non-draft) copy with this Message-ID (SNZ-5).
+pub fn sent_copy(conn: &Connection, account_id: &str, header_message_id: &str) -> Result<Option<(String, String)>> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT id, threadId FROM Message WHERE headerMessageId = ?1 AND accountId = ?2 AND draft = 0
+               AND id NOT LIKE 'deleted-%' AND IFNULL(threadId, '') != '' ORDER BY date DESC LIMIT 1",
+        )?
+        .query_row(params![header_message_id, account_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?)
+}
+
 /// Local draft rows still carrying this Message-ID (left over after a recovered send).
 pub fn leftover_drafts(conn: &Connection, account_id: &str, header_message_id: &str) -> Result<Vec<String>> {
     let mut s = conn.prepare_cached(

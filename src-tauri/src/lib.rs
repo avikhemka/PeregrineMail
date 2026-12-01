@@ -11,8 +11,10 @@ mod keychain;
 mod oauth;
 mod paths;
 mod search;
+mod snooze;
 mod splits;
 mod state;
+mod tray;
 mod types;
 mod wake;
 
@@ -39,6 +41,8 @@ pub fn run() {
             // App DB (outbox, drafts, identities): opened before any engine spawns so its
             // startup recovery (sending → confirm-pending) runs first.
             let appdb = Arc::new(appdb::AppDb::open_default()?);
+            // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
+            app.manage(Arc::new(search::SearchService::new(Some(appdb.clone()))));
             app.manage(ai::AiService::new_default(appdb.clone()));
             // Split inbox (M4): serves View::Split pages through the db snapshot cache.
             let split_engine = Arc::new(splits::SplitEngine::new(
@@ -49,7 +53,7 @@ pub fn run() {
             db.set_split_source(split_engine.clone());
             app.manage(split_engine);
             let compose = compose::Compose::new(
-                appdb,
+                appdb.clone(),
                 db.clone(),
                 accounts.clone(),
                 engine.clone(),
@@ -57,17 +61,47 @@ pub fn run() {
                 paths::engine_config_dir().join("files"),
             );
             compose.listen(app.handle());
+            // Workflow (M4: snooze, follow-up): runs as the compose scheduler's post-pass hook,
+            // so one timer serves sends, snoozes and follow-ups (m1-design "Workflow (M4)").
+            let workflow = snooze::Workflow::new(
+                appdb.clone(),
+                db.clone(),
+                accounts.clone(),
+                engine.clone(),
+                Arc::new(snooze::TauriWorkflowEvents(app.handle().clone())),
+            );
+            db.set_pin_source(workflow.clone());
+            {
+                let c = compose.clone();
+                workflow.set_kick(Arc::new(move || c.kick()));
+                let w = workflow.clone();
+                compose.set_tick_hook(Arc::new(move |now| w.tick(now)));
+            }
+            workflow.listen(app.handle());
+            workflow.startup(appdb::now_unix());
             compose.start();
+            // Menu-bar helper (SND-4) + Dock badge; closing the window only hides it.
+            if let Err(e) = tray::init(app.handle(), appdb.clone(), db.clone()) {
+                log::warn!("tray: not available: {e}");
+            }
+            app.manage(workflow);
+            let kick = compose.clone();
             app.manage(compose);
             app.manage(AppState { accounts, engine: engine.clone(), db });
             if !paths::engines_disabled() {
                 engine.start_all();
                 // System wake / network change → wake-workers (debounced).
+                // Also re-arms the scheduler: overdue sends / snoozes / follow-ups run on
+                // wake (SND-5, SNZ-3); its timer is monotonic and does not count sleep.
                 let e = engine.clone();
-                wake::start(move || e.wake_all());
+                wake::start(move || {
+                    e.wake_all();
+                    kick.kick();
+                });
             }
             Ok(())
         })
+        .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
             accounts::commands::accounts_list,
             accounts::commands::account_remove,
@@ -81,6 +115,10 @@ pub fn run() {
             db::commands::mailboxes_list,
             db::commands::threads_page,
             db::commands::thread_get,
+            search::commands::search_threads,
+            search::commands::search_recent,
+            search::commands::search_recent_add,
+            search::commands::search_recent_clear,
             splits::commands::splits_list,
             splits::commands::split_create,
             splits::commands::split_update,
@@ -99,6 +137,17 @@ pub fn run() {
             compose::commands::send_undo,
             compose::commands::outbox_list,
             compose::commands::outbox_retry,
+            compose::commands::outbox_send_now,
+            compose::commands::outbox_reschedule,
+            snooze::commands::snooze_set,
+            snooze::commands::snooze_cancel,
+            snooze::commands::snoozes_list,
+            snooze::commands::snooze_edit,
+            snooze::commands::snooze_returned_list,
+            snooze::commands::snooze_returned_clear,
+            snooze::commands::follow_up_set,
+            snooze::commands::follow_up_cancel,
+            snooze::commands::follow_ups_list,
             compose::commands::contacts_search,
             ai::commands::ai_key_set,
             ai::commands::ai_status,
@@ -113,11 +162,17 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|handle, event| {
-        if let RunEvent::Exit = event {
+    app.run(|handle, event| match event {
+        RunEvent::Exit => {
             if let Some(state) = handle.try_state::<AppState>() {
                 state.engine.shutdown();
             }
         }
+        // Cmd+Q / app menu Quit / tray Quit: a real quit, so window closes are not hidden.
+        RunEvent::ExitRequested { .. } => tray::set_quitting(),
+        // Dock icon clicked while the window is hidden (SND-4 helper keeps the app alive).
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(handle),
+        _ => {}
     });
 }

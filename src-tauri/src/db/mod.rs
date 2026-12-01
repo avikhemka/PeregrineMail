@@ -38,6 +38,25 @@ pub struct Db {
     snapshots: Mutex<HashMap<ViewKey, Arc<queries::Snapshot>>>,
     /// Serves `View::Split` snapshots (the `splits` module). Unset: split views are empty.
     split_source: Mutex<Option<Arc<dyn SplitSource>>>,
+    /// Inbox pins (threads returned by snooze / follow-up, the `snooze` module). Unset: none.
+    pin_source: Mutex<Option<Arc<dyn PinSource>>>,
+    /// Bumped when the pins change; folded into `data_version` so every version-keyed cache
+    /// (order snapshots, split membership) rebuilds.
+    pin_gen: std::sync::atomic::AtomicI64,
+}
+
+/// A thread lifted in the inbox order: it sorts at `max(its own time, sort_ts)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InboxPin {
+    pub sort_ts: i64,
+    /// Also list it in the unified inbox when it is not in any inbox category (a follow-up
+    /// on a Microsoft 365 thread that only has the sent copy: nothing to move server-side).
+    pub inject: bool,
+}
+
+/// Source of inbox pins (SNZ-3 "returns to the top", SNZ-5 resurfacing).
+pub trait PinSource: Send + Sync {
+    fn inbox_pins(&self) -> HashMap<String, InboxPin>;
 }
 
 /// Something that can produce the ordered snapshot of one inbox split at a data_version.
@@ -55,11 +74,28 @@ impl Db {
             watcher: Mutex::new(None),
             snapshots: Mutex::new(HashMap::new()),
             split_source: Mutex::new(None),
+            pin_source: Mutex::new(None),
+            pin_gen: std::sync::atomic::AtomicI64::new(0),
         }
     }
 
     pub fn set_split_source(&self, src: Arc<dyn SplitSource>) {
         *self.split_source.lock() = Some(src);
+    }
+
+    pub fn set_pin_source(&self, src: Arc<dyn PinSource>) {
+        *self.pin_source.lock() = Some(src);
+        self.pins_changed();
+    }
+
+    /// The pins changed: invalidate version-keyed caches (see `pin_gen`).
+    pub fn pins_changed(&self) {
+        self.pin_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn inbox_pins(&self) -> Option<HashMap<String, InboxPin>> {
+        let src = self.pin_source.lock().clone()?;
+        Some(src.inbox_pins()).filter(|p| !p.is_empty())
     }
 
     #[allow(dead_code)]
@@ -119,8 +155,8 @@ impl Db {
             *w = self.open()?;
         }
         let Some(conn) = w.as_ref() else { return Ok(None) };
-        match conn.query_row("PRAGMA data_version", [], |r| r.get(0)) {
-            Ok(v) => Ok(Some(v)),
+        match conn.query_row::<i64, _, _>("PRAGMA data_version", [], |r| r.get(0)) {
+            Ok(v) => Ok(Some(v + (self.pin_gen.load(std::sync::atomic::Ordering::SeqCst) << 40))),
             Err(e) => {
                 *w = None; // file replaced (account reset / rebuild): reopen next time
                 Err(e.into())

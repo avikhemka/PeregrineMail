@@ -1,0 +1,208 @@
+/* ⌘K palette (NAV-3). A raised sheet; the only ochre is the active row (where ↵ goes). */
+
+.pal {
+  width: min(620px, 100%);
+  display: flex;
+  flex-direction: column;
+  max-height: min(560px, 74vh);
+  border-radius: var(--r-4);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
+  overflow: hidden;
+  animation: pg-rise var(--dur-3) var(--ease-out);
+}
+
+.pal-field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 54px;
+  padding: 0 var(--s-4) 0 var(--s-5);
+  border-bottom: 1px solid var(--rule);
+}
+
+.pal-prompt {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  line-height: 1;
+  color: var(--ink-4);
+  transform: translateY(-1px);
+}
+
+.pal-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-lg);
+  outline: none;
+}
+
+.pal-input::placeholder {
+  color: var(--ink-4);
+}
+
+.pal-esc {
+  opacity: 0.7;
+}
+
+.pal-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s-1) var(--s-2) var(--s-2);
+}
+
+.pal-section {
+  padding: var(--s-3) var(--s-3) var(--s-1);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--ink-4);
+}
+
+.pal-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s-2);
+  height: 36px;
+  padding: 0 var(--s-3) 0 var(--s-2);
+  border-radius: var(--r-2);
+  color: var(--ink-2);
+}
+
+.pal-row.is-active {
+  background: var(--accent-wash);
+  color: var(--ink);
+}
+
+.pal-row.is-active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.pal-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-3);
+}
+
+.pal-dotmark {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ink-4);
+}
+
+.pal-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+.pal-title {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--text-md);
+}
+
+.pal-title mark {
+  background: none;
+  color: var(--ink);
+  font-weight: var(--weight-bold);
+}
+
+.pal-row--search .pal-title,
+.pal-row--recent .pal-title {
+  font-family: var(--font-display);
+}
+
+.pal-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-width: 0;
+}
+
+.pal-detail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.pal-tag {
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--ink-4);
+  white-space: nowrap;
+}
+
+.pal-keys {
+  display: inline-flex;
+  gap: 3px;
+  min-width: 38px;
+  justify-content: flex-end;
+}
+
+.pal-row.is-active .pal-keys kbd {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.pal-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  padding: var(--s-2) var(--s-5);
+  border-top: 1px solid var(--rule);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.pal-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pal-foot-count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 560px) {
+  .pal-tag,
+  .pal-detail {
+    display: none;
+  }
+}

@@ -228,6 +228,26 @@ export class PageCache<R> {
     this.notify();
   }
 
+  /**
+   * Switch to `fetcher` and show `first` as page 0 in the same step: no empty frame between
+   * the old and the new rows (search as you type). Older in-flight responses are dropped.
+   */
+  replace(fetcher: PageFetcher<R>, first: PageResult<R>): void {
+    this.fetcher = fetcher;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+    this.refreshDirty = false;
+    this.epoch++;
+    this.floor = this.epoch;
+    this.pages.clear();
+    this.inflight.clear();
+    this.protectedPages.clear();
+    this.pages.set(0, { rows: first.rows, epoch: this.epoch, asOf: first.asOf ?? 0 });
+    this.total = first.total;
+    this.error = null;
+    this.notify();
+  }
+
   private evict() {
     if (this.pages.size <= this.maxPages) return;
     for (const p of [...this.pages.keys()]) {

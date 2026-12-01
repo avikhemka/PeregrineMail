@@ -12,7 +12,7 @@ export interface ActionContext {
 }
 
 export function viewKey(view: View): string {
-  return view.kind === "role" ? `role:${view.role}` : `mb:${view.id}`;
+  return view.kind === "role" ? `role:${view.role}` : view.kind === "split" ? `split:${view.id}` : `mb:${view.id}`;
 }
 
 export function createActionContext(
@@ -35,6 +35,8 @@ export function createActionContext(
     byId: (id) => byId.get(id),
     resolveView(view) {
       if (view.kind === "role") return { key: viewKey(view), role: view.role, mailboxId: null, unified: true };
+      // A split is a slice of the unified inbox: actions behave as they do in the inbox.
+      if (view.kind === "split") return { key: viewKey(view), role: "inbox", mailboxId: null, unified: true };
       return { key: viewKey(view), role: byId.get(view.id)?.role ?? null, mailboxId: view.id, unified: false };
     },
   };

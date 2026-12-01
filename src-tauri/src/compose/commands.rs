@@ -98,6 +98,22 @@ pub async fn outbox_retry(c: State<'_, Arc<Compose>>, outbox_id: String) -> CmdR
     blocking(&c, move |c| c.outbox_retry(&outbox_id)).await
 }
 
+/// SND-3 / SND-5: send a held or scheduled (or late-held) send now.
+#[tauri::command]
+pub async fn outbox_send_now(c: State<'_, Arc<Compose>>, outbox_id: String) -> CmdResult<OutboxItemView> {
+    blocking(&c, move |c| c.outbox_send_now(&outbox_id)).await
+}
+
+/// SND-3 / SND-5: move a held or scheduled (or late-held) send to `sendAt`.
+#[tauri::command]
+pub async fn outbox_reschedule(
+    c: State<'_, Arc<Compose>>,
+    outbox_id: String,
+    send_at: i64,
+) -> CmdResult<OutboxItemView> {
+    blocking(&c, move |c| c.outbox_reschedule(&outbox_id, send_at)).await
+}
+
 #[tauri::command]
 pub async fn contacts_search(
     c: State<'_, Arc<Compose>>,

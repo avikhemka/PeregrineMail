@@ -33,6 +33,9 @@ import type {
   ThreadRow,
   View,
 } from "./api";
+import { installAiMock } from "../features/ai/mockAi";
+import { installSearchMock } from "../features/search/mockSearch";
+import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 
 // ── knobs ──────────────────────────────────────────────────────────────
 
@@ -379,10 +382,15 @@ function recount() {
 }
 
 function viewKey(v: View): string {
-  return v.kind === "role" ? `role:${v.role}` : `mailbox:${v.id}`;
+  return v.kind === "role" ? `role:${v.role}` : `${v.kind}:${v.id}`;
 }
 
+/** M4 hooks (set by the workflow mock at the end of this file): split membership, snoozed set. */
+let mockSplitOf: (t: MockThread) => string = () => "other";
+let mockSnoozed: (t: MockThread) => boolean = () => false;
+
 function matches(t: MockThread, v: View): boolean {
+  if (v.kind === "split") return t.role === "inbox" && !mockSnoozed(t) && mockSplitOf(t) === v.id;
   if (v.kind === "mailbox") {
     const [acc, key] = v.id.split(":");
     if (t.row.accountId !== acc) return false;
@@ -402,7 +410,7 @@ function matches(t: MockThread, v: View): boolean {
     case "all": return t.role !== "trash" && t.role !== "spam";
     case "trash": return t.role === "trash";
     case "spam": return t.role === "spam";
-    case "snoozed": return false;
+    case "snoozed": return mockSnoozed(t);
   }
 }
 
@@ -1208,14 +1216,23 @@ if (typeof window !== "undefined") {
     if (!d.to.length && !d.cc.length && !d.bcc.length) throw { code: "invalid", message: "Add at least one recipient" };
     const bad = [...d.to, ...d.cc, ...d.bcc].find((p) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email));
     if (bad) throw { code: "invalid", message: `“${bad.email}” isn’t a valid address` };
-    const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number };
+    const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number; followUpDays?: number };
     const win = Math.min(30, Math.max(0, Number(opts.undoWindowSec ?? 10)));
     const id = `out-${++seq}`;
-    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: "held", sendAt: null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId };
-    const releaseAt = nowSec() + win;
+    // M4 (SND-2): sendAt → "scheduled" until then.
+    const later = opts.sendAt != null && opts.sendAt > nowSec();
+    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: later ? "scheduled" : "held", sendAt: later ? Number(opts.sendAt) : null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId };
+    const releaseAt = later ? Number(opts.sendAt) : nowSec() + win;
     d.outboxId = id;
     outbox.set(id, o);
-    setTimeout(() => setOut(o, "held"), 0);
+    setTimeout(() => setOut(o, o.state), 0);
+    arm(o, d, (releaseAt - nowSec()) * 1000);
+    return { outboxId: id, releaseAt, archiveThreadId: opts.archiveThread && d.threadId ? d.threadId : null };
+  });
+
+  /** Release `o` after `ms`: queued → sending → sent (or failed). */
+  const arm = (o: Out, d: Draft, ms: number) => {
+    clearTimeout(o.timer);
     o.timer = setTimeout(() => {
       setOut(o, "queued");
       setTimeout(() => setOut(o, "sending"), 120);
@@ -1244,9 +1261,58 @@ if (typeof window !== "undefined") {
           emitChanged({ accountId: d.accountId, classes: ["Thread", "Message"], threadIds: th ? [th.row.id] : [], messageIds: [] });
         }, 300);
       }, 600 + Math.random() * 500);
-    }, win * 1000);
-    return { outboxId: id, releaseAt, archiveThreadId: opts.archiveThread && d.threadId ? d.threadId : null };
+    }, Math.max(0, ms));
+  };
+
+  // M4 (SND-3/5): send now / reschedule, and a simulated late send (?latesend=1 or
+  // __peregrineMock.lateSend()): a scheduled send "found" 3 h overdue, held, outbox:late.
+  registerMockCommand("outbox_send_now", async ({ outboxId }) => {
+    await latency(2, 6);
+    const o = outbox.get(String(outboxId));
+    const d = o && drafts.get(o.draftId);
+    if (!o || !d) throw { code: "not-found", message: "That send no longer exists" };
+    if (o.state !== "scheduled" && o.state !== "held") throw { code: "conflict", message: "Already on its way" };
+    (o as Out & { needsConfirmation?: boolean }).needsConfirmation = false;
+    o.sendAt = null;
+    arm(o, d, 0);
+    return { ...o, timer: undefined };
   });
+  registerMockCommand("outbox_reschedule", async ({ outboxId, sendAt }) => {
+    await latency(2, 6);
+    const o = outbox.get(String(outboxId));
+    const d = o && drafts.get(o.draftId);
+    if (!o || !d) throw { code: "not-found", message: "That send no longer exists" };
+    if (o.state !== "scheduled" && o.state !== "held") throw { code: "conflict", message: "Already on its way" };
+    const at = Number(sendAt);
+    if (!(at > nowSec())) throw { code: "invalid", message: "Pick a time in the future" };
+    (o as Out & { needsConfirmation?: boolean; lateSendAt?: number | null }).needsConfirmation = false;
+    (o as Out & { lateSendAt?: number | null }).lateSendAt = null;
+    o.sendAt = at;
+    setOut(o, "scheduled");
+    arm(o, d, (at - nowSec()) * 1000);
+    return { ...o, timer: undefined };
+  });
+  const lateSend = () => {
+    const acc = accounts[0];
+    if (!acc) return null;
+    const ident = defaultIdent();
+    const draftId = `draft-late-${++seq}`;
+    const d: Draft = {
+      draftId, accountId: acc.id, headerMessageId: `<${draftId}@mock>`, kind: "new", from: ident,
+      to: [{ name: "Priya Natarajan", email: "priya.n@larkhill.co" }], cc: [], bcc: [],
+      subject: "Board pack — final numbers", bodyHtml: "<p>Hi Priya, attached are the final numbers for Thursday.</p>",
+      attachments: [], replyToMessageId: null, threadId: null, fromReason: { kind: "defaultIdentity" }, fromWarning: null,
+      fromPinned: false, saveError: null, outboxId: null, updatedAt: nowSec(), threadEmail: null, threadReason: null,
+    };
+    drafts.set(draftId, d);
+    const due = nowSec() - 3 * 3600;
+    const o = { id: `out-${++seq}`, draftId, accountId: acc.id, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: "scheduled", sendAt: null, createdAt: due - 86400, updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: null, needsConfirmation: true, lateSendAt: due } as Out;
+    d.outboxId = o.id;
+    outbox.set(o.id, o);
+    emitMock("outbox:late", { outboxId: o.id, accountId: acc.id, sendAt: due, lateBySec: 3 * 3600 });
+    return o.id;
+  };
+  if (params.get("latesend") === "1") setTimeout(lateSend, 1500);
 
   registerMockCommand("send_undo", async ({ outboxId }) => {
     await latency(2, 8);
@@ -1303,5 +1369,48 @@ if (typeof window !== "undefined") {
   });
 
   const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
-  if (mock) mock.failNextSend = () => (failNext = true);
+  if (mock) {
+    mock.failNextSend = () => (failNext = true);
+    mock.lateSend = lateSend;
+  }
 }
+
+// ── M5: AI mock (src/features/ai/mockAi.ts; knobs ?ai=configured|key, ?aierror=<code>, ?aifail=0) ──
+installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, params });
+
+// ── M3: search (src/features/search/mockSearch.ts): search_threads honours the SRC-2 operators ──
+installSearchMock({ register: registerMockCommand, threads: () => threads, mailboxes: () => mailboxes, accounts: () => accounts, matches, latency });
+
+// ── M4: snooze, follow-up, split inbox (src/features/snooze/mockWorkflow.ts; ?snoozefast=1, ?splits=0) ──
+{
+  const wf = installWorkflowMock({
+    register: registerMockCommand,
+    emit: emitMock,
+    emitChanged,
+    threads: () => threads,
+    byId: (id) => byId.get(id),
+    moveToTop: (t) => {
+      threads = [t as MockThread, ...threads.filter((x) => x !== t)];
+    },
+    invalidate,
+    accounts: () => accounts,
+    mailboxes: () => mailboxes,
+    setSplitOf: (f) => {
+      mockSplitOf = f;
+    },
+    setSnoozed: (f) => {
+      mockSnoozed = f;
+    },
+    latency,
+    params,
+  });
+  const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
+  if (mock) mock.wakeSnoozes = wf.wakeSnoozes;
+}
+
+// ── M4 backend extras (src-tauri/src/snooze): read-side commands the workflow mock doesn't cover ──
+// snooze_returned_list (badges after a reload), follow_ups_list / follow_up_cancel. Kept minimal:
+// the mock keeps no follow-up rows and no persisted returned list.
+registerMockCommand("snooze_returned_list", async () => []);
+registerMockCommand("follow_ups_list", async () => []);
+registerMockCommand("follow_up_cancel", async () => null);

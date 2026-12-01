@@ -983,3 +983,309 @@ to before `accounts_list` and early events are buffered; MailFrame intercepts `a
 middle-click. Long-lived objects (PageCache, TriageController, the composer's draft promise and
 autosave) are `useState` initialisers, not memos, so Fast Refresh doesn't rebuild them.
 
+
+## Splits (`src-tauri/src/splits/`, PRD §5.6 SPL-1..5, M4)
+
+Ordered inbox tabs. Splits live in appdb `splits` (position order, `rules_json`); "Other"
+(id `other`) is implicit and always last. A thread lands in the **first** split it matches
+(SPL-3); Other takes the rest. Pages come from `threads_page({kind:"split", id})` — the
+same snapshot/hydrate path as every other view.
+
+**Rule model** (`rules.rs`, serde, externally tagged):
+`{"all":[…]}` `{"any":[…]}` `{"not":{…}}` (combinators; empty all = true, empty any = false),
+`{"account":[ids]}`, `{"from":[addr|domain]}` (some sender other than the user),
+`{"to":[addr|domain]}` (some To/Cc recipient other than the user), `{"addressedToMe":bool}`
+(someone else sent a non-draft message with a user address in **To**, not only Cc/Bcc),
+`{"mailbox":[folder/label ids]}`, `{"hasAttachment":bool}`, `{"mailingList":bool}`,
+`{"internal":"sender"|"any"}` (sender — or sender/recipient — domain in the configured
+internal domains). Addresses are `a@b.com`; domains `b.com` or `@b.com` and match subdomains.
+Case-insensitive. The user's own addresses (account emails + appdb identities) never count as
+senders/recipients, so replying from `msinp.com` does not make an external thread "Team".
+
+**Defaults (SPL-5)**, created once when the list is empty (`settings["splits.defaultsSeeded"]`
+then stays true, so deleting them all sticks): Important = `all[addressedToMe, not mailingList]`,
+Team = `internal: sender`, News = `mailingList`, Other. Internal domains:
+`settings["internalDomains"]` (JSON array), default `["msinp.com", "msi.com.np"]` (PRD §14).
+Important comes first, so a colleague writing to the user directly is Important; Team gets
+internal mail where the user is only Cc'd / on a group address.
+
+**"Mailing list".** The engine does not keep raw headers. Upstream initial sync fetches ENVELOPE +
+References only (patch 0005 adds the list headers, below), so `Message.data.extraHeaders` is normally `{}`. Our pinned engine
+(`MailProcessor.cpp`, body processing) stores `hListUnsub` / `hListUnsubPost` (and
+`hImportance`) on `Message.data` **when the body is fetched** — i.e. only inside the
+body-sync window (patch 0002) or after the user opens the message. List-Id and Precedence were
+never stored before 0005. So `mailingList` = any non-draft message with `hListUnsub` (or an
+`extraHeaders` `List-Unsubscribe` / `List-Id`, if ever present) **or** the bulk-sender
+heuristic: a sender display name "X via Y"; a role local part (`noreply`/`no-reply`/
+`donotreply`, `newsletter(s)`, `news`, `digest`, `updates`, `notifications`, `alerts`,
+`mailer(-daemon)`, `bounce(s)`, `marketing`, `promo(tions)`, `announce(ments)`, `list(s)`,
+`info`, `hello`, …); a per-message reply token (`+` followed by ≥ 8 chars with a digit, as
+the engine's `isAutomatedSender`); or a bulk subdomain as the first of ≥ 3 labels (`news.`,
+`email.`, `em.`, `e.`, `mailer.`, `lists.`, `campaign.`, `marketing.`, `notifications.`, …).
+The 100k fixture has no `hListUnsub` (generator predates it), so it exercises the heuristic.
+
+*Engine patch 0005 (`patches/engine/0005-list-headers.patch`, engine-build §4) provides the
+fields at header sync.* Every message synced with it carries, only when the header is
+present, `Message.data.hListUnsub` (List-Unsubscribe), `hListUnsubPost`
+(List-Unsubscribe-Post), `hListId` (List-Id) and `hPrec` (Precedence: `bulk` / `list` /
+`junk`), unfolded and trimmed, without a body fetch; they are **not** in `extraHeaders`. The
+splits rule can therefore treat `hListUnsub` or `hListId` (or `hPrec` in `bulk`/`list`) as
+"mailing list" for every message; `features.rs` currently reads `$.hListUnsub` and the
+`extraHeaders` keys, so it should add `$.hListId` / `$.hPrec` to its `json_extract`. The
+heuristic then only matters for rows synced before 0005 whose body was never fetched.
+`hListUnsubPost` = `List-Unsubscribe=One-Click` marks RFC 8058 one-click unsubscribe (READ-6).
+
+**Evaluation.** `features.rs` keeps one compact feature row per inbox thread (account,
+unread, has-attachment, list flags, direct-to-me, interned sender / recipient address ids,
+category ids) plus `rowid` and `Thread.version`. Per `data_version`: take the unified inbox
+order snapshot from `db` (cached there), check every known thread's version with one
+rowid-sorted `Thread WHERE rowid IN rarray(?)` read (rowid and id both verified), and re-read
+only new/changed threads (`Message.data` via one multi-path `json_extract`, plus
+`ThreadCategory`). The engine saves the thread on every message save (`Message::afterSave`),
+so flags, labels, new messages and a body fetch that adds `hListUnsub` all bump the version.
+Rules are compiled to bitsets over the interned ids (domain/subdomain matching done once per
+compile), so evaluating 31k threads × 4 splits is ~1.5 ms. Membership (one `Snapshot` subset
+per split + unread counts) is cached per (data_version, config); a rule edit at the same
+version only re-evaluates. `Db` delegates `View::Split` to the engine through the
+`db::SplitSource` hook (`Db::set_split_source`), so split snapshots never enter the per-view
+LRU. Split unread = threads with `Thread.unread > 0` (what the row shows bold); the sidebar
+inbox count uses `ThreadCounts` (inbox-category unread), which can differ slightly.
+
+The feature cache is persisted to `<support>/splits-features.json` after a full build or a
+refresh that re-read ≥ 500 threads, and loaded on the first computation (ignored if the
+user's addresses changed); every loaded row is still version-checked, so a stale file only
+costs re-reads.
+
+`split_preview(rules)` evaluates one rule on its own (ignoring earlier splits) over the inbox:
+`{count, sample: ThreadRow[20]}`.
+
+**Measured** (100k fixture, 31,130 inbox threads, release, M-series):
+
+| | |
+|---|---|
+| recompute after an engine commit (inbox snapshot rebuild ~10 ms + version check of every thread + evaluate) | **~30 ms** median |
+| rule edit (same data_version: evaluate only) | ~1.2 ms |
+| evaluate pass alone (31k threads, 3 rules + Other) | ~1.3–1.8 ms |
+| `threads_page(split)` 50 rows, offsets 0…end | 0.5–2 ms (inbox: 1.7–4 ms) |
+| `splits_list` (cached membership) / `split_preview` | 0.02 ms / ~1 ms |
+| first build, no persisted cache, warm OS page cache | ~440 ms (reads 64k messages / 74 MB of `Message.data`) |
+| first build, cold disk | ~1.5–2.5 s (random reads of those rows) |
+| later launches (persisted cache, 2.7 MB file) | ~32 ms (load + version check, 0 re-reads) |
+
+Defaults on the fixture: Important 19,229, News 11,901, Team 0 (no `msinp.com` mail),
+Other 0 (every fixture thread is To: the user and either from a person or a bulk sender).
+
+AppDb: lib.rs opens one `Arc<AppDb>` at startup and the split engine shares it. Inbox pins
+(snooze returns, `db` pin hook) apply to splits too: membership walks the pinned inbox order.
+
+## Workflow (M4): snooze, follow-up, late sends, menu-bar helper
+
+`src-tauri/src/snooze/` (PRD SNZ-1..6, SND-2..5), `src-tauri/src/tray/` (SND-4, NAV-7), plus
+small additions to compose (`followUpDays`, SND-5, send now / reschedule) and db (inbox pins).
+
+### Commands (types in `types.rs` "Workflow (M4)"; UI wrappers in `src/features/snooze/api.ts`)
+
+| Command | Args | Returns |
+|---|---|---|
+| `snooze_set` | `items: [{accountId, threadId}], until` | `SnoozeView[]`. All targets resolved first; unknown thread → `not-found`; account without a `snoozed` category → `unavailable`; `until <= now` → `invalid`. Re-snoozing a snoozed thread only changes `until`. |
+| `snooze_cancel` | `threadIds` | – (moves back to the inbox now, no "returned" badge) |
+| `snoozes_list` | – | `SnoozeView[] {id, accountId, threadId, until, createdAt, subject, participants, lastMessageAt}`, soonest first |
+| `snooze_edit` | `id, until` | `SnoozeView` |
+| `snooze_returned_list` | – | `ReturnedView[] {accountId, threadId, returnedAt, reason: "snooze"\|"reply"\|"followUp"}` (badges after reload) |
+| `snooze_returned_clear` | `threadIds` | – (drop badge + inbox lift; call when the user opens/archives/dones a returned thread) |
+| `follow_up_set` | `accountId, threadId, days (1..365)` | `FollowUpView {id, accountId, threadId, due, createdAt, subject}` |
+| `follow_up_cancel` / `follow_ups_list` | `threadIds` / – | – / `FollowUpView[]` |
+| `outbox_send_now` | `outboxId` | `OutboxItem` (held/scheduled/late-held → queued) |
+| `outbox_reschedule` | `outboxId, sendAt` | `OutboxItem` (held/scheduled/late-held; a past time sends now) |
+| `draft_send` | `options.followUpDays?` (new) | as before |
+
+Events: `snooze:returned {threadIds, items: ReturnedView[]}`; `snooze:changed {}` (any snooze /
+follow-up list change, refresh lists); `outbox:late {outboxId, accountId, sendAt, lateBySec}`.
+`OutboxItem` gained `needsConfirmation` and `lateSendAt`.
+
+### Snooze (SNZ-1..4, 6)
+
+- Server move (engine-protocol §6), chosen by the kind of the account's role-`snoozed`
+  category: Label (Gmail) → `ChangeLabelsTask` +Snoozed −INBOX; return = +INBOX −Snoozed.
+  Folder (Microsoft 365) → `ChangeFolderTask` to Snoozed with `sourceFolderIds` = the thread's
+  folders other than Sent/Drafts/Trash/Spam/Snoozed/All (empty = every copy outside Sent and
+  Drafts); return = `ChangeFolderTask` to Inbox from `[snoozed]`. The two categories are stored
+  per snooze (setting `workflow.snoozeCats`), so a return never needs the mail DB.
+- The original folders/labels are recorded in `snoozes`, but the thread always returns to the
+  Inbox (SNZ-3).
+- Tasks are written only while the account's engine is ready; otherwise they wait in
+  `workflow.pendingTasks` (per-account order kept) and are written on the next scheduler pass
+  or when the account reaches `syncing`/`idle`. A due snooze is marked woken at once even if its
+  move must wait, so the shared timer never spins on it.
+- Due (SNZ-3): returned on the scheduler pass at/after `until`, including on launch and on
+  wake for anything overdue. Early (SNZ-4): a Message delta on a snoozed thread that is not a
+  draft, not a deletion stub, dated ≥ the snooze's creation, from an address that is none of
+  the user's (account emails + identities) returns it with reason `reply`. Replies that arrived
+  while the app was closed are found at launch (`Workflow::startup`).
+- **Unread is not changed on return** (decision): the badge marks it; no extra server write.
+- A thread moved out of Snoozed on another device is not detected; at `until` it is moved to
+  the Inbox anyway (harmless).
+
+### "Returned" and inbox order
+
+The engine's `lastMessageReceivedTimestamp` does not change when a thread is moved back, so the
+inbox order snapshot applies pins (`db::PinSource`, implemented by `Workflow`): each returned
+thread sorts at `max(own time, returnedAt)` in the unified inbox and in an account's inbox
+mailbox (splits inherit it, since they are built from the inbox snapshot). Its row's
+`lastMessageAt` then shows the return time. Pin changes bump a generation folded into
+`Db::data_version`, so every version-keyed cache (snapshots, split membership) rebuilds. The
+list (setting `workflow.returned`) is kept until `snooze_returned_clear` or 14 days.
+
+### Follow-up (SNZ-5)
+
+- At send: `draft_send({followUpDays})` stores a pending entry (setting
+  `compose.pendingFollowUps`, keyed by Message-ID). When the send is confirmed in Sent, compose
+  creates the follow-up on the thread of the sent copy, due `confirmation + days`, baseline =
+  the sent message. Undo/cancel drops it. A send that ends `failed`/`unknown` starts none.
+- `follow_up_set` on an existing thread: baseline = the user's latest message in it.
+- Cancels itself (`replied`) on a message from someone else dated after the baseline (live via
+  `mail:changed`, at launch, and re-checked at the due time).
+- Fires at the due time: Gmail → `ChangeLabelsTask` +INBOX (if not in it); Microsoft 365 →
+  `ChangeFolderTask` to Inbox from its non-Inbox/Sent/Drafts/Trash/Spam folders (e.g. Archive).
+  A thread with nothing to move (only the Sent copy on Microsoft 365) is lifted locally:
+  injected into the unified inbox through the pin (`inject`), until cleared. Then
+  `snooze:returned` with reason `followUp`.
+
+### One scheduler (SND-2/3, SNZ-3)
+
+No second loop: compose's runner already sleeps until `min(AppDb::next_due_at, debounced
+saves, 30 s)`, and `next_due_at` covers scheduled sends, snoozes and follow-ups. `Workflow::tick`
+runs as compose's post-pass hook (`Compose::set_tick_hook`); snooze/follow-up changes re-arm it
+with `Compose::kick`, and so does system wake (`wake.rs` callback now also kicks; the tokio timer
+is monotonic and does not count sleep). Launch: compose's first pass runs at once.
+
+### Late sends (SND-5)
+
+On release, a `scheduled` send more than `sendLateThresholdMinutes` (setting, default 60, min 1)
+past its `sendAt` is held instead: it stays `scheduled` with `send_at = NULL` (excluded from
+`due_items`/`next_due_at`; original time in setting `compose.lateHeld`), `outbox:update` +
+`outbox:late` are emitted once, and `outbox_list` shows `needsConfirmation: true, lateSendAt`.
+The user answers with `outbox_send_now`, `outbox_reschedule` or `send_undo` (cancel, reopen the
+draft). Undo-window holds (`held`) are never held as late (a held send whose window passed while
+the app was closed still goes, as before).
+
+### Menu-bar helper and Dock badge (SND-4, NAV-7)
+
+- Tray icon (tauri `tray-icon` feature, app icon): "Open Peregrine", "N scheduled sends (k
+  waiting for you)" (refreshed on `outbox:update`; also opens the app), "Quit Peregrine" (⌘Q).
+- Closing the main window hides it; sync and the scheduler keep running. Dock click
+  (`RunEvent::Reopen`) shows it again. Quit from the tray, the app menu or ⌘Q sets the quitting
+  flag (`RunEvent::ExitRequested`) and exits; `RunEvent::Exit` shuts the engines down.
+- Dock badge = Σ `ThreadCounts.unread` over inbox-role categories, refreshed at most every
+  500 ms on `mail:changed`.
+- Not done: login item / launch at login, and App Nap opt-out while hidden (timers may be
+  coalesced by macOS while the app is in the background; wake and mail events still kick).
+
+### Tests
+
+`cargo test --lib snooze` (fixture `tests/fixtures/db/small.db` + fake engine validating each
+packet like the stdin writer and the `tasks_queue` allowlist): task shapes per provider,
+return at due / overdue, cancel, early return on reply (own/draft/old messages ignored),
+replies found at launch, tasks waiting for the engine without timer spin, follow-up fire /
+cancel / resolve-at-due, Microsoft 365 archive move vs local lift, one scheduler through
+compose's pass with `next_due_at` ordering, late-send threshold and its resolution; `tray`
+label test.
+
+## M4 UI: snooze, send later, split inbox (`src/features/{snooze,scheduled,splits}/`)
+
+**Time picker** (`snooze/WhenPicker.tsx`, shared by H and ⌘⇧L): presets from `when.presets(now)`
+(1–5 pick instantly while the field is empty, ↑↓ + Enter), free text parsed live by `parseWhen`
+with the resolved time shown under the field; Enter applies the typed time when there is text
+(a miss shakes, nothing happens), else the highlighted preset. Modal for snooze/reschedule,
+inline (anchored above the footer) in the composer.
+
+**Snooze (SNZ-1/3/6).** H → picker → `snooze_set(items, until)`. Optimistic removal is a local
+hide set (`snooze/store.ts`) that `ProjectedRows` filters out of every view but Snoozed; an
+entry stays until the thread returns, the snooze is cancelled/undone, or `snooze_set` fails
+(rows come back + danger toast), so a requery during the server move never flashes the row.
+Cursor moves past snoozed rows like triage (NAV-2). Z undoes the newest of {snooze, held send,
+triage action} (`snooze_cancel` + requery). Snoozed view (G H, role `snoozed`): `snoozes_list`
+grouped Today/Tomorrow/This week/Later, J/K, Enter opens, H re-snoozes (`snooze_edit`),
+⌫ unsnoozes. `snooze:returned` (and `snooze_returned_list` at start) → "Returned" pill on the
+row until the thread is opened or acted on (`snooze_returned_clear`).
+
+**Follow-up (SNZ-5)**: composer footer select "Remind me if no reply…" (Tab-reachable; ⌥⌘R
+cycles off/1/2/3/5/7/14 days) → `draft_send({followUpDays})`.
+
+**Send later (SND-2/3/5).** ⌘⇧L or "Later" in the composer → `draft_send({sendAt})`; toast
+"Scheduled for …" with Z/Undo (`send_undo` reopens it). Scheduled view (G O; a Shell panel,
+not a `View`; sidebar entry after Snoozed): `outbox_list` in sections Needs you (late-held,
+failed, unknown) / Scheduled (soonest first) / Sending / Sent (last day). Enter = edit
+(`send_undo` → composer), H = `outbox_reschedule`, ⌘↵ = `outbox_send_now` (retry for failed),
+⌫ = cancel (`send_undo`, stays in Drafts). `outbox:late` → modal "This was due … Send now (↵) /
+Keep scheduled (Esc) / Edit (E)", queued one at a time.
+
+**Splits (SPL-1..4, NAV-6).** `View` now includes `{kind:"split", id}`; overlay actions treat a
+split as the unified inbox. With at least one split besides Other, "Inbox" resolves to the
+first split (`effectiveView`); tabs above the list show unread counts, Tab / ⇧Tab move (only in
+the inbox list, no modal, no open thread). Per-split inbox zero names the next split with mail.
+Split editor (tab strip "Edit splits", palette `splits.edit` / `splits.new`): ordered list
+(drag, or ⌥↑/⌥↓), name, rule builder (all/any of flat, optionally negated conditions:
+sent to me directly, from, sent to, from my organisation, mailing list, has attachments, in
+label/folder, in account), live `split_preview` count + sample (140 ms debounce), ⌘↵ save,
+inline delete confirm, Esc twice to discard edits. Rules nesting deeper than the builder are
+shown read-only as JSON, never rewritten. `useSplits` (list cached module-wide, refetched per
+frame on `mail:changed`) is also what the palette reads.
+
+**Keys** (`M4_COMMANDS`): H `snooze.open`, ⌫ `snooze.cancel` / `scheduled.cancel`, G H / G O,
+⌘↵ `scheduled.sendNow`, ⌘⇧L `composer.sendLater`, ⌥⌘R `composer.followUp`, Tab / ⇧Tab
+`split.next` / `split.prev`, `splits.edit`, `splits.new` (palette only).
+
+**Mock** (`snooze/mockWorkflow.ts`, installed from `mock.ts`): snoozes (server move = role
+change; `?snoozefast=1` returns after 8 s; `__peregrineMock.wakeSnoozes()`), returned list,
+follow-ups, splits with defaults and rule evaluation over the generated mail (internal domains
+`larkhill.co`, `halyard.io`; `?splits=0` starts without splits), `split_preview`; compose mock
+honours `sendAt`, `outbox_send_now`, `outbox_reschedule`; `?latesend=1` or
+`__peregrineMock.lateSend()` simulates an SND-5 late send.
+
+Measured (production build + mock, Browser pane, keydown → React commit + layout): Tab split
+switch 3.3 ms p50 / 4.0 max (new split's rows on screen 4–5 ms); H picker open 1.6 ms p50
+(17 ms first open, cold); J 1.7 ms p50 for comparison. Dev mode with the pane hidden is
+30–65 ms for any view switch (G S, G T included), i.e. React dev + throttled scheduling.
+
+## M3: search + palette (`src-tauri/src/search/{eval,service,commands}.rs`, `src/features/{search,palette}/`)
+
+**Commands.** `search_threads(query, offset, limit) → ThreadPage` (rows hydrated by
+`db::queries::hydrate`, identical to `threads_page`; newest first; empty query → empty page but
+warms the base). A call whose query text differs from the previous one supersedes it: the older
+evaluation stops and rejects with code `superseded`. `search_recent() → string[]`,
+`search_recent_add(query) → string[]`, `search_recent_clear()` (app DB setting `search.recent`,
+newest first, ≤ 20). State: `Arc<SearchService>` managed in `lib.rs`.
+
+**Why not the single SQL statement.** On the 100k fixture `compile.rs`'s SQL takes ~300 ms for a
+broad term (every FTS hit is looked up in `Thread` by text PK, then sorted). `eval.rs` instead:
+a *base* (one sequential scan of `Thread`: id, date, flags; sorted newest first; rebuilt per
+`data_version`), FTS subtrees condensed exactly as in `compile.rs` but run as
+`SELECT rowid … MATCH ?` (rowid only: reading the UNINDEXED `content_id` costs a content lookup
+per hit), mapped through an FTS-rowid → thread map that is rebuilt only when
+`ThreadSearch_content`'s (max id, count) changes; operator terms are bitsets from the base or one
+`ThreadCategory` query. Result positions are cached per (query, data_version), so paging and the
+live refresh are slice + hydrate. Tests compare it with the SQL reference on every fixture query
+plus 3,000 fuzzed queries.
+
+`cargo test --release --lib search::eval_tests::timing_100k -- --ignored --nocapture` (100k,
+200-row first page incl. hydrate, M-series under parallel-build load): every keystroke of 13
+typed queries p50 7.5 ms / p95 30 ms / max 89 ms (`a` = 91k hits: 38 ms); base rebuild after an
+engine commit 36 ms (so a keystroke right after a commit ≈ 45-75 ms); first search after launch
+(FTS map + base) ~110-140 ms, paid when the bar opens (warm-up call), not on a keystroke.
+
+**UI.** `/` (`search.open`) swaps the main-bar title for `SearchBar`; `SearchSession` (25 ms
+debounce, latest wins) installs results with `PageCache.replace(fetcher, firstPage)` (atomic, no
+empty frame) on the shell's one cache, so ThreadList, J/K/Enter, selection, triage and the overlay
+work unchanged; projections/actions use `SEARCH_VIEW` = role `all` (Mark done keeps a result,
+Trash/Spam remove it; M365 moves use every source folder). Esc: completions → thread → leave
+search (base view fetcher back, saved cursor restored). Completions: operators, `from:/to:`
+people (`contacts_search`), `in:` roles + folders/labels, `before:/after:` dates; operator terms
+tinted via a mirror under a transparent input (colour only, so glyph metrics match). Recent
+searches are recorded on Enter and on opening a result. Mock: `src/features/search/mockSearch.ts`.
+
+**Palette (⌘K).** Every registered command (shortcut shown), splits, folders/labels per account,
+people (↵ composes to them; `ComposeInit.to`), recent searches, and "Search mail for …" (first
+when the text looks like a query). Ranking (`fuzzy.ts`): exact > prefix > word start > initials
+> substring > scattered, × kind weight, + recency boost (localStorage `pg.palette.usage`, 3-day
+half-life). Production build, 12k mock: open p50 3 ms, first open after load 17 ms.

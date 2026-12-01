@@ -350,6 +350,10 @@ pub struct SendOptions {
     /// "Send and mark done" (CMP-8): return the thread id so the UI archives it.
     #[serde(default)]
     pub archive_thread: bool,
+    /// SNZ-5: "remind me if no reply in N days" (1..=365). The follow-up starts when the
+    /// message is confirmed in Sent, on the thread the sent message landed in.
+    #[serde(default)]
+    pub follow_up_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -379,6 +383,13 @@ pub struct OutboxItemView {
     /// The engine or app exited while this send was in flight.
     pub interrupted: bool,
     pub attempts: i64,
+    /// SND-5: a scheduled send found more than the late threshold overdue (the Mac was off).
+    /// It waits for the user (`outbox_send_now` / `outbox_reschedule` / `send_undo`);
+    /// `sendAt` is null while held, `lateSendAt` keeps the original time.
+    #[serde(default)]
+    pub needs_confirmation: bool,
+    #[serde(default)]
+    pub late_send_at: Option<i64>,
 }
 
 /// Payload of the `outbox:update` event. `state` is an outbox state, or `cancelled` after
@@ -583,4 +594,74 @@ pub struct AiErrorEvent {
     pub request_id: String,
     pub code: String,
     pub message: String,
+}
+
+// ---- Workflow (M4): snooze, follow-up, late sends (src-tauri/src/snooze) -------------------
+
+/// One thread to snooze (thread ids are per account).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeTarget {
+    pub account_id: String,
+    pub thread_id: String,
+}
+
+/// A row of the Snoozed view (SNZ-6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeView {
+    /// Snooze id (for `snooze_edit`).
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    /// Unix seconds when it returns.
+    pub until: i64,
+    pub created_at: i64,
+    pub subject: String,
+    pub participants: Vec<Participant>,
+    /// Last message time of the thread (0 when the thread is not in the mail DB).
+    pub last_message_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowUpView {
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    pub due: i64,
+    pub created_at: i64,
+    pub subject: String,
+}
+
+/// A thread that came back to the inbox (snooze due, reply on a snoozed thread, or a
+/// follow-up with no reply). The UI shows a "returned" badge until it calls
+/// `snooze_returned_clear`; the inbox sorts it as if a message arrived at `returnedAt`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReturnedView {
+    pub account_id: String,
+    pub thread_id: String,
+    pub returned_at: i64,
+    /// "snooze" (due) | "reply" (SNZ-4) | "followUp" (SNZ-5)
+    pub reason: String,
+}
+
+/// `snooze:returned`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeReturnedEvent {
+    pub thread_ids: Vec<String>,
+    pub items: Vec<ReturnedView>,
+}
+
+/// `outbox:late` (SND-5): a scheduled send was held because it was found too late.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxLateEvent {
+    pub outbox_id: String,
+    pub account_id: String,
+    /// The original scheduled time.
+    pub send_at: i64,
+    pub late_by_sec: i64,
 }

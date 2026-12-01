@@ -37,7 +37,7 @@ pub const SETTING_INTERNAL_DOMAINS: &str = "internalDomains";
 /// appdb setting: true once the SPL-5 defaults were created (deleting them all sticks).
 pub const SETTING_DEFAULTS_SEEDED: &str = "splits.defaultsSeeded";
 const PREVIEW_SAMPLE: usize = 20;
-/// Persist the feature cache when a refresh re-read at least this many threads.
+/// Persist the feature cache after a full build or a refresh that re-read this many threads.
 const PERSIST_AFTER_REREAD: usize = 500;
 
 #[derive(Debug, Clone, Serialize)]
@@ -209,7 +209,9 @@ impl SplitEngine {
                     *store = loaded;
                 }
                 let Some(order) = db.with_conn(|c| store.refresh(c, &inbox, &config.me))? else { return Ok(None) };
-                if store.last_reread.0 >= PERSIST_AFTER_REREAD
+                let (reread, total) = store.last_reread;
+                if reread > 0
+                    && (reread >= PERSIST_AFTER_REREAD || reread == total)
                     && let Some(p) = &self.cache_path
                     && let Err(e) = store.save(p)
                 {
