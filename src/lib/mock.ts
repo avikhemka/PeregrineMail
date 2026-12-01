@@ -968,6 +968,9 @@ if (typeof window !== "undefined") {
     const i = input as ImapAccountInput;
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(i.email ?? "")) throw { code: "invalid", field: "email", message: "That doesn't look like an email address." };
     if (!i.password) throw { code: "invalid", field: "password", message: "Enter the password." };
+    // One account per mailbox, as the backend (AccountStore::prepare_password_record).
+    const signedIn = accounts.find((a) => a.provider !== "imap" && a.email.toLowerCase() === i.email.toLowerCase());
+    if (signedIn) throw { code: "invalid", field: "email", message: `${signedIn.email} is already added with a sign-in` };
     await sleep(1200);
     const fail = testFail(i.server, i.password);
     if (fail) throw fail;

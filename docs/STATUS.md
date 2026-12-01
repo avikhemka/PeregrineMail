@@ -72,7 +72,12 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   browser mock only). Untrusted (self-signed) certificates are refused; there is no "trust
   this certificate" step (the engine supports `*_certificate_sha256` pinning; not wired).
   Changing the servers of an added account means removing and adding it again (the id is
-  derived from the servers and user names). One password serves IMAP and SMTP. The engine's
+  derived from the servers and user names); adding the same address again with other servers,
+  or an address that is already signed in, is refused. The reverse (an OAuth sign-in for an
+  address already added with a password) is not refused. A password of a few characters is
+  scrubbed wherever it occurs, which makes that account's debug log and task error texts hard
+  to read (parsing and exit classification use the raw output and are unaffected). One
+  password serves IMAP and SMTP. The engine's
   own log file (`mailsync-<id>.log`) is written by the engine; mailcore marks login commands
   private and the engine drops them, but Peregrine cannot scrub that file.
 - Real Gmail/M365 behaviour unverified: OAuth, Graph send, draft upload on real Gmail,

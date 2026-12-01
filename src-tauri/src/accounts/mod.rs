@@ -238,6 +238,17 @@ impl AccountStore {
         {
             anyhow::bail!("{} is already added with a sign-in", r.email);
         }
+        // One account per mailbox: the same address under another id (an OAuth sign-in, or
+        // other servers / user names) would sync the mailbox twice and double every thread.
+        if let Some(r) = records.iter().find(|r| r.id != id && r.email.eq_ignore_ascii_case(&email)) {
+            if r.provider == Provider::Imap {
+                anyhow::bail!(
+                    "{} is already added with other servers or user names. Remove that account first to change them.",
+                    r.email
+                );
+            }
+            anyhow::bail!("{} is already added with a sign-in", r.email);
+        }
         let color = records
             .iter()
             .find(|r| r.id == id)
@@ -266,8 +277,17 @@ impl AccountStore {
         if password.is_empty() {
             anyhow::bail!("password is empty");
         }
-        keychain::set_in(&self.service, &keychain::password_key(&rec.id), password)?;
-        self.upsert(rec.clone())?;
+        let key = keychain::password_key(&rec.id);
+        let known = self.get(&rec.id).is_some();
+        keychain::set_in(&self.service, &key, password)?;
+        if let Err(e) = self.upsert(rec.clone()) {
+            // A new account that could not be saved leaves no password behind. (An existing
+            // one keeps the password just checked with its server.)
+            if !known {
+                let _ = keychain::delete_in(&self.service, &key);
+            }
+            return Err(e);
+        }
         Ok(rec)
     }
 
@@ -557,8 +577,32 @@ mod tests {
         assert!(store.set_password(&rec.id, "").is_err());
         assert!(store.set_password("nope", "x").is_err());
         assert!(store.add_password_account(rec.clone(), "").is_err());
+        // The same address with other servers is refused (one account per mailbox).
+        let mut other = new.clone();
+        other.email = "OWNER@example.org".into();
+        other.server.imap_host = "imap2.example.org".into();
+        let e = store.prepare_password_record(&other).unwrap_err().to_string();
+        assert!(e.contains("already added"), "{e}");
         // Removal deletes the Keychain item.
         store.remove(&rec.id).unwrap();
+        assert_eq!(store.password(&rec.id).unwrap(), None);
+        assert!(store.list().is_empty());
+    }
+
+    /// ACC-9: a new account whose record cannot be written leaves no Keychain item.
+    #[test]
+    fn password_is_not_left_behind_when_the_record_cannot_be_saved() {
+        let service = format!("com.peregrine.test.{}", uuid::Uuid::new_v4());
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("gone");
+        fs::create_dir(&sub).unwrap();
+        let store = AccountStore::load_from(sub.join("accounts.json")).unwrap().with_keychain_service(&service);
+        let new = imap_new("left-behind-PASSWORD");
+        let rec = store.prepare_password_record(&new).unwrap();
+        // accounts.json cannot be written: its directory is now a file.
+        fs::remove_dir_all(&sub).unwrap();
+        fs::write(&sub, b"x").unwrap();
+        assert!(store.add_password_account(rec.clone(), &new.password).is_err());
         assert_eq!(store.password(&rec.id).unwrap(), None);
         assert!(store.list().is_empty());
     }
@@ -576,6 +620,13 @@ mod tests {
         rec.server = None;
         store.upsert(rec).unwrap();
         assert!(store.prepare_password_record(&imap_new("pw")).is_err());
+        // Nor is a mailbox that is already signed in added a second time with a password.
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::load_from(dir.path().join("accounts.json")).unwrap();
+        let g = store.prepare_record(new_acct(Provider::Google, "Owner@Example.org")).unwrap();
+        store.upsert(g).unwrap();
+        let e = store.prepare_password_record(&imap_new("pw")).unwrap_err().to_string();
+        assert!(e.contains("already added with a sign-in"), "{e}");
     }
 
     fn id_for_provider_str(p: &str, email: &str) -> String {

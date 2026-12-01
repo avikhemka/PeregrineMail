@@ -572,7 +572,17 @@ A generic mailbox with a password, next to the two OAuth providers. Built 2 Dec 
 - **Scrubbing.** `Scrubber::for_account` (used for sync, reset and test processes) adds each
   password at any length (the 6-character floor of `Scrubber::add` does not apply), its
   JSON-escaped and base64 forms and the base64 `AUTH PLAIN` blob, and two patterns catch
-  `LOGIN <user> <password>` and `AUTH PLAIN <base64>` in any transcript.
+  `LOGIN <user> <password>` (upper-case command only, so prose and the JSON around it are
+  left alone) and `AUTH PLAIN <base64>` in any transcript. Because a password can be any
+  text (`key`, `Error`, one letter), nothing is parsed from scrubbed output: stderr
+  exception lines and the exit classification (`exit::classify_exit`) read the raw text kept
+  in memory, and the resulting `ExitClass` goes through `ExitClass::scrubbed` before it is
+  shown or logged; `--mode test` keeps an engine error code (`Error` + letters) and the
+  service (`imap` | `smtp`) as they are and scrubs only free text.
+- **One account per mailbox.** `prepare_password_record` refuses an address (compared
+  without case) that is already added under another id: with a sign-in, or as a password
+  account with other servers / user names (`invalid`, field `email`). A new account whose
+  record cannot be written has its Keychain item deleted again.
 - **Validation** (`imap_account_add`): the form is trimmed (hosts lower-cased; the password
   is kept exactly) and validated (`accounts::imap::validate`, mirrored by
   `validateImapForm`): email shape, host names (letters, digits, `.-_`, or `[IPv6]`; no

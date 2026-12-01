@@ -9,7 +9,7 @@
 //!   account JSON + `null` on stdin right away (the pipe buffers them, so there's no need to
 //!   wait for the "Waiting for Account JSON" prompt; the prompt lines are skipped as text),
 //!   then keep stdin open as the packet channel. stdout is parsed line by line; stderr is
-//!   scrubbed, logged at debug and its tail kept for exit classification.
+//!   scrubbed, logged at debug; its raw tail is kept in memory for exit classification.
 //! - Exit → `exit::classify_exit`; restart with backoff 1,2,5,10,30,60 s unless stopped,
 //!   needs-auth or a config error. A run of ≥ 5 min resets the backoff.
 //! - Body requests keep a per-account pending set, re-sent every 15 s and after each spawn
@@ -894,7 +894,10 @@ impl Supervisor {
                 let mut loops = 0u32;
                 while let Ok(Some(line)) = lines.next_line().await {
                     let clean = scrubber.read().scrub(&line);
-                    if let Some(exc) = exit::parse_exception_line(&clean) {
+                    // Parsed from the raw line: scrubbing a literal secret (a password can be
+                    // any text, `key` or `Error` included) must not hide the exception. Only
+                    // the scrubbed text is logged.
+                    if let Some(exc) = exit::parse_exception_line(&line) {
                         // Retryable ones (offline, parse/fetch hiccups) are routine.
                         if exc.get("retryable").and_then(|v| v.as_bool()) == Some(true) {
                             log::debug!("engine {id} exception: {}", truncate(&clean, 400));
@@ -924,8 +927,10 @@ impl Supervisor {
                     } else {
                         log::debug!("engine {id} stderr: {}", truncate(&clean, 400));
                     }
+                    // The tail stays raw (memory only) for the same reason; `run_once`
+                    // scrubs what the classification says before it is shown or logged.
                     let mut t = tail.lock();
-                    t.push_back(clean);
+                    t.push_back(line);
                     if t.len() > STDERR_TAIL_LINES {
                         t.pop_front();
                     }
@@ -1064,16 +1069,16 @@ impl Supervisor {
         run.pid.store(0, Ordering::SeqCst);
         let _ = tokio::time::timeout(Duration::from_secs(2), stderr_task).await;
         let stderr_text = tail.lock().iter().cloned().collect::<Vec<_>>().join("\n");
-        let log_text = scrubber
-            .read()
-            .scrub(&process::tail_file(&self.cfg.log_file(&id), 256 * 1024));
+        let log_text = process::tail_file(&self.cfg.log_file(&id), 256 * 1024);
+        // Classified on the raw texts, then scrubbed (see the stderr task).
         let class = classify_exit(
             status.code(),
             status.signal(),
             &stderr_text,
             &log_text,
             run.stopping(),
-        );
+        )
+        .scrubbed(&scrubber.read());
         log::info!(
             "engine {id}: exited ({:?}/{:?}) → {class:?}",
             status.code(),

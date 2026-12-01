@@ -127,6 +127,12 @@ describe("ACC-9 submit (browser mock)", () => {
     await expect(add(toImapInput(filled({ imapHost: "bad.example.org" })))).rejects.toMatchObject({ field: "imapHost" });
     await expect(add(toImapInput(filled({ password: "" })))).rejects.toMatchObject({ code: "invalid", field: "password" });
   });
+
+  it("refuses a mailbox that is already signed in (one account per mailbox)", async () => {
+    const list = await mockBackend.invoke<AccountSummary[]>("accounts_list");
+    const signedIn = list.find((x) => x.provider !== "imap")!;
+    await expect(add(toImapInput(filled({ email: signedIn.email.toUpperCase() })))).rejects.toMatchObject({ code: "invalid", field: "email" });
+  });
 });
 
 describe("ACC-9 password re-auth", () => {

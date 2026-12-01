@@ -37,8 +37,12 @@ pub fn parse_test_output(code: Option<i32>, last_json: Option<&Value>, scrub: &S
         };
     };
     let text = |k: &str| j.get(k).and_then(Value::as_str).map(|s| scrub.scrub(s)).filter(|s| !s.is_empty());
+    // An engine error code (`ErrorAuthentication`, ...) is kept as it is: scrubbing a literal
+    // password out of it (a password can be `Error`) would lose the code. Any other text
+    // (`ex.what()` of an unclassified exception) is scrubbed.
     let error = match j.get("error") {
         Some(Value::Null) | None => None,
+        Some(Value::String(s)) if is_error_code(s) => Some(s.clone()),
         Some(Value::String(s)) => Some(scrub.scrub(s)),
         Some(other) => Some(scrub.scrub(&other.to_string())),
     };
@@ -46,11 +50,22 @@ pub fn parse_test_output(code: Option<i32>, last_json: Option<&Value>, scrub: &S
     TestReport {
         ok,
         error: if ok { None } else { error.or_else(|| Some(format!("exit {code:?}"))) },
-        service: text("error_service"),
+        service: j
+            .get("error_service")
+            .and_then(Value::as_str)
+            .filter(|s| matches!(*s, "imap" | "smtp"))
+            .map(str::to_string),
         advice: text("error_advice"),
         offline: j.get("error_offline").and_then(Value::as_bool).unwrap_or(false),
         skipped: false,
     }
+}
+
+/// `Error` + letters: one of mailcore's `ErrorCode` names, as `--mode test` prints them.
+fn is_error_code(s: &str) -> bool {
+    s.len() <= 64
+        && s.strip_prefix("Error")
+            .is_some_and(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_alphabetic()))
 }
 
 #[cfg(test)]
@@ -97,6 +112,26 @@ mod tests {
         let stdout = json!({"error": "ErrorTLSNotAvailable", "error_service": "imap", "error_advice": "Try STARTTLS on 143 (s3cret-pw)", "log": ""}).to_string();
         let r = parse_test_output(Some(1), last_json_line(&stdout).as_ref(), &scrubber());
         assert_eq!(r.advice.as_deref(), Some("Try STARTTLS on 143 (*********)"));
+    }
+
+    /// A password that is part of the engine's own vocabulary does not hide the result.
+    #[test]
+    fn password_that_looks_like_output_keeps_the_code() {
+        for pw in ["Error", "imap", "Authentication", "e"] {
+            let scrub = Scrubber::for_account(
+                &json!({"settings": {"imap_username": "owner", "imap_password": pw, "smtp_username": "owner", "smtp_password": pw}}),
+                Vec::<String>::new(),
+            );
+            let stdout = json!({"error": "ErrorAuthentication", "error_service": "imap", "log": "", "account": null}).to_string();
+            let r = parse_test_output(Some(1), last_json_line(&stdout).as_ref(), &scrub);
+            assert_eq!(r.error.as_deref(), Some("ErrorAuthentication"), "{pw}");
+            assert_eq!(r.service.as_deref(), Some("imap"), "{pw}");
+        }
+        // Free text is still scrubbed, and an unknown service is dropped.
+        let stdout = json!({"error": "bad thing s3cret-pw", "error_service": "s3cret-pw"}).to_string();
+        let r = parse_test_output(Some(1), last_json_line(&stdout).as_ref(), &scrubber());
+        assert_eq!(r.error.as_deref(), Some("bad thing *********"));
+        assert_eq!(r.service, None);
     }
 
     #[test]

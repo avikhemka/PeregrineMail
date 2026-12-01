@@ -57,9 +57,12 @@ static TOKEN_PATTERNS: LazyLock<Vec<(Regex, bool)>> = LazyLock::new(|| {
         ),
         (Regex::new(r"\bEw[A-Za-z0-9+/]{100,}={0,2}").unwrap(), false),
         // ACC-9 password logins, should a protocol transcript ever carry one: IMAP
-        // `LOGIN <user> <password>` and SMTP/IMAP `AUTH PLAIN <base64>`.
+        // `LOGIN <user> <password>` and SMTP/IMAP `AUTH PLAIN <base64>`. The command is
+        // matched in upper case only (as mailcore sends it), on one line, and an unquoted
+        // password ends at a quote, so prose such as "could not login to server" and the
+        // JSON around it stay intact.
         (
-            Regex::new(r#"(?i)(\bLOGIN\s+(?:"(?:\\.|[^"\\])*"|[^\s"]+)\s+)(?:"(?:\\.|[^"\\])*"|\S+)"#)
+            Regex::new(r#"(\bLOGIN[ \t]+(?:"(?:\\.|[^"\\])*"|[^\s"]+)[ \t]+)(?:"(?:\\.|[^"\\])*"|[^\s"]+)"#)
                 .unwrap(),
             true,
         ),
@@ -205,6 +208,11 @@ mod tests {
         }
         assert!(out.contains("LOGIN owner *********"), "{out}");
         assert!(out.contains("AUTH PLAIN *********"), "{out}");
+        // Prose and the JSON around it are left alone (the pattern is the upper-case command).
+        let line = r#"*** {"what":"could not login to server","key":"ErrorAuthentication"}"#;
+        assert_eq!(Scrubber::default().scrub(line), line);
+        let line = r#"{"log":"1 LOGIN owner hunter2","error":null}"#;
+        assert_eq!(Scrubber::default().scrub(line), r#"{"log":"1 LOGIN owner *********","error":null}"#);
         // OAuth accounts (no passwords) get the same scrubber as before.
         let oauth = Scrubber::for_account(&serde_json::json!({"settings": {"refresh_token": "x"}}), ["my-literal-secret".to_string()]);
         assert_eq!(oauth.scrub("a my-literal-secret b"), "a ********* b");
