@@ -1,0 +1,21 @@
+.DS_Store
+# Upstream sources fetched by scripts/fetch-engine.sh (pinned SHA, not vendored)
+third_party/
+# Build output (engine binary, app bundles)
+build/
+target/
+node_modules/
+dist/
+# Python
+__pycache__/
+*.pyc
+.venv/
+# Local engine runs, logs, databases
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+.env
+.env.*
+src-tauri/target/
+src-tauri/gen/schemas/

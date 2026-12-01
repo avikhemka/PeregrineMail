@@ -1,0 +1,206 @@
+{
+  "name": "dovecot-basic-session",
+  "server": "dovecot 2.3.21 (qresync profile, docker)",
+  "launch": {
+    "argv": [
+      "<abs path>/mailsync",
+      "--mode",
+      "sync",
+      "--verbose"
+    ],
+    "migrate_argv": [
+      "<abs path>/mailsync",
+      "--mode",
+      "migrate"
+    ],
+    "handshake": "account JSON, then identity JSON (null), as the first two stdin lines after 'Waiting for Account JSON:'"
+  },
+  "engine_env": {
+    "CONFIG_DIR_PATH": "<work>/config",
+    "PATH": "/usr/bin:/bin",
+    "WORKER_STATE_EVENTS": "1"
+  },
+  "identity": "null",
+  "migrate_stdout": "Running Setup {\"error\":null}",
+  "initial_sync_seconds": 0.32,
+  "tasks": {
+    "ChangeStarredTask": {
+      "status": "complete",
+      "error": null
+    },
+    "ChangeUnreadTask": {
+      "status": "complete",
+      "error": null
+    },
+    "ChangeFolderTask": {
+      "status": "complete",
+      "error": null
+    }
+  },
+  "task_shape": "message-scoped: messageIds only, threadIds omitted",
+  "bodies_after_sync": [
+    {
+      "subject": "Old message A",
+      "age_days": 403,
+      "has_body": false
+    },
+    {
+      "subject": "Old message B",
+      "age_days": 203,
+      "has_body": false
+    },
+    {
+      "subject": "Message 1",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 2",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 3",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 4",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 5",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 6",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 20",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Invoice attached",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Unread one",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Already archived",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Re: Message 20",
+      "age_days": 2,
+      "has_body": true
+    },
+    {
+      "subject": "Re: Message 20",
+      "age_days": 2,
+      "has_body": true
+    }
+  ],
+  "folder_body_status": {
+    "Archive": {
+      "bodiesPresent": 1,
+      "bodiesWanted": 1
+    },
+    "Drafts": {
+      "bodiesPresent": 0,
+      "bodiesWanted": 0
+    },
+    "INBOX": {
+      "bodiesPresent": 11,
+      "bodiesWanted": 11
+    },
+    "Junk": {
+      "bodiesPresent": 0,
+      "bodiesWanted": 0
+    },
+    "Sent": {
+      "bodiesPresent": 0,
+      "bodiesWanted": 0
+    },
+    "Trash": {
+      "bodiesPresent": 0,
+      "bodiesWanted": 0
+    }
+  },
+  "old_messages_have_body_before_need_bodies": {
+    "Old message A": false,
+    "Old message B": false
+  },
+  "need_bodies": {
+    "precondition_old_messages_without_body": true,
+    "stdin_seq": 45,
+    "message_persist_seq_with_body": [
+      48,
+      48
+    ],
+    "result": "fetched on demand"
+  },
+  "idle_seconds": 60,
+  "still_running_after_idle": true,
+  "idle_rss_kb": {
+    "min": 17008,
+    "max": 18800,
+    "last": 17008,
+    "n": 12
+  },
+  "exit_code_after_sigterm": -15,
+  "log_lines_by_thread": {
+    "main/info": 10,
+    "background/info": 130,
+    "metadata/info": 1,
+    "foreground/info": 90,
+    "metadataExpiration/info": 2,
+    "calContacts/info": 5
+  },
+  "identity_metadata_dav_body_log": [
+    "[main] [info] Identity created at 1796139468 - using ID Schema 1",
+    "[main] [info] ------------- Starting Sync (test@example.test) ---------------",
+    "[main] [info] - Time zone data 2026e (shipped)",
+    "[main] [info] - Identity server: disabled (no metadata sync, DAV host lookup or feature usage)",
+    "[metadata] [info] Metadata sync disabled, not logged in.",
+    "[background] [info] - Body sync window: 90 days (default)",
+    "[main] [info] [task-1796139468386-1] Running ChangeStarredTask performLocal:",
+    "[main] [info] [task-1796139468386-1] -- Succeeded. Changing status to `remote`",
+    "[main] [info] [task-1796139468901-2] Running ChangeUnreadTask performLocal:",
+    "[main] [info] [task-1796139468901-2] -- Succeeded. Changing status to `remote`",
+    "[main] [info] [task-1796139469412-3] Running ChangeFolderTask performLocal:",
+    "[main] [info] [task-1796139469412-3] -- Succeeded. Changing status to `remote`",
+    "[metadataExpiration] [info] Scanning for expired metadata",
+    "[metadataExpiration] [info] -- Will wake for next expiration in 7200sec",
+    "[calContacts] [info] Calendar sync pass 1, with contacts",
+    "[calContacts] [info] Performing full CardDAV address book discovery",
+    "[calContacts] [info] CardDAV discovery skipped: no identity server for the DAV host lookup.",
+    "[calContacts] [info] Performing CalDAV calendar home-set discovery",
+    "[calContacts] [info] CalDAV discovery skipped: no identity server for the DAV host lookup."
+  ],
+  "stderr": "",
+  "counts": {
+    "Message": 14,
+    "Thread": 12,
+    "Folder": 6,
+    "MessageBody": 14,
+    "MessageFolder": 14,
+    "Task": 3,
+    "Contact": 4
+  },
+  "transcript_lines": {
+    "migrate/stdin": 0,
+    "migrate/stdout": 2,
+    "sync/stdin": 6,
+    "sync/stdout": 44
+  }
+}

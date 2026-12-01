@@ -1,0 +1,186 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Tue, 1 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Make the Mailspring identity server optional and never
+ contact it when disabled
+
+Upstream requires IDENTITY_SERVER to be set and, with --identity null, still
+POSTs the account's email domain and IMAP host to $IDENTITY_SERVER/api/resolve-dav-hosts
+for CardDAV/CalDAV discovery (DAVWorker), and install-check GETs $IDENTITY_SERVER/ping.
+Peregrine runs with no Mailspring identity and must not talk to Mailspring's servers.
+
+IDENTITY_SERVER is disabled unless it starts with http:// or https:// (so unset,
+empty, "disabled", "none", "off", a typo or a value with stray whitespace are all
+disabled and can never become a hostname). Disabled means: no metadata sync
+(MetadataWorker exits at once, as it already does for a null identity), no
+metadata syncback or feature-usage requests, DAV discovery is skipped (an
+already-stored address book is kept), install-check reports
+http_check: {"skipped": ...} without a request, and CreateIdentityRequest throws
+as a backstop. Sync mode logs the mode once at startup ("- Identity server: ...").
+Behaviour with an http(s) IDENTITY_SERVER is unchanged.
+---
+ MailSync/DAVWorker.cpp           | 10 ++++++++++
+ MailSync/MetadataWorker.cpp      |  4 ++++
+ MailSync/NetworkRequestUtils.cpp | 14 ++++++++++++++
+ MailSync/NetworkRequestUtils.hpp |  6 ++++++
+ MailSync/TaskProcessor.cpp       |  4 ++--
+ MailSync/main.cpp                | 17 ++++++++++++++---
+ 6 files changed, 50 insertions(+), 5 deletions(-)
+
+diff --git a/MailSync/DAVWorker.cpp b/MailSync/DAVWorker.cpp
+index d4d81c8..74bc267 100644
+--- a/MailSync/DAVWorker.cpp
++++ b/MailSync/DAVWorker.cpp
+@@ -583,6 +583,12 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
+     // we don't have to compile C++ that does DNS lookups. On Win it's a pain and on Linux it generates
+     // a binary that is bound to a specific version of glibc which generates relocation errors when
+     // run on Ubuntu 18.
++    if (IdentityServerDisabled()) {
++        // Peregrine: the DNS SRV lookup is a Mailspring server API; without it there is no
++        // CardDAV host to discover. Keep whatever address book is already stored.
++        logger->info("CardDAV discovery skipped: no identity server for the DAV host lookup.");
++        return existing;
++    }
+     string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
+     string imapHost = account->IMAPHost();
+     json payload = {{"domain", domain}, {"imapHost", imapHost}};
+@@ -660,6 +666,10 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
+  Throws SyncException on transient errors; caller handles.
+ */
+ string DAVWorker::resolveCalendarHomeURL() {
++    if (IdentityServerDisabled()) {
++        logger->info("CalDAV discovery skipped: no identity server for the DAV host lookup.");
++        return "";
++    }
+     string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
+     string imapHost = account->IMAPHost();
+     json payload = {{"domain", domain}, {"imapHost", imapHost}};
+diff --git a/MailSync/MetadataWorker.cpp b/MailSync/MetadataWorker.cpp
+index 6e98665..6b151fd 100644
+--- a/MailSync/MetadataWorker.cpp
++++ b/MailSync/MetadataWorker.cpp
+@@ -48,6 +48,10 @@ void MetadataWorker::run() {
+         logger->info("Metadata sync disabled, not logged in.");
+         return;
+     }
++    if (IdentityServerDisabled()) {
++        logger->info("Metadata sync disabled, no identity server.");
++        return;
++    }
+ 
+     while(true) {
+         try {
+diff --git a/MailSync/NetworkRequestUtils.cpp b/MailSync/NetworkRequestUtils.cpp
+index d8ae275..c8af249 100644
+--- a/MailSync/NetworkRequestUtils.cpp
++++ b/MailSync/NetworkRequestUtils.cpp
+@@ -677,7 +677,21 @@ int ParseRetryAfter(const string& retryAfter) {
+ 
+ // Shorthand methods for Identity Server
+ 
++bool IdentityServerDisabled() {
++    // Anything that is not an http(s) URL - unset, "", "disabled", "none", "off", a typo,
++    // a value with leading whitespace - is disabled, so no sentinel can turn into a hostname.
++    string server = MailUtils::getEnvUTF8("IDENTITY_SERVER");
++    string scheme = server.substr(0, 8);
++    transform(scheme.begin(), scheme.end(), scheme.begin(), ::tolower);
++    return !(scheme.rfind("http://", 0) == 0 || scheme.rfind("https://", 0) == 0);
++}
++
+ CURL * CreateIdentityRequest(string path, string method, const char * payloadChars) {
++    if (IdentityServerDisabled()) {
++        // Peregrine: every caller checks IdentityServerDisabled() first; this backstop keeps a
++        // missed call site from sending anything (non-retryable, so no retry loop either).
++        throw SyncException("identity-server-disabled", path, false);
++    }
+     string url { MailUtils::getEnvUTF8("IDENTITY_SERVER") + path };
+ 
+     if (Identity::GetGlobal() == nullptr) {
+diff --git a/MailSync/NetworkRequestUtils.hpp b/MailSync/NetworkRequestUtils.hpp
+index cf4cc9b..f7b5628 100644
+--- a/MailSync/NetworkRequestUtils.hpp
++++ b/MailSync/NetworkRequestUtils.hpp
+@@ -115,6 +115,12 @@ void ValidateRequestResp(CURLcode res, CURL * curl_handle, string resp);
+ 
+ // Shorthand methods for Identity Server
+ 
++// Peregrine: true unless IDENTITY_SERVER starts with http:// or https:// (unset, empty,
++// "disabled" or any other value). Every request to the Mailspring identity server (metadata
++// sync, DAV host lookup, feature usage, install-check's /ping) is then skipped, so the engine
++// never contacts id.getmailspring.com or a stand-in for it.
++bool IdentityServerDisabled();
++
+ CURL * CreateIdentityRequest(string path, string method = "GET", const char * payloadChars = nullptr);
+ const json PerformIdentityRequest(string path, string method = "GET", const json & payload = nullptr);
+ 
+diff --git a/MailSync/TaskProcessor.cpp b/MailSync/TaskProcessor.cpp
+index e0e462f..a58ff36 100644
+--- a/MailSync/TaskProcessor.cpp
++++ b/MailSync/TaskProcessor.cpp
+@@ -2096,7 +2096,7 @@ void TaskProcessor::performLocalSyncbackMetadata(Task * task) {
+ 
+ 
+ void TaskProcessor::performRemoteSyncbackMetadata(Task * task) {
+-    if (Identity::GetGlobal() == nullptr) {
++    if (Identity::GetGlobal() == nullptr || IdentityServerDisabled()) {
+         logger->info("Skipped metadata sync, not logged in.");
+         return;
+     }
+@@ -2970,7 +2970,7 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
+ }
+ 
+ void TaskProcessor::performRemoteSendFeatureUsageEvent(Task * task) {
+-    if (Identity::GetGlobal() == nullptr) {
++    if (Identity::GetGlobal() == nullptr || IdentityServerDisabled()) {
+         logger->info("Skipped metadata sync, not logged in.");
+         return;
+     }
+diff --git a/MailSync/main.cpp b/MailSync/main.cpp
+index 5cc4812..af437d8 100644
+--- a/MailSync/main.cpp
++++ b/MailSync/main.cpp
+@@ -679,7 +679,8 @@ int runInstallCheck() {
+     // Step 1: Check HTTP connectivity to identity server using curl
+     string httpError = "";
+     long httpCode = 0;
+-    try {
++    bool httpSkipped = IdentityServerDisabled(); // Peregrine: no identity server, no /ping
++    if (!httpSkipped) try {
+         string identityServer = MailUtils::getEnvUTF8("IDENTITY_SERVER");
+         string pingUrl = identityServer + "/ping";
+         CURL * curl_handle = CreateJSONRequest(pingUrl, "GET");
+@@ -701,7 +702,9 @@ int runInstallCheck() {
+         httpError = ex.what();
+     }
+ 
+-    if (httpError != "") {
++    if (httpSkipped) {
++        resp["http_check"] = {{"skipped", "IDENTITY_SERVER disabled"}};
++    } else if (httpError != "") {
+         resp["http_check"] = {{"error", httpError}};
+     } else {
+         resp["http_check"] = {{"status_code", httpCode}};
+@@ -1217,7 +1220,10 @@ string exectuablePath = argv[0];
+     string eConfigDirPath = MailUtils::getEnvUTF8("CONFIG_DIR_PATH");
+     string eIdentityServer = MailUtils::getEnvUTF8("IDENTITY_SERVER");
+ 
+-    if ((eConfigDirPath == "") || (eIdentityServer == "")) {
++    // Peregrine: IDENTITY_SERVER is optional; any value that is not an http(s) URL turns off
++    // every identity-server request (see IdentityServerDisabled). The mode is logged at startup.
++    (void)eIdentityServer;
++    if (eConfigDirPath == "") {
+         option::printUsage(std::cout, usage);
+         return 1;
+     }
+@@ -1359,6 +1365,11 @@ string exectuablePath = argv[0];
+     if (mode == "sync") {
+         spdlog::get("logger")->info("------------- Starting Sync ({}) ---------------", account->emailAddress());
+         spdlog::get("logger")->info("- Time zone data {}", zoneDataDescription());
++        if (IdentityServerDisabled()) {
++            spdlog::get("logger")->info("- Identity server: disabled (no metadata sync, DAV host lookup or feature usage)");
++        } else {
++            spdlog::get("logger")->info("- Identity server: {}", eIdentityServer);
++        }
+ 
+         fgThread = nullptr; // started after background iteration
+         bgThread = new std::thread([&]() {

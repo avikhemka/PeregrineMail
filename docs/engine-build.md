@@ -1,0 +1,591 @@
+# Engine build (M0 spike): Mailspring-Sync on Apple Silicon
+
+Status, 1 Dec 2026: **it works.** The engine builds from source for arm64 with stock Xcode
+and no extra dependencies. It syncs a password IMAP account (Dovecot 2.3 in Docker) into
+SQLite from the command line, with no Mailspring app, no Mailspring identity and no reachable
+Mailspring server. Two of the three patches below are optional hardening/product changes.
+The third makes the body-download window configurable.
+
+Revised 1 Dec 2026 after the adversarial M0 review: `fetch-engine.sh` now verifies the
+working tree (§3), `build-engine.sh` smoke-tests in a clean environment (§3), patch 0001
+treats any non-http(s) `IDENTITY_SERVER` as disabled and skips install-check's `/ping`,
+patch 0002 walks an "all"/long window as a bounded per-folder backlog instead of an
+account-wide scan (§4), and the fixtures replay the real stdin handshake (§7).
+
+| | |
+|---|---|
+| Engine | [Foundry376/Mailspring-Sync](https://github.com/Foundry376/Mailspring-Sync), C++17, GPLv3 |
+| Pinned SHA | `beea1dba87d8a8cf82e1d34e06e4f19a75df0b50` (12 Nov 2026) |
+| Patches | `patches/engine/0001..0003` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `331f57b9c5b3`) |
+| Output | `build/engine/mailsync` (arm64, ad-hoc signed) + `build/engine/icu-tzdata/` + `BUILD-INFO.txt` |
+| Binary size | 10,263,024 bytes (9.8 MiB), arm64 only. Links only system libraries and frameworks |
+| Idle RSS | ~11–15 MB once synced and idle; ~19–22 MB peak during a sync pass (14-message account) |
+| Clean build time | ~55 s wall on this machine (M-series, Xcode 27.2). An incremental no-op build takes ~7 s |
+
+## 1. Why this commit
+
+The Mailspring app repo (`third_party/Mailspring`, `app/package.json` version **2.0.0**,
+HEAD `aefbe60`, 30 Nov 2026) records the engine as a git submodule `mailsync` at
+`beea1dba87d8`. Its `scripts/postinstall.js` downloads the prebuilt engine for exactly that
+hash from `https://mailspring-builds.s3.amazonaws.com/mailsync/<hash8>/osx/mailsync.tar.gz`.
+So `beea1db` is the engine the Mailspring 2.0 client ships, Microsoft Graph sending
+included. That makes it the "Mailspring 2.0 line" pin the PRD asks for.
+
+Upstream `master` (`e735c44`, 26 Nov, the tree in `third_party/Mailspring-Sync` that the docs
+agent reads) is 15 commits ahead. Those commits are bug fixes: a non-UTF-8 server response
+abort, DAV discovery, insert throttling, folder delete and a libetpan `--disable-db` build
+fix. None of them changes the stdin/stdout protocol. This is a good first bump candidate
+after M0, and the patches need no rebase: all three `git apply --check` cleanly against
+`e735c44` (offsets only), apply in sequence there with `git am` (via `ENGINE_SHA=e735c44bc1e9…
+ENGINE_REPO=third_party/Mailspring-Sync ENGINE_DIR=build/compat-e735c44-am
+scripts/fetch-engine.sh`, a throwaway clone; `third_party/Mailspring-Sync` is not touched), and
+the result builds with the same xcodebuild command (`** BUILD SUCCEEDED **`,
+`build/compat-e735c44-build.log`). `e735c44` adds no identity-server call sites: the same five
+`CreateIdentityRequest`/`PerformIdentityRequest` callers exist, all guarded by 0001.
+
+We did not need the upstream prebuilt binary, because the source build worked first time.
+
+## 2. Toolchain
+
+- macOS 27.0.1 (arm64), Xcode 27.2 (27B52), macOS SDK 27.2. The project's deployment target
+  is 13.5 and was not changed.
+- No Homebrew libraries are used. Everything else is either vendored in `Vendor/` (mailcore2,
+  libetpan, SQLiteCpp with its own sqlite3, spdlog, nlohmann/json, icalendarlib,
+  StanfordCPPLib, a prebuilt ctemplate `.a`) or comes from the SDK: libxml2, libsasl2,
+  libiconv, libtidy, libz, libcurl, libicucore, libresolv, Security/Foundation/CFNetwork.
+  `otool -L build/engine/mailsync` lists only `/usr/lib` and `/System/Library` entries.
+- At this pin the engine has no git submodules, because all of `Vendor/` is checked in.
+- For the integration harness: Docker (Docker Desktop, arm64) and Python 3.11 with
+  `pytest pyyaml pytest-xdist` in `build/venv`.
+
+## 3. Build steps
+
+```bash
+scripts/fetch-engine.sh    # clone @ pinned SHA into third_party/Mailspring-Sync-build, apply patches
+scripts/build-engine.sh    # runs fetch-engine.sh, then xcodebuild, installs build/engine/mailsync
+```
+
+`fetch-engine.sh`:
+
+- Fetches only the pinned commit (`git fetch --depth 1 origin <sha>`) into
+  `third_party/Mailspring-Sync-build`. The docs agent's `third_party/Mailspring-Sync` is
+  never touched.
+- Runs `git submodule update --init --recursive`, in case a future pin adds submodules.
+- Applies `patches/engine/*.patch` in order with `git am`, one commit per patch, with a fixed
+  committer identity and date, so the patched HEAD is the same on every machine
+  (`331f57b9c5b3` for the current pin and patches). Patches must therefore be
+  `git format-patch` files.
+- Writes a stamp (`.peregrine-engine-stamp`): the SHA, the sha256 of every patch and the
+  resulting `head=`. The stamp is written to a temp file and renamed, only after the last
+  patch applied.
+- A re-run exits at once ("up to date") only if the stamp matches the pin and patches, HEAD
+  is the stamped commit and sits exactly N patch commits above the pin, no `git am` is in
+  progress, and `git status --porcelain --untracked-files=no` is empty apart from the two
+  tracked libetpan files every build rewrites (`Vendor/libetpan/libetpan-config.h.in`,
+  `Vendor/libetpan/build-windows/libetpan_version.h`). An edited file, reverted patches, an
+  extra commit or a reset to the pin all fail the check.
+- Otherwise it deletes the stamp **first**, aborts any half-finished `git am`, hard-resets and
+  cleans the checkout to the pin, and re-applies. An interrupted or failed run therefore
+  leaves no stamp, and the next run repairs it.
+- It only manages a directory it created (marker `.git/peregrine-managed`, or an older stamp).
+  An existing non-empty directory, or a git checkout without our marker/stamp, is refused
+  unless `FORCE=1` (which then discards its untracked and uncommitted files). An empty
+  directory is fine. The `origin` remote is set with `set-url || add`, so a run interrupted
+  between `git init` and the remote setup recovers.
+- `scripts/fetch-engine.sh --check` only verifies (exit 0 up to date, 1 not, with the reason).
+- Overrides: `ENGINE_SHA` (a full 40-hex SHA), `ENGINE_REPO` (a URL or local path),
+  `ENGINE_DIR`, `FORCE=1`.
+
+Failure-case test (`build/fetch-tests.sh`, output `build/fetch-tests.out`; throwaway copies, `ENGINE_REPO` = the local build
+tree, `ENGINE_DIR` containing a space): **30/30 passed**. Cases: fresh clone; no-op re-run;
+build-dirtied libetpan files tolerated; edited file (`--check` fails, run repairs, edit gone);
+`git checkout <pin> -- .` (patches reverted in the worktree); `git reset --hard <pin>`; an
+extra local commit; a run killed with SIGTERM after patch 2 of 3 (exit 143, no stamp left,
+`--check` fails, next run repairs); a `git am` left in progress; a non-empty plain directory
+(refused, untouched); a foreign clone with uncommitted work (refused, work kept; taken over
+with `FORCE=1`, then managed without it); an empty directory; `ENGINE_DIR` naming a file
+(refused); `git init` done but no `origin` (recovers); a pre-marker stamped checkout
+(updated); a short `ENGINE_SHA` (refused). HEAD was identical across every fresh apply.
+
+`build-engine.sh` runs the following command, with `CPPFLAGS`/`CFLAGS`/`CXXFLAGS`/`LDFLAGS`
+removed from the environment:
+
+```bash
+xcodebuild -project third_party/Mailspring-Sync-build/MailSync.xcodeproj -scheme mailsync \
+  -configuration Release -destination 'generic/platform=macOS' -derivedDataPath build/engine-dd \
+  ONLY_ACTIVE_ARCH=NO ARCHS=arm64 CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=
+```
+
+It then:
+
+0. Before the build it runs `fetch-engine.sh` (unless `SKIP_FETCH=1`) and then
+   `fetch-engine.sh --check`; if the tree is not exactly pin + patches, BUILD-INFO says
+   `source: UNVERIFIED …` and a warning is printed. The check runs again after the build.
+1. Copies the product and `Vendor/icu-tzdata/*.res` to `build/engine/` and re-signs the
+   binary (ad-hoc; any other `SIGN_IDENTITY` also gets `--options runtime --timestamp`, which
+   notarization requires). A codesign failure stops the script with a message.
+2. Smoke test, from a copy at `$TMPDIR/…/peregrine-smoke/engine` (the script asserts the path
+   has no "mailspring") under `env -i PATH=/usr/bin:/bin CONFIG_DIR_PATH=<temp>`:
+   `--mode migrate` must exit 0, print `{"error":null}` and create `edgehill.db`. With
+   `IDENTITY_SERVER` absent that proves 0001 (unpatched: usage, exit 1) and the path proves
+   0003 (unpatched Release: exit 2, no output). The binary must also contain the 0001/0002
+   log strings. The temp dir is removed by an `EXIT` trap, also on failure.
+3. Writes `BUILD-INFO.txt` (stamp with `head=`, `source:` verification, Xcode/SDK, deployment
+   target read from the binary's `LC_BUILD_VERSION minos`, `lipo -archs`, size, sha256,
+   signature) and prints it. The engine has no `--version` flag, so `BUILD-INFO.txt` is the
+   version record.
+
+Overrides: `ENGINE_ARCHS="arm64 x86_64"` (universal, as upstream CI builds),
+`ENGINE_CONFIG`, `SIGN_IDENTITY` (a Developer ID for release), `SKIP_FETCH=1` (build the tree
+as it is, e.g. your own clone via `ENGINE_DIR`; BUILD-INFO records whether it verified).
+
+Both scripts were run twice: once from scratch and once as a no-op.
+
+- Fetch: 18 s cold, then `up to date`.
+- Build: 56 s cold, 7 s warm.
+
+### Fixes needed for the build
+
+The upstream instruction `xcodebuild -scheme mailsync -configuration Release` builds with no
+source changes. The following settings are needed to make it work outside Mailspring's CI
+and checkout layout:
+
+1. **Signing.** The project's Release config signs with "Developer ID Application" for
+   Mailspring's team `X9RJ36K9D4`, which fails without their certificate. We pass
+   `CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM=` (ad-hoc), as upstream `build.sh` does for
+   unsigned builds. arm64 binaries must be signed, at least ad-hoc, or macOS kills them on
+   launch.
+2. **Architecture.** `ARCHS=arm64 ONLY_ACTIVE_ARCH=NO` and `-destination
+   'generic/platform=macOS'`. Upstream builds universal (`arm64 x86_64`), which also works
+   and only costs time.
+3. **`../app` post-build phase.** A "copy to app" shell phase copies the product and
+   tzdata to `${PROJECT_DIR}/../app`, which is the Mailspring client checkout layout. The
+   build script creates `third_party/app/` so that phase succeeds (it is gitignored
+   clutter), and takes the binary from DerivedData instead.
+4. **libetpan Berkeley DB probe.** libetpan's `configure` runs outside the SDK sysroot. If
+   it sees a Homebrew `berkeley-db` header through `CPPFLAGS`, the build fails with about
+   20 errors in `mail_cache_db.c`. Upstream fixed this after our pin (`59692ef`,
+   `--disable-db`). We avoid it by clearing the compiler-flag env vars. This machine has no
+   berkeley-db installed, so the problem did not occur here.
+5. **DerivedData location.** `-derivedDataPath build/engine-dd` keeps the 316 MB of
+   intermediates inside the repo's gitignored `build/`. The upstream harness's
+   `find_binary()` does not look there, so pass `MAILSYNC_BIN`.
+
+The build produces about 150 warnings (deprecated `sprintf`/SASL/`SecTrustEvaluate`, and
+`-Wdocumentation` in vendored sqlite) and no errors.
+
+## 4. Patches (`patches/engine/`)
+
+All three are `git format-patch` files against `beea1db` (fixed author/date, zero `From`
+hash), applied in order, one concern each. They are regenerated from commits in a scratch
+clone (`git format-patch --zero-commit --no-signature beea1db..HEAD`), never hand-edited.
+
+| Patch | sha256 |
+|---|---|
+| `0001-optional-identity-server.patch` | `87269a2b6f2d4b1ccba191015c2691edd433131a3afbcd07f048f2b718184255` |
+| `0002-body-sync-window-env.patch` | `5478a70e1d33778c30c2a5836d8a60994e237bf865208c3ff2d171b7b705de2e` |
+| `0003-remove-executable-path-check.patch` | `487a02d86a507fa07ee09b5f10054835b6c3becf63541e64331f84b81e23f684` |
+
+### 0001-optional-identity-server.patch: no Mailspring server traffic
+
+Upstream needs no patch to run without an identity (see §6). However, upstream:
+
+- refuses to start when `IDENTITY_SERVER` is empty (it prints usage and exits 1), and
+- with `--identity null` still POSTs the account's email domain and IMAP host to
+  `$IDENTITY_SERVER/api/resolve-dav-hosts`. This is a Mailspring server-side DNS SRV
+  lookup, used for CardDAV/CalDAV discovery in `DAVWorker::resolveAddressBook` and
+  `resolveCalendarHomeURL`.
+
+The patch makes `IDENTITY_SERVER` optional. It is **disabled unless it starts with `http://`
+or `https://`** (case-insensitive), so unset, empty, `disabled`, `none`, `off`, `Disabled `
+with stray whitespace or a typo can never turn into a hostname
+(`IdentityServerDisabled()`). When disabled, every identity-server request is skipped:
+
+- `MetadataWorker` exits.
+- Metadata syncback and feature-usage tasks become no-ops.
+- DAV discovery logs `CardDAV/CalDAV discovery skipped` and keeps any stored address book.
+- `--mode install-check` reports `"http_check":{"skipped":"IDENTITY_SERVER disabled"}`
+  and makes no `/ping` request (verified with `disabled`, `none` and empty; its IMAP/SMTP
+  checks against Gmail are upstream's and unchanged).
+- `CreateIdentityRequest` throws (non-retryable) as a backstop for any unguarded call site.
+- Sync mode logs the mode once at startup: `- Identity server: disabled (…)` or
+  `- Identity server: <url>`.
+
+With an http(s) `IDENTITY_SERVER`, behaviour is unchanged. Cost: generic IMAP accounts get no
+automatic CardDAV/CalDAV discovery. Upstream's behaviour against an unreachable server is
+the same, so nothing is lost relative to running unpatched. A later milestone can replace the
+lookup with local DNS SRV.
+
+### 0002-body-sync-window-env.patch: configurable body window
+
+The window is hard-coded in `SyncWorker::maxAgeForBodySync` (`SyncWorker.cpp:1565`):
+`return 24 * 60 * 60 * 30 * 3; // three months TODO pref!`. Nothing in config, env or the
+account settings overrides it. The window drives three things:
+
+- `syncMessageBodies`: the background prefetch of the newest 30 missing bodies per pass,
+  newer than the cutoff, plus drafts of any age.
+- `countBodiesNeeded`: the folder sync-progress counters.
+- `cleanMessageCache`: deletes stored bodies (and attachment files) of messages older than
+  the cutoff once they were fetched more than 14 days ago.
+
+Older bodies are therefore only fetched on demand (stdin `need-bodies`, which the client
+sends when a message is opened) and are later purged again.
+
+The patch reads `BODY_SYNC_MAX_AGE_DAYS` once (trimmed, case-insensitive) and logs the
+result once (`- Body sync window: …`):
+
+| Value | Window |
+|---|---|
+| unset or empty | 90 days (upstream default). Every body query runs exactly as upstream's |
+| `N`, 1–73000 | N days |
+| `all` | No age limit: every body is prefetched **except in Spam and Trash**, and none is purged |
+| anything else (`-5`, `0`, `abc`, `99999`) | Logs `Ignoring invalid BODY_SYNC_MAX_AGE_DAYS=…` and uses 90 days |
+
+Spam and Trash: `shouldCacheBodiesInFolder` returns false for those roles whatever the
+window, so their bodies are never prefetched (fetched on demand only). That is left as
+upstream has it.
+
+**Cost of a long window, and the backlog walk.** Upstream's prefetch query
+(`RECENT_BODY_CANDIDATES`: newest 30 missing bodies with a copy in the folder, driven by the
+account-wide `MessageListDateIndex`) is fast only because of its date bound. The first
+version of this patch simply moved the cutoff ~100 years back, so every folder on every
+background pass (and the inbox on every foreground idle cycle) walked the whole account, and
+every 30-message batch of the backlog re-walked the part already fetched. A window longer
+than 90 days is now fetched in two tiers:
+
+1. Upstream's newest-first query, still bounded to the last 90 days (plus drafts of any
+   age, unchanged). This is all the foreground worker runs.
+2. On the background worker only, a resumable per-folder walk of the older backlog through
+   `MessageFolderUIDIndex` (`accountId, folderId, remoteUID`), with marks in the folder's
+   `localStatus.peregrineBodyBacklog = {uidvalidity, low, high, complete}`: placements above
+   `high` (new arrivals, moved-in mail) ascending, then below `low` descending, `NOT EXISTS`
+   a body row (and inside the window for `N` days). A batch reads about as many rows as it
+   queues; a finished folder costs two index seeks.
+   - The marks advance only after the batch was fetched, so an error re-walks it.
+   - `low` stops at `LS_SYNCED_MIN_UID` while the header scan is still walking down, so
+     headers that arrive later are still walked.
+   - The walk restarts on a UIDVALIDITY change, and when the hourly count finds a body
+     missing behind a completed walk (a fetch released after an error or at launch).
+   - Log: `Body backlog in <folder>: N queued, UIDs low-high walked[, complete]`; with
+     `--verbose` (or when it takes ≥ 100 ms) also `Body candidates in <folder>: n recent,
+     m backlog, selected in T ms` every pass.
+
+In that mode `bodiesWanted`/`bodiesPresent` (the client's progress) are counted from the
+folder's placements in one walk, as upstream's `countBodiesDownloaded` already does, instead
+of the account-wide date walk. Wanted excludes messages whose fetch failed for good (an empty
+body row with `fetchedAt` set is never retried), and present is clamped to wanted, also
+between cleanups. With the variable unset these counts are upstream's, so Peregrine's UI
+should still clamp `present/wanted` to [0, 1].
+
+`peregrineBodyBacklog` appears in Folder `localStatus` deltas; clients should ignore it.
+
+Evidence (`build/backlog-proof/`: `backlog_proof.py`, `summary.json`, log, DB copy; `BODY_SYNC_MAX_AGE_DAYS=all`,
+Dovecot, 3,000 INBOX messages aged 0–3,000 days with 20-line bodies, 500 in Archive, 20 in
+Junk):
+
+- All 3,500 non-spam placements had bodies after 9.8 s, including all 3,412 older than 90
+  days; the 20 Junk messages had none (by design). The INBOX walk went
+  `starting a walk down from UID 3001` → `28 queued, UIDs 2972-3000` → … →
+  `1 queued, UIDs 1-3000 walked, complete` (122 batch lines in all, each one step below the
+  previous: no rescans). `bodiesPresent = bodiesWanted` = 3000 (INBOX) and 500 (Archive).
+- Three further background passes after completion (wake-workers, wait for quiescence): 0
+  body FETCH commands, 0 `Body backlog` lines, and all 12 `Body candidates` lines show 0
+  candidates selected in 0–1 ms.
+- The same queries timed with sqlite3 on a copy of that DB (all bodies cached, 3,520
+  messages, mean of 200 runs, `build/backlog-proof/query-timing.txt`):
+
+  | Folder | old 0002 `all` (unbounded date walk) | upstream 90-day bound | backlog walk, finished |
+  |---|---|---|---|
+  | INBOX | 5.86 ms | 0.25 ms | 0.003 ms |
+  | Archive | 4.80 ms | 0.05 ms | 0.004 ms |
+  | Drafts | 4.45 ms | 0.31 ms | 0.008 ms |
+
+  The unbounded walk grows linearly with the account (the review's 180k-message benchmark:
+  ~130 ms per folder per pass, vs ~19 ms bounded). The per-pass cost with `all` is now the
+  bounded 90-day query plus two index seeks per folder. The hourly stats walk the folder's
+  placements once, like upstream's existing `countBodiesDownloaded`. Measure on a real 100k+
+  account in M1 before offering `all` in the UI.
+
+Because each account runs in its own engine process, this setting is per account.
+
+### 0003-remove-executable-path-check.patch: launch from any path
+
+Release builds `return 2` with no output unless `argv[0]` contains "mailspring". This is an
+obfuscated check in `main.cpp`: `USAGE_STRING.substr(59,4)+USAGE_IDENTITY.substr(33,6)`. It
+exists to stop forks from shipping the engine under another name, and the GPLv3 licence
+allows us to modify it. The patch removes it, so `Peregrine.app/Contents/MacOS/mailsync`
+starts.
+
+The no-patch alternative is to launch through a path or symlink containing "mailspring", as
+the upstream harness does.
+
+After 0003 nothing in MailSync checks the name, but the engine still uses `argv[0]` to find
+`icu-tzdata/` (`useShippedZoneFiles` → `executableDirectory(argv[0])`). Spawned by bare name
+through `PATH`, or by a relative path from another cwd, it silently falls back to macOS's
+own zone data (the log says `Time zone data … (platform's own)` instead of `(shipped)`).
+Peregrine must spawn it by absolute path, or set `ICU_TIMEZONE_FILES_DIR` to the bundled
+`icu-tzdata` directory (§9). The fixtures in §7 spawn by absolute path and log `(shipped)`. **Product/legal note:** someone should confirm we are comfortable
+removing it. That decision is a naming/trademark question, not a technical one.
+
+## 5. Integration harness
+
+The engine ships a black-box harness in `test/`. It contains a scriptable fake IMAP server,
+Dovecot 2.3 and Cyrus in Docker, and 172 YAML scenarios. It always runs the engine as
+`--identity null` with `IDENTITY_SERVER=http://127.0.0.1:9/unreachable`.
+
+```bash
+python3 -m venv build/venv && build/venv/bin/pip install -r third_party/Mailspring-Sync-build/test/requirements.txt
+cd third_party/Mailspring-Sync-build
+MAILSYNC_BIN=$PWD/../../build/engine/mailsync ../../build/venv/bin/python -m pytest test --servers fake,dovecot -n 8
+# one scenario, serially, artifacts kept:
+MAILSYNC_BIN=... HARNESS_KEEP=1 HARNESS_RUNS_DIR=../../build/harness-runs ../../build/venv/bin/python -m pytest test -n 0 -k baseline-initial-sync
+```
+
+Docker Desktop must be running. The Dovecot image (`mailsync-harness-dovecot:2.3.21-*`,
+Alpine, arm64-native) builds automatically on first use. Artifacts for each case go under
+`HARNESS_RUNS_DIR`: the engine log with the full IMAP transcript, `edgehill.db`, and the
+server log.
+
+Results on this machine:
+
+- **Unpatched build:** `baseline-initial-sync`, `client-task-move` and
+  `mark-read-fans-out-to-all-placements` passed on `fake:dovecot` and `fake:plain` (6/6).
+  The same scenarios plus `client-task-trash-and-expunge` passed on real
+  `dovecot:qresync` / `dovecot:plain` (5/5).
+- **Patched build, fake + Dovecot:** see §8.
+
+## 6. Results: running without a Mailspring identity
+
+The engine was driven by `tests/fixtures/engine/record_session.py`. The script reuses the
+harness's Dovecot container and process driver. It populates INBOX with 11 recent messages
+(including a thread and an attachment), 2 old messages (200 and 400 days old) and 1 unread
+message, and puts 1 message in Archive. It launches the engine the way the real client
+does (current version of the script, used for the committed `dovecot-*` fixtures):
+
+```
+env -i PATH=/usr/bin:/bin CONFIG_DIR_PATH=<work>/config WORKER_STATE_EVENTS=1 \
+  /abs/path/mailsync --mode migrate                      # once, no account
+env -i PATH=/usr/bin:/bin CONFIG_DIR_PATH=<work>/config WORKER_STATE_EVENTS=1 \
+  /abs/path/mailsync --mode sync --verbose               # no --account / --identity
+stdout: "Waiting for Account JSON:"   ->  stdin: <account json>\n null\n
+```
+
+`IDENTITY_SERVER` is unset (Peregrine's mode with 0001) unless `--identity-server` is given.
+After the initial sync, the script queues ChangeStarredTask, ChangeUnreadTask and
+ChangeFolderTask (INBOX→Archive), sends `need-bodies` for the old messages, idles while
+sampling RSS every 5 s, and then sends SIGTERM. Each run's summary is checked in next to the
+fixtures as `*.summary.json`.
+
+The two `*-unpatched.summary.json` evidence runs below predate this and were made with the
+older version of the script: account and identity on argv (`--identity null --account …`)
+and `IDENTITY_SERVER=http://127.0.0.1:9/unreachable`.
+
+### Q: Does mailsync run cleanly with no identity and no reachable IDENTITY_SERVER?
+
+**Yes, with no patch.** Run `identity-null-unpatched`: unpatched build, `--identity null`,
+`IDENTITY_SERVER=http://127.0.0.1:9/unreachable`.
+
+- Initial sync finished in 0.16 s. All 3 tasks finished `complete` with `error: null` on
+  the server. `need-bodies` fetched the old bodies. The process was still running after
+  150 s idle, with nothing on stderr.
+- Log lines per thread: `main` 9, `metadata` **1**, `metadataExpiration` 2, `calContacts`
+  5, background 158, foreground 90. Nothing spins.
+
+```
+[main] [info] Identity created at 1796136573 - using ID Schema 1
+[metadata] [info] Metadata sync disabled, not logged in.          <- MetadataWorker::run returns immediately
+[metadataExpiration] [info] Scanning for expired metadata           <- local only (snooze/reminder expiry); no network
+[metadataExpiration] [info] -- Will wake for next expiration in 7200sec
+[calContacts] [info] Performing full CardDAV address book discovery
+[calContacts] [info] CardDAV server unreachable during discovery (Couldn't connect to server), skipping contact sync
+[calContacts] [info] CalDAV server unreachable during discovery (Couldn't connect to server), will retry next cycle
+```
+
+Things to know:
+
+- **`--identity null` is supported upstream.** `main.cpp` maps the literal `null` to
+  `Identity::SetGlobal(nullptr)`. Every identity-dependent path checks for this:
+  `MetadataWorker::run`, `performRemoteSyncbackMetadata` and `SendFeatureUsageEvent`.
+- **The identity argument must be given.** Without `--identity`, the engine blocks reading
+  an identity line from stdin. The Mailspring client sends `<account json>\n<identity
+  json>\n` as the first two stdin lines (`mailsync-process.ts`), and a null identity
+  serializes as `null`.
+- **Message IDs stay stable with a null identity.** The ID schema version comes from
+  `Identity.createdAt`, and a null identity uses `time(0)`. Any time after the schema-1
+  start date selects ID Schema 1, so IDs are stable across launches. No patch is needed.
+- **Without patch 0001, `IDENTITY_SERVER` must be non-empty.** Set it to an unreachable URL
+  rather than to `id.getmailspring.com`; the real server would receive the DAV lookup
+  (email domain and IMAP host).
+- **A dummy identity is worse than `null`.** Run `dummy-identity-unpatched`: a fake
+  `{emailAddress, token, createdAt}` against an unreachable server. `MetadataWorker` then
+  retries forever with backoff (`Will retry in 3, 3, 5, 10, 20, 30, 60 … 300 sec`). It
+  neither crashes nor spins, but it wakes up for nothing. Use `null`.
+
+**Patched build** (run `dovecot-basic-session`, `IDENTITY_SERVER` unset): no network request
+leaves for any identity server.
+
+```
+[main] [info] - Identity server: disabled (no metadata sync, DAV host lookup or feature usage)
+[metadata] [info] Metadata sync disabled, not logged in.
+[calContacts] [info] CardDAV discovery skipped: no identity server for the DAV host lookup.
+[calContacts] [info] CalDAV discovery skipped: no identity server for the DAV host lookup.
+```
+
+### Q: The body-download window
+
+Upstream's window is **90 days, hard-coded with no override** (see 0002 above). Evidence
+from the summaries:
+
+- **Default window** (`dovecot-basic-session`, patched, `BODY_SYNC_MAX_AGE_DAYS` unset, as
+  upstream): after the initial sync and the background pass every recent message has its
+  body; "Old message A" (≈400 days) and "Old message B" (≈200 days) have
+  `has_body: false` (`need_bodies.precondition_old_messages_without_body: true`). After
+  `need-bodies` (stdin seq 45) both arrive in a Message persist delta **carrying `body`**
+  (seq 48): `need_bodies.result: "fetched on demand"`. The check is judged on the delta
+  stream, and reports `n/a` instead of passing when the bodies were already there.
+- **`BODY_SYNC_MAX_AGE_DAYS=all`** (`dovecot-body-sync-all`): all 14 messages, the two old
+  ones included, have bodies after the first background pass with no `need-bodies`; the log
+  shows `Body backlog in INBOX: 2 queued, UIDs 1-13 walked, complete` and every folder's
+  `bodiesPresent == bodiesWanted`. The large-mailbox evidence is in §4 (0002).
+
+### Memory and size
+
+- Binary: 10,263,024 bytes (arm64, current patches); 10,232,080 for the first M0 build.
+- RSS of the idle, synced process on the small test account, sampled every 5 s over
+  90–150 s:
+
+  | Run | RSS |
+  |---|---|
+  | null identity, unpatched | 14.8–21.5 MB, settling at 15.1 MB |
+  | patched | 11.7–19.2 MB, settling at 11.7 MB |
+  | dummy identity | 11.1–21.6 MB |
+  | patched, re-recorded (`dovecot-basic-session`, 60 s idle) | 17.0–18.8 MB, settling at 17.0 MB |
+
+  RSS will grow with mailbox size because of SQLite page cache and mailcore buffers. This
+  needs a real 10k+ message mailbox to measure (M1).
+
+## 7. Recorded session for contract tests (`tests/fixtures/engine/`)
+
+| File | Contents |
+|---|---|
+| `dovecot-basic-session.jsonl` | 52 lines: the full stdin/stdout transcript of `--mode migrate` and then `--mode sync` (patched engine, default body window), in order. Each line is `{"seq", "t_ms", "mode": "migrate"\|"sync", "dir": "stdin"\|"stdout", "line": "<verbatim, scrubbed>"}` |
+| `dovecot-basic-session.summary.json` | That run: launch argv, effective env, migrate output, task statuses, body state, `need_bodies` delta check, folder body counters, log excerpts, RSS |
+| `dovecot-body-sync-all.jsonl` / `.summary.json` | 14 lines: a short second session with `BODY_SYNC_MAX_AGE_DAYS=all` (no tasks, no need-bodies): old bodies prefetched, backlog walk complete |
+| `schema.sql` | `sqlite3 edgehill.db .schema` after the basic session (migrated to the pin's schema version) |
+| `identity-null-unpatched.summary.json` | Evidence run for §6, upstream engine (older script: argv launch) |
+| `dummy-identity-unpatched.summary.json` | Evidence run for §6, upstream engine (older script: argv launch) |
+| `record_session.py` | Regenerates the fixtures (see its docstring) |
+
+The `dovecot-basic-session.jsonl` transcript contains, in order:
+
+- `migrate`: `Running Setup`, `{"error":null}`;
+- `sync`: `Waiting for Account JSON:` on stdout, then the **handshake**: the account JSON
+  (secrets scrubbed) and `null` as the first two stdin lines, then `Waiting for Identity
+  JSON:` (the engine prints it although the line is already buffered; a stdout parser must
+  skip both non-JSON prompt lines);
+- worker-state events; Folder ×6, File, Message ×14 and Thread ×12 persists for the initial
+  sync;
+- `queue-task` ChangeStarredTask, then its Message/Task/Thread persists, the main-thread
+  "handled" event, and the Folder/Task persists of the remote phase; the same for
+  ChangeUnreadTask (2 messages) and ChangeFolderTask (→ Archive). All three are
+  **message-scoped and omit `threadIds` entirely** (only `messageIds`);
+- `need-bodies` (seq 45) and the Message persist carrying both old bodies (seq 48);
+- idle worker-state events and a later background pass.
+
+`WORKER_STATE_EVENTS=1` was on (the harness's quiescence signal), so the
+`{"type":"worker-state"}` lines are part of the stream. A client that leaves this off does
+not get them. The summary's `engine_env` is the complete environment the engine saw
+(`PATH`, `CONFIG_DIR_PATH`, `WORKER_STATE_EVENTS`, plus `BODY_SYNC_MAX_AGE_DAYS` for the
+`all` session), with any value whose name matches `TOKEN|PASS|SECRET|KEY` scrubbed; nothing
+is inherited from the recording shell.
+
+Scrubbing is structural: each recorded line that parses as JSON is walked;
+`imap_password`/`smtp_password`/`refresh_token`/`access_token` values and any string equal
+to the password become `<scrubbed-password>`, `imap_port`/`smtp_port` equal to the run's
+port become `"<port>"`, `127.0.0.1:<port>`-style strings are rewritten with an anchored
+regex (`(?<![\w.])host:PORT(?!\d)`), and the work directory becomes `<work>`. Non-JSON lines
+get only the anchored rewrite. Numbers elsewhere (sizes, dates) are never touched. Secrets
+are scrubbed before a line is stored, even in memory. IDs, timestamps and dates differ on
+every run, so tests should assert on shape and sequence, not values.
+
+To regenerate (needs Docker):
+
+```bash
+build/venv/bin/python tests/fixtures/engine/record_session.py --mailsync build/engine/mailsync \
+  --name dovecot-basic-session --schema --idle 60
+build/venv/bin/python tests/fixtures/engine/record_session.py --mailsync build/engine/mailsync \
+  --name dovecot-body-sync-all --env BODY_SYNC_MAX_AGE_DAYS=all --no-tasks --no-need-bodies --idle 10
+```
+
+## 8. Patched build, upstream harness
+
+**Current patches (after the review), targeted scenarios.** Per the M0 lead, only the
+scenarios the patches touch were re-run, on `fake` and `dovecot`:
+`-k "body or bodies or task or baseline or identity or metadata or search-index or mark-read or vanished-during"`
+(body fetch/purge/interrupt, search-index body refetch, need-bodies with remote search,
+client tasks, baseline sync, mark-read fan-out).
+
+- Default environment (`BODY_SYNC_MAX_AGE_DAYS` unset): **29 passed, 8 skipped, 0 failed**
+  in 43 s (`build/harness-targeted.log`).
+- Same selection with `BODY_SYNC_MAX_AGE_DAYS=all`: **26 passed, 3 failed, 8 skipped**
+  (`build/harness-targeted-all.log`). The 3 failures are `body-purge-removes-attachment-files`
+  (fake:plain, fake:dovecot) and `body-purge-keeps-files-when-delete-fails` (fake:dovecot),
+  which wait for `2 message bodies deleted from local cache`: with `all` nothing is ever
+  purged, by design. Everything else, including body-fetch-connection-dropped,
+  body-fetch-interrupted-by-quit and qresync-vanished-during-body-fetch, passes with the
+  backlog walk on.
+- `BODY_SYNC_MAX_AGE_DAYS` parsing (baseline scenario, log checked): `-5`, `0`, `abc`,
+  `99999` → warning + 90 days; ` ALL ` → all; `365` → 365 days with the backlog walk.
+
+**First patch set, full suite (historical).** `MAILSYNC_BIN=build/engine/mailsync pytest test
+--servers fake,dovecot -n 8` (`build/harness-patched-full.log`): **257 passed, 1 failed, 59
+skipped** (Cyrus and Graph-only server kinds were not selected) in 5 min 14 s. The one
+failure, `search-remote-noop-refused[fake:dovecot]`, is not caused by our patches: it fails
+the same way, 2 runs out of 2, with the unpatched upstream build (the engine does not retry a
+search on a fresh connection after a refused NOOP; a known gap at this pin and one more
+reason to bump it). The full suite was not re-run for the revised patches.
+
+The harness drives the engine with `IDENTITY_SERVER=http://127.0.0.1:9/unreachable` (still an
+enabled identity server under 0001's http(s) rule) and through a "mailspring" symlink, so
+0001's disabled path and 0003 are not exercised there; with `BODY_SYNC_MAX_AGE_DAYS` unset,
+0002 runs upstream's queries. The suite therefore confirms that the patches change nothing
+by default. The patched paths are exercised by the §6/§7 sessions, the §4 backlog evidence
+and the build smoke test.
+
+## 9. Notes for the integration (M1)
+
+- **Pass the account JSON on stdin, not with `--account`.** Process arguments are visible to
+  every local user through `ps`, and the account JSON holds the IMAP/SMTP password or
+  OAuth refresh token. Spawn `mailsync --mode sync` with no `--account`/`--identity`; on the
+  first stdout data (`Waiting for Account JSON:`) write `<account json>\n` and then `null\n`
+  (the identity) as the first two stdin lines, as Mailspring's client does and as
+  `dovecot-basic-session.jsonl` records it.
+- **One shared `CONFIG_DIR_PATH`, one `edgehill.db` for all accounts.** Run one `sync`
+  process per account, all with the same `CONFIG_DIR_PATH`, as Mailspring does; the
+  unified-inbox SQL in engine-protocol §5.4 depends on the single database. Logs are
+  `mailsync-<accountId>.log`, rotated at 5 MB × 3.
+- **Run `--mode migrate` once at app start, before spawning any `sync` process, and never
+  per restart.** Do not migrate when the supervisor restarts one crashed account while the
+  others run: migrate can run the 30-day FTS optimize + VACUUM on the database other engine
+  processes are writing.
+- **Spawn the engine by absolute path, or set `ICU_TIMEZONE_FILES_DIR`.** Ship `icu-tzdata/`
+  next to the binary; the engine finds it from `argv[0]`'s directory, and a bare name via
+  `PATH` or a relative path silently falls back to macOS's zone data (`(platform's own)` in
+  the log instead of `(shipped)`). Alternatively set `ICU_TIMEZONE_FILES_DIR` to the bundled
+  directory explicitly.
+- **Leave `IDENTITY_SERVER` unset** (or any non-http(s) value) and check the startup line
+  `- Identity server: disabled`. Set `BODY_SYNC_MAX_AGE_DAYS` per account; the engine logs
+  the effective window once (`- Body sync window: …`). Clamp the progress
+  `bodiesPresent / bodiesWanted` to [0, 1] in the UI and ignore `peregrineBodyBacklog` in
+  Folder `localStatus`.
+- **Spawn with a minimal environment.** The fixtures were recorded with only `PATH`,
+  `CONFIG_DIR_PATH` (plus `WORKER_STATE_EVENTS`, `BODY_SYNC_MAX_AGE_DAYS`); add
+  `GMAIL_CLIENT_ID`/`GMAIL_CLIENT_SECRET` as needed rather than inheriting the app's env.
+- **OAuth refresh does not use Mailspring's server.** `XOAuth2TokenManager` refreshes
+  directly with the provider using the account's `refreshClientId`. The Gmail client
+  ID/secret come from the `GMAIL_CLIENT_ID`/`GMAIL_CLIENT_SECRET` environment variables. A
+  Gmail/O365 test is still outstanding: it needs real accounts and Peregrine's own OAuth
+  client IDs.
+- **Sign for release.** `SIGN_IDENTITY="Developer ID Application: …" scripts/build-engine.sh`
+  signs with `--options runtime --timestamp` (hardened runtime, secure timestamp); then
+  notarize. Upstream CI signs the binary inside the post-build phase.

@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Tue, 1 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Remove the executable-path (argv[0] contains 'mailspring')
+ check
+
+Release builds return 2 with no output unless the path they are launched
+from contains 'mailspring' (main.cpp). Peregrine bundles the engine under
+its own name (e.g. Peregrine.app/Contents/MacOS/mailsync), so the check
+would stop it from starting. The alternative without a patch is to launch
+it through a path or symlink containing 'mailspring', as the upstream test
+harness does.
+---
+ MailSync/main.cpp | 11 ++---------
+ 1 file changed, 2 insertions(+), 9 deletions(-)
+
+diff --git a/MailSync/main.cpp b/MailSync/main.cpp
+index af437d8..e8d6341 100644
+--- a/MailSync/main.cpp
++++ b/MailSync/main.cpp
+@@ -1187,15 +1187,8 @@ string exectuablePath = argv[0];
+     // Note: On Windows, SASL plugin path is configured in libetpan's mailsasl.c
+     // It defaults to the executable directory, but can be overridden via SASL_PATH env var.
+ 
+-#ifndef DEBUG
+-    // check path to executable in an obtuse way, prevent re-use of
+-    // Mailspring-Sync in products / forks not called Mailspring.
+-    transform(exectuablePath.begin(), exectuablePath.end(), exectuablePath.begin(), ::tolower);
+-    string headerMessageId = string(USAGE_STRING).substr(59, 4) + string(USAGE_IDENTITY).substr(33, 6);
+-    if (exectuablePath.find(headerMessageId) == string::npos) {
+-        return 2;
+-    }
+-#endif
++    // Peregrine: upstream Release builds exit(2) silently unless argv[0] contains
++    // "mailspring". Peregrine ships the engine under its own name, so the check is removed.
+ 
+     // initialize the stanford exception handler
+     exceptions::setProgramNameForStackTrace(exectuablePath.c_str());
