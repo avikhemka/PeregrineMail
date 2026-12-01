@@ -66,6 +66,7 @@ const COMMANDS: &[&str] = &[
     "ai_draft",
     "ai_edit",
     "ai_summarize",
+    "ai_cached_summary",
     "ai_ask",
     "ai_cancel",
     "image_allow_sender",

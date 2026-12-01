@@ -71,6 +71,7 @@ permissions = [
   "allow-ai-draft",
   "allow-ai-edit",
   "allow-ai-summarize",
+  "allow-ai-cached-summary",
   "allow-ai-ask",
   "allow-ai-cancel",
   "allow-image-allow-sender",
