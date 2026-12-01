@@ -56,6 +56,8 @@ pub fn run() {
                 let label = app.config().identifier.clone();
                 std::thread::spawn(move || autostart::reconcile(&label, on));
             }
+            // ACC-7: the offline body window, before any engine spawns.
+            engine.set_body_window(&settings.body_window_env());
             app.manage(settings);
             // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
             let search_svc = Arc::new(search::SearchService::new(Some(appdb.clone())));

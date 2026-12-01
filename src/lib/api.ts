@@ -573,7 +573,11 @@ export const api = {
   accountRemove: (accountId: string) => call<void>("account_remove", { accountId }),
   oauthConfigGet: () => call<OAuthConfig>("oauth_config_get"),
   oauthConfigSet: (config: OAuthConfigInput) => call<void>("oauth_config_set", { config }),
-  oauthSignIn: (provider: Provider) => call<AccountSummary>("oauth_sign_in", { provider }),
+  // Signs in (adds the account). With `accountId` it re-authenticates that account (ACC-5):
+  // the provider is asked for its address, and another mailbox fails with
+  // code "oauth-wrong-account" (nothing saved).
+  oauthSignIn: (provider: Provider, accountId?: string) =>
+    call<AccountSummary>("oauth_sign_in", accountId ? { provider, accountId } : { provider }),
   // Cancels the sign-in in progress (its oauthSignIn rejects with code "oauth-cancelled").
   oauthCancel: () => call<void>("oauth_cancel"),
   mailboxesList: () => call<Mailbox[]>("mailboxes_list"),

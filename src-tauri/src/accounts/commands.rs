@@ -1,5 +1,11 @@
+use std::sync::Arc;
+
 use tauri::State;
 
+use super::purge::{AccountDataOwner, Removal};
+use crate::compose::Compose;
+use crate::settings::Settings;
+use crate::snooze::Workflow;
 use crate::state::AppState;
 use crate::types::{AccountSummary, CmdError, CmdResult};
 
@@ -16,30 +22,35 @@ pub async fn accounts_list(state: State<'_, AppState>) -> CmdResult<Vec<AccountS
         .collect())
 }
 
-/// Stops the engine, runs `--mode reset` for the account (deletes its rows from the shared
-/// DB), then deletes its Keychain items and record. If the reset fails the record and token
-/// are kept so the removal can be retried (otherwise its mail would linger in the DB with no
-/// way to remove it from the UI). On success emits `mail:changed` (Thread, Message, Folder,
-/// Label; no ids) and `account:state` `stopped` for the account.
+/// ACC-6: removes the account and its local data (`purge::Removal`): stops the engine, runs
+/// `--mode reset` (its mail-DB rows), deletes its app-DB rows (drafts, outbox in every state,
+/// snoozes, follow-ups, undo history, identities, From rules) and staged copies, its
+/// attachment files and engine logs, then its Keychain item and record. If the reset fails
+/// nothing is deleted, so the removal can be retried. On success emits `mail:changed`
+/// (Thread, Message, Folder, Label; no ids), `account:state` `stopped`, `outbox:update`
+/// `cancelled` for each of its outbox rows and `snooze:changed`.
 #[tauri::command]
-pub async fn account_remove(state: State<'_, AppState>, account_id: String) -> CmdResult<()> {
+pub async fn account_remove(
+    state: State<'_, AppState>,
+    compose: State<'_, Arc<Compose>>,
+    workflow: State<'_, Arc<Workflow>>,
+    settings: State<'_, Arc<Settings>>,
+    account_id: String,
+) -> CmdResult<()> {
     if state.accounts.get(&account_id).is_none() {
-        return Err(CmdError::new(
-            "not-found",
-            format!("no account {account_id}"),
-        ));
+        return Err(CmdError::new("not-found", format!("no account {account_id}")));
     }
-    state.engine.stop_account_wait(&account_id).await;
     let json = crate::accounts::launch::reset_account_json(&state.accounts, &account_id)?;
-    if let Err(e) = state.engine.reset_account(&json).await {
-        log::error!("account_remove {account_id}: {e:#}");
-        return Err(CmdError::new("reset-failed", format!("{e:#}")));
-    }
-    drop(json);
-    state.accounts.remove(&account_id)?;
-    // Tell the UI its rows are gone (sidebar mailboxes, unified thread list) and that it
-    // stopped; also forgets its state.
-    state.engine.announce_removed(&account_id);
-    log::info!("account {account_id} removed");
-    Ok(())
+    let engine_dir = crate::paths::engine_config_dir();
+    let owners: [&dyn AccountDataOwner; 2] = [workflow.inner().as_ref(), settings.inner().as_ref()];
+    let removal = Removal {
+        accounts: &state.accounts,
+        engine: &state.engine,
+        mail: &state.db,
+        compose: compose.inner().as_ref(),
+        owners: &owners,
+        files_root: &compose.files_root,
+        engine_dir: &engine_dir,
+    };
+    removal.run(&account_id, &json).await.map(|_| ())
 }

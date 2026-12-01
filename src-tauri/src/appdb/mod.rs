@@ -13,6 +13,7 @@ mod followups;
 mod identities;
 mod migrations;
 mod outbox;
+mod purge;
 mod scheduler;
 mod settings;
 mod snoozes;
@@ -32,6 +33,8 @@ pub use followups::{FollowUp, FollowUpState};
 pub use identities::{FromRule, Identity, NewIdentity};
 #[allow(unused_imports)]
 pub use outbox::{NewOutboxItem, OutboxItem, OutboxState, SendMode};
+#[allow(unused_imports)]
+pub use purge::AccountPurge;
 #[allow(unused_imports)]
 pub use scheduler::DueItems;
 #[allow(unused_imports)]

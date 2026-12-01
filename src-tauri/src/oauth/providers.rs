@@ -77,7 +77,15 @@ pub fn microsoft_redirect_uri(port: u16) -> String {
     format!("http://localhost:{port}")
 }
 
-pub fn google_auth_url(client_id: &str, redirect_uri: &str, challenge: &str, state: &str) -> String {
+/// `login_hint`: re-authentication of a known account (ACC-5) names the mailbox, so the
+/// provider pre-selects it instead of showing the account chooser.
+pub fn google_auth_url(
+    client_id: &str,
+    redirect_uri: &str,
+    challenge: &str,
+    state: &str,
+    login_hint: Option<&str>,
+) -> String {
     let mut u = Url::parse(GOOGLE_AUTH_URL).expect("static url");
     u.query_pairs_mut()
         .append_pair("client_id", client_id)
@@ -87,9 +95,16 @@ pub fn google_auth_url(client_id: &str, redirect_uri: &str, challenge: &str, sta
         .append_pair("access_type", "offline")
         .append_pair("code_challenge", challenge)
         .append_pair("code_challenge_method", "S256")
-        .append_pair("state", state)
-        // consent: always return a refresh token
-        .append_pair("prompt", "select_account consent");
+        .append_pair("state", state);
+    match login_hint.map(str::trim).filter(|h| !h.is_empty()) {
+        // consent: always return a refresh token. With a hint the chooser is skipped.
+        Some(hint) => {
+            u.query_pairs_mut().append_pair("prompt", "consent").append_pair("login_hint", hint);
+        }
+        None => {
+            u.query_pairs_mut().append_pair("prompt", "select_account consent");
+        }
+    }
     u.into()
 }
 
@@ -99,6 +114,7 @@ pub fn microsoft_auth_url(
     redirect_uri: &str,
     challenge: &str,
     state: &str,
+    login_hint: Option<&str>,
 ) -> String {
     let mut u = Url::parse(&format!("{}/authorize", microsoft_authority(tenant))).expect("valid tenant");
     u.query_pairs_mut()
@@ -109,8 +125,15 @@ pub fn microsoft_auth_url(
         .append_pair("response_mode", "query")
         .append_pair("code_challenge", challenge)
         .append_pair("code_challenge_method", "S256")
-        .append_pair("state", state)
-        .append_pair("prompt", "select_account");
+        .append_pair("state", state);
+    match login_hint.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(hint) => {
+            u.query_pairs_mut().append_pair("login_hint", hint);
+        }
+        None => {
+            u.query_pairs_mut().append_pair("prompt", "select_account");
+        }
+    }
     u.into()
 }
 
@@ -181,7 +204,7 @@ mod tests {
 
     #[test]
     fn google_url() {
-        let u = google_auth_url("cid.apps.googleusercontent.com", "http://127.0.0.1:5555", "CHAL", "ST");
+        let u = google_auth_url("cid.apps.googleusercontent.com", "http://127.0.0.1:5555", "CHAL", "ST", None);
         assert!(u.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"));
         let q = query(&u);
         assert_eq!(q["client_id"], "cid.apps.googleusercontent.com");
@@ -197,17 +220,40 @@ mod tests {
         assert_eq!(q["state"], "ST");
         assert_eq!(q["prompt"], "select_account consent");
         assert!(!q.contains_key("response_mode"));
+        assert!(!q.contains_key("login_hint"));
+    }
+
+    /// ACC-5: re-auth of a known account names it; Google still forces consent (refresh token).
+    #[test]
+    fn google_url_with_login_hint() {
+        let u = google_auth_url("cid", "http://127.0.0.1:5555", "CHAL", "ST", Some("owner@example.com"));
+        let q = query(&u);
+        assert_eq!(q["login_hint"], "owner@example.com");
+        assert_eq!(q["prompt"], "consent");
+        // A blank hint is no hint.
+        let q = query(&google_auth_url("cid", "http://127.0.0.1:5555", "CHAL", "ST", Some("  ")));
+        assert!(!q.contains_key("login_hint"));
+        assert_eq!(q["prompt"], "select_account consent");
+    }
+
+    #[test]
+    fn microsoft_url_with_login_hint() {
+        let u = microsoft_auth_url("app-id", "organizations", "http://localhost:4444", "CHAL", "ST", Some("b@contoso.com"));
+        let q = query(&u);
+        assert_eq!(q["login_hint"], "b@contoso.com");
+        assert!(!q.contains_key("prompt"));
     }
 
     #[test]
     fn microsoft_url_and_exchange_scopes() {
-        let u = microsoft_auth_url("app-id", "contoso.onmicrosoft.com", "http://localhost:4444", "CHAL", "ST");
+        let u = microsoft_auth_url("app-id", "contoso.onmicrosoft.com", "http://localhost:4444", "CHAL", "ST", None);
         assert!(u.starts_with("https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/authorize?"));
         let q = query(&u);
         assert_eq!(q["client_id"], "app-id");
         assert_eq!(q["redirect_uri"], "http://localhost:4444");
         assert_eq!(q["response_mode"], "query");
         assert_eq!(q["prompt"], "select_account");
+        assert!(!q.contains_key("login_hint"));
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(
             q["scope"],
