@@ -48,6 +48,7 @@ const ALIASES: Record<string, string> = {
   "search.open": "find filter",
   "select.all": "everything",
   "nav.back": "close escape",
+  "ai.ask": "question answer ai search",
 };
 
 /** Commands the palette never lists (opening itself). */

@@ -14,7 +14,7 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
 | M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`), CI workflow written (not pushed). |
 | M4 Workflow | Done | Split inbox, snooze, follow-up, send later, undo send, late-send hold, menu-bar helper, Dock badge. |
-| M5 AI | Done (untested with a real key) | OpenRouter key in Keychain, model picker, ⌘J draft/edit, ⇧S summary, context preview. |
+| M5 AI | Done (untested with a real key) | OpenRouter key in Keychain, model picker, ⌘J draft/edit, ⇧S summary, ⇧A ask your inbox (AI-7), context preview. |
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |
 
 Also built (P1): remote-image load once / always for sender, attachments with
@@ -53,5 +53,7 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
   a personal build; revisit before any public release (GPLv3 also applies then).
 - Engine pin bump to upstream `e735c44` is recommended (patches apply and build).
 - First query on a cold disk takes ~165 ms (inside launch time).
-- Not built: server-side search fallback (SRC-4, P1), ask-your-inbox (AI-7, P1),
-  launch at login.
+- Not built: server-side search fallback (SRC-4, P1), launch at login.
+- AI-7 ask your inbox (⇧A) is built and tested against a fake OpenRouter and the small
+  fixture DB; not yet tried with a real key or model. Retrieval is keyword-based (no LLM
+  query rewrite), so questions phrased without words that appear in the mail find little.
