@@ -550,3 +550,236 @@ async fn models_cached_for_a_day_and_drive_budget() {
     assert!(p.truncated);
     assert!(p.estimated_prompt_tokens as usize + p.max_tokens as usize <= 4096, "{}", p.estimated_prompt_tokens);
 }
+
+// ------------------------------------------------------------------ AI-7 ask your inbox
+
+/// The committed small fixture DB (tests/fixtures/db/small.db, copied) behind the real
+/// `Db::thread_get` and `SearchService`.
+struct FixtureMail {
+    db: Arc<crate::db::Db>,
+    search: crate::search::SearchService,
+    _dir: Option<tempfile::TempDir>,
+}
+
+impl FixtureMail {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("edgehill.db");
+        let src = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/db/small.db");
+        std::fs::copy(src, &path).unwrap();
+        Self { db: Arc::new(crate::db::Db::new(path)), search: crate::search::SearchService::new(None), _dir: Some(dir) }
+    }
+
+    /// A DB used in place (opened read-only, like the app does).
+    fn at(path: std::path::PathBuf) -> Self {
+        Self { db: Arc::new(crate::db::Db::new(path)), search: crate::search::SearchService::new(None), _dir: None }
+    }
+}
+
+impl MailSource for FixtureMail {
+    fn thread(&self, id: &str) -> anyhow::Result<Option<ThreadDetail>> {
+        self.db.thread_get(id)
+    }
+    fn account(&self, _: &str) -> Option<(String, String)> {
+        None
+    }
+    fn account_ids(&self) -> Vec<String> {
+        vec![GOOGLE.into(), MSFT.into()]
+    }
+    fn voice_samples(&self, _: &str, _: &str, _: usize, _: usize) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    fn search(&self, q: &str, limit: usize) -> anyhow::Result<super::ask::Hits> {
+        Ok(self.search.thread_ids(&self.db, q, limit, &crate::search::Ctx::local_now())?.unwrap_or_default())
+    }
+}
+
+const GOOGLE: &str = "g7f3a9c1";
+const MSFT: &str = "m2e8b4d6";
+
+fn ask(q: &str) -> AiRequest {
+    AiRequest::Ask(AiAskArgs { question: q.into(), thread_ids: None, model: None })
+}
+
+fn ask_pinned(q: &str, ids: &[String]) -> AiRequest {
+    AiRequest::Ask(AiAskArgs { question: q.into(), thread_ids: Some(ids.to_vec()), model: None })
+}
+
+#[test]
+fn ask_finds_sources_with_local_search() {
+    let s = configured("http://unused");
+    let m = FixtureMail::new();
+    let p = s.ai.prepare(&ask("Is lunch on Thursday still on?"), &m).unwrap().preview;
+    assert_eq!(p.search_queries, ["lunch thursday", "lunch", "thursday"]);
+    assert!(!p.sources.is_empty() && p.sources.len() <= super::ask::MAX_SOURCES);
+    assert_eq!(p.sources.iter().map(|s| s.n).collect::<Vec<_>>(), (1..=p.sources.len() as u32).collect::<Vec<_>>());
+    // Threads matching every term rank first.
+    let (_, both) = m.search("lunch thursday ", 1000).unwrap();
+    let both: Vec<&str> = both.iter().map(|(id, _)| id.as_str()).collect();
+    assert!(!both.is_empty());
+    for src in p.sources.iter().take(both.len()) {
+        assert!(both.contains(&src.thread_id.as_str()), "{} ranked above an all-terms match", src.subject);
+    }
+    assert!(p.sources.iter().any(|s| s.subject == "Lunch Thursday?"));
+    assert!(p.sources_left_out > 0, "more lunch threads than the cap");
+    assert_eq!(p.max_tokens, 800);
+    assert!(p.thread_messages as usize >= p.sources.len());
+    // The request: numbered sources as data, then the question.
+    let user = &p.messages[1].content;
+    assert!(user.contains("<source n=\"1\">\nSubject: "));
+    assert!(user.contains(&format!("<source n=\"{}\">", p.sources.len())));
+    assert!(user.ends_with("Question: Is lunch on Thursday still on?"));
+    assert!(p.messages[0].content.contains("Cite the sources"));
+    assert!(p.estimated_prompt_tokens as usize + p.max_tokens as usize <= 16_384);
+
+    // Pinned to the preview's threads: same sources, no searching, same request.
+    let ids: Vec<String> = p.sources.iter().map(|s| s.thread_id.clone()).collect();
+    let p2 = s.ai.prepare(&ask_pinned("Is lunch on Thursday still on?", &ids), &m).unwrap().preview;
+    assert_eq!(p2.sources, p.sources);
+    assert_eq!(p2.messages, p.messages);
+    assert!(p2.search_queries.is_empty());
+    // Removing a source renumbers the rest.
+    let p3 = s.ai.prepare(&ask_pinned("Is lunch on Thursday still on?", &ids[1..]), &m).unwrap().preview;
+    assert_eq!(p3.sources[0].thread_id, ids[1]);
+    assert_eq!(p3.sources[0].n, 1);
+    assert!(!p3.messages[1].content.contains(&format!("<source n=\"{}\">", ids.len())));
+
+    // Operators typed in the question filter every query.
+    let p = s.ai.prepare(&ask("lunch in:inbox is:unread"), &m).unwrap().preview;
+    assert_eq!(p.search_queries, ["in:inbox is:unread lunch"]);
+}
+
+#[test]
+fn ask_refusals() {
+    let s = configured("http://unused");
+    let m = FixtureMail::new();
+    assert_eq!(s.ai.prepare(&ask("  "), &m).unwrap_err().code, "empty");
+    assert_eq!(s.ai.prepare(&ask("what is this about?"), &m).unwrap_err().code, "no-results");
+    assert_eq!(s.ai.prepare(&ask("zebracorn xylophonist?"), &m).unwrap_err().code, "no-results");
+    assert_eq!(s.ai.prepare(&ask_pinned("q", &["t:gone".into()]), &m).unwrap_err().code, "no-results");
+    // No room for a single source: refused rather than sent with nothing to answer from.
+    let ids: Vec<String> = s.ai.prepare(&ask("lunch"), &m).unwrap().preview.sources.iter().map(|x| x.thread_id.clone()).collect();
+    let huge = format!("lunch {}", "word ".repeat(13_000));
+    assert_eq!(s.ai.prepare(&ask_pinned(&huge, &ids), &m).unwrap_err().code, "too-long");
+
+    // AI off for one account: its threads are left out; off for both: refused.
+    s.ai.settings_set(AiSettingsInput { default_model: None, account_enabled: Some([(MSFT.to_string(), false)].into()) }).unwrap();
+    let p = s.ai.prepare(&ask("lunch"), &m).unwrap().preview;
+    assert!(p.sources.iter().all(|x| x.account_id == GOOGLE), "{:?}", p.sources);
+    s.ai.settings_set(AiSettingsInput { default_model: None, account_enabled: Some([(GOOGLE.to_string(), false)].into()) }).unwrap();
+    assert_eq!(s.ai.prepare(&ask("lunch"), &m).unwrap_err().code, "ai-disabled");
+
+    // No model.
+    let s = svc("http://unused");
+    assert_eq!(s.ai.prepare(&ask("lunch"), &m).unwrap_err().code, "no-model");
+}
+
+#[test]
+fn ask_budget_follows_model_context() {
+    let s = configured("http://unused");
+    let mut m = mail();
+    let big = "lorem ipsum dolor ".repeat(800);
+    for i in 0..6 {
+        let mut t = m.threads["t1"].clone();
+        t.id = format!("big{i}");
+        t.messages[0].body_html = Some(format!("<p>BIG{i} {big}</p>"));
+        m.threads.insert(t.id.clone(), t);
+    }
+    let ids: Vec<String> = (0..6).map(|i| format!("big{i}")).collect();
+    let p = s.ai.prepare(&ask_pinned("what about lorem?", &ids), &m).unwrap().preview;
+    assert_eq!(p.sources.len(), 6);
+    assert!(p.truncated && p.sources.iter().all(|x| x.truncated));
+    assert!(p.estimated_prompt_tokens as usize + p.max_tokens as usize <= 16_384, "{}", p.estimated_prompt_tokens);
+    assert!(p.estimated_prompt_tokens > 10_000, "uses the room it has: {}", p.estimated_prompt_tokens);
+}
+
+#[tokio::test]
+async fn ask_end_to_end_streams_answer_and_sends_preview() {
+    let srv = mock(sse_response(&[
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Yes, lunch is Thursday at noon \"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"[1].\"}}]}\n\n",
+        "data: [DONE]\n\n",
+    ]))
+    .await;
+    let s = configured(&srv.base);
+    let m = FixtureMail::new();
+    let shown = s.ai.prepare(&ask("lunch thursday"), &m).unwrap().preview;
+    let ids: Vec<String> = shown.sources.iter().map(|x| x.thread_id.clone()).collect();
+    let p = s.ai.prepare(&ask_pinned("lunch thursday", &ids), &m).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let rid = s.ai.start(&p, Arc::new(ChanSink(tx))).unwrap();
+    let evs = collect(&mut rx, &rid).await;
+    assert!(matches!(evs.last().unwrap(), Ev::Done(t, _) if t == "Yes, lunch is Thursday at noon [1]."));
+    let seen = srv.seen.lock().clone();
+    assert_eq!(seen.len(), 1, "one request, only on send");
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    let sent: Vec<AiMessage> = serde_json::from_value(body["messages"].clone()).unwrap();
+    assert_eq!(sent, shown.messages, "what was shown is what is sent");
+    assert_eq!(body["max_tokens"], 800);
+}
+
+#[tokio::test]
+async fn ask_preview_sends_nothing_and_cancel_and_no_key() {
+    // A server that would record any request: preparing (searching) never contacts it.
+    let mut script = sse_response(&["data: {\"choices\":[{\"delta\":{\"content\":\"Lun\"}}]}\n\n"]);
+    script.push(Step::HangUntilClosed);
+    let srv = mock(script).await;
+    let s = configured(&srv.base);
+    let m = FixtureMail::new();
+    let p = s.ai.prepare(&ask("lunch"), &m).unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(srv.seen.lock().is_empty(), "preview is local only");
+
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink = Arc::new(ChanSink(tx));
+    let rid = s.ai.start(&p, sink.clone()).unwrap();
+    let (_, ev) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap();
+    assert_eq!(ev, Ev::Chunk("Lun".into()));
+    assert!(s.ai.cancel(&rid, sink.as_ref()));
+    assert!(matches!(rx.recv().await.unwrap().1, Ev::Error(ref c, _) if c == "cancelled"));
+    tokio::time::timeout(Duration::from_secs(5), srv.client_closed.notified()).await.expect("connection closed");
+
+    // No key: refused before anything is sent.
+    s.ai.set_key(None).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    assert_eq!(s.ai.start(&p, Arc::new(ChanSink(tx))).unwrap_err().code, "no-key");
+}
+
+/// Retrieval + context building on the 100k fixture (PEREGRINE_FIXTURE_DB or
+/// build/fixtures/edgehill.db; `python3 tools/fixtures/gen_mailbox.py`). Local only.
+/// `cargo test --release --lib ai::tests::ask_timing_100k -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn ask_timing_100k() {
+    let path = std::env::var_os("PEREGRINE_FIXTURE_DB")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../build/fixtures/edgehill.db"));
+    if !path.exists() {
+        eprintln!("skipped: no fixture at {}", path.display());
+        return;
+    }
+    let s = configured("http://unused");
+    let m = FixtureMail::at(path);
+    let _ = s.ai.prepare(&ask("warm up budget"), &m);
+    let qs = [
+        "When is the offsite with the partner team?",
+        "What did legal say about the contract renewal?",
+        "hotel booking for the conference",
+        "invoice from acme last month",
+        "Who asked about the roadmap review and when?",
+        "flight",
+    ];
+    let mut times = Vec::new();
+    for q in qs {
+        let t = std::time::Instant::now();
+        let r = s.ai.prepare(&ask(q), &m);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        times.push(ms);
+        match r {
+            Ok(p) => eprintln!("{ms:7.1} ms  {q:50} {} sources, ~{} tokens", p.preview.sources.len(), p.preview.estimated_prompt_tokens),
+            Err(e) => eprintln!("{ms:7.1} ms  {q:50} {}", e.code),
+        }
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    eprintln!("max {:.1} ms", times.last().unwrap());
+}

@@ -4,7 +4,8 @@
 //
 // Keys in the input:  Tab / → accept a completion · ↓ ↑ move through completions (↓ with
 // none open goes to the results) · ↵ accept the highlighted completion, else go to the
-// results · Esc closes the completions, then leaves search (the shell restores the view).
+// results · ⌘↵ also asks every account's server (SRC-4; it starts by itself when the local
+// results are few) · Esc closes the completions, then leaves search (the shell restores the view).
 // In the results J/K/↵ and every triage key work as in any list; `/` comes back here.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
@@ -12,6 +13,7 @@ import { api, type AccountSummary, type Mailbox, type Participant } from "../../
 import { plural } from "../../lib/format";
 import { RoleIcon } from "../../app/icons";
 import { addRecentSearch, loadRecentSearches, recentSearches } from "./recent";
+import { serverLine } from "./serverStatus";
 import {
   applySuggestion,
   dateSuggestions,
@@ -165,7 +167,10 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
       }
       case "Enter":
         e.preventDefault();
-        if (open && active >= 0) accept(items[active]);
+        if (e.metaKey || e.ctrlKey) {
+          void s.searchServer();
+          submit();
+        } else if (open && active >= 0) accept(items[active]);
         else submit();
         return;
       case "Escape":
@@ -189,6 +194,8 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
   else if (s.status === "error") status = "Search failed";
   else if (s.applied === null || s.status === "loading") status = s.total === null ? "Searching…" : `${plural(s.total, "conversation")}`;
   else status = plural(s.total ?? 0, "conversation");
+  const emails = useMemo(() => new Map(accounts.map((a) => [a.id, a.email])), [accounts]);
+  const server = text.trim() && s.status !== "error" && s.applied !== null ? serverLine(s.remote, s.serverAsked, s.serverTotal, emails) : null;
 
   return (
     <div className="sb" role="search">
@@ -233,6 +240,32 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
           {s.status === "loading" && <span className="sb-spin" aria-hidden />}
           {status}
         </span>
+        {server &&
+          (server.offer ? (
+            <button
+              className="sb-server sb-server--offer"
+              title={server.title}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void s.searchServer()}
+            >
+              Search server <kbd>⌘↵</kbd>
+            </button>
+          ) : server.retry ? (
+            <button
+              className="sb-server sb-server--offer"
+              title={server.title}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void s.searchServer()}
+            >
+              {server.text} · retry <kbd>⌘↵</kbd>
+            </button>
+          ) : (
+            <span className="sb-server" role="status" title={server.title || undefined}>
+              {server.busy && <span className="sb-spin sb-spin--now" aria-hidden />}
+              {server.text}
+              {server.title && !server.busy && <span className="sb-server-note" aria-hidden>ⓘ</span>}
+            </span>
+          ))}
         <kbd className="sb-esc" title="Leave search and return to the previous view (Esc)">
           Esc
         </kbd>
@@ -258,6 +291,9 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
             </span>
             <span>
               <kbd>↵</kbd> {active >= 0 ? "choose" : "results"}
+            </span>
+            <span>
+              <kbd>⌘↵</kbd> search server
             </span>
             <span>
               <kbd>-</kbd> excludes · <kbd>OR</kbd> either

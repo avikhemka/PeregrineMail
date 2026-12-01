@@ -14,6 +14,8 @@ pub mod net;
 pub mod notify;
 pub mod unsub;
 #[cfg(test)]
+mod net_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{HashMap, HashSet};

@@ -297,11 +297,12 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
 ];
 
-/** M5: AI (AI-1..4). ai.compose and ai.summarize only list once an OpenRouter key is set. */
+/** M5: AI (AI-1..4, AI-7). ai.compose, ai.summarize and ai.ask only list once an OpenRouter key is set. */
 export const M5_COMMANDS: CommandDef[] = [
   { id: "ai.settings", title: "AI settings", group: "AI" },
   { id: "ai.compose", title: "Draft or edit with AI (in the composer)", keys: ["mod+j"], group: "AI" },
   { id: "ai.summarize", title: "Summarise conversation", keys: ["shift+s"], group: "AI" },
+  { id: "ai.ask", title: "Ask your inbox…", keys: ["shift+a"], group: "AI" },
 ];
 
 /** M4: snooze (SNZ-1/5/6), send later (SND-2/3), splits (SPL-1/4). */

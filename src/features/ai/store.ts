@@ -68,6 +68,7 @@ export function onOpenAiSettings(fn: (focus?: SettingsFocus) => void): () => voi
 // AI commands only show in the palette once a key is set (AI-1).
 keymap.setAvailability?.("ai.compose", () => !!status?.configured);
 keymap.setAvailability?.("ai.summarize", () => !!status?.configured);
+keymap.setAvailability?.("ai.ask", () => !!status?.configured);
 
 // ── session cache of thread summaries (AI-4) ──
 export interface CachedSummary {

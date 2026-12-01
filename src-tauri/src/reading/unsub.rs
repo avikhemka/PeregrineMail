@@ -112,9 +112,8 @@ pub async fn one_click(target: &str) -> Result<u16> {
     if url.scheme() != "https" {
         bail!("one-click unsubscribe needs an https address");
     }
-    super::net::check_public(&url).await?;
-    let client = reqwest::Client::builder()
-        .redirect(super::net::redirect_policy())
+    super::net::check_static(&url)?;
+    let client = super::net::guarded_builder()
         .timeout(Duration::from_secs(20))
         .user_agent("Peregrine")
         .build()?;

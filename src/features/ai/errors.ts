@@ -42,6 +42,8 @@ export function describeAiError(code: string, message = ""): AiErrorView | null 
       return { title: "That’s too long for this model", detail: "Select less text, or pick a model with a larger context.", next: "model", nextLabel: "Choose a model" };
     case "empty":
       return { title: "Nothing to work with", detail: message || "Type an instruction first.", next: null };
+    case "no-results":
+      return { title: "No mail matched", detail: message || "Try other words, a name or a subject.", next: null };
     case "not-found":
       return { title: "This conversation is gone", detail: "It may have been moved or deleted.", next: null };
     case "forbidden":

@@ -15,10 +15,10 @@ account-wide scan (§4), and the fixtures replay the real stdin handshake (§7).
 | | |
 |---|---|
 | Engine | [Foundry376/Mailspring-Sync](https://github.com/Foundry376/Mailspring-Sync), C++17, GPLv3 |
-| Pinned SHA | `beea1dba87d8a8cf82e1d34e06e4f19a75df0b50` (12 Nov 2026) |
-| Patches | `patches/engine/0001..0005` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `4d41586158c5`) |
+| Pinned SHA | `e735c44bc1e92325aed8d54f77a86f0274460048` (upstream master, 26 Nov 2026; bumped from `beea1db` on 2 Dec 2026, §1) |
+| Patches | `patches/engine/0001..0007` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `929c024988c9`) |
 | Output | `build/engine/mailsync` (arm64, ad-hoc signed) + `build/engine/icu-tzdata/` + `BUILD-INFO.txt` |
-| Binary size | 10,314,256 bytes (9.8 MiB), arm64 only. Links only system libraries and frameworks |
+| Binary size | 10,403,568 bytes (9.9 MiB) at `e735c44` + 0001..0007 (HEAD `929c024`), arm64 only (the size and sha256 vary slightly with the checkout's path, which the binary embeds: 10,387,408 from a deeper path). Links only system libraries and frameworks |
 | Idle RSS | ~11–15 MB once synced and idle; ~19–22 MB peak during a sync pass (14-message account) |
 | Clean build time | ~55 s wall on this machine (M-series, Xcode 27.2). An incremental no-op build takes ~7 s |
 
@@ -29,19 +29,34 @@ HEAD `aefbe60`, 30 Nov 2026) records the engine as a git submodule `mailsync` at
 `beea1dba87d8`. Its `scripts/postinstall.js` downloads the prebuilt engine for exactly that
 hash from `https://mailspring-builds.s3.amazonaws.com/mailsync/<hash8>/osx/mailsync.tar.gz`.
 So `beea1db` is the engine the Mailspring 2.0 client ships, Microsoft Graph sending
-included. That makes it the "Mailspring 2.0 line" pin the PRD asks for.
+included. That made it the "Mailspring 2.0 line" pin the PRD asks for, and it was the M0 pin.
 
-Upstream `master` (`e735c44`, 26 Nov, the tree in `third_party/Mailspring-Sync` that the docs
-agent reads) is 15 commits ahead. Those commits are bug fixes: a non-UTF-8 server response
-abort, DAV discovery, insert throttling, folder delete and a libetpan `--disable-db` build
-fix. None of them changes the stdin/stdout protocol. This is a good first bump candidate
-after M0, and the patches need no rebase: all three `git apply --check` cleanly against
-`e735c44` (offsets only), apply in sequence there with `git am` (via `ENGINE_SHA=e735c44bc1e9…
-ENGINE_REPO=third_party/Mailspring-Sync ENGINE_DIR=build/compat-e735c44-am
-scripts/fetch-engine.sh`, a throwaway clone; `third_party/Mailspring-Sync` is not touched), and
-the result builds with the same xcodebuild command (`** BUILD SUCCEEDED **`,
-`build/compat-e735c44-build.log`). `e735c44` adds no identity-server call sites: the same five
-`CreateIdentityRequest`/`PerformIdentityRequest` callers exist, all guarded by 0001.
+**Current pin: upstream `master` `e735c44` (26 Nov), bumped on 2 Dec 2026** (M0 Decision 1).
+It is a descendant of `beea1db` with 15 commits, all bug fixes: a non-UTF-8 server response
+abort, DAV discovery, insert throttling, STATUS before IDLE, the unsaved-changes counter,
+folder delete with subfolders and a libetpan `--disable-db` build fix. None of them changes
+the CLI, the environment, the stdin/stdout protocol or the schema (v17); the full list of
+behaviour differences is in engine-protocol §0. `e735c44` adds no identity-server call sites:
+the same five `CreateIdentityRequest`/`PerformIdentityRequest` callers exist, all guarded by
+0001.
+
+How the bump was done and verified:
+- Patches 0001-0005 applied to `e735c44` with `git am` unchanged (offsets only). They were then
+  regenerated against `e735c44` (`git format-patch -N --zero-commit --no-signature
+  e735c44..HEAD` in a scratch clone), so the hunk offsets and blob ids are exact; their
+  descriptions and code are unchanged. 0006 is new (§4). In review, 0004 was amended once
+  more: it had left upstream's "Polls the Sent folder…" comment above `_buildDraftMIME`
+  (and 0006 then put `_setXMailer` under it); the comment now sits on `_waitForSentCopies`
+  again. Comment-only, so the code of every patch is as before.
+- `fetch-engine.sh` with `ENGINE_REPO=third_party/Mailspring-Sync` (a local clone that already
+  has the commit) and `ENGINE_DIR=build/gap-engine-work/src` produced the same patched HEAD
+  twice (reproducible commits).
+- `build-engine.sh` (with the new `ENGINE_OUT`/`ENGINE_DERIVED` knobs pointing into
+  `build/gap-engine-work/`) built it with `** BUILD SUCCEEDED **`, the smoke test passed, and
+  BUILD-INFO says `source: verified by fetch-engine.sh --check`.
+- `--mode migrate` on a fresh database gives `user_version` 17 and a `.schema` byte-identical
+  to `tests/fixtures/engine/schema.sql` (recorded at `beea1db`).
+- The upstream harness and the repo's engine tests were re-run against the new binary (§8).
 
 We did not need the upstream prebuilt binary, because the source build worked first time.
 
@@ -128,8 +143,10 @@ It then:
    has no "mailspring") under `env -i PATH=/usr/bin:/bin CONFIG_DIR_PATH=<temp>`:
    `--mode migrate` must exit 0, print `{"error":null}` and create `edgehill.db`. With
    `IDENTITY_SERVER` absent that proves 0001 (unpatched: usage, exit 1) and the path proves
-   0003 (unpatched Release: exit 2, no output). The binary must also contain the 0001/0002
-   log strings. The temp dir is removed by an `EXIT` trap, also on failure.
+   0003 (unpatched Release: exit 2, no output). The binary must also contain the 0001/0002/0006/0007
+   strings (`Identity server: disabled`, `BODY_SYNC_MAX_AGE_DAYS`, `peregrineBodyBacklog`, `X_MAILER`,
+   `----=_Peregrine_`, `search ingestLimit must be a non-negative integer`); 0004 and 0005 have no
+   smoke check. The temp dir is removed by an `EXIT` trap, also on failure.
 3. Writes `BUILD-INFO.txt` (stamp with `head=`, `source:` verification, Xcode/SDK, deployment
    target read from the binary's `LC_BUILD_VERSION minos`, `lipo -archs`, size, sha256,
    signature) and prints it. The engine has no `--version` flag, so `BUILD-INFO.txt` is the
@@ -137,7 +154,12 @@ It then:
 
 Overrides: `ENGINE_ARCHS="arm64 x86_64"` (universal, as upstream CI builds),
 `ENGINE_CONFIG`, `SIGN_IDENTITY` (a Developer ID for release), `SKIP_FETCH=1` (build the tree
-as it is, e.g. your own clone via `ENGINE_DIR`; BUILD-INFO records whether it verified).
+as it is, e.g. your own clone via `ENGINE_DIR`; BUILD-INFO records whether it verified),
+`ENGINE_OUT` (install directory instead of `build/engine`) and `ENGINE_DERIVED`
+(DerivedData instead of `build/engine-dd`; the log goes to `$ENGINE_DERIVED.log`). With
+`ENGINE_DIR`, `ENGINE_OUT` and `ENGINE_DERIVED` a trial build (another pin, a patch under
+review) leaves `third_party/` and `build/engine` untouched; put `ENGINE_DIR` one level down
+(`build/x/src`), since the project's copy phase writes to `$ENGINE_DIR/../app`.
 
 Both scripts were run twice: once from scratch and once as a no-op.
 
@@ -176,17 +198,21 @@ The build produces about 150 warnings (deprecated `sprintf`/SASL/`SecTrustEvalua
 
 ## 4. Patches (`patches/engine/`)
 
-All five are `git format-patch` files against `beea1db` (fixed author/date, zero `From`
-hash), applied in order, one concern each. They are regenerated from commits in a scratch
-clone (`git format-patch --zero-commit --no-signature beea1db..HEAD`), never hand-edited.
+All seven are `git format-patch` files against the pin `e735c44` (fixed author/date, zero `From`
+hash, no `[PATCH n/m]` numbering), applied in order, one concern each. They are regenerated
+from commits in a scratch clone (`git format-patch -N --zero-commit --no-signature
+e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside the patch
+(`test/scenarios/`) with copies in `patches/engine/tests/`.
 
 | Patch | sha256 |
 |---|---|
-| `0001-optional-identity-server.patch` | `87269a2b6f2d4b1ccba191015c2691edd433131a3afbcd07f048f2b718184255` |
-| `0002-body-sync-window-env.patch` | `5478a70e1d33778c30c2a5836d8a60994e237bf865208c3ff2d171b7b705de2e` |
-| `0003-remove-executable-path-check.patch` | `487a02d86a507fa07ee09b5f10054835b6c3becf63541e64331f84b81e23f684` |
-| `0004-upload-drafts.patch` | `bc582ac8675dc92e428f197a47b19f44a2f8f7aa8c615ead52e7a11387009cb2` |
-| `0005-list-headers.patch` | `da6440750f8bc789e6d60a7f9c62fb53d734a8eedf44d2841c50b08b3324c662` |
+| `0001-optional-identity-server.patch` | `d8551087411e30ed761d12805b9c4e1bdd52d4a96a35cb0561786a4af4a213e5` |
+| `0002-body-sync-window-env.patch` | `be24738d229a1b7663c148b29fc234f18f923c787ef22d72b77156497416c082` |
+| `0003-remove-executable-path-check.patch` | `4bca407f4eba4c33c57dfa53ec24c7b8bcb6e68b6dff5db5ba905c8d94e978db` |
+| `0004-upload-drafts.patch` | `25a72678c77476d0c93acbc44664df738a4982cf7d8dc5ad96a5aea0f8f2a4d9` |
+| `0005-list-headers.patch` | `15b8654ce5b81bf0086853af9bd81dc773148231dd2981411a18fa8d2bba5052` |
+| `0006-x-mailer.patch` | `8b750506ef50a0a626a85c971d4fce0034d0793271f1ec01635d0de5e5ed4be2` |
+| `0007-search-remote-ingest-unsynced.patch` | `777d7d9b11d3a8cda94579ee518a3566c9ac6e99725aa4eab8cce0657f6208ac` |
 
 ### 0001-optional-identity-server.patch: no Mailspring server traffic
 
@@ -220,7 +246,7 @@ lookup with local DNS SRV.
 
 ### 0002-body-sync-window-env.patch: configurable body window
 
-The window is hard-coded in `SyncWorker::maxAgeForBodySync` (`SyncWorker.cpp:1565`):
+The window is hard-coded in `SyncWorker::maxAgeForBodySync` (`SyncWorker.cpp:1585` at `e735c44`):
 `return 24 * 60 * 60 * 30 * 3; // three months TODO pref!`. Nothing in config, env or the
 account settings overrides it. The window drives three things:
 
@@ -464,6 +490,66 @@ uidvalidity or heavy"`: **97 passed, 0 failed, 19 skipped** (Cyrus/Graph-only ki
 Limits: only these four headers; `List-Post`, `List-Archive`, `List-Help` and `Auto-Submitted`
 are not fetched. Values are stored as sent (not validated, not length-capped).
 
+### 0006-x-mailer.patch: outgoing mail says Peregrine, not Mailspring
+
+Upstream sets `X-Mailer: Mailspring` (mailcore's `MessageHeader::setUserAgent` writes
+`X-Mailer`, not `User-Agent`) in two places in `TaskProcessor.cpp`: `_buildDraftMIME`, which
+builds SendDraftTask's message (SMTP and Graph) and, with 0004, the Drafts upload; and
+`performRemoteSendRSVP`, the emailed iTIP REPLY/COUNTER. The patch adds `_setXMailer(header)`:
+the value is the `X_MAILER` environment variable, or `Peregrine` when it is unset; set to the
+empty string, the header is left out. Control characters (CR, LF, ...) in the value become
+spaces, so the variable cannot add a header. The RSVP's hand-built MIME boundary prefix
+`----=_Mailspring_` becomes `----=_Peregrine_`. The Rust core spawns the engine with
+`env_clear()` and does not set `X_MAILER`, so outgoing mail says `X-Mailer: Peregrine`.
+
+Left alone: the IMAP `ID` identity in `MailUtils.cpp` (`name Mailspring`, vendor `Foundry 376`),
+which mailcore sends only to Coremail servers (they reject SELECT without it); neither of
+Peregrine's providers is Coremail. Nothing else in a sent message names Mailspring (the
+`Message-ID` is `hMsgId`, which the Rust core makes as `<uuid>@<sender domain>`).
+
+**Harness** (in the patch; copies in `patches/engine/tests/`): `x-mailer-default`
+(fake:dovecot, dovecot:qresync: a SendDraftTask and an EventRSVPTask REPLY over SMTP both carry
+`X-Mailer: Peregrine`), `x-mailer-env` (fake:dovecot: `X_MAILER="Peregrine Test\r\nBcc:
+leak@example.net"` gives `X-Mailer: Peregrine Test Bcc: leak@example.net` (mailcore writes the
+run of spaces as one) and no `Bcc` header), `x-mailer-empty` (fake:dovecot: `X_MAILER=""` gives no `X-Mailer`). The smoke test in
+`build-engine.sh` also checks that `X_MAILER` and `----=_Peregrine_` are in the binary.
+
+### 0007-search-remote-ingest-unsynced.patch: server search finds mail the sync has not stored (SRC-4)
+
+**Problem.** `search-remote` (upstream `SearchWorker`) runs IMAP SEARCH / X-GM-RAW on its own
+connection and maps the matched UIDs to local messages through `MessageFolder`; a UID with no
+local placement is dropped. During a first sync, or for mail in a folder the background worker
+has not scanned this pass, those are exactly the messages a server search is for.
+
+**Change** (`SearchWorker.cpp/.hpp`; opt-in, a request without the key behaves as upstream):
+- New request key `ingestLimit` (non-negative integer, else the search fails with
+  `search ingestLimit must be a non-negative integer`).
+- `collectLocalMessages` also returns the matched UIDs that have no local placement.
+- `ingestUnsynced` takes up to `ingestLimit` of them per search (counted across folders),
+  highest UIDs first, fetches their headers with `MailUtils::messagesRequestKindFor(caps, true)`
+  and `syncExtraHeadersFor(kind)` (the sync's own header request, so 0005's list headers and
+  Gmail labels/thread ids come too) and stores each through
+  `MailProcessor::insertFallbackToUpdateMessage`, the call the header scan uses. The later
+  scan of that range then finds the rows unchanged. The stored messages join the result like
+  any match, so `fetchLimit` downloads their bodies too.
+- A failed header fetch is a folder error in `errors` (the search goes on); a dropped
+  connection fails the search, as in the rest of `SearchWorker`.
+- Log: `Search <id>: stored headers of S of M unsynced match(es) in <folder>`.
+
+**Harness** (in the patch; copy in `patches/engine/tests/`): `client.search` passes
+`ingestLimit` through; scenario `search-remote-ingest-unsynced` (fake:dovecot, fake:plain,
+dovecot:qresync, dovecot:plain): three messages appended to Archive after the initial sync
+(the background worker is asleep, so they stay unsynced) are not in a plain search's result;
+`ingestLimit: ten` is refused; `ingestLimit: 2` stores and returns the two newest; a fourth
+search stores the last one and, with `fetchLimit`, downloads all three bodies; the next sync
+pass leaves them as they are (the harness invariants pass) and local FTS finds all three.
+
+Results (2 Dec 2026, `--servers fake`, `-k search`): **42 passed, 1 failed, 16 skipped**. The
+one failure, `search-remote-noop-refused[fake:dovecot]`, fails the same way with the unpatched
+pin + 0001..0005 binary (pre-existing; not caused by 0007). The Docker Dovecot kinds were not
+run for this patch.
+
+
 ## 5. Integration harness
 
 The engine ships a black-box harness in `test/`. It contains a scriptable fake IMAP server,
@@ -587,7 +673,8 @@ from the summaries:
 
 ### Memory and size
 
-- Binary: 10,314,256 bytes (arm64, current patches, 0001..0005); 10,232,080 for the first M0 build.
+- Binary: 10,376,960 bytes (arm64, `e735c44` + 0001..0006); 10,314,256 at `beea1db` + 0001..0005;
+  10,232,080 for the first M0 build.
 - RSS of the idle, synced process on the small test account, sampled every 5 s over
   90–150 s:
 
@@ -655,6 +742,42 @@ build/venv/bin/python tests/fixtures/engine/record_session.py --mailsync build/e
 ```
 
 ## 8. Patched build, upstream harness
+
+**`e735c44` + 0001..0006, full suite (2 Dec 2026).** Binary from §1 (sha256 `24a66dcd…`),
+`MAILSYNC_BIN=build/gap-engine-work/engine/mailsync pytest test --servers fake,dovecot -n 8`
+(`build/gap-engine-work/harness-full.log`): **279 passed, 4 failed, 61 skipped** (Cyrus and
+Graph-only kinds not selected) in 5 min 12 s. The failures:
+- `x-mailer-env[fake:dovecot]`: the scenario's first expectation had two spaces where mailcore
+  writes one; fixed in the scenario, then it passed.
+- `graph-calendars-listing-fails[fake:outlook]` and
+  `graph-calendars-refresh-requested-during-pass[fake:outlook]`: timing under `-n 8`; both
+  passed when re-run (`-n 4`, with the x-mailer scenarios and noop-refused: 6 passed, 1 failed).
+- `search-remote-noop-refused[fake:dovecot]`: upstream's, not ours. It fails the same way with
+  an **unpatched** `e735c44` build (`build/gap-engine-unpatched/`), as it did at `beea1db`, so
+  the bump did not fix it.
+The same unpatched build fails `x-mailer-default` (`X-Mailer = 'Mailspring'`), so that
+scenario does test patch 0006. All the patch scenarios (`draft-syncback*`,
+`list-headers-at-header-sync`, `x-mailer-*`) pass with the patched build.
+
+**Review re-run (2 Dec 2026), from a fresh `fetch-engine.sh` clone.** Full suite with the
+review's build of `e735c44` + 0001..0006 (HEAD `3fac5aee0bb9`, the fixed x-mailer-env
+scenario): **281 passed, 2 failed, 61 skipped** in 4 min 56 s. Failures:
+`search-remote-noop-refused[fake:dovecot]` (upstream's, above) and
+`search-remote-failures[fake:dovecot]` (idle-disconnect timing under `-n 8`; it passed 3 of 3
+runs alone with this binary and with the unpatched `e735c44` build, while noop-refused failed
+all 6). The graph-calendars scenarios passed this time. After the 0004 comment move (§1;
+HEAD `a74683259080`, rebuilt, smoke test passed, BUILD-INFO verified):
+`-k "x-mailer or draft-syncback or list-headers or send or rsvp or body or task or identity"`
+on fake and dovecot gave **67 passed, 5 skipped**, `tools/m0` 101 OK, and `--mode migrate`
+still matches `tests/fixtures/engine/schema.sql` (user_version 17).
+
+Also re-run against the new binary: `PEREGRINE_MAILSYNC=<binary> /usr/bin/python3 -m unittest
+discover tools/m0` (101 tests, OK, the engine plumbing tests included), and `--mode migrate`
+(schema identical to `tests/fixtures/engine/schema.sql`, §1). The `tests/fixtures/engine/`
+recorded sessions were not re-recorded: they need Docker Dovecot and are consumed by the Rust
+contract tests as recorded at `beea1db`; the protocol did not change.
+
+**Earlier runs at `beea1db` (historical).**
 
 **Current patches (after the review), targeted scenarios.** Per the M0 lead, only the
 scenarios the patches touch were re-run, on `fake` and `dovecot`:

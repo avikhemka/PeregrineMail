@@ -24,6 +24,15 @@ export function SearchEmpty({ session }: { session: SearchSession | null }) {
       </div>
     );
   }
+  // SRC-4: nothing local, the server is being asked (its matches appear here when found).
+  if (session?.serverBusy) {
+    return (
+      <div className="empty sb-empty">
+        <p className="empty-title">Nothing on this Mac yet.</p>
+        <p className="empty-body">Searching the server for mail that hasn’t downloaded…</p>
+      </div>
+    );
+  }
   const filters = activeFilters(text);
   const hidden = /(^|\s)-?(in|label):["“]?(trash|spam|junk|all|anywhere)/i.test(text);
   return (

@@ -52,7 +52,11 @@ concurrently).
 - Account JSON then `null` identity as the first two stdin lines (never argv).
   Env: `CONFIG_DIR_PATH`, `IDENTITY_SERVER=disabled`, `BODY_SYNC_MAX_AGE_DAYS=all`,
   `GMAIL_CLIENT_ID/SECRET` (Google), `MS_OAUTH_TOKEN_URL` (tenant endpoint).
+  `X_MAILER` is deliberately not set: engine patch 0006 then writes `X-Mailer: Peregrine` on
+  sent mail, uploaded drafts and RSVP replies (`""` would omit the header).
   Account settings: `container_folder: "Peregrine"`.
+- Engine pin: upstream `e735c44` + `patches/engine/0001-0007` (engine-protocol §0). Same CLI,
+  env, stdin/stdout protocol and schema (v17) as the M0 pin `beea1db`.
 - stdout: parse every line; `ProcessAccountSecretsUpdated` → Keychain first,
   never logged; `ProcessState` → account state; model deltas → coalesced
   `mail:changed` event (flush at most every 30 ms).
@@ -768,7 +772,7 @@ Every action builds an `AiPreview` first; the streaming command sends exactly
 | `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}}` |
 | `ai_settings_set` | `settings: {defaultModel?, accountEnabled?: {id: bool}}` (flags merge; `""` clears the model) | – |
 | `ai_models` | `refresh?: bool` | `AiModel[] {id, name, contextLength, pricing {prompt, completion}}`, cached 1 day in app-DB setting `ai.modelsCache` (stale list returned if a refresh fails) |
-| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize", ...args}` | `AiPreview {model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples}`; sends nothing |
+| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize"\|"ask", ...args}` | `AiPreview {model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples}`; sends nothing |
 | `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, model?}` | `AiStarted {requestId, preview}` |
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted` |
@@ -812,7 +816,47 @@ of the account's latest non-draft messages sent from the account address (scan o
 newest via `MessageListDateIndex`), quotes removed, 40..700 chars each, added to the system
 prompt as `<example n>` style references.
 
-Not done: AI-7 (ask your inbox), browser mock handlers for `ai_*` (the mock backend has none).
+Browser mock: `src/features/ai/mockAi.ts` (all `ai_*` commands, including `ai_ask`).
+
+### AI-7 ask your inbox (`ai/ask.rs`, `src/features/ai/{AiAsk.tsx,ask.ts}`)
+
+| Command | Args | Returns |
+|---|---|---|
+| `ai_preview` | `request: {action: "ask", question, threadIds?, model?}` | `AiPreview` plus `sources: AiSource[] {n, threadId, accountId, subject, from, date, messages, truncated}`, `searchQueries: string[]`, `sourcesLeftOut: number`; local only, sends nothing |
+| `ai_ask` | `args: {question, threadIds?, model?}` | `AiStarted`; events as above |
+
+Flow. ⇧A (`ai.ask`, palette "Ask your inbox…", remappable) opens a panel. As the question is
+typed (280 ms debounce) the UI calls `ai_preview` with `action: "ask"`: the backend runs local
+searches and shows the numbered sources and the "Sends to OpenRouter" line (§7.5). ↵ sends
+only when that preview is current for the question (otherwise ↵ refreshes it); `ai_ask` gets
+the preview's `threadIds` and `model`, so the same threads, in the same order, go to the same
+model (tested: sent messages equal the preview's). The question is read-only while an answer
+streams. × on a source drops it (the preview is rebuilt pinned to the
+remaining ids). Answers stream; Esc stops (`ai_cancel`), then closes. `[n]` citations and the
+source rows open the thread in the app (⌘1–9 too); the panel closes and ⇧A brings back the last
+question and answer (session memory only). With no key, ⇧A shows a toast pointing to AI
+settings and the palette hides the command (AI-1).
+
+Retrieval (deterministic, no LLM rewrite). `extract_terms`: "quoted phrases", search operators
+typed in the question (`from:` `to:` `subject:` `has:` `is:` `in:` `label:` `before:` `after:`
+`older_than:` `newer_than:`) kept as filters, content words minus a stop list (question words,
+"email", "inbox", …), at most 8. Queries (via `SearchService::thread_ids`, which takes no part
+in the typing generations and doesn't touch the result cache): all words together, then each
+word alone, each with the filters; trailing space so nothing prefix-matches. Each query reads
+its newest 200 hits. Score = 3 for the all-words query + `1/(1+ln(1+total/5))` per word query
+(rarer words weigh more); ties → newer. Top 8 threads, skipping those on accounts with AI off
+(all off → `ai-disabled`) and draft-only threads. Budget: as for threads (model context −
+800 reply − fixed text − 256, capped 24k); at most `budget/120` sources, each given an equal
+share of what is left, newest messages first (`fit_thread`). Prompt: system asks for a brief
+plain-text answer from the sources only, citing `[n]`, saying so when they don't answer, with
+today's date; user = data note + `<source n="k">…</source>` blocks + `Question: …` (a `<source`
+or `</source` inside mail text becomes `(source`, so a crafted message can't fake a source or
+close its block early); temperature
+0.2, max 800 tokens. Errors: `empty`, `no-model`, `no-results` (no search words, nothing
+matched, or pinned threads gone), `ai-disabled`, `too-long` (no room for one source), then the usual stream errors.
+
+Speed (100k fixture, release, `ai::tests::ask_timing_100k`, ignored; set
+`PEREGRINE_FIXTURE_DB`): retrieval + context for six questions 10–48 ms.
 
 ## Compose (`src-tauri/src/compose/`, M2: CMP-1..10, SND-1, SND-6)
 
@@ -1178,8 +1222,27 @@ the app was closed still goes, as before).
   flag (`RunEvent::ExitRequested`) and exits; `RunEvent::Exit` shuts the engines down.
 - Dock badge = Σ `ThreadCounts.unread` over inbox-role categories, refreshed at most every
   500 ms on `mail:changed`.
-- Not done: login item / launch at login, and App Nap opt-out while hidden (timers may be
-  coalesced by macOS while the app is in the background; wake and mail events still kick).
+- Launch at login (`src-tauri/src/autostart.rs`, setting `app.launchAtLogin`, default off):
+  a per-user LaunchAgent `~/Library/LaunchAgents/<identifier>.plist` (`RunAtLoad`,
+  `ProcessType Interactive`, `LimitLoadToSessionType Aqua`, `AssociatedBundleIdentifiers` so
+  Login Items shows Peregrine). In a bundle it runs `/usr/bin/open -g -a <Peregrine.app>
+  --args --hidden` (a LaunchServices launch, no focus steal; no `-j`, which would start the app
+  NSApp-hidden so the tray's "Open" could not show the window without an unhide); outside one (`tauri dev`) the
+  executable with `--hidden`. The main window is created hidden (`visible: false` in
+  `tauri.conf.json`); setup shows it unless the process got `--hidden` and the tray exists, so a
+  login launch lives in the menu-bar helper until opened (tray or Dock). `settings_set` for this
+  key writes/removes the plist first and stores the value only if that worked (error code `io`,
+  "Could not change the login item: …", otherwise; if storing then fails the plist is put back).
+  Launch reconciles from the stored value: writes a missing plist or one whose target no longer
+  exists (the app moved), removes ours when off, and leaves alone, on or off, a plist that
+  launches another copy of the app that still exists, so a dev instance can neither remove nor
+  take over the installed app's item. Flipping the toggle always applies, whatever the plist
+  points at. SMAppService was not used: its
+  main-app item cannot pass `--hidden`, and its agent form needs the plist inside a signed
+  bundle. No plugin and no capability change. Tests: `autostart::tests`,
+  `settings::tests::launch_at_login_applies_then_stores`.
+- Not done: App Nap opt-out while hidden (timers may be coalesced by macOS while the app is in
+  the background; wake and mail events still kick).
 
 ### Tests
 
@@ -1290,6 +1353,95 @@ when the text looks like a query). Ranking (`fuzzy.ts`): exact > prefix > word s
 > substring > scattered, × kind weight, + recency boost (localStorage `pg.palette.usage`, 3-day
 half-life). Production build, 12k mock: open p50 3 ms, first open after load 17 ms.
 
+## Server search (SRC-4: `src-tauri/src/search/remote.rs`, engine patch 0007)
+
+Falls back to the server for mail the local index can't find yet: bodies outside the body
+window, and (with patch 0007) messages a first sync has not stored at all.
+
+**Path.** No new network code, tokens or scopes in Rust. The pinned engine already has
+`search-remote` (engine-protocol §3.2): IMAP SEARCH on a connection of its own (Gmail: X-GM-RAW),
+answering `ProcessSearchResult` lines of *local* thread ids. Peregrine asks it with
+`fetchLimit: 20` (the engine downloads and indexes the newest matched bodies, so those threads
+turn into ordinary local hits) and `ingestLimit: 100` (patch 0007: matches with no local row get
+their headers stored through the sync's own ingest path, newest first). "Only the engine writes
+the mail DB" holds, and every server result is a real local thread.
+Rejected alternatives: Rust-side Gmail API / Graph `$search` would need new scopes
+(`gmail.readonly` or Graph `Mail.Read`; Microsoft's `Mail.ReadWrite` would do) and a second
+token path, and would return rows that don't exist locally, needing a read-only preview and a
+separate open path. The engine route reuses IMAP scopes already granted.
+
+**Translation** (`plan_gmail`, `plan_imap`; parsed local query → request per account):
+- Google → `gmailRaw` only: words/phrases (quoted when Gmail would read them as syntax),
+  `from: to: subject:`, `has:attachment`, `is:unread/read/starred`, `-is:starred`,
+  `in:inbox/sent/drafts/trash/spam/anywhere`, `in:important` → `is:important`, `in:<label>` →
+  `label:<name, spaces and / as ->`, `after:/before:` → epoch seconds (exact), `-x`, `(a OR b)`.
+  `folderIds` only when the query names Trash/Spam/anywhere (All Mail + Trash + Spam folders);
+  otherwise the engine searches All Mail, which leaves Spam/Trash out like the local default.
+- Microsoft 365 → IMAP `criteria`: `text`, `from`, `to:` → `or(to, cc)`, `subject`,
+  `unread/read`, `flagged/unflagged` (also `in:starred`), `since` (day of the instant),
+  `before` (that day if it is a midnight, else the next day: never narrower than local),
+  `and/or/not`. A top-level `in:` picks `folderIds` (role, or path / last path segment, case-
+  insensitive; `in:anywhere` = every folder); none → the engine default (all but Spam/Trash).
+- Not sent (account reported `unsupported` with a reason) rather than sent broadened:
+  M365 `has:attachment`, `in:` inside OR/NOT, `in:important`, `in:snoozed`, unknown folder;
+  Gmail `in:archive`, `in:snoozed`; empty query; a request over the engine's 1024-byte term limit.
+  Non-ASCII terms on M365 fail in the engine (no LITERAL+); shown as "only searches plain text".
+
+**State** (`RemoteSearches`, in `SearchService.remote`): one current search, `searchId`
+`pg-search-<n>` shared by its per-account packets. `start(query)` with the same trimmed text
+returns the current one unless an account of it is `failed` or `not-running`, in which case it
+asks again (retry); other text cancels it first (`search-remote-cancel` to accounts still
+searching) and the engine also supersedes. `start` and `cancel` are serialised, and `rev` is
+taken under the state lock, so revisions seen by the UI only grow.
+`cancel(query)` cancels only a current search for that text: the UI's cancel for text it left
+can arrive after the start for the new text and must not stop it. Results replace an account's thread list (each
+result is cumulative); stale `searchId`s and unknown accounts are dropped. When an engine exits,
+the supervisor sends the listener `{id:"", done, error:"engine-exited"}` for that account.
+Per-account `state`: `searching | fetching | done | failed | unsupported | not-running`, plus
+`detail` (user-facing reason) and `matched`.
+
+**Merge.** `SearchService::page(query)`: when a server search for the same trimmed text has ids,
+the ones the local hits don't contain (and the base knows) follow the local hits, newest first,
+with `ThreadRow.server = true`; `ThreadPage.serverTotal` counts them (both fields are omitted
+when false/0). Cached per (query, data version, remote rev). A server thread whose body gets
+indexed becomes a local hit and leaves the server part on the next page call.
+
+**Commands / events.**
+| Command | Args | Returns |
+|---|---|---|
+| `search_remote_start` | `query` | `RemoteStatus \| null` (null for an empty query); returns at once |
+| `search_remote_cancel` | `query?` (only that search; none = whatever is current) | `()` |
+| `search_remote_status` | | `RemoteStatus \| null` |
+
+`RemoteStatus = {searchId, query, rev, done, accounts: [{accountId, state, detail, matched}]}`;
+event `search:remote` carries it on every change. Rows are read through `search_threads` as
+before.
+
+**UI** (`session.ts`, `SearchBar`, `serverStatus.ts`, `ThreadRow`). Trigger policy: the server is
+asked by itself only when a query's local results are fewer than 20 (`SERVER_AUTO_BELOW`), the
+trimmed text is at least 3 characters (`SERVER_AUTO_MIN_CHARS`; shorter text matches most of a
+mailbox on the server and each search downloads bodies), and the text has not changed for 700 ms
+after the results landed (`SERVER_AUTO_DELAY_MS`); ⌘↵ in the search input (or the "Search
+server" link after the count) asks at once whatever the local count or length. When a finished
+search has a failed or not-connected account the status becomes a "retry ⌘↵" button, and ⌘↵ on
+the same text asks again.
+Typing other text (not just whitespace) cancels it; closing search cancels it. Each
+`search:remote` event for the query on screen refreshes the list only when some account has
+matches. Local results never wait: the server part is appended by a later refresh. The bar shows
+"N conversations · M more on the server" / "searching the server…" / "nothing more on the
+server" / "server search unavailable|failed" with per-account reasons in the tooltip. Server
+rows carry an "On the server" pill, the first one a rule above it; J/K, triage keys and Enter work
+on them as on any row, and opening one is the normal thread view (bodies via `need-bodies`).
+With nothing local the empty state says the server is being asked. The browser mock answers
+after ~0.6 s with up to 3 threads sharing a word (`?serverfail=1` fails).
+
+Not covered: Gmail search matches whole words, while the local search treats the last word as a
+prefix, so a half-typed word (`invo`) finds nothing more on Gmail (IMAP `TEXT` is a substring
+match and does). A match the engine can't map or ingest beyond `ingestLimit` per search (100); with an
+unpatched engine (no 0007) unsynced matches are silently missing. ⌘↵ works only in the input
+(from the list, `/` first). No server search for Microsoft `has:attachment` (IMAP has no
+attachment criterion).
+
 ## Reading (`src-tauri/src/reading/`, PRD READ-3/4/6, NAV-7, ACT-6, CMP-11)
 
 ### App DB settings (key → JSON value; read on every use, so a write takes effect at once)
@@ -1334,10 +1486,31 @@ from Rust only, so no capability entries.
   app's CSP (`img-src 'self' data: blob:`), so allowing https in the frame alone would not work,
   and widening the app CSP would let any app context load remote images. `MailFrame` resolves
   `img[data-pg-remote]` with `remote_image` (Rust `reqwest`: no cookies, no Referer, generic UA,
-  public hosts only — `reading::net` refuses private/loopback/link-local/CGNAT/ULA/`.local`
-  hosts, before the request and on every redirect (≤ 3); raster images only by magic bytes, SVG
-  refused; ≤ 8 MB; 48 MB in-memory cache) and swaps in a `data:` URL. The frame CSP is unchanged
-  (`img-src data: cid:`). Known gap: DNS rebinding between the check and the connect.
+  public hosts only; raster images only by magic bytes, SVG refused; ≤ 8 MB; 48 MB in-memory
+  cache) and swaps in a `data:` URL. The frame CSP is unchanged (`img-src data: cid:`).
+- **Outbound guard (`reading::net`, image proxy and one-click unsubscribe).** `check_static`
+  refuses non-http(s), credentials, `localhost`/`.local`/`.internal`/dotless names and non-public
+  IP literals. `ip_is_public` refuses private, loopback, link-local (169.254.169.254 metadata),
+  CGNAT (100.100.100.200), 192.0.0.0/24, benchmarking, multicast, broadcast, reserved,
+  unspecified and documentation IPv4, and IPv6 forms that embed IPv4 (mapped, compatible
+  `::/96`, NAT64 `64:ff9b::/96` judged by the embedded address, `64:ff9b:1::/48` refused, 6to4
+  judged by the embedded address); any other IPv6 must be global unicast `2000::/3`, minus
+  `2001::/23` (Teredo, benchmarking, ORCHID) and documentation (`2001:db8::/32`,
+  `3fff::/20`), which refuses ULA (fd00:ec2::254), link-local, site-local, multicast,
+  discard-only, IPv4-translated and unassigned space. IP literals never reach the resolver
+  (hyper connects to them directly), so `check_static` is what guards them, on the first
+  request and on every redirect hop.
+  **DNS rebinding:** clients come from `net::guarded_builder()`: a custom reqwest DNS resolver
+  (`GuardedResolver`) resolves the name once per connection, refuses it if any address is not
+  public (a mixed answer is refused whole), and returns exactly the validated addresses, so the
+  socket connects to the checked IP; the URL keeps its host name, so SNI, certificate checks and
+  `Host` are unchanged. `no_proxy()` so a system proxy cannot bypass the resolver. Redirects:
+  ≤ 3 (`MAX_REDIRECTS`), each hop passes `check_static` in the redirect policy and its name goes
+  through the same resolver when it connects. Tests (`reading::net_tests`, local fake HTTP
+  server + fake resolver): pinned connect with the original `Host`, private/metadata/mapped/
+  CGNAT/mixed answers refused before any request, a name that flips to private after the first
+  lookup refused on the next connection, redirect hops to a private name / IP literal /
+  `localhost` refused, redirect cap.
 - "Load images" (⇧I / banner button) is per message for the session (`threadCache` keeps the ids
   and sends them with every `thread_get`). "Always from <sender>" writes
   `reading.imageAllowSenders`; the note under the header then offers "Stop".
@@ -1413,6 +1586,7 @@ registered: it is never in the file and `settings_set` refuses it.
 | `notify.enabled` | bool | `true` | reading (notifications) | NAV-7 master switch |
 | `notify.splits` | string[] (split id or name, `"other"`, `"inbox"`) | `["important"]` | reading (notifications) | NAV-7 which splits notify; `[]` = none |
 | `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |
+| `app.launchAtLogin` | bool | `false` | `autostart` (on change via `settings_set`, and at launch) | Open at login, hidden in the menu bar (LaunchAgent; see "Menu-bar helper") |
 | `keys.bindings` | `{commandId: string[]}` | `{}` | UI (`keymapEdit.ts` → `keymap.bind`) | SET-4 overrides only; `[]` unbinds; shortcuts in keymap syntax (`mod+k`, `g i`) |
 | `ai.defaultModel` | string \| null | null | ai | AI default model |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
@@ -1425,7 +1599,7 @@ own default. A stored value that fails validation reads as the default in `setti
 | Command | Args | Returns |
 |---|---|---|
 | `settings_get_all` | – | `{values, defaults, path, warnings}`: every registered key with its effective value, the defaults, the absolute `settings.json` path, and the warnings from the launch import |
-| `settings_set` | `key, value` | normalised stored value. Errors: `invalid` (unknown key or bad value; the message is a user-facing sentence such as "undoSendSeconds must be between 0 and 30 seconds"), `not-found` (`compose.defaultIdentityId` naming no identity) |
+| `settings_set` | `key, value` | normalised stored value. Errors: `invalid` (unknown key or bad value; the message is a user-facing sentence such as "undoSendSeconds must be between 0 and 30 seconds"), `not-found` (`compose.defaultIdentityId` naming no identity), `io` (`app.launchAtLogin`: the LaunchAgent could not be written/removed; the value is not stored) |
 | `settings_reveal_file` | – | – (writes the file, then reveals it in Finder via the opener plugin) |
 | `identity_save` | `identity: {id?, accountId, email?, name, signatureHtml}` | `Identity` (appdb shape). No `id` = add an alias (address validated, unique per account). Signatures are cleaned with an ammonia policy (scripts, handlers, frames, `javascript:` gone; inline styles, links, images kept) |
 | `identity_delete` | `id` | – (refuses an account's own address with `invalid`; clears `compose.defaultIdentityId` if it pointed there; its From rules cascade) |
@@ -1480,7 +1654,8 @@ internal domains chips), Sending (undo slider 0–30 s, late threshold presets +
 mark done, snippets), Reading (Block / Load automatically, allow-list chips), Notifications
 (master switch, "Everything in the inbox" or per split), Appearance (Match macOS / Light / Dark
 swatches), Shortcuts, Splits (order + "Open split editor" → `splits.edit`), AI (`AiSettings
-embedded`). ⌘1–⌘9 jump between sections, ↑/↓ or J/K in the section list, Esc leaves a text field
+embedded`), General ("Open at login" → `app.launchAtLogin`). ⌘1–⌘9 and ⌘0 (General) jump
+between sections, ↑/↓ or J/K in the section list, Esc leaves a text field
 first and then closes. Every control writes through at once (`store.ts`: local validation →
 optimistic value → `settings_set` → roll back with the backend's sentence on refusal); a quiet
 "Saved" confirms. `main.tsx` calls `applyCachedTheme()` + `loadSettings()` before the first
@@ -1519,7 +1694,10 @@ false` = report only; a budgeted metric that stops being reported is a breach to
 `bench/results/latest.json` (merged, with host + load average) and `{rust,ui,app}-latest.json`;
 logs in `build/bench-logs/`. CI: `.github/workflows/ci.yml` (macos-15 arm64) runs typecheck,
 vitest, `cargo test --lib` and `scripts/bench.sh --ui` on every push/PR, the app job on
-pushes/dispatch only (release + LTO build).
+pushes/dispatch only (release + LTO build). The two bench jobs are **report-only in CI**
+(`--no-gate`): GitHub's shared macOS VMs ran the same code 3-5x slower than the owner's Mac
+(keypress p95 78-135 ms, 55% dropped frames headless), so the binding gate is `scripts/bench.sh`
+run locally before merging. A self-hosted runner on the owner's Mac would make it a CI gate again.
 
 ```bash
 scripts/bench.sh                  # Rust core queries on the 100k fixture (generated + cached if missing)

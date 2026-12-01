@@ -195,10 +195,10 @@ index 2b9ff6b..be26ff6 100644
      void setDraft(bool d);
      
 diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
-index e4a52db..1ef8021 100644
+index ea8177b..02c5cb0 100644
 --- a/MailSync/SyncWorker.cpp
 +++ b/MailSync/SyncWorker.cpp
-@@ -1247,7 +1247,7 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
+@@ -1258,7 +1258,7 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
      // Step 2: Fetch the remote attributes (unread, starred, etc.) for the same UID range
      time_t syncDataTimestamp = time(0);
      auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), heavyInitialRequest);
@@ -207,7 +207,7 @@ index e4a52db..1ef8021 100644
      if (err) {
          throw SyncException(err, "syncFolderUIDRange - fetchMessagesByUID");
      }
-@@ -1356,7 +1356,7 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
+@@ -1374,7 +1374,7 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
  
          syncDataTimestamp = time(0);
          auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), true);
@@ -216,7 +216,7 @@ index e4a52db..1ef8021 100644
          if (err != ErrorNone) {
              throw SyncException(err, "syncFolderUIDRange - fetchMessagesByUID (heavy)");
          }
-@@ -1460,7 +1460,7 @@ void SyncWorker::syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus
+@@ -1480,7 +1480,7 @@ void SyncWorker::syncFolderChangesViaCondstore(Folder & folder, IMAPFolderStatus
      ErrorCode err = ErrorCode::ErrorNone;
  
      auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), true);
@@ -226,10 +226,10 @@ index e4a52db..1ef8021 100644
          throw SyncException(err, "syncFolderChangesViaCondstore - syncMessagesByUID");
      }
 diff --git a/test/harness/scenario.py b/test/harness/scenario.py
-index befa117..5b67b8f 100644
+index 2cd49ab..0afb034 100644
 --- a/test/harness/scenario.py
 +++ b/test/harness/scenario.py
-@@ -1071,6 +1071,31 @@ class ScenarioRun:
+@@ -1081,6 +1081,31 @@ class ScenarioRun:
                      out += [f"{mid} {where} contains {s!r}" for s in want.get("lacks", []) if s in text]
          return out
  

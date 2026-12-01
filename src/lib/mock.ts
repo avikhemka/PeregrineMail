@@ -1470,13 +1470,13 @@ if (typeof window !== "undefined") {
 }
 
 // ── M5: AI mock (src/features/ai/mockAi.ts; knobs ?ai=configured|key, ?aierror=<code>, ?aifail=0) ──
-installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, params });
+installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, rows: () => threads.map((t) => t.row), params });
 
 // ── M6: settings (src/features/settings/mockSettings.ts; ?settingswarn=1) ──
 installSettingsMock({ register: registerMockCommand, latency, accountEmails: () => accounts.map((a) => a.email), params });
 
 // ── M3: search (src/features/search/mockSearch.ts): search_threads honours the SRC-2 operators ──
-installSearchMock({ register: registerMockCommand, threads: () => threads, mailboxes: () => mailboxes, accounts: () => accounts, matches, latency, rowOf });
+installSearchMock({ register: registerMockCommand, threads: () => threads, mailboxes: () => mailboxes, accounts: () => accounts, matches, latency, rowOf, emit: emitMock, params });
 
 // ── M4: snooze, follow-up, split inbox (src/features/snooze/mockWorkflow.ts; ?snoozefast=1, ?splits=0) ──
 {

@@ -167,12 +167,36 @@ export interface ThreadRow {
   /** Folder and label ids the thread is in (ThreadCategory), when the backend sent them.
    *  Undo uses them to restore the thread's exact prior labels (ACT-3). */
   categoryIds?: string[];
+  /** Search only (SRC-4): found by the server search, not (yet) by the local index. These
+   *  rows follow every local result. */
+  server?: boolean;
+}
+
+/** One account's part of a server search (SRC-4). */
+export interface AccountRemote {
+  accountId: string;
+  state: "searching" | "fetching" | "done" | "failed" | "unsupported" | "not-running";
+  detail: string | null;
+  /** Threads the server matched (local and not-yet-local alike). */
+  matched: number;
+}
+
+/** The current server search: `search_remote_*` answers and the `search:remote` event. */
+export interface RemoteStatus {
+  searchId: string;
+  query: string;
+  rev: number;
+  /** No account is still searching or fetching. */
+  done: boolean;
+  accounts: AccountRemote[];
 }
 
 export interface ThreadPage {
   total: number;
   offset: number;
   rows: ThreadRow[];
+  /** Search only (SRC-4): how many of `total` are server results (they come last). */
+  serverTotal?: number;
 }
 
 export interface FileRef {
@@ -234,7 +258,7 @@ export interface CmdError {
 }
 
 // ---- AI (M5; src-tauri/src/ai). Error codes: no-key, no-model, ai-disabled, not-found,
-// empty, too-long (commands); invalid-key, insufficient-credits, rate-limited, provider-error,
+// empty, too-long, no-results (ask: nothing matched) (commands); invalid-key, insufficient-credits, rate-limited, provider-error,
 // model-unavailable, bad-request, forbidden, timeout, network, bad-response, cancelled (ai:error).
 
 export interface AiStatus {
@@ -291,10 +315,35 @@ export interface AiSummarizeArgs {
   model?: string | null;
 }
 
+/** AI-7: ask your inbox. */
+export interface AiAskArgs {
+  question: string;
+  /** Send exactly these threads (the preview's sources, minus any removed) instead of searching. */
+  threadIds?: string[] | null;
+  model?: string | null;
+}
+
 export type AiRequest =
   | ({ action: "draft" } & AiDraftArgs)
   | ({ action: "edit" } & AiEditArgs)
-  | ({ action: "summarize" } & AiSummarizeArgs);
+  | ({ action: "summarize" } & AiSummarizeArgs)
+  | ({ action: "ask" } & AiAskArgs);
+
+/** One thread an ask request carries; the model cites it as `[n]`. */
+export interface AiSource {
+  n: number;
+  threadId: string;
+  accountId: string;
+  subject: string;
+  /** Sender of the newest message. */
+  from: string;
+  /** Newest message, unix seconds. */
+  date: number;
+  /** Messages included (newest win). */
+  messages: number;
+  /** Cut to fit the budget. */
+  truncated: boolean;
+}
 
 export interface AiMessage {
   role: "system" | "user";
@@ -312,6 +361,12 @@ export interface AiPreview {
   /** Thread messages included (0 = no conversation). "Context sent" is built from this (PRD §7.5). */
   threadMessages?: number;
   voiceSamples: number;
+  /** ask only: the threads sent, numbered as cited. */
+  sources?: AiSource[];
+  /** ask only: the local searches that found them (absent when threadIds were given). */
+  searchQueries?: string[];
+  /** ask only: matching threads not sent (cap, budget, or AI off for their account). */
+  sourcesLeftOut?: number;
 }
 
 export interface AiStarted {
@@ -532,7 +587,7 @@ export const api = {
   // engine; invalid tasks are rejected, never written.
   tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),
 
-  // AI (M5). Nothing is sent to OpenRouter except by aiDraft/aiEdit/aiSummarize/aiModels.
+  // AI (M5). Nothing is sent to OpenRouter except by aiDraft/aiEdit/aiSummarize/aiAsk/aiModels.
   aiKeySet: (key: string | null) => call<void>("ai_key_set", { key }),
   aiStatus: () => call<AiStatus>("ai_status"),
   aiSettingsSet: (settings: AiSettingsInput) => call<void>("ai_settings_set", { settings }),
@@ -543,6 +598,8 @@ export const api = {
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
   aiEdit: (args: AiEditArgs) => call<AiStarted>("ai_edit", { args }),
   aiSummarize: (args: AiSummarizeArgs) => call<AiStarted>("ai_summarize", { args }),
+  /** AI-7. Pass the previewed sources' threadIds so what was shown is what is sent. */
+  aiAsk: (args: AiAskArgs) => call<AiStarted>("ai_ask", { args }),
   /** Emits ai:error {code:"cancelled"}; false if the request had already finished. */
   aiCancel: (requestId: string) => call<boolean>("ai_cancel", { requestId }),
 
@@ -584,6 +641,14 @@ export const api = {
   searchRecent: () => call<string[]>("search_recent"),
   searchRecentAdd: (query: string) => call<string[]>("search_recent_add", { query }),
   searchRecentClear: () => call<void>("search_recent_clear"),
+  /** SRC-4: ask every account's server for `query` (null for an empty query). Returns at once;
+   *  progress arrives as `search:remote`, rows through `searchThreads` (`server: true`). */
+  searchRemoteStart: (query: string) => call<RemoteStatus | null>("search_remote_start", { query }),
+  /** Cancels the server search for `query` only (a late cancel leaves a newer one running). */
+  searchRemoteCancel: (query?: string) => call<void>("search_remote_cancel", { query: query ?? null }),
+  searchRemoteStatus: () => call<RemoteStatus | null>("search_remote_status"),
+  onSearchRemote: async (cb: (e: RemoteStatus) => void) =>
+    (await backend()).listen<RemoteStatus>("search:remote", cb),
 
   onMailChanged: async (cb: (e: MailChangedEvent) => void) =>
     (await backend()).listen<MailChangedEvent>("mail:changed", cb),

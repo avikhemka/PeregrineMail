@@ -18,6 +18,8 @@
 #                  `fetch-engine.sh --check`; BUILD-INFO says UNVERIFIED if it fails)
 #   SIGN_IDENTITY  codesign identity              (default: "-" = ad-hoc; anything else also
 #                  gets --options runtime --timestamp, as notarization requires)
+#   ENGINE_OUT     install directory              (default: build/engine)
+#   ENGINE_DERIVED xcodebuild DerivedData + log   (default: build/engine-dd, build/engine-build.log)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -25,9 +27,9 @@ ENGINE_DIR="${ENGINE_DIR:-$ROOT/third_party/Mailspring-Sync-build}"
 ENGINE_ARCHS="${ENGINE_ARCHS:-arm64}"
 ENGINE_CONFIG="${ENGINE_CONFIG:-Release}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
-DERIVED="$ROOT/build/engine-dd"
-OUT="$ROOT/build/engine"
-LOG="$ROOT/build/engine-build.log"
+DERIVED="${ENGINE_DERIVED:-$ROOT/build/engine-dd}"
+OUT="${ENGINE_OUT:-$ROOT/build/engine}"
+if [[ -n "${ENGINE_DERIVED:-}" ]]; then LOG="$DERIVED.log"; else LOG="$ROOT/build/engine-build.log"; fi
 
 log() { printf '[build-engine] %s\n' "$*" >&2; }
 
@@ -45,7 +47,7 @@ if ! ENGINE_DIR="$ENGINE_DIR" "$ROOT/scripts/fetch-engine.sh" --check; then
 fi
 [[ -f "$ENGINE_DIR/MailSync.xcodeproj/project.pbxproj" ]] || { log "no engine checkout at $ENGINE_DIR"; exit 1; }
 
-mkdir -p "$ROOT/build" "$OUT"
+mkdir -p "$ROOT/build" "$OUT" "$(dirname "$LOG")"
 # The project's "copy to app" build phase copies the product to ${PROJECT_DIR}/../app (the
 # Mailspring client checkout's layout); give it that directory so the phase succeeds.
 mkdir -p "$(dirname "$ENGINE_DIR")/app"
@@ -93,7 +95,7 @@ fi
 # - `--mode migrate` creating a fresh database proves the binary starts, that patch 0001 made
 #   IDENTITY_SERVER optional (unpatched: usage + exit 1) and that patch 0003 removed the argv[0]
 #   check (unpatched Release: exit 2, no output);
-# - the patches' log strings must be in the binary (0001, 0002).
+# - the patches' strings must be in the binary (0001, 0002, 0006, 0007).
 SMOKE="$(mktemp -d "${TMPDIR:-/tmp}/peregrine-engine-smoke.XXXXXX")"
 trap 'rm -rf "$SMOKE"' EXIT
 mkdir -p "$SMOKE/peregrine-smoke" "$SMOKE/config"
@@ -117,8 +119,8 @@ case $smoke in
 esac
 grep -q '"error":null' "$SMOKE/out.txt" || smoke_fail "migrate did not print {\"error\":null}"
 [[ -s "$SMOKE/config/edgehill.db" ]] || smoke_fail "migrate created no edgehill.db"
-for marker in "Identity server: disabled" "BODY_SYNC_MAX_AGE_DAYS" "peregrineBodyBacklog"; do
-  LC_ALL=C grep -aq "$marker" "$OUT/mailsync" || smoke_fail "binary lacks '$marker' (patch 0001/0002 not compiled in?)"
+for marker in "Identity server: disabled" "BODY_SYNC_MAX_AGE_DAYS" "peregrineBodyBacklog" "X_MAILER" "----=_Peregrine_" "search ingestLimit must be a non-negative integer"; do
+  LC_ALL=C grep -aq -- "$marker" "$OUT/mailsync" || smoke_fail "binary lacks '$marker' (patch 0001/0002/0006/0007 not compiled in?)"
 done
 log "smoke test passed (clean env, path without 'mailspring', patch strings present)"
 

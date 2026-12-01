@@ -1,0 +1,40 @@
+name: x-mailer-env
+description: >
+  Peregrine patch 0006: X_MAILER replaces the X-Mailer value. A CR or LF in it becomes a
+  space (mailcore then writes a run of spaces as one), so the variable cannot add a header
+  of its own (here a Bcc).
+source: "TaskProcessor _setXMailer"
+servers:
+  - {fake: dovecot, smtp: true}
+env:
+  X_MAILER: "Peregrine Test\r\nBcc: leak@example.net"
+mailboxes:
+  INBOX: {messages: 2}
+steps:
+  - wait: quiescent
+  - client.task:
+      __cls: SendDraftTask
+      draft:
+        hMsgId: "x-mailer-env@example.test"
+        subject: "Mailer env"
+        body: "<p>hello</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}]
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+      perRecipientBodies: null
+    as: send
+  - wait: {task: send, timeout: 60}
+  - wait: {quiescent: true}
+expect:
+  task_error: {send: null}
+  smtp:
+    count: 1
+    messages:
+      - {recipients: ["bob@example.net"], headers: {X-Mailer: "Peregrine Test Bcc: leak@example.net", Bcc: null}}
+  running: true

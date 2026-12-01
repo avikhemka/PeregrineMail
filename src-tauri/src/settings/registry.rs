@@ -218,6 +218,12 @@ pub static KEYS: &[KeyDef] = &[
         validate: |v| one_of(v, &["system", "light", "dark"]),
     },
     KeyDef {
+        key: "app.launchAtLogin",
+        doc: "Open Peregrine at login, hidden in the menu bar (LaunchAgent). Applied on change and at launch.",
+        default: || json!(false),
+        validate: boolean,
+    },
+    KeyDef {
         key: "keys.bindings",
         doc: "Shortcut overrides, {commandId: [\"mod+k\"]}; [] unbinds (SET-4). Defaults are not listed.",
         default: || json!({}),

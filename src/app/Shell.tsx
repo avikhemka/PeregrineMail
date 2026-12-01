@@ -41,6 +41,8 @@ import { SplitEditor } from "../features/splits/SplitEditor";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
+import { AiAsk } from "../features/ai/AiAsk";
+import { openAiSettings, useAiStatus } from "../features/ai/store";
 import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
 
 interface Selection {
@@ -168,6 +170,9 @@ export function Shell() {
   const [checked, setChecked] = useState<Map<string, ThreadRow>>(() => new Map());
   const [openId, setOpenId] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
+  // AI-7 ask your inbox (⇧A).
+  const [asking, setAsking] = useState(false);
+  const aiStatus = useAiStatus();
   const [adding, setAdding] = useState(false);
   const [picker, setPicker] = useState<ThreadRow[] | null>(null);
   const [composer, setComposer] = useState<(ComposeInit & { key: number }) | null>(null);
@@ -472,7 +477,7 @@ export function Shell() {
 
   // List/thread keys are inert while a modal owns the screen.
   const snoozedView = view.kind === "role" && view.role === "snoozed";
-  const modal = adding || palette || !!picker || !!snoozePick || splitEditor !== false || settings !== false;
+  const modal = adding || palette || asking || !!picker || !!snoozePick || splitEditor !== false || settings !== false;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   const listKeys = !modal && !ownList;
@@ -532,6 +537,26 @@ export function Shell() {
     return true;
   };
   useCommand("search.open", () => openSearch(), !modal);
+  // ── M5 AI-7: ask your inbox. Without a key the feature stays hidden (AI-1): the key only says how to set it up. ──
+  useCommand("ai.ask", () => {
+    if (!aiStatus?.configured) {
+      showToast({ key: "ai-ask", text: "Add an OpenRouter key to ask your inbox", ttl: 3000, action: { label: "AI settings", run: () => openAiSettings("key") } });
+      return true;
+    }
+    setAsking(true);
+    return true;
+  }, !modal);
+  /** A source of an answer: open it like a search result (the answer comes back with ⇧A). */
+  const openFromAsk = (threadId: string) => {
+    setAsking(false);
+    // Close a search the panel was opened over, so the source does not count as a search
+    // result (recent searches) and Esc returns to the view, not to stale results.
+    if (search.active) closeSearch();
+    setPanel(null);
+    setChecked(new Map());
+    setOpenId(threadId);
+    clearReturnedBadge([threadId]);
+  };
   // Opening a result remembers the query (recent searches).
   useEffect(() => {
     if (openId && search.session?.text.trim()) addRecentSearch(search.session.text);
@@ -819,6 +844,7 @@ export function Shell() {
       )}
       <LatePrompt onEdit={reopenDraft} />
       <ToastHost top={!!composer} />
+      {asking && <AiAsk accounts={accountsArr} onClose={() => setAsking(false)} onOpenThread={openFromAsk} />}
       <AiHost />
       {palette && (
         <Palette

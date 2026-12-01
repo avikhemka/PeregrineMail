@@ -1,5 +1,5 @@
-// M6 Settings (PRD §5.11 SET-1..5): one sheet over the app, sections on the left, ⌘1–⌘9 to
-// jump, Esc to close. Every control writes through at once (no Save button); a quiet
+// M6 Settings (PRD §5.11 SET-1..5): one sheet over the app, sections on the left, ⌘1–⌘9 and
+// ⌘0 (the tenth) to jump, Esc to close. Every control writes through at once (no Save button); a quiet
 // "Saved" confirms, and a backend refusal rolls the control back with the reason.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -19,7 +19,7 @@ import { dismissWarnings, useSettings } from "./store";
 import { ChipList, Group, Row, SaveNote, Toggle, useSettingWriter } from "./ui";
 import "./settings.css";
 
-export type SectionId = "accounts" | "identities" | "sending" | "reading" | "notifications" | "appearance" | "shortcuts" | "splits" | "ai";
+export type SectionId = "accounts" | "identities" | "sending" | "reading" | "notifications" | "appearance" | "shortcuts" | "splits" | "ai" | "general";
 
 const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
   { id: "accounts", title: "Accounts", lede: "The mailboxes Peregrine syncs. Tokens live in your Keychain." },
@@ -31,7 +31,11 @@ const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
   { id: "shortcuts", title: "Shortcuts", lede: "Every command, its keys, and yours." },
   { id: "splits", title: "Splits", lede: "The tabs your inbox is divided into." },
   { id: "ai", title: "AI", lede: "" },
+  { id: "general", title: "General", lede: "How Peregrine starts." },
 ];
+
+/** ⌘1…⌘9, then ⌘0 for the tenth section. */
+const navKey = (i: number) => (i < 9 ? String(i + 1) : i === 9 ? "0" : "");
 
 export function SettingsPanel({ section, onClose, onAddAccount }: { section?: SectionId; onClose: () => void; onAddAccount: () => void }) {
   const [cur, setCur] = useState<SectionId>(section ?? "accounts");
@@ -68,16 +72,18 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
     return true;
   });
 
-  // ⌘1…⌘9 jump to a section.
+  // ⌘1…⌘9, ⌘0 jump to a section.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && !e.altKey && !e.ctrlKey && /^Digit[1-9]$/.test(e.code)) {
-        const s = SECTIONS[Number(e.code.slice(5)) - 1];
+      if (e.metaKey && !e.altKey && !e.ctrlKey && /^Digit[0-9]$/.test(e.code)) {
+        const d = Number(e.code.slice(5));
+        const i = d === 0 ? 9 : d - 1;
+        const s = SECTIONS[i];
         if (s) {
           e.preventDefault();
           e.stopPropagation();
           setCur(s.id);
-          navRefs.current[Number(e.code.slice(5)) - 1]?.focus({ preventScroll: true });
+          navRefs.current[i]?.focus({ preventScroll: true });
         }
       }
     };
@@ -113,10 +119,10 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
                   className={`set-nav-item${cur === s.id ? " is-active" : ""}`}
                   aria-current={cur === s.id ? "page" : undefined}
                   onClick={() => setCur(s.id)}
-                  title={`⌘${i + 1}`}
+                  title={navKey(i) ? `⌘${navKey(i)}` : undefined}
                 >
                   <span>{s.title}</span>
-                  <kbd className="set-nav-kbd">⌘{i + 1}</kbd>
+                  {navKey(i) && <kbd className="set-nav-kbd">⌘{navKey(i)}</kbd>}
                 </button>
               </li>
             ))}
@@ -196,7 +202,26 @@ function Section({ id, accounts, onAddAccount, onClose }: { id: SectionId; accou
       return <Splits onClose={onClose} />;
     case "ai":
       return <AiSettings embedded accounts={accounts} onClose={onClose} />;
+    case "general":
+      return <General />;
   }
+}
+
+// ── General ───────────────────────────────────────────────────────────
+
+function General() {
+  const { values } = useSettings();
+  const w = useSettingWriter();
+  return (
+    <Group title="Startup" id="set-general" aside={<SaveNote state={w.state} />}>
+      <Row
+        title="Open at login"
+        help="Peregrine starts when you log in to your Mac, without opening its window: mail syncs and scheduled sends go out in the background. Open it from the menu bar or the Dock. You can also turn this off in System Settings › General › Login Items."
+      >
+        <Toggle label="Open at login" checked={values["app.launchAtLogin"]} onChange={(v) => void w.write("app.launchAtLogin", v)} />
+      </Row>
+    </Group>
+  );
 }
 
 // ── Accounts ──────────────────────────────────────────────────────────

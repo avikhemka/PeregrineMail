@@ -10,6 +10,9 @@
 //! * Rows come from `db::queries::hydrate`, so they are identical to `threads_page` rows
 //!   (`lastMessageAt` = the thread's last received date).
 //! * Recent searches live in the app DB settings (`search.recent`, newest first, ≤ 20).
+//! * Server search (SRC-4, `remote.rs`): while a server search for the same query text has
+//!   results, the threads it matched that the local query does not are appended after the
+//!   local hits (newest first, `server: true`); `total` counts both.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -22,6 +25,7 @@ use rusqlite::InterruptHandle;
 use super::compile::Ctx;
 use super::eval::{self, Base, EvalError, FtsMap};
 use super::parse;
+use super::remote::RemoteSearches;
 use crate::appdb::AppDb;
 use crate::db::Db;
 use crate::db::queries::{PageKeys, hydrate, MAX_PAGE};
@@ -61,6 +65,10 @@ pub struct SearchService {
     latest: Mutex<String>,
     /// Interrupt handles of evaluations in flight, by generation.
     running: Mutex<Vec<(u64, InterruptHandle)>>,
+    /// The current server search (SRC-4).
+    pub remote: RemoteSearches,
+    /// Server-only positions for (query, data version, remote rev).
+    server_only: Mutex<Option<(String, i64, u64, Arc<Vec<u32>>)>>,
 }
 
 impl SearchService {
@@ -73,7 +81,35 @@ impl SearchService {
             generation: AtomicU64::new(0),
             latest: Mutex::new(String::new()),
             running: Mutex::new(Vec::new()),
+            remote: RemoteSearches::default(),
+            server_only: Mutex::new(None),
         }
+    }
+
+    /// Base positions of the server search's threads for `query` that the local hits don't
+    /// contain, newest first. Empty without a server search for this exact text.
+    fn server_only(&self, query: &str, base: &Base, hits: &[u32]) -> Arc<Vec<u32>> {
+        let Some((rev, ids)) = self.remote.ids_for(query) else { return Arc::new(Vec::new()) };
+        if let Some((q, v, r, cached)) = self.server_only.lock().as_ref()
+            && q == query
+            && *v == base.version
+            && *r == rev
+        {
+            return cached.clone();
+        }
+        // Threads the server named that this base doesn't have yet (a commit in flight) wait
+        // for the next version.
+        let mut want: std::collections::HashSet<u32> = ids.iter().filter_map(|id| base.position(id)).collect();
+        if !want.is_empty() {
+            for p in hits {
+                want.remove(p);
+            }
+        }
+        let mut out: Vec<u32> = want.into_iter().collect();
+        out.sort_by(|a, b| base.ts(*b).cmp(&base.ts(*a)).then(a.cmp(b)));
+        let out = Arc::new(out);
+        *self.server_only.lock() = Some((query.to_string(), base.version, rev, out.clone()));
+        out
     }
 
     /// Generation for `query`: a new one (cancelling older work) when the text changed.
@@ -177,7 +213,7 @@ impl SearchService {
         me: &[String],
         ctx: &Ctx,
     ) -> Result<ThreadPage, SearchError> {
-        let empty = ThreadPage { total: 0, offset, rows: Vec::new() };
+        let empty = ThreadPage { total: 0, offset, rows: Vec::new(), server_total: 0 };
         if query.trim().is_empty() {
             if let Some(version) = db.data_version()? {
                 self.base_for(db, version)?;
@@ -185,14 +221,48 @@ impl SearchService {
             return Ok(empty);
         }
         let Some((base, hits)) = self.hits(db, query, ctx, offset == 0)? else { return Ok(empty) };
+        let server = self.server_only(query, &base, &hits);
+        let total = hits.len() + server.len();
         let limit = limit.clamp(1, MAX_PAGE) as usize;
-        let start = (offset as usize).min(hits.len());
-        let end = (start + limit).min(hits.len());
-        let slice = &hits[start..end];
-        let ids: Vec<&str> = slice.iter().map(|&p| base.id(p)).collect();
-        let ts: Vec<i64> = slice.iter().map(|&p| base.ts(p)).collect();
-        let rows = db.with_conn(|c| hydrate(c, PageKeys::Ids(ids), &ts, me))?.unwrap_or_default();
-        Ok(ThreadPage { total: hits.len() as u32, offset, rows })
+        let start = (offset as usize).min(total);
+        let end = (start + limit).min(total);
+        // Local hits first, then the server-only threads.
+        let local = &hits[start.min(hits.len())..end.min(hits.len())];
+        let remote = &server[start.max(hits.len()) - hits.len()..end.max(hits.len()) - hits.len()];
+        let fetch = |slice: &[u32]| -> Result<Vec<crate::types::ThreadRow>, SearchError> {
+            if slice.is_empty() {
+                return Ok(Vec::new());
+            }
+            let ids: Vec<&str> = slice.iter().map(|&p| base.id(p)).collect();
+            let ts: Vec<i64> = slice.iter().map(|&p| base.ts(p)).collect();
+            Ok(db.with_conn(|c| hydrate(c, PageKeys::Ids(ids), &ts, me))?.unwrap_or_default())
+        };
+        let mut rows = fetch(local)?;
+        for mut r in fetch(remote)? {
+            r.server = true;
+            rows.push(r);
+        }
+        Ok(ThreadPage { total: total as u32, offset, rows, server_total: server.len() as u32 })
+    }
+
+    /// Matching thread ids for `query` (newest first, at most `limit`, with each thread's
+    /// last-received date) and the total number of matches. For background retrieval (AI-7
+    /// "ask your inbox"): it takes no part in the keystroke generations, so it never
+    /// supersedes the search being typed and is never superseded by it, and it does not
+    /// touch the result cache. `None` while the mail DB isn't ready.
+    pub fn thread_ids(&self, db: &Db, query: &str, limit: usize, ctx: &Ctx) -> Result<Option<(usize, Vec<(String, i64)>)>> {
+        let Some(version) = db.data_version()? else { return Ok(None) };
+        let Some(base) = self.base_for(db, version)? else { return Ok(None) };
+        let parsed = parse(query);
+        let never = || false;
+        let out = db.with_conn(|c| Ok(eval::evaluate(c, &base, &parsed, ctx, &never)))?;
+        let hits = match out {
+            None => return Ok(None),
+            Some(Ok(h)) => h,
+            Some(Err(e)) => return Err(anyhow::anyhow!("search: {e}")),
+        };
+        let ids = hits.iter().take(limit).map(|&p| (base.id(p).to_string(), base.ts(p))).collect();
+        Ok(Some((hits.len(), ids)))
     }
 
     #[cfg(test)]

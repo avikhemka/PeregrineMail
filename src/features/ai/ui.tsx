@@ -93,6 +93,15 @@ export function contextParts({
   selectionWords?: number;
 }): ContextPart[] {
   const parts: ContextPart[] = [];
+  // AI-7 ask: the numbered conversations found by local search.
+  if (preview?.sources?.length) {
+    const n = preview.sources.length;
+    const m = preview.threadMessages ?? 0;
+    parts.push({ text: `${n} ${n === 1 ? "conversation" : "conversations"} · ${m} ${m === 1 ? "message" : "messages"}`, title: "The conversations listed above, as plain text with quoted history removed, and your question" });
+    if (preview.sourcesLeftOut) parts.push({ text: `${preview.sourcesLeftOut} more ${preview.sourcesLeftOut === 1 ? "match" : "matches"} not sent`, title: "Only the best matches that fit the model’s context are sent; threads on accounts with AI off never are", warn: true });
+    if (preview.truncated) parts.push({ text: "trimmed to fit", title: "Long conversations were cut, newest messages first, to fit the model’s context", warn: true });
+    return parts;
+  }
   // PRD §7.5: the line describes the request itself (ai_preview / the started request), not
   // what the client happens to have cached. `messages` is only a fallback for an older backend.
   const fromPreview = preview?.threadMessages;

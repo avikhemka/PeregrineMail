@@ -5,6 +5,7 @@
 //! messages sent); the streaming commands send that same preview. Settings live in the app
 //! DB (`ai.defaultModel`, `ai.accountEnabled`, `ai.modelsCache`).
 
+pub mod ask;
 pub mod client;
 pub mod commands;
 pub mod context;
@@ -22,8 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::appdb::AppDb;
 use crate::types::{
-    AiChunkEvent, AiDoneEvent, AiErrorEvent, AiModel, AiPreview, AiRequest, AiSettingsInput, AiStatus,
-    CmdError, CmdResult, ThreadDetail,
+    AiAskArgs, AiChunkEvent, AiDoneEvent, AiErrorEvent, AiModel, AiPreview, AiRequest, AiSettingsInput,
+    AiSource, AiStatus, CmdError, CmdResult, ThreadDetail,
 };
 use client::{ApiKey, ChatRequest};
 
@@ -38,6 +39,8 @@ const DEFAULT_CONTEXT: usize = 16_384;
 const MAX_THREAD_TOKENS: usize = 24_000;
 const VOICE_SAMPLES: usize = 4;
 const VOICE_SAMPLE_CHARS: usize = 700;
+/// Reply budget for an answer from the inbox (AI-7).
+const ASK_MAX_TOKENS: u32 = 800;
 
 pub const EV_CHUNK: &str = "ai:chunk";
 pub const EV_DONE: &str = "ai:done";
@@ -73,12 +76,18 @@ pub trait MailSource: Send + Sync {
     fn account(&self, account_id: &str) -> Option<(String, String)>;
     fn account_ids(&self) -> Vec<String>;
     fn voice_samples(&self, account_id: &str, email: &str, n: usize, max_chars: usize) -> anyhow::Result<Vec<String>>;
+    /// Local search (AI-7): total matches for `query` and the newest `limit` (thread id, date).
+    fn search(&self, _query: &str, _limit: usize) -> anyhow::Result<ask::Hits> {
+        Ok((0, Vec::new()))
+    }
 }
 
 /// Real mail source: the engine's mail DB (read-only) + the account store.
 pub struct AppMail {
     pub db: Arc<crate::db::Db>,
     pub accounts: Arc<crate::accounts::AccountStore>,
+    /// Local search, for AI-7 (ask your inbox).
+    pub search: Option<Arc<crate::search::SearchService>>,
 }
 
 impl MailSource for AppMail {
@@ -96,6 +105,10 @@ impl MailSource for AppMail {
             .db
             .with_conn(|c| context::voice_samples(c, account_id, email, n, max_chars))?
             .unwrap_or_default())
+    }
+    fn search(&self, query: &str, limit: usize) -> anyhow::Result<ask::Hits> {
+        let Some(s) = &self.search else { return Ok((0, Vec::new())) };
+        Ok(s.thread_ids(&self.db, query, limit, &crate::search::Ctx::local_now())?.unwrap_or_default())
     }
 }
 
@@ -329,6 +342,9 @@ impl AiService {
     /// Build the exact request for an action. Refuses (`ai-disabled`) when the account has
     /// AI off, `not-found` for a missing thread, `no-model`, `empty`, `too-long`.
     pub fn prepare(&self, req: &AiRequest, mail: &dyn MailSource) -> CmdResult<Prepared> {
+        if let AiRequest::Ask(a) = req {
+            return self.prepare_ask(a, mail);
+        }
         let (model, messages, max_tokens, temperature, fit, voice) = match req {
             AiRequest::Draft(a) => {
                 if a.instruction.trim().is_empty() {
@@ -403,6 +419,7 @@ impl AiService {
                 let user = prompts::summarize_user(&f.text);
                 (model, prompts::messages(system, user), max_tokens, 0.2, Some(f), 0)
             }
+            AiRequest::Ask(_) => unreachable!("handled above"),
         };
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
         Ok(Prepared {
@@ -415,8 +432,95 @@ impl AiService {
                 omitted_messages: fit.as_ref().map(|f| f.omitted as u32).unwrap_or(0),
                 thread_messages: fit.as_ref().map(|f| f.included as u32).unwrap_or(0),
                 voice_samples: voice as u32,
+                sources: Vec::new(),
+                search_queries: Vec::new(),
+                sources_left_out: 0,
             },
             temperature,
+        })
+    }
+
+    /// AI-7: find the threads for a question (local search, or the pinned `threadIds`), fit
+    /// them into the budget as numbered sources, and build the request. Errors: `empty`,
+    /// `no-model`, `no-results` (nothing matched, or nothing left to search for), `ai-disabled`
+    /// (every match is on an account with AI off).
+    pub fn prepare_ask(&self, a: &AiAskArgs, mail: &dyn MailSource) -> CmdResult<Prepared> {
+        let question = a.question.trim();
+        if question.is_empty() {
+            return Err(err("empty", "Type a question first."));
+        }
+        let model = self.model_for(a.model.as_ref())?;
+        let (candidates, queries): (Vec<String>, Vec<String>) = match &a.thread_ids {
+            Some(ids) => (ids.iter().take(ask::MAX_SOURCES).cloned().collect(), Vec::new()),
+            None => {
+                let terms = ask::extract_terms(question);
+                let queries = ask::queries(&terms);
+                if queries.is_empty() {
+                    return Err(err(
+                        "no-results",
+                        "Nothing to search for. Add a name, a subject or a word that would appear in the mail.",
+                    ));
+                }
+                let mut results = Vec::with_capacity(queries.len());
+                for q in &queries {
+                    results.push(mail.search(q, ask::PER_QUERY).map_err(CmdError::from)?);
+                }
+                (ask::rank(&terms, &results), queries.iter().map(|q| q.trim().to_string()).collect())
+            }
+        };
+        let flags = self.account_flags()?;
+        let mut threads: Vec<ThreadDetail> = Vec::new();
+        let mut disabled = 0usize;
+        for id in &candidates {
+            if threads.len() >= ask::MAX_SOURCES {
+                break;
+            }
+            let Some(t) = mail.thread(id).map_err(CmdError::from)? else { continue };
+            if !flags.get(&t.account_id).copied().unwrap_or(true) {
+                disabled += 1;
+                continue;
+            }
+            if t.messages.iter().all(|m| m.draft) {
+                continue;
+            }
+            threads.push(t);
+        }
+        if threads.is_empty() {
+            return Err(if disabled > 0 {
+                err("ai-disabled", "The mail that matches is on an account with AI turned off.")
+            } else {
+                err("no-results", "No mail matched that question. Try other words, a name or a subject.")
+            });
+        }
+        let today = context::fmt_date(crate::appdb::now_unix());
+        let system = prompts::ask_system(&today[..10]);
+        let budget = Self::thread_budget(self.context_length(&model), ASK_MAX_TOKENS, &format!("{system}{question}"));
+        let (sources_text, sources, _) = ask::fit_sources(&threads, budget);
+        if sources.is_empty() {
+            // No room for even one source (a very long question, or a tiny context): never
+            // send a request with nothing to answer from.
+            return Err(err("too-long", "The question is too long for this model. Shorten it, or pick a model with a larger context."));
+        }
+        let user = prompts::ask_user(&sources_text, question);
+        let messages = prompts::messages(system, user);
+        let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
+        let matched = candidates.len().max(threads.len() + disabled);
+        let left_out = matched.saturating_sub(sources.len()) as u32;
+        Ok(Prepared {
+            preview: AiPreview {
+                model,
+                messages,
+                max_tokens: ASK_MAX_TOKENS,
+                estimated_prompt_tokens: est as u32,
+                truncated: sources.iter().any(|s: &AiSource| s.truncated),
+                omitted_messages: 0,
+                thread_messages: sources.iter().map(|s| s.messages).sum(),
+                voice_samples: 0,
+                sources,
+                search_queries: queries,
+                sources_left_out: left_out,
+            },
+            temperature: 0.2,
         })
     }
 

@@ -1,6 +1,9 @@
-// Browser-mock implementation of search_threads / search_recent* (installed by src/lib/mock.ts).
+// Browser-mock implementation of search_threads / search_recent* / search_remote_* (installed
+// by src/lib/mock.ts). The mock "server" (SRC-4) answers after ~0.6 s with up to 3 threads the
+// local query missed that share a word with it (subject or snippet, any case), so the
+// "On the server" section can be seen without engines. `?serverfail=1` makes it fail.
 
-import type { AccountSummary, Mailbox, Participant, ThreadPage, ThreadRow, View } from "../../lib/api";
+import type { AccountSummary, Mailbox, Participant, RemoteStatus, ThreadPage, ThreadRow, View } from "../../lib/api";
 import { compileLocal, type LocalRecord } from "./localQuery";
 
 interface MockThreadLike {
@@ -23,6 +26,8 @@ export interface SearchMockDeps<T extends MockThreadLike> {
   latency: (lo: number, hi: number) => Promise<void>;
   /** The wire row for a thread (with categoryIds); default: a copy of `row`. */
   rowOf?: (t: T) => ThreadRow;
+  emit?: (event: string, payload: unknown) => void;
+  params?: URLSearchParams;
 }
 
 const ROLE_ALIASES: Record<string, string> = { junk: "spam", "sent mail": "sent", "all mail": "all" };
@@ -94,6 +99,17 @@ export function installSearchMock<T extends MockThreadLike>(d: SearchMockDeps<T>
   let lastQuery = "";
   let lastHits: T[] = [];
   let lastAt = 0;
+  // SRC-4 mock server search: one current search; its threads follow the local hits.
+  let remote: { status: RemoteStatus; ids: string[] } | null = null;
+  let remoteSeq = 0;
+  const serverRows = (query: string, hits: readonly T[]): T[] => {
+    if (!remote || remote.status.query !== query.trim()) return [];
+    const local = new Set(hits);
+    return d
+      .threads()
+      .filter((t) => remote!.ids.includes(t.row.id) && !local.has(t))
+      .sort((a, b) => b.row.lastMessageAt - a.row.lastMessageAt);
+  };
 
   d.register("search_threads", async (args) => {
     const query = String(args.query ?? "");
@@ -116,12 +132,63 @@ export function installSearchMock<T extends MockThreadLike>(d: SearchMockDeps<T>
       lastQuery = query;
     }
     lastAt = now;
+    const wire = (t: T) => (d.rowOf ? d.rowOf(t) : { ...t.row, participants: [...t.row.participants] });
+    const server = serverRows(query, lastHits);
+    const all = [...lastHits.map(wire), ...server.map((t) => ({ ...wire(t), server: true }))];
     return {
-      total: lastHits.length,
+      total: all.length,
       offset,
-      rows: lastHits.slice(offset, offset + limit).map((t) => (d.rowOf ? d.rowOf(t) : { ...t.row, participants: [...t.row.participants] })),
+      rows: all.slice(offset, offset + limit),
+      ...(server.length ? { serverTotal: server.length } : {}),
     } satisfies ThreadPage;
   });
+
+  d.register("search_remote_start", async (args) => {
+    const query = String(args.query ?? "").trim();
+    if (!query) {
+      remote = null;
+      return null;
+    }
+    const retry = remote?.status.accounts.some((a) => a.state === "failed" || a.state === "not-running");
+    if (remote?.status.query === query && !retry) return remote.status;
+    const searchId = `mock-search-${++remoteSeq}`;
+    const accounts = d.accounts().map((a) => ({ accountId: a.id, state: "searching" as const, detail: null, matched: 0 }));
+    remote = { status: { searchId, query, rev: remoteSeq * 10, done: false, accounts }, ids: [] };
+    const fail = d.params?.get("serverfail") === "1";
+    setTimeout(() => {
+      if (remote?.status.searchId !== searchId) return;
+      const words = query.toLowerCase().split(/\s+/).filter((w) => w.length > 2 && !w.includes(":"));
+      const pred = compileLocal(query);
+      const ctx = { inMailbox, now: new Date() };
+      const found = fail
+        ? []
+        : d
+            .threads()
+            .filter((t) => t.role !== "trash" && t.role !== "spam")
+            .filter((t) => !pred(rec(t), ctx))
+            .filter((t) => words.some((w) => `${t.row.subject} ${t.row.snippet}`.toLowerCase().includes(w.slice(0, 3))))
+            .slice(0, 3);
+      remote.ids = found.map((t) => t.row.id);
+      remote.status = {
+        ...remote.status,
+        rev: remote.status.rev + 1,
+        done: true,
+        accounts: remote.status.accounts.map((a) => ({
+          ...a,
+          state: fail ? ("failed" as const) : ("done" as const),
+          detail: fail ? "Can’t reach the server" : null,
+          matched: found.filter((t) => t.row.accountId === a.accountId).length,
+        })),
+      };
+      d.emit?.("search:remote", remote.status);
+    }, 600);
+    return remote.status;
+  });
+  d.register("search_remote_cancel", async (args) => {
+    const q = args.query == null ? null : String(args.query).trim();
+    if (q === null || remote?.status.query === q) remote = null;
+  });
+  d.register("search_remote_status", async () => remote?.status ?? null);
 
   let recent = loadRecent();
   d.register("search_recent", async () => [...recent]);
