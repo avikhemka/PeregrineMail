@@ -9,7 +9,7 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 
 | Milestone | State | Notes |
 |---|---|---|
-| M0 Spike | Done, except real-mailbox sync | Engine built from source (arm64), pinned to Mailspring 2.0.0's engine `beea1db` + 5 patches. Runs with no Mailspring account. `docs/engine-protocol.md`, `docs/m0-findings.md`. |
+| M0 Spike | Done, except real-mailbox sync | Engine built from source (arm64), pinned to upstream `e735c44` (bumped from Mailspring 2.0.0's `beea1db` on 2 Dec) + 6 patches. Runs with no Mailspring account. `docs/engine-protocol.md`, `docs/m0-findings.md`. |
 | M1 Read-only client | Done | Supervisor, OAuth onboarding, unified list, thread view, live updates, design tokens. |
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
 | M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`), CI workflow written (not pushed). |
@@ -47,11 +47,14 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
 
 - Real Gmail/M365 behaviour unverified: OAuth, Graph send, draft upload on real Gmail,
   snooze label/folder creation, refresh-token rotation, memory with two engines.
-- The engine adds `User-Agent: Mailspring` to outgoing mail (upstream behaviour).
+- Outgoing mail says `X-Mailer: Peregrine` (engine patch 0006; was `Mailspring`). The IMAP `ID`
+  sent only to Coremail servers still names Mailspring.
 - Remote-image proxy does not defend against DNS rebinding.
 - Patch 0003 removes upstream's "binary must be called mailspring" check — fine for
   a personal build; revisit before any public release (GPLv3 also applies then).
-- Engine pin bump to upstream `e735c44` is recommended (patches apply and build).
+- Engine pinned to upstream `e735c44` (2 Dec; protocol and schema unchanged from `beea1db`,
+  engine-protocol §0). Its one new error key, `folder-has-role-children` (DestroyCategoryTask),
+  needs UI text if folder delete is ever added; Peregrine queues no DestroyCategoryTask today.
 - First query on a cold disk takes ~165 ms (inside launch time).
 - Not built: server-side search fallback (SRC-4, P1), ask-your-inbox (AI-7, P1),
   launch at login.

@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Say X-Mailer: Peregrine on outgoing mail, configurable with
+ X_MAILER
+
+Upstream writes "X-Mailer: Mailspring" (mailcore's setUserAgent) on every
+message it builds: SendDraftTask, SyncbackDraftTask's Drafts upload (patch
+0004, same builder) and the RSVP reply. The value now comes from the
+X_MAILER environment variable, "Peregrine" when unset; an empty X_MAILER
+leaves the header out. Control characters in the value become spaces so it
+cannot inject a header. The RSVP reply's MIME boundary prefix changes from
+"----=_Mailspring_" to "----=_Peregrine_" for the same reason.
+
+The IMAP ID identity (MailUtils.cpp), sent only to Coremail servers, is
+left as upstream has it.
+---
+ MailSync/TaskProcessor.cpp           | 25 ++++++++++++--
+ test/scenarios/x-mailer-default.yaml | 49 ++++++++++++++++++++++++++++
+ test/scenarios/x-mailer-empty.yaml   | 38 +++++++++++++++++++++
+ test/scenarios/x-mailer-env.yaml     | 40 +++++++++++++++++++++++
+ 4 files changed, 149 insertions(+), 3 deletions(-)
+ create mode 100644 test/scenarios/x-mailer-default.yaml
+ create mode 100644 test/scenarios/x-mailer-empty.yaml
+ create mode 100644 test/scenarios/x-mailer-env.yaml
+
+diff --git a/MailSync/TaskProcessor.cpp b/MailSync/TaskProcessor.cpp
+index 8cb6dc0..f8037b9 100644
+--- a/MailSync/TaskProcessor.cpp
++++ b/MailSync/TaskProcessor.cpp
+@@ -2619,6 +2619,25 @@ static void _sendViaSMTP(shared_ptr<Account> account, MessageBuilder & builder,
+ 
+ // Polls the Sent folder for copies of a just-sent message, sleeping `delays` seconds before
+ // each look, until `expected` copies are visible or the delays run out.
++/*
++ Peregrine patch 0006: the X-Mailer header on mail the engine builds (sent and uploaded
++ drafts, RSVP replies). Upstream hard-codes "Mailspring". The value is the X_MAILER
++ environment variable, or "Peregrine" when it is unset; set to "" it leaves the header out.
++ CR, LF and other control characters become spaces, so the value can't start a new header.
++ */
++static void _setXMailer(MessageHeader * header) {
++    const char * env = getenv("X_MAILER");
++    string name = env == nullptr ? string("Peregrine") : string(env);
++    for (auto & c : name) {
++        if ((unsigned char)c < 0x20 || c == 0x7f) {
++            c = ' ';
++        }
++    }
++    if (!name.empty()) {
++        header->setUserAgent(AS_MCSTR(name));
++    }
++}
++
+ /*
+  The MIME of a draft: headers, body and attachments, exactly as SendDraftTask sends it
+  (and, since Peregrine patch 0004, as SyncbackDraftTask uploads it to Drafts; the Bcc
+@@ -2636,7 +2655,7 @@ static void _buildDraftMIME(MessageBuilder & builder, Message & draft, const str
+ 
+     builder.header()->setSubject(AS_MCSTR(draft.subject()));
+     builder.header()->setMessageID(AS_MCSTR(draft.headerMessageId()));
+-    builder.header()->setUserAgent(MCSTR("Mailspring"));
++    _setXMailer(builder.header());
+     builder.header()->setDate(time(0));
+     
+     // todo: lookup thread reference entire chain?
+@@ -3953,12 +3972,12 @@ void TaskProcessor::performRemoteSendRSVP(Task * task) {
+     }
+ 
+     // Generate a unique boundary for multipart message
+-    string boundary = "----=_Mailspring_" + method + "_" + to_string(time(0)) + "_" + to_string(rand());
++    string boundary = "----=_Peregrine_" + method + "_" + to_string(time(0)) + "_" + to_string(rand());
+ 
+     // Build MIME headers
+     MessageBuilder builder;
+     builder.header()->setSubject(AS_MCSTR(subject));
+-    builder.header()->setUserAgent(MCSTR("Mailspring"));
++    _setXMailer(builder.header());
+     builder.header()->setDate(time(0));
+ 
+     Array * toArray = Array::array();
+diff --git a/test/scenarios/x-mailer-default.yaml b/test/scenarios/x-mailer-default.yaml
+new file mode 100644
+index 0000000..515dcbf
+--- /dev/null
++++ b/test/scenarios/x-mailer-default.yaml
+@@ -0,0 +1,49 @@
++name: x-mailer-default
++description: >
++  Peregrine patch 0006: with X_MAILER unset, mail the engine builds says
++  "X-Mailer: Peregrine", not "Mailspring": a sent draft and an RSVP reply over SMTP.
++source: "TaskProcessor _setXMailer (_buildDraftMIME, performRemoteSendRSVP)"
++servers:
++  - {fake: dovecot, smtp: true}
++  - {dovecot: qresync, smtp: true}
++mailboxes:
++  INBOX: {messages: 2}
++steps:
++  - wait: quiescent
++  - client.task:
++      __cls: SendDraftTask
++      draft:
++        hMsgId: "x-mailer-1@example.test"
++        subject: "Mailer check"
++        body: "<p>hello</p>"
++        plaintext: false
++        from: [{name: "Harness Test", email: "test@example.test"}]
++        to: [{name: "Bob Builder", email: "bob@example.net"}]
++        cc: []
++        bcc: []
++        replyTo: []
++        files: []
++        rthMsgId: ""
++        fwdMsgId: ""
++      perRecipientBodies: null
++    as: send
++  - wait: {task: send, timeout: 60}
++  - client.task:
++      __cls: EventRSVPTask
++      to: pat@example.com
++      subject: "Accepted: Offsite"
++      icsRSVPStatus: ACCEPTED
++      method: REPLY
++      ics: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Peregrine//Calendar//EN\r\nMETHOD:REPLY\r\nBEGIN:VEVENT\r\nUID:uid-offsite\r\nDTSTAMP:20261013T120000Z\r\nDTSTART:20261023T160000Z\r\nDTEND:20261024T000000Z\r\nSUMMARY:Offsite\r\nORGANIZER;CN=Pat Lee:mailto:pat@example.com\r\nATTENDEE;PARTSTAT=ACCEPTED;CN=Harness Test:mailto:test@example.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
++    as: rsvp
++  - wait: {task: rsvp, timeout: 60}
++  - wait: {quiescent: true}
++expect:
++  task_error: {send: null, rsvp: null}
++  smtp:
++    count: 2
++    messages:
++      - {recipients: ["bob@example.net"], headers: {Subject: "Mailer check", X-Mailer: "Peregrine"}}
++      - {recipients: ["pat@example.com"], headers: {Subject: "Accepted: Offsite", X-Mailer: "Peregrine"}}
++  log_absent: ["\\[critical\\]"]
++  running: true
+diff --git a/test/scenarios/x-mailer-empty.yaml b/test/scenarios/x-mailer-empty.yaml
+new file mode 100644
+index 0000000..60d3428
+--- /dev/null
++++ b/test/scenarios/x-mailer-empty.yaml
+@@ -0,0 +1,38 @@
++name: x-mailer-empty
++description: >
++  Peregrine patch 0006: X_MAILER set to the empty string leaves the X-Mailer header out.
++source: "TaskProcessor _setXMailer"
++servers:
++  - {fake: dovecot, smtp: true}
++env:
++  X_MAILER: ""
++mailboxes:
++  INBOX: {messages: 2}
++steps:
++  - wait: quiescent
++  - client.task:
++      __cls: SendDraftTask
++      draft:
++        hMsgId: "x-mailer-empty@example.test"
++        subject: "No mailer"
++        body: "<p>hello</p>"
++        plaintext: false
++        from: [{name: "Harness Test", email: "test@example.test"}]
++        to: [{name: "Bob Builder", email: "bob@example.net"}]
++        cc: []
++        bcc: []
++        replyTo: []
++        files: []
++        rthMsgId: ""
++        fwdMsgId: ""
++      perRecipientBodies: null
++    as: send
++  - wait: {task: send, timeout: 60}
++  - wait: {quiescent: true}
++expect:
++  task_error: {send: null}
++  smtp:
++    count: 1
++    messages:
++      - {recipients: ["bob@example.net"], headers: {Subject: "No mailer", X-Mailer: null}}
++  running: true
+diff --git a/test/scenarios/x-mailer-env.yaml b/test/scenarios/x-mailer-env.yaml
+new file mode 100644
+index 0000000..83a1dc0
+--- /dev/null
++++ b/test/scenarios/x-mailer-env.yaml
+@@ -0,0 +1,40 @@
++name: x-mailer-env
++description: >
++  Peregrine patch 0006: X_MAILER replaces the X-Mailer value. A CR or LF in it becomes a
++  space (mailcore then writes a run of spaces as one), so the variable cannot add a header
++  of its own (here a Bcc).
++source: "TaskProcessor _setXMailer"
++servers:
++  - {fake: dovecot, smtp: true}
++env:
++  X_MAILER: "Peregrine Test\r\nBcc: leak@example.net"
++mailboxes:
++  INBOX: {messages: 2}
++steps:
++  - wait: quiescent
++  - client.task:
++      __cls: SendDraftTask
++      draft:
++        hMsgId: "x-mailer-env@example.test"
++        subject: "Mailer env"
++        body: "<p>hello</p>"
++        plaintext: false
++        from: [{name: "Harness Test", email: "test@example.test"}]
++        to: [{name: "Bob Builder", email: "bob@example.net"}]
++        cc: []
++        bcc: []
++        replyTo: []
++        files: []
++        rthMsgId: ""
++        fwdMsgId: ""
++      perRecipientBodies: null
++    as: send
++  - wait: {task: send, timeout: 60}
++  - wait: {quiescent: true}
++expect:
++  task_error: {send: null}
++  smtp:
++    count: 1
++    messages:
++      - {recipients: ["bob@example.net"], headers: {X-Mailer: "Peregrine Test Bcc: leak@example.net", Bcc: null}}
++  running: true

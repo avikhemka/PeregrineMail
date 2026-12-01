@@ -95,10 +95,10 @@ index 90f3af8..9220baa 100644
      shared_ptr<Message> insertMessage(IMAPMessage * mMsg, Folder & folder, time_t syncDataTimestamp);
      shared_ptr<Message> updateMessage(const string & messageId, IMAPMessage * remote, Folder & folder, time_t syncDataTimestamp);
 diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
-index 69dce2c..e4a52db 100644
+index 4efef69..ea8177b 100644
 --- a/MailSync/SyncWorker.cpp
 +++ b/MailSync/SyncWorker.cpp
-@@ -1289,7 +1289,7 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
+@@ -1307,7 +1307,7 @@ SyncWorker::UIDRangeSyncResult SyncWorker::syncFolderUIDRange(Folder & folder, R
          // flags match (a mis-paired COPYUID, see _resolveNewUIDs). Ingesting the UID gives it
          // to the message it holds; the ingest of the displaced message's own UID relinks it.
          if (same && heavyInitialRequest) {
@@ -108,7 +108,7 @@ index 69dce2c..e4a52db 100644
                  logger->warn("- {} UID {} holds message {}, recorded as {}", remotePath, remoteUID, remoteId, local[remoteUID].messageId);
                  same = false;
 diff --git a/MailSync/TaskProcessor.cpp b/MailSync/TaskProcessor.cpp
-index a58ff36..4ff0cb2 100644
+index 9769f69..8cb6dc0 100644
 --- a/MailSync/TaskProcessor.cpp
 +++ b/MailSync/TaskProcessor.cpp
 @@ -926,7 +926,7 @@ void TaskProcessor::performRemote(Task * task) {
@@ -120,7 +120,7 @@ index a58ff36..4ff0cb2 100644
                  
              } else if (cname == "DestroyDraftTask") {
                  performRemoteDestroyDraft(task);
-@@ -2537,86 +2537,19 @@ static void _sendViaSMTP(shared_ptr<Account> account, MessageBuilder & builder,
+@@ -2619,86 +2619,19 @@ static void _sendViaSMTP(shared_ptr<Account> account, MessageBuilder & builder,
  
  // Polls the Sent folder for copies of a just-sent message, sleeping `delays` seconds before
  // each look, until `expected` copies are visible or the delays run out.
@@ -219,7 +219,7 @@ index a58ff36..4ff0cb2 100644
      }
  
      builder.header()->setSubject(AS_MCSTR(draft.subject()));
-@@ -2658,8 +2591,10 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
+@@ -2740,8 +2673,10 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
      }
      builder.header()->setReplyTo(replyTo);
  
@@ -232,7 +232,7 @@ index a58ff36..4ff0cb2 100644
  
      // Inject importance/priority headers for max client compatibility.
      // Front-end stores the canonical value under `hImportance` ("high" | "low" | "normal").
-@@ -2682,6 +2617,10 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
+@@ -2764,6 +2699,10 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
          // attachmentWithContentsOfFile reads a missing file as an empty attachment, which would go out as 0 bytes.
          std::error_code ec;
          if (!std::filesystem::exists(std::filesystem::u8path(path), ec)) {
@@ -243,7 +243,7 @@ index a58ff36..4ff0cb2 100644
              throw SyncException("send-failed", "The attachment \"" + file.filename() + "\" is missing from Mailspring's files. Remove it from the draft and attach it again.", false);
          }
  
-@@ -2703,6 +2642,83 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
+@@ -2785,6 +2724,83 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
              builder.addAttachment(a);
          }
      }
@@ -327,7 +327,7 @@ index a58ff36..4ff0cb2 100644
  
      // Save the message data / body we'll write to the sent folder
      Data * messageDataForSent = builder.data();
-@@ -2969,6 +2985,225 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
+@@ -3051,6 +3067,225 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
      }
  }
  
@@ -588,10 +588,10 @@ index 2cf4f4f..674bafe 100644
                  for mb in self.mailboxes.values() if not mb.noselect and not isinstance(mb, LabelView)
              }
 diff --git a/test/harness/scenario.py b/test/harness/scenario.py
-index f89b115..befa117 100644
+index d9d0b25..2cd49ab 100644
 --- a/test/harness/scenario.py
 +++ b/test/harness/scenario.py
-@@ -691,6 +691,8 @@ class ScenarioRun:
+@@ -695,6 +695,8 @@ class ScenarioRun:
              if isinstance(task.get("draft"), dict):
                  # the client serializes these on every Message; the engine reads them unguarded
                  draft = task["draft"]
@@ -600,7 +600,7 @@ index f89b115..befa117 100644
                  draft.setdefault("aid", self.ms.account["id"])
                  draft.setdefault("v", 0)
                  draft.setdefault("date", int(time.time()))
-@@ -1016,6 +1018,7 @@ class ScenarioRun:
+@@ -1026,6 +1028,7 @@ class ScenarioRun:
          on the server, whatever the engine believes - what proves a task moved the message it was
          asked to. With `flags`, some copy there carries exactly those tracked flags, which is
          what tells a message's copies apart when they differ only in unread or starred. With
@@ -608,7 +608,7 @@ index f89b115..befa117 100644
          `labels` (Gmail), some copy carries at least those X-GM-LABELS, which is how to tell a
          message is in a label hidden from IMAP."""
          truth = self.server.truth()
-@@ -1030,6 +1033,9 @@ class ScenarioRun:
+@@ -1040,6 +1043,9 @@ class ScenarioRun:
                  elif isinstance(want, dict) and "flags" in want and set(want["flags"]) not in copies:
                      problems.append(f"server has {mid} in {mb} with flags {[sorted(c) for c in copies]}, "
                                      f"expected {sorted(want['flags'])}")

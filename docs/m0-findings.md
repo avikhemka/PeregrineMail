@@ -7,7 +7,10 @@ claims each checked by two independent verifiers, `build/m0-review.json`).
 - Items that need the real Gmail and M365 mailboxes are marked
   **Runtime confirmation: pending (owner, `docs/m0-runbook.md`)**. See "M0 exit test status".
 
-Pinned engine: **`beea1dba87d8a8cf82e1d34e06e4f19a75df0b50`** + `patches/engine/0001-0003`.
+Pinned engine (M0): **`beea1dba87d8a8cf82e1d34e06e4f19a75df0b50`** + `patches/engine/0001-0003`.
+Current pin (bumped 2 Dec 2026, Decision 1): **`e735c44bc1e92325aed8d54f77a86f0274460048`** +
+`patches/engine/0001-0006`. The `E:` citations in this file are still `beea1db` line numbers;
+`docs/engine-protocol.md` carries the `e735c44` ones.
 
 The full contract is in `docs/engine-protocol.md`. Citation tags are the same:
 - `E:` is engine source at the pin, read with `git -C third_party/Mailspring-Sync-build show beea1db:<path>`;
@@ -20,7 +23,7 @@ The full contract is in `docs/engine-protocol.md`. Citation tags are the same:
 | a | Does the engine need a Mailspring identity or identity server? | No. Run with identity `null`. Gmail and Microsoft accounts don't contact the identity server (except Microsoft shared mailboxes' DAV discovery). Upstream only requires `IDENTITY_SERVER` to be a non-empty string. | Not strictly. Peregrine runs patch 0001 with `IDENTITY_SERVER=disabled` (Decision 3). |
 | b | stdin formats and OAuth token handling | Fully documented in engine-protocol §2-§4. The engine refreshes tokens itself and reports rotated refresh tokens on stdout. | No |
 | c | M365 with SMTP AUTH disabled | `graph_send: true` sends through Graph `Mail.Send`/`Mail.ReadWrite`. This exists at the pinned commit. The Entra app still needs **`SMTP.Send` consented**, because the IMAP token request includes it. | No |
-| d | Engine version pin | App 2.0.0 pins `beea1db`. HEAD `e735c44` adds 15 bug fixes with the same protocol and schema (v17). Pinned `beea1db` for M0; bump to `e735c44` first in M1 (Decision 1). | — |
+| d | Engine version pin | App 2.0.0 pins `beea1db`. HEAD `e735c44` adds 15 bug fixes with the same protocol and schema (v17). Pinned `beea1db` for M0; **bumped to `e735c44` on 2 Dec 2026** (Decision 1). | — |
 | e | 3-month body window | Hard-coded at `E:MailSync/SyncWorker.cpp:1565-1567`. No setting or env var. | Yes, patch 0002 (`BODY_SYNC_MAX_AGE_DAYS`, `all`) |
 | f | Other surprises | Shared DB, local-only drafts (Gmail drafts placed in All Mail), server-side Snoozed helper folder re-created every pass, alphabetical delta ordering, a crash during send looks like success, `need-bodies` dropped early after launch, some token errors loop silently, cal/contacts thread can't be disabled, binary-name check. | 0003 (path check). Drafts upload (M2, Decision 5). Optional: cal/contacts off, User-Agent |
 
@@ -83,9 +86,10 @@ M0 exit: "both mailboxes sync with no Mailspring app and no Mailspring account".
 Made by the lead on the owner's behalf during M0. Each is reversible; change it here and in
 the documents it points to.
 
-1. **Engine pin.** Pin `beea1db` (Mailspring 2.0.0's engine) for M0. Bumping to `e735c44` is
-   the first M1 task, after the patches are rebased (they already `git apply --check`) and the
-   harness and contract tests are rerun (d).
+1. **Engine pin.** Pin `beea1db` (Mailspring 2.0.0's engine) for M0, then bump to `e735c44`.
+   **Done 2 Dec 2026:** `DEFAULT_ENGINE_SHA` is `e735c44bc1e9…`, the patches are regenerated
+   against it, it builds, migrate gives the same schema, and the harness and engine tests pass
+   against the new binary (engine-build §1, §8; d).
 2. **Keep patch 0003** (removes the `argv[0]` "mailspring" check). Fine for a personal build;
    revisit before any public release.
 3. **Identity.** Run with identity `null` and `IDENTITY_SERVER=disabled` via patch 0001. Never
@@ -347,10 +351,11 @@ tenant and Peregrine's Entra app; the Dovecot runs cannot exercise it. Three thi
 exactly what Mailspring 2.0.0 ships, it is built and verified, and every engine-protocol
 citation refers to it.
 
-**Bump to `e735c44`** (or later) as the first M1 task.
+**Bump to `e735c44`** (or later) as the first M1 task. **Done 2 Dec 2026** (engine-build §1).
 - It has the same protocol as the 2.0.0 app, with only fixes on top.
 - `dba9d81` and `13fc8ce` remove two ways the calContacts thread or the whole process can die.
-- It is probably the fix for the harness failure `search-remote-noop-refused` at `beea1db`.
+- It was thought to fix the harness failure `search-remote-noop-refused` at `beea1db`; it does
+  not (an unpatched `e735c44` build fails it too, engine-build §8).
 - The patches already apply cleanly to it.
 - Only the §0 differences in engine-protocol.md would change, along with line numbers.
 

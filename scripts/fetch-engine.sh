@@ -37,10 +37,10 @@
 # future pin that adds submodules keeps working.
 set -euo pipefail
 
-# Pin: the Mailspring-Sync commit that the Mailspring 2.0.0 app (Foundry376/Mailspring,
-# app/package.json "version": "2.0.0") records as its `mailsync` submodule, i.e. the
-# engine the 2.0 client ships and downloads prebuilt from S3. See docs/engine-build.md.
-DEFAULT_ENGINE_SHA="beea1dba87d8a8cf82e1d34e06e4f19a75df0b50"
+# Pin: upstream Mailspring-Sync master e735c44 (26 Nov 2026), 15 bug-fix commits past
+# beea1db, the engine the Mailspring 2.0.0 app records as its `mailsync` submodule. Same
+# protocol and schema (v17). See docs/engine-build.md §1.
+DEFAULT_ENGINE_SHA="e735c44bc1e92325aed8d54f77a86f0274460048"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 ENGINE_SHA="${ENGINE_SHA:-$DEFAULT_ENGINE_SHA}"

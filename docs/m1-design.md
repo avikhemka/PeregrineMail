@@ -52,7 +52,11 @@ concurrently).
 - Account JSON then `null` identity as the first two stdin lines (never argv).
   Env: `CONFIG_DIR_PATH`, `IDENTITY_SERVER=disabled`, `BODY_SYNC_MAX_AGE_DAYS=all`,
   `GMAIL_CLIENT_ID/SECRET` (Google), `MS_OAUTH_TOKEN_URL` (tenant endpoint).
+  `X_MAILER` is deliberately not set: engine patch 0006 then writes `X-Mailer: Peregrine` on
+  sent mail, uploaded drafts and RSVP replies (`""` would omit the header).
   Account settings: `container_folder: "Peregrine"`.
+- Engine pin: upstream `e735c44` + `patches/engine/0001-0006` (engine-protocol §0). Same CLI,
+  env, stdin/stdout protocol and schema (v17) as the M0 pin `beea1db`.
 - stdout: parse every line; `ProcessAccountSecretsUpdated` → Keychain first,
   never logged; `ProcessState` → account state; model deltas → coalesced
   `mail:changed` event (flush at most every 30 ms).
