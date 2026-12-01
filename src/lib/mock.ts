@@ -1260,7 +1260,7 @@ if (typeof window !== "undefined") {
     const d = drafts.get(String(draftId));
     if (!d) throw notFound();
     const name = String(filename ?? "").trim();
-    if (!name || name === "." || name === ".." || /[/\\\0]/.test(name)) throw { code: "invalid", message: `not a file name: ${JSON.stringify(filename)}` };
+    if (!name || name === "." || name === ".." || name.length > 255 || /[/\\\x00-\x1f\x7f]/.test(name)) throw { code: "invalid", message: `not a file name: ${JSON.stringify(filename)}` };
     const n = Number(size ?? 0);
     if (d.attachments.reduce((s, a) => s + a.size, 0) + n > 25 * 1024 * 1024) throw { code: "invalid", message: `${name}: attachments are limited to 25 MB per message` };
     const id = `f-${++seq}`;

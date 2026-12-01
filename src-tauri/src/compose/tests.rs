@@ -1141,7 +1141,8 @@ fn attach_bytes_from_paste() {
     let folders = || count_files(&e.files());
     let before = folders();
 
-    for bad in ["../../etc/passwd", "a/b.txt", "a\\b.txt", "", "  ", "..", "nul\0.txt"] {
+    let long = "x".repeat(256);
+    for bad in ["../../etc/passwd", "a/b.txt", "a\\b.txt", "", "  ", "..", "nul\0.txt", "a\r\nBcc: x@y.test.txt", "tab\t.txt", long.as_str()] {
         assert!(e.c.draft_attach_bytes(&d.draft_id, bad, b"x").is_err(), "{bad:?} refused");
     }
     let big = vec![0u8; (MAX_ATTACHMENT_BYTES + 1) as usize];

@@ -80,7 +80,15 @@ pub fn stage(files_root: &Path, src: &Path, inline: bool) -> Result<StoredFile> 
 /// it is refused rather than guessed at.
 pub fn stage_bytes(files_root: &Path, filename: &str, bytes: &[u8], inline: bool) -> Result<StoredFile> {
     let name = filename.trim();
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\', '\0']) {
+    // Control characters (CR / LF among them) never belong in a name that ends up in a MIME
+    // header; a name longer than a file system takes is refused, not cut.
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > 255
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
         return Err(ComposeError::Invalid(format!("not a file name: {filename:?}")));
     }
     if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {

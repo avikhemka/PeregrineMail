@@ -24,3 +24,13 @@ export function sendTime(later: Scheduled | undefined, kept: Scheduled | null, n
   if (kept && kept.at > nowSec) return kept;
   return undefined;
 }
+
+/**
+ * How a composer that is closed without sending reports itself. A send opened from Scheduled
+ * (or the late prompt) left the outbox when it was opened: closing it while its time is still
+ * on the chip means it will NOT go out, and the user is told so ("unscheduled") instead of
+ * the plain "Draft saved".
+ */
+export function closeKind(kept: Scheduled | null): "kept" | "unscheduled" {
+  return kept ? "unscheduled" : "kept";
+}

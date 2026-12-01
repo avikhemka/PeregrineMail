@@ -12,7 +12,7 @@ import { onThreadChanges, peekThread, prefetchThread } from "../features/thread/
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
 import { MovePicker } from "../features/triage/MovePicker";
-import { allTargets, muteRows, startSelectAll, unmuteRows, type AllSelection } from "../features/triage/selectAll";
+import { allTargets, muteRows, MuteUndo, startSelectAll, unmuteRows, type AllSelection } from "../features/triage/selectAll";
 import { readingApi } from "../features/thread/readingApi";
 import type { RowAction } from "../features/threads/ThreadRow";
 import { Composer, type ComposeInit, type SendRequest } from "../features/composer/Composer";
@@ -174,6 +174,8 @@ export function Shell() {
   const [allSel, setAllSel] = useState<AllSelection | null>(null);
   const allRef = useRef(allSel);
   allRef.current = allSel;
+  // A list mute's archive: undoing it (Z or the toast) unmutes too.
+  const muteUndo = useRef(new MuteUndo<Action>()).current;
   const [openId, setOpenId] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
   // AI-7 ask your inbox (⇧A).
@@ -304,12 +306,23 @@ export function Shell() {
       use(targetRows());
       return true;
     }
+    // Pressed before the refs are in (a very large view): say so rather than look dead.
+    if (!all.settled) showToast({ key: "undo", text: `Working on ${plural(Math.max(0, all.total - all.excluded.size), "conversation")}…`, ttl: 4000 });
     all.refs.then(
       (refs) => {
-        // Dropped meanwhile (Esc, another view): do nothing.
+        // Dropped meanwhile (Esc, another view), or already used by an earlier key press whose
+        // callback ran just before this one (E E while the refs load): do nothing.
         if (allRef.current !== all) return;
+        allRef.current = null;
         const loaded = new Map(live.current.rows.loadedRows().map((r) => [r.id, r]));
-        use(allTargets(all, refs, (id) => loaded.get(id)));
+        // The refs are DB rows: drop what a pending action or a snooze already took out of the
+        // view, exactly as the list does (ProjectedRows).
+        const hideSnoozed = snoozeStore.hiddenCount() > 0 && !(view.kind === "role" && view.role === "snoozed");
+        const visible = (rs: readonly ThreadRow[]) => {
+          const shown = triage.overlay.project(rs, view, all.asOf, { offset: 0, atEnd: true });
+          return hideSnoozed ? shown.filter((r) => !snoozeStore.isHidden(r.id)) : shown;
+        };
+        use(allTargets(all, refs, (id) => loaded.get(id), visible));
         // The selection is used up (the action, picker or snooze holds its rows now).
         setAllSel(null);
         setChecked(new Map());
@@ -318,13 +331,18 @@ export function Shell() {
     );
     return true;
   };
-  const actRef = useRef<(make: (targets: ThreadRow[], origin: View) => Action, targets: ThreadRow[]) => boolean>(() => true);
+  const actRef = useRef<(make: (targets: ThreadRow[], origin: View) => Action, targets: ThreadRow[]) => Action | null>(() => null);
   /** act() on the current targets (every row of the view when all are selected). */
-  const actOn = (make: (targets: ThreadRow[], origin: View) => Action) => withTargets((t) => actRef.current(make, t));
+  const actOn = (make: (targets: ThreadRow[], origin: View) => Action) => withTargets((t) => void actRef.current(make, t));
 
   /** Apply an action on screen now, queue it, and move the cursor past removed rows (NAV-2). */
   const act = (make: (targets: ThreadRow[], origin: View) => Action, targets = targetRows()) => {
-    if (!targets.length) return true;
+    doAct(make, targets);
+    return true;
+  };
+  /** act(), answering the action that ran (null: no targets, or it does not apply here). */
+  const doAct = (make: (targets: ThreadRow[], origin: View) => Action, targets: ThreadRow[]): Action | null => {
+    if (!targets.length) return null;
     const before = rows.loadedRows().map((r) => r.id);
     let action: Action;
     try {
@@ -332,7 +350,7 @@ export function Shell() {
       triage.run(action);
     } catch (e) {
       showToast({ tone: "danger", text: "Can’t do that here", detail: errMsg(e) });
-      return true;
+      return null;
     }
     lastTriageAt.current = Date.now();
     clearReturnedBadge(targets.map((t) => t.id));
@@ -361,10 +379,10 @@ export function Shell() {
       keysLabel: "to undo",
       action: { label: "Undo", run: () => void undo() },
     });
-    return true;
+    return action;
   };
 
-  actRef.current = act;
+  actRef.current = doAct;
 
   const undo = () => {
     const snoozedAt = lastSnoozeAt();
@@ -384,7 +402,10 @@ export function Shell() {
       else showToast({ key: "undo", text: "Nothing to undo", ttl: 1500 });
       return true;
     }
-    showToast({ key: "undo", text: `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
+    // A list mute's archive: the conversations are unmuted again as well.
+    const muted = muteUndo.take(r.undone);
+    if (muted) void unmuteRows(readingApi, muted).catch((e) => showToast({ tone: "danger", text: "Couldn’t unmute", detail: errMsg(e) }));
+    showToast({ key: "undo", text: muted ? "Undone: mute" : `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
     // Put the cursor back on the first conversation that came back.
     const after = new ProjectedRows(cache, triage.overlay, view);
     const first = r.undone.targets[0]?.threadId;
@@ -459,7 +480,7 @@ export function Shell() {
     const load = search.active
       ? () => cache.fetchRows(0, Infinity) // a search has no id-only query: page its results
       : () => api.threadRefs(v).then((p) => p.rows);
-    setAllSel(startSelectAll(selKey, total, load));
+    setAllSel(startSelectAll(selKey, total, load, triage.overlay.version));
     return true;
   };
 
@@ -535,8 +556,10 @@ export function Shell() {
       },
     });
   };
-  const onComposerClose = (how: "kept" | "discarded" | "empty") => {
+  const onComposerClose = (how: "kept" | "unscheduled" | "discarded" | "empty") => {
     setComposer(null);
+    // SND-3: Edit took the message out of Scheduled; closing without sending leaves it unsent.
+    if (how === "unscheduled") showToast({ tone: "danger", text: "No longer scheduled — it won’t be sent", detail: "It’s in Drafts. Open it there to send or schedule it again.", ttl: 8000 });
     if (how === "kept") showToast({ text: "Draft saved", detail: "It’s in Drafts and syncs to the server.", ttl: 2200 });
     if (how === "discarded") showToast({ text: "Draft discarded", ttl: 2200 });
   };
@@ -707,20 +730,16 @@ export function Shell() {
       if (!t.length) return;
       muteRows(readingApi, t).then(
         () => {
-          actRef.current((rs, o) => a().archive(rs, o), t);
-          showToast({
-            key: "undo",
-            text: t.length === 1 ? "Muted · later replies skip the inbox" : `Muted ${plural(t.length, "conversation")}`,
-            keys: ["Z"],
-            keysLabel: "to undo",
-            action: {
-              label: "Undo",
-              run: () => {
-                void unmuteRows(readingApi, t);
-                keymap.run("triage.undo");
-              },
-            },
-          });
+          const archived = actRef.current((rs, o) => a().archive(rs, o), t);
+          const text = t.length === 1 ? "Muted · later replies skip the inbox" : `Muted ${plural(t.length, "conversation")}`;
+          if (archived) {
+            // Z and the toast both go through undo(), which unmutes with the archive.
+            muteUndo.note(archived, t);
+            showToast({ key: "undo", text, keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => keymap.run("triage.undo") } });
+          } else {
+            // Nothing to archive here (not an inbox view): the mute alone, and its own undo.
+            showToast({ key: "undo", text, action: { label: "Undo", run: () => void unmuteRows(readingApi, t).catch(() => {}) } });
+          }
         },
         (e) => showToast({ tone: "danger", text: "Couldn’t mute — nothing changed", detail: errMsg(e) }),
       );

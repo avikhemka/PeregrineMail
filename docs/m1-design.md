@@ -880,7 +880,7 @@ and starts its runner (one tokio task: debounced saves, outbox scheduler, Sent p
 | `draft_get` / `drafts_list` | `draftId` / – | `DraftState` / `DraftState[]` (cache, newest first: reopen after a crash) |
 | `draft_update` | `draftId, patch: {to?, cc?, bcc?, subject?, bodyHtml?, fromIdentityId?}` | `DraftState` |
 | `draft_attach` | `draftId, paths: string[], inline?: bool` | `DraftState` (inline → `contentId`, use `cid:` in the body) |
-| `draft_attach_bytes` | raw IPC body = the file's bytes; headers `x-draft-id`, `x-filename` (both `encodeURIComponent`-encoded) | `DraftState`. CMP-6 attach by paste (a pasted `File` has no path). The name must be a bare file name (no `/`, `\`, NUL, not empty / `.` / `..`: `invalid`); written to `files/<id>/<safe name>`; same 25 MB per-file and per-message limits as `draft_attach` (a refused payload leaves no file). Browser mock: `{draftId, filename, size}`. |
+| `draft_attach_bytes` | raw IPC body = the file's bytes; headers `x-draft-id`, `x-filename` (both `encodeURIComponent`-encoded) | `DraftState`. CMP-6 attach by paste (a pasted `File` has no path). The name must be a bare file name (no `/`, `\`, no control character such as NUL / CR / LF, at most 255 bytes, not empty / `.` / `..`: `invalid`); written to `files/<id>/<safe name>`; same 25 MB per-file and per-message limits as `draft_attach` (a refused payload leaves no file). Browser mock: `{draftId, filename, size}`. |
 | `attach_pick_files` | – | `string[]` paths from the system Open dialog (several files; `[]` when cancelled). CMP-6 paperclip; the UI passes them to `draft_attach`. Runs the dialog in Rust (`tauri-plugin-dialog`), so no JS dialog permission is needed. |
 | `draft_detach` | `draftId, fileId` | `DraftState` |
 | `draft_send` | `draftId, options?: {sendAt?, undoWindowSec?, archiveThread?}` | `{outboxId, releaseAt, archiveThreadId}` |
@@ -1045,13 +1045,20 @@ PageCache, so §7.3.3's row cap holds. The header says "N conversations selected
 view's total; rows scrolled into view show checked; X on one leaves it out (`excluded`). Every
 list action (E, #, !, U, S, L, H snooze, M mute, row buttons) goes through `withTargets`: with
 everything selected it waits for the refs (normally already loaded) and runs on all of them, the
-loaded rows keeping their full data; then the selection is used up. The selection is dropped by
+loaded rows keeping their full data; then the selection is used up. The refs are DB rows,
+so before use they go through the same two steps as a list page (`overlay.project` with the
+overlay version captured at ⌘A, then the snooze filter): a row a pending action or a snooze
+already took out of the view is not acted on again. A key pressed before the refs are in shows
+"Working on N conversations…"; the selection is consumed synchronously, so a second key press
+in that gap does nothing (no double archive, no star toggled back). The selection is dropped by
 Esc, a view or query change, or an empty selection. Engine tasks carry at most
 `MAX_TASK_TARGETS` = 500 threads (`overlay/actions.ts` splits larger groups), so a 30k-row
 archive is 60 tasks with one undo. Measured on the 100k fixture (release, report only, `db::tests::timing_100k`): `thread_refs` inbox 31k rows p50 85 ms / 9.6 MB JSON, all 91k rows p50 243 ms / 27 MB JSON; it runs while the user reaches for the action key, and an action pressed earlier waits for it. M in the list (no thread open) mutes the cursor row or the
 selection: `thread_mute` once per account first (a local app-DB write; on failure the accounts
-already muted are unmuted and nothing else happens), then archive through the overlay, with
-Undo = unmute + undo the archive. In a thread, M stays ThreadView's.
+already muted are unmuted and nothing else happens), then archive through the overlay. Undoing that
+archive, by Z or the toast, also unmutes (`MuteUndo`: Shell notes the archive action and
+`undo()` asks whether the action just undone was it). Where archive does not apply (not an
+inbox view) the mute stands alone and its toast's Undo only unmutes. In a thread, M stays ThreadView's.
 
 ### Attach by paste and the paperclip (CMP-6, `src/features/composer/attachments.ts`)
 
@@ -1318,7 +1325,10 @@ failed, unknown) / Scheduled (soonest first) / Sending / Sent (last day). Enter 
 opened by Edit (or the late prompt's Edit) starts with `scheduledFor` as a "Scheduled for …" chip
 (`src/features/composer/schedule.ts`); ⌘↵ / Schedule re-queues it for that time, the chip's ×
 clears it (send now, with the undo window), a pick in Send later replaces it, and a time that has
-passed meanwhile sends now. The follow-up it carried comes back too. Cancel (⌫) and its "Open"
+passed meanwhile sends now. The follow-up it carried comes back too. Edit takes the message out of
+the outbox, so closing that composer without sending while the chip is still on reports
+`onClose("unscheduled")` and Shell says "No longer scheduled — it won’t be sent" (it is in
+Drafts); with the chip cleared it is the usual "Draft saved". Cancel (⌫) and its "Open"
 reopen a plain draft (`plainDraft`: no schedule). Z on a just-scheduled send reopens it with the
 chip, so it can be cleared or kept. `outbox:late` → modal "This was due … Send now (↵) /
 Keep scheduled (Esc) / Edit (E)", queued one at a time.

@@ -88,4 +88,17 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
     native Open dialog from Rust. Neither is exercised by a DOM/UI test (the repo has no DOM
     test environment); the logic is unit-tested in `composer/attachments.test.ts`.
   - Editing a scheduled send keeps its time and follow-up; a time that passed while editing
-    sends now (with the undo window) rather than re-asking with the late prompt.
+    sends now (with the undo window) rather than re-asking with the late prompt. The kept time
+    lives only in the open composer: closing it without sending leaves a plain draft (a red
+    toast says it is no longer scheduled), and a crash while editing does the same silently.
+  - Review pass on `w1/triage` fixed: Z after a list mute now unmutes too; a select-all action
+    skips rows a pending action or snooze already removed; a second key press while the refs
+    load no longer runs the action twice; pasted file names with control characters are
+    refused. M inside an open thread (ThreadView) still has the older behaviour: its toast's
+    Undo unmutes, a bare Z only undoes the archive.
+  - A whole-view action costs, in the webview (node, M-series): 31k rows about 40 ms to build
+    and apply, 91k about 100 ms (over the 50 ms budget, once, for an uncommon action). After
+    it, the list pages through the not-yet-archived rows until the engine catches up; this was
+    not watched in the real app.
+  - After a select-all action, a cancelled move / snooze picker does not give the selection
+    back (⌘A again).

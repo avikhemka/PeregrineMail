@@ -58,3 +58,11 @@ describe("SND-3 edit a scheduled send", () => {
     expect(opened[1].draftId).toBe("d1");
   });
 });
+
+describe("SND-3 closing an edited scheduled send", () => {
+  it("says it is no longer scheduled unless the time was cleared", async () => {
+    const { closeKind } = await import("./schedule");
+    expect(closeKind(initialSchedule(back()))).toBe("unscheduled");
+    expect(closeKind(null)).toBe("kept");
+  });
+});

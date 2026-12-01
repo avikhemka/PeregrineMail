@@ -31,7 +31,7 @@ import { nextFollowUp } from "../snooze/model";
 import { getSetting } from "../settings/store";
 import { IconClockSmall } from "../snooze/icons";
 import { MAX_ATTACH, uploadFiles, type LocalAtt } from "./attachments";
-import { initialSchedule, sendTime } from "./schedule";
+import { closeKind, initialSchedule, sendTime } from "./schedule";
 
 declare global {
   interface Window {
@@ -73,7 +73,7 @@ interface Props {
   detail?: ThreadDetail;
   mine: Set<string>;
   accounts: Map<string, AccountSummary>;
-  onClose: (how: "kept" | "discarded" | "empty") => void;
+  onClose: (how: "kept" | "unscheduled" | "discarded" | "empty") => void;
   onSend: (req: SendRequest) => void;
 }
 
@@ -349,7 +349,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     }
     autosave.schedule(p);
     void autosave.flush();
-    onClose("kept");
+    // SND-3: a scheduled send closed without sending is a draft now; say so.
+    onClose(closeKind(scheduled));
     return true;
   };
 

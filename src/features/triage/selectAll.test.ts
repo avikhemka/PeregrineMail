@@ -7,7 +7,7 @@ import { PageCache } from "../../lib/pageCache";
 import { LOOKAHEAD, MAX_PAGES, PAGE_SIZE } from "../threads/useThreadPages";
 import { TriageController } from "./controller";
 import { ProjectedRows } from "./projected";
-import { allTargets, muteRows, startSelectAll, unmuteRows } from "./selectAll";
+import { allTargets, muteRows, MuteUndo, startSelectAll, unmuteRows } from "./selectAll";
 
 const mb = (id: string, accountId: string, kind: Mailbox["kind"], role: string | null): Mailbox => ({
   id, accountId, name: id, path: id, role, kind, unread: 0, total: 0,
@@ -124,5 +124,54 @@ describe("ACT-4 mute from the list", () => {
       ["g", ["a1"], false],
       ["m", ["m1"], false],
     ]);
+  });
+});
+
+describe("ACT-4 select all: review fixes", () => {
+  it("leaves out rows a pending action or a snooze already took out of the view", async () => {
+    const data = Array.from({ length: 600 }, (_, i) => row(`t${i}`));
+    const { c } = controller();
+    // t1 and t2 were archived a moment ago: still in the mail DB (so in the refs), gone on screen.
+    c.run(c.actions.archive([data[1], data[2]], INBOX));
+    const all = startSelectAll("inbox", 598, async () => data.map((r) => ({ ...r, subject: "" })), c.overlay.version);
+    const hidden = new Set(["t5"]); // snoozed from this window
+    const visible = (rs: readonly ThreadRow[]) => c.overlay.project(rs, INBOX, all.asOf, { offset: 0, atEnd: true }).filter((r) => !hidden.has(r.id));
+    const targets = allTargets(all, await all.refs, () => undefined, visible);
+    const ids = new Set(targets.map((t) => t.id));
+    expect(targets).toHaveLength(597);
+    for (const gone of ["t1", "t2", "t5"]) expect(ids.has(gone)).toBe(false);
+    // Without the projection the stale rows would be acted on again.
+    expect(allTargets(all, await all.refs, () => undefined)).toHaveLength(600);
+  });
+
+  it("knows when the refs are in (an earlier key press says it is working)", async () => {
+    let release!: (rows: ThreadRow[]) => void;
+    const all = startSelectAll("inbox", 2, () => new Promise<ThreadRow[]>((r) => (release = r)));
+    expect(all.settled).toBe(false);
+    release([row("a"), row("b")]);
+    await all.refs;
+    await Promise.resolve();
+    expect(all.settled).toBe(true);
+    const failed = startSelectAll("inbox", 2, () => Promise.reject(new Error("db gone")));
+    await failed.refs.catch(() => {});
+    await Promise.resolve();
+    expect(failed.settled).toBe(true);
+  });
+
+  it("undoing a list mute's archive unmutes; undoing anything else does not", () => {
+    const { c } = controller();
+    const rows = [row("a1", "g"), row("m1", "m")];
+    const mu = new MuteUndo();
+    const archive = c.actions.archive([rows[0]], INBOX);
+    c.run(archive);
+    mu.note(archive, rows);
+    const star = c.actions.toggleStar([row("z")], INBOX);
+    c.run(star);
+    // Z undoes the star first: not the mute.
+    expect(mu.take(c.undo()!.undone)).toBeNull();
+    // Z again undoes the mute's archive: these rows are to be unmuted, once.
+    const undone = c.undo()!.undone;
+    expect(mu.take(undone)).toEqual(rows);
+    expect(mu.take(undone)).toBeNull();
   });
 });
