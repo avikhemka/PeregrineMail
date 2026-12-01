@@ -136,8 +136,9 @@ pub trait AccountsView: Send + Sync {
 }
 
 impl AccountsView for AccountStore {
+    /// Accounts being removed are left out (ACC-6).
     fn accounts(&self) -> Vec<AccountInfo> {
-        self.list()
+        self.active()
             .into_iter()
             .map(|a| AccountInfo {
                 id: a.id,
@@ -285,6 +286,8 @@ impl DraftRecord {
             save_error: self.save_error.clone(),
             outbox_id: self.outbox_id.clone(),
             updated_at: self.updated_at,
+            scheduled_for: None,
+            follow_up_days: None,
         }
     }
 
@@ -995,6 +998,18 @@ impl Compose {
             .iter()
             .map(|p| attach::stage(&self.files_root, std::path::Path::new(p), inline))
             .collect::<Result<Vec<_>>>()?;
+        self.add_staged(draft_id, staged)
+    }
+
+    /// CMP-6: attach a file given as bytes (a pasted file, which has no path). Same limits
+    /// and result as `draft_attach`.
+    pub fn draft_attach_bytes(&self, draft_id: &str, filename: &str, bytes: &[u8]) -> Result<DraftState> {
+        let staged = attach::stage_bytes(&self.files_root, filename, bytes, false)?;
+        self.add_staged(draft_id, vec![staged])
+    }
+
+    /// Add copies already staged under `files/` to the draft (removed again on refusal).
+    fn add_staged(&self, draft_id: &str, staged: Vec<StoredFile>) -> Result<DraftState> {
         let _g = self.op.lock();
         let mut rec = match self.load(draft_id).and_then(|r| self.ensure_editable(&r).map(|_| r)) {
             Ok(r) => r,

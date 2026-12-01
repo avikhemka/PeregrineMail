@@ -7,7 +7,8 @@ import { workflowApi } from "../snooze/api";
 const errText = (e: unknown) =>
   e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
 
-/** Take the send back to a draft and open it in the composer. */
+/** Take the send back to a draft and open it in the composer. SND-3: the draft carries the
+ *  time it was scheduled for (`scheduledFor`), so sending it again keeps that time. */
 export async function editSend(outboxId: string, reopen: (d: DraftState) => void): Promise<boolean> {
   try {
     reopen(await api.sendUndo(outboxId));
@@ -40,10 +41,16 @@ export async function sendNow(outboxId: string): Promise<boolean> {
   }
 }
 
+/** A cancelled send is an ordinary draft again: no schedule or follow-up comes with it. */
+export function plainDraft(d: DraftState): DraftState {
+  const { scheduledFor: _s, followUpDays: _f, ...rest } = d;
+  return rest;
+}
+
 /** Cancel the send; the message stays in Drafts. */
 export async function cancelSend(outboxId: string, reopen: (d: DraftState) => void): Promise<boolean> {
   try {
-    const d = await api.sendUndo(outboxId);
+    const d = plainDraft(await api.sendUndo(outboxId));
     showToast({ text: "Send cancelled — it’s in Drafts", action: { label: "Open", run: () => reopen(d) }, ttl: 5000 });
     return true;
   } catch (e) {

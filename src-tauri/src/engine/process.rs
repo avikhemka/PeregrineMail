@@ -22,6 +22,24 @@ pub struct EngineConfig {
     pub config_dir: PathBuf,
     /// `ICU_TIMEZONE_FILES_DIR`.
     pub tzdata_dir: PathBuf,
+    /// `BODY_SYNC_MAX_AGE_DAYS` (patch 0002): `all` (the app default, ACC-7) or a number of
+    /// days, from the `sync.bodyWindowDays` setting. Read by the engine once, at launch.
+    pub body_window: String,
+}
+
+/// The default offline window (ACC-7): every body, whatever its age.
+pub const BODY_WINDOW_ALL: &str = "all";
+/// Largest accepted window in days (~200 years; the setting's validation bound).
+pub const BODY_WINDOW_MAX_DAYS: i64 = 73_000;
+
+/// `BODY_SYNC_MAX_AGE_DAYS` for a `sync.bodyWindowDays` value: a whole number of days in
+/// 1..=73000, else `all` (absent, `"all"` or anything invalid).
+pub fn body_window_env(v: Option<&Value>) -> String {
+    let days = v.and_then(|v| v.as_i64().or_else(|| v.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64)));
+    match days {
+        Some(n) if (1..=BODY_WINDOW_MAX_DAYS).contains(&n) => n.to_string(),
+        _ => BODY_WINDOW_ALL.to_string(),
+    }
 }
 
 impl EngineConfig {
@@ -30,6 +48,7 @@ impl EngineConfig {
             binary: crate::paths::engine_binary(),
             config_dir: crate::paths::engine_config_dir(),
             tzdata_dir: crate::paths::engine_tzdata_dir(),
+            body_window: BODY_WINDOW_ALL.to_string(),
         }
     }
 
@@ -42,7 +61,7 @@ impl EngineConfig {
                 self.config_dir.display().to_string(),
             ),
             ("IDENTITY_SERVER".to_string(), "disabled".to_string()),
-            ("BODY_SYNC_MAX_AGE_DAYS".to_string(), "all".to_string()),
+            ("BODY_SYNC_MAX_AGE_DAYS".to_string(), self.body_window.clone()),
             (
                 "ICU_TIMEZONE_FILES_DIR".to_string(),
                 self.tzdata_dir.display().to_string(),
@@ -250,6 +269,7 @@ mod tests {
             binary: PathBuf::from("/nonexistent/mailsync"),
             config_dir: PathBuf::from("/tmp/peregrine-test-config"),
             tzdata_dir: PathBuf::from("/tmp/peregrine-test-tz"),
+            body_window: BODY_WINDOW_ALL.into(),
         };
         let env = cfg.base_env();
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
@@ -282,5 +302,28 @@ mod tests {
             .collect();
         assert!(names.iter().any(|k| k == "GMAIL_CLIENT_ID"));
         assert!(!names.iter().any(|k| k == "X_MAILER"));
+    }
+
+    /// ACC-7: the setting reaches the engine; unset or invalid keeps every body.
+    #[test]
+    fn body_window_comes_from_the_setting() {
+        use serde_json::json;
+        assert_eq!(body_window_env(None), "all");
+        assert_eq!(body_window_env(Some(&json!("all"))), "all");
+        assert_eq!(body_window_env(Some(&json!(30))), "30");
+        assert_eq!(body_window_env(Some(&json!(365.0))), "365");
+        for bad in [json!(0), json!(-5), json!(73_001), json!("foo"), json!(1.5), json!(null)] {
+            assert_eq!(body_window_env(Some(&bad)), "all", "{bad}");
+        }
+        let cfg = EngineConfig {
+            binary: PathBuf::from("/nonexistent/mailsync"),
+            config_dir: PathBuf::from("/tmp/peregrine-test-config"),
+            tzdata_dir: PathBuf::from("/tmp/peregrine-test-tz"),
+            body_window: body_window_env(Some(&json!(30))),
+        };
+        let env = cfg.base_env();
+        assert!(env.contains(&("BODY_SYNC_MAX_AGE_DAYS".to_string(), "30".to_string())));
+        assert_eq!(EngineConfig { body_window: body_window_env(None), ..cfg }.base_env()
+            .into_iter().find(|(k, _)| k == "BODY_SYNC_MAX_AGE_DAYS").unwrap().1, "all");
     }
 }

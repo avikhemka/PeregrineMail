@@ -78,9 +78,11 @@ fn with_hint(msg: String) -> String {
     }
 }
 
-/// Run the whole sign-in. `open_browser` is called with the authorize URL.
+/// Run the whole sign-in. `open_browser` is called with the authorize URL. `login_hint`
+/// (re-authentication of a known account, ACC-5) pre-selects that mailbox at the provider.
 pub async fn sign_in(
     client: Client,
+    login_hint: Option<&str>,
     open_browser: impl FnOnce(&str) -> anyhow::Result<()>,
 ) -> Result<SignedIn, CmdError> {
     let pkce = Pkce::new();
@@ -95,12 +97,12 @@ pub async fn sign_in(
     let (redirect_uri, url) = match &client {
         Client::Google { client_id, .. } => {
             let r = p::google_redirect_uri(receiver.port);
-            let u = p::google_auth_url(client_id, &r, &pkce.challenge, &state);
+            let u = p::google_auth_url(client_id, &r, &pkce.challenge, &state, login_hint);
             (r, u)
         }
         Client::Microsoft { client_id, tenant } => {
             let r = p::microsoft_redirect_uri(receiver.port);
-            let u = p::microsoft_auth_url(client_id, tenant, &r, &pkce.challenge, &state);
+            let u = p::microsoft_auth_url(client_id, tenant, &r, &pkce.challenge, &state, login_hint);
             (r, u)
         }
     };

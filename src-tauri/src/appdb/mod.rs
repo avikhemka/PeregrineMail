@@ -8,11 +8,13 @@
 
 #![allow(dead_code)] // wired into commands/scheduler by later milestones
 
+mod ai_cache;
 mod drafts;
 mod followups;
 mod identities;
 mod migrations;
 mod outbox;
+mod purge;
 mod scheduler;
 mod settings;
 mod snoozes;
@@ -24,6 +26,7 @@ use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
+pub use ai_cache::AiCacheEntry;
 #[allow(unused_imports)]
 pub use drafts::DraftRow;
 #[allow(unused_imports)]
@@ -32,6 +35,8 @@ pub use followups::{FollowUp, FollowUpState};
 pub use identities::{FromRule, Identity, NewIdentity};
 #[allow(unused_imports)]
 pub use outbox::{NewOutboxItem, OutboxItem, OutboxState, SendMode};
+#[allow(unused_imports)]
+pub use purge::AccountPurge;
 #[allow(unused_imports)]
 pub use scheduler::DueItems;
 #[allow(unused_imports)]

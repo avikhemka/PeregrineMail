@@ -126,6 +126,10 @@
   color: var(--accent);
 }
 
+.row-glyph--muted {
+  color: var(--ink-4);
+}
+
 .row-time {
   flex: none;
   min-width: 52px;

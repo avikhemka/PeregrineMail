@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-snooze-edit"
+description = "Enables the snooze_edit command without any pre-configured scope."
+commands.allow = ["snooze_edit"]
+
+[[permission]]
+identifier = "deny-snooze-edit"
+description = "Denies the snooze_edit command without any pre-configured scope."
+commands.deny = ["snooze_edit"]

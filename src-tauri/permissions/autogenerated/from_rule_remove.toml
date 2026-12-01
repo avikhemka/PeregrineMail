@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-from-rule-remove"
+description = "Enables the from_rule_remove command without any pre-configured scope."
+commands.allow = ["from_rule_remove"]
+
+[[permission]]
+identifier = "deny-from-rule-remove"
+description = "Denies the from_rule_remove command without any pre-configured scope."
+commands.deny = ["from_rule_remove"]

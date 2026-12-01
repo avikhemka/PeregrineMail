@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-settings-reveal-file"
+description = "Enables the settings_reveal_file command without any pre-configured scope."
+commands.allow = ["settings_reveal_file"]
+
+[[permission]]
+identifier = "deny-settings-reveal-file"
+description = "Denies the settings_reveal_file command without any pre-configured scope."
+commands.deny = ["settings_reveal_file"]

@@ -8,6 +8,7 @@
 //   ?latency=40       extra per-call latency in ms (default: 2–8 ms list, 8–25 ms thread)
 //   ?newmail=10       seconds between simulated new-mail arrivals (default 30–60 s; 0 = off)
 //   ?needsauth=1      put the second account into needs-auth
+//   ?reauthwrong=1    re-auth of an account "picks another mailbox" (oauth-wrong-account)
 //
 // Dev console: window.__peregrineMock.newMail(), .reply(), .setState(id, state)
 //
@@ -751,6 +752,15 @@ registerMockCommand("threads_page", async (args) => {
   };
   return page;
 });
+// ACT-4 select all: every row of the view, light (no subject, senders or snippet).
+registerMockCommand("thread_refs", async (args) => {
+  const list = threadsFor(args.view as View);
+  await latency(5, 20);
+  const rows = list.map((t) => ({ ...rowOf(t), subject: "", snippet: "", participants: [] }));
+  return { total: list.length, offset: 0, rows } satisfies ThreadPage;
+});
+// CMP-6 paperclip: there is no native Open dialog in a browser (the composer uses its file input).
+registerMockCommand("attach_pick_files", async () => []);
 registerMockCommand("thread_get", async ({ threadId }) => {
   await latency(8, 25);
   return threadDetail(String(threadId));
@@ -856,8 +866,10 @@ if (typeof window !== "undefined") {
   registerMockCommand("oauth_cancel", async () => {
     cancelPending?.();
   });
-  registerMockCommand("oauth_sign_in", async ({ provider }) => {
+  registerMockCommand("oauth_sign_in", async ({ provider, accountId }) => {
     const p = provider as Provider;
+    const existing = accountId ? accounts.find((a) => a.id === accountId) : undefined;
+    if (accountId && !existing) throw { code: "not-found", message: `No account ${String(accountId)}` };
     if (p === "google" ? !(mockOAuthConfig.googleClientId && mockOAuthConfig.googleSecretSet) : !mockOAuthConfig.microsoftClientId)
       throw { code: "oauth-config-missing", message: `Set the ${p === "google" ? "Google" : "Microsoft"} OAuth client first.` };
     cancelPending?.();
@@ -872,6 +884,16 @@ if (typeof window !== "undefined") {
         reject({ code: "oauth-cancelled", message: "Sign-in cancelled." });
       };
     });
+    // ACC-5 re-auth: ?reauthwrong=1 pretends another mailbox was picked in the browser.
+    if (existing) {
+      if (params.get("reauthwrong") === "1")
+        throw {
+          code: "oauth-wrong-account",
+          message: `Signed in as someone.else@example.com, but this account is ${existing.email}. Sign in with ${existing.email} instead.`,
+        };
+      setAccountState(existing.id, "idle");
+      return strip(existing);
+    }
     if (params.get("oautherror") === p)
       throw p === "microsoft"
         ? {
@@ -1047,7 +1069,7 @@ if (typeof window !== "undefined") {
     threadEmail: string | null;
     threadReason: Reason | null;
   };
-  type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout> };
+  type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout>; followUpDays?: number | null; lateSendAt?: number | null };
   const SEND_FAIL = params.get("sendfail") === "1";
   let failNext = false;
   // Review fixes: __peregrineMock.unknownNextSend() ends the next send "unknown" (never seen
@@ -1245,6 +1267,20 @@ if (typeof window !== "undefined") {
     return pub(d);
   });
 
+  // CMP-6: a pasted file (the mock gets its name and size, not the bytes).
+  registerMockCommand("draft_attach_bytes", async ({ draftId, filename, size }) => {
+    await latency(20, 80);
+    const d = drafts.get(String(draftId));
+    if (!d) throw notFound();
+    const name = String(filename ?? "").trim();
+    if (!name || name === "." || name === ".." || name.length > 255 || /[/\\\x00-\x1f\x7f]/.test(name)) throw { code: "invalid", message: `not a file name: ${JSON.stringify(filename)}` };
+    const n = Number(size ?? 0);
+    if (d.attachments.reduce((s, a) => s + a.size, 0) + n > 25 * 1024 * 1024) throw { code: "invalid", message: `${name}: attachments are limited to 25 MB per message` };
+    const id = `f-${++seq}`;
+    d.attachments.push({ id, filename: name, size: n, contentType: TYPES[name.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream", path: `/mock/files/${id}/${name}`, contentId: null });
+    return pub(d);
+  });
+
   registerMockCommand("draft_detach", async ({ draftId, fileId }) => {
     await latency(2, 8);
     const d = drafts.get(String(draftId));
@@ -1281,7 +1317,7 @@ if (typeof window !== "undefined") {
     const id = `out-${++seq}`;
     // M4 (SND-2): sendAt → "scheduled" until then.
     const later = opts.sendAt != null && opts.sendAt > nowSec();
-    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: later ? "scheduled" : "held", sendAt: later ? Number(opts.sendAt) : null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId };
+    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: later ? "scheduled" : "held", sendAt: later ? Number(opts.sendAt) : null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId, followUpDays: opts.followUpDays ?? null };
     const releaseAt = later ? Number(opts.sendAt) : nowSec() + win;
     d.outboxId = id;
     outbox.set(id, o);
@@ -1394,6 +1430,9 @@ if (typeof window !== "undefined") {
     if (o.state === "sending" || o.state === "confirm-pending" || o.state === "sent") throw { code: "conflict", message: "Already on its way — too late to undo" };
     clearTimeout(o.timer);
     const attempted = o.state === "failed" || o.state === "unknown";
+    // SND-3: a scheduled send (or a late hold) gives back its time and follow-up.
+    const scheduledFor = o.state === "scheduled" ? (o.sendAt ?? o.lateSendAt ?? null) : null;
+    const followUpDays = o.followUpDays ?? null;
     setOut(o, "cancelled");
     outbox.delete(o.id);
     const d = drafts.get(o.draftId);
@@ -1401,7 +1440,7 @@ if (typeof window !== "undefined") {
     d.outboxId = null;
     // A re-edited failed / unknown send gets a fresh Message-ID (the old copy may still land in Sent).
     if (attempted) d.headerMessageId = `<${crypto.randomUUID()}@mock>`;
-    return pub(d);
+    return { ...pub(d), ...(scheduledFor != null ? { scheduledFor } : {}), ...(followUpDays != null ? { followUpDays } : {}) };
   });
 
   registerMockCommand("outbox_retry", async ({ outboxId, confirmDuplicate }) => {
@@ -1474,6 +1513,23 @@ installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id
 
 // ── M6: settings (src/features/settings/mockSettings.ts; ?settingswarn=1) ──
 installSettingsMock({ register: registerMockCommand, latency, accountEmails: () => accounts.map((a) => a.email), params });
+// ACC-7: a new offline window restarts every engine (starting → syncing → up to date).
+{
+  const inner = commands.get("settings_set");
+  if (inner)
+    registerMockCommand("settings_set", async (args) => {
+      const before = args.key === "sync.bodyWindowDays" ? settingsMock.value("sync.bodyWindowDays") : undefined;
+      const out = await inner(args);
+      if (args.key === "sync.bodyWindowDays" && out !== before) {
+        for (const a of accounts.filter((x) => x.state !== "needs-auth")) {
+          setAccountState(a.id, "starting");
+          setTimeout(() => setAccountState(a.id, "syncing", null, 0.5), 400);
+          setTimeout(() => setAccountState(a.id, "idle"), 1600);
+        }
+      }
+      return out;
+    });
+}
 
 // ── M3: search (src/features/search/mockSearch.ts): search_threads honours the SRC-2 operators ──
 installSearchMock({ register: registerMockCommand, threads: () => threads, mailboxes: () => mailboxes, accounts: () => accounts, matches, latency, rowOf, emit: emitMock, params });

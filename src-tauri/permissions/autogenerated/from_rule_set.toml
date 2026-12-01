@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-from-rule-set"
+description = "Enables the from_rule_set command without any pre-configured scope."
+commands.allow = ["from_rule_set"]
+
+[[permission]]
+identifier = "deny-from-rule-set"
+description = "Denies the from_rule_set command without any pre-configured scope."
+commands.deny = ["from_rule_set"]

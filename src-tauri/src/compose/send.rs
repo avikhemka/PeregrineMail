@@ -196,6 +196,21 @@ impl Compose {
         }
         let rec = self.record_for_outbox(&item)?;
         let was_attempted = matches!(item.state, OutboxState::Failed | OutboxState::Unknown);
+        // SND-3: editing a scheduled send keeps its time. Only a real schedule counts: a
+        // `Scheduled` row with a time, or a late hold (SND-5: `send_at` cleared, the original
+        // time kept in LATE_HELD). An undo-window hold, a queued or a failed send has none.
+        let scheduled_for = match (item.state, item.send_at) {
+            (OutboxState::Scheduled, Some(at)) => Some(at),
+            (OutboxState::Scheduled, None) => self
+                .appdb
+                .setting_get::<LateHeld>(LATE_HELD_KEY)?
+                .and_then(|l| l.get(&item.id).copied()),
+            _ => None,
+        };
+        let follow_up_days = self
+            .appdb
+            .setting_get::<PendingFollowUps>(PENDING_FOLLOW_UPS_KEY)?
+            .and_then(|p| p.get(&item.header_message_id).map(|f| f.days));
         let item = self.appdb.outbox_cancel(outbox_id)?;
         self.forget_follow_up(&item.header_message_id)?;
         self.forget_late(&item.id)?;
@@ -222,7 +237,10 @@ impl Compose {
         rec.updated_at = now_unix();
         self.store(&rec)?;
         self.schedule_save(&rec.draft_id);
-        Ok(rec.state())
+        let mut st = rec.state();
+        st.scheduled_for = scheduled_for;
+        st.follow_up_days = follow_up_days;
+        Ok(st)
     }
 
     /// Rebuild a draft from the outbox copy (the cache row was lost).
@@ -456,7 +474,17 @@ impl Compose {
             let item = self.appdb.outbox_release(&item.id, now)?;
             self.emit(&item);
         }
+        let known: Vec<String> = self.accounts.accounts().into_iter().map(|a| a.id).collect();
         for item in self.appdb.outbox_list(&[OutboxState::Queued])? {
+            // ACC-6 guard: a send whose account was removed is dropped, never retried.
+            if !known.contains(&item.account_id) {
+                log::warn!("compose: dropping send {} (its account was removed)", item.id);
+                match self.appdb.outbox_cancel(&item.id) {
+                    Ok(gone) => self.emit_cancelled(&gone),
+                    Err(e) => log::error!("compose: could not drop send {}: {e}", item.id),
+                }
+                continue;
+            }
             if !self.engine.ready(&item.account_id) {
                 continue;
             }
@@ -577,6 +605,63 @@ impl Compose {
             now,
         )?;
         Ok(())
+    }
+
+    // ---- account removal (ACC-6) -----------------------------------------------------------
+
+    /// The account is being removed (its engine is stopped and its mail rows reset). Under
+    /// the compose lock: drop its debounced saves and send bookkeeping, delete the attachment
+    /// copies its drafts and outbox rows staged under `files/`, delete every app-DB row of the
+    /// account (`AppDb::delete_account`) and tell the UI its outbox rows are gone.
+    pub fn forget_account(&self, account_id: &str) -> Result<crate::appdb::AccountPurge> {
+        let _g = self.op.lock();
+        let drafts: Vec<DraftRecord> = self.records()?.into_iter().filter(|r| r.account_id == account_id).collect();
+        let items: Vec<OutboxItem> = self
+            .appdb
+            .outbox_list(&OutboxState::ALL)?
+            .into_iter()
+            .filter(|i| i.account_id == account_id)
+            .collect();
+        // Rows first: if this fails nothing is gone, and no draft points at a deleted file.
+        let purge = self.appdb.delete_account(account_id)?;
+        for rec in &drafts {
+            self.saves.lock().remove(&rec.draft_id);
+            self.save_tasks.lock().retain(|_, d| *d != rec.draft_id);
+            for f in &rec.files {
+                super::attach::remove_owned(&self.files_root, f);
+            }
+        }
+        for item in &items {
+            self.confirm_checked.lock().remove(&item.id);
+            for p in &item.attachments {
+                crate::accounts::purge::remove_under(&self.files_root, std::path::Path::new(p));
+            }
+        }
+
+        let mut follow: PendingFollowUps = self.appdb.setting_get(PENDING_FOLLOW_UPS_KEY)?.unwrap_or_default();
+        let n = follow.len();
+        follow.retain(|_, f| f.account_id != account_id);
+        if follow.len() != n {
+            self.appdb.setting_set(PENDING_FOLLOW_UPS_KEY, &follow)?;
+        }
+        let mut late: LateHeld = self.appdb.setting_get(LATE_HELD_KEY)?.unwrap_or_default();
+        let n = late.len();
+        late.retain(|id, _| !items.iter().any(|i| &i.id == id));
+        if late.len() != n {
+            self.appdb.setting_set(LATE_HELD_KEY, &late)?;
+        }
+        let pending: Vec<super::PendingDestroy> = self.appdb.setting_get(super::PENDING_DESTROYS_KEY)?.unwrap_or_default();
+        let n = pending.len();
+        let pending: Vec<_> = pending.into_iter().filter(|p| p.account_id != account_id).collect();
+        if pending.len() != n {
+            self.appdb.setting_set(super::PENDING_DESTROYS_KEY, &pending)?;
+        }
+        for item in &items {
+            self.emit_cancelled(item);
+        }
+        drop(_g);
+        self.kick();
+        Ok(purge)
     }
 
     // ---- engine events ----------------------------------------------------------------------

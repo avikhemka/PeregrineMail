@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-search-threads"
+description = "Enables the search_threads command without any pre-configured scope."
+commands.allow = ["search_threads"]
+
+[[permission]]
+identifier = "deny-search-threads"
+description = "Denies the search_threads command without any pre-configured scope."
+commands.deny = ["search_threads"]

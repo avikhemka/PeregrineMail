@@ -3,7 +3,7 @@
 // With no key every AI surface renders nothing (AI-1).
 
 import { useEffect, useState } from "react";
-import { api, type AiStatus } from "../../lib/api";
+import { api, type AiProvider, type AiStatus } from "../../lib/api";
 import { keymap } from "../../lib/keys";
 import { AiBus } from "./stream";
 
@@ -70,11 +70,15 @@ keymap.setAvailability?.("ai.compose", () => !!status?.configured);
 keymap.setAvailability?.("ai.summarize", () => !!status?.configured);
 keymap.setAvailability?.("ai.ask", () => !!status?.configured);
 
-// ── session cache of thread summaries (AI-4) ──
+// ── thread summaries (AI-4) ──
+// The app DB keeps finished summaries across restarts (PRD §7.4, ai_cached_summary); this Map
+// is the in-memory front cache. Both are keyed by provider + model + thread.
 export interface CachedSummary {
   text: string;
   messageCount: number;
   model: string;
+  provider: AiProvider;
   at: number;
 }
 export const summaryCache = new Map<string, CachedSummary>();
+export const summaryKey = (provider: AiProvider, model: string, threadId: string) => `${provider}|${model}|${threadId}`;

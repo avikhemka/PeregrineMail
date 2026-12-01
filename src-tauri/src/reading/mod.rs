@@ -4,15 +4,19 @@
 //! - READ-3: `RemotePolicy` for `thread_get` (+ `images` proxy, `sanitize::RenderOpts`).
 //! - READ-4: `files` (ensure / open / save / Quick Look / inline data URLs).
 //! - READ-6: `unsub` (method choice + RFC 8058 POST).
+//! - READ-7: `invite` (calendar invitations, read-only; `Reading::attach_invites`).
 //! - NAV-7 / ACT-6: `notify` (decisions) + `Reading::on_mail_changed` (side effects).
 //! - CMP-11: snippets in `compose.snippets`.
 
 pub mod commands;
 pub mod files;
 pub mod images;
+pub mod invite;
 pub mod net;
 pub mod notify;
 pub mod unsub;
+#[cfg(test)]
+mod invite_tests;
 #[cfg(test)]
 mod net_tests;
 #[cfg(test)]
@@ -68,6 +72,10 @@ pub struct Reading {
     quicklook: Mutex<Option<(String, std::process::Child)>>,
     /// Files being fetched (one waiter per file).
     inflight: Mutex<HashSet<String>>,
+    /// READ-7: parsed invitation per calendar file id.
+    invites: invite::Cache,
+    /// ACT-6: one writer at a time for the muted list (read, change, write).
+    mute_lock: Mutex<()>,
 }
 
 impl Reading {
@@ -93,6 +101,8 @@ impl Reading {
             seen: Mutex::new(HashSet::new()),
             quicklook: Mutex::new(None),
             inflight: Mutex::new(HashSet::new()),
+            invites: invite::Cache::default(),
+            mute_lock: Mutex::new(()),
         })
     }
 
@@ -136,6 +146,8 @@ impl Reading {
     }
 
     pub fn set_muted(&self, account_id: &str, thread_ids: &[String], muted: bool) -> Result<Vec<MutedThread>> {
+        // Two `thread_mute` calls can run at once (one per account, or a mute and its undo).
+        let _one = self.mute_lock.lock();
         let mut list = self.muted();
         let ids: HashSet<&str> = thread_ids.iter().map(String::as_str).collect();
         list.retain(|m| !(m.account_id == account_id && ids.contains(m.thread_id.as_str())));
@@ -315,6 +327,23 @@ impl Reading {
             .context("Quick Look is not available")?;
         *self.quicklook.lock() = Some((file_id.to_string(), child));
         Ok(true)
+    }
+
+    // ---- READ-7 invitations -----------------------------------------------------------------
+
+    /// Fill `invite` for every message whose body is downloaded and that carries a calendar
+    /// file already on disk. Never asks the engine for anything; a parse is cached per file
+    /// (`invite::Cache`). Conversations without a calendar file cost one scan of their file list.
+    pub fn attach_invites(&self, d: &mut crate::types::ThreadDetail) {
+        if !invite::Cache::wanted(d) {
+            return;
+        }
+        if let Err(e) = self.db.with_conn(|c| {
+            self.invites.attach(c, &self.files_root, d);
+            Ok(())
+        }) {
+            log::debug!("reading: invitations: {e}");
+        }
     }
 
     // ---- READ-6 -----------------------------------------------------------------------------

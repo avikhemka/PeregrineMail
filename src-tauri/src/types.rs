@@ -264,6 +264,62 @@ pub struct MessageReading {
     /// READ-6: how to unsubscribe, from List-Unsubscribe / List-Unsubscribe-Post.
     #[serde(default)]
     pub unsubscribe: Option<Unsubscribe>,
+    /// READ-7: the calendar invitation carried by this message (its text/calendar part or
+    /// .ics file), when the body is downloaded and it parses. Display only.
+    #[serde(default)]
+    pub invite: Option<InviteView>,
+}
+
+/// READ-7 invitation summary (`reading::invite`). `kind`: "request" | "updated" (REQUEST with
+/// SEQUENCE > 0) | "cancelled" | "reply" | "counter" | "event" (PUBLISH or no METHOD).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InviteView {
+    /// METHOD of the VCALENDAR, upper case ("PUBLISH" when absent).
+    pub method: String,
+    pub kind: String,
+    pub cancelled: bool,
+    pub sequence: u32,
+    pub summary: Option<String>,
+    pub start: Option<InviteTime>,
+    /// Timed: the end instant. All-day: the last day (inclusive); None for a single day.
+    pub end: Option<InviteTime>,
+    pub all_day: bool,
+    pub location: Option<String>,
+    pub organizer: Option<InvitePerson>,
+    /// First 200 attendees; `attendee_total` counts all of them.
+    pub attendees: Vec<InvitePerson>,
+    pub attendee_total: u32,
+    /// RRULE in words ("Weekly on Mon, Wed"); None for a single event.
+    pub recurrence: Option<String>,
+    /// First https link to a known video-meeting host (Meet, Teams, Zoom, Webex, …).
+    pub video_url: Option<String>,
+}
+
+/// A point in time as the invitation wrote it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InviteTime {
+    /// Wall-clock date in the source zone, `YYYY-MM-DD`.
+    pub date: String,
+    /// Wall-clock `HH:MM`; None for all-day.
+    pub time: Option<String>,
+    /// Source zone (IANA where known; "UTC"); None for all-day and floating times.
+    pub tzid: Option<String>,
+    /// Unix seconds when the file pins it down (UTC, or a TZID it defines); otherwise the UI
+    /// resolves `date`+`time` in `tzid` (or local time when there is no zone).
+    pub epoch: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InvitePerson {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    /// PARTSTAT, lower case: "needs-action" | "accepted" | "declined" | "tentative" | "delegated".
+    pub status: Option<String>,
+    /// ROLE, lower case: "req-participant" | "opt-participant" | "chair" | "non-participant".
+    pub role: Option<String>,
 }
 
 /// READ-6. `method`: "one-click" (RFC 8058 POST, done by `unsubscribe_one_click`),
@@ -415,6 +471,13 @@ pub struct DraftState {
     /// Set while the draft is in the outbox (held, scheduled or sending).
     pub outbox_id: Option<String>,
     pub updated_at: i64,
+    /// SND-3: only on the answer to `send_undo` of a scheduled send (or a late hold): the
+    /// time it was scheduled for, so the reopened composer can re-queue it for that time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<i64>,
+    /// SND-3: the follow-up reminder (days) the cancelled send carried, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -525,18 +588,35 @@ pub type CmdResult<T> = Result<T, CmdError>;
 
 // ------------------------------------------------------------------ AI (M5, src-tauri/src/ai)
 
+pub use crate::ai::provider::Provider as AiProvider;
+
 /// `ai_status` result.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStatus {
-    /// An OpenRouter key is stored (AI-1: hide AI features when false).
+    /// The active provider has a key stored (AI-1: hide AI features when false).
     pub configured: bool,
+    /// The active provider's default model.
     pub default_model: Option<String>,
     /// Every known account; AI is on unless switched off (AI-5).
     pub per_account_enabled: std::collections::BTreeMap<String, bool>,
+    /// The active provider (`ai.provider`).
+    #[serde(default)]
+    pub provider: AiProvider,
+    /// Each provider's own key state and default model, by provider id.
+    #[serde(default)]
+    pub providers: std::collections::BTreeMap<String, AiProviderStatus>,
 }
 
-/// OpenRouter prices are USD per token, as decimal strings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProviderStatus {
+    pub configured: bool,
+    pub default_model: Option<String>,
+}
+
+/// USD per token, as decimal strings. Empty = unknown (Claude API models not in the
+/// built-in price list).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiPricing {
@@ -549,15 +629,52 @@ pub struct AiPricing {
 pub struct AiModel {
     pub id: String,
     pub name: String,
+    /// Input context (OpenRouter `context_length`, Claude API `max_input_tokens`).
     pub context_length: u64,
     pub pricing: AiPricing,
+    /// Output cap (Claude API `max_tokens`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    /// Claude API `capabilities.effort.supported`, when the model list says. `Some(false)`:
+    /// `output_config.effort` is left out of requests (older models reject it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_effort: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSettingsInput {
+    /// Default model of `model_provider` (else the active provider); "" clears it.
     pub default_model: Option<String>,
     pub account_enabled: Option<std::collections::BTreeMap<String, bool>>,
+    /// Switch the active provider.
+    #[serde(default)]
+    pub provider: Option<AiProvider>,
+    /// Which provider `default_model` is for.
+    #[serde(default)]
+    pub model_provider: Option<AiProvider>,
+}
+
+/// `ai_key_set` result: saved, and whether the provider accepted it (the Claude API key is
+/// checked with `GET /v1/models`; a rejected key is not saved and the command fails instead).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiKeySaved {
+    pub verified: bool,
+    /// Why it could not be checked (offline, rate-limited, …).
+    pub message: Option<String>,
+}
+
+/// `ai_cached_summary` result (PRD §7.4 AI cache).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCachedSummary {
+    pub text: String,
+    pub provider: AiProvider,
+    pub model: String,
+    /// Non-draft messages in the thread when it was written.
+    pub message_count: u32,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -662,10 +779,14 @@ impl AiMessage {
     }
 }
 
-/// Exactly what would be sent to OpenRouter for a request.
+/// Exactly what would be sent for a request: system messages become the Claude API's
+/// `system`, user messages its `messages`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiPreview {
+    /// Where it is sent.
+    #[serde(default)]
+    pub provider: AiProvider,
     pub model: String,
     pub messages: Vec<AiMessage>,
     pub max_tokens: u32,
@@ -734,6 +855,9 @@ pub struct AiErrorEvent {
     pub request_id: String,
     pub code: String,
     pub message: String,
+    /// `rate-limited`: seconds the provider asked us to wait (`retry-after`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<u64>,
 }
 
 // ---- Workflow (M4): snooze, follow-up, late sends (src-tauri/src/snooze) -------------------

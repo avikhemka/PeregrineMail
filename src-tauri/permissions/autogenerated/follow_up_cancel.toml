@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-follow-up-cancel"
+description = "Enables the follow_up_cancel command without any pre-configured scope."
+commands.allow = ["follow_up_cancel"]
+
+[[permission]]
+identifier = "deny-follow-up-cancel"
+description = "Denies the follow_up_cancel command without any pre-configured scope."
+commands.deny = ["follow_up_cancel"]

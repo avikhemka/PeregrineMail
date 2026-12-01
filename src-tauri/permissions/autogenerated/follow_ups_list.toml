@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-follow-ups-list"
+description = "Enables the follow_ups_list command without any pre-configured scope."
+commands.allow = ["follow_ups_list"]
+
+[[permission]]
+identifier = "deny-follow-ups-list"
+description = "Denies the follow_ups_list command without any pre-configured scope."
+commands.deny = ["follow_ups_list"]

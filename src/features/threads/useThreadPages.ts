@@ -5,7 +5,11 @@ import { api, type ThreadRow, type View } from "../../lib/api";
 import { PageCache, type PageFetcher } from "../../lib/pageCache";
 import { useFrameCoalesced } from "../../app/data";
 
-export const PAGE_SIZE = 200;
+// PRD §7.3.3: the webview holds a few hundred rows at most. 100-row pages, at most 4 kept
+// (400 rows); the list's window plus a 50-row lookahead spans at most 3 of them.
+export const PAGE_SIZE = 100;
+export const MAX_PAGES = 4;
+export const LOOKAHEAD = 50;
 
 /** `asOf` is captured before the query (the overlay's no-flicker rule). */
 export function fetcherFor(view: View, asOf: () => number): PageFetcher<ThreadRow> {
@@ -26,7 +30,7 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
   // useState, not useMemo: created exactly once (Fast Refresh re-runs memos,
   // which used to leave the list on a fresh, never-loaded cache).
   // View changes go through reset() below.
-  const [cache] = useState(() => new PageCache<ThreadRow>(fetcherFor(view, asOf), { pageSize: PAGE_SIZE, maxPages: 12 }));
+  const [cache] = useState(() => new PageCache<ThreadRow>(fetcherFor(view, asOf), { pageSize: PAGE_SIZE, maxPages: MAX_PAGES, lookahead: LOOKAHEAD }));
   const [version, setVersion] = useState(0);
 
   useEffect(() => cache.subscribe(() => setVersion((v) => v + 1)), [cache]);

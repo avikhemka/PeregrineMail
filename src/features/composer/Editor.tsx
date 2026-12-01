@@ -10,6 +10,7 @@
 
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { IconBold, IconItalic, IconLink, IconListBullet, IconListNumber, IconQuote, IconUnderline } from "../../app/icons";
+import { splitPaste } from "./attachments";
 
 export interface EditorHandle {
   focus(atStart?: boolean): void;
@@ -224,8 +225,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
             const files = [...e.clipboardData.files];
             if (files.length) {
               e.preventDefault();
-              const images = files.filter((f) => f.type.startsWith("image/") && f.size < 4_000_000);
-              const others = files.filter((f) => !images.includes(f));
+              // CMP-6: small images inline, every other file (and big images) as attachments.
+              const { inline: images, attach: others } = splitPaste(files);
               // Inline images go in the body (the backend turns data: into cid: parts).
               void Promise.all(images.map(readAsDataUrl)).then((urls) => {
                 for (const u of urls) cmd("insertHTML", `<img src="${u}" alt="" style="max-width:100%">`);

@@ -27,7 +27,8 @@ export type PaletteAction =
   | { kind: "command"; id: string }
   | { kind: "view"; view: View }
   | { kind: "compose"; to: Participant }
-  | { kind: "search"; query: string };
+  | { kind: "search"; query: string }
+  | { kind: "reauth"; accountId: string };
 
 /** Words that should find a command without being in its title. */
 const ALIASES: Record<string, string> = {
@@ -66,6 +67,22 @@ export function commandItems(cmds: readonly CommandInfo[]): PaletteItem[] {
       keys: c.keys,
       weight: 1,
       action: { kind: "command", id: c.id },
+    }));
+}
+
+/** ACC-5: "Sign in again: <email>" for every account that needs sign-in, listed first. */
+export function reauthItems(accounts: readonly AccountSummary[], color: (a: AccountSummary) => string): PaletteItem[] {
+  return accounts
+    .filter((a) => a.state === "needs-auth")
+    .map((a) => ({
+      key: `reauth:${a.id}`,
+      kind: "command",
+      title: `Sign in again: ${a.email}`,
+      keywords: "account reauthenticate re-auth login log in needs sign-in sync paused token",
+      tag: "Account",
+      color: color(a),
+      weight: 1.05,
+      action: { kind: "reauth", accountId: a.id },
     }));
 }
 

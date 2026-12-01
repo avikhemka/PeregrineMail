@@ -106,6 +106,7 @@ async fn real_engine_migrate_spawn_shutdown() {
         binary: binary.clone(),
         config_dir: home.path().join("engine"),
         tzdata_dir: binary.parent().unwrap().join("icu-tzdata"),
+        body_window: process::BODY_WINDOW_ALL.into(),
     };
     std::fs::create_dir_all(&cfg.config_dir).unwrap();
     let rec = Arc::new(Recorder::default());

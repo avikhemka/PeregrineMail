@@ -658,6 +658,33 @@
   font-size: var(--text-sm);
 }
 
+/* SND-3: the time a scheduled send being edited goes back out at. */
+.cmp-scheduled {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--text-sm);
+  color: var(--ink-2, var(--ink));
+  white-space: nowrap;
+}
+
+.cmp-scheduled-x {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.cmp-scheduled-x:hover {
+  background: var(--hover);
+}
+
 .cmp-icon {
   display: grid;
   place-items: center;

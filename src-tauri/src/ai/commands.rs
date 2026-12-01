@@ -9,8 +9,8 @@ use super::{AiService, AiSink, AppMail, TauriSink};
 use crate::search::SearchService;
 use crate::state::AppState;
 use crate::types::{
-    AiAskArgs, AiDraftArgs, AiEditArgs, AiModel, AiPreview, AiRequest, AiSettingsInput, AiStarted, AiStatus,
-    AiSummarizeArgs, CmdError, CmdResult,
+    AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiPreview, AiProvider, AiRequest,
+    AiSettingsInput, AiStarted, AiStatus, AiSummarizeArgs, CmdError, CmdResult,
 };
 
 type Ai<'a> = State<'a, Arc<AiService>>;
@@ -26,10 +26,27 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> CmdResult<R> + Send + '
         .map_err(|e| CmdError::new("internal", e.to_string()))?
 }
 
+/// Save (or, with null/blank, delete) a provider's key; `provider` defaults to the active one.
+/// A Claude API key is checked against `GET /v1/models` first (see `AiService::key_set`).
 #[tauri::command]
-pub async fn ai_key_set(ai: Ai<'_>, key: Option<String>) -> CmdResult<()> {
+pub async fn ai_key_set(ai: Ai<'_>, key: Option<String>, provider: Option<AiProvider>) -> CmdResult<AiKeySaved> {
     let ai = ai.inner().clone();
-    blocking(move || ai.set_key(key)).await
+    let p = match provider {
+        Some(p) => p,
+        None => {
+            let a = ai.clone();
+            blocking(move || a.provider()).await?
+        }
+    };
+    ai.key_set(p, key).await
+}
+
+/// PRD §7.4: the persisted summary of a thread, when it still matches the thread. Local only.
+#[tauri::command]
+pub async fn ai_cached_summary(ai: Ai<'_>, state: State<'_, AppState>, thread_id: String) -> CmdResult<Option<AiCachedSummary>> {
+    let ai = ai.inner().clone();
+    let m = mail(&state, None);
+    blocking(move || ai.cached_summary(&thread_id, &m)).await
 }
 
 #[tauri::command]
@@ -46,8 +63,8 @@ pub async fn ai_settings_set(ai: Ai<'_>, settings: AiSettingsInput) -> CmdResult
 }
 
 #[tauri::command]
-pub async fn ai_models(ai: Ai<'_>, refresh: Option<bool>) -> CmdResult<Vec<AiModel>> {
-    ai.models(refresh.unwrap_or(false)).await
+pub async fn ai_models(ai: Ai<'_>, refresh: Option<bool>, provider: Option<AiProvider>) -> CmdResult<Vec<AiModel>> {
+    ai.models(provider, refresh.unwrap_or(false)).await
 }
 
 async fn prepare(ai: &Arc<AiService>, m: AppMail, req: AiRequest) -> CmdResult<super::Prepared> {

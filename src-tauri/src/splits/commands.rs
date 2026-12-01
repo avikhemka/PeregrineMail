@@ -26,39 +26,61 @@ pub async fn splits_list(state: State<'_, AppState>, splits: State<'_, Arc<Split
     blocking(&state.db, &splits, |db, s| s.list(db)).await
 }
 
+/// NAV-7: the Dock badge follows the chosen splits' counts.
+fn changed(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit(crate::tray::EVENT_SPLITS_CHANGED, ());
+}
+
 #[tauri::command]
 pub async fn split_create(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     splits: State<'_, Arc<SplitEngine>>,
     name: String,
     rules: serde_json::Value,
 ) -> CmdResult<SplitSummary> {
-    blocking(&state.db, &splits, move |_, s| s.create(&name, &rules)).await
+    let r = blocking(&state.db, &splits, move |_, s| s.create(&name, &rules)).await;
+    changed(&app);
+    r
 }
 
 #[tauri::command]
 pub async fn split_update(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     splits: State<'_, Arc<SplitEngine>>,
     id: String,
     name: String,
     rules: serde_json::Value,
 ) -> CmdResult<SplitSummary> {
-    blocking(&state.db, &splits, move |_, s| s.update(&id, &name, &rules)).await
+    let r = blocking(&state.db, &splits, move |_, s| s.update(&id, &name, &rules)).await;
+    changed(&app);
+    r
 }
 
 #[tauri::command]
-pub async fn split_delete(state: State<'_, AppState>, splits: State<'_, Arc<SplitEngine>>, id: String) -> CmdResult<()> {
-    blocking(&state.db, &splits, move |_, s| s.delete(&id)).await
+pub async fn split_delete(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    splits: State<'_, Arc<SplitEngine>>,
+    id: String,
+) -> CmdResult<()> {
+    let r = blocking(&state.db, &splits, move |_, s| s.delete(&id)).await;
+    changed(&app);
+    r
 }
 
 #[tauri::command]
 pub async fn split_reorder(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     splits: State<'_, Arc<SplitEngine>>,
     ids: Vec<String>,
 ) -> CmdResult<()> {
-    blocking(&state.db, &splits, move |_, s| s.reorder(&ids)).await
+    let r = blocking(&state.db, &splits, move |_, s| s.reorder(&ids)).await;
+    changed(&app);
+    r
 }
 
 #[tauri::command]

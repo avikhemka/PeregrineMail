@@ -1072,3 +1072,94 @@ fn pasted_images_are_sent_as_inline_parts() {
     assert!(sent_body.contains(&format!("cid:{cid}")) && !sent_body.contains("data:"), "{sent_body}");
     assert_eq!(item.draft["files"][0]["contentId"], cid.as_str());
 }
+
+/// SND-3: editing a scheduled send (send_undo) hands back its time and follow-up, so the
+/// reopened composer can re-queue it for the same moment; an undo-window hold has no time.
+#[test]
+fn editing_a_scheduled_send_keeps_its_time() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let at = now_unix() + 3600;
+    let r = e
+        .c
+        .draft_send(&d.draft_id, SendOptions { send_at: Some(at), follow_up_days: Some(3), ..Default::default() })
+        .unwrap();
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Scheduled);
+    let back = e.c.send_undo(&r.outbox_id).unwrap();
+    assert_eq!(back.scheduled_for, Some(at));
+    assert_eq!(back.follow_up_days, Some(3));
+    assert!(back.outbox_id.is_none());
+    let json = serde_json::to_value(&back).unwrap();
+    assert_eq!(json["scheduledFor"], at);
+    assert_eq!(json["followUpDays"], 3);
+
+    // Re-sending with that time schedules it again for the same moment.
+    let r2 = e.c.draft_send(&back.draft_id, SendOptions { send_at: back.scheduled_for, ..Default::default() }).unwrap();
+    let item = e.c.appdb.outbox_get(&r2.outbox_id).unwrap();
+    assert_eq!((item.state, item.send_at), (OutboxState::Scheduled, Some(at)));
+    assert_eq!(r2.release_at, at);
+
+    // A late hold (SND-5) gives back the original time, not "now".
+    e.c.tick(at + e.c.late_threshold_secs() + 5);
+    let held = e.c.appdb.outbox_get(&r2.outbox_id).unwrap();
+    assert_eq!((held.state, held.send_at), (OutboxState::Scheduled, None), "held for confirmation");
+    let back = e.c.send_undo(&r2.outbox_id).unwrap();
+    assert_eq!(back.scheduled_for, Some(at));
+    assert_eq!(back.follow_up_days, None);
+
+    // An undo-window hold is not a schedule.
+    let r3 = e.c.draft_send(&back.draft_id, SendOptions::default()).unwrap();
+    assert_eq!(e.c.appdb.outbox_get(&r3.outbox_id).unwrap().state, OutboxState::Held);
+    let back = e.c.send_undo(&r3.outbox_id).unwrap();
+    assert_eq!(back.scheduled_for, None);
+    assert!(serde_json::to_value(&back).unwrap().get("scheduledFor").is_none());
+}
+
+/// CMP-6: a pasted file (bytes, no path) becomes an ordinary attachment; a name with a path in
+/// it, or a payload over 25 MB, is refused and leaves nothing behind.
+#[test]
+fn attach_bytes_from_paste() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let s = e.c.draft_attach_bytes(&d.draft_id, "Budget: Q3?.xlsx", &[9u8; 4321]).unwrap();
+    assert_eq!(s.attachments.len(), 1);
+    let a = &s.attachments[0];
+    assert_eq!(a.filename, "Budget: Q3?.xlsx");
+    assert_eq!(a.size, 4321);
+    assert_eq!(a.content_type, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    assert!(a.content_id.is_none(), "an attachment, not an inline part");
+    let path = PathBuf::from(a.path.clone().unwrap());
+    assert!(path.starts_with(e.files()));
+    assert!(path.ends_with(format!("{}/Budget- Q3-.xlsx", a.id)));
+    assert_eq!(std::fs::read(&path).unwrap(), vec![9u8; 4321]);
+    // Files on disk under files/ (the two-level shard folders may stay behind, empty).
+    fn count_files(p: &Path) -> usize {
+        std::fs::read_dir(p)
+            .map(|d| d.flatten().map(|e| if e.path().is_dir() { count_files(&e.path()) } else { 1 }).sum())
+            .unwrap_or(0)
+    }
+    let folders = || count_files(&e.files());
+    let before = folders();
+
+    let long = "x".repeat(256);
+    for bad in ["../../etc/passwd", "a/b.txt", "a\\b.txt", "", "  ", "..", "nul\0.txt", "a\r\nBcc: x@y.test.txt", "tab\t.txt", long.as_str()] {
+        assert!(e.c.draft_attach_bytes(&d.draft_id, bad, b"x").is_err(), "{bad:?} refused");
+    }
+    let big = vec![0u8; (MAX_ATTACHMENT_BYTES + 1) as usize];
+    assert!(e.c.draft_attach_bytes(&d.draft_id, "big.bin", &big).is_err());
+    // Together over the limit: refused, and the staged copy is removed again.
+    let near = vec![0u8; (MAX_ATTACHMENT_BYTES - 1000) as usize];
+    assert!(e.c.draft_attach_bytes(&d.draft_id, "near.bin", &near).is_err());
+    assert_eq!(folders(), before, "refused payloads leave no files behind");
+    assert_eq!(e.c.draft_get(&d.draft_id).unwrap().attachments.len(), 1);
+}
+
+#[test]
+fn percent_decode_round_trips_encode_uri_component() {
+    use super::commands::percent_decode;
+    assert_eq!(percent_decode("Q3%20report%E2%80%94final.pdf").as_deref(), Some("Q3 report\u{2014}final.pdf"));
+    assert_eq!(percent_decode("plain").as_deref(), Some("plain"));
+    assert!(percent_decode("bad%2").is_none());
+    assert!(percent_decode("bad%zz").is_none());
+    assert!(percent_decode("%FF").is_none(), "not UTF-8");
+}

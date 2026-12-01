@@ -4,6 +4,16 @@
 
 export type Theme = "system" | "light" | "dark";
 export type ImagePolicy = "block" | "allow";
+/** ACC-7: how much mail keeps its body on this Mac: "all", or the newest N days. */
+export type BodyWindow = "all" | number;
+/** The choices the Settings panel offers (any 1–73000 is valid, e.g. from settings.json). */
+export const BODY_WINDOW_CHOICES: [BodyWindow, string][] = [
+  ["all", "All mail"],
+  [365, "1 year"],
+  [180, "6 months"],
+  [90, "90 days"],
+  [30, "30 days"],
+];
 
 export interface Snippet {
   id: string;
@@ -25,8 +35,11 @@ export interface SettingsValues {
   "compose.snippets": Snippet[];
   "appearance.theme": Theme;
   "app.launchAtLogin": boolean;
+  "sync.bodyWindowDays": BodyWindow;
   "keys.bindings": Record<string, string[]>;
+  "ai.provider": "openrouter" | "anthropic";
   "ai.defaultModel": string | null;
+  "ai.anthropic.defaultModel": string | null;
   "ai.accountEnabled": Record<string, boolean>;
 }
 
@@ -45,8 +58,11 @@ export const DEFAULTS: SettingsValues = {
   "compose.snippets": [],
   "appearance.theme": "system",
   "app.launchAtLogin": false,
+  "sync.bodyWindowDays": "all",
   "keys.bindings": {},
+  "ai.provider": "openrouter",
   "ai.defaultModel": null,
+  "ai.anthropic.defaultModel": null,
   "ai.accountEnabled": {},
 };
 
@@ -121,6 +137,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "compose.defaultIdentityId":
     case "ai.defaultModel":
+    case "ai.anthropic.defaultModel":
       if (v === null || (typeof v === "string" && !v.trim())) return ok(null);
       return typeof v === "string" ? ok(v.trim()) : bad("Text or nothing.");
     case "internalDomains":
@@ -131,8 +148,15 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return list(v, (s) => (s.trim() ? s.trim() : null), "split");
     case "reading.remoteImages":
       return v === "block" || v === "allow" ? ok(v) : bad("Block or allow.");
+    case "ai.provider":
+      return v === "openrouter" || v === "anthropic" ? ok(v) : bad("OpenRouter or the Claude API (\"anthropic\").");
     case "appearance.theme":
       return v === "system" || v === "light" || v === "dark" ? ok(v) : bad("System, light or dark.");
+    case "sync.bodyWindowDays":
+      if (v === "all") return ok(v);
+      return typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 73000
+        ? ok(v)
+        : bad("“all” or a whole number of days from 1 to 73000.");
     case "keys.bindings": {
       if (!v || typeof v !== "object" || Array.isArray(v)) return bad("An object of command → shortcuts.");
       const out: Record<string, string[]> = {};

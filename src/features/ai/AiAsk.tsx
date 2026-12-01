@@ -3,7 +3,7 @@
 //
 //   type      → local search only: the matching conversations and the exact
 //               request are shown as you type (nothing leaves the machine)
-//   ↵         → sends that request to OpenRouter (if the preview is out of
+//   ↵         → sends that request to the AI provider (if the preview is out of
 //               date, ↵ first refreshes it; a second ↵ sends)
 //   × on a source drops it from the request before sending
 //   [n] / ⌘1–9 open a source conversation; Esc stops a running answer, then closes
@@ -19,7 +19,7 @@ import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, previ
 import type { AiErrorView } from "./errors";
 import { aiBus } from "./store";
 import type { AiRun } from "./stream";
-import { AiErrorCard, ContextSent, IconCopy, IconQuill, shortModel, usageLabel } from "./ui";
+import { AiErrorCard, ContextSent, IconCopy, IconQuill, shortModel, usageLabel, useProviderLabel } from "./ui";
 import "./ai.css";
 
 type Phase = "prompt" | "streaming" | "done" | "error";
@@ -32,6 +32,7 @@ interface Props {
 }
 
 export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
+  const svc = useProviderLabel();
   const saved = useRef(lastAsk()).current;
   const [question, setQuestion] = useState(saved?.question ?? "");
   const [pinned, setPinned] = useState<string[] | null>(saved?.pinned ?? null);
@@ -247,7 +248,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
               className="ai-btn ai-btn--go"
               disabled={phase === "prompt" ? !canSend : !question.trim()}
               onClick={() => (phase === "prompt" ? send() : edit(question))}
-              title={phase === "prompt" ? "Send the question and the conversations below to OpenRouter" : "Ask again"}
+              title={phase === "prompt" ? `Send the question and the conversations below to ${svc}` : "Ask again"}
             >
               {phase === "prompt" ? "Ask" : "Ask again"} <kbd>↵</kbd>
             </button>
@@ -292,7 +293,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
               <div className="ai-ask-meta">
                 {stopped && <span className="ai-ctx-part--warn">Stopped</span>}
                 {sent && <span>{shortModel(sent.model)}</span>}
-                {usage && <span title="Tokens and cost reported by OpenRouter">{usageLabel(usage)}</span>}
+                {usage && <span title={`Tokens reported by ${svc}`}>{usageLabel(usage)}</span>}
                 <span className="ai-spacer" />
                 <button className="ai-icon" onClick={copy} title={copied ? "Copied" : "Copy the answer with its sources"} aria-label="Copy answer">
                   {copied ? <span className="ai-copied">Copied</span> : <IconCopy />}
@@ -317,7 +318,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
         {phase === "prompt" && !question.trim() && (
           <div className="ai-ask-hint">
             Peregrine searches your mail on this Mac, shows you which conversations it found, and sends them with your
-            question to OpenRouter only when you press <kbd>↵</kbd>.
+            question to {svc} only when you press <kbd>↵</kbd>.
           </div>
         )}
 
@@ -357,7 +358,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
         )}
 
         <div className="ai-ask-foot">
-          {phase === "prompt" && (canSend ? <><kbd>↵</kbd> send to OpenRouter</> : <><kbd>↵</kbd> find mail</>)}
+          {phase === "prompt" && (canSend ? <><kbd>↵</kbd> send to {svc}</> : <><kbd>↵</kbd> find mail</>)}
           {phase === "streaming" && <><kbd>Esc</kbd> stop</>}
           {(phase === "done" || phase === "error") && <><kbd>↵</kbd> ask again</>}
           {sources.length > 0 && (

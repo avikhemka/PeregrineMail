@@ -270,6 +270,57 @@ impl Workflow {
         }
     }
 
+    // ---- account removal (ACC-6) ------------------------------------------------------------
+
+    /// After `AppDb::delete_account`: drop the account's waiting engine tasks and returned
+    /// entries, and the category bookkeeping of snoozes that no longer exist.
+    pub fn forget_account(&self, account_id: &str) {
+        let _g = self.op.lock();
+        if let Err(e) = self.forget_account_inner(account_id) {
+            log::warn!("workflow: bookkeeping of removed account {account_id} not cleared: {e}");
+        }
+        self.events.changed();
+    }
+
+    /// Each step on its own: one failing does not skip the others.
+    fn forget_account_inner(&self, account_id: &str) -> Result<()> {
+        let mut first_err = None;
+        let mut step = |r: Result<()>| {
+            if let Err(e) = r {
+                first_err.get_or_insert(e);
+            }
+        };
+        step((|| {
+            let pending: Vec<Value> = self.appdb.setting_get(PENDING_TASKS_KEY)?.unwrap_or_default();
+            let n = pending.len();
+            let pending: Vec<Value> = pending.into_iter().filter(|t| t["aid"].as_str() != Some(account_id)).collect();
+            if pending.len() != n {
+                self.appdb.setting_set(PENDING_TASKS_KEY, &pending)?;
+            }
+            Ok(())
+        })());
+        step((|| {
+            let mut returned = self.returned_entries();
+            let n = returned.len();
+            returned.retain(|e| e.account_id != account_id);
+            if returned.len() != n {
+                self.returned_save(&returned)?;
+            }
+            Ok(())
+        })());
+        step((|| {
+            // Only entries whose snooze is certainly gone (a read error keeps the entry).
+            let mut cats = self.snooze_cats_map();
+            let n = cats.len();
+            cats.retain(|id, _| !matches!(self.appdb.snooze_get(id), Err(AppDbError::NotFound { .. })));
+            if cats.len() != n {
+                self.appdb.setting_set(SNOOZE_CATS_KEY, &cats)?;
+            }
+            Ok(())
+        })());
+        first_err.map_or(Ok(()), Err)
+    }
+
     // ---- returned list (badge + inbox lift) -------------------------------------------------
 
     fn returned_entries(&self) -> Vec<ReturnedEntry> {
@@ -785,5 +836,11 @@ fn fu_view(f: &FollowUp, subject: &str) -> FollowUpView {
         due: f.due,
         created_at: f.created_at,
         subject: subject.into(),
+    }
+}
+
+impl crate::accounts::purge::AccountDataOwner for Workflow {
+    fn account_removed(&self, account_id: &str) {
+        self.forget_account(account_id);
     }
 }

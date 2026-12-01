@@ -14,11 +14,13 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
 | M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`, the binding gate, run locally); CI runs tests and reports bench numbers (report-only on shared runners). |
 | M4 Workflow | Done | Split inbox, snooze, follow-up, send later, undo send, late-send hold, menu-bar helper, Dock badge. |
-| M5 AI | Done (untested with a real key) | OpenRouter key in Keychain, model picker, ⌘J draft/edit, ⇧S summary, ⇧A ask your inbox (AI-7), context preview. |
+| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J draft/edit, ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7), context preview. |
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |
 
 Also built (P1): remote-image load once / always for sender, attachments with
-Quick Look, one-key unsubscribe, notifications per split, mute, snippets.
+Quick Look, one-key unsubscribe, notifications and Dock badge per chosen split, mute from
+the list or the conversation (with unmute, a muted marker and Z undo), snippets.
+P2: read-only calendar invitation cards (READ-7).
 
 ## Performance (100k-thread fixture, under load)
 
@@ -29,7 +31,11 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
 
 ## Your steps (only you can do these)
 
+The same steps, written up per PRD §10, are in `README.md` → Setup (onboarding links there).
+
 1. Google Cloud: OAuth client type **Desktop app** (Workspace: consent screen Internal).
+   A personal Gmail (External) app left in Testing mode has its refresh token expire after
+   seven days: sign in again weekly, or publish the app.
 2. Entra ID: public client, platform "Mobile and desktop" with redirect `http://localhost`,
    delegated `IMAP.AccessAsUser.All`, `SMTP.Send`, `offline_access`, Graph `Mail.Send`,
    `Mail.ReadWrite`, admin consent; tenant IMAP enabled. `SMTP.Send` is required even
@@ -43,7 +49,8 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
    changed, so after the `e735c44` bump it replaces the older `beea1db` build in `build/engine`.
    Paste the client ids in onboarding and sign in to both mailboxes. (Or run the M0
    command-line exit test first: `docs/m0-runbook.md`.)
-4. Optional: add an OpenRouter key in Settings → AI.
+4. Optional: in Settings → AI pick OpenRouter or the Claude API and add that provider’s key
+   (a Claude API key, `sk-ant-…`, is checked with Anthropic when you save it).
 5. Server search (SRC-4) needs **no extra scopes**: it runs inside the engine over IMAP with the
    scopes above (Google `https://mail.google.com/`, Microsoft `IMAP.AccessAsUser.All`). It needs
    an engine built with patch 0007 (`scripts/build-engine.sh`) to find mail a first sync has not
@@ -68,6 +75,27 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
 - AI-7 ask your inbox (⇧A) is built and tested against a fake OpenRouter and the small
   fixture DB; not yet tried with a real key or model. Retrieval is keyword-based (no LLM
   query rewrite), so questions phrased without words that appear in the mail find little.
+- Claude API provider (owner request, 2 Dec 2026): built over plain HTTP (no Rust SDK) and
+  tested only against a local fake
+  Anthropic server (streaming, refusal, fallback block, mid-stream error, 401/403/404/413/
+  429/529/5xx, model-list pagination, key check, no sampling params). Not yet tried with a
+  real key. Limits: the request shape is pinned to API version `2026-10-21` and the
+  `server-side-fallback-2026-07-01` beta; prices in the model picker come from a built-in list
+  (new models show "—"); usage shows tokens but no cost; a 429 shows the `retry-after` wait
+  but does not retry by itself; a reply cut off at `max_tokens` is shown as it is, without a
+  warning; older Claude models from the live list are sent without `output_config.effort` only
+  when the list marks effort unsupported, and are otherwise untested; prompt caching only marks the AI-6 voice-sample system prompt
+  and only pays off when that prefix reaches the model's minimum cacheable length.
+  **Owner to do:** the CLAUDE.md rules still say "Nothing leaves the machine except provider
+  mail traffic and user-triggered OpenRouter requests" (and "OpenRouter client" under Core);
+  they should name both AI providers. Not changed by the agent: CLAUDE.md edits are yours to
+  make. Suggested wording: "…except provider mail traffic and user-triggered requests to the
+  chosen AI provider (OpenRouter or the Claude API)." The Tauri CSP needs no change (AI
+  requests go from Rust; `connect-src` stays `'self' ipc: http://ipc.localhost`).
+- AI cache (PRD §7.4) holds finished thread summaries only (per provider + model, invalidated
+  by a new message, pruned after 90 days / 5,000 rows). Draft, edit and ask results are not
+  cached, by design. The AI-6 voice-sample toggle is still per-browser `localStorage`, not a
+  setting.
 - Server search (SRC-4) is built (engine `search-remote` + patch 0007, docs/m1-design.md "Server
   search") but untested against real Gmail X-GM-RAW / Exchange IMAP SEARCH; M365 can't search
   non-ASCII text or `has:attachment` on the server.
@@ -75,5 +103,73 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
   guard) and bypass any system HTTP proxy, so a mandatory corporate proxy would break both.
 - The engine harness's `search-remote-noop-refused[fake:dovecot]` fails on upstream `e735c44`
   itself (unpatched too); every other scenario passes (286 passed, 61 skipped).
+- Accounts (ACC-5/6/7, branch `w1/accounts`): re-auth is now tied to the account (provider
+  `login_hint`, wrong mailbox refused with `oauth-wrong-account`) and one click from the sidebar
+  alert, the title-bar warning, the command palette or Settings; removal deletes the account's app-DB rows, staged
+  copies, attachment files and engine logs as well as its mail rows and Keychain item; Settings ›
+  Accounts › Offline mail (`sync.bodyWindowDays`) shortens the body window and restarts sync.
+  Limits: `login_hint` and the wrong-account check are unverified against real Google/Entra
+  sign-in pages (a Microsoft UPN that differs from `mail` would be refused as "another
+  mailbox"); removal waits up to 60 s for a send already on the wire, after that (and for a
+  send still in its undo window or scheduled) the send is dropped without confirmation; if
+  removal fails after the engine reset (app DB or Keychain error) the account stays listed
+  with its engine stopped until removal is retried; shortening the window frees disk only
+  gradually (the engine's periodic cache clean-up drops bodies older than the window that
+  were fetched more than 14 days ago; nothing is deleted at once); recent search queries
+  (`search.recent`) are kept, since they are not tied to an account.
+- Tauri command allow-list (SEC-7.5): app commands now go through the ACL (build.rs manifest,
+  `permissions/ui.toml`, main-window capability; guard + MockRuntime tests in
+  `src-tauri/src/acl_guard.rs`). The capability no longer grants `core:default` or
+  `opener:default`: of Tauri's own commands the webview gets events, title-bar drag /
+  double-click zoom, the dev-tools toggle, and `openUrl` for http(s)/mailto only. Verified with
+  the mock runtime and `cargo build`'s capability validation, not yet clicked through in a
+  `pnpm tauri dev` / bundled app; a missed grant would show as a "not allowed" rejection in
+  the console (first things to check there: title-bar drag, dropping a file on the composer,
+  opening a link). `follow_up_cancel`, `follow_ups_list` and
+  `unsubscribe_info` are registered but not granted to the webview (no UI caller); grant them in
+  `ui.toml` when the UI starts calling them (the guard test will say so).
+- READ-7 invitations are parsed only from the engine's stored calendar file, so they appear
+  once the message body (and with it the file) is downloaded; an invitation that exists only
+  as an HTML body without a text/calendar part shows no card. Recurrence is described from the
+  RRULE alone (EXDATE/RDATE and per-instance changes are ignored). A TZID the file doesn't
+  define is resolved by the webview's `Intl` data; an unknown non-IANA name shows the written
+  wall time with the zone name. Not yet seen with real Google/Outlook invitations (fixtures are
+  hand-written in their formats).
+- "Updated" on an invitation means METHOD:REQUEST with SEQUENCE > 0; a first invitation for an
+  event its organizer had already edited carries a higher SEQUENCE and is labelled "Updated" too.
+- Mute: Z unmutes together with the archive that went with the mute, at any depth of the undo
+  history. If the engine refuses that archive, the conversation stays in the inbox and stays
+  muted (marker shown; M unmutes). The M / Z key flow has unit tests for its store and undo
+  bookkeeping but no Shell-level key-press test, and none of the three features has been
+  looked at in the running app.
+- The Dock badge follows `notify.splits` and is hidden while notifications are off; it is a
+  count of unread conversations (not messages) and, for "inbox", of every account's inbox.
 - Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is
   real-account verification and daily use.
+- Triage gaps closed on `w1/triage` (CMP-6, ACT-4, SND-3, §7.3.3), with these limits:
+  - The list now holds at most 400 rows (100-row pages, 4 kept, 50-row lookahead). Fast J/K
+    across a page boundary is covered by the lookahead; not yet felt in the real WKWebView.
+  - ⌘A on a huge view loads every row as light refs (`thread_refs`) outside the list cache;
+    on the 100k fixture: inbox 31k rows 85 ms / 9.6 MB, All Mail 91k rows 243 ms / 27 MB of JSON. An action pressed before the refs arrive waits for them (no optimistic paint until
+    then). A select-all archive is sent as 500-thread engine tasks; not yet run against a real
+    engine at that size. Search select-all pages the query 1,000 rows at a time.
+  - Paste-to-attach sends bytes over the raw IPC body (no JSON array); paperclip uses the
+    native Open dialog from Rust. Neither is exercised by a DOM/UI test (the repo has no DOM
+    test environment); the logic is unit-tested in `composer/attachments.test.ts`.
+  - Editing a scheduled send keeps its time and follow-up; a time that passed while editing
+    sends now (with the undo window) rather than re-asking with the late prompt. The kept time
+    lives only in the open composer: closing it without sending leaves a plain draft (a red
+    toast says it is no longer scheduled), and a crash while editing does the same silently.
+  - Review pass on `w1/triage` fixed: a select-all action skips rows a pending action or
+    snooze already removed; a second key press while the refs load no longer runs the action
+    twice; pasted file names with control characters are refused.
+  - Mute: `w1/reading` and `w1/triage` each built ACT-6 list mute; the merge keeps one
+    (`features/thread/mute.ts`: M toggles, `thread.unmute`, optimistic marker, Z unmutes with
+    the archive, rollback). Triage's select-all applies to it (M after ⌘A mutes every row of
+    the view), and its all-or-nothing multi-account mute was ported into `setMuted`.
+  - A whole-view action costs, in the webview (node, M-series): 31k rows about 40 ms to build
+    and apply, 91k about 100 ms (over the 50 ms budget, once, for an uncommon action). After
+    it, the list pages through the not-yet-archived rows until the engine catches up; this was
+    not watched in the real app.
+  - After a select-all action, a cancelled move / snooze picker does not give the selection
+    back (⌘A again).

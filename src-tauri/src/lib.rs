@@ -1,6 +1,8 @@
 //! Peregrine core. Module ownership and contracts: docs/m1-design.md.
 
 mod accounts;
+#[cfg(test)]
+mod acl_guard;
 mod ai;
 mod appdb;
 mod autostart;
@@ -56,6 +58,8 @@ pub fn run() {
                 let label = app.config().identifier.clone();
                 std::thread::spawn(move || autostart::reconcile(&label, on));
             }
+            // ACC-7: the offline body window, before any engine spawns.
+            engine.set_body_window(&settings.body_window_env());
             app.manage(settings);
             // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
             let search_svc = Arc::new(search::SearchService::new(Some(appdb.clone())));
@@ -111,7 +115,12 @@ pub fn run() {
             workflow.startup(appdb::now_unix());
             compose.start();
             // Menu-bar helper (SND-4) + Dock badge; closing the window only hides it.
-            let tray_ok = match tray::init(app.handle(), appdb.clone(), db.clone()) {
+            let tray_ok = match tray::init(
+                app.handle(),
+                appdb.clone(),
+                db.clone(),
+                app.state::<Arc<splits::SplitEngine>>().inner().clone(),
+            ) {
                 Ok(()) => true,
                 Err(e) => {
                     log::warn!("tray: not available: {e}");
@@ -153,6 +162,8 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(tray::on_window_event)
+        // SEC-7.5: each command here must also be in build.rs COMMANDS and, if the UI
+        // calls it, granted in permissions/ui.toml (enforced by acl_guard tests).
         .invoke_handler(tauri::generate_handler![
             accounts::commands::accounts_list,
             accounts::commands::account_remove,
@@ -165,6 +176,7 @@ pub fn run() {
             oauth::commands::oauth_cancel,
             db::commands::mailboxes_list,
             db::commands::threads_page,
+            db::commands::thread_refs,
             db::commands::thread_get,
             search::commands::search_threads,
             search::commands::search_recent,
@@ -186,6 +198,8 @@ pub fn run() {
             compose::commands::draft_resume,
             compose::commands::draft_update,
             compose::commands::draft_attach,
+            compose::commands::draft_attach_bytes,
+            compose::commands::attach_pick_files,
             compose::commands::draft_detach,
             compose::commands::draft_send,
             compose::commands::draft_discard,
@@ -214,6 +228,7 @@ pub fn run() {
             ai::commands::ai_summarize,
             ai::commands::ai_ask,
             ai::commands::ai_cancel,
+            ai::commands::ai_cached_summary,
             reading::commands::image_allow_sender,
             reading::commands::remote_image,
             reading::commands::file_ensure,

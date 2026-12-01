@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-draft-resume"
+description = "Enables the draft_resume command without any pre-configured scope."
+commands.allow = ["draft_resume"]
+
+[[permission]]
+identifier = "deny-draft-resume"
+description = "Denies the draft_resume command without any pre-configured scope."
+commands.deny = ["draft_resume"]

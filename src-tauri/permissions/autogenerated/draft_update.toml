@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-draft-update"
+description = "Enables the draft_update command without any pre-configured scope."
+commands.allow = ["draft_update"]
+
+[[permission]]
+identifier = "deny-draft-update"
+description = "Denies the draft_update command without any pre-configured scope."
+commands.deny = ["draft_update"]

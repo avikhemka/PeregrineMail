@@ -229,6 +229,48 @@ export interface MessageView {
   /** Tracking pixels dropped while loading images. */
   trackersBlocked?: number;
   unsubscribe?: Unsubscribe | null;
+  /** READ-7: calendar invitation in this message (display only). */
+  invite?: InviteView | null;
+}
+
+/** READ-7 (types.rs InviteView). kind: "request" | "updated" | "cancelled" | "reply" | "counter" | "event". */
+export interface InviteView {
+  method: string;
+  kind: string;
+  cancelled: boolean;
+  sequence: number;
+  summary: string | null;
+  start: InviteTime | null;
+  /** Timed: the end instant. All-day: the last day (inclusive); null for one day. */
+  end: InviteTime | null;
+  allDay: boolean;
+  location: string | null;
+  organizer: InvitePerson | null;
+  /** First 200 attendees; attendeeTotal counts all. */
+  attendees: InvitePerson[];
+  attendeeTotal: number;
+  recurrence: string | null;
+  /** https link to a known video-meeting host. */
+  videoUrl: string | null;
+}
+
+export interface InviteTime {
+  /** Wall date in the source zone, YYYY-MM-DD. */
+  date: string;
+  /** Wall time HH:MM; null for all-day. */
+  time: string | null;
+  /** Source zone (IANA / "UTC"); null for all-day and floating times. */
+  tzid: string | null;
+  /** Unix seconds when known; otherwise resolve date+time in tzid (or local). */
+  epoch: number | null;
+}
+
+export interface InvitePerson {
+  name: string | null;
+  email: string | null;
+  /** PARTSTAT lower case: "accepted" | "declined" | "tentative" | "needs-action" | … */
+  status: string | null;
+  role: string | null;
 }
 
 /** READ-6. method: "one-click" (RFC 8058 POST from Rust) | "mailto" | "url". */
@@ -257,17 +299,31 @@ export interface CmdError {
   message: string;
 }
 
-// ---- AI (M5; src-tauri/src/ai). Error codes: no-key, no-model, ai-disabled, not-found,
-// empty, too-long, no-results (ask: nothing matched) (commands); invalid-key, insufficient-credits, rate-limited, provider-error,
-// model-unavailable, bad-request, forbidden, timeout, network, bad-response, cancelled (ai:error).
+// ---- AI (M5; src-tauri/src/ai). Two providers, one event stream: OpenRouter and the Claude
+// API. Error codes: no-key, no-model, ai-disabled, not-found, empty, too-long, no-results (ask:
+// nothing matched) (commands); invalid-key, insufficient-credits, rate-limited, provider-error,
+// model-unavailable, bad-request, forbidden, timeout, network, bad-response, refused (Claude
+// API declined), cancelled (ai:error).
 
-export interface AiStatus {
+export type AiProvider = "openrouter" | "anthropic";
+
+export interface AiProviderStatus {
   configured: boolean;
   defaultModel: string | null;
-  perAccountEnabled: Record<string, boolean>;
 }
 
-/** USD per token, decimal strings as OpenRouter reports them. */
+export interface AiStatus {
+  /** The active provider has a key (AI-1: everything AI is hidden when false). */
+  configured: boolean;
+  /** The active provider's default model. */
+  defaultModel: string | null;
+  perAccountEnabled: Record<string, boolean>;
+  /** Absent from an older backend = OpenRouter. */
+  provider?: AiProvider;
+  providers?: Partial<Record<AiProvider, AiProviderStatus>>;
+}
+
+/** USD per token, decimal strings. "" = unknown (Claude API models outside the built-in list). */
 export interface AiPricing {
   prompt: string;
   completion: string;
@@ -276,15 +332,40 @@ export interface AiPricing {
 export interface AiModel {
   id: string;
   name: string;
+  /** Input context (Claude API: max_input_tokens). */
   contextLength: number;
   pricing: AiPricing;
+  /** Output cap (Claude API: max_tokens). */
+  maxOutputTokens?: number;
+  /** Claude API capabilities.effort.supported, when the list says (false: effort is not sent). */
+  supportsEffort?: boolean;
 }
 
 export interface AiSettingsInput {
-  /** "" clears it. */
+  /** "" clears it. For `modelProvider`, else the active provider. */
   defaultModel?: string | null;
   /** Merged into the stored flags. */
   accountEnabled?: Record<string, boolean> | null;
+  /** Switch the active provider. */
+  provider?: AiProvider | null;
+  modelProvider?: AiProvider | null;
+}
+
+/** ai_key_set result. A rejected Claude API key fails the command (invalid-key) instead. */
+export interface AiKeySaved {
+  /** The provider accepted the key (Claude API: GET /v1/models). */
+  verified: boolean;
+  /** Why it couldn't be checked (offline, …); the key is saved anyway. */
+  message: string | null;
+}
+
+/** PRD §7.4: a summary kept in the app DB, valid for the thread as it is now. */
+export interface AiCachedSummary {
+  text: string;
+  provider: AiProvider;
+  model: string;
+  messageCount: number;
+  createdAt: number;
 }
 
 export type AiEditOp = "shorten" | "lengthen" | "fix-grammar" | "tone";
@@ -350,8 +431,10 @@ export interface AiMessage {
   content: string;
 }
 
-/** Exactly what is sent to OpenRouter (PRD §7.5). */
+/** Exactly what is sent (PRD §7.5). Claude API: system messages go in `system`. */
 export interface AiPreview {
+  /** Where it goes (absent from an older backend = OpenRouter). */
+  provider?: AiProvider;
   model: string;
   messages: AiMessage[];
   maxTokens: number;
@@ -396,6 +479,8 @@ export interface AiErrorEvent {
   requestId: string;
   code: string;
   message: string;
+  /** rate-limited: seconds the provider asked us to wait. */
+  retryAfter?: number;
 }
 
 // ---- Compose / send (M2; src-tauri/src/compose; docs/m1-design.md "Compose"). Error codes:
@@ -466,6 +551,11 @@ export interface DraftState {
   /** Set while held / scheduled / sending. */
   outboxId: string | null;
   updatedAt: number;
+  /** SND-3: only on `send_undo` of a scheduled send (or a late hold): the time (unix s) it was
+   *  scheduled for. The reopened composer re-queues it for that time unless cleared. */
+  scheduledFor?: number;
+  /** SND-3: the follow-up reminder (days) the cancelled send carried. */
+  followUpDays?: number;
 }
 
 export interface DraftPatch {
@@ -573,12 +663,18 @@ export const api = {
   accountRemove: (accountId: string) => call<void>("account_remove", { accountId }),
   oauthConfigGet: () => call<OAuthConfig>("oauth_config_get"),
   oauthConfigSet: (config: OAuthConfigInput) => call<void>("oauth_config_set", { config }),
-  oauthSignIn: (provider: Provider) => call<AccountSummary>("oauth_sign_in", { provider }),
+  // Signs in (adds the account). With `accountId` it re-authenticates that account (ACC-5):
+  // the provider is asked for its address, and another mailbox fails with
+  // code "oauth-wrong-account" (nothing saved).
+  oauthSignIn: (provider: Provider, accountId?: string) =>
+    call<AccountSummary>("oauth_sign_in", accountId ? { provider, accountId } : { provider }),
   // Cancels the sign-in in progress (its oauthSignIn rejects with code "oauth-cancelled").
   oauthCancel: () => call<void>("oauth_cancel"),
   mailboxesList: () => call<Mailbox[]>("mailboxes_list"),
   threadsPage: (view: View, offset: number, limit: number) =>
     call<ThreadPage>("threads_page", { view, offset, limit }),
+  /** ACT-4 select all: every row of `view`, light (no subject, senders or snippet). */
+  threadRefs: (view: View) => call<ThreadPage>("thread_refs", { view }),
   threadGet: (threadId: string, options?: ThreadGetOptions) =>
     call<ThreadDetail>("thread_get", options ? { threadId, options } : { threadId }),
   bodiesRequest: (messageIds: string[]) => call<void>("bodies_request", { messageIds }),
@@ -587,12 +683,16 @@ export const api = {
   // engine; invalid tasks are rejected, never written.
   tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),
 
-  // AI (M5). Nothing is sent to OpenRouter except by aiDraft/aiEdit/aiSummarize/aiAsk/aiModels.
-  aiKeySet: (key: string | null) => call<void>("ai_key_set", { key }),
+  // AI (M5). Nothing is sent to the AI provider except by aiDraft/aiEdit/aiSummarize/aiAsk,
+  // aiModels and (Claude API key check) aiKeySet.
+  /** `provider` defaults to the active one; null/"" deletes. A Claude API key is checked first. */
+  aiKeySet: (key: string | null, provider?: AiProvider) => call<AiKeySaved>("ai_key_set", { key, provider: provider ?? null }),
   aiStatus: () => call<AiStatus>("ai_status"),
   aiSettingsSet: (settings: AiSettingsInput) => call<void>("ai_settings_set", { settings }),
-  /** Cached for a day; `refresh` refetches. */
-  aiModels: (refresh = false) => call<AiModel[]>("ai_models", { refresh }),
+  /** Cached for a day; `refresh` refetches. `provider` defaults to the active one. */
+  aiModels: (refresh = false, provider?: AiProvider) => call<AiModel[]>("ai_models", { refresh, provider: provider ?? null }),
+  /** PRD §7.4: the stored summary for the active provider and model, if still current. Local. */
+  aiCachedSummary: (threadId: string) => call<AiCachedSummary | null>("ai_cached_summary", { threadId }),
   /** Builds the exact request an action would send; sends nothing. */
   aiPreview: (request: AiRequest) => call<AiPreview>("ai_preview", { request }),
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
@@ -615,6 +715,18 @@ export const api = {
     call<DraftState>("draft_update", { draftId, patch }),
   draftAttach: (draftId: string, paths: string[], inline = false) =>
     call<DraftState>("draft_attach", { draftId, paths, inline }),
+  /** CMP-6: attach a pasted file by its bytes (raw IPC body; the browser mock takes the size). */
+  draftAttachBytes: async (draftId: string, filename: string, file: Blob): Promise<DraftState> => {
+    if (inTauri) {
+      const [core, buf] = await Promise.all([import("@tauri-apps/api/core"), file.arrayBuffer()]);
+      return core.invoke<DraftState>("draft_attach_bytes", new Uint8Array(buf), {
+        headers: { "x-draft-id": encodeURIComponent(draftId), "x-filename": encodeURIComponent(filename) },
+      });
+    }
+    return call<DraftState>("draft_attach_bytes", { draftId, filename, size: file.size });
+  },
+  /** CMP-6 paperclip: the system Open dialog; [] when cancelled (Tauri only). */
+  attachPickFiles: () => call<string[]>("attach_pick_files"),
   draftDetach: (draftId: string, fileId: string) =>
     call<DraftState>("draft_detach", { draftId, fileId }),
   draftSend: (draftId: string, options: SendOptions = {}) =>

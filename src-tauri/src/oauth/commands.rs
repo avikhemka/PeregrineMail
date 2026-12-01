@@ -98,10 +98,56 @@ fn client_for(provider: Provider) -> CmdResult<Client> {
     }
 }
 
+/// ACC-5: re-authentication of `expected` must come back as that mailbox. Signing in as
+/// someone else in the browser would otherwise add a second account and leave this one at
+/// needs-auth. Case-insensitive, surrounding blanks ignored. Returns the address to store:
+/// on re-auth the stored one (the account id is derived from it case-sensitively, so a
+/// provider that changes the case must not mint a second account), else the signed-in one.
+pub(crate) fn check_reauth_email(expected: Option<&str>, signed_in: &str) -> CmdResult<String> {
+    let Some(expected) = expected else { return Ok(signed_in.to_string()) };
+    if expected.trim().eq_ignore_ascii_case(signed_in.trim()) {
+        return Ok(expected.to_string());
+    }
+    Err(CmdError::new(
+        "oauth-wrong-account",
+        format!(
+            "Signed in as {}, but this account is {}. Sign in with {} instead.",
+            signed_in.trim(),
+            expected.trim(),
+            expected.trim()
+        ),
+    ))
+}
+
 /// Runs the browser sign-in, then `state.accounts.add(..)`, then starts the account's engine
 /// (or restarts it when the account is already running).
+///
+/// `account_id` (optional, ACC-5): re-authenticate that existing account. The provider is
+/// asked to pre-select its address (`login_hint`), and a sign-in that returns a different
+/// mailbox fails with `oauth-wrong-account` before anything is stored or restarted.
 #[tauri::command]
-pub async fn oauth_sign_in(state: State<'_, AppState>, provider: Provider) -> CmdResult<AccountSummary> {
+pub async fn oauth_sign_in(
+    state: State<'_, AppState>,
+    provider: Provider,
+    account_id: Option<String>,
+) -> CmdResult<AccountSummary> {
+    let expected_email = match account_id.as_deref() {
+        None => None,
+        Some(id) => {
+            let rec = state
+                .accounts
+                .get(id)
+                .ok_or_else(|| CmdError::new("not-found", format!("No account {id}")))?;
+            if rec.provider != provider {
+                let name = match provider {
+                    Provider::Google => "Google",
+                    Provider::Microsoft => "Microsoft 365",
+                };
+                return Err(CmdError::new("invalid", format!("{} is not a {name} account", rec.email)));
+            }
+            Some(rec.email)
+        }
+    };
     let client = tokio::task::spawn_blocking(move || client_for(provider))
         .await
         .map_err(|e| CmdError::new("internal", e.to_string()))??;
@@ -120,7 +166,7 @@ pub async fn oauth_sign_in(state: State<'_, AppState>, provider: Provider) -> Cm
         tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))
     };
     let result = tokio::select! {
-        r = flow::sign_in(client, open) => r,
+        r = flow::sign_in(client, expected_email.as_deref(), open) => r,
         _ = cancel_rx => Err(CmdError::new("oauth-cancelled", "Sign-in cancelled.")),
     };
     {
@@ -130,12 +176,24 @@ pub async fn oauth_sign_in(state: State<'_, AppState>, provider: Provider) -> Cm
         }
     }
     let signed_in = result?;
+    // The browser step can take minutes: the account may have been removed meanwhile, and a
+    // re-auth must not bring it back.
+    if let Some(id) = account_id.as_deref()
+        && (state.accounts.get(id).is_none() || state.engine.is_removing(id))
+    {
+        return Err(CmdError::new(
+            "not-found",
+            "This account was removed while you were signing in. Nothing was saved.",
+        ));
+    }
+    // Nothing is saved and no engine is touched when the wrong mailbox came back.
+    let email = check_reauth_email(expected_email.as_deref(), &signed_in.email)?;
 
     // The record keeps the client that issued the token (not oauth-clients.json as it is
     // now: the user may have edited it while the browser step was pending).
     let new = NewAccount {
         provider,
-        email: signed_in.email,
+        email,
         display_name: signed_in.display_name,
         refresh_token: signed_in.refresh_token,
         graph_send: signed_in.graph_send,
@@ -162,4 +220,30 @@ pub async fn oauth_sign_in(state: State<'_, AppState>, provider: Provider) -> Cm
     }
     let (sync_state, detail) = state.engine.state_of(&record.id);
     Ok(record.summary(sync_state, detail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_reauth_email;
+
+    #[test]
+    fn reauth_without_an_expected_account_accepts_anyone() {
+        assert_eq!(check_reauth_email(None, "new@example.com").unwrap(), "new@example.com");
+    }
+
+    #[test]
+    fn reauth_same_mailbox_matches_case_insensitively() {
+        // The stored address is kept, so the derived account id cannot change.
+        assert_eq!(check_reauth_email(Some("Owner@Example.com"), "owner@example.com").unwrap(), "Owner@Example.com");
+        assert_eq!(check_reauth_email(Some("owner@example.com"), "OWNER@EXAMPLE.COM").unwrap(), "owner@example.com");
+        assert!(check_reauth_email(Some(" owner@example.com "), "owner@example.com").is_ok());
+    }
+
+    #[test]
+    fn reauth_other_mailbox_is_refused_with_both_addresses() {
+        let e = check_reauth_email(Some("owner@example.com"), "someone@example.com").unwrap_err();
+        assert_eq!(e.code, "oauth-wrong-account");
+        assert!(e.message.contains("someone@example.com"), "{}", e.message);
+        assert!(e.message.contains("owner@example.com"), "{}", e.message);
+    }
 }

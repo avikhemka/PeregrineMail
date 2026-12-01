@@ -1,5 +1,6 @@
 //! Service-level tests: settings, per-account gate, preview/send equality, and end-to-end
-//! streaming against a mock OpenRouter (tokio TcpListener).
+//! streaming against a mock OpenRouter (tokio TcpListener). The Claude API provider has its
+//! own fake server tests in `tests_anthropic` (same mock).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,24 +11,25 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+use super::provider::Provider;
 use super::*;
 use crate::types::*;
 
 const KEY: &str = "sk-or-v1-test-0123456789-SECRETKEY";
 
 #[derive(Default)]
-struct MemKeys(Mutex<Option<String>>);
+pub(super) struct MemKeys(Mutex<HashMap<Provider, String>>);
 
 impl KeyStore for MemKeys {
-    fn get(&self) -> anyhow::Result<Option<String>> {
-        Ok(self.0.lock().clone())
+    fn get(&self, p: Provider) -> anyhow::Result<Option<String>> {
+        Ok(self.0.lock().get(&p).cloned())
     }
-    fn set(&self, key: &str) -> anyhow::Result<()> {
-        *self.0.lock() = Some(key.into());
+    fn set(&self, p: Provider, key: &str) -> anyhow::Result<()> {
+        self.0.lock().insert(p, key.into());
         Ok(())
     }
-    fn delete(&self) -> anyhow::Result<()> {
-        *self.0.lock() = None;
+    fn delete(&self, p: Provider) -> anyhow::Result<()> {
+        self.0.lock().remove(&p);
         Ok(())
     }
 }
@@ -102,8 +104,8 @@ fn svc(base_url: &str) -> Svc {
 
 fn configured(base_url: &str) -> Svc {
     let s = svc(base_url);
-    s.ai.set_key(Some(KEY.into())).unwrap();
-    s.ai.settings_set(AiSettingsInput { default_model: Some("test/model".into()), account_enabled: None }).unwrap();
+    s.ai.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
+    s.ai.settings_set(AiSettingsInput { default_model: Some("test/model".into()), account_enabled: None, ..Default::default() }).unwrap();
     s
 }
 
@@ -176,6 +178,13 @@ fn sse_response(chunks: &[&str]) -> Vec<Step> {
 }
 
 async fn mock(script: Vec<Step>) -> Mock {
+    mock_by(Arc::new(move |_: &str| script.clone())).await
+}
+
+/// A mock whose response depends on the request head (method, path, query, headers).
+type Route = Arc<dyn Fn(&str) -> Vec<Step> + Send + Sync>;
+
+async fn mock_by(route: Route) -> Mock {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/v1", l.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -184,7 +193,7 @@ async fn mock(script: Vec<Step>) -> Mock {
     tokio::spawn(async move {
         loop {
             let Ok((mut s, _)) = l.accept().await else { return };
-            let script = script.clone();
+            let route = route.clone();
             let seen = seen2.clone();
             let closed = closed2.clone();
             tokio::spawn(async move {
@@ -210,6 +219,7 @@ async fn mock(script: Vec<Step>) -> Mock {
                     buf.extend_from_slice(&tmp[..n]);
                 }
                 let body = String::from_utf8_lossy(&buf[head_end..head_end + len]).to_string();
+                let script = route(&head);
                 seen.lock().push(Seen { head, body });
                 for step in script {
                     match step {
@@ -262,10 +272,11 @@ fn status_settings_and_account_gate() {
     assert_eq!(st.default_model, None);
     assert_eq!(st.per_account_enabled.get("a1"), Some(&true), "on by default (AI-5)");
 
-    s.ai.set_key(Some(format!("  {KEY}  "))).unwrap();
+    s.ai.set_key(Provider::Openrouter, Some(format!("  {KEY}  "))).unwrap();
     s.ai.settings_set(AiSettingsInput {
         default_model: Some("test/model".into()),
         account_enabled: Some([("a2".to_string(), false)].into()),
+        ..Default::default()
     })
     .unwrap();
     let st = s.ai.status(&m).unwrap();
@@ -273,7 +284,7 @@ fn status_settings_and_account_gate() {
     assert_eq!(st.default_model.as_deref(), Some("test/model"));
     assert_eq!(st.per_account_enabled.get("a2"), Some(&false));
     assert_eq!(st.per_account_enabled.get("a1"), Some(&true));
-    assert_eq!(s.ai.key().unwrap().unwrap().expose(), KEY, "trimmed");
+    assert_eq!(s.ai.key(Provider::Openrouter).unwrap().unwrap().expose(), KEY, "trimmed");
 
     // Disabled account: draft, summary, and edit-with-account are refused.
     let e = s.ai.prepare(&AiRequest::Summarize(AiSummarizeArgs { thread_id: "t2".into(), model: None }), &m).unwrap_err();
@@ -307,12 +318,12 @@ fn status_settings_and_account_gate() {
     assert_eq!(s.ai.prepare(&d, &m).unwrap_err().code, "ai-disabled");
 
     // Re-enable (merge, not replace).
-    s.ai.settings_set(AiSettingsInput { default_model: None, account_enabled: Some([("a2".to_string(), true)].into()) }).unwrap();
+    s.ai.settings_set(AiSettingsInput { default_model: None, account_enabled: Some([("a2".to_string(), true)].into()), ..Default::default() }).unwrap();
     assert!(s.ai.account_enabled("a2").unwrap());
 
     // Removing the key and clearing the model.
-    s.ai.set_key(None).unwrap();
-    s.ai.settings_set(AiSettingsInput { default_model: Some("".into()), account_enabled: None }).unwrap();
+    s.ai.set_key(Provider::Openrouter, None).unwrap();
+    s.ai.settings_set(AiSettingsInput { default_model: Some("".into()), account_enabled: None, ..Default::default() }).unwrap();
     let st = s.ai.status(&m).unwrap();
     assert!(!st.configured && st.default_model.is_none());
     assert_eq!(s.ai.prepare(&edit(None), &m).unwrap_err().code, "no-model");
@@ -521,7 +532,7 @@ async fn cancel_aborts_http_stream() {
 #[tokio::test]
 async fn no_key_refused_before_sending() {
     let s = svc("http://127.0.0.1:9");
-    s.ai.settings_set(AiSettingsInput { default_model: Some("m".into()), account_enabled: None }).unwrap();
+    s.ai.settings_set(AiSettingsInput { default_model: Some("m".into()), account_enabled: None, ..Default::default() }).unwrap();
     let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
     assert_eq!(s.ai.start(&p, Arc::new(ChanSink(tx))).unwrap_err().code, "no-key");
@@ -533,13 +544,13 @@ async fn models_cached_for_a_day_and_drive_budget() {
     let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     let srv = mock(vec![Step::Write(resp.into_bytes())]).await;
     let s = configured(&srv.base);
-    let m1 = s.ai.models(false).await.unwrap();
-    let m2 = s.ai.models(false).await.unwrap();
+    let m1 = s.ai.models(None, false).await.unwrap();
+    let m2 = s.ai.models(None, false).await.unwrap();
     assert_eq!(m1, m2);
     assert_eq!(m1[0].context_length, 4096);
     assert_eq!(srv.seen.lock().len(), 1, "second call served from cache");
     assert!(!srv.seen.lock()[0].head.to_ascii_lowercase().contains("authorization"), "no key sent for models");
-    s.ai.models(true).await.unwrap();
+    s.ai.models(None, true).await.unwrap();
     assert_eq!(srv.seen.lock().len(), 2, "refresh refetches");
 
     // The cached 4k context now bounds thread context.
@@ -663,10 +674,10 @@ fn ask_refusals() {
     assert_eq!(s.ai.prepare(&ask_pinned(&huge, &ids), &m).unwrap_err().code, "too-long");
 
     // AI off for one account: its threads are left out; off for both: refused.
-    s.ai.settings_set(AiSettingsInput { default_model: None, account_enabled: Some([(MSFT.to_string(), false)].into()) }).unwrap();
+    s.ai.settings_set(AiSettingsInput { default_model: None, account_enabled: Some([(MSFT.to_string(), false)].into()), ..Default::default() }).unwrap();
     let p = s.ai.prepare(&ask("lunch"), &m).unwrap().preview;
     assert!(p.sources.iter().all(|x| x.account_id == GOOGLE), "{:?}", p.sources);
-    s.ai.settings_set(AiSettingsInput { default_model: None, account_enabled: Some([(GOOGLE.to_string(), false)].into()) }).unwrap();
+    s.ai.settings_set(AiSettingsInput { default_model: None, account_enabled: Some([(GOOGLE.to_string(), false)].into()), ..Default::default() }).unwrap();
     assert_eq!(s.ai.prepare(&ask("lunch"), &m).unwrap_err().code, "ai-disabled");
 
     // No model.
@@ -740,7 +751,7 @@ async fn ask_preview_sends_nothing_and_cancel_and_no_key() {
     tokio::time::timeout(Duration::from_secs(5), srv.client_closed.notified()).await.expect("connection closed");
 
     // No key: refused before anything is sent.
-    s.ai.set_key(None).unwrap();
+    s.ai.set_key(Provider::Openrouter, None).unwrap();
     let (tx, _rx) = mpsc::unbounded_channel();
     assert_eq!(s.ai.start(&p, Arc::new(ChanSink(tx))).unwrap_err().code, "no-key");
 }
@@ -782,4 +793,546 @@ fn ask_timing_100k() {
     }
     times.sort_by(|a, b| a.partial_cmp(b).unwrap());
     eprintln!("max {:.1} ms", times.last().unwrap());
+}
+
+// ------------------------------------------------------------------ Claude API (fake server)
+
+const ANT_KEY: &str = "sk-ant-api03-test-0123456789-SECRETKEY";
+
+/// A service whose Claude API base is `srv` (active provider: OpenRouter until switched).
+fn ant(srv_base: &str, path: &std::path::Path) -> AiService {
+    let base = srv_base.trim_end_matches("/api/v1");
+    AiService::new("http://127.0.0.1:9", path.join("peregrine.db"), Box::new(MemKeys::default())).with_anthropic_base(base)
+}
+
+/// Claude API active, with a key.
+fn ant_configured(srv_base: &str) -> Svc {
+    let dir = tempfile::tempdir().unwrap();
+    let ai = ant(srv_base, dir.path());
+    ai.set_key(Provider::Anthropic, Some(ANT_KEY.into())).unwrap();
+    ai.settings_set(AiSettingsInput { provider: Some(Provider::Anthropic), ..Default::default() }).unwrap();
+    Svc { ai: Arc::new(ai), _dir: dir }
+}
+
+/// `event: <name>\ndata: <json>\n\n` per event.
+fn sse_events(events: &[(&str, &str)]) -> Vec<String> {
+    events.iter().map(|(e, d)| format!("event: {e}\ndata: {d}\n\n")).collect()
+}
+
+fn ant_stream(chunks: &[String]) -> Vec<Step> {
+    sse_response(&chunks.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+fn http_json(status: &str, extra_headers: &str, body: &str) -> Vec<Step> {
+    vec![Step::Write(
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes(),
+    )]
+}
+
+const MSG_START: &str = r#"{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],"stop_reason":null,"usage":{"input_tokens":300,"cache_creation_input_tokens":0,"cache_read_input_tokens":900,"output_tokens":1}}}"#;
+
+fn text_delta(i: u32, t: &str) -> String {
+    format!(r#"{{"type":"content_block_delta","index":{i},"delta":{{"type":"text_delta","text":{}}}}}"#, serde_json::json!(t))
+}
+
+fn finish(out: u32) -> Vec<(&'static str, String)> {
+    vec![
+        ("message_delta", format!(r#"{{"type":"message_delta","delta":{{"stop_reason":"end_turn","stop_sequence":null}},"usage":{{"output_tokens":{out}}}}}"#)),
+        ("message_stop", r#"{"type":"message_stop"}"#.to_string()),
+    ]
+}
+
+fn ev_owned(events: &[(&str, String)]) -> Vec<String> {
+    events.iter().map(|(e, d)| format!("event: {e}\ndata: {d}\n\n")).collect()
+}
+
+/// A complete stream answering `text`.
+fn ant_reply(text: &str) -> Vec<Step> {
+    let mut ev = vec![("message_start", MSG_START.to_string()), ("content_block_delta", text_delta(0, text))];
+    ev.extend(finish(3));
+    ant_stream(&ev_owned(&ev))
+}
+
+/// Every object key anywhere in a JSON value.
+fn all_keys(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, x) in m {
+                out.push(k.clone());
+                all_keys(x, out);
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| all_keys(x, out)),
+        _ => {}
+    }
+}
+
+async fn run_one(s: &AiService, p: &Prepared) -> Vec<Ev> {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let rid = s.start(p, Arc::new(ChanSink(tx))).unwrap();
+    collect(&mut rx, &rid).await
+}
+
+fn summarize_t1() -> AiRequest {
+    AiRequest::Summarize(AiSummarizeArgs { thread_id: "t1".into(), model: None })
+}
+
+#[tokio::test]
+async fn anthropic_streams_text_only_and_sends_the_preview() {
+    // Thinking and signature deltas, a ping, a comment, CRLF, a data field split over two
+    // lines and an event split across network chunks: only the text reaches the UI.
+    let mut chunks = sse_events(&[
+        ("message_start", MSG_START),
+        ("content_block_start", r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}"#),
+        ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#),
+        ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"EqQBCkgIARABGAIi"}}"#),
+        ("content_block_stop", r#"{"type":"content_block_stop","index":0}"#),
+        ("ping", r#"{"type": "ping"}"#),
+        ("content_block_start", r#"{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}"#),
+    ]);
+    chunks.push(format!(": keep-alive\r\nevent: content_block_delta\r\ndata: {}\r\n\r\n", text_delta(1, "Sure, 1pm ")));
+    chunks.push("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\ndata: \"delta\":{\"type\":\"text_del".into());
+    chunks.push("ta\",\"text\":\"works — Dana\"}}\n\n".into());
+    chunks.extend(sse_events(&[
+        ("content_block_stop", r#"{"type":"content_block_stop","index":1}"#),
+        ("message_delta", r#"{"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null,"stop_details":null},"usage":{"output_tokens":57}}"#),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ]));
+    let srv = mock(ant_stream(&chunks)).await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+    assert_eq!(p.preview.provider, Provider::Anthropic);
+    assert_eq!(p.preview.model, "claude-opus-5-5", "default model");
+    assert_eq!(p.preview.max_tokens, 64_000);
+    let evs = run_one(&s.ai, &p).await;
+    let deltas: String = evs.iter().filter_map(|e| if let Ev::Chunk(d) = e { Some(d.as_str()) } else { None }).collect();
+    assert_eq!(deltas, "Sure, 1pm works — Dana");
+    match evs.last().unwrap() {
+        Ev::Done(text, usage) => {
+            assert_eq!(text, "Sure, 1pm works — Dana");
+            let u = usage.as_ref().unwrap();
+            assert_eq!((u.prompt_tokens, u.completion_tokens, u.total_tokens), (1200, 57, 1257));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let seen = srv.seen.lock().clone();
+    assert_eq!(seen.len(), 1);
+    let head = seen[0].head.to_ascii_lowercase();
+    assert!(head.starts_with("post /v1/messages "), "{head}");
+    assert!(head.contains(&format!("x-api-key: {}", ANT_KEY.to_ascii_lowercase())));
+    assert!(head.contains("anthropic-version: 2026-10-21"));
+    assert!(head.contains("anthropic-beta: server-side-fallback-2026-07-01"));
+    assert!(head.contains("content-type: application/json"));
+    assert!(!head.contains("authorization"));
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    assert!(!seen[0].body.contains("SECRETKEY"), "key only in the header");
+    assert_eq!(body["model"], "claude-opus-5-5");
+    assert_eq!(body["max_tokens"], 64_000);
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["fallbacks"], "default");
+    assert_eq!(body["output_config"], serde_json::json!({ "effort": "medium" }), "drafting is medium effort");
+    // AI-6 samples make a large stable system prefix: one cached text block.
+    assert_eq!(p.preview.voice_samples, 3);
+    assert_eq!(body["system"][0]["type"], "text");
+    assert_eq!(body["system"][0]["cache_control"], serde_json::json!({ "type": "ephemeral" }));
+    assert_eq!(body["system"][0]["text"], p.preview.messages[0].content, "preview is exactly what is sent (§7.5)");
+    assert_eq!(body["messages"], serde_json::json!([{ "role": "user", "content": p.preview.messages[1].content }]));
+}
+
+#[tokio::test]
+async fn anthropic_never_sends_sampling_params_or_thinking() {
+    let srv = mock(ant_reply("ok")).await;
+    let s = ant_configured(&srv.base);
+    let m = mail();
+    let reqs = [
+        (draft_req(), "medium"),
+        (AiRequest::Edit(AiEditArgs { text: "teh text".into(), op: AiEditOp::FixGrammar, tone: None, account_id: None, model: None }), "low"),
+        (summarize_t1(), "low"),
+        (ask_pinned("lunch on friday?", &["t1".to_string()]), "medium"),
+    ];
+    for (r, _) in &reqs {
+        let p = s.ai.prepare(r, &m).unwrap();
+        assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+    }
+    let seen = srv.seen.lock().clone();
+    assert_eq!(seen.len(), reqs.len());
+    for (sent, (_, effort)) in seen.iter().zip(&reqs) {
+        let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+        let mut keys = Vec::new();
+        all_keys(&body, &mut keys);
+        for banned in ["temperature", "top_p", "top_k", "thinking"] {
+            assert!(!keys.iter().any(|k| k == banned), "{banned} sent: {body}");
+        }
+        assert_eq!(body["output_config"]["effort"], *effort);
+        let turns = body["messages"].as_array().unwrap();
+        assert!(turns.iter().all(|t| t["role"] == "user"), "no assistant prefill");
+    }
+    // Without voice samples the system prompt is a plain string (nothing worth caching).
+    let summary: serde_json::Value = serde_json::from_str(&seen[2].body).unwrap();
+    assert!(summary["system"].is_string());
+}
+
+#[tokio::test]
+async fn anthropic_refusal_is_a_clear_error() {
+    let chunks = sse_events(&[
+        ("message_start", MSG_START),
+        ("content_block_delta", &text_delta(0, "Part")),
+        ("message_delta", r#"{"type":"message_delta","delta":{"stop_reason":"refusal","stop_sequence":null,"stop_details":{"type":"refusal","category":"cyber","explanation":"This looks like exploit development."}},"usage":{"output_tokens":3}}"#),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ]);
+    let srv = mock(ant_stream(&chunks)).await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+    let evs = run_one(&s.ai, &p).await;
+    assert_eq!(evs[0], Ev::Chunk("Part".into()));
+    match evs.last().unwrap() {
+        Ev::Error(c, m) => {
+            assert_eq!(c, "refused");
+            assert!(m.contains("declined") && m.contains("exploit development"), "{m}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn anthropic_fallback_block_keeps_streaming() {
+    // A server-side fallback arrives as an ordinary fallback block; the text continues.
+    let chunks = sse_events(&[
+        ("message_start", MSG_START),
+        ("content_block_delta", &text_delta(0, "Hel")),
+        ("content_block_start", r#"{"type":"content_block_start","index":1,"content_block":{"type":"fallback","from":{"model":"claude-opus-5-5"},"to":{"model":"claude-opus-5"}}}"#),
+        ("content_block_stop", r#"{"type":"content_block_stop","index":1}"#),
+        ("content_block_delta", &text_delta(2, "lo")),
+        ("message_delta", r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}"#),
+        ("message_stop", r#"{"type":"message_stop"}"#),
+    ]);
+    let srv = mock(ant_stream(&chunks)).await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(t, _)) if t == "Hello"));
+}
+
+#[tokio::test]
+async fn anthropic_error_event_mid_stream_and_cut_stream() {
+    let chunks = sse_events(&[
+        ("message_start", MSG_START),
+        ("content_block_delta", &text_delta(0, "Part")),
+        ("error", r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#),
+    ]);
+    let srv = mock(ant_stream(&chunks)).await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+    let evs = run_one(&s.ai, &p).await;
+    assert_eq!(evs[0], Ev::Chunk("Part".into()));
+    assert!(matches!(&evs[1], Ev::Error(c, m) if c == "provider-error" && m.contains("overloaded")), "{evs:?}");
+
+    // The connection closes after some text but before message_stop: not a finished reply.
+    let srv = mock(ant_stream(&sse_events(&[("message_start", MSG_START), ("content_block_delta", &text_delta(0, "Half"))]))).await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Error(c, _)) if c == "bad-response"));
+}
+
+struct ErrSink(mpsc::UnboundedSender<AiErrorEvent>);
+
+impl AiSink for ErrSink {
+    fn chunk(&self, _: AiChunkEvent) {}
+    fn done(&self, _: AiDoneEvent) {}
+    fn error(&self, e: AiErrorEvent) {
+        let _ = self.0.send(e);
+    }
+}
+
+#[tokio::test]
+async fn anthropic_http_errors_map_to_codes() {
+    let body = |ty: &str| format!(r#"{{"type":"error","error":{{"type":"{ty}","message":"nope {ANT_KEY}"}}}}"#);
+    let cases = [
+        ("401 Unauthorized", "", body("authentication_error"), "invalid-key", None),
+        ("403 Forbidden", "", body("permission_error"), "forbidden", None),
+        ("404 Not Found", "", body("not_found_error"), "model-unavailable", None),
+        ("413 Payload Too Large", "", body("request_too_large"), "too-long", None),
+        ("429 Too Many Requests", "retry-after: 7\r\n", body("rate_limit_error"), "rate-limited", Some(7)),
+        ("529 Overloaded", "", body("overloaded_error"), "provider-error", None),
+        ("500 Internal Server Error", "", body("api_error"), "provider-error", None),
+    ];
+    for (status, extra, b, code, wait) in cases {
+        let srv = mock(http_json(status, extra, &b)).await;
+        let s = ant_configured(&srv.base);
+        let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        s.ai.start(&p, Arc::new(ErrSink(tx))).unwrap();
+        let e = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap();
+        assert_eq!(e.code, code, "{status}");
+        assert_eq!(e.retry_after, wait, "{status}");
+        assert!(!e.message.contains("SECRETKEY"), "key never echoed: {}", e.message);
+        if let Some(w) = wait {
+            assert!(e.message.contains(&format!("{w} seconds")), "{}", e.message);
+        }
+    }
+}
+
+const PAGE1: &str = r#"{"data":[
+  {"type":"model","id":"claude-opus-5-5","display_name":"Claude Opus 5.5","created_at":"2026-10-01T00:00:00Z","max_input_tokens":1000000,"max_tokens":128000},
+  {"type":"model","id":"claude-tiny-1","display_name":"Claude Tiny","created_at":"2026-09-01T00:00:00Z","max_input_tokens":4096,"max_tokens":2048}],
+  "has_more":true,"first_id":"claude-opus-5-5","last_id":"claude-tiny-1"}"#;
+const PAGE2: &str = r#"{"data":[
+  {"type":"model","id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5","created_at":"2026-08-01T00:00:00Z","max_input_tokens":1000000,"max_tokens":128000}],
+  "has_more":false,"first_id":"claude-haiku-5-5","last_id":"claude-haiku-5-5"}"#;
+
+fn models_route() -> Route {
+    Arc::new(|head: &str| {
+        if head.lines().next().unwrap_or("").contains("after_id=claude-tiny-1") {
+            http_json("200 OK", "", PAGE2)
+        } else {
+            http_json("200 OK", "", PAGE1)
+        }
+    })
+}
+
+#[tokio::test]
+async fn anthropic_models_paginate_cache_and_drive_budget() {
+    let srv = mock_by(models_route()).await;
+    let s = ant_configured(&srv.base);
+    let m = s.ai.models(None, false).await.unwrap();
+    assert_eq!(m.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["claude-opus-5-5", "claude-tiny-1", "claude-haiku-5-5"]);
+    assert_eq!(m[1].context_length, 4096);
+    assert_eq!(m[1].max_output_tokens, Some(2048));
+    let seen = srv.seen.lock().clone();
+    assert_eq!(seen.len(), 2, "two pages");
+    let first = seen[0].head.lines().next().unwrap().to_string();
+    assert!(first.starts_with("GET /v1/models?limit=100 "), "{first}");
+    assert!(seen[1].head.lines().next().unwrap().contains("after_id=claude-tiny-1"));
+    for x in &seen {
+        let h = x.head.to_ascii_lowercase();
+        assert!(h.contains("x-api-key: sk-ant-") && h.contains("anthropic-version: 2026-10-21"));
+    }
+    assert_eq!(s.ai.models(None, false).await.unwrap(), m, "cached");
+    assert_eq!(srv.seen.lock().len(), 2, "served from cache");
+
+    // max_input_tokens bounds the thread context; the model's max_tokens caps the reply.
+    s.ai.settings_set(AiSettingsInput { default_model: Some("claude-tiny-1".into()), ..Default::default() }).unwrap();
+    let mut mm = mail();
+    mm.threads.get_mut("t1").unwrap().messages[0].body_html = Some(format!("<p>{}</p>", "word ".repeat(10_000)));
+    let p = s.ai.prepare(&summarize_t1(), &mm).unwrap().preview;
+    assert!(p.truncated);
+    assert!(p.estimated_prompt_tokens as usize <= 4096, "{}", p.estimated_prompt_tokens);
+    assert_eq!(p.max_tokens, 2048);
+    // OpenRouter's settings are untouched by the Claude API's.
+    assert_eq!(s.ai.default_model(Provider::Openrouter).unwrap(), None);
+}
+
+#[tokio::test]
+async fn anthropic_models_without_key_or_offline_use_the_built_in_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant("http://127.0.0.1:9", dir.path());
+    let ids: Vec<String> = s.models(Some(Provider::Anthropic), false).await.unwrap().into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]);
+    s.set_key(Provider::Anthropic, Some(ANT_KEY.into())).unwrap();
+    assert_eq!(s.models(Some(Provider::Anthropic), true).await.unwrap().len(), 4, "unreachable: built-in list");
+}
+
+#[tokio::test]
+async fn anthropic_key_is_checked_when_saved() {
+    let configured = |s: &AiService| s.status(&mail()).unwrap().providers["anthropic"].configured;
+    // Wrong shape: refused before any request.
+    let srv = mock(http_json("401 Unauthorized", "", r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant(&srv.base, dir.path());
+    assert_eq!(s.key_set(Provider::Anthropic, Some("sk-or-v1-0123456789abcdef".into())).await.unwrap_err().code, "invalid-key");
+    assert!(srv.seen.lock().is_empty());
+    // Rejected by the server: not saved.
+    let e = s.key_set(Provider::Anthropic, Some(format!("  {ANT_KEY}\n"))).await.unwrap_err();
+    assert_eq!(e.code, "invalid-key");
+    assert!(!e.message.contains("SECRETKEY"));
+    assert!(!configured(&s));
+    let seen = srv.seen.lock().clone();
+    assert!(seen[0].head.starts_with("GET /v1/models?limit=100 "));
+    assert!(seen[0].head.contains(&format!("x-api-key: {ANT_KEY}\r\n")), "trimmed");
+
+    // Accepted: saved, verified, and the model list is cached.
+    let srv = mock_by(models_route()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant(&srv.base, dir.path());
+    let r = s.key_set(Provider::Anthropic, Some(ANT_KEY.into())).await.unwrap();
+    assert!(r.verified);
+    assert!(configured(&s));
+    assert_eq!(s.key(Provider::Anthropic).unwrap().unwrap().expose(), ANT_KEY);
+    assert!(s.key(Provider::Openrouter).unwrap().is_none(), "separate Keychain item");
+    let n = srv.seen.lock().len();
+    assert_eq!(s.models(Some(Provider::Anthropic), false).await.unwrap().len(), 3);
+    assert_eq!(srv.seen.lock().len(), n, "the check filled the cache");
+
+    // Unreachable: saved, but not verified.
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant("http://127.0.0.1:9", dir.path());
+    let r = s.key_set(Provider::Anthropic, Some(ANT_KEY.into())).await.unwrap();
+    assert!(!r.verified && r.message.is_some());
+    assert!(configured(&s));
+    s.key_set(Provider::Anthropic, None).await.unwrap();
+    assert!(!configured(&s));
+}
+
+#[test]
+fn provider_switch_status_and_separate_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant("http://unused", dir.path());
+    let m = mail();
+    let st = s.status(&m).unwrap();
+    assert_eq!(st.provider, Provider::Openrouter, "M5 installs stay on OpenRouter");
+    assert!(!st.configured);
+    s.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
+    s.settings_set(AiSettingsInput { default_model: Some("test/model".into()), ..Default::default() }).unwrap();
+    assert!(s.status(&m).unwrap().configured);
+
+    // Switch: no Claude API key yet → AI hidden (AI-1); the default model is Opus 5.5.
+    s.settings_set(AiSettingsInput { provider: Some(Provider::Anthropic), ..Default::default() }).unwrap();
+    let st = s.status(&m).unwrap();
+    assert_eq!(st.provider, Provider::Anthropic);
+    assert!(!st.configured);
+    assert_eq!(st.default_model.as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(st.providers["openrouter"].default_model.as_deref(), Some("test/model"));
+    assert!(st.providers["openrouter"].configured);
+    assert_eq!(st.per_account_enabled.get("a1"), Some(&true), "AI-5 flags are shared");
+    let p = s.prepare(&draft_req(), &m).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let e = s.start(&p, Arc::new(ChanSink(tx))).unwrap_err();
+    assert_eq!(e.code, "no-key");
+    assert!(e.message.contains("Claude API"));
+
+    // A model for one provider leaves the other's alone.
+    s.settings_set(AiSettingsInput { default_model: Some("claude-haiku-5-5".into()), ..Default::default() }).unwrap();
+    s.settings_set(AiSettingsInput { default_model: Some("other/model".into()), model_provider: Some(Provider::Openrouter), ..Default::default() }).unwrap();
+    let st = s.status(&m).unwrap();
+    assert_eq!(st.default_model.as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(st.providers["openrouter"].default_model.as_deref(), Some("other/model"));
+    // Clearing the Claude API model falls back to the built-in default.
+    s.settings_set(AiSettingsInput { default_model: Some(String::new()), ..Default::default() }).unwrap();
+    assert_eq!(s.status(&m).unwrap().default_model.as_deref(), Some("claude-opus-5-5"));
+    // The per-account gate applies to the Claude API too.
+    s.settings_set(AiSettingsInput { account_enabled: Some([("a1".to_string(), false)].into()), ..Default::default() }).unwrap();
+    assert_eq!(s.prepare(&draft_req(), &m).unwrap_err().code, "ai-disabled");
+    // Back to OpenRouter: its key and model are still there.
+    s.settings_set(AiSettingsInput { provider: Some(Provider::Openrouter), ..Default::default() }).unwrap();
+    let st = s.status(&m).unwrap();
+    assert!(st.configured);
+    assert_eq!(st.default_model.as_deref(), Some("other/model"));
+}
+
+// ------------------------------------------------------------------ AI cache (PRD §7.4)
+
+#[tokio::test]
+async fn summaries_are_cached_per_thread_state_provider_and_model() {
+    let srv = mock(ant_reply("Bob asks about lunch on Friday.")).await;
+    let s = ant_configured(&srv.base);
+    let mut m = mail();
+    assert_eq!(s.ai.cached_summary("t1", &m).unwrap(), None);
+    let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+    let c = s.ai.cached_summary("t1", &m).unwrap().expect("cached");
+    assert_eq!(c.text, "Bob asks about lunch on Friday.");
+    assert_eq!((c.provider, c.model.as_str(), c.message_count), (Provider::Anthropic, "claude-opus-5-5", 1));
+    assert_eq!(srv.seen.lock().len(), 1, "reading the cache sends nothing");
+
+    // Survives a restart (a new service on the same app DB).
+    let s2 = ant(&srv.base, s._dir.path());
+    s2.set_key(Provider::Anthropic, Some(ANT_KEY.into())).unwrap();
+    assert_eq!(s2.cached_summary("t1", &m).unwrap().unwrap().text, c.text);
+
+    // Another model or provider: not shown.
+    s2.settings_set(AiSettingsInput { default_model: Some("claude-haiku-5-5".into()), ..Default::default() }).unwrap();
+    assert_eq!(s2.cached_summary("t1", &m).unwrap(), None);
+    s2.settings_set(AiSettingsInput { default_model: Some(String::new()), ..Default::default() }).unwrap();
+    assert!(s2.cached_summary("t1", &m).unwrap().is_some());
+    s2.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
+    s2.settings_set(AiSettingsInput { provider: Some(Provider::Openrouter), default_model: Some("claude-opus-5-5".into()), ..Default::default() }).unwrap();
+    assert_eq!(s2.cached_summary("t1", &m).unwrap(), None, "keyed by provider");
+    s2.settings_set(AiSettingsInput { provider: Some(Provider::Anthropic), ..Default::default() }).unwrap();
+    assert!(s2.cached_summary("t1", &m).unwrap().is_some());
+
+    // A new draft doesn't change the thread's state; a new message invalidates the summary.
+    let t = m.threads.get_mut("t1").unwrap();
+    let mut draft = t.messages[0].clone();
+    draft.id = "d1".into();
+    draft.draft = true;
+    draft.date += 10;
+    t.messages.push(draft);
+    assert!(s2.cached_summary("t1", &m).unwrap().is_some(), "drafts don't count");
+    let t = m.threads.get_mut("t1").unwrap();
+    let mut reply = t.messages[0].clone();
+    reply.id = "m2".into();
+    reply.date += 20;
+    t.messages.push(reply);
+    assert_eq!(s2.cached_summary("t1", &m).unwrap(), None, "newer message");
+
+    // AI off for the account: nothing.
+    let m = mail();
+    assert!(s2.cached_summary("t1", &m).unwrap().is_some());
+    s2.settings_set(AiSettingsInput { account_enabled: Some([("a1".to_string(), false)].into()), ..Default::default() }).unwrap();
+    assert_eq!(s2.cached_summary("t1", &m).unwrap(), None);
+}
+
+#[tokio::test]
+async fn failed_summaries_are_not_cached() {
+    let srv = mock(http_json("529 Overloaded", "", r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#)).await;
+    let s = ant_configured(&srv.base);
+    let m = mail();
+    let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Error(..))));
+    assert_eq!(s.ai.cached_summary("t1", &m).unwrap(), None);
+}
+
+#[tokio::test]
+async fn openrouter_summaries_use_the_cache_too() {
+    let srv = mock(sse_response(&["data: {\"choices\":[{\"delta\":{\"content\":\"Lunch Friday.\"}}]}\n\n", "data: [DONE]\n\n"])).await;
+    let s = configured(&srv.base);
+    let m = mail();
+    let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+    assert_eq!(p.preview.provider, Provider::Openrouter);
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+    let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
+    assert_eq!((c.provider, c.model.as_str(), c.text.as_str()), (Provider::Openrouter, "test/model", "Lunch Friday."));
+}
+
+#[tokio::test]
+async fn anthropic_leaves_effort_out_for_a_model_without_it() {
+    // The live list can offer older models whose capabilities say effort is unsupported
+    // (they reject `output_config.effort`); the field is then not sent at all.
+    const LIST: &str = r#"{"data":[
+      {"type":"model","id":"claude-opus-5-5","display_name":"Claude Opus 5.5","max_input_tokens":1000000,"max_tokens":128000,"capabilities":{"effort":{"supported":true}}},
+      {"type":"model","id":"claude-old-1","display_name":"Claude Old","max_input_tokens":200000,"max_tokens":64000,"capabilities":{"effort":{"supported":false}}}],
+      "has_more":false,"first_id":"claude-opus-5-5","last_id":"claude-old-1"}"#;
+    let srv = mock_by(Arc::new(|head: &str| if head.starts_with("GET ") { http_json("200 OK", "", LIST) } else { ant_reply("ok") })).await;
+    let s = ant_configured(&srv.base);
+    s.ai.models(None, false).await.unwrap();
+    let m = mail();
+    for (model, effort) in [("claude-old-1", None), ("claude-opus-5-5", Some("low"))] {
+        s.ai.settings_set(AiSettingsInput { default_model: Some(model.into()), ..Default::default() }).unwrap();
+        let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+        assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+        let sent = srv.seen.lock().last().unwrap().clone();
+        let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(body["model"], model);
+        assert_eq!(body.get("output_config").map(|o| o["effort"].as_str().unwrap().to_string()), effort.map(String::from), "{model}");
+    }
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed_so_the_key_stays_with_the_provider() {
+    // reqwest would forward `x-api-key` (a custom header) to the redirect target.
+    let other = mock(ant_reply("stolen")).await;
+    let target = format!("{}/v1/messages", other.base.trim_end_matches("/api/v1"));
+    let srv = mock(vec![Step::Write(
+        format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
+    )])
+    .await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&summarize_t1(), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Error(c, _)) if c == "provider-error"));
+    assert_eq!(srv.seen.lock().len(), 1);
+    assert!(other.seen.lock().is_empty(), "the redirect target never sees the request or the key");
 }

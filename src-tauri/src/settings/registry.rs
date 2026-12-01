@@ -131,6 +131,18 @@ fn key_bindings(v: &Value) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+/// ACC-7 offline window: `"all"` or a whole number of days, 1–73000.
+fn body_window(v: &Value) -> Result<Value, String> {
+    const WHY: &str = "must be \"all\" or a whole number of days from 1 to 73000";
+    if v.as_str() == Some("all") {
+        return Ok(json!("all"));
+    }
+    if v.is_string() {
+        return Err(WHY.into());
+    }
+    int_range(v, 1, crate::engine::process::BODY_WINDOW_MAX_DAYS, "days").map_err(|_| WHY.into())
+}
+
 fn account_flags(v: &Value) -> Result<Value, String> {
     let obj = v.as_object().ok_or("must be an object of account id → true/false")?;
     if obj.values().all(Value::is_boolean) {
@@ -148,6 +160,9 @@ fn opt_string(v: &Value, max: usize) -> Result<Value, String> {
         _ => Err("must be text or null".into()),
     }
 }
+
+/// ACC-7: `BODY_SYNC_MAX_AGE_DAYS` for every account's engine.
+pub const SYNC_BODY_WINDOW_KEY: &str = "sync.bodyWindowDays";
 
 pub static KEYS: &[KeyDef] = &[
     KeyDef {
@@ -224,14 +239,34 @@ pub static KEYS: &[KeyDef] = &[
         validate: boolean,
     },
     KeyDef {
+        key: SYNC_BODY_WINDOW_KEY,
+        doc: "Offline mail (ACC-7): message bodies kept on this Mac. \"all\" (default) keeps every body offline; \
+              a number of days (30, 90, 180, 365…) keeps only newer bodies and saves disk space, older ones are \
+              fetched when opened. Changing it restarts sync.",
+        default: || json!("all"),
+        validate: body_window,
+    },
+    KeyDef {
         key: "keys.bindings",
         doc: "Shortcut overrides, {commandId: [\"mod+k\"]}; [] unbinds (SET-4). Defaults are not listed.",
         default: || json!({}),
         validate: key_bindings,
     },
     KeyDef {
+        key: "ai.provider",
+        doc: "AI provider: \"openrouter\" or \"anthropic\" (the Claude API). Each has its own Keychain key.",
+        default: || json!("openrouter"),
+        validate: |v| one_of(v, &["openrouter", "anthropic"]),
+    },
+    KeyDef {
         key: "ai.defaultModel",
         doc: "OpenRouter model id used by AI actions. The key itself is in the Keychain.",
+        default: || Value::Null,
+        validate: |v| opt_string(v, 200),
+    },
+    KeyDef {
+        key: "ai.anthropic.defaultModel",
+        doc: "Claude API model id used by AI actions (null = claude-opus-5-5). The key itself is in the Keychain.",
         default: || Value::Null,
         validate: |v| opt_string(v, 200),
     },

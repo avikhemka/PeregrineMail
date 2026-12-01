@@ -10,6 +10,9 @@
 pub mod commands;
 pub mod engine_json;
 pub mod launch;
+pub mod purge;
+#[cfg(test)]
+mod remove_tests;
 
 use std::fs;
 use std::io::Write;
@@ -76,6 +79,11 @@ struct AccountsFile {
 pub struct AccountStore {
     path: PathBuf,
     records: Mutex<Vec<AccountRecord>>,
+    /// Keychain service of the token items (`paths::KEYCHAIN_SERVICE`; a throwaway one in tests).
+    service: String,
+    /// Accounts whose local data is being deleted (ACC-6): hidden from `active()` so compose
+    /// and workflow stop using them before the record itself goes.
+    purging: Mutex<std::collections::HashSet<String>>,
 }
 
 impl AccountStore {
@@ -96,11 +104,34 @@ impl AccountStore {
         Ok(Self {
             path,
             records: Mutex::new(records),
+            service: crate::paths::KEYCHAIN_SERVICE.to_string(),
+            purging: Mutex::new(Default::default()),
         })
+    }
+
+    /// Tests: keep token items under a throwaway Keychain service.
+    #[cfg(test)]
+    pub fn with_keychain_service(mut self, service: &str) -> Self {
+        self.service = service.to_string();
+        self
     }
 
     pub fn list(&self) -> Vec<AccountRecord> {
         self.records.lock().clone()
+    }
+
+    /// `list()` without the accounts being removed (what compose and workflow act on).
+    pub fn active(&self) -> Vec<AccountRecord> {
+        let purging = self.purging.lock();
+        self.list().into_iter().filter(|r| !purging.contains(&r.id)).collect()
+    }
+
+    pub fn begin_purge(&self, id: &str) {
+        self.purging.lock().insert(id.to_string());
+    }
+
+    pub fn end_purge(&self, id: &str) {
+        self.purging.lock().remove(id);
     }
 
     pub fn get(&self, id: &str) -> Option<AccountRecord> {
@@ -112,7 +143,7 @@ impl AccountStore {
     /// details and keeps its colour.
     pub fn add(&self, acct: NewAccount) -> Result<AccountRecord> {
         let rec = self.prepare_record(acct.clone())?;
-        keychain::set(&keychain::refresh_token_key(&rec.id), &acct.refresh_token)?;
+        keychain::set_in(&self.service, &keychain::refresh_token_key(&rec.id), &acct.refresh_token)?;
         self.upsert(rec.clone())?;
         Ok(rec)
     }
@@ -177,18 +208,20 @@ impl AccountStore {
     /// Removes the record and the account's Keychain items. Stopping the engine and running
     /// `--mode reset` is the caller's job (`commands::account_remove`).
     pub fn remove(&self, id: &str) -> Result<()> {
-        keychain::delete(&keychain::refresh_token_key(id))?;
+        keychain::delete_in(&self.service, &keychain::refresh_token_key(id))?;
         let mut records = self.records.lock();
         let next: Vec<_> = records.iter().filter(|r| r.id != id).cloned().collect();
         if next.len() != records.len() {
             write_atomic(&self.path, &next)?;
             *records = next;
         }
+        drop(records);
+        self.end_purge(id);
         Ok(())
     }
 
     pub fn refresh_token(&self, id: &str) -> Result<Option<String>> {
-        keychain::get(&keychain::refresh_token_key(id))
+        keychain::get_in(&self.service, &keychain::refresh_token_key(id))
     }
 
     /// `ProcessAccountSecretsUpdated`: store the rotated refresh token. Never logs the value.
@@ -196,7 +229,7 @@ impl AccountStore {
         if token.is_empty() {
             return Ok(());
         }
-        keychain::set(&keychain::refresh_token_key(id), token)
+        keychain::set_in(&self.service, &keychain::refresh_token_key(id), token)
     }
 }
 

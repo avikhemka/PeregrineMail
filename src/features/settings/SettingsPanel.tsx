@@ -11,8 +11,10 @@ import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import { AiSettings } from "../ai/AiSettings";
 import { useSplits } from "../splits/useSplits";
+import { cancelReauth, reauthDeps, startReauth, useReauthAny } from "../accounts/reauth";
 import { errorText, settingsApi } from "./api";
 import { Identities } from "./Identities";
+import { OfflineWindow } from "./OfflineWindow";
 import { Shortcuts } from "./Shortcuts";
 import { normalizeAddress, type ImagePolicy, type Snippet, type Theme } from "./schema";
 import { dismissWarnings, useSettings } from "./store";
@@ -22,7 +24,7 @@ import "./settings.css";
 export type SectionId = "accounts" | "identities" | "sending" | "reading" | "notifications" | "appearance" | "shortcuts" | "splits" | "ai" | "general";
 
 const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
-  { id: "accounts", title: "Accounts", lede: "The mailboxes Peregrine syncs. Tokens live in your Keychain." },
+  { id: "accounts", title: "Accounts", lede: "The mailboxes Peregrine syncs, and how much stays offline. Tokens live in your Keychain." },
   { id: "identities", title: "Identities", lede: "Who you send as: names, signatures, aliases, and which address new mail starts from." },
   { id: "sending", title: "Sending", lede: "A moment to take a send back, and what happens to sends the Mac slept through." },
   { id: "reading", title: "Reading", lede: "Remote images can tell senders when and where you opened their mail." },
@@ -242,19 +244,13 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<{ id: string; text: string } | null>(null);
 
-  const reauth = async (a: AccountSummary) => {
-    setBusy(a.id);
+  // ACC-5: re-auth of this account (login hint + same-mailbox check in the backend); state is
+  // shared with the sidebar and the title-bar warning.
+  const reauthing = useReauthAny();
+  const deps = reauthDeps(reloadAccounts, (x) => showToast({ text: `Signed in to ${x.email}`, ttl: 2400 }));
+  const reauth = (a: AccountSummary) => {
     setErr(null);
-    try {
-      await api.oauthSignIn(a.provider);
-      await reloadAccounts();
-      showToast({ text: `Signed in to ${a.email}`, ttl: 2400 });
-    } catch (e) {
-      const code = (e as { code?: string })?.code;
-      if (code !== "oauth-cancelled") setErr({ id: a.id, text: errorText(e) });
-    } finally {
-      setBusy(null);
-    }
+    void startReauth(a, deps);
   };
   const remove = async (a: AccountSummary) => {
     setBusy(a.id);
@@ -262,7 +258,7 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
       await api.accountRemove(a.id);
       setConfirm(null);
       await reloadAccounts();
-      showToast({ text: `Removed ${a.email}`, detail: "Its local mail and Keychain items are gone; the server is untouched.", ttl: 3200 });
+      showToast({ text: `Removed ${a.email}`, detail: "Its local mail, drafts, scheduled sends, attachments and Keychain items are gone; the server is untouched.", ttl: 3200 });
     } catch (e) {
       setErr({ id: a.id, text: errorText(e) });
     } finally {
@@ -300,30 +296,40 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                     {state}
                   </span>
                   <span className="set-account-acts">
-                    <button
-                      className={a.state === "needs-auth" ? "set-btn set-btn--go set-btn--tiny" : "set-hover-act"}
-                      disabled={busy === a.id}
-                      onClick={() => void reauth(a)}
-                      title="Opens the provider’s sign-in in your browser and replaces the stored token"
-                    >
-                      {busy === a.id && !confirm ? "Waiting for browser…" : "Sign in again"}
-                    </button>
+                    {reauthing?.accountId === a.id && reauthing.phase === "waiting" ? (
+                      <>
+                        <span className="set-help">Waiting for browser…</span>
+                        <button className="set-btn set-btn--quiet set-btn--tiny" onClick={() => void cancelReauth(deps)} title="Stop waiting for the browser sign-in">
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className={a.state === "needs-auth" ? "set-btn set-btn--go set-btn--tiny" : "set-hover-act"}
+                        disabled={busy === a.id}
+                        onClick={() => reauth(a)}
+                        title={`Opens the provider’s sign-in for ${a.email} in your browser and replaces the stored token`}
+                      >
+                        Sign in again
+                      </button>
+                    )}
                     <button className="set-hover-act set-hover-act--danger" onClick={() => setConfirm(a.id)} title="Remove this account from Peregrine">
                       Remove…
                     </button>
                   </span>
                 </div>
                 {a.state === "needs-auth" && <p className="set-help set-account-note">Sync is paused until you sign in again.</p>}
-                {err?.id === a.id && (
+                {(err?.id === a.id || (reauthing?.accountId === a.id && reauthing.phase === "error")) && (
                   <p className="set-help is-bad" role="alert">
-                    {err.text}
+                    {err?.id === a.id ? err.text : reauthing?.phase === "error" ? reauthing.message : ""}
                   </p>
                 )}
                 {confirm === a.id && (
                   <div className="set-danger" role="alertdialog" aria-label={`Remove ${a.email}`}>
                     <p>
                       <strong>Remove {a.email}?</strong> Peregrine stops syncing it and deletes its local mail cache and Keychain tokens. Your mail on the
-                      server is not touched; scheduled sends from it are dropped.
+                      server is not touched. Its drafts, scheduled sends, snoozes, follow-ups, identities and downloaded attachments in Peregrine
+                      are deleted too.
                     </p>
                     <div className="set-danger-acts">
                       <button className="set-btn set-btn--danger" autoFocus disabled={busy === a.id} onClick={() => void remove(a)}>
@@ -345,6 +351,7 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
           + Add account
         </button>
       )}
+      <OfflineWindow />
     </>
   );
 }
@@ -578,7 +585,7 @@ function Notifications() {
   return (
     <>
       <Group title="New mail" id="set-notif" aside={<SaveNote state={on.state} />}>
-        <Row title="Show notifications" help="A macOS notification for each new conversation in a chosen split. Muted conversations never notify. The Dock badge counts unread mail in the inbox.">
+        <Row title="Show notifications" help="A macOS notification for each new conversation in a chosen split. Muted conversations never notify. The Dock badge counts unread conversations in the chosen splits, and is hidden while notifications are off.">
           <Toggle label="Show notifications" checked={enabled} onChange={(v) => void on.write("notify.enabled", v)} />
         </Row>
       </Group>
@@ -602,7 +609,7 @@ function Notifications() {
                   {p.unread > 0 && <span className="set-check-meta">{p.unread.toLocaleString()} unread</span>}
                 </label>
               ))}
-              {!all && chosen.length === 0 && <p className="set-help">Nothing is chosen, so nothing will notify.</p>}
+              {!all && chosen.length === 0 && <p className="set-help">Nothing is chosen, so nothing will notify and the Dock shows no badge.</p>}
             </>
           )}
         </div>

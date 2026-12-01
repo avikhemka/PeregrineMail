@@ -57,15 +57,62 @@ describe("PageCache", () => {
     expect(be.calls).toEqual([0, 200]);
   });
 
-  it("evicts least-recently-used pages but never the on-screen ones", async () => {
+  it("evicts the pages furthest from the screen, never the on-screen ones", async () => {
     const be = fakeBackend(rows(2000));
     const c = new PageCache(be.fetcher, { pageSize: 100, maxPages: 3 });
     for (const p of [0, 1, 2, 3, 4]) await c.ensure(p * 100, p * 100 + 10);
     expect(c.loadedPages()).toEqual([2, 3, 4]);
-    // touch 2, then load 5: 3 is now the LRU
+    // Jump back to 2 (on screen), then to 5: 2 is now the furthest from the screen.
     await c.ensure(200, 210);
     await c.ensure(500, 510);
-    expect(c.loadedPages()).toEqual([2, 4, 5]);
+    expect(c.loadedPages()).toEqual([3, 4, 5]);
+    // Back up to 0: 4 and 5 are furthest; 0 stays.
+    await c.ensure(0, 10);
+    expect(c.loadedPages()).toContain(0);
+    expect(c.loadedPages()).not.toContain(5);
+  });
+
+  // PRD §7.3.3: a long scroll through a 10k-row view never holds more than a few hundred rows,
+  // and the rows on screen are always all loaded.
+  it("holds at most maxPages × pageSize rows across a long scroll", async () => {
+    const be = fakeBackend(rows(10_000));
+    const c = new PageCache(be.fetcher, { pageSize: 100, maxPages: 4, lookahead: 50 });
+    let maxHeld = 0;
+    for (let top = 0; top < 10_000; top += 37) {
+      const start = Math.max(0, top - 8);
+      const end = Math.min(10_000, top + 30 + 8); // viewport of 30 rows, overscan 8
+      await c.ensure(start, end);
+      maxHeld = Math.max(maxHeld, c.heldRows());
+      for (let i = start; i < end; i++) expect(c.get(i)).toBe(`t${i}`);
+      // The lookahead has the next rows ready before the window reaches them.
+      for (let i = end; i < Math.min(10_000, end + 50); i++) expect(c.isLoaded(i)).toBe(true);
+    }
+    expect(maxHeld).toBeLessThanOrEqual(400);
+    // And back up again (k held down).
+    for (let top = 9_970; top >= 0; top -= 41) {
+      await c.ensure(Math.max(0, top - 8), top + 38);
+      maxHeld = Math.max(maxHeld, c.heldRows());
+      expect(c.get(top)).toBe(`t${top}`);
+    }
+    expect(maxHeld).toBeLessThanOrEqual(400);
+  });
+
+  it("replace keeps one page of a longer first answer", () => {
+    const c = new PageCache<string>(async () => ({ total: 0, rows: [] }), { pageSize: 100 });
+    c.replace(async () => ({ total: 300, rows: [] }), { total: 300, rows: rows(200) });
+    expect(c.heldRows()).toBe(100);
+    expect(c.get(99)).toBe("t99");
+    expect(c.isLoaded(100)).toBe(false);
+  });
+
+  it("fetchRows reads a range through the fetcher without caching it", async () => {
+    const be = fakeBackend(rows(2500));
+    const c = new PageCache(be.fetcher, { pageSize: 100, maxPages: 2 });
+    const all = await c.fetchRows(0, Infinity, 1000);
+    expect(all.length).toBe(2500);
+    expect(all[2499]).toBe("t2499");
+    expect(be.calls).toEqual([0, 1000, 2000]);
+    expect(c.heldRows()).toBe(0);
   });
 
   it("refresh requeries loaded pages and applies them atomically", async () => {

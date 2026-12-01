@@ -14,7 +14,7 @@ import { useCommand } from "../../app/keyboard";
 import { peekSplits, refreshSplits } from "../splits/useSplits";
 import { loadRecentSearches, recentSearches } from "../search/recent";
 import { recordUse, type Ranked, type UsageMap } from "./fuzzy";
-import { commandItems, contactItems, looksLikeQuery, mailboxItems, recentItems, splitItems, type PaletteAction, type PaletteItem } from "./items";
+import { commandItems, contactItems, looksLikeQuery, mailboxItems, reauthItems, recentItems, splitItems, type PaletteAction, type PaletteItem } from "./items";
 import { emptyQueryRows, queryRows, type Row } from "./rows";
 import "./palette.css";
 
@@ -41,6 +41,8 @@ export interface PaletteActions {
   navigate: (view: View) => void;
   composeTo: (to: Participant) => void;
   search: (query: string) => void;
+  /** ACC-5: start the browser sign-in for an account that needs it. */
+  reauth?: (accountId: string) => void;
 }
 
 interface Props {
@@ -92,10 +94,16 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
     };
   }, [q]);
 
+  const canReauth = !!actions.reauth;
   const base = useMemo(() => {
     const colorOf = (a: AccountSummary) => accountColor(a.color);
-    return [...commandItems(keymap.commands()), ...splitItems(splits), ...mailboxItems(mailboxes, accounts, colorOf)];
-  }, [mailboxes, accounts, splits]);
+    return [
+      ...(canReauth ? reauthItems(accounts, colorOf) : []),
+      ...commandItems(keymap.commands()),
+      ...splitItems(splits),
+      ...mailboxItems(mailboxes, accounts, colorOf),
+    ];
+  }, [mailboxes, accounts, splits, canReauth]);
   const recentList = useMemo(() => recentItems(recent), [recent]);
 
   const rows = useMemo<Row[]>(() => {
@@ -121,6 +129,7 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
       if (a.kind === "command") keymap.run(a.id);
       else if (a.kind === "view") actions.navigate(a.view);
       else if (a.kind === "compose") actions.composeTo(a.to);
+      else if (a.kind === "reauth") actions.reauth?.(a.accountId);
       else actions.search(a.query);
     });
   };

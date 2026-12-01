@@ -81,6 +81,10 @@ pub const EVENT_TASK_UPDATE: &str = "task:update";
 /// How long `restart_account` waits for a remote SendDraftTask / other remote tasks.
 const RESTART_HOLD_SEND: Duration = Duration::from_secs(10 * 60);
 const RESTART_HOLD_OTHER: Duration = Duration::from_secs(30);
+/// Account removal (ACC-6) waits this long for a send in flight (a kill mid-send leaves it
+/// unknown whether the mail went out), and this long for other remote tasks.
+const REMOVAL_HOLD_SEND: Duration = Duration::from_secs(60);
+const REMOVAL_HOLD_OTHER: Duration = Duration::from_secs(5);
 
 const BODY_RESEND_EVERY: Duration = Duration::from_secs(15);
 const TERM_GRACE: Duration = Duration::from_secs(5);
@@ -179,6 +183,9 @@ struct MigrateState {
 pub struct Supervisor {
     source: Arc<dyn AccountSource>,
     cfg: EngineConfig,
+    /// ACC-7: `BODY_SYNC_MAX_AGE_DAYS` for sync processes spawned from now on
+    /// (`set_body_window`); overrides `cfg.body_window`.
+    body_window: RwLock<String>,
     db_path: PathBuf,
     migrate: tokio::sync::Mutex<MigrateState>,
     migrate_attempts: AtomicU64,
@@ -187,6 +194,9 @@ pub struct Supervisor {
     shutting_down: AtomicBool,
     /// Per-account credentials generation, bumped by `credentials_replaced` (re-sign-in).
     cred_gen: Mutex<HashMap<String, u64>>,
+    /// Accounts being removed (ACC-6): `start_account` refuses them, so a pending restart
+    /// cannot spawn a sync process while `--mode reset` runs. Cleared by `forget`.
+    removing: Mutex<HashSet<String>>,
     runs: Mutex<HashMap<String, Arc<AccountRun>>>,
     states: Arc<StateStore>,
     /// Receives `ProcessSearchResult`s (SRC-4, `search::remote`). When an engine exits, it also
@@ -214,6 +224,7 @@ impl Supervisor {
     ) -> Self {
         Self {
             source,
+            body_window: RwLock::new(cfg.body_window.clone()),
             cfg,
             db_path,
             migrate: tokio::sync::Mutex::new(MigrateState::default()),
@@ -221,6 +232,7 @@ impl Supervisor {
             oneshots: OneShotPids::default(),
             shutting_down: AtomicBool::new(false),
             cred_gen: Mutex::new(HashMap::new()),
+            removing: Mutex::new(HashSet::new()),
             runs: Mutex::new(HashMap::new()),
             search_listener: RwLock::new(None),
             states: Arc::new(StateStore {
@@ -252,6 +264,10 @@ impl Supervisor {
     /// once-per-launch migration first.
     pub fn start_account(self: &Arc<Self>, account_id: &str) {
         if crate::paths::engines_disabled() || self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.removing.lock().contains(account_id) {
+            log::info!("engine {account_id}: not starting (the account is being removed)");
             return;
         }
         let run = {
@@ -308,13 +324,59 @@ impl Supervisor {
         .await;
     }
 
+    /// ACC-6: stop the account's engine for its removal, first letting a send that is already
+    /// on the wire finish (bounded: `REMOVAL_HOLD_SEND` / `REMOVAL_HOLD_OTHER`).
+    pub async fn stop_account_for_removal(&self, account_id: &str) {
+        self.hold_for_remote_tasks(account_id, REMOVAL_HOLD_SEND, REMOVAL_HOLD_OTHER)
+            .await;
+        self.stop_account_wait(account_id).await;
+    }
+
     /// Stop (if running) and start again, e.g. after a re-sign-in replaced the refresh token
     /// or the OAuth client settings changed.
     pub async fn restart_account(self: &Arc<Self>, account_id: &str) {
         self.hold_for_remote_tasks(account_id, RESTART_HOLD_SEND, RESTART_HOLD_OTHER)
             .await;
         self.stop_account_wait(account_id).await;
+        // The hold can last minutes: the account may have been removed meanwhile.
+        if !self.source.account_ids().iter().any(|i| i == account_id) {
+            log::info!("engine {account_id}: not restarting (the account is gone)");
+            return;
+        }
         self.start_account(account_id);
+    }
+
+    /// ACC-7: the offline body window (`BODY_SYNC_MAX_AGE_DAYS`) for sync processes started
+    /// from now on. Returns whether it changed. Running processes keep theirs until restarted
+    /// (the engine reads it once, at launch): see `apply_body_window`.
+    pub fn set_body_window(&self, value: &str) -> bool {
+        let mut cur = self.body_window.write();
+        if *cur == value {
+            return false;
+        }
+        *cur = value.to_string();
+        true
+    }
+
+    pub fn body_window(&self) -> String {
+        self.body_window.read().clone()
+    }
+
+    /// `sync.bodyWindowDays` changed: store the new window and restart every running account
+    /// so it takes effect (each restart holds for remote tasks, like a re-sign-in). Returns
+    /// the accounts restarted.
+    pub fn apply_body_window(self: &Arc<Self>, value: &str) -> Vec<String> {
+        if !self.set_body_window(value) {
+            return vec![];
+        }
+        let ids: Vec<String> = self.runs.lock().keys().cloned().collect();
+        log::info!("engine: body window now {value}; restarting {} account(s)", ids.len());
+        for id in &ids {
+            let me = self.clone();
+            let id = id.clone();
+            tauri::async_runtime::spawn(async move { me.restart_account(&id).await });
+        }
+        ids
     }
 
     /// Waits (bounded) until the account's engine has no `remote` tasks, so a restart doesn't
@@ -336,14 +398,14 @@ impl Supervisor {
             let limit = if has_send { send } else { other };
             if started.elapsed() >= limit {
                 log::warn!(
-                    "engine {account_id}: restarting with {n} remote task(s) after waiting {:?}{}",
+                    "engine {account_id}: stopping with {n} remote task(s) after waiting {:?}{}",
                     started.elapsed(),
                     if has_send { " (a send may be reported as interrupted)" } else { "" }
                 );
                 return false;
             }
             if !logged {
-                log::info!("engine {account_id}: holding restart for {n} remote task(s)");
+                log::info!("engine {account_id}: holding the stop for {n} remote task(s)");
                 logged = true;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -392,6 +454,22 @@ impl Supervisor {
     pub fn forget(&self, account_id: &str) {
         self.states.map.lock().remove(account_id);
         self.cred_gen.lock().remove(account_id);
+        self.removing.lock().remove(account_id);
+    }
+
+    /// ACC-6: the account is being removed; `start_account` refuses it until `end_removal`
+    /// (removal failed) or `forget` (removal done).
+    /// Returns false when a removal of that account is already running.
+    pub fn begin_removal(&self, account_id: &str) -> bool {
+        self.removing.lock().insert(account_id.to_string())
+    }
+
+    pub fn is_removing(&self, account_id: &str) -> bool {
+        self.removing.lock().contains(account_id)
+    }
+
+    pub fn end_removal(&self, account_id: &str) {
+        self.removing.lock().remove(account_id);
     }
 
     /// After a successful removal: tell the UI the account's rows are gone (`mail:changed`
@@ -731,7 +809,8 @@ impl Supervisor {
         let id = run.id.clone();
         let scrubber = Arc::new(RwLock::new(Scrubber::new(spec.secrets.iter().cloned())));
 
-        let mut cmd = self.cfg.command("sync", &spec.env);
+        let cfg = EngineConfig { body_window: self.body_window(), ..self.cfg.clone() };
+        let mut cmd = cfg.command("sync", &spec.env);
         // `--info <email>` is ignored by the engine; it only labels the process in `ps`.
         cmd.arg("--info").arg(&spec.email);
         let mut child = cmd

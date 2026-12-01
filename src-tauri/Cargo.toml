@@ -56,3 +56,5 @@ strip = true
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# acl_guard: drives the real capability/ACL through tauri::test::MockRuntime.
+tauri = { version = "2", features = ["tray-icon", "test"] }

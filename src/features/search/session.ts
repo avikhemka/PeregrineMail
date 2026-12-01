@@ -2,7 +2,7 @@
 //
 // The thread list keeps reading the one PageCache it always reads; search only swaps that
 // cache's fetcher:
-//   - each input change is debounced (25 ms) and sent as `search_threads(q, 0, 200)`;
+//   - each input change is debounced (25 ms) and sent as `search_threads(q, 0, SEARCH_PAGE)`;
 //   - latest wins: a response for anything but the newest query is dropped (and the backend
 //     interrupts the stale query, answering `superseded`);
 //   - the newest response is installed with `cache.replace(fetcher, firstPage)`: one atomic
@@ -25,7 +25,8 @@ import type { RemoteStatus, ThreadPage, ThreadRow } from "../../lib/api";
 import type { PageFetcher, PageResult } from "../../lib/pageCache";
 
 export const SEARCH_DEBOUNCE_MS = 25;
-export const SEARCH_PAGE = 200;
+/** One list page (src/features/threads/useThreadPages.ts PAGE_SIZE). */
+export const SEARCH_PAGE = 100;
 /** Ask the server by itself only when the local index found fewer threads than this. */
 export const SERVER_AUTO_BELOW = 20;
 /** ...and the user has paused typing this long (a server round trip per keystroke is waste). */
