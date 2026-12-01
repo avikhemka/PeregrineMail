@@ -1,0 +1,127 @@
+import { describe, expect, it } from "vitest";
+import { chordFromEvent, displayKeys, Keymap, M1_COMMANDS, normalizeChord, normalizeSequence } from "./keys";
+
+function km() {
+  const k = new Keymap();
+  for (const c of M1_COMMANDS) k.define(c);
+  return k;
+}
+
+describe("chords", () => {
+  it("normalises events", () => {
+    expect(chordFromEvent({ key: "j" })).toBe("j");
+    expect(chordFromEvent({ key: "J", shiftKey: true })).toBe("shift+j");
+    expect(chordFromEvent({ key: "k", code: "KeyK", metaKey: true })).toBe("mod+k");
+    expect(chordFromEvent({ key: "˚", code: "KeyK", altKey: true })).toBe("alt+k");
+    expect(chordFromEvent({ key: "Enter" })).toBe("enter");
+    expect(chordFromEvent({ key: "Escape" })).toBe("escape");
+    expect(chordFromEvent({ key: "ArrowDown" })).toBe("down");
+    expect(chordFromEvent({ key: "#", shiftKey: true })).toBe("#");
+    expect(chordFromEvent({ key: " " })).toBe("space");
+    expect(chordFromEvent({ key: "Shift", shiftKey: true })).toBeNull();
+  });
+
+  it("normalises written bindings", () => {
+    expect(normalizeChord("Shift+Cmd+K")).toBe("mod+shift+k");
+    expect(normalizeChord("Enter")).toBe("enter");
+    expect(normalizeSequence(" G   I ")).toBe("g i");
+  });
+
+  it("formats for display", () => {
+    expect(displayKeys("mod+k")).toEqual(["⌘", "K"]);
+    expect(displayKeys("g i")).toEqual(["G", "I"]);
+    expect(displayKeys("escape")).toEqual(["Esc"]);
+  });
+});
+
+describe("Keymap", () => {
+  it("runs the handler bound to a single key", () => {
+    const k = km();
+    let n = 0;
+    k.on("nav.down", () => void n++);
+    expect(k.handle({ key: "j" })).toBe(true);
+    expect(k.handle({ key: "ArrowDown" })).toBe(true);
+    expect(n).toBe(2);
+  });
+
+  it("does not consume keys with no active handler", () => {
+    const k = km();
+    expect(k.handle({ key: "Escape" })).toBe(false);
+    expect(k.handle({ key: "x" })).toBe(false);
+  });
+
+  it("handles sequences within the timeout", () => {
+    const k = km();
+    const hits: string[] = [];
+    k.on("go.inbox", () => void hits.push("inbox"));
+    k.on("go.sent", () => void hits.push("sent"));
+    expect(k.handle({ key: "g" }, 1000)).toBe(true); // prefix consumed
+    expect(k.handle({ key: "i" }, 1500)).toBe(true);
+    expect(k.handle({ key: "g" }, 3000)).toBe(true);
+    expect(k.handle({ key: "t" }, 3100)).toBe(true);
+    expect(hits).toEqual(["inbox", "sent"]);
+  });
+
+  it("drops a stale prefix and treats the next key on its own", () => {
+    const k = km();
+    let down = 0;
+    let inbox = 0;
+    k.on("nav.down", () => void down++);
+    k.on("go.inbox", () => void inbox++);
+    k.handle({ key: "g" }, 0);
+    expect(k.handle({ key: "i" }, 5000)).toBe(false); // too late: plain "i" is unbound
+    k.handle({ key: "g" }, 6000);
+    expect(k.handle({ key: "j" }, 6100)).toBe(true); // not a continuation → "j"
+    expect(inbox).toBe(0);
+    expect(down).toBe(1);
+  });
+
+  it("reports the pending prefix for hint UIs", () => {
+    const k = km();
+    const seen: (string | null)[] = [];
+    k.onPendingChange((s) => seen.push(s));
+    k.handle({ key: "g" }, 0);
+    k.handle({ key: "x" }, 10);
+    expect(seen).toEqual(["g", null]);
+  });
+
+  it("stacks handlers: the newest runs first and may decline", () => {
+    const k = km();
+    const log: string[] = [];
+    k.on("nav.back", () => void log.push("outer"));
+    const off = k.on("nav.back", () => {
+      log.push("inner-declines");
+      return false;
+    });
+    k.handle({ key: "Escape" });
+    off();
+    const off2 = k.on("nav.back", () => void log.push("modal"));
+    k.handle({ key: "Escape" });
+    off2();
+    k.handle({ key: "Escape" });
+    expect(log).toEqual(["inner-declines", "outer", "modal", "outer"]);
+  });
+
+  it("supports remapping and lists commands with their keys", () => {
+    const k = km();
+    k.bind("nav.down", ["n"]);
+    let n = 0;
+    k.on("nav.down", () => void n++);
+    expect(k.handle({ key: "j" })).toBe(false);
+    expect(k.handle({ key: "n" })).toBe(true);
+    expect(n).toBe(1);
+    const cmd = k.commands().find((c) => c.id === "nav.down")!;
+    expect(cmd.keys).toEqual(["n"]);
+    expect(cmd.title).toBe("Next conversation");
+    expect(k.keysFor("palette.open")).toEqual(["mod+k"]);
+  });
+
+  it("run() invokes a command by id (palette path)", () => {
+    const k = km();
+    let ran = false;
+    k.on("go.all", () => void (ran = true));
+    expect(k.run("go.all")).toBe(true);
+    expect(ran).toBe(true);
+    expect(k.run("go.spam")).toBe(false);
+  });
+});

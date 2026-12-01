@@ -1,0 +1,14 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "peregrine-web",
+      "runtimeExecutable": "/Users/avi/Library/pnpm/pnpm",
+      "runtimeArgs": [
+        "dev",
+        "--bypass-lock"
+      ],
+      "port": 1420
+    }
+  ]
+}

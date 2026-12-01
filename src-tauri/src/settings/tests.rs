@@ -1,0 +1,200 @@
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use super::{FILE_NAME, Settings, registry};
+use crate::appdb::{AppDb, NewIdentity};
+
+struct T {
+    _dir: tempfile::TempDir,
+    db: Arc<AppDb>,
+    s: Arc<Settings>,
+}
+
+fn open_with(file: Option<&str>) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(AppDb::open(&dir.path().join("peregrine.db")).unwrap());
+    for (acc, email) in [("acc-g", "me@gmail.test"), ("acc-m", "me@hooli.test")] {
+        db.identity_add(NewIdentity {
+            account_id: acc.into(),
+            email: email.into(),
+            name: "Me".into(),
+            signature_html: String::new(),
+            is_default: true,
+        })
+        .unwrap();
+    }
+    if let Some(f) = file {
+        std::fs::write(dir.path().join(FILE_NAME), f).unwrap();
+    }
+    let s = Settings::start(db.clone(), dir.path());
+    T { _dir: dir, db, s }
+}
+
+fn file_json(t: &T) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(t.s.path()).unwrap()).unwrap()
+}
+
+#[test]
+fn defaults_and_file_written_at_start() {
+    let t = open_with(None);
+    let snap = t.s.snapshot().unwrap();
+    assert_eq!(snap.values["undoSendSeconds"], json!(10));
+    assert_eq!(snap.values["appearance.theme"], json!("system"));
+    let f = file_json(&t);
+    assert_eq!(f["version"], json!(1));
+    assert_eq!(f["settings"]["sendLateThresholdMinutes"], json!(60));
+    assert_eq!(f["identities"].as_array().unwrap().len(), 2);
+    assert!(f["$keys"]["undoSendSeconds"].is_string());
+    // Pretty-printed, readable.
+    assert!(std::fs::read_to_string(t.s.path()).unwrap().contains("\n  \"settings\": {"));
+}
+
+#[test]
+fn set_validates_per_key_and_mirrors_to_file() {
+    let t = open_with(None);
+    assert_eq!(t.s.set("undoSendSeconds", &json!(20)).unwrap(), json!(20));
+    assert_eq!(t.db.setting_get::<u32>("undoSendSeconds").unwrap(), Some(20));
+    assert_eq!(file_json(&t)["settings"]["undoSendSeconds"], json!(20));
+
+    for (k, v) in [
+        ("undoSendSeconds", json!(31)),
+        ("undoSendSeconds", json!(-1)),
+        ("undoSendSeconds", json!("10")),
+        ("sendLateThresholdMinutes", json!(0)),
+        ("appearance.theme", json!("sepia")),
+        ("internalDomains", json!(["not a domain"])),
+        ("reading.imageAllowSenders", json!(["shop.test"])),
+        ("reading.remoteImages", json!("always")),
+        ("keys.bindings", json!({"nav.down": "j"})),
+        ("keys.bindings", json!({"bad id!": ["j"]})),
+        ("no.such.key", json!(1)),
+    ] {
+        let e = t.s.set(k, &v).unwrap_err();
+        assert_eq!(e.code(), "invalid", "{k} {v}");
+    }
+    assert_eq!(t.db.setting_get::<u32>("undoSendSeconds").unwrap(), Some(20));
+
+    // Normalisation.
+    assert_eq!(t.s.set("internalDomains", &json!(["@Hooli.Test", "hooli.test", "corp.hooli.test."])).unwrap(), json!(["hooli.test", "corp.hooli.test"]));
+    assert_eq!(t.s.set("reading.imageAllowSenders", &json!(["News@Shop.Test", "news@shop.test"])).unwrap(), json!(["news@shop.test"]));
+    assert_eq!(t.s.set("keys.bindings", &json!({"nav.down": ["Shift+J"]})).unwrap(), json!({"nav.down": ["shift+j"]}));
+}
+
+#[test]
+fn null_deletes_and_default_identity_is_checked() {
+    let t = open_with(None);
+    assert_eq!(t.s.set("compose.defaultIdentityId", &json!("nope")).unwrap_err().code(), "not-found");
+    let id = t.db.identity_list(Some("acc-m")).unwrap()[0].id.clone();
+    t.s.identity_set_default(&id).unwrap();
+    assert_eq!(t.db.setting_get::<String>("compose.defaultIdentityId").unwrap(), Some(id));
+    t.s.set("compose.defaultIdentityId", &Value::Null).unwrap();
+    assert_eq!(t.db.setting_get::<String>("compose.defaultIdentityId").unwrap(), None);
+}
+
+#[test]
+fn other_writers_are_mirrored_through_the_hook() {
+    let t = open_with(None);
+    // e.g. ai_settings_set writes the appdb key directly.
+    t.db.setting_set("ai.defaultModel", "anthropic/claude").unwrap();
+    assert_eq!(file_json(&t)["settings"]["ai.defaultModel"], json!("anthropic/claude"));
+    // Internal state never reaches the file.
+    t.db.setting_set("workflow.returned", &json!([1, 2])).unwrap();
+    assert!(!std::fs::read_to_string(t.s.path()).unwrap().contains("workflow.returned"));
+}
+
+#[test]
+fn round_trip_through_the_file() {
+    let a = open_with(None);
+    a.s.set("undoSendSeconds", &json!(5)).unwrap();
+    a.s.set("appearance.theme", &json!("dark")).unwrap();
+    a.s.set("keys.bindings", &json!({"triage.archive": ["y"]})).unwrap();
+    let m = a.db.identity_list(Some("acc-m")).unwrap()[0].clone();
+    a.s.identity_save(Some(&m.id), "acc-m", "", "Me at Hooli", "<p>Me<script>x()</script></p>").unwrap();
+    a.s.identity_save(None, "acc-g", "Alias@Gmail.test", "Alias", "").unwrap();
+    a.s.from_rule_set("hooli.test", &m.id).unwrap();
+    let text = std::fs::read_to_string(a.s.path()).unwrap();
+    assert!(!text.contains("script"));
+
+    // A fresh install restores it from the file.
+    let b = open_with(Some(&text));
+    assert!(b.s.snapshot().unwrap().warnings.is_empty(), "{:?}", b.s.snapshot().unwrap().warnings);
+    assert_eq!(b.db.setting_get::<u32>("undoSendSeconds").unwrap(), Some(5));
+    assert_eq!(b.db.setting_get::<String>("appearance.theme").unwrap().as_deref(), Some("dark"));
+    assert_eq!(b.db.setting_get::<Value>("keys.bindings").unwrap(), Some(json!({"triage.archive": ["y"]})));
+    let bm = b.db.identity_list(Some("acc-m")).unwrap();
+    assert_eq!(bm[0].name, "Me at Hooli");
+    assert_eq!(bm[0].signature_html, "<p>Me</p>");
+    assert!(b.db.identity_list(Some("acc-g")).unwrap().iter().any(|i| i.email == "alias@gmail.test"));
+    let rules = b.s.from_rules().unwrap();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].domain, "hooli.test");
+    assert_eq!(rules[0].identity_id, bm[0].id);
+    // Re-rendering gives the same file (stable output).
+    assert_eq!(b.s.render_file().unwrap(), text);
+}
+
+#[test]
+fn import_ignores_invalid_values_with_warnings() {
+    let file = json!({
+        "version": 1,
+        "settings": {
+            "undoSendSeconds": 99,
+            "sendLateThresholdMinutes": 15,
+            "appearance.theme": "neon",
+            "made.up": true,
+            "internalDomains": ["Hooli.test"]
+        },
+        "identities": [{"accountId": "acc-x", "email": "x@x.test", "name": "X"}],
+        "fromRules": [
+            {"domain": "hooli.test", "identity": "me@hooli.test"},
+            {"domain": "bad domain", "identity": "me@hooli.test"},
+            {"domain": "other.test", "identity": "ghost@nowhere.test"}
+        ]
+    });
+    let t = open_with(Some(&file.to_string()));
+    let w = t.s.snapshot().unwrap().warnings;
+    assert_eq!(w.len(), 6, "{w:#?}");
+    assert!(w.iter().any(|x| x.starts_with("undoSendSeconds must be between 0 and 30")));
+    assert!(w.iter().any(|x| x.contains("made.up")));
+    assert!(w.iter().any(|x| x.contains("acc-x")));
+    // Valid entries applied, invalid ones left at their current value.
+    assert_eq!(t.db.setting_get::<u32>("undoSendSeconds").unwrap(), None);
+    assert_eq!(t.db.setting_get::<i64>("sendLateThresholdMinutes").unwrap(), Some(15));
+    assert_eq!(t.db.setting_get::<Vec<String>>("internalDomains").unwrap(), Some(vec!["hooli.test".into()]));
+    assert_eq!(t.s.from_rules().unwrap().iter().map(|r| r.domain.as_str()).collect::<Vec<_>>(), vec!["hooli.test"]);
+    // The file is rewritten with what was applied.
+    let f = file_json(&t);
+    assert_eq!(f["settings"]["undoSendSeconds"], json!(10));
+    assert!(f["settings"].get("made.up").is_none());
+}
+
+#[test]
+fn broken_file_imports_nothing_and_is_rewritten() {
+    let t = open_with(Some("{ not json"));
+    let w = t.s.snapshot().unwrap().warnings;
+    assert_eq!(w.len(), 1);
+    assert!(w[0].contains("not valid JSON"));
+    assert_eq!(file_json(&t)["version"], json!(1));
+}
+
+#[test]
+fn alias_rules() {
+    let t = open_with(None);
+    assert_eq!(t.s.identity_save(None, "acc-g", "not-an-address", "x", "").unwrap_err().code(), "invalid");
+    assert_eq!(t.s.identity_save(None, "acc-g", "ME@gmail.test", "x", "").unwrap_err().code(), "invalid");
+    assert_eq!(t.s.identity_save(None, "acc-none", "a@b.test", "x", "").unwrap_err().code(), "not-found");
+    let alias = t.s.identity_save(None, "acc-g", "a@b.test", "A", "").unwrap();
+    let own = t.db.identity_list(Some("acc-g")).unwrap().into_iter().find(|i| i.email == "me@gmail.test").unwrap();
+    assert_eq!(t.s.identity_delete(&own.id, &["me@gmail.test".into()]).unwrap_err().code(), "invalid");
+    t.s.identity_set_default(&alias.id).unwrap();
+    t.s.identity_delete(&alias.id, &["me@gmail.test".into()]).unwrap();
+    assert_eq!(t.db.setting_get::<String>("compose.defaultIdentityId").unwrap(), None);
+}
+
+#[test]
+fn every_default_validates() {
+    for k in registry::KEYS {
+        assert_eq!((k.validate)(&(k.default)()).unwrap(), (k.default)(), "{}", k.key);
+    }
+}

@@ -1,0 +1,136 @@
+//! Quoted text for replies and forwards (Mailspring `DraftFactory.createDraftForReply/Forward`).
+//!
+//! The quoted original is cleaned with a compose-specific ammonia policy, not the thread
+//! view's `db::sanitize`: that one blanks remote images and adds read-view classes, which
+//! would go out to recipients. Here scripts, forms, frames, `<style>` sheets, event handlers
+//! and `javascript:` URLs go; inline `style` attributes and remote images stay (the recipient's
+//! client decides about loading them). `cid:` images are dropped as Mailspring does (the parts
+//! are not carried on a reply).
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+use crate::db::sanitize::escape_html;
+use crate::types::Participant;
+
+use super::load::SourceMessage;
+use super::reply::contact_string;
+
+/// Marker the signature code (`identity::apply_signature`) inserts before.
+pub const QUOTE_ATTR: &str = "data-peregrine-quote";
+
+static CID_IMG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<img\b[^>]*\bsrc\s*=\s*["']?\s*cid:[^>]*>"#).unwrap());
+
+thread_local! {
+    static POLICY: ammonia::Builder<'static> = {
+        let mut b = ammonia::Builder::default();
+        b.add_generic_attributes(["style", "align", "valign", "width", "height", "bgcolor", "dir"])
+            .add_tag_attributes("img", ["src", "alt", "width", "height"])
+            .add_tag_attributes("font", ["color", "face", "size"])
+            .add_tags(["font", "center"])
+            .link_rel(Some("noopener noreferrer"));
+        b
+    };
+}
+
+pub fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    escape_html(s, &mut out);
+    out
+}
+
+/// Clean an original body (HTML, or text when `plaintext`) for quoting.
+pub fn clean_for_quote(body: &str, plaintext: bool) -> String {
+    if plaintext {
+        return body.lines().map(escape).collect::<Vec<_>>().join("<br>");
+    }
+    let without_cid = CID_IMG.replace_all(body, "");
+    POLICY.with(|p| p.clean(&without_cid).to_string())
+}
+
+/// The quoted body for `m`: its body when downloaded, else its snippet.
+fn original_html(m: &SourceMessage) -> String {
+    match &m.body {
+        Some(b) => clean_for_quote(b, m.plaintext),
+        None => escape(&m.snippet),
+    }
+}
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// "Mar 4 2026, at 3:07 pm" in the process's local time zone (Mailspring `formattedDate`).
+pub fn format_date(ts: i64) -> String {
+    // SAFETY: localtime_r writes into our zeroed `tm`; a null return is handled.
+    let tm = unsafe {
+        let t: libc::time_t = ts as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return String::new();
+        }
+        tm
+    };
+    let h12 = match tm.tm_hour % 12 {
+        0 => 12,
+        h => h,
+    };
+    format!(
+        "{} {} {}, at {}:{:02} {}",
+        MONTHS[(tm.tm_mon.clamp(0, 11)) as usize],
+        tm.tm_mday,
+        tm.tm_year + 1900,
+        h12,
+        tm.tm_min,
+        if tm.tm_hour < 12 { "am" } else { "pm" }
+    )
+}
+
+pub fn attribution_line(m: &SourceMessage) -> String {
+    let who = m
+        .from
+        .first()
+        .map(contact_string)
+        .unwrap_or_else(|| "Unknown".into());
+    format!("On {}, {who} wrote:", format_date(m.date))
+}
+
+/// An empty first line for the user's text, then the attribution and the quoted original.
+pub fn reply_body(m: &SourceMessage) -> String {
+    format!(
+        "<div><br></div><div {QUOTE_ATTR}=\"reply\"><div class=\"gmail_quote_attribution\">{}</div>\
+         <blockquote class=\"gmail_quote\" style=\"margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex;\">{}</blockquote></div>",
+        escape(&attribution_line(m)),
+        original_html(m)
+    )
+}
+
+fn list(ps: &[Participant]) -> String {
+    escape(&ps.iter().map(contact_string).collect::<Vec<_>>().join(", "))
+}
+
+/// Forwarded-message header block (From, Subject, Date, To, Cc) and the original.
+pub fn forward_body(m: &SourceMessage) -> String {
+    let mut fields = Vec::new();
+    if !m.from.is_empty() {
+        fields.push(format!("From: {}", list(&m.from)));
+    }
+    fields.push(format!("Subject: {}", escape(&m.subject)));
+    fields.push(format!("Date: {}", escape(&format_date(m.date))));
+    if !m.to.is_empty() {
+        fields.push(format!("To: {}", list(&m.to)));
+    }
+    if !m.cc.is_empty() {
+        fields.push(format!("Cc: {}", list(&m.cc)));
+    }
+    format!(
+        "<div><br></div><div class=\"gmail_quote\" {QUOTE_ATTR}=\"forward\">---------- Forwarded message ---------<br>{}<br><br>{}</div>",
+        fields.join("<br>"),
+        original_html(m)
+    )
+}
+
+/// Body of a new message: an empty line (the signature is added after).
+pub fn new_body() -> String {
+    "<div><br></div>".into()
+}

@@ -1,0 +1,345 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Tue, 1 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Make the body sync window configurable with
+ BODY_SYNC_MAX_AGE_DAYS, with a bounded backlog walk
+
+Upstream hard-codes a 90-day window (SyncWorker::maxAgeForBodySync, 'TODO pref!'):
+bodies of older messages are only fetched on demand and are purged again by
+cleanMessageCache. Peregrine wants an 'all mail' option for offline use.
+
+BODY_SYNC_MAX_AGE_DAYS (trimmed, case-insensitive, read and logged once):
+  unset/empty -> 90 days; every query runs exactly as upstream's
+  N (1-73000) -> N days
+  all         -> no age limit: every body outside Spam/Trash is prefetched (those two
+                 roles are never prefetched, unchanged) and nothing is purged
+  other       -> warning, 90 days
+
+Simply widening the cutoff would unbound RECENT_BODY_CANDIDATES, whose speed depends
+on the date bound: every folder on every pass would walk the whole account's date
+index (and re-walk the fetched part of the backlog for each batch). Instead, a window
+longer than 90 days is fetched in two tiers:
+- upstream's newest-first query, bounded to the last 90 days (plus old drafts);
+- a resumable per-folder walk of the backlog through MessageFolderUIDIndex, background
+  worker only, with marks in localStatus.peregrineBodyBacklog {uidvalidity, low, high,
+  complete}: new placements above `high` ascending, then the backlog below `low`
+  descending. A batch reads about as many rows as it queues and a finished folder
+  costs two index seeks. Marks advance only after the batch is fetched, `low` waits for
+  the header scan (LS_SYNCED_MIN_UID), and the walk restarts on UIDVALIDITY change or
+  when the hourly count finds a body missing behind a completed walk.
+In that mode bodiesWanted/bodiesPresent are counted from the folder's placements,
+exclude messages whose fetch failed for good, and present is clamped to wanted.
+---
+ MailSync/SyncWorker.cpp | 234 +++++++++++++++++++++++++++++++++++++++-
+ MailSync/SyncWorker.hpp |   4 +-
+ 2 files changed, 233 insertions(+), 5 deletions(-)
+
+diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
+index 0270373..69dce2c 100644
+--- a/MailSync/SyncWorker.cpp
++++ b/MailSync/SyncWorker.cpp
+@@ -752,7 +752,7 @@ bool SyncWorker::syncNow()
+ 
+         // Retrieve some message bodies. We do this concurrently with the full header
+         // scan so the user sees snippets on some messages quickly.
+-        if (syncMessageBodies(*folder, remoteStatus)) {
++        if (syncMessageBodies(*folder, remoteStatus, true)) { // Peregrine: includeBacklog
+             moreToDo = true;
+         }
+         if (syncedMinUID > 1) {
+@@ -1511,6 +1511,203 @@ void SyncWorker::deleteVanishedUIDs(Folder & folder, IndexSet * vanished, const
+     }
+ }
+ 
++/*
++ Peregrine (patches/engine/0002): the body sync window, read once from BODY_SYNC_MAX_AGE_DAYS
++ (trimmed, case-insensitive) and logged once:
++   unset or empty -> upstream's 90 days; every query below runs exactly as upstream's
++   N (1-73000)    -> N days
++   all            -> no age limit: every message's body is prefetched except in Spam and Trash
++                     (never prefetched, see shouldCacheBodiesInFolder; fetched on demand), and
++                     cleanMessageCache purges nothing
++   anything else  -> a warning, then 90 days
++ A window longer than 90 days is prefetched in two tiers, so no query walks the whole account
++ every pass: upstream's newest-first query, bounded to the last 90 days as upstream measured it,
++ then a resumable per-folder walk of the older backlog (selectBacklogBodies).
++ */
++static const time_t UPSTREAM_BODY_SYNC_MAX_AGE = 24 * 60 * 60 * 30 * 3; // three months
++static const char * const LS_BODY_BACKLOG = "peregrineBodyBacklog";
++
++struct BodySyncWindow {
++    time_t maxAge = UPSTREAM_BODY_SYNC_MAX_AGE;
++    bool configured = false; // BODY_SYNC_MAX_AGE_DAYS holds a valid value
++    bool all = false;
++    bool backlog() const { return maxAge > UPSTREAM_BODY_SYNC_MAX_AGE; }
++};
++
++static const BodySyncWindow & bodySyncWindow() {
++    static const BodySyncWindow window = []() {
++        BodySyncWindow w;
++        auto logger = spdlog::get("logger");
++        string raw = MailUtils::getEnvUTF8("BODY_SYNC_MAX_AGE_DAYS");
++        size_t first = raw.find_first_not_of(" \t\r\n");
++        string value = first == string::npos ? "" : raw.substr(first, raw.find_last_not_of(" \t\r\n") - first + 1);
++        transform(value.begin(), value.end(), value.begin(), ::tolower);
++        if (value == "all") {
++            // Larger than any message's age: the cutoff (now - maxAge) lands ~100 years before
++            // the epoch, so `Message.date > cutoff` matches every message, including ones with
++            // a missing (0) date, and `Message.date < cutoff` in cleanMessageCache matches none.
++            w.maxAge = time(0) + (time_t)100 * 365 * 24 * 60 * 60;
++            w.configured = w.all = true;
++        } else if (value != "" && value.size() <= 5 && value.find_first_not_of("0123456789") == string::npos &&
++                   stoll(value) >= 1 && stoll(value) <= 73000) {
++            w.maxAge = (time_t)stoll(value) * 24 * 60 * 60;
++            w.configured = true;
++        } else if (value != "" && logger) {
++            logger->warn("Ignoring invalid BODY_SYNC_MAX_AGE_DAYS=\"{}\" (want whole days 1-73000 or \"all\"); using 90 days.", raw);
++        }
++        if (logger) {
++            logger->info("- Body sync window: {}{}", w.all ? "all" : to_string(w.maxAge / (24 * 60 * 60)) + " days",
++                         w.configured ? (w.backlog() ? " (BODY_SYNC_MAX_AGE_DAYS, older than 90 days via the backlog walk)" : " (BODY_SYNC_MAX_AGE_DAYS)") : " (default)");
++        }
++        return w;
++    }();
++    return window;
++}
++
++/*
++ Peregrine: the backlog walk, for windows longer than 90 days, run by the background worker only.
++ localStatus.peregrineBodyBacklog = {uidvalidity, low, high, complete}: every placement in this
++ folder with low <= remoteUID < high has been looked at - its body was fetched or attempted, or the
++ message is outside the window. Each pass looks above `high` (messages that arrived or moved in
++ since), ascending, then below `low`, descending, through MessageFolderUIDIndex, so a batch reads
++ about as many placements as it queues, and a folder with nothing left costs two index seeks.
++ While the header scan is still walking the folder down, `low` stops at LS_SYNCED_MIN_UID so the
++ headers that arrive later are walked too. The state restarts when UIDVALIDITY changes, and when
++ the hourly count in updateBacklogBodyStats finds a body missing behind a completed walk (a fetch
++ released after an error or at launch). Returns the advanced state; the caller stores it only
++ once the batch is fetched, so an error re-walks the batch instead of skipping it.
++ */
++static json selectBacklogBodies(MailStore * store, Folder & folder, double cutoff, vector<string> & ids, size_t limit,
++                                const shared_ptr<spdlog::logger> & logger) {
++    json & ls = folder.localStatus();
++    auto status = [&ls](const char * key, long long fallback) -> long long {
++        return (ls.count(key) && ls[key].is_number()) ? ls[key].get<long long>() : fallback;
++    };
++    auto nextUID = [&]() -> long long {
++        SQLite::Statement top(store->db(), "SELECT MAX(remoteUID) FROM MessageFolder WHERE accountId = ? AND folderId = ? AND remoteUID > 0");
++        top.bind(1, folder.accountId());
++        top.bind(2, folder.id());
++        top.executeStep();
++        return (top.getColumn(0).isNull() ? 0 : top.getColumn(0).getInt64()) + 1;
++    };
++
++    long long uidvalidity = status(LS_UIDVALIDITY, 0);
++    json state = ls.count(LS_BODY_BACKLOG) ? ls[LS_BODY_BACKLOG] : json();
++    if (!state.is_object() || !state["uidvalidity"].is_number() || state["uidvalidity"].get<long long>() != uidvalidity ||
++        !state["low"].is_number() || !state["high"].is_number()) {
++        long long start = nextUID();
++        state = {{"uidvalidity", uidvalidity}, {"low", start}, {"high", start}, {"complete", false}};
++        logger->info("Body backlog in {}: starting a walk down from UID {}", folder.path(), start);
++    }
++    long long low = state["low"].get<long long>();
++    long long high = state["high"].get<long long>();
++    bool wasComplete = state.value("complete", false);
++
++    const bool all = bodySyncWindow().all;
++    const string walkSQL =
++        "SELECT MessageFolder.messageId, MessageFolder.remoteUID FROM MessageFolder "
++        "WHERE MessageFolder.accountId = ? AND MessageFolder.folderId = ? AND MessageFolder.remoteUID > 0 AND MessageFolder.remoteUID {} ? "
++        "AND NOT EXISTS (SELECT 1 FROM MessageBody WHERE MessageBody.id = MessageFolder.messageId)" +
++        string(all ? "" : " AND EXISTS (SELECT 1 FROM Message WHERE Message.id = MessageFolder.messageId AND (Message.date > ? OR Message.draft = 1))") +
++        " ORDER BY MessageFolder.remoteUID {} LIMIT ?";
++    std::set<string> queued(ids.begin(), ids.end());
++    size_t before = ids.size();
++
++    // Returns true when the walk reached the end of its direction.
++    auto walk = [&](bool up) -> bool {
++        long long want = (long long)(limit - ids.size());
++        string sql = walkSQL;
++        sql.replace(sql.find("{}"), 2, up ? ">=" : "<");
++        sql.replace(sql.find("{}"), 2, up ? "ASC" : "DESC");
++        SQLite::Statement query(store->db(), sql);
++        int col = 1;
++        query.bind(col++, folder.accountId());
++        query.bind(col++, folder.id());
++        query.bind(col++, (long long)(up ? high : low));
++        if (!all) {
++            query.bind(col++, cutoff);
++        }
++        query.bind(col++, want);
++        long long rows = 0;
++        while (query.executeStep()) {
++            rows++;
++            string id = query.getColumn(0).getString();
++            long long uid = query.getColumn(1).getInt64();
++            if (up) {
++                high = max(high, uid + 1);
++            } else {
++                low = min(low, uid);
++            }
++            if (queued.insert(id).second) {
++                ids.push_back(id);
++            }
++        }
++        return rows < want;
++    };
++
++    bool topDone = walk(true);
++    if (topDone) {
++        high = max(high, nextUID());
++    }
++    if (ids.size() < limit && walk(false)) {
++        long long syncedMinUID = status(LS_SYNCED_MIN_UID, -1);
++        if (syncedMinUID >= 0) {
++            low = min(low, max(1LL, syncedMinUID));
++        }
++    }
++    bool complete = topDone && low <= 1;
++    size_t queuedNow = ids.size() - before;
++    if (queuedNow > 0 || complete != wasComplete) {
++        logger->info("Body backlog in {}: {} queued, UIDs {}-{} walked{}", folder.path(), queuedNow, low, high - 1, complete ? ", complete" : "");
++    }
++    state["low"] = low;
++    state["high"] = high;
++    state["complete"] = complete;
++    return state;
++}
++
++/*
++ Peregrine: bodiesWanted / bodiesPresent for windows longer than 90 days, counted from the
++ folder's placements in one walk (upstream's countBodiesDownloaded walks them as well) instead
++ of the account-wide date walk. Wanted excludes messages whose fetch failed for good (an empty
++ body row with fetchedAt set is never retried), and present is clamped to wanted, so the
++ progress the client shows reaches 100%. A body missing behind a completed backlog walk
++ restarts the walk.
++ */
++static void updateBacklogBodyStats(MailStore * store, Folder & folder, double cutoff, const shared_ptr<spdlog::logger> & logger) {
++    const bool all = bodySyncWindow().all;
++    SQLite::Statement stats(store->db(),
++        "SELECT COUNT(*), TOTAL(present), TOTAL(failed), TOTAL(missing) FROM (SELECT MessageFolder.messageId, "
++        "MAX(MessageBody.value IS NOT NULL) AS present, "
++        "MAX(MessageBody.id IS NOT NULL AND MessageBody.value IS NULL AND MessageBody.fetchedAt IS NOT NULL) AS failed, "
++        "MAX(MessageBody.id IS NULL) AS missing "
++        "FROM MessageFolder LEFT JOIN MessageBody ON MessageBody.id = MessageFolder.messageId "
++        "WHERE MessageFolder.accountId = ? AND MessageFolder.folderId = ? AND MessageFolder.remoteUID > 0" +
++        string(all ? "" : " AND EXISTS (SELECT 1 FROM Message WHERE Message.id = MessageFolder.messageId AND (Message.date > ? OR Message.draft = 1))") +
++        " GROUP BY MessageFolder.messageId)");
++    stats.bind(1, folder.accountId());
++    stats.bind(2, folder.id());
++    if (!all) {
++        stats.bind(3, cutoff);
++    }
++    stats.executeStep();
++    long long total = stats.getColumn(0).getInt64();
++    long long present = (long long)stats.getColumn(1).getDouble();
++    long long failed = (long long)stats.getColumn(2).getDouble();
++    long long missing = (long long)stats.getColumn(3).getDouble();
++
++    json & ls = folder.localStatus();
++    long long wanted = max(0LL, total - failed);
++    ls[LS_BODIES_WANTED] = wanted;
++    ls[LS_BODIES_PRESENT] = min(present, wanted);
++    logger->info("-- Bodies: {} present, {} wanted, {} failed for good, {} missing.", present, wanted, failed, missing);
++
++    if (missing > 0 && ls.count(LS_BODY_BACKLOG) && ls[LS_BODY_BACKLOG].is_object() && ls[LS_BODY_BACKLOG].value("complete", false)) {
++        logger->info("Body backlog in {}: {} bodies missing behind the walk, restarting it.", folder.path(), missing);
++        ls.erase(LS_BODY_BACKLOG);
++    }
++}
++
+ /*
+  Drops the bodies fetched more than 14 days ago of messages older than the body sync window,
+  and the attachment files written with them: MailProcessor::retrievedMessageBody writes both,
+@@ -1556,6 +1753,11 @@ void SyncWorker::cleanMessageCache(Folder & folder) {
+     logger->info("-- {} message bodies deleted from local cache.", purged);
+ 
+     // update messages body stats
++    if (bodySyncWindow().backlog() && shouldCacheBodiesInFolder(folder)) {
++        // Peregrine: counted from the folder's placements; see updateBacklogBodyStats.
++        updateBacklogBodyStats(store, folder, (double)(time(0) - maxAgeForBodySync(folder)), logger);
++        return;
++    }
+     folder.localStatus()[LS_BODIES_PRESENT] = countBodiesDownloaded(folder);
+     folder.localStatus()[LS_BODIES_WANTED] = countBodiesNeeded(folder);
+ }
+@@ -1563,7 +1765,7 @@ void SyncWorker::cleanMessageCache(Folder & folder) {
+ // Message Body Sync
+ 
+ time_t SyncWorker::maxAgeForBodySync(Folder & folder) {
+-    return 24 * 60 * 60 * 30 * 3; // three months TODO pref!
++    return bodySyncWindow().maxAge; // Peregrine: BODY_SYNC_MAX_AGE_DAYS, default three months
+ }
+ 
+ bool SyncWorker::shouldCacheBodiesInFolder(Folder & folder) {
+@@ -1623,7 +1825,7 @@ long long SyncWorker::countBodiesNeeded(Folder & folder) {
+ /*
+  Syncs the top N missing message bodies. Returns true if it did work, false if it did nothing.
+  */
+-bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteStatus) {
++bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteStatus, bool includeBacklog) {
+     if (!shouldCacheBodiesInFolder(folder)) {
+         return false;
+     }
+@@ -1637,7 +1839,10 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+     const string tail = HAS_SERVER_COPY_IN_FOLDER +
+         " AND NOT EXISTS (SELECT 1 FROM MessageBody WHERE MessageBody.id = Message.id)"
+         " ORDER BY Message.date DESC LIMIT ?";
+-    double cutoff = (double)(time(0) - maxAgeForBodySync(folder)); // three months TODO pref!
++    // Peregrine: this newest-first tier never reaches back further than upstream's 90 days, the
++    // bound that keeps it fast; an older window is walked by selectBacklogBodies below.
++    double cutoff = (double)(time(0) - min(maxAgeForBodySync(folder), UPSTREAM_BODY_SYNC_MAX_AGE));
++    auto selectStart = std::chrono::steady_clock::now();
+     SQLite::Statement recent(store->db(), "SELECT Message.id " + RECENT_BODY_CANDIDATES + tail);
+     SQLite::Statement drafts(store->db(), "SELECT Message.id " + OLDER_DRAFT_BODY_CANDIDATES + tail);
+     for (SQLite::Statement * missing : {&recent, &drafts}) {
+@@ -1652,6 +1857,17 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+             ids.push_back(missing->getColumn(0).getString());
+         }
+     }
++
++    // Peregrine: then the older backlog of a window longer than 90 days.
++    json backlogState;
++    if (includeBacklog && bodySyncWindow().backlog() && ids.size() < limit) {
++        size_t recentCount = ids.size();
++        backlogState = selectBacklogBodies(store, folder, (double)(time(0) - maxAgeForBodySync(folder)), ids, limit, logger);
++        long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - selectStart).count();
++        if (MailUtils::isVerboseLoggingEnabled() || ms >= 100) {
++            logger->info("Body candidates in {}: {} recent, {} backlog, selected in {} ms", folder.path(), recentCount, ids.size() - recentCount, ms);
++        }
++    }
+     
+     SQLite::Statement stillMissing(store->db(), "SELECT Message.* FROM Message LEFT JOIN MessageBody ON MessageBody.id = Message.id WHERE Message.id IN (" + MailUtils::qmarks(ids.size()) + ") AND MessageBody.id IS NULL");
+     SQLite::Statement insertPlaceholder(store->db(), "INSERT OR IGNORE INTO MessageBody (id, value) VALUES (?, ?)");
+@@ -1721,6 +1937,16 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+             throw;
+         }
+     }
++
++    // Peregrine: the backlog marks advance only once the batch above was fetched.
++    if (!backlogState.is_null()) {
++        ls[LS_BODY_BACKLOG] = backlogState;
++    }
++    // Peregrine: bodiesPresent is incremented per attempt; keep it within bodiesWanted.
++    if (bodySyncWindow().configured && ls.count(LS_BODIES_WANTED) && ls[LS_BODIES_WANTED].is_number() &&
++        ls[LS_BODIES_WANTED].get<long long>() > 0 && ls[LS_BODIES_PRESENT].get<long long>() > ls[LS_BODIES_WANTED].get<long long>()) {
++        ls[LS_BODIES_PRESENT] = ls[LS_BODIES_WANTED];
++    }
+     
+     return results.size() > 0;
+ }
+diff --git a/MailSync/SyncWorker.hpp b/MailSync/SyncWorker.hpp
+index 197a1a0..1abf279 100644
+--- a/MailSync/SyncWorker.hpp
++++ b/MailSync/SyncWorker.hpp
+@@ -140,7 +140,9 @@ private:
+     long long countBodiesNeeded(Folder & folder);
+     time_t maxAgeForBodySync(Folder & folder);
+     bool shouldCacheBodiesInFolder(Folder & folder);
+-    bool syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteStatus);
++    // Peregrine: includeBacklog (background worker only) also walks the backlog of a body
++    // window longer than 90 days (BODY_SYNC_MAX_AGE_DAYS); see selectBacklogBodies.
++    bool syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteStatus, bool includeBacklog = false);
+     void syncMessageBody(Message * message, Folder * preferredFolder);
+ };
+ 

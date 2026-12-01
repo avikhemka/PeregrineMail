@@ -1,0 +1,103 @@
+// Reading bridge (READ-3/4/6, ACT-6, CMP-11): typed wrappers for src-tauri/src/reading/commands.rs.
+// Outside Tauri the calls go to ./mockReading.ts (installed by src/lib/mock.ts).
+
+import { inTauri, type Unsubscribe } from "../../lib/api";
+
+export interface FileProgressEvent {
+  fileId: string;
+  phase: "downloading" | "ready" | "error";
+  path: string | null;
+  error: string | null;
+}
+
+export interface MutedThread {
+  accountId: string;
+  threadId: string;
+  mutedAt: number;
+}
+
+export interface Snippet {
+  id: string;
+  name: string;
+  /** `;trigger` in the composer body, without the `;`. */
+  trigger: string;
+  body: string;
+}
+
+interface Backend {
+  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  listen<T>(event: string, cb: (p: T) => void): Promise<() => void>;
+}
+
+let backendP: Promise<Backend> | null = null;
+function backend(): Promise<Backend> {
+  if (!backendP) {
+    backendP = inTauri
+      ? Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]).then(([core, ev]) => ({
+          invoke: <T,>(cmd: string, args?: Record<string, unknown>) => core.invoke<T>(cmd, args),
+          listen: async <T,>(event: string, cb: (p: T) => void) => ev.listen<T>(event, (e) => cb(e.payload)),
+        }))
+      : import("../../lib/mock").then((m) => m.mockBackend);
+  }
+  return backendP;
+}
+
+const call = async <T,>(cmd: string, args?: Record<string, unknown>) => (await backend()).invoke<T>(cmd, args);
+
+export const readingApi = {
+  /** READ-3 "Always load from <sender>" (allow=false removes). Returns the allowlist. */
+  imageAllowSender: (email: string, allow: boolean) => call<string[]>("image_allow_sender", { email, allow }),
+  /** One remote image through the Rust proxy, as a data: URL. */
+  remoteImage: (url: string) => call<string>("remote_image", { url }),
+  /** READ-4. Local path (downloads through the engine first if needed). */
+  fileEnsure: (fileId: string) => call<string>("file_ensure", { fileId }),
+  fileOpen: (fileId: string) => call<void>("file_open", { fileId }),
+  /** Without `path` the system Save dialog asks; null = cancelled. */
+  fileSave: (fileId: string, path?: string) => call<string | null>("file_save", path ? { fileId, path } : { fileId }),
+  /** Toggles Quick Look; true while a preview is showing. */
+  fileQuicklook: (fileId: string) => call<boolean>("file_quicklook", { fileId }),
+  fileDataUrl: (fileId: string) => call<string>("file_data_url", { fileId }),
+  /** READ-6 */
+  unsubscribeOneClick: (messageId: string) => call<number>("unsubscribe_one_click", { messageId }),
+  /** ACT-6 */
+  threadMute: (accountId: string, threadIds: string[], muted: boolean) =>
+    call<MutedThread[]>("thread_mute", { accountId, threadIds, muted }),
+  mutedList: () => call<MutedThread[]>("muted_list"),
+  /** CMP-11 */
+  snippetsList: () => call<Snippet[]>("snippets_list"),
+  snippetsSave: (snippets: Snippet[]) => call<Snippet[]>("snippets_save", { snippets }),
+  onFileProgress: async (cb: (e: FileProgressEvent) => void) => (await backend()).listen<FileProgressEvent>("file:progress", cb),
+};
+
+export type { Unsubscribe };
+
+/** Human description of an unsubscribe method (confirmation text, tooltips). */
+export function describeUnsubscribe(u: Unsubscribe): { title: string; detail: string; confirm: string } {
+  const host = (() => {
+    try {
+      return new URL(u.target).host;
+    } catch {
+      return u.target;
+    }
+  })();
+  switch (u.method) {
+    case "one-click":
+      return {
+        title: "Unsubscribe",
+        detail: `Peregrine sends the sender's one-click unsubscribe request to ${host}. No cookies or personal data are sent.`,
+        confirm: "Unsubscribe",
+      };
+    case "mailto":
+      return {
+        title: "Unsubscribe by email",
+        detail: `Opens a new message to ${u.target}${u.subject ? ` (“${u.subject}”)` : ""}. Nothing is sent until you send it.`,
+        confirm: "Write email",
+      };
+    default:
+      return {
+        title: "Unsubscribe on the web",
+        detail: `Opens ${host} in your browser to finish unsubscribing.`,
+        confirm: "Open page",
+      };
+  }
+}

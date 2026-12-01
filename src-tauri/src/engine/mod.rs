@@ -1,0 +1,1063 @@
+//! Engine supervisor: one `mailsync` per account, stdin packets, stdout delta parsing,
+//! `mail:changed` / `account:state` events. Owner: W1. Rules: docs/m1-design.md,
+//! docs/engine-protocol.md §1, §3, §4, §7, §8.
+//!
+//! Shape:
+//! - `start_all` starts every account; each account task first awaits `ensure_migrated`, a
+//!   once-per-launch `--mode migrate` (never re-run on a per-account restart).
+//! - Per account: spawn `mailsync --mode sync` by absolute path with a cleared env, write
+//!   account JSON + `null` on stdin right away (the pipe buffers them, so there's no need to
+//!   wait for the "Waiting for Account JSON" prompt; the prompt lines are skipped as text),
+//!   then keep stdin open as the packet channel. stdout is parsed line by line; stderr is
+//!   scrubbed, logged at debug and its tail kept for exit classification.
+//! - Exit → `exit::classify_exit`; restart with backoff 1,2,5,10,30,60 s unless stopped,
+//!   needs-auth or a config error. A run of ≥ 5 min resets the backoff.
+//! - Body requests keep a per-account pending set, re-sent every 15 s and after each spawn
+//!   until a Message delta with `body` arrives (the engine drops `need-bodies` before its
+//!   foreground worker exists).
+//! - Tasks: `queue_tasks` parses each UI task strictly (`tasks::task_from_json`) and writes
+//!   it to its account's stdin; every Task delta becomes a `task:update` event at once (not
+//!   coalesced) and updates the run's set of `remote` tasks.
+//! - `restart_account` holds the SIGTERM while the account has `remote` tasks: up to
+//!   `RESTART_HOLD_SEND` when one is a SendDraftTask (its remote phase runs at most once; a kill
+//!   mid-send reports false success, §3.5), else up to `RESTART_HOLD_OTHER` (other remote
+//!   tasks re-run after a restart). Account removal and app quit don't wait; an exit with a
+//!   remote SendDraftTask is logged as possibly interrupted.
+//! - Re-sign-in: `credentials_replaced` bumps the account's credentials generation; a
+//!   `ProcessAccountSecretsUpdated` from a process spawned under an older generation is
+//!   ignored (it would overwrite the token the user just signed in with). `oauth_sign_in`
+//!   then calls `restart_account` when the account is running.
+//! - `--mode migrate` runs once per launch when it succeeds; a failure is not cached (the
+//!   next `start_account`/`start_all` retries; callers that queued behind a failed attempt
+//!   share its error). One-shot children (migrate/reset) are tracked so `shutdown` kills them.
+//! - `run.pid` is cleared on every `run_once` exit path (`PidGuard`).
+//! - System wake / network change → `wake_all` (debounced) comes from `crate::wake`.
+//! - Not in M1: crash-loop give-up limits (the 60 s backoff cap bounds the cost).
+
+pub mod bodies;
+pub mod coalesce;
+pub mod commands;
+pub mod delta;
+pub mod exit;
+pub mod process;
+pub mod protocol;
+pub mod scrub;
+pub mod tasks;
+
+#[cfg(test)]
+mod it_tests;
+#[cfg(test)]
+mod sup_tests;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use parking_lot::{Mutex, RwLock};
+use tauri::{AppHandle, Emitter};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::{mpsc, watch};
+
+use self::coalesce::{Coalescer, FolderTracker};
+use self::delta::{EngineLine, parse_line};
+use self::exit::{ExitClass, backoff, classify_exit};
+use self::process::{EngineConfig, LaunchSpec, OneShotPids, run_oneshot};
+use self::protocol::OutPacket;
+use self::scrub::Scrubber;
+use self::tasks::{RemoteTasks, task_from_json, task_updates};
+use crate::accounts::AccountStore;
+use crate::types::{
+    AccountStateEvent, CmdError, MailChangedEvent, SyncProgress, SyncState, TaskQueueResult,
+    TaskUpdateEvent,
+};
+
+pub const EVENT_ACCOUNT_STATE: &str = "account:state";
+pub const EVENT_MAIL_CHANGED: &str = "mail:changed";
+pub const EVENT_TASK_UPDATE: &str = "task:update";
+
+/// How long `restart_account` waits for a remote SendDraftTask / other remote tasks.
+const RESTART_HOLD_SEND: Duration = Duration::from_secs(10 * 60);
+const RESTART_HOLD_OTHER: Duration = Duration::from_secs(30);
+
+const BODY_RESEND_EVERY: Duration = Duration::from_secs(15);
+const TERM_GRACE: Duration = Duration::from_secs(5);
+const STDERR_TAIL_LINES: usize = 200;
+const MIGRATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const RESET_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// Where supervisor events go (Tauri in the app, a recorder in tests).
+pub trait EventSink: Send + Sync {
+    fn account_state(&self, ev: AccountStateEvent);
+    fn mail_changed(&self, ev: MailChangedEvent);
+    fn task_update(&self, ev: TaskUpdateEvent);
+}
+
+struct TauriSink(AppHandle);
+
+impl EventSink for TauriSink {
+    fn account_state(&self, ev: AccountStateEvent) {
+        if let Err(e) = self.0.emit(EVENT_ACCOUNT_STATE, ev) {
+            log::warn!("emit {EVENT_ACCOUNT_STATE}: {e}");
+        }
+    }
+    fn mail_changed(&self, ev: MailChangedEvent) {
+        if let Err(e) = self.0.emit(EVENT_MAIL_CHANGED, ev) {
+            log::warn!("emit {EVENT_MAIL_CHANGED}: {e}");
+        }
+    }
+    fn task_update(&self, ev: TaskUpdateEvent) {
+        if let Err(e) = self.0.emit(EVENT_TASK_UPDATE, ev) {
+            log::warn!("emit {EVENT_TASK_UPDATE}: {e}");
+        }
+    }
+}
+
+/// Why an account can't be launched.
+#[derive(Debug)]
+pub enum LaunchError {
+    /// No usable refresh token: the user must sign in again.
+    NeedsAuth(String),
+    /// Missing client config or similar.
+    Config(String),
+}
+
+/// Accounts and their secrets, as the supervisor needs them (AccountStore in the app).
+pub trait AccountSource: Send + Sync {
+    fn account_ids(&self) -> Vec<String>;
+    fn launch_spec(&self, account_id: &str) -> Result<LaunchSpec, LaunchError>;
+    /// Persist a rotated refresh token (`ProcessAccountSecretsUpdated`). Never log it.
+    fn save_refresh_token(&self, account_id: &str, token: &str) -> Result<()>;
+}
+
+/// One account's live run (across restarts until stopped).
+struct AccountRun {
+    id: String,
+    stop_tx: watch::Sender<bool>,
+    done_tx: watch::Sender<bool>,
+    pid: AtomicU32,
+    stdin: Mutex<Option<mpsc::UnboundedSender<String>>>,
+    pending_bodies: Mutex<HashSet<String>>,
+    /// Kind + scrubbed text of the last packet written (for bad-packet diagnosis).
+    last_sent: Mutex<Option<String>>,
+    /// Tasks currently `remote` in this process (from Task deltas).
+    remote_tasks: Mutex<RemoteTasks>,
+}
+
+impl AccountRun {
+    fn stopping(&self) -> bool {
+        *self.stop_tx.borrow()
+    }
+
+    fn send_line(&self, line: String) -> bool {
+        match self.stdin.lock().as_ref() {
+            Some(tx) => tx.send(line).is_ok(),
+            None => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct StateEntry {
+    state: SyncState,
+    detail: Option<String>,
+    progress: Option<SyncProgress>,
+}
+
+/// `--mode migrate` bookkeeping: done once it succeeds; a failure is kept only so callers
+/// that queued behind that attempt share it (no second migrate in the same wave).
+#[derive(Default)]
+struct MigrateState {
+    done: bool,
+    /// Attempts finished so far.
+    attempts: u64,
+    last_err: Option<String>,
+}
+
+pub struct Supervisor {
+    source: Arc<dyn AccountSource>,
+    cfg: EngineConfig,
+    db_path: PathBuf,
+    migrate: tokio::sync::Mutex<MigrateState>,
+    migrate_attempts: AtomicU64,
+    /// Pids of running one-shot children (migrate/reset), killed by `shutdown`.
+    oneshots: OneShotPids,
+    shutting_down: AtomicBool,
+    /// Per-account credentials generation, bumped by `credentials_replaced` (re-sign-in).
+    cred_gen: Mutex<HashMap<String, u64>>,
+    runs: Mutex<HashMap<String, Arc<AccountRun>>>,
+    states: Arc<StateStore>,
+}
+
+impl Supervisor {
+    pub fn new(app: AppHandle, accounts: Arc<AccountStore>) -> Self {
+        Self::with_parts(
+            Arc::new(TauriSink(app)),
+            accounts,
+            EngineConfig::from_paths(),
+            crate::paths::mail_db_path(),
+        )
+    }
+
+    pub fn with_parts(
+        sink: Arc<dyn EventSink>,
+        source: Arc<dyn AccountSource>,
+        cfg: EngineConfig,
+        db_path: PathBuf,
+    ) -> Self {
+        Self {
+            source,
+            cfg,
+            db_path,
+            migrate: tokio::sync::Mutex::new(MigrateState::default()),
+            migrate_attempts: AtomicU64::new(0),
+            oneshots: OneShotPids::default(),
+            shutting_down: AtomicBool::new(false),
+            cred_gen: Mutex::new(HashMap::new()),
+            runs: Mutex::new(HashMap::new()),
+            states: Arc::new(StateStore {
+                sink,
+                map: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// Run `--mode migrate` once, then start a sync process per account.
+    pub fn start_all(self: &Arc<Self>) {
+        let ids = self.source.account_ids();
+        if ids.is_empty() {
+            // Still migrate now so the DB exists for the UI and for the first sign-in.
+            let me = self.clone();
+            tauri::async_runtime::spawn(async move {
+                // Not cached: the first sign-in's start_account retries it.
+                if let Err(e) = me.ensure_migrated().await {
+                    log::error!("engine: migrate failed (no accounts yet; retried on sign-in): {e}");
+                }
+            });
+        }
+        for id in ids {
+            self.start_account(&id);
+        }
+    }
+
+    /// Starts the account's engine (no-op if it is already running). Waits for the
+    /// once-per-launch migration first.
+    pub fn start_account(self: &Arc<Self>, account_id: &str) {
+        if crate::paths::engines_disabled() || self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        let run = {
+            let mut runs = self.runs.lock();
+            if runs.contains_key(account_id) {
+                return;
+            }
+            let run = Arc::new(AccountRun {
+                id: account_id.to_string(),
+                stop_tx: watch::channel(false).0,
+                done_tx: watch::channel(false).0,
+                pid: AtomicU32::new(0),
+                stdin: Mutex::new(None),
+                pending_bodies: Mutex::new(HashSet::new()),
+                last_sent: Mutex::new(None),
+                remote_tasks: Mutex::new(RemoteTasks::default()),
+            });
+            runs.insert(account_id.to_string(), run.clone());
+            run
+        };
+        self.set_state(account_id, SyncState::Starting, None, None);
+        let me = self.clone();
+        tauri::async_runtime::spawn(async move {
+            me.clone().account_task(run.clone()).await;
+            {
+                let mut runs = me.runs.lock();
+                if runs.get(&run.id).is_some_and(|r| Arc::ptr_eq(r, &run)) {
+                    runs.remove(&run.id);
+                }
+            }
+            // Signal after removal so `restart_account` can start a fresh run at once.
+            let _ = run.done_tx.send(true);
+        });
+    }
+
+    /// Asks the account's engine to stop (SIGTERM); returns immediately.
+    pub fn stop_account(&self, account_id: &str) {
+        let run = self.runs.lock().get(account_id).cloned();
+        if let Some(run) = run {
+            let _ = run.stop_tx.send(true);
+            term(&run);
+        }
+    }
+
+    /// Stops the account's engine and waits (up to ~10 s) for the process to exit.
+    pub async fn stop_account_wait(&self, account_id: &str) {
+        let run = self.runs.lock().get(account_id).cloned();
+        let Some(run) = run else { return };
+        let mut done = run.done_tx.subscribe();
+        self.stop_account(account_id);
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            let _ = done.wait_for(|d| *d).await;
+        })
+        .await;
+    }
+
+    /// Stop (if running) and start again, e.g. after a re-sign-in replaced the refresh token
+    /// or the OAuth client settings changed.
+    pub async fn restart_account(self: &Arc<Self>, account_id: &str) {
+        self.hold_for_remote_tasks(account_id, RESTART_HOLD_SEND, RESTART_HOLD_OTHER)
+            .await;
+        self.stop_account_wait(account_id).await;
+        self.start_account(account_id);
+    }
+
+    /// Waits (bounded) until the account's engine has no `remote` tasks, so a restart doesn't
+    /// SIGTERM it mid-send. Returns true if it went quiet (or isn't running).
+    async fn hold_for_remote_tasks(&self, account_id: &str, send: Duration, other: Duration) -> bool {
+        let started = Instant::now();
+        let mut logged = false;
+        loop {
+            let Some(run) = self.runs.lock().get(account_id).cloned() else {
+                return true;
+            };
+            let (empty, has_send, n) = {
+                let rt = run.remote_tasks.lock();
+                (rt.is_empty(), rt.has_send(), rt.len())
+            };
+            if empty || run.pid.load(Ordering::SeqCst) == 0 {
+                return true;
+            }
+            let limit = if has_send { send } else { other };
+            if started.elapsed() >= limit {
+                log::warn!(
+                    "engine {account_id}: restarting with {n} remote task(s) after waiting {:?}{}",
+                    started.elapsed(),
+                    if has_send { " (a send may be reported as interrupted)" } else { "" }
+                );
+                return false;
+            }
+            if !logged {
+                log::info!("engine {account_id}: holding restart for {n} remote task(s)");
+                logged = true;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// `tasks_queue`: validates each task and writes it to its account's engine. Invalid
+    /// tasks are never written (a bad packet aborts the engine). Results are in input order.
+    pub fn queue_tasks(&self, tasks: Vec<serde_json::Value>) -> Vec<TaskQueueResult> {
+        tasks
+            .into_iter()
+            .map(|v| {
+                let id = v.get("id").and_then(|x| x.as_str()).map(str::to_string);
+                let account_id = v.get("aid").and_then(|x| x.as_str()).map(str::to_string);
+                let reject = |code: &str, msg: String| TaskQueueResult {
+                    id: id.clone(),
+                    account_id: account_id.clone(),
+                    accepted: false,
+                    error: Some(CmdError::new(code, msg)),
+                };
+                if crate::paths::engines_disabled() {
+                    return reject("engines-disabled", "engines are disabled".into());
+                }
+                let task = match task_from_json(&v) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        log::warn!("tasks_queue: rejected task: {e}");
+                        return reject("invalid-task", e);
+                    }
+                };
+                let aid = task.aid.clone();
+                match self.send(&aid, &OutPacket::QueueTask { task }) {
+                    Ok(()) => TaskQueueResult {
+                        id: id.clone(),
+                        account_id: account_id.clone(),
+                        accepted: true,
+                        error: None,
+                    },
+                    Err(e) => reject("engine-not-running", format!("account {aid}: {e:#}")),
+                }
+            })
+            .collect()
+    }
+
+    /// Drops all state for a removed account.
+    pub fn forget(&self, account_id: &str) {
+        self.states.map.lock().remove(account_id);
+        self.cred_gen.lock().remove(account_id);
+    }
+
+    /// After a successful removal: tell the UI the account's rows are gone (`mail:changed`
+    /// for every class the reset deleted) and that it is stopped. Forgets its state.
+    pub fn announce_removed(&self, account_id: &str) {
+        self.forget(account_id);
+        self.states.sink.mail_changed(MailChangedEvent {
+            account_id: account_id.to_string(),
+            classes: ["Thread", "Message", "Folder", "Label"]
+                .map(String::from)
+                .to_vec(),
+            thread_ids: vec![],
+            message_ids: vec![],
+        });
+        self.states.sink.account_state(AccountStateEvent {
+            account_id: account_id.to_string(),
+            state: SyncState::Stopped,
+            detail: None,
+            progress: None,
+        });
+    }
+
+    /// Whether the account has a live run (running, starting or in restart backoff).
+    pub fn is_running(&self, account_id: &str) -> bool {
+        self.runs.lock().contains_key(account_id)
+    }
+
+    /// The account's refresh token was replaced (re-sign-in): rotations reported from now on
+    /// by processes spawned before this call are ignored.
+    pub fn credentials_replaced(&self, account_id: &str) {
+        *self.cred_gen.lock().entry(account_id.to_string()).or_insert(0) += 1;
+    }
+
+    fn cred_generation(&self, account_id: &str) -> u64 {
+        self.cred_gen.lock().get(account_id).copied().unwrap_or(0)
+    }
+
+    pub fn state_of(&self, account_id: &str) -> (SyncState, Option<String>) {
+        self.states
+            .map
+            .lock()
+            .get(account_id)
+            .map(|e| (e.state, e.detail.clone()))
+            .unwrap_or((SyncState::Stopped, None))
+    }
+
+    /// Sends a packet to a running engine. Errors if it isn't running or the packet is invalid.
+    pub fn send(&self, account_id: &str, packet: &OutPacket) -> Result<()> {
+        let line = packet.to_line(account_id)?;
+        let run = self
+            .runs
+            .lock()
+            .get(account_id)
+            .cloned()
+            .context("engine not running")?;
+        *run.last_sent.lock() = Some(format!(
+            "{} {}",
+            packet.kind(),
+            Scrubber::default().scrub(&line)
+        ));
+        if !run.send_line(line) {
+            anyhow::bail!("engine not running");
+        }
+        Ok(())
+    }
+
+    /// Adds messages of one account to its pending-bodies set and sends `need-bodies` for
+    /// them now (also ids already pending: a repeat request means the user is looking at it).
+    /// If the engine isn't accepting packets yet, the periodic re-send delivers them.
+    pub fn request_bodies(&self, account_id: &str, message_ids: Vec<String>) {
+        let run = self.runs.lock().get(account_id).cloned();
+        let Some(run) = run else {
+            log::debug!("bodies requested for {account_id}, which is not running");
+            return;
+        };
+        let mut seen = HashSet::new();
+        let ids: Vec<String> = message_ids
+            .into_iter()
+            .filter(|id| !id.is_empty() && seen.insert(id.clone()))
+            .collect();
+        run.pending_bodies.lock().extend(ids.iter().cloned());
+        if !ids.is_empty() {
+            let _ = self.send(account_id, &OutPacket::NeedBodies { ids });
+        }
+    }
+
+    /// `bodies_request`: groups ids by account via a read-only DB lookup (ids that already
+    /// have a body or don't exist are dropped).
+    pub async fn request_bodies_any(&self, message_ids: Vec<String>) -> Result<()> {
+        let db = self.db_path.clone();
+        let grouped =
+            tokio::task::spawn_blocking(move || bodies::group_needing_bodies(&db, &message_ids))
+                .await??;
+        for (acct, ids) in grouped {
+            self.request_bodies(&acct, ids);
+        }
+        Ok(())
+    }
+
+    pub fn wake_all(&self) {
+        let ids: Vec<String> = self.runs.lock().keys().cloned().collect();
+        for id in ids {
+            let _ = self.send(&id, &OutPacket::WakeWorkers);
+        }
+    }
+
+    /// `--mode reset` for an account whose engine is stopped (account removal).
+    pub async fn reset_account(&self, account_json: &serde_json::Value) -> Result<()> {
+        if crate::paths::engines_disabled() {
+            log::info!("engines disabled: skipping --mode reset");
+            return Ok(());
+        }
+        self.ensure_migrated()
+            .await
+            .map_err(|e| anyhow::anyhow!("migration failed: {e}"))?;
+        let scrub = Scrubber::new(secret_strings(account_json));
+        let r = run_oneshot(
+            &self.cfg,
+            "reset",
+            &[],
+            Some(format!("{account_json}\nnull\n")),
+            &scrub,
+            RESET_TIMEOUT,
+            &self.oneshots,
+        )
+        .await?;
+        if !r.ok() {
+            anyhow::bail!("--mode reset failed: {}", r.error_text());
+        }
+        Ok(())
+    }
+
+    /// Stop every engine (app quit): SIGTERM all sync and one-shot (migrate/reset)
+    /// processes, wait up to 3 s, then SIGKILL stragglers. No new engines start afterwards.
+    pub fn shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        let oneshots = self.oneshots.snapshot();
+        for pid in &oneshots {
+            log::info!("engine: terminating one-shot pid {pid}");
+            unsafe { libc::kill(*pid as i32, libc::SIGTERM) };
+        }
+        let runs: Vec<Arc<AccountRun>> = self.runs.lock().values().cloned().collect();
+        for run in &runs {
+            let sends = run.remote_tasks.lock().sends();
+            if !sends.is_empty() {
+                log::warn!("engine {}: quitting with remote SendDraftTask(s) {sends:?}", run.id);
+            }
+            let _ = run.stop_tx.send(true);
+            term(run);
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let oneshot_alive = || {
+            let live = self.oneshots.snapshot();
+            oneshots.iter().any(|p| live.contains(p))
+        };
+        while Instant::now() < deadline
+            && (runs.iter().any(|r| r.pid.load(Ordering::SeqCst) != 0) || oneshot_alive())
+        {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let live = self.oneshots.snapshot();
+        for pid in oneshots.iter().filter(|p| live.contains(p)) {
+            log::warn!("engine: one-shot pid {pid} did not exit after SIGTERM; killing");
+            unsafe { libc::kill(*pid as i32, libc::SIGKILL) };
+        }
+        for run in &runs {
+            let pid = run.pid.load(Ordering::SeqCst);
+            if pid != 0 {
+                log::warn!("engine {} did not exit after SIGTERM; killing", run.id);
+                unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------
+
+    /// `--mode migrate` until it succeeds once per launch. Concurrent callers queue; those
+    /// that queued behind a failed attempt get its error, later callers retry.
+    async fn ensure_migrated(&self) -> Result<(), String> {
+        let seen = self.migrate_attempts.load(Ordering::SeqCst);
+        let mut st = self.migrate.lock().await;
+        if st.done {
+            return Ok(());
+        }
+        if st.attempts > seen {
+            if let Some(e) = &st.last_err {
+                return Err(e.clone());
+            }
+        }
+        log::info!("engine: running --mode migrate");
+        let started = Instant::now();
+        let res = run_oneshot(
+            &self.cfg,
+            "migrate",
+            &[],
+            None,
+            &Scrubber::default(),
+            MIGRATE_TIMEOUT,
+            &self.oneshots,
+        )
+        .await;
+        let res = match res {
+            Ok(r) if r.ok() => {
+                log::info!("engine: migrate ok in {:?}", started.elapsed());
+                Ok(())
+            }
+            Ok(r) => Err(r.error_text()),
+            Err(e) => Err(format!("{e:#}")),
+        };
+        st.attempts += 1;
+        self.migrate_attempts.store(st.attempts, Ordering::SeqCst);
+        st.done = res.is_ok();
+        st.last_err = res.as_ref().err().cloned();
+        res
+    }
+
+    fn set_state(
+        &self,
+        id: &str,
+        state: SyncState,
+        detail: Option<String>,
+        progress: Option<SyncProgress>,
+    ) {
+        self.states.set(id, state, detail, progress);
+    }
+
+    async fn account_task(self: Arc<Self>, run: Arc<AccountRun>) {
+        let id = run.id.clone();
+        if let Err(e) = self.ensure_migrated().await {
+            log::error!("engine: migrate failed: {e}");
+            self.set_state(
+                &id,
+                SyncState::Error,
+                Some(format!("database migration failed: {e}")),
+                None,
+            );
+            return;
+        }
+        let mut attempt = 0usize;
+        let mut stop_rx = run.stop_tx.subscribe();
+        loop {
+            if run.stopping() {
+                break;
+            }
+            // Taken before the token is read: a re-sign-in after this point makes this
+            // spawn's rotations stale (it is restarted anyway).
+            let generation = self.cred_generation(&id);
+            let source = self.source.clone();
+            let sid = id.clone();
+            let spec = match tokio::task::spawn_blocking(move || source.launch_spec(&sid)).await {
+                Ok(Ok(spec)) => spec,
+                Ok(Err(LaunchError::NeedsAuth(d))) => {
+                    self.set_state(&id, SyncState::NeedsAuth, Some(d), None);
+                    break;
+                }
+                Ok(Err(LaunchError::Config(d))) => {
+                    self.set_state(&id, SyncState::Error, Some(d), None);
+                    break;
+                }
+                Err(e) => {
+                    self.set_state(
+                        &id,
+                        SyncState::Error,
+                        Some(format!("launch failed: {e}")),
+                        None,
+                    );
+                    break;
+                }
+            };
+            let started = Instant::now();
+            self.set_state(&id, SyncState::Starting, None, None);
+            let class = match self.run_once(&run, spec, generation).await {
+                Ok(c) => c,
+                Err(e) => {
+                    log::error!("engine {id}: {e:#}");
+                    ExitClass::Fatal(format!("could not start the engine: {e:#}"))
+                }
+            };
+            if class == ExitClass::Stopped || run.stopping() {
+                self.set_state(&id, SyncState::Stopped, None, None);
+                break;
+            }
+            if class == ExitClass::BadPacket {
+                log::error!(
+                    "engine {id} aborted on a stdin packet; last sent: {:?}",
+                    run.last_sent.lock()
+                );
+            }
+            log::warn!("engine {id} exited: {class:?}");
+            self.set_state(&id, class.state(), class.detail(), None);
+            if !class.restart() {
+                break;
+            }
+            if started.elapsed() >= exit::HEALTHY_RUN {
+                attempt = 0;
+            }
+            let delay = backoff(attempt);
+            attempt += 1;
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = async { let _ = stop_rx.wait_for(|s| *s).await; } => {
+                    self.set_state(&id, SyncState::Stopped, None, None);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// One engine process, from spawn to exit.
+    async fn run_once(
+        &self,
+        run: &Arc<AccountRun>,
+        spec: LaunchSpec,
+        generation: u64,
+    ) -> Result<ExitClass> {
+        use std::os::unix::process::ExitStatusExt;
+        let id = run.id.clone();
+        let scrubber = Arc::new(RwLock::new(Scrubber::new(spec.secrets.iter().cloned())));
+
+        let mut cmd = self.cfg.command("sync", &spec.env);
+        // `--info <email>` is ignored by the engine; it only labels the process in `ps`.
+        cmd.arg("--info").arg(&spec.email);
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("spawning {}", self.cfg.binary.display()))?;
+        run.pid.store(child.id().unwrap_or(0), Ordering::SeqCst);
+        // Declared after `child`, so on an early `?` return it clears the pid before the
+        // child is dropped (killed and reaped; its pid may then be reused).
+        let _pid_guard = PidGuard(&run.pid);
+        if run.stopping() {
+            term(run);
+        }
+        log::info!("engine {id}: started pid {}", child.id().unwrap_or(0));
+
+        // stdin: handshake first, then the packet channel.
+        let mut stdin = child.stdin.take().context("no stdin")?;
+        let handshake = spec.handshake();
+        drop(spec);
+        stdin.write_all(handshake.as_bytes()).await?;
+        stdin.flush().await?;
+        drop(handshake);
+        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        *run.stdin.lock() = Some(tx);
+        let writer_id = id.clone();
+        let writer = tauri::async_runtime::spawn(async move {
+            while let Some(line) = rx.recv().await {
+                let res = async {
+                    stdin.write_all(line.as_bytes()).await?;
+                    stdin.write_all(b"\n").await?;
+                    stdin.flush().await
+                }
+                .await;
+                if let Err(e) = res {
+                    log::debug!("engine {writer_id}: stdin closed: {e}");
+                    break;
+                }
+            }
+            // Dropping stdin here; the engine exits 141 if it stays closed for > 30 s, but
+            // we only get here when the process is going away anyway.
+        });
+
+        // stderr: scrub, log at debug, keep a tail; flag token-refusal loops.
+        let stderr = child.stderr.take().context("no stderr")?;
+        let tail = Arc::new(Mutex::new(VecDeque::<String>::new()));
+        let stderr_task = {
+            let tail = tail.clone();
+            let scrubber = scrubber.clone();
+            let id = id.clone();
+            let states = self.states.clone();
+            tauri::async_runtime::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                let mut loops = 0u32;
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let clean = scrubber.read().scrub(&line);
+                    if let Some(exc) = exit::parse_exception_line(&clean) {
+                        // Retryable ones (offline, parse/fetch hiccups) are routine.
+                        if exc.get("retryable").and_then(|v| v.as_bool()) == Some(true) {
+                            log::debug!("engine {id} exception: {}", truncate(&clean, 400));
+                        } else {
+                            log::warn!("engine {id} exception: {}", truncate(&clean, 400));
+                        }
+                        if let Some(t) = exit::token_refusal(&exc).filter(|t| t.retryable) {
+                            // Retryable token refusals never exit and emit no ProcessState
+                            // (§1.5): surface them as an error the user can see.
+                            loops += 1;
+                            if loops == 1 || loops.is_multiple_of(5) {
+                                log::error!(
+                                    "engine {id}: token endpoint refused the refresh (HTTP {})",
+                                    t.code
+                                );
+                            }
+                            states.set(
+                                &id,
+                                SyncState::Error,
+                                Some(format!(
+                                    "the token endpoint refused the refresh (HTTP {}); check the OAuth client settings",
+                                    t.code
+                                )),
+                                None,
+                            );
+                        }
+                    } else {
+                        log::debug!("engine {id} stderr: {}", truncate(&clean, 400));
+                    }
+                    let mut t = tail.lock();
+                    t.push_back(clean);
+                    if t.len() > STDERR_TAIL_LINES {
+                        t.pop_front();
+                    }
+                }
+            })
+        };
+
+        // stdout: parse, coalesce, track state.
+        let stdout = child.stdout.take().context("no stdout")?;
+        let mut lines = BufReader::new(stdout).lines();
+        let mut coalescer = Coalescer::new(&id);
+        let mut tracker = FolderTracker::default();
+        let mut connection_error = false;
+        let mut seen_delta = false;
+        let mut stop_rx = run.stop_tx.subscribe();
+        let mut term_deadline: Option<tokio::time::Instant> = if run.stopping() {
+            Some(tokio::time::Instant::now() + TERM_GRACE)
+        } else {
+            None
+        };
+        let mut resend = tokio::time::interval_at(
+            tokio::time::Instant::now() + BODY_RESEND_EVERY,
+            BODY_RESEND_EVERY,
+        );
+        resend.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Re-send outstanding body requests from before a restart (likely dropped by the
+        // engine until its foreground worker exists; the timer keeps retrying).
+        self.resend_bodies(run, false).await;
+
+        loop {
+            let flush_at = coalescer.deadline().map(tokio::time::Instant::from_std);
+            tokio::select! {
+                line = lines.next_line() => {
+                    let line = match line {
+                        Ok(Some(l)) => l,
+                        Ok(None) => break,
+                        Err(e) => { log::warn!("engine {id}: stdout read error: {e}"); break; }
+                    };
+                    match parse_line(&line) {
+                        EngineLine::Blank | EngineLine::Ignored | EngineLine::Process(_) => {}
+                        EngineLine::Text(t) => {
+                            if !t.starts_with("Waiting for") {
+                                log::debug!("engine {id}: {}", truncate(&scrubber.read().scrub(&t), 300));
+                            }
+                        }
+                        EngineLine::SecretsUpdated { refresh_token } => {
+                            if let Some(tok) = refresh_token {
+                                scrubber.write().add(tok.clone());
+                                if self.cred_generation(&id) != generation {
+                                    log::warn!("engine {id}: ignoring a rotated refresh token from a process started before the latest sign-in");
+                                } else {
+                                    match self.source.save_refresh_token(&id, &tok) {
+                                        Ok(()) => log::info!("engine {id}: refresh token rotated; saved to Keychain"),
+                                        Err(e) => log::error!("engine {id}: could not save rotated refresh token: {e:#}"),
+                                    }
+                                }
+                            }
+                        }
+                        EngineLine::ProcessState { connection_error: ce } => {
+                            connection_error = ce;
+                            self.update_sync_state(&id, connection_error, seen_delta, &tracker);
+                        }
+                        EngineLine::Delta(d) => {
+                            seen_delta = true;
+                            tracker.update(&d);
+                            let arrived = d.bodies_arrived();
+                            if !arrived.is_empty() {
+                                let mut p = run.pending_bodies.lock();
+                                for m in &arrived { p.remove(m); }
+                            }
+                            if d.class == "Task" {
+                                for u in task_updates(&d, &id, &scrubber.read()) {
+                                    run.remote_tasks.lock().apply(&u);
+                                    self.states.sink.task_update(u);
+                                }
+                            }
+                            coalescer.add(&d, Instant::now());
+                            if d.class == "Folder" || !matches!(self.state_of(&id).0, SyncState::Syncing | SyncState::Idle) {
+                                self.update_sync_state(&id, connection_error, seen_delta, &tracker);
+                            }
+                        }
+                    }
+                }
+                _ = async { tokio::time::sleep_until(flush_at.unwrap()).await }, if flush_at.is_some() => {
+                    if let Some(ev) = coalescer.take() { self.states.sink.mail_changed(ev); }
+                }
+                _ = resend.tick() => {
+                    self.resend_bodies(run, true).await;
+                }
+                _ = async { let _ = stop_rx.wait_for(|s| *s).await; }, if term_deadline.is_none() => {
+                    term(run);
+                    term_deadline = Some(tokio::time::Instant::now() + TERM_GRACE);
+                }
+                _ = async { tokio::time::sleep_until(term_deadline.unwrap()).await }, if term_deadline.is_some() => {
+                    log::warn!("engine {id}: no exit {TERM_GRACE:?} after SIGTERM; killing");
+                    let _ = child.start_kill();
+                    term_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(3600));
+                }
+            }
+        }
+        if let Some(ev) = coalescer.take() {
+            self.states.sink.mail_changed(ev);
+        }
+        *run.stdin.lock() = None;
+        writer.abort();
+        {
+            let mut rt = run.remote_tasks.lock();
+            if !rt.is_empty() {
+                let sends = rt.sends();
+                if sends.is_empty() {
+                    log::info!("engine {id}: exiting with {} remote task(s); they re-run on restart", rt.len());
+                } else {
+                    // §3.5: the re-run reports success without sending; the outbox must treat
+                    // these as possibly interrupted.
+                    log::warn!("engine {id}: exited while SendDraftTask(s) {sends:?} were remote: possibly interrupted");
+                }
+                rt.clear();
+            }
+        }
+
+        let status = match tokio::time::timeout(TERM_GRACE, child.wait()).await {
+            Ok(s) => s?,
+            Err(_) => {
+                let _ = child.start_kill();
+                child.wait().await?
+            }
+        };
+        run.pid.store(0, Ordering::SeqCst);
+        let _ = tokio::time::timeout(Duration::from_secs(2), stderr_task).await;
+        let stderr_text = tail.lock().iter().cloned().collect::<Vec<_>>().join("\n");
+        let log_text = scrubber
+            .read()
+            .scrub(&process::tail_file(&self.cfg.log_file(&id), 256 * 1024));
+        let class = classify_exit(
+            status.code(),
+            status.signal(),
+            &stderr_text,
+            &log_text,
+            run.stopping(),
+        );
+        log::info!(
+            "engine {id}: exited ({:?}/{:?}) → {class:?}",
+            status.code(),
+            status.signal()
+        );
+        Ok(class)
+    }
+
+    fn update_sync_state(
+        &self,
+        id: &str,
+        connection_error: bool,
+        seen_delta: bool,
+        tracker: &FolderTracker,
+    ) {
+        if connection_error {
+            self.set_state(id, SyncState::Offline, None, None);
+            return;
+        }
+        match tracker.summary() {
+            Some(s) if s.done => self.set_state(id, SyncState::Idle, None, None),
+            Some(s) => {
+                let mut p = s.progress;
+                p.fraction = (p.fraction * 100.0).floor() / 100.0;
+                self.set_state(id, SyncState::Syncing, None, Some(p))
+            }
+            None if seen_delta => self.set_state(id, SyncState::Syncing, None, None),
+            None => {}
+        }
+    }
+
+    async fn resend_bodies(&self, run: &Arc<AccountRun>, prune: bool) {
+        let pending: Vec<String> = run.pending_bodies.lock().iter().cloned().collect();
+        if pending.is_empty() {
+            return;
+        }
+        let ids = if prune {
+            let db = self.db_path.clone();
+            let p = pending.clone();
+            match tokio::task::spawn_blocking(move || bodies::still_needed(&db, &p)).await {
+                Ok(Ok(still)) => {
+                    let keep: HashSet<String> = still.iter().cloned().collect();
+                    run.pending_bodies
+                        .lock()
+                        .retain(|id| keep.contains(id) || !pending.contains(id));
+                    still
+                }
+                _ => pending,
+            }
+        } else {
+            pending
+        };
+        if !ids.is_empty() {
+            log::debug!(
+                "engine {}: (re)sending need-bodies for {} messages",
+                run.id,
+                ids.len()
+            );
+            let _ = self.send(&run.id, &OutPacket::NeedBodies { ids });
+        }
+    }
+}
+
+/// Account states plus the sink they are announced on; shared with stderr tasks.
+struct StateStore {
+    sink: Arc<dyn EventSink>,
+    map: Mutex<HashMap<String, StateEntry>>,
+}
+
+impl StateStore {
+    fn set(
+        &self,
+        id: &str,
+        state: SyncState,
+        detail: Option<String>,
+        progress: Option<SyncProgress>,
+    ) {
+        let entry = StateEntry {
+            state,
+            detail,
+            progress,
+        };
+        {
+            let mut map = self.map.lock();
+            if map.get(id) == Some(&entry) {
+                return;
+            }
+            map.insert(id.to_string(), entry.clone());
+        }
+        self.sink.account_state(AccountStateEvent {
+            account_id: id.to_string(),
+            state: entry.state,
+            detail: entry.detail,
+            progress: entry.progress,
+        });
+    }
+}
+
+/// Clears an `AccountRun::pid` when `run_once` returns, on every path.
+struct PidGuard<'a>(&'a AtomicU32);
+
+impl Drop for PidGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(0, Ordering::SeqCst);
+    }
+}
+
+fn term(run: &AccountRun) {
+    let pid = run.pid.load(Ordering::SeqCst);
+    if pid != 0 {
+        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    }
+}
+
+fn truncate(s: &str, max: usize) -> &str {
+    match s.char_indices().nth(max) {
+        Some((i, _)) => &s[..i],
+        None => s,
+    }
+}
+
+/// Secret string values in an account JSON (for the scrubber).
+fn secret_strings(account_json: &serde_json::Value) -> Vec<String> {
+    let s = &account_json["settings"];
+    ["refresh_token", "imap_password", "smtp_password"]
+        .iter()
+        .filter_map(|k| s.get(*k)?.as_str().map(str::to_string))
+        .collect()
+}

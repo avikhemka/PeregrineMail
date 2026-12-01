@@ -1,0 +1,1074 @@
+//! Compose / send tests: header and recipient rules, quoting, task JSON shapes, the outbox
+//! flow against a fake engine, attachments, and contacts search (timing test ignored).
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use parking_lot::Mutex;
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+
+use super::load::SourceMessage;
+use super::reply::{Me, reply_recipients};
+use super::*;
+use crate::appdb::{AppDb, OutboxState};
+use crate::engine::protocol::{OutPacket, Task};
+use crate::engine::tasks::task_from_json;
+use crate::identity::AddressOptions;
+use crate::types::{
+    AccountStateEvent, DraftCreateArgs, DraftKind, DraftPatch, MailChangedEvent, OutboxUpdateEvent,
+    Participant, Provider, SendOptions, SyncState, TaskError, TaskStatus, TaskUpdateEvent,
+};
+
+const G: &str = "g7f3a9c1"; // Google account in tests/fixtures/db/small.db
+const M: &str = "m2e8b4d6"; // Microsoft 365 account
+const G_ME: &str = "alex@acme-workspace.test";
+const M_ME: &str = "alex.rivera@contoso-corp.test";
+const G_SENT: &str = "A8XrJXC3XK8pg3G5YckWhAyg6QoabQ1wfscYjKC4B";
+
+fn p(name: &str, email: &str) -> Participant {
+    Participant {
+        name: (!name.is_empty()).then(|| name.to_string()),
+        email: email.into(),
+    }
+}
+
+fn em(l: &[Participant]) -> Vec<&str> {
+    l.iter().map(|p| p.email.as_str()).collect()
+}
+
+// ---- fakes ---------------------------------------------------------------------------------
+
+#[derive(Default)]
+struct FakeEngine {
+    not_ready: Mutex<HashSet<String>>,
+    queued: Mutex<Vec<Value>>,
+    fail: AtomicBool,
+}
+
+impl EngineQueue for FakeEngine {
+    fn ready(&self, a: &str) -> bool {
+        !self.not_ready.lock().contains(a)
+    }
+    fn queue(&self, task: Task) -> anyhow::Result<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            anyhow::bail!("engine not running");
+        }
+        let aid = task.aid.clone();
+        // Exactly what would be written to stdin, validated the same way.
+        let line = OutPacket::QueueTask { task }.to_line(&aid)?;
+        let v: Value = serde_json::from_str(&line)?;
+        self.queued.lock().push(v["task"].clone());
+        Ok(())
+    }
+}
+
+impl FakeEngine {
+    fn take(&self) -> Vec<Value> {
+        std::mem::take(&mut *self.queued.lock())
+    }
+}
+
+#[derive(Default)]
+struct FakeEvents(Mutex<Vec<OutboxUpdateEvent>>);
+impl ComposeEvents for FakeEvents {
+    fn outbox_update(&self, ev: OutboxUpdateEvent) {
+        self.0.lock().push(ev);
+    }
+}
+impl FakeEvents {
+    fn states(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock()).into_iter().map(|e| e.state).collect()
+    }
+}
+
+struct FakeAccounts(Vec<AccountInfo>);
+impl AccountsView for FakeAccounts {
+    fn accounts(&self) -> Vec<AccountInfo> {
+        self.0.clone()
+    }
+}
+
+struct Env {
+    c: Arc<Compose>,
+    engine: Arc<FakeEngine>,
+    events: Arc<FakeEvents>,
+    dir: tempfile::TempDir,
+}
+
+impl Env {
+    fn mail(&self) -> Connection {
+        Connection::open(self.dir.path().join("edgehill.db")).unwrap()
+    }
+    fn files(&self) -> PathBuf {
+        self.dir.path().join("files")
+    }
+    /// A second Compose over the same files (an app restart: AppDb::open runs recovery).
+    fn restart(&self) -> Arc<Compose> {
+        make(self.dir.path(), self.engine.clone(), self.events.clone())
+    }
+}
+
+fn make(dir: &Path, engine: Arc<FakeEngine>, events: Arc<FakeEvents>) -> Arc<Compose> {
+    let appdb = Arc::new(AppDb::open(&dir.join("peregrine.db")).unwrap());
+    let mail = Arc::new(crate::db::Db::new(dir.join("edgehill.db")));
+    let accounts = Arc::new(FakeAccounts(vec![
+        AccountInfo {
+            id: G.into(),
+            provider: Provider::Google,
+            email: G_ME.into(),
+            display_name: "Alex Rivera".into(),
+        },
+        AccountInfo {
+            id: M.into(),
+            provider: Provider::Microsoft,
+            email: M_ME.into(),
+            display_name: "Alex Rivera (MS)".into(),
+        },
+    ]));
+    let c = Compose::new(appdb, mail, accounts, engine, events, dir.join("files"));
+    c.startup(now_unix()).unwrap();
+    c
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    std::fs::copy(repo.join("tests/fixtures/db/small.db"), dir.path().join("edgehill.db")).unwrap();
+    let engine = Arc::new(FakeEngine::default());
+    let events = Arc::new(FakeEvents::default());
+    let c = make(dir.path(), engine.clone(), events.clone());
+    Env { c, engine, events, dir }
+}
+
+fn contacts(l: &[(&str, &str)]) -> Value {
+    Value::Array(l.iter().map(|(n, e)| json!({"name": n, "email": e})).collect())
+}
+
+/// Insert a thread (if new) and a message into the copied engine DB.
+#[allow(clippy::too_many_arguments)]
+fn insert_msg(
+    conn: &Connection,
+    acct: &str,
+    thread: &str,
+    id: &str,
+    date: i64,
+    from: &[(&str, &str)],
+    to: &[(&str, &str)],
+    cc: &[(&str, &str)],
+    extra: Value,
+    body: Option<&str>,
+) {
+    conn.execute(
+        "INSERT OR IGNORE INTO Thread (id, accountId, subject, data) VALUES (?1, ?2, 'Budget', '{}')",
+        params![thread, acct],
+    )
+    .unwrap();
+    let mut data = json!({
+        "id": id, "aid": acct, "hMsgId": format!("{id}@ext.test"), "subject": "Budget",
+        "date": date, "threadId": thread, "from": contacts(from), "to": contacts(to),
+        "cc": contacts(cc), "bcc": [], "replyTo": [], "draft": false, "plaintext": false,
+        "snippet": "snippet text", "files": []
+    });
+    for (k, v) in extra.as_object().unwrap() {
+        data[k] = v.clone();
+    }
+    conn.execute(
+        "INSERT INTO Message (id, accountId, data, headerMessageId, subject, date, draft, unread, starred, threadId)
+         VALUES (?1, ?2, ?3, ?4, 'Budget', ?5, ?6, 0, 0, ?7)",
+        params![id, acct, data.to_string(), data["hMsgId"].as_str().unwrap(), date, data["draft"].as_bool().unwrap() as i64, thread],
+    )
+    .unwrap();
+    if let Some(b) = body {
+        conn.execute("INSERT INTO MessageBody (id, value) VALUES (?1, ?2)", params![id, b]).unwrap();
+    }
+}
+
+fn reply_args(kind: DraftKind, thread: &str) -> DraftCreateArgs {
+    DraftCreateArgs {
+        kind,
+        thread_id: Some(thread.into()),
+        message_id: None,
+        to: vec![],
+        subject: None,
+        body_html: None,
+    }
+}
+
+fn new_args(to: &[&str]) -> DraftCreateArgs {
+    DraftCreateArgs {
+        kind: DraftKind::New,
+        thread_id: None,
+        message_id: None,
+        to: to.iter().map(|e| p("", e)).collect(),
+        subject: Some("Hi".into()),
+        body_html: None,
+    }
+}
+
+// ---- pure header rules ---------------------------------------------------------------------
+
+fn src(from: Vec<Participant>, to: Vec<Participant>, cc: Vec<Participant>, reply_to: Vec<Participant>) -> SourceMessage {
+    SourceMessage {
+        from,
+        to,
+        cc,
+        reply_to,
+        ..Default::default()
+    }
+}
+
+fn me() -> Me {
+    Me::new([G_ME, M_ME], AddressOptions::default())
+}
+
+#[test]
+fn reply_goes_to_sender_or_reply_to() {
+    let m = src(vec![p("Bob", "bob@ext.test")], vec![p("", G_ME), p("", "carol@ext.test")], vec![], vec![]);
+    let (to, cc) = reply_recipients(&m, false, &me());
+    assert_eq!(em(&to), ["bob@ext.test"]);
+    assert!(cc.is_empty());
+
+    let m = src(vec![p("Bob", "bob@ext.test")], vec![p("", G_ME)], vec![], vec![p("List", "list@ext.test")]);
+    assert_eq!(em(&reply_recipients(&m, false, &me()).0), ["list@ext.test"]);
+
+    // A Reply-To pointing at the user is ignored.
+    let m = src(vec![p("Bob", "bob@ext.test")], vec![p("", G_ME)], vec![], vec![p("", "ALEX@acme-workspace.test")]);
+    assert_eq!(em(&reply_recipients(&m, false, &me()).0), ["bob@ext.test"]);
+}
+
+#[test]
+fn reply_all_dedupes_and_excludes_every_own_address() {
+    // Owner's two-identity case: the message went to both of the user's addresses.
+    let m = src(
+        vec![p("Bob", "bob@ext.test")],
+        vec![p("", G_ME), p("Alex MS", "Alex.Rivera@Contoso-Corp.test"), p("Carol", "carol@ext.test")],
+        vec![p("Dave", "dave@ext.test"), p("Bob again", "BOB@ext.test"), p("", "CAROL@ext.test")],
+        vec![],
+    );
+    let (to, cc) = reply_recipients(&m, true, &me());
+    assert_eq!(em(&to), ["bob@ext.test"]);
+    assert_eq!(em(&cc), ["carol@ext.test", "dave@ext.test"]);
+}
+
+#[test]
+fn reply_to_own_message_keeps_its_recipients() {
+    let m = src(
+        vec![p("Alex", M_ME)],
+        vec![p("Carol", "carol@ext.test"), p("", G_ME)],
+        vec![p("", "dave@ext.test"), p("", M_ME)],
+        vec![],
+    );
+    let (to, cc) = reply_recipients(&m, false, &me());
+    assert_eq!(em(&to), ["carol@ext.test"]);
+    assert!(cc.is_empty());
+    let (to, cc) = reply_recipients(&m, true, &me());
+    assert_eq!(em(&to), ["carol@ext.test"]);
+    assert_eq!(em(&cc), ["dave@ext.test"]);
+    // A note to self stays addressed to self.
+    let m = src(vec![p("", G_ME)], vec![p("", G_ME)], vec![], vec![]);
+    assert_eq!(em(&reply_recipients(&m, false, &me()).0), [G_ME]);
+}
+
+// ---- quoting -------------------------------------------------------------------------------
+
+#[test]
+fn quote_cleaning() {
+    let html = r#"<p onclick="x()" style="color:red">Hi <script>alert(1)</script><img src="cid:abc@x"><img src="https://img.test/a.png"><a href="javascript:alert(1)">l</a></p><style>p{}</style><iframe src="https://x"></iframe>"#;
+    let out = quote::clean_for_quote(html, false);
+    assert!(out.contains("style=\"color:red\""), "{out}");
+    assert!(out.contains("https://img.test/a.png"), "{out}");
+    for bad in ["script", "onclick", "cid:", "javascript", "<style", "iframe"] {
+        assert!(!out.contains(bad), "{bad} in {out}");
+    }
+    assert_eq!(quote::clean_for_quote("a < b\n> q", true), "a &lt; b<br>&gt; q");
+
+    let m = SourceMessage {
+        from: vec![p("Bob <B>", "bob@ext.test")],
+        to: vec![p("", G_ME)],
+        subject: "S & T".into(),
+        date: 1_700_000_000,
+        body: Some("<b>orig</b>".into()),
+        ..Default::default()
+    };
+    let r = quote::reply_body(&m);
+    assert!(r.starts_with("<div><br></div><div data-peregrine-quote=\"reply\">"), "{r}");
+    // Local time zone: Nov 14 or 15 2023.
+    assert!(r.contains("On Nov 1") && r.contains(" 2023, at "), "{r}");
+    assert!(r.contains("Bob &lt;B&gt; &lt;bob@ext.test&gt; wrote:"), "{r}");
+    assert!(r.contains("<blockquote class=\"gmail_quote\""), "{r}");
+    assert!(r.contains("<b>orig</b>"), "{r}");
+    let f = quote::forward_body(&m);
+    assert!(f.contains("---------- Forwarded message ---------"), "{f}");
+    assert!(f.contains("Subject: S &amp; T"), "{f}");
+    assert!(f.contains(&format!("To: {G_ME}")), "{f}");
+    assert!(!f.contains("Cc:"), "{f}");
+    // Body not downloaded: the snippet is quoted.
+    let m2 = SourceMessage { snippet: "just <snip>".into(), ..m };
+    let m2 = SourceMessage { body: None, ..m2 };
+    assert!(quote::reply_body(&m2).contains("just &lt;snip&gt;"));
+}
+
+// ---- drafts from the engine DB -------------------------------------------------------------
+
+#[test]
+fn reply_and_reply_all_from_thread() {
+    let e = env();
+    let db = e.mail();
+    // Held by the Google account; addressed to the M365 address (CMP-3 → reply as M365).
+    insert_msg(&db, G, "tq1", "q1", 1000, &[("Bob", "bob@ext.test")], &[("", M_ME), ("Carol", "carol@ext.test")],
+        &[("Dan", "dan@ext.test"), ("", "BOB@ext.test")], json!({"subject": "Re: Budget"}), Some("<p>numbers</p>"));
+    let d = e.c.draft_create(reply_args(DraftKind::ReplyAll, "tq1")).unwrap();
+    assert_eq!(d.from.email, M_ME);
+    assert_eq!(d.account_id, M);
+    assert_eq!(d.from_reason["kind"], "addressedTo");
+    assert!(d.from_warning.is_none());
+    assert_eq!(d.subject, "Re: Budget");
+    assert_eq!(em(&d.to), ["bob@ext.test"]);
+    assert_eq!(em(&d.cc), ["carol@ext.test", "dan@ext.test"]);
+    assert_eq!(d.reply_to_message_id.as_deref(), Some("q1"));
+    assert_eq!(d.thread_id.as_deref(), Some("tq1"));
+    assert!(d.body_html.contains("<p>numbers</p>"));
+    assert!(d.header_message_id.ends_with("@contoso-corp.test"), "{}", d.header_message_id);
+
+    let rec = e.c.load(&d.draft_id).unwrap();
+    let m = rec.engine_draft();
+    assert_eq!(m.rth_msg_id.as_deref(), Some("q1@ext.test"));
+    assert_eq!(m.fwd_msg_id, None);
+    assert_eq!(m.thread_id, "", "thread belongs to the Google account; the M365 draft starts its own");
+    assert_eq!(m.id.as_deref(), Some(engine_draft_id(M, &d.header_message_id).as_str()));
+
+    // A later message to the Google address wins (latest addressed to the user).
+    insert_msg(&db, G, "tq1", "q2", 2000, &[("Carol", "carol@ext.test")], &[("", G_ME)], &[], json!({}), None);
+    let d2 = e.c.draft_create(reply_args(DraftKind::Reply, "tq1")).unwrap();
+    assert_eq!(d2.from.email, G_ME);
+    assert_eq!(em(&d2.to), ["carol@ext.test"]);
+    assert_eq!(e.c.load(&d2.draft_id).unwrap().engine_draft().thread_id, "tq1");
+    // Body not downloaded → snippet quoted; signature-less identity → no signature block.
+    assert!(d2.body_html.contains("snippet text"));
+
+    // Replying to the older message explicitly uses the evidence up to it.
+    let d3 = e
+        .c
+        .draft_create(DraftCreateArgs { message_id: Some("q1".into()), thread_id: None, ..reply_args(DraftKind::Reply, "") })
+        .unwrap();
+    assert_eq!(d3.from.email, M_ME);
+
+    // Owner's two-identity case: one message to both addresses → the identity of the account
+    // holding the copy (identity::pick_reply_from), and reply-all copies neither address.
+    insert_msg(&db, M, "tq2", "b1", 3000, &[("Eve", "eve@ext.test")], &[("", G_ME), ("", M_ME)],
+        &[("Fay", "fay@ext.test")], json!({}), None);
+    let d4 = e.c.draft_create(reply_args(DraftKind::ReplyAll, "tq2")).unwrap();
+    assert_eq!(d4.from.email, M_ME);
+    assert_eq!(em(&d4.to), ["eve@ext.test"]);
+    assert_eq!(em(&d4.cc), ["fay@ext.test"]);
+
+    // CMP-10: switching a reply to the other identity warns.
+    let u = e
+        .c
+        .draft_update(&d2.draft_id, DraftPatch { from_identity_id: Some(d.from.id.clone()), ..Default::default() })
+        .unwrap();
+    assert_eq!(u.from.email, M_ME);
+    assert!(u.from_pinned);
+    let w = u.from_warning.expect("mismatch warning");
+    assert_eq!(w["threadEmail"], G_ME);
+    assert_eq!(w["chosenEmail"], M_ME);
+}
+
+#[test]
+fn forward_carries_attachments() {
+    let e = env();
+    let db = e.mail();
+    let files = json!([
+        {"__cls": "File", "id": "OrigFileA1", "aid": G, "filename": "plan:v2.pdf", "size": 5, "contentType": "application/pdf", "messageId": "f1", "partId": "2"},
+        {"__cls": "File", "id": "OrigFileB2", "aid": G, "filename": "missing.txt", "size": 3, "contentType": "text/plain", "messageId": "f1", "partId": "3"}
+    ]);
+    insert_msg(&db, G, "tf", "f1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME)], &[("Dan", "dan@ext.test")],
+        json!({"files": files, "subject": "Plan"}), Some("<p>see attached</p>"));
+    let src = ids::file_path(&e.files(), "OrigFileA1", "plan-v2.pdf");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, b"%PDF-").unwrap();
+
+    let d = e.c.draft_create(reply_args(DraftKind::Forward, "tf")).unwrap();
+    assert_eq!(d.subject, "Fwd: Plan");
+    assert!(d.to.is_empty() && d.cc.is_empty());
+    assert!(d.body_html.contains("Forwarded message"));
+    assert!(d.body_html.contains("Cc: Dan &lt;dan@ext.test&gt;"), "{}", d.body_html);
+    assert_eq!(d.attachments.len(), 2);
+    let copied = &d.attachments[0];
+    assert_ne!(copied.id, "OrigFileA1");
+    let path = copied.path.as_deref().unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), b"%PDF-");
+    assert!(path.ends_with("/plan-v2.pdf"));
+    assert!(d.attachments[1].path.is_none(), "not on disk: carried as-is");
+
+    let m = e.c.load(&d.draft_id).unwrap().engine_draft();
+    assert_eq!(m.fwd_msg_id.as_deref(), Some("f1@ext.test"));
+    assert_eq!(m.rth_msg_id, None);
+    let f0 = serde_json::to_value(&m.files[0]).unwrap();
+    assert_eq!(f0["localFilename"], "plan-v2.pdf");
+    assert_eq!(f0["messageId"], Value::Null);
+    assert!(f0.get("partId").is_none());
+    let f1 = serde_json::to_value(&m.files[1]).unwrap();
+    assert_eq!(f1["id"], "OrigFileB2");
+    assert_eq!(f1["partId"], "3");
+}
+
+// ---- identities and new-mail From (CMP-4) --------------------------------------------------
+
+#[test]
+fn identities_seeded_and_new_from_rules() {
+    let e = env();
+    let ids = e.c.identities().unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids[0].email, G_ME, "default (Google) first");
+    assert!(ids[0].is_default && !ids[1].is_default);
+    assert!(ids.iter().all(|i| i.account_default));
+    let rules = e.c.appdb.from_rule_list().unwrap();
+    let doms: Vec<&str> = rules.iter().map(|r| r.domain.as_str()).collect();
+    assert_eq!(doms, ["msi.com.np", "msinp.com"]);
+    assert!(rules.iter().all(|r| r.identity_id == ids[1].id));
+    // Idempotent.
+    assert_eq!(e.c.identities().unwrap(), ids);
+
+    let d = e.c.draft_create(new_args(&[])).unwrap();
+    assert_eq!(d.from.email, G_ME);
+    assert_eq!(d.from_reason["kind"], "noRecipients");
+    let d = e.c.draft_update(&d.draft_id, DraftPatch { to: Some(vec![p("", "ram@hr.msinp.com")]), ..Default::default() }).unwrap();
+    assert_eq!((d.from.email.as_str(), d.account_id.as_str()), (M_ME, M));
+    assert_eq!(d.from_reason["kind"], "domainRule");
+    let d = e
+        .c
+        .draft_update(&d.draft_id, DraftPatch { cc: Some(vec![p("", "x@gmail.com")]), ..Default::default() })
+        .unwrap();
+    assert_eq!(d.from.email, G_ME, "an external recipient → default identity");
+    // Manual pick sticks.
+    let d = e.c.draft_update(&d.draft_id, DraftPatch { from_identity_id: Some(ids[1].id.clone()), ..Default::default() }).unwrap();
+    let d = e.c.draft_update(&d.draft_id, DraftPatch { cc: Some(vec![]), to: Some(vec![p("", "a@b.test")]), ..Default::default() }).unwrap();
+    assert_eq!(d.from.email, M_ME);
+    assert!(d.from_pinned);
+    // created with recipients
+    let d = e.c.draft_create(new_args(&["sita@msi.com.np"])).unwrap();
+    assert_eq!(d.from.email, M_ME);
+}
+
+#[test]
+fn from_switch_moves_draft_and_swaps_signature() {
+    let e = env();
+    let ids = e.c.identities().unwrap();
+    e.c.appdb.identity_update(&ids[0].id, "Alex", "<p>G sig</p>").unwrap();
+    e.c.appdb.identity_update(&ids[1].id, "Alex", "<p>MS sig</p>").unwrap();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    assert!(d.body_html.contains("G sig"));
+    e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some(format!("<p>hello</p>{}", d.body_html)), ..Default::default() }).unwrap();
+    e.c.flush_saves(Instant::now(), true);
+    let q = e.engine.take();
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0]["__cls"], "SyncbackDraftTask");
+    assert_eq!(q[0]["aid"], G);
+
+    let d = e.c.draft_update(&d.draft_id, DraftPatch { from_identity_id: Some(ids[1].id.clone()), ..Default::default() }).unwrap();
+    assert_eq!(d.account_id, M);
+    assert!(d.body_html.contains("MS sig") && !d.body_html.contains("G sig"));
+    assert!(d.body_html.contains("<p>hello</p>"));
+    let q = e.engine.take();
+    assert_eq!(q.len(), 1, "old engine draft destroyed");
+    assert_eq!(q[0]["__cls"], "DestroyDraftTask");
+    assert_eq!(q[0]["aid"], G);
+    assert_eq!(q[0]["messageIds"], json!([engine_draft_id(G, &d.header_message_id)]));
+    e.c.flush_saves(Instant::now(), true);
+    let q = e.engine.take();
+    assert_eq!(q[0]["__cls"], "SyncbackDraftTask");
+    assert_eq!(q[0]["aid"], M);
+    assert_eq!(q[0]["draft"]["id"], engine_draft_id(M, &d.header_message_id));
+}
+
+// ---- task JSON shapes vs engine-protocol §3.5, accepted by tasks.rs -----------------------
+
+#[test]
+fn draft_task_shapes() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test", "typing@"])).unwrap();
+    e.c.draft_update(&d.draft_id, DraftPatch { to: Some(vec![p("Bob", "bob@ext.test"), p("", "half-typed")]), ..Default::default() }).unwrap();
+    e.c.flush_saves(Instant::now(), true);
+    let t = e.engine.take().remove(0);
+    let keys: HashSet<&str> = t.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, HashSet::from(["__cls", "id", "aid", "status", "v", "metadata", "source", "headerMessageId", "draft"]));
+    let dr = &t["draft"];
+    let dkeys: HashSet<&str> = dr.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        dkeys,
+        HashSet::from(["__cls", "aid", "id", "hMsgId", "subject", "body", "plaintext", "draft", "from", "to", "cc", "bcc",
+            "replyTo", "files", "rthMsgId", "fwdMsgId", "threadId", "metadata"])
+    );
+    assert_eq!(t["headerMessageId"], dr["hMsgId"]);
+    assert_eq!(dr["__cls"], "Message");
+    assert_eq!(dr["draft"], true);
+    assert_eq!(dr["plaintext"], false);
+    assert_eq!(dr["rthMsgId"], Value::Null);
+    assert_eq!(dr["threadId"], "");
+    assert_eq!(dr["to"], json!([{"name": "Bob", "email": "bob@ext.test"}]), "half-typed address left out of saves");
+    assert_eq!(dr["from"], json!([{"name": "Alex Rivera", "email": G_ME}]));
+    // tasks.rs accepts it as-is and rebuilds the same JSON.
+    let parsed = task_from_json(&t).unwrap();
+    let line = OutPacket::QueueTask { task: parsed }.to_line(G).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["task"], t);
+
+    // A send of a draft with an invalid address is refused up front.
+    let err = e.c.draft_send(&d.draft_id, SendOptions::default()).unwrap_err();
+    assert!(err.to_string().contains("half-typed"), "{err}");
+    e.c.draft_update(&d.draft_id, DraftPatch { to: Some(vec![p("Bob", "bob@ext.test")]), ..Default::default() }).unwrap();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now_unix());
+    let q = e.engine.take();
+    let send = q.iter().find(|t| t["__cls"] == "SendDraftTask").expect("send queued");
+    assert_eq!(send["perRecipientBodies"], Value::Null);
+    assert_eq!(send["silent"], false);
+    assert_eq!(send["draft"]["id"], engine_draft_id(G, &d.header_message_id));
+    assert_eq!(send["id"], e.c.appdb.outbox_get(&r.outbox_id).unwrap().engine_task_id.unwrap());
+    task_from_json(send).unwrap();
+
+    // Rejections.
+    let mut bad = send.clone();
+    bad["perRecipientBodies"] = json!({"self": "x"});
+    assert!(task_from_json(&bad).is_err());
+    let mut bad = send.clone();
+    bad["draft"]["hMsgId"] = json!("other@x");
+    assert!(task_from_json(&bad).is_err(), "headerMessageId must equal draft.hMsgId");
+    let mut bad = send.clone();
+    bad["draft"]["to"] = json!([]);
+    assert!(task_from_json(&bad).is_err(), "no recipients");
+    let mut bad = send.clone();
+    bad["draft"]["folders"] = json!({});
+    assert!(task_from_json(&bad).is_err(), "unknown draft key");
+    let mut bad = send.clone();
+    bad["draft"]["files"] = json!([{"__cls": "File", "id": "x", "aid": G, "filename": "a", "size": 1, "localFilename": "../a"}]);
+    assert!(task_from_json(&bad).is_err());
+    let mut bad = send.clone();
+    bad["draft"]["aid"] = json!(M);
+    assert!(task_from_json(&bad).is_err());
+    let destroy = json!({"__cls": "DestroyDraftTask", "id": "t", "aid": G, "status": "local", "messageIds": ["m"]});
+    task_from_json(&destroy).unwrap();
+    let mut bad = destroy.clone();
+    bad["messageIds"] = json!([]);
+    assert!(task_from_json(&bad).is_err());
+    bad["threadIds"] = json!(["t"]);
+    assert!(task_from_json(&bad).is_err());
+}
+
+// ---- outbox flow ---------------------------------------------------------------------------
+
+fn complete(task_id: &str, aid: &str, error: Option<TaskError>) -> Inbound {
+    Inbound::Task(TaskUpdateEvent {
+        id: task_id.into(),
+        aid: aid.into(),
+        account_id: aid.into(),
+        cls: "SendDraftTask".into(),
+        status: TaskStatus::Complete,
+        error,
+        undo_placements: None,
+        deleted: false,
+    })
+}
+
+fn file_sent_copy(conn: &Connection, acct: &str, hmid: &str) {
+    let id = format!("sent-{hmid}");
+    let data = json!({"id": id, "aid": acct, "hMsgId": hmid, "draft": false, "folders": {G_SENT: 0}, "labels": ["\\Sent"]});
+    conn.execute(
+        "INSERT INTO Message (id, accountId, data, headerMessageId, subject, date, draft, unread, starred, threadId)
+         VALUES (?1, ?2, ?3, ?4, 's', 1, 0, 0, 0, 't-sent')",
+        params![id, acct, data.to_string(), hmid],
+    )
+    .unwrap();
+}
+
+fn mail_changed(acct: &str) -> Inbound {
+    Inbound::MailChanged(MailChangedEvent {
+        account_id: acct.into(),
+        classes: vec!["Message".into()],
+        thread_ids: vec![],
+        message_ids: vec![],
+    })
+}
+
+#[test]
+fn outbox_undo_send_and_full_delivery() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    e.c.draft_update(&d.draft_id, DraftPatch { subject: Some("Plan".into()), ..Default::default() }).unwrap();
+    assert_eq!(e.c.undo_window(), 10);
+
+    // Held → undo: nothing ever reached the engine; the draft comes back.
+    let t0 = now_unix();
+    let r = e.c.draft_send(&d.draft_id, SendOptions::default()).unwrap();
+    assert!(r.release_at >= t0 + 10 && r.release_at <= t0 + 11);
+    assert_eq!(e.c.outbox_list().unwrap()[0].state, "held");
+    assert!(e.c.draft_update(&d.draft_id, DraftPatch::default()).is_err(), "not editable while held");
+    e.c.flush_saves(Instant::now(), true);
+    e.c.tick(t0 + 5);
+    assert!(e.engine.take().is_empty(), "no save or send while held");
+    let back = e.c.send_undo(&r.outbox_id).unwrap();
+    assert_eq!(back.subject, "Plan");
+    assert!(back.outbox_id.is_none());
+    assert!(e.c.outbox_list().unwrap().is_empty());
+    assert_eq!(e.events.states(), ["held", "cancelled"]);
+
+    // Send again: held → (window) queued → sending → complete → confirm-pending → sent.
+    let r = e.c.draft_send(&d.draft_id, SendOptions { archive_thread: true, ..Default::default() }).unwrap();
+    assert_eq!(r.archive_thread_id, None, "new mail has no thread to archive");
+    let release = r.release_at;
+    e.c.tick(release - 1);
+    assert!(e.engine.take().iter().all(|t| t["__cls"] != "SendDraftTask"));
+    e.c.tick(release);
+    let q = e.engine.take();
+    assert_eq!(q.len(), 1);
+    let task_id = q[0]["id"].as_str().unwrap().to_string();
+    assert!(e.c.send_undo(&r.outbox_id).is_err(), "too late once sending");
+    assert_eq!(e.events.states(), ["held", "queued", "sending"]);
+
+    e.c.handle_inbound(complete(&task_id, G, None), release + 1);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::ConfirmPending);
+    // Not in Sent yet: polling keeps it pending inside the window.
+    e.c.tick(release + 30);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::ConfirmPending);
+    file_sent_copy(&e.mail(), G, &d.header_message_id);
+    e.c.handle_inbound(mail_changed(G), release + 40);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sent);
+    assert_eq!(e.events.states(), ["confirm-pending", "sent"]);
+    assert!(e.c.draft_get(&d.draft_id).is_err(), "draft cache cleared once delivered");
+    // No re-send ever happens on its own.
+    e.c.tick(release + 500);
+    assert!(e.engine.take().is_empty());
+}
+
+#[test]
+fn outbox_failure_and_engine_unavailable() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let now = now_unix();
+    e.engine.not_ready.lock().insert(G.into());
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Queued, "waits for the engine");
+    e.engine.not_ready.lock().clear();
+    e.c.tick(now + 1);
+    let task_id = e.engine.take()[0]["id"].as_str().unwrap().to_string();
+    let err = TaskError { key: Some("send-failed".into()), what: Some("550 rejected".into()), ..Default::default() };
+    e.c.handle_inbound(complete(&task_id, G, Some(err)), now + 2);
+    let item = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    assert_eq!(item.state, OutboxState::Failed);
+    assert_eq!(item.error.as_deref(), Some("send-failed: 550 rejected"));
+    assert_eq!(e.events.states(), ["queued", "sending", "failed"]);
+
+    // User retry → queued → a new task id; a write failure is a certain non-delivery.
+    e.c.outbox_retry(&r.outbox_id, false).unwrap();
+    e.engine.fail.store(true, Ordering::SeqCst);
+    e.c.tick(now + 3);
+    let item = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    assert_eq!(item.state, OutboxState::Failed);
+    assert!(item.engine_task_id.as_deref() != Some(task_id.as_str()));
+    e.engine.fail.store(false, Ordering::SeqCst);
+    // Failed → reopen the draft.
+    let back = e.c.send_undo(&r.outbox_id).unwrap();
+    assert_eq!(back.draft_id, d.draft_id);
+}
+
+#[test]
+fn outbox_crash_recovery_and_engine_exit() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let now = now_unix();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now);
+    let task_id = e.engine.take()[0]["id"].as_str().unwrap().to_string();
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending);
+
+    // App crash while sending: reopen → confirm-pending, interrupted, never re-queued.
+    let c2 = e.restart();
+    let item = c2.appdb.outbox_get(&r.outbox_id).unwrap();
+    assert_eq!(item.state, OutboxState::ConfirmPending);
+    assert!(item.interrupted);
+    c2.tick(item.updated_at + 5);
+    assert!(e.engine.take().is_empty());
+    // The engine re-runs the remote task as a no-op success: stays confirm-pending.
+    c2.handle_inbound(complete(&task_id, G, None), item.updated_at + 6);
+    assert_eq!(c2.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::ConfirmPending);
+    // Not in Sent within the window → unknown (not "not sent").
+    c2.tick(item.updated_at + CONFIRM_WINDOW_SECS_T);
+    assert_eq!(c2.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Unknown);
+    // It shows up later → sent; a leftover local draft row with that Message-ID is destroyed.
+    insert_msg(&e.mail(), G, "t-left", "left1", 5, &[("", G_ME)], &[("", "bob@ext.test")], &[],
+        json!({"hMsgId": d.header_message_id, "draft": true}), None);
+    file_sent_copy(&e.mail(), G, &d.header_message_id);
+    c2.handle_inbound(mail_changed(G), item.updated_at + 200);
+    assert_eq!(c2.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sent);
+    let q = e.engine.take();
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0]["__cls"], "DestroyDraftTask");
+    assert_eq!(q[0]["messageIds"], json!(["left1"]));
+
+    // Engine restart while a send is in flight → confirm-pending, interrupted.
+    let d = c2.draft_create(new_args(&["carol@ext.test"])).unwrap();
+    let r = c2.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    c2.tick(now_unix());
+    assert_eq!(c2.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending);
+    c2.handle_inbound(
+        Inbound::AccountState(AccountStateEvent { account_id: M.into(), state: SyncState::Starting, detail: None, progress: None }),
+        now_unix(),
+    );
+    assert_eq!(c2.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending, "other account");
+    c2.handle_inbound(
+        Inbound::AccountState(AccountStateEvent { account_id: G.into(), state: SyncState::Starting, detail: None, progress: None }),
+        now_unix(),
+    );
+    let item = c2.appdb.outbox_get(&r.outbox_id).unwrap();
+    assert_eq!(item.state, OutboxState::ConfirmPending);
+    assert!(item.interrupted);
+}
+
+const CONFIRM_WINDOW_SECS_T: i64 = super::send::CONFIRM_WINDOW_SECS;
+
+#[test]
+fn held_send_survives_restart_and_releases() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let r = e.c.draft_send(&d.draft_id, SendOptions::default()).unwrap();
+    let c2 = e.restart();
+    assert_eq!(c2.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Held);
+    c2.tick(r.release_at);
+    assert_eq!(e.engine.take()[0]["__cls"], "SendDraftTask");
+    // Scheduled (send later).
+    let d = c2.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let at = now_unix() + 3600;
+    let r = c2.draft_send(&d.draft_id, SendOptions { send_at: Some(at), ..Default::default() }).unwrap();
+    assert_eq!(r.release_at, at);
+    assert_eq!(c2.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Scheduled);
+    c2.tick(at - 1);
+    assert!(e.engine.take().is_empty());
+}
+
+#[test]
+fn draft_cache_survives_restart_and_saves_are_debounced() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    assert!(e.engine.take().is_empty(), "create never queues anything");
+    e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some("<p>v1</p>".into()), ..Default::default() }).unwrap();
+    e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some("<p>v2</p>".into()), ..Default::default() }).unwrap();
+    e.c.flush_saves(Instant::now(), false);
+    assert!(e.engine.take().is_empty(), "idle delay not over");
+    e.c.flush_saves(Instant::now() + e.c.save_delay, false);
+    let q = e.engine.take();
+    assert_eq!(q.len(), 1, "one save for a burst of edits");
+    assert_eq!(q[0]["draft"]["body"], "<p>v2</p>");
+    let save_id = q[0]["id"].as_str().unwrap().to_string();
+    // A failed upload is reported as "not synced".
+    e.c.handle_inbound(
+        Inbound::Task(TaskUpdateEvent {
+            id: save_id,
+            aid: G.into(),
+            account_id: G.into(),
+            cls: "SyncbackDraftTask".into(),
+            status: TaskStatus::Complete,
+            error: Some(TaskError { key: Some("ErrorConnection".into()), ..Default::default() }),
+            undo_placements: None,
+            deleted: false,
+        }),
+        now_unix(),
+    );
+    assert_eq!(e.c.draft_get(&d.draft_id).unwrap().save_error.as_deref(), Some("ErrorConnection"));
+
+    // Crash after an edit: the cache has it and the restart re-arms the save.
+    e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some("<p>v3</p>".into()), ..Default::default() }).unwrap();
+    let c2 = e.restart();
+    assert_eq!(c2.drafts_list().unwrap()[0].body_html, "<p>v3</p>");
+    c2.flush_saves(Instant::now() + c2.save_delay, false);
+    assert_eq!(e.engine.take()[0]["draft"]["body"], "<p>v3</p>");
+
+    // Discard: DestroyDraftTask for the saved engine draft; cache gone.
+    c2.draft_discard(&d.draft_id).unwrap();
+    let q = e.engine.take();
+    assert_eq!(q[0]["__cls"], "DestroyDraftTask");
+    assert_eq!(q[0]["messageIds"], json!([engine_draft_id(G, &d.header_message_id)]));
+    assert!(c2.draft_get(&d.draft_id).is_err());
+}
+
+#[test]
+fn attach_and_detach() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let src = e.dir.path().join("Q3 report?.pdf");
+    std::fs::write(&src, vec![7u8; 1234]).unwrap();
+    let s = e.c.draft_attach(&d.draft_id, vec![src.to_string_lossy().into()], false).unwrap();
+    let a = &s.attachments[0];
+    assert_eq!((a.filename.as_str(), a.size, a.content_type.as_str()), ("Q3 report?.pdf", 1234, "application/pdf"));
+    let path = PathBuf::from(a.path.clone().unwrap());
+    assert!(path.starts_with(e.files()));
+    assert!(path.ends_with(format!("{}/Q3 report-.pdf", a.id)));
+    assert_eq!(std::fs::read(&path).unwrap().len(), 1234);
+    let s2 = e.c.draft_attach(&d.draft_id, vec![src.to_string_lossy().into()], true).unwrap();
+    assert!(s2.attachments[1].content_id.as_deref().is_some_and(|c| c.ends_with("@peregrine")));
+    assert!(e.c.draft_attach(&d.draft_id, vec![e.dir.path().to_string_lossy().into()], false).is_err());
+    let s3 = e.c.draft_detach(&d.draft_id, &a.id).unwrap();
+    assert_eq!(s3.attachments.len(), 1);
+    assert!(!path.exists() && !path.parent().unwrap().exists());
+}
+
+#[test]
+fn contacts_search_small_fixture() {
+    let e = env();
+    let r = e.c.contacts_search("trent", 5).unwrap();
+    assert_eq!(r[0].email, "trent.smith@wayne.test");
+    assert_eq!(r[0].name.as_deref(), Some("Trent Smith"));
+    let r = e.c.contacts_search("leila.h", 5).unwrap();
+    assert_eq!(r[0].email, "leila.haddad@example.org");
+    let r = e.c.contacts_search("smith", 20).unwrap();
+    let mut refs_sorted = r.clone();
+    refs_sorted.dedup_by(|a, b| a.email == b.email);
+    assert_eq!(r.len(), refs_sorted.len(), "one row per address");
+    assert!(e.c.contacts_search("  ", 5).unwrap().is_empty());
+    e.c.contacts_search("\"*)( AND OR", 5).expect("no FTS syntax error");
+}
+
+/// CMP-5 timing on the 100k fixture (build/fixtures/edgehill.db or PEREGRINE_FIXTURE_DB).
+/// `cargo test --lib compose::tests::contacts_search_timing -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn contacts_search_timing() {
+    let path = std::env::var("PEREGRINE_FIXTURE_DB")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../build/fixtures/edgehill.db"));
+    let db = crate::db::Db::new(path);
+    let queries = ["m", "me", "mei", "mei.c", "chen", "victor ro", "xavier.shah@acme", "a", "zz", "umbrella"];
+    let mut all = Vec::new();
+    for q in queries {
+        let mut ts = Vec::new();
+        for i in 0..21 {
+            let t = Instant::now();
+            let r = db.with_conn(|c| load::contacts_search(c, q, 8)).unwrap().unwrap();
+            let el = t.elapsed();
+            if i > 0 {
+                ts.push(el);
+            }
+            if i == 0 {
+                println!("{q:>18}: {} hits, first {:?}", r.len(), r.first().map(|p| &p.email));
+            }
+        }
+        ts.sort();
+        println!("{q:>18}: p50 {:?} max {:?}", ts[ts.len() / 2], ts[ts.len() - 1]);
+        all.extend(ts);
+    }
+    all.sort();
+    let p95 = all[all.len() * 95 / 100];
+    println!("overall p50 {:?} p95 {:?} max {:?}", all[all.len() / 2], p95, all[all.len() - 1]);
+    assert!(p95.as_millis() < 30, "p95 {p95:?}");
+}
+
+/// draft_create latency (contract: < 50 ms, no network).
+/// `cargo test --lib compose::tests::draft_create_timing -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn draft_create_timing() {
+    let e = env();
+    let body = "<p>".to_string() + &"lorem ipsum dolor sit amet ".repeat(4000) + "</p>"; // ~100 KB
+    insert_msg(&e.mail(), G, "tt", "t1", 1000, &[("Bob", "bob@ext.test")], &[("", G_ME), ("", "c@ext.test")],
+        &[], json!({}), Some(&body));
+    e.c.identities().unwrap(); // first-run seeding is not part of the per-draft cost
+    for (name, args) in [
+        ("new", new_args(&["bob@ext.test"])),
+        ("replyAll (100 KB quote)", reply_args(DraftKind::ReplyAll, "tt")),
+        ("forward", reply_args(DraftKind::Forward, "tt")),
+    ] {
+        let mut ts: Vec<_> = (0..20)
+            .map(|_| {
+                let t = Instant::now();
+                e.c.draft_create(args.clone()).unwrap();
+                t.elapsed()
+            })
+            .collect();
+        ts.sort();
+        println!("draft_create {name}: p50 {:?} max {:?}", ts[10], ts[19]);
+        assert!(ts[10].as_millis() < 50);
+    }
+}
+
+// ---- review fixes (M2–M5 send/outbox) -------------------------------------------------------
+
+/// Send with undo window 0 and drive it to `unknown` (completed, never seen in Sent).
+fn send_to_unknown(e: &Env, draft_id: &str) -> (String, String) {
+    let now = now_unix();
+    let r = e.c.draft_send(draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now);
+    let task_id = e.engine.take().iter().find(|t| t["__cls"] == "SendDraftTask").unwrap()["id"].as_str().unwrap().to_string();
+    e.c.handle_inbound(complete(&task_id, G, None), now + 1);
+    let item = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    e.c.tick(item.updated_at + CONFIRM_WINDOW_SECS_T);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Unknown);
+    (r.outbox_id, task_id)
+}
+
+#[test]
+fn retry_of_possibly_delivered_send_needs_confirmation() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let (oid, _) = send_to_unknown(&e, &d.draft_id);
+    let err = e.c.outbox_retry(&oid, false).unwrap_err();
+    assert!(matches!(err, ComposeError::Conflict(_)), "{err}");
+    assert_eq!(e.c.appdb.outbox_get(&oid).unwrap().state, OutboxState::Unknown, "nothing re-sent");
+    assert_eq!(e.c.outbox_retry(&oid, true).unwrap().state, "queued");
+
+    // Partially failed: some recipients may have it.
+    let d = e.c.draft_create(new_args(&["carol@ext.test", "dan@ext.test"])).unwrap();
+    let now = now_unix();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now);
+    let tid = e
+        .engine
+        .take()
+        .iter()
+        .find(|t| t["__cls"] == "SendDraftTask" && t["headerMessageId"] == d.header_message_id.as_str())
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let err = TaskError { key: Some("send-partially-failed".into()), what: Some("dan rejected".into()), ..Default::default() };
+    e.c.handle_inbound(complete(&tid, G, Some(err)), now + 2);
+    assert!(e.c.outbox_retry(&r.outbox_id, false).is_err());
+    assert!(e.c.outbox_retry(&r.outbox_id, true).is_ok());
+}
+
+#[test]
+fn reopened_unknown_send_gets_a_fresh_message_id() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    e.c.flush_saves(Instant::now(), true);
+    let (oid, _) = send_to_unknown(&e, &d.draft_id);
+    e.engine.take();
+    let back = e.c.send_undo(&oid).unwrap();
+    assert_eq!(back.draft_id, d.draft_id);
+    assert_ne!(back.header_message_id, d.header_message_id, "new Message-ID for the re-edited draft");
+
+    // Edit and send again; the OLD attempt's copy now shows up in Sent.
+    e.c.draft_update(&d.draft_id, DraftPatch { subject: Some("Edited".into()), ..Default::default() }).unwrap();
+    let now = now_unix();
+    let r2 = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now);
+    let tid2 = e.engine.take().iter().find(|t| t["__cls"] == "SendDraftTask").unwrap()["id"].as_str().unwrap().to_string();
+    file_sent_copy(&e.mail(), G, &d.header_message_id);
+    e.c.handle_inbound(mail_changed(G), now + 1);
+    assert_eq!(e.c.appdb.outbox_get(&r2.outbox_id).unwrap().state, OutboxState::Sending, "old copy confirms nothing");
+    assert!(e.c.draft_get(&d.draft_id).is_ok(), "edited draft kept");
+    // The new send's real failure is reported.
+    let err = TaskError { key: Some("send-failed".into()), ..Default::default() };
+    e.c.handle_inbound(complete(&tid2, G, Some(err)), now + 2);
+    assert_eq!(e.c.appdb.outbox_get(&r2.outbox_id).unwrap().state, OutboxState::Failed);
+}
+
+#[test]
+fn send_applies_the_final_patch_atomically() {
+    let e = env();
+    let ids = e.c.identities().unwrap();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    // The last autosave never reached the backend; the send carries it.
+    let patch = DraftPatch {
+        to: Some(vec![p("Carol", "carol@ext.test")]),
+        subject: Some("Final".into()),
+        body_html: Some("<p>final words</p>".into()),
+        from_identity_id: Some(ids[1].id.clone()),
+        ..Default::default()
+    };
+    let r = e.c.draft_send(&d.draft_id, SendOptions { patch: Some(patch), ..Default::default() }).unwrap();
+    let item = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    assert_eq!(item.draft["subject"], "Final");
+    assert_eq!(item.draft["to"][0]["email"], "carol@ext.test");
+    assert!(item.draft["body"].as_str().unwrap().contains("final words"));
+    assert_eq!(item.account_id, ids[1].account_id, "From switch applied before the send");
+
+    // A patch that cannot be applied fails the send: nothing is recorded.
+    let d2 = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let bad = DraftPatch { from_identity_id: Some("no-such-identity".into()), ..Default::default() };
+    assert!(e.c.draft_send(&d2.draft_id, SendOptions { patch: Some(bad), ..Default::default() }).is_err());
+    assert_eq!(e.c.outbox_list().unwrap().len(), 1);
+    assert!(e.c.draft_get(&d2.draft_id).unwrap().outbox_id.is_none());
+}
+
+#[test]
+fn stale_destroy_does_not_delete_a_draft_saved_again() {
+    let e = env();
+    let ids = e.c.identities().unwrap();
+    let (gi, mi) = (ids.iter().find(|i| i.account_id == G).unwrap(), ids.iter().find(|i| i.account_id == M).unwrap());
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    assert_eq!(d.account_id, G);
+    e.c.draft_update(&d.draft_id, DraftPatch { subject: Some("x".into()), ..Default::default() }).unwrap();
+    e.c.flush_saves(Instant::now(), true);
+    e.engine.take();
+    // G goes offline; From moves G → M → G.
+    e.engine.not_ready.lock().insert(G.into());
+    e.c.draft_update(&d.draft_id, DraftPatch { from_identity_id: Some(mi.id.clone()), ..Default::default() }).unwrap();
+    e.c.draft_update(&d.draft_id, DraftPatch { from_identity_id: Some(gi.id.clone()), ..Default::default() }).unwrap();
+    e.engine.take();
+    // G is back: the run loop saves first, then ticks (flush_destroys).
+    e.engine.not_ready.lock().clear();
+    e.c.flush_saves(Instant::now(), true);
+    e.c.tick(now_unix());
+    let q = e.engine.take();
+    let gid = engine_draft_id(G, &d.header_message_id);
+    assert!(q.iter().any(|t| t["__cls"] == "SyncbackDraftTask" && t["aid"] == G && t["draft"]["id"] == gid.as_str()));
+    assert!(
+        !q.iter().any(|t| t["__cls"] == "DestroyDraftTask" && t["aid"] == G && t["messageIds"] == json!([gid])),
+        "stale destroy dropped: {q:?}"
+    );
+}
+
+#[test]
+fn resume_returns_cached_draft_or_adopts_the_engine_draft() {
+    let e = env();
+    // A cached draft whose engine copy is in a thread: resume returns the cached one.
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    insert_msg(&e.mail(), G, "t-dr", "dr1", 5, &[("", G_ME)], &[("", "bob@ext.test")], &[],
+        json!({"hMsgId": d.header_message_id, "draft": true}), None);
+    assert_eq!(e.c.draft_resume("dr1").unwrap().draft_id, d.draft_id);
+
+    // A draft written elsewhere (or whose cache row was lost) is adopted under its own ids.
+    insert_msg(&e.mail(), M, "t-other", "other1", 6, &[("", M_ME)], &[("Bob", "bob@ext.test")], &[],
+        json!({"hMsgId": "abc@contoso-corp.test", "draft": true, "subject": "From the web", "rthMsgId": "orig@ext.test"}),
+        Some("<p>typed in OWA</p>"));
+    let a = e.c.draft_resume("other1").unwrap();
+    assert_eq!(a.header_message_id, "abc@contoso-corp.test");
+    assert_eq!(a.account_id, M);
+    assert_eq!(a.from.email, M_ME);
+    assert_eq!(a.kind, DraftKind::Reply);
+    assert_eq!(a.body_html, "<p>typed in OWA</p>");
+    assert_eq!(em(&a.to), ["bob@ext.test"]);
+    assert_eq!(e.c.draft_resume("other1").unwrap().draft_id, a.draft_id, "adopted once");
+    // Saving it updates the same engine draft (no fork).
+    e.c.draft_update(&a.draft_id, DraftPatch { subject: Some("Edited here".into()), ..Default::default() }).unwrap();
+    e.c.flush_saves(Instant::now(), true);
+    let q = e.engine.take();
+    assert_eq!(q.last().unwrap()["draft"]["id"], "other1");
+    // Not a draft → refused.
+    insert_msg(&e.mail(), G, "t-x", "plain1", 7, &[("", "bob@ext.test")], &[("", G_ME)], &[], json!({}), None);
+    assert!(e.c.draft_resume("plain1").is_err());
+}
+
+#[test]
+fn pasted_images_are_sent_as_inline_parts() {
+    let e = env();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let body = format!(r#"<p>see</p><img src="data:image/png;base64,{png}">"#);
+    let s = e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some(body.clone()), ..Default::default() }).unwrap();
+    assert!(s.body_html.contains("data:image/png"), "editor still sees the image");
+    assert_eq!(s.attachments.len(), 1);
+    let cid = s.attachments[0].content_id.clone().unwrap();
+    // Autosave again with the same data: URI: no second part.
+    let s = e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some(body), ..Default::default() }).unwrap();
+    assert_eq!(s.attachments.len(), 1);
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    let item = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    let sent_body = item.draft["body"].as_str().unwrap();
+    assert!(sent_body.contains(&format!("cid:{cid}")) && !sent_body.contains("data:"), "{sent_body}");
+    assert_eq!(item.draft["files"][0]["contentId"], cid.as_str());
+}

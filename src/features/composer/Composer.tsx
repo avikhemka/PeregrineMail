@@ -1,0 +1,690 @@
+// CMP-1..10: the composer. Opens on the keypress with what we already know
+// (recipients and subject from the cached thread), then folds in the
+// backend's draft (From + reason, signature, quote) without touching anything
+// the user has typed meanwhile. Autosaves every 500 ms of quiet (CMP-7).
+//
+// Keyboard: Tab walks To → Cc → Bcc → Subject → Body; ⌘↵ send; Esc close (the
+// draft is kept); ⌘⇧F From; ⌘⇧⌫ discard. Keys typed inside the composer never
+// reach the list shortcuts.
+
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import { inTauri, type AccountSummary, type Participant, type ThreadDetail } from "../../lib/api";
+import { chordFromEvent, displayKeys, keymap } from "../../lib/keys";
+import { accountColor } from "../../lib/format";
+import { formatBytes } from "../../lib/time";
+import { useCommand } from "../../app/keyboard";
+import { IconClip, IconClose, IconFile, IconWarn } from "../../app/icons";
+import { composeApi, errText, reasonText, warningText, type ComposeKind, type DraftAttachment, type DraftPatch, type DraftState, type Identity } from "./api-compose";
+import { createAutosave } from "./autosave";
+import { isInlinePart, markDraftClosed, markDraftOpen } from "./recovery";
+import { Editor, type EditorHandle } from "./Editor";
+import { FromSwitcher, peekIdentities, useIdentities } from "./FromSwitcher";
+import { hasOwnText, mergeServerDraft, provisionalFields, switchFrom, type FieldName } from "./model";
+import { RecipientField, type RecipientFieldHandle } from "./RecipientField";
+import { isValidEmail } from "./recipients";
+import "./composer.css";
+import { AiComposer, type AiComposerGuard } from "../ai/AiComposer";
+import { cleanBody } from "../ai/insert";
+import { WhenPicker } from "../snooze/WhenPicker";
+import { FollowUpControl } from "../snooze/FollowUp";
+import { nextFollowUp } from "../snooze/model";
+import { getSetting } from "../settings/store";
+import { IconClockSmall } from "../snooze/icons";
+
+declare global {
+  interface Window {
+    /** Dev: keypress → composer painted (ms). */
+    __pgComposerOpen?: number[];
+  }
+}
+
+export interface ComposeInit {
+  kind: ComposeKind;
+  threadId?: string;
+  /** Account of the thread (only used to guess From before the draft exists). */
+  accountId?: string;
+  /** Reopen an existing draft (undo send, failed send). */
+  reopen?: DraftState;
+  /** performance.now() at the keypress, for the open-latency measurement. */
+  openedAt?: number;
+  /** New mail only: prefilled recipients (palette "Write to …"). */
+  to?: Participant[];
+}
+
+export interface SendRequest {
+  /** Saves everything and resolves to the draft to send. */
+  prepare: () => Promise<DraftState>;
+  markDone: boolean;
+  threadId: string | null;
+  subject: string;
+  /** M4 send later (SND-2): unix seconds + its label for the toast. */
+  sendAt?: number;
+  sendAtLabel?: string;
+  /** M4 follow-up (SNZ-5): remind if no reply in N days. */
+  followUpDays?: number | null;
+  /** Everything on screen; the backend applies it atomically with the send. */
+  patch?: DraftPatch;
+}
+
+interface Props {
+  init: ComposeInit;
+  detail?: ThreadDetail;
+  mine: Set<string>;
+  accounts: Map<string, AccountSummary>;
+  onClose: (how: "kept" | "discarded" | "empty") => void;
+  onSend: (req: SendRequest) => void;
+}
+
+type LocalAtt = DraftAttachment & { state: "ready" | "uploading" | "error"; error?: string };
+
+const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.followUp"]);
+const MAX_ATTACH = 25 * 1024 * 1024;
+
+export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
+  const reopen = init.reopen;
+  const initial = useMemo(
+    () => (reopen ? { to: reopen.to, cc: reopen.cc, bcc: reopen.bcc, subject: reopen.subject } : { ...provisionalFields(init.kind, detail, mine), ...(init.to ? { to: init.to } : {}) }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const [to, setTo] = useState<Participant[]>(initial.to);
+  const [cc, setCc] = useState<Participant[]>(initial.cc);
+  const [bcc, setBcc] = useState<Participant[]>(initial.bcc);
+  const [subject, setSubject] = useState(initial.subject);
+  const [showCopies, setShowCopies] = useState(initial.cc.length > 0 || initial.bcc.length > 0 || init.kind === "new");
+  const identities = useIdentities();
+  const guessFrom = (): Identity | null => {
+    const ids = peekIdentities();
+    if (!ids?.length) return null;
+    const acc = detail?.accountId ?? init.accountId;
+    const accEmail = acc ? accounts.get(acc)?.email : undefined;
+    return ids.find((i) => accEmail && i.email === accEmail) ?? ids[0];
+  };
+  const [from, setFrom] = useState<{ id: Identity | null; reason: string; warning: string | null }>(() =>
+    reopen
+      ? { id: reopen.from, reason: reasonText(reopen.fromReason), warning: warningText(reopen.fromWarning) }
+      : { id: guessFrom(), reason: "", warning: null },
+  );
+  const [switcher, setSwitcher] = useState(false);
+  // Pasted images are inline parts in the body, not attachment chips.
+  const [atts, setAtts] = useState<LocalAtt[]>(() => (reopen?.attachments ?? []).filter((a) => !isInlinePart(a)).map((a) => ({ ...a, state: "ready" as const })));
+  const [syncError, setSyncError] = useState<string | null>(reopen?.saveError ?? null);
+  const [save, setSave] = useState<"idle" | "saving" | "saved" | "error">(reopen ? "saved" : "idle");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [confirmFrom, setConfirmFrom] = useState(false);
+  // CMP-8 default comes from settings (`compose.sendAndMarkDone`, M6).
+  const [markDone, setMarkDone] = useState((init.kind === "reply" || init.kind === "replyAll") && getSetting("compose.sendAndMarkDone"));
+  // M4: send later picker (⌘⇧L) and follow-up reminder (⌥⌘R).
+  const [laterOpen, setLaterOpen] = useState(false);
+  const [followUp, setFollowUp] = useState<number | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const touched = useRef(new Set<FieldName>());
+  const draftRef = useRef<DraftState | null>(reopen ?? null);
+  const editor = useRef<EditorHandle>(null);
+  const toRef = useRef<RecipientFieldHandle>(null);
+  const ccRef = useRef<RecipientFieldHandle>(null);
+  const bccRef = useRef<RecipientFieldHandle>(null);
+  const subjectRef = useRef<HTMLInputElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const finished = useRef(false);
+  const fromRef = useRef(from);
+  fromRef.current = from;
+
+  // Draft creation starts on the keypress, in parallel with the first paint.
+  // useState initialisers run once per mount (memos re-run on Fast Refresh and would create a second draft).
+  const [draftPromise] = useState<Promise<DraftState>>(() =>
+    reopen ? Promise.resolve(reopen) : composeApi.draftCreate({ kind: init.kind, threadId: init.threadId, ...(init.to ? { to: init.to } : {}) }),
+  );
+
+  /** Adopt the backend's view of From (CMP-3/4/10) unless the user chose one. */
+  const adoptServer = useCallback((d: DraftState) => {
+    draftRef.current = d;
+    setSyncError(d.saveError);
+    const cur = fromRef.current;
+    if (!touched.current.has("from") && !d.fromPinned) {
+      if (cur.id && cur.id.email !== d.from.email && editor.current) {
+        // The backend's rule picked another identity: swap the signature here too.
+        const { bodyHtml } = switchFrom(editor.current.getHtml(), d.from);
+        editor.current.setHtml(bodyHtml);
+        autosave.schedule({ bodyHtml });
+      }
+      setFrom({ id: d.from, reason: reasonText(d.fromReason), warning: warningText(d.fromWarning) });
+    } else {
+      setFrom((f) => ({ ...f, reason: reasonText(d.fromReason) || f.reason, warning: warningText(d.fromWarning) }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [autosave] = useState(() =>
+      createAutosave<DraftPatch>(
+        async (patch) => {
+          setSave("saving");
+          const d = await draftPromise;
+          const next = await composeApi.draftUpdate(d.draftId, patch);
+          adoptServer(next);
+        },
+        { delayMs: 500, onSaved: () => setSave("saved"), onError: () => setSave("error") },
+      ),
+  );
+
+  // CMP-7: remember this draft is open, so a crash or quit offers it again at launch.
+  useEffect(() => {
+    let id: string | null = null;
+    draftPromise.then((d) => {
+      id = d.draftId;
+      if (!finished.current) markDraftOpen(d.draftId);
+    }, () => {});
+    return () => {
+      if (id && finished.current) markDraftClosed(id);
+    };
+  }, [draftPromise]);
+
+  // Fold the created draft into what's on screen.
+  useEffect(() => {
+    if (reopen) return;
+    let live = true;
+    draftPromise.then(
+      (d) => {
+        if (!live && finished.current) return;
+        draftRef.current = d;
+        const html = editor.current?.getHtml() ?? "";
+        const merged = mergeServerDraft({ to, cc, bcc, subject, bodyHtml: html }, d, touched.current);
+        if (!touched.current.has("to")) setTo(merged.to);
+        if (!touched.current.has("cc")) setCc(merged.cc);
+        if (!touched.current.has("bcc")) setBcc(merged.bcc);
+        if (!touched.current.has("subject")) setSubject(merged.subject);
+        if (merged.cc.length || merged.bcc.length) setShowCopies(true);
+        const ed = editor.current;
+        if (ed) {
+          if (merged.bodyAppended) ed.el()?.insertAdjacentHTML("beforeend", d.bodyHtml);
+          else {
+            ed.setHtml(d.bodyHtml);
+            if (init.kind === "reply" || init.kind === "replyAll") ed.focus(true);
+          }
+        }
+        adoptServer(d);
+        setSave("saved");
+        // Anything typed before the draft existed gets saved now.
+        if (touched.current.size) {
+          autosave.schedule({
+            to: touched.current.has("to") ? to : undefined,
+            cc: touched.current.has("cc") ? cc : undefined,
+            bcc: touched.current.has("bcc") ? bcc : undefined,
+            subject: touched.current.has("subject") ? subject : undefined,
+            bodyHtml: ed?.getHtml(),
+          } as DraftPatch);
+        }
+      },
+      (e) => live && setCreateError(errText(e)),
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Open latency (dev) + initial focus.
+  useLayoutEffect(() => {
+    if (init.kind === "new" || init.kind === "forward") toRef.current?.focus();
+    else editor.current?.focus(true);
+    if (import.meta.env.DEV && init.openedAt !== undefined) {
+      const t0 = init.openedAt;
+      requestAnimationFrame(() => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => {
+          const arr = (window.__pgComposerOpen ??= []);
+          arr.push(performance.now() - t0);
+        };
+        ch.port2.postMessage(0);
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const edit = (field: FieldName, patch: DraftPatch) => {
+    touched.current.add(field);
+    setProblem(null);
+    setConfirmFrom(false);
+    if (draftRef.current) autosave.schedule(patch);
+  };
+
+  const pickFrom = (i: Identity) => {
+    setSwitcher(false);
+    touched.current.add("from");
+    const html = editor.current?.getHtml() ?? "";
+    const { bodyHtml, patch } = switchFrom(html, i);
+    editor.current?.setHtml(bodyHtml);
+    setFrom((f) => ({ id: i, reason: "Chosen by you", warning: f.id?.email === i.email ? f.warning : f.warning }));
+    setConfirmFrom(false);
+    autosave.schedule(patch);
+    void autosave.flush(); // the CMP-10 warning should show right away
+    editor.current?.focus();
+  };
+
+  // M5: AI drafting state (a draft streaming into the body must never be sent or saved).
+  const aiGuard = useRef<AiComposerGuard | null>(null);
+
+  const fullPatch = (): DraftPatch => {
+    // cleanBody: AI caret markers / live wrappers never reach the draft or the wire.
+    const p: DraftPatch = { to: toRef.current?.commit() ?? to, cc: ccRef.current?.commit() ?? cc, bcc: bccRef.current?.commit() ?? bcc, subject, bodyHtml: cleanBody(editor.current?.getHtml() ?? "") };
+    if (touched.current.has("from") && from.id) p.fromIdentityId = from.id.id;
+    return p;
+  };
+
+  const send = (later?: { at: number; label: string }) => {
+    if (finished.current) return true;
+    if (aiGuard.current?.streaming()) {
+      setProblem("The AI draft is still being written. Wait for it to finish, or press Esc in the AI bar to stop it.");
+      return true;
+    }
+    const p = fullPatch();
+    const all = [...(p.to ?? []), ...(p.cc ?? []), ...(p.bcc ?? [])];
+    if (all.length === 0) {
+      setProblem("Add at least one recipient.");
+      toRef.current?.focus();
+      return true;
+    }
+    const bad = all.find((r) => !isValidEmail(r.email));
+    if (bad) {
+      setProblem(`“${bad.email}” isn’t a valid address. Fix or remove it.`);
+      return true;
+    }
+    if (atts.some((a) => a.state === "uploading")) {
+      setProblem("Still attaching a file — send again in a moment.");
+      return true;
+    }
+    if (createError) {
+      setProblem(`This draft couldn’t be created: ${createError}`);
+      return true;
+    }
+    if (from.warning && !confirmFrom) {
+      setConfirmFrom(true);
+      return true;
+    }
+    finished.current = true;
+    autosave.schedule(p);
+    onSend({
+      prepare: async () => {
+        await autosave.flush();
+        const d = draftRef.current ?? (await draftPromise);
+        return d;
+      },
+      markDone,
+      threadId: init.threadId ?? null,
+      subject: p.subject ?? "",
+      sendAt: later?.at,
+      sendAtLabel: later?.label,
+      followUpDays: followUp,
+      patch: p,
+    });
+    return true;
+  };
+
+  const close = () => {
+    if (laterOpen) {
+      setLaterOpen(false);
+      return true;
+    }
+    if (switcher) {
+      setSwitcher(false);
+      return true;
+    }
+    if (finished.current) return true;
+    finished.current = true;
+    aiGuard.current?.stop(); // a half-written AI draft is not saved: the body goes back
+    const p = fullPatch();
+    const typed = touched.current.size > 0 || hasOwnText(p.bodyHtml ?? "");
+    if (!typed && !reopen && atts.length === 0) {
+      autosave.cancel();
+      void draftPromise.then((d) => composeApi.draftDiscard(d.draftId)).catch(() => {});
+      onClose("empty");
+      return true;
+    }
+    autosave.schedule(p);
+    void autosave.flush();
+    onClose("kept");
+    return true;
+  };
+
+  const discard = () => {
+    if (finished.current) return true;
+    finished.current = true;
+    autosave.cancel();
+    void draftPromise.then((d) => composeApi.draftDiscard(d.draftId)).catch(() => {});
+    onClose("discarded");
+    return true;
+  };
+
+  useCommand("composer.send", () => send());
+  useCommand("composer.sendLater", () => {
+    setLaterOpen((o) => !o);
+    return true;
+  });
+  useCommand("composer.followUp", () => {
+    setFollowUp((d) => nextFollowUp(d));
+    return true;
+  });
+  useCommand("composer.from", () => {
+    setSwitcher((s) => !s);
+    return true;
+  });
+  useCommand("composer.discard", discard);
+  useCommand("nav.back", close);
+
+  // ── attachments ──
+  // draft_attach takes file paths (the backend copies them into the engine's
+  // files dir). Tauri gives paths for drops; the browser mock accepts names.
+  // The file picker / pasted non-image files need @tauri-apps/plugin-dialog
+  // or a bytes-upload command, which M2 doesn't have yet.
+  const adoptAtts = (d: DraftState, done: string[]) =>
+    setAtts((list) => [
+      ...d.attachments.filter((a) => !isInlinePart(a)).map((a) => ({ ...a, state: "ready" as const })),
+      ...list.filter((x) => x.state !== "ready" && !done.includes(x.id)),
+    ]);
+  const attachPaths = useCallback((paths: string[], sizes: number[] = []) => {
+    if (!paths.length) return;
+    const temps = paths.map((path, i) => ({
+      id: `tmp-${Math.random().toString(36).slice(2)}`,
+      filename: path.split(/[\\/]/).pop() ?? path,
+      size: sizes[i] ?? 0,
+      contentType: "",
+      path,
+      contentId: null,
+      state: "uploading" as const,
+    }));
+    setAtts((a) => [...a, ...temps]);
+    touched.current.add("body");
+    const ids = temps.map((t) => t.id);
+    draftPromise
+      .then((d) => composeApi.draftAttach(d.draftId, paths))
+      .then(
+        (d) => {
+          draftRef.current = d;
+          adoptAtts(d, ids);
+        },
+        (e) => setAtts((a) => a.map((x) => (ids.includes(x.id) ? { ...x, state: "error", error: errText(e) } : x))),
+      );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftPromise]);
+  const attachFiles = (files: File[]) => {
+    const ok = files.filter((f) => f.size <= MAX_ATTACH);
+    for (const f of files.filter((x) => x.size > MAX_ATTACH)) {
+      setAtts((a) => [...a, { id: `tmp-${Math.random().toString(36).slice(2)}`, filename: f.name, size: f.size, contentType: f.type, path: null, contentId: null, state: "error", error: "Over the 25 MB limit" }]);
+    }
+    if (!ok.length) return;
+    if (inTauri) {
+      setProblem("Drag files onto the window to attach them — the file picker arrives with the dialog plugin.");
+      return;
+    }
+    attachPaths(ok.map((f) => f.name), ok.map((f) => f.size));
+  };
+  const removeAtt = (a: LocalAtt) => {
+    setAtts((list) => list.filter((x) => x.id !== a.id));
+    if (a.state === "ready") {
+      void draftPromise
+        .then((d) => composeApi.draftDetach(d.draftId, a.id))
+        .then((d) => (draftRef.current = d))
+        .catch(() => {});
+    }
+  };
+
+  // Tauri delivers dropped files as paths (the webview's own drop handler sees no File objects).
+  useEffect(() => {
+    if (!inTauri) return;
+    let un: (() => void) | undefined;
+    let dead = false;
+    void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
+      getCurrentWebview()
+        .onDragDropEvent((e) => {
+          if (e.payload.type === "over" || e.payload.type === "enter") setDragging(true);
+          else if (e.payload.type === "leave") setDragging(false);
+          else if (e.payload.type === "drop") {
+            setDragging(false);
+            attachPaths(e.payload.paths);
+          }
+        })
+        .then((u) => (dead ? u() : (un = u))),
+    );
+    return () => {
+      dead = true;
+      un?.();
+    };
+  }, [attachPaths]);
+
+  const onDrag = (e: DragEvent) => {
+    if (![...e.dataTransfer.types].includes("Files")) return;
+    e.preventDefault();
+    if (e.type === "dragleave") {
+      if (!rootRef.current?.contains(e.relatedTarget as Node)) setDragging(false);
+    } else setDragging(true);
+  };
+
+  const title = init.kind === "new" ? "New message" : init.kind === "forward" ? "Forward" : init.kind === "replyAll" ? "Reply all" : "Reply";
+  const fromAcc = from.id ? accounts.get(from.id.accountId) : undefined;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const sendKeys = displayKeys(keymap.keysFor("composer.send")[0] ?? "mod+enter");
+  const fromKeys = displayKeys(keymap.keysFor("composer.from")[0] ?? "mod+shift+f");
+
+  return (
+    <section
+      ref={rootRef}
+      className={`composer${dragging ? " is-dragging" : ""}`}
+      aria-label={title}
+      onKeyDown={(e) => {
+        const chord = chordFromEvent(e.nativeEvent);
+        const ids = chord ? keymap.commandsFor(chord).filter((id) => COMPOSER_COMMANDS.has(id)) : [];
+        if (ids.length && !e.defaultPrevented) {
+          e.preventDefault();
+          for (const id of ids) if (keymap.run(id)) break;
+        }
+        // The composer is its own keyboard scope: list shortcuts never fire from here.
+        e.stopPropagation();
+      }}
+      onDragEnter={onDrag}
+      onDragOver={onDrag}
+      onDragLeave={onDrag}
+      onDrop={(e) => {
+        if (!e.dataTransfer.files.length) return;
+        e.preventDefault();
+        setDragging(false);
+        attachFiles([...e.dataTransfer.files]);
+      }}
+    >
+      <header className="cmp-head">
+        <span className="cmp-title">{title}</span>
+        {init.kind !== "new" && detail && <span className="cmp-context" title={detail.subject}>{detail.subject}</span>}
+        <span className="cmp-spacer" />
+        <span className={`cmp-save cmp-save--${save}`} title={syncError ? `Saved on this Mac. The server copy failed: ${syncError}` : "Drafts save automatically and sync to the server’s Drafts folder"}>
+          {createError ? "Couldn’t create draft" : save === "saving" ? "Saving…" : save === "error" ? "Not saved — will retry" : syncError ? "Saved here · not synced yet" : save === "saved" ? "Saved" : ""}
+        </span>
+        <button className="cmp-x" onClick={close} title="Close and keep the draft (Esc)" aria-label="Close">
+          <kbd>Esc</kbd>
+        </button>
+      </header>
+
+      <div className="cf-row cf-from">
+        <span className="cf-label">From</span>
+        <button
+          className="from-btn"
+          onClick={() => setSwitcher((s) => !s)}
+          title={`Change the From address (${fromKeys.join("")})`}
+          aria-haspopup="listbox"
+          aria-expanded={switcher}
+        >
+          {from.id ? (
+            <>
+              <span className="acc-dot" style={{ ["--acc" as string]: accountColor(fromAcc?.color) }} />
+              <span className="from-name">{from.id.name}</span>
+              <span className="from-email">{from.id.email}</span>
+            </>
+          ) : (
+            <span className="from-email">Choosing an address…</span>
+          )}
+          <span className="from-keys">{fromKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
+        </button>
+        {from.reason && <span className="from-reason" title="Why this address was picked">{from.reason}</span>}
+        {switcher && (
+          <FromSwitcher identities={identities} current={from.id} accounts={accounts} onPick={pickFrom} onClose={() => setSwitcher(false)} />
+        )}
+      </div>
+      {from.warning && (
+        <div className={`from-warning${confirmFrom ? " is-confirm" : ""}`} role="note">
+          <IconWarn size={14} />
+          <span>
+            {from.warning}
+            {confirmFrom && (
+              <strong>
+                {" "}Press {sendKeys.join("")} again to send from {from.id?.email}.
+              </strong>
+            )}
+          </span>
+        </div>
+      )}
+
+      <RecipientField
+        ref={toRef}
+        label="To"
+        value={to}
+        exclude={[...cc, ...bcc]}
+        onChange={(v) => {
+          setTo(v);
+          edit("to", { to: v });
+        }}
+        trailing={
+          !showCopies && (
+            <button className="cf-copies" tabIndex={-1} onClick={() => { setShowCopies(true); setTimeout(() => ccRef.current?.focus()); }} title="Add Cc and Bcc">
+              Cc Bcc
+            </button>
+          )
+        }
+      />
+      {showCopies && (
+        <>
+          <RecipientField ref={ccRef} label="Cc" value={cc} exclude={[...to, ...bcc]} onChange={(v) => { setCc(v); edit("cc", { cc: v }); }} />
+          <RecipientField ref={bccRef} label="Bcc" value={bcc} exclude={[...to, ...cc]} onChange={(v) => { setBcc(v); edit("bcc", { bcc: v }); }} />
+        </>
+      )}
+      <div className="cf-row">
+        <label className="cf-label" htmlFor="cmp-subject">Subject</label>
+        <input
+          id="cmp-subject"
+          ref={subjectRef}
+          className="cf-input cf-subject"
+          value={subject}
+          spellCheck
+          onChange={(e) => {
+            setSubject(e.target.value);
+            edit("subject", { subject: e.target.value });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.metaKey) {
+              e.preventDefault();
+              editor.current?.focus();
+            }
+          }}
+        />
+      </div>
+
+      <Editor
+        ref={editor}
+        initialHtml={reopen?.bodyHtml ?? ""}
+        placeholder={init.kind === "new" ? "Write your message…" : "Write your reply…"}
+        onInput={() => edit("body", { bodyHtml: editor.current?.getHtml() ?? "" })}
+        onFiles={attachFiles}
+      />
+
+      {/* M5: ⌘J draft / edit with AI (src/features/ai) */}
+      <AiComposer
+        editor={editor}
+        accountId={from.id?.accountId ?? detail?.accountId ?? init.accountId}
+        fromName={from.id?.name}
+        threadId={init.threadId}
+        draftId={() => draftRef.current?.draftId}
+        detail={detail}
+        isReply={init.kind === "reply" || init.kind === "replyAll"}
+        onBodyChange={(html) => edit("body", { bodyHtml: html })}
+        guard={aiGuard}
+      />
+
+      {atts.length > 0 && (
+        <ul className="cmp-atts" aria-label="Attachments">
+          {atts.map((a) => (
+            <li
+              key={a.id}
+              className={`cmp-att cmp-att--${a.state}`}
+              title={a.state === "error" ? `${a.filename}: ${a.error}` : `${a.filename}${a.contentType ? ` · ${a.contentType}` : ""}`}
+            >
+              <IconFile size={14} />
+              <span className="cmp-att-name">{a.filename}</span>
+              <span className="cmp-att-size">{a.state === "uploading" ? "Attaching…" : a.state === "error" ? a.error : a.size ? formatBytes(a.size) : ""}</span>
+              <button className="cmp-att-x" onClick={() => removeAtt(a)} title="Remove attachment" aria-label={`Remove ${a.filename}`}>
+                <IconClose size={10} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <footer className="cmp-foot">
+        <button className="cmp-send" onClick={() => send()} title={`Send (${sendKeys.join("")}) — you can undo for 10 seconds`}>
+          Send <span className="cmp-send-keys">{sendKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
+        </button>
+        <button
+          className={`cmp-later${laterOpen ? " is-open" : ""}`}
+          onClick={() => setLaterOpen((o) => !o)}
+          title={`Send later (${displayKeys(keymap.keysFor("composer.sendLater")[0] ?? "mod+shift+l").join("")})`}
+          aria-haspopup="dialog"
+          aria-expanded={laterOpen}
+        >
+          <IconClockSmall size={13} /> Later
+        </button>
+        <FollowUpControl days={followUp} onChange={setFollowUp} keys={displayKeys(keymap.keysFor("composer.followUp")[0] ?? "mod+alt+r")} />
+        {(init.kind === "reply" || init.kind === "replyAll") && (
+          <label className="cmp-done" title="Archive this conversation once the message has left the undo window">
+            <input type="checkbox" checked={markDone} onChange={(e) => setMarkDone(e.target.checked)} />
+            Mark done after sending
+          </label>
+        )}
+        {problem && <span className="cmp-problem" role="alert">{problem}</span>}
+        {laterOpen && (
+          <WhenPicker
+            inline
+            title="Send later"
+            verb="Schedule"
+            onClose={() => setLaterOpen(false)}
+            onPick={(at, label) => {
+              setLaterOpen(false);
+              send({ at: Math.floor(at.getTime() / 1000), label });
+            }}
+          />
+        )}
+        <span className="cmp-spacer" />
+        <button className="cmp-icon" onClick={() => fileInput.current?.click()} title="Attach files — or drop them here, or paste" aria-label="Attach files">
+          <IconClip size={15} />
+        </button>
+        <input
+          ref={fileInput}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            attachFiles([...(e.target.files ?? [])]);
+            e.target.value = "";
+          }}
+        />
+        <button className="cmp-discard" onClick={discard} title="Discard draft (⌘⇧⌫)">
+          Discard
+        </button>
+      </footer>
+
+      {dragging && (
+        <div className="cmp-drop" aria-hidden="true">
+          <IconClip size={18} />
+          <span>Drop to attach</span>
+        </div>
+      )}
+    </section>
+  );
+}

@@ -1,0 +1,220 @@
+//! Peregrine core. Module ownership and contracts: docs/m1-design.md.
+
+mod accounts;
+mod ai;
+mod appdb;
+mod compose;
+mod db;
+mod engine;
+mod identity;
+mod keychain;
+mod oauth;
+mod paths;
+mod reading;
+mod search;
+mod settings;
+mod snooze;
+mod splits;
+mod state;
+mod tray;
+mod types;
+mod wake;
+
+use std::sync::Arc;
+
+use tauri::{Manager, RunEvent};
+
+use crate::accounts::AccountStore;
+use crate::db::Db;
+use crate::engine::Supervisor;
+use crate::state::AppState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            paths::ensure_dirs()?;
+            let accounts = Arc::new(AccountStore::load()?);
+            let engine = Arc::new(Supervisor::new(app.handle().clone(), accounts.clone()));
+            let db = Arc::new(Db::new(paths::mail_db_path()));
+            // App DB (outbox, drafts, identities): opened before any engine spawns so its
+            // startup recovery (sending → confirm-pending) runs first.
+            let appdb = Arc::new(appdb::AppDb::open_default()?);
+            // Settings (M6, SET-5): import `<support>/settings.json` before anything reads a
+            // setting, then keep the file mirrored on every change.
+            app.manage(settings::Settings::start(appdb.clone(), &paths::support_dir()));
+            // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
+            app.manage(Arc::new(search::SearchService::new(Some(appdb.clone()))));
+            app.manage(ai::AiService::new_default(appdb.clone()));
+            // Split inbox (M4): serves View::Split pages through the db snapshot cache.
+            let split_engine = Arc::new(splits::SplitEngine::new(
+                appdb.clone(),
+                splits::SplitEngine::me_from(accounts.clone(), appdb.clone()),
+            )
+            .with_cache_path(paths::support_dir().join("splits-features.json")));
+            db.set_split_source(split_engine.clone());
+            app.manage(split_engine);
+            let compose = compose::Compose::new(
+                appdb.clone(),
+                db.clone(),
+                accounts.clone(),
+                engine.clone(),
+                Arc::new(compose::TauriEvents(app.handle().clone())),
+                paths::engine_config_dir().join("files"),
+            );
+            compose.listen(app.handle());
+            // Workflow (M4: snooze, follow-up): runs as the compose scheduler's post-pass hook,
+            // so one timer serves sends, snoozes and follow-ups (m1-design "Workflow (M4)").
+            let workflow = snooze::Workflow::new(
+                appdb.clone(),
+                db.clone(),
+                accounts.clone(),
+                engine.clone(),
+                Arc::new(snooze::TauriWorkflowEvents(app.handle().clone())),
+            );
+            db.set_pin_source(workflow.clone());
+            {
+                let c = compose.clone();
+                workflow.set_kick(Arc::new(move || c.kick()));
+                let w = workflow.clone();
+                compose.set_tick_hook(Arc::new(move |now| w.tick(now)));
+            }
+            workflow.listen(app.handle());
+            workflow.startup(appdb::now_unix());
+            compose.start();
+            // Menu-bar helper (SND-4) + Dock badge; closing the window only hides it.
+            if let Err(e) = tray::init(app.handle(), appdb.clone(), db.clone()) {
+                log::warn!("tray: not available: {e}");
+            }
+            // Reading (READ-3/4/6, NAV-7, ACT-6, CMP-11): attachments, image proxy, notifications.
+            let reading = reading::Reading::new(
+                app.handle().clone(),
+                appdb.clone(),
+                db.clone(),
+                engine.clone(),
+                accounts.clone(),
+                app.state::<Arc<splits::SplitEngine>>().inner().clone(),
+                paths::engine_config_dir().join("files"),
+            );
+            reading.listen(app.handle());
+            app.manage(reading);
+            app.manage(workflow);
+            let kick = compose.clone();
+            app.manage(compose);
+            app.manage(AppState { accounts, engine: engine.clone(), db });
+            if !paths::engines_disabled() {
+                engine.start_all();
+                // System wake / network change → wake-workers (debounced).
+                // Also re-arms the scheduler: overdue sends / snoozes / follow-ups run on
+                // wake (SND-5, SNZ-3); its timer is monotonic and does not count sleep.
+                let e = engine.clone();
+                wake::start(move || {
+                    e.wake_all();
+                    kick.kick();
+                });
+            }
+            Ok(())
+        })
+        .on_window_event(tray::on_window_event)
+        .invoke_handler(tauri::generate_handler![
+            accounts::commands::accounts_list,
+            accounts::commands::account_remove,
+            engine::commands::bodies_request,
+            engine::commands::engine_wake,
+            engine::commands::tasks_queue,
+            oauth::commands::oauth_config_get,
+            oauth::commands::oauth_config_set,
+            oauth::commands::oauth_sign_in,
+            oauth::commands::oauth_cancel,
+            db::commands::mailboxes_list,
+            db::commands::threads_page,
+            db::commands::thread_get,
+            search::commands::search_threads,
+            search::commands::search_recent,
+            search::commands::search_recent_add,
+            search::commands::search_recent_clear,
+            splits::commands::splits_list,
+            splits::commands::split_create,
+            splits::commands::split_update,
+            splits::commands::split_delete,
+            splits::commands::split_reorder,
+            splits::commands::split_preview,
+            compose::commands::identities_list,
+            compose::commands::draft_create,
+            compose::commands::draft_get,
+            compose::commands::drafts_list,
+            compose::commands::draft_resume,
+            compose::commands::draft_update,
+            compose::commands::draft_attach,
+            compose::commands::draft_detach,
+            compose::commands::draft_send,
+            compose::commands::draft_discard,
+            compose::commands::send_undo,
+            compose::commands::outbox_list,
+            compose::commands::outbox_retry,
+            compose::commands::outbox_send_now,
+            compose::commands::outbox_reschedule,
+            snooze::commands::snooze_set,
+            snooze::commands::snooze_cancel,
+            snooze::commands::snoozes_list,
+            snooze::commands::snooze_edit,
+            snooze::commands::snooze_returned_list,
+            snooze::commands::snooze_returned_clear,
+            snooze::commands::follow_up_set,
+            snooze::commands::follow_up_cancel,
+            snooze::commands::follow_ups_list,
+            compose::commands::contacts_search,
+            ai::commands::ai_key_set,
+            ai::commands::ai_status,
+            ai::commands::ai_settings_set,
+            ai::commands::ai_models,
+            ai::commands::ai_preview,
+            ai::commands::ai_draft,
+            ai::commands::ai_edit,
+            ai::commands::ai_summarize,
+            ai::commands::ai_cancel,
+            reading::commands::image_allow_sender,
+            reading::commands::remote_image,
+            reading::commands::file_ensure,
+            reading::commands::file_open,
+            reading::commands::file_save,
+            reading::commands::file_quicklook,
+            reading::commands::file_data_url,
+            reading::commands::unsubscribe_info,
+            reading::commands::unsubscribe_one_click,
+            reading::commands::thread_mute,
+            reading::commands::muted_list,
+            reading::commands::snippets_list,
+            reading::commands::snippets_save,
+            settings::commands::settings_get_all,
+            settings::commands::settings_set,
+            settings::commands::settings_reveal_file,
+            settings::commands::identity_save,
+            settings::commands::identity_delete,
+            settings::commands::identity_set_default,
+            settings::commands::from_rules_list,
+            settings::commands::from_rule_set,
+            settings::commands::from_rule_remove,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|handle, event| match event {
+        RunEvent::Exit => {
+            if let Some(state) = handle.try_state::<AppState>() {
+                state.engine.shutdown();
+            }
+        }
+        // Cmd+Q / app menu Quit / tray Quit: a real quit, so window closes are not hidden.
+        RunEvent::ExitRequested { .. } => tray::set_quitting(),
+        // Dock icon clicked while the window is hidden (SND-4 helper keeps the app alive).
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(handle),
+        _ => {}
+    });
+}

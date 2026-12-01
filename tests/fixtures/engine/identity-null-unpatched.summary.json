@@ -1,0 +1,144 @@
+{
+  "name": "identity-null-unpatched",
+  "server": "dovecot 2.3.21 (qresync profile, docker)",
+  "engine_env": {
+    "IDENTITY_SERVER": "http://127.0.0.1:9/unreachable"
+  },
+  "identity_arg": "null",
+  "initial_sync_seconds": 0.16,
+  "tasks": {
+    "ChangeStarredTask": {
+      "status": "complete",
+      "error": null
+    },
+    "ChangeUnreadTask": {
+      "status": "complete",
+      "error": null
+    },
+    "ChangeFolderTask": {
+      "status": "complete",
+      "error": null
+    }
+  },
+  "bodies_after_sync": [
+    {
+      "subject": "Old message A",
+      "age_days": 403,
+      "has_body": false
+    },
+    {
+      "subject": "Old message B",
+      "age_days": 203,
+      "has_body": false
+    },
+    {
+      "subject": "Message 1",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 2",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 3",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 4",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 5",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 6",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Message 20",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Invoice attached",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Unread one",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Already archived",
+      "age_days": 3,
+      "has_body": true
+    },
+    {
+      "subject": "Re: Message 20",
+      "age_days": 2,
+      "has_body": true
+    },
+    {
+      "subject": "Re: Message 20",
+      "age_days": 2,
+      "has_body": true
+    }
+  ],
+  "need_bodies_fetched_old_messages": true,
+  "idle_seconds": 151,
+  "still_running_after_idle": true,
+  "idle_rss_kb": {
+    "min": 14816,
+    "max": 21536,
+    "last": 15120,
+    "n": 30
+  },
+  "exit_code_after_sigterm": -15,
+  "log_lines_by_thread": {
+    "main/info": 9,
+    "metadata/info": 1,
+    "background/info": 158,
+    "foreground/info": 90,
+    "metadataExpiration/info": 2,
+    "calContacts/info": 5
+  },
+  "identity_metadata_dav_log": [
+    "[2026-12-01 20:34:33.295] [main] [info] Identity created at 1796136573 - using ID Schema 1",
+    "[2026-12-01 20:34:33.300] [main] [info] ------------- Starting Sync (test@example.test) ---------------",
+    "[2026-12-01 20:34:33.300] [main] [info] - Time zone data 2026c (platform's own)",
+    "[2026-12-01 20:34:33.302] [metadata] [info] Metadata sync disabled, not logged in.",
+    "[2026-12-01 20:34:33.402] [main] [info] [task-1796136573402-1] Running ChangeStarredTask performLocal:",
+    "[2026-12-01 20:34:33.403] [main] [info] [task-1796136573402-1] -- Succeeded. Changing status to `remote`",
+    "[2026-12-01 20:34:33.927] [main] [info] [task-1796136573927-2] Running ChangeUnreadTask performLocal:",
+    "[2026-12-01 20:34:33.931] [main] [info] [task-1796136573927-2] -- Succeeded. Changing status to `remote`",
+    "[2026-12-01 20:34:34.450] [main] [info] [task-1796136574449-3] Running ChangeFolderTask performLocal:",
+    "[2026-12-01 20:34:34.452] [main] [info] [task-1796136574449-3] -- Succeeded. Changing status to `remote`",
+    "[2026-12-01 20:34:48.311] [metadataExpiration] [info] Scanning for expired metadata",
+    "[2026-12-01 20:34:48.312] [metadataExpiration] [info] -- Will wake for next expiration in 7200sec",
+    "[2026-12-01 20:34:48.312] [calContacts] [info] Calendar sync pass 1, with contacts",
+    "[2026-12-01 20:34:48.312] [calContacts] [info] Performing full CardDAV address book discovery",
+    "[2026-12-01 20:34:48.908] [calContacts] [info] CardDAV server unreachable during discovery (Couldn't connect to server), skipping contact sync",
+    "[2026-12-01 20:34:48.908] [calContacts] [info] Performing CalDAV calendar home-set discovery",
+    "[2026-12-01 20:34:48.941] [calContacts] [info] CalDAV server unreachable during discovery (Couldn't connect to server), will retry next cycle"
+  ],
+  "stderr": "",
+  "counts": {
+    "Message": 14,
+    "Thread": 12,
+    "Folder": 6,
+    "MessageBody": 14,
+    "MessageFolder": 14,
+    "Task": 3,
+    "Contact": 4
+  },
+  "stdout_lines": 42,
+  "stdin_lines": 4
+}

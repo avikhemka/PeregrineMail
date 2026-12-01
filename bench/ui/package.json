@@ -1,0 +1,12 @@
+{
+  "name": "peregrine-bench-ui",
+  "private": true,
+  "type": "module",
+  "description": "Headless end-to-end UI budget run (see docs/m1-design.md, Performance)",
+  "scripts": {
+    "bench": "node run.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.56.1"
+  }
+}

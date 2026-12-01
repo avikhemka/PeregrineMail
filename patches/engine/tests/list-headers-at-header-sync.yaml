@@ -1,0 +1,101 @@
+name: list-headers-at-header-sync
+description: >
+  List-Unsubscribe, List-Unsubscribe-Post, List-Id and Precedence are fetched with the envelope
+  at header sync (BODY.PEEK[HEADER.FIELDS (References List-Unsubscribe ...)]) and stored on the
+  Message as hListUnsub / hListUnsubPost / hListId / hPrec, unfolded and trimmed, only when
+  present and never in extraHeaders. A message outside the body window gets them without a body
+  fetch; mail that arrives after the initial sync (the CONDSTORE/QRESYNC delta or the new-UID
+  range) gets them too; a body fetch keeps them.
+source: "Peregrine patches/engine/0005-list-headers.patch (split inbox SPL-2, READ-6)"
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+  - {fake: gmail}
+  - {dovecot: qresync}
+  - {dovecot: plain}
+mailboxes:
+  INBOX: {messages: 2}
+setup:
+  # Outside the 90-day body window: header sync only.
+  - server.append:
+      mailbox: INBOX
+      messages:
+        count: 1
+        age_days: 200
+        message_id: "<list-old@lists.example.org>"
+        extra_headers:
+          List-Unsubscribe: "<https://lists.example.org/u?id=42>,\r\n\t<mailto:leave-42@lists.example.org>"
+          List-Unsubscribe-Post: "List-Unsubscribe=One-Click"
+          List-Id: "Example Announcements <announce.lists.example.org>"
+          Precedence: "bulk"
+  # Header names in lower case; no List-Unsubscribe-Post.
+  - server.append:
+      mailbox: INBOX
+      messages:
+        count: 1
+        age_days: 200
+        message_id: "<list-lower@lists.example.org>"
+        extra_headers:
+          list-id: "<dev.lists.example.org>"
+          precedence: "list"
+  - server.append:
+      mailbox: INBOX
+      messages: {count: 1, age_days: 200, message_id: "<plain-old@example.org>"}
+  # Inside the body window: the body fetch must not drop or change the fields.
+  - server.append:
+      mailbox: INBOX
+      messages:
+        count: 1
+        message_id: "<list-new@lists.example.org>"
+        extra_headers:
+          List-Unsubscribe: "<mailto:leave-7@lists.example.org>"
+          List-Id: "<news.lists.example.org>"
+steps:
+  - wait: quiescent
+  - server.append:
+      mailbox: INBOX
+      messages:
+        count: 1
+        age_days: 200
+        message_id: "<list-late@lists.example.org>"
+        extra_headers:
+          List-Unsubscribe: "<https://lists.example.org/u?id=99>"
+          List-Id: "<late.lists.example.org>"
+  - sync: pass
+  - wait: quiescent
+expect:
+  message_data:
+    "list-old@lists.example.org":
+      hListUnsub: "<https://lists.example.org/u?id=42>, <mailto:leave-42@lists.example.org>"
+      hListUnsubPost: "List-Unsubscribe=One-Click"
+      hListId: "Example Announcements <announce.lists.example.org>"
+      hPrec: "bulk"
+      extraHeaders: {}
+      _body: false
+    "list-lower@lists.example.org":
+      hListId: "<dev.lists.example.org>"
+      hPrec: "list"
+      hListUnsub: null
+      hListUnsubPost: null
+      extraHeaders: {}
+      _body: false
+    "plain-old@example.org":
+      hListUnsub: null
+      hListUnsubPost: null
+      hListId: null
+      hPrec: null
+      extraHeaders: {}
+      _body: false
+    "list-new@lists.example.org":
+      hListUnsub: "<mailto:leave-7@lists.example.org>"
+      hListId: "<news.lists.example.org>"
+      hListUnsubPost: null
+      hPrec: null
+      _body: true
+    "list-late@lists.example.org":
+      hListUnsub: "<https://lists.example.org/u?id=99>"
+      hListId: "<late.lists.example.org>"
+      # no _body: whether new mail is body-fetched at once depends on the server's path
+  db_matches_server: {}
+  log_absent: ["UNIQUE constraint", "\\[critical\\]"]
+  running: true

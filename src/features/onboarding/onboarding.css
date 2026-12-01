@@ -1,0 +1,356 @@
+/* Onboarding + add-account panel. Uses tokens from src/styles/tokens.css only. */
+
+.ob-root {
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding: calc(var(--titlebar-h) + var(--s-6)) var(--s-5) var(--s-7);
+  background: var(--paper);
+}
+
+.ob-card {
+  width: 100%;
+  max-width: 560px;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-4);
+  padding: var(--s-6) var(--s-6) var(--s-5);
+}
+
+.ob-steps {
+  display: flex;
+  gap: var(--s-4);
+  list-style: none;
+  margin: 0 0 var(--s-5);
+  padding: 0;
+  font-size: var(--text-xs);
+  color: var(--ink-4);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+}
+
+.ob-steps li[aria-current="step"] {
+  color: var(--accent-ink);
+  font-weight: var(--weight-semibold);
+}
+
+.ob-title {
+  margin: 0 0 var(--s-3);
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-tight);
+}
+
+.ob-lede {
+  margin: 0 0 var(--s-3);
+  color: var(--ink-2);
+  font-size: var(--text-md);
+  line-height: var(--leading-read);
+}
+
+.ob-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  margin-top: var(--s-4);
+}
+
+.ob-fieldset {
+  margin: 0;
+  padding: var(--s-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.ob-fieldset legend {
+  padding: 0 var(--s-1);
+  font-weight: var(--weight-semibold);
+  color: var(--ink);
+}
+
+.ob-help {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+
+.ob-help code,
+.ob-lede code {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.ob-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.ob-field label {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--ink-2);
+}
+
+.ob-field input {
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--ink);
+  background: var(--surface-raised);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-2);
+  padding: var(--s-2) var(--s-3);
+  transition: border-color var(--dur-1) var(--ease-out);
+}
+
+.ob-field input::placeholder {
+  color: var(--ink-4);
+}
+
+.ob-field input:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash-strong);
+}
+
+.ob-field input[aria-invalid="true"] {
+  border-color: var(--state-danger);
+}
+
+.ob-msg {
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.ob-msg-error {
+  color: var(--state-danger);
+}
+
+.ob-msg-warn {
+  color: var(--state-warn);
+}
+
+.ob-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--s-2);
+  margin-top: var(--s-5);
+}
+
+.ob-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  height: 30px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-2);
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+  white-space: nowrap;
+  transition: background var(--dur-1) var(--ease-out);
+}
+
+.ob-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.ob-btn:active:not(:disabled) {
+  background: var(--press);
+}
+
+.ob-btn:disabled {
+  color: var(--ink-4);
+}
+
+.ob-btn-primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--surface);
+}
+
+.ob-btn-primary:hover:not(:disabled) {
+  background: var(--ink-2);
+}
+
+.ob-btn-primary:disabled {
+  background: var(--sunken);
+  border-color: var(--rule);
+}
+
+.ob-btn-primary kbd {
+  background: transparent;
+  border-color: currentColor;
+  color: inherit;
+  opacity: 0.7;
+}
+
+.ob-link {
+  align-self: flex-start;
+  color: var(--link);
+  font-size: var(--text-sm);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ob-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-4);
+  margin-top: var(--s-4);
+}
+
+.ob-providers {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-3);
+  overflow: hidden;
+}
+
+.ob-provider {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  min-height: 56px;
+}
+
+.ob-provider + .ob-provider {
+  border-top: 1px solid var(--rule);
+}
+
+.ob-provider[data-waiting] {
+  background: var(--accent-wash);
+}
+
+.ob-provider-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.ob-provider-name {
+  font-weight: var(--weight-semibold);
+}
+
+.ob-provider-status {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+
+.ob-spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid var(--accent);
+  border-right-color: transparent;
+  animation: ob-spin 800ms linear infinite;
+}
+
+@keyframes ob-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ob-spinner {
+    animation: none;
+  }
+}
+
+.ob-alert {
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-2);
+  background: var(--state-danger-wash);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  border-left: 3px solid var(--state-danger);
+}
+
+.ob-alert-body {
+  margin-top: var(--s-1);
+  white-space: pre-line;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.ob-accounts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.ob-account {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: var(--s-2) var(--s-1);
+}
+
+.ob-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.ob-account-id {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: var(--s-2);
+  align-items: baseline;
+}
+
+.ob-account-email {
+  font-weight: var(--weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-account-name {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-state {
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.ob-tone-ok {
+  color: var(--state-ok);
+}
+.ob-tone-busy {
+  color: var(--state-busy);
+}
+.ob-tone-warn {
+  color: var(--state-warn);
+}
+.ob-tone-danger {
+  color: var(--state-danger);
+}
+.ob-tone-muted {
+  color: var(--state-muted);
+}

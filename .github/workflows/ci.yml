@@ -1,0 +1,145 @@
+# CI: typecheck, unit tests and the performance budget gates (PRD §4.5: "Performance
+# budgets are tests. A change that breaks a budget fails the build"). Apple Silicon
+# runners (macos-15 = arm64), the platform Peregrine ships on.
+# Budgets: bench/budgets.json. Docs: docs/m1-design.md, "Performance".
+name: ci
+
+on:
+  push:
+    branches: [main, peregrine-dev]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  test:
+    name: typecheck + vitest + cargo test
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: typecheck
+        run: pnpm typecheck
+      - name: vitest
+        run: pnpm test
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+      - name: cargo test --lib
+        working-directory: src-tauri
+        run: cargo test --lib
+
+  bench:
+    name: performance budgets (Rust core + UI end-to-end)
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/build/target-bench
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --ignore-workspace
+        working-directory: bench/ui
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> ../build/target-bench
+          key: bench-release
+      # 100k-thread / ~200k-message fixture (~1 GB, ~40 s to generate), keyed by its generator.
+      - name: fixture cache
+        uses: actions/cache@v4
+        with:
+          path: build/fixtures/edgehill.db*
+          key: fixture-100k-${{ hashFiles('tools/fixtures/gen_mailbox.py', 'tests/fixtures/engine/schema.sql') }}
+      - name: Chromium for the UI run (cached)
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bench/ui/pnpm-lock.yaml') }}
+      - run: node node_modules/playwright-core/cli.js install chromium-headless-shell
+        working-directory: bench/ui
+      - name: budgets (scripts/bench.sh --ui)
+        run: scripts/bench.sh --ui
+      - name: results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-results
+          path: |
+            bench/results/
+            build/bench-logs/
+          if-no-files-found: ignore
+
+  # Cold launch / RSS / idle CPU of the release .app (window server present on hosted
+  # macOS runners). Release + LTO build is slow, so this runs on main and on demand.
+  app-launch:
+    name: app budgets (cold launch, RSS, idle CPU)
+    if: github.event_name != 'pull_request'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/build/target-bench
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pnpm install --frozen-lockfile
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> ../build/target-bench
+          key: bench-app
+      - name: fixture cache
+        uses: actions/cache@v4
+        with:
+          path: build/fixtures/edgehill.db*
+          key: fixture-100k-${{ hashFiles('tools/fixtures/gen_mailbox.py', 'tests/fixtures/engine/schema.sql') }}
+      - name: fixture
+        run: test -f build/fixtures/edgehill.db || python3 tools/fixtures/gen_mailbox.py
+      - name: budgets (scripts/bench-launch.sh)
+        run: |
+          scripts/bench-launch.sh --build --out bench/results/app-latest.json
+          python3 bench/gate.py check --app bench/results/app-latest.json --out bench/results/latest.json
+      - name: results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-bench-results
+          path: |
+            bench/results/
+            build/bench-logs/
+          if-no-files-found: ignore

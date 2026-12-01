@@ -1,0 +1,183 @@
+/* Peregrine design tokens. See docs/design-system.md for the rationale.
+ *
+ * Identity in one line: warm paper and slate ink, with a single falcon-ochre
+ * accent that only ever means "you are here" (selection, focus, the pending
+ * key chord). Account colours carry account identity; state colours carry
+ * sync state. Nothing else is coloured.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* ── Type ─────────────────────────────────────────────────────────────
+   * Offline only (the CSP blocks remote fonts). On macOS these resolve to
+   * SF Pro (UI), New York (display serif) and SF Mono.
+   */
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+  --font-display: ui-serif, "New York", "Iowan Old Style", Charter, Georgia, serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  --text-2xs: 10.5px; /* kbd hints, badges */
+  --text-xs: 11.5px;  /* meta, timestamps */
+  --text-sm: 12.5px;  /* secondary UI, snippets */
+  --text-md: 13.5px;  /* base UI, row sender/subject */
+  --text-lg: 15px;    /* reading body */
+  --text-xl: 19px;    /* view titles */
+  --text-2xl: 26px;   /* thread subject */
+  --text-3xl: 34px;   /* empty-state display */
+
+  --leading-tight: 1.2;
+  --leading-ui: 1.35;
+  --leading-read: 1.55;
+
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 680;
+
+  --tracking-display: -0.012em;
+  --tracking-caps: 0.06em;
+
+  /* ── Space (4 px base) ──────────────────────────────────────────────── */
+  --s-0: 2px;
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 24px;
+  --s-6: 32px;
+  --s-7: 48px;
+  --s-8: 64px;
+
+  /* ── Layout ─────────────────────────────────────────────────────────── */
+  --titlebar-h: 40px;       /* overlay title bar; traffic lights live here */
+  --traffic-lights-w: 78px; /* reserved left inset for the window controls */
+  --sidebar-w: 236px;
+  --sidebar-rail-w: 78px; /* = traffic-lights-w, so the window controls never overlap the sheet */
+  --row-h: 60px;            /* thread list row; fixed for virtualisation */
+  --content-max: 900px;     /* list + reading column measure */
+
+  /* ── Radius ─────────────────────────────────────────────────────────── */
+  --r-1: 4px;
+  --r-2: 6px;
+  --r-3: 10px;
+  --r-4: 14px;
+  --r-pill: 999px;
+
+  /* ── Motion: fast, functional, never blocking input (<120 ms) ───────── */
+  --dur-instant: 0ms;
+  --dur-1: 60ms;   /* hover, press */
+  --dur-2: 90ms;   /* expand, reveal */
+  --dur-3: 115ms;  /* overlay in */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+
+  /* ── Colour: light ("paper") ────────────────────────────────────────── */
+  --paper: #f4f1e9;          /* window ground, sidebar */
+  --surface: #fbfaf6;        /* list + reading surface */
+  --surface-raised: #ffffff; /* overlays, palette */
+  --sunken: #ece8de;         /* skeletons, wells */
+  --rule: #e3ded2;           /* hairlines */
+  --rule-strong: #d3cdbf;
+
+  --ink: #1d232b;            /* primary text */
+  --ink-2: #4b535e;          /* secondary text */
+  --ink-3: #7d838b;          /* tertiary: snippets, meta */
+  --ink-4: #a9acaf;         /* disabled, placeholders */
+
+  --accent: #c4860f;         /* falcon ochre: selection, focus, pending chord */
+  --accent-ink: #8a5c05;     /* accent as text on paper */
+  --accent-wash: rgba(196, 134, 15, 0.11);
+  --accent-wash-strong: rgba(196, 134, 15, 0.18);
+  --link: #335a86;           /* slate blue */
+
+  --hover: rgba(29, 35, 43, 0.045);
+  --press: rgba(29, 35, 43, 0.08);
+  --scrim: rgba(24, 22, 18, 0.28);
+  --shadow-overlay: 0 18px 48px -12px rgba(40, 32, 16, 0.28), 0 2px 6px rgba(40, 32, 16, 0.08);
+
+  /* State colours (sync state, banners). */
+  --state-ok: #5f7f39;
+  --state-busy: #335a86;
+  --state-warn: #b07812;
+  --state-danger: #b14a3a;
+  --state-muted: #9a9890;
+  --state-warn-wash: rgba(176, 120, 18, 0.1);
+  --state-danger-wash: rgba(177, 74, 58, 0.1);
+
+  /* Account accents. AccountSummary.color names one of these ("account-1"). */
+  --account-1: #46688f; /* slate */
+  --account-2: #c0623b; /* terracotta */
+  --account-3: #5f8a3c; /* moss */
+  --account-4: #8b5584; /* heather */
+  --account-5: #2a8580; /* teal */
+  --account-6: #b0841f; /* brass */
+
+  /* Email body ground. HTML mail is authored for light backgrounds. */
+  --mail-paper: transparent;
+  --mail-filter: none;
+  --mail-pad: 0px;
+}
+
+/* SET-3: the theme is an attribute, not a media query, so Settings → Appearance can
+ * override the system. src/features/settings/theme.ts keeps `data-theme` resolved
+ * ("light" | "dark", following macOS when the preference is "system"); main.tsx sets it
+ * before the first render. Component CSS keys its dark tweaks on the same selector. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  /* ── Colour: dark ("slate at dusk") ───────────────────────────────── */
+  --paper: #14171b;
+  --surface: #191c21;
+  --surface-raised: #22262c;
+  --sunken: #23272d;
+  --rule: #2a2e35;
+  --rule-strong: #363b43;
+
+  --ink: #ece6da;
+  --ink-2: #b9b3a8;
+  --ink-3: #847f77;
+  --ink-4: #5d5a55;
+
+  --accent: #e3aa45;
+  --accent-ink: #e9b862;
+  --accent-wash: rgba(227, 170, 69, 0.1);
+  --accent-wash-strong: rgba(227, 170, 69, 0.17);
+  --link: #93b2d6;
+
+  --hover: rgba(236, 230, 218, 0.045);
+  --press: rgba(236, 230, 218, 0.08);
+  --scrim: rgba(0, 0, 0, 0.45);
+  --shadow-overlay: 0 22px 60px -10px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.3);
+
+  --state-ok: #8db564;
+  --state-busy: #86a8d0;
+  --state-warn: #e0a647;
+  --state-danger: #e07a68;
+  --state-muted: #6c6a66;
+  --state-warn-wash: rgba(224, 166, 71, 0.1);
+  --state-danger-wash: rgba(224, 122, 104, 0.12);
+
+  --account-1: #7e9fc6;
+  --account-2: #e08a62;
+  --account-3: #90b868;
+  --account-4: #bd8ab5;
+  --account-5: #5fb7b0;
+  --account-6: #d9ae4b;
+
+  /* Mail stays on a dimmed paper card so light-authored HTML stays legible. */
+  --mail-paper: #dfdace;
+  --mail-filter: brightness(0.93);
+  --mail-pad: 18px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-1: 0ms;
+    --dur-2: 0ms;
+    --dur-3: 0ms;
+  }
+}

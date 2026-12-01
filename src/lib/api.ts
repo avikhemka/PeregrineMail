@@ -1,0 +1,602 @@
+// Typed bridge to the Rust core. Mirrors src-tauri/src/types.rs (keep in sync).
+// Outside Tauri (plain browser dev) every call goes to ./mock.ts instead.
+
+import type { TaskPayload } from "./overlay/types";
+
+export type Provider = "google" | "microsoft";
+export type SyncState =
+  | "starting"
+  | "syncing"
+  | "idle"
+  | "offline"
+  | "needs-auth"
+  | "error"
+  | "stopped";
+
+export interface AccountSummary {
+  id: string;
+  provider: Provider;
+  email: string;
+  displayName: string;
+  color: string;
+  state: SyncState;
+  detail: string | null;
+}
+
+export interface SyncProgress {
+  folder: string | null;
+  fraction: number;
+}
+
+export interface AccountStateEvent {
+  accountId: string;
+  state: SyncState;
+  detail: string | null;
+  progress: SyncProgress | null;
+}
+
+export interface MailChangedEvent {
+  accountId: string;
+  classes: string[];
+  threadIds: string[];
+  messageIds: string[];
+}
+
+export type TaskStatus = "local" | "remote" | "complete" | "cancelled";
+
+export interface TaskError {
+  what?: string;
+  key?: string;
+  debuginfo?: string;
+  retryable?: boolean;
+  offline?: boolean;
+}
+
+/** `task:update` payload: one per Task model in every engine Task delta (persist and
+ *  unpersist). Superset of overlay `TaskUpdate` (src/lib/overlay/types.ts). */
+export interface TaskUpdateEvent {
+  id: string;
+  aid: string;
+  accountId: string;
+  __cls: string;
+  status: TaskStatus;
+  error: TaskError | null;
+  undoPlacements?: Record<string, { folderId: string; bits: number }[]>;
+  /** True for an unpersist delta (status is "cancelled" if the delta carried none). */
+  deleted?: boolean;
+}
+
+/** Per-task result of `tasks_queue`, in input order. */
+export interface TaskQueueResult {
+  id: string | null;
+  accountId: string | null;
+  accepted: boolean;
+  /** code: "invalid-task" | "engine-not-running" | "engines-disabled" */
+  error: CmdError | null;
+}
+
+export interface OAuthConfig {
+  googleClientId: string | null;
+  googleSecretSet: boolean;
+  microsoftClientId: string | null;
+  microsoftTenant: string | null;
+}
+
+export interface OAuthConfigInput {
+  googleClientId?: string | null;
+  googleClientSecret?: string | null;
+  microsoftClientId?: string | null;
+  microsoftTenant?: string | null;
+}
+
+export interface Mailbox {
+  id: string;
+  accountId: string;
+  name: string;
+  path: string;
+  role: string | null;
+  kind: "folder" | "label";
+  unread: number;
+  total: number;
+}
+
+export type Role =
+  | "inbox"
+  | "starred"
+  | "sent"
+  | "drafts"
+  | "all"
+  | "trash"
+  | "spam"
+  | "snoozed";
+
+export type View = { kind: "role"; role: Role } | { kind: "mailbox"; id: string } | SplitView;
+
+/** One inbox split (SPL-1); `id` is a split id or "other" (`threads_page`). Part of `View` since the M4 UI. */
+export type SplitView = { kind: "split"; id: string };
+
+// ---- Split inbox (M4, src-tauri/src/splits). Commands: splits_list, split_create {name, rules},
+// split_update {id, name, rules}, split_delete {id}, split_reorder {ids}, split_preview {rules}.
+
+/** Split rule (stored as JSON). Address lists take "a@b.com", "b.com" or "@b.com" (subdomains match). */
+export type SplitRule =
+  | { all: SplitRule[] }
+  | { any: SplitRule[] }
+  | { not: SplitRule }
+  | { account: string[] }
+  | { from: string[] }
+  | { to: string[] }
+  | { addressedToMe: boolean }
+  | { mailbox: string[] }
+  | { hasAttachment: boolean }
+  | { mailingList: boolean }
+  | { internal: "sender" | "any" };
+
+export interface SplitSummary {
+  id: string;
+  name: string;
+  unread: number;
+  total: number;
+  /** null for "Other" */
+  rules: SplitRule | null;
+  /** set when the stored rules do not parse (the split then matches nothing) */
+  error: string | null;
+}
+
+export interface SplitPreview {
+  count: number;
+  sample: ThreadRow[];
+}
+
+export interface Participant {
+  name: string | null;
+  email: string;
+}
+
+export interface ThreadRow {
+  id: string;
+  accountId: string;
+  subject: string;
+  snippet: string;
+  participants: Participant[];
+  messageCount: number;
+  unread: boolean;
+  starred: boolean;
+  hasAttachments: boolean;
+  lastMessageAt: number;
+  /** Folder and label ids the thread is in (ThreadCategory), when the backend sent them.
+   *  Undo uses them to restore the thread's exact prior labels (ACT-3). */
+  categoryIds?: string[];
+}
+
+export interface ThreadPage {
+  total: number;
+  offset: number;
+  rows: ThreadRow[];
+}
+
+export interface FileRef {
+  id: string;
+  filename: string;
+  size: number;
+  contentType: string;
+  contentId: string | null;
+}
+
+export interface MessageView {
+  id: string;
+  accountId: string;
+  from: Participant[];
+  to: Participant[];
+  cc: Participant[];
+  date: number;
+  unread: boolean;
+  starred: boolean;
+  draft: boolean;
+  snippet: string;
+  bodyHtml: string | null;
+  hasRemoteContent: boolean;
+  files: FileRef[];
+  // Reading (READ-3/6; src-tauri types.rs MessageReading, flattened). Optional: older mocks omit them.
+  /** Remote images kept as img[data-pg-remote] for the Rust image proxy. */
+  remoteLoaded?: boolean;
+  /** Why images load: "message" (load once) | "sender" | "global". */
+  remoteReason?: string | null;
+  /** Tracking pixels dropped while loading images. */
+  trackersBlocked?: number;
+  unsubscribe?: Unsubscribe | null;
+}
+
+/** READ-6. method: "one-click" (RFC 8058 POST from Rust) | "mailto" | "url". */
+export interface Unsubscribe {
+  method: "one-click" | "mailto" | "url";
+  /** URL, or the address for mailto. */
+  target: string;
+  subject?: string | null;
+  body?: string | null;
+}
+
+/** thread_get options. loadRemote: message ids to render with images ("Load images", this call only). */
+export interface ThreadGetOptions {
+  loadRemote?: string[];
+}
+
+export interface ThreadDetail {
+  id: string;
+  accountId: string;
+  subject: string;
+  messages: MessageView[];
+}
+
+export interface CmdError {
+  code: string;
+  message: string;
+}
+
+// ---- AI (M5; src-tauri/src/ai). Error codes: no-key, no-model, ai-disabled, not-found,
+// empty, too-long (commands); invalid-key, insufficient-credits, rate-limited, provider-error,
+// model-unavailable, bad-request, forbidden, timeout, network, bad-response, cancelled (ai:error).
+
+export interface AiStatus {
+  configured: boolean;
+  defaultModel: string | null;
+  perAccountEnabled: Record<string, boolean>;
+}
+
+/** USD per token, decimal strings as OpenRouter reports them. */
+export interface AiPricing {
+  prompt: string;
+  completion: string;
+}
+
+export interface AiModel {
+  id: string;
+  name: string;
+  contextLength: number;
+  pricing: AiPricing;
+}
+
+export interface AiSettingsInput {
+  /** "" clears it. */
+  defaultModel?: string | null;
+  /** Merged into the stored flags. */
+  accountEnabled?: Record<string, boolean> | null;
+}
+
+export type AiEditOp = "shorten" | "lengthen" | "fix-grammar" | "tone";
+
+export interface AiDraftArgs {
+  accountId: string;
+  instruction: string;
+  threadId?: string | null;
+  draftId?: string | null;
+  /** Name of the chosen From identity; defaults to the account's display name. */
+  fromName?: string | null;
+  /** AI-6: include a few recent sent messages as style examples. */
+  useVoiceSamples?: boolean;
+  model?: string | null;
+}
+
+export interface AiEditArgs {
+  text: string;
+  op: AiEditOp;
+  tone?: string | null;
+  /** When set, refused if AI is off for this account. */
+  accountId?: string | null;
+  model?: string | null;
+}
+
+export interface AiSummarizeArgs {
+  threadId: string;
+  model?: string | null;
+}
+
+export type AiRequest =
+  | ({ action: "draft" } & AiDraftArgs)
+  | ({ action: "edit" } & AiEditArgs)
+  | ({ action: "summarize" } & AiSummarizeArgs);
+
+export interface AiMessage {
+  role: "system" | "user";
+  content: string;
+}
+
+/** Exactly what is sent to OpenRouter (PRD §7.5). */
+export interface AiPreview {
+  model: string;
+  messages: AiMessage[];
+  maxTokens: number;
+  estimatedPromptTokens: number;
+  truncated: boolean;
+  omittedMessages: number;
+  /** Thread messages included (0 = no conversation). "Context sent" is built from this (PRD §7.5). */
+  threadMessages?: number;
+  voiceSamples: number;
+}
+
+export interface AiStarted {
+  requestId: string;
+  preview: AiPreview;
+}
+
+export interface AiUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cost: number | null;
+}
+
+export interface AiChunkEvent {
+  requestId: string;
+  delta: string;
+}
+
+export interface AiDoneEvent {
+  requestId: string;
+  text: string;
+  usage: AiUsage | null;
+}
+
+export interface AiErrorEvent {
+  requestId: string;
+  code: string;
+  message: string;
+}
+
+// ---- Compose / send (M2; src-tauri/src/compose; docs/m1-design.md "Compose"). Error codes:
+// not-found, invalid, conflict, app-db, io, internal.
+
+export interface Identity {
+  id: string;
+  accountId: string;
+  email: string;
+  name: string;
+  signatureHtml: string;
+  /** Global default (CMP-4 fallback); listed first. */
+  isDefault: boolean;
+  accountDefault: boolean;
+}
+
+export type DraftKind = "new" | "reply" | "replyAll" | "forward";
+
+export interface DraftCreateArgs {
+  kind: DraftKind;
+  threadId?: string;
+  messageId?: string;
+  /** New mail only (e.g. mailto:). */
+  to?: Participant[];
+  subject?: string;
+  bodyHtml?: string;
+}
+
+export interface DraftAttachment {
+  id: string;
+  filename: string;
+  size: number;
+  contentType: string;
+  path: string | null;
+  /** Inline image: reference as `cid:<contentId>` in the body. */
+  contentId: string | null;
+}
+
+/** identity::Reason, e.g. {kind:"addressedTo", ...}, {kind:"domainRule", ...}, {kind:"manual"}. */
+export type FromReason = { kind: string; [k: string]: unknown };
+
+export interface FromWarning {
+  chosenEmail: string;
+  threadEmail: string;
+  threadReason: FromReason;
+}
+
+export interface DraftState {
+  draftId: string;
+  accountId: string;
+  headerMessageId: string;
+  kind: DraftKind;
+  from: Identity;
+  to: Participant[];
+  cc: Participant[];
+  bcc: Participant[];
+  subject: string;
+  bodyHtml: string;
+  attachments: DraftAttachment[];
+  replyToMessageId: string | null;
+  threadId: string | null;
+  fromReason: FromReason;
+  /** CMP-10: warn before sending when set. */
+  fromWarning: FromWarning | null;
+  fromPinned: boolean;
+  /** Last server save failed ("not synced"). */
+  saveError: string | null;
+  /** Set while held / scheduled / sending. */
+  outboxId: string | null;
+  updatedAt: number;
+}
+
+export interface DraftPatch {
+  to?: Participant[];
+  cc?: Participant[];
+  bcc?: Participant[];
+  subject?: string;
+  bodyHtml?: string;
+  /** Switch From (pins it; may move the draft to another account). */
+  fromIdentityId?: string;
+}
+
+export interface SendOptions {
+  /** Send later (unix seconds). */
+  sendAt?: number;
+  /** 0..30; default is the undoSendSeconds setting (10). */
+  undoWindowSec?: number;
+  /** "Send and mark done" (CMP-8): result carries the thread id to archive. */
+  archiveThread?: boolean;
+  /** SNZ-5: remind if no reply in N days (1..365); starts once the message is confirmed in Sent. */
+  followUpDays?: number;
+  /** The composer's final edits, applied atomically before the send is recorded (a failed
+   *  last autosave can never send stale content or the wrong From). */
+  patch?: DraftPatch;
+}
+
+export interface SendResult {
+  outboxId: string;
+  /** Unix seconds when the send leaves the app. */
+  releaseAt: number;
+  archiveThreadId: string | null;
+}
+
+export type OutboxState =
+  | "held"
+  | "scheduled"
+  | "queued"
+  | "sending"
+  | "confirm-pending"
+  | "sent"
+  | "failed"
+  | "unknown";
+
+export interface OutboxItem {
+  id: string;
+  accountId: string;
+  headerMessageId: string;
+  draftId: string | null;
+  subject: string;
+  to: Participant[];
+  state: OutboxState;
+  sendAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+  error: string | null;
+  interrupted: boolean;
+  attempts: number;
+  /** SND-5: held because it was found too late (the Mac was off); `sendAt` is null, `lateSendAt` keeps the time. */
+  needsConfirmation?: boolean;
+  lateSendAt?: number | null;
+}
+
+export interface OutboxUpdateEvent {
+  outboxId: string;
+  accountId: string;
+  headerMessageId: string;
+  /** An OutboxState, or "cancelled" after undo / discard. */
+  state: OutboxState | "cancelled";
+  error: string | null;
+}
+
+type Unlisten = () => void;
+
+export interface Backend {
+  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  listen<T>(event: string, cb: (payload: T) => void): Promise<Unlisten>;
+}
+
+export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+let backendPromise: Promise<Backend> | null = null;
+
+function backend(): Promise<Backend> {
+  if (!backendPromise) {
+    backendPromise = inTauri
+      ? Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]).then(
+          ([core, ev]) => ({
+            invoke: <T,>(cmd: string, args?: Record<string, unknown>) => core.invoke<T>(cmd, args),
+            listen: async <T,>(event: string, cb: (p: T) => void) => {
+              const un = await ev.listen<T>(event, (e) => cb(e.payload));
+              return un;
+            },
+          }),
+        )
+      : import("./mock").then((m) => m.mockBackend);
+  }
+  return backendPromise;
+}
+
+const call = async <T,>(cmd: string, args?: Record<string, unknown>) =>
+  (await backend()).invoke<T>(cmd, args);
+
+export const api = {
+  accountsList: () => call<AccountSummary[]>("accounts_list"),
+  accountRemove: (accountId: string) => call<void>("account_remove", { accountId }),
+  oauthConfigGet: () => call<OAuthConfig>("oauth_config_get"),
+  oauthConfigSet: (config: OAuthConfigInput) => call<void>("oauth_config_set", { config }),
+  oauthSignIn: (provider: Provider) => call<AccountSummary>("oauth_sign_in", { provider }),
+  // Cancels the sign-in in progress (its oauthSignIn rejects with code "oauth-cancelled").
+  oauthCancel: () => call<void>("oauth_cancel"),
+  mailboxesList: () => call<Mailbox[]>("mailboxes_list"),
+  threadsPage: (view: View, offset: number, limit: number) =>
+    call<ThreadPage>("threads_page", { view, offset, limit }),
+  threadGet: (threadId: string, options?: ThreadGetOptions) =>
+    call<ThreadDetail>("thread_get", options ? { threadId, options } : { threadId }),
+  bodiesRequest: (messageIds: string[]) => call<void>("bodies_request", { messageIds }),
+  engineWake: () => call<void>("engine_wake"),
+  // Validates each task (engine-protocol §3.3-3.5 allowlist) and queues it on its account's
+  // engine; invalid tasks are rejected, never written.
+  tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),
+
+  // AI (M5). Nothing is sent to OpenRouter except by aiDraft/aiEdit/aiSummarize/aiModels.
+  aiKeySet: (key: string | null) => call<void>("ai_key_set", { key }),
+  aiStatus: () => call<AiStatus>("ai_status"),
+  aiSettingsSet: (settings: AiSettingsInput) => call<void>("ai_settings_set", { settings }),
+  /** Cached for a day; `refresh` refetches. */
+  aiModels: (refresh = false) => call<AiModel[]>("ai_models", { refresh }),
+  /** Builds the exact request an action would send; sends nothing. */
+  aiPreview: (request: AiRequest) => call<AiPreview>("ai_preview", { request }),
+  aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
+  aiEdit: (args: AiEditArgs) => call<AiStarted>("ai_edit", { args }),
+  aiSummarize: (args: AiSummarizeArgs) => call<AiStarted>("ai_summarize", { args }),
+  /** Emits ai:error {code:"cancelled"}; false if the request had already finished. */
+  aiCancel: (requestId: string) => call<boolean>("ai_cancel", { requestId }),
+
+  // Compose / send (M2).
+  identitiesList: () => call<Identity[]>("identities_list"),
+  /** Local only (< 50 ms): headers, quoting, From and signature. */
+  draftCreate: (args: DraftCreateArgs) => call<DraftState>("draft_create", { args }),
+  draftGet: (draftId: string) => call<DraftState>("draft_get", { draftId }),
+  /** Every cached draft, newest first (reopen after a crash). */
+  draftsList: () => call<DraftState[]>("drafts_list"),
+  /** Persists at once; uploads to Drafts after ~2 s idle. */
+  draftUpdate: (draftId: string, patch: DraftPatch) =>
+    call<DraftState>("draft_update", { draftId, patch }),
+  draftAttach: (draftId: string, paths: string[], inline = false) =>
+    call<DraftState>("draft_attach", { draftId, paths, inline }),
+  draftDetach: (draftId: string, fileId: string) =>
+    call<DraftState>("draft_detach", { draftId, fileId }),
+  draftSend: (draftId: string, options: SendOptions = {}) =>
+    call<SendResult>("draft_send", { draftId, options }),
+  draftDiscard: (draftId: string) => call<void>("draft_discard", { draftId }),
+  /** Held / scheduled / queued (and failed / unknown): cancels and returns the draft. */
+  sendUndo: (outboxId: string) => call<DraftState>("send_undo", { outboxId }),
+  outboxList: () => call<OutboxItem[]>("outbox_list"),
+  /** failed / unknown → queued. `unknown` and partially-failed sends are refused (code
+   *  "conflict") unless the user confirmed the duplicate warning (`confirmDuplicate`). */
+  outboxRetry: (outboxId: string, confirmDuplicate = false) =>
+    call<OutboxItem>("outbox_retry", { outboxId, confirmDuplicate }),
+  /** CMP-7: open an engine draft message (Drafts view, a draft in a thread) for editing. */
+  draftResume: (messageId: string) => call<DraftState>("draft_resume", { messageId }),
+  contactsSearch: (query: string, limit = 8) =>
+    call<Participant[]>("contacts_search", { query, limit }),
+
+  // Search (M3, SRC-1..5). Rows are shaped like threads_page rows, newest first. A call whose
+  // query text differs from the previous call's supersedes it: the older one rejects with
+  // code "superseded".
+  searchThreads: (query: string, offset: number, limit: number) =>
+    call<ThreadPage>("search_threads", { query, offset, limit }),
+  /** Recent searches, newest first (≤ 20). */
+  searchRecent: () => call<string[]>("search_recent"),
+  searchRecentAdd: (query: string) => call<string[]>("search_recent_add", { query }),
+  searchRecentClear: () => call<void>("search_recent_clear"),
+
+  onMailChanged: async (cb: (e: MailChangedEvent) => void) =>
+    (await backend()).listen<MailChangedEvent>("mail:changed", cb),
+  onAccountState: async (cb: (e: AccountStateEvent) => void) =>
+    (await backend()).listen<AccountStateEvent>("account:state", cb),
+  onTaskUpdate: async (cb: (e: TaskUpdateEvent) => void) =>
+    (await backend()).listen<TaskUpdateEvent>("task:update", cb),
+  onOutboxUpdate: async (cb: (e: OutboxUpdateEvent) => void) =>
+    (await backend()).listen<OutboxUpdateEvent>("outbox:update", cb),
+  onAiChunk: async (cb: (e: AiChunkEvent) => void) =>
+    (await backend()).listen<AiChunkEvent>("ai:chunk", cb),
+  onAiDone: async (cb: (e: AiDoneEvent) => void) =>
+    (await backend()).listen<AiDoneEvent>("ai:done", cb),
+  onAiError: async (cb: (e: AiErrorEvent) => void) =>
+    (await backend()).listen<AiErrorEvent>("ai:error", cb),
+};

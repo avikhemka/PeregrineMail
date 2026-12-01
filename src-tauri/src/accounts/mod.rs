@@ -1,0 +1,377 @@
+//! Account store (non-secret records in accounts.json) and the engine account JSON builder. Owner: W1.
+//!
+//! - Records live in `paths::accounts_file()` (`{"version":1,"accounts":[...]}`), written
+//!   atomically (temp file 0600 + fsync + rename). No secrets in the file.
+//! - Refresh tokens live in the Keychain under `<id>:refresh_token`
+//!   (`keychain::refresh_token_key`).
+//! - Account ids use Mailspring's onboarding derivation (`engine_json::id_for_account`), so they
+//!   match tools/m0 and Mailspring for the same mailbox.
+
+pub mod commands;
+pub mod engine_json;
+pub mod launch;
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+
+use crate::keychain;
+use crate::types::{AccountSummary, Provider, SyncState};
+
+
+#[cfg(test)]
+use engine_json::id_for_account;
+
+/// Non-secret account record persisted in `accounts.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountRecord {
+    /// Engine account id (same derivation as Mailspring onboarding).
+    pub id: String,
+    pub provider: Provider,
+    pub email: String,
+    pub display_name: String,
+    pub color: String,
+    /// Microsoft: whether Graph Mail.Send was granted (`graph_send`).
+    #[serde(default)]
+    pub graph_send: bool,
+    /// OAuth client id the refresh token was issued to (`settings.refresh_client_id`).
+    /// Captured from the client the sign-in used: a refresh token only works with the client
+    /// that issued it, so a later change of the configured client must not break this
+    /// account. `None` (older records) falls back to the current oauth-clients.json value.
+    #[serde(default)]
+    pub client_id: Option<String>,
+    /// Microsoft tenant used for `MS_OAUTH_TOKEN_URL`, captured at sign-in (same reasoning).
+    #[serde(default)]
+    pub tenant: Option<String>,
+    /// Unix seconds of the sign-in (account JSON `authedAt`).
+    #[serde(default)]
+    pub authed_at: i64,
+}
+
+/// What a successful OAuth sign-in hands to the account store (W2 → W1).
+#[derive(Debug, Clone)]
+pub struct NewAccount {
+    pub provider: Provider,
+    pub email: String,
+    pub display_name: String,
+    pub refresh_token: String,
+    pub graph_send: bool,
+    /// OAuth client id the sign-in actually used (the token only works with it).
+    pub client_id: String,
+    /// Microsoft tenant the sign-in actually used (`None` for Google).
+    pub tenant: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct AccountsFile {
+    version: u32,
+    accounts: Vec<AccountRecord>,
+}
+
+pub struct AccountStore {
+    path: PathBuf,
+    records: Mutex<Vec<AccountRecord>>,
+}
+
+impl AccountStore {
+    pub fn load() -> Result<Self> {
+        Self::load_from(crate::paths::accounts_file())
+    }
+
+    pub fn load_from(path: PathBuf) -> Result<Self> {
+        let records = match fs::read(&path) {
+            Ok(bytes) => {
+                let f: AccountsFile = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("parsing {}", path.display()))?;
+                f.accounts
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+        Ok(Self {
+            path,
+            records: Mutex::new(records),
+        })
+    }
+
+    pub fn list(&self) -> Vec<AccountRecord> {
+        self.records.lock().clone()
+    }
+
+    pub fn get(&self, id: &str) -> Option<AccountRecord> {
+        self.records.lock().iter().find(|r| r.id == id).cloned()
+    }
+
+    /// Persist the record and the refresh token (Keychain); returns the record.
+    /// Signing in again to an existing mailbox (same derived id) updates its token and
+    /// details and keeps its colour.
+    pub fn add(&self, acct: NewAccount) -> Result<AccountRecord> {
+        let rec = self.prepare_record(acct.clone())?;
+        keychain::set(&keychain::refresh_token_key(&rec.id), &acct.refresh_token)?;
+        self.upsert(rec.clone())?;
+        Ok(rec)
+    }
+
+    /// Builds the record for a new sign-in (no side effects besides reading current records).
+    /// The client id and tenant come from the sign-in itself, never from oauth-clients.json.
+    fn prepare_record(&self, acct: NewAccount) -> Result<AccountRecord> {
+        if acct.refresh_token.is_empty() {
+            anyhow::bail!("sign-in returned no refresh token");
+        }
+        let email = acct.email.trim().to_string();
+        if email.is_empty() {
+            anyhow::bail!("sign-in returned no email address");
+        }
+        let id = engine_json::id_for_provider(acct.provider, &email);
+        if acct.client_id.trim().is_empty() {
+            anyhow::bail!("sign-in did not report its OAuth client id");
+        }
+        let client_id = Some(acct.client_id.trim().to_string());
+        let tenant = match acct.provider {
+            Provider::Google => None,
+            Provider::Microsoft => Some(
+                acct.tenant
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or(crate::oauth::providers::MS_DEFAULT_TENANT)
+                    .to_string(),
+            ),
+        };
+        let records = self.records.lock();
+        let color = records
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.color.clone())
+            .unwrap_or_else(|| next_color(&records));
+        Ok(AccountRecord {
+            id,
+            provider: acct.provider,
+            email,
+            display_name: acct.display_name,
+            color,
+            graph_send: acct.provider == Provider::Microsoft && acct.graph_send,
+            client_id,
+            tenant,
+            authed_at: now_secs(),
+        })
+    }
+
+    fn upsert(&self, rec: AccountRecord) -> Result<()> {
+        let mut records = self.records.lock();
+        let mut next = records.clone();
+        match next.iter_mut().find(|r| r.id == rec.id) {
+            Some(slot) => *slot = rec,
+            None => next.push(rec),
+        }
+        write_atomic(&self.path, &next)?;
+        *records = next;
+        Ok(())
+    }
+
+    /// Removes the record and the account's Keychain items. Stopping the engine and running
+    /// `--mode reset` is the caller's job (`commands::account_remove`).
+    pub fn remove(&self, id: &str) -> Result<()> {
+        keychain::delete(&keychain::refresh_token_key(id))?;
+        let mut records = self.records.lock();
+        let next: Vec<_> = records.iter().filter(|r| r.id != id).cloned().collect();
+        if next.len() != records.len() {
+            write_atomic(&self.path, &next)?;
+            *records = next;
+        }
+        Ok(())
+    }
+
+    pub fn refresh_token(&self, id: &str) -> Result<Option<String>> {
+        keychain::get(&keychain::refresh_token_key(id))
+    }
+
+    /// `ProcessAccountSecretsUpdated`: store the rotated refresh token. Never logs the value.
+    pub fn save_rotated_refresh_token(&self, id: &str, token: &str) -> Result<()> {
+        if token.is_empty() {
+            return Ok(());
+        }
+        keychain::set(&keychain::refresh_token_key(id), token)
+    }
+}
+
+/// Lowest unused `account-N` (N ≥ 1).
+fn next_color(records: &[AccountRecord]) -> String {
+    (1..)
+        .map(|n| format!("account-{n}"))
+        .find(|c| !records.iter().any(|r| &r.color == c))
+        .expect("unbounded range")
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Write `accounts` to `path` atomically with mode 0600.
+fn write_atomic(path: &Path, accounts: &[AccountRecord]) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = path.parent().context("accounts file has no parent dir")?;
+    fs::create_dir_all(dir)?;
+    let body = serde_json::to_vec_pretty(&AccountsFile {
+        version: 1,
+        accounts: accounts.to_vec(),
+    })?;
+    let tmp = dir.join(format!(
+        ".{}.tmp-{}",
+        path.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("accounts.json"),
+        std::process::id()
+    ));
+    {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .with_context(|| format!("creating {}", tmp.display()))?;
+        f.write_all(&body)?;
+        f.write_all(b"\n")?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
+}
+
+impl AccountRecord {
+    pub fn summary(&self, state: SyncState, detail: Option<String>) -> AccountSummary {
+        AccountSummary {
+            id: self.id.clone(),
+            provider: self.provider,
+            email: self.email.clone(),
+            display_name: self.display_name.clone(),
+            color: self.color.clone(),
+            state,
+            detail,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn new_acct(provider: Provider, email: &str) -> NewAccount {
+        let (client_id, tenant) = match provider {
+            Provider::Google => ("gid.apps.googleusercontent.com", None),
+            Provider::Microsoft => ("ms-client", Some("tenant-1".to_string())),
+        };
+        NewAccount {
+            provider,
+            email: email.into(),
+            display_name: "Owner".into(),
+            refresh_token: "rt".into(),
+            graph_send: true,
+            client_id: client_id.into(),
+            tenant,
+        }
+    }
+
+    /// The record takes the client and tenant the sign-in used, whatever oauth-clients.json
+    /// says now (the user may have edited it while the browser step was pending).
+    #[test]
+    fn record_keeps_the_client_used_for_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::load_from(dir.path().join("accounts.json")).unwrap();
+        let mut a = new_acct(Provider::Microsoft, "b@contoso.com");
+        a.client_id = "client-used".into();
+        a.tenant = Some("tenant-used".into());
+        let r = store.prepare_record(a).unwrap();
+        assert_eq!(r.client_id.as_deref(), Some("client-used"));
+        assert_eq!(r.tenant.as_deref(), Some("tenant-used"));
+        let mut a = new_acct(Provider::Microsoft, "b@contoso.com");
+        a.tenant = None;
+        assert_eq!(
+            store.prepare_record(a).unwrap().tenant.as_deref(),
+            Some(crate::oauth::providers::MS_DEFAULT_TENANT)
+        );
+        let mut g = new_acct(Provider::Google, "a@example.com");
+        g.tenant = Some("ignored".into());
+        let r = store.prepare_record(g).unwrap();
+        assert_eq!(r.client_id.as_deref(), Some("gid.apps.googleusercontent.com"));
+        assert_eq!(r.tenant, None);
+        let mut bad = new_acct(Provider::Google, "a@example.com");
+        bad.client_id = " ".into();
+        assert!(store.prepare_record(bad).is_err());
+    }
+
+    #[test]
+    fn store_persists_atomically_with_0600_and_assigns_colours() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        let store = AccountStore::load_from(path.clone()).unwrap();
+        assert!(store.list().is_empty());
+        let g = store
+            .prepare_record(new_acct(Provider::Google, "a@example.com"))
+            .unwrap();
+        store.upsert(g.clone()).unwrap();
+        let m = store
+            .prepare_record(new_acct(Provider::Microsoft, "b@contoso.com"))
+            .unwrap();
+        store.upsert(m.clone()).unwrap();
+        assert_eq!(g.color, "account-1");
+        assert_eq!(m.color, "account-2");
+        assert!(!g.graph_send);
+        assert!(m.graph_send);
+        assert_eq!(
+            g.client_id.as_deref(),
+            Some("gid.apps.googleusercontent.com")
+        );
+        assert_eq!(m.tenant.as_deref(), Some("tenant-1"));
+        assert_eq!(g.id, id_for_provider_str("gmail", "a@example.com"));
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("\"rt\""), "no secrets in accounts.json");
+
+        // Reload from disk.
+        let again = AccountStore::load_from(path.clone()).unwrap();
+        assert_eq!(again.list(), vec![g.clone(), m.clone()]);
+
+        // Re-sign-in keeps the colour; a freed colour is reused.
+        let g2 = store
+            .prepare_record(new_acct(Provider::Google, "a@example.com"))
+            .unwrap();
+        assert_eq!(g2.color, "account-1");
+        store.records.lock().retain(|r| r.id != g.id);
+        let c = store
+            .prepare_record(new_acct(Provider::Google, "c@example.com"))
+            .unwrap();
+        assert_eq!(c.color, "account-1");
+        // No temp files left behind.
+        let names: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+    }
+
+    fn id_for_provider_str(p: &str, email: &str) -> String {
+        let s = engine_json::server_settings(p).unwrap();
+        id_for_account(
+            email,
+            &[
+                ("imap_username", email),
+                ("imap_host", s.imap_host),
+                ("smtp_username", email),
+                ("smtp_host", s.smtp_host),
+            ],
+        )
+    }
+}

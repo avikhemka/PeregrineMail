@@ -1,0 +1,754 @@
+//! Types that cross the Rust → webview bridge. Mirrored in `src/lib/api.ts`.
+//! camelCase on the wire; timestamps are unix seconds.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    Google,
+    Microsoft,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum SyncState {
+    Starting,
+    Syncing,
+    Idle,
+    Offline,
+    NeedsAuth,
+    Error,
+    Stopped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSummary {
+    pub id: String,
+    pub provider: Provider,
+    pub email: String,
+    pub display_name: String,
+    /// Accent colour token name, e.g. "account-1".
+    pub color: String,
+    pub state: SyncState,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncProgress {
+    pub folder: Option<String>,
+    /// 0.0..=1.0
+    pub fraction: f32,
+}
+
+/// Payload of the `account:state` event.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountStateEvent {
+    pub account_id: String,
+    pub state: SyncState,
+    pub detail: Option<String>,
+    pub progress: Option<SyncProgress>,
+}
+
+/// Payload of the `mail:changed` event (coalesced engine deltas).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailChangedEvent {
+    pub account_id: String,
+    pub classes: Vec<String>,
+    pub thread_ids: Vec<String>,
+    pub message_ids: Vec<String>,
+}
+
+/// Engine task status (docs/engine-protocol.md §3.4).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskStatus {
+    Local,
+    Remote,
+    Complete,
+    Cancelled,
+}
+
+/// `error` as the engine writes it on a Task (SyncException.cpp:73-81). Text fields are
+/// scrubbed of known secrets before they cross the bridge.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskError {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub what: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub debuginfo: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offline: Option<bool>,
+}
+
+/// Payload of the `task:update` event: one per Task model in every engine Task delta
+/// (persist and unpersist), never coalesced away. Superset of the overlay's `TaskUpdate`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TaskUpdateEvent {
+    pub id: String,
+    /// Account id (same as `accountId`; the overlay's `TaskUpdate` reads `aid`).
+    pub aid: String,
+    #[serde(rename = "accountId")]
+    pub account_id: String,
+    #[serde(rename = "__cls")]
+    pub cls: String,
+    pub status: TaskStatus,
+    /// Null when the task has no error. `complete` + error = failure.
+    pub error: Option<TaskError>,
+    /// ChangeFolderTask: messageId → [{folderId, bits}], written by the local phase.
+    #[serde(rename = "undoPlacements", skip_serializing_if = "Option::is_none")]
+    pub undo_placements: Option<serde_json::Value>,
+    /// True for an `unpersist` delta (task row deleted: pruned history, or a task the engine
+    /// dropped). If the delta carried no status, `status` is `cancelled`.
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub deleted: bool,
+}
+
+/// Per-task result of `tasks_queue`, in input order.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskQueueResult {
+    /// The task's `id`, when it had a string one.
+    pub id: Option<String>,
+    /// The task's `aid`, when it had a string one.
+    pub account_id: Option<String>,
+    pub accepted: bool,
+    /// Why it was rejected (`invalid-task`, `engine-not-running`, `engines-disabled`).
+    pub error: Option<CmdError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthConfig {
+    pub google_client_id: Option<String>,
+    pub google_secret_set: bool,
+    pub microsoft_client_id: Option<String>,
+    pub microsoft_tenant: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OAuthConfigInput {
+    pub google_client_id: Option<String>,
+    /// Only written when Some; stored in the Keychain.
+    pub google_client_secret: Option<String>,
+    pub microsoft_client_id: Option<String>,
+    pub microsoft_tenant: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Mailbox {
+    pub id: String,
+    pub account_id: String,
+    pub name: String,
+    pub path: String,
+    pub role: Option<String>,
+    /// "folder" | "label"
+    pub kind: String,
+    pub unread: u32,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum View {
+    /// Unified across accounts: inbox, starred, sent, drafts, all, trash, spam, snoozed.
+    Role { role: String },
+    Mailbox { id: String },
+    /// One inbox split (PRD SPL-1..5); `id` is a split id or `"other"`. See `splits/`.
+    Split { id: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Participant {
+    pub name: Option<String>,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadRow {
+    pub id: String,
+    pub account_id: String,
+    pub subject: String,
+    pub snippet: String,
+    /// Up to 3 participants, most relevant first (latest senders, excluding the user where possible).
+    pub participants: Vec<Participant>,
+    pub message_count: u32,
+    pub unread: bool,
+    pub starred: bool,
+    pub has_attachments: bool,
+    pub last_message_at: i64,
+    /// Folder and label ids the thread is in (`ThreadCategory`). The overlay snapshots them so
+    /// undo restores exactly the labels the thread had (ACT-3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub category_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadPage {
+    pub total: u32,
+    pub offset: u32,
+    pub rows: Vec<ThreadRow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRef {
+    pub id: String,
+    pub filename: String,
+    pub size: u64,
+    pub content_type: String,
+    pub content_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageView {
+    pub id: String,
+    pub account_id: String,
+    pub from: Vec<Participant>,
+    pub to: Vec<Participant>,
+    pub cc: Vec<Participant>,
+    pub date: i64,
+    pub unread: bool,
+    pub starred: bool,
+    pub draft: bool,
+    pub snippet: String,
+    /// Sanitised HTML, or None when the body has not been downloaded yet.
+    pub body_html: Option<String>,
+    /// True when the sanitiser removed remote image/style references.
+    pub has_remote_content: bool,
+    pub files: Vec<FileRef>,
+    /// READ-3 / READ-6 extras (flattened on the wire; owner: reading).
+    #[serde(flatten, default)]
+    pub reading: MessageReading,
+}
+
+// ---- Reading (READ-3/4/6, NAV-7, ACT-6, CMP-11; owner: reading; docs/m1-design.md "Reading") ----
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageReading {
+    /// Remote images are kept as `img[data-pg-remote]` for the image proxy (READ-3).
+    #[serde(default)]
+    pub remote_loaded: bool,
+    /// Why remote images load: "message" (load once) | "sender" | "global"; None when blocked.
+    #[serde(default)]
+    pub remote_reason: Option<String>,
+    /// Tracking pixels dropped in load-remote mode.
+    #[serde(default)]
+    pub trackers_blocked: u32,
+    /// READ-6: how to unsubscribe, from List-Unsubscribe / List-Unsubscribe-Post.
+    #[serde(default)]
+    pub unsubscribe: Option<Unsubscribe>,
+}
+
+/// READ-6. `method`: "one-click" (RFC 8058 POST, done by `unsubscribe_one_click`),
+/// "mailto" (compose to `target`, with `subject`/`body` from the URI) or "url" (open `target`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Unsubscribe {
+    pub method: String,
+    /// The https URL (one-click / url) or the address (mailto).
+    pub target: String,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// `thread_get` options (all optional on the wire).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThreadGetOptions {
+    /// READ-3 "Load images" for these message ids (this render only; not persisted).
+    pub load_remote: Vec<String>,
+}
+
+/// `file:progress` (READ-4): `phase` = "downloading" | "ready" | "error".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProgressEvent {
+    pub file_id: String,
+    pub phase: String,
+    /// Local path once ready.
+    pub path: Option<String>,
+    pub error: Option<String>,
+}
+
+/// CMP-11 snippet (app DB `compose.snippets`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Snippet {
+    pub id: String,
+    pub name: String,
+    /// `;trigger` in the composer body (without the `;`).
+    pub trigger: String,
+    pub body: String,
+}
+
+/// ACT-6 entry of `reading.mutedThreads`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MutedThread {
+    pub account_id: String,
+    pub thread_id: String,
+    pub muted_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadDetail {
+    pub id: String,
+    pub account_id: String,
+    pub subject: String,
+    pub messages: Vec<MessageView>,
+}
+
+// ---- Compose / send (M2; owner: compose; docs/m1-design.md "Compose") ----------------------
+
+/// A sending identity as the composer sees it (one per account address and alias).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SendIdentity {
+    /// App DB identity id.
+    pub id: String,
+    pub account_id: String,
+    pub email: String,
+    pub name: String,
+    pub signature_html: String,
+    /// The global default identity (CMP-4 fallback; first in the switcher).
+    pub is_default: bool,
+    /// The default identity of its account.
+    pub account_default: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum DraftKind {
+    New,
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftCreateArgs {
+    pub kind: DraftKind,
+    /// Reply/forward: the thread (its latest non-draft message is used unless `messageId`).
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    /// Reply/forward to this message.
+    #[serde(default)]
+    pub message_id: Option<String>,
+    /// New mail only (e.g. mailto:): initial recipients, subject and body.
+    #[serde(default)]
+    pub to: Vec<Participant>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub body_html: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftAttachment {
+    pub id: String,
+    pub filename: String,
+    pub size: u64,
+    pub content_type: String,
+    /// Absolute path of the staged copy (None when a forwarded original is not on disk).
+    pub path: Option<String>,
+    /// Inline image: use `cid:<contentId>` in the body.
+    pub content_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftState {
+    pub draft_id: String,
+    pub account_id: String,
+    /// Fixed for the draft's life.
+    pub header_message_id: String,
+    pub kind: DraftKind,
+    pub from: SendIdentity,
+    pub to: Vec<Participant>,
+    pub cc: Vec<Participant>,
+    pub bcc: Vec<Participant>,
+    pub subject: String,
+    pub body_html: String,
+    pub attachments: Vec<DraftAttachment>,
+    pub reply_to_message_id: Option<String>,
+    pub thread_id: Option<String>,
+    /// Why this From (`identity::Reason`: `{kind: "addressedTo" | "domainRule" | ..., ...}`).
+    pub from_reason: serde_json::Value,
+    /// CMP-10: `{chosenEmail, threadEmail, threadReason}` when From differs from the thread's.
+    pub from_warning: Option<serde_json::Value>,
+    /// The user picked From by hand (recipient changes no longer re-pick it).
+    pub from_pinned: bool,
+    /// Last server save failed ("not synced"); cleared by the next successful save.
+    pub save_error: Option<String>,
+    /// Set while the draft is in the outbox (held, scheduled or sending).
+    pub outbox_id: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftPatch {
+    pub to: Option<Vec<Participant>>,
+    pub cc: Option<Vec<Participant>>,
+    pub bcc: Option<Vec<Participant>>,
+    pub subject: Option<String>,
+    pub body_html: Option<String>,
+    /// Switch From (pins it). May move the draft to another account.
+    pub from_identity_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendOptions {
+    /// Send later at this unix time.
+    pub send_at: Option<i64>,
+    /// Undo window override (0..=30 s); default is the `undoSendSeconds` setting (10).
+    pub undo_window_sec: Option<u32>,
+    /// "Send and mark done" (CMP-8): return the thread id so the UI archives it.
+    #[serde(default)]
+    pub archive_thread: bool,
+    /// SNZ-5: "remind me if no reply in N days" (1..=365). The follow-up starts when the
+    /// message is confirmed in Sent, on the thread the sent message landed in.
+    #[serde(default)]
+    pub follow_up_days: Option<u32>,
+    /// The composer's final edits, applied atomically before the send is recorded, so a
+    /// failed last autosave can never send stale content or the wrong From.
+    #[serde(default)]
+    pub patch: Option<DraftPatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendResult {
+    pub outbox_id: String,
+    /// When the send leaves the app (end of the undo window, or `sendAt`).
+    pub release_at: i64,
+    pub archive_thread_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxItemView {
+    pub id: String,
+    pub account_id: String,
+    pub header_message_id: String,
+    pub draft_id: Option<String>,
+    pub subject: String,
+    pub to: Vec<Participant>,
+    /// held | scheduled | queued | sending | confirm-pending | sent | failed | unknown
+    pub state: String,
+    pub send_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub error: Option<String>,
+    /// The engine or app exited while this send was in flight.
+    pub interrupted: bool,
+    pub attempts: i64,
+    /// SND-5: a scheduled send found more than the late threshold overdue (the Mac was off).
+    /// It waits for the user (`outbox_send_now` / `outbox_reschedule` / `send_undo`);
+    /// `sendAt` is null while held, `lateSendAt` keeps the original time.
+    #[serde(default)]
+    pub needs_confirmation: bool,
+    #[serde(default)]
+    pub late_send_at: Option<i64>,
+}
+
+/// Payload of the `outbox:update` event. `state` is an outbox state, or `cancelled` after
+/// undo / discard.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxUpdateEvent {
+    pub outbox_id: String,
+    pub account_id: String,
+    pub header_message_id: String,
+    pub state: String,
+    pub error: Option<String>,
+}
+
+/// Error type returned by every command. Serialises to `{ code, message }`.
+#[derive(Debug, thiserror::Error, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[error("{code}: {message}")]
+pub struct CmdError {
+    pub code: String,
+    pub message: String,
+}
+
+impl CmdError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self { code: code.into(), message: message.into() }
+    }
+    pub fn not_implemented(what: &str) -> Self {
+        Self::new("not-implemented", what)
+    }
+}
+
+impl From<anyhow::Error> for CmdError {
+    fn from(e: anyhow::Error) -> Self {
+        Self::new("internal", format!("{e:#}"))
+    }
+}
+
+pub type CmdResult<T> = Result<T, CmdError>;
+
+// ------------------------------------------------------------------ AI (M5, src-tauri/src/ai)
+
+/// `ai_status` result.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStatus {
+    /// An OpenRouter key is stored (AI-1: hide AI features when false).
+    pub configured: bool,
+    pub default_model: Option<String>,
+    /// Every known account; AI is on unless switched off (AI-5).
+    pub per_account_enabled: std::collections::BTreeMap<String, bool>,
+}
+
+/// OpenRouter prices are USD per token, as decimal strings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPricing {
+    pub prompt: String,
+    pub completion: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiModel {
+    pub id: String,
+    pub name: String,
+    pub context_length: u64,
+    pub pricing: AiPricing,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSettingsInput {
+    pub default_model: Option<String>,
+    pub account_enabled: Option<std::collections::BTreeMap<String, bool>>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum AiEditOp {
+    Shorten,
+    Lengthen,
+    FixGrammar,
+    Tone,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDraftArgs {
+    pub account_id: String,
+    pub instruction: String,
+    pub thread_id: Option<String>,
+    /// Composer draft the result is for (echoed back; not sent to the model).
+    pub draft_id: Option<String>,
+    /// Display name of the chosen From identity; defaults to the account's name.
+    pub from_name: Option<String>,
+    /// AI-6: include 3-5 short recent sent messages as style examples.
+    #[serde(default)]
+    pub use_voice_samples: bool,
+    /// Overrides the default model for this request.
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiEditArgs {
+    pub text: String,
+    pub op: AiEditOp,
+    /// For `op: "tone"`, e.g. "formal", "friendly", "direct".
+    pub tone: Option<String>,
+    /// When given, the request is refused if AI is off for this account.
+    pub account_id: Option<String>,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSummarizeArgs {
+    pub thread_id: String,
+    pub model: Option<String>,
+}
+
+/// `ai_preview` argument: the action whose exact request should be shown (PRD §7.5).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum AiRequest {
+    Draft(AiDraftArgs),
+    Edit(AiEditArgs),
+    Summarize(AiSummarizeArgs),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AiMessage {
+    /// "system" | "user"
+    pub role: String,
+    pub content: String,
+}
+
+impl AiMessage {
+    pub fn system(c: impl Into<String>) -> Self {
+        Self { role: "system".into(), content: c.into() }
+    }
+    pub fn user(c: impl Into<String>) -> Self {
+        Self { role: "user".into(), content: c.into() }
+    }
+}
+
+/// Exactly what would be sent to OpenRouter for a request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPreview {
+    pub model: String,
+    pub messages: Vec<AiMessage>,
+    pub max_tokens: u32,
+    pub estimated_prompt_tokens: u32,
+    /// Thread context was cut to fit the token budget.
+    pub truncated: bool,
+    /// Older thread messages left out.
+    pub omitted_messages: u32,
+    /// Thread messages included in the request (0 = no conversation is sent). The composer's
+    /// "Context sent" line is built from this, not from the client's cache (PRD §7.5).
+    #[serde(default)]
+    pub thread_messages: u32,
+    /// Number of voice samples included (AI-6).
+    pub voice_samples: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStarted {
+    pub request_id: String,
+    pub preview: AiPreview,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    /// USD, when OpenRouter reports it.
+    pub cost: Option<f64>,
+}
+
+/// `ai:chunk`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChunkEvent {
+    pub request_id: String,
+    pub delta: String,
+}
+
+/// `ai:done`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiDoneEvent {
+    pub request_id: String,
+    pub text: String,
+    pub usage: Option<AiUsage>,
+}
+
+/// `ai:error` (also sent with code `cancelled` after `ai_cancel`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiErrorEvent {
+    pub request_id: String,
+    pub code: String,
+    pub message: String,
+}
+
+// ---- Workflow (M4): snooze, follow-up, late sends (src-tauri/src/snooze) -------------------
+
+/// One thread to snooze (thread ids are per account).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeTarget {
+    pub account_id: String,
+    pub thread_id: String,
+}
+
+/// A row of the Snoozed view (SNZ-6).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeView {
+    /// Snooze id (for `snooze_edit`).
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    /// Unix seconds when it returns.
+    pub until: i64,
+    pub created_at: i64,
+    pub subject: String,
+    pub participants: Vec<Participant>,
+    /// Last message time of the thread (0 when the thread is not in the mail DB).
+    pub last_message_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FollowUpView {
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    pub due: i64,
+    pub created_at: i64,
+    pub subject: String,
+}
+
+/// A thread that came back to the inbox (snooze due, reply on a snoozed thread, or a
+/// follow-up with no reply). The UI shows a "returned" badge until it calls
+/// `snooze_returned_clear`; the inbox sorts it as if a message arrived at `returnedAt`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReturnedView {
+    pub account_id: String,
+    pub thread_id: String,
+    pub returned_at: i64,
+    /// "snooze" (due) | "reply" (SNZ-4) | "followUp" (SNZ-5)
+    pub reason: String,
+}
+
+/// `snooze:returned`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SnoozeReturnedEvent {
+    pub thread_ids: Vec<String>,
+    pub items: Vec<ReturnedView>,
+}
+
+/// `outbox:late` (SND-5): a scheduled send was held because it was found too late.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxLateEvent {
+    pub outbox_id: String,
+    pub account_id: String,
+    /// The original scheduled time.
+    pub send_at: i64,
+    pub late_by_sec: i64,
+}

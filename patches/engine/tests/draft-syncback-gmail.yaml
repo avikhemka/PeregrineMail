@@ -1,0 +1,93 @@
+name: draft-syncback-gmail
+description: >
+  Peregrine patch 0004 on Gmail: the draft is APPENDed to the [Gmail]/Drafts label and its
+  placement recorded on the All Mail copy (one placement per message). An edit replaces it
+  (one All Mail copy carrying \Draft, with the new subject); sending removes it and leaves
+  the sent message.
+source: "TaskProcessor::performRemoteSyncbackDraft (Gmail: Label role drafts, findUIDsOfRecentHeaderMessageID in All Mail)"
+servers:
+  - {fake: gmail, smtp: true, smtp_sent_copy: "[Gmail]/Sent Mail"}
+mailboxes:
+  INBOX: {messages: 4}
+steps:
+  - wait: quiescent
+  - client.task:
+      __cls: SyncbackDraftTask
+      draft:
+        hMsgId: "peregrine-gmail-draft@example.test"
+        subject: "Gmail draft v1"
+        body: "<p>one</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}]
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+    as: save1
+  - wait: {task: save1, timeout: 60}
+  - wait: {quiescent: true}
+  - sync: pass
+  - assert:
+      server_counts: {"[Gmail]/All Mail": 5}
+      server_has: {"[Gmail]/All Mail": [{message_id: "peregrine-gmail-draft@example.test", subject: "Gmail draft v1", labels: ["\\Draft"]}]}
+      counts: {"[Gmail]/All Mail": 5, total: 5}
+      db_matches_server: {labels: true}
+      log_present: ["Uploading draft \\S+ to \\[Gmail\\]/Drafts", "Uploaded draft \\S+ is \\[Gmail\\]/All Mail UID \\d+"]
+  - client.task:
+      __cls: SyncbackDraftTask
+      draft:
+        id_of: "peregrine-gmail-draft@example.test"
+        hMsgId: "peregrine-gmail-draft@example.test"
+        subject: "Gmail draft v2"
+        body: "<p>two</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}]
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+    as: save2
+  - wait: {task: save2, timeout: 60}
+  - wait: {quiescent: true}
+  - sync: pass
+  - assert:
+      server_counts: {"[Gmail]/All Mail": 5, "[Gmail]/Trash": 0}
+      server_has: {"[Gmail]/All Mail": [{message_id: "peregrine-gmail-draft@example.test", subject: "Gmail draft v2", labels: ["\\Draft"]}]}
+      counts: {"[Gmail]/All Mail": 5, total: 5}
+      db_matches_server: {labels: true}
+  - client.task:
+      __cls: SendDraftTask
+      draft:
+        id_of: "peregrine-gmail-draft@example.test"
+        hMsgId: "peregrine-gmail-draft@example.test"
+        subject: "Gmail draft v2"
+        body: "<p>two</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}]
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+      perRecipientBodies: null
+    as: send
+  - wait: {task: send, timeout: 60}
+  - wait: {quiescent: true}
+  - sync: pass
+expect:
+  smtp: {count: 1, messages: [{recipients: ["bob@example.net"], headers: {Message-ID: "<peregrine-gmail-draft@example.test>"}}]}
+  server_counts: {"[Gmail]/All Mail": 5}
+  server_has: {"[Gmail]/All Mail": [{message_id: "peregrine-gmail-draft@example.test", labels: ["\\Sent"]}]}
+  counts: {"[Gmail]/All Mail": 5, total: 5}
+  db_matches_server: {labels: true}
+  log_absent: ["\\[critical\\]", "UNIQUE constraint", "could not find the new copy"]
+  stable: {passes: 2}
+  running: true

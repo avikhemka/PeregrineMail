@@ -1,0 +1,452 @@
+//! M6 settings (PRD §5.11 SET-1..5). The app DB `settings` table stays the one source of
+//! truth that compose / splits / snooze / ai already read; this module adds
+//!
+//! - a registry of user keys with defaults and validation (`registry.rs`),
+//! - `settings.json` in the support dir: a readable mirror (pretty JSON, documented keys,
+//!   identities and From rules, no secrets) rewritten after every change, and imported on
+//!   launch so a hand-edited or restored file takes effect (SET-5). Invalid values are
+//!   ignored with a warning; the file is then rewritten with what was actually applied,
+//! - identity / From-rule editing for the settings UI (SET-1).
+
+pub mod commands;
+pub mod registry;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+
+use crate::appdb::{AppDb, Identity, NewIdentity};
+
+pub const FILE_NAME: &str = "settings.json";
+pub const FILE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIdentity {
+    pub account_id: String,
+    pub email: String,
+    pub name: String,
+    #[serde(default)]
+    pub signature_html: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileFromRule {
+    pub domain: String,
+    /// Identity address (readable; ids are opaque).
+    pub identity: String,
+}
+
+/// What `settings_get_all` returns.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsSnapshot {
+    /// Every registered key with its effective value (defaults filled in).
+    pub values: Map<String, Value>,
+    pub defaults: Map<String, Value>,
+    pub path: String,
+    /// Problems found when `settings.json` was imported at launch.
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FromRuleView {
+    pub domain: String,
+    pub identity_id: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    NotFound(String),
+    #[error("settings: {0}")]
+    Db(#[from] crate::appdb::AppDbError),
+    #[error("settings file: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+impl SettingsError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Invalid(_) => "invalid",
+            Self::NotFound(_) => "not-found",
+            Self::Db(_) => "app-db",
+            Self::Io(_) => "io",
+        }
+    }
+}
+
+pub type Result<T> = std::result::Result<T, SettingsError>;
+
+pub struct Settings {
+    appdb: Arc<AppDb>,
+    path: PathBuf,
+    warnings: Mutex<Vec<String>>,
+    /// Serialises file writes (the hook can fire from several threads).
+    write_lock: Mutex<()>,
+}
+
+impl Settings {
+    /// Import `<dir>/settings.json` (if present), then write the mirror and keep it current
+    /// through the appdb setting hook.
+    pub fn start(appdb: Arc<AppDb>, dir: &Path) -> Arc<Self> {
+        let s = Arc::new(Self {
+            appdb: appdb.clone(),
+            path: dir.join(FILE_NAME),
+            warnings: Mutex::new(Vec::new()),
+            write_lock: Mutex::new(()),
+        });
+        let warnings = s.import_file();
+        for w in &warnings {
+            log::warn!("settings.json: {w}");
+        }
+        *s.warnings.lock() = warnings;
+        s.export_logged();
+        let weak = Arc::downgrade(&s);
+        appdb.set_setting_hook(Some(Arc::new(move |key: &str| {
+            if registry::get(key).is_some()
+                && let Some(s) = weak.upgrade()
+            {
+                s.export_logged();
+            }
+        })));
+        s
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    // ── values ────────────────────────────────────────────────────────
+
+    pub fn snapshot(&self) -> Result<SettingsSnapshot> {
+        let stored: Map<String, Value> = self.appdb.setting_all()?.into_iter().collect();
+        let mut values = Map::new();
+        let mut defaults = Map::new();
+        for k in registry::KEYS {
+            let d = (k.default)();
+            // A stored value that no longer validates (older build, manual DB edit) reads as default.
+            let v = stored.get(k.key).and_then(|v| (k.validate)(v).ok()).unwrap_or_else(|| d.clone());
+            values.insert(k.key.into(), v);
+            defaults.insert(k.key.into(), d);
+        }
+        Ok(SettingsSnapshot {
+            values,
+            defaults,
+            path: self.path.display().to_string(),
+            warnings: self.warnings.lock().clone(),
+        })
+    }
+
+    /// Validate and store one key. Returns the normalised value. `null` (or the key's
+    /// default where that is `null`) deletes the row, so readers see "unset".
+    pub fn set(&self, key: &str, value: &Value) -> Result<Value> {
+        let def = registry::get(key).ok_or_else(|| SettingsError::Invalid(format!("Unknown setting “{key}”")))?;
+        let v = (def.validate)(value).map_err(|why| SettingsError::Invalid(format!("{key} {why}")))?;
+        if key == "compose.defaultIdentityId"
+            && let Some(id) = v.as_str()
+        {
+            self.appdb.identity_get(id).map_err(|_| SettingsError::NotFound(format!("No identity {id}")))?;
+        }
+        if v.is_null() {
+            self.appdb.setting_delete(key)?;
+        } else {
+            self.appdb.setting_set(key, &v)?;
+        }
+        Ok(v)
+    }
+
+    // ── identities and From rules (SET-1) ─────────────────────────────
+
+    /// Add an alias identity (`id` None) or edit name / signature of an existing one.
+    pub fn identity_save(&self, id: Option<&str>, account_id: &str, email: &str, name: &str, signature_html: &str) -> Result<Identity> {
+        let name = name.trim();
+        if name.len() > 200 {
+            return Err(SettingsError::Invalid("Name is too long".into()));
+        }
+        if signature_html.len() > 100_000 {
+            return Err(SettingsError::Invalid("Signature is too long (100 KB max)".into()));
+        }
+        let sig = clean_signature(signature_html);
+        let out = match id {
+            Some(id) => self.appdb.identity_update(id, name, &sig)?,
+            None => {
+                let email = registry::normalize_sender(email)
+                    .filter(|e| e.contains('@'))
+                    .ok_or_else(|| SettingsError::Invalid(format!("“{email}” is not an email address")))?;
+                let existing = self.appdb.identity_list(Some(account_id))?;
+                if existing.is_empty() {
+                    return Err(SettingsError::NotFound(format!("No account {account_id}")));
+                }
+                if existing.iter().any(|i| i.email.eq_ignore_ascii_case(&email)) {
+                    return Err(SettingsError::Invalid(format!("{email} is already an identity of this account")));
+                }
+                self.appdb.identity_add(NewIdentity {
+                    account_id: account_id.into(),
+                    email,
+                    name: name.into(),
+                    signature_html: sig,
+                    is_default: false,
+                })?
+            }
+        };
+        self.export_logged();
+        Ok(out)
+    }
+
+    /// Delete an alias. An account's own address can't be deleted (remove the account instead).
+    pub fn identity_delete(&self, id: &str, account_emails: &[String]) -> Result<()> {
+        let cur = self.appdb.identity_get(id).map_err(|_| SettingsError::NotFound(format!("No identity {id}")))?;
+        if account_emails.iter().any(|e| e.eq_ignore_ascii_case(&cur.email)) {
+            return Err(SettingsError::Invalid("An account's own address can't be removed; remove the account instead".into()));
+        }
+        self.appdb.identity_delete(id)?;
+        if self.appdb.setting_get::<String>("compose.defaultIdentityId")?.as_deref() == Some(id) {
+            self.appdb.setting_delete("compose.defaultIdentityId")?;
+        }
+        self.export_logged();
+        Ok(())
+    }
+
+    /// Global default (setting `compose.defaultIdentityId`) and that account's default.
+    pub fn identity_set_default(&self, id: &str) -> Result<()> {
+        self.appdb.identity_set_default(id).map_err(|_| SettingsError::NotFound(format!("No identity {id}")))?;
+        self.set("compose.defaultIdentityId", &json!(id))?;
+        Ok(())
+    }
+
+    pub fn from_rules(&self) -> Result<Vec<FromRuleView>> {
+        Ok(self
+            .appdb
+            .from_rule_list()?
+            .into_iter()
+            .map(|r| FromRuleView { domain: r.domain, identity_id: r.identity_id })
+            .collect())
+    }
+
+    pub fn from_rule_set(&self, domain: &str, identity_id: &str) -> Result<FromRuleView> {
+        let d = registry::normalize_domain(domain)
+            .ok_or_else(|| SettingsError::Invalid(format!("“{domain}” is not a domain")))?;
+        self.appdb.identity_get(identity_id).map_err(|_| SettingsError::NotFound(format!("No identity {identity_id}")))?;
+        let r = self.appdb.from_rule_set(&d, identity_id)?;
+        self.export_logged();
+        Ok(FromRuleView { domain: r.domain, identity_id: r.identity_id })
+    }
+
+    pub fn from_rule_remove(&self, domain: &str) -> Result<bool> {
+        let d = registry::normalize_domain(domain).unwrap_or_else(|| domain.trim().to_ascii_lowercase());
+        let r = self.appdb.from_rule_remove(&d)?;
+        self.export_logged();
+        Ok(r)
+    }
+
+    // ── the file (SET-5) ──────────────────────────────────────────────
+
+    pub fn render_file(&self) -> Result<String> {
+        let snap = self.snapshot()?;
+        let ids = self.appdb.identity_list(None)?;
+        let email_of = |id: &str| ids.iter().find(|i| i.id == id).map(|i| i.email.clone());
+        let docs: Map<String, Value> = registry::KEYS.iter().map(|k| (k.key.to_string(), json!(k.doc))).collect();
+        let file = json!({
+            "$comment": "Peregrine settings. Rewritten by the app on every change; edits made here are \
+                         applied at the next launch (invalid values are ignored with a warning). \
+                         No secrets are stored here: account tokens and the OpenRouter key stay in the Keychain. \
+                         Keys: docs/m1-design.md \"M6 Settings\".",
+            "version": FILE_VERSION,
+            "settings": snap.values,
+            "identities": ids.iter().map(|i| FileIdentity {
+                account_id: i.account_id.clone(),
+                email: i.email.clone(),
+                name: i.name.clone(),
+                signature_html: i.signature_html.clone(),
+            }).collect::<Vec<_>>(),
+            "fromRules": self.appdb.from_rule_list()?.into_iter().filter_map(|r| Some(FileFromRule {
+                identity: email_of(&r.identity_id)?,
+                domain: r.domain,
+            })).collect::<Vec<_>>(),
+            "$keys": docs,
+        });
+        let mut s = serde_json::to_string_pretty(&file).expect("json");
+        s.push('\n');
+        Ok(s)
+    }
+
+    /// Write the mirror atomically (tmp + rename). Skips the write when nothing changed.
+    pub fn export(&self) -> Result<()> {
+        let _g = self.write_lock.lock();
+        let text = self.render_file()?;
+        if std::fs::read_to_string(&self.path).ok().as_deref() == Some(text.as_str()) {
+            return Ok(());
+        }
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, &text)?;
+        std::fs::rename(&tmp, &self.path)?;
+        Ok(())
+    }
+
+    fn export_logged(&self) {
+        if let Err(e) = self.export() {
+            log::warn!("settings: could not write {}: {e}", self.path.display());
+        }
+    }
+
+    /// Apply `settings.json` to the app DB. Returns warnings (one per ignored entry).
+    pub fn import_file(&self) -> Vec<String> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(e) => return vec![format!("could not read the file: {e}")],
+        };
+        let root: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => return vec![format!("not valid JSON ({e}); nothing imported, the file will be rewritten")],
+        };
+        self.import_value(&root)
+    }
+
+    pub fn import_value(&self, root: &Value) -> Vec<String> {
+        let mut warn = Vec::new();
+        let Some(obj) = root.as_object() else {
+            return vec!["the file is not a JSON object; nothing imported".into()];
+        };
+        if let Some(v) = obj.get("version").and_then(Value::as_u64)
+            && v > FILE_VERSION as u64
+        {
+            warn.push(format!("written by a newer Peregrine (version {v}); reading what this build knows"));
+        }
+
+        if let Some(settings) = obj.get("settings") {
+            match settings.as_object() {
+                None => warn.push("\"settings\" must be an object".into()),
+                Some(map) => {
+                    for (k, v) in map {
+                        let Some(def) = registry::get(k) else {
+                            warn.push(format!("unknown setting “{k}” ignored"));
+                            continue;
+                        };
+                        match (def.validate)(v) {
+                            Err(why) => warn.push(format!("{k} {why}; kept the current value")),
+                            Ok(nv) => {
+                                let cur = self.appdb.setting_get::<Value>(k).ok().flatten();
+                                let unchanged = cur.as_ref() == Some(&nv) || (cur.is_none() && nv == (def.default)());
+                                if unchanged {
+                                    continue;
+                                }
+                                if let Err(e) = self.set(k, &nv) {
+                                    warn.push(format!("{k}: {e}; kept the current value"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(list) = obj.get("identities") {
+            match serde_json::from_value::<Vec<FileIdentity>>(list.clone()) {
+                Err(e) => warn.push(format!("\"identities\" ignored: {e}")),
+                Ok(list) => {
+                    for fi in list {
+                        if let Err(w) = self.import_identity(&fi) {
+                            warn.push(w);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(list) = obj.get("fromRules") {
+            match serde_json::from_value::<Vec<FileFromRule>>(list.clone()) {
+                Err(e) => warn.push(format!("\"fromRules\" ignored: {e}")),
+                Ok(list) => self.import_rules(&list, &mut warn),
+            }
+        }
+        warn
+    }
+
+    fn import_identity(&self, fi: &FileIdentity) -> std::result::Result<(), String> {
+        let existing = self.appdb.identity_list(Some(&fi.account_id)).map_err(|e| e.to_string())?;
+        if existing.is_empty() {
+            return Err(format!("identity {} ignored: no account {}", fi.email, fi.account_id));
+        }
+        let sig = clean_signature(&fi.signature_html);
+        match existing.iter().find(|i| i.email.eq_ignore_ascii_case(fi.email.trim())) {
+            Some(cur) if cur.name == fi.name.trim() && cur.signature_html == sig => Ok(()),
+            Some(cur) => self
+                .appdb
+                .identity_update(&cur.id, fi.name.trim(), &sig)
+                .map(|_| ())
+                .map_err(|e| format!("identity {}: {e}", fi.email)),
+            None => self
+                .identity_save(None, &fi.account_id, &fi.email, &fi.name, &fi.signature_html)
+                .map(|_| ())
+                .map_err(|e| format!("identity {} ignored: {e}", fi.email)),
+        }
+    }
+
+    /// The file's list replaces the stored rules; invalid entries are skipped (and an
+    /// existing rule for that domain is kept).
+    fn import_rules(&self, list: &[FileFromRule], warn: &mut Vec<String>) {
+        let Ok(ids) = self.appdb.identity_list(None) else { return };
+        let Ok(current) = self.appdb.from_rule_list() else { return };
+        let mut keep: Vec<String> = Vec::new();
+        for r in list {
+            let Some(d) = registry::normalize_domain(&r.domain) else {
+                warn.push(format!("From rule “{}” ignored: not a domain", r.domain));
+                if let Some(c) = current.iter().find(|c| c.domain.eq_ignore_ascii_case(r.domain.trim())) {
+                    keep.push(c.domain.clone());
+                }
+                continue;
+            };
+            let Some(ident) = ids.iter().find(|i| i.email.eq_ignore_ascii_case(r.identity.trim())) else {
+                warn.push(format!("From rule {d} ignored: no identity {}", r.identity));
+                keep.push(d);
+                continue;
+            };
+            keep.push(d.clone());
+            if !current.iter().any(|c| c.domain == d && c.identity_id == ident.id)
+                && let Err(e) = self.appdb.from_rule_set(&d, &ident.id)
+            {
+                warn.push(format!("From rule {d}: {e}"));
+            }
+        }
+        for c in current {
+            if !keep.contains(&c.domain) {
+                let _ = self.appdb.from_rule_remove(&c.domain);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static SIG_POLICY: ammonia::Builder<'static> = {
+        let mut b = ammonia::Builder::default();
+        b.add_generic_attributes(["style", "align", "dir"])
+            .add_tag_attributes("img", ["src", "alt", "width", "height"])
+            .add_tag_attributes("font", ["color", "face", "size"])
+            .add_tags(["font"])
+            .link_rel(Some("noopener noreferrer"));
+        b
+    };
+}
+
+/// Signatures go out in mail: scripts, handlers, frames and `javascript:` URLs are removed;
+/// inline styles, links and images stay.
+pub fn clean_signature(html: &str) -> String {
+    if html.trim().is_empty() {
+        return String::new();
+    }
+    SIG_POLICY.with(|p| p.clean(html).to_string()).trim().to_string()
+}

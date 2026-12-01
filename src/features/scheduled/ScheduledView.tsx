@@ -1,0 +1,213 @@
+// Scheduled view (SND-3): the outbox — late sends waiting for you, scheduled
+// sends soonest first, sends in flight, and the last day's sent. J/K move;
+// Enter edits (back to the composer), H reschedules, ⌘↵ sends now (or retries
+// a failed send), Backspace cancels (it stays in Drafts).
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type AccountSummary, type DraftState } from "../../lib/api";
+import { accountColor } from "../../lib/format";
+import { formatFull } from "../../lib/time";
+import { useCommand } from "../../app/keyboard";
+import { workflowApi, type OutboxItemM4 } from "../snooze/api";
+import { IconClockSmall } from "../snooze/icons";
+import { WhenPicker } from "../snooze/WhenPicker";
+import { cancelSend, editSend, rescheduleSend, retrySend, sendNow } from "./actions";
+import { canEdit, canReschedule, canSendNow, dueAt, duplicateWarning, flatOutbox, isLate, mayHaveBeenDelivered, outboxSections, recipientsText, stateText } from "./model";
+import "./scheduled.css";
+
+interface Props {
+  accounts: Map<string, AccountSummary>;
+  now: Date;
+  active: boolean;
+  onEdit: (d: DraftState) => void;
+}
+
+export function ScheduledView({ accounts, now, active, onEdit }: Props) {
+  const [items, setItems] = useState<OutboxItemM4[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [cursor, setCursor] = useState(0);
+  const [picking, setPicking] = useState<OutboxItemM4 | null>(null);
+  // SND-6: a retry that may duplicate needs a second, explicit press.
+  const [confirmRetry, setConfirmRetry] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async () => {
+    try {
+      setItems(await workflowApi.outboxList());
+      setError(null);
+    } catch (e) {
+      setError(e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+    let frame = 0;
+    const again = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => void load());
+    };
+    const un = [api.onOutboxUpdate(again), workflowApi.onOutboxLate(again)];
+    return () => {
+      cancelAnimationFrame(frame);
+      for (const p of un) void p.then((f) => f()).catch(() => {});
+    };
+  }, [load]);
+
+  const sections = useMemo(() => outboxSections(items ?? [], now), [items, now]);
+  const flat = useMemo(() => flatOutbox(items ?? [], now), [items, now]);
+  const cur = flat[Math.min(cursor, flat.length - 1)];
+
+  useEffect(() => {
+    if (cursor > 0 && cursor >= flat.length) setCursor(Math.max(0, flat.length - 1));
+  }, [flat.length, cursor]);
+  useEffect(() => {
+    listRef.current?.querySelector(".sch-row.is-active")?.scrollIntoView({ block: "nearest" });
+  }, [cursor]);
+
+  const drop = (o: OutboxItemM4) => setItems((l) => l?.filter((x) => x.id !== o.id) ?? l);
+  const doEdit = (o: OutboxItemM4 | undefined) => {
+    if (!o || !canEdit(o)) return false;
+    drop(o);
+    void editSend(o.id, onEdit).then(load);
+    return true;
+  };
+  const doCancel = (o: OutboxItemM4 | undefined) => {
+    if (!o || !canEdit(o)) return false;
+    drop(o);
+    void cancelSend(o.id, onEdit).then(load);
+    return true;
+  };
+  const doNow = (o: OutboxItemM4 | undefined) => {
+    if (!o) return false;
+    if (o.state === "failed" || o.state === "unknown") {
+      const dup = mayHaveBeenDelivered(o);
+      if (dup && confirmRetry !== o.id) {
+        setConfirmRetry(o.id);
+        return true;
+      }
+      setConfirmRetry(null);
+      void retrySend(o.id, dup).then(load);
+    }
+    else if (canSendNow(o)) void sendNow(o.id).then(load);
+    else return false;
+    return true;
+  };
+
+  const keys = active && !picking;
+  const step = (d: number) => {
+    setConfirmRetry(null);
+    setCursor((c) => Math.max(0, Math.min(flat.length - 1, c + d)));
+    return true;
+  };
+  useCommand("nav.down", () => step(1), keys);
+  useCommand("nav.up", () => step(-1), keys);
+  useCommand("thread.open", () => doEdit(cur), keys);
+  useCommand("snooze.open", () => (cur && canReschedule(cur) ? (setPicking(cur), true) : false), keys);
+  useCommand("scheduled.cancel", () => doCancel(cur), keys);
+  useCommand("scheduled.sendNow", () => doNow(cur), keys);
+
+  if (error && !items) {
+    return (
+      <div className="empty">
+        <p className="empty-title">Couldn’t load the outbox.</p>
+        <p className="empty-body">{error}</p>
+        <button className="btn" onClick={() => void load()}>Try again</button>
+      </div>
+    );
+  }
+  if (!items) return <div className="sch-list" aria-busy="true" />;
+  if (!flat.length) {
+    return (
+      <div className="empty">
+        <p className="empty-title">Nothing scheduled.</p>
+        <p className="empty-body">
+          In the composer, <kbd>⌘</kbd><kbd>⇧</kbd><kbd>L</kbd> sends a message later. It waits here until then, and you can edit or cancel it.
+        </p>
+      </div>
+    );
+  }
+
+  let i = -1;
+  return (
+    <div className="sch-list scroll" ref={listRef} role="listbox" aria-label="Scheduled and outgoing messages">
+      {sections.map(({ section, items: list }) => (
+        <div key={section} className="sch-section">
+          <div className={`sch-bucket${section === "Needs you" ? " is-warn" : ""}`}>{section}</div>
+          {list.map((o) => {
+            i++;
+            const idx = i;
+            const acc = accounts.get(o.accountId);
+            const late = isLate(o);
+            const bad = o.state === "failed" || o.state === "unknown";
+            const due = dueAt(o);
+            return (
+              <div
+                key={o.id}
+                className={`sch-row${idx === cursor ? " is-active" : ""}${late || bad ? " is-attn" : ""}${o.state === "sent" ? " is-done" : ""}`}
+                role="option"
+                aria-selected={idx === cursor}
+                onMouseDown={() => setCursor(idx)}
+                onDoubleClick={() => doEdit(o)}
+              >
+                <span className="acc-dot" style={{ ["--acc" as string]: accountColor(acc?.color) }} title={acc?.email} />
+                <span className="sch-to" title={o.to.map((p) => p.email).join(", ")}>
+                  To {recipientsText(o)}
+                </span>
+                <span className="sch-text">
+                  <span className="sch-subject">{o.subject || "(no subject)"}</span>
+                  {(bad || late) && <span className="sch-error">{late ? "Held — your Mac was off at send time" : o.error ?? ""}</span>}
+                  {confirmRetry === o.id && (
+                    <span className="sch-dup" role="alert">
+                      {duplicateWarning(o)} Press <kbd>⌘</kbd><kbd>↵</kbd> or Send again to send it anyway.
+                    </span>
+                  )}
+                </span>
+                <span className={`sch-state sch-state--${late ? "late" : o.state}`} title={due ? `Scheduled for ${formatFull(due)}` : o.state}>
+                  {o.state === "scheduled" && !late && <IconClockSmall />}
+                  {stateText(o, now)}
+                </span>
+                <span className="sch-acts" onMouseDown={(e) => e.stopPropagation()}>
+                  {(canSendNow(o) || bad) && (
+                    <button
+                      className={`row-act sch-act${confirmRetry === o.id ? " is-confirm" : ""}`}
+                      title={bad ? (mayHaveBeenDelivered(o) ? "Send again — it may already have been delivered (⌘↵)" : "Try again (⌘↵)") : "Send now (⌘↵)"}
+                      onClick={() => doNow(o)}
+                    >
+                      {confirmRetry === o.id ? "Send again" : bad ? "Retry" : "Send now"}
+                    </button>
+                  )}
+                  {canReschedule(o) && (
+                    <button className="row-act" title="Reschedule (H)" aria-label="Reschedule" onClick={() => { setCursor(idx); setPicking(o); }}>
+                      <IconClockSmall size={14} />
+                    </button>
+                  )}
+                  {canEdit(o) && (
+                    <>
+                      <button className="row-act sch-act" title="Edit — back to the composer (↵)" onClick={() => doEdit(o)}>Edit</button>
+                      <button className="row-act sch-act" title="Cancel the send; it stays in Drafts (⌫)" onClick={() => doCancel(o)}>Cancel</button>
+                    </>
+                  )}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+      {picking && (
+        <WhenPicker
+          title="Reschedule"
+          verb="Schedule"
+          current={dueAt(picking)}
+          onClose={() => setPicking(null)}
+          onPick={(at, label) => {
+            const o = picking;
+            setPicking(null);
+            setItems((l) => l?.map((x) => (x.id === o.id ? { ...x, state: "scheduled", needsConfirmation: false, sendAt: Math.floor(at.getTime() / 1000) } : x)) ?? l);
+            void rescheduleSend(o.id, at, label).then(load);
+          }}
+        />
+      )}
+    </div>
+  );
+}

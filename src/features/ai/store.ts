@@ -1,0 +1,79 @@
+// AI status (key configured, default model, per-account flags), shared by every
+// AI surface; plus the app-wide event bus and the "open AI settings" signal.
+// With no key every AI surface renders nothing (AI-1).
+
+import { useEffect, useState } from "react";
+import { api, type AiStatus } from "../../lib/api";
+import { keymap } from "../../lib/keys";
+import { AiBus } from "./stream";
+
+let status: AiStatus | null = null;
+let loading: Promise<AiStatus | null> | null = null;
+const listeners = new Set<(s: AiStatus | null) => void>();
+
+function set(s: AiStatus | null) {
+  status = s;
+  for (const l of listeners) l(s);
+}
+
+export function peekAiStatus(): AiStatus | null {
+  return status;
+}
+
+export function refreshAiStatus(): Promise<AiStatus | null> {
+  loading = api.aiStatus().then(
+    (s) => {
+      set(s);
+      return s;
+    },
+    () => {
+      set(null);
+      return null;
+    },
+  );
+  return loading;
+}
+
+export function useAiStatus(): AiStatus | null {
+  const [s, setS] = useState(status);
+  useEffect(() => {
+    listeners.add(setS);
+    if (!loading) void refreshAiStatus();
+    else setS(status);
+    return () => {
+      listeners.delete(setS);
+    };
+  }, []);
+  return s;
+}
+
+export const aiBus = new AiBus({
+  onChunk: api.onAiChunk,
+  onDone: api.onAiDone,
+  onError: api.onAiError,
+  cancel: api.aiCancel,
+});
+
+// ── "open AI settings" from anywhere (error cards, composer) ──
+export type SettingsFocus = "key" | "model" | "accounts";
+const openers = new Set<(focus?: SettingsFocus) => void>();
+export function openAiSettings(focus?: SettingsFocus): void {
+  for (const o of openers) o(focus);
+}
+export function onOpenAiSettings(fn: (focus?: SettingsFocus) => void): () => void {
+  openers.add(fn);
+  return () => openers.delete(fn);
+}
+
+// AI commands only show in the palette once a key is set (AI-1).
+keymap.setAvailability?.("ai.compose", () => !!status?.configured);
+keymap.setAvailability?.("ai.summarize", () => !!status?.configured);
+
+// ── session cache of thread summaries (AI-4) ──
+export interface CachedSummary {
+  text: string;
+  messageCount: number;
+  model: string;
+  at: number;
+}
+export const summaryCache = new Map<string, CachedSummary>();

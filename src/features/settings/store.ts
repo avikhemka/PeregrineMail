@@ -1,0 +1,100 @@
+// Client cache of the settings (one `settings_get_all` at startup), with optimistic writes.
+// Applies what the UI itself owns: the theme (SET-3) and the shortcut overrides (SET-4).
+// Everything else is read by its owner in Rust from the same appdb keys.
+
+import { useSyncExternalStore } from "react";
+import { keymap } from "../../lib/keys";
+import { errorText, settingsApi } from "./api";
+import { applyOverrides, knownOverrides } from "./keymapEdit";
+import { DEFAULTS, validateSetting, type SettingKey, type SettingsValues } from "./schema";
+import { applyTheme } from "./theme";
+
+interface State {
+  values: SettingsValues;
+  loaded: boolean;
+  path: string;
+  warnings: string[];
+}
+
+let state: State = { values: { ...DEFAULTS }, loaded: false, path: "", warnings: [] };
+const subs = new Set<() => void>();
+let loading: Promise<void> | null = null;
+
+function emit(next: State) {
+  state = next;
+  for (const f of subs) f();
+}
+
+function applyOwned(v: SettingsValues) {
+  applyTheme(v["appearance.theme"]);
+  applyOverrides(keymap, knownOverrides(keymap.definitions(), v["keys.bindings"]));
+}
+
+/** Load once (startup); later calls re-fetch. */
+export function loadSettings(): Promise<void> {
+  loading = settingsApi
+    .getAll()
+    .then((snap) => {
+      const values = { ...DEFAULTS, ...(snap.values as Partial<SettingsValues>) } as SettingsValues;
+      applyOwned(values);
+      emit({ values, loaded: true, path: snap.path, warnings: snap.warnings ?? [] });
+    })
+    .catch((e) => {
+      // Defaults stay in force; the panel shows the problem.
+      emit({ ...state, loaded: true, warnings: [`Couldn’t load settings: ${errorText(e)}`] });
+    });
+  return loading;
+}
+
+export function settingsReady(): Promise<void> {
+  return loading ?? loadSettings();
+}
+
+export function getSetting<K extends SettingKey>(key: K): SettingsValues[K] {
+  return state.values[key];
+}
+
+export type SetResult = { ok: true } | { ok: false; reason: string };
+
+/** Validate locally, show at once, persist; roll back with the backend's reason on failure. */
+export async function setSetting<K extends SettingKey>(key: K, value: SettingsValues[K]): Promise<SetResult> {
+  const c = validateSetting(key, value);
+  if (!c.ok) return { ok: false, reason: c.reason };
+  const prev = state.values[key];
+  const optimistic = { ...state.values, [key]: c.value };
+  applyOwned(optimistic);
+  emit({ ...state, values: optimistic });
+  try {
+    const stored = await settingsApi.set(key, c.value);
+    if (JSON.stringify(stored) !== JSON.stringify(c.value)) {
+      const v = { ...state.values, [key]: stored ?? DEFAULTS[key] };
+      applyOwned(v);
+      emit({ ...state, values: v });
+    }
+    return { ok: true };
+  } catch (e) {
+    const v = { ...state.values, [key]: prev };
+    applyOwned(v);
+    emit({ ...state, values: v });
+    return { ok: false, reason: errorText(e) };
+  }
+}
+
+export function dismissWarnings(): void {
+  emit({ ...state, warnings: [] });
+}
+
+const subscribe = (f: () => void) => {
+  subs.add(f);
+  return () => subs.delete(f);
+};
+
+export function useSettings(): State {
+  return useSyncExternalStore(subscribe, () => state);
+}
+
+/** Tests only. */
+export function __resetSettingsStore(): void {
+  state = { values: { ...DEFAULTS }, loaded: false, path: "", warnings: [] };
+  loading = null;
+}

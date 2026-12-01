@@ -1,0 +1,159 @@
+// NAV-1: windowed virtual list. Fixed row height; only visible rows plus a
+// small overscan are in the DOM; rows are positioned with transforms inside a
+// sized spacer, so scrolling never triggers layout of off-screen content.
+
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { RowSource } from "../triage/projected";
+import { computeWindow, revealScrollTop, sameWindow, type RowWindow } from "../../lib/virtual";
+import type { AccountLive } from "../../app/data";
+import { ThreadRowView, type RowAction } from "./ThreadRow";
+import "./threads.css";
+
+/** Must match --row-h in tokens.css. */
+export const ROW_H = 60;
+const OVERSCAN = 8;
+
+interface Props {
+  cache: RowSource;
+  version: number;
+  checked?: { has(id: string): boolean };
+  onToggleCheck?: (index: number) => void;
+  onAction?: (index: number, action: RowAction) => void;
+  viewKey: string;
+  active: boolean;
+  selectedIndex: number;
+  onOpen: (index: number) => void;
+  accounts: Map<string, AccountLive>;
+  mine: Set<string>;
+  now: Date;
+  empty: ReactNode;
+  onRetry: () => void;
+}
+
+export function ThreadList({
+  cache,
+  version,
+  viewKey,
+  active,
+  selectedIndex,
+  onOpen,
+  accounts,
+  mine,
+  now,
+  empty,
+  onRetry,
+  checked,
+  onToggleCheck,
+  onAction,
+}: Props) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [vh, setVh] = useState(0);
+  const [win, setWin] = useState<RowWindow>({ start: 0, end: 0 });
+
+  const loading = cache.total === null;
+  const count = loading ? Math.max(1, Math.ceil(vh / ROW_H)) : cache.total!;
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setVh(el.clientHeight));
+    ro.observe(el);
+    setVh(el.clientHeight);
+    return () => ro.disconnect();
+  }, []);
+
+  const update = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const w = computeWindow(el.scrollTop, el.clientHeight, ROW_H, count, OVERSCAN);
+    setWin((prev) => (sameWindow(prev, w) ? prev : w));
+  }, [count]);
+
+  useLayoutEffect(update, [update, vh]);
+
+  // New view: back to the top.
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    update();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewKey]);
+
+  // Keep the selection in view (synchronously, before paint).
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !active || el.clientHeight === 0) return;
+    const next = revealScrollTop(selectedIndex, el.scrollTop, el.clientHeight, ROW_H, ROW_H);
+    if (next !== el.scrollTop) {
+      el.scrollTop = next;
+      update();
+    }
+  }, [selectedIndex, active, update]);
+
+  // Load whatever the window needs.
+  useEffect(() => {
+    if (!loading && win.end > win.start) void cache.ensure(win.start, win.end);
+  }, [cache, loading, win.start, win.end, version]);
+
+  const rows: ReactNode[] = [];
+  const seen = new Set<string>();
+  for (let i = win.start; i < win.end; i++) {
+    const row = loading ? undefined : cache.get(i);
+    let key = row ? row.id : `slot-${i}`;
+    if (seen.has(key)) key = `${key}@${i}`; // transient duplicate across pages
+    seen.add(key);
+    const acc = row ? accounts.get(row.accountId) : undefined;
+    rows.push(
+      <ThreadRowView
+        key={key}
+        row={row}
+        index={i}
+        top={i * ROW_H}
+        selected={i === selectedIndex}
+        color={acc?.color}
+        accountLabel={acc?.email}
+        mine={mine}
+        now={now}
+        onOpen={onOpen}
+        checked={!!row && !!checked?.has(row.id)}
+        onToggleCheck={onToggleCheck}
+        onAction={onAction}
+      />,
+    );
+  }
+
+  const showError = loading && cache.error != null;
+  const showEmpty = !loading && cache.total === 0;
+
+  return (
+    <div
+      ref={scrollRef}
+      className="tl scroll"
+      onScroll={update}
+      role="listbox"
+      aria-label="Conversations"
+      aria-activedescendant={!loading && cache.total ? `row-${selectedIndex}` : undefined}
+      aria-busy={loading}
+    >
+      {showError ? (
+        <div className="tl-state">
+          <p className="tl-state-title">Couldn’t load this view.</p>
+          <p className="tl-state-body">{errorText(cache.error)}</p>
+          <button className="btn" onClick={onRetry}>
+            Try again
+          </button>
+        </div>
+      ) : showEmpty ? (
+        empty
+      ) : (
+        <div className="tl-spacer" style={{ height: count * ROW_H }}>
+          {rows}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function errorText(e: unknown): string {
+  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
+  return String(e);
+}

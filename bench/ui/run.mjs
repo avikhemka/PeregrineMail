@@ -1,0 +1,245 @@
+// End-to-end UI budget run (PRD §8) in headless Chromium against a production build
+// with the in-browser mock at 100k threads. Chromium is a proxy for WKWebView: the
+// numbers rank regressions, they are not the shipped app's absolute latency
+// (see docs/m1-design.md, "Performance").
+//
+//   node bench/ui/run.mjs [--out file.json] [--threads 100000] [--headed] [--no-build]
+//
+// Exits 0 always; the budget gate is bench/check.py (scripts/bench.sh --ui).
+
+import { chromium } from "playwright-core";
+import { createServer } from "node:http";
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { extname, join, dirname } from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const repo = join(here, "../..");
+const args = process.argv.slice(2);
+const opt = (k, d) => {
+  const i = args.indexOf(k);
+  return i >= 0 ? args[i + 1] : d;
+};
+const flag = (k) => args.includes(k);
+const OUT = opt("--out", join(repo, "bench/results/ui-latest.json"));
+const THREADS = Number(opt("--threads", "100000"));
+const DIST = join(repo, "build/bench-dist");
+process.env.BENCH_DIST = DIST;
+
+// ── build ───────────────────────────────────────────────────────────────
+if (!flag("--no-build") || !existsSync(join(DIST, "index.html"))) {
+  const t = Date.now();
+  execFileSync(join(repo, "node_modules/.bin/vite"), ["build", "--config", join(here, "vite.bench.config.mjs")], {
+    cwd: repo,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  console.error(`ui: production build in ${((Date.now() - t) / 1000).toFixed(1)} s`);
+}
+
+// ── static server (SPA fallback) ────────────────────────────────────────
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".woff2": "font/woff2", ".json": "application/json" };
+const server = createServer(async (req, res) => {
+  const p = decodeURIComponent(new URL(req.url, "http://x").pathname);
+  let f = join(DIST, p === "/" ? "index.html" : p);
+  if (!f.startsWith(DIST) || !existsSync(f)) f = join(DIST, "index.html");
+  try {
+    const body = await readFile(f);
+    res.writeHead(200, { "content-type": MIME[extname(f)] ?? "application/octet-stream" });
+    res.end(body);
+  } catch {
+    res.writeHead(404).end();
+  }
+});
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const base = `http://127.0.0.1:${server.address().port}`;
+
+// ── helpers ─────────────────────────────────────────────────────────────
+const pct = (xs, p) => {
+  if (!xs.length) return null;
+  const v = [...xs].sort((a, b) => a - b);
+  return +v[Math.round((v.length - 1) * p)].toFixed(2);
+};
+const stats = (xs) => ({ n: xs.length, p50: pct(xs, 0.5), p95: pct(xs, 0.95), max: pct(xs, 1) });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const browser = await chromium.launch({ headless: !flag("--headed") });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+const errors = [];
+page.on("pageerror", (e) => errors.push(String(e)));
+
+const results = { env: { browser: `chromium ${browser.version()}`, threads: THREADS, viewport: "1440x900", mockLatency: "default (list 2-8 ms, thread 8-25 ms, search 2-6 ms)" }, metrics: {}, notes: [] };
+
+const t0 = Date.now();
+await page.goto(`${base}/?threads=${THREADS}&newmail=0`);
+await page.waitForSelector(".tl [role=option], .tl .row, .tl-spacer", { timeout: 60_000 });
+await page.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+results.metrics["ui.first_rows_ms"] = { value: Date.now() - t0, note: "navigation → first list rows (mock generates 100k threads in-page)" };
+await sleep(500);
+
+/** Read new entries of a window array hook after running `act`. */
+async function hook(name, act, settle = 150) {
+  const before = await page.evaluate((n) => (window[n] ?? []).length, name);
+  await act();
+  await sleep(settle);
+  return page.evaluate(([n, b]) => (window[n] ?? []).slice(b), [name, before]);
+}
+async function keys(key, n, { settle = 120, between } = {}) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const got = await hook("__pgKeyTimings", () => page.keyboard.press(key), settle);
+    out.push(...got);
+    if (between) await between(i);
+  }
+  return out;
+}
+const focusList = () => page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+const record = (name, samples, budget) => {
+  results.metrics[name] = { ...stats(samples), budget_p95: budget };
+  console.error(`${name.padEnd(30)} p50 ${String(stats(samples).p50).padStart(6)}  p95 ${String(stats(samples).p95).padStart(6)}  max ${String(stats(samples).max).padStart(6)} ms (n=${samples.length})`);
+};
+
+await focusList();
+
+// J / K in the list (warm-up a few first).
+await keys("j", 5);
+record("ui.key_j_list", await keys("j", 40), 50);
+await keys("k", 20);
+
+// S (star toggle) on the cursor row: pairs leave the data unchanged.
+record("ui.key_s_star", await keys("s", 30), 50);
+
+// E (mark done): removes the row; the next becomes the cursor.
+record("ui.key_e_done", await keys("e", 30, { settle: 150 }), 50);
+
+// Open a thread (Enter), then J inside it = open the next (pre-loaded, cached) thread.
+const enter = await keys("Enter", 1, { settle: 400 });
+await sleep(300);
+const inThread = await keys("j", 30, { settle: 250 });
+record("ui.open_cached_thread_j", inThread, 50);
+results.metrics["ui.open_first_thread_enter"] = { value: enter[0] ?? null, note: "first Enter (thread_get round trip through the mock, not cached)" };
+await page.keyboard.press("Escape");
+await sleep(300);
+await focusList();
+
+// Palette (⌘K) open; Escape closes.
+const pal = [];
+for (let i = 0; i < 15; i++) {
+  pal.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("Meta+k"), 150)));
+  await page.keyboard.press("Escape");
+  await sleep(120);
+}
+record("ui.palette_open", pal, 50);
+await focusList();
+
+// Composer (C) open + autocomplete keystrokes in To; Escape closes and keeps the draft.
+const comp = [];
+const auto = [];
+for (let i = 0; i < 8; i++) {
+  comp.push(...(await hook("__pgComposerOpen", () => page.keyboard.press("c"), 300)));
+  const to = page.locator('input[aria-label="To"]').first();
+  if (await to.count()) {
+    for (const ch of ["m", "a", "y"]) {
+      const got = await hook("__pgAutocompleteTimings", () => page.keyboard.type(ch), 120);
+      auto.push(...got.map((g) => g.keyToCommit));
+    }
+    await to.fill("");
+  }
+  await page.keyboard.press("Escape");
+  await sleep(150);
+  await page.keyboard.press("Escape");
+  await sleep(250);
+  await focusList();
+}
+record("ui.composer_open", comp.slice(1), 50); // first open is cold (code + layout warm-up)
+results.metrics["ui.composer_open_first"] = { value: comp[0] ?? null, note: "first composer open (cold)" };
+record("ui.autocomplete_keystroke", auto, 30);
+if (!auto.length) results.notes.push("autocomplete: no samples (To field not found or no suggestions)");
+
+// Split Tab: next split.
+await focusList();
+record("ui.key_tab_split", await keys("Tab", 20, { settle: 200 }), 50);
+await page.keyboard.press("g");
+await page.keyboard.press("i");
+await sleep(300);
+
+// Search: '/', type queries char by char (latest wins; the 25 ms debounce is part of the
+// number). The mock's search_threads is a linear JS scan + sort of every thread per
+// keystroke (~60-90 ms at 100k), so at 100k this measures the mock, not Peregrine: the
+// 100k number is report-only and the gated one runs against a 12k-thread mock (scan
+// ~8 ms, about the Rust engine's p50). The core 100k search cost is gated by
+// search.keystroke in the Rust suite.
+async function searchRun(pg) {
+  const out = [];
+  for (const q of ["budget", "from:ana", "kickoff notes", "is:unread", "invoice"]) {
+    await pg.keyboard.press("/");
+    await sleep(250);
+    for (const ch of q) {
+      const before = await pg.evaluate(() => (window.__pgSearchTimings ?? []).length);
+      await pg.keyboard.type(ch);
+      await sleep(180);
+      out.push(...(await pg.evaluate((b) => (window.__pgSearchTimings ?? []).slice(b), before)));
+    }
+    await pg.keyboard.press("Escape");
+    await sleep(100);
+    await pg.keyboard.press("Escape");
+    await sleep(250);
+    await pg.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+  }
+  return out;
+}
+record("ui.search_keystroke_mock100k", await searchRun(page), null);
+
+// Scroll: drive the list's scrollTop from rAF (main-thread scroll, the worst case) and
+// count frames that missed the 16.7 ms vsync.
+await page.keyboard.press("g");
+await page.keyboard.press("a");
+await sleep(500);
+const scroll = await page.evaluate(async () => {
+  const el = document.querySelector(".tl");
+  if (!el) return null;
+  el.scrollTop = 0;
+  await new Promise((r) => setTimeout(r, 200));
+  const ts = [];
+  const STEP = 240; // px per frame ≈ 14,400 px/s: a fast flick, re-windows every frame
+  const FRAMES = 600;
+  await new Promise((resolve) => {
+    let n = 0;
+    const tick = (t) => {
+      ts.push(t);
+      el.scrollTop += STEP;
+      if (++n < FRAMES) requestAnimationFrame(tick);
+      else resolve();
+    };
+    requestAnimationFrame(tick);
+  });
+  const dts = ts.slice(1).map((t, i) => t - ts[i]);
+  const vsync = [...dts].sort((a, b) => a - b)[Math.floor(dts.length / 2)];
+  const dropped = dts.reduce((s, d) => s + Math.max(0, Math.round(d / vsync) - 1), 0);
+  return { frames: dts.length, vsync_ms: vsync, dropped, p95_frame_ms: [...dts].sort((a, b) => a - b)[Math.floor(dts.length * 0.95)], max_frame_ms: Math.max(...dts), scrolled_px: el.scrollTop, rows_in_dom: el.querySelectorAll(".row-main").length };
+});
+if (scroll) {
+  const fps = 1000 / scroll.vsync_ms;
+  results.metrics["ui.scroll_dropped_frames_pct"] = { value: +((100 * scroll.dropped) / (scroll.frames + scroll.dropped)).toFixed(2), budget_max: 1, ...scroll, effective_fps: +((1000 * scroll.frames) / (scroll.frames * scroll.vsync_ms + scroll.dropped * scroll.vsync_ms)).toFixed(1), display_hz: +fps.toFixed(1) };
+  console.error(`ui.scroll                      ${scroll.frames} frames, ${scroll.dropped} dropped, p95 frame ${scroll.p95_frame_ms.toFixed(1)} ms, max ${scroll.max_frame_ms.toFixed(1)} ms, ${scroll.rows_in_dom} rows in DOM`);
+}
+
+// Gated search run against a 12k-thread mock (see searchRun).
+{
+  const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p2.goto(`${base}/?threads=12000&newmail=0`);
+  await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(500);
+  record("ui.search_keystroke", await searchRun(p2), 100);
+  await p2.close();
+}
+
+results.metrics["ui.js_heap_mb"] = { value: +((await page.evaluate(() => performance.memory?.usedJSHeapSize ?? 0)) / 1048576).toFixed(1), note: "includes the 100k-thread mock dataset" };
+if (errors.length) results.notes.push(...errors.slice(0, 5).map((e) => `page error: ${e}`));
+
+await browser.close();
+server.close();
+await mkdir(dirname(OUT), { recursive: true });
+await writeFile(OUT, JSON.stringify(results, null, 2));
+console.error(`ui: wrote ${OUT}`);

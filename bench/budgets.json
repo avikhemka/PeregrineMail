@@ -1,0 +1,40 @@
+{
+  "_doc": "Performance budgets (PRD §4.5, §8). Gate: bench/gate.py via scripts/bench.sh. Each entry: stat (p50|p95|max|value), max, unit (default ms), gate (default true; false = report only), why. Core query budgets sit well under the end-to-end PRD numbers to leave room for the bridge (serde + IPC), React commit and paint. Rationale per entry; measured baselines in docs/m1-design.md, Performance.",
+  "rust": {
+    "db.threads_page.warm": { "stat": "p95", "max": 10, "why": "list page (200 rows) at any offset in any view; feeds J/scroll/view switch (PRD keypress->result 50 ms). Baseline ~2-6 ms." },
+    "db.threads_page.cold": { "stat": "p50", "max": 40, "why": "first page after an engine commit rebuilds the view snapshot; must still fit 50 ms end-to-end. Baseline 15-21 ms (inbox/all/sent)." },
+    "db.threads_page.first_touch": { "stat": "max", "max": 150, "gate": false, "why": "a view's first page in a fresh process (cold SQLite + OS cache); inbox's is inside cold launch. Baseline 60-145 ms." },
+    "db.thread_get": { "stat": "p95", "max": 10, "why": "open thread incl. sanitising (PRD open cached thread 50 ms)." },
+    "db.mailboxes_list": { "stat": "p95", "max": 10, "why": "sidebar on launch and after every commit." },
+    "search.keystroke": { "stat": "p95", "max": 60, "why": "every keystroke of typed queries, evaluate + hydrate 200 rows (PRD local search 100 ms; 25 ms UI debounce + render on top)." },
+    "search.keystroke_after_commit": { "stat": "p95", "max": 200, "gate": false, "why": "keystroke in a fresh SearchService: pays FTS map + base build (~120-150 ms, i.e. the first search after launch, which the UI pre-warms when the bar opens). A keystroke after an engine commit keeps the FTS map: ~ search.base_rebuild + search.keystroke. Report only." },
+    "search.page_cached": { "stat": "p95", "max": 25, "why": "paging the current query (cached hits) = slice + hydrate by thread id, offsets 0-19k. Baseline 17-18 ms, ~8x a threads_page (finding in docs); 25 keeps it inside 50 ms end-to-end." },
+    "search.base_rebuild": { "stat": "p95", "max": 60, "why": "per engine commit while search is open." },
+    "compose.contacts_search": { "stat": "p95", "max": 15, "why": "recipient autocomplete (PRD 30 ms end-to-end)." },
+    "compose.draft_create.new": { "stat": "p50", "max": 20, "why": "composer opens before the draft exists, but the backend draft must land quickly (PRD composer 50 ms)." },
+    "compose.draft_create.replyall": { "stat": "p50", "max": 30, "why": "reply-all quoting a 100 KB body." },
+    "splits.recompute": { "stat": "p50", "max": 50, "why": "split membership after an engine commit (new data_version), incl. inbox snapshot rebuild; Tab between splits reads the cached result." },
+    "splits.rule_edit": { "stat": "p50", "max": 20, "why": "re-evaluate after a rule edit (live preview)." },
+    "splits.launch_cached": { "stat": "value", "max": 300, "gate": false, "why": "split membership at launch with the persisted feature cache; inside the 1.5 s cold launch." }
+  },
+  "ui": {
+    "ui.key_j_list": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms (keydown -> post-paint, __pgKeyTimings)." },
+    "ui.key_s_star": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
+    "ui.key_e_done": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
+    "ui.open_cached_thread_j": { "stat": "p95", "max": 50, "why": "PRD open cached thread 50 ms (J inside a thread; next thread pre-loaded)." },
+    "ui.palette_open": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
+    "ui.composer_open": { "stat": "p95", "max": 50, "why": "PRD composer 50 ms (C -> composer painted, __pgComposerOpen)." },
+    "ui.autocomplete_keystroke": { "stat": "p95", "max": 30, "why": "PRD autocomplete 30 ms (keystroke -> suggestions committed, incl. mock latency)." },
+    "ui.key_tab_split": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
+    "ui.search_keystroke": { "stat": "p95", "max": 100, "why": "PRD local search 100 ms (keystroke -> results painted, incl. 25 ms debounce; 12k-thread mock, see run.mjs)." },
+    "ui.search_keystroke_mock100k": { "stat": "p95", "max": 100, "gate": false, "why": "same at 100k: dominated by the mock's linear JS scan, report only." },
+    "ui.scroll_dropped_frames_pct": { "stat": "value", "max": 1, "unit": "%", "why": "PRD 60 fps scrolling: <= 1 % of frames missed during a 600-frame fast scroll." }
+  },
+  "app": {
+    "app.launch_ms_median": { "stat": "value", "max": 1500, "why": "PRD cold launch 1.5 s (exec -> first threads_page served), median of the runs: single launches swing 0.5-2.3 s with other load on the machine." },
+    "app.cold_launch_ms": { "stat": "value", "max": 1500, "gate": false, "why": "run 1 alone (the first launch after a build also pays Gatekeeper's first-run assessment); report only." },
+    "app.rss_mb": { "stat": "value", "max": 500, "unit": "MB", "why": "PRD 500 MB with two accounts (here without engines: the budget for the engines is what is left)." },
+    "app.footprint_mb": { "stat": "value", "max": 500, "unit": "MB", "gate": false, "why": "same budget on physical footprint (what Activity Monitor shows); report only, RSS is the gate." },
+    "app.idle_cpu_pct": { "stat": "value", "max": 1, "unit": "%", "why": "PRD idle CPU ~0: <= 1 % of one core averaged over 30 s idle." }
+  }
+}
