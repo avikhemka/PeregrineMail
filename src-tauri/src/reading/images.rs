@@ -1,8 +1,9 @@
 //! READ-3 image proxy: remote `<img>` URLs kept by the sanitiser in load-remote mode are
 //! fetched here and handed to the frame as `data:` URLs, so the message frame's CSP stays
 //! `img-src data: cid:` and the webview itself never contacts the sender's server.
-//! Requests carry no cookies, no Referer and a generic User-Agent; only public hosts
-//! (`net::check_public`); raster images only (SVG refused), ≤ 8 MB each; a small in-memory
+//! Requests carry no cookies, no Referer and a generic User-Agent; only public hosts, with
+//! the resolved IP validated and pinned per connection and every redirect hop re-checked
+//! (`net::guarded_builder`, DNS-rebinding safe); raster images only (SVG refused), ≤ 8 MB each; a small in-memory
 //! cache (≤ 48 MB) serves repeats.
 
 use std::collections::{HashMap, VecDeque};
@@ -79,8 +80,7 @@ fn client() -> Result<&'static reqwest::Client> {
     if let Some(c) = C.get() {
         return Ok(c);
     }
-    let c = reqwest::Client::builder()
-        .redirect(super::net::redirect_policy())
+    let c = super::net::guarded_builder()
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(8))
         .user_agent("Mozilla/5.0 (Macintosh) AppleWebKit (KHTML, like Gecko)")
@@ -93,10 +93,18 @@ pub async fn fetch(raw: &str) -> Result<String> {
     if let Some(hit) = cache().lock().get(raw) {
         return Ok(hit);
     }
+    let out = fetch_with(client()?, raw).await?;
+    cache().lock().put(raw.to_string(), out.clone());
+    Ok(out)
+}
+
+/// Uncached fetch through `client`, which must come from `net::guarded_builder*` (that is
+/// where the resolved address is validated and pinned).
+pub async fn fetch_with(client: &reqwest::Client, raw: &str) -> Result<String> {
     let mut url = url::Url::parse(raw.trim())?;
     url.set_fragment(None);
-    super::net::check_public(&url).await?;
-    let mut res = client()?.get(url).header("Accept", "image/avif,image/webp,image/png,image/*;q=0.8").send().await?;
+    super::net::check_static(&url)?;
+    let mut res = client.get(url).header("Accept", "image/avif,image/webp,image/png,image/*;q=0.8").send().await?;
     if !res.status().is_success() {
         bail!("image server answered {}", res.status());
     }
@@ -111,7 +119,5 @@ pub async fn fetch(raw: &str) -> Result<String> {
         }
     }
     let Some(mime) = sniff(&buf) else { bail!("not a supported image") };
-    let out = data_url(mime, &buf);
-    cache().lock().put(raw.to_string(), out.clone());
-    Ok(out)
+    Ok(data_url(mime, &buf))
 }

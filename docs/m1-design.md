@@ -1182,8 +1182,27 @@ the app was closed still goes, as before).
   flag (`RunEvent::ExitRequested`) and exits; `RunEvent::Exit` shuts the engines down.
 - Dock badge = Σ `ThreadCounts.unread` over inbox-role categories, refreshed at most every
   500 ms on `mail:changed`.
-- Not done: login item / launch at login, and App Nap opt-out while hidden (timers may be
-  coalesced by macOS while the app is in the background; wake and mail events still kick).
+- Launch at login (`src-tauri/src/autostart.rs`, setting `app.launchAtLogin`, default off):
+  a per-user LaunchAgent `~/Library/LaunchAgents/<identifier>.plist` (`RunAtLoad`,
+  `ProcessType Interactive`, `LimitLoadToSessionType Aqua`, `AssociatedBundleIdentifiers` so
+  Login Items shows Peregrine). In a bundle it runs `/usr/bin/open -g -a <Peregrine.app>
+  --args --hidden` (a LaunchServices launch, no focus steal; no `-j`, which would start the app
+  NSApp-hidden so the tray's "Open" could not show the window without an unhide); outside one (`tauri dev`) the
+  executable with `--hidden`. The main window is created hidden (`visible: false` in
+  `tauri.conf.json`); setup shows it unless the process got `--hidden` and the tray exists, so a
+  login launch lives in the menu-bar helper until opened (tray or Dock). `settings_set` for this
+  key writes/removes the plist first and stores the value only if that worked (error code `io`,
+  "Could not change the login item: …", otherwise; if storing then fails the plist is put back).
+  Launch reconciles from the stored value: writes a missing plist or one whose target no longer
+  exists (the app moved), removes ours when off, and leaves alone, on or off, a plist that
+  launches another copy of the app that still exists, so a dev instance can neither remove nor
+  take over the installed app's item. Flipping the toggle always applies, whatever the plist
+  points at. SMAppService was not used: its
+  main-app item cannot pass `--hidden`, and its agent form needs the plist inside a signed
+  bundle. No plugin and no capability change. Tests: `autostart::tests`,
+  `settings::tests::launch_at_login_applies_then_stores`.
+- Not done: App Nap opt-out while hidden (timers may be coalesced by macOS while the app is in
+  the background; wake and mail events still kick).
 
 ### Tests
 
@@ -1338,10 +1357,31 @@ from Rust only, so no capability entries.
   app's CSP (`img-src 'self' data: blob:`), so allowing https in the frame alone would not work,
   and widening the app CSP would let any app context load remote images. `MailFrame` resolves
   `img[data-pg-remote]` with `remote_image` (Rust `reqwest`: no cookies, no Referer, generic UA,
-  public hosts only — `reading::net` refuses private/loopback/link-local/CGNAT/ULA/`.local`
-  hosts, before the request and on every redirect (≤ 3); raster images only by magic bytes, SVG
-  refused; ≤ 8 MB; 48 MB in-memory cache) and swaps in a `data:` URL. The frame CSP is unchanged
-  (`img-src data: cid:`). Known gap: DNS rebinding between the check and the connect.
+  public hosts only; raster images only by magic bytes, SVG refused; ≤ 8 MB; 48 MB in-memory
+  cache) and swaps in a `data:` URL. The frame CSP is unchanged (`img-src data: cid:`).
+- **Outbound guard (`reading::net`, image proxy and one-click unsubscribe).** `check_static`
+  refuses non-http(s), credentials, `localhost`/`.local`/`.internal`/dotless names and non-public
+  IP literals. `ip_is_public` refuses private, loopback, link-local (169.254.169.254 metadata),
+  CGNAT (100.100.100.200), 192.0.0.0/24, benchmarking, multicast, broadcast, reserved,
+  unspecified and documentation IPv4, and IPv6 forms that embed IPv4 (mapped, compatible
+  `::/96`, NAT64 `64:ff9b::/96` judged by the embedded address, `64:ff9b:1::/48` refused, 6to4
+  judged by the embedded address); any other IPv6 must be global unicast `2000::/3`, minus
+  `2001::/23` (Teredo, benchmarking, ORCHID) and documentation (`2001:db8::/32`,
+  `3fff::/20`), which refuses ULA (fd00:ec2::254), link-local, site-local, multicast,
+  discard-only, IPv4-translated and unassigned space. IP literals never reach the resolver
+  (hyper connects to them directly), so `check_static` is what guards them, on the first
+  request and on every redirect hop.
+  **DNS rebinding:** clients come from `net::guarded_builder()`: a custom reqwest DNS resolver
+  (`GuardedResolver`) resolves the name once per connection, refuses it if any address is not
+  public (a mixed answer is refused whole), and returns exactly the validated addresses, so the
+  socket connects to the checked IP; the URL keeps its host name, so SNI, certificate checks and
+  `Host` are unchanged. `no_proxy()` so a system proxy cannot bypass the resolver. Redirects:
+  ≤ 3 (`MAX_REDIRECTS`), each hop passes `check_static` in the redirect policy and its name goes
+  through the same resolver when it connects. Tests (`reading::net_tests`, local fake HTTP
+  server + fake resolver): pinned connect with the original `Host`, private/metadata/mapped/
+  CGNAT/mixed answers refused before any request, a name that flips to private after the first
+  lookup refused on the next connection, redirect hops to a private name / IP literal /
+  `localhost` refused, redirect cap.
 - "Load images" (⇧I / banner button) is per message for the session (`threadCache` keeps the ids
   and sends them with every `thread_get`). "Always from <sender>" writes
   `reading.imageAllowSenders`; the note under the header then offers "Stop".
@@ -1417,6 +1457,7 @@ registered: it is never in the file and `settings_set` refuses it.
 | `notify.enabled` | bool | `true` | reading (notifications) | NAV-7 master switch |
 | `notify.splits` | string[] (split id or name, `"other"`, `"inbox"`) | `["important"]` | reading (notifications) | NAV-7 which splits notify; `[]` = none |
 | `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |
+| `app.launchAtLogin` | bool | `false` | `autostart` (on change via `settings_set`, and at launch) | Open at login, hidden in the menu bar (LaunchAgent; see "Menu-bar helper") |
 | `keys.bindings` | `{commandId: string[]}` | `{}` | UI (`keymapEdit.ts` → `keymap.bind`) | SET-4 overrides only; `[]` unbinds; shortcuts in keymap syntax (`mod+k`, `g i`) |
 | `ai.defaultModel` | string \| null | null | ai | AI default model |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
@@ -1429,7 +1470,7 @@ own default. A stored value that fails validation reads as the default in `setti
 | Command | Args | Returns |
 |---|---|---|
 | `settings_get_all` | – | `{values, defaults, path, warnings}`: every registered key with its effective value, the defaults, the absolute `settings.json` path, and the warnings from the launch import |
-| `settings_set` | `key, value` | normalised stored value. Errors: `invalid` (unknown key or bad value; the message is a user-facing sentence such as "undoSendSeconds must be between 0 and 30 seconds"), `not-found` (`compose.defaultIdentityId` naming no identity) |
+| `settings_set` | `key, value` | normalised stored value. Errors: `invalid` (unknown key or bad value; the message is a user-facing sentence such as "undoSendSeconds must be between 0 and 30 seconds"), `not-found` (`compose.defaultIdentityId` naming no identity), `io` (`app.launchAtLogin`: the LaunchAgent could not be written/removed; the value is not stored) |
 | `settings_reveal_file` | – | – (writes the file, then reveals it in Finder via the opener plugin) |
 | `identity_save` | `identity: {id?, accountId, email?, name, signatureHtml}` | `Identity` (appdb shape). No `id` = add an alias (address validated, unique per account). Signatures are cleaned with an ammonia policy (scripts, handlers, frames, `javascript:` gone; inline styles, links, images kept) |
 | `identity_delete` | `id` | – (refuses an account's own address with `invalid`; clears `compose.defaultIdentityId` if it pointed there; its From rules cascade) |
@@ -1484,7 +1525,8 @@ internal domains chips), Sending (undo slider 0–30 s, late threshold presets +
 mark done, snippets), Reading (Block / Load automatically, allow-list chips), Notifications
 (master switch, "Everything in the inbox" or per split), Appearance (Match macOS / Light / Dark
 swatches), Shortcuts, Splits (order + "Open split editor" → `splits.edit`), AI (`AiSettings
-embedded`). ⌘1–⌘9 jump between sections, ↑/↓ or J/K in the section list, Esc leaves a text field
+embedded`), General ("Open at login" → `app.launchAtLogin`). ⌘1–⌘9 and ⌘0 (General) jump
+between sections, ↑/↓ or J/K in the section list, Esc leaves a text field
 first and then closes. Every control writes through at once (`store.ts`: local validation →
 optimistic value → `settings_set` → roll back with the backend's sentence on refusal); a quiet
 "Saved" confirms. `main.tsx` calls `applyCachedTheme()` + `loadSettings()` before the first

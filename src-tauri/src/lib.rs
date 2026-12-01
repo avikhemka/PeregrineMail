@@ -3,6 +3,7 @@
 mod accounts;
 mod ai;
 mod appdb;
+mod autostart;
 mod compose;
 mod db;
 mod engine;
@@ -47,7 +48,15 @@ pub fn run() {
             let appdb = Arc::new(appdb::AppDb::open_default()?);
             // Settings (M6, SET-5): import `<support>/settings.json` before anything reads a
             // setting, then keep the file mirrored on every change.
-            app.manage(settings::Settings::start(appdb.clone(), &paths::support_dir()));
+            let settings = settings::Settings::start(appdb.clone(), &paths::support_dir());
+            // Launch at login: make the LaunchAgent match the setting (it may have been
+            // changed in settings.json, or the app moved). Off the main thread: file I/O only.
+            {
+                let on = settings.launch_at_login();
+                let label = app.config().identifier.clone();
+                std::thread::spawn(move || autostart::reconcile(&label, on));
+            }
+            app.manage(settings);
             // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
             app.manage(Arc::new(search::SearchService::new(Some(appdb.clone()))));
             app.manage(ai::AiService::new_default(appdb.clone()));
@@ -88,8 +97,17 @@ pub fn run() {
             workflow.startup(appdb::now_unix());
             compose.start();
             // Menu-bar helper (SND-4) + Dock badge; closing the window only hides it.
-            if let Err(e) = tray::init(app.handle(), appdb.clone(), db.clone()) {
-                log::warn!("tray: not available: {e}");
+            let tray_ok = match tray::init(app.handle(), appdb.clone(), db.clone()) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("tray: not available: {e}");
+                    false
+                }
+            };
+            // The window is created hidden (tauri.conf.json); a login launch (`--hidden`) leaves
+            // it to the menu-bar helper, unless there is no helper to open it from.
+            if !autostart::launched_hidden() || !tray_ok {
+                tray::show_main(app.handle());
             }
             // Reading (READ-3/4/6, NAV-7, ACT-6, CMP-11): attachments, image proxy, notifications.
             let reading = reading::Reading::new(

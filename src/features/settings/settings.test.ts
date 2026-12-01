@@ -142,6 +142,8 @@ describe("settings form validation", () => {
     expect(validateSetting("reading.remoteImages", "allow").ok).toBe(true);
     expect(validateSetting("reading.remoteImages", "always").ok).toBe(false);
     expect(validateSetting("notify.enabled", "yes").ok).toBe(false);
+    expect(validateSetting("app.launchAtLogin", true)).toEqual({ ok: true, value: true });
+    expect(validateSetting("app.launchAtLogin", "yes").ok).toBe(false);
     expect(validateSetting("compose.defaultIdentityId", "  ")).toEqual({ ok: true, value: null });
     expect(validateSetting("keys.bindings", { "nav.down": ["Shift+J"] })).toEqual({ ok: true, value: { "nav.down": ["shift+j"] } });
     expect(validateSetting("keys.bindings", { "nav.down": "j" }).ok).toBe(false);
