@@ -260,7 +260,7 @@ fn server_results_follow_local_results() {
 
     // Another query text, or a cancelled server search: local results only.
     assert!(svc.page(&db, "budge", 0, 1000, &me, &now()).unwrap().rows.iter().all(|r| !r.server));
-    svc.remote.cancel(&AcceptAll);
+    svc.remote.cancel(&AcceptAll, None);
     assert_eq!(svc.page(&db, q, 0, 1000, &me, &now()).unwrap().total, after.total - 4);
 }
 

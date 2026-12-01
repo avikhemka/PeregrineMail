@@ -250,6 +250,15 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
             >
               Search server <kbd>⌘↵</kbd>
             </button>
+          ) : server.retry ? (
+            <button
+              className="sb-server sb-server--offer"
+              title={server.title}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => void s.searchServer()}
+            >
+              {server.text} · retry <kbd>⌘↵</kbd>
+            </button>
           ) : (
             <span className="sb-server" role="status" title={server.title || undefined}>
               {server.busy && <span className="sb-spin sb-spin--now" aria-hidden />}

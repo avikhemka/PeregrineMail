@@ -149,7 +149,8 @@ export function installSearchMock<T extends MockThreadLike>(d: SearchMockDeps<T>
       remote = null;
       return null;
     }
-    if (remote?.status.query === query) return remote.status;
+    const retry = remote?.status.accounts.some((a) => a.state === "failed" || a.state === "not-running");
+    if (remote?.status.query === query && !retry) return remote.status;
     const searchId = `mock-search-${++remoteSeq}`;
     const accounts = d.accounts().map((a) => ({ accountId: a.id, state: "searching" as const, detail: null, matched: 0 }));
     remote = { status: { searchId, query, rev: remoteSeq * 10, done: false, accounts }, ids: [] };
@@ -183,8 +184,9 @@ export function installSearchMock<T extends MockThreadLike>(d: SearchMockDeps<T>
     }, 600);
     return remote.status;
   });
-  d.register("search_remote_cancel", async () => {
-    remote = null;
+  d.register("search_remote_cancel", async (args) => {
+    const q = args.query == null ? null : String(args.query).trim();
+    if (q === null || remote?.status.query === q) remote = null;
   });
   d.register("search_remote_status", async () => remote?.status ?? null);
 

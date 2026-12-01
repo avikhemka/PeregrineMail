@@ -42,7 +42,7 @@ export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf
         s = new SearchSession({
           search: (q, off, lim) => api.searchThreads(q, off, lim),
           remoteStart: (q) => api.searchRemoteStart(q),
-          remoteCancel: () => api.searchRemoteCancel(),
+          remoteCancel: (q) => api.searchRemoteCancel(q),
           cache: live.current.cache,
           baseFetcher: () => fetcherFor(live.current.view, live.current.asOf),
           asOf: () => live.current.asOf(),

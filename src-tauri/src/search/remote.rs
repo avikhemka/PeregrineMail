@@ -441,8 +441,16 @@ impl RemoteEngine for crate::engine::Supervisor {
 #[derive(Default)]
 pub struct RemoteSearches {
     current: Mutex<Option<Current>>,
+    /// Serialises `start` / `cancel`, so two calls can't interleave their cancel-then-replace
+    /// steps (one search left running and unreferenced).
+    ops: Mutex<()>,
     seq: AtomicU64,
     rev: AtomicU64,
+}
+
+/// An account whose last attempt can be retried by asking again with the same text.
+fn retryable(a: &AccountRemote) -> bool {
+    matches!(a.state, RemoteState::Failed | RemoteState::NotRunning)
 }
 
 impl RemoteSearches {
@@ -451,8 +459,9 @@ impl RemoteSearches {
     }
 
     /// Starts a server search for `query` on every account (`(id, provider)`), replacing any
-    /// other. The same query again returns the search already running. `folders` reads an
-    /// account's folders from the mail DB.
+    /// other. The same query again returns the current search, unless an account of it failed
+    /// or was not running: then it is asked again (retry). `folders` reads an account's
+    /// folders from the mail DB.
     pub fn start(
         &self,
         query: &str,
@@ -461,15 +470,16 @@ impl RemoteSearches {
         engine: &dyn RemoteEngine,
         ctx: &Ctx,
     ) -> Option<RemoteStatus> {
+        let _ops = self.ops.lock();
         let q = query.trim();
         if q.is_empty() {
-            self.cancel(engine);
+            self.cancel_current(engine, None);
             return None;
         }
-        if let Some(c) = self.current.lock().as_ref().filter(|c| c.query == q) {
+        if let Some(c) = self.current.lock().as_ref().filter(|c| c.query == q && !c.accounts.values().any(retryable)) {
             return Some(c.status());
         }
-        self.cancel(engine);
+        self.cancel_current(engine, None);
         let parsed = super::parse(q);
         let search_id = format!("pg-search-{}", self.seq.fetch_add(1, Ordering::SeqCst) + 1);
         let mut out = BTreeMap::new();
@@ -501,7 +511,10 @@ impl RemoteSearches {
             out.insert(id.clone(), st);
         }
         // Registered before sending, so a fast answer finds its search.
-        *self.current.lock() = Some(Current { search_id: search_id.clone(), query: q.to_string(), rev: self.next_rev(), accounts: out });
+        {
+            let mut cur = self.current.lock();
+            *cur = Some(Current { search_id: search_id.clone(), query: q.to_string(), rev: self.next_rev(), accounts: out });
+        }
         for (id, packet) in to_send {
             if let Err(e) = engine.send(&id, &packet) {
                 log::warn!("search-remote to {id} not sent: {e}");
@@ -511,16 +524,31 @@ impl RemoteSearches {
                 }
             }
         }
-        let rev = self.next_rev();
         let mut cur = self.current.lock();
         let c = cur.as_mut()?;
-        c.rev = rev;
+        // Taken under the lock, so revisions only grow (an engine result may be applied
+        // between the sends above and here).
+        c.rev = self.next_rev();
         Some(c.status())
     }
 
-    /// Cancels the current server search (closing search, or a new query).
-    pub fn cancel(&self, engine: &dyn RemoteEngine) {
-        let Some(c) = self.current.lock().take() else { return };
+    /// Cancels the current server search (search closed). With `query`, only when the current
+    /// search is for that text: a late cancel for text the user has left must not stop the
+    /// search that replaced it.
+    pub fn cancel(&self, engine: &dyn RemoteEngine, query: Option<&str>) {
+        let _ops = self.ops.lock();
+        self.cancel_current(engine, query);
+    }
+
+    fn cancel_current(&self, engine: &dyn RemoteEngine, query: Option<&str>) {
+        let taken = {
+            let mut cur = self.current.lock();
+            match (cur.as_ref(), query) {
+                (Some(c), Some(q)) if c.query != q.trim() => None,
+                _ => cur.take(),
+            }
+        };
+        let Some(c) = taken else { return };
         for (id, a) in &c.accounts {
             if matches!(a.state, RemoteState::Searching | RemoteState::Fetching) {
                 let _ = engine.send(id, &OutPacket::SearchRemoteCancel { search_id: c.search_id.clone() });
@@ -531,7 +559,6 @@ impl RemoteSearches {
     /// Applies one engine result. Returns the new status when it belonged to the current search.
     /// A result with an empty id is an engine exit: it ends that account's search.
     pub fn on_result(&self, r: SearchResult) -> Option<RemoteStatus> {
-        let rev = self.next_rev();
         let mut cur = self.current.lock();
         let c = cur.as_mut()?;
         if !r.id.is_empty() && r.id != c.search_id {
@@ -557,7 +584,7 @@ impl RemoteSearches {
             };
             a.detail = if r.done && !r.errors.is_empty() { Some("Some folders couldn’t be searched".into()) } else { None };
         }
-        c.rev = rev;
+        c.rev = self.next_rev();
         Some(c.status())
     }
 

@@ -611,7 +611,8 @@ export const api = {
   /** SRC-4: ask every account's server for `query` (null for an empty query). Returns at once;
    *  progress arrives as `search:remote`, rows through `searchThreads` (`server: true`). */
   searchRemoteStart: (query: string) => call<RemoteStatus | null>("search_remote_start", { query }),
-  searchRemoteCancel: () => call<void>("search_remote_cancel"),
+  /** Cancels the server search for `query` only (a late cancel leaves a newer one running). */
+  searchRemoteCancel: (query?: string) => call<void>("search_remote_cancel", { query: query ?? null }),
   searchRemoteStatus: () => call<RemoteStatus | null>("search_remote_status"),
   onSearchRemote: async (cb: (e: RemoteStatus) => void) =>
     (await backend()).listen<RemoteStatus>("search:remote", cb),

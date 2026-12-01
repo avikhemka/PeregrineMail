@@ -318,7 +318,7 @@ async fn server_search_round_trip_for_both_providers() {
             }
         }
         // A new query each round: the finished search needs no cancel.
-        reg.cancel(h.sup.as_ref());
+        reg.cancel(h.sup.as_ref(), None);
     }
     assert!(packets().iter().all(|p| p["type"] == "search-remote"));
 

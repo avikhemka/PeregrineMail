@@ -10,6 +10,8 @@ export interface ServerLine {
   busy: boolean;
   /** Nothing asked yet: the bar offers ⌘↵. */
   offer: boolean;
+  /** Finished, but some account failed or wasn't connected: ⌘↵ (or a click) asks it again. */
+  retry?: boolean;
 }
 
 /**
@@ -27,17 +29,19 @@ export function serverLine(remote: RemoteStatus | null, asked: boolean, serverTo
       return `${who}: ${why}`;
     });
   const asked2 = remote.accounts.filter((a) => a.state !== "unsupported" && a.state !== "not-running");
-  const title = problems.join("\n");
+  const retry = remote.done && remote.accounts.some((a) => a.state === "failed" || a.state === "not-running");
+  const title = problems.join("\n") + (retry ? "\nPress ⌘↵ to try again" : "");
   if (!remote.done) {
     const n = serverTotal ? `${serverTotal} more · ` : "";
     return { text: `${n}searching the server…`, title: title || "Asking each account’s server", busy: true, offer: false };
   }
-  if (asked2.length === 0) return { text: "server search unavailable", title, busy: false, offer: false };
-  if (asked2.every((a) => a.state === "failed")) return { text: "server search failed", title, busy: false, offer: false };
+  if (asked2.length === 0) return { text: "server search unavailable", title, busy: false, offer: false, retry };
+  if (asked2.every((a) => a.state === "failed")) return { text: "server search failed", title, busy: false, offer: false, retry };
   return {
     text: serverTotal ? `${serverTotal} more on the server` : "nothing more on the server",
     title,
     busy: false,
     offer: false,
+    retry,
   };
 }

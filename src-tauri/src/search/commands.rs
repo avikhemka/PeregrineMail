@@ -78,10 +78,16 @@ pub async fn search_remote_start(
     .await
 }
 
-/// Cancels the current server search (new local query, or search closed).
+/// Cancels the current server search (new local query, or search closed). With `query`, only
+/// when the current search is for that text, so a cancel that arrives after a newer
+/// `search_remote_start` leaves the newer search alone.
 #[tauri::command]
-pub async fn search_remote_cancel(state: State<'_, AppState>, search: State<'_, Arc<SearchService>>) -> CmdResult<()> {
-    search.remote.cancel(state.engine.as_ref());
+pub async fn search_remote_cancel(
+    state: State<'_, AppState>,
+    search: State<'_, Arc<SearchService>>,
+    query: Option<String>,
+) -> CmdResult<()> {
+    search.remote.cancel(state.engine.as_ref(), query.as_deref());
     Ok(())
 }
 

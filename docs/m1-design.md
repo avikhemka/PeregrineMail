@@ -1326,8 +1326,12 @@ separate open path. The engine route reuses IMAP scopes already granted.
 
 **State** (`RemoteSearches`, in `SearchService.remote`): one current search, `searchId`
 `pg-search-<n>` shared by its per-account packets. `start(query)` with the same trimmed text
-returns the running one; other text cancels it first (`search-remote-cancel` to accounts still
-searching) and the engine also supersedes. Results replace an account's thread list (each
+returns the current one unless an account of it is `failed` or `not-running`, in which case it
+asks again (retry); other text cancels it first (`search-remote-cancel` to accounts still
+searching) and the engine also supersedes. `start` and `cancel` are serialised, and `rev` is
+taken under the state lock, so revisions seen by the UI only grow.
+`cancel(query)` cancels only a current search for that text: the UI's cancel for text it left
+can arrive after the start for the new text and must not stop it. Results replace an account's thread list (each
 result is cumulative); stale `searchId`s and unknown accounts are dropped. When an engine exits,
 the supervisor sends the listener `{id:"", done, error:"engine-exited"}` for that account.
 Per-account `state`: `searching | fetching | done | failed | unsupported | not-running`, plus
@@ -1343,7 +1347,7 @@ indexed becomes a local hit and leaves the server part on the next page call.
 | Command | Args | Returns |
 |---|---|---|
 | `search_remote_start` | `query` | `RemoteStatus \| null` (null for an empty query); returns at once |
-| `search_remote_cancel` | | `()` |
+| `search_remote_cancel` | `query?` (only that search; none = whatever is current) | `()` |
 | `search_remote_status` | | `RemoteStatus \| null` |
 
 `RemoteStatus = {searchId, query, rev, done, accounts: [{accountId, state, detail, matched}]}`;
@@ -1351,9 +1355,13 @@ event `search:remote` carries it on every change. Rows are read through `search_
 before.
 
 **UI** (`session.ts`, `SearchBar`, `serverStatus.ts`, `ThreadRow`). Trigger policy: the server is
-asked by itself only when a query's local results are fewer than 20 (`SERVER_AUTO_BELOW`) and
-the text has not changed for 700 ms after they landed (`SERVER_AUTO_DELAY_MS`); ⌘↵ in the search
-input (or the "Search server" link after the count) asks at once whatever the local count.
+asked by itself only when a query's local results are fewer than 20 (`SERVER_AUTO_BELOW`), the
+trimmed text is at least 3 characters (`SERVER_AUTO_MIN_CHARS`; shorter text matches most of a
+mailbox on the server and each search downloads bodies), and the text has not changed for 700 ms
+after the results landed (`SERVER_AUTO_DELAY_MS`); ⌘↵ in the search input (or the "Search
+server" link after the count) asks at once whatever the local count or length. When a finished
+search has a failed or not-connected account the status becomes a "retry ⌘↵" button, and ⌘↵ on
+the same text asks again.
 Typing other text (not just whitespace) cancels it; closing search cancels it. Each
 `search:remote` event for the query on screen refreshes the list only when some account has
 matches. Local results never wait: the server part is appended by a later refresh. The bar shows
@@ -1364,7 +1372,9 @@ on them as on any row, and opening one is the normal thread view (bodies via `ne
 With nothing local the empty state says the server is being asked. The browser mock answers
 after ~0.6 s with up to 3 threads sharing a word (`?serverfail=1` fails).
 
-Not covered: a match the engine can't map or ingest beyond `ingestLimit` per search (100); with an
+Not covered: Gmail search matches whole words, while the local search treats the last word as a
+prefix, so a half-typed word (`invo`) finds nothing more on Gmail (IMAP `TEXT` is a substring
+match and does). A match the engine can't map or ingest beyond `ingestLimit` per search (100); with an
 unpatched engine (no 0006) unsynced matches are silently missing. ⌘↵ works only in the input
 (from the list, `/` first). No server search for Microsoft `has:attachment` (IMAP has no
 attachment criterion).

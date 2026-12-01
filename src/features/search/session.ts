@@ -30,6 +30,9 @@ export const SEARCH_PAGE = 200;
 export const SERVER_AUTO_BELOW = 20;
 /** ...and the user has paused typing this long (a server round trip per keystroke is waste). */
 export const SERVER_AUTO_DELAY_MS = 700;
+/** ...and the text is at least this long: a one- or two-letter query matches most of a mailbox on
+ *  the server, and each server search downloads bodies (⌘↵ still asks for any text). */
+export const SERVER_AUTO_MIN_CHARS = 3;
 
 export interface SearchCache {
   replace(fetcher: PageFetcher<ThreadRow>, first: PageResult<ThreadRow>): void;
@@ -52,7 +55,9 @@ export interface SessionDeps {
   now?: () => number;
   /** SRC-4 server search; without these the session is local-only. */
   remoteStart?: (query: string) => Promise<RemoteStatus | null>;
-  remoteCancel?: () => Promise<void>;
+  /** Cancels the server search for `query` (and only that one: a late cancel must not stop a
+   *  newer search). */
+  remoteCancel?: (query: string) => Promise<void>;
   serverDelayMs?: number;
 }
 
@@ -198,7 +203,12 @@ export class SearchSession {
     this.deps.onResults?.(q);
     this.changed();
     // Few local results: look on the server too, once the user stops typing.
-    if (this.deps.remoteStart && this.remoteQuery !== q.trim() && page.total - (page.serverTotal ?? 0) < SERVER_AUTO_BELOW) {
+    if (
+      this.deps.remoteStart &&
+      this.remoteQuery !== q.trim() &&
+      q.trim().length >= SERVER_AUTO_MIN_CHARS &&
+      page.total - (page.serverTotal ?? 0) < SERVER_AUTO_BELOW
+    ) {
       this.clearServerTimer();
       this.serverTimer = setTimeout(() => {
         this.serverTimer = null;
@@ -219,6 +229,8 @@ export class SearchSession {
     const q = this.text.trim();
     if (!q) return;
     this.clearServerTimer();
+    // Asked already but an account failed or wasn't connected: ask again (the backend retries).
+    if (this.remoteQuery === q && this.serverRetry) this.remoteQuery = null;
     await this.startRemote(q);
   }
 
@@ -258,6 +270,11 @@ export class SearchSession {
     return this.remoteQuery !== null;
   }
 
+  /** The server search finished and some account failed or was not connected (⌘↵ retries). */
+  get serverRetry(): boolean {
+    return this.remote !== null && this.remote.done && this.remote.accounts.some((a) => a.state === "failed" || a.state === "not-running");
+  }
+
   /** The server search is running (some account still searching or downloading). */
   get serverBusy(): boolean {
     return this.remoteQuery !== null && (this.remote === null || !this.remote.done);
@@ -269,10 +286,11 @@ export class SearchSession {
   }
 
   private dropRemote() {
+    const q = this.remoteQuery;
     this.remoteQuery = null;
     this.remote = null;
     this.serverTotal = 0;
-    void this.deps.remoteCancel?.().catch(() => {});
+    if (q !== null) void this.deps.remoteCancel?.(q).catch(() => {});
   }
 
   private showBase() {

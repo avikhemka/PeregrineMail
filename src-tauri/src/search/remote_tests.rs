@@ -292,7 +292,7 @@ fn new_query_and_cancel_cancel_in_flight_searches() {
     // Late results of the cancelled search are dropped.
     assert!(reg.on_result(result(&first, "m", true, "done", &["t5"])).is_none());
     assert!(reg.ids_for("invoice").is_none());
-    reg.cancel(&eng);
+    reg.cancel(&eng, None);
     assert!(reg.status().is_none());
     assert_eq!(eng.sent.lock().iter().filter(|(_, p)| p["type"] == "search-remote-cancel").count(), 3);
     // An empty query starts nothing.
@@ -331,4 +331,53 @@ fn status_serialises_camel_case_without_ids() {
     assert_eq!(v["accounts"][0]["matched"], 1);
     assert_eq!(v["accounts"][1]["state"], "searching");
     assert!(v["accounts"][0].get("ids").is_none());
+}
+
+#[test]
+fn a_late_cancel_for_old_text_leaves_the_newer_search_running() {
+    let reg = RemoteSearches::default();
+    let eng = FakeEngine::default();
+    reg.start("invoice", &accounts(), &folders, &eng, &ctx()).unwrap();
+    let newer = reg.start("lunch", &accounts(), &folders, &eng, &ctx()).unwrap().search_id;
+    let cancels = || eng.sent.lock().iter().filter(|(_, p)| p["type"] == "search-remote-cancel").count();
+    let before = cancels();
+    // The UI's cancel for "invoice" arrives after "lunch" started.
+    reg.cancel(&eng, Some("invoice"));
+    assert_eq!(reg.status().unwrap().search_id, newer);
+    assert_eq!(cancels(), before);
+    // A cancel naming the current text stops it.
+    reg.cancel(&eng, Some(" lunch "));
+    assert!(reg.status().is_none());
+    assert_eq!(cancels(), before + 2);
+}
+
+#[test]
+fn the_same_text_again_retries_failed_or_unreachable_accounts() {
+    // Every account fine: the same text reuses the search.
+    let ok = RemoteSearches::default();
+    let eng = FakeEngine::default();
+    let a = ok.start("invoice", &accounts(), &folders, &eng, &ctx()).unwrap().search_id;
+    assert_eq!(ok.start("invoice", &accounts(), &folders, &eng, &ctx()).unwrap().search_id, a);
+    // An account that was not running is asked again (its engine may be up now).
+    let reg = RemoteSearches::default();
+    let down = FakeEngine { down: vec!["m".into()], ..Default::default() };
+    let first = reg.start("invoice", &accounts(), &folders, &down, &ctx()).unwrap().search_id;
+    let again = reg.start("invoice", &accounts(), &folders, &eng, &ctx()).unwrap();
+    assert_ne!(again.search_id, first);
+    assert!(again.accounts.iter().all(|a| a.state == RemoteState::Searching));
+    // So is one that failed.
+    reg.on_result(SearchResult { error: Some("ErrorConnection".into()), ..result(&again.search_id, "g", true, "done", &[]) });
+    let third = reg.start("invoice", &accounts(), &folders, &eng, &ctx()).unwrap();
+    assert_ne!(third.search_id, again.search_id);
+}
+
+#[test]
+fn revisions_only_grow() {
+    let reg = RemoteSearches::default();
+    let eng = FakeEngine::default();
+    let st = reg.start("invoice", &accounts(), &folders, &eng, &ctx()).unwrap();
+    let a = reg.on_result(result(&st.search_id, "g", false, "searching", &["t1"])).unwrap();
+    let b = reg.on_result(result(&st.search_id, "m", true, "done", &["t2"])).unwrap();
+    assert!(st.rev < a.rev && a.rev < b.rev);
+    assert_eq!(reg.status().unwrap().rev, b.rev);
 }

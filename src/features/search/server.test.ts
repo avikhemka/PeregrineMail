@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountRemote, RemoteStatus, ThreadPage, ThreadRow } from "../../lib/api";
 import { PageCache, type PageFetcher } from "../../lib/pageCache";
-import { SERVER_AUTO_BELOW, SERVER_AUTO_DELAY_MS, SearchSession } from "./session";
+import { SERVER_AUTO_BELOW, SERVER_AUTO_DELAY_MS, SERVER_AUTO_MIN_CHARS, SearchSession } from "./session";
 import { serverLine } from "./serverStatus";
 
 const row = (id: string, server = false): ThreadRow => ({
@@ -47,7 +47,7 @@ function setup(local: (q: string) => number = () => 2) {
     started.push(q);
     return { searchId: `s${started.length}`, query: q, rev: ++rev, done: false, accounts: [acct("searching")] };
   });
-  const remoteCancel = vi.fn(async () => {});
+  const remoteCancel = vi.fn(async (_q: string) => {});
   const base: PageFetcher<ThreadRow> = async () => ({ total: 0, rows: [] });
   const cache = new PageCache<ThreadRow>(base, { pageSize: 200 });
   const s = new SearchSession({ search, cache, baseFetcher: () => base, asOf: () => 1, remoteStart, remoteCancel });
@@ -124,6 +124,8 @@ describe("server search (SRC-4)", () => {
     await s.searchServer();
     s.input("invx");
     expect(remoteCancel).toHaveBeenCalledTimes(1);
+    // the cancel names the dropped text, so a late one can't stop a newer search
+    expect(remoteCancel).toHaveBeenCalledWith("inv");
     expect(s.serverAsked).toBe(false);
     await vi.advanceTimersByTimeAsync(40);
     answer("inv", ["late"]); // the cancelled search's last event
@@ -154,6 +156,35 @@ describe("server search (SRC-4)", () => {
     expect(s.serverAsked).toBe(true);
     s.close();
     expect(remoteCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not start by itself for very short text; ⌘↵ still asks", async () => {
+    const { s, started } = setup(() => 0);
+    const short = "ab".slice(0, SERVER_AUTO_MIN_CHARS - 1);
+    s.input(short);
+    await vi.advanceTimersByTimeAsync(40 + SERVER_AUTO_DELAY_MS * 2);
+    expect(started).toEqual([]);
+    await s.searchServer();
+    expect(started).toEqual([short]);
+  });
+
+  it("⌘↵ on the same text retries when an account failed or was not connected", async () => {
+    const { s, started, remoteStart } = setup(() => 1);
+    s.input("invoice");
+    await vi.advanceTimersByTimeAsync(40);
+    remoteStart.mockImplementationOnce(async (q: string) => {
+      started.push(q);
+      return { searchId: "down", query: q, rev: 1, done: true, accounts: [acct("not-running")] };
+    });
+    await s.searchServer();
+    expect(s.serverRetry).toBe(true);
+    await s.searchServer();
+    expect(started).toEqual(["invoice", "invoice"]);
+    expect(s.serverRetry).toBe(false);
+    expect(s.serverBusy).toBe(true);
+    // a healthy search is not asked twice
+    await s.searchServer();
+    expect(started).toEqual(["invoice", "invoice"]);
   });
 
   it("a local-only session (no remote deps) never asks", async () => {
@@ -191,7 +222,12 @@ describe("server line", () => {
     );
     expect(l.text).toBe("1 more on the server");
     expect(l.title).toBe("me@gmail.test: The server can’t search has:attachment");
-    expect(serverLine(st(true, [acct("not-running")]), true, 0, emails)).toMatchObject({ text: "server search unavailable", title: "me@work.test: Not connected" });
+    expect(serverLine(st(true, [acct("not-running")]), true, 0, emails)).toMatchObject({
+      text: "server search unavailable",
+      title: "me@work.test: Not connected\nPress ⌘↵ to try again",
+      retry: true,
+    });
+    expect(serverLine(st(true, [acct("done")]), true, 0, emails).retry).toBe(false);
     expect(serverLine(st(true, [acct("failed", { detail: "Can’t reach the server" })]), true, 0, emails).text).toBe("server search failed");
   });
 });
