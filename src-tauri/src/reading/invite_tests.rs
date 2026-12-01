@@ -228,3 +228,212 @@ fn invite_is_on_the_wire_in_camel_case() {
     let none = serde_json::to_value(crate::types::MessageReading::default()).unwrap();
     assert!(none["invite"].is_null());
 }
+
+// ---- review additions ---------------------------------------------------------------------------
+
+#[test]
+fn byte_order_mark_is_not_part_of_the_first_line() {
+    let src = format!("\u{feff}{}", fixture("cancel-utc.ics"));
+    assert!(invite::parse(&src).unwrap().cancelled);
+}
+
+#[test]
+fn a_huge_guest_list_keeps_the_title_and_counts_everyone() {
+    // 700 ATTENDEE lines before SUMMARY / DTSTART: both survive, the total is exact.
+    let mut src = String::from("BEGIN:VCALENDAR\nMETHOD:REQUEST\nBEGIN:VEVENT\n");
+    for i in 0..700 {
+        src.push_str(&format!("ATTENDEE;PARTSTAT=ACCEPTED:mailto:p{i}@example.test\n"));
+    }
+    src.push_str("SUMMARY:All hands\nDTSTART:20260115T140000Z\nEND:VEVENT\nEND:VCALENDAR\n");
+    let v = invite::parse(&src).unwrap();
+    assert_eq!(v.summary.as_deref(), Some("All hands"));
+    assert_eq!(v.start.unwrap().epoch, Some(1_768_485_600));
+    assert_eq!(v.attendee_total, 700);
+    assert_eq!(v.attendees.len(), 200);
+    assert_eq!(v.attendees[199].email.as_deref(), Some("p199@example.test"));
+}
+
+#[test]
+fn video_link_deep_in_a_long_description_is_found_whole() {
+    // Teams writes its join link after a long preamble; the display cap must not cut it.
+    let pad = "Lorem ipsum dolor sit amet\\n".repeat(120);
+    let src = format!(
+        "BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Long\nDTSTART:20260115T140000Z\nDESCRIPTION:{pad}Join: <https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=%7b%22Tid%22%3a%22x%22%7d>\\nmore\nEND:VEVENT\nEND:VCALENDAR\n"
+    );
+    assert!(pad.len() > 2_500);
+    let v = invite::parse(&src).unwrap();
+    assert_eq!(
+        v.video_url.as_deref(),
+        Some("https://teams.microsoft.com/l/meetup-join/19%3ameeting_abc%40thread.v2/0?context=%7b%22Tid%22%3a%22x%22%7d")
+    );
+    // Look-alike hosts, credentials and non-https never qualify.
+    for bad in [
+        "https://meet.google.com.evil.example/abc",
+        "https://evilzoom.us/j/1",
+        "https://user:pw@zoom.us/j/1",
+        "https://zoom.us@evil.example/j/1",
+        "http://teams.microsoft.com/l/1",
+        "javascript:https://zoom.us/j/1",
+    ] {
+        let src = format!("BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:x\nLOCATION:{bad}\nEND:VEVENT\nEND:VCALENDAR\n");
+        let got = invite::parse(&src).unwrap().video_url;
+        // "javascript:https://zoom.us/j/1" contains a genuine https zoom link; that is all that is kept.
+        if bad.starts_with("javascript:") {
+            assert_eq!(got.as_deref(), Some("https://zoom.us/j/1"));
+        } else {
+            assert_eq!(got, None, "{bad}");
+        }
+    }
+}
+
+fn message(id: &str, body: Option<&str>, files: Vec<FileRef>) -> crate::types::MessageView {
+    crate::types::MessageView {
+        id: id.into(),
+        account_id: "acc".into(),
+        from: Vec::new(),
+        to: Vec::new(),
+        cc: Vec::new(),
+        date: 0,
+        unread: false,
+        starred: false,
+        draft: false,
+        snippet: String::new(),
+        body_html: body.map(str::to_string),
+        has_remote_content: false,
+        files,
+        reading: Default::default(),
+    }
+}
+
+#[test]
+fn cache_attaches_only_downloaded_messages_and_remembers_parses() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("files");
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch("CREATE TABLE File (id VARCHAR(40) PRIMARY KEY, version INTEGER, data BLOB, accountId VARCHAR(8), filename TEXT);").unwrap();
+    let add = |id: &str, name: &str, ct: &str| {
+        c.execute(
+            "INSERT INTO File VALUES (?1, 1, ?2, 'acc', ?3)",
+            rusqlite::params![id, serde_json::json!({"id": id, "messageId": "m", "filename": name, "size": 10, "contentType": ct}).to_string(), name],
+        )
+        .unwrap();
+    };
+    let write = |id: &str, name: &str, body: &str| {
+        let p = root.join(&id[0..2]).join(&id[2..4]).join(id).join(name);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+        p
+    };
+    add("aaaa0001", "Event.ics", "text/calendar; method=REQUEST");
+    add("bbbb0002", "notes.ics", "application/octet-stream");
+    add("cccc0003", "Event.ics", "text/calendar");
+    add("dddd0004", "Event.ics", "text/calendar");
+    let cal = |id: &str, name: &str, ct: &str| file_ref(id, name, ct);
+    let detail = || crate::types::ThreadDetail {
+        id: "t".into(),
+        account_id: "acc".into(),
+        subject: "s".into(),
+        messages: vec![
+            // Body not downloaded: never looked at, even though its file is on disk.
+            message("m0", None, vec![cal("aaaa0001", "Event.ics", "text/calendar; method=REQUEST")]),
+            // A junk .ics first in the list and a real text/calendar part after it.
+            message("m1", Some("<p>hi</p>"), vec![cal("bbbb0002", "notes.ics", "application/octet-stream"), cal("aaaa0001", "Event.ics", "text/calendar; method=REQUEST")]),
+            // Calendar file not on disk yet.
+            message("m2", Some(""), vec![cal("cccc0003", "Event.ics", "text/calendar")]),
+            // The only calendar file is on disk but is not an invitation.
+            message("m3", Some(""), vec![cal("dddd0004", "Event.ics", "text/calendar")]),
+            message("m4", Some(""), vec![file_ref("pdf1abcd", "a.pdf", "application/pdf")]),
+        ],
+    };
+    let first = write("aaaa0001", "Event.ics", &fixture("cancel-utc.ics"));
+    write("bbbb0002", "notes.ics", "not a calendar");
+    write("dddd0004", "Event.ics", "BEGIN:VCALENDAR\nEND:VCALENDAR\n");
+
+    let cache = invite::Cache::default();
+    let mut d = detail();
+    assert!(invite::Cache::wanted(&d));
+    cache.attach(&c, &root, &mut d);
+    let got: Vec<bool> = d.messages.iter().map(|m| m.reading.invite.is_some()).collect();
+    assert_eq!(got, [false, true, false, false, false]);
+    assert!(d.messages[1].reading.invite.as_ref().unwrap().cancelled);
+    // aaaa0001 (parsed) and dddd0004 (present, no invitation) are remembered; the missing file
+    // is not, and the junk .ics after the text/calendar part was never read.
+    assert_eq!(cache.len(), 2);
+
+    // The engine writes the missing file later: the next thread_get shows it.
+    write("cccc0003", "Event.ics", &fixture("all-day.ics"));
+    // A remembered parse needs no file.
+    std::fs::remove_file(&first).unwrap();
+    let mut d = detail();
+    cache.attach(&c, &root, &mut d);
+    assert!(d.messages[1].reading.invite.as_ref().unwrap().cancelled);
+    assert!(d.messages[2].reading.invite.as_ref().unwrap().all_day);
+    assert!(d.messages[0].reading.invite.is_none());
+
+    // A text/calendar part that does not parse falls back to the attached .ics.
+    add("eeee0005", "Event.ics", "text/calendar");
+    add("ffff0006", "invite.ics", "application/ics");
+    write("eeee0005", "Event.ics", "garbage");
+    write("ffff0006", "invite.ics", &fixture("google-request-tzid.ics"));
+    let mut d = crate::types::ThreadDetail {
+        id: "t2".into(),
+        account_id: "acc".into(),
+        subject: "s".into(),
+        messages: vec![message("m5", Some(""), vec![cal("ffff0006", "invite.ics", "application/ics"), cal("eeee0005", "Event.ics", "text/calendar")])],
+    };
+    cache.attach(&c, &root, &mut d);
+    assert_eq!(d.messages[0].reading.invite.as_ref().unwrap().summary.as_deref(), Some("Design sync"));
+
+    // Nothing to do for conversations without calendar files or without downloaded bodies.
+    let none = crate::types::ThreadDetail {
+        id: "t3".into(),
+        account_id: "acc".into(),
+        subject: "s".into(),
+        messages: vec![message("m6", Some(""), vec![file_ref("pdf1abcd", "a.pdf", "application/pdf")]), message("m7", None, vec![cal("aaaa0001", "Event.ics", "text/calendar")])],
+    };
+    assert!(!invite::Cache::wanted(&none));
+}
+
+#[test]
+fn mutated_files_never_panic() {
+    // Deterministic byte-level mutations of the real fixtures (xorshift): replace, delete,
+    // duplicate and splice in hostile fragments. The parser may return anything but must return.
+    let frags: [&[u8]; 12] = [
+        b"\r\n ", b":", b";", b"\"", b"\\", b"=", b"BEGIN:VEVENT\n", b"END:VTIMEZONE\n", b"-99999999999", b"\xc3\xa9", b"\xff\xfe", b"T",
+    ];
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    for name in ["google-request-tzid.ics", "outlook-update-windows-tz.ics", "cancel-utc.ics", "all-day.ics"] {
+        let base = fixture(name).into_bytes();
+        for _ in 0..1500 {
+            let mut b = base.clone();
+            for _ in 0..(1 + next() % 6) {
+                if b.is_empty() {
+                    break;
+                }
+                let at = (next() % b.len() as u64) as usize;
+                match next() % 4 {
+                    0 => b[at] = (next() % 256) as u8,
+                    1 => {
+                        b.remove(at);
+                    }
+                    2 => {
+                        let end = (at + (next() % 40) as usize).min(b.len());
+                        let dup = b[at..end].to_vec();
+                        b.splice(at..at, dup);
+                    }
+                    _ => {
+                        let f = frags[(next() % frags.len() as u64) as usize];
+                        b.splice(at..at, f.iter().copied());
+                    }
+                }
+            }
+            let _ = invite::parse(&String::from_utf8_lossy(&b));
+        }
+    }
+}

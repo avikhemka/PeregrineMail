@@ -90,7 +90,17 @@ export interface When {
   tile: { month: string; day: string };
 }
 
+/** When the event is, for the card; null when there is no usable start. Never throws: a value
+ *  `Intl` rejects must not take the conversation view down with it. */
 export function formatWhen(inv: InviteView, opts: FormatOpts = {}): When | null {
+  try {
+    return whenOf(inv, opts);
+  } catch {
+    return null;
+  }
+}
+
+function whenOf(inv: InviteView, opts: FormatOpts): When | null {
   const { locale, zone } = opts;
   const s = inv.start;
   if (!s) return null;

@@ -84,6 +84,13 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
   define is resolved by the webview's `Intl` data; an unknown non-IANA name shows the written
   wall time with the zone name. Not yet seen with real Google/Outlook invitations (fixtures are
   hand-written in their formats).
+- "Updated" on an invitation means METHOD:REQUEST with SEQUENCE > 0; a first invitation for an
+  event its organizer had already edited carries a higher SEQUENCE and is labelled "Updated" too.
+- Mute: Z unmutes together with the archive that went with the mute, at any depth of the undo
+  history. If the engine refuses that archive, the conversation stays in the inbox and stays
+  muted (marker shown; M unmutes). The M / Z key flow has unit tests for its store and undo
+  bookkeeping but no Shell-level key-press test, and none of the three features has been
+  looked at in the running app.
 - The Dock badge follows `notify.splits` and is hidden while notifications are off; it is a
   count of unread conversations (not messages) and, for "inbox", of every account's inbox.
 - Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is

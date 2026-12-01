@@ -51,8 +51,6 @@ pub const EVENT_FILE_PROGRESS: &str = "file:progress";
 const ENSURE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Message ids remembered for de-duplicating notifications / mute archives.
 const SEEN_CAP: usize = 20_000;
-/// Parsed invitations remembered (READ-7), keyed by file id.
-const INVITE_CACHE_CAP: usize = 512;
 
 pub fn default_notify_splits() -> Vec<String> {
     vec!["important".into()]
@@ -74,8 +72,10 @@ pub struct Reading {
     quicklook: Mutex<Option<(String, std::process::Child)>>,
     /// Files being fetched (one waiter per file).
     inflight: Mutex<HashSet<String>>,
-    /// READ-7: parsed invitation per calendar file id (None = present but unparseable).
-    invites: Mutex<HashMap<String, Option<crate::types::InviteView>>>,
+    /// READ-7: parsed invitation per calendar file id.
+    invites: invite::Cache,
+    /// ACT-6: one writer at a time for the muted list (read, change, write).
+    mute_lock: Mutex<()>,
 }
 
 impl Reading {
@@ -101,7 +101,8 @@ impl Reading {
             seen: Mutex::new(HashSet::new()),
             quicklook: Mutex::new(None),
             inflight: Mutex::new(HashSet::new()),
-            invites: Mutex::new(HashMap::new()),
+            invites: invite::Cache::default(),
+            mute_lock: Mutex::new(()),
         })
     }
 
@@ -145,6 +146,8 @@ impl Reading {
     }
 
     pub fn set_muted(&self, account_id: &str, thread_ids: &[String], muted: bool) -> Result<Vec<MutedThread>> {
+        // Two `thread_mute` calls can run at once (one per account, or a mute and its undo).
+        let _one = self.mute_lock.lock();
         let mut list = self.muted();
         let ids: HashSet<&str> = thread_ids.iter().map(String::as_str).collect();
         list.retain(|m| !(m.account_id == account_id && ids.contains(m.thread_id.as_str())));
@@ -329,38 +332,17 @@ impl Reading {
     // ---- READ-7 invitations -----------------------------------------------------------------
 
     /// Fill `invite` for every message whose body is downloaded and that carries a calendar
-    /// file already on disk. Never asks the engine for anything; a parse is cached per file.
+    /// file already on disk. Never asks the engine for anything; a parse is cached per file
+    /// (`invite::Cache`). Conversations without a calendar file cost one scan of their file list.
     pub fn attach_invites(&self, d: &mut crate::types::ThreadDetail) {
-        for m in &mut d.messages {
-            if m.body_html.is_none() {
-                continue;
-            }
-            let cal: Vec<crate::types::FileRef> =
-                m.files.iter().filter(|f| invite::is_calendar(&f.content_type, &f.filename)).cloned().collect();
-            let Some(first) = cal.first() else { continue };
-            if let Some(hit) = self.invites.lock().get(&first.id) {
-                m.reading.invite = hit.clone();
-                continue;
-            }
-            let parsed = self.db.with_conn(|c| Ok(invite::for_message(c, &self.files_root, &cal))).ok().flatten().flatten();
-            // Cache only once the file is on disk (a later body fetch may still write it).
-            let on_disk = parsed.is_some()
-                || self
-                    .db
-                    .with_conn(|c| files::lookup(c, &first.id))
-                    .ok()
-                    .flatten()
-                    .flatten()
-                    .and_then(|i| files::local_path(&self.files_root, &i).map(|p| files::is_present(&p, &i)))
-                    .unwrap_or(false);
-            if on_disk {
-                let mut cache = self.invites.lock();
-                if cache.len() >= INVITE_CACHE_CAP {
-                    cache.clear();
-                }
-                cache.insert(first.id.clone(), parsed.clone());
-            }
-            m.reading.invite = parsed;
+        if !invite::Cache::wanted(d) {
+            return;
+        }
+        if let Err(e) = self.db.with_conn(|c| {
+            self.invites.attach(c, &self.files_root, d);
+            Ok(())
+        }) {
+            log::debug!("reading: invitations: {e}");
         }
     }
 

@@ -9,7 +9,7 @@ import { ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
 import { ThreadView } from "../features/thread/ThreadView";
 import { onThreadChanges, peekThread, prefetchThread } from "../features/thread/threadCache";
-import { allMuted, forgetMute, lastMute, muteStore, muteUndoPlan, rememberMute, setMuted, undoLastMute } from "../features/thread/mute";
+import { allMuted, forgetMute, lastMute, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
 import { MovePicker } from "../features/triage/MovePicker";
@@ -279,17 +279,23 @@ export function Shell() {
     return r ? [r] : [];
   };
 
-  /** Apply an action on screen now, queue it, and move the cursor past removed rows (NAV-2). */
-  const act = (make: (targets: ThreadRow[], origin: View) => Action, targets = targetRows(), text?: string) => {
-    if (!targets.length) return true;
+  /** Apply an action on screen now, queue it, and move the cursor past removed rows (NAV-2).
+   *  Returns the action, or null when there was nothing to do or it can't be done here
+   *  (`quiet`: without the "Can’t do that here" toast). */
+  const actOn = (
+    make: (targets: ThreadRow[], origin: View) => Action,
+    targets = targetRows(),
+    opts: { text?: string; quiet?: boolean } = {},
+  ): Action | null => {
+    if (!targets.length) return null;
     const before = rows.loadedRows().map((r) => r.id);
     let action: Action;
     try {
       action = make(targets, view);
       triage.run(action);
     } catch (e) {
-      showToast({ tone: "danger", text: "Can’t do that here", detail: errMsg(e) });
-      return true;
+      if (!opts.quiet) showToast({ tone: "danger", text: "Can’t do that here", detail: errMsg(e) });
+      return null;
     }
     lastTriageAt.current = Date.now();
     clearReturnedBadge(targets.map((t) => t.id));
@@ -311,11 +317,15 @@ export function Shell() {
     undoToastAction = action;
     showToast({
       key: "undo",
-      text: text ?? shortLabel(action.label),
+      text: opts.text ?? shortLabel(action.label),
       keys: ["Z"],
       keysLabel: "to undo",
       action: { label: "Undo", run: () => void undo() },
     });
+    return action;
+  };
+  const act = (make: (targets: ThreadRow[], origin: View) => Action, targets = targetRows()) => {
+    actOn(make, targets);
     return true;
   };
 
@@ -331,23 +341,28 @@ export function Shell() {
       void undoSend(held.outboxId);
       return true;
     }
-    // ACT-6: Z after a mute unmutes, and undoes the archive that went with it.
+    // ACT-6: Z after a mute unmutes. A mute that archived nothing is undone on its own; one
+    // that archived is undone together with its archive, whenever Z reaches that archive.
+    const unmuteFailed = (e: unknown) => showToast({ tone: "danger", text: "Couldn’t unmute", detail: errMsg(e) });
     const mute = lastMute();
     const plan = muteUndoPlan(mute, lastTriageAt.current);
-    if (mute && plan !== "none") {
-      void undoLastMute().catch((e) => showToast({ key: "undo", tone: "danger", text: "Couldn’t unmute", detail: errMsg(e) }));
-      if (plan === "mute") {
-        showToast({ key: "undo", text: mute.rows.length === 1 ? "Unmuted" : `Unmuted ${mute.rows.length}`, ttl: 2500 });
-        return true;
-      }
-    }
+    const unmuteOnly = () => {
+      void undoLastMute().catch(unmuteFailed);
+      showToast({ key: "undo", text: mute!.rows.length === 1 ? "Unmuted" : `Unmuted ${mute!.rows.length}`, ttl: 2500 });
+      return true;
+    };
+    if (mute && plan === "mute") return unmuteOnly();
     const r = triage.undo();
     if (!r) {
+      // The archive of the newest mute is no longer in the history (it failed): still unmute.
+      if (mute && plan === "mute+archive") return unmuteOnly();
       if (held) void undoSend(held.outboxId);
       else showToast({ key: "undo", text: "Nothing to undo", ttl: 1500 });
       return true;
     }
-    showToast({ key: "undo", text: `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
+    const unmuted = takeMuteOf(r.undone);
+    if (unmuted) void setMuted(unmuted, false).catch(unmuteFailed);
+    showToast({ key: "undo", text: unmuted ? "Undone: unmuted and put back" : `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
     // Put the cursor back on the first conversation that came back.
     const after = new ProjectedRows(cache, triage.overlay, view);
     const first = r.undone.targets[0]?.threadId;
@@ -668,22 +683,25 @@ export function Shell() {
       unmute(t);
       return true;
     }
-    const before = lastTriageAt.current;
     const text = t.length === 1 ? "Muted · later replies skip the inbox" : `Muted ${t.length} · later replies skip the inbox`;
-    act((x, o) => a().archive(x, o), t, text);
-    const archived = lastTriageAt.current !== before ? lastTriageAt.current : 0;
-    rememberMute(t, archived);
-    if (!archived) {
-      // Nothing to archive here (e.g. already out of the inbox): the mute alone.
+    // Quiet: an account without an archive folder still gets the mute (no "Can’t do that here").
+    const archive = actOn((x, o) => a().archive(x, o), t, { text, quiet: true });
+    const archived = archive ? lastTriageAt.current : 0;
+    rememberMute(t, archived, archive);
+    if (!archive) {
+      // Nothing was archived: the mute alone, undone by Z on its own.
       showToast({ key: "undo", text, keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void undo() } });
     }
+    const mine = lastMute();
     void setMuted(t, true).catch((e) => {
-      // Put the archive back too when it is still the newest action.
-      if (lastMute()?.triageAt === archived) {
-        forgetMute();
-        if (archived && archived === lastTriageAt.current) triage.undo();
-      }
-      showToast({ key: "undo", tone: "danger", text: "Couldn’t mute — put back", detail: errMsg(e) });
+      // Not muted after all: Z must not "unmute" it, and the archive goes back while it is
+      // still the newest action (an older one stays; it is an ordinary archive now).
+      const newest = lastMute() === mine;
+      if (newest) forgetMute(archive);
+      else if (archive) takeMuteOf(archive);
+      const putBack = !!archive && newest && archived === lastTriageAt.current;
+      if (putBack) triage.undo();
+      showToast({ key: newest ? "undo" : undefined, tone: "danger", text: putBack ? "Couldn’t mute — put back" : "Couldn’t mute", detail: errMsg(e) });
     });
     return true;
   }, listKeys);

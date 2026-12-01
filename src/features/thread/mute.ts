@@ -56,6 +56,7 @@ export const muteStore = {
     version++;
     loaded = null;
     last = null;
+    withArchive = new WeakMap();
   },
 };
 
@@ -81,6 +82,8 @@ export async function setMuted(rows: Target[], on: boolean): Promise<void> {
     if (list) setList(list);
   } catch (e) {
     apply(before, !on);
+    // With several accounts an earlier call may have gone through: take the stored list.
+    if (byAccount(rows).size > 1) void muteStore.load(true);
     throw e;
   }
 }
@@ -98,9 +101,25 @@ export interface LastMute {
   triageAt: number;
 }
 let last: LastMute | null = null;
+/** The archive action that went with a mute → the rows it muted. Undoing that archive unmutes
+ *  them, also when it is reached later, further down the undo history. */
+let withArchive = new WeakMap<object, Target[]>();
 
-export function rememberMute(rows: Target[], triageAt: number): void {
-  last = { rows: rows.map((r) => ({ id: r.id, accountId: r.accountId })), at: Date.now(), triageAt };
+/** Record a mute for Z. `archive` is the triage action that archived the rows (if any). */
+export function rememberMute(rows: Target[], triageAt: number, archive?: object | null): void {
+  const copy = rows.map((r) => ({ id: r.id, accountId: r.accountId }));
+  last = { rows: copy, at: Date.now(), triageAt };
+  if (archive) withArchive.set(archive, copy);
+}
+
+/** The rows muted together with `archive` (once: the record is dropped), or null. */
+export function takeMuteOf(archive: object): Target[] | null {
+  const rows = withArchive.get(archive) ?? null;
+  if (rows) {
+    withArchive.delete(archive);
+    if (last?.rows === rows) last = null;
+  }
+  return rows;
 }
 
 /** The newest mute Z can undo (with the archive that went with it). */
@@ -114,8 +133,9 @@ export function muteUndoPlan(m: LastMute | null, lastTriageAt: number): "none" |
 }
 
 /** Drop the undo record (the mute failed). */
-export function forgetMute(): void {
+export function forgetMute(archive?: object | null): void {
   last = null;
+  if (archive) withArchive.delete(archive);
 }
 
 /** Unmute the last muted rows (once). */

@@ -1,7 +1,7 @@
 // ACT-6: mute store, multi-account mute, unmute, Z undo planning and failure rollback,
 // against the browser mock of thread_mute / muted_list (src/features/thread/mockReading.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { allMuted, lastMute, muteStore, muteUndoPlan, rememberMute, setMuted, undoLastMute } from "./mute";
+import { allMuted, forgetMute, lastMute, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "./mute";
 import { readingApi } from "./readingApi";
 
 const row = (id: string, accountId = "g") => ({ id, accountId });
@@ -61,6 +61,48 @@ describe("ACT-6 mute", () => {
     // Once only.
     expect(await undoLastMute()).toBe(false);
     expect(muteUndoPlan(lastMute(), 0)).toBe("none");
+  });
+
+  it("undoing the archive that went with a mute unmutes, however deep in the history", async () => {
+    // Mute A (archived by action a1), then mute B (archived by a2), then an unrelated archive.
+    const a1 = { label: "Archived 1 conversation" };
+    const a2 = { label: "Archived 2 conversations" };
+    await setMuted([row("t1")], true);
+    rememberMute([row("t1")], 1000, a1);
+    await setMuted([row("t2"), row("t3", "m")], true);
+    rememberMute([row("t2"), row("t3", "m")], 2000, a2);
+    // A later triage action is the newest: Z is not about a mute…
+    expect(muteUndoPlan(lastMute(), Date.now() + 5)).toBe("none");
+    expect(takeMuteOf({ label: "Trashed 1 conversation" })).toBeNull();
+    // …the next Z undoes a2: its rows are unmuted, t1 stays muted.
+    const rows2 = takeMuteOf(a2)!;
+    expect(rows2.map((r) => r.id)).toEqual(["t2", "t3"]);
+    expect(lastMute()).toBeNull();
+    await setMuted(rows2, false);
+    expect(muteStore.isMuted("g", "t1")).toBe(true);
+    expect(muteStore.isMuted("m", "t3")).toBe(false);
+    // Once only; then a1.
+    expect(takeMuteOf(a2)).toBeNull();
+    await setMuted(takeMuteOf(a1)!, false);
+    expect(await readingApi.mutedList()).toEqual([]);
+  });
+
+  it("a mute that failed is forgotten: undoing its archive later does not unmute", async () => {
+    const a1 = {};
+    rememberMute([row("t1")], 1000, a1);
+    forgetMute(a1);
+    expect(lastMute()).toBeNull();
+    expect(takeMuteOf(a1)).toBeNull();
+  });
+
+  it("a mute that failed half-way across accounts reloads the stored list", async () => {
+    const real = readingApi.threadMute.bind(readingApi);
+    vi.spyOn(readingApi, "threadMute").mockImplementation((aid, ids, on) => (aid === "m" ? Promise.reject({ code: "db", message: "locked" }) : real(aid, ids, on)));
+    await expect(setMuted([row("t1", "g"), row("t3", "m")], true)).rejects.toMatchObject({ message: "locked" });
+    await muteStore.load();
+    // Account g went through before m failed: the marker follows what is stored.
+    expect(muteStore.isMuted("g", "t1")).toBe(true);
+    expect(muteStore.isMuted("m", "t3")).toBe(false);
   });
 
   it("a failed mute puts the marker back", async () => {

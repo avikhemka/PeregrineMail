@@ -1557,12 +1557,18 @@ the body. `thread_get` calls `Reading::attach_invites` on the detail: for each m
 body is downloaded** it takes the calendar files (`invite::is_calendar`: `text/calendar`,
 `application/ics`, `text/x-vcalendar` or `*.ics`; a `text/calendar` part before a forwarded
 `.ics`), resolves the path like READ-4 and parses it if it is on disk. It never sends
-`need-bodies` and never touches the network. Parses are cached per file id (512 entries; a
-file that is not on disk yet is not cached). Files over 512 KB are not parsed.
+`need-bodies` and never touches the network. The first candidate that is on disk **and parses**
+wins (a `text/calendar` part that is not an invitation falls back to the attached `.ics`).
+Parses are cached per file id in `invite::Cache` (512 entries; `None` for a file that is on
+disk but is no invitation; a file that is not on disk yet is not cached, so it shows up on the
+next `thread_get` after the engine wrote it). A conversation without calendar files costs one
+scan of its file list and no connection. Files over 512 KB are not parsed.
 
 Parser (`reading::invite`, hand-written RFC 5545 subset): unfolds lines (CRLF or LF + one
 space/tab), splits params outside quotes, unescapes TEXT (`\n \, \; \\`, control characters
-dropped, 2 000 chars max), nesting depth ≤ 8, ≤ 20 000 lines. Anything that is not a
+dropped, 2 000 chars max), nesting depth ≤ 8, ≤ 20 000 lines, a leading UTF-8 BOM ignored; per
+event at most 400 properties plus 200 `ATTENDEE` lines are kept (capped apart, so a long guest
+list cannot push out SUMMARY or DTSTART; all attendees are counted). Anything that is not a
 VCALENDAR with a terminated VEVENT having a SUMMARY or a DTSTART → `None` (never an error, never
 a panic; tests include every prefix of a real file). The master VEVENT (no `RECURRENCE-ID`) wins.
 
@@ -1583,7 +1589,8 @@ inclusive** (DTEND − 1), `null` for a single day. No DTEND → DURATION; neith
 `videoUrl` = the first `https` URL in `X-GOOGLE-CONFERENCE`, `X-MICROSOFT-SKYPETEAMSMEETINGURL`,
 `URL`, `LOCATION`, `DESCRIPTION` whose host is `meet.google.com`, `*.zoom.us`,
 `teams.microsoft.com`, `teams.live.com`, `*.webex.com`, `whereby.com` or `meet.jit.si`, without
-credentials. Other links in the invitation are not surfaced.
+credentials (searched in the whole unescaped value, not the 2 000-char display text). Other
+links in the invitation are not surfaced.
 
 UI (`src/features/thread/InviteCard.tsx`, formatting in `invite.ts`): a card above the message
 body: date tile, badge (Invitation / Updated / Cancelled, struck through / "<name> accepted" for
@@ -1594,8 +1601,10 @@ list with a count summary ("5 guests · 2 accepted, 1 declined"). **No RSVP cont
 says "Reply from your calendar". Mock: `mockInvite` in `mockReading.ts` adds one to the
 calendar sender's threads. Tests: `reading::invite_tests` (Google with VTIMEZONE and folded
 lines, Outlook update with a Windows zone and a Teams link, UTC cancel with a Zoom location,
-all-day, DURATION, floating and unknown zones, REPLY, RRULE text, malformed input, File row →
-invite and not-downloaded → none) and `thread.test.tsx` "READ-7".
+all-day, DURATION, floating and unknown zones, REPLY, RRULE text, malformed input, 6 000
+deterministic byte mutations of the fixtures, BOM, 700 attendees before the title, a join link
+after 3 KB of description, look-alike hosts, File row → invite and not-downloaded → none,
+`Cache::attach` gating on the body, caching and fallback) and `thread.test.tsx` "READ-7".
 
 ### NAV-7 notifications, ACT-6 mute
 
@@ -1611,21 +1620,31 @@ Mute (ACT-6, `src/features/thread/mute.ts`; commands registered in `Shell.tsx`):
   command: the open conversation, else the checked selection, else the focused row. It groups
   the rows by account, calls `thread_mute(accountId, ids, true)` per account (optimistic marker;
   put back and "Couldn’t mute — put back" on failure, which also undoes the archive while it is
-  still the newest action) and archives them with the normal `triage.archive` (toast "Muted ·
-  later replies skip the inbox", Z / Undo). Where archive does not apply (e.g. already out of
-  the inbox) the mute happens alone with the same toast. When **every** target is already
-  muted, M unmutes instead.
+  still the newest action; when the call failed for one of several accounts the store reloads
+  `muted_list`) and archives them with the normal `triage.archive` (toast "Muted · later replies
+  skip the inbox", Z / Undo). Where archive cannot be built (an account without an archive
+  folder) the mute happens alone with the same toast and no error. When **every** target is
+  already muted, M unmutes instead.
 - `thread.unmute` (palette "Unmute conversation") unmutes the muted ones among the targets.
-- Z: the shell's undo checks the newest mute (`muteUndoPlan`): if no later triage action
-  happened it unmutes (`thread_mute(…, false)`) and, when an archive went with the mute, also
-  runs `triage.undo()` for it. The toast's Undo runs the same path.
+- Z: a mute is tied to the archive `Action` that went with it (`rememberMute(rows, at, action)`
+  → `takeMuteOf(action)`). Whenever `triage.undo()` returns that action — as the next Z or
+  later, further down the undo history — the shell also unmutes its rows
+  (`thread_mute(…, false)`, toast "Undone: unmuted and put back"), so a conversation never comes
+  back to the inbox still muted. A mute that archived nothing is undone on its own while it is
+  the newest action (`muteUndoPlan` = "mute"). The toast's Undo runs the same path. Not covered:
+  an archive the engine refused is dropped from the undo history by the overlay, and the mute
+  that went with it stays (the row keeps its muted marker; M unmutes).
+- `Reading::set_muted` serialises its read-change-write of `reading.mutedThreads` (the UI sends
+  one `thread_mute` per account and an undo can overlap a mute).
 - Muted state: `muteStore` loads `muted_list` at startup and is replaced by every
   `thread_mute` result; `ThreadRow` shows a mute glyph, and the conversation header button reads
   "Muted" (click = unmute) instead of "Mute".
 Later replies on a muted thread that land in the inbox are archived by an engine task (Gmail
 `ChangeLabelsTask` −inbox; Microsoft 365 `ChangeFolderTask` Inbox → Archive) and never notify.
 Tests: `src/features/thread/mute.test.ts` (multi-account mute, unmute, load, undo plan,
-failure rollback, against the mock `thread_mute`/`muted_list`).
+unmute tied to the archive action at any depth, forgotten failed mute, partial failure across
+accounts, failure rollback, against the mock `thread_mute`/`muted_list`). There is no
+Shell-level key-press test of M / Z.
 
 ### CMP-11 snippets
 

@@ -13,18 +13,24 @@
 //! IANA) for the UI to resolve with `Intl`; floating times have neither.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 
+use parking_lot::Mutex;
 use rusqlite::Connection;
 
 use super::files;
-use crate::types::{FileRef, InvitePerson, InviteTime, InviteView};
+use crate::types::{FileRef, InvitePerson, InviteTime, InviteView, ThreadDetail};
 
 /// Larger calendar files are not parsed (a real invitation is a few KB).
 pub const MAX_ICS_BYTES: u64 = 512 * 1024;
 const MAX_LINES: usize = 20_000;
 const MAX_ATTENDEES: usize = 200;
 const MAX_TEXT: usize = 2_000;
+/// Event properties kept besides attendees (a real event has a few dozen).
+const MAX_EVENT_PROPS: usize = 400;
+/// Parsed invitations remembered, keyed by file id.
+const CACHE_CAP: usize = 512;
 
 /// A File row that carries an invitation.
 pub fn is_calendar(content_type: &str, filename: &str) -> bool {
@@ -36,15 +42,21 @@ pub fn is_calendar(content_type: &str, filename: &str) -> bool {
 
 /// The invitation of a message, from its first calendar file that is on disk.
 /// `None` when there is no calendar file, it isn't downloaded yet, or it doesn't parse.
+#[cfg(test)]
 pub fn for_message(c: &Connection, files_root: &Path, refs: &[FileRef]) -> Option<InviteView> {
-    let mut cands: Vec<&FileRef> = refs.iter().filter(|f| is_calendar(&f.content_type, &f.filename)).collect();
-    // A text/calendar part (the invitation itself) before a forwarded .ics attachment.
-    cands.sort_by_key(|f| !f.content_type.to_ascii_lowercase().starts_with("text/calendar"));
-    cands.into_iter().find_map(|f| {
+    candidates(refs).into_iter().find_map(|f| {
         let info = files::lookup(c, &f.id).ok().flatten()?;
         let path = files::local_path(files_root, &info)?;
         read_and_parse(&path)
     })
+}
+
+/// The calendar files of a message, a text/calendar part (the invitation itself) before a
+/// forwarded .ics attachment.
+fn candidates(refs: &[FileRef]) -> Vec<&FileRef> {
+    let mut cands: Vec<&FileRef> = refs.iter().filter(|f| is_calendar(&f.content_type, &f.filename)).collect();
+    cands.sort_by_key(|f| !f.content_type.trim().to_ascii_lowercase().starts_with("text/calendar"));
+    cands
 }
 
 pub fn read_and_parse(path: &Path) -> Option<InviteView> {
@@ -52,8 +64,63 @@ pub fn read_and_parse(path: &Path) -> Option<InviteView> {
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_ICS_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    // Bounded even if the file grows between the size check and the read.
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    std::fs::File::open(path).ok()?.take(MAX_ICS_BYTES + 1).read_to_end(&mut bytes).ok()?;
     parse(&String::from_utf8_lossy(&bytes))
+}
+
+/// Parsed invitations per calendar file id (`None` = on disk but not an invitation), so that
+/// reopening a conversation costs no file read. A file that is not on disk yet is not
+/// remembered: the engine writes it with the body, and a later `thread_get` picks it up.
+#[derive(Default)]
+pub struct Cache(Mutex<HashMap<String, Option<InviteView>>>);
+
+impl Cache {
+    /// Some downloaded message carries a calendar file (the cheap check before taking a
+    /// connection; most conversations have none).
+    pub fn wanted(d: &ThreadDetail) -> bool {
+        d.messages.iter().any(|m| m.body_html.is_some() && m.files.iter().any(|f| is_calendar(&f.content_type, &f.filename)))
+    }
+
+    /// Fill `invite` for every message whose body is downloaded, from its first calendar file
+    /// that is on disk and parses. Reads local files only.
+    pub fn attach(&self, c: &Connection, files_root: &Path, d: &mut ThreadDetail) {
+        for m in &mut d.messages {
+            if m.body_html.is_none() {
+                continue;
+            }
+            for f in candidates(&m.files) {
+                let hit = self.0.lock().get(&f.id).cloned();
+                let parsed = match hit {
+                    Some(v) => v,
+                    None => {
+                        let Some(info) = files::lookup(c, &f.id).ok().flatten() else { continue };
+                        let Some(path) = files::local_path(files_root, &info) else { continue };
+                        if !files::is_present(&path, &info) {
+                            continue;
+                        }
+                        let v = read_and_parse(&path);
+                        let mut cache = self.0.lock();
+                        if cache.len() >= CACHE_CAP {
+                            cache.clear();
+                        }
+                        cache.insert(f.id.clone(), v.clone());
+                        v
+                    }
+                };
+                if parsed.is_some() {
+                    m.reading.invite = parsed;
+                    break;
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.0.lock().len()
+    }
 }
 
 // ---------------------------------------------------------------------------- content lines
@@ -143,6 +210,13 @@ fn split_unquoted(s: &str, sep: char) -> Vec<&str> {
 
 /// TEXT value: `\n` `\N` `\,` `\;` `\\` escapes; control characters dropped; length capped.
 fn text(v: &str) -> String {
+    let out = unescape(v);
+    let t = out.trim();
+    if t.chars().count() > MAX_TEXT { t.chars().take(MAX_TEXT).collect::<String>() + "…" } else { t.to_string() }
+}
+
+/// TEXT escapes resolved and control characters dropped, without the length cap.
+fn unescape(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
     let mut it = v.chars();
     while let Some(c) = it.next() {
@@ -156,8 +230,7 @@ fn text(v: &str) -> String {
             out.push(c);
         }
     }
-    let t = out.trim();
-    if t.chars().count() > MAX_TEXT { t.chars().take(MAX_TEXT).collect::<String>() + "…" } else { t.to_string() }
+    out
 }
 
 fn opt_text(v: &str) -> Option<String> {
@@ -169,8 +242,16 @@ fn opt_text(v: &str) -> Option<String> {
 #[derive(Default)]
 struct Calendar {
     method: Option<String>,
-    events: Vec<Vec<Prop>>,
+    events: Vec<Event>,
     zones: HashMap<String, Vec<ZoneRule>>,
+}
+
+#[derive(Default)]
+struct Event {
+    props: Vec<Prop>,
+    /// First `MAX_ATTENDEES` ATTENDEE lines; `attendee_total` counts all of them.
+    attendees: Vec<Prop>,
+    attendee_total: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -185,7 +266,7 @@ fn components(lines: &[String]) -> Option<Calendar> {
     let mut cal = Calendar::default();
     let mut stack: Vec<String> = Vec::new();
     let mut seen_cal = false;
-    let mut event: Option<Vec<Prop>> = None;
+    let mut event: Option<Event> = None;
     let mut zone_id: Option<String> = None;
     let mut zone_rules: Vec<ZoneRule> = Vec::new();
     let mut sub: Option<Vec<Prop>> = None;
@@ -199,7 +280,7 @@ fn components(lines: &[String]) -> Option<Calendar> {
                 }
                 match (stack.last().map(String::as_str), what.as_str()) {
                     (None, "VCALENDAR") => seen_cal = true,
-                    (Some("VCALENDAR"), "VEVENT") => event = Some(Vec::new()),
+                    (Some("VCALENDAR"), "VEVENT") => event = Some(Event::default()),
                     (Some("VCALENDAR"), "VTIMEZONE") => {
                         zone_id = None;
                         zone_rules = Vec::new();
@@ -238,10 +319,17 @@ fn components(lines: &[String]) -> Option<Calendar> {
             _ => match stack.last().map(String::as_str) {
                 Some("VCALENDAR") if p.name == "METHOD" => cal.method = Some(p.value.trim().to_ascii_uppercase()),
                 Some("VEVENT") => {
-                    if let Some(e) = event.as_mut()
-                        && e.len() < MAX_ATTENDEES * 2 + 200
-                    {
-                        e.push(p);
+                    if let Some(e) = event.as_mut() {
+                        // Attendees and the rest are capped apart, so a huge guest list cannot
+                        // push out the title or the start however the file orders them.
+                        if p.name == "ATTENDEE" {
+                            e.attendee_total += 1;
+                            if e.attendees.len() < MAX_ATTENDEES {
+                                e.attendees.push(p);
+                            }
+                        } else if e.props.len() < MAX_EVENT_PROPS {
+                            e.props.push(p);
+                        }
                     }
                 }
                 Some("VTIMEZONE") if p.name == "TZID" => zone_id = Some(p.value.trim().to_string()),
@@ -737,10 +825,13 @@ pub fn parse(src: &str) -> Option<InviteView> {
     if src.len() as u64 > MAX_ICS_BYTES {
         return None;
     }
-    let lines = unfold(src)?;
+    // A UTF-8 byte-order mark (some exporters write one) is not part of the first line.
+    let lines = unfold(src.trim_start_matches('\u{feff}'))?;
     let cal = components(&lines)?;
     // The master event (no RECURRENCE-ID) when the file also carries overridden instances.
-    let ev = cal.events.iter().find(|e| !e.iter().any(|p| p.name == "RECURRENCE-ID")).or_else(|| cal.events.first())?;
+    let event =
+        cal.events.iter().find(|e| !e.props.iter().any(|p| p.name == "RECURRENCE-ID")).or_else(|| cal.events.first())?;
+    let ev = &event.props;
     let get = |n: &str| ev.iter().find(|p| p.name == n);
 
     let summary = get("SUMMARY").and_then(|p| opt_text(&p.value));
@@ -783,14 +874,14 @@ pub fn parse(src: &str) -> Option<InviteView> {
         }
     };
 
-    let attendee_props: Vec<&Prop> = ev.iter().filter(|p| p.name == "ATTENDEE").collect();
-    let attendees: Vec<InvitePerson> = attendee_props.iter().take(MAX_ATTENDEES).map(|p| person(p)).collect();
+    let attendees: Vec<InvitePerson> = event.attendees.iter().map(person).collect();
     let organizer = get("ORGANIZER").map(person).filter(|o| o.email.is_some() || o.name.is_some());
     let location = get("LOCATION").and_then(|p| opt_text(&p.value));
     let video_url = ["X-GOOGLE-CONFERENCE", "X-MICROSOFT-SKYPETEAMSMEETINGURL", "URL", "LOCATION", "DESCRIPTION"]
         .iter()
         .flat_map(|n| ev.iter().filter(move |p| p.name == *n))
-        .find_map(|p| video_url_in(&text(&p.value)));
+        // The whole value, not the display-capped text: Teams puts its link deep in DESCRIPTION.
+        .find_map(|p| video_url_in(&unescape(&p.value)));
     let recurrence = get("RRULE").map(|p| recurrence_text(&p.value));
 
     Some(InviteView {
@@ -804,7 +895,7 @@ pub fn parse(src: &str) -> Option<InviteView> {
         all_day,
         location,
         organizer,
-        attendee_total: attendee_props.len() as u32,
+        attendee_total: event.attendee_total,
         attendees,
         recurrence,
         video_url,
