@@ -551,6 +551,11 @@ export interface DraftState {
   /** Set while held / scheduled / sending. */
   outboxId: string | null;
   updatedAt: number;
+  /** SND-3: only on `send_undo` of a scheduled send (or a late hold): the time (unix s) it was
+   *  scheduled for. The reopened composer re-queues it for that time unless cleared. */
+  scheduledFor?: number;
+  /** SND-3: the follow-up reminder (days) the cancelled send carried. */
+  followUpDays?: number;
 }
 
 export interface DraftPatch {
@@ -668,6 +673,8 @@ export const api = {
   mailboxesList: () => call<Mailbox[]>("mailboxes_list"),
   threadsPage: (view: View, offset: number, limit: number) =>
     call<ThreadPage>("threads_page", { view, offset, limit }),
+  /** ACT-4 select all: every row of `view`, light (no subject, senders or snippet). */
+  threadRefs: (view: View) => call<ThreadPage>("thread_refs", { view }),
   threadGet: (threadId: string, options?: ThreadGetOptions) =>
     call<ThreadDetail>("thread_get", options ? { threadId, options } : { threadId }),
   bodiesRequest: (messageIds: string[]) => call<void>("bodies_request", { messageIds }),
@@ -708,6 +715,18 @@ export const api = {
     call<DraftState>("draft_update", { draftId, patch }),
   draftAttach: (draftId: string, paths: string[], inline = false) =>
     call<DraftState>("draft_attach", { draftId, paths, inline }),
+  /** CMP-6: attach a pasted file by its bytes (raw IPC body; the browser mock takes the size). */
+  draftAttachBytes: async (draftId: string, filename: string, file: Blob): Promise<DraftState> => {
+    if (inTauri) {
+      const [core, buf] = await Promise.all([import("@tauri-apps/api/core"), file.arrayBuffer()]);
+      return core.invoke<DraftState>("draft_attach_bytes", new Uint8Array(buf), {
+        headers: { "x-draft-id": encodeURIComponent(draftId), "x-filename": encodeURIComponent(filename) },
+      });
+    }
+    return call<DraftState>("draft_attach_bytes", { draftId, filename, size: file.size });
+  },
+  /** CMP-6 paperclip: the system Open dialog; [] when cancelled (Tauri only). */
+  attachPickFiles: () => call<string[]>("attach_pick_files"),
   draftDetach: (draftId: string, fileId: string) =>
     call<DraftState>("draft_detach", { draftId, fileId }),
   draftSend: (draftId: string, options: SendOptions = {}) =>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-attach-pick-files"
+description = "Enables the attach_pick_files command without any pre-configured scope."
+commands.allow = ["attach_pick_files"]
+
+[[permission]]
+identifier = "deny-attach-pick-files"
+description = "Denies the attach_pick_files command without any pre-configured scope."
+commands.deny = ["attach_pick_files"]

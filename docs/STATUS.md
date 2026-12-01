@@ -146,3 +146,30 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   count of unread conversations (not messages) and, for "inbox", of every account's inbox.
 - Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is
   real-account verification and daily use.
+- Triage gaps closed on `w1/triage` (CMP-6, ACT-4, SND-3, §7.3.3), with these limits:
+  - The list now holds at most 400 rows (100-row pages, 4 kept, 50-row lookahead). Fast J/K
+    across a page boundary is covered by the lookahead; not yet felt in the real WKWebView.
+  - ⌘A on a huge view loads every row as light refs (`thread_refs`) outside the list cache;
+    on the 100k fixture: inbox 31k rows 85 ms / 9.6 MB, All Mail 91k rows 243 ms / 27 MB of JSON. An action pressed before the refs arrive waits for them (no optimistic paint until
+    then). A select-all archive is sent as 500-thread engine tasks; not yet run against a real
+    engine at that size. Search select-all pages the query 1,000 rows at a time.
+  - Paste-to-attach sends bytes over the raw IPC body (no JSON array); paperclip uses the
+    native Open dialog from Rust. Neither is exercised by a DOM/UI test (the repo has no DOM
+    test environment); the logic is unit-tested in `composer/attachments.test.ts`.
+  - Editing a scheduled send keeps its time and follow-up; a time that passed while editing
+    sends now (with the undo window) rather than re-asking with the late prompt. The kept time
+    lives only in the open composer: closing it without sending leaves a plain draft (a red
+    toast says it is no longer scheduled), and a crash while editing does the same silently.
+  - Review pass on `w1/triage` fixed: a select-all action skips rows a pending action or
+    snooze already removed; a second key press while the refs load no longer runs the action
+    twice; pasted file names with control characters are refused.
+  - Mute: `w1/reading` and `w1/triage` each built ACT-6 list mute; the merge keeps one
+    (`features/thread/mute.ts`: M toggles, `thread.unmute`, optimistic marker, Z unmutes with
+    the archive, rollback). Triage's select-all applies to it (M after ⌘A mutes every row of
+    the view), and its all-or-nothing multi-account mute was ported into `setMuted`.
+  - A whole-view action costs, in the webview (node, M-series): 31k rows about 40 ms to build
+    and apply, 91k about 100 ms (over the 50 ms budget, once, for an uncommon action). After
+    it, the list pages through the not-yet-archived rows until the engine catches up; this was
+    not watched in the real app.
+  - After a select-all action, a cancelled move / snooze picker does not give the selection
+    back (⌘A again).

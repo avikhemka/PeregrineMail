@@ -95,14 +95,40 @@ describe("ACT-6 mute", () => {
     expect(takeMuteOf(a1)).toBeNull();
   });
 
-  it("a mute that failed half-way across accounts reloads the stored list", async () => {
+  it("one thread_mute per account for a 3-row selection; the cursor row alone is one call", async () => {
+    const spy = vi.spyOn(readingApi, "threadMute");
+    await setMuted([row("a1", "g"), row("m1", "m"), row("a2", "g")], true);
+    expect(spy.mock.calls).toEqual([
+      ["g", ["a1", "a2"], true],
+      ["m", ["m1"], true],
+    ]);
+    spy.mockClear();
+    await setMuted([row("a3", "g")], true);
+    expect(spy.mock.calls).toEqual([["g", ["a3"], true]]);
+    // Unmute (Z) covers every account too.
+    spy.mockClear();
+    await setMuted([row("a1", "g"), row("m1", "m")], false);
+    expect(spy.mock.calls).toEqual([
+      ["g", ["a1"], false],
+      ["m", ["m1"], false],
+    ]);
+  });
+
+  it("a mute that failed half-way across accounts reverts the accounts done (nothing changed)", async () => {
+    await setMuted([row("t0", "g")], true); // already muted: a revert must leave it muted
     const real = readingApi.threadMute.bind(readingApi);
-    vi.spyOn(readingApi, "threadMute").mockImplementation((aid, ids, on) => (aid === "m" ? Promise.reject({ code: "db", message: "locked" }) : real(aid, ids, on)));
-    await expect(setMuted([row("t1", "g"), row("t3", "m")], true)).rejects.toMatchObject({ message: "locked" });
+    const spy = vi.spyOn(readingApi, "threadMute").mockImplementation((aid, ids, on) => (aid === "m" && on ? Promise.reject({ code: "db", message: "locked" }) : real(aid, ids, on)));
+    await expect(setMuted([row("t0", "g"), row("t1", "g"), row("t3", "m")], true)).rejects.toMatchObject({ message: "locked" });
+    expect(spy.mock.calls).toEqual([
+      ["g", ["t0", "t1"], true],
+      ["m", ["t3"], true],
+      ["g", ["t1"], false],
+    ]);
     await muteStore.load();
-    // Account g went through before m failed: the marker follows what is stored.
-    expect(muteStore.isMuted("g", "t1")).toBe(true);
+    expect(muteStore.isMuted("g", "t0")).toBe(true);
+    expect(muteStore.isMuted("g", "t1")).toBe(false);
     expect(muteStore.isMuted("m", "t3")).toBe(false);
+    expect((await readingApi.mutedList()).map((m) => `${m.accountId}/${m.threadId}`)).toEqual(["g/t0"]);
   });
 
   it("a failed mute puts the marker back", async () => {

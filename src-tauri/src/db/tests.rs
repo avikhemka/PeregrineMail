@@ -425,6 +425,20 @@ fn timing_100k() {
         }
     }
 
+    // ACT-4 select all (report only; not a gated budget): every row of a view as light refs.
+    for name in ["inbox", "all"] {
+        let mut t = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..5 {
+            let s = Instant::now();
+            let p = db.thread_refs(&role(name)).unwrap();
+            t.push(s.elapsed().as_secs_f64() * 1e3);
+            bytes = serde_json::to_vec(&p).unwrap().len();
+        }
+        let n = db.thread_refs(&role(name)).unwrap().rows.len();
+        report(&format!("thread_refs {name} [{n} rows, {} KB JSON]", bytes / 1024), t);
+    }
+
     let ids: Vec<String> = db
         .with_conn(|c| {
             let mut s = c.prepare("SELECT id FROM Thread WHERE rowid % 997 = 0 LIMIT 100")?;
@@ -442,4 +456,27 @@ fn timing_100k() {
         msgs += d.messages.len();
     }
     report(&format!("thread_get ({} threads, {msgs} msgs, sanitised)", ids.len()), t);
+}
+
+/// ACT-4: thread_refs lists every row of a view in list order, light (no subject / senders),
+/// with the flags and category ids an action and its undo need.
+#[test]
+fn thread_refs_cover_the_whole_view() {
+    let (_d, path) = small_db();
+    let db = Db::new(path.clone());
+    for r in ["all", "inbox", "starred", "trash"] {
+        let full = db.threads_page(&role(r), 0, 1000, &me()).unwrap();
+        let refs = db.thread_refs(&role(r)).unwrap();
+        assert_eq!(refs.total, full.total, "{r}");
+        assert_eq!(
+            refs.rows.iter().map(|x| x.id.clone()).collect::<Vec<_>>(),
+            full.rows.iter().map(|x| x.id.clone()).collect::<Vec<_>>(),
+            "{r}: same order"
+        );
+        for (a, b) in refs.rows.iter().zip(&full.rows) {
+            assert_eq!((&a.account_id, a.unread, a.starred, &a.category_ids), (&b.account_id, b.unread, b.starred, &b.category_ids));
+            assert!(a.subject.is_empty() && a.participants.is_empty() && a.snippet.is_empty(), "light rows");
+        }
+    }
+    assert!(db.thread_refs(&View::Mailbox { id: "nope".into() }).unwrap().rows.is_empty());
 }

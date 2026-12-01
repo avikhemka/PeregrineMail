@@ -75,6 +75,44 @@ pub fn stage(files_root: &Path, src: &Path, inline: bool) -> Result<StoredFile> 
     })
 }
 
+/// CMP-6 paste / file-picker bytes: write `bytes` as `files/<new id>/<safe name>`. `filename`
+/// is a bare name (a pasted file's `File.name`): one with a path separator, NUL or nothing in
+/// it is refused rather than guessed at.
+pub fn stage_bytes(files_root: &Path, filename: &str, bytes: &[u8], inline: bool) -> Result<StoredFile> {
+    let name = filename.trim();
+    // Control characters (CR / LF among them) never belong in a name that ends up in a MIME
+    // header; a name longer than a file system takes is refused, not cut.
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.len() > 255
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(ComposeError::Invalid(format!("not a file name: {filename:?}")));
+    }
+    if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
+        return Err(ComposeError::Invalid(format!("{name} is larger than 25 MB")));
+    }
+    let local = safe_filename(name);
+    let id = new_id();
+    let dest = file_path(files_root, &id, &local);
+    std::fs::create_dir_all(dest.parent().expect("file path has a parent"))?;
+    std::fs::write(&dest, bytes)?;
+    Ok(StoredFile {
+        content_type: guess_content_type(name).into(),
+        filename: name.to_string(),
+        size: bytes.len() as u64,
+        content_id: inline.then(|| format!("{}@peregrine", new_id())),
+        local_filename: Some(local),
+        part_id: None,
+        message_id: None,
+        path: Some(dest.to_string_lossy().into_owned()),
+        owned: true,
+        id,
+    })
+}
+
 /// Forward: give the draft its own copy of each original attachment. An original that is not
 /// on disk yet (body not fetched) is carried as-is: it sends only once the engine has it.
 pub fn copy_for_forward(files_root: &Path, files: &[SourceFile]) -> Vec<StoredFile> {

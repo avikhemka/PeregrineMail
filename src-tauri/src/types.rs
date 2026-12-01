@@ -471,6 +471,13 @@ pub struct DraftState {
     /// Set while the draft is in the outbox (held, scheduled or sending).
     pub outbox_id: Option<String>,
     pub updated_at: i64,
+    /// SND-3: only on the answer to `send_undo` of a scheduled send (or a late hold): the
+    /// time it was scheduled for, so the reopened composer can re-queue it for that time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_for: Option<i64>,
+    /// SND-3: the follow-up reminder (days) the cancelled send carried, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow_up_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

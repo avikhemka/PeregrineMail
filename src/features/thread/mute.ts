@@ -70,20 +70,35 @@ function byAccount(rows: Target[]): Map<string, string[]> {
   return m;
 }
 
-/** Mute (or unmute) conversations. Optimistic: the marker changes now and is put back when
- *  the bridge call fails (the error is rethrown). */
+/** Mute (or unmute) conversations, one `thread_mute` per account (a select-all can span both).
+ *  Optimistic: the marker changes now. All or nothing: when an account's call fails, the
+ *  accounts already done are reverted, the marker is put back and the error is rethrown. */
 export async function setMuted(rows: Target[], on: boolean): Promise<void> {
   if (!rows.length) return;
   const before = rows.filter((r) => muteStore.isMuted(r.accountId, r.id) !== on);
   apply(rows, on);
+  const done: [string, string[]][] = [];
   try {
     let list: MutedThread[] | null = null;
-    for (const [aid, ids] of byAccount(rows)) list = await readingApi.threadMute(aid, ids, on);
+    for (const [aid, ids] of byAccount(rows)) {
+      list = await readingApi.threadMute(aid, ids, on);
+      done.push([aid, ids]);
+    }
     if (list) setList(list);
   } catch (e) {
     apply(before, !on);
-    // With several accounts an earlier call may have gone through: take the stored list.
-    if (byAccount(rows).size > 1) void muteStore.load(true);
+    if (done.length) {
+      // Put the accounts that went through back (only the rows this call changed), then take
+      // the stored list in case a revert failed too.
+      const changed = new Set(before.map((r) => key(r.accountId, r.id)));
+      await Promise.allSettled(
+        done.map(([aid, ids]) => {
+          const back = ids.filter((id) => changed.has(key(aid, id)));
+          return back.length ? readingApi.threadMute(aid, back, !on) : Promise.resolve(null);
+        }),
+      );
+      void muteStore.load(true);
+    }
     throw e;
   }
 }

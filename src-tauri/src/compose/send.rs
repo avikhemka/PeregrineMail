@@ -196,6 +196,21 @@ impl Compose {
         }
         let rec = self.record_for_outbox(&item)?;
         let was_attempted = matches!(item.state, OutboxState::Failed | OutboxState::Unknown);
+        // SND-3: editing a scheduled send keeps its time. Only a real schedule counts: a
+        // `Scheduled` row with a time, or a late hold (SND-5: `send_at` cleared, the original
+        // time kept in LATE_HELD). An undo-window hold, a queued or a failed send has none.
+        let scheduled_for = match (item.state, item.send_at) {
+            (OutboxState::Scheduled, Some(at)) => Some(at),
+            (OutboxState::Scheduled, None) => self
+                .appdb
+                .setting_get::<LateHeld>(LATE_HELD_KEY)?
+                .and_then(|l| l.get(&item.id).copied()),
+            _ => None,
+        };
+        let follow_up_days = self
+            .appdb
+            .setting_get::<PendingFollowUps>(PENDING_FOLLOW_UPS_KEY)?
+            .and_then(|p| p.get(&item.header_message_id).map(|f| f.days));
         let item = self.appdb.outbox_cancel(outbox_id)?;
         self.forget_follow_up(&item.header_message_id)?;
         self.forget_late(&item.id)?;
@@ -222,7 +237,10 @@ impl Compose {
         rec.updated_at = now_unix();
         self.store(&rec)?;
         self.schedule_save(&rec.draft_id);
-        Ok(rec.state())
+        let mut st = rec.state();
+        st.scheduled_for = scheduled_for;
+        st.follow_up_days = follow_up_days;
+        Ok(st)
     }
 
     /// Rebuild a draft from the outbox copy (the cache row was lost).

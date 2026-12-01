@@ -13,6 +13,7 @@ import { allMuted, forgetMute, lastMute, muteStore, muteUndoPlan, rememberMute, 
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
 import { MovePicker } from "../features/triage/MovePicker";
+import { allTargets, startSelectAll, type AllSelection } from "../features/triage/selectAll";
 import type { RowAction } from "../features/threads/ThreadRow";
 import { Composer, type ComposeInit, type SendRequest } from "../features/composer/Composer";
 import { loadIdentities, useIdentitiesFollowAccounts } from "../features/composer/FromSwitcher";
@@ -46,6 +47,9 @@ import { AiAsk } from "../features/ai/AiAsk";
 import { openAiSettings, useAiStatus } from "../features/ai/store";
 import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
+
+/** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here". */
+type ActOpts = { text?: string; quiet?: boolean };
 
 interface Selection {
   index: number;
@@ -172,6 +176,10 @@ export function Shell() {
   const rows = useMemo(() => new ProjectedRows(cache, triage.overlay, view), [cache, version, ov, vkey, snoozeStore.version, search.active]); // eslint-disable-line react-hooks/exhaustive-deps
   const [sel, setSel] = useState<Selection>({ index: 0, id: null });
   const [checked, setChecked] = useState<Map<string, ThreadRow>>(() => new Map());
+  // ACT-4: ⌘A in a view larger than the loaded rows selects every row (refs load aside).
+  const [allSel, setAllSel] = useState<AllSelection | null>(null);
+  const allRef = useRef(allSel);
+  allRef.current = allSel;
   const [openId, setOpenId] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
   // AI-7 ask your inbox (⇧A).
@@ -224,6 +232,18 @@ export function Shell() {
       return row.id === prev.id && index === prev.index ? prev : { index, id: row.id };
     });
   }, [rows]);
+
+  // ACT-4: "all" belongs to the view (and query) it was made in and lives as long as a
+  // selection does; rows scrolled into view while everything is selected show checked.
+  const selKey = `${vkey}|${search.active ? `search:${search.session?.text ?? ""}` : ""}`;
+  useEffect(() => {
+    if (allSel && (!checked.size || allSel.key !== selKey)) setAllSel(null);
+  }, [checked, allSel, selKey]);
+  useEffect(() => {
+    if (!allSel || openId) return;
+    const missing = rows.loadedRows().filter((r) => !checked.has(r.id) && !allSel.excluded.has(r.id));
+    if (missing.length) setChecked((prev) => new Map([...prev, ...missing.map((r) => [r.id, r] as const)]));
+  }, [rows, allSel, checked, openId]);
 
   const move = (delta: number) => {
     const total = rows.total;
@@ -280,14 +300,53 @@ export function Shell() {
     return r ? [r] : [];
   };
 
-  /** Apply an action on screen now, queue it, and move the cursor past removed rows (NAV-2).
-   *  Returns the action, or null when there was nothing to do or it can't be done here
-   *  (`quiet`: without the "Can’t do that here" toast). */
-  const actOn = (
-    make: (targets: ThreadRow[], origin: View) => Action,
-    targets = targetRows(),
-    opts: { text?: string; quiet?: boolean } = {},
-  ): Action | null => {
+  /**
+   * Run `use` on the rows an action applies to. With everything selected (ACT-4) that is every
+   * row of the view, once its refs are in (they started loading on ⌘A); otherwise targetRows().
+   */
+  const withTargets = (use: (targets: ThreadRow[]) => void): boolean => {
+    const all = allRef.current;
+    if (!all || openId || !checked.size || all.key !== selKey) {
+      use(targetRows());
+      return true;
+    }
+    // Pressed before the refs are in (a very large view): say so rather than look dead.
+    if (!all.settled) showToast({ key: "undo", text: `Working on ${plural(Math.max(0, all.total - all.excluded.size), "conversation")}…`, ttl: 4000 });
+    all.refs.then(
+      (refs) => {
+        // Dropped meanwhile (Esc, another view), or already used by an earlier key press whose
+        // callback ran just before this one (E E while the refs load): do nothing.
+        if (allRef.current !== all) return;
+        allRef.current = null;
+        const loaded = new Map(live.current.rows.loadedRows().map((r) => [r.id, r]));
+        // The refs are DB rows: drop what a pending action or a snooze already took out of the
+        // view, exactly as the list does (ProjectedRows).
+        const hideSnoozed = snoozeStore.hiddenCount() > 0 && !(view.kind === "role" && view.role === "snoozed");
+        const visible = (rs: readonly ThreadRow[]) => {
+          const shown = triage.overlay.project(rs, view, all.asOf, { offset: 0, atEnd: true });
+          return hideSnoozed ? shown.filter((r) => !snoozeStore.isHidden(r.id)) : shown;
+        };
+        use(allTargets(all, refs, (id) => loaded.get(id), visible));
+        // The selection is used up (the action, picker or snooze holds its rows now).
+        setAllSel(null);
+        setChecked(new Map());
+      },
+      (e) => showToast({ tone: "danger", text: "Couldn’t load the whole selection", detail: errMsg(e) }),
+    );
+    return true;
+  };
+  const actRef = useRef<(make: (targets: ThreadRow[], origin: View) => Action, targets: ThreadRow[], opts?: ActOpts) => Action | null>(() => null);
+  /** act() on the current targets (every row of the view when all are selected). */
+  const actOn = (make: (targets: ThreadRow[], origin: View) => Action) => withTargets((t) => void actRef.current(make, t));
+
+  /** Apply an action on screen now, queue it, and move the cursor past removed rows (NAV-2). */
+  const act = (make: (targets: ThreadRow[], origin: View) => Action, targets = targetRows()) => {
+    doAct(make, targets);
+    return true;
+  };
+  /** act(), answering the action that ran (null: no targets, or it does not apply here;
+   *  `quiet`: without the "Can’t do that here" toast). `text` replaces the undo toast's label. */
+  const doAct = (make: (targets: ThreadRow[], origin: View) => Action, targets: ThreadRow[], opts: ActOpts = {}): Action | null => {
     if (!targets.length) return null;
     const before = rows.loadedRows().map((r) => r.id);
     let action: Action;
@@ -301,7 +360,9 @@ export function Shell() {
     lastTriageAt.current = Date.now();
     clearReturnedBadge(targets.map((t) => t.id));
     const after = new ProjectedRows(cache, triage.overlay, view);
-    const removed = new Set(targets.map((t) => t.id).filter((id) => after.indexOf(id) < 0));
+    // One pass over the loaded rows (a select-all target list can be the whole view).
+    const stillShown = new Set(after.loadedRows().map((r) => r.id));
+    const removed = new Set(targets.map((t) => t.id).filter((id) => !stillShown.has(id)));
     if (removed.size) {
       const cursor = openId ?? rows.get(sel.index)?.id ?? null;
       const next = selectionAfterRemoval(before, removed, { cursor, selected: new Set(checked.keys()) });
@@ -325,10 +386,8 @@ export function Shell() {
     });
     return action;
   };
-  const act = (make: (targets: ThreadRow[], origin: View) => Action, targets = targetRows()) => {
-    actOn(make, targets);
-    return true;
-  };
+
+  actRef.current = doAct;
 
   const undo = () => {
     const snoozedAt = lastSnoozeAt();
@@ -377,18 +436,28 @@ export function Shell() {
   onRowAction.current = (index, k) => {
     const row = rows.get(index);
     if (!row) return;
-    const targets = checked.has(row.id) ? targetRows() : [row];
-    if (!checked.has(row.id)) setSel({ index, id: row.id });
-    if (k === "archive") act((t, o) => a().archive(t, o), targets);
-    else if (k === "trash") act((t, o) => a().trash(t, o), targets);
-    else if (k === "star") act((t, o) => a().toggleStar(t, o), targets);
-    else act((t, o) => a().toggleUnread(t, o), targets);
+    const make = (t: ThreadRow[], o: View): Action =>
+      k === "archive" ? a().archive(t, o) : k === "trash" ? a().trash(t, o) : k === "star" ? a().toggleStar(t, o) : a().toggleUnread(t, o);
+    if (checked.has(row.id)) {
+      actOn(make);
+      return;
+    }
+    setSel({ index, id: row.id });
+    act(make, [row]);
   };
   const rowAction = useCallback((i: number, k: RowAction) => onRowAction.current(i, k), []);
 
   const toggleCheck = (index: number) => {
     const row = rows.get(index);
     if (!row) return;
+    const all = allRef.current;
+    if (all) {
+      // Everything is selected: X leaves this row out (or puts it back).
+      const excluded = new Set(all.excluded);
+      if (checked.has(row.id)) excluded.add(row.id);
+      else excluded.delete(row.id);
+      setAllSel({ ...all, excluded });
+    }
     setChecked((prev) => {
       const m = new Map(prev);
       if (m.has(row.id)) m.delete(row.id);
@@ -414,15 +483,21 @@ export function Shell() {
     return true;
   };
 
+  /** ACT-4 ⌘A: every conversation in the view. The loaded rows show checked at once; when the
+   *  view has more, their light refs load aside (never into the list's cache, §7.3.3). */
   const selectAll = () => {
     const total = rows.total ?? 0;
-    const take = () => setChecked(new Map(new ProjectedRows(cache, triage.overlay, view).loadedRows().map((r) => [r.id, r])));
-    take();
-    if (total > rows.loadedRows().length && total <= cache.pageSize * cache.maxPages) {
-      void cache.ensure(0, total).then(take);
-    } else if (total > cache.pageSize * cache.maxPages) {
-      showToast({ text: `Selected the ${rows.loadedRows().length} loaded conversations`, detail: "Selecting every conversation in a view this large arrives with bulk actions.", ttl: 3500 });
+    const loaded = rows.loadedRows();
+    setChecked(new Map(loaded.map((r) => [r.id, r])));
+    if (total <= loaded.length) {
+      setAllSel(null);
+      return true;
     }
+    const v = view;
+    const load = search.active
+      ? () => cache.fetchRows(0, Infinity) // a search has no id-only query: page its results
+      : () => api.threadRefs(v).then((p) => p.rows);
+    setAllSel(startSelectAll(selKey, total, load, triage.overlay.version));
     return true;
   };
 
@@ -498,8 +573,10 @@ export function Shell() {
       },
     });
   };
-  const onComposerClose = (how: "kept" | "discarded" | "empty") => {
+  const onComposerClose = (how: "kept" | "unscheduled" | "discarded" | "empty") => {
     setComposer(null);
+    // SND-3: Edit took the message out of Scheduled; closing without sending leaves it unsent.
+    if (how === "unscheduled") showToast({ tone: "danger", text: "No longer scheduled — it won’t be sent", detail: "It’s in Drafts. Open it there to send or schedule it again.", ttl: 8000 });
     if (how === "kept") showToast({ text: "Draft saved", detail: "It’s in Drafts and syncs to the server.", ttl: 2200 });
     if (how === "discarded") showToast({ text: "Draft discarded", ttl: 2200 });
   };
@@ -617,10 +694,8 @@ export function Shell() {
 
   // ── M4: snooze (SNZ-1), Snoozed / Scheduled views, splits (SPL-1/4) ──
   useCommand("snooze.open", () => {
-    const t = targetRows();
-    if (!t.length) return false;
-    setSnoozePick(t);
-    return true;
+    if (!allRef.current && !targetRows().length) return false;
+    return withTargets((t) => t.length && setSnoozePick(t));
   }, listKeys);
   useCommand("go.snoozed", go("snoozed"));
   useCommand("go.scheduled", () => {
@@ -659,6 +734,7 @@ export function Shell() {
     const cursor = openId ?? rows.get(sel.index)?.id ?? null;
     const next = selectionAfterRemoval(before, removed, { cursor, selected: new Set(checked.keys()) });
     lastTriageAt.current = 0;
+    setAllSel(null);
     void snoozeThreads(targets, at, label);
     const after = new ProjectedRows(cache, triage.overlay, view);
     const idx = next.cursor ? after.indexOf(next.cursor) : -1;
@@ -668,35 +744,34 @@ export function Shell() {
   };
 
   // Triage (ACT-1, ACT-3, ACT-4)
-  useCommand("triage.archive", () => act((t, o) => a().archive(t, o)), listKeys);
-  useCommand("triage.trash", () => act((t, o) => a().trash(t, o)), listKeys);
-  useCommand("triage.unread", () => act((t, o) => a().toggleUnread(t, o)), listKeys);
-  useCommand("triage.star", () => act((t, o) => a().toggleStar(t, o)), listKeys);
-  useCommand("triage.spam", () => act((t, o) => a().spam(t, o)), listKeys);
-  useCommand("triage.move", () => {
-    const t = targetRows();
-    if (t.length) setPicker(t);
-    return true;
-  }, listKeys);
+  useCommand("triage.archive", () => actOn((t, o) => a().archive(t, o)), listKeys);
+  useCommand("triage.trash", () => actOn((t, o) => a().trash(t, o)), listKeys);
+  useCommand("triage.unread", () => actOn((t, o) => a().toggleUnread(t, o)), listKeys);
+  useCommand("triage.star", () => actOn((t, o) => a().toggleStar(t, o)), listKeys);
+  useCommand("triage.spam", () => actOn((t, o) => a().spam(t, o)), listKeys);
+  useCommand("triage.move", () => withTargets((t) => t.length && setPicker(t)), listKeys);
   useCommand("triage.undo", undo, listKeys);
-  // ACT-6: M mutes the focused row, the selection or the open conversation and archives it;
-  // on conversations that are all muted already it unmutes them.
+  // ACT-6 mute is one implementation (features/thread/mute.ts): optimistic marker, Z undo with
+  // the archive, rollback on failure. These handlers only pick the rows.
   const unmute = (t: ThreadRow[]) => {
     void setMuted(t, false).then(
       () => showToast({ text: t.length === 1 ? "Unmuted · replies come to the inbox again" : `Unmuted ${t.length} conversations`, ttl: 2500 }),
       (e) => showToast({ tone: "danger", text: "Couldn’t unmute", detail: errMsg(e) }),
     );
   };
-  useCommand("thread.mute", () => {
-    const t = targetRows();
-    if (!t.length) return true;
+  // ACT-6 (with ACT-4): M on the open conversation, the cursor row, the selection or, after ⌘A,
+  // every row of the view, and archives them. Already all muted: unmute them.
+  const mute = (t: ThreadRow[]) => {
+    if (!t.length) return;
     if (allMuted(t)) {
       unmute(t);
-      return true;
+      return;
     }
     const text = t.length === 1 ? "Muted · later replies skip the inbox" : `Muted ${t.length} · later replies skip the inbox`;
-    // Quiet: an account without an archive folder still gets the mute (no "Can’t do that here").
-    const archive = actOn((x, o) => a().archive(x, o), t, { text, quiet: true });
+    // Quiet: a view or account where archive does not apply still gets the mute, on its own
+    // (no "Can’t do that here"); Z then unmutes only. actRef: the latest doAct, as the
+    // select-all path runs after the refs load.
+    const archive = actRef.current((x, o) => a().archive(x, o), t, { text, quiet: true });
     const archived = archive ? lastTriageAt.current : 0;
     rememberMute(t, archived, archive);
     if (!archive) {
@@ -714,17 +789,16 @@ export function Shell() {
       if (putBack) triage.undo();
       showToast({ key: newest ? "undo" : undefined, tone: "danger", text: putBack ? "Couldn’t mute — put back" : "Couldn’t mute", detail: errMsg(e) });
     });
-    return true;
-  }, listKeys);
-  useCommand("thread.unmute", () => {
-    const t = targetRows().filter((r) => muteStore.isMuted(r.accountId, r.id));
+  };
+  useCommand("thread.mute", () => withTargets(mute), listKeys);
+  useCommand("thread.unmute", () => withTargets((all) => {
+    const t = all.filter((r) => muteStore.isMuted(r.accountId, r.id));
     if (!t.length) {
       showToast({ text: "Not muted", ttl: 1500 });
-      return true;
+      return;
     }
     unmute(t);
-    return true;
-  }, listKeys);
+  }), listKeys);
   useCommand("select.toggle", () => {
     toggleCheck(sel.index);
     return true;
@@ -758,6 +832,7 @@ export function Shell() {
     return () => clearTimeout(t);
   }, [sel.id, openId]);
 
+  const selectedCount = allSel ? Math.max(0, allSel.total - allSel.excluded.size) : checked.size;
   const prevId = rows.get(sel.index - 1)?.id;
   const nextId = rows.get(sel.index + 1)?.id;
   const neighbours = useMemo(() => [nextId, prevId], [nextId, prevId]);
@@ -789,7 +864,7 @@ export function Shell() {
           )}
           {!openId && search.active && checked.size > 0 && (
             <span className="main-sub main-selected" title="Actions apply to the selection. Esc clears it.">
-              {plural(checked.size, "conversation")} selected
+              {plural(selectedCount, "conversation")} selected
               <kbd>Esc</kbd>
             </span>
           )}
@@ -804,7 +879,7 @@ export function Shell() {
               )}
               {checked.size > 0 ? (
                 <span className="main-sub main-selected" title="Actions apply to the selection. Esc clears it.">
-                  {plural(checked.size, "conversation")} selected
+                  {plural(selectedCount, "conversation")} selected
                   <kbd>Esc</kbd>
                 </span>
               ) : (

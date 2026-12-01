@@ -60,6 +60,60 @@ pub async fn draft_attach(
     blocking(&c, move |c| c.draft_attach(&draft_id, paths, inline.unwrap_or(false))).await
 }
 
+/// CMP-6: attach a pasted file. Raw IPC body = the file's bytes (no JSON number array);
+/// headers `x-draft-id` and `x-filename` (percent-encoded UTF-8) name the draft and the file.
+#[tauri::command]
+pub async fn draft_attach_bytes(c: State<'_, Arc<Compose>>, request: tauri::ipc::Request<'_>) -> CmdResult<DraftState> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err(CmdError::new("invalid", "expected the file's bytes as the request body"));
+    };
+    let header = |k: &str| -> CmdResult<String> {
+        let v = request
+            .headers()
+            .get(k)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| CmdError::new("invalid", format!("missing header {k}")))?;
+        percent_decode(v).ok_or_else(|| CmdError::new("invalid", format!("bad header {k}")))
+    };
+    let draft_id = header("x-draft-id")?;
+    let filename = header("x-filename")?;
+    let bytes = bytes.clone();
+    blocking(&c, move |c| c.draft_attach_bytes(&draft_id, &filename, &bytes)).await
+}
+
+/// CMP-6 paperclip: the system Open dialog (several files). Empty when cancelled.
+#[tauri::command]
+pub async fn attach_pick_files(app: tauri::AppHandle) -> CmdResult<Vec<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_files())
+        .await
+        .map_err(|e| CmdError::new("internal", e.to_string()))?;
+    Ok(picked
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect())
+}
+
+/// `encodeURIComponent` inverse; None on a malformed escape or invalid UTF-8.
+pub(crate) fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 #[tauri::command]
 pub async fn draft_detach(
     c: State<'_, Arc<Compose>>,
