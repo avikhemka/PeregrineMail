@@ -164,6 +164,9 @@ export interface ThreadRow {
   starred: boolean;
   hasAttachments: boolean;
   lastMessageAt: number;
+  /** Folder and label ids the thread is in (ThreadCategory), when the backend sent them.
+   *  Undo uses them to restore the thread's exact prior labels (ACT-3). */
+  categoryIds?: string[];
 }
 
 export interface ThreadPage {
@@ -194,6 +197,28 @@ export interface MessageView {
   bodyHtml: string | null;
   hasRemoteContent: boolean;
   files: FileRef[];
+  // Reading (READ-3/6; src-tauri types.rs MessageReading, flattened). Optional: older mocks omit them.
+  /** Remote images kept as img[data-pg-remote] for the Rust image proxy. */
+  remoteLoaded?: boolean;
+  /** Why images load: "message" (load once) | "sender" | "global". */
+  remoteReason?: string | null;
+  /** Tracking pixels dropped while loading images. */
+  trackersBlocked?: number;
+  unsubscribe?: Unsubscribe | null;
+}
+
+/** READ-6. method: "one-click" (RFC 8058 POST from Rust) | "mailto" | "url". */
+export interface Unsubscribe {
+  method: "one-click" | "mailto" | "url";
+  /** URL, or the address for mailto. */
+  target: string;
+  subject?: string | null;
+  body?: string | null;
+}
+
+/** thread_get options. loadRemote: message ids to render with images ("Load images", this call only). */
+export interface ThreadGetOptions {
+  loadRemote?: string[];
 }
 
 export interface ThreadDetail {
@@ -284,6 +309,8 @@ export interface AiPreview {
   estimatedPromptTokens: number;
   truncated: boolean;
   omittedMessages: number;
+  /** Thread messages included (0 = no conversation). "Context sent" is built from this (PRD §7.5). */
+  threadMessages?: number;
   voiceSamples: number;
 }
 
@@ -405,6 +432,9 @@ export interface SendOptions {
   archiveThread?: boolean;
   /** SNZ-5: remind if no reply in N days (1..365); starts once the message is confirmed in Sent. */
   followUpDays?: number;
+  /** The composer's final edits, applied atomically before the send is recorded (a failed
+   *  last autosave can never send stale content or the wrong From). */
+  patch?: DraftPatch;
 }
 
 export interface SendResult {
@@ -494,7 +524,8 @@ export const api = {
   mailboxesList: () => call<Mailbox[]>("mailboxes_list"),
   threadsPage: (view: View, offset: number, limit: number) =>
     call<ThreadPage>("threads_page", { view, offset, limit }),
-  threadGet: (threadId: string) => call<ThreadDetail>("thread_get", { threadId }),
+  threadGet: (threadId: string, options?: ThreadGetOptions) =>
+    call<ThreadDetail>("thread_get", options ? { threadId, options } : { threadId }),
   bodiesRequest: (messageIds: string[]) => call<void>("bodies_request", { messageIds }),
   engineWake: () => call<void>("engine_wake"),
   // Validates each task (engine-protocol §3.3-3.5 allowlist) and queues it on its account's
@@ -535,8 +566,12 @@ export const api = {
   /** Held / scheduled / queued (and failed / unknown): cancels and returns the draft. */
   sendUndo: (outboxId: string) => call<DraftState>("send_undo", { outboxId }),
   outboxList: () => call<OutboxItem[]>("outbox_list"),
-  /** failed / unknown → queued (show a duplicate warning first for unknown). */
-  outboxRetry: (outboxId: string) => call<OutboxItem>("outbox_retry", { outboxId }),
+  /** failed / unknown → queued. `unknown` and partially-failed sends are refused (code
+   *  "conflict") unless the user confirmed the duplicate warning (`confirmDuplicate`). */
+  outboxRetry: (outboxId: string, confirmDuplicate = false) =>
+    call<OutboxItem>("outbox_retry", { outboxId, confirmDuplicate }),
+  /** CMP-7: open an engine draft message (Drafts view, a draft in a thread) for editing. */
+  draftResume: (messageId: string) => call<DraftState>("draft_resume", { messageId }),
   contactsSearch: (query: string, limit = 8) =>
     call<Participant[]>("contacts_search", { query, limit }),
 

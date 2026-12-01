@@ -8,7 +8,10 @@
 //   - the newest response is installed with `cache.replace(fetcher, firstPage)`: one atomic
 //     swap, so the list never shows an empty frame between keystrokes; later pages and the
 //     live refresh on `mail:changed` go through the same query's fetcher;
-//   - an empty query (or closing search) puts the base view's fetcher back.
+//   - an empty query (or closing search) puts the base view's fetcher back;
+//   - while a new query is in flight, the list's old fetcher (refresh on mail:changed, paging)
+//     waits for it instead of sending the old text, which would make the backend supersede the
+//     new query; a `superseded` answer for the newest query is retried, never left loading.
 
 import type { ThreadPage, ThreadRow } from "../../lib/api";
 import type { PageFetcher, PageResult } from "../../lib/pageCache";
@@ -57,6 +60,8 @@ export class SearchSession {
   /** performance.now() of the last keystroke. */
   typedAt = 0;
   private seq = 0;
+  /** The newest query being fetched (old fetchers wait for it). */
+  private inflight: { q: string; done: Promise<void> } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
@@ -98,7 +103,12 @@ export class SearchSession {
 
   private fetcher(q: string): PageFetcher<ThreadRow> {
     return async (offset, limit) => {
+      // A newer query is on its way: don't race it with the old text. Once it lands the cache
+      // has a new fetcher and drops this (older-epoch) answer anyway.
+      while (this.inflight && this.inflight.q !== q) await this.inflight.done;
       const v = this.deps.asOf();
+      // Replaced meanwhile: the cache drops this answer, so don't send the old text at all.
+      if (this.applied !== q) return { total: 0, rows: [], asOf: v };
       const p = await this.deps.search(q, offset, limit);
       return { total: p.total, rows: p.rows, asOf: v };
     };
@@ -114,17 +124,40 @@ export class SearchSession {
     }
     this.status = "loading";
     this.changed();
-    const v = this.deps.asOf();
-    let page: ThreadPage;
+    let release!: () => void;
+    const flight = { q, done: new Promise<void>((r) => (release = r)) };
+    this.inflight = flight;
     try {
-      page = await this.deps.search(q, 0, SEARCH_PAGE);
-    } catch (e) {
-      if (seq !== this.seq || this.closed) return;
-      if (isSuperseded(e)) return; // a newer query is on its way
-      this.status = "error";
-      this.error = e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
-      this.changed();
-      return;
+      await this.runQuery(q, seq, t0);
+    } finally {
+      if (this.inflight === flight) this.inflight = null;
+      release();
+    }
+  }
+
+  private async runQuery(q: string, seq: number, t0: number): Promise<void> {
+    let v = this.deps.asOf();
+    let page: ThreadPage | null = null;
+    for (let attempt = 0; page === null; attempt++) {
+      try {
+        page = await this.deps.search(q, 0, SEARCH_PAGE);
+      } catch (e) {
+        if (seq !== this.seq || this.closed) return; // a newer query (or close) owns the state
+        // Superseded although this is the newest query (e.g. another caller sent other text):
+        // nobody else will answer, so ask again.
+        if (isSuperseded(e) && attempt < 3) {
+          v = this.deps.asOf();
+          continue;
+        }
+        this.status = "error";
+        this.error = isSuperseded(e)
+          ? "Search was interrupted. Type to try again."
+          : e && typeof e === "object" && "message" in e
+            ? String((e as { message: unknown }).message)
+            : String(e);
+        this.changed();
+        return;
+      }
     }
     if (seq !== this.seq || this.closed) return; // latest wins
     this.deps.cache.replace(this.fetcher(q), { total: page.total, rows: page.rows, asOf: v });

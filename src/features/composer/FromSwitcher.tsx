@@ -21,6 +21,22 @@ export function loadIdentities(): Promise<Identity[]> {
   return loading;
 }
 export const peekIdentities = () => cached;
+/** Identities were edited (settings, SET-1): drop the cache and reload. */
+export function invalidateIdentities(): Promise<Identity[]> {
+  loading = null;
+  return loadIdentities();
+}
+
+/** The set of accounts changed (one added after onboarding, one removed): the From list
+ *  must follow, or a new mailbox never shows in the ⌘⇧F switcher until a restart. */
+export function useIdentitiesFollowAccounts(accountIds: string[]) {
+  const key = [...accountIds].sort().join("\u0000");
+  const prev = useRef<string | null>(null);
+  useEffect(() => {
+    if (prev.current !== null && prev.current !== key) void invalidateIdentities().catch(() => {});
+    prev.current = key;
+  }, [key]);
+}
 
 export function useIdentities(): Identity[] | null {
   const [ids, setIds] = useState(cached);

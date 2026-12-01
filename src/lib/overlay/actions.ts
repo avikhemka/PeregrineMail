@@ -202,7 +202,8 @@ export function createActions(ctx: ActionContext): Actions {
   interface MoveSpec {
     kind: ActionKind;
     label: string;
-    plan(group: Target[], newId: () => string, origin: ResolvedView): PlannedTask;
+    /** One group = one account and scope (and, on Gmail, the same Trash/Spam source). */
+    plan(group: Target[], newId: () => string, origin: ResolvedView, first?: ThreadRow): PlannedTask | PlannedTask[];
     remove(view: ResolvedView, origin: ResolvedView): boolean;
     insert?(view: ResolvedView): boolean;
   }
@@ -224,10 +225,46 @@ export function createActions(ctx: ActionContext): Actions {
         if (spec.insert?.(view)) return row;
         return spec.remove(view, origin) ? null : row;
       },
-      toTasks: (newId) => groupTargets(targets).map((g) => spec.plan(g, newId, origin)),
+      toTasks: (newId) =>
+        groupTargets(targets, (t) => gmailBin(origin, t, snapshots.get(t.threadId))?.id ?? "").flatMap((g) =>
+          spec.plan(g, newId, origin, snapshots.get(g[0].threadId)),
+        ),
       inverse: (sent) => restoreAction(action, sent),
     };
     return action;
+  }
+
+  /**
+   * Gmail: the Trash or Spam folder holding the thread, when the action starts there (the view,
+   * or the row's categories for search results). Gmail keeps one placement per message (All
+   * Mail, Spam or Trash), so leaving the bin is a ChangeFolderTask back to All Mail; a label
+   * change alone would leave the message in Trash/Spam (engine-protocol §6).
+   */
+  function gmailBin(origin: ResolvedView, t: Target, snap?: ThreadRow): Mailbox | undefined {
+    if (ctx.provider(t.accountId) !== "google") return undefined;
+    for (const role of ["trash", "spam"]) {
+      const f = ctx.byRole(t.accountId, role, "folder");
+      if (!f) continue;
+      if (origin.role === role && (origin.unified || origin.mailboxId === f.id)) return f;
+      if (snap?.categoryIds?.includes(f.id)) return f;
+    }
+    return undefined;
+  }
+
+  /** Gmail: back to All Mail out of `bin` (Trash/Spam). */
+  function outOfBin(newId: () => string, g: Target[], bin: Mailbox): PlannedTask {
+    const all = need(ctx.byRole(g[0].accountId, "all", "folder"), "no-archive-folder", "All Mail folder");
+    return folderTask(newId, g, all, [bin.id]);
+  }
+
+  /** Gmail archive: remove the inbox label (and the label being viewed). */
+  function gmailArchive(newId: () => string, g: Target[], o: ResolvedView): PlannedTask {
+    const aid = g[0].accountId;
+    const inbox = need(ctx.byRole(aid, "inbox"), "no-inbox-label", "inbox label");
+    const remove = [labelJSON(inbox)];
+    const viewed = viewedLabel(o, aid, [inbox.id]);
+    if (viewed) remove.push(labelJSON(viewed));
+    return labelsTask(newId, g, [], remove);
   }
 
   function flagAction(
@@ -292,7 +329,16 @@ export function createActions(ctx: ActionContext): Actions {
     return action;
   }
 
-  /** Inverse of any folder/label move: swap labels, or restorePlacements for folder moves. */
+  /**
+   * Inverse of any folder/label move, built from what actually changed:
+   *   ChangeFolderTask  restorePlacements = the engine's undoPlacements (each copy goes home).
+   *                     No undoPlacements in the Task delta means nothing moved: no task.
+   *                     (Overlay.undo waits for that delta before calling this.)
+   *   ChangeLabelsTask  per thread: re-add only the removed labels the thread had, remove only
+   *                     the added labels it lacked (ThreadRow.categoryIds at action time). Without
+   *                     that snapshot, inbox is re-added only when the action started in an
+   *                     inbox view, so undo never puts mail in the Inbox it was never in.
+   */
   function restoreAction(original: Action, sent: SentRecord): Action {
     const live = sent.planned.filter((p) => !sent.failed.has(p.task.id));
     const insertIds = new Set<string>();
@@ -303,19 +349,59 @@ export function createActions(ctx: ActionContext): Actions {
       ids.add(id);
       if (role) roles.add(role);
     };
-    for (const { task } of live) {
+    const origin = ctx.resolveView(original.origin);
+    const originInbox = origin.role === "inbox";
+
+    type Plan =
+      | { kind: "labels"; aid: string; threadIds: string[]; add: LabelJSON[]; remove: LabelJSON[] }
+      | { kind: "folder"; aid: string; threadIds: string[]; target: MailTarget; folder: FolderJSON; from: string; placements: UndoPlacements };
+    const chunks: Plan[][] = [];
+    for (const { task, threadIds } of live) {
+      const plans: Plan[] = [];
+      chunks.push(plans);
       if (task.__cls === "ChangeLabelsTask") {
-        task.labelsToRemove.forEach((l) => addMb(insertIds, insertRoles, l.id, l.role));
-        task.labelsToAdd.forEach((l) => addMb(removeIds, removeRoles, l.id, l.role));
+        const groups = new Map<string, Plan & { kind: "labels" }>();
+        for (const tid of task.threadIds) {
+          const cats = original.snapshots.get(tid)?.categoryIds;
+          const had = cats ? new Set(cats) : null;
+          const add = task.labelsToRemove.filter((l) => (had ? had.has(l.id) : l.role !== "inbox" || originInbox));
+          const remove = task.labelsToAdd.filter((l) => !had || !had.has(l.id));
+          if (add.length === 0 && remove.length === 0) continue;
+          const key = `${add.map((l) => l.id).join(",")}|${remove.map((l) => l.id).join(",")}`;
+          const g = groups.get(key);
+          if (g) g.threadIds.push(tid);
+          else groups.set(key, { kind: "labels", aid: task.aid, threadIds: [tid], add, remove });
+        }
+        for (const g of groups.values()) {
+          g.add.forEach((l) => addMb(insertIds, insertRoles, l.id, l.role));
+          g.remove.forEach((l) => addMb(removeIds, removeRoles, l.id, l.role));
+          plans.push(g);
+        }
       } else if (task.__cls === "ChangeFolderTask") {
+        const placements = sent.placements.get(task.id);
+        const firstFolder = placements && Object.values(placements).find((c) => c.length > 0)?.[0]?.folderId;
+        if (!placements || !firstFolder) continue; // nothing moved
         addMb(removeIds, removeRoles, task.folder.id, task.folder.role);
-        for (const id of task.sourceFolderIds ?? []) addMb(insertIds, insertRoles, id, ctx.byId(id)?.role);
-        for (const copies of Object.values(sent.placements.get(task.id) ?? {})) {
+        for (const copies of Object.values(placements)) {
           for (const c of copies) addMb(insertIds, insertRoles, c.folderId, ctx.byId(c.folderId)?.role);
         }
+        const m = ctx.byId(firstFolder);
+        plans.push({
+          kind: "folder",
+          aid: task.aid,
+          threadIds,
+          target: task.threadIds ? { threadIds: task.threadIds } : { messageIds: task.messageIds! },
+          folder: m ? folderJSON(m) : { __cls: "Folder", id: firstFolder, aid: task.aid, path: "" },
+          from: task.folder.id,
+          placements,
+        });
       }
     }
-    const originKey = ctx.resolveView(original.origin).key;
+    // The inverse runs the original's tasks in reverse order (out of Trash then a label comes
+    // back as: label off, then back to Trash).
+    const plans = chunks.reverse().flat();
+
+    const originKey = origin.key;
     const inserts = (v: ResolvedView) =>
       v.key === originKey ||
       (v.mailboxId !== null && insertIds.has(v.mailboxId)) ||
@@ -323,7 +409,7 @@ export function createActions(ctx: ActionContext): Actions {
     const removes = (v: ResolvedView) =>
       (v.mailboxId !== null && removeIds.has(v.mailboxId)) || (v.unified && v.role !== null && removeRoles.has(v.role));
 
-    const threads = new Set(live.flatMap((p) => p.threadIds));
+    const threads = new Set(plans.flatMap((p) => p.threadIds));
     const targets = original.targets.filter((t) => threads.has(t.threadId));
     const byThread = new Map(targets.map((t) => [t.threadId, t] as const));
     const snapshots = original.snapshots;
@@ -341,63 +427,27 @@ export function createActions(ctx: ActionContext): Actions {
         return removes(view) && !inserts(view) ? null : row;
       },
       toTasks(newId) {
-        const out: PlannedTask[] = [];
-        for (const { task, threadIds } of live) {
-          if (task.__cls === "ChangeLabelsTask") {
-            out.push({
-              task: {
-                ...task,
-                ...envelope(newId, task.aid, true),
-                labelsToAdd: task.labelsToRemove,
-                labelsToRemove: task.labelsToAdd,
-              },
-              threadIds,
-            });
-            continue;
+        return plans.map((p): PlannedTask => {
+          if (p.kind === "labels") {
+            const task: ChangeLabelsTask = {
+              __cls: "ChangeLabelsTask",
+              ...envelope(newId, p.aid, true),
+              threadIds: p.threadIds,
+              labelsToAdd: p.add,
+              labelsToRemove: p.remove,
+            };
+            return { task, threadIds: p.threadIds };
           }
-          if (task.__cls !== "ChangeFolderTask") continue;
-          const target: MailTarget = task.threadIds ? { threadIds: task.threadIds } : { messageIds: task.messageIds! };
-          const placements = sent.placements.get(task.id);
-          const firstFolder = placements && Object.values(placements).find((c) => c.length > 0)?.[0]?.folderId;
-          if (placements && firstFolder) {
-            const m = ctx.byId(firstFolder);
-            const folder: FolderJSON = m ? folderJSON(m) : { __cls: "Folder", id: firstFolder, aid: task.aid, path: "" };
-            out.push({
-              task: {
-                __cls: "ChangeFolderTask",
-                ...envelope(newId, task.aid, true),
-                ...target,
-                folder,
-                sourceFolderIds: [task.folder.id],
-                restorePlacements: placements,
-              },
-              threadIds,
-            });
-            continue;
-          }
-          // undoPlacements never arrived: one task per original source folder (§3.5 fallback).
-          let sources = (task.sourceFolderIds ?? []).map((id) => ctx.byId(id)).filter((m): m is Mailbox => !!m);
-          if (sources.length === 0) {
-            const fb =
-              ctx.provider(task.aid) === "google"
-                ? ctx.byRole(task.aid, "all", "folder")
-                : ctx.byRole(task.aid, "inbox", "folder");
-            sources = fb ? [fb] : [];
-          }
-          for (const src of sources) {
-            out.push({
-              task: {
-                __cls: "ChangeFolderTask",
-                ...envelope(newId, task.aid, true),
-                ...target,
-                folder: folderJSON(src),
-                sourceFolderIds: [task.folder.id],
-              },
-              threadIds,
-            });
-          }
-        }
-        return out;
+          const task: ChangeFolderTask = {
+            __cls: "ChangeFolderTask",
+            ...envelope(newId, p.aid, true),
+            ...p.target,
+            folder: p.folder,
+            sourceFolderIds: [p.from],
+            restorePlacements: p.placements,
+          };
+          return { task, threadIds: p.threadIds };
+        });
       },
       inverse: (s) => restoreAction(action, s),
     };
@@ -420,14 +470,11 @@ export function createActions(ctx: ActionContext): Actions {
       return moveAction(sel, origin, {
         kind: "archive",
         label: `Archived ${plural(n)}`,
-        plan(g, newId, o) {
+        plan(g, newId, o, first) {
           const aid = g[0].accountId;
           if (provider(aid) === "google") {
-            const inbox = need(ctx.byRole(aid, "inbox"), "no-inbox-label", "inbox label");
-            const remove = [labelJSON(inbox)];
-            const viewed = viewedLabel(o, aid, [inbox.id]);
-            if (viewed) remove.push(labelJSON(viewed));
-            return labelsTask(newId, g, [], remove);
+            const bin = gmailBin(o, g[0], first);
+            return bin ? outOfBin(newId, g, bin) : gmailArchive(newId, g, o);
           }
           const dest = need(ctx.byRole(aid, "archive", "folder"), "no-archive-folder", "Archive folder");
           return folderTask(newId, g, dest, sourceFolders(o, aid, dest.id));
@@ -458,17 +505,27 @@ export function createActions(ctx: ActionContext): Actions {
       return moveAction(sel, origin, {
         kind: "move",
         label: `Moved ${plural(n)} to ${dest.name}`,
-        plan(g, newId, o) {
+        plan(g, newId, o, first) {
           const aid = g[0].accountId;
           if (aid !== dest.accountId) {
             throw new OverlayError("unsupported", `${dest.name} belongs to another account.`);
           }
-          if (provider(aid) === "google" && dest.kind === "label") {
-            const inbox = ctx.byRole(aid, "inbox");
-            const remove = inbox && inbox.id !== dest.id ? [labelJSON(inbox)] : [];
-            const viewed = viewedLabel(o, aid, [dest.id, ...remove.map((l) => l.id)]);
-            if (viewed) remove.push(labelJSON(viewed));
-            return labelsTask(newId, g, [labelJSON(dest)], remove);
+          if (provider(aid) === "google") {
+            const bin = gmailBin(o, g[0], first);
+            if (bin) {
+              // Out of Trash/Spam first; then the label (Inbox included) on the All Mail copy.
+              const back = outOfBin(newId, g, bin);
+              return dest.kind === "label" ? [back, labelsTask(newId, g, [labelJSON(dest)], [])] : back;
+            }
+            // Every Gmail message is already in All Mail: "move there" means archive.
+            if (dest.role === "all") return gmailArchive(newId, g, o);
+            if (dest.kind === "label") {
+              const inbox = ctx.byRole(aid, "inbox");
+              const remove = inbox && inbox.id !== dest.id ? [labelJSON(inbox)] : [];
+              const viewed = viewedLabel(o, aid, [dest.id, ...remove.map((l) => l.id)]);
+              if (viewed) remove.push(labelJSON(viewed));
+              return labelsTask(newId, g, [labelJSON(dest)], remove);
+            }
           }
           return folderTask(newId, g, dest, sourceFolders(o, aid, dest.id));
         },

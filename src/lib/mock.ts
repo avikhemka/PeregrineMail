@@ -36,6 +36,8 @@ import type {
 import { installAiMock } from "../features/ai/mockAi";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
+import { installReadingMock } from "../features/thread/mockReading";
+import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
 
 // ── knobs ──────────────────────────────────────────────────────────────
 
@@ -379,6 +381,23 @@ function recount() {
     m.unread = c.unread;
     m.total = c.total;
   }
+}
+
+/** The wire row: ThreadRow plus its ThreadCategory ids (Gmail: inbox label + All Mail folder). */
+function rowOf(t: MockThread): ThreadRow {
+  const a = accounts.find((x) => x.id === t.row.accountId);
+  const acc = t.row.accountId;
+  const cats = new Set<string>(t.labels);
+  if (a?.provider === "google") {
+    if (t.role === "trash" || t.role === "spam") cats.add(`${acc}:${t.role}`);
+    else {
+      cats.add(`${acc}:archive`);
+      if (t.role === "inbox") cats.add(`${acc}:inbox`);
+      if (t.role === "drafts") cats.add(`${acc}:drafts`);
+    }
+  } else if (!t.labels.some((l) => l.includes(":f-"))) cats.add(`${acc}:${t.role}`);
+  if (t.inSent) cats.add(`${acc}:sent`);
+  return { ...t.row, participants: [...t.row.participants], categoryIds: [...cats] };
 }
 
 function viewKey(v: View): string {
@@ -728,7 +747,7 @@ registerMockCommand("threads_page", async (args) => {
   const page: ThreadPage = {
     total: list.length,
     offset,
-    rows: list.slice(offset, offset + limit).map((t) => ({ ...t.row, participants: [...t.row.participants] })),
+    rows: list.slice(offset, offset + limit).map(rowOf),
   };
   return page;
 });
@@ -1031,6 +1050,12 @@ if (typeof window !== "undefined") {
   type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout> };
   const SEND_FAIL = params.get("sendfail") === "1";
   let failNext = false;
+  // Review fixes: __peregrineMock.unknownNextSend() ends the next send "unknown" (never seen
+  // in Sent); .partialNextSend() fails it with send-partially-failed; .failNextUpdate() makes
+  // the next draft_update fail (the final patch then travels with draft_send).
+  let unknownNext = false;
+  let partialNext = false;
+  let failUpdate = false;
   const drafts = new Map<string, Draft>();
   const outbox = new Map<string, Out>();
   let seq = 0;
@@ -1052,7 +1077,8 @@ if (typeof window !== "undefined") {
       });
       if (i === 0) out.push({ id: `id-${a.id}-alias`, accountId: a.id, email: "sam@rivera.studio", name: "Sam Rivera", isDefault: false, accountDefault: false, signatureHtml: '<p>— Sam<br><span style="color:#7d838b">rivera.studio</span></p>' });
     });
-    return out;
+    // M6: settings edits (names, signatures, aliases, default) apply on top.
+    return settingsMock.identities(out);
   };
   const defaultIdent = () => identities()[0];
   const identFor = (email: string) => identities().find((i) => i.email.toLowerCase() === email.toLowerCase());
@@ -1069,6 +1095,8 @@ if (typeof window !== "undefined") {
   };
   // CMP-4: recipient domain → identity, only when every recipient maps to the same one.
   const RULES: Record<string, string> = { "larkhill.co": "s.rivera@larkhill.co" };
+  settingsMock.seedRules(RULES);
+  settingsMock.setIdentitySource(() => identities());
   const swapSig = (d: Draft, next: Ident) => {
     const old = sig(d.from);
     if (old && d.bodyHtml.includes(old)) d.bodyHtml = d.bodyHtml.replace(old, sig(next));
@@ -1076,7 +1104,7 @@ if (typeof window !== "undefined") {
   const autoFrom = (d: Draft) => {
     if (d.fromPinned || d.kind !== "new") return;
     const rcpts = [...d.to, ...d.cc, ...d.bcc].map((p) => p.email.toLowerCase()).filter((e) => e.includes("@"));
-    const mapped = rcpts.map((e) => RULES[e.split("@")[1]] ?? null);
+    const mapped = rcpts.map((e) => settingsMock.ruleEmail(e.split("@")[1]));
     let next = defaultIdent();
     if (!rcpts.length) d.fromReason = { kind: "noRecipients" };
     else if (mapped.every((m) => m && m === mapped[0])) {
@@ -1152,6 +1180,14 @@ if (typeof window !== "undefined") {
     const d = drafts.get(String(draftId));
     if (!d) throw notFound();
     if (d.outboxId) throw { code: "conflict", message: "This draft is being sent" };
+    if (failUpdate) {
+      failUpdate = false;
+      throw { code: "app-db", message: "disk I/O error (mock)" };
+    }
+    applyPatch(d, patch);
+    return pub(d);
+  });
+  const applyPatch = (d: Draft, patch: unknown) => {
     const p = patch as { to?: Participant[]; cc?: Participant[]; bcc?: Participant[]; subject?: string; bodyHtml?: string; fromIdentityId?: string };
     if (p.to) d.to = p.to;
     if (p.cc) d.cc = p.cc;
@@ -1169,6 +1205,28 @@ if (typeof window !== "undefined") {
     } else autoFrom(d);
     warn(d);
     d.updatedAt = nowSec();
+  };
+
+  // CMP-7: resume a draft message (Drafts view / ThreadView) — the cached draft, or adopt it.
+  registerMockCommand("draft_resume", async ({ messageId }) => {
+    await latency(4, 12);
+    const mid = String(messageId);
+    const cached = [...drafts.values()].find((d) => (d as Draft & { resumeOf?: string }).resumeOf === mid);
+    if (cached) return pub(cached);
+    const t = threads.find((x) => x.role === "drafts" && threadDetail(x.row.id).messages.some((m) => m.id === mid));
+    const m = t && threadDetail(t.row.id).messages.find((x) => x.id === mid);
+    if (!t || !m) throw { code: "not-found", message: `message ${mid} not found` };
+    if (!m.draft) throw { code: "invalid", message: "that message is not a draft" };
+    const acc = accounts.find((a) => a.id === m.accountId) ?? accounts[0];
+    const f = identFor(acc.email) ?? defaultIdent();
+    const draftId = crypto.randomUUID();
+    const d: Draft & { resumeOf?: string } = {
+      draftId, accountId: f.accountId, headerMessageId: `<${mid}@mock>`, kind: "new", from: f,
+      to: m.to, cc: m.cc, bcc: [], subject: t.row.subject, bodyHtml: m.bodyHtml ?? `<p>${esc(m.snippet)}</p>`,
+      attachments: [], replyToMessageId: null, threadId: null, fromReason: { kind: "manual" }, fromWarning: null,
+      fromPinned: true, saveError: null, outboxId: null, updatedAt: nowSec(), threadEmail: null, threadReason: null, resumeOf: mid,
+    };
+    drafts.set(draftId, d);
     return pub(d);
   });
 
@@ -1213,11 +1271,13 @@ if (typeof window !== "undefined") {
     await latency(3, 10);
     const d = drafts.get(String(draftId));
     if (!d) throw notFound();
+    const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number; followUpDays?: number; patch?: unknown };
+    // The composer's final edits travel with the send (applied before anything is recorded).
+    if (opts.patch) applyPatch(d, opts.patch);
     if (!d.to.length && !d.cc.length && !d.bcc.length) throw { code: "invalid", message: "Add at least one recipient" };
     const bad = [...d.to, ...d.cc, ...d.bcc].find((p) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email));
     if (bad) throw { code: "invalid", message: `“${bad.email}” isn’t a valid address` };
-    const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number; followUpDays?: number };
-    const win = Math.min(30, Math.max(0, Number(opts.undoWindowSec ?? 10)));
+    const win = Math.min(30, Math.max(0, Number(opts.undoWindowSec ?? settingsMock.value("undoSendSeconds"))));
     const id = `out-${++seq}`;
     // M4 (SND-2): sendAt → "scheduled" until then.
     const later = opts.sendAt != null && opts.sendAt > nowSec();
@@ -1241,6 +1301,17 @@ if (typeof window !== "undefined") {
           failNext = false;
           d.outboxId = null;
           setOut(o, "failed", "SendDraftTask: The server rejected the message (550 5.7.1 sender not allowed)");
+          return;
+        }
+        if (partialNext) {
+          partialNext = false;
+          setOut(o, "failed", "send-partially-failed: 1 of 2 recipients rejected (550 mailbox unavailable)");
+          return;
+        }
+        if (unknownNext) {
+          unknownNext = false;
+          setOut(o, "confirm-pending");
+          setTimeout(() => setOut(o, "unknown"), 1500);
           return;
         }
         drafts.delete(d.draftId);
@@ -1292,7 +1363,7 @@ if (typeof window !== "undefined") {
     arm(o, d, (at - nowSec()) * 1000);
     return { ...o, timer: undefined };
   });
-  const lateSend = () => {
+  const lateSend = (emit = true) => {
     const acc = accounts[0];
     if (!acc) return null;
     const ident = defaultIdent();
@@ -1309,10 +1380,12 @@ if (typeof window !== "undefined") {
     const o = { id: `out-${++seq}`, draftId, accountId: acc.id, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: "scheduled", sendAt: null, createdAt: due - 86400, updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: null, needsConfirmation: true, lateSendAt: due } as Out;
     d.outboxId = o.id;
     outbox.set(o.id, o);
-    emitMock("outbox:late", { outboxId: o.id, accountId: acc.id, sendAt: due, lateBySec: 3 * 3600 });
+    if (emit) emitMock("outbox:late", { outboxId: o.id, accountId: acc.id, sendAt: due, lateBySec: 3 * 3600 });
     return o.id;
   };
   if (params.get("latesend") === "1") setTimeout(lateSend, 1500);
+  // Cold launch: the backend holds the late send (and emits outbox:late) before the UI listens.
+  if (params.get("latesend") === "cold") lateSend(false);
 
   registerMockCommand("send_undo", async ({ outboxId }) => {
     await latency(2, 8);
@@ -1320,12 +1393,30 @@ if (typeof window !== "undefined") {
     if (!o) throw { code: "not-found", message: "Nothing to undo" };
     if (o.state === "sending" || o.state === "confirm-pending" || o.state === "sent") throw { code: "conflict", message: "Already on its way — too late to undo" };
     clearTimeout(o.timer);
+    const attempted = o.state === "failed" || o.state === "unknown";
     setOut(o, "cancelled");
     outbox.delete(o.id);
     const d = drafts.get(o.draftId);
     if (!d) throw notFound();
     d.outboxId = null;
+    // A re-edited failed / unknown send gets a fresh Message-ID (the old copy may still land in Sent).
+    if (attempted) d.headerMessageId = `<${crypto.randomUUID()}@mock>`;
     return pub(d);
+  });
+
+  registerMockCommand("outbox_retry", async ({ outboxId, confirmDuplicate }) => {
+    await latency(2, 6);
+    const o = outbox.get(String(outboxId));
+    const d = o && drafts.get(o.draftId);
+    if (!o || !d) throw { code: "not-found", message: "That send no longer exists" };
+    if (o.state !== "failed" && o.state !== "unknown") throw { code: "conflict", message: `can't retry a ${o.state} send` };
+    const dup = o.state === "unknown" || (o.error ?? "").startsWith("send-partially-failed");
+    if (dup && !confirmDuplicate) throw { code: "conflict", message: "this message may already have been delivered: confirm sending it again" };
+    o.attempts++;
+    d.outboxId = o.id;
+    setOut(o, "queued");
+    arm(o, d, 0);
+    return { ...o, timer: undefined };
   });
 
   registerMockCommand("outbox_list", async () => {
@@ -1371,6 +1462,9 @@ if (typeof window !== "undefined") {
   const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
   if (mock) {
     mock.failNextSend = () => (failNext = true);
+    mock.unknownNextSend = () => (unknownNext = true);
+    mock.partialNextSend = () => (partialNext = true);
+    mock.failNextUpdate = () => (failUpdate = true);
     mock.lateSend = lateSend;
   }
 }
@@ -1378,8 +1472,11 @@ if (typeof window !== "undefined") {
 // ── M5: AI mock (src/features/ai/mockAi.ts; knobs ?ai=configured|key, ?aierror=<code>, ?aifail=0) ──
 installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, params });
 
+// ── M6: settings (src/features/settings/mockSettings.ts; ?settingswarn=1) ──
+installSettingsMock({ register: registerMockCommand, latency, accountEmails: () => accounts.map((a) => a.email), params });
+
 // ── M3: search (src/features/search/mockSearch.ts): search_threads honours the SRC-2 operators ──
-installSearchMock({ register: registerMockCommand, threads: () => threads, mailboxes: () => mailboxes, accounts: () => accounts, matches, latency });
+installSearchMock({ register: registerMockCommand, threads: () => threads, mailboxes: () => mailboxes, accounts: () => accounts, matches, latency, rowOf });
 
 // ── M4: snooze, follow-up, split inbox (src/features/snooze/mockWorkflow.ts; ?snoozefast=1, ?splits=0) ──
 {
@@ -1414,3 +1511,6 @@ installSearchMock({ register: registerMockCommand, threads: () => threads, mailb
 registerMockCommand("snooze_returned_list", async () => []);
 registerMockCommand("follow_ups_list", async () => []);
 registerMockCommand("follow_up_cancel", async () => null);
+
+// ── Reading (src/features/thread/mockReading.ts): READ-3/4/6, ACT-6, CMP-11 ──
+installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency });

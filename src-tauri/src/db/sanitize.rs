@@ -18,6 +18,13 @@
 //! * `img[data-pg-cid]` — inline image whose MIME part has that Content-ID (matches
 //!   `FileRef.contentId`); `src` is a transparent 1×1 GIF until the UI swaps in the file.
 //! * `.pg-plaintext` — wrapper of a converted plain-text body.
+//! * `img[data-pg-remote]` — only with `RenderOpts::load_remote` (READ-3 "Load images"): a
+//!   remote `<img>` kept by URL (`http(s)`, `//` → `https:`). `src` is the transparent GIF; the
+//!   UI fetches the URL through the Rust image proxy (`reading::remote_image`, no cookies, no
+//!   Referer, no private hosts) and swaps in a `data:` URL, so the frame CSP stays
+//!   `img-src data: cid:`. Tracking pixels (width/height ≤ 2, or `display:none`) are dropped and
+//!   counted in `trackers_blocked`. Remote CSS (`url()` in styles, `background=`) stays stripped
+//!   in every mode.
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -37,14 +44,55 @@ pub const TRANSPARENT_GIF: &str = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP/
 pub struct Sanitized {
     pub html: String,
     pub has_remote_content: bool,
+    /// Remote images were kept as `img[data-pg-remote]` (READ-3, `RenderOpts::load_remote`).
+    pub remote_loaded: bool,
+    /// Remote tracking pixels dropped in load-remote mode.
+    pub trackers_blocked: u32,
+}
+
+/// Per-render options. The default is the safe path: every remote reference is removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RenderOpts {
+    /// READ-3: keep remote `<img>` URLs as `data-pg-remote` placeholders for the image proxy.
+    pub load_remote: bool,
+}
+
+/// READ-3: which messages render with remote images (see `reading` for the settings).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemotePolicy {
+    /// `reading.remoteImages = "allow"`.
+    pub all: bool,
+    /// `reading.imageAllowSenders` (lower-case addresses).
+    pub senders: HashSet<String>,
+    /// "Load images" for this render (message ids).
+    pub messages: HashSet<String>,
+}
+
+impl RemotePolicy {
+    /// Why this message loads remote images: "message" | "sender" | "global"; None = blocked.
+    pub fn reason(&self, message_id: &str, from: Option<&str>) -> Option<&'static str> {
+        if self.messages.contains(message_id) {
+            Some("message")
+        } else if from.is_some_and(|f| self.senders.contains(&f.trim().to_ascii_lowercase())) {
+            Some("sender")
+        } else if self.all {
+            Some("global")
+        } else {
+            None
+        }
+    }
 }
 
 /// Render a `MessageBody.value` for display. `plaintext` is `Message.data.plaintext`.
 pub fn render_body(body: &str, plaintext: bool) -> Sanitized {
+    render_body_with(body, plaintext, RenderOpts::default())
+}
+
+pub fn render_body_with(body: &str, plaintext: bool, opts: RenderOpts) -> Sanitized {
     if plaintext {
-        Sanitized { html: plaintext_to_html(body), has_remote_content: false }
+        Sanitized { html: plaintext_to_html(body), has_remote_content: false, remote_loaded: false, trackers_blocked: 0 }
     } else {
-        sanitize_html(body)
+        sanitize_html_with(body, opts)
     }
 }
 
@@ -75,6 +123,7 @@ const GENERIC_ATTRS: &[&str] = &[
 
 thread_local! {
     static REMOTE: Cell<bool> = const { Cell::new(false) };
+    static LOAD_REMOTE: Cell<bool> = const { Cell::new(false) };
     static BUILDER: ammonia::Builder<'static> = make_builder();
 }
 
@@ -130,6 +179,16 @@ fn filter_attribute<'u>(element: &str, attribute: &str, value: &'u str) -> Optio
             let lower = value.trim().to_ascii_lowercase();
             if is_remote_url(&lower) {
                 flag_remote();
+                // READ-3 load-remote mode: keep `<img src>` web URLs only (post_process turns
+                // them into `data-pg-remote` placeholders). Never `background=`, never ftp.
+                if element == "img" && attribute == "src" && LOAD_REMOTE.with(|l| l.get()) {
+                    if lower.starts_with("http:") || lower.starts_with("https:") {
+                        return Some(Cow::Borrowed(value.trim()));
+                    }
+                    if lower.starts_with("//") {
+                        return Some(Cow::Owned(format!("https:{}", value.trim())));
+                    }
+                }
                 None
             } else if (lower.starts_with("cid:") && (element == "img" || attribute == "background"))
                 || (lower.starts_with("data:image/") && !lower.starts_with("data:image/svg"))
@@ -152,11 +211,26 @@ fn filter_attribute<'u>(element: &str, attribute: &str, value: &'u str) -> Optio
 }
 
 pub fn sanitize_html(input: &str) -> Sanitized {
+    sanitize_html_with(input, RenderOpts::default())
+}
+
+pub fn sanitize_html_with(input: &str, opts: RenderOpts) -> Sanitized {
     REMOTE.with(|r| r.set(false));
+    LOAD_REMOTE.with(|l| l.set(opts.load_remote));
     let cleaned = BUILDER.with(|b| b.clean(input).to_string());
+    LOAD_REMOTE.with(|l| l.set(false));
     let mut remote = REMOTE.with(|r| r.get());
-    let html = post_process(&cleaned, &mut remote);
-    Sanitized { html, has_remote_content: remote }
+    let mut trackers = 0u32;
+    let mut kept = 0u32;
+    let html = post_process(&cleaned, &mut remote, opts, &mut trackers, &mut kept);
+    Sanitized { html, has_remote_content: remote, remote_loaded: opts.load_remote && kept > 0, trackers_blocked: trackers }
+}
+
+fn is_hidden_by_style(h: &Handle) -> bool {
+    get_attr(h, "style").is_some_and(|s| {
+        let s: String = s.to_ascii_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+        s.contains("display:none") || s.contains("visibility:hidden") || s.contains("opacity:0;") || s.ends_with("opacity:0")
+    })
 }
 
 // ------------------------------------------------------------------ DOM post-pass
@@ -452,7 +526,7 @@ fn mark_quotes(root: &Handle) {
     }
 }
 
-fn post_process(cleaned: &str, remote: &mut bool) -> String {
+fn post_process(cleaned: &str, remote: &mut bool, opts: RenderOpts, trackers: &mut u32, kept: &mut u32) -> String {
     let dom = parse(cleaned);
     let root = fragment_root(&dom);
     let f = flatten(&root);
@@ -476,6 +550,30 @@ fn post_process(cleaned: &str, remote: &mut bool) -> String {
                 {
                     let cid = src[4..].trim().trim_start_matches('<').trim_end_matches('>').to_string();
                     set_attr(h, "data-pg-cid", &cid);
+                    set_attr(h, "src", TRANSPARENT_GIF);
+                } else if let Some(src) = get_attr(h, "src")
+                    && is_remote_url(&src)
+                {
+                    // Only reachable in load-remote mode (the attribute filter drops remote
+                    // URLs otherwise); the check on `opts` is defence in depth.
+                    *remote = true;
+                    if opts.load_remote
+                        && (src.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("https:"))
+                            || src.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("http:")))
+                        && !looks_like_tracking_pixel(h)
+                        && !is_hidden_by_style(h)
+                    {
+                        // Normalised (percent-encoded) so the value is a plain URL.
+                        match url::Url::parse(src.trim()) {
+                            Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => {
+                                set_attr(h, "data-pg-remote", u.as_str());
+                                *kept += 1;
+                            }
+                            _ => {}
+                        }
+                    } else if opts.load_remote {
+                        *trackers += 1;
+                    }
                     set_attr(h, "src", TRANSPARENT_GIF);
                 }
             }
@@ -747,6 +845,53 @@ mod tests {
         assert!(!s.html.contains("https://x"), "{}", s.html);
         let s = sanitize_html("<p>plain</p>");
         assert!(!s.has_remote_content);
+    }
+
+    fn load(s: &str) -> Sanitized {
+        sanitize_html_with(s, RenderOpts { load_remote: true })
+    }
+
+    #[test]
+    fn load_remote_mode_is_still_inert() {
+        for v in XSS {
+            let out = load(v).html;
+            assert_inert(&out);
+        }
+        // Remote URLs only ever appear in data-pg-remote, never in a fetchable attribute.
+        let s = load("<img src=\"https://cdn.example/a.png\" width=600><img SRC=\"HTTP://cdn.example/b.png\">\
+                      <img src=\"//cdn.example/c.png\"><img src=\"ftp://x/y.png\">");
+        assert!(s.remote_loaded && s.has_remote_content);
+        assert!(s.html.contains("data-pg-remote=\"https://cdn.example/a.png\""), "{}", s.html);
+        assert!(s.html.contains("data-pg-remote=\"http://cdn.example/b.png\""), "{}", s.html);
+        assert!(!s.html.contains("ftp:"), "{}", s.html);
+        let without_marker = s.html.replace("data-pg-remote=\"", "");
+        assert!(!without_marker.contains("=\"https://cdn") && !without_marker.contains("=\"http://cdn"), "{}", s.html);
+        assert!(!s.html.contains("src=\"https:") && !s.html.contains("src=\"HTTP:"), "{}", s.html);
+        // Attribute-breaking URLs stay inside the attribute.
+        let s = load("<img src='https://x.example/a.png\" onerror=\"alert(1)'>");
+        assert!(!s.html.contains("onerror=\"") && !s.html.contains("\" onerror"), "{}", s.html);
+        assert!(s.html.contains("data-pg-remote=\"https://x.example/a.png%22%20onerror=%22alert(1)\""), "{}", s.html);
+        // A message cannot forge the placeholder attributes itself.
+        let s = sanitize_html("<img data-pg-remote=\"https://evil/x.png\" src=\"data:image/png;base64,AA==\">");
+        assert!(!s.html.contains("data-pg-remote"), "{}", s.html);
+        // CSS and background= remote references stay stripped in load mode.
+        let s = load("<table background=\"https://x/bg.png\"><tr><td style=\"background:url(https://x/y.png)\">a</td></tr></table>\
+                      <style>.a{background:url(https://x/z.png)}</style>");
+        assert!(!s.html.contains("https://x"), "{}", s.html);
+        assert!(!s.remote_loaded);
+    }
+
+    #[test]
+    fn load_remote_drops_tracking_pixels() {
+        let s = load("<p>hi<img src=\"https://t.example/open.gif\" width=1 height=1>\
+                      <img src=\"https://t.example/o2.gif\" style=\"display: none\">\
+                      <img src=\"https://cdn.example/hero.jpg\" width=600></p>");
+        assert_eq!(s.trackers_blocked, 2);
+        assert!(!s.html.contains("t.example"), "{}", s.html);
+        assert!(s.html.contains("cdn.example/hero.jpg"));
+        // Default mode never keeps or counts them.
+        let s = sanitize_html("<img src=\"https://cdn.example/hero.jpg\">");
+        assert!(!s.remote_loaded && s.trackers_blocked == 0 && !s.html.contains("cdn.example"));
     }
 
     #[test]

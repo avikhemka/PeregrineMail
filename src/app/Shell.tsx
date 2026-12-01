@@ -14,7 +14,9 @@ import { ProjectedRows } from "../features/triage/projected";
 import { MovePicker } from "../features/triage/MovePicker";
 import type { RowAction } from "../features/threads/ThreadRow";
 import { Composer, type ComposeInit, type SendRequest } from "../features/composer/Composer";
-import { loadIdentities } from "../features/composer/FromSwitcher";
+import { loadIdentities, useIdentitiesFollowAccounts } from "../features/composer/FromSwitcher";
+import { offerRecoveredDrafts, resumeDraftInThread, resumeDraftMessage } from "../features/composer/resume";
+import { useOutboxAttention } from "../features/scheduled/attention";
 import { latestHeldSend, sendDraft, undoSend } from "../features/composer/sendController";
 import type { ComposeKind, DraftState } from "../features/composer/api-compose";
 import { dismissToastKey, showToast, ToastHost } from "./toasts";
@@ -39,6 +41,7 @@ import { SplitEditor } from "../features/splits/SplitEditor";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
+import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
 
 interface Selection {
   index: number;
@@ -81,11 +84,18 @@ function rowFromDetail(id: string): ThreadRow | null {
   };
 }
 
+const INBOX_VIEW: View = { kind: "role", role: "inbox" };
+
 /** The action the live "· Z to undo" toast is about (so a failure can retract it). */
 let undoToastAction: Action | null = null;
 
 function noticeToast(n: Notice) {
   const what = shortLabel(n.action.label);
+  if (n.kind === "slow") {
+    // Nothing was reverted: the task is still queued in the engine (Z still undoes it).
+    showToast({ key: `slow-${n.taskId}`, text: `${what}: still working…`, detail: "The mail engine hasn’t confirmed yet. It will finish when it catches up.", ttl: 4000 });
+    return;
+  }
   if (undoToastAction === n.action) {
     dismissToastKey("undo");
     undoToastAction = null;
@@ -95,9 +105,7 @@ function noticeToast(n: Notice) {
     tone: "danger",
     text: `${what} didn’t go through — put back`,
     detail:
-      n.kind === "timeout"
-        ? "The mail engine didn’t answer in time."
-        : n.error?.offline
+      n.error?.offline
           ? "You’re offline."
           : (n.error?.what || n.error?.key || "The server rejected it."),
   });
@@ -131,6 +139,8 @@ export function Shell() {
   const [panel, setPanel] = useState<"scheduled" | null>(null);
   const [snoozePick, setSnoozePick] = useState<ThreadRow[] | null>(null);
   const [splitEditor, setSplitEditor] = useState<string | null | false>(false);
+  // M6 settings (⌘, and palette); false = closed.
+  const [settings, setSettings] = useState<SectionId | false>(false);
   const [, setSnoozeV] = useState(0);
   useEffect(() => snoozeStore.subscribe(() => setSnoozeV((n) => n + 1)), []);
   useEffect(() => startSnoozeEvents(), []);
@@ -172,6 +182,7 @@ export function Shell() {
   useEffect(() => onThreadChanges(() => {}), []);
   // Warm the From list so the composer's From is right on first paint.
   useEffect(() => void loadIdentities().catch(() => {}), []);
+  useIdentitiesFollowAccounts(accountsArr.map((a) => a.id));
 
   const setView = useCallback((v: View) => {
     closeSearchRef.current();
@@ -224,16 +235,28 @@ export function Shell() {
     (index: number) => {
       const row = rows.get(index);
       if (!row) return;
+      // CMP-7: in Drafts, opening a draft resumes it in the composer (no draft: the thread).
+      if (live.current.view.kind === "role" && live.current.view.role === "drafts") {
+        setSel({ index, id: row.id });
+        void resumeDraftInThread(row.id).then((d) => {
+          if (d === undefined) setOpenId(row.id);
+          else resumeRef.current(d);
+        });
+        return;
+      }
       setSel({ index, id: row.id });
       setOpenId(row.id);
+      // The list (and its checkboxes) is hidden now: keys act on the open thread only.
+      setChecked((prev) => (prev.size ? new Map() : prev));
       clearReturnedBadge([row.id]);
     },
     [rows],
   );
 
-  /** Rows an action applies to: the selection, else the open thread, else the cursor row. */
+  /** Rows an action applies to: the open thread, else the selection, else the cursor row.
+   *  A selection only counts while the list it was made in is on screen. */
   const targetRows = (): ThreadRow[] => {
-    if (checked.size) {
+    if (checked.size && !openId) {
       return [...checked.values()].map((r) => {
         const i = rows.findIndex((x) => x.id === r.id);
         return i >= 0 ? rows.get(i)! : r;
@@ -384,13 +407,16 @@ export function Shell() {
   };
   const replyTarget = () => openId ?? rows.get(sel.index)?.id;
 
-  const markDone = (threadId: string) => {
-    const { rows: r, view: v, openId: o } = live.current;
+  /** CMP-8: "mark done" means leaving the inbox, whatever view is open when the send is
+   *  released (seconds or hours later): Gmail removes only the inbox label, M365 moves the
+   *  Inbox copies. `sentRow` is the thread row captured when Send was pressed. */
+  const markDone = (threadId: string, sentRow: ThreadRow | null) => {
+    const { rows: r, openId: o } = live.current;
     const i = r.findIndex((x) => x.id === threadId);
-    const row = i >= 0 ? r.get(i)! : rowFromDetail(threadId);
+    const row = (i >= 0 ? r.get(i)! : null) ?? sentRow ?? rowFromDetail(threadId);
     if (!row) return;
     try {
-      triage.run(triage.actions.archive([row], v));
+      triage.run(triage.actions.archive([row], INBOX_VIEW));
       lastTriageAt.current = Date.now();
       showToast({ key: "undo", text: "Sent and marked done", keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void undo() } });
       if (o === threadId) setOpenId(null);
@@ -400,15 +426,41 @@ export function Shell() {
   };
 
   const reopenDraft = (d: DraftState) =>
-    setComposer({ key: ++keySeq.current, kind: d.threadId ? "reply" : "new", threadId: d.threadId ?? undefined, accountId: d.accountId, reopen: d, openedAt: performance.now() });
+    setComposer({ key: ++keySeq.current, kind: d.kind, threadId: d.threadId ?? undefined, accountId: d.accountId, reopen: d, openedAt: performance.now() });
+
+  // CMP-7: resume a saved draft (a draft in a thread, a row in Drafts, a crash-recovered
+  // one). An open composer is never replaced: its unsaved edits would be lost.
+  const composerOpen = useRef(false);
+  composerOpen.current = !!composer;
+  const resumeDraft = (d: DraftState | null | undefined) => {
+    if (!d) return;
+    if (composerOpen.current) {
+      showToast({ text: "Finish or close the open draft first", detail: "Esc keeps it in Drafts.", ttl: 3000 });
+      document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
+      return;
+    }
+    reopenDraft(d);
+  };
+  const resumeRef = useRef(resumeDraft);
+  resumeRef.current = resumeDraft;
+  useEffect(() => {
+    void offerRecoveredDrafts((d) => resumeRef.current(d));
+    const on = (e: Event) => {
+      const id = (e as CustomEvent<string>).detail;
+      if (id) void resumeDraftMessage(id).then((d) => resumeRef.current(d));
+    };
+    window.addEventListener("pg:resume-draft", on);
+    return () => window.removeEventListener("pg:resume-draft", on);
+  }, []);
 
   const onSend = (req: SendRequest) => {
     setComposer(null);
+    const sentRow = req.threadId ? (rows.loadedRows().find((x) => x.id === req.threadId) ?? rowFromDetail(req.threadId)) : null;
     void sendDraft(req, {
       reopen: reopenDraft,
       // CMP-8: the backend echoes the thread to mark done (archiveThread on replies).
       onReleased: (archiveThreadId) => {
-        if (archiveThreadId) markDone(archiveThreadId);
+        if (archiveThreadId) markDone(archiveThreadId, archiveThreadId === req.threadId ? sentRow : null);
       },
     });
   };
@@ -420,7 +472,7 @@ export function Shell() {
 
   // List/thread keys are inert while a modal owns the screen.
   const snoozedView = view.kind === "role" && view.role === "snoozed";
-  const modal = adding || palette || !!picker || !!snoozePick || splitEditor !== false;
+  const modal = adding || palette || !!picker || !!snoozePick || splitEditor !== false || settings !== false;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   const listKeys = !modal && !ownList;
@@ -447,12 +499,27 @@ export function Shell() {
   useCommand("go.trash", go("trash"));
   useCommand("go.spam", go("spam"));
   useCommand("palette.open", () => setPalette(true));
+  // ── M6: settings. The panel's own handlers (registered later) close it again. ──
+  const openSettings = (s: SectionId) => () => {
+    setPalette(false);
+    setSettings(s);
+    return true;
+  };
+  useCommand("settings.open", openSettings("accounts"));
+  useCommand("settings.shortcuts", openSettings("shortcuts"));
+  useCommand("settings.appearance", openSettings("appearance"));
+  useCommand("settings.identities", openSettings("identities"));
+  useCommand("settings.accounts", openSettings("accounts"));
+  // Shell's effects run after AiHost's, so this wins: AI settings live in the Settings sheet.
+  useCommand("ai.settings", openSettings("ai"));
 
   // ── M3: search (SRC-1..3, SRC-5) ──
   const openSearch = (text?: string) => {
     if (!search.active) savedSel.current = sel;
     setPanel(null);
     setOpenId(null);
+    // Rows checked in the list aren't among the results: don't let them take the keys.
+    setChecked(new Map());
     search.open(text);
     return true;
   };
@@ -469,6 +536,15 @@ export function Shell() {
   useEffect(() => {
     if (openId && search.session?.text.trim()) addRecentSearch(search.session.text);
   }, [openId, search.session]);
+  // READ-6 mailto unsubscribe (src/features/thread/ThreadView.tsx): open the composer on a draft.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const draft = (e as CustomEvent<DraftState>).detail;
+      if (draft) setComposer({ key: ++keySeq.current, kind: "new", reopen: draft, openedAt: performance.now() });
+    };
+    window.addEventListener("pg:open-draft", on);
+    return () => window.removeEventListener("pg:open-draft", on);
+  }, []);
   const composeTo = (to: Participant) => {
     if (composer && !composer.reopen) return openComposer("new");
     setComposer({ key: ++keySeq.current, kind: "new", to: [to], openedAt: performance.now() });
@@ -489,6 +565,8 @@ export function Shell() {
     setPanel("scheduled");
     return true;
   });
+  // Failed / unknown / late-held sends: Scheduled badge + a persistent notice.
+  const needsYouCount = useOutboxAttention(() => keymap.run("go.scheduled"));
   const splitKeys = !modal && !ownList && !openId && view.kind === "split" && splitsEnabled(splits);
   const switchSplit = (dir: 1 | -1) => {
     const id = splitsEnabled(splits) ? stepSplit(splits, view.kind === "split" ? view.id : null, dir) : null;
@@ -589,7 +667,7 @@ export function Shell() {
       <Sidebar
         view={baseView}
         onView={setView}
-        extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: panel === "scheduled", onClick: () => keymap.run("go.scheduled") }]}
+        extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: panel === "scheduled", count: needsYouCount, onClick: () => keymap.run("go.scheduled") }]}
         accounts={accountsArr}
         mailboxes={mailboxes}
         onAddAccount={() => setAdding(true)}
@@ -598,6 +676,12 @@ export function Shell() {
         <div className="main-bar" data-tauri-drag-region>
           {!openId && search.active && (
             <SearchBar mode={search} mailboxes={mailboxes} accounts={accountsArr} onSubmit={() => setSel({ index: 0, id: rows.get(0)?.id ?? null })} />
+          )}
+          {!openId && search.active && checked.size > 0 && (
+            <span className="main-sub main-selected" title="Actions apply to the selection. Esc clears it.">
+              {plural(checked.size, "conversation")} selected
+              <kbd>Esc</kbd>
+            </span>
           )}
           {!openId && !search.active && (
             <div className="main-title" data-tauri-drag-region>
@@ -721,6 +805,16 @@ export function Shell() {
           initial={splitEditor}
           onClose={() => setSplitEditor(false)}
           onChanged={() => void reloadSplits().then(() => cache.refresh())}
+        />
+      )}
+      {settings !== false && (
+        <SettingsPanel
+          section={settings}
+          onClose={() => setSettings(false)}
+          onAddAccount={() => {
+            setSettings(false);
+            setAdding(true);
+          }}
         />
       )}
       <LatePrompt onEdit={reopenDraft} />

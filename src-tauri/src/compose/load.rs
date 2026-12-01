@@ -173,6 +173,36 @@ pub fn load_thread(conn: &Connection, thread_id: &str) -> Result<Option<SourceTh
     Ok(Some(SourceThread { id: thread_id.into(), account_id: account_id.unwrap_or_default(), messages }))
 }
 
+/// One engine message with what resuming a draft needs (CMP-7).
+#[derive(Debug, Clone)]
+pub struct LoadedMessage {
+    pub message: SourceMessage,
+    pub thread_id: Option<String>,
+    pub rth_msg_id: Option<String>,
+    pub fwd_msg_id: Option<String>,
+    pub body: Option<String>,
+}
+
+pub fn load_message(conn: &Connection, message_id: &str) -> Result<Option<LoadedMessage>> {
+    let row: Option<(String, Option<String>, Option<String>, Option<i64>, Option<String>)> = conn
+        .prepare_cached("SELECT id, accountId, data, date, threadId FROM Message WHERE id = ?1")?
+        .query_row([message_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, date_col(r, 3)?, r.get(4)?)))
+        .optional()?;
+    let Some((id, acc, data, date, thread_id)) = row else { return Ok(None) };
+    let v: serde_json::Value = data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).filter(|x| !x.is_empty()).map(str::to_string);
+    let (rth, fwd) = (s("rthMsgId"), s("fwdMsgId"));
+    let message = to_source(id, acc.unwrap_or_default(), data, date);
+    let body = load_body(conn, &message.id)?;
+    Ok(Some(LoadedMessage {
+        thread_id: thread_id.filter(|t| !t.is_empty()),
+        rth_msg_id: rth,
+        fwd_msg_id: fwd,
+        body,
+        message,
+    }))
+}
+
 /// The thread id of a message.
 pub fn thread_of_message(conn: &Connection, message_id: &str) -> Result<Option<String>> {
     Ok(conn

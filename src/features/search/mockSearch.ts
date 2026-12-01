@@ -21,6 +21,8 @@ export interface SearchMockDeps<T extends MockThreadLike> {
   /** The mock's own view membership test. */
   matches: (t: T, v: View) => boolean;
   latency: (lo: number, hi: number) => Promise<void>;
+  /** The wire row for a thread (with categoryIds); default: a copy of `row`. */
+  rowOf?: (t: T) => ThreadRow;
 }
 
 const ROLE_ALIASES: Record<string, string> = { junk: "spam", "sent mail": "sent", "all mail": "all" };
@@ -117,7 +119,7 @@ export function installSearchMock<T extends MockThreadLike>(d: SearchMockDeps<T>
     return {
       total: lastHits.length,
       offset,
-      rows: lastHits.slice(offset, offset + limit).map((t) => ({ ...t.row, participants: [...t.row.participants] })),
+      rows: lastHits.slice(offset, offset + limit).map((t) => (d.rowOf ? d.rowOf(t) : { ...t.row, participants: [...t.row.participants] })),
     } satisfies ThreadPage;
   });
 

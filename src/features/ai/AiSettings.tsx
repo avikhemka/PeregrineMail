@@ -13,7 +13,8 @@ import { describeAiError } from "./errors";
 import { IconQuill, IconRefresh } from "./ui";
 import "./ai.css";
 
-export function AiSettings({ accounts, focus, onClose }: { accounts: AccountLive[]; focus?: SettingsFocus; onClose: () => void }) {
+/** `embedded`: rendered inside Settings (M6) — no modal chrome, Esc belongs to the host. */
+export function AiSettings({ accounts, focus, onClose, embedded = false }: { accounts: AccountLive[]; focus?: SettingsFocus; onClose: () => void; embedded?: boolean }) {
   const status = useAiStatus();
   const configured = !!status?.configured;
   const [replacing, setReplacing] = useState(false);
@@ -28,9 +29,10 @@ export function AiSettings({ accounts, focus, onClose }: { accounts: AccountLive
   useCommand("nav.back", () => {
     onClose();
     return true;
-  });
+  }, !embedded);
 
   useEffect(() => {
+    if (embedded && !focus) return;
     if (focus === "model" && configured) modelSearch.current?.focus();
     else if (!configured || focus === "key") keyRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -76,17 +78,8 @@ export function AiSettings({ accounts, focus, onClose }: { accounts: AccountLive
 
   const showKeyField = !configured || replacing;
 
-  return (
-    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal ai-set" role="dialog" aria-label="AI settings">
-        <div className="modal-head">
-          <h2>
-            <IconQuill size={17} className="ai-set-mark" /> AI
-          </h2>
-          <button className="modal-close" onClick={onClose} title="Close (Esc)">
-            <kbd>Esc</kbd>
-          </button>
-        </div>
+  const body = (
+    <>
         <p className="ai-set-lede">
           Peregrine talks to <strong>OpenRouter</strong> with your own key. Nothing is sent unless you ask — a draft, an
           edit or a summary — and the composer shows what goes out first.
@@ -195,6 +188,21 @@ export function AiSettings({ accounts, focus, onClose }: { accounts: AccountLive
             </section>
           </>
         )}
+    </>
+  );
+  if (embedded) return <div className="ai-set ai-set--embedded">{body}</div>;
+  return (
+    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal ai-set" role="dialog" aria-label="AI settings">
+        <div className="modal-head">
+          <h2>
+            <IconQuill size={17} className="ai-set-mark" /> AI
+          </h2>
+          <button className="modal-close" onClick={onClose} title="Close (Esc)">
+            <kbd>Esc</kbd>
+          </button>
+        </div>
+        {body}
       </div>
     </div>
   );

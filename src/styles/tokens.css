@@ -119,52 +119,59 @@
   --mail-pad: 0px;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    /* ── Colour: dark ("slate at dusk") ───────────────────────────────── */
-    --paper: #14171b;
-    --surface: #191c21;
-    --surface-raised: #22262c;
-    --sunken: #23272d;
-    --rule: #2a2e35;
-    --rule-strong: #363b43;
+/* SET-3: the theme is an attribute, not a media query, so Settings → Appearance can
+ * override the system. src/features/settings/theme.ts keeps `data-theme` resolved
+ * ("light" | "dark", following macOS when the preference is "system"); main.tsx sets it
+ * before the first render. Component CSS keys its dark tweaks on the same selector. */
+:root[data-theme="light"] {
+  color-scheme: light;
+}
 
-    --ink: #ece6da;
-    --ink-2: #b9b3a8;
-    --ink-3: #847f77;
-    --ink-4: #5d5a55;
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  /* ── Colour: dark ("slate at dusk") ───────────────────────────────── */
+  --paper: #14171b;
+  --surface: #191c21;
+  --surface-raised: #22262c;
+  --sunken: #23272d;
+  --rule: #2a2e35;
+  --rule-strong: #363b43;
 
-    --accent: #e3aa45;
-    --accent-ink: #e9b862;
-    --accent-wash: rgba(227, 170, 69, 0.1);
-    --accent-wash-strong: rgba(227, 170, 69, 0.17);
-    --link: #93b2d6;
+  --ink: #ece6da;
+  --ink-2: #b9b3a8;
+  --ink-3: #847f77;
+  --ink-4: #5d5a55;
 
-    --hover: rgba(236, 230, 218, 0.045);
-    --press: rgba(236, 230, 218, 0.08);
-    --scrim: rgba(0, 0, 0, 0.45);
-    --shadow-overlay: 0 22px 60px -10px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.3);
+  --accent: #e3aa45;
+  --accent-ink: #e9b862;
+  --accent-wash: rgba(227, 170, 69, 0.1);
+  --accent-wash-strong: rgba(227, 170, 69, 0.17);
+  --link: #93b2d6;
 
-    --state-ok: #8db564;
-    --state-busy: #86a8d0;
-    --state-warn: #e0a647;
-    --state-danger: #e07a68;
-    --state-muted: #6c6a66;
-    --state-warn-wash: rgba(224, 166, 71, 0.1);
-    --state-danger-wash: rgba(224, 122, 104, 0.12);
+  --hover: rgba(236, 230, 218, 0.045);
+  --press: rgba(236, 230, 218, 0.08);
+  --scrim: rgba(0, 0, 0, 0.45);
+  --shadow-overlay: 0 22px 60px -10px rgba(0, 0, 0, 0.6), 0 2px 8px rgba(0, 0, 0, 0.3);
 
-    --account-1: #7e9fc6;
-    --account-2: #e08a62;
-    --account-3: #90b868;
-    --account-4: #bd8ab5;
-    --account-5: #5fb7b0;
-    --account-6: #d9ae4b;
+  --state-ok: #8db564;
+  --state-busy: #86a8d0;
+  --state-warn: #e0a647;
+  --state-danger: #e07a68;
+  --state-muted: #6c6a66;
+  --state-warn-wash: rgba(224, 166, 71, 0.1);
+  --state-danger-wash: rgba(224, 122, 104, 0.12);
 
-    /* Mail stays on a dimmed paper card so light-authored HTML stays legible. */
-    --mail-paper: #dfdace;
-    --mail-filter: brightness(0.93);
-    --mail-pad: 18px;
-  }
+  --account-1: #7e9fc6;
+  --account-2: #e08a62;
+  --account-3: #90b868;
+  --account-4: #bd8ab5;
+  --account-5: #5fb7b0;
+  --account-6: #d9ae4b;
+
+  /* Mail stays on a dimmed paper card so light-authored HTML stays legible. */
+  --mail-paper: #dfdace;
+  --mail-filter: brightness(0.93);
+  --mail-pad: 18px;
 }
 
 @media (prefers-reduced-motion: reduce) {

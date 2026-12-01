@@ -701,15 +701,21 @@
   pointer-events: none;
 }
 
-@media (prefers-color-scheme: dark) {
-  .cmp-send {
-    background: var(--accent);
-    color: var(--paper);
-  }
+:root[data-theme="dark"] .cmp-send {
+  background: var(--accent);
+  color: var(--paper);
 }
 
 /* Let the conversation scroll clear of the docked composer. */
 .main:has(.composer) .tv-col,
 .main:has(.composer) .tl-spacer {
   margin-bottom: min(60vh, 520px);
+}
+
+/* CMP-7: "Edit draft" on a draft message in a thread (ThreadView). */
+.msg-edit-draft {
+  margin-left: 8px;
+  padding: 1px 8px;
+  font-size: var(--text-xs);
+  line-height: 1.5;
 }

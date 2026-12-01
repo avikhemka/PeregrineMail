@@ -206,6 +206,50 @@ describe("SearchSession", () => {
     expect(cache.get(0)!.id).toBe("ok");
   });
 
+  it("a refresh of the old results while a new query runs never leaves it stuck loading", async () => {
+    // Backend model: a call with different text interrupts the running one (`superseded`).
+    const calls: string[] = [];
+    let running: { q: string; reject: (e: unknown) => void } | null = null;
+    const search = (q: string, offset: number) =>
+      new Promise<ThreadPage>((resolve, reject) => {
+        calls.push(q);
+        if (running && running.q !== q) running.reject({ code: "superseded", message: "superseded" });
+        const me = { q, reject };
+        running = me;
+        setTimeout(() => {
+          if (running === me) running = null;
+          resolve({ total: 1, offset, rows: [row(`${q}-1`)] });
+        }, 20);
+      });
+    const base: PageFetcher<ThreadRow> = async () => ({ total: 0, rows: [] });
+    const cache = new PageCache<ThreadRow>(base, { pageSize: 200 });
+    const s = new SearchSession({ search, cache, baseFetcher: () => base, asOf: () => 1 });
+    s.input("from:alice");
+    await vi.advanceTimersByTimeAsync(60);
+    expect(cache.get(0)!.id).toBe("from:alice-1");
+    s.input("from:bob");
+    await vi.advanceTimersByTimeAsync(30); // "from:bob" in flight
+    const r = cache.refresh(); // mail:changed with the old fetcher
+    await vi.advanceTimersByTimeAsync(100);
+    await r;
+    expect(s.status).toBe("ready");
+    expect(s.applied).toBe("from:bob");
+    expect(cache.get(0)!.id).toBe("from:bob-1");
+    expect(calls.filter((q) => q === "from:alice")).toHaveLength(1); // the old text was not re-sent
+  });
+
+  it("a superseded answer for the newest query is retried", async () => {
+    const { s, cache } = setup();
+    let n = 0;
+    (s as unknown as { deps: { search: unknown } }).deps.search = () =>
+      ++n === 1 ? Promise.reject({ code: "superseded", message: "x" }) : Promise.resolve({ total: 1, offset: 0, rows: [row("again")] });
+    s.input("x");
+    await vi.advanceTimersByTimeAsync(30);
+    expect(n).toBe(2);
+    expect(s.status).toBe("ready");
+    expect(cache.get(0)!.id).toBe("again");
+  });
+
   it("shows other errors", async () => {
     const { s } = setup();
     (s as unknown as { deps: { search: unknown } }).deps.search = () => Promise.reject({ code: "internal", message: "boom" });

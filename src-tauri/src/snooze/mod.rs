@@ -565,7 +565,7 @@ impl Workflow {
         let mut inject = true;
         if let Some((info, msgs, inbox)) = looked {
             let since = Self::follow_up_since(f, &msgs);
-            if f.cancel_on_reply && msgs.iter().any(|m| m.is_reply_from_other(me, since)) {
+            if f.cancel_on_reply && msgs.iter().any(|m| m.is_human_reply_from_other(me, since)) {
                 self.appdb.follow_up_reply_received(&f.account_id, &f.thread_id, now)?;
                 return Ok(None);
             }
@@ -702,7 +702,7 @@ impl Workflow {
                     .unwrap_or(f.created_at),
                 None => f.created_at,
             };
-            if hits.iter().any(|m| m.is_reply_from_other(&me, since)) {
+            if hits.iter().any(|m| m.is_human_reply_from_other(&me, since)) {
                 self.appdb.follow_up_reply_received(&f.account_id, &f.thread_id, now)?;
                 follow_changed = true;
             }
@@ -747,7 +747,7 @@ impl Workflow {
                 break;
             };
             let since = Self::follow_up_since(f, &msgs);
-            if msgs.iter().any(|m| m.is_reply_from_other(&me, since)) {
+            if msgs.iter().any(|m| m.is_human_reply_from_other(&me, since)) {
                 self.appdb.follow_up_reply_received(&f.account_id, &f.thread_id, now)?;
             }
         }

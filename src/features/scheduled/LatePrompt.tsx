@@ -2,16 +2,50 @@
 // is asked: Send now (↵) / Keep scheduled (Esc — it waits in Scheduled) / Edit (E).
 // Several late sends queue up and are asked one at a time.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DraftState } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
 import { workflowApi, type OutboxItemM4, type OutboxLateEvent } from "../snooze/api";
 import { editSend, sendNow } from "./actions";
-import { dueAt, lateSentence, recipientsText } from "./model";
+import { dueAt, lateEventFor, lateHeld, lateSentence, recipientsText } from "./model";
 import "./scheduled.css";
 
 export function LatePrompt({ onEdit }: { onEdit: (d: DraftState) => void }) {
   const [queue, setQueue] = useState<{ ev: OutboxLateEvent; item: OutboxItemM4 | null }[]>([]);
+  // Held sends the user already answered with "Keep scheduled" this session (not re-asked on focus).
+  const answered = useRef(new Set<string>());
+
+  // At a cold launch the backend holds overdue sends before the webview listens, so the
+  // outbox:late event is lost: ask about every held row on mount and whenever the window
+  // comes back (wake, or the user opening the app from the notification).
+  useEffect(() => {
+    let dead = false;
+    const scan = () =>
+      void workflowApi
+        .outboxList()
+        .then((list) => {
+          if (dead) return;
+          const held = lateHeld(list).filter((o) => !answered.current.has(o.id));
+          if (!held.length) return;
+          setQueue((q) => [
+            ...q,
+            ...held
+              .filter((o) => !q.some((x) => x.ev.outboxId === o.id))
+              .map((o) => ({ ev: lateEventFor(o, Date.now() / 1000), item: o })),
+          ]);
+        })
+        .catch(() => {});
+    scan();
+    const onFocus = () => scan();
+    const onVis = () => document.visibilityState === "visible" && scan();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      dead = true;
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
 
   useEffect(() => {
     const un = workflowApi.onOutboxLate((ev) => {
@@ -30,6 +64,7 @@ export function LatePrompt({ onEdit }: { onEdit: (d: DraftState) => void }) {
   const head = queue[0];
   const next = () => setQueue((q) => q.slice(1));
   const keep = () => {
+    if (head) answered.current.add(head.ev.outboxId);
     next();
     return true;
   };

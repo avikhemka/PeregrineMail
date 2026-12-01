@@ -18,10 +18,11 @@
 //! Semantics match `compile.rs` (tests compare the two on every fixture query).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::hash::{BuildHasherDefault, Hasher};
 
 use rusqlite::types::{Value, ValueRef};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::ast::*;
 use super::compile::{self, Builder, Ctx};
@@ -59,19 +60,48 @@ impl Hasher for Fx {
 
 type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<Fx>>;
 
-/// `ThreadSearch` rowid → thread id, for every indexed thread.
-pub struct FtsMap {
-    /// (max rowid, row count) of `ThreadSearch_content`; None when it can't be read (then the
-    /// map is rebuilt with every base).
-    pub fingerprint: Option<(i64, i64)>,
-    rows: Vec<(i64, Box<str>)>,
+/// What identifies the state of the FTS index cheaply: (max rowid, row count, hash of the
+/// thread id at the max rowid). The engine inserts with automatic rowids (max + 1) and deletes
+/// by rowid, so deleting the top row and indexing another thread reuses its rowid and leaves
+/// (max, count) unchanged; the top row's thread id tells them apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FtsPrint {
+    pub max: i64,
+    pub count: i64,
+    pub top: u64,
 }
 
+/// `ThreadSearch` rowid → thread id, for every indexed thread, sorted by rowid.
+pub struct FtsMap {
+    /// None when it can't be read (then the map is rebuilt with every base).
+    pub fingerprint: Option<FtsPrint>,
+    /// Made by an incremental update (diagnostics / tests).
+    pub incremental: bool,
+    rows: Vec<(i64, Arc<str>)>,
+}
+
+/// Rows re-read below the previous max when updating incrementally: a reused rowid shows up
+/// as a changed thread id there.
+const FTS_WINDOW: i64 = 512;
+
 impl FtsMap {
-    pub fn fingerprint(conn: &Connection) -> Option<(i64, i64)> {
-        conn.prepare_cached("SELECT coalesce(max(id), 0), count(*) FROM ThreadSearch_content")
+    pub fn fingerprint(conn: &Connection) -> Option<FtsPrint> {
+        // ThreadSearch_docsize has one small row per document (cheaper to count than the
+        // content table); fall back to the content table if the index was made without it.
+        let (max, count): (i64, i64) = conn
+            .prepare_cached("SELECT coalesce(max(id), 0), count(*) FROM ThreadSearch_docsize")
             .and_then(|mut s| s.query_row([], |r| Ok((r.get(0)?, r.get(1)?))))
-            .ok()
+            .or_else(|_| {
+                conn.prepare_cached("SELECT coalesce(max(id), 0), count(*) FROM ThreadSearch_content")
+                    .and_then(|mut s| s.query_row([], |r| Ok((r.get(0)?, r.get(1)?))))
+            })
+            .ok()?;
+        let top: Option<String> = conn
+            .prepare_cached("SELECT content_id FROM ThreadSearch WHERE rowid = ?1")
+            .and_then(|mut s| s.query_row([max], |r| r.get(0)).optional())
+            .ok()?
+            .flatten();
+        Some(FtsPrint { max, count, top: top.as_deref().map(fx).unwrap_or(0) })
     }
 
     pub fn build(conn: &Connection) -> rusqlite::Result<FtsMap> {
@@ -87,7 +117,88 @@ impl FtsMap {
                 out.push((rowid, id.into()));
             }
         }
-        Ok(FtsMap { fingerprint, rows: out })
+        out.sort_unstable_by_key(|(r, _)| *r);
+        Ok(FtsMap { fingerprint, incremental: false, rows: out })
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    #[cfg(test)]
+    pub fn rows_for_test(&self) -> Vec<(i64, String)> {
+        self.rows.iter().map(|(r, id)| (*r, id.to_string())).collect()
+    }
+
+    /// The map for the index as it is now: `self` when nothing changed, else an incremental
+    /// update (new rows appended, deleted rows dropped) instead of re-reading every row. Falls
+    /// back to a full build whenever the update can't be proven right.
+    pub fn refreshed(self: &Arc<FtsMap>, conn: &Connection) -> rusqlite::Result<Arc<FtsMap>> {
+        let now = Self::fingerprint(conn);
+        match (now, self.fingerprint) {
+            (Some(n), Some(o)) if n == o => Ok(self.clone()),
+            (Some(n), Some(o)) => Ok(Arc::new(match self.update(conn, n, o)? {
+                Some(m) => m,
+                None => Self::build(conn)?,
+            })),
+            _ => Ok(Arc::new(Self::build(conn)?)),
+        }
+    }
+
+    /// Rows inserted since the old state get rowids above the highest old row still present
+    /// unchanged (`keep`): an insert takes max + 1, so landing at or below `keep` would need
+    /// `keep` deleted first. So: our rows up to `keep` minus deletions, plus the DB's rows above.
+    fn update(&self, conn: &Connection, now: FtsPrint, old: FtsPrint) -> rusqlite::Result<Option<FtsMap>> {
+        let read = |sql: &str, a: i64, b: i64| -> rusqlite::Result<Vec<(i64, Arc<str>)>> {
+            let mut stmt = conn.prepare_cached(sql)?;
+            let mut rows = stmt.query([a, b])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                if let ValueRef::Text(id) = r.get_ref(1)?
+                    && let Ok(id) = std::str::from_utf8(id)
+                {
+                    out.push((r.get(0)?, id.into()));
+                }
+            }
+            Ok(out)
+        };
+        const RANGE: &str = "SELECT id, c0 FROM ThreadSearch_content WHERE id >= ?1 AND id <= ?2 ORDER BY id";
+        let Ok(window) = read(RANGE, old.max - FTS_WINDOW, old.max) else { return Ok(None) };
+        let mine = |rowid: i64| self.rows.binary_search_by_key(&rowid, |(r, _)| *r).ok().map(|i| &self.rows[i].1);
+        let Some(keep) = window.iter().rev().find(|(r, id)| mine(*r).is_some_and(|m| m == id)).map(|(r, _)| *r) else {
+            return Ok(None);
+        };
+        let Ok(tail) = read(RANGE, keep + 1, i64::MAX) else { return Ok(None) };
+        let cut = self.rows.partition_point(|(r, _)| *r <= keep);
+        let below = now.count - tail.len() as i64; // DB rows at or below `keep`
+        let mut rows: Vec<(i64, Arc<str>)> = if below == cut as i64 {
+            self.rows[..cut].to_vec()
+        } else if below < cut as i64 {
+            // Some of ours were deleted: keep the rowids still in the index.
+            let mut stmt = conn.prepare_cached("SELECT id FROM ThreadSearch_docsize WHERE id <= ?1 ORDER BY id")?;
+            let ids: Vec<i64> = match stmt.query_map([keep], |r| r.get(0)).and_then(|it| it.collect()) {
+                Ok(v) => v,
+                Err(_) => return Ok(None),
+            };
+            let mut out = Vec::with_capacity(ids.len() + tail.len());
+            let mut j = 0;
+            for (r, id) in &self.rows[..cut] {
+                while j < ids.len() && ids[j] < *r {
+                    j += 1;
+                }
+                if j < ids.len() && ids[j] == *r {
+                    out.push((*r, id.clone()));
+                }
+            }
+            out
+        } else {
+            return Ok(None);
+        };
+        rows.extend(tail);
+        if rows.len() as i64 != now.count {
+            return Ok(None);
+        }
+        Ok(Some(FtsMap { fingerprint: Some(now), incremental: true, rows }))
     }
 }
 
@@ -197,7 +308,7 @@ impl Base {
             base.ts.push(ts);
             base.flags.push(f);
         }
-        let max = fts.rows.iter().map(|(r, _)| *r).max().unwrap_or(0);
+        let max = fts.rows.last().map(|(r, _)| *r).unwrap_or(0);
         base.fts = if max >= 0 && (max as usize) <= fts.rows.len() * 4 + 1024 {
             let mut v = vec![u32::MAX; max as usize + 1];
             for (rowid, id) in &fts.rows {

@@ -828,3 +828,11 @@
     gap: 0;
   }
 }
+
+/* Inside Settings (M6): the host draws the title; the first rule is the section's own. */
+.ai-set--embedded {
+  width: auto;
+}
+.ai-set--embedded .ai-set-lede {
+  margin-top: 0;
+}

@@ -16,16 +16,19 @@ import { useCommand } from "../../app/keyboard";
 import { IconClip, IconClose, IconFile, IconWarn } from "../../app/icons";
 import { composeApi, errText, reasonText, warningText, type ComposeKind, type DraftAttachment, type DraftPatch, type DraftState, type Identity } from "./api-compose";
 import { createAutosave } from "./autosave";
+import { isInlinePart, markDraftClosed, markDraftOpen } from "./recovery";
 import { Editor, type EditorHandle } from "./Editor";
 import { FromSwitcher, peekIdentities, useIdentities } from "./FromSwitcher";
 import { hasOwnText, mergeServerDraft, provisionalFields, switchFrom, type FieldName } from "./model";
 import { RecipientField, type RecipientFieldHandle } from "./RecipientField";
 import { isValidEmail } from "./recipients";
 import "./composer.css";
-import { AiComposer } from "../ai/AiComposer";
+import { AiComposer, type AiComposerGuard } from "../ai/AiComposer";
+import { cleanBody } from "../ai/insert";
 import { WhenPicker } from "../snooze/WhenPicker";
 import { FollowUpControl } from "../snooze/FollowUp";
 import { nextFollowUp } from "../snooze/model";
+import { getSetting } from "../settings/store";
 import { IconClockSmall } from "../snooze/icons";
 
 declare global {
@@ -59,6 +62,8 @@ export interface SendRequest {
   sendAtLabel?: string;
   /** M4 follow-up (SNZ-5): remind if no reply in N days. */
   followUpDays?: number | null;
+  /** Everything on screen; the backend applies it atomically with the send. */
+  patch?: DraftPatch;
 }
 
 interface Props {
@@ -101,12 +106,14 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       : { id: guessFrom(), reason: "", warning: null },
   );
   const [switcher, setSwitcher] = useState(false);
-  const [atts, setAtts] = useState<LocalAtt[]>(() => (reopen?.attachments ?? []).map((a) => ({ ...a, state: "ready" as const })));
+  // Pasted images are inline parts in the body, not attachment chips.
+  const [atts, setAtts] = useState<LocalAtt[]>(() => (reopen?.attachments ?? []).filter((a) => !isInlinePart(a)).map((a) => ({ ...a, state: "ready" as const })));
   const [syncError, setSyncError] = useState<string | null>(reopen?.saveError ?? null);
   const [save, setSave] = useState<"idle" | "saving" | "saved" | "error">(reopen ? "saved" : "idle");
   const [problem, setProblem] = useState<string | null>(null);
   const [confirmFrom, setConfirmFrom] = useState(false);
-  const [markDone, setMarkDone] = useState(init.kind === "reply" || init.kind === "replyAll");
+  // CMP-8 default comes from settings (`compose.sendAndMarkDone`, M6).
+  const [markDone, setMarkDone] = useState((init.kind === "reply" || init.kind === "replyAll") && getSetting("compose.sendAndMarkDone"));
   // M4: send later picker (⌘⇧L) and follow-up reminder (⌥⌘R).
   const [laterOpen, setLaterOpen] = useState(false);
   const [followUp, setFollowUp] = useState<number | null>(null);
@@ -161,6 +168,18 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         { delayMs: 500, onSaved: () => setSave("saved"), onError: () => setSave("error") },
       ),
   );
+
+  // CMP-7: remember this draft is open, so a crash or quit offers it again at launch.
+  useEffect(() => {
+    let id: string | null = null;
+    draftPromise.then((d) => {
+      id = d.draftId;
+      if (!finished.current) markDraftOpen(d.draftId);
+    }, () => {});
+    return () => {
+      if (id && finished.current) markDraftClosed(id);
+    };
+  }, [draftPromise]);
 
   // Fold the created draft into what's on screen.
   useEffect(() => {
@@ -244,14 +263,22 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     editor.current?.focus();
   };
 
+  // M5: AI drafting state (a draft streaming into the body must never be sent or saved).
+  const aiGuard = useRef<AiComposerGuard | null>(null);
+
   const fullPatch = (): DraftPatch => {
-    const p: DraftPatch = { to: toRef.current?.commit() ?? to, cc: ccRef.current?.commit() ?? cc, bcc: bccRef.current?.commit() ?? bcc, subject, bodyHtml: editor.current?.getHtml() ?? "" };
+    // cleanBody: AI caret markers / live wrappers never reach the draft or the wire.
+    const p: DraftPatch = { to: toRef.current?.commit() ?? to, cc: ccRef.current?.commit() ?? cc, bcc: bccRef.current?.commit() ?? bcc, subject, bodyHtml: cleanBody(editor.current?.getHtml() ?? "") };
     if (touched.current.has("from") && from.id) p.fromIdentityId = from.id.id;
     return p;
   };
 
   const send = (later?: { at: number; label: string }) => {
     if (finished.current) return true;
+    if (aiGuard.current?.streaming()) {
+      setProblem("The AI draft is still being written. Wait for it to finish, or press Esc in the AI bar to stop it.");
+      return true;
+    }
     const p = fullPatch();
     const all = [...(p.to ?? []), ...(p.cc ?? []), ...(p.bcc ?? [])];
     if (all.length === 0) {
@@ -290,6 +317,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       sendAt: later?.at,
       sendAtLabel: later?.label,
       followUpDays: followUp,
+      patch: p,
     });
     return true;
   };
@@ -305,6 +333,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     }
     if (finished.current) return true;
     finished.current = true;
+    aiGuard.current?.stop(); // a half-written AI draft is not saved: the body goes back
     const p = fullPatch();
     const typed = touched.current.size > 0 || hasOwnText(p.bodyHtml ?? "");
     if (!typed && !reopen && atts.length === 0) {
@@ -351,7 +380,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   // or a bytes-upload command, which M2 doesn't have yet.
   const adoptAtts = (d: DraftState, done: string[]) =>
     setAtts((list) => [
-      ...d.attachments.map((a) => ({ ...a, state: "ready" as const })),
+      ...d.attachments.filter((a) => !isInlinePart(a)).map((a) => ({ ...a, state: "ready" as const })),
       ...list.filter((x) => x.state !== "ready" && !done.includes(x.id)),
     ]);
   const attachPaths = useCallback((paths: string[], sizes: number[] = []) => {
@@ -576,6 +605,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         detail={detail}
         isReply={init.kind === "reply" || init.kind === "replyAll"}
         onBodyChange={(html) => edit("body", { bodyHtml: html })}
+        guard={aiGuard}
       />
 
       {atts.length > 0 && (

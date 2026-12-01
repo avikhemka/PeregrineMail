@@ -132,8 +132,16 @@ impl Env {
         ))
     }
     fn insert_msg(&self, acct: &str, thread: &str, id: &str, date: i64, from: &str, draft: bool) {
-        let data = json!({"id": id, "aid": acct, "hMsgId": format!("{id}@x.test"), "date": date, "threadId": thread,
+        self.insert_msg_with(acct, thread, id, date, from, draft, json!({}));
+    }
+    /// `extra` is merged into the Message JSON (subject, hPrec, extraHeaders, …).
+    #[allow(clippy::too_many_arguments)]
+    fn insert_msg_with(&self, acct: &str, thread: &str, id: &str, date: i64, from: &str, draft: bool, extra: Value) {
+        let mut data = json!({"id": id, "aid": acct, "hMsgId": format!("{id}@x.test"), "date": date, "threadId": thread,
             "from": [{"name": "", "email": from}], "to": [], "cc": [], "bcc": [], "draft": draft});
+        for (k, v) in extra.as_object().unwrap() {
+            data[k] = v.clone();
+        }
         self.conn()
             .execute(
                 "INSERT INTO Message (id, accountId, data, headerMessageId, subject, date, draft, unread, starred, threadId)
@@ -367,6 +375,64 @@ fn follow_up_cancels_on_reply_and_fires_otherwise() {
     assert_eq!(ev[0].items[0].reason, REASON_FOLLOW_UP);
     assert!(e.w.follow_ups_list().unwrap().is_empty());
     assert_eq!(e.appdb.next_due_at().unwrap(), None);
+}
+
+/// SNZ-5: an out-of-office auto-reply or a bounce joining the thread is not a reply.
+#[test]
+fn follow_up_survives_auto_replies_and_bounces() {
+    let e = env();
+    let gt = e.one(&format!(
+        "SELECT id FROM Thread WHERE accountId = '{G}' AND id NOT IN (SELECT id FROM ThreadCategory WHERE value = '{G_INBOX}') LIMIT 1"
+    ));
+    e.w.follow_up_set(G, &gt, 2, NOW).unwrap();
+    // Exchange-style OOO (Auto-Submitted header), a Gmail bounce, a Precedence auto_reply,
+    // and a subject-only OOO.
+    e.insert_msg_with(G, &gt, "ooo", NOW + 10, "erin@x.test", false,
+        json!({"subject": "Automatic reply: Budget", "extraHeaders": {"Auto-Submitted": "auto-replied"}}));
+    e.insert_msg_with(G, &gt, "dsn", NOW + 20, "mailer-daemon@googlemail.com", false,
+        json!({"subject": "Delivery Status Notification (Failure)"}));
+    e.insert_msg_with(G, &gt, "prec", NOW + 30, "frank@x.test", false, json!({"subject": "Re: Budget", "hPrec": "auto_reply"}));
+    e.insert_msg_with(G, &gt, "ooo2", NOW + 40, "gail@x.test", false, json!({"subject": "Out of Office: Budget"}));
+    e.w.on_mail_changed(&e.changed(G, &["ooo", "dsn", "prec", "ooo2"]), NOW + 50);
+    assert_eq!(e.w.follow_ups_list().unwrap().len(), 1, "automated mail must not cancel the follow-up");
+    // still not cancelled at the due time: the thread resurfaces
+    e.w.tick(NOW + 2 * 86_400);
+    assert_eq!(e.engine.take().len(), 1);
+    assert_eq!(e.events.take()[0].items[0].reason, REASON_FOLLOW_UP);
+}
+
+#[test]
+fn a_real_reply_after_an_auto_reply_still_cancels() {
+    let e = env();
+    let mt = e.inbox_thread(M_INBOX);
+    e.w.follow_up_set(M, &mt, 1, NOW).unwrap();
+    e.insert_msg_with(M, &mt, "ooo", NOW + 10, "erin@x.test", false, json!({"subject": "Automatic reply: hi", "extraHeaders": {"X-Autoreply": "yes"}}));
+    e.w.on_mail_changed(&e.changed(M, &["ooo"]), NOW + 20);
+    assert_eq!(e.w.follow_ups_list().unwrap().len(), 1);
+    e.insert_msg_with(M, &mt, "human", NOW + 30, "erin@x.test", false, json!({"subject": "Re: hi", "extraHeaders": {"Auto-Submitted": "no"}}));
+    e.w.on_mail_changed(&e.changed(M, &["human"]), NOW + 40);
+    assert!(e.w.follow_ups_list().unwrap().is_empty());
+}
+
+#[test]
+fn automated_message_detection() {
+    use super::moves::is_automated;
+    let none = serde_json::Map::new();
+    let hdr = |k: &str, v: &str| {
+        let mut m = serde_json::Map::new();
+        m.insert(k.into(), json!(v));
+        m
+    };
+    let from = |e: &str| vec![e.to_string()];
+    assert!(!is_automated(&from("dana@x.test"), "Re: budget", None, &none));
+    assert!(is_automated(&from("dana@x.test"), "Re: budget", None, &hdr("auto-submitted", "auto-replied")));
+    assert!(!is_automated(&from("dana@x.test"), "Re: budget", None, &hdr("Auto-Submitted", "no")));
+    assert!(is_automated(&from("dana@x.test"), "Re: budget", Some("bulk"), &none));
+    assert!(is_automated(&from("postmaster@x.test"), "x", None, &none));
+    assert!(is_automated(&from("mailer-daemon@googlemail.com"), "x", None, &none));
+    assert!(is_automated(&from("dana@x.test"), "Undeliverable: budget", None, &none));
+    assert!(is_automated(&from("dana@x.test"), "x", None, &hdr("Content-Type", "multipart/report; report-type=delivery-status; boundary=b")));
+    assert!(!is_automated(&from("dana@x.test"), "Automation ideas", None, &none));
 }
 
 #[test]

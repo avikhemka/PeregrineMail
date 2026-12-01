@@ -10,7 +10,9 @@ mod identity;
 mod keychain;
 mod oauth;
 mod paths;
+mod reading;
 mod search;
+mod settings;
 mod snooze;
 mod splits;
 mod state;
@@ -33,6 +35,8 @@ pub fn run() {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             paths::ensure_dirs()?;
             let accounts = Arc::new(AccountStore::load()?);
@@ -41,6 +45,9 @@ pub fn run() {
             // App DB (outbox, drafts, identities): opened before any engine spawns so its
             // startup recovery (sending → confirm-pending) runs first.
             let appdb = Arc::new(appdb::AppDb::open_default()?);
+            // Settings (M6, SET-5): import `<support>/settings.json` before anything reads a
+            // setting, then keep the file mirrored on every change.
+            app.manage(settings::Settings::start(appdb.clone(), &paths::support_dir()));
             // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
             app.manage(Arc::new(search::SearchService::new(Some(appdb.clone()))));
             app.manage(ai::AiService::new_default(appdb.clone()));
@@ -84,6 +91,18 @@ pub fn run() {
             if let Err(e) = tray::init(app.handle(), appdb.clone(), db.clone()) {
                 log::warn!("tray: not available: {e}");
             }
+            // Reading (READ-3/4/6, NAV-7, ACT-6, CMP-11): attachments, image proxy, notifications.
+            let reading = reading::Reading::new(
+                app.handle().clone(),
+                appdb.clone(),
+                db.clone(),
+                engine.clone(),
+                accounts.clone(),
+                app.state::<Arc<splits::SplitEngine>>().inner().clone(),
+                paths::engine_config_dir().join("files"),
+            );
+            reading.listen(app.handle());
+            app.manage(reading);
             app.manage(workflow);
             let kick = compose.clone();
             app.manage(compose);
@@ -129,6 +148,7 @@ pub fn run() {
             compose::commands::draft_create,
             compose::commands::draft_get,
             compose::commands::drafts_list,
+            compose::commands::draft_resume,
             compose::commands::draft_update,
             compose::commands::draft_attach,
             compose::commands::draft_detach,
@@ -158,6 +178,28 @@ pub fn run() {
             ai::commands::ai_edit,
             ai::commands::ai_summarize,
             ai::commands::ai_cancel,
+            reading::commands::image_allow_sender,
+            reading::commands::remote_image,
+            reading::commands::file_ensure,
+            reading::commands::file_open,
+            reading::commands::file_save,
+            reading::commands::file_quicklook,
+            reading::commands::file_data_url,
+            reading::commands::unsubscribe_info,
+            reading::commands::unsubscribe_one_click,
+            reading::commands::thread_mute,
+            reading::commands::muted_list,
+            reading::commands::snippets_list,
+            reading::commands::snippets_save,
+            settings::commands::settings_get_all,
+            settings::commands::settings_set,
+            settings::commands::settings_reveal_file,
+            settings::commands::identity_save,
+            settings::commands::identity_delete,
+            settings::commands::identity_set_default,
+            settings::commands::from_rules_list,
+            settings::commands::from_rule_set,
+            settings::commands::from_rule_remove,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

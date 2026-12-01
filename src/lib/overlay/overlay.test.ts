@@ -63,7 +63,7 @@ function row(id: string, accountId = "g", ts = 1000, extra: Partial<ThreadRow> =
   };
 }
 
-function setup(opts: { ackTimeoutMs?: number; undoLimit?: number } = {}) {
+function setup(opts: { ackTimeoutMs?: number; hardTimeoutMs?: number; undoLimit?: number } = {}) {
   let t = 0;
   let n = 0;
   const clock = { now: () => t, advance: (ms: number) => (t += ms) };
@@ -302,8 +302,8 @@ describe("reconcile", () => {
     expect(ids(ov.project(rows, INBOX, 0))).toEqual(["a"]);
   });
 
-  it("timeout: no engine ack within ackTimeoutMs reverts with a notice", () => {
-    const { ov, clock } = setup({ ackTimeoutMs: 5000 });
+  it("ack timeout: says 'still working', reverts nothing and keeps the undo history", () => {
+    const { ov, clock } = setup({ ackTimeoutMs: 5000, hardTimeoutMs: 60_000 });
     const rows = [row("a")];
     const [p] = ov.dispatch(A.archive(rows, INBOX));
     expect(ov.nextDeadline()).toBe(5000);
@@ -311,9 +311,42 @@ describe("reconcile", () => {
     expect(ov.tick()).toEqual([]);
     clock.advance(1);
     const notices = ov.tick();
-    expect(notices).toMatchObject([{ kind: "timeout", taskId: p.task.id }]);
-    expect(ids(ov.project(rows, INBOX, 0))).toEqual(["a"]);
+    expect(notices).toMatchObject([{ kind: "slow", taskId: p.task.id }]);
+    expect(notices[0].message).not.toMatch(/undone/);
+    expect(notices[0].compensation).toBeUndefined();
+    expect(ids(ov.project(rows, INBOX, 0))).toEqual([]); // still archived on screen
+    expect(ov.canUndo).toBe(true);
+    expect(ov.tick()).toEqual([]); // one notice only
+    expect(ov.nextDeadline()).toBe(60_000);
+    // The engine gets to it late: a normal ack, still undoable.
+    ov.reconcile(task(p.task.id, "remote"));
     expect(ov.nextDeadline()).toBeNull();
+    expect(ov.undo()!.planned[0].task).toMatchObject({ __cls: "ChangeLabelsTask", labelsToAdd: [{ id: "g-inbox" }] });
+  });
+
+  it("hard timeout drops the patch only; a late completion stays undoable", () => {
+    const { ov, clock } = setup({ ackTimeoutMs: 1000, hardTimeoutMs: 5000 });
+    const rows = [row("a", "m")];
+    const [p] = ov.dispatch(A.trash(rows, INBOX));
+    clock.advance(1000);
+    ov.tick();
+    clock.advance(4000);
+    expect(ov.tick()).toEqual([]);
+    expect(ids(ov.project(rows, INBOX, 0))).toEqual(["a"]); // the DB's view of it
+    expect(ov.nextDeadline()).toBeNull();
+    ov.reconcile(task(p.task.id, "complete", { undoPlacements: { "a:m0": [{ folderId: "m-inbox", bits: 0 }] } }));
+    const u = ov.undo()!;
+    expect(u.planned[0].task).toMatchObject({ __cls: "ChangeFolderTask", sourceFolderIds: ["m-trash"], folder: { id: "m-inbox" } });
+  });
+
+  it("a slow flag action is not compensated (it may still run)", () => {
+    const { ov, clock } = setup({ ackTimeoutMs: 1000 });
+    ov.dispatch(A.setStarred([row("a")], INBOX, true));
+    clock.advance(1000);
+    const n = ov.tick();
+    expect(n).toHaveLength(1);
+    expect(n[0].compensation).toBeUndefined();
+    expect(ov.pendingCount).toBe(1);
   });
 
   it("acked entries never time out", () => {
@@ -403,26 +436,53 @@ describe("undo (ACT-3)", () => {
     expect("messageIds" in t).toBe(false);
   });
 
-  it("undo without undoPlacements falls back to one task per original source folder", () => {
+  it("undo of a move that moved nothing (no undoPlacements in the Task delta) sends no task", () => {
     const { ov } = setup();
     const [p] = ov.dispatch(A.trash([row("a", "m")], { kind: "mailbox", id: "m-proj" }));
     ov.reconcile(task(p.task.id, "complete"));
-    const { planned } = ov.undo()!;
-    // Trash moves every copy (no sourceFolderIds), so fall back to the account's Inbox.
-    expect(planned.map((x) => [(x.task as ChangeFolderTask).folder.id, (x.task as ChangeFolderTask).sourceFolderIds])).toEqual([
-      ["m-inbox", ["m-trash"]],
-    ]);
-    const { ov: ov2 } = setup();
-    const [q] = ov2.dispatch(A.moveTo([row("a", "m")], INBOX, MAILBOXES.find((m) => m.id === "m-proj")!));
-    ov2.reconcile(task(q.task.id, "complete"));
-    const back = ov2.undo()!.planned[0].task as ChangeFolderTask;
-    expect([back.folder.id, back.sourceFolderIds, back.restorePlacements]).toEqual(["m-inbox", ["m-proj"], undefined]);
+    const u = ov.undo()!;
+    expect(u.action).not.toBeNull();
+    expect(u.planned).toEqual([]); // not "move the whole thread out of Deleted Items to Inbox"
+    // and the row shows as the DB has it (the original patch no longer applies)
+    expect(ids(ov.project([row("a", "m")], { kind: "mailbox", id: "m-proj" }, 0))).toEqual(["a"]);
+  });
+
+  it("undo before the first Task delta waits for undoPlacements, then restores each copy", () => {
+    const { ov } = setup();
+    const rows = [row("a", "m")];
+    const [p] = ov.dispatch(A.trash(rows, { kind: "mailbox", id: "m-proj" }));
+    const u = ov.undo()!;
+    expect(u.action).toBeNull();
+    expect(u.planned).toEqual([]);
+    expect(ov.undoPending).toBe(true);
+    expect(ov.takeReady()).toEqual([]);
+    // mail:changed alone doesn't carry placements: keep waiting
+    ov.reconcile({ kind: "mail", event: { accountId: "m", classes: ["Thread"], threadIds: ["a"], messageIds: [] } });
+    expect(ov.takeReady()).toEqual([]);
+    const placements = { "a:m0": [{ folderId: "m-proj", bits: 1 }], "a:m1": [{ folderId: "m-archive", bits: 0 }] };
+    ov.reconcile(task(p.task.id, "remote", { undoPlacements: placements }));
+    const ready = ov.takeReady();
+    expect(ready).toHaveLength(1);
+    const back = ready[0].planned[0].task as ChangeFolderTask;
+    expect(back).toMatchObject({ folder: { id: "m-proj" }, sourceFolderIds: ["m-trash"], restorePlacements: placements, isUndo: true });
+    expect(ov.undoPending).toBe(false);
+    expect(ids(ov.project([], { kind: "mailbox", id: "m-proj" }, 0))).toEqual(["a"]);
+  });
+
+  it("a held undo whose original failed sends nothing", () => {
+    const { ov } = setup();
+    const [p] = ov.dispatch(A.archive([row("a", "m")], INBOX));
+    expect(ov.undo()!.action).toBeNull();
+    ov.reconcile(task(p.task.id, "complete", { error: { what: "nope" } }));
+    expect(ov.takeReady()).toEqual([]);
+    expect(ov.undoPending).toBe(false);
   });
 
   it("undo restores rows into the view they left and out of the trash", () => {
     const { ov } = setup();
     const rows = [row("a", "m")];
-    ov.dispatch(A.trash(rows, INBOX));
+    const [p] = ov.dispatch(A.trash(rows, INBOX));
+    ov.reconcile(task(p.task.id, "remote", { undoPlacements: { "a:m0": [{ folderId: "m-inbox", bits: 0 }] } }));
     ov.undo();
     expect(ids(ov.project(rows, INBOX, 0))).toEqual(["a"]);
     expect(ids(ov.project([], INBOX, 0))).toEqual(["a"]);
@@ -487,12 +547,127 @@ describe("undo (ACT-3)", () => {
   it("insertions respect the page window", () => {
     const { ov } = setup();
     const r = row("x", "g", 500);
-    ov.dispatch(A.trash([r], INBOX));
+    const [p] = ov.dispatch(A.trash([r], INBOX));
+    ov.reconcile(task(p.task.id, "remote", { undoPlacements: { "x:m0": [{ folderId: "g-all", bits: 0 }] } }));
     ov.undo();
     const page = [row("p", "g", 900), row("q", "g", 800)];
     expect(ids(ov.project(page, INBOX, 0, { offset: 0, atEnd: false }))).toEqual(["p", "q"]);
     expect(ids(ov.project(page, INBOX, 0, { offset: 0, atEnd: true }))).toEqual(["p", "q", "x"]);
     expect(ids(ov.project([row("o", "g", 100)], INBOX, 0, { offset: 50 }))).toEqual(["o"]);
+  });
+});
+
+describe("Gmail undo restores the thread's exact prior labels", () => {
+  const ACME: View = { kind: "mailbox", id: "g-acme" };
+  const acme = MAILBOXES.find((m) => m.id === "g-acme")!;
+  const labelsOf = (planned: { task: TaskPayload }[]) =>
+    planned.map((p) => {
+      const t = p.task as ChangeLabelsTask;
+      return { threads: t.threadIds, add: t.labelsToAdd.map((l) => l.id), remove: t.labelsToRemove.map((l) => l.id) };
+    });
+
+  it("archive in a label view of a thread never in the Inbox: undo re-adds only the label", () => {
+    const { ov } = setup();
+    ov.dispatch(A.archive([row("a", "g", 1, { categoryIds: ["g-all", "g-acme"] })], ACME));
+    expect(labelsOf(ov.undo()!.planned)).toEqual([{ threads: ["a"], add: ["g-acme"], remove: [] }]);
+  });
+
+  it("without category ids, undo re-adds inbox only when the action started in an inbox view", () => {
+    const { ov } = setup();
+    ov.dispatch(A.archive([row("a")], ACME));
+    expect(labelsOf(ov.undo()!.planned)).toEqual([{ threads: ["a"], add: ["g-acme"], remove: [] }]);
+    ov.dispatch(A.archive([row("b")], INBOX));
+    expect(labelsOf(ov.undo()!.planned)).toEqual([{ threads: ["b"], add: ["g-inbox"], remove: [] }]);
+  });
+
+  it("move to a label from All Mail: undo removes the label and never adds inbox", () => {
+    const { ov } = setup();
+    ov.dispatch(A.moveTo([row("a", "g", 1, { categoryIds: ["g-all"] })], { kind: "role", role: "all" }, acme));
+    expect(labelsOf(ov.undo()!.planned)).toEqual([{ threads: ["a"], add: [], remove: ["g-acme"] }]);
+  });
+
+  it("adding a label some threads already had: undo strips it only from the others", () => {
+    const { ov } = setup();
+    const rows = [
+      row("a", "g", 3, { categoryIds: ["g-all", "g-inbox", "g-acme"] }),
+      row("b", "g", 2, { categoryIds: ["g-all", "g-inbox"] }),
+      row("c", "g", 1, { categoryIds: ["g-all", "g-inbox"] }),
+    ];
+    ov.dispatch(A.changeLabels(rows, INBOX, [acme], []));
+    expect(labelsOf(ov.undo()!.planned)).toEqual([{ threads: ["b", "c"], add: [], remove: ["g-acme"] }]);
+  });
+
+  it("mixed priors become one undo task per distinct change", () => {
+    const { ov } = setup();
+    const rows = [row("a", "g", 2, { categoryIds: ["g-all", "g-inbox", "g-acme"] }), row("b", "g", 1, { categoryIds: ["g-all", "g-acme"] })];
+    ov.dispatch(A.archive(rows, ACME));
+    expect(labelsOf(ov.undo()!.planned)).toEqual([
+      { threads: ["a"], add: ["g-inbox", "g-acme"], remove: [] },
+      { threads: ["b"], add: ["g-acme"], remove: [] },
+    ]);
+  });
+
+  it("nothing to put back: no task", () => {
+    const { ov } = setup();
+    ov.dispatch(A.changeLabels([row("a", "g", 1, { categoryIds: ["g-all", "g-acme"] })], INBOX, [acme], []));
+    const u = ov.undo()!;
+    expect(u.planned).toEqual([]);
+  });
+});
+
+describe("Gmail All Mail, Trash and Spam (engine-protocol §6)", () => {
+  const all = MAILBOXES.find((m) => m.id === "g-all")!;
+  const acme = MAILBOXES.find((m) => m.id === "g-acme")!;
+  const inbox = MAILBOXES.find((m) => m.id === "g-inbox")!;
+  const SEARCH: View = { kind: "role", role: "all" };
+
+  it("Move to All Mail from the Inbox is an archive (remove the inbox label)", () => {
+    const [p] = A.moveTo([row("a")], INBOX, all).toTasks(() => "x");
+    expect(p.task).toMatchObject({ __cls: "ChangeLabelsTask", labelsToAdd: [], labelsToRemove: [{ id: "g-inbox" }] });
+  });
+
+  it("Move to All Mail from a label view also removes that label", () => {
+    const [p] = A.moveTo([row("a")], { kind: "mailbox", id: "g-acme" }, all).toTasks(() => "x");
+    expect((p.task as ChangeLabelsTask).labelsToRemove.map((l) => l.id)).toEqual(["g-inbox", "g-acme"]);
+  });
+
+  it("archive in Trash / Spam moves the copy back to All Mail", () => {
+    for (const v of [TRASH, { kind: "role", role: "spam" } as View, { kind: "mailbox", id: "g-trash" } as View]) {
+      const planned = A.archive([row("a")], v).toTasks(() => "x");
+      const bin = v.kind === "role" ? `g-${v.role}` : "g-trash";
+      expect(planned.map((p) => p.task)).toMatchObject([{ __cls: "ChangeFolderTask", folder: { id: "g-all" }, sourceFolderIds: [bin], threadIds: ["a"] }]);
+    }
+  });
+
+  it("move to a label (or Inbox) out of Trash: back to All Mail, then the label", () => {
+    const planned = A.moveTo([row("a")], TRASH, acme).toTasks(() => "x");
+    expect(planned.map((p) => p.task)).toMatchObject([
+      { __cls: "ChangeFolderTask", folder: { id: "g-all" }, sourceFolderIds: ["g-trash"] },
+      { __cls: "ChangeLabelsTask", labelsToAdd: [{ id: "g-acme" }], labelsToRemove: [] },
+    ]);
+    const toInbox = A.moveTo([row("a")], { kind: "role", role: "spam" }, inbox).toTasks(() => "x");
+    expect(toInbox.map((p) => p.task.__cls)).toEqual(["ChangeFolderTask", "ChangeLabelsTask"]);
+    expect((toInbox[1].task as ChangeLabelsTask).labelsToAdd.map((l) => l.id)).toEqual(["g-inbox"]);
+  });
+
+  it("search results use the row's categories: a trashed hit leaves Trash, others archive", () => {
+    const rows = [row("t", "g", 2, { categoryIds: ["g-trash"] }), row("n", "g", 1, { categoryIds: ["g-all", "g-inbox"] })];
+    const planned = A.archive(rows, SEARCH).toTasks(() => "x");
+    expect(planned.map((p) => [p.task.__cls, p.threadIds])).toEqual([
+      ["ChangeFolderTask", ["t"]],
+      ["ChangeLabelsTask", ["n"]],
+    ]);
+  });
+
+  it("undo of a move out of Trash removes the label first, then restores the placement", () => {
+    const { ov } = setup();
+    const planned = ov.dispatch(A.moveTo([row("a", "g", 1, { categoryIds: ["g-trash"] })], TRASH, acme));
+    ov.reconcile(task(planned[0].task.id, "remote", { undoPlacements: { "a:m0": [{ folderId: "g-trash", bits: 0 }] } }));
+    const u = ov.undo()!;
+    expect(u.planned.map((p) => p.task)).toMatchObject([
+      { __cls: "ChangeLabelsTask", labelsToAdd: [], labelsToRemove: [{ id: "g-acme" }] },
+      { __cls: "ChangeFolderTask", folder: { id: "g-trash" }, sourceFolderIds: ["g-all"] },
+    ]);
   });
 });
 

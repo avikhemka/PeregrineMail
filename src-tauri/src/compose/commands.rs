@@ -94,8 +94,18 @@ pub async fn outbox_list(c: State<'_, Arc<Compose>>) -> CmdResult<Vec<OutboxItem
 }
 
 #[tauri::command]
-pub async fn outbox_retry(c: State<'_, Arc<Compose>>, outbox_id: String) -> CmdResult<OutboxItemView> {
-    blocking(&c, move |c| c.outbox_retry(&outbox_id)).await
+pub async fn outbox_retry(
+    c: State<'_, Arc<Compose>>,
+    outbox_id: String,
+    confirm_duplicate: Option<bool>,
+) -> CmdResult<OutboxItemView> {
+    blocking(&c, move |c| c.outbox_retry(&outbox_id, confirm_duplicate.unwrap_or(false))).await
+}
+
+/// CMP-7: open an engine draft message for editing (adopting it into the cache if needed).
+#[tauri::command]
+pub async fn draft_resume(c: State<'_, Arc<Compose>>, message_id: String) -> CmdResult<DraftState> {
+    blocking(&c, move |c| c.draft_resume(&message_id)).await
 }
 
 /// SND-3 / SND-5: send a held or scheduled (or late-held) send now.

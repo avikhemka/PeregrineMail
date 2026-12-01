@@ -74,6 +74,42 @@ export function shortModel(id: string): string {
   return s.replace(/:free$/, " (free)");
 }
 
+export interface ContextPart {
+  text: string;
+  title: string;
+  warn?: boolean;
+}
+
+/** The "Context sent" parts (PRD §7.5), from the request preview whenever there is one. */
+export function contextParts({
+  preview,
+  messages,
+  thread,
+  selectionWords,
+}: {
+  preview: AiPreview | null;
+  messages?: number | null;
+  thread?: boolean;
+  selectionWords?: number;
+}): ContextPart[] {
+  const parts: ContextPart[] = [];
+  // PRD §7.5: the line describes the request itself (ai_preview / the started request), not
+  // what the client happens to have cached. `messages` is only a fallback for an older backend.
+  const fromPreview = preview?.threadMessages;
+  const count = fromPreview !== undefined ? fromPreview : messages != null ? Math.max(0, messages - (preview?.omittedMessages ?? 0)) : null;
+  if (selectionWords !== undefined) parts.push({ text: `selected text only · ${selectionWords} ${selectionWords === 1 ? "word" : "words"}`, title: "Only the text you selected is sent — not the conversation" });
+  else if (count != null && (count > 0 || fromPreview === undefined)) {
+    const n = count;
+    parts.push({ text: `${n} ${n === 1 ? "message" : "messages"} from this thread`, title: "The conversation as plain text, quoted history removed" });
+    if (preview?.omittedMessages) parts.push({ text: `${preview.omittedMessages} older left out`, title: "Didn’t fit the model’s context; the newest messages win", warn: true });
+    if (preview?.truncated && !preview.omittedMessages) parts.push({ text: "trimmed to fit", title: "A long message was cut with […] to fit the model’s context", warn: true });
+  } else if (selectionWords === undefined && (preview || !thread))
+    parts.push({ text: "your instruction only", title: "No conversation: only the instruction is sent" });
+  else if (selectionWords === undefined) parts.push({ text: "this thread", title: "The conversation as plain text, quoted history removed" });
+  if (preview?.voiceSamples) parts.push({ text: `${preview.voiceSamples} of your sent emails as style samples`, title: "AI-6: a few of your recent sent messages, quotes removed" });
+  return parts;
+}
+
 /**
  * PRD §7.5: what will be (or was) sent, in one line, expandable to the exact
  * messages. `messages` = conversation messages included (null when there's no thread).
@@ -82,25 +118,20 @@ export function ContextSent({
   preview,
   loading,
   messages,
+  thread,
   selectionWords,
   sent,
 }: {
   preview: AiPreview | null;
   loading?: boolean;
   messages?: number | null;
+  /** A thread is attached to the request (shown until the preview says how much of it). */
+  thread?: boolean;
   selectionWords?: number;
   sent?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const parts: { text: string; title: string; warn?: boolean }[] = [];
-  if (selectionWords !== undefined) parts.push({ text: `selected text only · ${selectionWords} ${selectionWords === 1 ? "word" : "words"}`, title: "Only the text you selected is sent — not the conversation" });
-  else if (messages != null) {
-    const n = Math.max(0, messages - (preview?.omittedMessages ?? 0));
-    parts.push({ text: `${n} ${n === 1 ? "message" : "messages"} from this thread`, title: "The conversation as plain text, quoted history removed" });
-    if (preview?.omittedMessages) parts.push({ text: `${preview.omittedMessages} older left out`, title: "Didn’t fit the model’s context; the newest messages win", warn: true });
-    if (preview?.truncated && !preview.omittedMessages) parts.push({ text: "trimmed to fit", title: "A long message was cut with […] to fit the model’s context", warn: true });
-  } else if (selectionWords === undefined) parts.push({ text: "your instruction only", title: "No conversation: only the instruction is sent" });
-  if (preview?.voiceSamples) parts.push({ text: `${preview.voiceSamples} of your sent emails as style samples`, title: "AI-6: a few of your recent sent messages, quotes removed" });
+  const parts = contextParts({ preview, messages, thread, selectionWords });
   return (
     <div className={`ai-ctx${open ? " is-open" : ""}`}>
       <button

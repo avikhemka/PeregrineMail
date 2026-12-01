@@ -24,6 +24,8 @@ interface Live {
   archiveThreadId: string | null;
   hooks: SendHooks;
   at: number;
+  /** End of the undo window (ms); null for a scheduled send (never undone by Z). */
+  undoUntil: number | null;
 }
 
 const live = new Map<string, Live>();
@@ -71,6 +73,7 @@ function apply(l: Live, e: OutboxUpdateEvent) {
         action: { label: "Open draft", run: () => void reopenFailed(l) },
         ttl: null,
       });
+      shown.add(l.outboxId);
       live.delete(l.outboxId);
       return;
     case "cancelled":
@@ -78,6 +81,13 @@ function apply(l: Live, e: OutboxUpdateEvent) {
       return;
   }
 }
+
+/** Outbox ids whose outcome a composer toast is showing (the app-level watcher skips them). */
+export function ownsOutbox(outboxId: string): boolean {
+  return live.has(outboxId) || shown.has(outboxId);
+}
+/** failed / unknown rows whose toast this controller raised (until the toast is acted on). */
+const shown = new Set<string>();
 
 async function reopenFailed(l: Live) {
   dismissToast(l.toast);
@@ -104,22 +114,25 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
   try {
     draft = await req.prepare();
     const res = await composeApi.draftSend(draft.draftId, {
+      // The final edits go with the send (applied atomically by the backend): a failed last
+      // autosave can never send stale content or the wrong From.
+      ...(req.patch ? { patch: req.patch } : {}),
       undoWindowSec,
       archiveThread: req.markDone && !!req.threadId,
       // M4: send later (SND-2) and "remind me if no reply" (SNZ-5).
       ...(req.sendAt ? { sendAt: req.sendAt } : {}),
       ...(req.followUpDays ? { followUpDays: req.followUpDays } : {}),
     });
-    const l: Live = { outboxId: res.outboxId, draft, toast, state: "held", released: false, archiveThreadId: res.archiveThreadId, hooks, at: Date.now() };
-    live.set(res.outboxId, l);
     const deadline = releaseAtMs(res.releaseAt);
+    const l: Live = { outboxId: res.outboxId, draft, toast, state: "held", released: false, archiveThreadId: res.archiveThreadId, hooks, at: Date.now(), undoUntil: req.sendAt ? null : deadline };
+    live.set(res.outboxId, l);
     if (req.sendAt) {
       updateToast(toast, {
         tone: "ok",
         text: `Scheduled for ${req.sendAtLabel ?? new Date(deadline).toLocaleString()}`,
         detail: req.followUpDays ? `You’ll be reminded if nobody replies within ${req.followUpDays} day${req.followUpDays === 1 ? "" : "s"}.` : "It waits in Scheduled (G O) until then.",
-        keys: ["Z"],
-        keysLabel: "to undo",
+        // No Z here: Z only takes back sends inside the undo window. A scheduled send is
+        // cancelled with this button or from Scheduled.
         action: { label: "Undo", run: () => void undoSend(res.outboxId) },
         ttl: 6000,
       });
@@ -140,21 +153,48 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
       apply(l, pending);
     }
   } catch (e) {
+    // Reopen with what was on screen (the backend may not have the last edits).
+    const local = draft ? withPatch(draft, req.patch) : null;
     updateToast(toast, {
       tone: "danger",
       text: "Couldn’t send your message",
       detail: errText(e),
-      action: draft ? { label: "Open draft", run: () => { dismissToast(toast); hooks.reopen(draft!); } } : undefined,
+      action: local ? { label: "Open draft", run: () => { dismissToast(toast); hooks.reopen(local); } } : undefined,
       ttl: null,
     });
   }
 }
 
-/** The newest send still inside its undo window, if any. */
-export function latestHeldSend(): { outboxId: string; at: number } | null {
+/** The draft as the composer last showed it (the send's final patch folded in). */
+export function withPatch(d: DraftState, p: SendRequest["patch"]): DraftState {
+  if (!p) return d;
+  return {
+    ...d,
+    to: p.to ?? d.to,
+    cc: p.cc ?? d.cc,
+    bcc: p.bcc ?? d.bcc,
+    subject: p.subject ?? d.subject,
+    bodyHtml: p.bodyHtml ?? d.bodyHtml,
+  };
+}
+
+/** The newest send still inside its undo window, if any. Scheduled sends are never
+ *  returned: Z must not cancel a send set up hours ago (they're cancelled explicitly in
+ *  Scheduled or from their own toast's Undo). */
+export function latestHeldSend(now = Date.now()): { outboxId: string; at: number } | null {
   let best: Live | null = null;
-  for (const l of live.values()) if ((l.state === "held" || l.state === "scheduled") && (!best || l.at > best.at)) best = l;
+  for (const l of live.values()) {
+    if (l.state !== "held" || l.undoUntil === null || l.undoUntil <= now) continue;
+    if (!best || l.at > best.at) best = l;
+  }
   return best ? { outboxId: best.outboxId, at: best.at } : null;
+}
+
+/** Test seam: forget every tracked send. */
+export function _resetForTests() {
+  live.clear();
+  early.clear();
+  shown.clear();
 }
 
 export async function undoSend(outboxId: string): Promise<boolean> {

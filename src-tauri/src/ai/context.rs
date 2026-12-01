@@ -180,6 +180,8 @@ pub struct FittedThread {
     pub truncated: bool,
     /// Older messages left out to fit the budget.
     pub omitted: usize,
+    /// Messages included (whole or cut).
+    pub included: usize,
 }
 
 /// Fit a thread into `budget_tokens`: newest messages win; older ones are dropped first; a
@@ -214,7 +216,8 @@ pub fn fit_thread(detail: &ThreadDetail, budget_tokens: usize) -> FittedThread {
     }
     text.push('\n');
     text.push_str(&kept.join(sep));
-    FittedThread { text, truncated: truncated || omitted > 0, omitted }
+    let included = kept.len();
+    FittedThread { text, truncated: truncated || omitted > 0, omitted, included }
 }
 
 /// Up to `n` recent sent messages of `account_id` written by `email` (AI-6), as text with
@@ -279,6 +282,7 @@ mod tests {
             body_html: Some(html.into()),
             has_remote_content: false,
             files: vec![],
+            reading: Default::default(),
         }
     }
 

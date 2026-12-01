@@ -413,6 +413,7 @@ impl AiService {
                 estimated_prompt_tokens: est as u32,
                 truncated: fit.as_ref().is_some_and(|f| f.truncated),
                 omitted_messages: fit.as_ref().map(|f| f.omitted as u32).unwrap_or(0),
+                thread_messages: fit.as_ref().map(|f| f.included as u32).unwrap_or(0),
                 voice_samples: voice as u32,
             },
             temperature,

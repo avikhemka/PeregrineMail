@@ -2,9 +2,11 @@
 //!
 //! * Results are base positions from [`eval::evaluate`], cached per (query, data_version), so
 //!   paging and the live refresh after `mail:changed` (same query) are a slice + hydrate.
-//! * Latest wins: every call with a query text different from the previous one bumps a
-//!   generation; the evaluation of an older query notices between steps and its running
-//!   SQLite statement is interrupted (`InterruptHandle`), returning error code `superseded`.
+//! * Latest wins: every first-page call (offset 0, i.e. a keystroke) with a query text
+//!   different from the previous one bumps a generation; the evaluation of an older query
+//!   notices between steps and its running SQLite statement is interrupted
+//!   (`InterruptHandle`), returning error code `superseded`. Later pages never bump it: paging
+//!   through older results must not cancel the query being typed.
 //! * Rows come from `db::queries::hydrate`, so they are identical to `threads_page` rows
 //!   (`lastMessageAt` = the thread's last received date).
 //! * Recent searches live in the app DB settings (`search.recent`, newest first, ≤ 20).
@@ -99,17 +101,14 @@ impl SearchService {
             return Ok(Some(b.clone()));
         }
         let Some(b) = db.with_conn(|c| {
-            // The FTS rowid map survives engine commits that don't touch the index.
+            // The FTS rowid map survives engine commits that don't touch the index, and is
+            // updated incrementally (new rows appended, deleted ones dropped) when they do.
             let cached = self.fts.lock().clone();
-            let fp = FtsMap::fingerprint(c);
             let fts = match cached {
-                Some(m) if fp.is_some() && m.fingerprint == fp => m,
-                _ => {
-                    let m = Arc::new(FtsMap::build(c)?);
-                    *self.fts.lock() = Some(m.clone());
-                    m
-                }
+                Some(m) => m.refreshed(c)?,
+                None => Arc::new(FtsMap::build(c)?),
             };
+            *self.fts.lock() = Some(fts.clone());
             Ok(Base::build(c, version, &fts)?)
         })?
         else {
@@ -120,9 +119,11 @@ impl SearchService {
         Ok(Some(b))
     }
 
-    /// Matching thread positions for `query` at the DB's current version.
-    fn hits(&self, db: &Db, query: &str, ctx: &Ctx) -> Result<Option<(Arc<Base>, Arc<Vec<u32>>)>, SearchError> {
-        let generation = self.generation_for(query);
+    /// Matching thread positions for `query` at the DB's current version. Only `interactive`
+    /// calls (a first page) start a new generation; others run in the current one, so a newer
+    /// keystroke still interrupts them.
+    fn hits(&self, db: &Db, query: &str, ctx: &Ctx, interactive: bool) -> Result<Option<(Arc<Base>, Arc<Vec<u32>>)>, SearchError> {
+        let generation = if interactive { self.generation_for(query) } else { self.generation.load(Ordering::SeqCst) };
         self.hits_at(db, query, ctx, generation)
     }
 
@@ -183,7 +184,7 @@ impl SearchService {
             }
             return Ok(empty);
         }
-        let Some((base, hits)) = self.hits(db, query, ctx)? else { return Ok(empty) };
+        let Some((base, hits)) = self.hits(db, query, ctx, offset == 0)? else { return Ok(empty) };
         let limit = limit.clamp(1, MAX_PAGE) as usize;
         let start = (offset as usize).min(hits.len());
         let end = (start + limit).min(hits.len());

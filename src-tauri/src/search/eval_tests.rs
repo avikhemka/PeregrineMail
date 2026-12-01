@@ -8,7 +8,7 @@ use std::time::Instant;
 use rusqlite::Connection;
 
 use super::compile::{compile, Ctx};
-use super::eval::{evaluate, Base, EvalError};
+use super::eval::{evaluate, Base, EvalError, FtsMap};
 use super::service::{SearchError, SearchService, RECENT_MAX};
 use super::tests::{ctx, fixture};
 use super::{parse, run};
@@ -203,6 +203,76 @@ fn search_threads_sees_newly_indexed_threads() {
     assert_eq!(svc.page(&db, "zebracorn", 0, 10, &[], &now()).unwrap().total, 0);
 }
 
+fn index_thread(rw: &Connection, id: &str, subject: &str) {
+    rw.execute(
+        "INSERT INTO Thread (id, accountId, version, data, subject, unread, starred, lastMessageReceivedTimestamp, inAllMail, hasAttachments)
+         VALUES (?1, 'a1', 1, '{}', ?2, 1, 0, 4102444800, 1, 0)",
+        rusqlite::params![id, subject],
+    )
+    .unwrap();
+    rw.execute("INSERT INTO ThreadSearch (content_id, subject, to_, from_, categories, body) VALUES (?1, ?2, '', '', '', '')", rusqlite::params![id, subject])
+        .unwrap();
+}
+
+/// The engine deletes a thread's search row by rowid and indexes with automatic rowids
+/// (max + 1): a deleted top row's rowid is reused with (max, count) unchanged.
+#[test]
+fn reused_top_rowid_still_maps_to_the_new_thread() {
+    let (t, db) = small_db();
+    let svc = SearchService::new(None);
+    let rw = Connection::open(t.0.join("edgehill.db")).unwrap();
+    index_thread(&rw, "t:draft", "zebracorn draft");
+    assert_eq!(svc.page(&db, "zebracorn", 0, 10, &[], &now()).unwrap().total, 1);
+    let top: i64 = rw.query_row("SELECT max(rowid) FROM ThreadSearch", [], |r| r.get(0)).unwrap();
+    rw.execute("DELETE FROM ThreadSearch WHERE rowid = ?1", [top]).unwrap();
+    index_thread(&rw, "t:sent", "yakwhistle sent");
+    let again: i64 = rw.query_row("SELECT max(rowid) FROM ThreadSearch", [], |r| r.get(0)).unwrap();
+    assert_eq!(again, top, "rowid reused (the case under test)");
+    let p = svc.page(&db, "yakwhistle", 0, 10, &[], &now()).unwrap();
+    assert_eq!(p.total, 1);
+    assert_eq!(p.rows[0].id, "t:sent");
+    assert_eq!(svc.page(&db, "zebracorn", 0, 10, &[], &now()).unwrap().total, 0);
+}
+
+/// The incremental map equals a full rebuild through inserts, deletes and rowid reuse.
+#[test]
+fn incremental_fts_map_matches_a_full_build() {
+    let (t, db) = small_db();
+    let rw = Connection::open(t.0.join("edgehill.db")).unwrap();
+    let mut map = db.with_conn(|c| Ok(Arc::new(FtsMap::build(c)?))).unwrap().unwrap();
+    let check = |map: &Arc<FtsMap>| -> Arc<FtsMap> {
+        let next = db.with_conn(|c| Ok(map.refreshed(c)?)).unwrap().unwrap();
+        let full = db.with_conn(|c| Ok(FtsMap::build(c)?)).unwrap().unwrap();
+        assert_eq!(next.rows_for_test(), full.rows_for_test());
+        assert_eq!(next.fingerprint, full.fingerprint);
+        assert!(Arc::ptr_eq(&next, map) || next.incremental, "updated in place, not rebuilt");
+        next
+    };
+    // unchanged: the same map comes back
+    let same = check(&map);
+    assert!(Arc::ptr_eq(&same, &map));
+    // new rows
+    for i in 0..5 {
+        index_thread(&rw, &format!("t:n{i}"), "fresh mail");
+    }
+    let next = check(&map);
+    assert!(!Arc::ptr_eq(&next, &map));
+    map = next;
+    // a delete in the middle and one at the top, then new rows (one reuses the top rowid)
+    rw.execute("DELETE FROM ThreadSearch WHERE rowid = (SELECT min(rowid) + 3 FROM ThreadSearch)", []).unwrap();
+    rw.execute("DELETE FROM ThreadSearch WHERE rowid = (SELECT max(rowid) FROM ThreadSearch)", []).unwrap();
+    map = check(&map);
+    index_thread(&rw, "t:r1", "reuse one");
+    index_thread(&rw, "t:r2", "reuse two");
+    map = check(&map);
+    // the top few deleted and re-indexed as other threads
+    rw.execute("DELETE FROM ThreadSearch WHERE rowid > (SELECT max(rowid) - 3 FROM ThreadSearch)", []).unwrap();
+    index_thread(&rw, "t:x1", "x");
+    index_thread(&rw, "t:x2", "x");
+    index_thread(&rw, "t:x3", "x");
+    check(&map);
+}
+
 #[test]
 fn missing_db_is_empty() {
     let db = Db::new(std::env::temp_dir().join("peregrine-search-nope/edgehill.db"));
@@ -264,7 +334,7 @@ fn timing_100k() {
         .map(PathBuf::from)
         .unwrap_or_else(|| repo().join("build/fixtures/edgehill.db"));
     assert!(path.exists(), "generate {} first", path.display());
-    let db = Db::new(path);
+    let db = Db::new(path.clone());
     let me = me();
     let ctx = now();
 
@@ -327,6 +397,34 @@ fn timing_100k() {
         }
     }
     println!("{:<44} p50 {:>7.2} ms   p95 {:>7.2} ms", "keystroke incl. base rebuild", pct(cold.clone(), 0.5), pct(cold, 0.95));
+
+    // Keystroke right after an engine commit that indexed a message (FTS map updated
+    // incrementally, base rebuilt), on a scratch copy of the fixture.
+    {
+        let dir = std::env::temp_dir().join(format!("peregrine-fts-bench-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let copy = dir.join("edgehill.db");
+        std::fs::copy(&path, &copy).unwrap();
+        let cdb = Db::new(copy.clone());
+        let rw = Connection::open(&copy).unwrap();
+        let svc = SearchService::new(None);
+        svc.page(&cdb, "warm", 0, 200, &me, &ctx).unwrap();
+        let mut after_index = Vec::new();
+        for (i, q) in ["bud", "from:bo", "invoice", "a", "budget", "is:unread in:inbox", "legal", "the"].iter().cycle().take(24).enumerate() {
+            rw.execute(
+                "INSERT INTO ThreadSearch (content_id, subject, to_, from_, categories, body) VALUES (?1, 'bench new mail', '', '', '', 'body')",
+                [format!("bench:{i}")],
+            )
+            .unwrap();
+            svc.clear_results_for_test();
+            let s = Instant::now();
+            svc.page(&cdb, q, 0, 200, &me, &ctx).unwrap();
+            after_index.push(s.elapsed().as_secs_f64() * 1e3);
+        }
+        println!("{:<44} p50 {:>7.2} ms   p95 {:>7.2} ms", "keystroke right after an indexing commit", pct(after_index.clone(), 0.5), pct(after_index, 0.95));
+        drop(rw);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // Paging the current query (result cache hit) = slice + hydrate.
     let svc = SearchService::new(None);

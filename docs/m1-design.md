@@ -1289,3 +1289,309 @@ people (↵ composes to them; `ComposeInit.to`), recent searches, and "Search ma
 when the text looks like a query). Ranking (`fuzzy.ts`): exact > prefix > word start > initials
 > substring > scattered, × kind weight, + recency boost (localStorage `pg.palette.usage`, 3-day
 half-life). Production build, 12k mock: open p50 3 ms, first open after load 17 ms.
+
+## Reading (`src-tauri/src/reading/`, PRD READ-3/4/6, NAV-7, ACT-6, CMP-11)
+
+### App DB settings (key → JSON value; read on every use, so a write takes effect at once)
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `reading.remoteImages` | `"block"` \| `"allow"` | `"block"` | READ-3 global policy. `allow` loads remote images in every message (still through the proxy, still no trackers). |
+| `reading.imageAllowSenders` | `string[]` (lower-cased addresses) | `[]` | READ-3 "Always load from <sender>". Matched against the message's first From address. |
+| `reading.mutedThreads` | `[{accountId, threadId, mutedAt}]` (`mutedAt` unix s) | `[]` | ACT-6. Muted threads never notify; a new message on a muted thread that is in the inbox is archived. |
+| `notify.enabled` | `bool` | `true` | NAV-7 master switch for new-mail notifications. |
+| `notify.splits` | `string[]` | `["important"]` | NAV-7: which inbox splits notify. Each entry is a split id **or** a split name (case-insensitive), `"other"` for Other, or `"inbox"` for every inbox thread. `[]` = no notifications. |
+| `compose.snippets` | `[{id, name, trigger, body}]` | `[]` | CMP-11. `trigger` is the `;word` shortcut without the `;`; `body` is plain text (newlines kept). |
+
+The settings UI can write these keys directly; commands below also write the first three.
+
+### Commands (types in `types.rs` "Reading"; UI wrappers in `src/features/thread/readingApi.ts`)
+
+`thread_get(threadId, options?: {loadRemote: messageId[]})` — `MessageView` gains (flattened)
+`remoteLoaded`, `remoteReason` ("message" | "sender" | "global"), `trackersBlocked`, `unsubscribe`
+(`{method: "one-click"|"mailto"|"url", target, subject?, body?}`). `image_allow_sender(email, allow)
+→ string[]`, `remote_image(url) → data: URL`, `file_ensure(fileId) → path`, `file_open(fileId)`,
+`file_save(fileId, path?) → path | null` (no path = system Save dialog, Downloads first; null =
+cancelled), `file_quicklook(fileId) → bool` (toggle), `file_data_url(fileId) → data: URL`,
+`unsubscribe_info(messageId)`, `unsubscribe_one_click(messageId) → HTTP status`,
+`thread_mute(accountId, threadIds, muted) → MutedThread[]`, `muted_list`, `snippets_list`,
+`snippets_save(snippets)`. Event `file:progress {fileId, phase: downloading|ready|error, path, error}`.
+Plugins: `tauri-plugin-dialog` (Save dialog) and `tauri-plugin-notification` (NAV-7), both used
+from Rust only, so no capability entries.
+
+### READ-3 remote images
+
+- Default path unchanged: every remote reference is stripped and `hasRemoteContent` set.
+- Load mode (`sanitize::RenderOpts{load_remote}` per message, chosen by `RemotePolicy`: this
+  call's ids, then the sender allowlist, then the global policy): ammonia still runs with the
+  same allowlist; only `<img src>` with `http(s)`/`//` survives, and the post-pass turns it into
+  `src=<1×1 GIF> data-pg-remote="<normalised URL>"`. Images with width/height ≤ 2 or hidden by
+  inline style (`display:none`, `visibility:hidden`, `opacity:0`) are dropped and counted
+  (`trackersBlocked`). Remote CSS (`url()`, `@import`, `background=`) stays stripped in every mode.
+  A message cannot forge `data-pg-*` (not in the attribute allowlist). Tests:
+  `db::sanitize::tests::load_remote_*` (the whole XSS corpus is re-run in load mode).
+- **Why a proxy instead of `img-src https:` in the frame CSP:** a `srcdoc` iframe inherits the
+  app's CSP (`img-src 'self' data: blob:`), so allowing https in the frame alone would not work,
+  and widening the app CSP would let any app context load remote images. `MailFrame` resolves
+  `img[data-pg-remote]` with `remote_image` (Rust `reqwest`: no cookies, no Referer, generic UA,
+  public hosts only — `reading::net` refuses private/loopback/link-local/CGNAT/ULA/`.local`
+  hosts, before the request and on every redirect (≤ 3); raster images only by magic bytes, SVG
+  refused; ≤ 8 MB; 48 MB in-memory cache) and swaps in a `data:` URL. The frame CSP is unchanged
+  (`img-src data: cid:`). Known gap: DNS rebinding between the check and the connect.
+- "Load images" (⇧I / banner button) is per message for the session (`threadCache` keeps the ids
+  and sends them with every `thread_get`). "Always from <sender>" writes
+  `reading.imageAllowSenders`; the note under the header then offers "Stop".
+
+### READ-4 attachments
+
+The engine has no per-file download: `MailProcessor` writes every attachment when it fetches the
+message body. `file_ensure` therefore sends `need-bodies` for the file's message straight to the
+engine (it refetches even when a body is stored; re-sent every 20 s because it is dropped before
+the foreground worker exists), polls for `files/<id[0:2]>/<id[2:4]>/<id>/<name>` (90 s
+timeout) and emits `file:progress`. Paths are built from the File row (`localFilename` or the
+engine's `filenameOnDisk` replacement), with `.`/`..`/separators neutralised. Open = default app
+(`tauri-plugin-opener::open_path`); Save = copy (Save dialog); **Quick Look = `/usr/bin/qlmanage -p
+<file>`** (v1: a separate Quick Look window, closed by Space again — the child is killed — or its
+own close button; QLPreviewPanel in-process would need an Objective-C helper). Inline images:
+`img[data-pg-cid]` → `file_data_url` (raster ≤ 10 MB) → `data:` URL, same path as remote images.
+Inline images referenced by the body are not repeated in the attachment list. UI: chip click =
+open; hover/focus reveals Quick Look and Save; Space = Quick Look of the focused chip, else the
+newest attachment (declines when there is none, so Space still scrolls); spinner while
+downloading, red chip + retry on error, toast on save.
+
+### READ-6 unsubscribe (⇧U, or the header chip)
+
+`reading::unsub::pick`: one-click (List-Unsubscribe-Post `List-Unsubscribe=One-Click` + an https
+URI) → `unsubscribe_one_click` POSTs `List-Unsubscribe=One-Click` from Rust (URL re-read from the
+mail DB, not taken from the UI; public hosts only; no cookies); else mailto → `draft_create` (kind
+new, to/subject/body from the URI) and the shell opens the composer on it (`pg:open-draft` window
+event) so nothing is sent without the user; else https/http link → opened in the browser. Every
+method goes through a confirmation dialog (↵ confirms, Esc cancels).
+
+### NAV-7 notifications, ACT-6 mute
+
+`Reading::listen` subscribes to `mail:changed` and `account:state`. Decisions are pure
+(`reading::notify::decide`, tested): see the module doc. Notes: an account counts as "first sync
+done" after its first `idle` since launch; messages are de-duplicated by id in memory; several new
+messages in one change become one "N new messages" notification; split membership comes from
+`SplitEngine::splits_of` (new, read-only). Mute (`M` in a conversation, or the header button)
+records the thread, then runs the normal `triage.archive` (optimistic, undoable: Undo also
+unmutes). Later replies on a muted thread that land in the inbox are archived by an engine task
+(Gmail `ChangeLabelsTask` −inbox; Microsoft 365 `ChangeFolderTask` Inbox → Archive) and never
+notify. Not done: mute from the list view (selection), Dock-badge filtering by split.
+
+### CMP-11 snippets
+
+`src/features/thread/snippets.ts` (installed at startup): `;trigger` + Space/Tab in the composer
+body replaces the trigger with the snippet (plain text, newlines → `<br>`, via `insertHTML` so the
+editor saves as usual); each snippet is also a palette command "Insert snippet: <name>" while a
+composer is open (inserted at the last caret position). The list is re-read whenever a composer
+body gains focus, so edits from Settings apply without a restart.
+
+## M6 Settings (`src-tauri/src/settings/`, `src/features/settings/`, PRD §5.11 SET-1..5)
+
+**One source of truth.** Settings stay in the app DB `settings` table (key → JSON) that compose,
+splits, snooze, reading and ai already read on every use; nothing is forked. The settings module
+adds a registry (`registry.rs`: key, default, validation, doc), identity / From-rule editing, and
+the readable file. Internal state in the same table (`compose.pendingDestroys`,
+`compose.pendingFollowUps`, `compose.lateHeld`, `compose.fromRulesSeeded`, `workflow.*`,
+`splits.defaultsSeeded`, `search.recent`, `ai.modelsCache`, `reading.mutedThreads`) is not
+registered: it is never in the file and `settings_set` refuses it.
+
+### Setting keys
+
+| Key | Type | Default | Read by | Meaning |
+|---|---|---|---|---|
+| `undoSendSeconds` | int 0..30 | `10` | compose `undo_window` | SND-1 undo window; 0 sends at once |
+| `sendLateThresholdMinutes` | int 1..10080 | `60` | compose `late_threshold_secs` | SND-5: later than this a scheduled send waits for the user |
+| `compose.sendAndMarkDone` | bool | `true` | composer (`getSetting`) | CMP-8: replies start with "mark done" ticked |
+| `compose.defaultIdentityId` | identity id \| null | null (first Google identity) | compose `identities` | global default From (set via `identity_set_default`) |
+| `compose.snippets` | `[{id, name, trigger, body}]` | `[]` | `src/features/thread/snippets.ts` | CMP-11 (shape per "Reading") |
+| `internalDomains` | domain[] (lower-case, `@`/trailing dot stripped) | `["msinp.com","msi.com.np"]` | splits `internal_domains` | Team split, "from my organisation" rule |
+| `reading.remoteImages` | `"block"` \| `"allow"` | `"block"` | reading | READ-3 global policy |
+| `reading.imageAllowSenders` | address[] (lower-case) | `[]` | reading | READ-3 always load for these senders |
+| `notify.enabled` | bool | `true` | reading (notifications) | NAV-7 master switch |
+| `notify.splits` | string[] (split id or name, `"other"`, `"inbox"`) | `["important"]` | reading (notifications) | NAV-7 which splits notify; `[]` = none |
+| `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |
+| `keys.bindings` | `{commandId: string[]}` | `{}` | UI (`keymapEdit.ts` → `keymap.bind`) | SET-4 overrides only; `[]` unbinds; shortcuts in keymap syntax (`mod+k`, `g i`) |
+| `ai.defaultModel` | string \| null | null | ai | AI default model |
+| `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
+
+`null` (or blank text for the string keys) deletes the row, so owners see "unset" and use their
+own default. A stored value that fails validation reads as the default in `settings_get_all`.
+
+### Commands (`settings::commands`; TS wrappers `src/features/settings/api.ts`)
+
+| Command | Args | Returns |
+|---|---|---|
+| `settings_get_all` | – | `{values, defaults, path, warnings}`: every registered key with its effective value, the defaults, the absolute `settings.json` path, and the warnings from the launch import |
+| `settings_set` | `key, value` | normalised stored value. Errors: `invalid` (unknown key or bad value; the message is a user-facing sentence such as "undoSendSeconds must be between 0 and 30 seconds"), `not-found` (`compose.defaultIdentityId` naming no identity) |
+| `settings_reveal_file` | – | – (writes the file, then reveals it in Finder via the opener plugin) |
+| `identity_save` | `identity: {id?, accountId, email?, name, signatureHtml}` | `Identity` (appdb shape). No `id` = add an alias (address validated, unique per account). Signatures are cleaned with an ammonia policy (scripts, handlers, frames, `javascript:` gone; inline styles, links, images kept) |
+| `identity_delete` | `id` | – (refuses an account's own address with `invalid`; clears `compose.defaultIdentityId` if it pointed there; its From rules cascade) |
+| `identity_set_default` | `id` | – (that account's default + `compose.defaultIdentityId`) |
+| `from_rules_list` | – | `[{domain, identityId}]` |
+| `from_rule_set` / `from_rule_remove` | `domain, identityId` / `domain` | `{domain, identityId}` / bool |
+
+The UI reloads the composer's identity cache after edits (`invalidateIdentities()` in
+`FromSwitcher.tsx`); compose itself reads identities from the app DB on every call.
+
+### `settings.json` (SET-5)
+
+`<support>/settings.json`, pretty-printed, rewritten atomically (tmp + rename, skipped when
+unchanged) after every change: `settings_set`, identity / rule commands, **and any other writer**
+of a registered key (the AppDb setting hook, `AppDb::set_setting_hook`, fires after each
+committed `setting_set`/`setting_delete`, so e.g. `ai_settings_set` is mirrored too). Shape:
+
+```json
+{
+  "$comment": "…edits are applied at the next launch… no secrets…",
+  "version": 1,
+  "settings": { "undoSendSeconds": 10, "...": "every registered key, effective value" },
+  "identities": [{ "accountId": "…", "email": "…", "name": "…", "signatureHtml": "…" }],
+  "fromRules": [{ "domain": "msinp.com", "identity": "me@msinp.com" }],
+  "$keys": { "undoSendSeconds": "one-line doc per key" }
+}
+```
+
+No secrets: tokens and the OpenRouter key are Keychain-only; account ids are opaque. Import runs
+in `lib.rs` setup right after `AppDb::open_default`, before anything reads a setting: each
+`settings` entry is validated with the same registry (unknown key → warning; invalid → warning,
+current value kept); `identities` update name/signature of a matching (accountId, email) or add an
+alias to a known account; `fromRules` replace the stored rules (entries naming an unknown identity
+or a bad domain are skipped, keeping any existing rule for that domain). Malformed JSON imports
+nothing. The file is then rewritten with what is actually in use, and the warnings are shown in a
+banner in Settings. Not in the file: splits (their own editor/table) and internal state.
+
+Tests: `cargo test --lib settings` (defaults + file at start, per-key validation and
+normalisation, null deletes, hook mirroring of other writers, full round trip into a fresh DB,
+invalid-entry import warnings, broken file, alias rules, every default validates).
+
+### UI (`src/features/settings/`)
+
+`SettingsPanel.tsx` — a sheet over the app (Shell `settings` state; part of `modal`, so list and
+triage keys are inert). Open: ⌘, (`settings.open`), palette ("Settings", "Settings: Keyboard
+shortcuts / Appearance / Identities / Accounts"), and `ai.settings` now opens the AI section
+(the M5 modal remains for `openAiSettings()` from the composer). Sections: Accounts (state,
+"Sign in again" = `oauth_sign_in` for the provider, "Remove…" with an inline confirmation →
+`account_remove`, Add account → the existing add-account modal), Identities (per account: name,
+rich-text signature with B/I/U/link/clear, Make default, add/remove alias; From rules table;
+internal domains chips), Sending (undo slider 0–30 s, late threshold presets + minutes, send and
+mark done, snippets), Reading (Block / Load automatically, allow-list chips), Notifications
+(master switch, "Everything in the inbox" or per split), Appearance (Match macOS / Light / Dark
+swatches), Shortcuts, Splits (order + "Open split editor" → `splits.edit`), AI (`AiSettings
+embedded`). ⌘1–⌘9 jump between sections, ↑/↓ or J/K in the section list, Esc leaves a text field
+first and then closes. Every control writes through at once (`store.ts`: local validation →
+optimistic value → `settings_set` → roll back with the backend's sentence on refusal); a quiet
+"Saved" confirms. `main.tsx` calls `applyCachedTheme()` + `loadSettings()` before the first
+render; `loadSettings` applies the theme and the shortcut overrides.
+
+**Shortcuts (SET-4).** `Keymap.definitions()` (new) lists every command with its default keys;
+`applyOverrides` binds override-or-default for each. Click a shortcut (or +) and press keys;
+plain keys may form a sequence (recording ends 0.9 s after the last key, 0.45 s after a modified
+chord). Conflicts (`findConflicts`): the same sequence on another command, or a prefix clash
+(`g` vs `g i`) — except pairs that share a key by default (Enter: open / reply all) and commands
+in different non-global contexts (composer vs Scheduled vs Snoozed). "Use here instead" removes
+the key from the others (`bindReplacing`). Refused outright (`bindingProblem`): ⌘Q/⌘W/⌘H/⌘M/⌘C/
+⌘V/⌘X, Esc, more than 3 steps, and composer commands without ⌘/⌃/⌥. Overrides for unknown
+command ids (older file) are ignored. Reset per command or all. Tests:
+`src/features/settings/settings.test.ts` (rebinding on a live Keymap incl. sequences, minimal
+overrides, conflicts, replace, refusals, form validation, theme resolution).
+
+**Theme (SET-3).** `tokens.css` dark palette is `:root[data-theme="dark"]`; app.css /
+composer.css / thread.css dark tweaks moved from the media query to the same selector (see
+design-system.md).
+
+**Mock** (`src/features/settings/mockSettings.ts`, installed from `mock.ts`): all commands above
+with the same validation (`schema.ts`), values in localStorage `pg.mock.settings`
+(`__peregrineMock.resetSettings()` clears it); the compose mock reads identities, the default,
+From rules and `undoSendSeconds` through it. `?settingswarn=1` fakes launch-import warnings.
+
+Not done: the main bar's ⌘K hint and the M1 design-system key table are static (they don't
+follow remaps); splits aren't in `settings.json`; window chrome (`setTheme` on the Tauri window)
+still follows macOS when the app theme is forced — the web content is correct.
+
+## Performance (budget gates, PRD §4.5 / §8)
+
+"Performance budgets are tests": `scripts/bench.sh` exits non-zero when a budget in
+`bench/budgets.json` is breached (each entry has its stat, limit and a one-line why; `gate:
+false` = report only; a budgeted metric that stops being reported is a breach too). Results:
+`bench/results/latest.json` (merged, with host + load average) and `{rust,ui,app}-latest.json`;
+logs in `build/bench-logs/`. CI: `.github/workflows/ci.yml` (macos-14 arm64) runs typecheck,
+vitest, `cargo test --lib` and `scripts/bench.sh --ui` on every push/PR, the app job on
+pushes/dispatch only (release + LTO build).
+
+```bash
+scripts/bench.sh                  # Rust core queries on the 100k fixture (generated + cached if missing)
+scripts/bench.sh --ui             # + headless end-to-end UI run
+scripts/bench.sh --all            # + cold launch / RSS / idle CPU of the release .app
+scripts/bench.sh --snapshot ...   # measure git HEAD (exported to build/bench-src) while the tree is mid-edit
+scripts/bench-launch.sh --build   # rebuild the .app first
+```
+
+**Suites.**
+- *Rust* (`bench/gate.py parse-rust`): the ignored timing tests (`db::tests::timing_100k`,
+  `search::eval_tests::timing_100k`, `splits::tests::timing_100k`,
+  `compose::tests::{contacts_search_timing,draft_create_timing}`) in release, one thread,
+  `CARGO_TARGET_DIR=build/target-bench`, fixture `build/fixtures/edgehill.db` (100k threads /
+  ~200k messages; `.stamp` = hash of the generator + schema, CI cache key the same). Core budgets
+  sit well under the end-to-end numbers to leave room for the bridge, React and paint.
+- *UI* (`bench/ui/run.mjs`, playwright-core in its own `bench/ui/package.json`): production
+  build (`bench/ui/vite.bench.config.mjs` → `build/bench-dist`, production React with the
+  `import.meta.env.DEV` latency hooks forced on) + the mock at `?threads=100000`, headless
+  Chromium. Real key presses; keydown → post-paint from `__pgKeyTimings` (J, S, E, J inside a
+  thread, ⌘K, Tab), `__pgComposerOpen` (C), `__pgAutocompleteTimings` (To field),
+  `__pgSearchTimings` (typing 5 queries). Scroll: 600 frames of a rAF-driven 240 px/frame
+  `scrollTop` (main-thread scroll, worst case), frames that missed vsync counted.
+  **Caveats:** Chromium is a proxy for WKWebView (different JS engine and compositor): the
+  numbers rank regressions, they are not shipped latency. The mock adds 2-8 ms per list call
+  and 8-25 ms per thread call in place of the bridge. The mock's `search_threads` is a linear JS
+  scan + sort per keystroke (~60-90 ms at 100k), so search is gated against a 12k-thread mock
+  and the 100k number is report-only; 100k search cost is gated in the Rust suite.
+- *App* (`scripts/bench-launch.sh` → `bench/launch.py`): runs the release bundle's binary with
+  `PEREGRINE_HOME=build/dev-home PEREGRINE_NO_ENGINE=1` (the fixture, two accounts, no engines).
+  Launch = exec → the `bench: first threads_page served` log line (one `log::info!`, once per
+  process, in `db/commands.rs::threads_page`); RSS of the app + the WebKit XPC processes that
+  appeared with it, 10 s after launch; physical footprint via `vmmap --summary`; idle CPU =
+  CPU time of the same processes over 30 s with no input. Warm disk cache (no `purge`); the
+  first launch after a build also pays Gatekeeper's first-run check. The app window opens.
+
+**Baseline** (HEAD 682d056, M-series, under heavy parallel-build load: load average 12-20):
+
+| Metric | Measured | Budget |
+|---|---|---|
+| `threads_page` warm, worst view/offset (p95) | 5.5 ms | 10 ms |
+| `threads_page` after a commit (snapshot rebuild, p50 of worst view) | 20.8 ms | 40 ms |
+| `threads_page` first page of a view in a fresh process (max) | 145 ms (inbox) | report |
+| `thread_get` incl. sanitising (p95) | 1.3 ms | 10 ms |
+| search keystroke, 780 keystrokes of 13 typed queries (p95 / max) | 27 / 43 ms | 60 ms |
+| search page of the current query, cached hits (p95) | 17.9 ms | 25 ms |
+| search base rebuild after a commit (p95) | 36 ms | 60 ms |
+| `contacts_search` (p95) | 4.7 ms | 15 ms |
+| `draft_create` new / reply-all 100 KB (p50) | 0.12 / 0.55 ms | 20 / 30 ms |
+| split recompute after a commit (median) / rule edit | 30 / 1.1 ms | 50 / 20 ms |
+| UI J / S / E / Tab (p95, keydown → post-paint) | 20 / 16 / 19 / 18 ms | 50 ms |
+| UI open cached thread (J in thread, p95) | 22 ms | 50 ms |
+| UI palette ⌘K / composer C (p95) | 23 / 3.7 ms | 50 ms |
+| UI autocomplete keystroke (p95) | 5.2 ms | 30 ms |
+| UI search keystroke, 12k mock (p95; incl. 25 ms debounce) | 50 ms | 100 ms |
+| UI search keystroke, 100k mock (p95) | 117 ms | report (mock-bound) |
+| UI scroll, dropped frames | 0 / 600 | ≤ 1 % |
+| App launch → first page (median of runs; single runs 0.48-2.3 s) | 0.5-1.0 s | 1.5 s |
+| App RSS (app + WebKit) / physical footprint | 350-420 / 120-130 MB | 500 MB / report |
+| App idle CPU over 30 s | 0.03-0.2 % | 1 % |
+
+**Findings.**
+- `search.page_cached` (paging the current query, offsets 0-19k) is 17-18 ms: ~8x a
+  `threads_page` and twice a first-page keystroke. Likely culprit: `hydrate` by thread id
+  (`PageKeys::Ids`) for older threads spread over the DB (TEXT-key lookups + message summaries
+  with JSON parsing per message), where `threads_page` reads one contiguous index range.
+- RSS is dominated by the DB mmap: the app process is ~290-340 MB RSS but ~60 MB footprint;
+  `PRAGMA mmap_size=256 MB` per read connection maps `edgehill.db` twice (116 + 17 MB resident,
+  clean and reclaimable). The 500 MB budget is gated on RSS (pessimistic); with engines (not
+  measured here) the headroom is ~80-150 MB of RSS.
+- `search.keystroke_after_commit` (145 ms) builds a fresh `SearchService`, i.e. FTS map + base:
+  that is the first search after launch (pre-warmed when the bar opens), not a post-commit
+  keystroke, which keeps the FTS map (~ base rebuild 36 ms + the keystroke).
+- A view's first page in a fresh process costs 60-145 ms (cold SQLite/OS cache); inbox's is
+  inside the launch number.

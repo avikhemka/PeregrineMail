@@ -3,8 +3,10 @@
 //
 //   run(action)  overlay.dispatch → screen repaints (subscribers) → api.tasksQueue
 //   events       task:update → reconcile(task); mail:changed → reconcile(mail)
-//   timeouts     one timer, armed at overlay.nextDeadline() after every change
+//   timeouts     one timer, armed at overlay.nextDeadline() after every change ("slow" notice;
+//                nothing is reverted while the engine may still run the task)
 //   failures     Notice → onNotice (toast) + compensation tasks queued
+//   held undo    an undo issued before the original's undoPlacements is sent when they arrive
 //
 // No React and no polling; injectable `send`/`listen` for tests.
 
@@ -92,11 +94,12 @@ export class TriageController {
     return planned;
   }
 
-  /** ACT-3: undo the newest action. Returns what was undone, or null when history is empty. */
-  undo(): { undone: Action; action: Action } | null {
+  /** ACT-3: undo the newest action. Returns what was undone, or null when history is empty.
+   *  `action` is null while the undo waits for the engine (it is sent once it can be built). */
+  undo(): { undone: Action; action: Action | null } | null {
     const r = this.overlay.undo();
     if (!r) return null;
-    this.queue(r.planned, r.action);
+    if (r.action) this.queue(r.planned, r.action);
     return { undone: r.undone, action: r.action };
   }
 
@@ -145,6 +148,7 @@ export class TriageController {
   }
 
   private handle(notices: Notice[]): void {
+    for (const r of this.overlay.takeReady()) this.queue(r.planned, r.action);
     for (const n of notices) {
       if (n.compensation?.length) this.queue(n.compensation, null);
       this.deps.onNotice(n);

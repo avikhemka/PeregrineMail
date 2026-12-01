@@ -10,7 +10,7 @@
 // cancels a running request (ai_cancel). Z in the bar, or ⌘Z in the body,
 // undoes an insertion as one step.
 
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { api, type AiEditOp, type AiPreview, type AiUsage, type ThreadDetail } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
@@ -33,6 +33,16 @@ interface Props {
   isReply: boolean;
   /** The body changed (autosave). */
   onBodyChange: (html: string) => void;
+  /** Filled in for the composer: is a draft streaming into the body, and stop it (the body
+   *  goes back to what it was). Send is refused and close stops it first, so a half-written
+   *  draft and its live markup never reach the draft or the wire. */
+  guard?: MutableRefObject<AiComposerGuard | null>;
+}
+
+export interface AiComposerGuard {
+  streaming(): boolean;
+  /** Cancel a running draft and put the body back as it was before it started. */
+  stop(): void;
 }
 
 type Mode = "draft" | "edit";
@@ -102,7 +112,7 @@ function snapshotWithMarkers(root: HTMLElement): { html: string; selected: strin
   return { html, selected, collapsed };
 }
 
-export function AiComposer({ editor, accountId, fromName, threadId, draftId, detail, isReply, onBodyChange }: Props) {
+export function AiComposer({ editor, accountId, fromName, threadId, draftId, detail, isReply, onBodyChange, guard }: Props) {
   const status = useAiStatus();
   const usable = accountEnabled(status, accountId);
   const [phase, setPhase] = useState<Phase>("closed");
@@ -131,6 +141,34 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, det
 
   const ed = () => editor.current;
   const threadMessages = detail ? detail.messages.filter((m) => !m.draft).length : null;
+
+  // The composer asks before sending / closing (see Props.guard).
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const stopRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    if (!guard) return;
+    guard.current = { streaming: () => phaseRef.current === "streaming" && modeRef.current === "draft", stop: () => stopRef.current() };
+    return () => {
+      guard.current = null;
+    };
+  }, [guard]);
+  // A draft streams into the body: typing there would be overwritten by the next chunk.
+  useEffect(() => {
+    const el = ed()?.el();
+    if (!el || phase !== "streaming" || mode !== "draft") return;
+    const prev = el.getAttribute("contenteditable");
+    el.setAttribute("contenteditable", "false");
+    el.setAttribute("aria-busy", "true");
+    return () => {
+      if (prev === null) el.removeAttribute("contenteditable");
+      else el.setAttribute("contenteditable", prev);
+      el.removeAttribute("aria-busy");
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase, mode]);
 
   // Cancel on unmount (composer closed / sent).
   useEffect(
@@ -304,6 +342,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, det
     setErr(null);
     setText("");
     setUsage(null);
+    phaseRef.current = "streaming";
     setPhase("streaming");
     try {
       localStorage.setItem(VOICE_KEY, voice ? "1" : "0");
@@ -383,8 +422,12 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, det
     r?.cancel();
     cancelAnimationFrame(raf.current);
     if (mode === "draft") ed()?.setHtml(snapshot.current);
+    phaseRef.current = "prompt";
     setText("");
     setPhase("prompt");
+  };
+  stopRef.current = () => {
+    if (phaseRef.current === "streaming") cancelRun();
   };
 
   // ── keys inside the bar ──
@@ -637,6 +680,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, det
           preview={preview}
           loading={mode === "draft" && previewLoading}
           messages={mode === "draft" ? (threadId ? threadMessages : null) : undefined}
+          thread={mode === "draft" && !!threadId}
           selectionWords={mode === "edit" ? selWords : undefined}
           sent={phase !== "prompt"}
         />

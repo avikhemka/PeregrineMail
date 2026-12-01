@@ -20,6 +20,10 @@ export type {
 export const composeApi = {
   identitiesList: api.identitiesList,
   draftCreate: api.draftCreate,
+  draftGet: api.draftGet,
+  draftsList: api.draftsList,
+  draftResume: api.draftResume,
+  outboxRetry: api.outboxRetry,
   draftUpdate: api.draftUpdate,
   draftAttach: api.draftAttach,
   draftDetach: api.draftDetach,

@@ -176,6 +176,11 @@ export class Keymap {
     this.availability.set(id, fn);
   }
 
+  /** Every defined command with its *default* keys, regardless of availability (settings, SET-4). */
+  definitions(): CommandInfo[] {
+    return [...this.defs.values()].map((d) => ({ ...d, keys: (d.keys ?? []).map(normalizeSequence) }));
+  }
+
   commands(): CommandInfo[] {
     return [...this.defs.values()].filter((d) => this.availability.get(d.id)?.() ?? true).map((d) => ({ ...d, keys: this.keysFor(d.id) }));
   }
@@ -320,12 +325,22 @@ export const M3_COMMANDS: CommandDef[] = [
   { id: "search.open", title: "Search mail", keys: ["/"], group: "Search" },
 ];
 
+/** M6: settings (SET-1..5). Sections are palette entries too. */
+export const M6_COMMANDS: CommandDef[] = [
+  { id: "settings.open", title: "Settings", keys: ["mod+,"], group: "General" },
+  { id: "settings.shortcuts", title: "Settings: Keyboard shortcuts", group: "Settings" },
+  { id: "settings.appearance", title: "Settings: Appearance (light / dark)", group: "Settings" },
+  { id: "settings.identities", title: "Settings: Identities and signatures", group: "Settings" },
+  { id: "settings.accounts", title: "Settings: Accounts", group: "Settings" },
+];
+
 /** The app-wide keymap instance. */
 export const keymap = new Keymap();
 for (const c of [...M1_COMMANDS, ...M2_COMMANDS]) keymap.define(c);
 for (const c of M5_COMMANDS) keymap.define(c);
 for (const c of M3_COMMANDS) keymap.define(c);
 for (const c of M4_COMMANDS) keymap.define(c);
+for (const c of M6_COMMANDS) keymap.define(c);
 
 /** True when the event target is a text field (keys belong to it, not to us). */
 export function isEditableTarget(t: EventTarget | null): boolean {

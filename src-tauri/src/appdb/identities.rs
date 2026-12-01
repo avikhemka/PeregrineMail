@@ -86,6 +86,28 @@ impl AppDb {
         })
     }
 
+    /// Seed an account's first identity: inserts only when the account has none, in one
+    /// write transaction, so concurrent first uses (draft_create racing identities_list)
+    /// never collide on UNIQUE(account_id, email). Returns whether a row was added.
+    pub fn identity_seed(&self, n: NewIdentity) -> Result<bool> {
+        self.write(|tx| {
+            let has_any: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM identities WHERE account_id=?1)",
+                [&n.account_id],
+                |r| r.get(0),
+            )?;
+            if has_any {
+                return Ok(false);
+            }
+            let added = tx.execute(
+                "INSERT OR IGNORE INTO identities (id, account_id, email, name, signature_html, is_default) \
+                 VALUES (?1,?2,?3,?4,?5,1)",
+                params![new_id(), n.account_id, n.email.trim(), n.name, n.signature_html],
+            )?;
+            Ok(added > 0)
+        })
+    }
+
     /// Update name / signature (email and account are fixed).
     pub fn identity_update(&self, id: &str, name: &str, signature_html: &str) -> Result<Identity> {
         self.write(|tx| {
@@ -215,6 +237,22 @@ mod tests {
             signature_html: "<p>sig</p>".into(),
             is_default: def,
         }
+    }
+
+    #[test]
+    fn seed_is_idempotent_under_concurrency() {
+        let t = testutil::open();
+        let db = &t.db;
+        let added: Vec<bool> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..8).map(|_| s.spawn(|| db.identity_seed(ni("a", "me@x.com", true)))).collect();
+            hs.into_iter().map(|h| h.join().unwrap().unwrap()).collect()
+        });
+        assert_eq!(added.iter().filter(|a| **a).count(), 1, "exactly one seed wins");
+        let l = db.identity_list(Some("a")).unwrap();
+        assert_eq!(l.len(), 1);
+        assert!(l[0].is_default);
+        // An account that already has identities is left alone.
+        assert!(!db.identity_seed(ni("a", "other@x.com", true)).unwrap());
     }
 
     #[test]

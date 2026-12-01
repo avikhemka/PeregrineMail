@@ -53,9 +53,13 @@ component CSS, with one exception: the message iframe's own stylesheet
 | Mail | `--mail-paper` `--mail-pad` `--mail-filter` | see "Message bodies" |
 | Motion | `--dur-1` 60 · `--dur-2` 90 · `--dur-3` 115 ms · `--ease-out` · `--ease-in-out` | all < 120 ms; 0 under `prefers-reduced-motion` |
 
-Light and dark are both driven by `prefers-color-scheme` (the Tauri window
-follows the macOS appearance). `index.html` paints the ground colour before the
-bundle loads so there is no white flash.
+Light and dark are driven by `:root[data-theme="light" | "dark"]` (M6, SET-3).
+`src/features/settings/theme.ts` keeps the attribute resolved: the
+`appearance.theme` setting is `system` (follow macOS via `prefers-color-scheme`,
+live), `light` or `dark`; `main.tsx` sets it from a localStorage cache before the
+first render. Component CSS keys dark-only tweaks on `:root[data-theme="dark"] …`,
+never on the media query. `public/preload.css` still paints the ground from the
+media query before the bundle loads, so there is no white flash.
 
 ## Motion rules
 

@@ -190,6 +190,10 @@ pub struct ThreadRow {
     pub starred: bool,
     pub has_attachments: bool,
     pub last_message_at: i64,
+    /// Folder and label ids the thread is in (`ThreadCategory`). The overlay snapshots them so
+    /// undo restores exactly the labels the thread had (ACT-3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub category_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,6 +232,81 @@ pub struct MessageView {
     /// True when the sanitiser removed remote image/style references.
     pub has_remote_content: bool,
     pub files: Vec<FileRef>,
+    /// READ-3 / READ-6 extras (flattened on the wire; owner: reading).
+    #[serde(flatten, default)]
+    pub reading: MessageReading,
+}
+
+// ---- Reading (READ-3/4/6, NAV-7, ACT-6, CMP-11; owner: reading; docs/m1-design.md "Reading") ----
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageReading {
+    /// Remote images are kept as `img[data-pg-remote]` for the image proxy (READ-3).
+    #[serde(default)]
+    pub remote_loaded: bool,
+    /// Why remote images load: "message" (load once) | "sender" | "global"; None when blocked.
+    #[serde(default)]
+    pub remote_reason: Option<String>,
+    /// Tracking pixels dropped in load-remote mode.
+    #[serde(default)]
+    pub trackers_blocked: u32,
+    /// READ-6: how to unsubscribe, from List-Unsubscribe / List-Unsubscribe-Post.
+    #[serde(default)]
+    pub unsubscribe: Option<Unsubscribe>,
+}
+
+/// READ-6. `method`: "one-click" (RFC 8058 POST, done by `unsubscribe_one_click`),
+/// "mailto" (compose to `target`, with `subject`/`body` from the URI) or "url" (open `target`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Unsubscribe {
+    pub method: String,
+    /// The https URL (one-click / url) or the address (mailto).
+    pub target: String,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// `thread_get` options (all optional on the wire).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThreadGetOptions {
+    /// READ-3 "Load images" for these message ids (this render only; not persisted).
+    pub load_remote: Vec<String>,
+}
+
+/// `file:progress` (READ-4): `phase` = "downloading" | "ready" | "error".
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileProgressEvent {
+    pub file_id: String,
+    pub phase: String,
+    /// Local path once ready.
+    pub path: Option<String>,
+    pub error: Option<String>,
+}
+
+/// CMP-11 snippet (app DB `compose.snippets`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Snippet {
+    pub id: String,
+    pub name: String,
+    /// `;trigger` in the composer body (without the `;`).
+    pub trigger: String,
+    pub body: String,
+}
+
+/// ACT-6 entry of `reading.mutedThreads`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MutedThread {
+    pub account_id: String,
+    pub thread_id: String,
+    pub muted_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,6 +433,10 @@ pub struct SendOptions {
     /// message is confirmed in Sent, on the thread the sent message landed in.
     #[serde(default)]
     pub follow_up_days: Option<u32>,
+    /// The composer's final edits, applied atomically before the send is recorded, so a
+    /// failed last autosave can never send stale content or the wrong From.
+    #[serde(default)]
+    pub patch: Option<DraftPatch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -549,6 +632,10 @@ pub struct AiPreview {
     pub truncated: bool,
     /// Older thread messages left out.
     pub omitted_messages: u32,
+    /// Thread messages included in the request (0 = no conversation is sent). The composer's
+    /// "Context sent" line is built from this, not from the client's cache (PRD §7.5).
+    #[serde(default)]
+    pub thread_messages: u32,
     /// Number of voice samples included (AI-6).
     pub voice_samples: u32,
 }

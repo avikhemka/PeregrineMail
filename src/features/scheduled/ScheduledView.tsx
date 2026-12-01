@@ -12,7 +12,7 @@ import { workflowApi, type OutboxItemM4 } from "../snooze/api";
 import { IconClockSmall } from "../snooze/icons";
 import { WhenPicker } from "../snooze/WhenPicker";
 import { cancelSend, editSend, rescheduleSend, retrySend, sendNow } from "./actions";
-import { canEdit, canReschedule, canSendNow, dueAt, flatOutbox, isLate, outboxSections, recipientsText, stateText } from "./model";
+import { canEdit, canReschedule, canSendNow, dueAt, duplicateWarning, flatOutbox, isLate, mayHaveBeenDelivered, outboxSections, recipientsText, stateText } from "./model";
 import "./scheduled.css";
 
 interface Props {
@@ -27,6 +27,8 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
   const [picking, setPicking] = useState<OutboxItemM4 | null>(null);
+  // SND-6: a retry that may duplicate needs a second, explicit press.
+  const [confirmRetry, setConfirmRetry] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async () => {
@@ -78,7 +80,15 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   };
   const doNow = (o: OutboxItemM4 | undefined) => {
     if (!o) return false;
-    if (o.state === "failed" || o.state === "unknown") void retrySend(o.id).then(load);
+    if (o.state === "failed" || o.state === "unknown") {
+      const dup = mayHaveBeenDelivered(o);
+      if (dup && confirmRetry !== o.id) {
+        setConfirmRetry(o.id);
+        return true;
+      }
+      setConfirmRetry(null);
+      void retrySend(o.id, dup).then(load);
+    }
     else if (canSendNow(o)) void sendNow(o.id).then(load);
     else return false;
     return true;
@@ -86,6 +96,7 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
 
   const keys = active && !picking;
   const step = (d: number) => {
+    setConfirmRetry(null);
     setCursor((c) => Math.max(0, Math.min(flat.length - 1, c + d)));
     return true;
   };
@@ -146,6 +157,11 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
                 <span className="sch-text">
                   <span className="sch-subject">{o.subject || "(no subject)"}</span>
                   {(bad || late) && <span className="sch-error">{late ? "Held — your Mac was off at send time" : o.error ?? ""}</span>}
+                  {confirmRetry === o.id && (
+                    <span className="sch-dup" role="alert">
+                      {duplicateWarning(o)} Press <kbd>⌘</kbd><kbd>↵</kbd> or Send again to send it anyway.
+                    </span>
+                  )}
                 </span>
                 <span className={`sch-state sch-state--${late ? "late" : o.state}`} title={due ? `Scheduled for ${formatFull(due)}` : o.state}>
                   {o.state === "scheduled" && !late && <IconClockSmall />}
@@ -153,8 +169,12 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
                 </span>
                 <span className="sch-acts" onMouseDown={(e) => e.stopPropagation()}>
                   {(canSendNow(o) || bad) && (
-                    <button className="row-act sch-act" title={bad ? "Try again (⌘↵)" : "Send now (⌘↵)"} onClick={() => doNow(o)}>
-                      {bad ? "Retry" : "Send now"}
+                    <button
+                      className={`row-act sch-act${confirmRetry === o.id ? " is-confirm" : ""}`}
+                      title={bad ? (mayHaveBeenDelivered(o) ? "Send again — it may already have been delivered (⌘↵)" : "Try again (⌘↵)") : "Send now (⌘↵)"}
+                      onClick={() => doNow(o)}
+                    >
+                      {confirmRetry === o.id ? "Send again" : bad ? "Retry" : "Send now"}
                     </button>
                   )}
                   {canReschedule(o) && (

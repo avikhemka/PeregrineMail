@@ -1,15 +1,53 @@
-// READ-1/2/3/5: conversation view.
+// READ-1..6 (+ ACT-6 mute): conversation view.
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type MessageView, type ThreadDetail } from "../../lib/api";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, inTauri, type MessageView, type ThreadDetail, type Unsubscribe } from "../../lib/api";
 import { accountColor, displayName } from "../../lib/format";
-import { formatBytes, formatFull, formatRelative } from "../../lib/time";
+import { formatFull, formatRelative } from "../../lib/time";
 import type { AccountLive } from "../../app/data";
-import { IconBack, IconFile, IconShield, IconStar } from "../../app/icons";
+import { IconBack, IconStar } from "../../app/icons";
+import { useCommand } from "../../app/keyboard";
+import { showToast } from "../../app/toasts";
+import { keymap } from "../../lib/keys";
 import { MailFrame } from "./MailFrame";
-import { loadThread, onThreadChanges, peekThread, prefetchThread } from "./threadCache";
+import { invalidateAllThreads, loadImagesOnce, loadThread, onThreadChanges, peekThread, prefetchThread } from "./threadCache";
 import "./thread.css";
+import "./readingCommands";
 import { AiSummary } from "../ai/AiSummary";
+import { describeUnsubscribe, readingApi } from "./readingApi";
+import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, UnsubscribeButton } from "./ReadingParts";
+
+const toast = (text: string, detail?: string, danger?: boolean) =>
+  showToast({ text, detail, tone: danger ? "danger" : "neutral" });
+
+async function openExternal(url: string) {
+  if (!/^https?:/i.test(url)) throw new Error("not a web address");
+  if (inTauri) {
+    const { openUrl } = await import("@tauri-apps/plugin-opener");
+    await openUrl(url);
+  } else window.open(url, "_blank", "noopener,noreferrer");
+}
+
+/** READ-6: do the confirmed unsubscribe. */
+export async function runUnsubscribe(m: MessageView, u: Unsubscribe, senderName: string): Promise<void> {
+  if (u.method === "one-click") {
+    await readingApi.unsubscribeOneClick(m.id);
+    toast(`Unsubscribed from ${senderName}`, "The sender confirmed the request. It can take a few days to stop.");
+  } else if (u.method === "mailto") {
+    const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    const draft = await api.draftCreate({
+      kind: "new",
+      to: [{ name: null, email: u.target }],
+      subject: u.subject || "unsubscribe",
+      bodyHtml: u.body ? `<p>${esc(u.body)}</p>` : "<p>unsubscribe</p>",
+    });
+    // The shell opens the composer on this draft; nothing is sent until the user sends it.
+    window.dispatchEvent(new CustomEvent("pg:open-draft", { detail: draft }));
+  } else {
+    await openExternal(u.target);
+    toast("Opened the unsubscribe page", "Finish unsubscribing in your browser.");
+  }
+}
 
 interface Props {
   threadId: string;
@@ -44,6 +82,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   });
   const [showAll, setShowAll] = useState(false);
   const requested = useRef(new Set<string>());
+  const [unsub, setUnsub] = useState<{ m: MessageView; u: Unsubscribe; name: string } | null>(null);
 
   // Load (instant when pre-loaded) and follow live changes.
   useEffect(() => {
@@ -94,6 +133,89 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   }, [detail, expanded]);
 
   const acc = detail ? accounts.get(detail.accountId) : undefined;
+
+  // ── READ-3 ──
+  const reload = useCallback((d: ThreadDetail) => setDetail(d), []);
+  const loadOnce = useCallback(
+    async (ids: string[]) => {
+      let d: ThreadDetail | undefined;
+      for (const id of ids) d = await loadImagesOnce(threadId, id);
+      if (d) reload(d);
+    },
+    [threadId, reload],
+  );
+  const allowSender = useCallback(
+    async (email: string, allow: boolean) => {
+      await readingApi.imageAllowSender(email, allow);
+      invalidateAllThreads();
+      reload(await loadThread(threadId));
+      toast(allow ? `Images from ${email} will always load` : `Images from ${email} are blocked again`);
+    },
+    [threadId, reload],
+  );
+  useCommand("thread.loadImages", () => {
+    const ids = detail?.messages.filter((m) => m.hasRemoteContent && !m.remoteLoaded && expanded.has(m.id)).map((m) => m.id) ?? [];
+    if (!ids.length) return false;
+    loadOnce(ids).catch((e) => toast("Couldn’t load images", errText(e), true));
+    return true;
+  }, !!detail && !unsub);
+
+  // ── READ-6 ──
+  const latestUnsub = detail ? [...detail.messages].reverse().find((m) => m.unsubscribe) : undefined;
+  const askUnsub = (m: MessageView) => {
+    const from = m.from[0];
+    setUnsub({ m, u: m.unsubscribe!, name: from ? displayName(from) : "this sender" });
+  };
+  useCommand("thread.unsubscribe", () => {
+    if (!latestUnsub) {
+      toast("This conversation has no unsubscribe link", "The sender didn’t include a List-Unsubscribe header.");
+      return true;
+    }
+    askUnsub(latestUnsub);
+    return true;
+  }, !!detail && !unsub);
+
+  // ── ACT-6 ──
+  useCommand("thread.mute", () => {
+    if (!detail) return false;
+    const aid = detail.accountId;
+    readingApi.threadMute(aid, [threadId], true).then(
+      () => {
+        keymap.run("triage.archive");
+        showToast({
+          key: "undo",
+          text: "Muted · later replies skip the inbox",
+          action: {
+            label: "Undo",
+            run: () => {
+              void readingApi.threadMute(aid, [threadId], false);
+              keymap.run("triage.undo");
+            },
+          },
+        });
+      },
+      (e) => toast("Couldn’t mute this conversation", errText(e), true),
+    );
+    return true;
+  }, !!detail && !unsub);
+
+  // ── READ-4: Space = Quick Look (focused attachment, else the newest one) ──
+  useCommand("attachment.quicklook", () => {
+    const focused = (document.activeElement as HTMLElement | null)?.closest?.("[data-file-id]")?.getAttribute("data-file-id");
+    let fileId = focused ?? undefined;
+    if (!fileId && detail) {
+      for (const m of [...detail.messages].reverse()) {
+        const f = expanded.has(m.id) ? listedFiles(m)[0] : undefined;
+        if (f) {
+          fileId = f.id;
+          break;
+        }
+      }
+    }
+    if (!fileId) return false; // Space scrolls as usual
+    readingApi.fileQuicklook(fileId).catch((e) => toast("Couldn’t preview the attachment", errText(e), true));
+    return true;
+  }, !!detail && !unsub);
 
   // Collapse long runs of read messages into one "N earlier" divider.
   const items = useMemo(() => {
@@ -166,6 +288,11 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                     <IconStar size={13} filled />
                   </span>
                 )}
+                {latestUnsub && <UnsubscribeButton u={latestUnsub.unsubscribe!} onClick={() => askUnsub(latestUnsub)} />}
+                <button className="tv-meta-btn" onClick={() => keymap.run("thread.mute")} title="Mute: later replies skip the inbox and never notify (M)">
+                  <IconMute size={13} />
+                  <span>Mute</span>
+                </button>
               </div>
             </header>
 
@@ -189,6 +316,8 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                     onToggle={() => toggle(it.m.id)}
                     mine={mine}
                     now={now}
+                    onLoadOnce={() => loadOnce([it.m.id])}
+                    onAllowSender={allowSender}
                   />
                 ),
               )}
@@ -196,6 +325,17 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
           </>
         )}
       </div>
+      {unsub && (
+        <ConfirmDialog
+          {...(() => {
+            const d = describeUnsubscribe(unsub.u);
+            return { title: `${d.title} from ${unsub.name}?`, detail: d.detail, confirm: d.confirm };
+          })()}
+          busyLabel={unsub.u.method === "one-click" ? "Unsubscribing…" : "Opening…"}
+          onConfirm={() => runUnsubscribe(unsub.m, unsub.u, unsub.name)}
+          onClose={() => setUnsub(null)}
+        />
+      )}
     </article>
   );
 }
@@ -210,14 +350,24 @@ function Message({
   onToggle,
   mine,
   now,
+  onLoadOnce,
+  onAllowSender,
 }: {
   m: MessageView;
   open: boolean;
   onToggle: () => void;
   mine: Set<string>;
   now: Date;
+  onLoadOnce: () => Promise<unknown>;
+  onAllowSender: (email: string, allow: boolean) => Promise<unknown>;
 }) {
   const from = m.from[0];
+  const cidFiles = useMemo(() => {
+    const out: Record<string, string> = {};
+    for (const f of m.files) if (f.contentId) out[f.contentId] = f.id;
+    return out;
+  }, [m.files]);
+  const files = useMemo(() => listedFiles(m), [m]);
   const fromName = from ? (mine.has(from.email.toLowerCase()) ? "me" : displayName(from)) : "(unknown sender)";
   if (!open) {
     return (
@@ -238,6 +388,19 @@ function Message({
             <span className="msg-from">{fromName}</span>
             {from && !mine.has(from.email.toLowerCase()) && <span className="msg-addr selectable">{from.email}</span>}
             {m.draft && <span className="msg-badge">Draft</span>}
+            {m.draft && (
+              // CMP-7: resume this draft in the composer (the shell handles pg:resume-draft).
+              <button
+                className="btn msg-edit-draft"
+                title="Continue this draft in the composer"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  window.dispatchEvent(new CustomEvent("pg:resume-draft", { detail: m.id }));
+                }}
+              >
+                Edit draft
+              </button>
+            )}
           </div>
           <div className="msg-to-line">
             {m.to.length > 0 && <span>to {people(m.to, mine)}</span>}
@@ -247,15 +410,12 @@ function Message({
         <time className="msg-date" title={formatFull(m.date)}>{formatFull(m.date)}</time>
       </div>
 
-      {m.hasRemoteContent && (
-        <div className="remote-banner" role="note">
-          <IconShield size={14} />
-          <span>Remote images are blocked to keep senders from tracking you.</span>
-          <span className="remote-banner-later" title="Load once / always for this sender arrive in a later milestone">
-            Options soon
-          </span>
-        </div>
-      )}
+      <RemoteImages
+        m={m}
+        sender={from && !mine.has(from.email.toLowerCase()) ? from.email.toLowerCase() : null}
+        onLoadOnce={onLoadOnce}
+        onAllowSender={(allow) => onAllowSender(from!.email, allow)}
+      />
 
       <div className="msg-body">
         {m.bodyHtml === null ? (
@@ -267,21 +427,11 @@ function Message({
             <span className="body-skeleton-note">Downloading message…</span>
           </div>
         ) : (
-          <MailFrame html={m.bodyHtml} title={`Message from ${fromName}`} />
+          <MailFrame html={m.bodyHtml} title={`Message from ${fromName}`} cidFiles={cidFiles} />
         )}
       </div>
 
-      {m.files.length > 0 && (
-        <ul className="files" aria-label="Attachments">
-          {m.files.map((f) => (
-            <li key={f.id} className="file" title={`${f.filename} · ${f.contentType}`}>
-              <IconFile size={15} />
-              <span className="file-name">{f.filename}</span>
-              <span className="file-size">{formatBytes(f.size)}</span>
-            </li>
-          ))}
-        </ul>
-      )}
+      {files.length > 0 && <Attachments files={files} onToast={toast} />}
     </li>
   );
 }

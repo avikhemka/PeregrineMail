@@ -205,3 +205,20 @@
   border-color: currentColor;
   opacity: 0.7;
 }
+
+/* SND-6: duplicate warning before retrying a send that may have been delivered. */
+.sch-dup {
+  display: block;
+  margin-top: 4px;
+  color: var(--state-danger);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  white-space: normal;
+}
+.sch-dup kbd {
+  font-size: 11px;
+}
+.sch-act.is-confirm {
+  color: var(--state-danger);
+  font-weight: 600;
+}

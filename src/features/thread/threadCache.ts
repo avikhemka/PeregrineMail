@@ -13,11 +13,27 @@ interface Entry {
 
 const cache = new LRU<string, Entry>(24);
 
+// READ-3 "Load images" (once): message ids whose remote images load for the rest of this
+// session. Sent with every thread_get so refetches after mail:changed keep them.
+const loadOnce = new Set<string>();
+
+/** "Load images" for one message: re-renders its thread with remote images. */
+export function loadImagesOnce(threadId: string, messageId: string): Promise<ThreadDetail> {
+  loadOnce.add(messageId);
+  cache.delete(threadId);
+  return loadThread(threadId);
+}
+
+/** After "Always load from <sender>" changes the allowlist: drop every cached render. */
+export function invalidateAllThreads(): void {
+  for (const key of [...cache.keys()]) cache.delete(key);
+}
+
 export function loadThread(id: string): Promise<ThreadDetail> {
   const hit = cache.get(id);
   if (hit) return hit.promise;
   const entry: Entry = {
-    promise: api.threadGet(id).then(
+    promise: (loadOnce.size ? api.threadGet(id, { loadRemote: [...loadOnce] }) : api.threadGet(id)).then(
       (d) => {
         entry.value = d;
         entry.messageIds = new Set(d.messages.map((m) => m.id));

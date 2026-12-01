@@ -156,7 +156,7 @@ describe("TriageController", () => {
     expect(h.notices).toHaveLength(1);
   });
 
-  it("arms exactly one timer at the ack deadline and reverts on timeout", () => {
+  it("arms exactly one timer at the ack deadline and says 'still working' on timeout", () => {
     const h = harness();
     h.c.run(h.c.actions.archive([row("a", 2)], INBOX));
     h.advance(1000);
@@ -164,9 +164,23 @@ describe("TriageController", () => {
     expect(h.timers).toHaveLength(1);
     expect(h.timers[0].at).toBe(10_000);
     h.advance(9000);
-    expect(h.notices.map((n) => n.kind)).toEqual(["timeout"]);
+    expect(h.notices.map((n) => n.kind)).toEqual(["slow"]);
     expect(h.timers).toHaveLength(1); // re-armed for the second action
     expect(h.timers[0].at).toBe(11_000);
+  });
+
+  it("an undo issued before undoPlacements arrive is sent when they do", async () => {
+    const h = harness();
+    const [p] = h.c.run(h.c.actions.trash([row("a", 2)], INBOX));
+    await flush();
+    const u = h.c.undo();
+    expect(u?.action).toBeNull();
+    await flush();
+    expect(h.sent).toHaveLength(1); // nothing sent yet
+    h.task({ id: p.task.id, aid: "g", status: "remote", undoPlacements: { "a:m0": [{ folderId: "g-all", bits: 0 }] } });
+    await flush();
+    expect(h.sent).toHaveLength(2);
+    expect(h.sent[1][0]).toMatchObject({ __cls: "ChangeFolderTask", folder: { id: "g-all" }, sourceFolderIds: ["g-trash"], isUndo: true });
   });
 
   it("an ack disarms the timer; undo queues the inverse", () => {

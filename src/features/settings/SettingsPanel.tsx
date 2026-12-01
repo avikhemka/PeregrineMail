@@ -1,0 +1,677 @@
+// M6 Settings (PRD §5.11 SET-1..5): one sheet over the app, sections on the left, ⌘1–⌘9 to
+// jump, Esc to close. Every control writes through at once (no Save button); a quiet
+// "Saved" confirms, and a backend refusal rolls the control back with the reason.
+
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, type AccountSummary } from "../../lib/api";
+import { accountColor } from "../../lib/format";
+import { keymap } from "../../lib/keys";
+import { useAppData, type AccountLive } from "../../app/data";
+import { useCommand } from "../../app/keyboard";
+import { showToast } from "../../app/toasts";
+import { AiSettings } from "../ai/AiSettings";
+import { useSplits } from "../splits/useSplits";
+import { errorText, settingsApi } from "./api";
+import { Identities } from "./Identities";
+import { Shortcuts } from "./Shortcuts";
+import { normalizeAddress, type ImagePolicy, type Snippet, type Theme } from "./schema";
+import { dismissWarnings, useSettings } from "./store";
+import { ChipList, Group, Row, SaveNote, Toggle, useSettingWriter } from "./ui";
+import "./settings.css";
+
+export type SectionId = "accounts" | "identities" | "sending" | "reading" | "notifications" | "appearance" | "shortcuts" | "splits" | "ai";
+
+const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
+  { id: "accounts", title: "Accounts", lede: "The mailboxes Peregrine syncs. Tokens live in your Keychain." },
+  { id: "identities", title: "Identities", lede: "Who you send as: names, signatures, aliases, and which address new mail starts from." },
+  { id: "sending", title: "Sending", lede: "A moment to take a send back, and what happens to sends the Mac slept through." },
+  { id: "reading", title: "Reading", lede: "Remote images can tell senders when and where you opened their mail." },
+  { id: "notifications", title: "Notifications", lede: "Only the splits you choose can interrupt you." },
+  { id: "appearance", title: "Appearance", lede: "Peregrine follows macOS unless you pick a side." },
+  { id: "shortcuts", title: "Shortcuts", lede: "Every command, its keys, and yours." },
+  { id: "splits", title: "Splits", lede: "The tabs your inbox is divided into." },
+  { id: "ai", title: "AI", lede: "" },
+];
+
+export function SettingsPanel({ section, onClose, onAddAccount }: { section?: SectionId; onClose: () => void; onAddAccount: () => void }) {
+  const [cur, setCur] = useState<SectionId>(section ?? "accounts");
+  const { accounts } = useAppData();
+  const { path, warnings, loaded } = useSettings();
+  const sheet = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const navRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  useEffect(() => {
+    if (section) setCur(section);
+  }, [section]);
+  useEffect(() => {
+    body.current?.scrollTo({ top: 0 });
+  }, [cur]);
+  useEffect(() => {
+    navRefs.current[SECTIONS.findIndex((s) => s.id === cur)]?.focus({ preventScroll: true });
+    // Only on open.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Esc: leave a text field first, then close.
+  useCommand("nav.back", () => {
+    const a = document.activeElement as HTMLElement | null;
+    if (a && sheet.current?.contains(a) && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable)) {
+      a.blur();
+      return true;
+    }
+    onClose();
+    return true;
+  });
+  useCommand("settings.open", () => {
+    onClose();
+    return true;
+  });
+
+  // ⌘1…⌘9 jump to a section.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey && !e.altKey && !e.ctrlKey && /^Digit[1-9]$/.test(e.code)) {
+        const s = SECTIONS[Number(e.code.slice(5)) - 1];
+        if (s) {
+          e.preventDefault();
+          e.stopPropagation();
+          setCur(s.id);
+          navRefs.current[Number(e.code.slice(5)) - 1]?.focus({ preventScroll: true });
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  const meta = SECTIONS.find((s) => s.id === cur)!;
+
+  return (
+    <div className="set-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="set-sheet" role="dialog" aria-label="Settings" ref={sheet}>
+        <nav className="set-nav" aria-label="Settings sections">
+          <h2 className="set-title">Settings</h2>
+          <ul
+            onKeyDown={(e) => {
+              const i = SECTIONS.findIndex((s) => s.id === cur);
+              const step = e.key === "ArrowDown" || e.key === "j" ? 1 : e.key === "ArrowUp" || e.key === "k" ? -1 : 0;
+              if (!step) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const n = (i + step + SECTIONS.length) % SECTIONS.length;
+              setCur(SECTIONS[n].id);
+              navRefs.current[n]?.focus();
+            }}
+          >
+            {SECTIONS.map((s, i) => (
+              <li key={s.id}>
+                <button
+                  ref={(el) => {
+                    navRefs.current[i] = el;
+                  }}
+                  className={`set-nav-item${cur === s.id ? " is-active" : ""}`}
+                  aria-current={cur === s.id ? "page" : undefined}
+                  onClick={() => setCur(s.id)}
+                  title={`⌘${i + 1}`}
+                >
+                  <span>{s.title}</span>
+                  <kbd className="set-nav-kbd">⌘{i + 1}</kbd>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <div className="set-file">
+            <span className="set-file-name" title={path || "settings.json"}>
+              settings.json
+            </span>
+            <p>Every change is saved to a readable file you can back up or share. Secrets stay in the Keychain.</p>
+            <button
+              className="set-btn set-btn--quiet set-btn--tiny"
+              onClick={() => void settingsApi.revealFile().catch((e) => showToast({ text: "Couldn’t show the file", detail: errorText(e), tone: "danger" }))}
+              title={path || undefined}
+            >
+              Show in Finder
+            </button>
+          </div>
+        </nav>
+        <div className="set-main">
+          <header className="set-head">
+            <h2>{meta.title}</h2>
+            <button className="modal-close set-close" onClick={onClose} title="Close settings (Esc)">
+              <kbd>Esc</kbd>
+            </button>
+          </header>
+          <div className="set-body scroll" ref={body}>
+            {warnings.length > 0 && (
+              <div className="set-banner" role="status">
+                <div>
+                  <strong>Some settings in settings.json were ignored</strong>
+                  <ul>
+                    {warnings.map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                  <p>The rest was applied, and the file now shows the values in use.</p>
+                </div>
+                <button className="set-btn set-btn--quiet set-btn--tiny" onClick={dismissWarnings}>
+                  Dismiss
+                </button>
+              </div>
+            )}
+            {meta.lede && <p className="set-lede">{meta.lede}</p>}
+            {!loaded ? (
+              <div className="set-skel" aria-busy="true" aria-label="Loading settings">
+                <span />
+                <span />
+                <span />
+              </div>
+            ) : (
+              <Section id={cur} accounts={accounts ?? []} onAddAccount={onAddAccount} onClose={onClose} />
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function Section({ id, accounts, onAddAccount, onClose }: { id: SectionId; accounts: AccountLive[]; onAddAccount: () => void; onClose: () => void }): ReactNode {
+  switch (id) {
+    case "accounts":
+      return <Accounts accounts={accounts} onAddAccount={onAddAccount} />;
+    case "identities":
+      return <Identities accounts={accounts} />;
+    case "sending":
+      return <Sending />;
+    case "reading":
+      return <Reading />;
+    case "notifications":
+      return <Notifications />;
+    case "appearance":
+      return <Appearance />;
+    case "shortcuts":
+      return <Shortcuts />;
+    case "splits":
+      return <Splits onClose={onClose} />;
+    case "ai":
+      return <AiSettings embedded accounts={accounts} onClose={onClose} />;
+  }
+}
+
+// ── Accounts ──────────────────────────────────────────────────────────
+
+const STATE_TEXT: Record<string, string> = {
+  starting: "Starting…",
+  syncing: "Syncing",
+  idle: "Up to date",
+  offline: "Offline",
+  "needs-auth": "Needs sign-in",
+  error: "Sync error",
+  stopped: "Stopped",
+};
+
+function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAccount: () => void }) {
+  const { reloadAccounts } = useAppData();
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [err, setErr] = useState<{ id: string; text: string } | null>(null);
+
+  const reauth = async (a: AccountSummary) => {
+    setBusy(a.id);
+    setErr(null);
+    try {
+      await api.oauthSignIn(a.provider);
+      await reloadAccounts();
+      showToast({ text: `Signed in to ${a.email}`, ttl: 2400 });
+    } catch (e) {
+      const code = (e as { code?: string })?.code;
+      if (code !== "oauth-cancelled") setErr({ id: a.id, text: errorText(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+  const remove = async (a: AccountSummary) => {
+    setBusy(a.id);
+    try {
+      await api.accountRemove(a.id);
+      setConfirm(null);
+      await reloadAccounts();
+      showToast({ text: `Removed ${a.email}`, detail: "Its local mail and Keychain items are gone; the server is untouched.", ttl: 3200 });
+    } catch (e) {
+      setErr({ id: a.id, text: errorText(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      {accounts.length === 0 ? (
+        <div className="set-empty">
+          <p>No accounts yet.</p>
+          <button className="set-btn set-btn--go" onClick={onAddAccount}>
+            Add an account
+          </button>
+        </div>
+      ) : (
+        <ul className="set-accounts">
+          {accounts.map((a) => {
+            const state = a.state === "syncing" && a.progress ? `Syncing · ${Math.round(a.progress.fraction * 100)}%` : STATE_TEXT[a.state] ?? a.state;
+            return (
+              <li key={a.id} className={`set-account is-${a.state}`}>
+                <div className="set-account-line">
+                  <span className="acc-dot set-account-dot" style={{ ["--acc" as string]: accountColor(a.color) }} />
+                  <span className="set-account-id">
+                    <span className="set-account-email" title={a.email}>
+                      {a.email}
+                    </span>
+                    <span className="set-account-meta">
+                      {a.displayName} · {a.provider === "google" ? "Google" : "Microsoft 365"}
+                    </span>
+                  </span>
+                  <span className={`set-state set-state--${a.state}`} title={a.detail ?? state}>
+                    <span className="set-state-dot" aria-hidden="true" />
+                    {state}
+                  </span>
+                  <span className="set-account-acts">
+                    <button
+                      className={a.state === "needs-auth" ? "set-btn set-btn--go set-btn--tiny" : "set-hover-act"}
+                      disabled={busy === a.id}
+                      onClick={() => void reauth(a)}
+                      title="Opens the provider’s sign-in in your browser and replaces the stored token"
+                    >
+                      {busy === a.id && !confirm ? "Waiting for browser…" : "Sign in again"}
+                    </button>
+                    <button className="set-hover-act set-hover-act--danger" onClick={() => setConfirm(a.id)} title="Remove this account from Peregrine">
+                      Remove…
+                    </button>
+                  </span>
+                </div>
+                {a.state === "needs-auth" && <p className="set-help set-account-note">Sync is paused until you sign in again.</p>}
+                {err?.id === a.id && (
+                  <p className="set-help is-bad" role="alert">
+                    {err.text}
+                  </p>
+                )}
+                {confirm === a.id && (
+                  <div className="set-danger" role="alertdialog" aria-label={`Remove ${a.email}`}>
+                    <p>
+                      <strong>Remove {a.email}?</strong> Peregrine stops syncing it and deletes its local mail cache and Keychain tokens. Your mail on the
+                      server is not touched; scheduled sends from it are dropped.
+                    </p>
+                    <div className="set-danger-acts">
+                      <button className="set-btn set-btn--danger" autoFocus disabled={busy === a.id} onClick={() => void remove(a)}>
+                        {busy === a.id ? "Removing…" : "Remove account"}
+                      </button>
+                      <button className="set-btn set-btn--quiet" onClick={() => setConfirm(null)}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {accounts.length > 0 && (
+        <button className="set-btn set-btn--quiet set-add" onClick={onAddAccount}>
+          + Add account
+        </button>
+      )}
+    </>
+  );
+}
+
+// ── Sending ───────────────────────────────────────────────────────────
+
+const LATE_PRESETS: [number, string][] = [
+  [15, "15 min"],
+  [60, "1 hour"],
+  [180, "3 hours"],
+  [1440, "1 day"],
+];
+
+function fmtMinutes(m: number): string {
+  if (m % 1440 === 0) return m === 1440 ? "1 day" : `${m / 1440} days`;
+  if (m % 60 === 0) return m === 60 ? "1 hour" : `${m / 60} hours`;
+  return `${m} min`;
+}
+
+function Sending() {
+  const { values } = useSettings();
+  const undo = useSettingWriter();
+  const late = useSettingWriter();
+  const done = useSettingWriter();
+  const [undoDraft, setUndoDraft] = useState<number | null>(null);
+  const [lateText, setLateText] = useState(String(values.sendLateThresholdMinutes));
+  useEffect(() => setLateText(String(values.sendLateThresholdMinutes)), [values.sendLateThresholdMinutes]);
+  const u = undoDraft ?? values.undoSendSeconds;
+
+  return (
+    <>
+      <Group title="Undo send" id="set-undo" aside={<SaveNote state={undo.state} />}>
+        <Row title="Wait before sending" help={u === 0 ? "Sends go at once — there is nothing to undo." : `Every send waits ${u} seconds. Press Z or Undo on the toast to take it back and reopen the draft.`} htmlFor="set-undo-range">
+          <div className="set-range">
+            <input
+              id="set-undo-range"
+              type="range"
+              min={0}
+              max={30}
+              step={1}
+              value={u}
+              aria-valuetext={`${u} seconds`}
+              onChange={(e) => setUndoDraft(Number(e.target.value))}
+              onPointerUp={() => undoDraft !== null && void undo.write("undoSendSeconds", undoDraft).then(() => setUndoDraft(null))}
+              onKeyUp={() => undoDraft !== null && void undo.write("undoSendSeconds", undoDraft).then(() => setUndoDraft(null))}
+              onBlur={() => undoDraft !== null && void undo.write("undoSendSeconds", undoDraft).then(() => setUndoDraft(null))}
+              style={{ ["--fill" as string]: `${(u / 30) * 100}%` }}
+            />
+            <output className="set-range-val" htmlFor="set-undo-range">
+              {u === 0 ? "Off" : `${u} s`}
+            </output>
+          </div>
+        </Row>
+      </Group>
+      <Group title="Late scheduled sends" id="set-late" aside={<SaveNote state={late.state} />}>
+        <Row
+          title="Ask me first if a send is more than"
+          help={`If the Mac was off at the scheduled time, a send up to ${fmtMinutes(values.sendLateThresholdMinutes)} late goes out on wake. Later than that, it waits in Scheduled for you to decide.`}
+          htmlFor="set-late-min"
+        >
+          <div className="set-late">
+            <div className="set-seg" role="radiogroup" aria-label="Presets">
+              {LATE_PRESETS.map(([m, label]) => (
+                <button key={m} role="radio" aria-checked={values.sendLateThresholdMinutes === m} className={values.sendLateThresholdMinutes === m ? "is-on" : undefined} onClick={() => void late.write("sendLateThresholdMinutes", m)}>
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="set-num">
+              <input
+                id="set-late-min"
+                className={`set-field${late.state.kind === "error" ? " is-bad" : ""}`}
+                inputMode="numeric"
+                value={lateText}
+                onChange={(e) => {
+                  setLateText(e.target.value.replace(/[^0-9]/g, ""));
+                  late.clear();
+                }}
+                onBlur={() => lateText !== String(values.sendLateThresholdMinutes) && void late.write("sendLateThresholdMinutes", Number(lateText))}
+                onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+                aria-describedby="set-late-unit"
+              />
+              <span id="set-late-unit">min</span>
+            </label>
+          </div>
+        </Row>
+      </Group>
+      <Group title="Replies" id="set-done" aside={<SaveNote state={done.state} />}>
+        <Row title="Send and mark done" help="Replies start with “mark done” ticked, so sending also clears the conversation from your inbox. You can untick it per reply.">
+          <Toggle label="Send and mark done" checked={values["compose.sendAndMarkDone"]} onChange={(v) => void done.write("compose.sendAndMarkDone", v)} />
+        </Row>
+      </Group>
+      <Snippets />
+    </>
+  );
+}
+
+/** CMP-11: `;trigger` in the composer inserts the text (read by src/features/thread/snippets.ts). */
+function Snippets() {
+  const { values } = useSettings();
+  const w = useSettingWriter();
+  const list = values["compose.snippets"];
+  const [draft, setDraft] = useState<Snippet | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const save = (next: Snippet[]) => w.write("compose.snippets", next);
+  const commit = () => {
+    if (!draft) return;
+    const trigger = draft.trigger.trim().replace(/^;+/, "").toLowerCase();
+    if (!draft.name.trim() || !trigger || !draft.body.trim()) return setErr("Give it a name, a trigger and some text.");
+    if (!/^[a-z0-9_-]{1,32}$/.test(trigger)) return setErr("Triggers are one word: letters, digits, - or _.");
+    if (list.some((x) => x.id !== draft.id && x.trigger.toLowerCase() === trigger)) return setErr(`;${trigger} is already used.`);
+    const item = { ...draft, name: draft.name.trim(), trigger };
+    void save(list.some((x) => x.id === item.id) ? list.map((x) => (x.id === item.id ? item : x)) : [...list, item]);
+    setDraft(null);
+    setErr(null);
+  };
+  return (
+    <Group title="Snippets" id="set-snippets" aside={<SaveNote state={w.state} />}>
+      <p className="set-help set-help--lead">
+        Type <kbd>;</kbd> and a trigger in the composer, then Space, to insert the text.
+      </p>
+      <ul className="set-snips">
+        {list.length === 0 && !draft && <li className="set-rules-empty">No snippets yet.</li>}
+        {list.map((x) =>
+          draft?.id === x.id ? null : (
+            <li key={x.id} className="set-snip">
+              <button className="set-snip-main" onClick={() => setDraft({ ...x })} title="Edit">
+                <span className="set-snip-trigger">;{x.trigger}</span>
+                <span className="set-snip-name">{x.name}</span>
+                <span className="set-snip-body">{x.body}</span>
+              </button>
+              <button className="set-row-x" onClick={() => void save(list.filter((y) => y.id !== x.id))} title={`Delete ;${x.trigger}`} aria-label={`Delete snippet ${x.name}`}>
+                ×
+              </button>
+            </li>
+          ),
+        )}
+      </ul>
+      {draft ? (
+        <form
+          className="set-snip-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            commit();
+          }}
+        >
+          <input className="set-field" autoFocus placeholder="Name" aria-label="Snippet name" value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+          <input className="set-field" placeholder="trigger" aria-label="Trigger word" value={draft.trigger} spellCheck={false} autoCapitalize="off" onChange={(e) => setDraft({ ...draft, trigger: e.target.value })} />
+          <textarea className="set-field set-textarea" placeholder="Text to insert" aria-label="Snippet text" rows={4} value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} />
+          {err && (
+            <p className="set-help is-bad" role="alert">
+              {err}
+            </p>
+          )}
+          <div className="set-danger-acts">
+            <button className="set-btn set-btn--go" type="submit">
+              Save snippet
+            </button>
+            <button className="set-btn set-btn--quiet" type="button" onClick={() => (setDraft(null), setErr(null))}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      ) : (
+        <button className="set-btn set-btn--quiet set-add" onClick={() => setDraft({ id: `snip-${Date.now().toString(36)}`, name: "", trigger: "", body: "" })}>
+          + New snippet
+        </button>
+      )}
+    </Group>
+  );
+}
+
+// ── Reading ───────────────────────────────────────────────────────────
+
+function Reading() {
+  const { values } = useSettings();
+  const policy = useSettingWriter();
+  const list = useSettingWriter();
+  const opts: { v: ImagePolicy; title: string; help: string }[] = [
+    { v: "block", title: "Block", help: "Recommended. Load them per message, or always for a sender, from the banner above the mail." },
+    { v: "allow", title: "Load automatically", help: "Every message loads its images. Known tracking pixels are still removed." },
+  ];
+  return (
+    <>
+      <Group title="Remote images" id="set-img" aside={<SaveNote state={policy.state} />}>
+        <div className="set-choices" role="radiogroup" aria-label="Remote images">
+          {opts.map((o) => (
+            <label key={o.v} className={`set-choice${values["reading.remoteImages"] === o.v ? " is-on" : ""}`}>
+              <input type="radio" name="set-img" checked={values["reading.remoteImages"] === o.v} onChange={() => void policy.write("reading.remoteImages", o.v)} />
+              <span className="set-choice-title">{o.title}</span>
+              <span className="set-help">{o.help}</span>
+            </label>
+          ))}
+        </div>
+      </Group>
+      <Group title="Always load images from" id="set-allow" aside={<SaveNote state={list.state} />}>
+        <p className="set-help set-help--lead">
+          {values["reading.remoteImages"] === "allow" ? "Images load for everyone right now; this list applies when you switch back to Block." : "Senders you trust. Add one here or with “Always load from …” on a message."}
+        </p>
+        <ChipList
+          label="Senders whose images load"
+          values={values["reading.imageAllowSenders"]}
+          onChange={(v) => void list.write("reading.imageAllowSenders", v)}
+          normalize={normalizeAddress}
+          placeholder="name@example.com"
+          invalidText={(s) => `“${s}” isn’t an email address.`}
+          empty="No senders yet."
+        />
+      </Group>
+    </>
+  );
+}
+
+// ── Notifications (NAV-7) ─────────────────────────────────────────────
+
+function Notifications() {
+  const { values } = useSettings();
+  const { splits } = useSplits();
+  const on = useSettingWriter();
+  const which = useSettingWriter();
+  const chosen = values["notify.splits"].map((s) => s.toLowerCase());
+  const all = chosen.includes("inbox");
+  const picks = useMemo(() => (splits ?? []).map((s) => ({ id: s.id, name: s.id === "other" ? "Other" : s.name, unread: s.unread })), [splits]);
+  const isOn = (p: { id: string; name: string }) => all || chosen.includes(p.id.toLowerCase()) || chosen.includes(p.name.toLowerCase());
+  const toggle = (p: { id: string; name: string }, v: boolean) => {
+    const keep = values["notify.splits"].filter((s) => s.toLowerCase() !== p.id.toLowerCase() && s.toLowerCase() !== p.name.toLowerCase() && s.toLowerCase() !== "inbox");
+    const base = all ? picks.map((x) => x.id).filter((id) => id !== p.id) : keep;
+    void which.write("notify.splits", v ? [...base, p.id] : base);
+  };
+  const enabled = values["notify.enabled"];
+  return (
+    <>
+      <Group title="New mail" id="set-notif" aside={<SaveNote state={on.state} />}>
+        <Row title="Show notifications" help="A macOS notification for each new conversation in a chosen split. Muted conversations never notify. The Dock badge counts unread mail in the inbox.">
+          <Toggle label="Show notifications" checked={enabled} onChange={(v) => void on.write("notify.enabled", v)} />
+        </Row>
+      </Group>
+      <Group title="Notify for" id="set-notif-splits" aside={<SaveNote state={which.state} />}>
+        <div className={`set-checks${enabled ? "" : " is-off"}`} aria-disabled={!enabled}>
+          {splits === null ? (
+            <div className="set-skel" aria-busy="true">
+              <span />
+              <span />
+            </div>
+          ) : (
+            <>
+              <label className="set-check set-check--all">
+                <input type="checkbox" disabled={!enabled} checked={all} onChange={(e) => void which.write("notify.splits", e.target.checked ? ["inbox"] : [])} />
+                <span>Everything in the inbox</span>
+              </label>
+              {picks.map((p) => (
+                <label key={p.id} className="set-check">
+                  <input type="checkbox" disabled={!enabled || all} checked={isOn(p)} onChange={(e) => toggle(p, e.target.checked)} />
+                  <span>{p.name}</span>
+                  {p.unread > 0 && <span className="set-check-meta">{p.unread.toLocaleString()} unread</span>}
+                </label>
+              ))}
+              {!all && chosen.length === 0 && <p className="set-help">Nothing is chosen, so nothing will notify.</p>}
+            </>
+          )}
+        </div>
+      </Group>
+    </>
+  );
+}
+
+// ── Appearance (SET-3) ────────────────────────────────────────────────
+
+function Appearance() {
+  const { values } = useSettings();
+  const w = useSettingWriter();
+  const opts: { v: Theme; title: string }[] = [
+    { v: "system", title: "Match macOS" },
+    { v: "light", title: "Light" },
+    { v: "dark", title: "Dark" },
+  ];
+  return (
+    <Group title="Theme" id="set-theme" aside={<SaveNote state={w.state} />}>
+      <div className="set-themes" role="radiogroup" aria-label="Theme">
+        {opts.map((o) => (
+          <label key={o.v} className={`set-theme${values["appearance.theme"] === o.v ? " is-on" : ""}`}>
+            <input type="radio" name="set-theme" checked={values["appearance.theme"] === o.v} onChange={() => void w.write("appearance.theme", o.v)} />
+            {o.v === "system" ? (
+              <span className="set-swatch set-swatch--split" aria-hidden="true">
+                <Swatch v="light" />
+                <Swatch v="dark" />
+              </span>
+            ) : (
+              <Swatch v={o.v} />
+            )}
+            <span className="set-theme-title">{o.title}</span>
+          </label>
+        ))}
+      </div>
+      <p className="set-help">Mail bodies keep their own light design; in dark mode they sit on a dimmed card.</p>
+    </Group>
+  );
+}
+
+function Swatch({ v }: { v: "light" | "dark" }) {
+  return (
+    <span className={`set-swatch set-swatch--${v}`} aria-hidden="true">
+      <span className="set-swatch-side" />
+      <span className="set-swatch-sheet">
+        <i />
+        <i />
+        <i />
+      </span>
+    </span>
+  );
+}
+
+// ── Splits ────────────────────────────────────────────────────────────
+
+function Splits({ onClose }: { onClose: () => void }) {
+  const { splits } = useSplits();
+  const open = (cmd: "splits.edit" | "splits.new") => {
+    onClose();
+    setTimeout(() => keymap.run(cmd), 0);
+  };
+  return (
+    <>
+      {splits === null ? (
+        <div className="set-skel" aria-busy="true">
+          <span />
+          <span />
+        </div>
+      ) : (
+        <ol className="set-splits">
+          {splits.map((s, i) => (
+            <li key={s.id}>
+              <span className="set-splits-n">{i + 1}</span>
+              <span className="set-splits-name">{s.id === "other" ? "Other" : s.name}</span>
+              {s.error && (
+                <span className="set-pill set-pill--warn" title={s.error}>
+                  Rule error
+                </span>
+              )}
+              <span className="set-check-meta">{s.id === "other" ? "everything else" : s.unread ? `${s.unread.toLocaleString()} unread` : "all read"}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      <div className="set-actions">
+        <button className="set-btn set-btn--go" onClick={() => open("splits.edit")}>
+          Open split editor
+        </button>
+        <button className="set-btn set-btn--quiet" onClick={() => open("splits.new")}>
+          New split…
+        </button>
+      </div>
+      <p className="set-help">A conversation lands in the first split it matches. Internal domains (under Identities) define “from my organisation”.</p>
+    </>
+  );
+}

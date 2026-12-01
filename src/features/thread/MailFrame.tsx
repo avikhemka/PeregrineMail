@@ -12,11 +12,55 @@
 //     style-src 'unsafe-inline' — no network fetches at all (remote images,
 //     fonts, CSS imports, tracking pixels are blocked; READ-3).
 //   - forms can't submit (no allow-forms); no top navigation.
+//   - READ-3/4: img[data-pg-remote] (only after "Load images") and img[data-pg-cid] are
+//     resolved here to data: URLs — remote ones through the Rust image proxy, inline ones from
+//     the local attachment file — so the CSP above never needs a network source.
 //   The HTML has already been sanitised in Rust (W3); this is defence in depth.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { inTauri } from "../../lib/api";
 import { dispatchKey } from "../../app/keyboard";
+import { readingApi } from "./readingApi";
+
+// data: URLs per remote URL / file id, shared by every frame (the Rust side caches too).
+const imageCache = new Map<string, Promise<string>>();
+function cachedImage(key: string, load: () => Promise<string>): Promise<string> {
+  let p = imageCache.get(key);
+  if (!p) {
+    p = load();
+    p.catch(() => imageCache.delete(key));
+    if (imageCache.size > 300) imageCache.delete(imageCache.keys().next().value as string);
+    imageCache.set(key, p);
+  }
+  return p;
+}
+
+/** Swap placeholders for real images, at most 6 fetches at a time. */
+function resolveImages(doc: Document, cidFiles: Record<string, string> | undefined, alive: () => boolean) {
+  const jobs: (() => Promise<void>)[] = [];
+  const apply = (img: HTMLImageElement, p: Promise<string>) =>
+    p.then(
+      (url) => {
+        if (alive()) img.src = url;
+      },
+      () => {
+        if (alive()) img.classList.add("pg-img-failed");
+      },
+    );
+  for (const img of doc.querySelectorAll<HTMLImageElement>("img[data-pg-cid]")) {
+    const fileId = cidFiles?.[img.getAttribute("data-pg-cid") ?? ""];
+    if (fileId) jobs.push(() => apply(img, cachedImage(`file:${fileId}`, () => readingApi.fileDataUrl(fileId))));
+  }
+  for (const img of doc.querySelectorAll<HTMLImageElement>("img[data-pg-remote]")) {
+    const url = img.getAttribute("data-pg-remote") ?? "";
+    if (/^https?:/i.test(url)) jobs.push(() => apply(img, cachedImage(url, () => readingApi.remoteImage(url))));
+  }
+  let next = 0;
+  const worker = async () => {
+    while (next < jobs.length && alive()) await jobs[next++]();
+  };
+  for (let i = 0; i < Math.min(6, jobs.length); i++) void worker();
+}
 
 const FRAME_CSP = "default-src 'none'; img-src data: cid:; style-src 'unsafe-inline'";
 
@@ -30,6 +74,7 @@ body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif
 #pg-root>:first-child{margin-top:0}
 p{margin:0 0 .8em}
 img{max-width:100%;height:auto}
+img.pg-img-failed{visibility:hidden}
 table{max-width:100%!important}
 a{color:#335a86}
 pre,code{font:13px/1.45 ui-monospace,"SF Mono",Menlo,monospace;white-space:pre-wrap}
@@ -62,9 +107,11 @@ async function openExternal(url: string) {
 interface Props {
   html: string;
   title: string;
+  /** Content-ID → attachment file id, for inline (cid:) images. */
+  cidFiles?: Record<string, string>;
 }
 
-export const MailFrame = memo(function MailFrame({ html, title }: Props) {
+export const MailFrame = memo(function MailFrame({ html, title, cidFiles }: Props) {
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(80);
   const [hasQuoted, setHasQuoted] = useState(false);
@@ -93,6 +140,8 @@ export const MailFrame = memo(function MailFrame({ html, title }: Props) {
       roRef.current = ro;
     }
     measure();
+    const loadedDoc = doc;
+    resolveImages(doc, cidFiles, () => ref.current?.contentDocument === loadedDoc);
     // Links open in the system browser; nothing navigates inside the app.
     // <area href> (image maps) and middle-click (auxclick) too: otherwise
     // WebKit's target=_blank asks for a new window, which Tauri denies.
@@ -108,7 +157,7 @@ export const MailFrame = memo(function MailFrame({ html, title }: Props) {
     });
     // Keep shortcuts working after a click into the message.
     doc.addEventListener("keydown", (e) => dispatchKey(e));
-  }, [measure]);
+  }, [measure, cidFiles]);
 
   useEffect(() => () => roRef.current?.disconnect(), []);
 

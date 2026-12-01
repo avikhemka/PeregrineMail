@@ -57,6 +57,12 @@ fn participants(v: &serde_json::Value, key: &str) -> Vec<Participant> {
         .unwrap_or_default()
 }
 
+/// `unknown`, or failed after reaching some recipients: a retry may send a duplicate.
+pub(crate) fn may_have_been_delivered(i: &OutboxItem) -> bool {
+    i.state == OutboxState::Unknown
+        || (i.state == OutboxState::Failed && i.error.as_deref().is_some_and(|e| e.starts_with("send-partially-failed")))
+}
+
 impl Compose {
     pub fn undo_window(&self) -> u32 {
         self.appdb
@@ -68,12 +74,22 @@ impl Compose {
     }
 
     /// Record the send in the outbox (before anything reaches the engine) and arm its release.
-    pub fn draft_send(&self, draft_id: &str, opts: SendOptions) -> Result<SendResult> {
+    pub fn draft_send(&self, draft_id: &str, mut opts: SendOptions) -> Result<SendResult> {
         let now = now_unix();
         let window = opts.undo_window_sec.map(|w| w.min(30)).unwrap_or_else(|| self.undo_window());
+        let ids = if opts.patch.is_some() { Some(self.identities()?) } else { None };
         let _g = self.op.lock();
         let mut rec = self.load(draft_id)?;
         self.ensure_editable(&rec)?;
+        // The composer's final edits travel with the send: applied here, under the same lock,
+        // so the message sent is exactly what was on screen even if the last autosave failed.
+        // A patch that cannot be applied fails the send (nothing is recorded).
+        if let (Some(patch), Some(ids)) = (opts.patch.take(), ids.as_deref()) {
+            self.apply_patch(&mut rec, patch, ids)?;
+            rec.dirty = true;
+            rec.updated_at = now;
+            self.store(&rec)?;
+        }
         let bad: Vec<&str> = rec
             .to
             .iter()
@@ -179,6 +195,7 @@ impl Compose {
             )));
         }
         let rec = self.record_for_outbox(&item)?;
+        let was_attempted = matches!(item.state, OutboxState::Failed | OutboxState::Unknown);
         let item = self.appdb.outbox_cancel(outbox_id)?;
         self.forget_follow_up(&item.header_message_id)?;
         self.forget_late(&item.id)?;
@@ -188,6 +205,19 @@ impl Compose {
             None => self.record_from_outbox(&item)?,
         };
         rec.outbox_id = None;
+        if was_attempted {
+            // The earlier attempt may still turn up in Sent (an `unknown` send that did go
+            // out). Sent confirmation is keyed on the Message-ID, so the re-edited draft gets
+            // a fresh one: the old copy can never "confirm" (and delete) the new version.
+            // The engine draft under the old id is replaced by a save under the new one.
+            if let Some(acc) = rec.engine_saved_on.take() {
+                let old = rec.engine_id_on(&acc);
+                self.destroy_engine_draft(&acc, &old)?;
+            }
+            rec.header_message_id = super::ids::new_header_message_id(&rec.from.email);
+            rec.adopted_engine_id = None;
+            rec.adopted_account_id = None;
+        }
         rec.dirty = true;
         rec.updated_at = now_unix();
         self.store(&rec)?;
@@ -262,12 +292,25 @@ impl Compose {
             outbox_id: None,
             created_at: now,
             updated_at: now,
+            adopted_engine_id: None,
+            adopted_account_id: None,
         })
     }
 
-    /// User retry of a failed / unknown send (unknown: the UI shows a duplicate warning first).
-    pub fn outbox_retry(&self, outbox_id: &str) -> Result<OutboxItemView> {
+    /// User retry of a failed / unknown send. A send that may already have reached some or
+    /// all recipients (`unknown`, or failed with `send-partially-failed`) is refused unless
+    /// the user confirmed the duplicate warning (`confirm_duplicate`).
+    pub fn outbox_retry(&self, outbox_id: &str, confirm_duplicate: bool) -> Result<OutboxItemView> {
         let _g = self.op.lock();
+        let cur = self.appdb.outbox_get(outbox_id).map_err(|e| match e {
+            AppDbError::NotFound { .. } => ComposeError::NotFound(format!("outbox item {outbox_id}")),
+            e => e.into(),
+        })?;
+        if may_have_been_delivered(&cur) && !confirm_duplicate {
+            return Err(ComposeError::Conflict(
+                "this message may already have been delivered: confirm sending it again".into(),
+            ));
+        }
         let item = self.appdb.outbox_retry(outbox_id, now_unix())?;
         self.emit(&item);
         self.wake.notify_one();

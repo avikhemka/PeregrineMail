@@ -3,9 +3,21 @@
 use rusqlite::{params, OptionalExtension};
 use serde::{de::DeserializeOwned, Serialize};
 
-use super::{to_json, AppDb, Result};
+use super::{to_json, AppDb, Result, SettingHook};
 
 impl AppDb {
+    /// Install the change hook (one; replaces any previous). It runs after the write commits.
+    pub fn set_setting_hook(&self, hook: Option<SettingHook>) {
+        *self.setting_hook.write() = hook;
+    }
+
+    fn setting_changed(&self, key: &str) {
+        let hook = self.setting_hook.read().clone();
+        if let Some(h) = hook {
+            h(key);
+        }
+    }
+
     pub fn setting_get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
         let raw: Option<String> = self.read(|c| {
             Ok(c.query_row("SELECT value_json FROM settings WHERE key=?1", [key], |r| r.get(0))
@@ -23,11 +35,17 @@ impl AppDb {
                 params![key, v],
             )?;
             Ok(())
-        })
+        })?;
+        self.setting_changed(key);
+        Ok(())
     }
 
     pub fn setting_delete(&self, key: &str) -> Result<bool> {
-        self.write(|tx| Ok(tx.execute("DELETE FROM settings WHERE key=?1", [key])? > 0))
+        let removed = self.write(|tx| Ok(tx.execute("DELETE FROM settings WHERE key=?1", [key])? > 0))?;
+        if removed {
+            self.setting_changed(key);
+        }
+        Ok(removed)
     }
 
     pub fn setting_all(&self) -> Result<Vec<(String, serde_json::Value)>> {

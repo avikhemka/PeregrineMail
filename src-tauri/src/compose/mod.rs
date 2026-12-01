@@ -16,6 +16,7 @@
 mod attach;
 pub mod commands;
 mod ids;
+mod inline;
 mod load;
 mod quote;
 mod reply;
@@ -105,6 +106,19 @@ impl ComposeEvents for TauriEvents {
     fn outbox_late(&self, ev: crate::types::OutboxLateEvent) {
         if let Err(e) = self.0.emit(EVENT_OUTBOX_LATE, ev) {
             log::warn!("emit {EVENT_OUTBOX_LATE}: {e}");
+        }
+        // At a cold launch the webview is not listening yet (it re-reads outbox_list on
+        // mount), and the app may only be in the menu bar: tell the user at the OS level.
+        use tauri_plugin_notification::NotificationExt;
+        if let Err(e) = self
+            .0
+            .notification()
+            .builder()
+            .title("Scheduled message held")
+            .body("It was due while your Mac was off. Open Peregrine to send it now or keep it waiting.")
+            .show()
+        {
+            log::warn!("compose: late-send notification: {e}");
         }
     }
 }
@@ -221,9 +235,23 @@ pub(crate) struct DraftRecord {
     pub outbox_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// A draft adopted from the engine (written by another client, or a crash-lost cache
+    /// row) keeps the engine's own id on that account (engine-build "Ids").
+    #[serde(default)]
+    pub adopted_engine_id: Option<String>,
+    #[serde(default)]
+    pub adopted_account_id: Option<String>,
 }
 
 impl DraftRecord {
+    /// The engine draft id of this draft on `account_id`.
+    pub(crate) fn engine_id_on(&self, account_id: &str) -> String {
+        match (&self.adopted_engine_id, &self.adopted_account_id) {
+            (Some(id), Some(acc)) if acc == account_id => id.clone(),
+            _ => engine_draft_id(account_id, &self.header_message_id),
+        }
+    }
+
     fn state(&self) -> DraftState {
         DraftState {
             draft_id: self.draft_id.clone(),
@@ -235,7 +263,8 @@ impl DraftRecord {
             cc: self.cc.clone(),
             bcc: self.bcc.clone(),
             subject: self.subject.clone(),
-            body_html: self.body_html.clone(),
+            // Inline parts (cid:) back to data: URIs, so the editor can show them.
+            body_html: inline::for_ui(&self.body_html, &self.files),
             attachments: self
                 .files
                 .iter()
@@ -274,7 +303,7 @@ impl DraftRecord {
         DraftMessage {
             cls: "Message",
             aid: self.account_id.clone(),
-            id: Some(engine_draft_id(&self.account_id, &self.header_message_id)),
+            id: Some(self.engine_id_on(&self.account_id)),
             h_msg_id: self.header_message_id.clone(),
             subject: self.subject.clone(),
             body: self.body_html.clone(),
@@ -396,6 +425,10 @@ fn to_thread_message(m: &load::SourceMessage) -> ThreadMessage {
 
 fn reason_json<T: Serialize>(r: &T) -> Value {
     serde_json::to_value(r).unwrap_or(Value::Null)
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 fn emails(l: &[Participant]) -> Vec<String> {
@@ -523,7 +556,8 @@ impl Compose {
         let existing = self.appdb.identity_list(None)?;
         for a in &accounts {
             if !existing.iter().any(|i| i.account_id == a.id) {
-                self.appdb.identity_add(NewIdentity {
+                // Idempotent under concurrency (first compose races the From list load).
+                self.appdb.identity_seed(NewIdentity {
                     account_id: a.id.clone(),
                     email: a.email.clone(),
                     name: a.display_name.clone(),
@@ -671,6 +705,8 @@ impl Compose {
                     outbox_id: None,
                     created_at: now,
                     updated_at: now,
+                    adopted_engine_id: None,
+                    adopted_account_id: None,
                 }
             }
             kind => {
@@ -747,6 +783,8 @@ impl Compose {
                     outbox_id: None,
                     created_at: now,
                     updated_at: now,
+                    adopted_engine_id: None,
+                    adopted_account_id: None,
                 }
             }
         };
@@ -787,7 +825,7 @@ impl Compose {
         rec.body_html = identity::apply_signature(&rec.body_html, Some(&pure_identity(&new)));
         if new.account_id != rec.account_id {
             if let Some(old) = rec.engine_saved_on.take() {
-                let mid = engine_draft_id(&old, &rec.header_message_id);
+                let mid = rec.engine_id_on(&old);
                 self.destroy_engine_draft(&old, &mid)?;
             }
             rec.account_id = new.account_id.clone();
@@ -802,6 +840,17 @@ impl Compose {
         let _g = self.op.lock();
         let mut rec = self.load(draft_id)?;
         self.ensure_editable(&rec)?;
+        self.apply_patch(&mut rec, patch, &ids)?;
+        rec.dirty = true;
+        rec.updated_at = now_unix();
+        self.store(&rec)?;
+        self.schedule_save(&rec.draft_id);
+        Ok(rec.state())
+    }
+
+    /// Apply an edit to `rec` in memory (the caller holds `op` and stores it): recipients,
+    /// subject, body (pasted data: images become inline cid: parts), From (manual or CMP-4).
+    pub(crate) fn apply_patch(&self, rec: &mut DraftRecord, patch: DraftPatch, ids: &[SendIdentity]) -> Result<()> {
         let before = [emails(&rec.to), emails(&rec.cc), emails(&rec.bcc)].concat();
         if let Some(v) = patch.to {
             rec.to = v;
@@ -816,7 +865,9 @@ impl Compose {
             rec.subject = v;
         }
         if let Some(v) = patch.body_html {
-            rec.body_html = v;
+            let (body, files) = inline::extract(&self.files_root, &v, &rec.files)?;
+            rec.body_html = body;
+            rec.files = files;
         }
         let after = [emails(&rec.to), emails(&rec.cc), emails(&rec.bcc)].concat();
         let opts = AddressOptions::default();
@@ -832,18 +883,18 @@ impl Compose {
             rec.from_pinned = true;
             rec.from_reason = serde_json::json!({"kind": "manual"});
             if new.id != rec.from.id || new.account_id != rec.account_id {
-                self.switch_from(&mut rec, new)?;
+                self.switch_from(rec, new)?;
                 from_changed = true;
             }
         } else if before != after && !rec.from_pinned && rec.kind == DraftKind::New {
             let all = [rec.to.clone(), rec.cc.clone(), rec.bcc.clone()].concat();
-            let rules = self.domain_rules(&ids)?;
+            let rules = self.domain_rules(ids)?;
             if let Some(choice) = identity::pick_new_from(&pure_participants(&all), &rules, &pure, opts) {
                 rec.from_reason = reason_json(&choice.reason);
-                if let Some(new) = Self::match_identity(&ids, &choice.identity)
+                if let Some(new) = Self::match_identity(ids, &choice.identity)
                     && new.id != rec.from.id
                 {
-                    self.switch_from(&mut rec, new)?;
+                    self.switch_from(rec, new)?;
                     from_changed = true;
                 }
             }
@@ -854,10 +905,85 @@ impl Compose {
                 .as_ref()
                 .map(reason_json);
         }
-        rec.dirty = true;
-        rec.updated_at = now_unix();
+        Ok(())
+    }
+
+    // ---- resume ---------------------------------------------------------------------------
+
+    /// Open an engine draft message (Drafts view, a draft in a thread) for editing (CMP-7).
+    /// The cached draft with the same Message-ID is returned when there is one; otherwise the
+    /// engine draft (another client's, or one whose cache row was lost) is adopted into the
+    /// cache under its own Message-ID and engine id, so editing it never forks a copy.
+    pub fn draft_resume(&self, message_id: &str) -> Result<DraftState> {
+        let found = self
+            .mail
+            .with_conn(|c| load::load_message(c, message_id))?
+            .flatten()
+            .ok_or_else(|| ComposeError::NotFound(format!("message {message_id}")))?;
+        let load::LoadedMessage { message: m, thread_id, rth_msg_id, fwd_msg_id, body } = found;
+        if !m.draft {
+            return Err(ComposeError::Invalid("that message is not a draft".into()));
+        }
+        if m.header_message_id.is_empty() {
+            return Err(ComposeError::Invalid("the draft has no Message-ID".into()));
+        }
+        if let Some(rec) = self.records()?.into_iter().find(|r| r.header_message_id == m.header_message_id) {
+            return Ok(rec.state());
+        }
+        let ids = self.identities()?;
+        let from_email = m.from.first().map(|p| p.email.to_lowercase()).unwrap_or_default();
+        let from = ids
+            .iter()
+            .find(|i| i.account_id == m.account_id && i.email.to_lowercase() == from_email)
+            .or_else(|| ids.iter().find(|i| i.account_id == m.account_id && i.account_default))
+            .or_else(|| ids.iter().find(|i| i.account_id == m.account_id))
+            .cloned()
+            .ok_or_else(|| ComposeError::NotFound("an identity for the draft's account".into()))?;
+        let now = now_unix();
+        let rec = DraftRecord {
+            draft_id: ids::new_id(),
+            account_id: m.account_id.clone(),
+            header_message_id: m.header_message_id.clone(),
+            kind: if rth_msg_id.is_some() {
+                DraftKind::Reply
+            } else if fwd_msg_id.is_some() {
+                DraftKind::Forward
+            } else {
+                DraftKind::New
+            },
+            from,
+            from_pinned: true,
+            from_reason: serde_json::json!({"kind": "manual"}),
+            from_warning: None,
+            to: m.to.clone(),
+            cc: m.cc.clone(),
+            bcc: m.bcc.clone(),
+            subject: m.subject.clone(),
+            body_html: body.unwrap_or_else(|| {
+                if m.snippet.is_empty() { String::new() } else { format!("<p>{}</p>", html_escape(&m.snippet)) }
+            }),
+            files: attach::copy_for_forward(&self.files_root, &m.files),
+            rth_msg_id,
+            fwd_msg_id,
+            reply_to_message_id: None,
+            thread_id: thread_id.clone(),
+            thread_account_id: thread_id.map(|_| m.account_id.clone()),
+            engine_saved_on: Some(m.account_id.clone()),
+            dirty: false,
+            last_save_task: None,
+            save_error: None,
+            outbox_id: None,
+            created_at: now,
+            updated_at: now,
+            adopted_engine_id: Some(m.id.clone()),
+            adopted_account_id: Some(m.account_id.clone()),
+        };
+        let _g = self.op.lock();
+        // Re-check under the lock: a concurrent resume of the same draft wins once.
+        if let Some(r) = self.records()?.into_iter().find(|r| r.header_message_id == m.header_message_id) {
+            return Ok(r.state());
+        }
         self.store(&rec)?;
-        self.schedule_save(&rec.draft_id);
         Ok(rec.state())
     }
 
@@ -929,7 +1055,7 @@ impl Compose {
         }
         self.saves.lock().remove(draft_id);
         if let Some(acc) = &rec.engine_saved_on {
-            self.destroy_engine_draft(acc, &engine_draft_id(acc, &rec.header_message_id))?;
+            self.destroy_engine_draft(acc, &rec.engine_id_on(acc))?;
         }
         for f in &rec.files {
             attach::remove_owned(&self.files_root, f);
@@ -958,6 +1084,22 @@ impl Compose {
         });
         self.appdb.setting_set(PENDING_DESTROYS_KEY, &pending)?;
         self.flush_destroys()
+    }
+
+    /// Forget a pending destroy of `(account_id, message_id)` (the draft is being saved there again).
+    fn drop_pending_destroy(&self, account_id: &str, message_id: &str) -> Result<()> {
+        let pending: Vec<PendingDestroy> =
+            self.appdb.setting_get(PENDING_DESTROYS_KEY)?.unwrap_or_default();
+        let before = pending.len();
+        let left: Vec<PendingDestroy> = pending
+            .into_iter()
+            .filter(|p| !(p.account_id == account_id && p.message_id == message_id))
+            .collect();
+        if left.len() != before {
+            log::info!("compose: dropped a stale destroy of draft {message_id} (saved again)");
+            self.appdb.setting_set(PENDING_DESTROYS_KEY, &left)?;
+        }
+        Ok(())
     }
 
     fn flush_destroys(&self) -> Result<()> {
@@ -1022,6 +1164,9 @@ impl Compose {
                 .insert(draft_id.into(), Instant::now() + Duration::from_secs(5));
             return Ok(());
         }
+        // A destroy still pending for this very engine draft (an A→B→A From move while A
+        // was offline) would run after this save and delete it: drop it.
+        self.drop_pending_destroy(&rec.account_id, &rec.engine_id_on(&rec.account_id))?;
         let task = Task::new(
             &rec.account_id,
             TaskKind::SyncbackDraftTask {

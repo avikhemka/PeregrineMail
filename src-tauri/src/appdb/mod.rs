@@ -70,7 +70,12 @@ pub struct AppDb {
     path: PathBuf,
     writer: Mutex<Connection>,
     reader: Mutex<Connection>,
+    /// Called with the key after every committed `setting_set` / `setting_delete`
+    /// (M6: the settings module mirrors user settings to `settings.json`).
+    setting_hook: parking_lot::RwLock<Option<SettingHook>>,
 }
+
+pub type SettingHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
 
 pub fn default_path() -> PathBuf {
     crate::paths::support_dir().join("peregrine.db")
@@ -126,6 +131,7 @@ impl AppDb {
             path: path.to_path_buf(),
             writer: Mutex::new(writer),
             reader: Mutex::new(reader),
+            setting_hook: parking_lot::RwLock::new(None),
         })
     }
 

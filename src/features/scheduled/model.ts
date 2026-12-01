@@ -1,7 +1,7 @@
 // Pure helpers for the Scheduled view (SND-3) and the late-send prompt (SND-5).
 
 import { formatWhen } from "../../lib/when";
-import type { OutboxItemM4 } from "../snooze/api";
+import type { OutboxItemM4, OutboxLateEvent } from "../snooze/api";
 
 export type Section = "Needs you" | "Scheduled" | "Sending" | "Sent";
 
@@ -65,12 +65,35 @@ export function stateText(o: OutboxItemM4, now: Date): string {
     case "sent":
       return "Sent";
     case "failed":
-      return "Didn’t send";
+      return isPartial(o) ? "Sent to some, not all" : "Didn’t send";
     case "unknown":
       return "Not sure it was sent";
     default:
       return o.state;
   }
+}
+
+/** Failed after reaching some recipients (`send-partially-failed`). */
+export function isPartial(o: Pick<OutboxItemM4, "state" | "error">): boolean {
+  return o.state === "failed" && !!o.error?.startsWith("send-partially-failed");
+}
+
+/** A retry may deliver a second copy: `unknown`, or partially failed (SND-6). The backend
+ *  refuses these without `confirmDuplicate`. */
+export function mayHaveBeenDelivered(o: Pick<OutboxItemM4, "state" | "error">): boolean {
+  return o.state === "unknown" || isPartial(o);
+}
+
+/** The duplicate warning shown before such a retry. */
+export function duplicateWarning(o: Pick<OutboxItemM4, "state" | "error">): string {
+  return isPartial(o)
+    ? "Some recipients already got this message. Sending again sends it to everyone, so they’ll get it twice."
+    : "This message may already have been delivered — it just didn’t show up in Sent. Sending again may give recipients a second copy.";
+}
+
+/** failed / unknown / late-held: the rows that need the user (badge, notices). */
+export function needsYou(items: OutboxItemM4[]): OutboxItemM4[] {
+  return items.filter((o) => sectionOf(o) === "Needs you");
 }
 
 /** What each state allows (the backend refuses the rest). */
@@ -79,6 +102,17 @@ export function canEdit(o: OutboxItemM4): boolean {
 }
 export const canReschedule = (o: OutboxItemM4) => o.state === "scheduled" || o.state === "held" || isLate(o);
 export const canSendNow = (o: OutboxItemM4) => o.state === "scheduled" || isLate(o);
+
+/** Rows held by SND-5 waiting for the user's answer. */
+export function lateHeld(items: OutboxItemM4[]): OutboxItemM4[] {
+  return items.filter((o) => isLate(o) && o.state === "scheduled");
+}
+
+/** The prompt's event for a held row found by scanning outbox_list (the live event was missed). */
+export function lateEventFor(o: OutboxItemM4, nowSec: number): OutboxLateEvent {
+  const at = o.lateSendAt ?? null;
+  return { outboxId: o.id, accountId: o.accountId, sendAt: at ?? undefined, lateBySec: at ? Math.max(0, Math.round(nowSec - at)) : undefined };
+}
 
 /** "This was due at Mon 9:00 AM (3 hours ago)." */
 export function lateSentence(dueSec: number | null | undefined, now: Date): string {

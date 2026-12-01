@@ -3,7 +3,13 @@
 // Lifecycle of one entry (one per engine task):
 //   dispatched ─(Task delta remote|complete, or mail:changed naming its thread)→ acked
 //   acked      ─(Task delta complete, no error)→ settled ─(a projection as of a later version)→ dropped
-//   any        ─(Task complete with error | cancelled | no ack within ackTimeoutMs)→ reverted + notice
+//   any        ─(Task complete with error | cancelled)→ reverted + notice
+//   dispatched ─(no ack within ackTimeoutMs)→ "still working" notice; patch and undo history kept
+//              ─(no ack within hardTimeoutMs)→ patch dropped (the list shows what the DB has);
+//                the undo record stays, and a late ack is handled like a timely one
+//
+// Undo of a folder move needs the engine's undoPlacements (first Task delta). An undo issued
+// before that delta is held and dispatched when it arrives (takeReady()).
 //
 // No-flicker rule: `version` increases on every dispatch and every reconcile event. Callers capture
 // `overlay.version` before issuing a query and pass it as `asOf` to project(). Once acked, an entry
@@ -21,7 +27,8 @@ import type { PlannedTask, TaskError, TaskUpdate, UndoPlacements } from "./types
 export type OverlayEvent = { kind: "task"; task: TaskUpdate } | { kind: "mail"; event: MailChangedEvent };
 
 export interface Notice {
-  kind: "failed" | "timeout";
+  /** `slow`: no ack yet; nothing was reverted and the task may still run. */
+  kind: "failed" | "slow";
   taskId: string;
   threadIds: string[];
   action: Action;
@@ -36,8 +43,10 @@ export interface OverlayOptions {
   ctx: ActionContext;
   now?: () => number;
   newId?: () => string;
-  /** Revert an entry the engine has not acknowledged within this many ms. Default 10 s. */
+  /** Tell the user the engine is slow after this many ms without an ack. Default 10 s. */
   ackTimeoutMs?: number;
+  /** Stop showing the patch of an action never acknowledged after this many ms. Default 2 min. */
+  hardTimeoutMs?: number;
   /** Undo history length. Default 20. */
   undoLimit?: number;
 }
@@ -54,6 +63,8 @@ interface UndoRecord {
   planned: PlannedTask[];
   placements: Map<string, UndoPlacements>;
   failed: Set<string>;
+  /** Tasks the engine reported on (a Task delta past the queue): undoPlacements are final. */
+  seen: Set<string>;
 }
 
 interface Entry {
@@ -65,6 +76,8 @@ interface Entry {
   ackVersion: number | null;
   settled: boolean;
   undone: boolean;
+  /** The "still working" notice went out. */
+  warned: boolean;
   record: UndoRecord;
   planned: PlannedTask;
 }
@@ -76,11 +89,15 @@ export class Overlay {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly ackTimeoutMs: number;
+  private readonly hardTimeoutMs: number;
   private readonly undoLimit: number;
 
   private entries = new Map<string, Entry>();
   private records = new Map<string, UndoRecord>(); // taskId → record (outlives entries)
   private undoStack: UndoRecord[] = [];
+  /** Undos waiting for their original's undoPlacements. */
+  private deferred: UndoRecord[] = [];
+  private ready: { action: Action; planned: PlannedTask[] }[] = [];
   private listeners = new Set<() => void>();
   private _version = 0;
 
@@ -94,6 +111,7 @@ export class Overlay {
     this.now = opts.now ?? Date.now;
     this.newId = opts.newId ?? defaultId;
     this.ackTimeoutMs = opts.ackTimeoutMs ?? 10_000;
+    this.hardTimeoutMs = Math.max(this.ackTimeoutMs, opts.hardTimeoutMs ?? 120_000);
     this.undoLimit = opts.undoLimit ?? 20;
   }
 
@@ -125,7 +143,7 @@ export class Overlay {
    *  Throws OverlayError (and changes nothing) if the tasks can't be built. */
   dispatch(action: Action, opts: { undoable?: boolean } = {}): PlannedTask[] {
     const planned = action.toTasks(this.newId);
-    const record: UndoRecord = { action, planned, placements: new Map(), failed: new Set() };
+    const record: UndoRecord = { action, planned, placements: new Map(), failed: new Set(), seen: new Set() };
     const at = this.now();
     for (const p of planned) {
       this.entries.set(p.task.id, {
@@ -137,6 +155,7 @@ export class Overlay {
         ackVersion: null,
         settled: false,
         undone: false,
+        warned: false,
         record,
         planned: p,
       });
@@ -150,22 +169,83 @@ export class Overlay {
     return planned;
   }
 
-  /** Undo the newest action in the history: enqueue its inverse. Returns the tasks to send. */
-  undo(): { action: Action; undone: Action; planned: PlannedTask[] } | null {
+  /** Undo the newest action in the history: enqueue its inverse. Returns the tasks to send
+   *  (`action` null and no tasks when the undo waits for the original's undoPlacements; the
+   *  inverse then comes out of takeReady() once the Task delta arrives). */
+  undo(): { action: Action | null; undone: Action; planned: PlannedTask[] } | null {
     while (this.undoStack.length > 0) {
       const record = this.undoStack.pop()!;
-      this.forget(record);
-      if (record.planned.every((p) => record.failed.has(p.task.id))) continue;
+      if (record.planned.every((p) => record.failed.has(p.task.id))) {
+        this.forget(record);
+        continue;
+      }
       for (const p of record.planned) {
         const e = this.entries.get(p.task.id);
-        if (e) e.undone = true; // a later failure of the original is moot: no notice
+        if (e) e.undone = true; // its patch stops; a later failure of the original is moot
       }
-      const sent: SentRecord = { planned: record.planned, placements: record.placements, failed: record.failed };
-      const inverse = record.action.inverse(sent);
-      const planned = this.dispatch(inverse, { undoable: false });
-      return { action: inverse, undone: record.action, planned };
+      this.dirty = true;
+      if (!this.undoReady(record)) {
+        this.deferred.push(record);
+        this.changed();
+        return { action: null, undone: record.action, planned: [] };
+      }
+      this.forget(record);
+      const r = this.runUndo(record);
+      return { action: r.action, undone: record.action, planned: r.planned };
     }
     return null;
+  }
+
+  /** True while an undo waits for the engine. */
+  get undoPending(): boolean {
+    return this.deferred.length > 0;
+  }
+
+  /** Inverses of held undos that became ready (send them). */
+  takeReady(): { action: Action; planned: PlannedTask[] }[] {
+    const out = this.ready;
+    this.ready = [];
+    return out;
+  }
+
+  /** Every folder move of the record has reported (or failed): its undoPlacements are known. */
+  private undoReady(record: UndoRecord): boolean {
+    return record.planned.every(
+      (p) =>
+        p.task.__cls !== "ChangeFolderTask" ||
+        record.failed.has(p.task.id) ||
+        record.placements.has(p.task.id) ||
+        record.seen.has(p.task.id),
+    );
+  }
+
+  private runUndo(record: UndoRecord): { action: Action; planned: PlannedTask[] } {
+    const sent: SentRecord = { planned: record.planned, placements: record.placements, failed: record.failed };
+    const inverse = record.action.inverse(sent);
+    const planned = this.dispatch(inverse, { undoable: false });
+    return { action: inverse, planned };
+  }
+
+  private flushDeferred(): void {
+    if (this.deferred.length === 0) return;
+    const still: UndoRecord[] = [];
+    for (const record of this.deferred) {
+      if (record.planned.every((p) => record.failed.has(p.task.id))) {
+        this.forget(record);
+        continue; // nothing happened, nothing to undo
+      }
+      if (!this.undoReady(record)) {
+        still.push(record);
+        continue;
+      }
+      this.forget(record);
+      try {
+        this.ready.push(this.runUndo(record));
+      } catch {
+        /* nothing left to undo */
+      }
+    }
+    this.deferred = still;
   }
 
   reconcile(ev: OverlayEvent): Notice[] {
@@ -182,21 +262,42 @@ export class Overlay {
       }
     } else {
       this.onTask(ev.task, notices);
+      this.flushDeferred();
     }
     this.changed(false);
     return notices;
   }
 
-  /** Reverts entries the engine never acknowledged. Call at nextDeadline(). */
+  /**
+   * Entries the engine has not acknowledged: past ackTimeoutMs one "slow" notice (nothing is
+   * reverted: the task is still queued in the engine and may yet run); past hardTimeoutMs the
+   * patch is dropped so the list shows the DB as it is. The undo record stays either way.
+   * Call at nextDeadline().
+   */
   tick(): Notice[] {
     const now = this.now();
     const notices: Notice[] = [];
+    let changed = false;
     for (const e of [...this.entries.values()]) {
-      if (e.ackVersion === null && now - e.createdAt >= this.ackTimeoutMs) {
-        this.fail(e, notices, "timeout", null);
+      if (e.ackVersion !== null) continue;
+      const age = now - e.createdAt;
+      if (age >= this.hardTimeoutMs) {
+        this.remove(e);
+        changed = true;
+      } else if (age >= this.ackTimeoutMs && !e.warned) {
+        e.warned = true;
+        if (!e.undone && !notices.some((n) => n.action === e.action)) {
+          notices.push({
+            kind: "slow",
+            taskId: e.taskId,
+            threadIds: e.threadIds,
+            action: e.action,
+            message: `${e.action.label}: still waiting for the mail engine. It will finish when the engine catches up.`,
+          });
+        }
       }
     }
-    if (notices.length) {
+    if (changed) {
       this._version++;
       this.changed(false);
     }
@@ -208,7 +309,7 @@ export class Overlay {
     let min: number | null = null;
     for (const e of this.entries.values()) {
       if (e.ackVersion !== null) continue;
-      const d = e.createdAt + this.ackTimeoutMs;
+      const d = e.createdAt + (e.warned ? this.hardTimeoutMs : this.ackTimeoutMs);
       if (min === null || d < min) min = d;
     }
     return min;
@@ -241,10 +342,13 @@ export class Overlay {
   private onTask(u: TaskUpdate, notices: Notice[]): void {
     const record = this.records.get(u.id);
     if (record && u.undoPlacements) record.placements.set(u.id, u.undoPlacements);
+    if (record && (u.undoPlacements || u.status !== "local")) record.seen.add(u.id);
     const e = this.entries.get(u.id);
     if (!e) {
-      // Already timed out but the engine got to it after all: it did happen, so undo may include it.
+      // Patch already dropped (hard timeout) but the engine got to it after all: it did
+      // happen, so undo may include it.
       if (record && u.status === "complete" && !u.error) record.failed.delete(u.id);
+      if (record && (u.status === "cancelled" || (u.status === "complete" && u.error))) record.failed.add(u.id);
       return;
     }
     if (u.status === "local") return; // queued; local phase not committed yet
@@ -261,7 +365,7 @@ export class Overlay {
     if (u.status === "complete") e.settled = true;
   }
 
-  private fail(e: Entry, notices: Notice[], kind: Notice["kind"], error: TaskError | null): void {
+  private fail(e: Entry, notices: Notice[], kind: "failed", error: TaskError | null): void {
     e.record.failed.add(e.taskId);
     this.remove(e);
     if (e.record.planned.every((p) => e.record.failed.has(p.task.id))) {
@@ -275,7 +379,7 @@ export class Overlay {
       threadIds: e.threadIds,
       action: e.action,
       error,
-      message: failureMessage(e.action, kind, error),
+      message: failureMessage(e.action, error),
     };
     if (e.action.kind === "unread" || e.action.kind === "star") {
       const back = e.action.inverse({ planned: [e.planned], placements: new Map(), failed: new Set() });
@@ -321,6 +425,7 @@ export class Overlay {
   private fold(row: ThreadRow | null, id: string, list: Entry[], rv: ReturnType<ActionContext["resolveView"]>, asOf: number) {
     let cur = row;
     for (const e of list) {
+      if (e.undone) continue; // its inverse (if anything moved) carries the display now
       if (e.ackVersion !== null && e.ackVersion <= asOf) continue; // rows already reflect it
       cur = e.action.apply(cur, id, rv);
     }
@@ -368,8 +473,7 @@ function merge(rows: ThreadRow[], inserts: ThreadRow[]): ThreadRow[] {
   return out;
 }
 
-function failureMessage(action: Action, kind: Notice["kind"], error: TaskError | null): string {
-  if (kind === "timeout") return `${action.label}: the mail engine did not respond, so it was undone.`;
+function failureMessage(action: Action, error: TaskError | null): string {
   const why = error?.what || error?.key || "the server rejected it";
   if (error?.offline) return `${action.label}: failed while offline, so it was undone.`;
   return `${action.label}: failed (${why}), so it was undone.`;

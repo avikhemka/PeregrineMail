@@ -15,6 +15,7 @@ pub mod rules;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -241,6 +242,24 @@ impl SplitEngine {
             Some(v) => self.membership(db, v),
             None => Ok(None),
         }
+    }
+
+    /// NAV-7 (reading::notify): (split id, split name) of each given thread that is in the
+    /// inbox now. "Other" is `("other", "Other")`.
+    pub fn splits_of(&self, db: &Db, thread_ids: &HashSet<String>) -> Result<HashMap<String, (String, String)>> {
+        let mut out = HashMap::new();
+        let Some(m) = self.current(db)? else { return Ok(out) };
+        for s in &m.splits {
+            let name = m.config.splits.iter().find(|d| d.id == s.id).map(|d| d.name.clone()).unwrap_or_else(|| "Other".into());
+            for i in 0..s.snap.len() {
+                if let Some(id) = s.snap.id_at(i)
+                    && thread_ids.contains(id)
+                {
+                    out.insert(id.to_string(), (s.id.clone(), name.clone()));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// Stored splits in order plus "Other", with per-split unread/total.

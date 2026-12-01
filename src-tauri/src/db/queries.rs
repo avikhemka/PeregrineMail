@@ -472,6 +472,7 @@ fn thread_row(r: &Row) -> rusqlite::Result<ThreadRow> {
         starred: r.get::<_, Option<f64>>(5)?.unwrap_or(0.0) > 0.0,
         has_attachments: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0) > 0.0,
         last_message_at: 0,
+        category_ids: Vec::new(),
     })
 }
 
@@ -479,6 +480,8 @@ pub const HYDRATE_BY_ID_SQL: &str =
     "SELECT rowid, id, accountId, subject, unread, starred, hasAttachments FROM Thread WHERE id IN rarray(?1)";
 pub const HYDRATE_BY_ROWID_SQL: &str =
     "SELECT rowid, id, accountId, subject, unread, starred, hasAttachments FROM Thread WHERE rowid IN rarray(?1)";
+/// Folder/label ids per thread (ThreadCategory primary key is (id, value)).
+pub const HYDRATE_CATEGORIES_SQL: &str = "SELECT id, value FROM ThreadCategory WHERE id IN rarray(?1)";
 pub const HYDRATE_MESSAGES_SQL: &str =
     "SELECT threadId, id, date, draft, json_extract(data, '$.from', '$.to', '$.snippet')
        FROM Message WHERE threadId IN rarray(?1) ORDER BY threadId, date";
@@ -545,9 +548,23 @@ pub fn hydrate(conn: &Connection, keys: PageKeys<'_>, sort_ts: &[i64], me: &[Str
         });
     }
 
+    // 3. Category ids (undo restores a thread's exact prior labels).
+    let mut cats: HashMap<String, Vec<String>> = HashMap::with_capacity(ordered.len());
+    {
+        let ids: Vec<Value> = ordered.iter().flatten().map(|t| Value::Text(t.id.clone())).collect();
+        let mut stmt = conn.prepare_cached(HYDRATE_CATEGORIES_SQL)?;
+        let mut rows = stmt.query([Rc::new(ids)])?;
+        while let Some(r) = rows.next()? {
+            if let (Some(t), Some(v)) = (r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?) {
+                cats.entry(t).or_default().push(v);
+            }
+        }
+    }
+
     let mut out = Vec::with_capacity(ordered.len());
     for (row, sort_ts) in ordered.into_iter().zip(sort_ts) {
         let Some(mut row) = row else { continue };
+        row.category_ids = cats.remove(&row.id).unwrap_or_default();
         if let Some(ms) = msgs.get(&row.id) {
             row.message_count = ms.len() as u32;
             row.participants = pick_participants(ms, me);
@@ -626,7 +643,12 @@ impl Db {
     }
 
     pub fn thread_get(&self, thread_id: &str) -> Result<Option<ThreadDetail>> {
-        Ok(self.with_conn(|c| thread_get(c, thread_id))?.flatten())
+        self.thread_get_with(thread_id, &sanitize::RemotePolicy::default())
+    }
+
+    /// READ-3: `policy` decides per message whether remote images are kept for the proxy.
+    pub fn thread_get_with(&self, thread_id: &str, policy: &sanitize::RemotePolicy) -> Result<Option<ThreadDetail>> {
+        Ok(self.with_conn(|c| thread_get_policy(c, thread_id, policy))?.flatten())
     }
 }
 
@@ -657,6 +679,11 @@ struct MessageJson {
     snippet: Option<String>,
     plaintext: bool,
     files: Vec<FileJson>,
+    /// List-Unsubscribe / List-Unsubscribe-Post (engine patch 0005).
+    #[serde(rename = "hListUnsub")]
+    h_list_unsub: Option<String>,
+    #[serde(rename = "hListUnsubPost")]
+    h_list_unsub_post: Option<String>,
 }
 
 fn to_participants(v: Vec<ContactJson>) -> Vec<Participant> {
@@ -665,7 +692,7 @@ fn to_participants(v: Vec<ContactJson>) -> Vec<Participant> {
         .collect()
 }
 
-pub fn thread_get(conn: &Connection, thread_id: &str) -> Result<Option<ThreadDetail>> {
+pub fn thread_get_policy(conn: &Connection, thread_id: &str, policy: &sanitize::RemotePolicy) -> Result<Option<ThreadDetail>> {
     let mut stmt = conn.prepare_cached("SELECT id, accountId, subject FROM Thread WHERE id = ?1")?;
     let head = stmt
         .query_row([thread_id], |r| {
@@ -690,7 +717,19 @@ pub fn thread_get(conn: &Connection, thread_id: &str) -> Result<Option<ThreadDet
         let data: Option<String> = r.get(2)?;
         let m: MessageJson = data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
         let body: Option<String> = r.get(4)?;
-        let rendered = body.as_deref().map(|b| sanitize::render_body(b, m.plaintext));
+        let reason = policy.reason(&mid, m.from.first().and_then(|c| c.email.as_deref()));
+        let opts = sanitize::RenderOpts { load_remote: reason.is_some() };
+        let rendered = body.as_deref().map(|b| sanitize::render_body_with(b, m.plaintext, opts));
+        let unsubscribe = m
+            .h_list_unsub
+            .as_deref()
+            .and_then(|h| crate::reading::unsub::pick(h, m.h_list_unsub_post.as_deref()));
+        let reading = crate::types::MessageReading {
+            remote_loaded: rendered.as_ref().is_some_and(|s| s.remote_loaded),
+            remote_reason: reason.filter(|_| rendered.as_ref().is_some_and(|s| s.remote_loaded)).map(str::to_string),
+            trackers_blocked: rendered.as_ref().map_or(0, |s| s.trackers_blocked),
+            unsubscribe,
+        };
         messages.push(MessageView {
             id: mid,
             account_id: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
@@ -715,6 +754,7 @@ pub fn thread_get(conn: &Connection, thread_id: &str) -> Result<Option<ThreadDet
                     content_id: f.content_id,
                 })
                 .collect(),
+            reading,
         });
     }
     Ok(Some(ThreadDetail {

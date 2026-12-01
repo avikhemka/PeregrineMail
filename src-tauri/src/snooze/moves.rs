@@ -73,9 +73,69 @@ pub struct Msg {
     pub date: i64,
     pub draft: bool,
     pub from: Vec<String>,
+    /// Bounce, out-of-office or other machine-sent message (see [`is_automated`]).
+    pub automated: bool,
+}
+
+/// Senders that are never a person answering.
+const AUTOMATED_LOCAL_PARTS: &[&str] = &[
+    "mailer-daemon", "postmaster", "mail-daemon", "mailerdaemon", "mail-delivery-subsystem", "noreply", "no-reply",
+    "no_reply", "donotreply", "do-not-reply", "do_not_reply",
+];
+
+/// Subjects auto-replies and delivery reports start with (Exchange, Gmail, Postfix, Exim, …).
+const AUTOMATED_SUBJECTS: &[&str] = &[
+    "automatic reply", "auto:", "autoreply", "auto-reply", "auto reply", "out of office", "out of the office",
+    "ooo:", "undeliverable", "undelivered mail", "delivery status notification", "delivery failure",
+    "mail delivery failed", "mail delivery failure", "delivery has failed", "returned mail", "failure notice",
+    "message not delivered", "abwesenheitsnotiz", "réponse automatique", "respuesta automática",
+    "risposta automatica", "automatisch antwoord",
+];
+
+/// A bounce or an auto-reply: RFC 3834 `Auto-Submitted` (anything but `no`), `X-Autoreply` /
+/// `X-Autorespond`, `Precedence: auto_reply|bulk|junk|list` (engine key `hPrec`), a
+/// mailer-daemon / postmaster / no-reply sender, or a DSN / out-of-office subject. Headers
+/// other than Precedence are only known when the engine stored them in `extraHeaders`.
+pub fn is_automated(from: &[String], subject: &str, prec: Option<&str>, extra: &serde_json::Map<String, serde_json::Value>) -> bool {
+    let header = |name: &str| {
+        extra
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str().unwrap_or("").trim().to_ascii_lowercase())
+    };
+    if header("Auto-Submitted").is_some_and(|v| v != "no") {
+        return true;
+    }
+    if header("X-Autoreply").is_some() || header("X-Autorespond").is_some() || header("X-Autoresponder").is_some() {
+        return true;
+    }
+    if header("Content-Type").is_some_and(|v| v.contains("report-type=delivery-status")) {
+        return true;
+    }
+    let prec_header = header("Precedence");
+    if let Some(p) = prec.or(prec_header.as_deref()) {
+        let p = p.trim().to_ascii_lowercase();
+        if matches!(p.as_str(), "auto_reply" | "auto-reply" | "bulk" | "junk" | "list") {
+            return true;
+        }
+    }
+    if from.iter().any(|e| {
+        let local = e.split('@').next().unwrap_or("");
+        AUTOMATED_LOCAL_PARTS.iter().any(|a| local == *a || local.starts_with(&format!("{a}+")))
+    }) {
+        return true;
+    }
+    let subj = subject.trim().to_lowercase();
+    AUTOMATED_SUBJECTS.iter().any(|p| subj.starts_with(p))
 }
 
 impl Msg {
+    /// A reply a follow-up waits for (SNZ-5): from someone else, and written by a person
+    /// (not a bounce or an out-of-office auto-reply, which must not cancel the reminder).
+    pub fn is_human_reply_from_other(&self, me: &HashSet<String>, since: i64) -> bool {
+        !self.automated && self.is_reply_from_other(me, since)
+    }
+
     /// A real message from someone other than the user, dated at or after `since`.
     pub fn is_reply_from_other(&self, me: &HashSet<String>, since: i64) -> bool {
         !self.draft
@@ -117,6 +177,12 @@ struct ThreadJson {
 struct MsgJson {
     date: Option<f64>,
     from: Vec<ContactJson>,
+    subject: Option<String>,
+    /// Precedence header (engine patch 0005).
+    #[serde(rename = "hPrec")]
+    h_prec: Option<String>,
+    #[serde(rename = "extraHeaders")]
+    extra_headers: Option<serde_json::Value>,
 }
 
 fn cats(v: Vec<CatJson>, cls: &str) -> Vec<Cat> {
@@ -166,12 +232,17 @@ fn msg_row(r: &rusqlite::Row) -> rusqlite::Result<Msg> {
     let data: Option<String> = r.get(3)?;
     let m: MsgJson = data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
     let col_date: Option<f64> = r.get::<_, Option<f64>>(4).ok().flatten();
+    let from: Vec<String> = m.from.into_iter().filter_map(|c| c.email).map(|e| e.trim().to_lowercase()).collect();
+    let empty = serde_json::Map::new();
+    let extra = m.extra_headers.as_ref().and_then(|v| v.as_object()).unwrap_or(&empty);
+    let automated = is_automated(&from, m.subject.as_deref().unwrap_or(""), m.h_prec.as_deref(), extra);
     Ok(Msg {
         id: r.get(0)?,
         thread_id: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
         draft: r.get::<_, Option<i64>>(2)?.unwrap_or(0) != 0,
         date: m.date.or(col_date).unwrap_or(0.0) as i64,
-        from: m.from.into_iter().filter_map(|c| c.email).map(|e| e.trim().to_lowercase()).collect(),
+        from,
+        automated,
     })
 }
 

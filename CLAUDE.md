@@ -33,7 +33,9 @@ Status of M0 is in `docs/m0-findings.md`.
 ## Layout
 
 - `docs/` — PRD, engine protocol, build notes, M0 findings and runbook
-- `scripts/` — `fetch-engine.sh`, `build-engine.sh`
+- `src-tauri/src/` — Rust core (engine, accounts, oauth, db, compose, search, splits, snooze, ai, reading, settings, appdb)
+- `src/` — React UI (app shell, features/*, lib/overlay, lib/keys.ts, lib/mock.ts)
+- `scripts/` — `fetch-engine.sh`, `build-engine.sh`, `bench.sh`
 - `patches/engine/` — patches applied to the pinned engine
 - `tools/m0/` — M0 command-line tooling (OAuth sign-in, run engine, DB status)
 - `tests/fixtures/engine/` — recorded engine sessions for contract tests
@@ -44,8 +46,20 @@ Status of M0 is in `docs/m0-findings.md`.
 ```bash
 scripts/fetch-engine.sh          # clone engine at pinned SHA, apply patches
 scripts/build-engine.sh          # build build/engine/mailsync (arm64)
-python3 -m unittest discover tools/m0
+/usr/bin/python3 -m unittest discover tools/m0
+pnpm install && pnpm tauri dev   # run the app
+pnpm typecheck && pnpm test      # UI tests
+(cd src-tauri && cargo test --lib)
+scripts/bench.sh [--ui] [--app]  # performance budgets (fail on breach)
+python3 tools/fixtures/gen_mailbox.py   # 100k synthetic mailbox
 ```
+
+Dev against the fixture without engines: see tools/fixtures/README.md
+(`PEREGRINE_HOME=... PEREGRINE_NO_ENGINE=1`). UI-only dev in a browser:
+`pnpm dev` (uses src/lib/mock.ts). Parallel agents: use separate
+CARGO_TARGET_DIRs. Homebrew python3 on this machine prints nothing; use /usr/bin/python3.
+
+Status and hand-off: docs/STATUS.md. Contracts: docs/m1-design.md.
 
 ## Rules
 

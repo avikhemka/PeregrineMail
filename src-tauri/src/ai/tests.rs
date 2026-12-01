@@ -70,6 +70,7 @@ fn mail() -> MemMail {
         body_html: Some(html.into()),
         has_remote_content: false,
         files: vec![],
+        reading: Default::default(),
     };
     let mut threads = HashMap::new();
     threads.insert(
@@ -330,6 +331,7 @@ fn prepare_builds_expected_messages() {
     assert!(p.messages[1].content.contains("Lunch on Friday?"));
     assert!(p.messages[1].content.contains("Instruction: Say yes, suggest 1pm"));
     assert!(!p.truncated);
+    assert!(p.thread_messages >= 1);
     assert!(p.estimated_prompt_tokens > 50);
 
     // Empty display name falls back to the address local part; explicit fromName wins.
@@ -352,6 +354,7 @@ fn prepare_builds_expected_messages() {
     assert!(p.messages[0].content.contains("as ops,"));
     assert_eq!(p.model, "other/model");
     assert_eq!(p.messages[1].content, "Instruction: hi");
+    assert_eq!(p.thread_messages, 0, "no thread: the instruction only");
 
     let p = s.ai.prepare(&AiRequest::Summarize(AiSummarizeArgs { thread_id: "t1".into(), model: None }), &m).unwrap().preview;
     assert!(p.messages[1].content.contains("Subject: Lunch"));
@@ -386,6 +389,9 @@ fn thread_context_sized_to_model_context() {
     let p = s.ai.prepare(&AiRequest::Summarize(AiSummarizeArgs { thread_id: "t1".into(), model: None }), &m).unwrap().preview;
     assert!(p.truncated && p.omitted_messages > 0);
     assert!(p.estimated_prompt_tokens as usize + p.max_tokens as usize <= 16_384, "{}", p.estimated_prompt_tokens);
+    // The preview says how many messages it carries (PRD §7.5 "Context sent").
+    assert_eq!(p.thread_messages as usize + p.omitted_messages as usize, 11);
+    assert!(p.thread_messages > 0);
     assert!(p.messages[1].content.contains("MSG9"), "newest kept");
 }
 

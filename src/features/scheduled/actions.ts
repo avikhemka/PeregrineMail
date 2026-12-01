@@ -52,10 +52,11 @@ export async function cancelSend(outboxId: string, reopen: (d: DraftState) => vo
   }
 }
 
-/** Retry a failed / unknown send. */
-export async function retrySend(outboxId: string): Promise<boolean> {
+/** Retry a failed / unknown send. `confirmDuplicate`: the user accepted the duplicate
+ *  warning (required by the backend for unknown / partially failed sends). */
+export async function retrySend(outboxId: string, confirmDuplicate = false): Promise<boolean> {
   try {
-    await api.outboxRetry(outboxId);
+    await api.outboxRetry(outboxId, confirmDuplicate);
     showToast({ text: "Trying again", ttl: 2000 });
     return true;
   } catch (e) {

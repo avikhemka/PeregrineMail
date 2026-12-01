@@ -788,18 +788,16 @@
   }
 }
 
-@media (prefers-color-scheme: dark) {
-  .toast {
-    background: var(--surface-raised);
-    color: var(--ink);
-    box-shadow: var(--shadow-overlay), inset 0 0 0 1px var(--rule-strong);
-  }
-  .toast kbd {
-    background: var(--hover);
-  }
-  .toast-action {
-    color: var(--accent-ink);
-  }
+:root[data-theme="dark"] .toast {
+  background: var(--surface-raised);
+  color: var(--ink);
+  box-shadow: var(--shadow-overlay), inset 0 0 0 1px var(--rule-strong);
+}
+:root[data-theme="dark"] .toast kbd {
+  background: var(--hover);
+}
+:root[data-theme="dark"] .toast-action {
+  color: var(--accent-ink);
 }
 
 .picker-head {
