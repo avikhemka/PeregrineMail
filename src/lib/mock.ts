@@ -1470,7 +1470,7 @@ if (typeof window !== "undefined") {
 }
 
 // ── M5: AI mock (src/features/ai/mockAi.ts; knobs ?ai=configured|key, ?aierror=<code>, ?aifail=0) ──
-installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, params });
+installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, rows: () => threads.map((t) => t.row), params });
 
 // ── M6: settings (src/features/settings/mockSettings.ts; ?settingswarn=1) ──
 installSettingsMock({ register: registerMockCommand, latency, accountEmails: () => accounts.map((a) => a.email), params });

@@ -772,7 +772,7 @@ Every action builds an `AiPreview` first; the streaming command sends exactly
 | `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}}` |
 | `ai_settings_set` | `settings: {defaultModel?, accountEnabled?: {id: bool}}` (flags merge; `""` clears the model) | – |
 | `ai_models` | `refresh?: bool` | `AiModel[] {id, name, contextLength, pricing {prompt, completion}}`, cached 1 day in app-DB setting `ai.modelsCache` (stale list returned if a refresh fails) |
-| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize", ...args}` | `AiPreview {model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples}`; sends nothing |
+| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize"\|"ask", ...args}` | `AiPreview {model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples}`; sends nothing |
 | `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, model?}` | `AiStarted {requestId, preview}` |
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted` |
@@ -816,7 +816,47 @@ of the account's latest non-draft messages sent from the account address (scan o
 newest via `MessageListDateIndex`), quotes removed, 40..700 chars each, added to the system
 prompt as `<example n>` style references.
 
-Not done: AI-7 (ask your inbox), browser mock handlers for `ai_*` (the mock backend has none).
+Browser mock: `src/features/ai/mockAi.ts` (all `ai_*` commands, including `ai_ask`).
+
+### AI-7 ask your inbox (`ai/ask.rs`, `src/features/ai/{AiAsk.tsx,ask.ts}`)
+
+| Command | Args | Returns |
+|---|---|---|
+| `ai_preview` | `request: {action: "ask", question, threadIds?, model?}` | `AiPreview` plus `sources: AiSource[] {n, threadId, accountId, subject, from, date, messages, truncated}`, `searchQueries: string[]`, `sourcesLeftOut: number`; local only, sends nothing |
+| `ai_ask` | `args: {question, threadIds?, model?}` | `AiStarted`; events as above |
+
+Flow. ⇧A (`ai.ask`, palette "Ask your inbox…", remappable) opens a panel. As the question is
+typed (280 ms debounce) the UI calls `ai_preview` with `action: "ask"`: the backend runs local
+searches and shows the numbered sources and the "Sends to OpenRouter" line (§7.5). ↵ sends
+only when that preview is current for the question (otherwise ↵ refreshes it); `ai_ask` gets
+the preview's `threadIds` and `model`, so the same threads, in the same order, go to the same
+model (tested: sent messages equal the preview's). The question is read-only while an answer
+streams. × on a source drops it (the preview is rebuilt pinned to the
+remaining ids). Answers stream; Esc stops (`ai_cancel`), then closes. `[n]` citations and the
+source rows open the thread in the app (⌘1–9 too); the panel closes and ⇧A brings back the last
+question and answer (session memory only). With no key, ⇧A shows a toast pointing to AI
+settings and the palette hides the command (AI-1).
+
+Retrieval (deterministic, no LLM rewrite). `extract_terms`: "quoted phrases", search operators
+typed in the question (`from:` `to:` `subject:` `has:` `is:` `in:` `label:` `before:` `after:`
+`older_than:` `newer_than:`) kept as filters, content words minus a stop list (question words,
+"email", "inbox", …), at most 8. Queries (via `SearchService::thread_ids`, which takes no part
+in the typing generations and doesn't touch the result cache): all words together, then each
+word alone, each with the filters; trailing space so nothing prefix-matches. Each query reads
+its newest 200 hits. Score = 3 for the all-words query + `1/(1+ln(1+total/5))` per word query
+(rarer words weigh more); ties → newer. Top 8 threads, skipping those on accounts with AI off
+(all off → `ai-disabled`) and draft-only threads. Budget: as for threads (model context −
+800 reply − fixed text − 256, capped 24k); at most `budget/120` sources, each given an equal
+share of what is left, newest messages first (`fit_thread`). Prompt: system asks for a brief
+plain-text answer from the sources only, citing `[n]`, saying so when they don't answer, with
+today's date; user = data note + `<source n="k">…</source>` blocks + `Question: …` (a `<source`
+or `</source` inside mail text becomes `(source`, so a crafted message can't fake a source or
+close its block early); temperature
+0.2, max 800 tokens. Errors: `empty`, `no-model`, `no-results` (no search words, nothing
+matched, or pinned threads gone), `ai-disabled`, `too-long` (no room for one source), then the usual stream errors.
+
+Speed (100k fixture, release, `ai::tests::ask_timing_100k`, ignored; set
+`PEREGRINE_FIXTURE_DB`): retrieval + context for six questions 10–48 ms.
 
 ## Compose (`src-tauri/src/compose/`, M2: CMP-1..10, SND-1, SND-6)
 

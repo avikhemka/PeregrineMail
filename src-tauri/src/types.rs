@@ -595,6 +595,18 @@ pub struct AiSummarizeArgs {
     pub model: Option<String>,
 }
 
+/// AI-7 "ask your inbox": a question answered from mail found by local search.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAskArgs {
+    pub question: String,
+    /// Use exactly these threads (in this order) instead of searching: the sources a preview
+    /// showed, minus any the user removed, so what is sent is what was shown.
+    #[serde(default)]
+    pub thread_ids: Option<Vec<String>>,
+    pub model: Option<String>,
+}
+
 /// `ai_preview` argument: the action whose exact request should be shown (PRD §7.5).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
@@ -602,6 +614,26 @@ pub enum AiRequest {
     Draft(AiDraftArgs),
     Edit(AiEditArgs),
     Summarize(AiSummarizeArgs),
+    Ask(AiAskArgs),
+}
+
+/// One thread an `ask` request carries, numbered as the model cites it (`[n]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSource {
+    /// 1-based citation number.
+    pub n: u32,
+    pub thread_id: String,
+    pub account_id: String,
+    pub subject: String,
+    /// Sender of the newest message (name, else address).
+    pub from: String,
+    /// Date of the newest message (unix seconds).
+    pub date: i64,
+    /// Messages of the thread included (newest win).
+    pub messages: u32,
+    /// Older messages left out, or a message cut, to fit the budget.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -638,6 +670,20 @@ pub struct AiPreview {
     pub thread_messages: u32,
     /// Number of voice samples included (AI-6).
     pub voice_samples: u32,
+    /// `ask` only: the threads included, numbered as cited.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<AiSource>,
+    /// `ask` only: the local search queries that found them (empty when `threadIds` was given).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub search_queries: Vec<String>,
+    /// `ask` only: matching threads not sent (beyond the source cap or budget, or on an
+    /// account with AI turned off).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub sources_left_out: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

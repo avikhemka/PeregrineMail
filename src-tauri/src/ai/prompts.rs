@@ -65,6 +65,23 @@ pub fn summarize_user(thread: &str) -> String {
     format!("{DATA_NOTE}\n\n<thread>\n{thread}\n</thread>")
 }
 
+/// AI-7. `today` is `YYYY-MM-DD` (UTC), so "last week" can be resolved against the sources.
+pub fn ask_system(today: &str) -> String {
+    format!(
+        "You answer the user's question about their own email, using only the numbered sources: threads \
+found by a local search of their mailbox. Cite the sources you rely on by number in square brackets, like [1] \
+or [2][3], right after the statement they support. If the sources do not answer the question, say so plainly \
+in one sentence and, if one comes close, say which. Do not invent facts, names, dates or numbers. Be brief: \
+answer directly in one to three sentences, then add up to four short lines starting with \"- \" only when \
+details help. Use the language of the question. Plain text only: no markdown headings, bold or tables. \
+Today is {today}."
+    )
+}
+
+pub fn ask_user(sources: &str, question: &str) -> String {
+    format!("{DATA_NOTE}\n\n{sources}\n\nQuestion: {}", question.trim())
+}
+
 pub fn messages(system: String, user: String) -> Vec<AiMessage> {
     vec![AiMessage::system(system), AiMessage::user(user)]
 }
@@ -84,6 +101,15 @@ mod tests {
         assert!(u.contains("<thread>\nSubject: x\n</thread>"));
         assert!(u.ends_with("Instruction: say yes"));
         assert_eq!(draft_user("hi", None), "Instruction: hi");
+    }
+
+    #[test]
+    fn ask_prompt() {
+        let s = ask_system("2026-12-02");
+        assert!(s.contains("[1]") && s.contains("Today is 2026-12-02."));
+        let u = ask_user("<source n=\"1\">\nSubject: x\n</source>", " when? ");
+        assert!(u.starts_with(DATA_NOTE));
+        assert!(u.ends_with("</source>\n\nQuestion: when?"));
     }
 
     #[test]

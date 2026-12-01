@@ -195,6 +195,26 @@ impl SearchService {
         Ok(ThreadPage { total: hits.len() as u32, offset, rows })
     }
 
+    /// Matching thread ids for `query` (newest first, at most `limit`, with each thread's
+    /// last-received date) and the total number of matches. For background retrieval (AI-7
+    /// "ask your inbox"): it takes no part in the keystroke generations, so it never
+    /// supersedes the search being typed and is never superseded by it, and it does not
+    /// touch the result cache. `None` while the mail DB isn't ready.
+    pub fn thread_ids(&self, db: &Db, query: &str, limit: usize, ctx: &Ctx) -> Result<Option<(usize, Vec<(String, i64)>)>> {
+        let Some(version) = db.data_version()? else { return Ok(None) };
+        let Some(base) = self.base_for(db, version)? else { return Ok(None) };
+        let parsed = parse(query);
+        let never = || false;
+        let out = db.with_conn(|c| Ok(eval::evaluate(c, &base, &parsed, ctx, &never)))?;
+        let hits = match out {
+            None => return Ok(None),
+            Some(Ok(h)) => h,
+            Some(Err(e)) => return Err(anyhow::anyhow!("search: {e}")),
+        };
+        let ids = hits.iter().take(limit).map(|&p| (base.id(p).to_string(), base.ts(p))).collect();
+        Ok(Some((hits.len(), ids)))
+    }
+
     #[cfg(test)]
     pub fn generation_for_test(&self, query: &str) -> u64 {
         self.generation_for(query)
