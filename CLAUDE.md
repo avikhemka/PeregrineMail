@@ -15,7 +15,7 @@ two mailboxes (Google Workspace and Microsoft 365). The product spec is
   command palette, virtualised lists, composer, optimistic overlay.
 - **Core**: Rust, inside the Tauri process. Supervises one `mailsync` process per
   account, parses its stdout change stream, serves read-only SQL over the mail
-  DB, owns the app DB, scheduler, OAuth, Keychain, OpenRouter client.
+  DB, owns the app DB, scheduler, OAuth, Keychain, AI clients (OpenRouter and the Claude API).
 - **Mail engine**: Mailspring-Sync (C++, GPLv3), pinned to an exact upstream SHA,
   fetched into `third_party/` by `scripts/fetch-engine.sh`, with any local
   patches in `patches/engine/`. Only the engine writes the mail DB.
@@ -70,7 +70,7 @@ Status and hand-off: docs/STATUS.md. Contracts: docs/m1-design.md.
 - Tokens and keys live only in the macOS Keychain. Never in files, logs, test
   fixtures or commit messages. Scrub engine output before saving it.
 - No telemetry. Nothing leaves the machine except provider mail traffic and
-  user-triggered OpenRouter requests.
+  user-triggered requests to the chosen AI provider (OpenRouter or the Claude API).
 - Do not depend on Mailspring's identity server (id.getmailspring.com).
 - Keep upstream engine changes as small, documented patches; don't edit
   `third_party/` directly.
