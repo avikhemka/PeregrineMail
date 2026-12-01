@@ -3,7 +3,7 @@
 // attachments "download" with a short delay (file:progress), and remote images come back as
 // generated SVG data URLs (no network).
 
-import type { MessageView, ThreadDetail, Unsubscribe } from "../../lib/api";
+import type { InviteView, MessageView, ThreadDetail, Unsubscribe } from "../../lib/api";
 import type { MutedThread, Snippet } from "./readingApi";
 
 type Handler = (args: Record<string, unknown>) => Promise<unknown>;
@@ -52,6 +52,47 @@ function svgImage(label: string, w = 600, h = 120): string {
   return `data:image/svg+xml;base64,${btoa(svg)}`;
 }
 
+/** READ-7: calendar senders' threads carry an invitation on their newest message. */
+export function mockInvite(d: ThreadDetail, m: MessageView): InviteView | null {
+  if (!/invitation|Reminder:/i.test(d.subject) || m.id !== d.messages[d.messages.length - 1]?.id || m.bodyHtml === null) return null;
+  const h = hash(d.id);
+  const updated = /Updated invitation/i.test(d.subject);
+  const cancelled = !updated && h % 4 === 0;
+  const startDay = new Date(m.date * 1000 + 86_400_000 * (1 + (h % 5)));
+  startDay.setHours(10 + (h % 6), h % 2 ? 30 : 0, 0, 0);
+  const start = Math.floor(startDay.getTime() / 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  // Written in New York time so the card shows the source-zone line.
+  const ny = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const at = (sec: number) => {
+    const p = Object.fromEntries(ny.formatToParts(new Date(sec * 1000)).map((x) => [x.type, x.value]));
+    return { date: `${p.year}-${p.month}-${p.day}`, time: `${pad(Number(p.hour) % 24)}:${p.minute}`, tzid: "America/New_York", epoch: sec };
+  };
+  const project = d.subject.replace(/^.*?:\s*/, "").replace(/ (sync|review).*$/i, "");
+  const people = [
+    { name: "Priya Shah", email: "priya@cartwheel.example", status: "accepted", role: "chair" },
+    { name: null, email: m.to[0]?.email ?? "me@example.com", status: "needs-action", role: "req-participant" },
+    { name: "Jonas Weber", email: "jonas@kiln.build", status: "tentative", role: "req-participant" },
+    { name: "Mia Chen", email: "mia@northfold.org", status: "declined", role: "opt-participant" },
+  ];
+  return {
+    method: cancelled ? "CANCEL" : "REQUEST",
+    kind: cancelled ? "cancelled" : updated ? "updated" : "request",
+    cancelled,
+    sequence: updated ? 2 : 0,
+    summary: d.subject.replace(/^(Updated invitation|Reminder):\s*/i, "").replace(/ at \d\d:\d\d$/, "") || `${project} sync`,
+    start: at(start),
+    end: at(start + (h % 2 ? 1800 : 3600)),
+    allDay: false,
+    location: h % 3 === 0 ? "Room 3, Floor 2" : null,
+    organizer: { name: "Priya Shah", email: "priya@cartwheel.example", status: null, role: null },
+    attendees: people,
+    attendeeTotal: people.length,
+    recurrence: updated ? null : "Weekly on Tue, Thu",
+    videoUrl: updated ? "https://teams.microsoft.com/l/meetup-join/mock" : "https://meet.google.com/abc-defg-hij",
+  };
+}
+
 export function installReadingMock(d: Deps): void {
   const allowSenders = new Set<string>();
   let policy: "block" | "allow" = "block";
@@ -71,7 +112,7 @@ export function installReadingMock(d: Deps): void {
       messages: base.messages.map((m) => {
         const from = m.from[0]?.email.toLowerCase() ?? "";
         const reason = once.has(m.id) ? "message" : allowSenders.has(from) ? "sender" : policy === "allow" ? "global" : null;
-        const extra = { unsubscribe: unsubscribeFor(m), remoteLoaded: false, remoteReason: null as string | null, trackersBlocked: 0 };
+        const extra = { unsubscribe: unsubscribeFor(m), invite: mockInvite(base, m), remoteLoaded: false, remoteReason: null as string | null, trackersBlocked: 0 };
         if (reason && m.bodyHtml && m.hasRemoteContent) {
           const r = loadRemote(m.bodyHtml);
           return { ...m, ...extra, bodyHtml: r.html, remoteLoaded: true, remoteReason: reason, trackersBlocked: r.trackers };

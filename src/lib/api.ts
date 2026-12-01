@@ -229,6 +229,48 @@ export interface MessageView {
   /** Tracking pixels dropped while loading images. */
   trackersBlocked?: number;
   unsubscribe?: Unsubscribe | null;
+  /** READ-7: calendar invitation in this message (display only). */
+  invite?: InviteView | null;
+}
+
+/** READ-7 (types.rs InviteView). kind: "request" | "updated" | "cancelled" | "reply" | "counter" | "event". */
+export interface InviteView {
+  method: string;
+  kind: string;
+  cancelled: boolean;
+  sequence: number;
+  summary: string | null;
+  start: InviteTime | null;
+  /** Timed: the end instant. All-day: the last day (inclusive); null for one day. */
+  end: InviteTime | null;
+  allDay: boolean;
+  location: string | null;
+  organizer: InvitePerson | null;
+  /** First 200 attendees; attendeeTotal counts all. */
+  attendees: InvitePerson[];
+  attendeeTotal: number;
+  recurrence: string | null;
+  /** https link to a known video-meeting host. */
+  videoUrl: string | null;
+}
+
+export interface InviteTime {
+  /** Wall date in the source zone, YYYY-MM-DD. */
+  date: string;
+  /** Wall time HH:MM; null for all-day. */
+  time: string | null;
+  /** Source zone (IANA / "UTC"); null for all-day and floating times. */
+  tzid: string | null;
+  /** Unix seconds when known; otherwise resolve date+time in tzid (or local). */
+  epoch: number | null;
+}
+
+export interface InvitePerson {
+  name: string | null;
+  email: string | null;
+  /** PARTSTAT lower case: "accepted" | "declined" | "tentative" | "needs-action" | … */
+  status: string | null;
+  role: string | null;
 }
 
 /** READ-6. method: "one-click" (RFC 8058 POST from Rust) | "mailto" | "url". */

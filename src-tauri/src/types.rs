@@ -264,6 +264,62 @@ pub struct MessageReading {
     /// READ-6: how to unsubscribe, from List-Unsubscribe / List-Unsubscribe-Post.
     #[serde(default)]
     pub unsubscribe: Option<Unsubscribe>,
+    /// READ-7: the calendar invitation carried by this message (its text/calendar part or
+    /// .ics file), when the body is downloaded and it parses. Display only.
+    #[serde(default)]
+    pub invite: Option<InviteView>,
+}
+
+/// READ-7 invitation summary (`reading::invite`). `kind`: "request" | "updated" (REQUEST with
+/// SEQUENCE > 0) | "cancelled" | "reply" | "counter" | "event" (PUBLISH or no METHOD).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InviteView {
+    /// METHOD of the VCALENDAR, upper case ("PUBLISH" when absent).
+    pub method: String,
+    pub kind: String,
+    pub cancelled: bool,
+    pub sequence: u32,
+    pub summary: Option<String>,
+    pub start: Option<InviteTime>,
+    /// Timed: the end instant. All-day: the last day (inclusive); None for a single day.
+    pub end: Option<InviteTime>,
+    pub all_day: bool,
+    pub location: Option<String>,
+    pub organizer: Option<InvitePerson>,
+    /// First 200 attendees; `attendee_total` counts all of them.
+    pub attendees: Vec<InvitePerson>,
+    pub attendee_total: u32,
+    /// RRULE in words ("Weekly on Mon, Wed"); None for a single event.
+    pub recurrence: Option<String>,
+    /// First https link to a known video-meeting host (Meet, Teams, Zoom, Webex, …).
+    pub video_url: Option<String>,
+}
+
+/// A point in time as the invitation wrote it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InviteTime {
+    /// Wall-clock date in the source zone, `YYYY-MM-DD`.
+    pub date: String,
+    /// Wall-clock `HH:MM`; None for all-day.
+    pub time: Option<String>,
+    /// Source zone (IANA where known; "UTC"); None for all-day and floating times.
+    pub tzid: Option<String>,
+    /// Unix seconds when the file pins it down (UTC, or a TZID it defines); otherwise the UI
+    /// resolves `date`+`time` in `tzid` (or local time when there is no zone).
+    pub epoch: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InvitePerson {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    /// PARTSTAT, lower case: "needs-action" | "accepted" | "declined" | "tentative" | "delegated".
+    pub status: Option<String>,
+    /// ROLE, lower case: "req-participant" | "opt-participant" | "chair" | "non-participant".
+    pub role: Option<String>,
 }
 
 /// READ-6. `method`: "one-click" (RFC 8058 POST, done by `unsubscribe_one_click`),

@@ -1,6 +1,6 @@
-// READ-1..6 (+ ACT-6 mute): conversation view.
+// READ-1..7 (+ ACT-6 mute): conversation view.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, inTauri, type MessageView, type ThreadDetail, type Unsubscribe } from "../../lib/api";
 import { accountColor, displayName } from "../../lib/format";
 import { formatFull, formatRelative } from "../../lib/time";
@@ -16,6 +16,8 @@ import "./readingCommands";
 import { AiSummary } from "../ai/AiSummary";
 import { describeUnsubscribe, readingApi } from "./readingApi";
 import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, UnsubscribeButton } from "./ReadingParts";
+import { InviteCard } from "./InviteCard";
+import { muteStore } from "./mute";
 
 const toast = (text: string, detail?: string, danger?: boolean) =>
   showToast({ text, detail, tone: danger ? "danger" : "neutral" });
@@ -175,29 +177,8 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     return true;
   }, !!detail && !unsub);
 
-  // ── ACT-6 ──
-  useCommand("thread.mute", () => {
-    if (!detail) return false;
-    const aid = detail.accountId;
-    readingApi.threadMute(aid, [threadId], true).then(
-      () => {
-        keymap.run("triage.archive");
-        showToast({
-          key: "undo",
-          text: "Muted · later replies skip the inbox",
-          action: {
-            label: "Undo",
-            run: () => {
-              void readingApi.threadMute(aid, [threadId], false);
-              keymap.run("triage.undo");
-            },
-          },
-        });
-      },
-      (e) => toast("Couldn’t mute this conversation", errText(e), true),
-    );
-    return true;
-  }, !!detail && !unsub);
+  // ── ACT-6: the shell runs thread.mute / thread.unmute over the open conversation ──
+  const muted = useSyncExternalStore(muteStore.subscribe, () => (detail ? muteStore.isMuted(detail.accountId, threadId) : false));
 
   // ── READ-4: Space = Quick Look (focused attachment, else the newest one) ──
   useCommand("attachment.quicklook", () => {
@@ -289,10 +270,22 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                   </span>
                 )}
                 {latestUnsub && <UnsubscribeButton u={latestUnsub.unsubscribe!} onClick={() => askUnsub(latestUnsub)} />}
-                <button className="tv-meta-btn" onClick={() => keymap.run("thread.mute")} title="Mute: later replies skip the inbox and never notify (M)">
-                  <IconMute size={13} />
-                  <span>Mute</span>
-                </button>
+                {muted ? (
+                  <button
+                    className="tv-meta-btn tv-meta-btn--on"
+                    onClick={() => keymap.run("thread.unmute")}
+                    title="Muted: later replies skip the inbox and never notify. Click (or M) to unmute."
+                    aria-pressed="true"
+                  >
+                    <IconMute size={13} />
+                    <span>Muted</span>
+                  </button>
+                ) : (
+                  <button className="tv-meta-btn" onClick={() => keymap.run("thread.mute")} title="Mute: later replies skip the inbox and never notify (M)">
+                    <IconMute size={13} />
+                    <span>Mute</span>
+                  </button>
+                )}
               </div>
             </header>
 
@@ -416,6 +409,13 @@ function Message({
         onLoadOnce={onLoadOnce}
         onAllowSender={(allow) => onAllowSender(from!.email, allow)}
       />
+
+      {m.invite && (
+        <InviteCard
+          inv={m.invite}
+          onOpenLink={(url) => void openExternal(url).catch((e) => toast("Couldn’t open the link", errText(e), true))}
+        />
+      )}
 
       <div className="msg-body">
         {m.bodyHtml === null ? (

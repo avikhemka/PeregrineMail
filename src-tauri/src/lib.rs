@@ -115,7 +115,12 @@ pub fn run() {
             workflow.startup(appdb::now_unix());
             compose.start();
             // Menu-bar helper (SND-4) + Dock badge; closing the window only hides it.
-            let tray_ok = match tray::init(app.handle(), appdb.clone(), db.clone()) {
+            let tray_ok = match tray::init(
+                app.handle(),
+                appdb.clone(),
+                db.clone(),
+                app.state::<Arc<splits::SplitEngine>>().inner().clone(),
+            ) {
                 Ok(()) => true,
                 Err(e) => {
                     log::warn!("tray: not available: {e}");

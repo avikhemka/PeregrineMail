@@ -52,11 +52,17 @@ pub async fn settings_set(
         return blocking(&s, move |s| s.set_launch_at_login(&value, &label)).await;
     }
     let body_window = key == super::registry::SYNC_BODY_WINDOW_KEY;
-    let out = blocking(&s, move |s| s.set(&key, &value)).await?;
+    let k = key.clone();
+    let out = blocking(&s, move |s| s.set(&k, &value)).await?;
     if body_window {
         // ACC-7: the engine reads the window at launch; restart the running ones (no-op
         // when the value did not change).
         state.engine.apply_body_window(&crate::engine::process::body_window_env(Some(&out)));
+    }
+    // NAV-7: the Dock badge follows notify.enabled / notify.splits.
+    {
+        use tauri::Emitter;
+        let _ = app.emit(crate::tray::EVENT_SETTINGS_CHANGED, key);
     }
     Ok(out)
 }

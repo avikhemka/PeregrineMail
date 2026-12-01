@@ -18,7 +18,9 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |
 
 Also built (P1): remote-image load once / always for sender, attachments with
-Quick Look, one-key unsubscribe, notifications per split, mute, snippets.
+Quick Look, one-key unsubscribe, notifications and Dock badge per chosen split, mute from
+the list or the conversation (with unmute, a muted marker and Z undo), snippets.
+P2: read-only calendar invitation cards (READ-7).
 
 ## Performance (100k-thread fixture, under load)
 
@@ -126,5 +128,21 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   opening a link). `follow_up_cancel`, `follow_ups_list` and
   `unsubscribe_info` are registered but not granted to the webview (no UI caller); grant them in
   `ui.toml` when the UI starts calling them (the guard test will say so).
+- READ-7 invitations are parsed only from the engine's stored calendar file, so they appear
+  once the message body (and with it the file) is downloaded; an invitation that exists only
+  as an HTML body without a text/calendar part shows no card. Recurrence is described from the
+  RRULE alone (EXDATE/RDATE and per-instance changes are ignored). A TZID the file doesn't
+  define is resolved by the webview's `Intl` data; an unknown non-IANA name shows the written
+  wall time with the zone name. Not yet seen with real Google/Outlook invitations (fixtures are
+  hand-written in their formats).
+- "Updated" on an invitation means METHOD:REQUEST with SEQUENCE > 0; a first invitation for an
+  event its organizer had already edited carries a higher SEQUENCE and is labelled "Updated" too.
+- Mute: Z unmutes together with the archive that went with the mute, at any depth of the undo
+  history. If the engine refuses that archive, the conversation stays in the inbox and stays
+  muted (marker shown; M unmutes). The M / Z key flow has unit tests for its store and undo
+  bookkeeping but no Shell-level key-press test, and none of the three features has been
+  looked at in the running app.
+- The Dock badge follows `notify.splits` and is hidden while notifications are off; it is a
+  count of unread conversations (not messages) and, for "inbox", of every account's inbox.
 - Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is
   real-account verification and daily use.
