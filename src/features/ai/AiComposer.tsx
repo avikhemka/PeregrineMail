@@ -17,7 +17,7 @@ import { showToast } from "../../app/toasts";
 import type { EditorHandle } from "../composer/Editor";
 import { describeAiError, type AiErrorView } from "./errors";
 import { cleanBody, composeBody, markerHtml, planDraft, planEdit, wordCount, type Split } from "./insert";
-import { accountEnabled } from "./settingsForm";
+import { accountEnabled, activeProvider, providerLabel } from "./settingsForm";
 import { aiBus, useAiStatus } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard, ContextSent, IconQuill, usageLabel } from "./ui";
@@ -638,14 +638,14 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, det
         {phase === "inserted" && (
           <span className="ai-status" role="status">
             Inserted {wordCount(text)} words — read it through before sending.
-            {usage && <span className="ai-usage" title="Tokens and cost reported by OpenRouter">{usageLabel(usage)}</span>}
+            {usage && <span className="ai-usage" title={`Tokens reported by ${providerLabel(activeProvider(status))}`}>{usageLabel(usage)}</span>}
           </span>
         )}
 
         {phase === "review" && (
           <span className="ai-status" role="status">
             {lastOp?.op === "tone" ? `New ${lastOp.tone} version` : OPS.find((o) => o.op === lastOp?.op)?.label ?? "Edited"} · {wordCount(selText)} → {wordCount(text)} words
-            {usage && <span className="ai-usage" title="Tokens and cost reported by OpenRouter">{usageLabel(usage)}</span>}
+            {usage && <span className="ai-usage" title={`Tokens reported by ${providerLabel(activeProvider(status))}`}>{usageLabel(usage)}</span>}
           </span>
         )}
 

@@ -1,13 +1,15 @@
-// AI-1 / AI-5: OpenRouter key, default model, per-account switches.
-// The key goes straight to the Keychain via ai_key_set and is never read
+// AI-1 / AI-5: the AI provider (OpenRouter or the Claude API), its key, its
+// default model, and per-account switches. Each provider has its own Keychain
+// key and its own default model; the switch picks which one every AI feature
+// uses. A key goes straight to the Keychain via ai_key_set and is never read
 // back: the panel only knows "a key is saved".
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { api, type AiModel } from "../../lib/api";
+import { api, type AiModel, type AiProvider } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import { useCommand } from "../../app/keyboard";
 import type { AccountLive } from "../../app/data";
-import { checkKey, filterModels, formatContext, isFree, priceLabel, provider } from "./settingsForm";
+import { activeProvider, checkKey, filterModels, formatContext, isFree, priceLabel, provider as idPrefix, PROVIDER_INFO, PROVIDERS, providerStatus } from "./settingsForm";
 import { refreshAiStatus, useAiStatus, type SettingsFocus } from "./store";
 import { describeAiError } from "./errors";
 import { IconQuill, IconRefresh } from "./ui";
@@ -16,7 +18,12 @@ import "./ai.css";
 /** `embedded`: rendered inside Settings (M6) — no modal chrome, Esc belongs to the host. */
 export function AiSettings({ accounts, focus, onClose, embedded = false }: { accounts: AccountLive[]; focus?: SettingsFocus; onClose: () => void; embedded?: boolean }) {
   const status = useAiStatus();
-  const configured = !!status?.configured;
+  // The switch is optimistic: the chosen provider shows at once, the backend follows.
+  const [picked, setPicked] = useState<AiProvider | null>(null);
+  const prov = picked ?? activeProvider(status);
+  const info = PROVIDER_INFO[prov];
+  const configured = providerStatus(status, prov).configured;
+  const currentModel = providerStatus(status, prov).defaultModel;
   const [replacing, setReplacing] = useState(false);
   const [key, setKey] = useState("");
   const [keyErr, setKeyErr] = useState<string | null>(null);
@@ -38,8 +45,28 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configured]);
 
+  const switchTo = (p: AiProvider) => {
+    if (p === prov) return;
+    setPicked(p);
+    setReplacing(false);
+    setKey(""); // a half-typed key never follows to the other provider
+    setKeyErr(null);
+    setNote(null);
+    setConfirmRemove(false);
+    void api
+      .aiSettingsSet({ provider: p })
+      .then(refreshAiStatus)
+      .then(
+        () => setPicked(null),
+        (e) => {
+          setPicked(null);
+          setNote(String((e as { message?: string })?.message ?? e));
+        },
+      );
+  };
+
   const saveKey = async () => {
-    const c = checkKey(key);
+    const c = checkKey(key, prov);
     if (!c.ok) {
       setKeyErr(c.reason);
       keyRef.current?.focus();
@@ -48,14 +75,22 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
     setSavingKey(true);
     setKeyErr(null);
     try {
-      await api.aiKeySet(c.key);
+      const r = await api.aiKeySet(c.key, prov);
       setKey(""); // never kept, never echoed
       setReplacing(false);
-      setNote("Key saved in your Keychain.");
+      setNote(
+        prov === "anthropic"
+          ? r?.verified
+            ? "Key checked with Anthropic and saved in your Keychain."
+            : `Key saved in your Keychain, but it couldn’t be checked just now${r?.message ? ` (${r.message})` : ""}. It will be checked on first use.`
+          : "Key saved in your Keychain.",
+      );
       await refreshAiStatus();
       setTimeout(() => modelSearch.current?.focus(), 0);
     } catch (e) {
-      setKeyErr(String((e as { message?: string })?.message ?? e));
+      const err = e as { code?: string; message?: string };
+      setKeyErr(err?.code === "invalid-key" || err?.code === "forbidden" ? (err.message ?? "The key was rejected.") : String(err?.message ?? e));
+      keyRef.current?.focus();
     } finally {
       setSavingKey(false);
     }
@@ -68,8 +103,8 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
     }
     setConfirmRemove(false);
     try {
-      await api.aiKeySet(null);
-      setNote("Key removed. AI features are hidden until you add one.");
+      await api.aiKeySet(null, prov);
+      setNote(`Key removed. AI features are hidden until ${info.label} has a key again.`);
       await refreshAiStatus();
     } catch (e) {
       setNote(String((e as { message?: string })?.message ?? e));
@@ -77,16 +112,60 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
   };
 
   const showKeyField = !configured || replacing;
+  const keyId = `ai-key-help-${prov}`;
 
   const body = (
     <>
         <p className="ai-set-lede">
-          Peregrine talks to <strong>OpenRouter</strong> with your own key. Nothing is sent unless you ask — a draft, an
-          edit or a summary — and the composer shows what goes out first.
+          Peregrine talks to the AI provider you choose with your own key. Nothing is sent unless you ask — a draft, an
+          edit, a summary or a question — and Peregrine shows what goes out first.
         </p>
 
+        <section className="ai-set-sec" aria-labelledby="ai-prov-h">
+          <h3 id="ai-prov-h">Provider</h3>
+          <div
+            className="ai-seg"
+            role="radiogroup"
+            aria-labelledby="ai-prov-h"
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+              e.preventDefault();
+              const i = PROVIDERS.indexOf(prov);
+              const next = PROVIDERS[(i + (e.key === "ArrowRight" ? 1 : PROVIDERS.length - 1)) % PROVIDERS.length];
+              switchTo(next);
+              (e.currentTarget.querySelector(`[data-provider="${next}"]`) as HTMLElement | null)?.focus();
+            }}
+          >
+            {PROVIDERS.map((p) => {
+              const on = p === prov;
+              const has = providerStatus(status, p).configured;
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  role="radio"
+                  aria-checked={on}
+                  tabIndex={on ? 0 : -1}
+                  data-provider={p}
+                  className={`ai-seg-opt${on ? " is-on" : ""}`}
+                  onClick={() => switchTo(p)}
+                  title={p === "anthropic" ? "Anthropic’s own API: Claude models only, billed by Anthropic" : "One key for models from many providers, billed by OpenRouter"}
+                >
+                  {PROVIDER_INFO[p].label}
+                  <span className={`ai-seg-dot${has ? " has-key" : ""}`} aria-label={has ? "key saved" : "no key"} />
+                </button>
+              );
+            })}
+          </div>
+          <p className="ai-help">
+            {prov === "anthropic"
+              ? "Requests go straight to Anthropic’s Claude API. Switching keeps the other provider’s key and model."
+              : "Requests go to OpenRouter, which routes them to the model’s provider. Switching keeps the other provider’s key and model."}
+          </p>
+        </section>
+
         <section className="ai-set-sec" aria-labelledby="ai-key-h">
-          <h3 id="ai-key-h">OpenRouter key</h3>
+          <h3 id="ai-key-h">{info.keyName}</h3>
           {showKeyField ? (
             <form
               className="ai-key-form"
@@ -101,10 +180,10 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
                 type="password"
                 autoComplete="off"
                 spellCheck={false}
-                placeholder="sk-or-v1-…"
-                aria-label="OpenRouter API key"
+                placeholder={info.placeholder}
+                aria-label={`${info.label} API key`}
                 aria-invalid={!!keyErr}
-                aria-describedby="ai-key-help"
+                aria-describedby={keyId}
                 value={key}
                 onChange={(e) => {
                   setKey(e.target.value);
@@ -112,7 +191,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
                 }}
               />
               <button className="ai-btn ai-btn--go" type="submit" disabled={savingKey || !key.trim()}>
-                {savingKey ? "Saving…" : "Save key"}
+                {savingKey ? (prov === "anthropic" ? "Checking…" : "Saving…") : "Save key"}
               </button>
               {replacing && (
                 <button
@@ -127,8 +206,8 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
                   Cancel
                 </button>
               )}
-              <p id="ai-key-help" className={`ai-help${keyErr ? " is-bad" : ""}`} role={keyErr ? "alert" : undefined}>
-                {keyErr ?? "Create one at openrouter.ai → Keys. It’s stored in the macOS Keychain and never shown again."}
+              <p id={keyId} className={`ai-help${keyErr ? " is-bad" : ""}`} role={keyErr ? "alert" : undefined}>
+                {keyErr ?? info.keyHelp}
               </p>
             </form>
           ) : (
@@ -143,7 +222,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
                 className={`ai-btn ${confirmRemove ? "ai-btn--danger" : "ai-btn--quiet"}`}
                 onClick={() => void removeKey()}
                 onBlur={() => setConfirmRemove(false)}
-                title="Deletes the key from the Keychain and hides every AI feature"
+                title={`Deletes the ${info.keyName} from the Keychain${prov === activeProvider(status) ? " and hides every AI feature" : ""}`}
               >
                 {confirmRemove ? "Remove — sure?" : "Remove"}
               </button>
@@ -154,7 +233,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
 
         {configured && (
           <>
-            <ModelPicker current={status?.defaultModel ?? null} searchRef={modelSearch} />
+            <ModelPicker key={prov} provider={prov} current={currentModel} searchRef={modelSearch} />
             <section className="ai-set-sec" aria-labelledby="ai-acc-h">
               <h3 id="ai-acc-h">Accounts</h3>
               <p className="ai-help">AI is on for every account until you turn it off. Off means nothing from that account is ever sent.</p>
@@ -166,7 +245,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
                     const on = status?.perAccountEnabled[a.id] !== false;
                     return (
                       <li key={a.id}>
-                        <label className="ai-acc" title={on ? `AI can use mail from ${a.email} when you ask` : `Nothing from ${a.email} is sent to OpenRouter`}>
+                        <label className="ai-acc" title={on ? `AI can use mail from ${a.email} when you ask` : `Nothing from ${a.email} is sent to ${info.label}`}>
                           <span className="acc-dot" style={{ ["--acc" as string]: accountColor(a.color) }} />
                           <span className="ai-acc-email">{a.email}</span>
                           <span className="ai-spacer" />
@@ -208,7 +287,8 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
   );
 }
 
-function ModelPicker({ current, searchRef }: { current: string | null; searchRef: React.RefObject<HTMLInputElement | null> }) {
+function ModelPicker({ provider, current, searchRef }: { provider: AiProvider; current: string | null; searchRef: React.RefObject<HTMLInputElement | null> }) {
+  const info = PROVIDER_INFO[provider];
   const [models, setModels] = useState<AiModel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -220,17 +300,18 @@ function ModelPicker({ current, searchRef }: { current: string | null; searchRef
   const load = (refresh = false) => {
     setError(null);
     if (refresh) setRefreshing(true);
-    api.aiModels(refresh).then(
+    api.aiModels(refresh, provider).then(
       (m) => {
         setModels(m);
         setRefreshing(false);
       },
       (e) => {
         setRefreshing(false);
-        setError(describeAiError(String(e?.code ?? ""), String(e?.message ?? ""))?.detail ?? "Couldn’t load the model list.");
+        setError(describeAiError(String(e?.code ?? ""), String(e?.message ?? ""), provider)?.detail ?? "Couldn’t load the model list.");
       },
     );
   };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => load(), []);
 
   const shown = useMemo(() => (models ? filterModels(models, q, current) : []), [models, q, current]);
@@ -243,7 +324,7 @@ function ModelPicker({ current, searchRef }: { current: string | null; searchRef
   const choose = async (m: AiModel) => {
     setSaving(m.id);
     try {
-      await api.aiSettingsSet({ defaultModel: m.id });
+      await api.aiSettingsSet({ defaultModel: m.id, modelProvider: provider });
       await refreshAiStatus();
     } finally {
       setSaving(null);
@@ -266,8 +347,8 @@ function ModelPicker({ current, searchRef }: { current: string | null; searchRef
         <input
           ref={searchRef}
           className="ai-field"
-          placeholder="Search models — e.g. haiku, gpt mini, free"
-          aria-label="Search models"
+          placeholder={provider === "anthropic" ? "Search models — e.g. opus, sonnet, haiku" : "Search models — e.g. haiku, gpt mini, free"}
+          aria-label={`Search ${info.label} models`}
           aria-controls="ai-model-list"
           value={q}
           onChange={(e) => {
@@ -287,7 +368,7 @@ function ModelPicker({ current, searchRef }: { current: string | null; searchRef
             }
           }}
         />
-        <button className="ai-icon" onClick={() => load(true)} disabled={refreshing} title="Refresh the list from OpenRouter (cached for a day)" aria-label="Refresh model list">
+        <button className="ai-icon" onClick={() => load(true)} disabled={refreshing} title={`Refresh the list from ${info.label} (cached for a day)`} aria-label="Refresh model list">
           <span className={refreshing ? "ai-spin" : undefined}>
             <IconRefresh />
           </span>
@@ -296,7 +377,7 @@ function ModelPicker({ current, searchRef }: { current: string | null; searchRef
       <div className="ai-model-cols" aria-hidden="true">
         <span>Model</span>
         <span title="Context window: how much text the model can read at once">Context</span>
-        <span title="USD per million tokens, prompt (in) and reply (out)">Price / M tokens</span>
+        <span title={provider === "anthropic" ? "List price in USD per million tokens, prompt (in) and reply (out); — when not known" : "USD per million tokens, prompt (in) and reply (out)"}>Price / M tokens</span>
       </div>
       {error && !models ? (
         <div className="ai-model-state">
@@ -321,7 +402,7 @@ function ModelPicker({ current, searchRef }: { current: string | null; searchRef
           </button>
         </div>
       ) : (
-        <ul className="ai-models scroll" id="ai-model-list" role="listbox" ref={listRef} aria-label="Models">
+        <ul className="ai-models scroll" id="ai-model-list" role="listbox" ref={listRef} aria-label={`${info.label} models`}>
           {shown.map((m, i) => (
             <li
               key={m.id}
@@ -334,10 +415,14 @@ function ModelPicker({ current, searchRef }: { current: string | null; searchRef
             >
               <span className="ai-model-name">
                 <span className="ai-model-title">{m.name.replace(/^[^:]+:\s*/, "")}</span>
-                <span className="ai-model-id">{provider(m.id)}{m.id === current && " · default"}{saving === m.id && " · saving…"}</span>
+                <span className="ai-model-id">
+                  {provider === "anthropic" ? m.id : idPrefix(m.id)}
+                  {m.id === current && " · default"}
+                  {saving === m.id && " · saving…"}
+                </span>
               </span>
               <span className="ai-model-ctx" title={`${m.contextLength.toLocaleString("en-US")} tokens`}>{formatContext(m.contextLength)}</span>
-              <span className={`ai-model-price${isFree(m) ? " is-free" : ""}`} title="Free models are often rate-limited and may log prompts">
+              <span className={`ai-model-price${isFree(m) ? " is-free" : ""}`} title={provider === "anthropic" ? "Anthropic list price" : "Free models are often rate-limited and may log prompts"}>
                 {priceLabel(m)}
               </span>
             </li>

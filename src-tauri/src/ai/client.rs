@@ -1,15 +1,19 @@
-//! OpenRouter HTTP client: request building, streaming chat completions, models list.
+//! HTTP side of both AI providers: the shared streaming loop, OpenRouter request building and
+//! its models list. Claude API specifics (request body, headers, SSE events, errors, models)
+//! are in `anthropic.rs`; this loop dispatches on [`ChatRequest::provider`].
 //!
 //! The API key lives only in [`ApiKey`], whose `Debug` is redacted and which has no
-//! `Display`; it is added to the `Authorization` header at send time and scrubbed from
-//! any error text that could echo it. Nothing here logs request bodies (they contain mail).
+//! `Display`; it is added to the auth header at send time and scrubbed from any error text
+//! that could echo it. Nothing here logs request bodies (they contain mail).
 
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::json;
 
-use super::sse::{interpret, SseEvent, SseParser};
+use super::anthropic;
+use super::provider::Provider;
+use super::sse::{interpret, ChunkInfo, RawEvent, SseEvent, SseParser};
 use crate::types::{AiMessage, AiModel, AiPricing, AiUsage};
 
 pub const DEFAULT_BASE_URL: &str = "https://openrouter.ai/api/v1";
@@ -20,7 +24,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Hard cap on a whole streamed completion.
 pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
-const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct ApiKey(String);
@@ -45,26 +49,37 @@ impl std::fmt::Debug for ApiKey {
     }
 }
 
-/// A fully built chat request. `Debug` never shows the key.
+/// A fully built streaming request for either provider. `Debug` never shows the key.
 #[derive(Debug, Clone)]
 pub struct ChatRequest {
+    pub provider: Provider,
     pub url: String,
     pub key: ApiKey,
     pub body: serde_json::Value,
 }
 
 impl ChatRequest {
-    /// Every header sent, with the Authorization value as sent. Tests only look at names.
+    /// Every header sent, with the auth value as sent. Tests only look at names.
     pub fn headers(&self) -> Vec<(&'static str, String)> {
-        vec![
-            ("Authorization", format!("Bearer {}", self.key.expose())),
-            ("Content-Type", "application/json".into()),
-            ("Accept", "text/event-stream".into()),
-            ("X-Title", APP_TITLE.into()),
-        ]
+        match self.provider {
+            Provider::Openrouter => vec![
+                ("Authorization", format!("Bearer {}", self.key.expose())),
+                ("Content-Type", "application/json".into()),
+                ("Accept", "text/event-stream".into()),
+                ("X-Title", APP_TITLE.into()),
+            ],
+            Provider::Anthropic => {
+                let mut h = anthropic::auth_headers(&self.key);
+                h.push(("content-type", "application/json".into()));
+                h.push(("accept", "text/event-stream".into()));
+                h.push(("anthropic-beta", anthropic::BETA_FALLBACK.into()));
+                h
+            }
+        }
     }
 }
 
+/// OpenRouter `POST /chat/completions` (OpenAI-compatible).
 pub fn build_chat_request(
     base_url: &str,
     key: &ApiKey,
@@ -74,6 +89,7 @@ pub fn build_chat_request(
     temperature: f32,
 ) -> ChatRequest {
     ChatRequest {
+        provider: Provider::Openrouter,
         url: format!("{}/chat/completions", base_url.trim_end_matches('/')),
         key: key.clone(),
         body: json!({
@@ -116,131 +132,158 @@ pub fn provider_error(code: &str, message: Option<&str>) -> (String, String) {
     }
 }
 
+/// A failed request: (code, message) ready for `ai:error`, plus the server's `retry-after`.
 #[derive(Debug, Clone, PartialEq)]
-pub enum StreamError {
-    /// (code, message) ready for `ai:error`.
-    Api(String, String),
+pub struct StreamError {
+    pub code: String,
+    pub message: String,
+    /// Seconds to wait before retrying (429 `retry-after`).
+    pub retry_after: Option<u64>,
 }
 
 impl StreamError {
-    fn new(code: &str, msg: impl Into<String>) -> Self {
-        Self::Api(code.into(), msg.into())
-    }
-    pub fn parts(&self) -> (&str, &str) {
-        match self {
-            Self::Api(c, m) => (c, m),
-        }
+    pub fn new(code: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self { code: code.into(), message: msg.into(), retry_after: None }
     }
 }
 
-fn net_error(key: Option<&ApiKey>, e: &reqwest::Error) -> StreamError {
+fn capitalised(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+pub(crate) fn net_error(provider: Provider, key: Option<&ApiKey>, e: &reqwest::Error) -> StreamError {
+    let svc = provider.service();
     if e.is_timeout() {
-        return StreamError::new("timeout", "OpenRouter did not respond in time.");
+        return StreamError::new("timeout", format!("{} did not respond in time.", capitalised(svc)));
     }
     // Strip the URL (no secret in it, but keep messages short) and any key echo.
-    let text = e.without_url_ref().to_string();
+    let mut text = e.to_string();
+    if let Some(u) = e.url() {
+        text = text.replace(&format!(" for url ({u})"), "").replace(u.as_str(), provider.id());
+    }
     let text = key.map(|k| k.scrub(&text)).unwrap_or(text);
-    StreamError::new("network", format!("Could not reach OpenRouter: {text}"))
+    StreamError::new("network", format!("Could not reach {svc}: {text}"))
 }
 
-trait WithoutUrl {
-    fn without_url_ref(&self) -> String;
-}
-impl WithoutUrl for reqwest::Error {
-    fn without_url_ref(&self) -> String {
-        let mut s = self.to_string();
-        if let Some(u) = self.url() {
-            s = s.replace(&format!(" for url ({u})"), "").replace(u.as_str(), "openrouter");
-        }
-        s
-    }
+/// `retry-after` in whole seconds (the HTTP-date form is ignored).
+pub(crate) fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim().parse::<u64>().ok()
 }
 
-/// Error from a non-2xx response body (`{"error":{"code","message"}}`).
-async fn http_error(key: &ApiKey, resp: reqwest::Response) -> StreamError {
+/// Error from a non-2xx response.
+pub(crate) async fn http_error(provider: Provider, key: &ApiKey, resp: reqwest::Response) -> StreamError {
     let status = resp.status().as_u16();
+    let wait = retry_after(resp.headers());
     let body = tokio::time::timeout(Duration::from_secs(10), resp.text()).await.ok().and_then(|r| r.ok());
-    #[derive(Deserialize)]
-    struct Wrap {
-        error: Option<super::sse::RawError>,
+    match provider {
+        Provider::Openrouter => {
+            #[derive(Deserialize)]
+            struct Wrap {
+                error: Option<super::sse::RawError>,
+            }
+            let msg = body
+                .as_deref()
+                .and_then(|b| serde_json::from_str::<Wrap>(b).ok())
+                .and_then(|w| w.error)
+                .and_then(|e| e.message);
+            let msg = msg.map(|m| key.scrub(&m));
+            let (c, m) = provider_error(&status.to_string(), msg.as_deref());
+            StreamError { code: c, message: m, retry_after: wait }
+        }
+        Provider::Anthropic => {
+            let (ty, msg) = anthropic::parse_error_body(body.as_deref().unwrap_or(""));
+            let msg = msg.map(|m| key.scrub(&m));
+            anthropic::status_error(status, ty.as_deref(), msg.as_deref(), wait)
+        }
     }
-    let msg = body
-        .as_deref()
-        .and_then(|b| serde_json::from_str::<Wrap>(b).ok())
-        .and_then(|w| w.error)
-        .and_then(|e| e.message);
-    let msg = msg.map(|m| key.scrub(&m));
-    let (c, m) = provider_error(&status.to_string(), msg.as_deref());
-    StreamError::Api(c, m)
 }
 
-/// Send `req` and stream it: `on_delta` per token chunk. Returns the full text and usage.
+/// One SSE event's meaning for `req.provider`.
+fn interpret_event(provider: Provider, st: &mut anthropic::StreamState, ev: &RawEvent) -> ChunkInfo {
+    match provider {
+        Provider::Openrouter => match ev.simple() {
+            SseEvent::Done => ChunkInfo { done: true, ..Default::default() },
+            SseEvent::Data(d) => interpret(&d),
+        },
+        Provider::Anthropic => anthropic::interpret(st, ev.event.as_deref(), &ev.data),
+    }
+}
+
+/// Send `req` and stream it: `on_delta` per text chunk. Returns the full text and usage.
 /// Dropping the future (task abort) drops the response and closes the connection.
 pub async fn stream_chat(
     client: &reqwest::Client,
     req: &ChatRequest,
     mut on_delta: impl FnMut(&str),
 ) -> Result<(String, Option<AiUsage>), StreamError> {
+    let svc = capitalised(req.provider.service());
     let fut = async {
         let mut rb = client.post(&req.url).json(&req.body);
         for (k, v) in req.headers() {
             rb = rb.header(k, v);
         }
         let mut resp = match tokio::time::timeout(IDLE_TIMEOUT, rb.send()).await {
-            Err(_) => return Err(StreamError::new("timeout", "OpenRouter did not respond in time.")),
-            Ok(Err(e)) => return Err(net_error(Some(&req.key), &e)),
+            Err(_) => return Err(StreamError::new("timeout", format!("{svc} did not respond in time."))),
+            Ok(Err(e)) => return Err(net_error(req.provider, Some(&req.key), &e)),
             Ok(Ok(r)) => r,
         };
         if !resp.status().is_success() {
-            return Err(http_error(&req.key, resp).await);
+            return Err(http_error(req.provider, &req.key, resp).await);
         }
         let mut parser = SseParser::new();
+        let mut state = anthropic::StreamState::default();
         let mut text = String::new();
         let mut usage = None;
         let mut done = false;
-        let mut handle = |events: Vec<SseEvent>,
-                          text: &mut String,
-                          usage: &mut Option<AiUsage>,
-                          done: &mut bool|
-         -> Result<(), StreamError> {
-            for ev in events {
-                match ev {
-                    SseEvent::Done => *done = true,
-                    SseEvent::Data(d) => {
-                        let info = interpret(&d);
-                        if let Some(delta) = info.delta {
-                            text.push_str(&delta);
-                            on_delta(&delta);
-                        }
-                        if info.usage.is_some() {
-                            *usage = info.usage;
-                        }
-                        if let Some((c, m)) = info.error {
-                            return Err(StreamError::Api(c, req.key.scrub(&m)));
-                        }
-                    }
-                }
-            }
-            Ok(())
-        };
-        while !done {
-            let chunk = match tokio::time::timeout(IDLE_TIMEOUT, resp.chunk()).await {
+        let mut ended = false;
+        while !done && !ended {
+            let events = match tokio::time::timeout(IDLE_TIMEOUT, resp.chunk()).await {
                 Err(_) => return Err(StreamError::new("timeout", "The model stopped responding.")),
-                Ok(Err(e)) => return Err(net_error(Some(&req.key), &e)),
-                Ok(Ok(c)) => c,
+                Ok(Err(e)) => return Err(net_error(req.provider, Some(&req.key), &e)),
+                Ok(Ok(Some(bytes))) => parser.push_raw(&bytes),
+                Ok(Ok(None)) => {
+                    ended = true;
+                    parser.finish_raw()
+                }
             };
-            match chunk {
-                Some(bytes) => handle(parser.push(&bytes), &mut text, &mut usage, &mut done)?,
-                None => {
-                    handle(parser.finish(), &mut text, &mut usage, &mut done)?;
+            for ev in events {
+                let info = interpret_event(req.provider, &mut state, &ev);
+                if let Some(delta) = info.delta {
+                    text.push_str(&delta);
+                    on_delta(&delta);
+                }
+                if info.usage.is_some() {
+                    usage = info.usage;
+                }
+                if let Some((c, m)) = info.error {
+                    return Err(StreamError::new(c, req.key.scrub(&m)));
+                }
+                if info.done {
+                    done = true;
                     break;
                 }
             }
         }
-        if !done && text.is_empty() {
-            return Err(StreamError::new("bad-response", "The stream ended before any text arrived."));
+        match req.provider {
+            // OpenRouter streams may end without [DONE]; text is enough.
+            Provider::Openrouter if !done && text.is_empty() => {
+                Err(StreamError::new("bad-response", "The stream ended before any text arrived."))
+            }
+            // The Claude API always ends with message_stop; anything else was cut off.
+            Provider::Anthropic if !done => Err(StreamError::new(
+                "bad-response",
+                if text.is_empty() {
+                    "The stream ended before any text arrived."
+                } else {
+                    "The stream ended before the reply was complete."
+                },
+            )),
+            _ => Ok((text, usage)),
         }
-        Ok((text, usage))
     };
     match tokio::time::timeout(TOTAL_TIMEOUT, fut).await {
         Ok(r) => r,
@@ -287,6 +330,7 @@ pub fn parse_models(body: &str) -> Result<Vec<AiModel>, serde_json::Error> {
                 id: m.id,
                 context_length: m.context_length.unwrap_or(0),
                 pricing: AiPricing { prompt: price(p.prompt), completion: price(p.completion) },
+                max_output_tokens: None,
             }
         })
         .collect();
@@ -294,7 +338,7 @@ pub fn parse_models(body: &str) -> Result<Vec<AiModel>, serde_json::Error> {
     Ok(out)
 }
 
-/// `GET /models` (public metadata; no key is sent).
+/// OpenRouter `GET /models` (public metadata; no key is sent).
 pub async fn fetch_models(client: &reqwest::Client, base_url: &str) -> Result<Vec<AiModel>, StreamError> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
     let resp = client
@@ -303,12 +347,12 @@ pub async fn fetch_models(client: &reqwest::Client, base_url: &str) -> Result<Ve
         .timeout(MODELS_TIMEOUT)
         .send()
         .await
-        .map_err(|e| net_error(None, &e))?;
+        .map_err(|e| net_error(Provider::Openrouter, None, &e))?;
     if !resp.status().is_success() {
         let (c, m) = provider_error(&resp.status().as_u16().to_string(), None);
-        return Err(StreamError::Api(c, m));
+        return Err(StreamError::new(c, m));
     }
-    let body = resp.text().await.map_err(|e| net_error(None, &e))?;
+    let body = resp.text().await.map_err(|e| net_error(Provider::Openrouter, None, &e))?;
     parse_models(&body).map_err(|_| StreamError::new("bad-response", "OpenRouter sent an unreadable model list."))
 }
 

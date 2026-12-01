@@ -231,7 +231,8 @@ startup, before any engine spawns; share it as `Arc<AppDb>`.
   `follow_ups` (one active per account+thread; active → fired | cancelled |
   replied), `identities` (one default per account), `from_rules`
   (recipient domain → identity; parent-domain fallback; cascade on identity
-  delete), `splits` (ordered, rules as opaque JSON, M4), `settings` (key →
+  delete), `splits` (ordered, rules as opaque JSON, M4), `ai_cache` (finished
+  AI output, PRD §7.4; see "AI cache" under AI), `settings` (key →
   JSON).
 
 ### Outbox state machine (engine-protocol §3.5, m0-findings Decision 6)
@@ -750,51 +751,120 @@ threads / ~203k messages / ~1 GB at `build/fixtures/edgehill.db` in ~40 s; `--sm
 threads at `tests/fixtures/db/small.db` (committed, used by `cargo test`). Run the app on it
 with `PEREGRINE_HOME=… PEREGRINE_NO_ENGINE=1` after copying it to `<home>/engine/edgehill.db`.
 
-## AI (`src-tauri/src/ai/`, PRD §5.10 AI-1..AI-6, §7.5)
+## AI (`src-tauri/src/ai/`, PRD §5.10 AI-1..AI-7, §7.4 AI cache, §7.5)
 
-Modules: `client` (OpenRouter HTTP, `ApiKey`, status→error mapping, models), `sse`
-(incremental SSE parser + chunk interpretation), `context` (sanitised HTML → text without
-`.pg-quoted` history, thread fitting, voice samples), `prompts`, `commands`, `mod`
+Modules: `provider` (the `Provider` enum — `openrouter` | `anthropic` — with each provider's
+Keychain item, settings keys and fallback model; per-feature `Effort`), `client` (the shared
+streaming loop dispatching on the provider, `ApiKey`, OpenRouter request building, status→error
+mapping and models), `anthropic` (Claude API request body and headers, SSE event interpretation,
+error/refusal mapping, paginated models, built-in model list), `sse` (incremental SSE parser
+keeping `event:` names + OpenRouter chunk interpretation), `context` (sanitised HTML → text
+without `.pg-quoted` history, thread fitting, voice samples), `prompts`, `commands`, `mod`
 (`AiService`, managed as `Arc<AiService>`; seams `KeyStore`, `MailSource`, `AiSink` for tests).
 
-Privacy (§7.5): requests go only to `https://openrouter.ai/api/v1` with the user's key, only
-from `ai_draft` / `ai_edit` / `ai_summarize` (and the public `GET /models`, sent without the
-key). Headers: `Authorization: Bearer`, `X-Title: Peregrine Mail` (no `HTTP-Referer`; it is
-optional). Body: `{model, messages, stream: true, max_tokens, temperature, usage: {include: true}}`.
-The key is in the Keychain (`openrouter:key`), held in memory only as `ApiKey` (redacted
-`Debug`, no `Display`), and scrubbed from any error text; request bodies are never logged.
-Every action builds an `AiPreview` first; the streaming command sends exactly
-`preview.messages` (tested) and also returns the preview, so the composer can show it.
+**Two providers (owner request, 2 Dec 2026).** OpenRouter and the Claude API (Anthropic) sit
+behind one provider abstraction: both stream text deltas into the same `ai:chunk` / `ai:done` /
+`ai:error` events, so no feature (⌘J draft/edit, ⇧S summary, ⇧A ask, AI-6 voice samples) knows
+which is active. `ai.provider` picks the active one (default `openrouter`, so M5 installs are
+unchanged). Each provider has its own Keychain item (`openrouter:key`, `anthropic:key`), its own
+default model (`ai.defaultModel`, `ai.anthropic.defaultModel`, which falls back to
+`claude-opus-5-5`) and its own cached model list (`ai.modelsCache`, `ai.anthropic.modelsCache`).
+With no key for the active provider, AI features are hidden (AI-1), whatever the other
+provider has. Per-account on/off (AI-5) and the context preview (§7.5) are shared. Settings ›
+AI shows a provider switch (OpenRouter | Claude API, a radio group; ←/→ move it, a dot marks
+which has a key); switching makes that provider active at once, and the key field and model
+picker below it are that provider's. Every "Sends to …" line, error and tooltip names the
+provider the request goes to (`AiPreview.provider`).
+
+Privacy (§7.5): requests go only to the active provider — `https://openrouter.ai/api/v1` or
+`https://api.anthropic.com` — with the user's key for it, only from `ai_draft` / `ai_edit` /
+`ai_summarize` / `ai_ask` (plus model lists: OpenRouter's public `GET /models`, sent without the
+key; the Claude API's `GET /v1/models`, which needs the key, also used to check a key when it is
+saved). Requests go from Rust, so the Tauri CSP (`connect-src 'self' ipc:`) is unchanged.
+Keys are held in memory only as `ApiKey` (redacted `Debug`, no `Display`) and scrubbed from any
+error text; request bodies are never logged. Every action builds an `AiPreview` first; the
+streaming command sends exactly `preview.messages` (tested for both providers) and also returns
+the preview, so the UI can show it.
+
+OpenRouter wire: `POST /chat/completions`, headers `Authorization: Bearer`, `X-Title: Peregrine
+Mail` (no `HTTP-Referer`). Body: `{model, messages, stream: true, max_tokens, temperature, usage:
+{include: true}}`.
+
+Claude API wire (no Rust SDK; reqwest): `POST /v1/messages`, headers `x-api-key`,
+`anthropic-version: 2026-10-21`, `content-type: application/json`, `anthropic-beta:
+server-side-fallback-2026-07-01`. Body: `{model, max_tokens, stream: true, system, messages:
+[{role: "user", content}], output_config: {effort}, fallbacks: "default"}`. The preview's system
+message becomes `system`; with AI-6 voice samples (a large stable prefix) it is
+`[{type: "text", text, cache_control: {type: "ephemeral"}}]`, else a plain string; volatile
+content (the thread, the question, ask's date) is in the user message after it. Never sent:
+`temperature`, `top_p`, `top_k` (400 on this API version), `thinking` (adaptive and on by
+default; its text is omitted), an assistant prefill. `max_tokens` = 64,000, capped by the
+model's own `max_tokens` from the model list (thinking shares it), so `AiPreview.maxTokens` is
+64,000 on the Claude API. Effort is a fixed constant per feature (`provider.rs`): `low` for edits
+and summaries, `medium` for drafts and ask. Stream: SSE `message_start` (input + cache tokens),
+`content_block_start` / `content_block_delta` / `content_block_stop`, `message_delta`
+(`stop_reason`, cumulative `output_tokens`), `message_stop` (required: a stream that ends without
+it is `bad-response`), `ping`, `error`. Only `text_delta` reaches the UI; `thinking_delta`,
+`signature_delta`, `input_json_delta` and non-text blocks (`thinking`, `fallback`, …) are
+ignored. A server-side refusal fallback continues on the same stream (text keeps flowing); a
+final `stop_reason: "refusal"` is `ai:error {code: "refused"}` with `stop_details.category` /
+`explanation` in the message, and the composer restores its text. `usage.cost` is null (the API
+reports none). Models: `GET /v1/models?limit=100[&after_id=<last_id>]` while `has_more` (≤ 10
+pages); `{id, display_name, max_input_tokens, max_tokens}` → `AiModel {id, name, contextLength:
+max_input_tokens, maxOutputTokens: max_tokens, pricing}`; prices come from a built-in list price
+table (`""` = unknown, shown as —). Without a key, or when the list can't be fetched and none
+is cached, the built-in list (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`,
+`claude-fable-5-2`; no date suffixes) is returned. Context budget uses `max_input_tokens` where
+OpenRouter uses `context_length`. Key check on save: must start with `sk-ant-` (trimmed, no
+spaces), then `GET /v1/models`: 401/403 → the command fails (`invalid-key` / `forbidden`) and
+nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success → saved,
+`verified: true`, model list cached.
 
 | Command | Args | Returns |
 |---|---|---|
-| `ai_key_set` | `key: string \| null` (null/blank deletes) | – |
-| `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}}` |
-| `ai_settings_set` | `settings: {defaultModel?, accountEnabled?: {id: bool}}` (flags merge; `""` clears the model) | – |
-| `ai_models` | `refresh?: bool` | `AiModel[] {id, name, contextLength, pricing {prompt, completion}}`, cached 1 day in app-DB setting `ai.modelsCache` (stale list returned if a refresh fails) |
-| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize"\|"ask", ...args}` | `AiPreview {model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples}`; sends nothing |
+| `ai_key_set` | `key: string \| null` (null/blank deletes), `provider?: "openrouter" \| "anthropic"` (default: active) | `AiKeySaved {verified, message}`; a rejected Claude API key fails with `invalid-key` |
+| `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}, provider, providers: {openrouter, anthropic: {configured, defaultModel}}}`; `configured` / `defaultModel` are the active provider's |
+| `ai_settings_set` | `settings: {provider?, defaultModel?, modelProvider?, accountEnabled?: {id: bool}}` (flags merge; `""` clears the model of `modelProvider`, default the active provider) | – |
+| `ai_models` | `refresh?: bool`, `provider?` (default: active) | `AiModel[] {id, name, contextLength, pricing {prompt, completion}, maxOutputTokens?}`, cached 1 day per provider (stale list returned if a refresh fails) |
+| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize"\|"ask", ...args}` | `AiPreview {provider, model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples}`; sends nothing |
 | `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, model?}` | `AiStarted {requestId, preview}` |
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
-| `ai_summarize` | `args: {threadId, model?}` | `AiStarted` |
+| `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
+| `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt} \| null` (local only; see "AI cache") |
 | `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}` |
 
 Events: `ai:chunk {requestId, delta}` (zero or more), then exactly one of
 `ai:done {requestId, text, usage: {promptTokens, completionTokens, totalTokens, cost?} | null}` or
-`ai:error {requestId, code, message}`. A chunk may race a cancel; ignore chunks for ids you
-cancelled.
+`ai:error {requestId, code, message, retryAfter?}`. A chunk may race a cancel; ignore chunks
+for ids you cancelled. Requests go to the provider the preview names (`AiPreview.provider`).
 
-Errors. Returned by the command (nothing sent): `no-key`, `no-model` (no default and no
-`model` override; onboarding asks the user to pick one, PRD §14), `ai-disabled`, `not-found`,
-`empty`, `too-long` (edit text larger than the model's context). Via `ai:error`:
-`invalid-key` (401), `insufficient-credits` (402), `rate-limited` (429), `provider-error` (5xx
-or a mid-stream `{"error": …}` / `finish_reason: "error"` chunk), `model-unavailable` (404),
-`bad-request`, `forbidden`, `timeout` (60 s for headers and between chunks, 300 s total, 15 s
-connect), `network`, `bad-response` (unreadable chunk, or stream ended with no text),
-`cancelled`. Messages are user-facing sentences.
+Errors (both providers use the same codes). Returned by the command (nothing sent): `no-key`
+(names the active provider), `no-model` (OpenRouter with no default and no `model` override;
+onboarding asks the user to pick one, PRD §14), `ai-disabled`, `not-found`, `empty`, `too-long`
+(edit text larger than the model's context). Via `ai:error`: `invalid-key` (401),
+`insufficient-credits` (402; Claude API `billing_error`), `rate-limited` (429; `retryAfter` =
+the `retry-after` seconds, also in the message), `provider-error` (5xx, Claude API 529
+overloaded, an `error` event / `{"error": …}` / `finish_reason: "error"` mid-stream),
+`model-unavailable` (404), `too-long` (Claude API 413), `refused` (Claude API declined, after any
+server-side fallback), `bad-request`, `forbidden` (403), `timeout` (60 s for headers and between
+chunks, 300 s total, 15 s connect), `network`, `bad-response` (unreadable chunk, or a stream that
+ended with no text / without `message_stop`), `cancelled`. Messages are user-facing sentences.
 
-Settings (app DB `settings`): `ai.defaultModel` (string), `ai.accountEnabled`
-(`{accountId: bool}`; missing = on, AI-5), `ai.modelsCache`. `AiService` uses the `AppDb`
-opened in `lib.rs` setup (handed in via `AiService::new_default(appdb)`).
+Settings (app DB `settings`): `ai.provider`, `ai.defaultModel` (OpenRouter),
+`ai.anthropic.defaultModel`, `ai.accountEnabled` (`{accountId: bool}`; missing = on, AI-5),
+`ai.modelsCache`, `ai.anthropic.modelsCache`. `AiService` uses the `AppDb` opened in `lib.rs`
+setup (handed in via `AiService::new_default(appdb)`).
+
+AI cache (PRD §7.4; app-DB table `ai_cache`, migration 3). One row per `(thread_id, kind,
+provider, model)` with `version_key`, `text`, `message_count`, `created_at`; `kind` is
+`"summary"` today. `version_key` = `"<newest non-draft message id>:<non-draft count>"`. A
+summary that finishes (`ai:done`, non-empty) is upserted; failed or cancelled ones are not.
+`ai_cached_summary(threadId)` returns the row for the active provider and its default model only
+when its `version_key` matches the thread now (a new message invalidates it; a new draft does
+not), the provider has a key and the thread's account has AI on. Each write prunes rows older
+than 90 days and keeps the newest 5,000. UI: ⇧S shows a stored summary at once, marked "from
+earlier", without sending anything (in-memory front cache in `store.ts`, keyed the same way);
+↻ asks again.
 
 Context. Thread context comes from `Db::thread_get`: each non-draft message as
 `From/To/Cc/Date` + body text (sanitised HTML → text, `.pg-quoted` blocks dropped; snippet when
@@ -814,9 +884,14 @@ voice/language/facts, the selection is the user message verbatim, temperature 0.
 (decisions, open questions, owners), temperature 0.2, max 500. AI-6 (`useVoiceSamples`): up to 4
 of the account's latest non-draft messages sent from the account address (scan of the 300
 newest via `MessageListDateIndex`), quotes removed, 40..700 chars each, added to the system
-prompt as `<example n>` style references.
+prompt as `<example n>` style references. Temperatures and these `max_tokens` are what OpenRouter
+gets; the Claude API gets no temperature, 64k `max_tokens` and the per-feature effort instead
+(the reply budgets above still size the thread context).
 
-Browser mock: `src/features/ai/mockAi.ts` (all `ai_*` commands, including `ai_ask`).
+Browser mock: `src/features/ai/mockAi.ts` (all `ai_*` commands, including `ai_ask` and
+`ai_cached_summary`; both providers: `?ai=claude` starts on the Claude API with a key, a
+Claude key containing `bad` is rejected on save and one containing `offline` is saved
+unverified, `?aierror=refused` exercises a refusal).
 
 ### AI-7 ask your inbox (`ai/ask.rs`, `src/features/ai/{AiAsk.tsx,ask.ts}`)
 
@@ -827,7 +902,7 @@ Browser mock: `src/features/ai/mockAi.ts` (all `ai_*` commands, including `ai_as
 
 Flow. ⇧A (`ai.ask`, palette "Ask your inbox…", remappable) opens a panel. As the question is
 typed (280 ms debounce) the UI calls `ai_preview` with `action: "ask"`: the backend runs local
-searches and shows the numbered sources and the "Sends to OpenRouter" line (§7.5). ↵ sends
+searches and shows the numbered sources and the "Sends to <provider>" line (§7.5). ↵ sends
 only when that preview is current for the question (otherwise ↵ refreshes it); `ai_ask` gets
 the preview's `threadIds` and `model`, so the same threads, in the same order, go to the same
 model (tested: sent messages equal the preview's). The question is read-only while an answer
@@ -1588,7 +1663,9 @@ registered: it is never in the file and `settings_set` refuses it.
 | `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |
 | `app.launchAtLogin` | bool | `false` | `autostart` (on change via `settings_set`, and at launch) | Open at login, hidden in the menu bar (LaunchAgent; see "Menu-bar helper") |
 | `keys.bindings` | `{commandId: string[]}` | `{}` | UI (`keymapEdit.ts` → `keymap.bind`) | SET-4 overrides only; `[]` unbinds; shortcuts in keymap syntax (`mod+k`, `g i`) |
-| `ai.defaultModel` | string \| null | null | ai | AI default model |
+| `ai.provider` | `"openrouter"` \| `"anthropic"` | `"openrouter"` | ai | Active AI provider (OpenRouter or the Claude API) |
+| `ai.defaultModel` | string \| null | null | ai | OpenRouter default model |
+| `ai.anthropic.defaultModel` | string \| null | null (= `claude-opus-5-5`) | ai | Claude API default model |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
 
 `null` (or blank text for the string keys) deletes the row, so owners see "unset" and use their
@@ -1628,7 +1705,7 @@ committed `setting_set`/`setting_delete`, so e.g. `ai_settings_set` is mirrored 
 }
 ```
 
-No secrets: tokens and the OpenRouter key are Keychain-only; account ids are opaque. Import runs
+No secrets: tokens and the AI keys (OpenRouter, Claude API) are Keychain-only; account ids are opaque. Import runs
 in `lib.rs` setup right after `AppDb::open_default`, before anything reads a setting: each
 `settings` entry is validated with the same registry (unknown key → warning; invalid → warning,
 current value kept); `identities` update name/signature of a matching (accountId, email) or add an
