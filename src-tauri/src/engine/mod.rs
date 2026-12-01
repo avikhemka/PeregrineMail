@@ -81,6 +81,10 @@ pub const EVENT_TASK_UPDATE: &str = "task:update";
 /// How long `restart_account` waits for a remote SendDraftTask / other remote tasks.
 const RESTART_HOLD_SEND: Duration = Duration::from_secs(10 * 60);
 const RESTART_HOLD_OTHER: Duration = Duration::from_secs(30);
+/// Account removal (ACC-6) waits this long for a send in flight (a kill mid-send leaves it
+/// unknown whether the mail went out), and this long for other remote tasks.
+const REMOVAL_HOLD_SEND: Duration = Duration::from_secs(60);
+const REMOVAL_HOLD_OTHER: Duration = Duration::from_secs(5);
 
 const BODY_RESEND_EVERY: Duration = Duration::from_secs(15);
 const TERM_GRACE: Duration = Duration::from_secs(5);
@@ -320,6 +324,14 @@ impl Supervisor {
         .await;
     }
 
+    /// ACC-6: stop the account's engine for its removal, first letting a send that is already
+    /// on the wire finish (bounded: `REMOVAL_HOLD_SEND` / `REMOVAL_HOLD_OTHER`).
+    pub async fn stop_account_for_removal(&self, account_id: &str) {
+        self.hold_for_remote_tasks(account_id, REMOVAL_HOLD_SEND, REMOVAL_HOLD_OTHER)
+            .await;
+        self.stop_account_wait(account_id).await;
+    }
+
     /// Stop (if running) and start again, e.g. after a re-sign-in replaced the refresh token
     /// or the OAuth client settings changed.
     pub async fn restart_account(self: &Arc<Self>, account_id: &str) {
@@ -386,14 +398,14 @@ impl Supervisor {
             let limit = if has_send { send } else { other };
             if started.elapsed() >= limit {
                 log::warn!(
-                    "engine {account_id}: restarting with {n} remote task(s) after waiting {:?}{}",
+                    "engine {account_id}: stopping with {n} remote task(s) after waiting {:?}{}",
                     started.elapsed(),
                     if has_send { " (a send may be reported as interrupted)" } else { "" }
                 );
                 return false;
             }
             if !logged {
-                log::info!("engine {account_id}: holding restart for {n} remote task(s)");
+                log::info!("engine {account_id}: holding the stop for {n} remote task(s)");
                 logged = true;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -447,8 +459,13 @@ impl Supervisor {
 
     /// ACC-6: the account is being removed; `start_account` refuses it until `end_removal`
     /// (removal failed) or `forget` (removal done).
-    pub fn begin_removal(&self, account_id: &str) {
-        self.removing.lock().insert(account_id.to_string());
+    /// Returns false when a removal of that account is already running.
+    pub fn begin_removal(&self, account_id: &str) -> bool {
+        self.removing.lock().insert(account_id.to_string())
+    }
+
+    pub fn is_removing(&self, account_id: &str) -> bool {
+        self.removing.lock().contains(account_id)
     }
 
     pub fn end_removal(&self, account_id: &str) {

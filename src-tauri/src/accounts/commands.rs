@@ -43,6 +43,8 @@ pub async fn account_remove(
     let json = crate::accounts::launch::reset_account_json(&state.accounts, &account_id)?;
     let engine_dir = crate::paths::engine_config_dir();
     let owners: [&dyn AccountDataOwner; 2] = [workflow.inner().as_ref(), settings.inner().as_ref()];
+    // Holds thread ids and correspondents of every account; rebuilt on the next inbox read.
+    let cache_files = [crate::paths::support_dir().join("splits-features.json")];
     let removal = Removal {
         accounts: &state.accounts,
         engine: &state.engine,
@@ -51,6 +53,7 @@ pub async fn account_remove(
         owners: &owners,
         files_root: &compose.files_root,
         engine_dir: &engine_dir,
+        cache_files: &cache_files,
     };
     removal.run(&account_id, &json).await.map(|_| ())
 }

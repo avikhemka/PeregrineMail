@@ -276,6 +276,14 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
         )
         .unwrap();
 
+    // The engine may have stored the attachment under another name than the one we compute:
+    // the whole File directory goes.
+    let gone_odd = gone_file.with_file_name("report (engine name).pdf");
+    touch(&gone_odd);
+    // A derived cache that mixes every account's data.
+    let cache_files = [support.join("splits-features.json")];
+    std::fs::write(&cache_files[0], b"{}").unwrap();
+
     let owners: [&dyn AccountDataOwner; 2] = [workflow.as_ref(), settings.as_ref()];
     let removal = Removal {
         accounts: &store,
@@ -285,11 +293,24 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
         owners: &owners,
         files_root: &files_root,
         engine_dir: &engine_dir,
+        cache_files: &cache_files,
     };
+    // A removal already running for the account refuses a second one (and leaves it alone).
+    assert!(sup.begin_removal(&gone.id));
+    let busy = removal
+        .run(&gone.id, &json!({"id": gone.id}))
+        .await
+        .unwrap_err();
+    assert_eq!(busy.code, "busy");
+    assert!(sup.is_removing(&gone.id));
+    assert_eq!(rows(&appdb, &gone.id), 6);
+    sup.end_removal(&gone.id);
+
     let report = removal
         .run(&gone.id, &json!({"id": gone.id}))
         .await
         .unwrap();
+    assert!(!sup.is_removing(&gone.id));
 
     // The engine reset ran for that account.
     let reset_input = std::fs::read_to_string(engine_dir.join("reset-input")).unwrap();
@@ -315,6 +336,8 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
     // Files and logs.
     assert_eq!((report.attachment_files, report.log_files), (1, 3));
     assert!(!gone_file.exists() && !gone_staged.exists());
+    assert!(!gone_odd.exists() && !gone_file.parent().unwrap().exists());
+    assert!(!cache_files[0].exists(), "derived cache deleted");
     assert!(kept_file.exists() && kept_staged.exists());
     assert!(
         engine_dir
@@ -382,7 +405,110 @@ async fn failed_reset_keeps_everything() {
     let files_root = engine_dir.join("files");
     std::fs::create_dir_all(&files_root).unwrap();
     let bin = support.join("mailsync");
-    std::fs::write(&bin, "#!/bin/sh\ncase \"$2\" in migrate) echo '{\"error\":null}'; exit 0;; esac\necho '{\"error\":\"disk I/O error\"}'; exit 1\n").unwrap();
+    std::fs::write(&bin, "#!/bin/sh\ncase \"$2\" in migrate) echo '{\"error\":null}'; exit 0;; sync) echo x >> \"$CONFIG_DIR_PATH/sync-started\"; while IFS= read -r l; do :; done; exit 0;; esac\necho '{\"error\":\"disk I/O error\"}'; exit 1\n").unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let service = format!("com.peregrine.test.{}", uuid::Uuid::new_v4());
+    let store = Arc::new(
+        AccountStore::load_from(support.join("accounts.json"))
+            .unwrap()
+            .with_keychain_service(&service),
+    );
+    let a = store
+        .add(NewAccount {
+            provider: Provider::Microsoft,
+            email: "a@example.com".into(),
+            display_name: "A".into(),
+            refresh_token: "rt-a-value".into(),
+            graph_send: false,
+            client_id: "msid".into(),
+            tenant: Some("contoso".into()),
+        })
+        .unwrap();
+    std::fs::write(engine_dir.join(format!("mailsync-{}.log", a.id)), b"log").unwrap();
+    let appdb = Arc::new(AppDb::open(&support.join("peregrine.db")).unwrap());
+    let staged = file(&files_root, "ee55stag", "x.txt");
+    touch(&staged);
+    seed_app_db(&appdb, &a.id, &staged);
+    let rec = Arc::new(Rec::default());
+    let sup = Arc::new(Supervisor::with_parts(
+        rec.clone(),
+        store.clone(),
+        EngineConfig {
+            binary: bin,
+            config_dir: engine_dir.clone(),
+            tzdata_dir: support.join("tz"),
+            body_window: BODY_WINDOW_ALL.into(),
+        },
+        engine_dir.join("edgehill.db"),
+    ));
+    let mail = Arc::new(crate::db::Db::new(engine_dir.join("edgehill.db")));
+    let compose = Compose::new(
+        appdb.clone(),
+        mail.clone(),
+        store.clone(),
+        sup.clone(),
+        rec.clone(),
+        files_root.clone(),
+    );
+    let cache_files = [support.join("splits-features.json")];
+    std::fs::write(&cache_files[0], b"{}").unwrap();
+    let removal = Removal {
+        accounts: &store,
+        engine: &sup,
+        mail: &mail,
+        compose: &compose,
+        owners: &[],
+        files_root: &files_root,
+        engine_dir: &engine_dir,
+        cache_files: &cache_files,
+    };
+    // The account was syncing: after the failed removal it syncs again.
+    let marker = engine_dir.join("sync-started");
+    let spawns = || std::fs::read_to_string(&marker).map_or(0, |s| s.lines().count());
+    let wait_spawns = async |n: usize| {
+        for _ in 0..400 {
+            if spawns() >= n {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("fake engine: {} sync spawn(s), wanted {n}", spawns());
+    };
+    sup.start_account(&a.id);
+    wait_spawns(1).await;
+    let e = removal.run(&a.id, &json!({"id": a.id})).await.unwrap_err();
+    assert_eq!(e.code, "reset-failed");
+    assert!(sup.is_running(&a.id), "sync resumes after a failed removal");
+    wait_spawns(2).await;
+    sup.stop_account_wait(&a.id).await;
+    assert!(e.message.contains("disk I/O error"), "{}", e.message);
+    assert_eq!(rows(&appdb, &a.id), 6);
+    assert!(staged.exists());
+    assert!(cache_files[0].exists());
+    assert!(!sup.is_removing(&a.id), "a retry is possible");
+    assert!(engine_dir.join(format!("mailsync-{}.log", a.id)).exists());
+    assert!(store.get(&a.id).is_some());
+    assert_eq!(
+        keychain::get_in(&service, &keychain::refresh_token_key(&a.id))
+            .unwrap()
+            .as_deref(),
+        Some("rt-a-value")
+    );
+    keychain::delete_in(&service, &keychain::refresh_token_key(&a.id)).unwrap();
+}
+
+/// When the attachment files cannot be listed the removal stops before the reset: afterwards
+/// the File rows would be gone and the files could never be found again.
+#[tokio::test(flavor = "multi_thread")]
+async fn unreadable_file_list_stops_before_the_reset() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let support = dir.path();
+    let engine_dir = support.join("engine");
+    let files_root = engine_dir.join("files");
+    std::fs::create_dir_all(&files_root).unwrap();
+    let bin = support.join("mailsync");
+    std::fs::write(&bin, SCRIPT).unwrap();
     std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
     let service = format!("com.peregrine.test.{}", uuid::Uuid::new_v4());
     let store = Arc::new(
@@ -401,9 +527,19 @@ async fn failed_reset_keeps_everything() {
             tenant: None,
         })
         .unwrap();
-    std::fs::write(engine_dir.join(format!("mailsync-{}.log", a.id)), b"log").unwrap();
+    // A mail DB whose File table cannot be read: the listing query fails.
+    let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    std::fs::copy(
+        repo.join("tests/fixtures/db/small.db"),
+        engine_dir.join("edgehill.db"),
+    )
+    .unwrap();
+    rusqlite::Connection::open(engine_dir.join("edgehill.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE File;")
+        .unwrap();
     let appdb = Arc::new(AppDb::open(&support.join("peregrine.db")).unwrap());
-    let staged = file(&files_root, "ee55stag", "x.txt");
+    let staged = file(&files_root, "ff66stag", "x.txt");
     touch(&staged);
     seed_app_db(&appdb, &a.id, &staged);
     let rec = Arc::new(Rec::default());
@@ -435,19 +571,16 @@ async fn failed_reset_keeps_everything() {
         owners: &[],
         files_root: &files_root,
         engine_dir: &engine_dir,
+        cache_files: &[],
     };
     let e = removal.run(&a.id, &json!({"id": a.id})).await.unwrap_err();
-    assert_eq!(e.code, "reset-failed");
-    assert!(e.message.contains("disk I/O error"), "{}", e.message);
-    assert_eq!(rows(&appdb, &a.id), 6);
-    assert!(staged.exists());
-    assert!(engine_dir.join(format!("mailsync-{}.log", a.id)).exists());
-    assert!(store.get(&a.id).is_some());
-    assert_eq!(
-        keychain::get_in(&service, &keychain::refresh_token_key(&a.id))
-            .unwrap()
-            .as_deref(),
-        Some("rt-a-value")
+    assert_eq!(e.code, "mail-db", "{}", e.message);
+    assert!(
+        !engine_dir.join("reset-input").exists(),
+        "the reset must not have run"
     );
+    assert_eq!(rows(&appdb, &a.id), 6);
+    assert!(staged.exists() && store.get(&a.id).is_some());
+    assert!(!sup.is_removing(&a.id));
     keychain::delete_in(&service, &keychain::refresh_token_key(&a.id)).unwrap();
 }

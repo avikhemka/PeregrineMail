@@ -77,16 +77,17 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
   itself (unpatched too); every other scenario passes (286 passed, 61 skipped).
 - Accounts (ACC-5/6/7, branch `w1/accounts`): re-auth is now tied to the account (provider
   `login_hint`, wrong mailbox refused with `oauth-wrong-account`) and one click from the sidebar
-  alert, the title-bar warning or Settings; removal deletes the account's app-DB rows, staged
+  alert, the title-bar warning, the command palette or Settings; removal deletes the account's app-DB rows, staged
   copies, attachment files and engine logs as well as its mail rows and Keychain item; Settings ›
   Accounts › Offline mail (`sync.bodyWindowDays`) shortens the body window and restarts sync.
   Limits: `login_hint` and the wrong-account check are unverified against real Google/Entra
   sign-in pages (a Microsoft UPN that differs from `mail` would be refused as "another
-  mailbox"); no command-palette entry for re-auth; a send already handed to the engine when its
-  account is removed is dropped without confirmation; shortening the window frees disk only
-  gradually (the engine's periodic cache clean-up drops bodies older than the window that were
-  fetched more than 14 days ago; nothing is deleted at once); search
-  caches and `splits-features.json` may keep the removed account's entries until they are
-  rebuilt.
+  mailbox"); removal waits up to 60 s for a send already on the wire, after that (and for a
+  send still in its undo window or scheduled) the send is dropped without confirmation; if
+  removal fails after the engine reset (app DB or Keychain error) the account stays listed
+  with its engine stopped until removal is retried; shortening the window frees disk only
+  gradually (the engine's periodic cache clean-up drops bodies older than the window that
+  were fetched more than 14 days ago; nothing is deleted at once); recent search queries
+  (`search.recent`) are kept, since they are not tied to an account.
 - Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is
   real-account verification and daily use.

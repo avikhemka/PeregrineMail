@@ -20,6 +20,7 @@ vi.mock("../../app/toasts", () => ({ showToast: () => 1 }));
 
 const { _resetReauth, cancelReauth, reauthDeps, reauthState, startReauth, summaryAction } = await import("./reauth");
 const { ReauthAlertView } = await import("./ReauthAlert");
+const { reauthItems } = await import("../palette/items");
 const { Sidebar } = await import("../../app/Sidebar");
 
 const acct = (over: Partial<AccountSummary> = {}): AccountSummary => ({
@@ -108,6 +109,23 @@ describe("ACC-5 re-auth", () => {
     first.reject({ code: "oauth-cancelled", message: "superseded" });
     await p1;
     expect(reauthState()).toEqual({ accountId: "acc-m", phase: "waiting" });
+  });
+
+  it("the same account started again: the superseded attempt does not clear the new one", async () => {
+    const first = deferred<AccountSummary>();
+    signIn.mockReturnValueOnce(first.promise).mockReturnValueOnce(new Promise(() => {}));
+    const deps = reauthDeps(reload, () => {});
+    const p1 = startReauth(acct(), deps);
+    void startReauth(acct(), deps);
+    first.reject({ code: "oauth-cancelled", message: "superseded" });
+    expect(await p1).toBe(false);
+    expect(reauthState()).toEqual({ accountId: "acc-g", phase: "waiting" });
+  });
+
+  it("the palette lists Sign in again for accounts that need it, and only those", () => {
+    const items = reauthItems([acct(), acct({ id: "ok", email: "fine@example.com", state: "idle" })], () => "red");
+    expect(items.map((i) => [i.title, i.action])).toEqual([["Sign in again: owner@example.com", { kind: "reauth", accountId: "acc-g" }]]);
+    expect(reauthItems([acct({ state: "error" })], () => "")).toEqual([]);
   });
 
   it("title-bar warning: one needs-auth account → re-auth it; otherwise Settings", () => {

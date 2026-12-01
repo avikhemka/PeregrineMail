@@ -21,6 +21,8 @@ export interface ReauthDeps {
 }
 
 let state: ReauthState = null;
+/** Counts sign-ins started: only the newest one may change the state when it settles. */
+let attempt = 0;
 const subs = new Set<() => void>();
 
 function set(next: ReauthState) {
@@ -47,10 +49,11 @@ function errorOf(e: unknown): { code: string; message: string } {
  * Resolves true when the account signed in again.
  */
 export async function startReauth(account: Pick<AccountSummary, "id" | "provider">, deps: ReauthDeps): Promise<boolean> {
+  const mine = ++attempt;
   set({ accountId: account.id, phase: "waiting" });
   try {
     const signed = await deps.signIn(account.provider, account.id);
-    if (state?.accountId === account.id) set(null);
+    if (attempt === mine) set(null);
     deps.done(signed);
     // The sign-in worked even if the list refresh fails (account:state events follow anyway).
     try {
@@ -61,8 +64,9 @@ export async function startReauth(account: Pick<AccountSummary, "id" | "provider
     return true;
   } catch (e) {
     const err = errorOf(e);
-    // A newer sign-in (another account) superseded this one: leave its state alone.
-    if (state?.accountId !== account.id) return false;
+    // A newer sign-in (another account, or this one started again from another surface)
+    // superseded this one: leave its state alone.
+    if (attempt !== mine) return false;
     set(err.code === "oauth-cancelled" ? null : { accountId: account.id, phase: "error", ...err });
     return false;
   }
@@ -131,5 +135,6 @@ export function summaryAction(
 
 /** Test hook: forget any state. */
 export function _resetReauth() {
+  attempt++;
   set(null);
 }

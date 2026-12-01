@@ -176,6 +176,16 @@ pub async fn oauth_sign_in(
         }
     }
     let signed_in = result?;
+    // The browser step can take minutes: the account may have been removed meanwhile, and a
+    // re-auth must not bring it back.
+    if let Some(id) = account_id.as_deref()
+        && (state.accounts.get(id).is_none() || state.engine.is_removing(id))
+    {
+        return Err(CmdError::new(
+            "not-found",
+            "This account was removed while you were signing in. Nothing was saved.",
+        ));
+    }
     // Nothing is saved and no engine is touched when the wrong mailbox came back.
     let email = check_reauth_email(expected_email.as_deref(), &signed_in.email)?;
 

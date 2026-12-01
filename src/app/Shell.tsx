@@ -44,7 +44,7 @@ import { AiHost } from "../features/ai/AiHost";
 import { AiAsk } from "../features/ai/AiAsk";
 import { openAiSettings, useAiStatus } from "../features/ai/store";
 import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
-import { cancelReauth, reauthDeps, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
+import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
 
 interface Selection {
   index: number;
@@ -504,6 +504,16 @@ export function Shell() {
   useCommand("go.all", go("all"));
   useCommand("go.trash", go("trash"));
   useCommand("go.spam", go("spam"));
+  // ACC-5: re-auth started away from the account's own row (title bar, palette). The sidebar
+  // and Settings show a failure inline; here it is also a toast, since neither may be on screen.
+  const reauthAccount = (a: AccountLive) => {
+    const deps = reauthDeps(reloadAccounts, (x) => showToast({ text: `Signed in to ${x.email}`, ttl: 2400 }));
+    void startReauth(a, deps).then((ok) => {
+      const s = reauthState();
+      if (!ok && s?.phase === "error" && s.accountId === a.id)
+        showToast({ key: `reauth:${a.id}`, tone: "danger", text: `Could not sign in to ${a.email}`, detail: s.message });
+    });
+  };
   useCommand("palette.open", () => setPalette(true));
   // ── M6: settings. The panel's own handlers (registered later) close it again. ──
   const openSettings = (s: SectionId) => () => {
@@ -737,9 +747,7 @@ export function Shell() {
           <span className="main-bar-spacer" data-tauri-drag-region />
           <SyncSummary
             accounts={accountsArr}
-            onReauth={(a) =>
-              void startReauth(a, reauthDeps(reloadAccounts, (x) => showToast({ text: `Signed in to ${x.email}`, ttl: 2400 })))
-            }
+            onReauth={reauthAccount}
             onCancelReauth={() => void cancelReauth({ cancel: () => api.oauthCancel() })}
             onOpenAccounts={() => {
               setPalette(false);
@@ -861,7 +869,15 @@ export function Shell() {
         <Palette
           mailboxes={mailboxes}
           accounts={accountsArr}
-          actions={{ navigate: setView, composeTo: (p) => void composeTo(p), search: (q) => void openSearch(q) }}
+          actions={{
+            navigate: setView,
+            composeTo: (p) => void composeTo(p),
+            search: (q) => void openSearch(q),
+            reauth: (id) => {
+              const a = accountsArr.find((x) => x.id === id);
+              if (a) reauthAccount(a);
+            },
+          }}
           onClose={() => setPalette(false)}
         />
       )}
