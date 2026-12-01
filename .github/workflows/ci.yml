@@ -21,7 +21,7 @@ env:
 jobs:
   test:
     name: typecheck + vitest + cargo test
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -47,7 +47,7 @@ jobs:
 
   bench:
     name: performance budgets (Rust core + UI end-to-end)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/build/target-bench
@@ -101,7 +101,7 @@ jobs:
   app-launch:
     name: app budgets (cold launch, RSS, idle CPU)
     if: github.event_name != 'pull_request'
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/build/target-bench
