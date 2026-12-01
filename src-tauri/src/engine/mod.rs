@@ -43,6 +43,7 @@ pub mod process;
 pub mod protocol;
 pub mod scrub;
 pub mod tasks;
+pub mod test_mode;
 
 #[cfg(test)]
 mod it_tests;
@@ -91,6 +92,8 @@ const TERM_GRACE: Duration = Duration::from_secs(5);
 const STDERR_TAIL_LINES: usize = 200;
 const MIGRATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const RESET_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// `--mode test` (ACC-9): connect, list folders, SMTP login. Slow servers take seconds.
+const TEST_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Where supervisor events go (Tauri in the app, a recorder in tests).
 pub trait EventSink: Send + Sync {
@@ -605,7 +608,7 @@ impl Supervisor {
         self.ensure_migrated()
             .await
             .map_err(|e| anyhow::anyhow!("migration failed: {e}"))?;
-        let scrub = Scrubber::new(secret_strings(account_json));
+        let scrub = Scrubber::for_account(account_json, secret_strings(account_json));
         let r = run_oneshot(
             &self.cfg,
             "reset",
@@ -620,6 +623,32 @@ impl Supervisor {
             anyhow::bail!("--mode reset failed: {}", r.error_text());
         }
         Ok(())
+    }
+
+    /// ACC-9: `--mode test` on an account JSON (the engine's own IMAP + SMTP login check,
+    /// engine-protocol §1.4). Nothing is written to the mail DB. The output is reduced to a
+    /// scrubbed `TestReport`; the raw line (which echoes the password) is dropped. Skipped
+    /// (reported ok) when engines are disabled.
+    pub async fn test_account(&self, account_json: &serde_json::Value) -> Result<test_mode::TestReport> {
+        if crate::paths::engines_disabled() {
+            log::info!("engines disabled: skipping --mode test");
+            return Ok(test_mode::TestReport { ok: true, skipped: true, ..Default::default() });
+        }
+        self.ensure_migrated()
+            .await
+            .map_err(|e| anyhow::anyhow!("migration failed: {e}"))?;
+        let scrub = Scrubber::for_account(account_json, secret_strings(account_json));
+        let r = run_oneshot(
+            &self.cfg,
+            "test",
+            &[],
+            Some(format!("{account_json}\nnull\n")),
+            &scrub,
+            TEST_TIMEOUT,
+            &self.oneshots,
+        )
+        .await?;
+        Ok(test_mode::parse_test_output(r.code, r.last_json.as_ref(), &scrub))
     }
 
     /// Stop every engine (app quit): SIGTERM all sync and one-shot (migrate/reset)
@@ -807,7 +836,7 @@ impl Supervisor {
     ) -> Result<ExitClass> {
         use std::os::unix::process::ExitStatusExt;
         let id = run.id.clone();
-        let scrubber = Arc::new(RwLock::new(Scrubber::new(spec.secrets.iter().cloned())));
+        let scrubber = Arc::new(RwLock::new(Scrubber::for_account(&spec.account_json, spec.secrets.iter().cloned())));
 
         let cfg = EngineConfig { body_window: self.body_window(), ..self.cfg.clone() };
         let mut cmd = cfg.command("sync", &spec.env);

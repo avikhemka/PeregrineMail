@@ -95,7 +95,13 @@ fn client_for(provider: Provider) -> CmdResult<Client> {
             })?;
             Ok(Client::Microsoft { client_id, tenant: cfg.microsoft_tenant_or_default().to_string() })
         }
+        Provider::Imap => Err(imap_not_oauth()),
     }
+}
+
+/// ACC-9: IMAP/SMTP accounts use a password (`imap_account_add` / `imap_password_update`).
+fn imap_not_oauth() -> CmdError {
+    CmdError::new("invalid", "IMAP/SMTP accounts use a password, not a browser sign-in.")
 }
 
 /// ACC-5: re-authentication of `expected` must come back as that mailbox. Signing in as
@@ -131,6 +137,9 @@ pub async fn oauth_sign_in(
     provider: Provider,
     account_id: Option<String>,
 ) -> CmdResult<AccountSummary> {
+    if provider == Provider::Imap {
+        return Err(imap_not_oauth());
+    }
     let expected_email = match account_id.as_deref() {
         None => None,
         Some(id) => {
@@ -142,6 +151,7 @@ pub async fn oauth_sign_in(
                 let name = match provider {
                     Provider::Google => "Google",
                     Provider::Microsoft => "Microsoft 365",
+                    Provider::Imap => "IMAP/SMTP",
                 };
                 return Err(CmdError::new("invalid", format!("{} is not a {name} account", rec.email)));
             }

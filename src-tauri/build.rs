@@ -10,6 +10,8 @@
 const COMMANDS: &[&str] = &[
     "accounts_list",
     "account_remove",
+    "imap_account_add",
+    "imap_password_update",
     "bodies_request",
     "engine_wake",
     "tasks_queue",

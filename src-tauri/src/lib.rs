@@ -167,6 +167,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             accounts::commands::accounts_list,
             accounts::commands::account_remove,
+            accounts::imap::imap_account_add,
+            accounts::imap::imap_password_update,
             engine::commands::bodies_request,
             engine::commands::engine_wake,
             engine::commands::tasks_queue,

@@ -20,7 +20,9 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 Also built (P1): remote-image load once / always for sender, attachments with
 Quick Look, one-key unsubscribe, notifications and Dock badge per chosen split, mute from
 the list or the conversation (with unmute, a muted marker and Z undo), snippets.
-P2: read-only calendar invitation cards (READ-7).
+P2: read-only calendar invitation cards (READ-7); generic IMAP/SMTP accounts with a password
+(ACC-9, "Other (IMAP/SMTP)" in Add account; checked with the engine's `--mode test`, password
+in the Keychain only; docs/m1-design.md "IMAP/SMTP accounts").
 
 ## Performance (100k-thread fixture, under load)
 
@@ -58,6 +60,21 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
 
 ## Known gaps and risks
 
+- ACC-9 IMAP/SMTP accounts: verified only against the engine harness's fake IMAP (Dovecot
+  personality) and fake SMTP in cleartext on 127.0.0.1 (`accounts::imap_it`, ignored test:
+  `--mode test` with right / wrong password / closed port, sync to idle from the Keychain
+  password, folder roles incl. the `Peregrine/Snoozed` folder, no labels). **Unverified:** any
+  real provider (Fastmail, iCloud, a hosted Dovecot/Postfix), SSL/TLS and STARTTLS against a
+  real certificate, sending and the Sent copy from the app (the engine's own harness covers
+  send + Sent APPEND for `imap` accounts on Dovecot), snooze and archive actions from the app on
+  a generic server (a server without an Archive folder makes archive fail with "This account
+  has no Archive folder"), and the add / re-auth form in the real Tauri window (checked in the
+  browser mock only). Untrusted (self-signed) certificates are refused; there is no "trust
+  this certificate" step (the engine supports `*_certificate_sha256` pinning; not wired).
+  Changing the servers of an added account means removing and adding it again (the id is
+  derived from the servers and user names). One password serves IMAP and SMTP. The engine's
+  own log file (`mailsync-<id>.log`) is written by the engine; mailcore marks login commands
+  private and the engine drops them, but Peregrine cannot scrub that file.
 - Real Gmail/M365 behaviour unverified: OAuth, Graph send, draft upload on real Gmail,
   snooze label/folder creation, refresh-token rotation, memory with two engines.
 - Outgoing mail says `X-Mailer: Peregrine` (engine patch 0006; was `Mailspring`). The IMAP `ID`

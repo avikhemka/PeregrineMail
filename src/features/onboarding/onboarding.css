@@ -354,3 +354,35 @@
 .ob-tone-muted {
   color: var(--state-muted);
 }
+
+/* ACC-9: "Other (IMAP/SMTP)" form. Host / port / security on one row. */
+.ob-server-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 6.5rem 9.5rem;
+  gap: var(--s-2);
+  align-items: start;
+}
+
+.ob-field select {
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--ink);
+  background: var(--surface-raised);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-2);
+  padding: var(--s-2) var(--s-2);
+}
+
+.ob-field select:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash-strong);
+}
+
+.ob-checking {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}

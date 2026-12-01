@@ -56,6 +56,17 @@ static TOKEN_PATTERNS: LazyLock<Vec<(Regex, bool)>> = LazyLock::new(|| {
             false,
         ),
         (Regex::new(r"\bEw[A-Za-z0-9+/]{100,}={0,2}").unwrap(), false),
+        // ACC-9 password logins, should a protocol transcript ever carry one: IMAP
+        // `LOGIN <user> <password>` and SMTP/IMAP `AUTH PLAIN <base64>`.
+        (
+            Regex::new(r#"(?i)(\bLOGIN\s+(?:"(?:\\.|[^"\\])*"|[^\s"]+)\s+)(?:"(?:\\.|[^"\\])*"|\S+)"#)
+                .unwrap(),
+            true,
+        ),
+        (
+            Regex::new(r"(?i)(\bAUTH(?:ENTICATE)?\s+PLAIN\s+)[A-Za-z0-9+/=]{4,}").unwrap(),
+            true,
+        ),
     ]
 });
 
@@ -80,6 +91,44 @@ impl Scrubber {
             self.known.push(v);
             self.known.sort_by_key(|k| std::cmp::Reverse(k.len()));
         }
+    }
+
+    /// ACC-9: a password, whatever its length (a short one is still a secret), plus the
+    /// forms it can take in engine output: JSON-escaped, and base64 (SMTP `AUTH LOGIN` sends
+    /// it alone on a line).
+    pub fn add_password(&mut self, password: &str) {
+        use base64::Engine;
+        if password.is_empty() {
+            return;
+        }
+        let mut forms = vec![password.to_string()];
+        let escaped = serde_json::to_string(password).unwrap_or_default();
+        let escaped = escaped.trim_matches('"');
+        if escaped != password {
+            forms.push(escaped.to_string());
+        }
+        forms.push(base64::engine::general_purpose::STANDARD.encode(password));
+        for v in forms {
+            if !self.known.contains(&v) {
+                self.known.push(v);
+            }
+        }
+        self.known.sort_by_key(|k| std::cmp::Reverse(k.len()));
+    }
+
+    /// The scrubber for one engine process: `secrets` plus the account JSON's passwords
+    /// (any length) and the base64 `AUTH PLAIN` blob of each user name and password.
+    pub fn for_account(account_json: &serde_json::Value, secrets: impl IntoIterator<Item = String>) -> Self {
+        use base64::Engine;
+        let mut s = Self::new(secrets);
+        let settings = &account_json["settings"];
+        for (user_key, pw_key) in [("imap_username", "imap_password"), ("smtp_username", "smtp_password")] {
+            let Some(pw) = settings.get(pw_key).and_then(|v| v.as_str()) else { continue };
+            s.add_password(pw);
+            let user = settings.get(user_key).and_then(|v| v.as_str()).unwrap_or("");
+            s.add(base64::engine::general_purpose::STANDARD.encode(format!("\0{user}\0{pw}")));
+        }
+        s
     }
 
     pub fn scrub(&self, text: &str) -> String {
@@ -132,6 +181,33 @@ mod tests {
         }
         assert!(out.contains(r#""refresh_token":"*********""#));
         assert!(out.contains(r#""x":1"#));
+    }
+
+    /// ACC-9: a password account's password is scrubbed in every form, however short.
+    #[test]
+    fn password_account_output_is_scrubbed() {
+        use base64::Engine;
+        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+        let account = serde_json::json!({"settings": {
+            "imap_username": "owner", "imap_password": "pw\"1",
+            "smtp_username": "owner", "smtp_password": "pw\"1",
+        }});
+        let s = Scrubber::for_account(&account, Vec::<String>::new());
+        let input = format!(
+            "{}\nC: a1 LOGIN owner \"other\"\nC: AUTH PLAIN {}\nC: {}\nraw pw\"1 escaped pw\\\"1\nC: a2 LOGIN \"owner\" hunter2\n",
+            serde_json::json!({"account": account}),
+            b64("\0owner\0pw\"1"),
+            b64("pw\"1"),
+        );
+        let out = s.scrub(&input);
+        for leak in ["pw\"1", "pw\\\"1", &b64("pw\"1"), &b64("\0owner\0pw\"1"), "\"other\"", "hunter2"] {
+            assert!(!out.contains(leak), "{leak} leaked in {out}");
+        }
+        assert!(out.contains("LOGIN owner *********"), "{out}");
+        assert!(out.contains("AUTH PLAIN *********"), "{out}");
+        // OAuth accounts (no passwords) get the same scrubber as before.
+        let oauth = Scrubber::for_account(&serde_json::json!({"settings": {"refresh_token": "x"}}), ["my-literal-secret".to_string()]);
+        assert_eq!(oauth.scrub("a my-literal-secret b"), "a ********* b");
     }
 
     #[test]

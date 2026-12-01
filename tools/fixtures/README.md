@@ -55,3 +55,15 @@ PEREGRINE_HOME="$HOME/peregrine-dev" PEREGRINE_NO_ENGINE=1 pnpm tauri dev
 
 Not modelled: deletion stubs (`deleted-…` ids), `MessageOrphan`, `Task`, calendars/events,
 `ModelPluginMetadata`, Exchange duplicate Sent copies.
+
+## Fake IMAP + SMTP for password accounts (ACC-9)
+
+`fake_imap_smtp.py <engine-test-dir> <user> <password>` starts the engine harness's fake IMAP
+server (Dovecot personality) and fake SMTP server on 127.0.0.1 (cleartext), prints
+`{"imap_port": n, "smtp_port": n}` and serves until stdin closes. The ignored Rust test
+`accounts::imap_it` drives it:
+
+```bash
+cd src-tauri
+PEREGRINE_ENGINE=$PWD/../build/engine/mailsync cargo test --lib accounts::imap_it -- --ignored --nocapture
+```

@@ -1,5 +1,6 @@
 //! macOS Keychain access (generic passwords under `paths::KEYCHAIN_SERVICE`). Owner: W1.
 //! Item keys (the Keychain "account" attribute): `<accountId>:refresh_token`,
+//! `<accountId>:password` (ACC-9 IMAP/SMTP password accounts),
 //! `google:client_secret:<clientId>` (one per Google OAuth client, so an account keeps working
 //! with the secret of the client its token was issued to after the configured client changes).
 //! The pre-M1-fix single item `google:client_secret` is migrated to the per-client key of the
@@ -21,6 +22,11 @@ const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 
 pub fn refresh_token_key(account_id: &str) -> String {
     format!("{account_id}:refresh_token")
+}
+
+/// ACC-9: the password of a generic IMAP/SMTP account (used for both IMAP and SMTP).
+pub fn password_key(account_id: &str) -> String {
+    format!("{account_id}:password")
 }
 
 /// Legacy single Google client secret item (before per-client keys). Migrated on first use.

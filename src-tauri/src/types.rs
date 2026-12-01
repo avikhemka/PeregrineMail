@@ -8,6 +8,64 @@ use serde::{Deserialize, Serialize};
 pub enum Provider {
     Google,
     Microsoft,
+    /// ACC-9: a generic IMAP/SMTP server with a password (engine provider `imap`).
+    Imap,
+}
+
+/// ACC-9: transport security of one IMAP or SMTP connection. Engine strings: `SSL / TLS`,
+/// `STARTTLS`, anything else = cleartext (engine-protocol §2.1).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerSecurity {
+    Ssl,
+    Starttls,
+    None,
+}
+
+impl ServerSecurity {
+    pub fn engine_value(self) -> &'static str {
+        match self {
+            ServerSecurity::Ssl => "SSL / TLS",
+            ServerSecurity::Starttls => "STARTTLS",
+            ServerSecurity::None => "none",
+        }
+    }
+}
+
+/// ACC-9: the servers of a password account. Not secret: kept in accounts.json, and the
+/// `server` part of `ImapAccountInput`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerConfig {
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub imap_security: ServerSecurity,
+    pub imap_username: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_security: ServerSecurity,
+    pub smtp_username: String,
+}
+
+/// ACC-9 `imap_account_add` input. `password` goes to the Keychain only; never logged
+/// (Debug leaves it out).
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImapAccountInput {
+    pub email: String,
+    #[serde(default)]
+    pub display_name: String,
+    pub server: ServerConfig,
+    pub password: String,
+}
+
+impl std::fmt::Debug for ImapAccountInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImapAccountInput")
+            .field("email", &self.email)
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -567,11 +625,18 @@ pub struct OutboxUpdateEvent {
 pub struct CmdError {
     pub code: String,
     pub message: String,
+    /// The form field the error is about (ACC-9 IMAP form), when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
 }
 
 impl CmdError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { code: code.into(), message: message.into() }
+        Self { code: code.into(), message: message.into(), field: None }
+    }
+    pub fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
+        self
     }
     pub fn not_implemented(what: &str) -> Self {
         Self::new("not-implemented", what)

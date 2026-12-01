@@ -81,8 +81,10 @@ Commands:
 | `account_remove` | `accountId` | – (ACC-6: stops engine, `--mode reset`, deletes its app-DB rows, staged copies, attachment files, engine logs, Keychain item and record; see "Account removal (ACC-6)") | W1 |
 | `oauth_config_get` | – | `OAuthConfig` (no secrets; `googleSecretSet: bool`) | W2 |
 | `oauth_config_set` | `config: OAuthConfigInput` | – | W2 |
-| `oauth_sign_in` | `provider: "google" \| "microsoft"`, `accountId?` | `AccountSummary` (also starts its engine). With `accountId` (ACC-5 re-auth): the authorize URL carries `login_hint=<its email>` (Google `prompt=consent`, no chooser; Microsoft no `prompt`), and a sign-in that returns another mailbox fails with `oauth-wrong-account` ("Signed in as X, but this account is Y. Sign in with Y instead.") before anything is stored or restarted. `not-found` for an unknown id (also when the account was removed while the browser step was open), `invalid` for a provider mismatch | W2 (+W1 `accounts::add`) |
+| `oauth_sign_in` | `provider: "google" \| "microsoft"` (`"imap"` → `invalid`), `accountId?` | `AccountSummary` (also starts its engine). With `accountId` (ACC-5 re-auth): the authorize URL carries `login_hint=<its email>` (Google `prompt=consent`, no chooser; Microsoft no `prompt`), and a sign-in that returns another mailbox fails with `oauth-wrong-account` ("Signed in as X, but this account is Y. Sign in with Y instead.") before anything is stored or restarted. `not-found` for an unknown id (also when the account was removed while the browser step was open), `invalid` for a provider mismatch | W2 (+W1 `accounts::add`) |
 | `oauth_cancel` | – | – (cancels the sign-in in progress; its `oauth_sign_in` rejects with `oauth-cancelled`) | W2 |
+| `imap_account_add` | `input: ImapAccountInput` `{email, displayName, server: ServerConfig, password}` | `AccountSummary` (also starts its engine) after `--mode test` passed; `invalid` / `imap-test-failed` carry `field`. ACC-9, see "IMAP/SMTP accounts" | W2 |
+| `imap_password_update` | `accountId, password` | `AccountSummary`; checks the password with `--mode test`, then replaces the Keychain item and restarts sync (ACC-9 re-auth) | W2 |
 | `mailboxes_list` | – | `Mailbox[]` (all accounts) | W3 |
 | `threads_page` | `view: View, offset, limit` | `ThreadPage {total, rows}` | W3 |
 | `thread_refs` | `view: View` | `ThreadPage {total, offset: 0, rows}`: every row of the view, in list order, from one snapshot, as light rows (`id, accountId, unread, starred, hasAttachments, lastMessageAt, categoryIds`; `subject`, `snippet`, `participants` empty). ACT-4 select all; never cached in the list. | triage |
@@ -534,6 +536,96 @@ a second removal is `busy`; a failed reset deletes nothing and sync resumes; an 
     3 s debounce → `engine.wake_all()`. Nothing new exposed to the UI.
   - Tests: `engine::sup_tests` (fake `/bin/sh` mailsync), `wake::tests`,
     `keychain::tests`, `accounts::tests`.
+
+## IMAP/SMTP accounts (ACC-9, P2: `src-tauri/src/accounts/imap.rs`, `src/features/onboarding/imap.ts`)
+
+A generic mailbox with a password, next to the two OAuth providers. Built 2 Dec 2026
+(branch `w2/imap`).
+
+- **Provider.** `Provider::Imap` (`"imap"` on the wire and in accounts.json); engine provider
+  `imap` (`engine_json::engine_provider`). Every `match` on `Provider` handles it: no OAuth
+  client (`client_id_for` → none, `provider_env` → no env, `oauth_sign_in` / `client_for`
+  refuse it with `invalid`), server search plans it like Microsoft (`plan_imap`, IMAP SEARCH
+  over folders), and the UI treats it like Microsoft wherever it tests `provider === "google"`
+  (folders only, no labels: archive = move to the Archive-role folder, snooze = the
+  `Peregrine/Snoozed` folder, Gmail-only label actions refused).
+- **Record.** `AccountRecord.server: Option<ServerConfig>` (`imapHost/Port/Security/Username`,
+  `smtpHost/Port/Security/Username`; security `ssl` | `starttls` | `none`), `serde(default)`
+  and left out for OAuth records, so accounts.json files from before ACC-9 load unchanged.
+  The id is Mailspring's `idForAccount` over the user-entered user names and hosts
+  (`engine_json::id_for_server`, checked against `tools/m0/m0common.py`); the same mailbox
+  added again updates its record and keeps its colour, and an id that belongs to an OAuth
+  record is refused.
+- **Secret.** One password for IMAP and SMTP, in the Keychain only: item `<id>:password`
+  (`keychain::password_key`). `AccountStore::add_password_account` / `set_password` /
+  `password`; `remove` deletes it with the refresh-token item. Never in accounts.json, a log,
+  an error text or a test fixture. `ImapAccountInput` and `NewPasswordAccount` leave it out of
+  `Debug`.
+- **Engine JSON** (`engine_json::build_password_account_json`): provider `imap`, the
+  host/port/user name of each side, `imap_password` = `smtp_password` = the password,
+  `imap_security`/`smtp_security` as `SSL / TLS` | `STARTTLS` | `none`, both
+  `*_allow_insecure_ssl: false`, `smtp_verification: "login"` (so `--mode test` logs in to
+  SMTP instead of sending a test message), `container_folder: "Peregrine"`, no
+  `refresh_token`. The supervisor's `launch_spec` reads the password from the Keychain on
+  every spawn (missing → needs-auth "no password in the Keychain"); `reset_account_json`
+  uses a placeholder when it is gone. `build_account_json` refuses a password record.
+- **Scrubbing.** `Scrubber::for_account` (used for sync, reset and test processes) adds each
+  password at any length (the 6-character floor of `Scrubber::add` does not apply), its
+  JSON-escaped and base64 forms and the base64 `AUTH PLAIN` blob, and two patterns catch
+  `LOGIN <user> <password>` and `AUTH PLAIN <base64>` in any transcript.
+- **Validation** (`imap_account_add`): the form is trimmed (hosts lower-cased; the password
+  is kept exactly) and validated (`accounts::imap::validate`, mirrored by
+  `validateImapForm`): email shape, host names (letters, digits, `.-_`, or `[IPv6]`; no
+  scheme, no spaces), ports 1..65535, user names, a password without CR/LF/NUL. Then the
+  engine's own check, `Supervisor::test_account` → `mailsync --mode test` (ensures migrate
+  first; 90 s timeout; skipped when `PEREGRINE_NO_ENGINE=1`): IMAP connect + login + folder
+  list (an Inbox must exist), then SMTP login. Its JSON line echoes the account, password
+  included, and a protocol log, so only `error`, `error_service`, `error_advice` and
+  `error_offline` are kept, scrubbed (`engine::test_mode::TestReport`). Only on success are
+  the Keychain item and the record written and the engine started (or restarted, with a
+  credentials-generation bump, when the mailbox was already added).
+- **Errors** (`CmdError` now has an optional `field`, the form field to point at): `invalid`
+  (form), `imap-test-failed` (`accounts::imap::test_error`: ErrorAuthentication → which side
+  refused which user name, on `password`; ErrorConnection → host and port, or "offline";
+  ErrorCertificate → untrusted certificate, not accepted; ErrorTLSNotAvailable /
+  ErrorStartTLSNotAvailable → the port/security pairs; ErrorInvalidAccount → no Inbox;
+  ErrorNoImplementedAuthMethods; app-password errors; ErrorParse; anything else by code, plus
+  the engine's TLS advice), `account` / `keychain` (saving), `not-found` (removed during the
+  check).
+- **Re-auth** (`imap_password_update(accountId, password)`): same check with the stored
+  servers and the new password, then `set_password` and a restart. UI: `startReauth` on an
+  `imap` account sets the shared re-auth state to phase `password` instead of opening a
+  browser; `PasswordPrompt` (mounted in the Shell, above Settings) asks for it, keeps the
+  prompt open with the server's reason on a refusal, and resolves the `startReauth` promise
+  on save or cancel. Every existing entry point (sidebar alert, title-bar warning, palette,
+  Settings › Accounts) works unchanged; their labels say "Enter password" / "Update password".
+- **Onboarding.** `AddAccount` lists "Other (IMAP/SMTP)" under the two OAuth providers; its
+  form (`ImapSetup`) has email, name, password, IMAP host/port/security/user name and SMTP
+  host/port/security/user name. Autodiscovery is local guessing only: `imap.<domain>` /
+  `smtp.<domain>` filled from the address until the user types a host, and the standard port
+  follows the security choice (993/143, 465/587/25) unless a custom port was typed. No
+  lookup service, no network request. Empty user names mean the email address. Cleartext
+  shows a warning. The first-run OAuth-clients step has "Skip: IMAP/SMTP only".
+- **Commands** (`build.rs` COMMANDS, `ui.toml`): `imap_account_add { input:
+  ImapAccountInput }` → `AccountSummary`; `imap_password_update { accountId, password }` →
+  `AccountSummary`.
+- **Mock** (`src/lib/mock.ts`): both commands, with a ~1 s "server check". Password `wrong`
+  → ErrorAuthentication text on `password`; a host starting `bad.` → connection error on
+  `imapHost`; port 143 with SSL/TLS → the TLS error. `?imap=1` adds a third, IMAP account
+  (Dovecot-style folders), `?imap=needsauth` starts it in needs-auth.
+- **Tests.** Rust: `accounts::engine_json` (JSON shape, id vs the Python reference),
+  `accounts::tests` (old accounts.json loads, Keychain lifecycle incl. removal, OAuth path
+  refuses `imap`), `engine::scrub` (password forms), `engine::test_mode` (canned success /
+  auth failure / offline / no JSON), `accounts::imap` (validation, error texts),
+  `engine::sup_tests` (server search plan for `imap`). Ignored, real engine:
+  `accounts::imap_it` (`PEREGRINE_ENGINE=… cargo test --lib accounts::imap_it -- --ignored`)
+  starts the engine harness's fake IMAP (Dovecot personality) + fake SMTP through
+  `tools/fixtures/fake_imap_smtp.py`, runs `--mode test` with a wrong password
+  (ErrorAuthentication / imap), a closed port (ErrorConnection) and the right one (ok), saves
+  the account, syncs it to idle from the Keychain password, and checks the folder roles
+  (inbox, sent, trash, archive, snoozed; no labels) and that no event carries the password.
+  UI: `src/features/onboarding/imap.test.tsx` (guesses, ports, validation, input, the form
+  and the "Other" row render, submit through the mock, password re-auth state).
 
 ## Overlay (`src/lib/overlay/`)
 
