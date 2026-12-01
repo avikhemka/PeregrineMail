@@ -692,9 +692,6 @@ pub struct AiPreview {
     pub sources_left_out: u32,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

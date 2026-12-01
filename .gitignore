@@ -19,3 +19,4 @@ __pycache__/
 .env.*
 src-tauri/target/
 src-tauri/gen/schemas/
+.claude/worktrees/
