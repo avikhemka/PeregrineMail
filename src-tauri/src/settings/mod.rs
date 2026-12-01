@@ -168,6 +168,12 @@ impl Settings {
         Ok(v)
     }
 
+    /// ACC-7: the `BODY_SYNC_MAX_AGE_DAYS` value for the engines (`all` when unset).
+    pub fn body_window_env(&self) -> String {
+        let v = self.appdb.setting_get::<Value>(registry::SYNC_BODY_WINDOW_KEY).ok().flatten();
+        crate::engine::process::body_window_env(v.as_ref())
+    }
+
     /// `app.launchAtLogin` (default off).
     pub fn launch_at_login(&self) -> bool {
         self.appdb
@@ -482,4 +488,29 @@ pub fn clean_signature(html: &str) -> String {
         return String::new();
     }
     SIG_POLICY.with(|p| p.clean(html).to_string()).trim().to_string()
+}
+
+/// ACC-6: after the account's identities are deleted, drop the settings that name it (its
+/// `ai.accountEnabled` entry; `compose.defaultIdentityId` when that identity is gone) and
+/// rewrite `settings.json` so it no longer lists its identities.
+impl crate::accounts::purge::AccountDataOwner for Settings {
+    fn account_removed(&self, account_id: &str) {
+        let r = (|| -> Result<()> {
+            if let Some(mut m) = self.appdb.setting_get::<Map<String, Value>>("ai.accountEnabled")?
+                && m.remove(account_id).is_some()
+            {
+                self.appdb.setting_set("ai.accountEnabled", &m)?;
+            }
+            if let Some(id) = self.appdb.setting_get::<String>("compose.defaultIdentityId")?
+                && self.appdb.identity_get(&id).is_err()
+            {
+                self.appdb.setting_delete("compose.defaultIdentityId")?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = r {
+            log::warn!("settings: entries of removed account {account_id} not cleared: {e}");
+        }
+        self.export_logged();
+    }
 }

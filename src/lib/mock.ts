@@ -8,6 +8,7 @@
 //   ?latency=40       extra per-call latency in ms (default: 2–8 ms list, 8–25 ms thread)
 //   ?newmail=10       seconds between simulated new-mail arrivals (default 30–60 s; 0 = off)
 //   ?needsauth=1      put the second account into needs-auth
+//   ?reauthwrong=1    re-auth of an account "picks another mailbox" (oauth-wrong-account)
 //
 // Dev console: window.__peregrineMock.newMail(), .reply(), .setState(id, state)
 //
@@ -856,8 +857,10 @@ if (typeof window !== "undefined") {
   registerMockCommand("oauth_cancel", async () => {
     cancelPending?.();
   });
-  registerMockCommand("oauth_sign_in", async ({ provider }) => {
+  registerMockCommand("oauth_sign_in", async ({ provider, accountId }) => {
     const p = provider as Provider;
+    const existing = accountId ? accounts.find((a) => a.id === accountId) : undefined;
+    if (accountId && !existing) throw { code: "not-found", message: `No account ${String(accountId)}` };
     if (p === "google" ? !(mockOAuthConfig.googleClientId && mockOAuthConfig.googleSecretSet) : !mockOAuthConfig.microsoftClientId)
       throw { code: "oauth-config-missing", message: `Set the ${p === "google" ? "Google" : "Microsoft"} OAuth client first.` };
     cancelPending?.();
@@ -872,6 +875,16 @@ if (typeof window !== "undefined") {
         reject({ code: "oauth-cancelled", message: "Sign-in cancelled." });
       };
     });
+    // ACC-5 re-auth: ?reauthwrong=1 pretends another mailbox was picked in the browser.
+    if (existing) {
+      if (params.get("reauthwrong") === "1")
+        throw {
+          code: "oauth-wrong-account",
+          message: `Signed in as someone.else@example.com, but this account is ${existing.email}. Sign in with ${existing.email} instead.`,
+        };
+      setAccountState(existing.id, "idle");
+      return strip(existing);
+    }
     if (params.get("oautherror") === p)
       throw p === "microsoft"
         ? {
@@ -1474,6 +1487,23 @@ installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id
 
 // ── M6: settings (src/features/settings/mockSettings.ts; ?settingswarn=1) ──
 installSettingsMock({ register: registerMockCommand, latency, accountEmails: () => accounts.map((a) => a.email), params });
+// ACC-7: a new offline window restarts every engine (starting → syncing → up to date).
+{
+  const inner = commands.get("settings_set");
+  if (inner)
+    registerMockCommand("settings_set", async (args) => {
+      const before = args.key === "sync.bodyWindowDays" ? settingsMock.value("sync.bodyWindowDays") : undefined;
+      const out = await inner(args);
+      if (args.key === "sync.bodyWindowDays" && out !== before) {
+        for (const a of accounts.filter((x) => x.state !== "needs-auth")) {
+          setAccountState(a.id, "starting");
+          setTimeout(() => setAccountState(a.id, "syncing", null, 0.5), 400);
+          setTimeout(() => setAccountState(a.id, "idle"), 1600);
+        }
+      }
+      return out;
+    });
+}
 
 // ── M3: search (src/features/search/mockSearch.ts): search_threads honours the SRC-2 operators ──
 installSearchMock({ register: registerMockCommand, threads: () => threads, mailboxes: () => mailboxes, accounts: () => accounts, matches, latency, rowOf, emit: emitMock, params });

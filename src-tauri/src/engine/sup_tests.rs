@@ -29,6 +29,7 @@ migrate)
 reset)
   cat > /dev/null; echo '{"error":null}'; exit 0;;
 sync)
+  echo "$BODY_SYNC_MAX_AGE_DAYS" >> "$d/body-window"
   if [ "$CLOSE_STDIN" = "1" ]; then exec 0<&-; exec sleep 30; fi
   while IFS= read -r line; do
     case "$line" in
@@ -107,6 +108,7 @@ fn harness(env: Vec<(String, String)>, pad: usize) -> Harness {
         binary: bin,
         config_dir: config_dir.clone(),
         tzdata_dir: dir.path().join("tz"),
+        body_window: process::BODY_WINDOW_ALL.into(),
     };
     let rec = Arc::new(Recorder::default());
     let src = Arc::new(FakeSource {
@@ -241,6 +243,61 @@ async fn rotation_from_a_pre_sign_in_process_is_ignored_and_restart_respawns() {
     .await;
     h.sup.wake_all();
     until("new rotation saved", 5, || h.src.saved.lock().len() == 2).await;
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// ACC-7: a new `sync.bodyWindowDays` restarts the running engine with the new
+/// `BODY_SYNC_MAX_AGE_DAYS`; setting the same value again restarts nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn body_window_change_restarts_with_the_new_env() {
+    let h = harness(vec![], 0);
+    let seen = || -> Vec<String> {
+        std::fs::read_to_string(h.config_dir.join("body-window"))
+            .unwrap_or_default()
+            .lines()
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(h.sup.body_window(), "all");
+    h.sup.start_account(ACCT);
+    until("engine running", 10, || pid_of(&h.sup) != 0).await;
+    until("first spawn", 5, || seen() == ["all"]).await;
+    let first = pid_of(&h.sup);
+
+    assert!(h.sup.apply_body_window("all").is_empty(), "unchanged: no restart");
+    assert_eq!(h.sup.apply_body_window("30"), vec![ACCT.to_string()]);
+    until("respawned with 30", 10, || {
+        let p = pid_of(&h.sup);
+        p != 0 && p != first && seen() == ["all", "30"]
+    })
+    .await;
+    assert_eq!(h.sup.body_window(), "30");
+    h.sup.stop_account_wait(ACCT).await;
+    // Not running: only stored, used by the next start.
+    assert!(h.sup.apply_body_window("90").is_empty());
+    h.sup.start_account(ACCT);
+    until("started with 90", 10, || seen().last().map(String::as_str) == Some("90")).await;
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// ACC-6: while an account is being removed nothing starts its engine (a restart that was
+/// holding, a sign-in); `forget` (removal done) or `end_removal` (failed) lifts that.
+#[tokio::test(flavor = "multi_thread")]
+async fn removal_blocks_starts_until_forgotten() {
+    let h = harness(vec![], 0);
+    h.sup.begin_removal(ACCT);
+    h.sup.start_account(ACCT);
+    assert!(!h.sup.is_running(ACCT));
+    h.sup.end_removal(ACCT);
+    h.sup.start_account(ACCT);
+    until("engine running", 10, || pid_of(&h.sup) != 0).await;
+    h.sup.begin_removal(ACCT);
+    h.sup.restart_account(ACCT).await;
+    assert!(!h.sup.is_running(ACCT), "restart during removal must not respawn");
+    h.sup.forget(ACCT);
+    h.sup.start_account(ACCT);
+    assert!(h.sup.is_running(ACCT));
+    until("engine running again", 10, || pid_of(&h.sup) != 0).await;
     h.sup.stop_account_wait(ACCT).await;
 }
 

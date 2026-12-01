@@ -151,6 +151,49 @@
   margin: 2px var(--s-2) var(--s-2) 34px;
   font-size: var(--text-xs);
   color: var(--state-warn);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px var(--s-2);
+}
+
+/* ACC-5: one click from the alert to the browser sign-in. */
+.sb-acc-alert-btn {
+  font: inherit;
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  border: 1px solid currentColor;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+
+.sb-acc-alert-btn--go {
+  color: var(--state-warn);
+}
+
+.sb-acc-alert-btn:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.sb-acc-alert-err {
+  flex-basis: 100%;
+  color: var(--ink-2);
+  white-space: pre-wrap;
+}
+
+button.sync-summary {
+  font: inherit;
+  font-size: var(--text-xs);
+  background: transparent;
+  border: 0;
+  padding: 2px 4px;
+  cursor: pointer;
+  border-radius: var(--r-1, 4px);
+}
+
+button.sync-summary:hover {
+  text-decoration: underline;
 }
 
 .sb-add {

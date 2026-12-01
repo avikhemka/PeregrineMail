@@ -136,8 +136,9 @@ pub trait AccountsView: Send + Sync {
 }
 
 impl AccountsView for AccountStore {
+    /// Accounts being removed are left out (ACC-6).
     fn accounts(&self) -> Vec<AccountInfo> {
-        self.list()
+        self.active()
             .into_iter()
             .map(|a| AccountInfo {
                 id: a.id,

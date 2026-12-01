@@ -2,6 +2,7 @@ import { Fragment, useMemo, useState } from "react";
 import type { Mailbox, View } from "../lib/api";
 import { accountColor, ROLE_VIEWS, viewKey } from "../lib/format";
 import { displayKeys } from "../lib/keys";
+import { ReauthAlert } from "../features/accounts/ReauthAlert";
 import type { AccountLive } from "./data";
 import { IconChevron, IconLabel, IconPlus, Mark, RoleIcon } from "./icons";
 
@@ -166,11 +167,7 @@ function AccountGroup({
         <SyncIndicator account={account} />
         <IconChevron open={open} size={12} className="sb-chev" />
       </button>
-      {account.state === "needs-auth" && (
-        <div className="sb-acc-alert" role="alert">
-          Sign in again to resume sync.
-        </div>
-      )}
+      {account.state === "needs-auth" && <ReauthAlert account={account} />}
       {open && (
         <ul className="sb-list sb-sub">
           {sorted.length === 0 && <li className="sb-empty">No mailboxes yet</li>}

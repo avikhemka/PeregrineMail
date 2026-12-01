@@ -44,6 +44,7 @@ import { AiHost } from "../features/ai/AiHost";
 import { AiAsk } from "../features/ai/AiAsk";
 import { openAiSettings, useAiStatus } from "../features/ai/store";
 import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
+import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
 
 interface Selection {
   index: number;
@@ -503,6 +504,16 @@ export function Shell() {
   useCommand("go.all", go("all"));
   useCommand("go.trash", go("trash"));
   useCommand("go.spam", go("spam"));
+  // ACC-5: re-auth started away from the account's own row (title bar, palette). The sidebar
+  // and Settings show a failure inline; here it is also a toast, since neither may be on screen.
+  const reauthAccount = (a: AccountLive) => {
+    const deps = reauthDeps(reloadAccounts, (x) => showToast({ text: `Signed in to ${x.email}`, ttl: 2400 }));
+    void startReauth(a, deps).then((ok) => {
+      const s = reauthState();
+      if (!ok && s?.phase === "error" && s.accountId === a.id)
+        showToast({ key: `reauth:${a.id}`, tone: "danger", text: `Could not sign in to ${a.email}`, detail: s.message });
+    });
+  };
   useCommand("palette.open", () => setPalette(true));
   // ── M6: settings. The panel's own handlers (registered later) close it again. ──
   const openSettings = (s: SectionId) => () => {
@@ -734,7 +745,15 @@ export function Shell() {
             </div>
           )}
           <span className="main-bar-spacer" data-tauri-drag-region />
-          <SyncSummary accounts={accountsArr} />
+          <SyncSummary
+            accounts={accountsArr}
+            onReauth={reauthAccount}
+            onCancelReauth={() => void cancelReauth({ cancel: () => api.oauthCancel() })}
+            onOpenAccounts={() => {
+              setPalette(false);
+              setSettings("accounts");
+            }}
+          />
           <button className="main-k" onClick={() => setPalette(true)} title="Command palette (⌘K)">
             <kbd>⌘</kbd>
             <kbd>K</kbd>
@@ -850,7 +869,15 @@ export function Shell() {
         <Palette
           mailboxes={mailboxes}
           accounts={accountsArr}
-          actions={{ navigate: setView, composeTo: (p) => void composeTo(p), search: (q) => void openSearch(q) }}
+          actions={{
+            navigate: setView,
+            composeTo: (p) => void composeTo(p),
+            search: (q) => void openSearch(q),
+            reauth: (id) => {
+              const a = accountsArr.find((x) => x.id === id);
+              if (a) reauthAccount(a);
+            },
+          }}
           onClose={() => setPalette(false)}
         />
       )}
@@ -882,7 +909,21 @@ export function Shell() {
   );
 }
 
-function SyncSummary({ accounts }: { accounts: AccountLive[] }) {
+function SyncSummary({
+  accounts,
+  onReauth,
+  onCancelReauth,
+  onOpenAccounts,
+}: {
+  accounts: AccountLive[];
+  onReauth: (a: AccountLive) => void;
+  onCancelReauth: () => void;
+  onOpenAccounts: () => void;
+}) {
+  // ACC-5: the warning is the way in: one account needing sign-in → sign in now; else
+  // Settings › Accounts.
+  const action = summaryAction(accounts);
+  const reauth = useReauth(action?.kind === "reauth" ? action.account.id : "");
   const busy = accounts.filter((a) => a.state === "syncing" || a.state === "starting");
   const bad = accounts.filter((a) => a.state === "needs-auth" || a.state === "error");
   const offline = accounts.filter((a) => a.state === "offline");
@@ -900,8 +941,23 @@ function SyncSummary({ accounts }: { accounts: AccountLive[] }) {
     cls = "is-busy";
   }
   if (!text) return null;
+  const title = accounts.map((a) => `${a.email}: ${a.state}`).join("\n");
+  if (action) {
+    const one = action.kind === "reauth" ? accounts.find((a) => a.id === action.account.id) : undefined;
+    const waiting = reauth?.phase === "waiting";
+    return (
+      <button
+        className={`sync-summary ${cls}`}
+        title={`${title}\n\n${one ? (waiting ? "Click to stop waiting for the browser sign-in" : `Click to sign in to ${one.email} again`) : "Click to open Settings › Accounts"}`}
+        onClick={() => (one ? (waiting ? onCancelReauth() : onReauth(one)) : onOpenAccounts())}
+      >
+        <span className="sync-summary-dot" />
+        {one && waiting ? "Waiting for browser… · Cancel" : one ? `${one.email} needs sign-in · Sign in again` : text}
+      </button>
+    );
+  }
   return (
-    <span className={`sync-summary ${cls}`} role="status" title={accounts.map((a) => `${a.email}: ${a.state}`).join("\n")}>
+    <span className={`sync-summary ${cls}`} role="status" title={title}>
       <span className="sync-summary-dot" />
       {text}
     </span>

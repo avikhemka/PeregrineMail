@@ -234,3 +234,41 @@ fn launch_at_login_applies_then_stores() {
     assert!(!li.path().exists());
     assert!(!t.s.launch_at_login());
 }
+
+/// ACC-7: `sync.bodyWindowDays` is "all" by default, accepts 1–73000 days and reaches the
+/// engine environment through `body_window_env`.
+#[test]
+fn body_window_setting_validates_and_maps_to_the_engine_env() {
+    let t = open_with(None);
+    let key = registry::SYNC_BODY_WINDOW_KEY;
+    assert_eq!(t.s.snapshot().unwrap().values[key], json!("all"));
+    assert_eq!(t.s.body_window_env(), "all");
+    for bad in [json!(0), json!(73_001), json!("foo"), json!(1.5), json!(true), json!("30")] {
+        let e = t.s.set(key, &bad).unwrap_err();
+        assert!(e.to_string().contains("whole number of days"), "{bad}: {e}");
+    }
+    assert_eq!(t.s.set(key, &json!(30)).unwrap(), json!(30));
+    assert_eq!(t.s.body_window_env(), "30");
+    assert_eq!(t.s.set(key, &json!(73_000)).unwrap(), json!(73_000));
+    assert_eq!(t.s.set(key, &json!("all")).unwrap(), json!("all"));
+    assert_eq!(t.s.body_window_env(), "all");
+    // The file documents it.
+    assert!(file_json(&t)["$keys"][key].as_str().unwrap().contains("ACC-7"));
+}
+
+/// ACC-6: settings that name a removed account are dropped.
+#[test]
+fn removed_account_entries_are_dropped() {
+    use crate::accounts::purge::AccountDataOwner;
+    let t = open_with(None);
+    let g = t.db.identity_list(Some("acc-g")).unwrap().remove(0);
+    t.s.set("compose.defaultIdentityId", &json!(g.id)).unwrap();
+    t.s.set("ai.accountEnabled", &json!({"acc-g": false, "acc-m": false})).unwrap();
+    t.db.delete_account("acc-g").unwrap();
+    t.s.account_removed("acc-g");
+    let v = t.s.snapshot().unwrap().values;
+    assert_eq!(v["compose.defaultIdentityId"], Value::Null);
+    assert_eq!(v["ai.accountEnabled"], json!({"acc-m": false}));
+    let f = file_json(&t);
+    assert!(f["identities"].as_array().unwrap().iter().all(|i| i["accountId"] != "acc-g"));
+}

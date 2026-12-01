@@ -50,7 +50,8 @@ concurrently).
 - On app start: `mailsync --mode migrate` once, wait for success, then one
   `--mode sync` per account. Never migrate on a per-account restart.
 - Account JSON then `null` identity as the first two stdin lines (never argv).
-  Env: `CONFIG_DIR_PATH`, `IDENTITY_SERVER=disabled`, `BODY_SYNC_MAX_AGE_DAYS=all`,
+  Env: `CONFIG_DIR_PATH`, `IDENTITY_SERVER=disabled`, `BODY_SYNC_MAX_AGE_DAYS` (from the
+  setting `sync.bodyWindowDays`, default `all`; ACC-7),
   `GMAIL_CLIENT_ID/SECRET` (Google), `MS_OAUTH_TOKEN_URL` (tenant endpoint).
   `X_MAILER` is deliberately not set: engine patch 0006 then writes `X-Mailer: Peregrine` on
   sent mail, uploaded drafts and RSVP replies (`""` would omit the header).
@@ -77,10 +78,10 @@ Commands:
 | Command | Args | Returns | Owner |
 |---|---|---|---|
 | `accounts_list` | – | `AccountSummary[]` | W1 |
-| `account_remove` | `accountId` | – (stops engine, `--mode reset`, deletes Keychain items) | W1 |
+| `account_remove` | `accountId` | – (ACC-6: stops engine, `--mode reset`, deletes its app-DB rows, staged copies, attachment files, engine logs, Keychain item and record; see "Account removal (ACC-6)") | W1 |
 | `oauth_config_get` | – | `OAuthConfig` (no secrets; `googleSecretSet: bool`) | W2 |
 | `oauth_config_set` | `config: OAuthConfigInput` | – | W2 |
-| `oauth_sign_in` | `provider: "google" \| "microsoft"` | `AccountSummary` (also starts its engine) | W2 (+W1 `accounts::add`) |
+| `oauth_sign_in` | `provider: "google" \| "microsoft"`, `accountId?` | `AccountSummary` (also starts its engine). With `accountId` (ACC-5 re-auth): the authorize URL carries `login_hint=<its email>` (Google `prompt=consent`, no chooser; Microsoft no `prompt`), and a sign-in that returns another mailbox fails with `oauth-wrong-account` ("Signed in as X, but this account is Y. Sign in with Y instead.") before anything is stored or restarted. `not-found` for an unknown id (also when the account was removed while the browser step was open), `invalid` for a provider mismatch | W2 (+W1 `accounts::add`) |
 | `oauth_cancel` | – | – (cancels the sign-in in progress; its `oauth_sign_in` rejects with `oauth-cancelled`) | W2 |
 | `mailboxes_list` | – | `Mailbox[]` (all accounts) | W3 |
 | `threads_page` | `view: View, offset, limit` | `ThreadPage {total, rows}` | W3 |
@@ -355,7 +356,8 @@ Append-only. Decisions taken while implementing `keychain.rs`, `accounts/`, `eng
   restarted). `oauth-clients.json` is read as `{googleClientId, microsoftClientId,
   microsoftTenant}`; tenant defaults to `organizations`.
 - **Spawn**: `env_clear()` + `HOME/TMPDIR/LANG/USER` + `CONFIG_DIR_PATH`,
-  `IDENTITY_SERVER=disabled`, `BODY_SYNC_MAX_AGE_DAYS=all`, `ICU_TIMEZONE_FILES_DIR`, provider
+  `IDENTITY_SERVER=disabled`, `BODY_SYNC_MAX_AGE_DAYS=<window>` (ACC-7, below),
+  `ICU_TIMEZONE_FILES_DIR`, provider
   vars. Args `--mode sync --info <email>`. The two handshake lines are written immediately
   (the pipe buffers them; no need to wait for the prompt), then stdin stays open as the packet
   channel. Launch specs are rebuilt from the Keychain on every (re)spawn.
@@ -384,10 +386,72 @@ Append-only. Decisions taken while implementing `keychain.rs`, `accounts/`, `eng
   `need-bodies` immediately. Pending ids are re-sent after each spawn and every 15 s (pruned
   through the same query) until a Message persist delta with `body` arrives. Requests for an
   account whose engine isn't running are dropped (the UI re-requests on display).
-- **account_remove**: stop (wait ≤ 10 s) → `--mode reset` (account JSON from the record, with
-  placeholders if the token or client id is gone; reset never hits the network) → delete
-  Keychain item + record. If reset fails the record and token are kept and the command
-  returns `reset-failed`, so the removal can be retried and no orphaned mail stays in the DB.
+- **account_remove**: stop (after a bounded wait for a send in flight; wait ≤ 10 s) → `--mode reset` (account JSON from the record, with
+  placeholders if the token or client id is gone; reset never hits the network) → app data and
+  files (see "Account removal (ACC-6)") → delete Keychain item + record. If reset fails nothing
+  is deleted: the record and token are kept and the command returns `reset-failed`, so the
+  removal can be retried and no orphaned mail stays in the DB.
+- **Body window (ACC-7)**: `Supervisor::set_body_window` holds the `BODY_SYNC_MAX_AGE_DAYS`
+  value for sync spawns (`EngineConfig::body_window`); set from `sync.bodyWindowDays` at launch
+  before any engine starts. `settings_set` of that key calls `Supervisor::apply_body_window`:
+  when the value changed, every running account is restarted (`restart_account`, which holds
+  for remote tasks) because the engine reads the variable once, at launch. Mapping
+  (`engine::process::body_window_env`): integer 1..=73000 → that number; absent/`"all"`/invalid
+  → `all`.
+
+### Account removal (ACC-6)
+
+`accounts::purge::Removal::run` (the body of `account_remove`), in order:
+
+0. `Supervisor::begin_removal`: `start_account` refuses the account until the removal ends
+   (`forget` on success, `end_removal` on failure), so a restart that was holding for a send
+   (e.g. after a `sync.bodyWindowDays` change) cannot spawn a sync process during the reset;
+   `restart_account` also skips accounts no longer in the store. A second `account_remove` for
+   the same account while one runs returns `busy`.
+1. `stop_account_for_removal`: a send already on the wire gets up to 60 s to finish (other
+   remote tasks 5 s), then the engine is stopped (wait ≤ 10 s).
+2. List the account's attachment directories: `File` rows with its `accountId` in the read-only
+   mail DB → `files/<id[0:2]>/<id[2:4]>/<id>/` (the parent of `reading::files::local_path`).
+   Read before the reset deletes the rows. If the query fails the command returns `mail-db` and
+   nothing is deleted (after the reset the files could not be told from another account's).
+3. `--mode reset`. Failure → `reset-failed`, nothing else touched.
+   When step 2 or 3 fails and the engine was running, it is started again, so the account
+   keeps syncing and the removal can be retried.
+4. `AccountStore::begin_purge`: the account leaves `active()` (what compose and workflow see),
+   so nothing re-seeds its identity or sends from it while the rest runs. Then
+   `Compose::forget_account` (under the compose lock): `AppDb::delete_account` first — one
+   transaction deleting its `drafts`, `outbox` (every state, including scheduled / sending /
+   confirm-pending), `snoozes`, `follow_ups`, `undo_history`, `identities` and the `from_rules`
+   pointing at those identities (returns per-table counts) — then the files and bookkeeping
+   those rows owned: its debounced saves and save-task map entries, its drafts' owned staged
+   copies and every outbox row's attachment paths under `files/`, its entries in
+   `compose.pendingFollowUps`, `compose.lateHeld` and `compose.pendingDestroys`; then
+   `outbox:update {state: "cancelled"}` per removed row.
+5. `AccountDataOwner::account_removed` for the workflow (drops its `workflow.pendingTasks`,
+   `workflow.returned` entries and `workflow.snoozeCats` entries of snoozes that no longer
+   exist; emits `snooze:changed`) and settings (drops its `ai.accountEnabled` entry, clears
+   `compose.defaultIdentityId` when that identity is gone, rewrites `settings.json`).
+6. Delete the directories from step 2 with everything in them (only paths exactly three levels
+   under `files/`; empty parents pruned, never `files/` itself) and the engine logs
+   `mailsync-<id>.log`, `.N.log` and `.log.N` (N ≤ 9).
+7. `AccountStore::remove` (Keychain `<id>:refresh_token`, `accounts.json` record), delete
+   `splits-features.json` (a derived cache of thread ids and correspondents of every account;
+   rebuilt on the next inbox read), then `announce_removed` (`mail:changed` + `account:state
+   stopped`).
+
+A failure after the reset returns `app-db` / `keychain` ("Try removing it again"); the engine
+stays stopped and a retry finishes the job (every step is idempotent). Steps 4–6 run under
+`block_in_place`. Re-auth stores the record's own address (`check_reauth_email`), so a provider
+that returns it in another case cannot derive a second account id. A re-auth whose browser step
+finishes after its account was removed (or while it is being removed) fails with `not-found`
+and saves nothing, so it cannot bring the account back.
+
+Guard: the compose scheduler cancels (and reports `cancelled`) a `queued` outbox row whose
+account is no longer in the store, instead of waiting for an engine forever. Undo entries with
+no account (`account_id` NULL) are kept. Tests: `appdb::purge`, `accounts::purge`,
+`accounts::remove_tests` (fake mailsync, throwaway Keychain service, second account untouched;
+a second removal is `busy`; a failed reset deletes nothing and sync resumes; an unreadable
+`File` table stops before the reset), `settings::tests::removed_account_entries_are_dropped`.
 - **Shutdown**: `RunEvent::Exit` → SIGTERM every engine, wait ≤ 3 s, SIGKILL stragglers.
 - **Logging**: stderr and non-JSON stdout are scrubbed (port of m0common `Scrubber`, plus the
   spawn's literal secrets and rotated tokens) and logged at debug; non-retryable engine
@@ -1666,6 +1730,7 @@ registered: it is never in the file and `settings_set` refuses it.
 | `notify.splits` | string[] (split id or name, `"other"`, `"inbox"`) | `["important"]` | reading (notifications) | NAV-7 which splits notify; `[]` = none |
 | `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |
 | `app.launchAtLogin` | bool | `false` | `autostart` (on change via `settings_set`, and at launch) | Open at login, hidden in the menu bar (LaunchAgent; see "Menu-bar helper") |
+| `sync.bodyWindowDays` | `"all"` \| int 1..73000 | `"all"` | engine supervisor (`BODY_SYNC_MAX_AGE_DAYS`, at launch and on change via `settings_set`, which restarts running engines) | ACC-7: bodies kept offline. `"all"` = every body (the app's override of the engine's 90-day default); N = only the last N days are prefetched; the engine's periodic cache clean-up drops older bodies (fetched > 14 days ago), which are fetched again on open. The UI offers All mail / 1 year / 6 months / 90 days / 30 days |
 | `keys.bindings` | `{commandId: string[]}` | `{}` | UI (`keymapEdit.ts` → `keymap.bind`) | SET-4 overrides only; `[]` unbinds; shortcuts in keymap syntax (`mod+k`, `g i`) |
 | `ai.provider` | `"openrouter"` \| `"anthropic"` | `"openrouter"` | ai | Active AI provider (OpenRouter or the Claude API) |
 | `ai.defaultModel` | string \| null | null | ai | OpenRouter default model |
@@ -1722,14 +1787,33 @@ Tests: `cargo test --lib settings` (defaults + file at start, per-key validation
 normalisation, null deletes, hook mirroring of other writers, full round trip into a fresh DB,
 invalid-entry import warnings, broken file, alias rules, every default validates).
 
+### Re-authentication UI (ACC-5, `src/features/accounts/`)
+
+`reauth.ts` keeps one shared re-auth state (`{accountId, phase: "waiting"}` or `{accountId,
+phase: "error", code, message}`); `startReauth(account, deps)` calls
+`api.oauthSignIn(provider, id)`, reloads the accounts and toasts on success, stays silent on
+`oauth-cancelled`, and keeps any other error on that account; `cancelReauth` calls
+`oauth_cancel`. Entry points, each one click from where the problem shows: the sidebar alert
+under a `needs-auth` account (`ReauthAlert.tsx`: "Sign in again", then "Cancel" while waiting,
+then the error), the title-bar sync warning (`summaryAction`: exactly one account needs
+attention and it needs sign-in → re-auth it; otherwise open Settings › Accounts), the command
+palette ("Sign in again: <email>" for each `needs-auth` account, `palette/items.ts`
+`reauthItems`), and Settings › Accounts. The title bar and the palette also show a failure as a
+toast, since neither the sidebar nor Settings may be on screen. Only the newest sign-in may
+change the shared state when it settles (an attempt counter), so a superseded attempt for the
+same account cannot clear the one that replaced it. Browser mock: `?reauthwrong=1` makes a re-auth fail with `oauth-wrong-account`;
+otherwise it puts the account back to `idle` (needs `?oauth=configured`, like a real sign-in).
+
 ### UI (`src/features/settings/`)
 
 `SettingsPanel.tsx` — a sheet over the app (Shell `settings` state; part of `modal`, so list and
 triage keys are inert). Open: ⌘, (`settings.open`), palette ("Settings", "Settings: Keyboard
 shortcuts / Appearance / Identities / Accounts"), and `ai.settings` now opens the AI section
 (the M5 modal remains for `openAiSettings()` from the composer). Sections: Accounts (state,
-"Sign in again" = `oauth_sign_in` for the provider, "Remove…" with an inline confirmation →
-`account_remove`, Add account → the existing add-account modal), Identities (per account: name,
+"Sign in again" = `oauth_sign_in(provider, accountId)` with Cancel while the browser step is
+pending and the error (including `oauth-wrong-account`) under the account, "Remove…" with an
+inline confirmation → `account_remove`, Add account → the existing add-account modal, and
+"Offline mail" → `sync.bodyWindowDays` (`OfflineWindow.tsx`)), Identities (per account: name,
 rich-text signature with B/I/U/link/clear, Make default, add/remove alias; From rules table;
 internal domains chips), Sending (undo slider 0–30 s, late threshold presets + minutes, send and
 mark done, snippets), Reading (Block / Load automatically, allow-list chips), Notifications
