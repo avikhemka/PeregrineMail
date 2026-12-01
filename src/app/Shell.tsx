@@ -9,7 +9,7 @@ import { ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
 import { ThreadView } from "../features/thread/ThreadView";
 import { onThreadChanges, peekThread, prefetchThread } from "../features/thread/threadCache";
-import { allMuted, forgetMute, lastMute, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
+import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
 import { MovePicker } from "../features/triage/MovePicker";
@@ -391,6 +391,14 @@ export function Shell() {
 
   const undo = () => {
     const snoozedAt = lastSnoozeAt();
+    // ACT-6: a mute that archived nothing (so lastTriageAt did not move) and is newer than the
+    // last snooze and held send goes first; otherwise Z would undo one of those older actions.
+    if (muteAloneIsNewest(lastMute(), lastTriageAt.current, snoozedAt, latestHeldSend()?.at ?? 0)) {
+      const n = lastMute()!.rows.length;
+      void undoLastMute().catch((e) => showToast({ tone: "danger", text: "Couldn’t unmute", detail: errMsg(e) }));
+      showToast({ key: "undo", text: n === 1 ? "Unmuted" : `Unmuted ${n}`, ttl: 2500 });
+      return true;
+    }
     if (snoozedAt && snoozedAt > lastTriageAt.current && snoozedAt > (latestHeldSend()?.at ?? 0)) {
       // The rows come back with the requery (the cancel moves them back on the server).
       void undoLastSnooze().then(() => cache.refresh());

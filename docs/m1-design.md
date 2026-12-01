@@ -1871,7 +1871,9 @@ Mute (ACT-6, `src/features/thread/mute.ts`; commands registered in `Shell.tsx`):
   later, further down the undo history — the shell also unmutes its rows
   (`thread_mute(…, false)`, toast "Undone: unmuted and put back"), so a conversation never comes
   back to the inbox still muted. A mute that archived nothing is undone on its own while it is
-  the newest action (`muteUndoPlan` = "mute"). The toast's Undo runs the same path. Not covered:
+  the newest action (`muteUndoPlan` = "mute"); as it leaves nothing in the triage history, Z
+  compares it with the last snooze and held send itself (`muteAloneIsNewest`) and unmutes
+  first when it is newer than both. The toast's Undo runs the same path. Not covered:
   an archive the engine refused is dropped from the undo history by the overlay, and the mute
   that went with it stays (the row keeps its muted marker; M unmutes).
 - `Reading::set_muted` serialises its read-change-write of `reading.mutedThreads` (the UI sends

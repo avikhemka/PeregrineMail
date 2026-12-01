@@ -147,6 +147,13 @@ export function muteUndoPlan(m: LastMute | null, lastTriageAt: number): "none" |
   return m.triageAt && m.triageAt === lastTriageAt ? "mute+archive" : "mute";
 }
 
+/** A mute that archived nothing leaves no trace in the triage history, so Z has to compare it
+ *  with the other undoable things itself: true when it is newer than the last snooze and the
+ *  last held send as well (Z then unmutes, instead of undoing one of those older actions). */
+export function muteAloneIsNewest(m: LastMute | null, lastTriageAt: number, ...others: number[]): boolean {
+  return !!m && muteUndoPlan(m, lastTriageAt) === "mute" && others.every((at) => m.at >= at);
+}
+
 /** Drop the undo record (the mute failed). */
 export function forgetMute(archive?: object | null): void {
   last = null;

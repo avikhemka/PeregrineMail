@@ -1,7 +1,7 @@
 // ACT-6: mute store, multi-account mute, unmute, Z undo planning and failure rollback,
 // against the browser mock of thread_mute / muted_list (src/features/thread/mockReading.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { allMuted, forgetMute, lastMute, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "./mute";
+import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "./mute";
 import { readingApi } from "./readingApi";
 
 const row = (id: string, accountId = "g") => ({ id, accountId });
@@ -61,6 +61,21 @@ describe("ACT-6 mute", () => {
     // Once only.
     expect(await undoLastMute()).toBe(false);
     expect(muteUndoPlan(lastMute(), 0)).toBe("none");
+  });
+
+  it("a mute that archived nothing is what Z undoes when it is newer than a snooze or a held send", () => {
+    rememberMute([row("t1")], 0, null);
+    const m = lastMute()!;
+    // An older snooze and held send, no triage since: Z unmutes rather than un-snoozing.
+    expect(muteAloneIsNewest(m, 0, m.at - 5000, m.at - 2000)).toBe(true);
+    expect(muteAloneIsNewest(m, 0, 0, 0)).toBe(true);
+    // A snooze (or a send) after the mute is undone first.
+    expect(muteAloneIsNewest(m, 0, m.at + 1, 0)).toBe(false);
+    expect(muteAloneIsNewest(m, 0, 0, m.at + 1)).toBe(false);
+    // A later triage action, or a mute that went with an archive, is the ordinary undo path.
+    expect(muteAloneIsNewest(m, m.at + 1, 0, 0)).toBe(false);
+    expect(muteAloneIsNewest({ ...m, triageAt: 1000 }, 1000, 0, 0)).toBe(false);
+    expect(muteAloneIsNewest(null, 0, 0, 0)).toBe(false);
   });
 
   it("undoing the archive that went with a mute unmutes, however deep in the history", async () => {
