@@ -1517,7 +1517,7 @@ still follows macOS when the app theme is forced — the web content is correct.
 `bench/budgets.json` is breached (each entry has its stat, limit and a one-line why; `gate:
 false` = report only; a budgeted metric that stops being reported is a breach too). Results:
 `bench/results/latest.json` (merged, with host + load average) and `{rust,ui,app}-latest.json`;
-logs in `build/bench-logs/`. CI: `.github/workflows/ci.yml` (macos-14 arm64) runs typecheck,
+logs in `build/bench-logs/`. CI: `.github/workflows/ci.yml` (macos-15 arm64) runs typecheck,
 vitest, `cargo test --lib` and `scripts/bench.sh --ui` on every push/PR, the app job on
 pushes/dispatch only (release + LTO build).
 

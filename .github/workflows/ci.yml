@@ -1,6 +1,6 @@
 # CI: typecheck, unit tests and the performance budget gates (PRD §4.5: "Performance
 # budgets are tests. A change that breaks a budget fails the build"). Apple Silicon
-# runners (macos-14 = arm64), the platform Peregrine ships on.
+# runners (macos-15 = arm64), the platform Peregrine ships on.
 # Budgets: bench/budgets.json. Docs: docs/m1-design.md, "Performance".
 name: ci
 
