@@ -15,8 +15,8 @@ import { api, type AccountSummary, type AiPreview, type AiSource, type AiUsage }
 import { accountColor } from "../../lib/format";
 import { formatRelative } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
-import { answerForClipboard, citedSources, lastAsk, parseAnswer, previewKey, rememberAsk, withoutSource } from "./ask";
-import { describeAiError, type AiErrorView } from "./errors";
+import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, previewKey, rememberAsk, withoutSource } from "./ask";
+import type { AiErrorView } from "./errors";
 import { aiBus } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard, ContextSent, IconCopy, IconQuill, shortModel, usageLabel } from "./ui";
@@ -102,7 +102,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
           setPreview(null);
           setPreviewFor(null);
           setPreviewLoading(false);
-          setPreviewErr(describeAiError(String(e?.code ?? ""), String(e?.message ?? "")));
+          setPreviewErr(askError(String(e?.code ?? ""), String(e?.message ?? "")));
         },
       );
     };
@@ -125,7 +125,9 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
     setErr(null);
     setSent(preview);
     setPhase("streaming");
-    run.current = aiBus.run(() => api.aiAsk({ question: question.trim(), threadIds: ids }), {
+    // The previewed model too: what is sent is exactly what was shown (PRD §7.5).
+    const model = preview.model;
+    run.current = aiBus.run(() => api.aiAsk({ question: question.trim(), threadIds: ids, model }), {
       onPreview: setSent,
       onChunk: (text) => setAnswer(text),
       onDone: (text, u) => {
@@ -136,7 +138,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
       },
       onError: (e) => {
         run.current = null;
-        const v = describeAiError(e.code, e.message);
+        const v = askError(e.code, e.message);
         if (!v) return; // cancelled: stop() already settled the state
         setErr(v);
         setPhase("error");
@@ -231,6 +233,8 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
             placeholder="Ask your inbox — “when is the offsite?”, “what did legal say about the renewal?”"
             aria-label="Question"
             spellCheck={false}
+            // The question can't drift from the answer being written for it (Esc stops first).
+            readOnly={phase === "streaming"}
             onChange={(e) => edit(e.target.value)}
             onKeyDown={onKeyDown}
           />

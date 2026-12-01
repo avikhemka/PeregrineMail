@@ -657,6 +657,10 @@ fn ask_refusals() {
     assert_eq!(s.ai.prepare(&ask("what is this about?"), &m).unwrap_err().code, "no-results");
     assert_eq!(s.ai.prepare(&ask("zebracorn xylophonist?"), &m).unwrap_err().code, "no-results");
     assert_eq!(s.ai.prepare(&ask_pinned("q", &["t:gone".into()]), &m).unwrap_err().code, "no-results");
+    // No room for a single source: refused rather than sent with nothing to answer from.
+    let ids: Vec<String> = s.ai.prepare(&ask("lunch"), &m).unwrap().preview.sources.iter().map(|x| x.thread_id.clone()).collect();
+    let huge = format!("lunch {}", "word ".repeat(13_000));
+    assert_eq!(s.ai.prepare(&ask_pinned(&huge, &ids), &m).unwrap_err().code, "too-long");
 
     // AI off for one account: its threads are left out; off for both: refused.
     s.ai.settings_set(AiSettingsInput { default_model: None, account_enabled: Some([(MSFT.to_string(), false)].into()) }).unwrap();

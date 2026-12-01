@@ -825,8 +825,9 @@ Flow. ⇧A (`ai.ask`, palette "Ask your inbox…", remappable) opens a panel. As
 typed (280 ms debounce) the UI calls `ai_preview` with `action: "ask"`: the backend runs local
 searches and shows the numbered sources and the "Sends to OpenRouter" line (§7.5). ↵ sends
 only when that preview is current for the question (otherwise ↵ refreshes it); `ai_ask` gets
-the preview's `threadIds`, so the same threads, in the same order, are sent (tested: sent
-messages equal the preview's). × on a source drops it (the preview is rebuilt pinned to the
+the preview's `threadIds` and `model`, so the same threads, in the same order, go to the same
+model (tested: sent messages equal the preview's). The question is read-only while an answer
+streams. × on a source drops it (the preview is rebuilt pinned to the
 remaining ids). Answers stream; Esc stops (`ai_cancel`), then closes. `[n]` citations and the
 source rows open the thread in the app (⌘1–9 too); the panel closes and ⇧A brings back the last
 question and answer (session memory only). With no key, ⇧A shows a toast pointing to AI
@@ -844,9 +845,11 @@ its newest 200 hits. Score = 3 for the all-words query + `1/(1+ln(1+total/5))` p
 800 reply − fixed text − 256, capped 24k); at most `budget/120` sources, each given an equal
 share of what is left, newest messages first (`fit_thread`). Prompt: system asks for a brief
 plain-text answer from the sources only, citing `[n]`, saying so when they don't answer, with
-today's date; user = data note + `<source n="k">…</source>` blocks + `Question: …`; temperature
+today's date; user = data note + `<source n="k">…</source>` blocks + `Question: …` (a `<source`
+or `</source` inside mail text becomes `(source`, so a crafted message can't fake a source or
+close its block early); temperature
 0.2, max 800 tokens. Errors: `empty`, `no-model`, `no-results` (no search words, nothing
-matched, or pinned threads gone), `ai-disabled`, then the usual stream errors.
+matched, or pinned threads gone), `ai-disabled`, `too-long` (no room for one source), then the usual stream errors.
 
 Speed (100k fixture, release, `ai::tests::ask_timing_100k`, ignored; set
 `PEREGRINE_FIXTURE_DB`): retrieval + context for six questions 10–48 ms.

@@ -4,7 +4,7 @@ import { Keymap, M1_COMMANDS, M2_COMMANDS, M3_COMMANDS, M4_COMMANDS, M5_COMMANDS
 import { allConflicts } from "../settings/keymapEdit";
 import { READING_COMMANDS } from "../thread/readingCommands";
 import { commandItems } from "../palette/items";
-import { answerForClipboard, citedSources, lastAsk, parseAnswer, previewKey, rememberAsk, splitCitations, withoutSource } from "./ask";
+import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, previewKey, rememberAsk, splitCitations, withoutSource } from "./ask";
 import { describeAiError } from "./errors";
 import { contextParts } from "./ui";
 
@@ -89,6 +89,13 @@ describe("ask: sources and session", () => {
     const parts = contextParts({ preview: preview({ sourcesLeftOut: 4, truncated: true }) }).map((p) => p.text);
     expect(parts).toEqual(["3 conversations · 5 messages", "4 more matches not sent", "trimmed to fit"]);
     expect(contextParts({ preview: preview({ sources: [src(1)], threadMessages: 1 }) }).map((p) => p.text)).toEqual(["1 conversation · 1 message"]);
+  });
+
+  it("words too-long for a question, not a selection", () => {
+    expect(askError("too-long", "x")?.detail).toBe("Shorten the question, or pick a model with a larger context.");
+    expect(askError("too-long")?.next).toBe("model");
+    expect(askError("cancelled")).toBeNull();
+    expect(askError("no-results", "None.")?.detail).toBe("None.");
   });
 
   it("has a calm message for no results", () => {

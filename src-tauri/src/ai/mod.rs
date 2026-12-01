@@ -496,6 +496,11 @@ impl AiService {
         let system = prompts::ask_system(&today[..10]);
         let budget = Self::thread_budget(self.context_length(&model), ASK_MAX_TOKENS, &format!("{system}{question}"));
         let (sources_text, sources, _) = ask::fit_sources(&threads, budget);
+        if sources.is_empty() {
+            // No room for even one source (a very long question, or a tiny context): never
+            // send a request with nothing to answer from.
+            return Err(err("too-long", "The question is too long for this model. Shorten it, or pick a model with a larger context."));
+        }
         let user = prompts::ask_user(&sources_text, question);
         let messages = prompts::messages(system, user);
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();

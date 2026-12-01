@@ -3,6 +3,7 @@
 // question and answer are kept for the session so ⇧A brings them back at once.
 
 import type { AiPreview, AiSource, AiUsage } from "../../lib/api";
+import { describeAiError, type AiErrorView } from "./errors";
 
 export type AnswerPart = { t: "text"; s: string } | { t: "cite"; n: number };
 
@@ -58,6 +59,13 @@ export function answerForClipboard(text: string, sources: AiSource[]): string {
   const cited = citedSources(text, sources.length);
   const list = sources.filter((s) => cited.includes(s.n)).map((s) => `[${s.n}] ${s.subject} — ${s.from}`);
   return list.length ? `${text.trim()}\n\n${list.join("\n")}` : text.trim();
+}
+
+/** describeAiError, with ask's own wording where the shared text speaks of a selection. */
+export function askError(code: string, message = ""): AiErrorView | null {
+  const v = describeAiError(code, message);
+  if (v && code === "too-long") return { ...v, detail: "Shorten the question, or pick a model with a larger context." };
+  return v;
 }
 
 /** Identity of a preview request: same question and same pinned threads. */
