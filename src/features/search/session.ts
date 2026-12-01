@@ -12,17 +12,30 @@
 //   - while a new query is in flight, the list's old fetcher (refresh on mail:changed, paging)
 //     waits for it instead of sending the old text, which would make the backend supersede the
 //     new query; a `superseded` answer for the newest query is retried, never left loading.
+//
+// Server search (SRC-4) never blocks any of that; it only adds rows after the local ones:
+//   - it starts by itself when a query's local results are few (< SERVER_AUTO_BELOW) and the
+//     user has stopped typing for SERVER_AUTO_DELAY_MS, or at once on ⌘↵ / "Search the
+//     server" (`searchServer`), whatever the local count;
+//   - typing anything else cancels it (and the backend cancels the engine's search);
+//   - each `search:remote` event for the query on screen refreshes the list, whose fetcher
+//     then returns the server-only threads after the local hits (`server: true`).
 
-import type { ThreadPage, ThreadRow } from "../../lib/api";
+import type { RemoteStatus, ThreadPage, ThreadRow } from "../../lib/api";
 import type { PageFetcher, PageResult } from "../../lib/pageCache";
 
 export const SEARCH_DEBOUNCE_MS = 25;
 export const SEARCH_PAGE = 200;
+/** Ask the server by itself only when the local index found fewer threads than this. */
+export const SERVER_AUTO_BELOW = 20;
+/** ...and the user has paused typing this long (a server round trip per keystroke is waste). */
+export const SERVER_AUTO_DELAY_MS = 700;
 
 export interface SearchCache {
   replace(fetcher: PageFetcher<ThreadRow>, first: PageResult<ThreadRow>): void;
   reset(fetcher?: PageFetcher<ThreadRow>): void;
   ensure(start: number, end: number): Promise<void>;
+  refresh(): Promise<void>;
 }
 
 export interface SessionDeps {
@@ -37,6 +50,10 @@ export interface SessionDeps {
   onChange?: () => void;
   debounceMs?: number;
   now?: () => number;
+  /** SRC-4 server search; without these the session is local-only. */
+  remoteStart?: (query: string) => Promise<RemoteStatus | null>;
+  remoteCancel?: () => Promise<void>;
+  serverDelayMs?: number;
 }
 
 export type SearchStatus = "idle" | "loading" | "ready" | "error";
@@ -56,6 +73,10 @@ export class SearchSession {
   /** Keystroke → results installed, ms, for the last query (and a rolling history). */
   lastMs: number | null = null;
   readonly timings: number[] = [];
+  /** Server search for the query on screen (null: none asked). */
+  remote: RemoteStatus | null = null;
+  /** Of `total`, how many are server results (the last rows). */
+  serverTotal = 0;
 
   /** performance.now() of the last keystroke. */
   typedAt = 0;
@@ -64,6 +85,9 @@ export class SearchSession {
   private inflight: { q: string; done: Promise<void> } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  /** Query text (trimmed) the server was asked for. */
+  private remoteQuery: string | null = null;
+  private serverTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private deps: SessionDeps) {}
 
@@ -80,6 +104,8 @@ export class SearchSession {
     if (this.closed) return;
     this.text = text;
     this.typedAt = this.now();
+    this.clearServerTimer();
+    if (this.remoteQuery !== null && this.remoteQuery !== text.trim()) this.dropRemote();
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -110,6 +136,7 @@ export class SearchSession {
       // Replaced meanwhile: the cache drops this answer, so don't send the old text at all.
       if (this.applied !== q) return { total: 0, rows: [], asOf: v };
       const p = await this.deps.search(q, offset, limit);
+      if (this.applied === q) this.noteTotals(p);
       return { total: p.total, rows: p.rows, asOf: v };
     };
   }
@@ -164,12 +191,88 @@ export class SearchSession {
     this.applied = q;
     this.status = "ready";
     this.error = null;
-    this.total = page.total;
+    this.noteTotals(page);
     this.lastMs = this.now() - t0;
     this.timings.push(this.lastMs);
     if (this.timings.length > 200) this.timings.shift();
     this.deps.onResults?.(q);
     this.changed();
+    // Few local results: look on the server too, once the user stops typing.
+    if (this.deps.remoteStart && this.remoteQuery !== q.trim() && page.total - (page.serverTotal ?? 0) < SERVER_AUTO_BELOW) {
+      this.clearServerTimer();
+      this.serverTimer = setTimeout(() => {
+        this.serverTimer = null;
+        if (this.applied === q && this.text === q) void this.startRemote(q.trim());
+      }, this.deps.serverDelayMs ?? SERVER_AUTO_DELAY_MS);
+    }
+  }
+
+  private noteTotals(p: ThreadPage) {
+    this.serverTotal = p.serverTotal ?? 0;
+    this.total = p.total - this.serverTotal;
+  }
+
+  /** ⌘↵ / "Search the server": ask the server for what is typed now. */
+  async searchServer(): Promise<void> {
+    if (this.closed || !this.deps.remoteStart) return;
+    await this.flush();
+    const q = this.text.trim();
+    if (!q) return;
+    this.clearServerTimer();
+    await this.startRemote(q);
+  }
+
+  private async startRemote(q: string): Promise<void> {
+    if (this.closed || !this.deps.remoteStart || this.remoteQuery === q) return;
+    this.remoteQuery = q;
+    this.remote = null;
+    this.changed();
+    let st: RemoteStatus | null = null;
+    try {
+      st = await this.deps.remoteStart(q);
+    } catch {
+      st = null;
+    }
+    if (this.closed || this.remoteQuery !== q) return;
+    if (st) this.onRemote(st);
+    else {
+      this.remoteQuery = null;
+      this.changed();
+    }
+  }
+
+  /** A `search:remote` event (or the start answer). */
+  onRemote(st: RemoteStatus): void {
+    if (this.closed || st.query !== this.remoteQuery) return;
+    if (this.remote && this.remote.searchId === st.searchId && st.rev <= this.remote.rev) return;
+    const matched = (r: RemoteStatus | null) => r?.accounts.reduce((n, a) => n + a.matched, 0) ?? 0;
+    const rows = matched(st) > 0 || (this.remote?.searchId === st.searchId && matched(this.remote) > 0);
+    this.remote = st;
+    // The list's fetcher re-reads the query; the backend appends the server rows.
+    if (rows && this.applied !== null && this.applied.trim() === st.query) void this.deps.cache.refresh();
+    this.changed();
+  }
+
+  /** A server search was asked for the text on screen. */
+  get serverAsked(): boolean {
+    return this.remoteQuery !== null;
+  }
+
+  /** The server search is running (some account still searching or downloading). */
+  get serverBusy(): boolean {
+    return this.remoteQuery !== null && (this.remote === null || !this.remote.done);
+  }
+
+  private clearServerTimer() {
+    if (this.serverTimer) clearTimeout(this.serverTimer);
+    this.serverTimer = null;
+  }
+
+  private dropRemote() {
+    this.remoteQuery = null;
+    this.remote = null;
+    this.serverTotal = 0;
+    void this.deps.remoteCancel?.().catch(() => {});
   }
 
   private showBase() {
@@ -181,12 +284,15 @@ export class SearchSession {
     this.status = "idle";
     this.error = null;
     this.total = null;
+    this.serverTotal = 0;
   }
 
   /** Leave search: drop in-flight work and put the base view back. */
   close(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.clearServerTimer();
+    if (this.remoteQuery !== null) this.dropRemote();
     this.seq++;
     this.showBase();
     this.closed = true;

@@ -15,7 +15,9 @@ const ACCT: &str = "acct-fake";
 /// `--mode migrate`: fails while `$CONFIG_DIR_PATH/migrate-fail` exists, sleeps while
 /// `migrate-hang` exists (exec, so the pid is the sleeper); counts runs in `migrate-count`.
 /// `--mode sync`: reads stdin; prints `$SECRETS_LINE` for each wake-workers packet. With
-/// `CLOSE_STDIN=1` it closes stdin at once (the handshake write fails).
+/// `CLOSE_STDIN=1` it closes stdin at once (the handshake write fails). `search-remote` and
+/// `search-remote-cancel` lines are appended to `search-packets`; a search is answered with
+/// one finished `ProcessSearchResult` (thread `t:1`) unless its line contains `noanswer`.
 const SCRIPT: &str = r#"#!/bin/sh
 d="$CONFIG_DIR_PATH"
 case "$2" in
@@ -29,7 +31,15 @@ reset)
 sync)
   if [ "$CLOSE_STDIN" = "1" ]; then exec 0<&-; exec sleep 30; fi
   while IFS= read -r line; do
-    case "$line" in *wake-workers*) echo "$SECRETS_LINE";; esac
+    case "$line" in
+    *wake-workers*) echo "$SECRETS_LINE";;
+    *search-remote-cancel*) echo "$line" >> "$d/search-packets";;
+    *noanswer*) echo "$line" >> "$d/search-packets";;
+    *search-remote*)
+      echo "$line" >> "$d/search-packets"
+      sid=$(echo "$line" | sed 's/.*"searchId":"\([^"]*\)".*/\1/')
+      echo '{"type":"persist","modelClass":"ProcessSearchResult","modelJSONs":[{"id":"'"$sid"'","accountId":"acct-fake","done":true,"phase":"done","threadIds":["t:1"],"errors":[],"candidates":1,"fetched":1,"skipped":0}]}';;
+    esac
   done
   exit 0;;
 esac
@@ -249,4 +259,82 @@ fn announce_removed_emits_changed_and_stopped() {
     assert_eq!((last.account_id.as_str(), last.state), (ACCT, SyncState::Stopped));
     assert!(!h.sup.states.map.lock().contains_key(ACCT));
     assert_eq!(h.sup.cred_generation(ACCT), 0);
+}
+
+/// SRC-4 end to end against the fake engine: the request each provider gets on stdin, the
+/// result coming back through the listener, and an engine exit ending a search in flight.
+#[tokio::test(flavor = "multi_thread")]
+async fn server_search_round_trip_for_both_providers() {
+    use crate::search::compile::Ctx;
+    use crate::search::remote::{FolderInfo, RemoteSearches, RemoteState};
+    use crate::types::Provider;
+
+    let h = harness(vec![], 0);
+    let reg = Arc::new(RemoteSearches::default());
+    let statuses = Arc::new(Mutex::new(Vec::new()));
+    {
+        let reg = reg.clone();
+        let statuses = statuses.clone();
+        h.sup.set_search_listener(Arc::new(move |r| {
+            if let Some(s) = reg.on_result(r) {
+                statuses.lock().push(s);
+            }
+        }));
+    }
+    h.sup.start_account(ACCT);
+    until("engine running", 10, || pid_of(&h.sup) != 0).await;
+    until("stdin open", 5, || h.sup.runs.lock().get(ACCT).is_some_and(|r| r.stdin.lock().is_some())).await;
+    let packets = || -> Vec<serde_json::Value> {
+        std::fs::read_to_string(h.config_dir.join("search-packets"))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let folders = |_: &str| vec![FolderInfo { id: "F_inbox".into(), path: "Inbox".into(), role: "inbox".into() }];
+    let ctx = Ctx::local_now();
+
+    for (provider, query) in [(Provider::Microsoft, "invoice in:inbox"), (Provider::Google, "invoice in:inbox")] {
+        let n = statuses.lock().len();
+        let st = reg.start(query, &[(ACCT.to_string(), provider)], &folders, h.sup.as_ref(), &ctx).unwrap();
+        until("search result", 5, || statuses.lock().len() > n).await;
+        let last = statuses.lock().last().cloned().unwrap();
+        assert_eq!(last.search_id, st.search_id);
+        assert!(last.done);
+        assert_eq!((last.accounts[0].state, last.accounts[0].matched), (RemoteState::Done, 1));
+        assert_eq!(reg.ids_for(query).unwrap().1, vec!["t:1"]);
+        let p = packets().last().cloned().unwrap();
+        assert_eq!(p["type"], "search-remote");
+        assert_eq!(p["searchId"], json!(st.search_id));
+        match provider {
+            Provider::Microsoft => {
+                assert_eq!(p["criteria"], json!(["text", "invoice"]));
+                assert_eq!(p["folderIds"], json!(["F_inbox"]));
+                assert!(p.get("gmailRaw").is_none());
+            }
+            Provider::Google => {
+                assert_eq!(p["gmailRaw"], "invoice in:inbox");
+                assert!(p.get("criteria").is_none() && p.get("folderIds").is_none());
+            }
+        }
+        // A new query each round: the finished search needs no cancel.
+        reg.cancel(h.sup.as_ref());
+    }
+    assert!(packets().iter().all(|p| p["type"] == "search-remote"));
+
+    // A search the engine never answers, then a newer query: the old one is cancelled.
+    let first = reg.start("noanswer one", &[(ACCT.to_string(), Provider::Google)], &folders, h.sup.as_ref(), &ctx).unwrap();
+    reg.start("noanswer two", &[(ACCT.to_string(), Provider::Google)], &folders, h.sup.as_ref(), &ctx).unwrap();
+    until("cancel written", 5, || packets().iter().any(|p| p["type"] == "search-remote-cancel")).await;
+    let cancel = packets().into_iter().find(|p| p["type"] == "search-remote-cancel").unwrap();
+    assert_eq!(cancel["searchId"], json!(first.search_id));
+
+    // The engine exits with "noanswer two" in flight: that account's search ends.
+    let n = statuses.lock().len();
+    h.sup.stop_account_wait(ACCT).await;
+    until("exit reported", 5, || statuses.lock().len() > n).await;
+    let last = statuses.lock().last().cloned().unwrap();
+    assert!(last.done);
+    assert_eq!(last.accounts[0].state, RemoteState::Failed);
+    assert_eq!(last.query, "noanswer two");
 }

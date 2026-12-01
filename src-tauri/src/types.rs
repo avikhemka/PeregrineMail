@@ -194,6 +194,9 @@ pub struct ThreadRow {
     /// undo restores exactly the labels the thread had (ACT-3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub category_ids: Vec<String>,
+    /// Search only (SRC-4): found by the server search, not (yet) by the local index.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +205,13 @@ pub struct ThreadPage {
     pub total: u32,
     pub offset: u32,
     pub rows: Vec<ThreadRow>,
+    /// Search only (SRC-4): how many of `total` are server results (they come last).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub server_total: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

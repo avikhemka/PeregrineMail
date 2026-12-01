@@ -5,9 +5,10 @@ use std::sync::Arc;
 use tauri::State;
 
 use super::compile::Ctx;
+use super::remote::{FolderInfo, RemoteStatus, load_folders};
 use super::service::{SearchError, SearchService};
 use crate::state::AppState;
-use crate::types::{CmdError, CmdResult, ThreadPage};
+use crate::types::{CmdError, CmdResult, Provider, ThreadPage};
 
 async fn blocking<R: Send + 'static>(f: impl FnOnce() -> Result<R, CmdError> + Send + 'static) -> CmdResult<R> {
     tauri::async_runtime::spawn_blocking(f)
@@ -49,6 +50,44 @@ pub async fn search_recent(search: State<'_, Arc<SearchService>>) -> CmdResult<V
 pub async fn search_recent_add(search: State<'_, Arc<SearchService>>, query: String) -> CmdResult<Vec<String>> {
     let svc = search.inner().clone();
     blocking(move || svc.recent_add(&query).map_err(CmdError::from)).await
+}
+
+/// Event carrying a [`RemoteStatus`] whenever the current server search changes.
+pub const EVENT_SEARCH_REMOTE: &str = "search:remote";
+
+/// Starts a server search for `query` on every account (SRC-4), replacing any other; the same
+/// text again returns the one already running. Returns at once: results arrive as
+/// `search:remote` events and are read through `search_threads` (rows with `server: true`).
+/// `null` for an empty query.
+#[tauri::command]
+pub async fn search_remote_start(
+    state: State<'_, AppState>,
+    search: State<'_, Arc<SearchService>>,
+    query: String,
+) -> CmdResult<Option<RemoteStatus>> {
+    let accounts: Vec<(String, Provider)> = state.accounts.list().into_iter().map(|a| (a.id, a.provider)).collect();
+    let db = state.db.clone();
+    let engine = state.engine.clone();
+    let svc = search.inner().clone();
+    blocking(move || {
+        let folders = |id: &str| -> Vec<FolderInfo> {
+            db.with_conn(|c| Ok(load_folders(c, id)?)).ok().flatten().unwrap_or_default()
+        };
+        Ok(svc.remote.start(&query, &accounts, &folders, engine.as_ref(), &Ctx::local_now()))
+    })
+    .await
+}
+
+/// Cancels the current server search (new local query, or search closed).
+#[tauri::command]
+pub async fn search_remote_cancel(state: State<'_, AppState>, search: State<'_, Arc<SearchService>>) -> CmdResult<()> {
+    search.remote.cancel(state.engine.as_ref());
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn search_remote_status(search: State<'_, Arc<SearchService>>) -> CmdResult<Option<RemoteStatus>> {
+    Ok(search.remote.status())
 }
 
 #[tauri::command]

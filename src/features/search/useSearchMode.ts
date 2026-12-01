@@ -41,6 +41,8 @@ export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf
       if (!s) {
         s = new SearchSession({
           search: (q, off, lim) => api.searchThreads(q, off, lim),
+          remoteStart: (q) => api.searchRemoteStart(q),
+          remoteCancel: () => api.searchRemoteCancel(),
           cache: live.current.cache,
           baseFetcher: () => fetcherFor(live.current.view, live.current.asOf),
           asOf: () => live.current.asOf(),
@@ -76,6 +78,24 @@ export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf
   const close = useCallback(() => {
     session?.close();
     setSession(null);
+  }, [session]);
+
+  // SRC-4: server search progress for the open session.
+  useEffect(() => {
+    if (!session) return;
+    let un: (() => void) | null = null;
+    let dead = false;
+    void api
+      .onSearchRemote((st) => session.onRemote(st))
+      .then((u) => {
+        if (dead) u();
+        else un = u;
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+      un?.();
+    };
   }, [session]);
 
   // Unmount: leave nothing running.

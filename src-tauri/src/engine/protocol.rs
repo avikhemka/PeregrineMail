@@ -25,6 +25,109 @@ pub enum OutPacket {
     NeedBodies {
         ids: Vec<String>,
     },
+    /// Server-side search (SRC-4, §3.2). Built only by `search::remote`, never from UI JSON.
+    SearchRemote(SearchRemote),
+    SearchRemoteCancel {
+        #[serde(rename = "searchId")]
+        search_id: String,
+    },
+}
+
+/// `search-remote` (engine `SearchWorker`). On Gmail (IMAP capability X-GM-EXT-1) the engine
+/// uses `gmailRaw` when present and ignores `criteria`; elsewhere it needs `criteria`, so both
+/// may be sent. The engine answers with `ProcessSearchResult` lines carrying local thread ids.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SearchRemote {
+    #[serde(rename = "searchId")]
+    pub search_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<Value>,
+    #[serde(rename = "gmailRaw", skip_serializing_if = "Option::is_none")]
+    pub gmail_raw: Option<String>,
+    /// Folder ids to search; `None` = every folder but Spam and Trash (Gmail: All Mail).
+    #[serde(rename = "folderIds", skip_serializing_if = "Option::is_none")]
+    pub folder_ids: Option<Vec<String>>,
+    /// Most threads to report (newest first).
+    pub limit: u32,
+    /// Bodies of the newest N matched messages are downloaded (and indexed) by the engine.
+    #[serde(rename = "fetchLimit")]
+    pub fetch_limit: u32,
+    /// Patch 0006: matches the engine has no local row for yet (first sync) get their headers
+    /// fetched and stored, newest N first. An unpatched engine ignores the key.
+    #[serde(rename = "ingestLimit")]
+    pub ingest_limit: u32,
+}
+
+/// The engine's limit on one search term (`SearchWorker.cpp` criteriaString).
+pub const SEARCH_TERM_MAX_BYTES: usize = 1024;
+
+fn search_term_ok(t: &str) -> bool {
+    !t.is_empty() && t.len() <= SEARCH_TERM_MAX_BYTES && !t.chars().any(|c| c.is_control())
+}
+
+/// Validates a criteria tree against the subset of `SearchWorker::expressionForCriteria`'s
+/// grammar Peregrine sends, so a malformed request is refused here, not in the engine.
+pub fn validate_criteria(c: &Value) -> Result<()> {
+    let Some(arr) = c.as_array() else { bail!("criteria must be an array") };
+    let Some(op) = arr.first().and_then(Value::as_str) else { bail!("criteria needs an op") };
+    let string_at = |i: usize| -> Result<&str> {
+        match arr.get(i).and_then(Value::as_str) {
+            Some(s) if search_term_ok(s) => Ok(s),
+            _ => bail!("criteria {op} needs a non-empty term without control characters"),
+        }
+    };
+    match op {
+        "and" | "or" => {
+            if arr.len() < 2 {
+                bail!("{op} needs operands");
+            }
+            arr[1..].iter().try_for_each(validate_criteria)
+        }
+        "not" => {
+            if arr.len() != 2 {
+                bail!("not takes one operand");
+            }
+            validate_criteria(&arr[1])
+        }
+        "all" | "unread" | "read" | "flagged" | "unflagged" if arr.len() == 1 => Ok(()),
+        "from" | "to" | "cc" | "bcc" | "subject" | "text" | "body" if arr.len() == 2 => string_at(1).map(|_| ()),
+        "since" | "before" if arr.len() == 2 => {
+            let d = string_at(1)?;
+            let ok = d.len() == 10
+                && d.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+            if !ok {
+                bail!("{op} needs YYYY-MM-DD");
+            }
+            Ok(())
+        }
+        _ => bail!("criteria op {op} is not allowed"),
+    }
+}
+
+impl SearchRemote {
+    fn validate(&self) -> Result<()> {
+        if self.search_id.is_empty() {
+            bail!("search-remote searchId is empty");
+        }
+        if self.criteria.is_none() && self.gmail_raw.is_none() {
+            bail!("search-remote needs criteria or gmailRaw");
+        }
+        if let Some(c) = &self.criteria {
+            validate_criteria(c)?;
+        }
+        if let Some(raw) = &self.gmail_raw
+            && !search_term_ok(raw)
+        {
+            bail!("gmailRaw must be 1-1024 bytes without control characters");
+        }
+        if self.folder_ids.as_ref().is_some_and(|f| f.is_empty() || f.iter().any(String::is_empty)) {
+            bail!("folderIds must be a non-empty list of non-empty ids");
+        }
+        if self.limit == 0 {
+            bail!("search-remote limit must be positive");
+        }
+        Ok(())
+    }
 }
 
 /// Exactly one of `threadIds` / `messageIds` is serialised: the engine takes the thread path
@@ -392,6 +495,10 @@ impl OutPacket {
             OutPacket::NeedBodies { ids } if ids.is_empty() || ids.iter().any(|s| s.is_empty()) => {
                 bail!("need-bodies ids must be non-empty")
             }
+            OutPacket::SearchRemote(s) => s.validate()?,
+            OutPacket::SearchRemoteCancel { search_id } if search_id.is_empty() => {
+                bail!("search-remote-cancel searchId is empty")
+            }
             _ => {}
         }
         Ok(serde_json::to_string(self)?)
@@ -403,6 +510,8 @@ impl OutPacket {
             OutPacket::CancelTask { .. } => "cancel-task",
             OutPacket::WakeWorkers => "wake-workers",
             OutPacket::NeedBodies { .. } => "need-bodies",
+            OutPacket::SearchRemote(_) => "search-remote",
+            OutPacket::SearchRemoteCancel { .. } => "search-remote-cancel",
         }
     }
 }
@@ -444,6 +553,54 @@ mod tests {
                 .to_line("acct")
                 .is_err()
         );
+    }
+
+    fn search(criteria: Option<Value>, raw: Option<&str>) -> OutPacket {
+        OutPacket::SearchRemote(SearchRemote {
+            search_id: "s1".into(),
+            criteria,
+            gmail_raw: raw.map(str::to_string),
+            folder_ids: None,
+            limit: 200,
+            fetch_limit: 25,
+            ingest_limit: 100,
+        })
+    }
+
+    #[test]
+    fn search_remote_packets() {
+        let v = parse(&search(Some(json!(["and", ["text", "invoice"], ["unread"]])), Some("invoice is:unread")));
+        assert_eq!(
+            v,
+            json!({"type": "search-remote", "searchId": "s1", "criteria": ["and", ["text", "invoice"], ["unread"]],
+                   "gmailRaw": "invoice is:unread", "limit": 200, "fetchLimit": 25, "ingestLimit": 100})
+        );
+        let v = parse(&search(None, Some("x")));
+        assert!(v.get("criteria").is_none() && v.get("folderIds").is_none());
+        assert_eq!(
+            parse(&OutPacket::SearchRemoteCancel { search_id: "s1".into() }),
+            json!({"type": "search-remote-cancel", "searchId": "s1"})
+        );
+        // Refused before they reach the engine.
+        assert!(search(None, None).to_line("a").is_err());
+        assert!(search(None, Some("")).to_line("a").is_err());
+        assert!(search(None, Some("a\r\nb")).to_line("a").is_err());
+        assert!(search(None, Some(&"x".repeat(1025))).to_line("a").is_err());
+        for bad in [
+            json!([]),
+            json!(["text"]),
+            json!(["text", ""]),
+            json!(["text", "a\nb"]),
+            json!(["header", "X", "y"]),
+            json!(["since", "2026-1-1"]),
+            json!(["and"]),
+            json!(["not", ["unread"], ["read"]]),
+            json!(["unread", "x"]),
+        ] {
+            assert!(search(Some(bad.clone()), None).to_line("a").is_err(), "{bad}");
+        }
+        assert!(search(Some(json!(["or", ["since", "2026-01-31"], ["not", ["flagged"]]])), None).to_line("a").is_ok());
+        assert!(OutPacket::SearchRemoteCancel { search_id: "".into() }.to_line("a").is_err());
     }
 
     #[test]

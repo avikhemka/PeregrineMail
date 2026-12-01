@@ -22,6 +22,8 @@ interface Props {
   checked?: boolean;
   onToggleCheck?: (index: number) => void;
   onAction?: (index: number, action: RowAction) => void;
+  /** SRC-4: the first server-search row (draws the section rule above it). */
+  serverFirst?: boolean;
 }
 
 /** One fixed-height row. Positioned absolutely by the list (transform only). */
@@ -38,6 +40,7 @@ export const ThreadRowView = memo(function ThreadRowView({
   checked = false,
   onToggleCheck,
   onAction,
+  serverFirst = false,
 }: Props) {
   const style = { transform: `translateY(${top}px)` };
   if (!row) {
@@ -60,7 +63,7 @@ export const ThreadRowView = memo(function ThreadRowView({
   const from = participantsLabel(row.participants, mine);
   return (
     <div
-      className={`row${row.unread ? " row--unread" : ""}${selected ? " row--selected" : ""}${checked ? " row--checked" : ""}`}
+      className={`row${row.unread ? " row--unread" : ""}${selected ? " row--selected" : ""}${checked ? " row--checked" : ""}${row.server ? " row--server" : ""}${serverFirst ? " row--server-first" : ""}`}
       style={style}
       role="option"
       aria-selected={selected}
@@ -101,6 +104,11 @@ export const ThreadRowView = memo(function ThreadRowView({
           {snoozeStore.isReturned(row.id) && (
             <span className="row-returned" title="Back from snooze — it was due, someone replied, or nobody answered your follow-up">
               Returned
+            </span>
+          )}
+          {row.server && (
+            <span className="row-server" title="Found by the server search; the local index doesn’t have this text yet. It downloads when you open it.">
+              On the server
             </span>
           )}
           <time className="row-time" title={formatFull(row.lastMessageAt)}>

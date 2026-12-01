@@ -1,0 +1,229 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] search-remote: store the headers of matches the sync has not reached (ingestLimit)
+
+SearchWorker maps the UIDs an IMAP SEARCH (or X-GM-RAW) returns to local
+messages and drops any UID without a local placement. During a first sync,
+or for mail that reached a folder the background worker has not scanned yet,
+those are exactly the messages a server search exists to find.
+
+A request may now carry "ingestLimit": N (non-negative integer; absent or 0
+keeps the old behaviour). For each searched folder, up to N matched UIDs
+with no local placement, highest UIDs (newest) first and N counted across
+the whole search, have their headers fetched with the request kind and
+extra headers the sync's header scan uses and are stored through
+MailProcessor::insertFallbackToUpdateMessage, so the sync later finds them
+unchanged. Their threads are then in the result like any match, and a
+fetchLimit downloads their bodies as for any candidate. A failed header
+fetch is a folder error in "errors"; a dropped connection fails the search.
+Log: "Search <id>: stored headers of S of M unsynced match(es) in <folder>".
+
+Harness: client.search passes ingestLimit through; new scenario
+search-remote-ingest-unsynced.
+---
+diff --git a/MailSync/SearchWorker.cpp b/MailSync/SearchWorker.cpp
+--- a/MailSync/SearchWorker.cpp
++++ b/MailSync/SearchWorker.cpp
+@@ -290,6 +290,18 @@
+         }
+         fetchLimit = request["fetchLimit"].get<size_t>();
+     }
++    // Peregrine (patches/engine/0006): matches the sync has not stored yet (a first sync still
++    // scanning, a folder not reached this pass) are dropped unless the client asks for their
++    // headers: up to `ingestLimit` of them, newest first, are fetched and stored like a sync
++    // would store them, so they come back as ordinary local threads.
++    size_t ingestLimit = 0;
++    if (request.count("ingestLimit")) {
++        if (!request["ingestLimit"].is_number_unsigned()) {
++            throw std::invalid_argument("search ingestLimit must be a non-negative integer");
++        }
++        ingestLimit = request["ingestLimit"].get<size_t>();
++    }
++    size_t ingested = 0;
+ 
+     auto connectStarted = chrono::steady_clock::now();
+     connect();
+@@ -371,7 +383,10 @@
+         }
+ 
+         auto searched = chrono::steady_clock::now();
+-        collectLocalMessages(folder->id(), uids, results);
++        vector<uint32_t> missing = collectLocalMessages(folder->id(), uids, results);
++        if (!missing.empty() && ingested < ingestLimit && !superseded(gen)) {
++            ingested += ingestUnsynced(searchId, *folder, missing, ingestLimit - ingested, results, errors);
++        }
+         logger->info("Search {} in {}: {} match(es), server {}ms, local {}ms", searchId, folder->path(), uids->count(),
+             chrono::duration_cast<chrono::milliseconds>(searched - started).count(),
+             chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - searched).count());
+@@ -763,7 +778,62 @@
+     return result;
+ }
+ 
+-void SearchWorker::collectLocalMessages(string folderId, IndexSet * uids, SearchResults & results) {
++/*
++ Peregrine (patches/engine/0006): stores the headers of matched UIDs that have no local
++ placement yet, the newest `max` (highest UIDs) first, through the path the sync's header scan
++ uses (MailProcessor::insertFallbackToUpdateMessage with the same request kind and extra
++ headers), so the sync later finds them unchanged. Returns how many were stored. A failed
++ fetch is a folder error, not a failed search; a dropped connection fails the search.
++ */
++size_t SearchWorker::ingestUnsynced(string searchId, Folder & folder, vector<uint32_t> missing, size_t max,
++                                    SearchResults & results, json & errors) {
++    size_t unsynced = missing.size();
++    sort(missing.begin(), missing.end(), greater<uint32_t>());
++    if (missing.size() > max) {
++        missing.resize(max);
++    }
++    AutoreleasePool pool;
++    IndexSet * set = IndexSet::indexSet();
++    for (uint32_t uid : missing) {
++        set->addIndex(uid);
++    }
++    if (!connected) {
++        connect();
++    }
++    String path(AS_MCSTR(folder.path()));
++    auto kind = MailUtils::messagesRequestKindFor(session.storedCapabilities(), true);
++    ErrorCode err = ErrorCode::ErrorNone;
++    Array * remote = session.fetchMessagesByUIDWithExtraHeaders(&path, kind, set, nullptr, MailUtils::syncExtraHeadersFor(kind), &err);
++    if (err == ErrorCode::ErrorConnection) {
++        disconnect();
++        throw SyncException(err, "search ingest " + folder.path());
++    }
++    if (err != ErrorCode::ErrorNone || remote == nullptr) {
++        logger->warn("Search {}: fetching headers of {} unsynced message(s) in {} failed: {}", searchId, missing.size(), folder.path(), ErrorCodeToTypeMap[err]);
++        disconnectAfterParseError(err);
++        errors.push_back({{"folderId", folder.id()}, {"error", ErrorCodeToTypeMap[err]}});
++        return 0;
++    }
++    time_t syncDataTimestamp = time(0);
++    size_t stored = 0;
++    for (unsigned int i = 0; i < remote->count(); i++) {
++        IMAPMessage * msg = (IMAPMessage *)remote->objectAtIndex(i);
++        auto local = processor->insertFallbackToUpdateMessage(msg, folder, syncDataTimestamp);
++        if (local == nullptr) {
++            continue;
++        }
++        results.matches.push_back({local->threadId(), (double)local->date(), local->id(), folder.id(), msg->uid()});
++        stored++;
++    }
++    logger->info("Search {}: stored headers of {} of {} unsynced match(es) in {}", searchId, stored, unsynced, folder.path());
++    return stored;
++}
++
++/*
++ Collects the matched UIDs' local messages into `results` and returns the UIDs that have
++ no local placement (Peregrine, patches/engine/0006).
++ */
++vector<uint32_t> SearchWorker::collectLocalMessages(string folderId, IndexSet * uids, SearchResults & results) {
+     vector<uint32_t> all;
+     for (int ii = 0; ii < uids->rangesCount(); ii++) {
+         uint64_t left = RangeLeftBound(uids->allRanges()[ii]);
+@@ -773,6 +843,7 @@
+         }
+     }
+ 
++    set<uint32_t> found;
+     for (size_t start = 0; start < all.size(); start += SEARCH_UID_BATCH) {
+         size_t end = min(start + SEARCH_UID_BATCH, all.size());
+         string placeholders = "";
+@@ -789,9 +860,18 @@
+             query.bind((int)(3 + i - start), (long long)all[i]);
+         }
+         while (query.executeStep()) {
+-            results.matches.push_back({query.getColumn(0).getString(), query.getColumn(1).getDouble(), query.getColumn(2).getString(), folderId, (uint32_t)query.getColumn(3).getInt64()});
++            uint32_t uid = (uint32_t)query.getColumn(3).getInt64();
++            results.matches.push_back({query.getColumn(0).getString(), query.getColumn(1).getDouble(), query.getColumn(2).getString(), folderId, uid});
++            found.insert(uid);
+         }
+     }
++    vector<uint32_t> missing;
++    for (uint32_t uid : all) {
++        if (!found.count(uid)) {
++            missing.push_back(uid);
++        }
++    }
++    return missing;
+ }
+ 
+ void SearchWorker::emitFailure(string searchId, uint64_t gen, string error) {
+diff --git a/MailSync/SearchWorker.hpp b/MailSync/SearchWorker.hpp
+--- a/MailSync/SearchWorker.hpp
++++ b/MailSync/SearchWorker.hpp
+@@ -96,7 +96,8 @@
+     void disconnectAfterParseError(ErrorCode err);
+     IndexSet * searchFolder(shared_ptr<Folder> folder, IMAPSearchExpression * expression, ErrorCode * err);
+     vector<shared_ptr<Folder>> foldersToSearch(const json & request, bool gmail);
+-    void collectLocalMessages(string folderId, IndexSet * uids, SearchResults & results);
++    vector<uint32_t> collectLocalMessages(string folderId, IndexSet * uids, SearchResults & results);
++    size_t ingestUnsynced(string searchId, Folder & folder, vector<uint32_t> missing, size_t max, SearchResults & results, json & errors);
+     vector<SearchMatch> candidatesToFetch(SearchResults & results, size_t fetchLimit, FetchProgress & progress);
+     void fetchCandidates(string searchId, uint64_t gen, vector<SearchMatch> candidates, SearchResults & results,
+                          size_t limit, json & errors, FetchProgress & progress, const set<string> & searchedFolderIds);
+diff --git a/test/harness/scenario.py b/test/harness/scenario.py
+--- a/test/harness/scenario.py
++++ b/test/harness/scenario.py
+@@ -727,7 +727,7 @@
+         the final ProcessSearchResult unless `wait: false`; returns the search id for `expect: search`."""
+         search_id = f"search-{int(time.time() * 1000)}-{len(self.labels)}"
+         packet = {"type": "search-remote", "searchId": search_id}
+-        for key in ("criteria", "gmailRaw", "limit", "fetchLimit"):
++        for key in ("criteria", "gmailRaw", "limit", "fetchLimit", "ingestLimit"):
+             if key in arg:
+                 packet[key] = arg[key]
+         for key in ("criteria", "gmailRaw"):
+diff --git a/test/scenarios/search-remote-ingest-unsynced.yaml b/test/scenarios/search-remote-ingest-unsynced.yaml
+new file mode 100644
+--- /dev/null
++++ b/test/scenarios/search-remote-ingest-unsynced.yaml
+@@ -0,0 +1,46 @@
++name: search-remote-ingest-unsynced
++description: >
++  A match the sync has not stored yet (here: mail that reached Archive after the last pass, while
++  the background worker sleeps; in real life a first sync still scanning) is dropped from the
++  result as upstream does, unless the request carries `ingestLimit`: then the headers of up to
++  that many such matches, newest first, are fetched and stored the way a header scan stores
++  them, and their threads are in the result. The next sync pass finds them unchanged (no
++  duplicates), and a body fetch for them works as for any message. A bad ingestLimit is refused.
++source: "Peregrine patches/engine/0006-search-remote-ingest-unsynced.patch (SRC-4)"
++servers:
++  - {fake: dovecot}
++  - {fake: plain}
++  - {dovecot: qresync}
++  - {dovecot: plain}
++mailboxes:
++  INBOX: {messages: 1}
++  Archive: {messages: 1}
++steps:
++  - wait: quiescent
++  # Archive is not the IDLE folder: these stay unsynced until the next background pass.
++  - server.append: {mailbox: Archive, messages: {subject: Kiwi plan one, body: "kiwi orchard", message_id: "<kiwi-1@search.test>", age_days: 200}}
++  - server.append: {mailbox: Archive, messages: {subject: Kiwi plan two, body: "kiwi harvest", message_id: "<kiwi-2@search.test>", age_days: 150}}
++  - server.append: {mailbox: Archive, messages: {subject: Kiwi plan three, body: "kiwi export", message_id: "<kiwi-3@search.test>", age_days: 100}}
++  - client.search: {criteria: [text, kiwi], folders: [Archive]}
++    as: upstream
++  - client.search: {criteria: [text, kiwi], folders: [Archive], ingestLimit: ten}
++    as: bad_limit
++  # Two of three, the highest UIDs (newest) first.
++  - client.search: {criteria: [text, kiwi], folders: [Archive], ingestLimit: 2}
++    as: ingest
++  - client.search: {criteria: [text, kiwi], folders: [Archive], ingestLimit: 5, fetchLimit: 5}
++    as: rest
++  - sync: pass
++  - wait: quiescent
++expect:
++  search:
++    upstream: {message_ids: []}
++    bad_limit: {error: "search ingestLimit must be a non-negative integer"}
++    ingest: {message_ids: ["<kiwi-2@search.test>", "<kiwi-3@search.test>"]}
++    rest: {message_ids: ["<kiwi-1@search.test>", "<kiwi-2@search.test>", "<kiwi-3@search.test>"], candidates: 3, fetched: 3, skipped: 0, phase: done}
++  log_present:
++    - 'Search search-\S+: stored headers of 2 of 3 unsynced match\(es\) in Archive'
++    - 'Search search-\S+: stored headers of 1 of 1 unsynced match\(es\) in Archive'
++  local_search:
++    kiwi: [Kiwi plan one, Kiwi plan two, Kiwi plan three]
++  running: true
+-- 
+2.0
+

@@ -545,7 +545,7 @@ After each handled command except `queue-task`, the engine emits a `worker-state
 | `wake-workers` | `{"type":"wake-workers"}` | Marks every folder `busy`, wakes the 120 s sleepers and interrupts IDLE. Mailspring sends it on "Sync now", on resume from sleep and on coming online. | `main.cpp:1033-1047`; `A:src/flux/mailsync-bridge.ts:265-270` |
 | `need-bodies` | `{"type":"need-bodies","ids":["<messageId>",...]}` | **Fire-and-forget.** If the foreground worker exists, queues the ids in its memory and interrupts IDLE. Each fetched body arrives as a `Message` persist delta with `body` included, plus a `MessageBody` row. Works for messages of any age. **Before the foreground worker exists** (after every launch, until the first folder pass ends, §1.6) the ids are **discarded**: `if (fgWorker) ...` (`main.cpp:1055`), nothing is stored or retried, and the debug `worker-state` reports `handled:"need-bodies", interrupted:false`. The in-memory queue is also lost if the process dies. See §7 item 8 for the required pending set. | `main.cpp:1049-1057`; `SyncWorker.cpp:115-175`; `A:.../mailsync-bridge.ts:581-590` |
 | `sync-calendar` | `{"type":"sync-calendar"}` | Runs one calendar pass now (no contacts). | `main.cpp:1059-1086` |
-| `search-remote` | `{"type":"search-remote","searchId":"s1","criteria":[...],"folderIds"?:[...],"limit"?:N,"fetchLimit"?:N,"gmailRaw"?:"..."}` | Server-side IMAP SEARCH on a separate connection. A newer request supersedes the one in flight. Results come back as `ProcessSearchResult` (§4.3). | `main.cpp:1088-1097`; `SearchWorker.cpp:274-401` |
+| `search-remote` | `{"type":"search-remote","searchId":"s1","criteria":[...],"folderIds"?:[...],"limit"?:N,"fetchLimit"?:N,"gmailRaw"?:"...","ingestLimit"?:N}` | Server-side IMAP SEARCH on a separate connection. A newer request supersedes the one in flight. Results come back as `ProcessSearchResult` (§4.3). Matches with no local row are dropped unless `ingestLimit` > 0 (patch 0006): then up to N of them (newest first) get their headers stored like a header scan and are returned too. | `main.cpp:1088-1097`; `SearchWorker.cpp:274-401`; patch 0006 |
 | `search-remote-cancel` | `{"type":"search-remote-cancel","searchId":"s1"}` | | `main.cpp:1099-1101` |
 | `test-crash`, `test-segfault` | | Deliberate abort or SIGSEGV. For supervisor tests only. | `main.cpp:1103-1108` |
 
@@ -559,6 +559,11 @@ After each handled command except `queue-task`, the engine emits a `worker-state
 
 On Gmail, `gmailRaw` (X-GM-RAW) replaces `criteria`. Without `folderIds`, every folder
 except Spam and Trash is searched. On Gmail that means All Mail.
+
+Peregrine (`src-tauri/src/search/remote.rs`) builds these packets from typed structs only
+(`OutPacket::SearchRemote`, validated against this grammar in `protocol.rs`); they never come
+from UI JSON. Google accounts get `gmailRaw` only, Microsoft 365 `criteria` (+ `folderIds` for
+an `in:`). Every request carries `limit: 200`, `fetchLimit: 20`, `ingestLimit: 100`.
 
 ### 3.3 Task envelope
 

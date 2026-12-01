@@ -473,6 +473,7 @@ fn thread_row(r: &Row) -> rusqlite::Result<ThreadRow> {
         has_attachments: r.get::<_, Option<f64>>(6)?.unwrap_or(0.0) > 0.0,
         last_message_at: 0,
         category_ids: Vec::new(),
+        server: false,
     })
 }
 
@@ -593,7 +594,7 @@ impl Db {
     /// One page of a view. Returns an empty page while the DB isn't ready.
     pub fn threads_page(&self, view: &View, offset: u32, limit: u32, me: &[String]) -> Result<ThreadPage> {
         let limit = limit.clamp(1, MAX_PAGE) as usize;
-        let empty = ThreadPage { total: 0, offset, rows: Vec::new() };
+        let empty = ThreadPage { total: 0, offset, rows: Vec::new(), server_total: 0 };
         let Some(version) = self.data_version()? else { return Ok(empty) };
         let Some(snap) = self.snapshot_for(view, version)? else { return Ok(empty) };
         let start = (offset as usize).min(snap.len());
@@ -604,7 +605,7 @@ impl Db {
                 hydrate(c, keys, ts, me)
             })?
             .unwrap_or_default();
-        Ok(ThreadPage { total: snap.len() as u32, offset, rows })
+        Ok(ThreadPage { total: snap.len() as u32, offset, rows, server_total: 0 })
     }
 
     /// The order snapshot of `view` at `version` (built and cached on first use). Split

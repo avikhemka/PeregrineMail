@@ -16,7 +16,7 @@ account-wide scan (§4), and the fixtures replay the real stdin handshake (§7).
 |---|---|
 | Engine | [Foundry376/Mailspring-Sync](https://github.com/Foundry376/Mailspring-Sync), C++17, GPLv3 |
 | Pinned SHA | `beea1dba87d8a8cf82e1d34e06e4f19a75df0b50` (12 Nov 2026) |
-| Patches | `patches/engine/0001..0005` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `4d41586158c5`) |
+| Patches | `patches/engine/0001..0006` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `a93e9c14319a`) |
 | Output | `build/engine/mailsync` (arm64, ad-hoc signed) + `build/engine/icu-tzdata/` + `BUILD-INFO.txt` |
 | Binary size | 10,314,256 bytes (9.8 MiB), arm64 only. Links only system libraries and frameworks |
 | Idle RSS | ~11–15 MB once synced and idle; ~19–22 MB peak during a sync pass (14-message account) |
@@ -187,6 +187,7 @@ clone (`git format-patch --zero-commit --no-signature beea1db..HEAD`), never han
 | `0003-remove-executable-path-check.patch` | `487a02d86a507fa07ee09b5f10054835b6c3becf63541e64331f84b81e23f684` |
 | `0004-upload-drafts.patch` | `bc582ac8675dc92e428f197a47b19f44a2f8f7aa8c615ead52e7a11387009cb2` |
 | `0005-list-headers.patch` | `da6440750f8bc789e6d60a7f9c62fb53d734a8eedf44d2841c50b08b3324c662` |
+| `0006-search-remote-ingest-unsynced.patch` | `b8e7aa0f4f3013d3008f0df3b0f8970b4c67e66c04fa2f03b8a414c91cd7a73f` |
 
 ### 0001-optional-identity-server.patch: no Mailspring server traffic
 
@@ -463,6 +464,46 @@ uidvalidity or heavy"`: **97 passed, 0 failed, 19 skipped** (Cyrus/Graph-only ki
 
 Limits: only these four headers; `List-Post`, `List-Archive`, `List-Help` and `Auto-Submitted`
 are not fetched. Values are stored as sent (not validated, not length-capped).
+
+### 0006-search-remote-ingest-unsynced.patch: server search finds mail the sync has not stored (SRC-4)
+
+**Problem.** `search-remote` (upstream `SearchWorker`) runs IMAP SEARCH / X-GM-RAW on its own
+connection and maps the matched UIDs to local messages through `MessageFolder`; a UID with no
+local placement is dropped. During a first sync, or for mail in a folder the background worker
+has not scanned this pass, those are exactly the messages a server search is for.
+
+**Change** (`SearchWorker.cpp/.hpp`; opt-in, a request without the key behaves as upstream):
+- New request key `ingestLimit` (non-negative integer, else the search fails with
+  `search ingestLimit must be a non-negative integer`).
+- `collectLocalMessages` also returns the matched UIDs that have no local placement.
+- `ingestUnsynced` takes up to `ingestLimit` of them per search (counted across folders),
+  highest UIDs first, fetches their headers with `MailUtils::messagesRequestKindFor(caps, true)`
+  and `syncExtraHeadersFor(kind)` (the sync's own header request, so 0005's list headers and
+  Gmail labels/thread ids come too) and stores each through
+  `MailProcessor::insertFallbackToUpdateMessage`, the call the header scan uses. The later
+  scan of that range then finds the rows unchanged. The stored messages join the result like
+  any match, so `fetchLimit` downloads their bodies too.
+- A failed header fetch is a folder error in `errors` (the search goes on); a dropped
+  connection fails the search, as in the rest of `SearchWorker`.
+- Log: `Search <id>: stored headers of S of M unsynced match(es) in <folder>`.
+
+**Harness** (in the patch; copy in `patches/engine/tests/`): `client.search` passes
+`ingestLimit` through; scenario `search-remote-ingest-unsynced` (fake:dovecot, fake:plain,
+dovecot:qresync, dovecot:plain): three messages appended to Archive after the initial sync
+(the background worker is asleep, so they stay unsynced) are not in a plain search's result;
+`ingestLimit: ten` is refused; `ingestLimit: 2` stores and returns the two newest; a fourth
+search stores the last one and, with `fetchLimit`, downloads all three bodies; the next sync
+pass leaves them as they are (the harness invariants pass) and local FTS finds all three.
+
+Results (2 Dec 2026, `--servers fake`, `-k search`): **42 passed, 1 failed, 16 skipped**. The
+one failure, `search-remote-noop-refused[fake:dovecot]`, fails the same way with the unpatched
+pin + 0001..0005 binary (pre-existing; not caused by 0006). The Docker Dovecot kinds were not
+run for this patch.
+
+This patch file was produced with `diff -u` plus a `git am` header (the scratch clone's git was
+not usable from the agent's sandbox), not with `git format-patch`; `fetch-engine.sh` applies it
+with `git am` and `--check` verifies the result. Regenerating it with `format-patch` from that
+checkout gives the same content with index lines.
 
 ## 5. Integration harness
 

@@ -182,6 +182,16 @@ fn today(tz: Tz, now: i64) -> (i32, u32, u32) {
     }
 }
 
+/// Calendar date of instant `ts` in `tz`.
+pub fn date_of(ts: i64, tz: Tz) -> (i32, u32, u32) {
+    today(tz, ts)
+}
+
+/// The calendar day after `(y, m, d)`.
+pub fn next_day(y: i32, m: u32, d: u32) -> (i32, u32, u32) {
+    civil_from_days(days_from_civil(y, m, d) + 1)
+}
+
 /// Start instant (unix seconds) of the period `spec` names.
 pub fn resolve(spec: DateSpec, now: i64, tz: Tz) -> i64 {
     match spec {

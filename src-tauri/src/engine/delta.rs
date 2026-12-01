@@ -1,7 +1,35 @@
 //! stdout line parser (docs/engine-protocol.md §4). One JSON object per line; non-JSON lines
 //! (the "Waiting for ..." prompts, blank lines, migrate progress) are `Text`.
 
+use serde::Deserialize;
 use serde_json::Value;
+
+/// One `ProcessSearchResult` model (engine-protocol §4.3): the progress of a `search-remote`.
+/// `thread_ids` are local thread ids, newest first. A failed search has `error` and `done`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+pub struct SearchResult {
+    pub id: String,
+    #[serde(rename = "accountId", default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub phase: Option<String>,
+    #[serde(rename = "threadIds", default)]
+    pub thread_ids: Vec<String>,
+    /// Whole-search failure (engine error key or exception text).
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Per-folder failures `{folderId, error}`; the search went on without them.
+    #[serde(default)]
+    pub errors: Vec<Value>,
+    #[serde(default)]
+    pub candidates: u64,
+    #[serde(default)]
+    pub fetched: u64,
+    #[serde(default)]
+    pub skipped: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeltaKind {
@@ -32,7 +60,9 @@ pub enum EngineLine {
     ProcessState {
         connection_error: bool,
     },
-    /// Other `Process*` pseudo-classes (search results, identity refresh).
+    /// `ProcessSearchResult` (one per model; malformed models are dropped).
+    SearchResults(Vec<SearchResult>),
+    /// Other `Process*` pseudo-classes (identity refresh, ...).
     Process(String),
     Delta(Delta),
 }
@@ -57,6 +87,7 @@ impl std::fmt::Debug for EngineLine {
             EngineLine::ProcessState { connection_error } => {
                 write!(f, "ProcessState({connection_error})")
             }
+            EngineLine::SearchResults(r) => write!(f, "SearchResults(×{})", r.len()),
             EngineLine::Process(c) => write!(f, "Process({c})"),
             EngineLine::Delta(d) => {
                 write!(f, "Delta({:?} {} ×{})", d.kind, d.class, d.models.len())
@@ -106,6 +137,13 @@ pub fn parse_line(line: &str) -> EngineLine {
                 .unwrap_or(false);
             EngineLine::ProcessState { connection_error }
         }
+        "ProcessSearchResult" => EngineLine::SearchResults(
+            models
+                .into_iter()
+                .filter_map(|m| serde_json::from_value::<SearchResult>(m).ok())
+                .filter(|r| !r.id.is_empty())
+                .collect(),
+        ),
         c if c.starts_with("Process") => EngineLine::Process(class),
         _ => {
             let kind = match obj.get("type").and_then(Value::as_str) {
@@ -245,6 +283,19 @@ pub(crate) mod tests {
             other => panic!("{other:?}"),
         }
         assert!(!format!("{:?}", parse_line(l)).contains("NEW-SECRET"));
+        let s = parse_line(
+            r#"{"type":"persist","modelClass":"ProcessSearchResult","modelJSONs":[{"id":"s1","accountId":"a","done":false,"phase":"searching","threadIds":["t:1","t:2"],"errors":[],"candidates":0,"fetched":0,"skipped":0},{"bad":1}]}"#,
+        );
+        let EngineLine::SearchResults(r) = s else { panic!("{s:?}") };
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].thread_ids, vec!["t:1", "t:2"]);
+        assert_eq!((r[0].id.as_str(), r[0].account_id.as_str(), r[0].done), ("s1", "a", false));
+        let f = parse_line(
+            r#"{"type":"persist","modelClass":"ProcessSearchResult","modelJSONs":[{"id":"s1","accountId":"a","done":true,"error":"ErrorAuthentication"}]}"#,
+        );
+        let EngineLine::SearchResults(r) = f else { panic!() };
+        assert!(r[0].done && r[0].thread_ids.is_empty());
+        assert_eq!(r[0].error.as_deref(), Some("ErrorAuthentication"));
         let u = parse_line(
             r#"{"type":"unpersist","modelClass":"Message","modelJSONs":[{"id":"m","threadId":"t:m"}]}"#,
         );
