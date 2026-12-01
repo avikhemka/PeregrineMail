@@ -20,6 +20,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
   const status = useAiStatus();
   // The switch is optimistic: the chosen provider shows at once, the backend follows.
   const [picked, setPicked] = useState<AiProvider | null>(null);
+  const switchSeq = useRef(0);
   const prov = picked ?? activeProvider(status);
   const info = PROVIDER_INFO[prov];
   const configured = providerStatus(status, prov).configured;
@@ -53,12 +54,17 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
     setKeyErr(null);
     setNote(null);
     setConfirmRemove(false);
+    // Only the latest switch settles the optimistic choice (quick ← → presses overlap).
+    const seq = ++switchSeq.current;
     void api
       .aiSettingsSet({ provider: p })
       .then(refreshAiStatus)
       .then(
-        () => setPicked(null),
+        () => {
+          if (seq === switchSeq.current) setPicked(null);
+        },
         (e) => {
+          if (seq !== switchSeq.current) return;
           setPicked(null);
           setNote(String((e as { message?: string })?.message ?? e));
         },

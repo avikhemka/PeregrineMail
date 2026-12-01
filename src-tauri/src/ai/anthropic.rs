@@ -74,6 +74,7 @@ pub fn default_models() -> Vec<AiModel> {
             context_length: k.max_input,
             pricing: pricing(k.id),
             max_output_tokens: Some(k.max_output),
+            supports_effort: Some(true),
         })
         .collect()
 }
@@ -100,6 +101,9 @@ struct RawModel {
     display_name: Option<String>,
     max_input_tokens: Option<u64>,
     max_tokens: Option<u64>,
+    /// Untyped capability tree; only `effort.supported` is read.
+    #[serde(default)]
+    capabilities: Value,
 }
 
 /// One page of `GET /v1/models`: models, `has_more`, `last_id`.
@@ -113,6 +117,7 @@ pub fn parse_models_page(body: &str) -> Result<(Vec<AiModel>, bool, Option<Strin
             context_length: m.max_input_tokens.unwrap_or(0),
             pricing: pricing(&m.id),
             max_output_tokens: m.max_tokens,
+            supports_effort: m.capabilities["effort"]["supported"].as_bool(),
             id: m.id,
         })
         .collect();
@@ -176,7 +181,7 @@ pub fn build_request(
     model: &str,
     messages: &[AiMessage],
     max_tokens: u32,
-    effort: Effort,
+    effort: Option<Effort>,
     cache_system: bool,
 ) -> ChatRequest {
     let system: Vec<&str> = messages.iter().filter(|m| m.role == "system").map(|m| m.content.as_str()).collect();
@@ -190,9 +195,12 @@ pub fn build_request(
         "max_tokens": max_tokens,
         "stream": true,
         "messages": turns,
-        "output_config": { "effort": effort.as_str() },
         "fallbacks": "default",
     });
+    // Left out only for a model whose capabilities say it has no effort control.
+    if let Some(e) = effort {
+        body["output_config"] = json!({ "effort": e.as_str() });
+    }
     if !system.is_empty() {
         let text = system.join("\n\n");
         body["system"] = if cache_system {
@@ -384,7 +392,7 @@ mod tests {
     fn request_body_and_headers() {
         let key = ApiKey::new(KEY).unwrap();
         let msgs = vec![AiMessage::system("Be brief."), AiMessage::user("Hello")];
-        let r = build_request("https://api.anthropic.com/", &key, "claude-opus-5-5", &msgs, 64_000, Effort::Low, false);
+        let r = build_request("https://api.anthropic.com/", &key, "claude-opus-5-5", &msgs, 64_000, Some(Effort::Low), false);
         assert_eq!(r.url, "https://api.anthropic.com/v1/messages");
         let b = &r.body;
         assert_eq!(b["model"], "claude-opus-5-5");
@@ -408,9 +416,12 @@ mod tests {
         assert!(!b.to_string().contains("SECRET") && !format!("{r:?}").contains("SECRET"));
 
         // Cached system prefix: an array with one ephemeral text block.
-        let r = build_request("https://x", &key, "m", &msgs, 100, Effort::Medium, true);
+        let r = build_request("https://x", &key, "m", &msgs, 100, Some(Effort::Medium), true);
         assert_eq!(r.body["system"], json!([{ "type": "text", "text": "Be brief.", "cache_control": { "type": "ephemeral" } }]));
         assert_eq!(r.body["output_config"]["effort"], "medium");
+        // A model without effort control: the field is left out entirely.
+        let r = build_request("https://x", &key, "m", &msgs, 100, None, false);
+        assert!(r.body.get("output_config").is_none());
     }
 
     #[test]
@@ -475,8 +486,11 @@ mod tests {
     #[test]
     fn models_pages_and_known_list() {
         let (m, more, last) = parse_models_page(
-            r#"{"data":[{"type":"model","id":"claude-opus-5-5","display_name":"Claude Opus 5.5","created_at":"2026-10-01T00:00:00Z","max_input_tokens":1000000,"max_tokens":128000},
-                        {"type":"model","id":"claude-new-9","display_name":"","created_at":"2026-11-01T00:00:00Z"}],
+            r#"{"data":[{"type":"model","id":"claude-opus-5-5","display_name":"Claude Opus 5.5","created_at":"2026-10-01T00:00:00Z","max_input_tokens":1000000,"max_tokens":128000,
+                         "capabilities":{"effort":{"supported":true,"low":{"supported":true}}}},
+                        {"type":"model","id":"claude-new-9","display_name":"","created_at":"2026-11-01T00:00:00Z"},
+                        {"type":"model","id":"claude-haiku-4-5","display_name":"Claude Haiku 4.5","created_at":"2025-10-01T00:00:00Z","max_input_tokens":200000,"max_tokens":64000,
+                         "capabilities":{"effort":{"supported":false}}}],
                 "has_more":true,"first_id":"claude-opus-5-5","last_id":"claude-new-9"}"#,
         )
         .unwrap();
@@ -487,6 +501,7 @@ mod tests {
         assert_eq!(m[0].pricing.prompt, "0.000004");
         assert_eq!(m[1].name, "claude-new-9");
         assert_eq!(m[1].pricing.prompt, "", "unknown price");
+        assert_eq!((m[0].supports_effort, m[1].supports_effort, m[2].supports_effort), (Some(true), None, Some(false)));
         let ids: Vec<String> = default_models().into_iter().map(|m| m.id).collect();
         assert_eq!(ids, ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"]);
         assert!(ids.iter().all(|i| !i.chars().rev().take(8).all(|c| c.is_ascii_digit())), "no date suffixes");

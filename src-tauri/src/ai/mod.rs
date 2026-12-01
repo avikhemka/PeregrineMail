@@ -712,15 +712,19 @@ impl AiService {
             Provider::Openrouter => {
                 client::build_chat_request(&self.openrouter_base, key, &pv.model, &pv.messages, pv.max_tokens, p.temperature)
             }
-            Provider::Anthropic => anthropic::build_request(
-                &self.anthropic_base,
-                key,
-                &pv.model,
-                &pv.messages,
-                pv.max_tokens,
-                p.effort,
-                p.cache_system,
-            ),
+            Provider::Anthropic => {
+                // Effort is always set, except for a model the list says has no effort control.
+                let no_effort = self.model_info(Provider::Anthropic, &pv.model).and_then(|m| m.supports_effort) == Some(false);
+                anthropic::build_request(
+                    &self.anthropic_base,
+                    key,
+                    &pv.model,
+                    &pv.messages,
+                    pv.max_tokens,
+                    (!no_effort).then_some(p.effort),
+                    p.cache_system,
+                )
+            }
         }
     }
 

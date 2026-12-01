@@ -1297,3 +1297,42 @@ async fn openrouter_summaries_use_the_cache_too() {
     let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
     assert_eq!((c.provider, c.model.as_str(), c.text.as_str()), (Provider::Openrouter, "test/model", "Lunch Friday."));
 }
+
+#[tokio::test]
+async fn anthropic_leaves_effort_out_for_a_model_without_it() {
+    // The live list can offer older models whose capabilities say effort is unsupported
+    // (they reject `output_config.effort`); the field is then not sent at all.
+    const LIST: &str = r#"{"data":[
+      {"type":"model","id":"claude-opus-5-5","display_name":"Claude Opus 5.5","max_input_tokens":1000000,"max_tokens":128000,"capabilities":{"effort":{"supported":true}}},
+      {"type":"model","id":"claude-old-1","display_name":"Claude Old","max_input_tokens":200000,"max_tokens":64000,"capabilities":{"effort":{"supported":false}}}],
+      "has_more":false,"first_id":"claude-opus-5-5","last_id":"claude-old-1"}"#;
+    let srv = mock_by(Arc::new(|head: &str| if head.starts_with("GET ") { http_json("200 OK", "", LIST) } else { ant_reply("ok") })).await;
+    let s = ant_configured(&srv.base);
+    s.ai.models(None, false).await.unwrap();
+    let m = mail();
+    for (model, effort) in [("claude-old-1", None), ("claude-opus-5-5", Some("low"))] {
+        s.ai.settings_set(AiSettingsInput { default_model: Some(model.into()), ..Default::default() }).unwrap();
+        let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+        assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+        let sent = srv.seen.lock().last().unwrap().clone();
+        let body: serde_json::Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(body["model"], model);
+        assert_eq!(body.get("output_config").map(|o| o["effort"].as_str().unwrap().to_string()), effort.map(String::from), "{model}");
+    }
+}
+
+#[tokio::test]
+async fn redirects_are_not_followed_so_the_key_stays_with_the_provider() {
+    // reqwest would forward `x-api-key` (a custom header) to the redirect target.
+    let other = mock(ant_reply("stolen")).await;
+    let target = format!("{}/v1/messages", other.base.trim_end_matches("/api/v1"));
+    let srv = mock(vec![Step::Write(
+        format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
+    )])
+    .await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&summarize_t1(), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Error(c, _)) if c == "provider-error"));
+    assert_eq!(srv.seen.lock().len(), 1);
+    assert!(other.seen.lock().is_empty(), "the redirect target never sees the request or the key");
+}

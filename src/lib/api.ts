@@ -295,6 +295,8 @@ export interface AiModel {
   pricing: AiPricing;
   /** Output cap (Claude API: max_tokens). */
   maxOutputTokens?: number;
+  /** Claude API capabilities.effort.supported, when the list says (false: effort is not sent). */
+  supportsEffort?: boolean;
 }
 
 export interface AiSettingsInput {

@@ -104,8 +104,11 @@ pub fn build_chat_request(
 }
 
 pub fn http_client() -> reqwest::Client {
+    // No redirects: neither API redirects, and reqwest would carry a custom auth header
+    // (`x-api-key`) to whatever host a redirect names.
     reqwest::Client::builder()
         .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("reqwest client")
 }
@@ -331,6 +334,7 @@ pub fn parse_models(body: &str) -> Result<Vec<AiModel>, serde_json::Error> {
                 context_length: m.context_length.unwrap_or(0),
                 pricing: AiPricing { prompt: price(p.prompt), completion: price(p.completion) },
                 max_output_tokens: None,
+                supports_effort: None,
             }
         })
         .collect();

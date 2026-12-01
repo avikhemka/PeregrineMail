@@ -780,7 +780,8 @@ Privacy (§7.5): requests go only to the active provider — `https://openrouter
 `https://api.anthropic.com` — with the user's key for it, only from `ai_draft` / `ai_edit` /
 `ai_summarize` / `ai_ask` (plus model lists: OpenRouter's public `GET /models`, sent without the
 key; the Claude API's `GET /v1/models`, which needs the key, also used to check a key when it is
-saved). Requests go from Rust, so the Tauri CSP (`connect-src 'self' ipc:`) is unchanged.
+saved). Requests go from Rust, so the Tauri CSP (`connect-src 'self' ipc: http://ipc.localhost`)
+is unchanged. The AI HTTP client follows no redirects, so a key header never reaches another host.
 Keys are held in memory only as `ApiKey` (redacted `Debug`, no `Display`) and scrubbed from any
 error text; request bodies are never logged. Every action builds an `AiPreview` first; the
 streaming command sends exactly `preview.messages` (tested for both providers) and also returns
@@ -801,7 +802,8 @@ content (the thread, the question, ask's date) is in the user message after it. 
 default; its text is omitted), an assistant prefill. `max_tokens` = 64,000, capped by the
 model's own `max_tokens` from the model list (thinking shares it), so `AiPreview.maxTokens` is
 64,000 on the Claude API. Effort is a fixed constant per feature (`provider.rs`): `low` for edits
-and summaries, `medium` for drafts and ask. Stream: SSE `message_start` (input + cache tokens),
+and summaries, `medium` for drafts and ask; `output_config` is left out only for a model whose
+`capabilities.effort.supported` in the model list is false (older models reject it). Stream: SSE `message_start` (input + cache tokens),
 `content_block_start` / `content_block_delta` / `content_block_stop`, `message_delta`
 (`stop_reason`, cumulative `output_tokens`), `message_stop` (required: a stream that ends without
 it is `bad-response`), `ping`, `error`. Only `text_delta` reaches the UI; `thinking_delta`,
@@ -811,7 +813,8 @@ final `stop_reason: "refusal"` is `ai:error {code: "refused"}` with `stop_detail
 `explanation` in the message, and the composer restores its text. `usage.cost` is null (the API
 reports none). Models: `GET /v1/models?limit=100[&after_id=<last_id>]` while `has_more` (≤ 10
 pages); `{id, display_name, max_input_tokens, max_tokens}` → `AiModel {id, name, contextLength:
-max_input_tokens, maxOutputTokens: max_tokens, pricing}`; prices come from a built-in list price
+max_input_tokens, maxOutputTokens: max_tokens, supportsEffort: capabilities.effort.supported,
+pricing}`; prices come from a built-in list price
 table (`""` = unknown, shown as —). Without a key, or when the list can't be fetched and none
 is cached, the built-in list (`claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5`,
 `claude-fable-5-2`; no date suffixes) is returned. Context budget uses `max_input_tokens` where
@@ -825,7 +828,7 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_key_set` | `key: string \| null` (null/blank deletes), `provider?: "openrouter" \| "anthropic"` (default: active) | `AiKeySaved {verified, message}`; a rejected Claude API key fails with `invalid-key` |
 | `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}, provider, providers: {openrouter, anthropic: {configured, defaultModel}}}`; `configured` / `defaultModel` are the active provider's |
 | `ai_settings_set` | `settings: {provider?, defaultModel?, modelProvider?, accountEnabled?: {id: bool}}` (flags merge; `""` clears the model of `modelProvider`, default the active provider) | – |
-| `ai_models` | `refresh?: bool`, `provider?` (default: active) | `AiModel[] {id, name, contextLength, pricing {prompt, completion}, maxOutputTokens?}`, cached 1 day per provider (stale list returned if a refresh fails) |
+| `ai_models` | `refresh?: bool`, `provider?` (default: active) | `AiModel[] {id, name, contextLength, pricing {prompt, completion}, maxOutputTokens?, supportsEffort?}`, cached 1 day per provider (stale list returned if a refresh fails) |
 | `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize"\|"ask", ...args}` | `AiPreview {provider, model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples}`; sends nothing |
 | `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, model?}` | `AiStarted {requestId, preview}` |
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
@@ -863,7 +866,8 @@ summary that finishes (`ai:done`, non-empty) is upserted; failed or cancelled on
 when its `version_key` matches the thread now (a new message invalidates it; a new draft does
 not), the provider has a key and the thread's account has AI on. Each write prunes rows older
 than 90 days and keeps the newest 5,000. UI: ⇧S shows a stored summary at once, marked "from
-earlier", without sending anything (in-memory front cache in `store.ts`, keyed the same way);
+earlier", without sending anything (in-memory front cache in `store.ts`, keyed the same way and
+used only while the thread's non-draft message count is unchanged);
 ↻ asks again.
 
 Context. Thread context comes from `Db::thread_get`: each non-draft message as

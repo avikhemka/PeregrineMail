@@ -76,14 +76,16 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
   real key. Limits: the request shape is pinned to API version `2026-10-21` and the
   `server-side-fallback-2026-07-01` beta; prices in the model picker come from a built-in list
   (new models show "—"); usage shows tokens but no cost; a 429 shows the `retry-after` wait
-  but does not retry by itself; prompt caching only marks the AI-6 voice-sample system prompt
+  but does not retry by itself; a reply cut off at `max_tokens` is shown as it is, without a
+  warning; older Claude models from the live list are sent without `output_config.effort` only
+  when the list marks effort unsupported, and are otherwise untested; prompt caching only marks the AI-6 voice-sample system prompt
   and only pays off when that prefix reaches the model's minimum cacheable length.
   **Owner to do:** the CLAUDE.md rules still say "Nothing leaves the machine except provider
   mail traffic and user-triggered OpenRouter requests" (and "OpenRouter client" under Core);
   they should name both AI providers. Not changed by the agent: CLAUDE.md edits are yours to
   make. Suggested wording: "…except provider mail traffic and user-triggered requests to the
   chosen AI provider (OpenRouter or the Claude API)." The Tauri CSP needs no change (AI
-  requests go from Rust; `connect-src` is `'self' ipc:` only).
+  requests go from Rust; `connect-src` stays `'self' ipc: http://ipc.localhost`).
 - AI cache (PRD §7.4) holds finished thread summaries only (per provider + model, invalidated
   by a new message, pruned after 90 days / 5,000 rows). Draft, edit and ask results are not
   cached, by design. The AI-6 voice-sample toggle is still per-browser `localStorage`, not a

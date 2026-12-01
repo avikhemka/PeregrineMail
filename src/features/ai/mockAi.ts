@@ -387,7 +387,7 @@ export function installAiMock(d: Deps): void {
         const code = failCode ?? "provider-error";
         at(t, () => {
           run.done = true;
-          emit("ai:error", { requestId, code, message: MSG[code] });
+          emit("ai:error", { requestId, code, message: MSG[code] ?? code });
         });
         return;
       }

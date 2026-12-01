@@ -97,26 +97,31 @@ describe("persisted summaries (PRD §7.4)", () => {
     const memory = new Map<string, CachedSummary>();
     const load = vi.fn(async () => row);
     const summarize = vi.fn();
-    const c = await findCachedSummary("t1", "anthropic", "claude-opus-5-5", { memory, load });
+    const c = await findCachedSummary("t1", "anthropic", "claude-opus-5-5", 3, { memory, load });
     expect(c).toMatchObject({ text: "Ana wants a date.", messageCount: 3, model: "claude-opus-5-5", provider: "anthropic", at: 1_700_000_000_000 });
     expect(load).toHaveBeenCalledWith("t1");
     expect(summarize).not.toHaveBeenCalled();
     // Second time: the in-memory front cache answers.
     load.mockClear();
-    expect((await findCachedSummary("t1", "anthropic", "claude-opus-5-5", { memory, load }))?.text).toBe(row.text);
+    expect((await findCachedSummary("t1", "anthropic", "claude-opus-5-5", 3, { memory, load }))?.text).toBe(row.text);
     expect(load).not.toHaveBeenCalled();
+    // A message arrived since: the in-memory copy is dropped and the app DB decides.
+    const gone = vi.fn(async () => null);
+    expect(await findCachedSummary("t1", "anthropic", "claude-opus-5-5", 4, { memory, load: gone })).toBeNull();
+    expect(gone).toHaveBeenCalledWith("t1");
+    expect(memory.size).toBe(0);
   });
 
   it("is keyed by provider and model; misses and failures mean 'ask again'", async () => {
     const memory = new Map<string, CachedSummary>();
     memory.set(summaryKey("openrouter", "claude-opus-5-5", "t1"), { text: "old", provider: "openrouter", model: "claude-opus-5-5", messageCount: 1, at: 1 });
     const none = vi.fn(async () => null);
-    expect(await findCachedSummary("t1", "anthropic", "claude-opus-5-5", { memory, load: none })).toBeNull();
+    expect(await findCachedSummary("t1", "anthropic", "claude-opus-5-5", null, { memory, load: none })).toBeNull();
     expect(none).toHaveBeenCalled();
     const boom = vi.fn(async () => {
       throw { code: "internal", message: "db" };
     });
-    expect(await findCachedSummary("t2", "anthropic", "claude-opus-5-5", { memory, load: boom })).toBeNull();
+    expect(await findCachedSummary("t2", "anthropic", "claude-opus-5-5", null, { memory, load: boom })).toBeNull();
   });
 });
 

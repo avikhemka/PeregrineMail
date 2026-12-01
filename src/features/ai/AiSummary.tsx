@@ -25,18 +25,23 @@ type State =
 
 /**
  * A stored summary for the active provider and model: the in-memory front cache first,
- * then the app DB (which only returns one written for the thread as it is now). Local
- * only — never sends anything. A failed lookup is "none".
+ * then the app DB (which only returns one written for the thread as it is now). The
+ * in-memory entry is used only while the thread still has `messageCount` messages, so a
+ * message that arrived during the session is not summarised from memory. Local only —
+ * never sends anything. A failed lookup is "none".
  */
 export async function findCachedSummary(
   threadId: string,
   provider: AiProvider,
   model: string | null,
+  messageCount: number | null,
   deps: { memory: Map<string, CachedSummary>; load: (threadId: string) => Promise<AiCachedSummary | null> } = { memory: summaryCache, load: api.aiCachedSummary },
 ): Promise<CachedSummary | null> {
   if (model) {
-    const m = deps.memory.get(summaryKey(provider, model, threadId));
-    if (m) return m;
+    const k = summaryKey(provider, model, threadId);
+    const m = deps.memory.get(k);
+    if (m && (messageCount === null || m.messageCount === messageCount)) return m;
+    if (m) deps.memory.delete(k); // the thread moved on
   }
   try {
     const c = await deps.load(threadId);
@@ -119,7 +124,7 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
     }
     setSt({ k: "checking" });
     const gen = ++lookup.current;
-    void findCachedSummary(threadId, prov, status?.defaultModel ?? null).then((c) => {
+    void findCachedSummary(threadId, prov, status?.defaultModel ?? null, count).then((c) => {
       if (gen !== lookup.current) return; // dismissed, re-asked or unmounted meanwhile
       if (c) setSt({ k: "done", text: c.text, usage: null, model: c.model, messageCount: c.messageCount, cached: true });
       else request();

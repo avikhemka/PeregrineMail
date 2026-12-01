@@ -572,6 +572,10 @@ pub struct AiModel {
     /// Output cap (Claude API `max_tokens`), when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_output_tokens: Option<u64>,
+    /// Claude API `capabilities.effort.supported`, when the model list says. `Some(false)`:
+    /// `output_config.effort` is left out of requests (older models reject it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_effort: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
