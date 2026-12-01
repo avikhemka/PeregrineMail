@@ -25,7 +25,7 @@ The full contract is in `docs/engine-protocol.md`. Citation tags are the same:
 | c | M365 with SMTP AUTH disabled | `graph_send: true` sends through Graph `Mail.Send`/`Mail.ReadWrite`. This exists at the pinned commit. The Entra app still needs **`SMTP.Send` consented**, because the IMAP token request includes it. | No |
 | d | Engine version pin | App 2.0.0 pins `beea1db`. HEAD `e735c44` adds 15 bug fixes with the same protocol and schema (v17). Pinned `beea1db` for M0; **bumped to `e735c44` on 2 Dec 2026** (Decision 1). | — |
 | e | 3-month body window | Hard-coded at `E:MailSync/SyncWorker.cpp:1565-1567`. No setting or env var. | Yes, patch 0002 (`BODY_SYNC_MAX_AGE_DAYS`, `all`) |
-| f | Other surprises | Shared DB, local-only drafts (Gmail drafts placed in All Mail), server-side Snoozed helper folder re-created every pass, alphabetical delta ordering, a crash during send looks like success, `need-bodies` dropped early after launch, some token errors loop silently, cal/contacts thread can't be disabled, binary-name check. | 0003 (path check). Drafts upload (M2, Decision 5). Optional: cal/contacts off, User-Agent |
+| f | Other surprises | Shared DB, local-only drafts (Gmail drafts placed in All Mail), server-side Snoozed helper folder re-created every pass, alphabetical delta ordering, a crash during send looks like success, `need-bodies` dropped early after launch, some token errors loop silently, cal/contacts thread can't be disabled, binary-name check. | 0003 (path check). Drafts upload (M2, Decision 5). X-Mailer: done, 0006. Optional: cal/contacts off |
 
 **Blockers for M0:** none at source level. M0 exit ("both mailboxes sync with no Mailspring
 app and no Mailspring account") is achievable with:
@@ -520,13 +520,13 @@ field of the summaries).
     (`main.cpp:1187-1195`). Patch 0003 removes the check (Decision 2). `argv[0]` is still used to
     find `icu-tzdata/`, so spawn the engine by absolute path.
 13. **Mailspring branding in traffic.**
-    - Outgoing mail carries `User-Agent: Mailspring` (`TaskProcessor.cpp:2624`, `3644`).
+    - Outgoing mail carries `X-Mailer: Mailspring` (mailcore's `setUserAgent`; `TaskProcessor.cpp:2624`, `3644`).
     - The IMAP ID "Mailspring" is only sent to Coremail servers (`MailUtils.cpp:1031-1039`).
     - Message-IDs come from the client. Mailspring uses `@getmailspring.com`
       (`A:src/flux/stores/draft-factory.ts:66`), but Peregrine picks its own domain.
 
-    The User-Agent is cosmetic; an optional one-line patch could drop it or make it
-    configurable.
+    The X-Mailer is cosmetic. **Done:** patch 0006 (2 Dec 2026) makes it `Peregrine`,
+    configurable with `X_MAILER` (engine-build §4).
 14. **Schema quirks.**
     - Threads have no snippet: use the newest message's `data.snippet`.
     - The `Thread.snippet`, `Thread.participants`, `Message.gThrId` and

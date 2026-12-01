@@ -240,4 +240,47 @@ mod tests {
         );
         assert!(last_json_line("nothing").is_none());
     }
+
+    /// The engine gets a cleared environment plus `base_env` and the launch spec's provider
+    /// variables. `X_MAILER` is never passed (engine patch 0006 then writes
+    /// `X-Mailer: Peregrine`), so a value in the app's own environment cannot reach it.
+    #[test]
+    fn engine_env_is_explicit_and_leaves_x_mailer_unset() {
+        let cfg = EngineConfig {
+            binary: PathBuf::from("/nonexistent/mailsync"),
+            config_dir: PathBuf::from("/tmp/peregrine-test-config"),
+            tzdata_dir: PathBuf::from("/tmp/peregrine-test-tz"),
+        };
+        let env = cfg.base_env();
+        let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("IDENTITY_SERVER"), Some("disabled"));
+        assert_eq!(get("BODY_SYNC_MAX_AGE_DAYS"), Some("all"));
+        assert_eq!(get("CONFIG_DIR_PATH"), Some("/tmp/peregrine-test-config"));
+        assert_eq!(get("X_MAILER"), None);
+        for (k, _) in &env {
+            assert!(
+                [
+                    "CONFIG_DIR_PATH",
+                    "IDENTITY_SERVER",
+                    "BODY_SYNC_MAX_AGE_DAYS",
+                    "ICU_TIMEZONE_FILES_DIR",
+                    "HOME",
+                    "TMPDIR",
+                    "LANG",
+                    "USER"
+                ]
+                .contains(&k.as_str()),
+                "unexpected engine env var {k}"
+            );
+        }
+        let extra = vec![("GMAIL_CLIENT_ID".to_string(), "id".to_string())];
+        let cmd = cfg.command("sync", &extra);
+        let names: Vec<String> = cmd
+            .as_std()
+            .get_envs()
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert!(names.iter().any(|k| k == "GMAIL_CLIENT_ID"));
+        assert!(!names.iter().any(|k| k == "X_MAILER"));
+    }
 }

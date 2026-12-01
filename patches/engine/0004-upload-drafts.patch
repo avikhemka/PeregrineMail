@@ -28,7 +28,7 @@ row it updates with id_of.
  MailSync/MailProcessor.cpp                    |  24 +-
  MailSync/MailProcessor.hpp                    |   2 +
  MailSync/SyncWorker.cpp                       |   2 +-
- MailSync/TaskProcessor.cpp                    | 399 ++++++++++++++----
+ MailSync/TaskProcessor.cpp                    | 403 ++++++++++++++----
  MailSync/TaskProcessor.hpp                    |   2 +
  test/fakeimap/store.py                        |   4 +-
  test/harness/scenario.py                      |   6 +
@@ -39,7 +39,7 @@ row it updates with id_of.
  test/scenarios/draft-syncback.yaml            |  98 +++++
  .../synced-draft-destroy-courier.yaml         |  17 +-
  test/scenarios/synced-draft-destroy.yaml      |  12 +-
- 14 files changed, 697 insertions(+), 105 deletions(-)
+ 14 files changed, 699 insertions(+), 107 deletions(-)
  create mode 100644 test/scenarios/draft-syncback-append-fails.yaml
  create mode 100644 test/scenarios/draft-syncback-gmail.yaml
  create mode 100644 test/scenarios/draft-syncback-send.yaml
@@ -108,7 +108,7 @@ index 4efef69..ea8177b 100644
                  logger->warn("- {} UID {} holds message {}, recorded as {}", remotePath, remoteUID, remoteId, local[remoteUID].messageId);
                  same = false;
 diff --git a/MailSync/TaskProcessor.cpp b/MailSync/TaskProcessor.cpp
-index 9769f69..8cb6dc0 100644
+index 9769f69..ab68c2a 100644
 --- a/MailSync/TaskProcessor.cpp
 +++ b/MailSync/TaskProcessor.cpp
 @@ -926,7 +926,7 @@ void TaskProcessor::performRemote(Task * task) {
@@ -120,10 +120,12 @@ index 9769f69..8cb6dc0 100644
                  
              } else if (cname == "DestroyDraftTask") {
                  performRemoteDestroyDraft(task);
-@@ -2619,86 +2619,19 @@ static void _sendViaSMTP(shared_ptr<Account> account, MessageBuilder & builder,
+@@ -2617,88 +2617,19 @@ static void _sendViaSMTP(shared_ptr<Account> account, MessageBuilder & builder,
+     }
+ }
  
- // Polls the Sent folder for copies of a just-sent message, sleeping `delays` seconds before
- // each look, until `expected` copies are visible or the delays run out.
+-// Polls the Sent folder for copies of a just-sent message, sleeping `delays` seconds before
+-// each look, until `expected` copies are visible or the delays run out.
 -static IndexSet * _waitForSentCopies(IMAPSession * session, String * sentPath, const string & headerMessageId, const vector<int> & delays, size_t expected) {
 -    IndexSet * uids = IndexSet::indexSet();
 -    for (int delay : delays) {
@@ -219,7 +221,7 @@ index 9769f69..8cb6dc0 100644
      }
  
      builder.header()->setSubject(AS_MCSTR(draft.subject()));
-@@ -2740,8 +2673,10 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
+@@ -2740,8 +2671,10 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
      }
      builder.header()->setReplyTo(replyTo);
  
@@ -232,7 +234,7 @@ index 9769f69..8cb6dc0 100644
  
      // Inject importance/priority headers for max client compatibility.
      // Front-end stores the canonical value under `hImportance` ("high" | "low" | "normal").
-@@ -2764,6 +2699,10 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
+@@ -2764,6 +2697,10 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
          // attachmentWithContentsOfFile reads a missing file as an empty attachment, which would go out as 0 bytes.
          std::error_code ec;
          if (!std::filesystem::exists(std::filesystem::u8path(path), ec)) {
@@ -243,12 +245,14 @@ index 9769f69..8cb6dc0 100644
              throw SyncException("send-failed", "The attachment \"" + file.filename() + "\" is missing from Mailspring's files. Remove it from the draft and attach it again.", false);
          }
  
-@@ -2785,6 +2724,83 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
+@@ -2785,6 +2722,85 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
              builder.addAttachment(a);
          }
      }
 +}
 +
++// Polls the Sent folder for copies of a just-sent message, sleeping `delays` seconds before
++// each look, until `expected` copies are visible or the delays run out.
 +static IndexSet * _waitForSentCopies(IMAPSession * session, String * sentPath, const string & headerMessageId, const vector<int> & delays, size_t expected) {
 +    IndexSet * uids = IndexSet::indexSet();
 +    for (int delay : delays) {

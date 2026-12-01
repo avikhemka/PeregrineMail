@@ -25,13 +25,13 @@ left as upstream has it.
  create mode 100644 test/scenarios/x-mailer-env.yaml
 
 diff --git a/MailSync/TaskProcessor.cpp b/MailSync/TaskProcessor.cpp
-index 8cb6dc0..f8037b9 100644
+index ab68c2a..62d4298 100644
 --- a/MailSync/TaskProcessor.cpp
 +++ b/MailSync/TaskProcessor.cpp
-@@ -2619,6 +2619,25 @@ static void _sendViaSMTP(shared_ptr<Account> account, MessageBuilder & builder,
+@@ -2617,6 +2617,25 @@ static void _sendViaSMTP(shared_ptr<Account> account, MessageBuilder & builder,
+     }
+ }
  
- // Polls the Sent folder for copies of a just-sent message, sleeping `delays` seconds before
- // each look, until `expected` copies are visible or the delays run out.
 +/*
 + Peregrine patch 0006: the X-Mailer header on mail the engine builds (sent and uploaded
 + drafts, RSVP replies). Upstream hard-codes "Mailspring". The value is the X_MAILER
@@ -54,7 +54,7 @@ index 8cb6dc0..f8037b9 100644
  /*
   The MIME of a draft: headers, body and attachments, exactly as SendDraftTask sends it
   (and, since Peregrine patch 0004, as SyncbackDraftTask uploads it to Drafts; the Bcc
-@@ -2636,7 +2655,7 @@ static void _buildDraftMIME(MessageBuilder & builder, Message & draft, const str
+@@ -2634,7 +2653,7 @@ static void _buildDraftMIME(MessageBuilder & builder, Message & draft, const str
  
      builder.header()->setSubject(AS_MCSTR(draft.subject()));
      builder.header()->setMessageID(AS_MCSTR(draft.headerMessageId()));

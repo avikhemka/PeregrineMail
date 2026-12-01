@@ -39,6 +39,8 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
    scripts/build-engine.sh
    pnpm install && pnpm tauri dev
    ```
+   `build-engine.sh` re-fetches and re-patches the engine first when the pin or a patch
+   changed, so after the `e735c44` bump it replaces the older `beea1db` build in `build/engine`.
    Paste the client ids in onboarding and sign in to both mailboxes. (Or run the M0
    command-line exit test first: `docs/m0-runbook.md`.)
 4. Optional: add an OpenRouter key in Settings → AI.

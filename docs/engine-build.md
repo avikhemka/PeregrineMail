@@ -16,9 +16,9 @@ account-wide scan (§4), and the fixtures replay the real stdin handshake (§7).
 |---|---|
 | Engine | [Foundry376/Mailspring-Sync](https://github.com/Foundry376/Mailspring-Sync), C++17, GPLv3 |
 | Pinned SHA | `e735c44bc1e92325aed8d54f77a86f0274460048` (upstream master, 26 Nov 2026; bumped from `beea1db` on 2 Dec 2026, §1) |
-| Patches | `patches/engine/0001..0006` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `3fac5aee0bb9`) |
+| Patches | `patches/engine/0001..0006` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `a74683259080`) |
 | Output | `build/engine/mailsync` (arm64, ad-hoc signed) + `build/engine/icu-tzdata/` + `BUILD-INFO.txt` |
-| Binary size | 10,376,960 bytes (9.9 MiB) at `e735c44` + 0001..0006, arm64 only. Links only system libraries and frameworks |
+| Binary size | 10,376,960 bytes (9.9 MiB) at `e735c44` + 0001..0006, arm64 only (the size and sha256 vary slightly with the checkout's path, which the binary embeds: 10,387,408 from a deeper path). Links only system libraries and frameworks |
 | Idle RSS | ~11–15 MB once synced and idle; ~19–22 MB peak during a sync pass (14-message account) |
 | Clean build time | ~55 s wall on this machine (M-series, Xcode 27.2). An incremental no-op build takes ~7 s |
 
@@ -44,7 +44,10 @@ How the bump was done and verified:
 - Patches 0001-0005 applied to `e735c44` with `git am` unchanged (offsets only). They were then
   regenerated against `e735c44` (`git format-patch -N --zero-commit --no-signature
   e735c44..HEAD` in a scratch clone), so the hunk offsets and blob ids are exact; their
-  descriptions and code are unchanged. 0006 is new (§4).
+  descriptions and code are unchanged. 0006 is new (§4). In review, 0004 was amended once
+  more: it had left upstream's "Polls the Sent folder…" comment above `_buildDraftMIME`
+  (and 0006 then put `_setXMailer` under it); the comment now sits on `_waitForSentCopies`
+  again. Comment-only, so the code of every patch is as before.
 - `fetch-engine.sh` with `ENGINE_REPO=third_party/Mailspring-Sync` (a local clone that already
   has the commit) and `ENGINE_DIR=build/gap-engine-work/src` produced the same patched HEAD
   twice (reproducible commits).
@@ -204,9 +207,9 @@ e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside t
 | `0001-optional-identity-server.patch` | `d8551087411e30ed761d12805b9c4e1bdd52d4a96a35cb0561786a4af4a213e5` |
 | `0002-body-sync-window-env.patch` | `be24738d229a1b7663c148b29fc234f18f923c787ef22d72b77156497416c082` |
 | `0003-remove-executable-path-check.patch` | `4bca407f4eba4c33c57dfa53ec24c7b8bcb6e68b6dff5db5ba905c8d94e978db` |
-| `0004-upload-drafts.patch` | `ffad26f97a0db3215ab3b0d1c8d56c9e188c8c61230a8be24e8b9a9c6e11b862` |
+| `0004-upload-drafts.patch` | `25a72678c77476d0c93acbc44664df738a4982cf7d8dc5ad96a5aea0f8f2a4d9` |
 | `0005-list-headers.patch` | `15b8654ce5b81bf0086853af9bd81dc773148231dd2981411a18fa8d2bba5052` |
-| `0006-x-mailer.patch` | `533c91c38194b147af39fb208d58d953049278f47bbd7c95824cd2d34b2a0709` |
+| `0006-x-mailer.patch` | `8b750506ef50a0a626a85c971d4fce0034d0793271f1ec01635d0de5e5ed4be2` |
 
 ### 0001-optional-identity-server.patch: no Mailspring server traffic
 
@@ -716,6 +719,18 @@ Graph-only kinds not selected) in 5 min 12 s. The failures:
 The same unpatched build fails `x-mailer-default` (`X-Mailer = 'Mailspring'`), so that
 scenario does test patch 0006. All the patch scenarios (`draft-syncback*`,
 `list-headers-at-header-sync`, `x-mailer-*`) pass with the patched build.
+
+**Review re-run (2 Dec 2026), from a fresh `fetch-engine.sh` clone.** Full suite with the
+review's build of `e735c44` + 0001..0006 (HEAD `3fac5aee0bb9`, the fixed x-mailer-env
+scenario): **281 passed, 2 failed, 61 skipped** in 4 min 56 s. Failures:
+`search-remote-noop-refused[fake:dovecot]` (upstream's, above) and
+`search-remote-failures[fake:dovecot]` (idle-disconnect timing under `-n 8`; it passed 3 of 3
+runs alone with this binary and with the unpatched `e735c44` build, while noop-refused failed
+all 6). The graph-calendars scenarios passed this time. After the 0004 comment move (§1;
+HEAD `a74683259080`, rebuilt, smoke test passed, BUILD-INFO verified):
+`-k "x-mailer or draft-syncback or list-headers or send or rsvp or body or task or identity"`
+on fake and dovecot gave **67 passed, 5 skipped**, `tools/m0` 101 OK, and `--mode migrate`
+still matches `tests/fixtures/engine/schema.sql` (user_version 17).
 
 Also re-run against the new binary: `PEREGRINE_MAILSYNC=<binary> /usr/bin/python3 -m unittest
 discover tools/m0` (101 tests, OK, the engine plumbing tests included), and `--mode migrate`

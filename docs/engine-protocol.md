@@ -57,7 +57,9 @@ to this document:
 - `f5bb723`, `4898f4f`, `66b3b0a`, `9e743df`, `b12aa4d`, `e735c44`: CardDAV/CalDAV discovery
   and fetch fixes (retry discovery after a network failure, pick the user's own address book,
   fetch events by the listed href, skip discovery when the guessed root redirects). They can
-  change which Contact/Event rows a DAV account gets, not their shape. Peregrine's two
+  change which Contact/Event rows a DAV account gets, not their shape. `4898f4f` also makes
+  the existing key `Unable to parse CalDav XML` retryable (it was thrown as a pointer and
+  non-retryable) and its debuginfo is now the URL, size and a preview, not the whole body. Peregrine's two
   providers do not use the generic DAV path (v1 has no calendar/contacts UI, and with patch
   0001 generic-IMAP DAV host lookup is skipped).
 - `59692ef`: libetpan is configured with `--disable-db` (build only).
