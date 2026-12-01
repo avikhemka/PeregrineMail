@@ -48,10 +48,11 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
 - Real Gmail/M365 behaviour unverified: OAuth, Graph send, draft upload on real Gmail,
   snooze label/folder creation, refresh-token rotation, memory with two engines.
 - The engine adds `User-Agent: Mailspring` to outgoing mail (upstream behaviour).
-- Remote-image proxy does not defend against DNS rebinding.
 - Patch 0003 removes upstream's "binary must be called mailspring" check — fine for
   a personal build; revisit before any public release (GPLv3 also applies then).
 - Engine pin bump to upstream `e735c44` is recommended (patches apply and build).
 - First query on a cold disk takes ~165 ms (inside launch time).
-- Not built: server-side search fallback (SRC-4, P1), ask-your-inbox (AI-7, P1),
-  launch at login.
+- Not built: server-side search fallback (SRC-4, P1), ask-your-inbox (AI-7, P1).
+- Launch at login is a hand-written LaunchAgent (not SMAppService); untested in a signed,
+  installed bundle. If the user switches it off in System Settings › Login Items, the app's
+  toggle still reads on (macOS keeps that override; the app cannot see it).

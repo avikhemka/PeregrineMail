@@ -40,7 +40,11 @@ pub async fn settings_get_all(s: State<'_, Arc<Settings>>) -> CmdResult<Settings
 /// Validates per key; returns the stored (normalised) value. Error code `invalid` carries a
 /// user-facing sentence.
 #[tauri::command]
-pub async fn settings_set(s: State<'_, Arc<Settings>>, key: String, value: Value) -> CmdResult<Value> {
+pub async fn settings_set(app: tauri::AppHandle, s: State<'_, Arc<Settings>>, key: String, value: Value) -> CmdResult<Value> {
+    if key == crate::autostart::SETTING_KEY {
+        let label = app.config().identifier.clone();
+        return blocking(&s, move |s| s.set_launch_at_login(&value, &label)).await;
+    }
     blocking(&s, move |s| s.set(&key, &value)).await
 }
 

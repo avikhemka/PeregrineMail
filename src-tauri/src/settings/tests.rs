@@ -198,3 +198,37 @@ fn every_default_validates() {
         assert_eq!((k.validate)(&(k.default)()).unwrap(), (k.default)(), "{}", k.key);
     }
 }
+
+#[test]
+fn launch_at_login_applies_then_stores() {
+    use crate::autostart::{LoginItem, program_args};
+    let t = open_with(None);
+    assert!(!t.s.launch_at_login());
+    assert_eq!(t.s.snapshot().unwrap().values["app.launchAtLogin"], json!(false));
+    let agents = tempfile::tempdir().unwrap();
+    let item = |dir: std::path::PathBuf| LoginItem {
+        dir,
+        label: "com.peregrine.app".into(),
+        args: program_args(std::path::Path::new("/Applications/Peregrine.app/Contents/MacOS/peregrine")),
+    };
+    let li = item(agents.path().to_path_buf());
+
+    assert!(t.s.set_launch_at_login_with(&json!("yes"), &li).is_err());
+    assert!(!li.path().exists());
+
+    assert_eq!(t.s.set_launch_at_login_with(&json!(true), &li).unwrap(), json!(true));
+    assert!(li.path().exists());
+    assert!(t.s.launch_at_login());
+    assert_eq!(file_json(&t)["settings"]["app.launchAtLogin"], json!(true));
+
+    // The system change fails (LaunchAgents is a file): the stored value stays as it was.
+    let blocker = agents.path().join("blocked");
+    std::fs::write(&blocker, "").unwrap();
+    let bad = item(blocker.clone());
+    assert!(t.s.set_launch_at_login_with(&json!(true), &bad).is_err());
+    assert!(t.s.launch_at_login());
+
+    assert_eq!(t.s.set_launch_at_login_with(&json!(false), &li).unwrap(), json!(false));
+    assert!(!li.path().exists());
+    assert!(!t.s.launch_at_login());
+}

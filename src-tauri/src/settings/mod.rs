@@ -165,6 +165,30 @@ impl Settings {
         Ok(v)
     }
 
+    /// `app.launchAtLogin` (default off).
+    pub fn launch_at_login(&self) -> bool {
+        self.appdb
+            .setting_get::<bool>(crate::autostart::SETTING_KEY)
+            .ok()
+            .flatten()
+            .unwrap_or(false)
+    }
+
+    /// Validate, apply to the system (LaunchAgent `label`), then store. If the system change
+    /// fails the stored value is left as it was and the error is returned.
+    pub fn set_launch_at_login(&self, value: &Value, label: &str) -> Result<Value> {
+        let li = crate::autostart::LoginItem::for_current_exe(label)?;
+        self.set_launch_at_login_with(value, &li)
+    }
+
+    pub fn set_launch_at_login_with(&self, value: &Value, li: &crate::autostart::LoginItem) -> Result<Value> {
+        let key = crate::autostart::SETTING_KEY;
+        let def = registry::get(key).expect("registered");
+        let v = (def.validate)(value).map_err(|why| SettingsError::Invalid(format!("{key} {why}")))?;
+        li.apply(v.as_bool().unwrap_or(false), true)?;
+        self.set(key, &v)
+    }
+
     // ── identities and From rules (SET-1) ─────────────────────────────
 
     /// Add an alias identity (`id` None) or edit name / signature of an existing one.

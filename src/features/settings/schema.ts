@@ -24,6 +24,7 @@ export interface SettingsValues {
   "notify.splits": string[];
   "compose.snippets": Snippet[];
   "appearance.theme": Theme;
+  "app.launchAtLogin": boolean;
   "keys.bindings": Record<string, string[]>;
   "ai.defaultModel": string | null;
   "ai.accountEnabled": Record<string, boolean>;
@@ -43,6 +44,7 @@ export const DEFAULTS: SettingsValues = {
   "notify.splits": ["important"],
   "compose.snippets": [],
   "appearance.theme": "system",
+  "app.launchAtLogin": false,
   "keys.bindings": {},
   "ai.defaultModel": null,
   "ai.accountEnabled": {},
@@ -115,6 +117,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return intRange(v, 1, 10080, "minutes");
     case "compose.sendAndMarkDone":
     case "notify.enabled":
+    case "app.launchAtLogin":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "compose.defaultIdentityId":
     case "ai.defaultModel":
