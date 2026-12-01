@@ -81,9 +81,13 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   itself (unpatched too); every other scenario passes (286 passed, 61 skipped).
 - Tauri command allow-list (SEC-7.5): app commands now go through the ACL (build.rs manifest,
   `permissions/ui.toml`, main-window capability; guard + MockRuntime tests in
-  `src-tauri/src/acl_guard.rs`). Verified with the mock runtime and `cargo build`'s capability
-  validation, not yet clicked through in a `pnpm tauri dev` / bundled app; a missed grant would
-  show as a "not allowed" rejection in the console. `follow_up_cancel`, `follow_ups_list` and
+  `src-tauri/src/acl_guard.rs`). The capability no longer grants `core:default` or
+  `opener:default`: of Tauri's own commands the webview gets events, title-bar drag /
+  double-click zoom, the dev-tools toggle, and `openUrl` for http(s)/mailto only. Verified with
+  the mock runtime and `cargo build`'s capability validation, not yet clicked through in a
+  `pnpm tauri dev` / bundled app; a missed grant would show as a "not allowed" rejection in
+  the console (first things to check there: title-bar drag, dropping a file on the composer,
+  opening a link). `follow_up_cancel`, `follow_ups_list` and
   `unsubscribe_info` are registered but not granted to the webview (no UI caller); grant them in
   `ui.toml` when the UI starts calling them (the guard test will say so).
 - Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is

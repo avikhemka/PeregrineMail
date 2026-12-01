@@ -141,7 +141,7 @@ export function ClientSetup({ config, onSaved, submitLabel = "Save and continue"
       <fieldset className="ob-fieldset">
         <legend>Google Workspace</legend>
         <p className="ob-help">
-          A <em>Desktop app</em> OAuth client from <ExtLink href="https://console.cloud.google.com/auth/clients">Google Cloud</ExtLink>.
+          A <em>Desktop app</em> OAuth client from <ExtLink href="https://console.cloud.google.com/auth/clients">Google Cloud</ExtLink>.{" "}
           <SetupRef step={SETUP_STEP.google} section={1} />
         </p>
         <p className="ob-help">{GOOGLE_TESTING_CAVEAT}</p>

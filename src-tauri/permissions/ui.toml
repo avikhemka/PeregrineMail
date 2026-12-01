@@ -8,7 +8,8 @@
 #   follow_up_cancel, follow_ups_list, unsubscribe_info
 #
 # To expose a new command: add it to generate_handler!, to COMMANDS in build.rs,
-# and its allow-<name> (underscores become hyphens) here.
+# and its allow-<name> (underscores become hyphens) here. Grant only what the UI
+# calls: the guard also fails on a grant with no caller in src/.
 
 [[set]]
 identifier = "ui-commands"
