@@ -77,3 +77,15 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
   itself (unpatched too); every other scenario passes (286 passed, 61 skipped).
 - Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is
   real-account verification and daily use.
+- Triage gaps closed on `w1/triage` (CMP-6, ACT-4, SND-3, §7.3.3), with these limits:
+  - The list now holds at most 400 rows (100-row pages, 4 kept, 50-row lookahead). Fast J/K
+    across a page boundary is covered by the lookahead; not yet felt in the real WKWebView.
+  - ⌘A on a huge view loads every row as light refs (`thread_refs`) outside the list cache;
+    on the 100k fixture: inbox 31k rows 85 ms / 9.6 MB, All Mail 91k rows 243 ms / 27 MB of JSON. An action pressed before the refs arrive waits for them (no optimistic paint until
+    then). A select-all archive is sent as 500-thread engine tasks; not yet run against a real
+    engine at that size. Search select-all pages the query 1,000 rows at a time.
+  - Paste-to-attach sends bytes over the raw IPC body (no JSON array); paperclip uses the
+    native Open dialog from Rust. Neither is exercised by a DOM/UI test (the repo has no DOM
+    test environment); the logic is unit-tested in `composer/attachments.test.ts`.
+  - Editing a scheduled send keeps its time and follow-up; a time that passed while editing
+    sends now (with the undo window) rather than re-asking with the late prompt.

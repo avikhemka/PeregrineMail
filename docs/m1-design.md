@@ -84,6 +84,7 @@ Commands:
 | `oauth_cancel` | – | – (cancels the sign-in in progress; its `oauth_sign_in` rejects with `oauth-cancelled`) | W2 |
 | `mailboxes_list` | – | `Mailbox[]` (all accounts) | W3 |
 | `threads_page` | `view: View, offset, limit` | `ThreadPage {total, rows}` | W3 |
+| `thread_refs` | `view: View` | `ThreadPage {total, offset: 0, rows}`: every row of the view, in list order, from one snapshot, as light rows (`id, accountId, unread, starred, hasAttachments, lastMessageAt, categoryIds`; `subject`, `snippet`, `participants` empty). ACT-4 select all; never cached in the list. | triage |
 | `thread_get` | `threadId` | `ThreadDetail` | W3 |
 | `bodies_request` | `messageIds` | – (supervisor sends `need-bodies`, re-sends until bodies arrive) | W1 |
 | `engine_wake` | – | – | W1 |
@@ -128,8 +129,8 @@ Events (Rust → UI):
 
 - Unified inbox by default; account colour dot per row (ACC-3).
 - Virtualised list, fixed row height, only visible rows + overscan in the DOM;
-  page through `threads_page` in windows of ~200 rows; requery the visible
-  window on `mail:changed` (no polling).
+  page through `threads_page` in 100-row pages, at most 4 held (PRD §7.3.3, see
+  "Behaviour" below); requery the loaded pages on `mail:changed` (no polling).
 - Keys in M1: J/K, Enter, Esc, G then I/S/T/D/A (inbox, starred, sent,
   drafts, all). Full keymap and palette are M3.
 - Thread view: messages collapsed except the last unread / last one; quoted
@@ -478,7 +479,7 @@ src/app/Sidebar.tsx             unified views, accounts with sync glyph, per-acc
 src/app/Palette.tsx             ⌘K hook point (filterable command list)
 src/app/keyboard.ts             window keydown → keymap; useCommand(); dev keypress timings
 src/lib/keys.ts                 Keymap (command ids, titles, default keys, sequences, handler stack)
-src/lib/pageCache.ts            PageCache (200-row pages, LRU, atomic refresh, view reset)
+src/lib/pageCache.ts            PageCache (100-row pages, ≤ 4 kept, furthest-first eviction, atomic refresh, view reset)
 src/lib/virtual.ts              windowing math
 src/lib/time.ts, format.ts, lru.ts
 src/lib/mock.ts                 in-browser backend (see below)
@@ -491,8 +492,13 @@ src/features/thread/            ThreadView, MailFrame (sandboxed body), threadCa
 - **List (NAV-1)**: fixed 60 px rows, absolutely positioned with
   `transform`, inside a `contain: strict` scroller; window = visible + 8
   overscan each side (≈28 rows in the DOM at any list size). State only
-  changes when the window's first/last index changes. Pages of 200 rows via
-  `threads_page`, LRU of 12 pages; on-screen pages are never evicted.
+  changes when the window's first/last index changes. Pages of 100 rows via
+  `threads_page` (`useThreadPages.ts` `PAGE_SIZE`), at most 4 kept (`MAX_PAGES`): the webview
+  never holds more than 400 rows (PRD §7.3.3; `pageCache.test.ts` scrolls 10k rows and checks
+  `heldRows() ≤ 400`). `ensure` also loads (and protects) a 50-row `LOOKAHEAD` above and below
+  the window, so J/K and scrolling reach loaded rows; over the cap, the pages furthest from the
+  protected ones go first. On-screen pages are never evicted. Search's first page
+  (`SEARCH_PAGE`) is one list page; `PageCache.replace` keeps one page of a longer answer.
 - **Live updates (NAV-5)**: every `mail:changed` schedules one
   `PageCache.refresh()` per animation frame; it re-queries all loaded pages
   in parallel and swaps them in atomically (no half-old list). No timers poll
@@ -874,9 +880,11 @@ and starts its runner (one tokio task: debounced saves, outbox scheduler, Sent p
 | `draft_get` / `drafts_list` | `draftId` / – | `DraftState` / `DraftState[]` (cache, newest first: reopen after a crash) |
 | `draft_update` | `draftId, patch: {to?, cc?, bcc?, subject?, bodyHtml?, fromIdentityId?}` | `DraftState` |
 | `draft_attach` | `draftId, paths: string[], inline?: bool` | `DraftState` (inline → `contentId`, use `cid:` in the body) |
+| `draft_attach_bytes` | raw IPC body = the file's bytes; headers `x-draft-id`, `x-filename` (both `encodeURIComponent`-encoded) | `DraftState`. CMP-6 attach by paste (a pasted `File` has no path). The name must be a bare file name (no `/`, `\`, NUL, not empty / `.` / `..`: `invalid`); written to `files/<id>/<safe name>`; same 25 MB per-file and per-message limits as `draft_attach` (a refused payload leaves no file). Browser mock: `{draftId, filename, size}`. |
+| `attach_pick_files` | – | `string[]` paths from the system Open dialog (several files; `[]` when cancelled). CMP-6 paperclip; the UI passes them to `draft_attach`. Runs the dialog in Rust (`tauri-plugin-dialog`), so no JS dialog permission is needed. |
 | `draft_detach` | `draftId, fileId` | `DraftState` |
 | `draft_send` | `draftId, options?: {sendAt?, undoWindowSec?, archiveThread?}` | `{outboxId, releaseAt, archiveThreadId}` |
-| `send_undo` | `outboxId` | `DraftState` (cancel + reopen) |
+| `send_undo` | `outboxId` | `DraftState` (cancel + reopen). SND-3: also `scheduledFor` (unix s) when the send was `scheduled` with a time, or late-held (SND-5: the original time from `compose.lateHeld`); never for an undo-window hold, queued, failed or unknown send. `followUpDays` when the send carried a follow-up. Both fields are omitted otherwise and appear only on this answer. |
 | `outbox_list` | – | `OutboxItem[]` (sent rows kept 7 days) |
 | `outbox_retry` | `outboxId` | `OutboxItem` (failed / unknown → queued; UI warns about duplicates for unknown) |
 | `draft_discard` | `draftId` | – |
@@ -1027,6 +1035,32 @@ to before `accounts_list` and early events are buffered; MailFrame intercepts `a
 middle-click. Long-lived objects (PageCache, TriageController, the composer's draft promise and
 autosave) are `useState` initialisers, not memos, so Fast Refresh doesn't rebuild them.
 
+
+### Select all and bulk actions (ACT-4, `src/features/triage/selectAll.ts`)
+
+⌘A checks the loaded rows at once. When the view has more rows than the list holds, it also
+starts `thread_refs(view)` (in search: `PageCache.fetchRows`, paging the query's own fetcher by
+1,000) and keeps the result aside as an `AllSelection {key, total, excluded, refs}`: never in the
+PageCache, so §7.3.3's row cap holds. The header says "N conversations selected" with N = the
+view's total; rows scrolled into view show checked; X on one leaves it out (`excluded`). Every
+list action (E, #, !, U, S, L, H snooze, M mute, row buttons) goes through `withTargets`: with
+everything selected it waits for the refs (normally already loaded) and runs on all of them, the
+loaded rows keeping their full data; then the selection is used up. The selection is dropped by
+Esc, a view or query change, or an empty selection. Engine tasks carry at most
+`MAX_TASK_TARGETS` = 500 threads (`overlay/actions.ts` splits larger groups), so a 30k-row
+archive is 60 tasks with one undo. Measured on the 100k fixture (release, report only, `db::tests::timing_100k`): `thread_refs` inbox 31k rows p50 85 ms / 9.6 MB JSON, all 91k rows p50 243 ms / 27 MB JSON; it runs while the user reaches for the action key, and an action pressed earlier waits for it. M in the list (no thread open) mutes the cursor row or the
+selection: `thread_mute` once per account first (a local app-DB write; on failure the accounts
+already muted are unmuted and nothing else happens), then archive through the overlay, with
+Undo = unmute + undo the archive. In a thread, M stays ThreadView's.
+
+### Attach by paste and the paperclip (CMP-6, `src/features/composer/attachments.ts`)
+
+Paste in the body: images under 4 MB go inline (`data:` → `cid:` parts on save); other files and
+larger images become attachments: one "Attaching…" chip each, bytes uploaded with
+`draft_attach_bytes`, replaced by the backend's attachment or turned into an error chip. A file
+over 25 MB never leaves the webview (error chip). Drop uses Tauri's drag-drop paths
+(`draft_attach`). The paperclip opens the native Open dialog (`attach_pick_files` →
+`draft_attach`); in a browser (mock) it uses the hidden file input and the same byte upload.
 
 ## Splits (`src-tauri/src/splits/`, PRD §5.6 SPL-1..5, M4)
 
@@ -1280,7 +1314,13 @@ cycles off/1/2/3/5/7/14 days) → `draft_send({followUpDays})`.
 not a `View`; sidebar entry after Snoozed): `outbox_list` in sections Needs you (late-held,
 failed, unknown) / Scheduled (soonest first) / Sending / Sent (last day). Enter = edit
 (`send_undo` → composer), H = `outbox_reschedule`, ⌘↵ = `outbox_send_now` (retry for failed),
-⌫ = cancel (`send_undo`, stays in Drafts). `outbox:late` → modal "This was due … Send now (↵) /
+⌫ = cancel (`send_undo`, stays in Drafts). SND-3 edit keeps the schedule: the composer
+opened by Edit (or the late prompt's Edit) starts with `scheduledFor` as a "Scheduled for …" chip
+(`src/features/composer/schedule.ts`); ⌘↵ / Schedule re-queues it for that time, the chip's ×
+clears it (send now, with the undo window), a pick in Send later replaces it, and a time that has
+passed meanwhile sends now. The follow-up it carried comes back too. Cancel (⌫) and its "Open"
+reopen a plain draft (`plainDraft`: no schedule). Z on a just-scheduled send reopens it with the
+chip, so it can be cleared or kept. `outbox:late` → modal "This was due … Send now (↵) /
 Keep scheduled (Esc) / Edit (E)", queued one at a time.
 
 **Splits (SPL-1..4, NAV-6).** `View` now includes `{kind:"split", id}`; overlay actions treat a

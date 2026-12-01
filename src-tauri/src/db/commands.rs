@@ -33,6 +33,12 @@ pub async fn threads_page(state: State<'_, AppState>, view: View, offset: u32, l
     page
 }
 
+/// ACT-4: every thread of `view` as light rows (select all in a view of any size).
+#[tauri::command]
+pub async fn thread_refs(state: State<'_, AppState>, view: View) -> CmdResult<ThreadPage> {
+    blocking(&state.db, move |db| db.thread_refs(&view)).await
+}
+
 #[tauri::command]
 pub async fn thread_get(
     state: State<'_, AppState>,

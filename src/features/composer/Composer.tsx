@@ -14,7 +14,7 @@ import { accountColor } from "../../lib/format";
 import { formatBytes } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
 import { IconClip, IconClose, IconFile, IconWarn } from "../../app/icons";
-import { composeApi, errText, reasonText, warningText, type ComposeKind, type DraftAttachment, type DraftPatch, type DraftState, type Identity } from "./api-compose";
+import { composeApi, errText, reasonText, warningText, type ComposeKind, type DraftPatch, type DraftState, type Identity } from "./api-compose";
 import { createAutosave } from "./autosave";
 import { isInlinePart, markDraftClosed, markDraftOpen } from "./recovery";
 import { Editor, type EditorHandle } from "./Editor";
@@ -30,6 +30,8 @@ import { FollowUpControl } from "../snooze/FollowUp";
 import { nextFollowUp } from "../snooze/model";
 import { getSetting } from "../settings/store";
 import { IconClockSmall } from "../snooze/icons";
+import { MAX_ATTACH, uploadFiles, type LocalAtt } from "./attachments";
+import { initialSchedule, sendTime } from "./schedule";
 
 declare global {
   interface Window {
@@ -75,10 +77,7 @@ interface Props {
   onSend: (req: SendRequest) => void;
 }
 
-type LocalAtt = DraftAttachment & { state: "ready" | "uploading" | "error"; error?: string };
-
 const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.followUp"]);
-const MAX_ATTACH = 25 * 1024 * 1024;
 
 export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
   const reopen = init.reopen;
@@ -116,7 +115,10 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const [markDone, setMarkDone] = useState((init.kind === "reply" || init.kind === "replyAll") && getSetting("compose.sendAndMarkDone"));
   // M4: send later picker (⌘⇧L) and follow-up reminder (⌥⌘R).
   const [laterOpen, setLaterOpen] = useState(false);
-  const [followUp, setFollowUp] = useState<number | null>(null);
+  const [followUp, setFollowUp] = useState<number | null>(reopen?.followUpDays ?? null);
+  // SND-3: a scheduled send opened for editing keeps its time: ⌘↵ re-queues it for then.
+  // Clearing it sends now; picking a new time in Send later replaces it.
+  const [scheduled, setScheduled] = useState(() => initialSchedule(reopen));
   const [dragging, setDragging] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -303,6 +305,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       setConfirmFrom(true);
       return true;
     }
+    // SND-3: keep the original schedule unless a new time was picked. A time that has already
+    // passed sends now (the undo window still applies).
+    const when = sendTime(later, scheduled, Date.now() / 1000);
     finished.current = true;
     autosave.schedule(p);
     onSend({
@@ -314,8 +319,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       markDone,
       threadId: init.threadId ?? null,
       subject: p.subject ?? "",
-      sendAt: later?.at,
-      sendAtLabel: later?.label,
+      sendAt: when?.at,
+      sendAtLabel: when?.label,
       followUpDays: followUp,
       patch: p,
     });
@@ -373,11 +378,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   useCommand("composer.discard", discard);
   useCommand("nav.back", close);
 
-  // ── attachments ──
-  // draft_attach takes file paths (the backend copies them into the engine's
-  // files dir). Tauri gives paths for drops; the browser mock accepts names.
-  // The file picker / pasted non-image files need @tauri-apps/plugin-dialog
-  // or a bytes-upload command, which M2 doesn't have yet.
+  // ── attachments (CMP-6) ──
+  // Drops and the file picker give paths (draft_attach copies them into the engine's files
+  // dir). Pasted files have no path: their bytes go up with draft_attach_bytes.
   const adoptAtts = (d: DraftState, done: string[]) =>
     setAtts((list) => [
       ...d.attachments.filter((a) => !isInlinePart(a)).map((a) => ({ ...a, state: "ready" as const })),
@@ -408,17 +411,34 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftPromise]);
+  /** Pasted / dropped files (no path in the webview): their bytes go up one by one. */
   const attachFiles = (files: File[]) => {
-    const ok = files.filter((f) => f.size <= MAX_ATTACH);
-    for (const f of files.filter((x) => x.size > MAX_ATTACH)) {
-      setAtts((a) => [...a, { id: `tmp-${Math.random().toString(36).slice(2)}`, filename: f.name, size: f.size, contentType: f.type, path: null, contentId: null, state: "error", error: "Over the 25 MB limit" }]);
-    }
-    if (!ok.length) return;
-    if (inTauri) {
-      setProblem("Drag files onto the window to attach them — the file picker arrives with the dialog plugin.");
+    if (files.some((f) => f.size <= MAX_ATTACH)) touched.current.add("body");
+    void uploadFiles(
+      files,
+      {
+        draft: draftPromise,
+        attachBytes: composeApi.draftAttachBytes,
+        add: (chip) => setAtts((a) => [...a, chip]),
+        done: (d, id) => {
+          draftRef.current = d;
+          adoptAtts(d, [id]);
+        },
+        failed: (id, error) => setAtts((a) => a.map((x) => (x.id === id ? { ...x, state: "error", error } : x))),
+      },
+      errText,
+    );
+  };
+  /** Paperclip: the system Open dialog in the app, the hidden file input in a browser. */
+  const pickFiles = () => {
+    if (!inTauri) {
+      fileInput.current?.click();
       return;
     }
-    attachPaths(ok.map((f) => f.name), ok.map((f) => f.size));
+    composeApi.attachPickFiles().then(
+      (paths) => attachPaths(paths),
+      (e) => setProblem(`Couldn’t open the file picker: ${errText(e)}`),
+    );
   };
   const removeAtt = (a: LocalAtt) => {
     setAtts((list) => list.filter((x) => x.id !== a.id));
@@ -461,6 +481,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     } else setDragging(true);
   };
 
+  // SND-3: the kept schedule still lies ahead (a passed one sends now; see sendTime).
+  const keeps = !!sendTime(undefined, scheduled, Date.now() / 1000);
   const title = init.kind === "new" ? "New message" : init.kind === "forward" ? "Forward" : init.kind === "replyAll" ? "Reply all" : "Reply";
   const fromAcc = from.id ? accounts.get(from.id.accountId) : undefined;
   const fileInput = useRef<HTMLInputElement>(null);
@@ -628,8 +650,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       )}
 
       <footer className="cmp-foot">
-        <button className="cmp-send" onClick={() => send()} title={`Send (${sendKeys.join("")}) — you can undo for 10 seconds`}>
-          Send <span className="cmp-send-keys">{sendKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
+        <button className="cmp-send" onClick={() => send()} title={keeps ? `Schedule for ${scheduled!.label} (${sendKeys.join("")})` : `Send (${sendKeys.join("")}) — you can undo for 10 seconds`}>
+          {keeps ? "Schedule" : "Send"} <span className="cmp-send-keys">{sendKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
         </button>
         <button
           className={`cmp-later${laterOpen ? " is-open" : ""}`}
@@ -640,6 +662,14 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         >
           <IconClockSmall size={13} /> Later
         </button>
+        {scheduled && (
+          <span className="cmp-scheduled" title={keeps ? "Sending puts it back in Scheduled for this time. Clear it to send now." : "That time has passed: it sends now."}>
+            <IconClockSmall size={12} /> {keeps ? `Scheduled for ${scheduled.label}` : `Was due ${scheduled.label}`}
+            <button className="cmp-scheduled-x" onClick={() => setScheduled(null)} aria-label="Clear the scheduled time (send now)" title="Clear: send now">
+              <IconClose size={9} />
+            </button>
+          </span>
+        )}
         <FollowUpControl days={followUp} onChange={setFollowUp} keys={displayKeys(keymap.keysFor("composer.followUp")[0] ?? "mod+alt+r")} />
         {(init.kind === "reply" || init.kind === "replyAll") && (
           <label className="cmp-done" title="Archive this conversation once the message has left the undo window">
@@ -661,7 +691,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           />
         )}
         <span className="cmp-spacer" />
-        <button className="cmp-icon" onClick={() => fileInput.current?.click()} title="Attach files — or drop them here, or paste" aria-label="Attach files">
+        <button className="cmp-icon" onClick={pickFiles} title="Attach files — or drop them here, or paste" aria-label="Attach files">
           <IconClip size={15} />
         </button>
         <input

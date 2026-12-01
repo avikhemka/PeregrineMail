@@ -1,6 +1,8 @@
 // Paged row cache for the virtual thread list.
 //
-// Rows are fetched in fixed pages (default 200) and kept in an LRU of pages.
+// Rows are fetched in fixed pages (default 200) and at most `maxPages` are kept (PRD §7.3.3:
+// the webview holds a few hundred rows, not the view); the pages furthest from the screen go
+// first.
 // `ensure(start, end)` loads whatever the viewport needs; `refresh()` re-queries
 // every loaded page at once and swaps them in atomically, so a live update
 // never shows a half-old/half-new list. `reset()` switches to another view and
@@ -30,11 +32,15 @@ export interface PageCacheOptions {
   pageSize?: number;
   /** Max pages kept in memory; the protected (on-screen) pages are never evicted. */
   maxPages?: number;
+  /** Rows above and below the requested range that `ensure` also loads (and protects), so
+   *  the next page is there before J/K or scrolling reaches it. */
+  lookahead?: number;
 }
 
 export class PageCache<R> {
   readonly pageSize: number;
   readonly maxPages: number;
+  readonly lookahead: number;
   /** Row count of the view, or null before the first response. */
   total: number | null = null;
   error: unknown = null;
@@ -53,6 +59,33 @@ export class PageCache<R> {
   ) {
     this.pageSize = opts.pageSize ?? 200;
     this.maxPages = Math.max(1, opts.maxPages ?? 10);
+    this.lookahead = Math.max(0, opts.lookahead ?? 0);
+  }
+
+  /** Rows currently held (all loaded pages). */
+  heldRows(): number {
+    let n = 0;
+    for (const p of this.pages.values()) n += p.rows.length;
+    return n;
+  }
+
+  /**
+   * Fetch rows [offset, offset + limit) straight from the current fetcher, without caching
+   * them (ACT-4 select all in a search, where there is no id-only query). Chunks of
+   * `chunk` rows; stops at the view's end.
+   */
+  async fetchRows(offset: number, limit: number, chunk = 1000): Promise<R[]> {
+    const out: R[] = [];
+    let at = offset;
+    const end = offset + limit;
+    while (at < end) {
+      const res = await this.fetcher(at, Math.min(chunk, end - at));
+      out.push(...res.rows);
+      if (res.rows.length === 0) break;
+      at += res.rows.length;
+      if (at >= res.total) break;
+    }
+    return out;
   }
 
   subscribe(fn: () => void): () => void {
@@ -93,7 +126,7 @@ export class PageCache<R> {
 
   /** Make sure rows [start, end) are loaded (or loading). Marks them as on-screen. */
   ensure(start: number, end: number): Promise<void> {
-    let want = pagesForRange(start, end, this.pageSize);
+    let want = pagesForRange(Math.max(0, start - this.lookahead), end + this.lookahead, this.pageSize);
     if (this.total !== null) {
       const lastPage = Math.max(0, Math.ceil(this.total / this.pageSize) - 1);
       want = want.filter((p) => p <= lastPage);
@@ -242,17 +275,22 @@ export class PageCache<R> {
     this.pages.clear();
     this.inflight.clear();
     this.protectedPages.clear();
-    this.pages.set(0, { rows: first.rows, epoch: this.epoch, asOf: first.asOf ?? 0 });
+    // Page 0 holds exactly one page (a caller may hand over a longer first answer).
+    this.pages.set(0, { rows: first.rows.slice(0, this.pageSize), epoch: this.epoch, asOf: first.asOf ?? 0 });
     this.total = first.total;
     this.error = null;
     this.notify();
   }
 
+  /** Drop pages over `maxPages`, furthest from the on-screen (protected) pages first. */
   private evict() {
     if (this.pages.size <= this.maxPages) return;
-    for (const p of [...this.pages.keys()]) {
+    const prot = [...this.protectedPages];
+    const dist = (p: number) => (prot.length ? Math.min(...prot.map((q) => Math.abs(p - q))) : p);
+    const victims = [...this.pages.keys()].filter((p) => !this.protectedPages.has(p)).sort((a, b) => dist(b) - dist(a));
+    for (const p of victims) {
       if (this.pages.size <= this.maxPages) break;
-      if (!this.protectedPages.has(p)) this.pages.delete(p);
+      this.pages.delete(p);
     }
   }
 }

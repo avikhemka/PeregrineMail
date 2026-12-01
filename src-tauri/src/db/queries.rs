@@ -490,7 +490,51 @@ pub const HYDRATE_MESSAGES_SQL: &str =
 /// Thread rows for one page of keys, in key order. `sort_ts[i]` becomes `last_message_at`.
 pub fn hydrate(conn: &Connection, keys: PageKeys<'_>, sort_ts: &[i64], me: &[String]) -> Result<Vec<ThreadRow>> {
     // 1. Thread rows by primary key (id) or rowid, put back in snapshot order.
-    let mut ordered: Vec<Option<ThreadRow>> = Vec::with_capacity(sort_ts.len());
+    let ordered = thread_rows_in_order(conn, keys, sort_ts.len())?;
+    if ordered.is_empty() {
+        return Ok(Vec::new());
+    }
+    hydrate_rest(conn, ordered, sort_ts, me)
+}
+
+/// ACT-4 select all: the rows of a page of keys with only what an action needs (id, account,
+/// unread / starred, attachments flag, category ids); no subject, senders or snippet.
+pub fn hydrate_refs(conn: &Connection, keys: PageKeys<'_>, sort_ts: &[i64]) -> Result<Vec<ThreadRow>> {
+    let ordered = thread_rows_in_order(conn, keys, sort_ts.len())?;
+    let mut cats = category_ids(conn, &ordered)?;
+    Ok(ordered
+        .into_iter()
+        .zip(sort_ts)
+        .filter_map(|(row, ts)| {
+            let mut row = row?;
+            row.subject.clear();
+            row.category_ids = cats.remove(&row.id).unwrap_or_default();
+            row.last_message_at = *ts;
+            Some(row)
+        })
+        .collect())
+}
+
+/// Folder / label ids per thread of `rows`.
+fn category_ids(conn: &Connection, rows: &[Option<ThreadRow>]) -> Result<HashMap<String, Vec<String>>> {
+    let mut cats: HashMap<String, Vec<String>> = HashMap::with_capacity(rows.len());
+    let ids: Vec<Value> = rows.iter().flatten().map(|t| Value::Text(t.id.clone())).collect();
+    if ids.is_empty() {
+        return Ok(cats);
+    }
+    let mut stmt = conn.prepare_cached(HYDRATE_CATEGORIES_SQL)?;
+    let mut rs = stmt.query([Rc::new(ids)])?;
+    while let Some(r) = rs.next()? {
+        if let (Some(t), Some(v)) = (r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?) {
+            cats.entry(t).or_default().push(v);
+        }
+    }
+    Ok(cats)
+}
+
+/// Thread table rows for `keys`, in key order (None where a thread has gone).
+fn thread_rows_in_order(conn: &Connection, keys: PageKeys<'_>, n: usize) -> Result<Vec<Option<ThreadRow>>> {
+    let mut ordered: Vec<Option<ThreadRow>> = Vec::with_capacity(n);
     match keys {
         PageKeys::Ids(ids) => {
             if ids.is_empty() {
@@ -525,7 +569,10 @@ pub fn hydrate(conn: &Connection, keys: PageKeys<'_>, sort_ts: &[i64], me: &[Str
             }
         }
     }
+    Ok(ordered)
+}
 
+fn hydrate_rest(conn: &Connection, ordered: Vec<Option<ThreadRow>>, sort_ts: &[i64], me: &[String]) -> Result<Vec<ThreadRow>> {
     // 2. Message summaries (count, senders, snippet) for those threads.
     let ids: Vec<Value> = ordered.iter().flatten().map(|t| Value::Text(t.id.clone())).collect();
     let mut msgs: HashMap<String, Vec<MsgSummary>> = HashMap::with_capacity(ids.len());
@@ -550,17 +597,7 @@ pub fn hydrate(conn: &Connection, keys: PageKeys<'_>, sort_ts: &[i64], me: &[Str
     }
 
     // 3. Category ids (undo restores a thread's exact prior labels).
-    let mut cats: HashMap<String, Vec<String>> = HashMap::with_capacity(ordered.len());
-    {
-        let ids: Vec<Value> = ordered.iter().flatten().map(|t| Value::Text(t.id.clone())).collect();
-        let mut stmt = conn.prepare_cached(HYDRATE_CATEGORIES_SQL)?;
-        let mut rows = stmt.query([Rc::new(ids)])?;
-        while let Some(r) = rows.next()? {
-            if let (Some(t), Some(v)) = (r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?) {
-                cats.entry(t).or_default().push(v);
-            }
-        }
-    }
+    let mut cats = category_ids(conn, &ordered)?;
 
     let mut out = Vec::with_capacity(ordered.len());
     for (row, sort_ts) in ordered.into_iter().zip(sort_ts) {
@@ -606,6 +643,28 @@ impl Db {
             })?
             .unwrap_or_default();
         Ok(ThreadPage { total: snap.len() as u32, offset, rows, server_total: 0 })
+    }
+
+    /// ACT-4 select all: every thread of `view`, in list order, as light rows (`hydrate_refs`),
+    /// read from one snapshot. `total` is the view's row count at that snapshot.
+    pub fn thread_refs(&self, view: &View) -> Result<ThreadPage> {
+        let empty = ThreadPage { total: 0, offset: 0, rows: Vec::new(), server_total: 0 };
+        let Some(version) = self.data_version()? else { return Ok(empty) };
+        let Some(snap) = self.snapshot_for(view, version)? else { return Ok(empty) };
+        let rows = self
+            .with_conn(|c| {
+                let mut out = Vec::with_capacity(snap.len());
+                let mut start = 0;
+                while start < snap.len() {
+                    let end = (start + MAX_PAGE as usize).min(snap.len());
+                    let (keys, ts) = snap.page(start, end);
+                    out.extend(hydrate_refs(c, keys, ts)?);
+                    start = end;
+                }
+                Ok(out)
+            })?
+            .unwrap_or_default();
+        Ok(ThreadPage { total: snap.len() as u32, offset: 0, rows, server_total: 0 })
     }
 
     /// The order snapshot of `view` at `version` (built and cached on first use). Split

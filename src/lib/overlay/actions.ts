@@ -108,7 +108,12 @@ function mailTarget(group: readonly Target[]): MailTarget {
   return { threadIds: group.map((t) => t.threadId) };
 }
 
-/** Group targets by account and scope (thread vs message), keeping order. */
+/** Most threads in one engine task: a select-all over a whole view (ACT-4) is split into
+ *  tasks of this size, so no single stdin line to the engine is megabytes long. */
+export const MAX_TASK_TARGETS = 500;
+
+/** Group targets by account and scope (thread vs message), keeping order; groups larger
+ *  than MAX_TASK_TARGETS are split. */
 function groupTargets(targets: readonly Target[], extra?: (t: Target) => string): Target[][] {
   const groups = new Map<string, Target[]>();
   for (const t of targets) {
@@ -117,7 +122,11 @@ function groupTargets(targets: readonly Target[], extra?: (t: Target) => string)
     if (g) g.push(t);
     else groups.set(k, [t]);
   }
-  return [...groups.values()];
+  const out: Target[][] = [];
+  for (const g of groups.values()) {
+    for (let i = 0; i < g.length; i += MAX_TASK_TARGETS) out.push(g.slice(i, i + MAX_TASK_TARGETS));
+  }
+  return out;
 }
 
 function plural(n: number, what = "conversation"): string {
