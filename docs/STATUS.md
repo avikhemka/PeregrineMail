@@ -12,7 +12,7 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 | M0 Spike | Done, except real-mailbox sync | Engine built from source (arm64), pinned to upstream `e735c44` (bumped from Mailspring 2.0.0's `beea1db` on 2 Dec) + 7 patches. Runs with no Mailspring account. `docs/engine-protocol.md`, `docs/m0-findings.md`. |
 | M1 Read-only client | Done | Supervisor, OAuth onboarding, unified list, thread view, live updates, design tokens. |
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
-| M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`), CI workflow written (not pushed). |
+| M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`, the binding gate, run locally); CI runs tests and reports bench numbers (report-only on shared runners). |
 | M4 Workflow | Done | Split inbox, snooze, follow-up, send later, undo send, late-send hold, menu-bar helper, Dock badge. |
 | M5 AI | Done (untested with a real key) | OpenRouter key in Keychain, model picker, ⌘J draft/edit, ⇧S summary, ⇧A ask your inbox (AI-7), context preview. |
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |

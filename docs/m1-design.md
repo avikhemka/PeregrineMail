@@ -1694,7 +1694,10 @@ false` = report only; a budgeted metric that stops being reported is a breach to
 `bench/results/latest.json` (merged, with host + load average) and `{rust,ui,app}-latest.json`;
 logs in `build/bench-logs/`. CI: `.github/workflows/ci.yml` (macos-15 arm64) runs typecheck,
 vitest, `cargo test --lib` and `scripts/bench.sh --ui` on every push/PR, the app job on
-pushes/dispatch only (release + LTO build).
+pushes/dispatch only (release + LTO build). The two bench jobs are **report-only in CI**
+(`--no-gate`): GitHub's shared macOS VMs ran the same code 3-5x slower than the owner's Mac
+(keypress p95 78-135 ms, 55% dropped frames headless), so the binding gate is `scripts/bench.sh`
+run locally before merging. A self-hosted runner on the owner's Mac would make it a CI gate again.
 
 ```bash
 scripts/bench.sh                  # Rust core queries on the 100k fixture (generated + cached if missing)

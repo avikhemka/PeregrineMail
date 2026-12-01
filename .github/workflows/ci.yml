@@ -1,6 +1,11 @@
 # CI: typecheck, unit tests and the performance budget gates (PRD §4.5: "Performance
 # budgets are tests. A change that breaks a budget fails the build"). Apple Silicon
 # runners (macos-15 = arm64), the platform Peregrine ships on.
+# The bench jobs are REPORT-ONLY here: GitHub's shared macOS VMs (3 vCPU, no GPU) run the
+# same code 3-5x slower than an M-series Mac (first run, Dec 2026: keypress p95 78-135 ms vs
+# 13-21 ms locally, 55% dropped frames headless), so a hard gate would always be red. The
+# gate that fails a change is `scripts/bench.sh [--ui] [--app]` on the owner's Mac; a
+# self-hosted runner there could make it a CI gate again (drop --no-gate / `|| true`).
 # Budgets: bench/budgets.json. Docs: docs/m1-design.md, "Performance".
 name: ci
 
@@ -85,7 +90,7 @@ jobs:
       - run: node node_modules/playwright-core/cli.js install chromium-headless-shell
         working-directory: bench/ui
       - name: budgets (scripts/bench.sh --ui)
-        run: scripts/bench.sh --ui
+        run: scripts/bench.sh --ui --no-gate
       - name: results
         if: always()
         uses: actions/upload-artifact@v4
@@ -133,7 +138,7 @@ jobs:
       - name: budgets (scripts/bench-launch.sh)
         run: |
           scripts/bench-launch.sh --build --out bench/results/app-latest.json
-          python3 bench/gate.py check --app bench/results/app-latest.json --out bench/results/latest.json
+          python3 bench/gate.py check --app bench/results/app-latest.json --out bench/results/latest.json || true  # report-only on shared runners
       - name: results
         if: always()
         uses: actions/upload-artifact@v4
