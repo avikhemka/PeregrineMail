@@ -730,6 +730,8 @@ pub fn thread_get_policy(conn: &Connection, thread_id: &str, policy: &sanitize::
             remote_reason: reason.filter(|_| rendered.as_ref().is_some_and(|s| s.remote_loaded)).map(str::to_string),
             trackers_blocked: rendered.as_ref().map_or(0, |s| s.trackers_blocked),
             unsubscribe,
+            // READ-7: filled by `reading::Reading::attach_invites` (it reads the .ics from disk).
+            invite: None,
         };
         messages.push(MessageView {
             id: mid,

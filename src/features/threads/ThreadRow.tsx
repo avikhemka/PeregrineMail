@@ -1,9 +1,11 @@
-import { memo } from "react";
+import { memo, useSyncExternalStore } from "react";
 import type { ThreadRow as Row } from "../../lib/api";
 import { accountColor, participantsLabel } from "../../lib/format";
 import { formatFull, formatRelative } from "../../lib/time";
 import { IconCheck, IconClip, IconEnvelope, IconStar, IconTrash } from "../../app/icons";
 import { snoozeStore } from "../snooze/store";
+import { muteStore } from "../thread/mute";
+import { IconMute } from "../thread/ReadingParts";
 import "../snooze/snooze.css";
 
 export type RowAction = "archive" | "trash" | "star" | "unread";
@@ -43,6 +45,8 @@ export const ThreadRowView = memo(function ThreadRowView({
   serverFirst = false,
 }: Props) {
   const style = { transform: `translateY(${top}px)` };
+  // ACT-6 marker (the store changes without the row changing).
+  const muted = useSyncExternalStore(muteStore.subscribe, () => (row ? muteStore.isMuted(row.accountId, row.id) : false));
   if (!row) {
     return (
       <div className="row row--skeleton" style={style} aria-hidden="true">
@@ -94,6 +98,11 @@ export const ThreadRowView = memo(function ThreadRowView({
           {row.hasAttachments && (
             <span className="row-glyph" title="Has attachments">
               <IconClip size={13} />
+            </span>
+          )}
+          {muted && (
+            <span className="row-glyph row-glyph--muted" title="Muted: later replies skip the inbox (M to unmute)">
+              <IconMute size={13} />
             </span>
           )}
           {row.starred && (

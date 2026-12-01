@@ -578,7 +578,7 @@ function Notifications() {
   return (
     <>
       <Group title="New mail" id="set-notif" aside={<SaveNote state={on.state} />}>
-        <Row title="Show notifications" help="A macOS notification for each new conversation in a chosen split. Muted conversations never notify. The Dock badge counts unread mail in the inbox.">
+        <Row title="Show notifications" help="A macOS notification for each new conversation in a chosen split. Muted conversations never notify. The Dock badge counts unread conversations in the chosen splits, and is hidden while notifications are off.">
           <Toggle label="Show notifications" checked={enabled} onChange={(v) => void on.write("notify.enabled", v)} />
         </Row>
       </Group>
@@ -602,7 +602,7 @@ function Notifications() {
                   {p.unread > 0 && <span className="set-check-meta">{p.unread.toLocaleString()} unread</span>}
                 </label>
               ))}
-              {!all && chosen.length === 0 && <p className="set-help">Nothing is chosen, so nothing will notify.</p>}
+              {!all && chosen.length === 0 && <p className="set-help">Nothing is chosen, so nothing will notify and the Dock shows no badge.</p>}
             </>
           )}
         </div>

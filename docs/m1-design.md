@@ -1220,8 +1220,15 @@ the app was closed still goes, as before).
 - Closing the main window hides it; sync and the scheduler keep running. Dock click
   (`RunEvent::Reopen`) shows it again. Quit from the tray, the app menu or ⌘Q sets the quitting
   flag (`RunEvent::ExitRequested`) and exits; `RunEvent::Exit` shuts the engines down.
-- Dock badge = Σ `ThreadCounts.unread` over inbox-role categories, refreshed at most every
-  500 ms on `mail:changed`.
+- Dock badge (NAV-7) = unread conversations in the splits chosen for notifications
+  (`tray::Badge::count`, pure core `tray::badge_count`): `notify.enabled` false or
+  `notify.splits` `[]` → no badge; `"inbox"` in the list → Σ `ThreadCounts.unread` over
+  inbox-role categories (every account); otherwise Σ `SplitSummary.unread` of the splits it
+  names (id or name, `"other"`; splits partition the inbox, so nothing is counted twice).
+  Refreshed (coalesced, at most every 500 ms) on `mail:changed`, on `settings:changed` for keys
+  `notify.*` (emitted by `settings_set`, payload = the key) and on `splits:changed` (emitted by
+  `split_create/update/delete/reorder`). Tests: `tray::tests::badge_*` (pure cases and the small
+  fixture mailbox with each `notify.splits` choice).
 - Launch at login (`src-tauri/src/autostart.rs`, setting `app.launchAtLogin`, default off):
   a per-user LaunchAgent `~/Library/LaunchAgents/<identifier>.plist` (`RunAtLoad`,
   `ProcessType Interactive`, `LimitLoadToSessionType Aqua`, `AssociatedBundleIdentifiers` so
@@ -1442,7 +1449,7 @@ unpatched engine (no 0007) unsynced matches are silently missing. ⌘↵ works o
 (from the list, `/` first). No server search for Microsoft `has:attachment` (IMAP has no
 attachment criterion).
 
-## Reading (`src-tauri/src/reading/`, PRD READ-3/4/6, NAV-7, ACT-6, CMP-11)
+## Reading (`src-tauri/src/reading/`, PRD READ-3/4/6/7, NAV-7, ACT-6, CMP-11)
 
 ### App DB settings (key → JSON value; read on every use, so a write takes effect at once)
 
@@ -1461,7 +1468,8 @@ The settings UI can write these keys directly; commands below also write the fir
 
 `thread_get(threadId, options?: {loadRemote: messageId[]})` — `MessageView` gains (flattened)
 `remoteLoaded`, `remoteReason` ("message" | "sender" | "global"), `trackersBlocked`, `unsubscribe`
-(`{method: "one-click"|"mailto"|"url", target, subject?, body?}`). `image_allow_sender(email, allow)
+(`{method: "one-click"|"mailto"|"url", target, subject?, body?}`) and `invite` (READ-7,
+`InviteView | null`, below). `image_allow_sender(email, allow)
 → string[]`, `remote_image(url) → data: URL`, `file_ensure(fileId) → path`, `file_open(fileId)`,
 `file_save(fileId, path?) → path | null` (no path = system Save dialog, Downloads first; null =
 cancelled), `file_quicklook(fileId) → bool` (toggle), `file_data_url(fileId) → data: URL`,
@@ -1541,17 +1549,83 @@ new, to/subject/body from the URI) and the shell opens the composer on it (`pg:o
 event) so nothing is sent without the user; else https/http link → opened in the browser. Every
 method goes through a confirmation dialog (↵ confirms, Esc cancels).
 
+### READ-7 calendar invitations (read-only)
+
+Where it comes from: the engine stores a `text/calendar` part, or an `.ics` attachment, as a
+File row (`File.cpp` names an unnamed one `Event.ics`) and writes its bytes under `files/` with
+the body. `thread_get` calls `Reading::attach_invites` on the detail: for each message **whose
+body is downloaded** it takes the calendar files (`invite::is_calendar`: `text/calendar`,
+`application/ics`, `text/x-vcalendar` or `*.ics`; a `text/calendar` part before a forwarded
+`.ics`), resolves the path like READ-4 and parses it if it is on disk. It never sends
+`need-bodies` and never touches the network. Parses are cached per file id (512 entries; a
+file that is not on disk yet is not cached). Files over 512 KB are not parsed.
+
+Parser (`reading::invite`, hand-written RFC 5545 subset): unfolds lines (CRLF or LF + one
+space/tab), splits params outside quotes, unescapes TEXT (`\n \, \; \\`, control characters
+dropped, 2 000 chars max), nesting depth ≤ 8, ≤ 20 000 lines. Anything that is not a
+VCALENDAR with a terminated VEVENT having a SUMMARY or a DTSTART → `None` (never an error, never
+a panic; tests include every prefix of a real file). The master VEVENT (no `RECURRENCE-ID`) wins.
+
+`InviteView` (camelCase on the wire): `method` (upper case; `PUBLISH` when absent), `kind`
+(`request` | `updated` = REQUEST with SEQUENCE > 0 | `cancelled` = METHOD:CANCEL or
+STATUS:CANCELLED | `reply` | `counter` | `event`), `cancelled`, `sequence`, `summary`, `start`,
+`end`, `allDay`, `location`, `organizer`, `attendees` (first 200; `attendeeTotal` counts all),
+`recurrence` (RRULE in English: "Every 2 weeks on Mon, Wed", "Monthly on the last Fri",
+", until 31 Dec 2026", ", 5 times"; unknown → "Repeats"), `videoUrl`. People:
+`{name, email, status (PARTSTAT lower case), role}`; a CN equal to the address is dropped.
+Times (`InviteTime {date "YYYY-MM-DD", time "HH:MM" | null, tzid, epoch}`): `…Z` → `tzid "UTC"`
++ epoch; `TZID=` defined by a `VTIMEZONE` in the file → epoch from its STANDARD/DAYLIGHT rules
+(yearly `BYMONTH`/`BYDAY` rules expanded, `UNTIL` respected); a `TZID` not defined in the file
+→ no epoch, `tzid` passed on (Windows names such as "W. Europe Standard Time" mapped to IANA,
+`/mozilla.org/…/` prefixes dropped) and the UI resolves it with `Intl`; floating → neither (the
+UI shows the viewer's wall clock). All-day (`VALUE=DATE`): `end` is the **last day,
+inclusive** (DTEND − 1), `null` for a single day. No DTEND → DURATION; neither → `end` null.
+`videoUrl` = the first `https` URL in `X-GOOGLE-CONFERENCE`, `X-MICROSOFT-SKYPETEAMSMEETINGURL`,
+`URL`, `LOCATION`, `DESCRIPTION` whose host is `meet.google.com`, `*.zoom.us`,
+`teams.microsoft.com`, `teams.live.com`, `*.webex.com`, `whereby.com` or `meet.jit.si`, without
+credentials. Other links in the invitation are not surfaced.
+
+UI (`src/features/thread/InviteCard.tsx`, formatting in `invite.ts`): a card above the message
+body: date tile, badge (Invitation / Updated / Cancelled, struck through / "<name> accepted" for
+replies / Event), title, date and time in the local zone plus the invitation's own zone when its
+offset differs ("9:30 – 10:30 New York"), recurrence, location, "Join on <host>" (opened in the
+browser through the same external-link path as READ-6), organizer, and a `<details>` guest
+list with a count summary ("5 guests · 2 accepted, 1 declined"). **No RSVP controls**: the card
+says "Reply from your calendar". Mock: `mockInvite` in `mockReading.ts` adds one to the
+calendar sender's threads. Tests: `reading::invite_tests` (Google with VTIMEZONE and folded
+lines, Outlook update with a Windows zone and a Teams link, UTC cancel with a Zoom location,
+all-day, DURATION, floating and unknown zones, REPLY, RRULE text, malformed input, File row →
+invite and not-downloaded → none) and `thread.test.tsx` "READ-7".
+
 ### NAV-7 notifications, ACT-6 mute
 
 `Reading::listen` subscribes to `mail:changed` and `account:state`. Decisions are pure
 (`reading::notify::decide`, tested): see the module doc. Notes: an account counts as "first sync
 done" after its first `idle` since launch; messages are de-duplicated by id in memory; several new
 messages in one change become one "N new messages" notification; split membership comes from
-`SplitEngine::splits_of` (new, read-only). Mute (`M` in a conversation, or the header button)
-records the thread, then runs the normal `triage.archive` (optimistic, undoable: Undo also
-unmutes). Later replies on a muted thread that land in the inbox are archived by an engine task
-(Gmail `ChangeLabelsTask` −inbox; Microsoft 365 `ChangeFolderTask` Inbox → Archive) and never
-notify. Not done: mute from the list view (selection), Dock-badge filtering by split.
+`SplitEngine::splits_of` (new, read-only). The Dock badge counts the same chosen splits (see
+"Menu-bar helper and Dock badge").
+
+Mute (ACT-6, `src/features/thread/mute.ts`; commands registered in `Shell.tsx`):
+- `thread.mute` (M; palette "Mute conversation") acts on the shell's targets like every triage
+  command: the open conversation, else the checked selection, else the focused row. It groups
+  the rows by account, calls `thread_mute(accountId, ids, true)` per account (optimistic marker;
+  put back and "Couldn’t mute — put back" on failure, which also undoes the archive while it is
+  still the newest action) and archives them with the normal `triage.archive` (toast "Muted ·
+  later replies skip the inbox", Z / Undo). Where archive does not apply (e.g. already out of
+  the inbox) the mute happens alone with the same toast. When **every** target is already
+  muted, M unmutes instead.
+- `thread.unmute` (palette "Unmute conversation") unmutes the muted ones among the targets.
+- Z: the shell's undo checks the newest mute (`muteUndoPlan`): if no later triage action
+  happened it unmutes (`thread_mute(…, false)`) and, when an archive went with the mute, also
+  runs `triage.undo()` for it. The toast's Undo runs the same path.
+- Muted state: `muteStore` loads `muted_list` at startup and is replaced by every
+  `thread_mute` result; `ThreadRow` shows a mute glyph, and the conversation header button reads
+  "Muted" (click = unmute) instead of "Mute".
+Later replies on a muted thread that land in the inbox are archived by an engine task (Gmail
+`ChangeLabelsTask` −inbox; Microsoft 365 `ChangeFolderTask` Inbox → Archive) and never notify.
+Tests: `src/features/thread/mute.test.ts` (multi-account mute, unmute, load, undo plan,
+failure rollback, against the mock `thread_mute`/`muted_list`).
 
 ### CMP-11 snippets
 

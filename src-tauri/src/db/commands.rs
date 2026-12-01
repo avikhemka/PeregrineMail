@@ -43,7 +43,15 @@ pub async fn thread_get(
     let id = thread_id.clone();
     // READ-3: settings (global policy, sender allowlist) + this call's "Load images" ids.
     let policy = reading.remote_policy(options.unwrap_or_default().load_remote);
-    blocking(&state.db, move |db| db.thread_get_with(&id, &policy))
+    let r = reading.inner().clone();
+    blocking(&state.db, move |db| {
+        let mut d = db.thread_get_with(&id, &policy)?;
+        // READ-7: invitations of downloaded messages (local file read, cached per file).
+        if let Some(d) = d.as_mut() {
+            r.attach_invites(d);
+        }
+        Ok(d)
+    })
         .await?
         .ok_or_else(|| CmdError::new("not-found", format!("thread {thread_id}")))
 }

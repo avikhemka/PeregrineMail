@@ -18,7 +18,9 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |
 
 Also built (P1): remote-image load once / always for sender, attachments with
-Quick Look, one-key unsubscribe, notifications per split, mute, snippets.
+Quick Look, one-key unsubscribe, notifications and Dock badge per chosen split, mute from
+the list or the conversation (with unmute, a muted marker and Z undo), snippets.
+P2: read-only calendar invitation cards (READ-7).
 
 ## Performance (100k-thread fixture, under load)
 
@@ -75,5 +77,14 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
   guard) and bypass any system HTTP proxy, so a mandatory corporate proxy would break both.
 - The engine harness's `search-remote-noop-refused[fake:dovecot]` fails on upstream `e735c44`
   itself (unpatched too); every other scenario passes (286 passed, 61 skipped).
+- READ-7 invitations are parsed only from the engine's stored calendar file, so they appear
+  once the message body (and with it the file) is downloaded; an invitation that exists only
+  as an HTML body without a text/calendar part shows no card. Recurrence is described from the
+  RRULE alone (EXDATE/RDATE and per-instance changes are ignored). A TZID the file doesn't
+  define is resolved by the webview's `Intl` data; an unknown non-IANA name shows the written
+  wall time with the zone name. Not yet seen with real Google/Outlook invitations (fixtures are
+  hand-written in their formats).
+- The Dock badge follows `notify.splits` and is hidden while notifications are off; it is a
+  count of unread conversations (not messages) and, for "inbox", of every account's inbox.
 - Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is
   real-account verification and daily use.

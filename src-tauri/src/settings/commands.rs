@@ -45,7 +45,14 @@ pub async fn settings_set(app: tauri::AppHandle, s: State<'_, Arc<Settings>>, ke
         let label = app.config().identifier.clone();
         return blocking(&s, move |s| s.set_launch_at_login(&value, &label)).await;
     }
-    blocking(&s, move |s| s.set(&key, &value)).await
+    let k = key.clone();
+    let r = blocking(&s, move |s| s.set(&k, &value)).await;
+    if r.is_ok() {
+        // NAV-7: the Dock badge follows notify.enabled / notify.splits.
+        use tauri::Emitter;
+        let _ = app.emit(crate::tray::EVENT_SETTINGS_CHANGED, key);
+    }
+    r
 }
 
 /// Show `settings.json` in Finder.

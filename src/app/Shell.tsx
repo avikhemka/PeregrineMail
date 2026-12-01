@@ -9,6 +9,7 @@ import { ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
 import { ThreadView } from "../features/thread/ThreadView";
 import { onThreadChanges, peekThread, prefetchThread } from "../features/thread/threadCache";
+import { allMuted, forgetMute, lastMute, muteStore, muteUndoPlan, rememberMute, setMuted, undoLastMute } from "../features/thread/mute";
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
 import { MovePicker } from "../features/triage/MovePicker";
@@ -146,6 +147,8 @@ export function Shell() {
   const [, setSnoozeV] = useState(0);
   useEffect(() => snoozeStore.subscribe(() => setSnoozeV((n) => n + 1)), []);
   useEffect(() => startSnoozeEvents(), []);
+  // ACT-6: muted markers in the list and the conversation header.
+  useEffect(() => void muteStore.load(), []);
   const vkey = viewKey(baseView);
   const syncing = accountsArr.some((a) => a.state === "syncing" || a.state === "starting");
   const { cache, version } = useThreadPages(baseView, vkey, asOf, syncing);
@@ -277,7 +280,7 @@ export function Shell() {
   };
 
   /** Apply an action on screen now, queue it, and move the cursor past removed rows (NAV-2). */
-  const act = (make: (targets: ThreadRow[], origin: View) => Action, targets = targetRows()) => {
+  const act = (make: (targets: ThreadRow[], origin: View) => Action, targets = targetRows(), text?: string) => {
     if (!targets.length) return true;
     const before = rows.loadedRows().map((r) => r.id);
     let action: Action;
@@ -308,7 +311,7 @@ export function Shell() {
     undoToastAction = action;
     showToast({
       key: "undo",
-      text: shortLabel(action.label),
+      text: text ?? shortLabel(action.label),
       keys: ["Z"],
       keysLabel: "to undo",
       action: { label: "Undo", run: () => void undo() },
@@ -327,6 +330,16 @@ export function Shell() {
     if (held && held.at > lastTriageAt.current) {
       void undoSend(held.outboxId);
       return true;
+    }
+    // ACT-6: Z after a mute unmutes, and undoes the archive that went with it.
+    const mute = lastMute();
+    const plan = muteUndoPlan(mute, lastTriageAt.current);
+    if (mute && plan !== "none") {
+      void undoLastMute().catch((e) => showToast({ key: "undo", tone: "danger", text: "Couldn’t unmute", detail: errMsg(e) }));
+      if (plan === "mute") {
+        showToast({ key: "undo", text: mute.rows.length === 1 ? "Unmuted" : `Unmuted ${mute.rows.length}`, ttl: 2500 });
+        return true;
+      }
     }
     const r = triage.undo();
     if (!r) {
@@ -640,6 +653,49 @@ export function Shell() {
     return true;
   }, listKeys);
   useCommand("triage.undo", undo, listKeys);
+  // ACT-6: M mutes the focused row, the selection or the open conversation and archives it;
+  // on conversations that are all muted already it unmutes them.
+  const unmute = (t: ThreadRow[]) => {
+    void setMuted(t, false).then(
+      () => showToast({ text: t.length === 1 ? "Unmuted · replies come to the inbox again" : `Unmuted ${t.length} conversations`, ttl: 2500 }),
+      (e) => showToast({ tone: "danger", text: "Couldn’t unmute", detail: errMsg(e) }),
+    );
+  };
+  useCommand("thread.mute", () => {
+    const t = targetRows();
+    if (!t.length) return true;
+    if (allMuted(t)) {
+      unmute(t);
+      return true;
+    }
+    const before = lastTriageAt.current;
+    const text = t.length === 1 ? "Muted · later replies skip the inbox" : `Muted ${t.length} · later replies skip the inbox`;
+    act((x, o) => a().archive(x, o), t, text);
+    const archived = lastTriageAt.current !== before ? lastTriageAt.current : 0;
+    rememberMute(t, archived);
+    if (!archived) {
+      // Nothing to archive here (e.g. already out of the inbox): the mute alone.
+      showToast({ key: "undo", text, keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void undo() } });
+    }
+    void setMuted(t, true).catch((e) => {
+      // Put the archive back too when it is still the newest action.
+      if (lastMute()?.triageAt === archived) {
+        forgetMute();
+        if (archived && archived === lastTriageAt.current) triage.undo();
+      }
+      showToast({ key: "undo", tone: "danger", text: "Couldn’t mute — put back", detail: errMsg(e) });
+    });
+    return true;
+  }, listKeys);
+  useCommand("thread.unmute", () => {
+    const t = targetRows().filter((r) => muteStore.isMuted(r.accountId, r.id));
+    if (!t.length) {
+      showToast({ text: "Not muted", ttl: 1500 });
+      return true;
+    }
+    unmute(t);
+    return true;
+  }, listKeys);
   useCommand("select.toggle", () => {
     toggleCheck(sel.index);
     return true;

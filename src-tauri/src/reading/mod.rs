@@ -4,15 +4,19 @@
 //! - READ-3: `RemotePolicy` for `thread_get` (+ `images` proxy, `sanitize::RenderOpts`).
 //! - READ-4: `files` (ensure / open / save / Quick Look / inline data URLs).
 //! - READ-6: `unsub` (method choice + RFC 8058 POST).
+//! - READ-7: `invite` (calendar invitations, read-only; `Reading::attach_invites`).
 //! - NAV-7 / ACT-6: `notify` (decisions) + `Reading::on_mail_changed` (side effects).
 //! - CMP-11: snippets in `compose.snippets`.
 
 pub mod commands;
 pub mod files;
 pub mod images;
+pub mod invite;
 pub mod net;
 pub mod notify;
 pub mod unsub;
+#[cfg(test)]
+mod invite_tests;
 #[cfg(test)]
 mod net_tests;
 #[cfg(test)]
@@ -47,6 +51,8 @@ pub const EVENT_FILE_PROGRESS: &str = "file:progress";
 const ENSURE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Message ids remembered for de-duplicating notifications / mute archives.
 const SEEN_CAP: usize = 20_000;
+/// Parsed invitations remembered (READ-7), keyed by file id.
+const INVITE_CACHE_CAP: usize = 512;
 
 pub fn default_notify_splits() -> Vec<String> {
     vec!["important".into()]
@@ -68,6 +74,8 @@ pub struct Reading {
     quicklook: Mutex<Option<(String, std::process::Child)>>,
     /// Files being fetched (one waiter per file).
     inflight: Mutex<HashSet<String>>,
+    /// READ-7: parsed invitation per calendar file id (None = present but unparseable).
+    invites: Mutex<HashMap<String, Option<crate::types::InviteView>>>,
 }
 
 impl Reading {
@@ -93,6 +101,7 @@ impl Reading {
             seen: Mutex::new(HashSet::new()),
             quicklook: Mutex::new(None),
             inflight: Mutex::new(HashSet::new()),
+            invites: Mutex::new(HashMap::new()),
         })
     }
 
@@ -315,6 +324,44 @@ impl Reading {
             .context("Quick Look is not available")?;
         *self.quicklook.lock() = Some((file_id.to_string(), child));
         Ok(true)
+    }
+
+    // ---- READ-7 invitations -----------------------------------------------------------------
+
+    /// Fill `invite` for every message whose body is downloaded and that carries a calendar
+    /// file already on disk. Never asks the engine for anything; a parse is cached per file.
+    pub fn attach_invites(&self, d: &mut crate::types::ThreadDetail) {
+        for m in &mut d.messages {
+            if m.body_html.is_none() {
+                continue;
+            }
+            let cal: Vec<crate::types::FileRef> =
+                m.files.iter().filter(|f| invite::is_calendar(&f.content_type, &f.filename)).cloned().collect();
+            let Some(first) = cal.first() else { continue };
+            if let Some(hit) = self.invites.lock().get(&first.id) {
+                m.reading.invite = hit.clone();
+                continue;
+            }
+            let parsed = self.db.with_conn(|c| Ok(invite::for_message(c, &self.files_root, &cal))).ok().flatten().flatten();
+            // Cache only once the file is on disk (a later body fetch may still write it).
+            let on_disk = parsed.is_some()
+                || self
+                    .db
+                    .with_conn(|c| files::lookup(c, &first.id))
+                    .ok()
+                    .flatten()
+                    .flatten()
+                    .and_then(|i| files::local_path(&self.files_root, &i).map(|p| files::is_present(&p, &i)))
+                    .unwrap_or(false);
+            if on_disk {
+                let mut cache = self.invites.lock();
+                if cache.len() >= INVITE_CACHE_CAP {
+                    cache.clear();
+                }
+                cache.insert(first.id.clone(), parsed.clone());
+            }
+            m.reading.invite = parsed;
+        }
     }
 
     // ---- READ-6 -----------------------------------------------------------------------------
