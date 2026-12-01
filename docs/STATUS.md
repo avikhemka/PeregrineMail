@@ -1,4 +1,4 @@
-# Peregrine status — 1 December 2026
+# Peregrine status — 2 December 2026
 
 Branch `peregrine-dev`. Everything below is built and tested locally against a
 local Dovecot server, the engine's fake IMAP server, and a synthetic 100k-thread
@@ -71,3 +71,9 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
 - Server search (SRC-4) is built (engine `search-remote` + patch 0007, docs/m1-design.md "Server
   search") but untested against real Gmail X-GM-RAW / Exchange IMAP SEARCH; M365 can't search
   non-ASCII text or `has:attachment` on the server.
+- Remote-image proxy and one-click unsubscribe now pin a validated public IP (DNS-rebinding
+  guard) and bypass any system HTTP proxy, so a mandatory corporate proxy would break both.
+- The engine harness's `search-remote-noop-refused[fake:dovecot]` fails on upstream `e735c44`
+  itself (unpatched too); every other scenario passes (286 passed, 61 skipped).
+- Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is
+  real-account verification and daily use.
