@@ -6,8 +6,10 @@
 //! item cannot pass arguments, so the app could not tell a login launch from a user launch and
 //! start hidden; its agent form needs a plist inside the signed bundle. The LaunchAgent:
 //!
-//! - in a bundle, runs `/usr/bin/open -j -g -a <Peregrine.app> --args --hidden`, so the launch
-//!   goes through LaunchServices (one instance, normal app identity) without taking focus;
+//! - in a bundle, runs `/usr/bin/open -g -a <Peregrine.app> --args --hidden`, so the launch
+//!   goes through LaunchServices (one instance, normal app identity) without taking focus
+//!   (no `-j`: an app launched NSApp-hidden would need an unhide before the tray could show
+//!   its window, and the window is created hidden anyway);
 //!   outside a bundle (`tauri dev`), runs the executable with `--hidden`.
 //! - `--hidden` keeps the main window hidden; the menu-bar helper (`tray`) and the Dock icon
 //!   open it. Engines and the scheduler start as usual.
@@ -15,8 +17,10 @@
 //!
 //! The setting is the source of truth: `settings_set` applies a change at once, and launch
 //! reconciles (writes a missing or stale plist when on; removes ours when off). A plist that
-//! points at a different copy of the app (another build) is left alone when off, so a dev
-//! instance with its own `PEREGRINE_HOME` cannot remove the installed app's login item.
+//! points at a different copy of the app that still exists (another build) is left alone by
+//! the launch reconcile, on or off, so a dev instance with its own `PEREGRINE_HOME` can
+//! neither remove nor take over the installed app's login item. A plist whose target is gone
+//! (the app moved) is rewritten. Flipping the toggle always wins.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -48,7 +52,6 @@ pub fn program_args(exe: &Path) -> Vec<String> {
     match bundle_of(exe) {
         Some(app) => vec![
             "/usr/bin/open".into(),
-            "-j".into(),
             "-g".into(),
             "-a".into(),
             app.display().to_string(),
@@ -89,7 +92,7 @@ pub enum Outcome {
     Unchanged,
     Written,
     Removed,
-    /// Off, but the existing plist launches another copy of the app: left alone.
+    /// The existing plist launches another copy of the app: left alone by the launch reconcile.
     KeptForeign,
 }
 
@@ -116,9 +119,15 @@ impl LoginItem {
     }
 
     fn is_ours(&self, existing: &str) -> bool {
-        // Our launch target (bundle path or executable) appears in the plist.
-        let target = self.args.iter().find(|a| a.ends_with(".app")).unwrap_or(&self.args[0]);
-        existing.contains(&format!("<string>{}</string>", esc(target)))
+        target_of(existing).as_deref() == Some(launch_target(&self.args))
+    }
+
+    /// An existing plist that launches another copy of the app, one that is still installed.
+    fn is_live_foreign(&self, existing: &str) -> bool {
+        match target_of(existing) {
+            Some(t) => t != launch_target(&self.args) && Path::new(&t).exists(),
+            None => false,
+        }
     }
 
     /// Make the system match `enabled`. `explicit` = the user just flipped the toggle, so
@@ -130,6 +139,9 @@ impl LoginItem {
             let want = self.wanted();
             if existing.as_deref() == Some(want.as_str()) {
                 return Ok(Outcome::Unchanged);
+            }
+            if !explicit && existing.as_deref().is_some_and(|e| self.is_live_foreign(e)) {
+                return Ok(Outcome::KeptForeign);
             }
             std::fs::create_dir_all(&self.dir)?;
             let tmp = path.with_extension("plist.tmp");
@@ -147,6 +159,34 @@ impl LoginItem {
             }
         }
     }
+}
+
+/// What a `ProgramArguments` array launches: the bundle after `open … -a`, else the executable.
+fn launch_target(args: &[String]) -> &str {
+    if args.first().map(String::as_str) == Some("/usr/bin/open")
+        && let Some(i) = args.iter().position(|a| a == "-a")
+        && let Some(t) = args.get(i + 1)
+    {
+        return t;
+    }
+    args.first().map(String::as_str).unwrap_or("")
+}
+
+fn unesc(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// Launch target of an existing plist (ours or another copy's), from its `ProgramArguments`.
+fn target_of(plist: &str) -> Option<String> {
+    let rest = &plist[plist.find("<key>ProgramArguments</key>")?..];
+    let arr = &rest[rest.find("<array>")? + 7..rest.find("</array>")?];
+    let args: Vec<String> = arr
+        .split("<string>")
+        .skip(1)
+        .filter_map(|x| x.split_once("</string>").map(|(v, _)| unesc(v)))
+        .collect();
+    let t = launch_target(&args);
+    (!t.is_empty()).then(|| t.to_string())
 }
 
 /// Launch-time reconcile; failures are logged, never fatal.
@@ -169,7 +209,7 @@ mod tests {
     #[test]
     fn bundle_launch_goes_through_open() {
         let a = program_args(Path::new("/Applications/Peregrine.app/Contents/MacOS/peregrine"));
-        assert_eq!(a, ["/usr/bin/open", "-j", "-g", "-a", "/Applications/Peregrine.app", "--args", "--hidden"]);
+        assert_eq!(a, ["/usr/bin/open", "-g", "-a", "/Applications/Peregrine.app", "--args", "--hidden"]);
         let dev = program_args(Path::new("/src/target/debug/peregrine"));
         assert_eq!(dev, ["/src/target/debug/peregrine", "--hidden"]);
         assert_eq!(bundle_of(Path::new("/x/Contents/MacOS/p")), None);
@@ -187,15 +227,16 @@ mod tests {
     #[test]
     fn apply_writes_reconciles_and_removes() {
         let d = tempfile::tempdir().unwrap();
-        let li = item(d.path(), "/Applications/Peregrine.app/Contents/MacOS/peregrine");
+        // Paths that do not exist: the "moved" case below needs the old copy to be gone.
+        let li = item(d.path(), "/nonexistent-peregrine-test/Peregrine.app/Contents/MacOS/peregrine");
         assert_eq!(li.apply(false, false).unwrap(), Outcome::Unchanged);
         assert_eq!(li.apply(true, true).unwrap(), Outcome::Written);
         assert!(li.path().exists());
         assert_eq!(li.apply(true, false).unwrap(), Outcome::Unchanged);
         // App moved: the stale plist is rewritten at launch.
-        let moved = item(d.path(), "/Users/me/Applications/Peregrine.app/Contents/MacOS/peregrine");
+        let moved = item(d.path(), "/nonexistent-peregrine-test/moved/Peregrine.app/Contents/MacOS/peregrine");
         assert_eq!(moved.apply(true, false).unwrap(), Outcome::Written);
-        assert!(std::fs::read_to_string(moved.path()).unwrap().contains("/Users/me/Applications/Peregrine.app"));
+        assert!(std::fs::read_to_string(moved.path()).unwrap().contains("/nonexistent-peregrine-test/moved/Peregrine.app"));
         assert_eq!(moved.apply(false, false).unwrap(), Outcome::Removed);
         assert!(!moved.path().exists());
     }
@@ -210,5 +251,31 @@ mod tests {
         assert!(installed.path().exists());
         // The user turning it off explicitly removes it whatever it points at.
         assert_eq!(dev.apply(false, true).unwrap(), Outcome::Removed);
+    }
+
+    #[test]
+    fn launch_reconcile_does_not_take_over_a_live_copys_item() {
+        let d = tempfile::tempdir().unwrap();
+        // Another copy that exists on disk (a real directory stands in for the bundle).
+        let other_app = d.path().join("Other Peregrine.app");
+        std::fs::create_dir_all(other_app.join("Contents/MacOS")).unwrap();
+        let other_exe = other_app.join("Contents/MacOS/peregrine");
+        let other = item(d.path(), other_exe.to_str().unwrap());
+        assert_eq!(other.apply(true, true).unwrap(), Outcome::Written);
+        assert_eq!(target_of(&std::fs::read_to_string(other.path()).unwrap()).as_deref(), other_app.to_str());
+
+        let dev = item(d.path(), "/src/target/debug/peregrine");
+        assert_eq!(dev.apply(true, false).unwrap(), Outcome::KeptForeign);
+        assert!(std::fs::read_to_string(dev.path()).unwrap().contains("Other Peregrine.app"));
+        // Flipping the toggle on in the dev copy takes it over.
+        assert_eq!(dev.apply(true, true).unwrap(), Outcome::Written);
+        assert_eq!(target_of(&std::fs::read_to_string(dev.path()).unwrap()).as_deref(), Some("/src/target/debug/peregrine"));
+    }
+
+    #[test]
+    fn target_parsing_round_trips_escapes() {
+        let args = program_args(Path::new("/Apps/A & <B>.app/Contents/MacOS/p"));
+        assert_eq!(target_of(&plist_xml("l", &args)).as_deref(), Some("/Apps/A & <B>.app"));
+        assert_eq!(target_of("<plist/>"), None);
     }
 }

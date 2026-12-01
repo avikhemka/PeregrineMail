@@ -2,8 +2,9 @@
 //! only `http(s)` to public addresses. Private, loopback, link-local (incl. the 169.254.169.254
 //! metadata address), CGNAT (incl. 100.100.100.200), ULA (incl. fd00:ec2::254), multicast,
 //! unspecified, benchmarking, reserved and documentation ranges are refused, also when embedded
-//! in IPv6 (IPv4-mapped, IPv4-compatible, NAT64, 6to4), so a message cannot make the app probe
-//! the local network.
+//! in IPv6 (IPv4-mapped, IPv4-compatible, NAT64, 6to4); other IPv6 must be global unicast
+//! (2000::/3, minus 2001::/23 and documentation), so a message cannot make the app probe the
+//! local network.
 //!
 //! DNS rebinding: the client from [`guarded_builder`] resolves each host exactly once per
 //! connection inside a custom reqwest resolver ([`GuardedResolver`]), refuses the name if any
@@ -61,13 +62,13 @@ pub fn ip_is_public(ip: IpAddr) -> bool {
             if s[0] == 0x2002 {
                 return v4_is_public(embedded(s[1], s[2]));
             }
-            !(v.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00 // ULA
-                || (s[0] & 0xffc0) == 0xfe80 // link-local
-                || (s[0] & 0xffc0) == 0xfec0 // site-local (deprecated)
-                || (s[0] == 0x2001 && s[1] == 0x0000) // Teredo
-                || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
-                || (s[0] == 0x0100 && s[1..4].iter().all(|&x| x == 0))) // discard-only
+            // Everything else must be global unicast (2000::/3). That alone refuses ULA
+            // (fc00::/7, incl. fd00:ec2::254), link-local, site-local, multicast, discard-only
+            // 100::/64, IPv4-translated ::ffff:0:0:0/96 and any unassigned space.
+            (s[0] & 0xe000) == 0x2000
+                && !(s[0] == 0x2001 && s[1] < 0x0200) // 2001::/23 IETF special (Teredo, benchmarking, ORCHID)
+                && !(s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+                && !(s[0] == 0x3fff && s[1] < 0x1000) // documentation 3fff::/20 (RFC 9637)
         }
     }
 }

@@ -72,6 +72,9 @@ pub enum SettingsError {
     Db(#[from] crate::appdb::AppDbError),
     #[error("settings file: {0}")]
     Io(#[from] std::io::Error),
+    /// `app.launchAtLogin`: the LaunchAgent could not be written or removed.
+    #[error("Could not change the login item: {0}")]
+    LoginItem(std::io::Error),
 }
 
 impl SettingsError {
@@ -80,7 +83,7 @@ impl SettingsError {
             Self::Invalid(_) => "invalid",
             Self::NotFound(_) => "not-found",
             Self::Db(_) => "app-db",
-            Self::Io(_) => "io",
+            Self::Io(_) | Self::LoginItem(_) => "io",
         }
     }
 }
@@ -177,7 +180,7 @@ impl Settings {
     /// Validate, apply to the system (LaunchAgent `label`), then store. If the system change
     /// fails the stored value is left as it was and the error is returned.
     pub fn set_launch_at_login(&self, value: &Value, label: &str) -> Result<Value> {
-        let li = crate::autostart::LoginItem::for_current_exe(label)?;
+        let li = crate::autostart::LoginItem::for_current_exe(label).map_err(SettingsError::LoginItem)?;
         self.set_launch_at_login_with(value, &li)
     }
 
@@ -185,8 +188,14 @@ impl Settings {
         let key = crate::autostart::SETTING_KEY;
         let def = registry::get(key).expect("registered");
         let v = (def.validate)(value).map_err(|why| SettingsError::Invalid(format!("{key} {why}")))?;
-        li.apply(v.as_bool().unwrap_or(false), true)?;
-        self.set(key, &v)
+        let on = v.as_bool().unwrap_or(false);
+        li.apply(on, true).map_err(SettingsError::LoginItem)?;
+        self.set(key, &v).inspect_err(|_| {
+            // Storing failed: put the system back so it keeps matching the stored value.
+            if let Err(e) = li.apply(self.launch_at_login(), true) {
+                log::warn!("launch at login: rollback failed: {e}");
+            }
+        })
     }
 
     // ── identities and From rules (SET-1) ─────────────────────────────

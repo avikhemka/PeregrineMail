@@ -55,4 +55,5 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
 - Not built: server-side search fallback (SRC-4, P1), ask-your-inbox (AI-7, P1).
 - Launch at login is a hand-written LaunchAgent (not SMAppService); untested in a signed,
   installed bundle. If the user switches it off in System Settings › Login Items, the app's
-  toggle still reads on (macOS keeps that override; the app cannot see it).
+  toggle still reads on (macOS keeps that override; the app cannot see it). A login launch
+  hides the window but still shows the Dock icon (activation policy unchanged).

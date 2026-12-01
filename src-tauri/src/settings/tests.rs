@@ -225,7 +225,9 @@ fn launch_at_login_applies_then_stores() {
     let blocker = agents.path().join("blocked");
     std::fs::write(&blocker, "").unwrap();
     let bad = item(blocker.clone());
-    assert!(t.s.set_launch_at_login_with(&json!(true), &bad).is_err());
+    let err = t.s.set_launch_at_login_with(&json!(true), &bad).unwrap_err();
+    assert_eq!(err.code(), "io");
+    assert!(err.to_string().starts_with("Could not change the login item"), "{err}");
     assert!(t.s.launch_at_login());
 
     assert_eq!(t.s.set_launch_at_login_with(&json!(false), &li).unwrap(), json!(false));

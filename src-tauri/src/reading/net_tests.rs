@@ -219,6 +219,12 @@ fn embedded_and_metadata_ranges_are_private() {
         "fec0::1",
         "ff02::1",
         "100::1",
+        "::ffff:0:a00:1",
+        "2001:2::1",
+        "2001:20::1",
+        "3fff::1",
+        "4000::1",
+        "fe80::1",
     ] {
         assert!(!net::ip_is_public(ip.parse().unwrap()), "{ip}");
     }
