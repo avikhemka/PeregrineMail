@@ -18,7 +18,7 @@ account-wide scan (§4), and the fixtures replay the real stdin handshake (§7).
 | Pinned SHA | `e735c44bc1e92325aed8d54f77a86f0274460048` (upstream master, 26 Nov 2026; bumped from `beea1db` on 2 Dec 2026, §1) |
 | Patches | `patches/engine/0001..0007` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `929c024988c9`) |
 | Output | `build/engine/mailsync` (arm64, ad-hoc signed) + `build/engine/icu-tzdata/` + `BUILD-INFO.txt` |
-| Binary size | 10,376,960 bytes (9.9 MiB) at `e735c44` + 0001..0006, arm64 only (the size and sha256 vary slightly with the checkout's path, which the binary embeds: 10,387,408 from a deeper path). Links only system libraries and frameworks |
+| Binary size | 10,403,568 bytes (9.9 MiB) at `e735c44` + 0001..0007 (HEAD `929c024`), arm64 only (the size and sha256 vary slightly with the checkout's path, which the binary embeds: 10,387,408 from a deeper path). Links only system libraries and frameworks |
 | Idle RSS | ~11–15 MB once synced and idle; ~19–22 MB peak during a sync pass (14-message account) |
 | Clean build time | ~55 s wall on this machine (M-series, Xcode 27.2). An incremental no-op build takes ~7 s |
 
@@ -143,8 +143,10 @@ It then:
    has no "mailspring") under `env -i PATH=/usr/bin:/bin CONFIG_DIR_PATH=<temp>`:
    `--mode migrate` must exit 0, print `{"error":null}` and create `edgehill.db`. With
    `IDENTITY_SERVER` absent that proves 0001 (unpatched: usage, exit 1) and the path proves
-   0003 (unpatched Release: exit 2, no output). The binary must also contain the 0001/0002
-   log strings. The temp dir is removed by an `EXIT` trap, also on failure.
+   0003 (unpatched Release: exit 2, no output). The binary must also contain the 0001/0002/0006/0007
+   strings (`Identity server: disabled`, `BODY_SYNC_MAX_AGE_DAYS`, `peregrineBodyBacklog`, `X_MAILER`,
+   `----=_Peregrine_`, `search ingestLimit must be a non-negative integer`); 0004 and 0005 have no
+   smoke check. The temp dir is removed by an `EXIT` trap, also on failure.
 3. Writes `BUILD-INFO.txt` (stamp with `head=`, `source:` verification, Xcode/SDK, deployment
    target read from the binary's `LC_BUILD_VERSION minos`, `lipo -archs`, size, sha256,
    signature) and prints it. The engine has no `--version` flag, so `BUILD-INFO.txt` is the
@@ -196,7 +198,7 @@ The build produces about 150 warnings (deprecated `sprintf`/SASL/`SecTrustEvalua
 
 ## 4. Patches (`patches/engine/`)
 
-All six are `git format-patch` files against the pin `e735c44` (fixed author/date, zero `From`
+All seven are `git format-patch` files against the pin `e735c44` (fixed author/date, zero `From`
 hash, no `[PATCH n/m]` numbering), applied in order, one concern each. They are regenerated
 from commits in a scratch clone (`git format-patch -N --zero-commit --no-signature
 e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside the patch

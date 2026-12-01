@@ -549,6 +549,9 @@ export function Shell() {
   /** A source of an answer: open it like a search result (the answer comes back with ⇧A). */
   const openFromAsk = (threadId: string) => {
     setAsking(false);
+    // Close a search the panel was opened over, so the source does not count as a search
+    // result (recent searches) and Esc returns to the view, not to stale results.
+    if (search.active) closeSearch();
     setPanel(null);
     setChecked(new Map());
     setOpenId(threadId);
