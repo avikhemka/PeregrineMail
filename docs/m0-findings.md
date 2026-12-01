@@ -9,7 +9,7 @@ claims each checked by two independent verifiers, `build/m0-review.json`).
 
 Pinned engine (M0): **`beea1dba87d8a8cf82e1d34e06e4f19a75df0b50`** + `patches/engine/0001-0003`.
 Current pin (bumped 2 Dec 2026, Decision 1): **`e735c44bc1e92325aed8d54f77a86f0274460048`** +
-`patches/engine/0001-0006`. The `E:` citations in this file are still `beea1db` line numbers;
+`patches/engine/0001-0007`. The `E:` citations in this file are still `beea1db` line numbers;
 `docs/engine-protocol.md` carries the `e735c44` ones.
 
 The full contract is in `docs/engine-protocol.md`. Citation tags are the same:

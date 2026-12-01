@@ -62,7 +62,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, watch};
 
 use self::coalesce::{Coalescer, FolderTracker};
-use self::delta::{EngineLine, parse_line};
+use self::delta::{EngineLine, SearchResult, parse_line};
 use self::exit::{ExitClass, backoff, classify_exit};
 use self::process::{EngineConfig, LaunchSpec, OneShotPids, run_oneshot};
 use self::protocol::OutPacket;
@@ -189,7 +189,12 @@ pub struct Supervisor {
     cred_gen: Mutex<HashMap<String, u64>>,
     runs: Mutex<HashMap<String, Arc<AccountRun>>>,
     states: Arc<StateStore>,
+    /// Receives `ProcessSearchResult`s (SRC-4, `search::remote`). When an engine exits, it also
+    /// gets a result with an empty `id`, `done` and `error: "engine-exited"` for that account.
+    search_listener: RwLock<Option<SearchListener>>,
 }
+
+pub type SearchListener = Arc<dyn Fn(SearchResult) + Send + Sync>;
 
 impl Supervisor {
     pub fn new(app: AppHandle, accounts: Arc<AccountStore>) -> Self {
@@ -217,6 +222,7 @@ impl Supervisor {
             shutting_down: AtomicBool::new(false),
             cred_gen: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),
+            search_listener: RwLock::new(None),
             states: Arc::new(StateStore {
                 sink,
                 map: Mutex::new(HashMap::new()),
@@ -430,6 +436,26 @@ impl Supervisor {
             .get(account_id)
             .map(|e| (e.state, e.detail.clone()))
             .unwrap_or((SyncState::Stopped, None))
+    }
+
+    /// Where `ProcessSearchResult`s go (set once at startup).
+    pub fn set_search_listener(&self, f: SearchListener) {
+        *self.search_listener.write() = Some(f);
+    }
+
+    fn search_result(&self, account_id: &str, mut r: SearchResult) {
+        if r.account_id.is_empty() {
+            r.account_id = account_id.to_string();
+        }
+        // One process per account: a result naming another account is not believed.
+        if r.account_id != account_id {
+            log::warn!("engine {account_id}: search result for another account dropped");
+            return;
+        }
+        let listener = self.search_listener.read().clone();
+        if let Some(l) = listener {
+            l(r);
+        }
     }
 
     /// Sends a packet to a running engine. Errors if it isn't running or the packet is invalid.
@@ -832,6 +858,9 @@ impl Supervisor {
                     };
                     match parse_line(&line) {
                         EngineLine::Blank | EngineLine::Ignored | EngineLine::Process(_) => {}
+                        EngineLine::SearchResults(results) => {
+                            for r in results { self.search_result(&id, r); }
+                        }
                         EngineLine::Text(t) => {
                             if !t.starts_with("Waiting for") {
                                 log::debug!("engine {id}: {}", truncate(&scrubber.read().scrub(&t), 300));
@@ -896,6 +925,11 @@ impl Supervisor {
             self.states.sink.mail_changed(ev);
         }
         *run.stdin.lock() = None;
+        // A search in flight died with the process.
+        self.search_result(
+            &id,
+            SearchResult { done: true, error: Some("engine-exited".into()), ..Default::default() },
+        );
         writer.abort();
         {
             let mut rt = run.remote_tasks.lock();

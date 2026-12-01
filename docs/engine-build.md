@@ -16,7 +16,7 @@ account-wide scan (§4), and the fixtures replay the real stdin handshake (§7).
 |---|---|
 | Engine | [Foundry376/Mailspring-Sync](https://github.com/Foundry376/Mailspring-Sync), C++17, GPLv3 |
 | Pinned SHA | `e735c44bc1e92325aed8d54f77a86f0274460048` (upstream master, 26 Nov 2026; bumped from `beea1db` on 2 Dec 2026, §1) |
-| Patches | `patches/engine/0001..0006` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `a74683259080`) |
+| Patches | `patches/engine/0001..0007` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `929c024988c9`) |
 | Output | `build/engine/mailsync` (arm64, ad-hoc signed) + `build/engine/icu-tzdata/` + `BUILD-INFO.txt` |
 | Binary size | 10,376,960 bytes (9.9 MiB) at `e735c44` + 0001..0006, arm64 only (the size and sha256 vary slightly with the checkout's path, which the binary embeds: 10,387,408 from a deeper path). Links only system libraries and frameworks |
 | Idle RSS | ~11–15 MB once synced and idle; ~19–22 MB peak during a sync pass (14-message account) |
@@ -210,6 +210,7 @@ e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside t
 | `0004-upload-drafts.patch` | `25a72678c77476d0c93acbc44664df738a4982cf7d8dc5ad96a5aea0f8f2a4d9` |
 | `0005-list-headers.patch` | `15b8654ce5b81bf0086853af9bd81dc773148231dd2981411a18fa8d2bba5052` |
 | `0006-x-mailer.patch` | `8b750506ef50a0a626a85c971d4fce0034d0793271f1ec01635d0de5e5ed4be2` |
+| `0007-search-remote-ingest-unsynced.patch` | `777d7d9b11d3a8cda94579ee518a3566c9ac6e99725aa4eab8cce0657f6208ac` |
 
 ### 0001-optional-identity-server.patch: no Mailspring server traffic
 
@@ -510,6 +511,42 @@ Peregrine's providers is Coremail. Nothing else in a sent message names Mailspri
 leak@example.net"` gives `X-Mailer: Peregrine Test Bcc: leak@example.net` (mailcore writes the
 run of spaces as one) and no `Bcc` header), `x-mailer-empty` (fake:dovecot: `X_MAILER=""` gives no `X-Mailer`). The smoke test in
 `build-engine.sh` also checks that `X_MAILER` and `----=_Peregrine_` are in the binary.
+
+### 0007-search-remote-ingest-unsynced.patch: server search finds mail the sync has not stored (SRC-4)
+
+**Problem.** `search-remote` (upstream `SearchWorker`) runs IMAP SEARCH / X-GM-RAW on its own
+connection and maps the matched UIDs to local messages through `MessageFolder`; a UID with no
+local placement is dropped. During a first sync, or for mail in a folder the background worker
+has not scanned this pass, those are exactly the messages a server search is for.
+
+**Change** (`SearchWorker.cpp/.hpp`; opt-in, a request without the key behaves as upstream):
+- New request key `ingestLimit` (non-negative integer, else the search fails with
+  `search ingestLimit must be a non-negative integer`).
+- `collectLocalMessages` also returns the matched UIDs that have no local placement.
+- `ingestUnsynced` takes up to `ingestLimit` of them per search (counted across folders),
+  highest UIDs first, fetches their headers with `MailUtils::messagesRequestKindFor(caps, true)`
+  and `syncExtraHeadersFor(kind)` (the sync's own header request, so 0005's list headers and
+  Gmail labels/thread ids come too) and stores each through
+  `MailProcessor::insertFallbackToUpdateMessage`, the call the header scan uses. The later
+  scan of that range then finds the rows unchanged. The stored messages join the result like
+  any match, so `fetchLimit` downloads their bodies too.
+- A failed header fetch is a folder error in `errors` (the search goes on); a dropped
+  connection fails the search, as in the rest of `SearchWorker`.
+- Log: `Search <id>: stored headers of S of M unsynced match(es) in <folder>`.
+
+**Harness** (in the patch; copy in `patches/engine/tests/`): `client.search` passes
+`ingestLimit` through; scenario `search-remote-ingest-unsynced` (fake:dovecot, fake:plain,
+dovecot:qresync, dovecot:plain): three messages appended to Archive after the initial sync
+(the background worker is asleep, so they stay unsynced) are not in a plain search's result;
+`ingestLimit: ten` is refused; `ingestLimit: 2` stores and returns the two newest; a fourth
+search stores the last one and, with `fetchLimit`, downloads all three bodies; the next sync
+pass leaves them as they are (the harness invariants pass) and local FTS finds all three.
+
+Results (2 Dec 2026, `--servers fake`, `-k search`): **42 passed, 1 failed, 16 skipped**. The
+one failure, `search-remote-noop-refused[fake:dovecot]`, fails the same way with the unpatched
+pin + 0001..0005 binary (pre-existing; not caused by 0007). The Docker Dovecot kinds were not
+run for this patch.
+
 
 ## 5. Integration harness
 

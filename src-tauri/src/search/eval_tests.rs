@@ -181,6 +181,89 @@ fn search_threads_sees_engine_writes() {
     assert_eq!(after, before + 2);
 }
 
+/// Accepts every packet (the server search's engine side).
+struct AcceptAll;
+impl super::remote::RemoteEngine for AcceptAll {
+    fn running(&self, _: &str) -> bool {
+        true
+    }
+    fn send(&self, _: &str, _: &crate::engine::protocol::OutPacket) -> anyhow::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn server_results_follow_local_results() {
+    use crate::engine::delta::SearchResult;
+    use crate::types::Provider;
+    let (t, db) = small_db();
+    let svc = SearchService::new(None);
+    let me = me();
+    let q = "budget";
+    let local = svc.page(&db, q, 0, 1000, &me, &now()).unwrap();
+    assert!(local.total > 0 && local.rows.iter().all(|r| !r.server));
+    let local_ids: Vec<String> = local.rows.iter().map(|r| r.id.clone()).collect();
+    // Threads the local query doesn't match, as a server would report them (oldest first, to
+    // check the ordering), plus one local hit and an id the DB doesn't have.
+    let others: Vec<String> = svc
+        .page(&db, "-budget", 0, 1000, &me, &now())
+        .unwrap()
+        .rows
+        .iter()
+        .map(|r| r.id.clone())
+        .take(5)
+        .collect();
+    assert_eq!(others.len(), 5);
+    let accounts = vec![("acct".to_string(), Provider::Microsoft)];
+    let st = svc.remote.start(q, &accounts, &|_| Vec::new(), &AcceptAll, &now()).unwrap();
+    let mut reported: Vec<String> = others.iter().rev().cloned().collect();
+    reported.push(local_ids[0].clone());
+    reported.push("t:not-in-db".into());
+    svc.remote.on_result(SearchResult {
+        id: st.search_id.clone(),
+        account_id: "acct".into(),
+        done: true,
+        thread_ids: reported,
+        ..Default::default()
+    });
+
+    let all = svc.page(&db, q, 0, 1000, &me, &now()).unwrap();
+    assert_eq!(all.total, local.total + 5);
+    assert_eq!((all.server_total, local.server_total), (5, 0));
+    let (head, tail) = all.rows.split_at(local.rows.len());
+    assert_eq!(head.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), local_ids);
+    assert!(head.iter().all(|r| !r.server));
+    assert!(tail.iter().all(|r| r.server));
+    assert_eq!(tail.iter().map(|r| r.id.clone()).collect::<Vec<_>>(), others, "server rows newest first");
+    let v = serde_json::to_value(&tail[0]).unwrap();
+    assert_eq!(v["server"], true);
+    assert!(serde_json::to_value(&head[0]).unwrap().get("server").is_none());
+
+    // Pages straddling the boundary are slices of the same list.
+    let n = local.rows.len() as u32;
+    let p = svc.page(&db, q, n - 1, 3, &me, &now()).unwrap();
+    let want: Vec<&str> = all.rows[(n - 1) as usize..(n + 2) as usize].iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(p.rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), want);
+    assert_eq!(p.total, all.total);
+
+    // A thread that becomes a local hit (its body got indexed) leaves the server section.
+    let rw = Connection::open(t.0.join("edgehill.db")).unwrap();
+    rw.execute(
+        "INSERT INTO ThreadSearch (content_id, subject, to_, from_, categories, body) VALUES (?1, 'x', '', '', '', 'budget')",
+        [&others[0]],
+    )
+    .unwrap();
+    let after = svc.page(&db, q, 0, 1000, &me, &now()).unwrap();
+    assert_eq!(after.total, all.total);
+    assert_eq!(after.rows.iter().filter(|r| r.server).count(), 4);
+    assert!(after.rows.iter().any(|r| r.id == others[0] && !r.server));
+
+    // Another query text, or a cancelled server search: local results only.
+    assert!(svc.page(&db, "budge", 0, 1000, &me, &now()).unwrap().rows.iter().all(|r| !r.server));
+    svc.remote.cancel(&AcceptAll, None);
+    assert_eq!(svc.page(&db, q, 0, 1000, &me, &now()).unwrap().total, after.total - 4);
+}
+
 #[test]
 fn search_threads_sees_newly_indexed_threads() {
     let (t, db) = small_db();

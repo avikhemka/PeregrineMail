@@ -1,0 +1,46 @@
+name: search-remote-ingest-unsynced
+description: >
+  A match the sync has not stored yet (here: mail that reached Archive after the last pass, while
+  the background worker sleeps; in real life a first sync still scanning) is dropped from the
+  result as upstream does, unless the request carries `ingestLimit`: then the headers of up to
+  that many such matches, newest first, are fetched and stored the way a header scan stores
+  them, and their threads are in the result. The next sync pass finds them unchanged (no
+  duplicates), and a body fetch for them works as for any message. A bad ingestLimit is refused.
+source: "Peregrine patches/engine/0007-search-remote-ingest-unsynced.patch (SRC-4)"
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+  - {dovecot: qresync}
+  - {dovecot: plain}
+mailboxes:
+  INBOX: {messages: 1}
+  Archive: {messages: 1}
+steps:
+  - wait: quiescent
+  # Archive is not the IDLE folder: these stay unsynced until the next background pass.
+  - server.append: {mailbox: Archive, messages: {subject: Kiwi plan one, body: "kiwi orchard", message_id: "<kiwi-1@search.test>", age_days: 200}}
+  - server.append: {mailbox: Archive, messages: {subject: Kiwi plan two, body: "kiwi harvest", message_id: "<kiwi-2@search.test>", age_days: 150}}
+  - server.append: {mailbox: Archive, messages: {subject: Kiwi plan three, body: "kiwi export", message_id: "<kiwi-3@search.test>", age_days: 100}}
+  - client.search: {criteria: [text, kiwi], folders: [Archive]}
+    as: upstream
+  - client.search: {criteria: [text, kiwi], folders: [Archive], ingestLimit: ten}
+    as: bad_limit
+  # Two of three, the highest UIDs (newest) first.
+  - client.search: {criteria: [text, kiwi], folders: [Archive], ingestLimit: 2}
+    as: ingest
+  - client.search: {criteria: [text, kiwi], folders: [Archive], ingestLimit: 5, fetchLimit: 5}
+    as: rest
+  - sync: pass
+  - wait: quiescent
+expect:
+  search:
+    upstream: {message_ids: []}
+    bad_limit: {error: "search ingestLimit must be a non-negative integer"}
+    ingest: {message_ids: ["<kiwi-2@search.test>", "<kiwi-3@search.test>"]}
+    rest: {message_ids: ["<kiwi-1@search.test>", "<kiwi-2@search.test>", "<kiwi-3@search.test>"], candidates: 3, fetched: 3, skipped: 0, phase: done}
+  log_present:
+    - 'Search search-\S+: stored headers of 2 of 3 unsynced match\(es\) in Archive'
+    - 'Search search-\S+: stored headers of 1 of 1 unsynced match\(es\) in Archive'
+  local_search:
+    kiwi: [Kiwi plan one, Kiwi plan two, Kiwi plan three]
+  running: true

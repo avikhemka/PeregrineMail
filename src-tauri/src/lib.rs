@@ -58,7 +58,21 @@ pub fn run() {
             }
             app.manage(settings);
             // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
-            app.manage(Arc::new(search::SearchService::new(Some(appdb.clone()))));
+            let search_svc = Arc::new(search::SearchService::new(Some(appdb.clone())));
+            // Server search (SRC-4): engine results update it and reach the UI as `search:remote`.
+            {
+                let svc = search_svc.clone();
+                let handle = app.handle().clone();
+                engine.set_search_listener(Arc::new(move |r| {
+                    if let Some(status) = svc.remote.on_result(r) {
+                        use tauri::Emitter;
+                        if let Err(e) = handle.emit(search::commands::EVENT_SEARCH_REMOTE, status) {
+                            log::warn!("emit search:remote: {e}");
+                        }
+                    }
+                }));
+            }
+            app.manage(search_svc);
             app.manage(ai::AiService::new_default(appdb.clone()));
             // Split inbox (M4): serves View::Split pages through the db snapshot cache.
             let split_engine = Arc::new(splits::SplitEngine::new(
@@ -156,6 +170,9 @@ pub fn run() {
             search::commands::search_recent,
             search::commands::search_recent_add,
             search::commands::search_recent_clear,
+            search::commands::search_remote_start,
+            search::commands::search_remote_cancel,
+            search::commands::search_remote_status,
             splits::commands::splits_list,
             splits::commands::split_create,
             splits::commands::split_update,

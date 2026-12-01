@@ -55,7 +55,7 @@ concurrently).
   `X_MAILER` is deliberately not set: engine patch 0006 then writes `X-Mailer: Peregrine` on
   sent mail, uploaded drafts and RSVP replies (`""` would omit the header).
   Account settings: `container_folder: "Peregrine"`.
-- Engine pin: upstream `e735c44` + `patches/engine/0001-0006` (engine-protocol §0). Same CLI,
+- Engine pin: upstream `e735c44` + `patches/engine/0001-0007` (engine-protocol §0). Same CLI,
   env, stdin/stdout protocol and schema (v17) as the M0 pin `beea1db`.
 - stdout: parse every line; `ProcessAccountSecretsUpdated` → Keychain first,
   never logged; `ProcessState` → account state; model deltas → coalesced
@@ -1352,6 +1352,95 @@ people (↵ composes to them; `ComposeInit.to`), recent searches, and "Search ma
 when the text looks like a query). Ranking (`fuzzy.ts`): exact > prefix > word start > initials
 > substring > scattered, × kind weight, + recency boost (localStorage `pg.palette.usage`, 3-day
 half-life). Production build, 12k mock: open p50 3 ms, first open after load 17 ms.
+
+## Server search (SRC-4: `src-tauri/src/search/remote.rs`, engine patch 0007)
+
+Falls back to the server for mail the local index can't find yet: bodies outside the body
+window, and (with patch 0007) messages a first sync has not stored at all.
+
+**Path.** No new network code, tokens or scopes in Rust. The pinned engine already has
+`search-remote` (engine-protocol §3.2): IMAP SEARCH on a connection of its own (Gmail: X-GM-RAW),
+answering `ProcessSearchResult` lines of *local* thread ids. Peregrine asks it with
+`fetchLimit: 20` (the engine downloads and indexes the newest matched bodies, so those threads
+turn into ordinary local hits) and `ingestLimit: 100` (patch 0007: matches with no local row get
+their headers stored through the sync's own ingest path, newest first). "Only the engine writes
+the mail DB" holds, and every server result is a real local thread.
+Rejected alternatives: Rust-side Gmail API / Graph `$search` would need new scopes
+(`gmail.readonly` or Graph `Mail.Read`; Microsoft's `Mail.ReadWrite` would do) and a second
+token path, and would return rows that don't exist locally, needing a read-only preview and a
+separate open path. The engine route reuses IMAP scopes already granted.
+
+**Translation** (`plan_gmail`, `plan_imap`; parsed local query → request per account):
+- Google → `gmailRaw` only: words/phrases (quoted when Gmail would read them as syntax),
+  `from: to: subject:`, `has:attachment`, `is:unread/read/starred`, `-is:starred`,
+  `in:inbox/sent/drafts/trash/spam/anywhere`, `in:important` → `is:important`, `in:<label>` →
+  `label:<name, spaces and / as ->`, `after:/before:` → epoch seconds (exact), `-x`, `(a OR b)`.
+  `folderIds` only when the query names Trash/Spam/anywhere (All Mail + Trash + Spam folders);
+  otherwise the engine searches All Mail, which leaves Spam/Trash out like the local default.
+- Microsoft 365 → IMAP `criteria`: `text`, `from`, `to:` → `or(to, cc)`, `subject`,
+  `unread/read`, `flagged/unflagged` (also `in:starred`), `since` (day of the instant),
+  `before` (that day if it is a midnight, else the next day: never narrower than local),
+  `and/or/not`. A top-level `in:` picks `folderIds` (role, or path / last path segment, case-
+  insensitive; `in:anywhere` = every folder); none → the engine default (all but Spam/Trash).
+- Not sent (account reported `unsupported` with a reason) rather than sent broadened:
+  M365 `has:attachment`, `in:` inside OR/NOT, `in:important`, `in:snoozed`, unknown folder;
+  Gmail `in:archive`, `in:snoozed`; empty query; a request over the engine's 1024-byte term limit.
+  Non-ASCII terms on M365 fail in the engine (no LITERAL+); shown as "only searches plain text".
+
+**State** (`RemoteSearches`, in `SearchService.remote`): one current search, `searchId`
+`pg-search-<n>` shared by its per-account packets. `start(query)` with the same trimmed text
+returns the current one unless an account of it is `failed` or `not-running`, in which case it
+asks again (retry); other text cancels it first (`search-remote-cancel` to accounts still
+searching) and the engine also supersedes. `start` and `cancel` are serialised, and `rev` is
+taken under the state lock, so revisions seen by the UI only grow.
+`cancel(query)` cancels only a current search for that text: the UI's cancel for text it left
+can arrive after the start for the new text and must not stop it. Results replace an account's thread list (each
+result is cumulative); stale `searchId`s and unknown accounts are dropped. When an engine exits,
+the supervisor sends the listener `{id:"", done, error:"engine-exited"}` for that account.
+Per-account `state`: `searching | fetching | done | failed | unsupported | not-running`, plus
+`detail` (user-facing reason) and `matched`.
+
+**Merge.** `SearchService::page(query)`: when a server search for the same trimmed text has ids,
+the ones the local hits don't contain (and the base knows) follow the local hits, newest first,
+with `ThreadRow.server = true`; `ThreadPage.serverTotal` counts them (both fields are omitted
+when false/0). Cached per (query, data version, remote rev). A server thread whose body gets
+indexed becomes a local hit and leaves the server part on the next page call.
+
+**Commands / events.**
+| Command | Args | Returns |
+|---|---|---|
+| `search_remote_start` | `query` | `RemoteStatus \| null` (null for an empty query); returns at once |
+| `search_remote_cancel` | `query?` (only that search; none = whatever is current) | `()` |
+| `search_remote_status` | | `RemoteStatus \| null` |
+
+`RemoteStatus = {searchId, query, rev, done, accounts: [{accountId, state, detail, matched}]}`;
+event `search:remote` carries it on every change. Rows are read through `search_threads` as
+before.
+
+**UI** (`session.ts`, `SearchBar`, `serverStatus.ts`, `ThreadRow`). Trigger policy: the server is
+asked by itself only when a query's local results are fewer than 20 (`SERVER_AUTO_BELOW`), the
+trimmed text is at least 3 characters (`SERVER_AUTO_MIN_CHARS`; shorter text matches most of a
+mailbox on the server and each search downloads bodies), and the text has not changed for 700 ms
+after the results landed (`SERVER_AUTO_DELAY_MS`); ⌘↵ in the search input (or the "Search
+server" link after the count) asks at once whatever the local count or length. When a finished
+search has a failed or not-connected account the status becomes a "retry ⌘↵" button, and ⌘↵ on
+the same text asks again.
+Typing other text (not just whitespace) cancels it; closing search cancels it. Each
+`search:remote` event for the query on screen refreshes the list only when some account has
+matches. Local results never wait: the server part is appended by a later refresh. The bar shows
+"N conversations · M more on the server" / "searching the server…" / "nothing more on the
+server" / "server search unavailable|failed" with per-account reasons in the tooltip. Server
+rows carry an "On the server" pill, the first one a rule above it; J/K, triage keys and Enter work
+on them as on any row, and opening one is the normal thread view (bodies via `need-bodies`).
+With nothing local the empty state says the server is being asked. The browser mock answers
+after ~0.6 s with up to 3 threads sharing a word (`?serverfail=1` fails).
+
+Not covered: Gmail search matches whole words, while the local search treats the last word as a
+prefix, so a half-typed word (`invo`) finds nothing more on Gmail (IMAP `TEXT` is a substring
+match and does). A match the engine can't map or ingest beyond `ingestLimit` per search (100); with an
+unpatched engine (no 0007) unsynced matches are silently missing. ⌘↵ works only in the input
+(from the list, `/` first). No server search for Microsoft `has:attachment` (IMAP has no
+attachment criterion).
 
 ## Reading (`src-tauri/src/reading/`, PRD READ-3/4/6, NAV-7, ACT-6, CMP-11)
 

@@ -1476,7 +1476,7 @@ installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id
 installSettingsMock({ register: registerMockCommand, latency, accountEmails: () => accounts.map((a) => a.email), params });
 
 // ── M3: search (src/features/search/mockSearch.ts): search_threads honours the SRC-2 operators ──
-installSearchMock({ register: registerMockCommand, threads: () => threads, mailboxes: () => mailboxes, accounts: () => accounts, matches, latency, rowOf });
+installSearchMock({ register: registerMockCommand, threads: () => threads, mailboxes: () => mailboxes, accounts: () => accounts, matches, latency, rowOf, emit: emitMock, params });
 
 // ── M4: snooze, follow-up, split inbox (src/features/snooze/mockWorkflow.ts; ?snoozefast=1, ?splits=0) ──
 {

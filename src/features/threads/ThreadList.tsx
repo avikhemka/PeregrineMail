@@ -117,6 +117,7 @@ export function ThreadList({
         checked={!!row && !!checked?.has(row.id)}
         onToggleCheck={onToggleCheck}
         onAction={onAction}
+        serverFirst={!!row?.server && (i === 0 || !cache.get(i - 1)?.server)}
       />,
     );
   }

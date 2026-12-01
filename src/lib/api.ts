@@ -167,12 +167,36 @@ export interface ThreadRow {
   /** Folder and label ids the thread is in (ThreadCategory), when the backend sent them.
    *  Undo uses them to restore the thread's exact prior labels (ACT-3). */
   categoryIds?: string[];
+  /** Search only (SRC-4): found by the server search, not (yet) by the local index. These
+   *  rows follow every local result. */
+  server?: boolean;
+}
+
+/** One account's part of a server search (SRC-4). */
+export interface AccountRemote {
+  accountId: string;
+  state: "searching" | "fetching" | "done" | "failed" | "unsupported" | "not-running";
+  detail: string | null;
+  /** Threads the server matched (local and not-yet-local alike). */
+  matched: number;
+}
+
+/** The current server search: `search_remote_*` answers and the `search:remote` event. */
+export interface RemoteStatus {
+  searchId: string;
+  query: string;
+  rev: number;
+  /** No account is still searching or fetching. */
+  done: boolean;
+  accounts: AccountRemote[];
 }
 
 export interface ThreadPage {
   total: number;
   offset: number;
   rows: ThreadRow[];
+  /** Search only (SRC-4): how many of `total` are server results (they come last). */
+  serverTotal?: number;
 }
 
 export interface FileRef {
@@ -617,6 +641,14 @@ export const api = {
   searchRecent: () => call<string[]>("search_recent"),
   searchRecentAdd: (query: string) => call<string[]>("search_recent_add", { query }),
   searchRecentClear: () => call<void>("search_recent_clear"),
+  /** SRC-4: ask every account's server for `query` (null for an empty query). Returns at once;
+   *  progress arrives as `search:remote`, rows through `searchThreads` (`server: true`). */
+  searchRemoteStart: (query: string) => call<RemoteStatus | null>("search_remote_start", { query }),
+  /** Cancels the server search for `query` only (a late cancel leaves a newer one running). */
+  searchRemoteCancel: (query?: string) => call<void>("search_remote_cancel", { query: query ?? null }),
+  searchRemoteStatus: () => call<RemoteStatus | null>("search_remote_status"),
+  onSearchRemote: async (cb: (e: RemoteStatus) => void) =>
+    (await backend()).listen<RemoteStatus>("search:remote", cb),
 
   onMailChanged: async (cb: (e: MailChangedEvent) => void) =>
     (await backend()).listen<MailChangedEvent>("mail:changed", cb),
