@@ -1,0 +1,70 @@
+name: draft-syncback-send
+description: >
+  Peregrine patch 0004: a draft saved (and so uploaded to Drafts) is then sent.
+  SendDraftTask deletes the uploaded copy once, files the message in Sent, and the
+  local draft row gives way to the sent message.
+source: "TaskProcessor::performRemoteSyncbackDraft; performRemoteSendDraft (_removeMessageCopiesResilient)"
+servers:
+  - {fake: dovecot, smtp: true}
+  - {dovecot: qresync, smtp: true}
+mailboxes:
+  INBOX: {messages: 3}
+steps:
+  - wait: quiescent
+  - client.task:
+      __cls: SyncbackDraftTask
+      draft:
+        hMsgId: "peregrine-send-1@example.test"
+        subject: "Will be sent"
+        body: "<p>hello</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}]
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+    as: save
+  - wait: {task: save, timeout: 60}
+  - wait: {quiescent: true}
+  - sync: pass
+  - assert:
+      server_counts: {Drafts: 1}
+      counts: {Drafts: 1, total: 4}
+  - client.task:
+      __cls: SendDraftTask
+      draft:
+        id_of: "peregrine-send-1@example.test"
+        hMsgId: "peregrine-send-1@example.test"
+        subject: "Will be sent"
+        body: "<p>hello</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}]
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+      perRecipientBodies: null
+    as: send
+  - wait: {task: send, timeout: 60}
+  - wait: {quiescent: true}
+  - sync: pass
+expect:
+  smtp:
+    count: 1
+    messages:
+      - {recipients: ["bob@example.net"], headers: {Subject: "Will be sent", Message-ID: "<peregrine-send-1@example.test>"}}
+  server_counts: {Drafts: 0, Sent: 1, INBOX: 3}
+  server_has: {Sent: ["peregrine-send-1@example.test"]}
+  counts: {Drafts: 0, Sent: 1, total: 4}
+  task_error: {save: null, send: null}
+  log_count: {"Deleting 1 copies of \\S+ from \\S*Drafts": 1}
+  db_matches_server: {flags: true}
+  log_absent: ["\\[critical\\]", "UNIQUE constraint"]
+  stable: {passes: 2}
+  running: true

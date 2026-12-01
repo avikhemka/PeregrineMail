@@ -1,0 +1,298 @@
+// Keymap: commands with ids, titles and default shortcuts; handlers attached
+// by whichever view is active. Built to grow into the M3 palette and the
+// remappable keymap:
+//   - every action is a command id ("nav.down"), never a raw key check
+//   - bindings are data (`bind(id, ["g i"])`), so user remaps are a JSON file
+//   - `commands()` lists everything with its keys, which is what the palette shows
+//   - handlers stack: the most recently registered handler for an id runs first
+//     and may decline (return false) to let an outer one try.
+//
+// Chord syntax: modifiers then key, lowercase, joined with "+": "mod+k",
+// "shift+j", "escape", "enter", "down". Sequences are chords separated by a
+// space: "g i". "mod" is ⌘ on macOS.
+
+export interface CommandDef {
+  id: string;
+  title: string;
+  /** Default shortcuts. */
+  keys?: string[];
+  /** Palette grouping. */
+  group?: string;
+}
+
+export interface CommandInfo extends CommandDef {
+  keys: string[];
+}
+
+/** The parts of a KeyboardEvent the keymap needs (easy to fake in tests). */
+export interface KeyLike {
+  key: string;
+  code?: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+}
+
+/** Return false to decline and let the next handler (or the browser) have it. */
+export type Handler = () => boolean | void;
+
+const NAMED: Record<string, string> = {
+  " ": "space",
+  Enter: "enter",
+  Escape: "escape",
+  Esc: "escape",
+  ArrowDown: "down",
+  ArrowUp: "up",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  Backspace: "backspace",
+  Delete: "delete",
+  Tab: "tab",
+  PageDown: "pagedown",
+  PageUp: "pageup",
+  Home: "home",
+  End: "end",
+};
+
+const MOD_ORDER = ["mod", "ctrl", "alt", "shift"];
+const MODIFIER_KEYS = new Set(["Meta", "Control", "Alt", "Shift", "CapsLock", "Fn", "Dead"]);
+
+/** Canonical chord for a key event, or null for bare modifier presses. */
+export function chordFromEvent(e: KeyLike): string | null {
+  if (MODIFIER_KEYS.has(e.key)) return null;
+  let base: string;
+  const code = e.code ?? "";
+  if ((e.altKey || e.metaKey || e.ctrlKey) && /^Key[A-Z]$/.test(code)) {
+    // Option+letter produces "∂" etc.; use the physical key instead.
+    base = code.slice(3).toLowerCase();
+  } else if (NAMED[e.key]) {
+    base = NAMED[e.key];
+  } else if (e.key.length === 1) {
+    base = e.key.toLowerCase();
+  } else {
+    base = e.key.toLowerCase();
+  }
+  const mods: string[] = [];
+  if (e.metaKey) mods.push("mod");
+  if (e.ctrlKey) mods.push("ctrl");
+  if (e.altKey) mods.push("alt");
+  // Shift is part of a symbol ("#", "?"), so only record it for letters and named keys.
+  const symbol = e.key.length === 1 && !/[a-z]/i.test(e.key) && e.key !== " ";
+  if (e.shiftKey && !symbol) mods.push("shift");
+  return [...mods, base].join("+");
+}
+
+/** Canonicalise a user-written chord ("Shift+Mod+K" → "mod+shift+k"). */
+export function normalizeChord(chord: string): string {
+  const parts = chord.trim().toLowerCase().split("+");
+  const key = parts.pop() ?? "";
+  const mods = parts
+    .map((m) => (m === "cmd" || m === "meta" || m === "⌘" ? "mod" : m === "option" ? "alt" : m))
+    .filter((m) => MOD_ORDER.includes(m));
+  mods.sort((a, b) => MOD_ORDER.indexOf(a) - MOD_ORDER.indexOf(b));
+  return [...new Set(mods), NAMED[key] ?? key].join("+");
+}
+
+export function normalizeSequence(seq: string): string {
+  return seq.trim().split(/\s+/).map(normalizeChord).join(" ");
+}
+
+/** Display form for a sequence: "mod+k" → ["⌘", "K"], "g i" → ["G", "I"]. */
+export function displayKeys(seq: string): string[] {
+  const glyph: Record<string, string> = {
+    mod: "⌘",
+    ctrl: "⌃",
+    alt: "⌥",
+    shift: "⇧",
+    enter: "↵",
+    escape: "Esc",
+    down: "↓",
+    up: "↑",
+    left: "←",
+    right: "→",
+    space: "Space",
+    backspace: "⌫",
+  };
+  const out: string[] = [];
+  for (const chord of seq.split(" ")) {
+    for (const part of chord.split("+")) out.push(glyph[part] ?? part.toUpperCase());
+  }
+  return out;
+}
+
+export class Keymap {
+  /** Max gap between the chords of a sequence. */
+  sequenceTimeout = 1200;
+
+  private defs = new Map<string, CommandDef>();
+  /** sequence → command ids, tried in order until one handles it (e.g. Enter: open, then reply all). */
+  private bindings = new Map<string, string[]>();
+  private prefixes = new Set<string>();
+  private handlers = new Map<string, Handler[]>();
+  private pending: { seq: string; at: number } | null = null;
+  private pendingListeners = new Set<(seq: string | null) => void>();
+
+  define(def: CommandDef): void {
+    this.defs.set(def.id, def);
+    this.bind(def.id, def.keys ?? []);
+  }
+
+  /** Replace the shortcuts of a command (user remap). */
+  bind(id: string, keys: string[]): void {
+    for (const [seq, ids] of [...this.bindings]) {
+      const rest = ids.filter((c) => c !== id);
+      if (rest.length) this.bindings.set(seq, rest);
+      else this.bindings.delete(seq);
+    }
+    for (const k of keys) {
+      const seq = normalizeSequence(k);
+      const ids = this.bindings.get(seq) ?? [];
+      if (!ids.includes(id)) ids.push(id);
+      this.bindings.set(seq, ids);
+    }
+    this.rebuildPrefixes();
+  }
+
+  keysFor(id: string): string[] {
+    return [...this.bindings].filter(([, ids]) => ids.includes(id)).map(([seq]) => seq);
+  }
+
+  /** Command ids bound to a single chord (for scoped handlers such as the composer). */
+  commandsFor(chord: string): string[] {
+    return this.bindings.get(chord) ?? [];
+  }
+
+  /** Run whichever command bound to `seq` handles it first. */
+  private runSeq(seq: string): boolean {
+    for (const id of this.bindings.get(seq) ?? []) if (this.run(id)) return true;
+    return false;
+  }
+
+  commands(): CommandInfo[] {
+    return [...this.defs.values()].map((d) => ({ ...d, keys: this.keysFor(d.id) }));
+  }
+
+  /** Attach a handler; returns a detach function. */
+  on(id: string, handler: Handler): () => void {
+    const list = this.handlers.get(id) ?? [];
+    list.push(handler);
+    this.handlers.set(id, list);
+    return () => {
+      const cur = this.handlers.get(id);
+      if (!cur) return;
+      const i = cur.lastIndexOf(handler);
+      if (i >= 0) cur.splice(i, 1);
+    };
+  }
+
+  /** Run a command by id (keys and, later, the palette). True if handled. */
+  run(id: string): boolean {
+    const list = this.handlers.get(id);
+    if (!list) return false;
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i]() !== false) return true;
+    }
+    return false;
+  }
+
+  /** Currently pending sequence prefix (e.g. "g"), for a hint UI. */
+  onPendingChange(fn: (seq: string | null) => void): () => void {
+    this.pendingListeners.add(fn);
+    return () => this.pendingListeners.delete(fn);
+  }
+
+  private setPending(p: { seq: string; at: number } | null) {
+    this.pending = p;
+    for (const fn of this.pendingListeners) fn(p ? p.seq : null);
+  }
+
+  /**
+   * Feed a key event. Returns true when the keymap consumed it (the caller
+   * should preventDefault).
+   */
+  handle(e: KeyLike, now: number = Date.now()): boolean {
+    const chord = chordFromEvent(e);
+    if (!chord) return false;
+    const pending = this.pending;
+    if (pending) {
+      this.setPending(null);
+      if (now - pending.at <= this.sequenceTimeout) {
+        const seq = `${pending.seq} ${chord}`;
+        if (this.bindings.has(seq)) {
+          this.runSeq(seq);
+          return true; // a completed sequence is always consumed
+        }
+        if (this.prefixes.has(seq)) {
+          this.setPending({ seq, at: now });
+          return true;
+        }
+        // Not a continuation: treat this chord on its own.
+      }
+    }
+    if (this.runSeq(chord)) return true;
+    if (this.prefixes.has(chord)) {
+      this.setPending({ seq: chord, at: now });
+      return true;
+    }
+    return false;
+  }
+
+  private rebuildPrefixes() {
+    this.prefixes.clear();
+    for (const seq of this.bindings.keys()) {
+      const parts = seq.split(" ");
+      for (let i = 1; i < parts.length; i++) this.prefixes.add(parts.slice(0, i).join(" "));
+    }
+  }
+}
+
+/** M1 command set. Titles are what the M3 palette will show. */
+export const M1_COMMANDS: CommandDef[] = [
+  { id: "nav.down", title: "Next conversation", keys: ["j", "down"], group: "Navigate" },
+  { id: "nav.up", title: "Previous conversation", keys: ["k", "up"], group: "Navigate" },
+  { id: "thread.open", title: "Open conversation", keys: ["enter"], group: "Navigate" },
+  { id: "nav.back", title: "Back", keys: ["escape"], group: "Navigate" },
+  { id: "go.inbox", title: "Go to Inbox", keys: ["g i"], group: "Go to" },
+  { id: "go.starred", title: "Go to Starred", keys: ["g s"], group: "Go to" },
+  { id: "go.sent", title: "Go to Sent", keys: ["g t"], group: "Go to" },
+  { id: "go.drafts", title: "Go to Drafts", keys: ["g d"], group: "Go to" },
+  { id: "go.all", title: "Go to All mail", keys: ["g a"], group: "Go to" },
+  { id: "go.trash", title: "Go to Trash", keys: ["g #"], group: "Go to" },
+  { id: "go.spam", title: "Go to Spam", keys: ["g !"], group: "Go to" },
+  { id: "palette.open", title: "Command palette", keys: ["mod+k"], group: "General" },
+];
+
+/** M2: triage (ACT-1..5) and compose (CMP-1..10, SND-1). */
+export const M2_COMMANDS: CommandDef[] = [
+  { id: "triage.archive", title: "Mark done", keys: ["e"], group: "Triage" },
+  { id: "triage.trash", title: "Trash", keys: ["#"], group: "Triage" },
+  { id: "triage.unread", title: "Toggle unread", keys: ["u"], group: "Triage" },
+  { id: "triage.star", title: "Star or unstar", keys: ["s"], group: "Triage" },
+  { id: "triage.spam", title: "Mark as spam", keys: ["!"], group: "Triage" },
+  { id: "triage.move", title: "Move or label…", keys: ["l"], group: "Triage" },
+  { id: "triage.undo", title: "Undo", keys: ["z"], group: "Triage" },
+  { id: "select.toggle", title: "Select conversation", keys: ["x"], group: "Select" },
+  { id: "select.extendDown", title: "Extend selection down", keys: ["shift+j", "shift+down"], group: "Select" },
+  { id: "select.extendUp", title: "Extend selection up", keys: ["shift+k", "shift+up"], group: "Select" },
+  { id: "select.all", title: "Select all", keys: ["mod+a"], group: "Select" },
+  { id: "compose.new", title: "Compose", keys: ["c"], group: "Compose" },
+  { id: "compose.reply", title: "Reply", keys: ["r"], group: "Compose" },
+  { id: "compose.replyAll", title: "Reply all (in a conversation)", keys: ["enter"], group: "Compose" },
+  { id: "compose.forward", title: "Forward", keys: ["f"], group: "Compose" },
+  { id: "composer.send", title: "Send", keys: ["mod+enter"], group: "Compose" },
+  { id: "composer.from", title: "Change From address", keys: ["mod+shift+f"], group: "Compose" },
+  { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
+];
+
+/** The app-wide keymap instance. */
+export const keymap = new Keymap();
+for (const c of [...M1_COMMANDS, ...M2_COMMANDS]) keymap.define(c);
+
+/** True when the event target is a text field (keys belong to it, not to us). */
+export function isEditableTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || typeof el.tagName !== "string") return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable === true;
+}

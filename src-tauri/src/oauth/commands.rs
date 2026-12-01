@@ -1,0 +1,165 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use parking_lot::Mutex;
+use tauri::State;
+use tokio::sync::oneshot;
+
+use super::config;
+use super::flow::{self, Client};
+use crate::accounts::NewAccount;
+use crate::keychain;
+use crate::state::AppState;
+use crate::types::{AccountSummary, CmdError, CmdResult, OAuthConfig, OAuthConfigInput, Provider};
+
+/// The sign-in in progress, if any: (id, cancel sender). Starting a new one cancels it.
+static ACTIVE: Mutex<Option<(u64, oneshot::Sender<()>)>> = Mutex::new(None);
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// The Google client secret saved for the configured Google client (per-client Keychain item).
+fn google_secret(cfg: &config::OAuthClients) -> CmdResult<Option<String>> {
+    let Some(cid) = cfg.google_client_id.as_deref() else {
+        return Ok(None);
+    };
+    keychain::google_client_secret(cid, Some(cid))
+        .map_err(|e| CmdError::new("keychain", format!("Could not read the Google client secret from the Keychain: {e:#}")))
+}
+
+#[tauri::command]
+pub async fn oauth_config_get() -> CmdResult<OAuthConfig> {
+    let cfg = config::load();
+    let c2 = cfg.clone();
+    let google_secret_set = tokio::task::spawn_blocking(move || google_secret(&c2))
+        .await
+        .map_err(|e| CmdError::new("internal", e.to_string()))?
+        .unwrap_or_else(|e| {
+            log::warn!("{}", e.message);
+            None
+        })
+        .is_some();
+    Ok(OAuthConfig {
+        google_client_id: cfg.google_client_id,
+        google_secret_set,
+        microsoft_client_id: cfg.microsoft_client_id,
+        microsoft_tenant: cfg.microsoft_tenant,
+    })
+}
+
+#[tauri::command]
+pub async fn oauth_config_set(config: OAuthConfigInput) -> CmdResult<()> {
+    tokio::task::spawn_blocking(move || -> CmdResult<()> {
+        let current = config::load();
+        let merged = config::merge(&current, &config).map_err(|m| CmdError::new("invalid-config", m))?;
+        // The legacy single secret belongs to the client configured before this change.
+        if let Err(e) = keychain::migrate_legacy_google_secret(current.google_client_id.as_deref()) {
+            log::warn!("oauth: could not migrate the legacy Google client secret: {e:#}");
+        }
+        if let Some(secret) = config.google_client_secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let cid = merged.google_client_id.as_deref().ok_or_else(|| {
+                CmdError::new("invalid-config", "Set the Google client ID together with its secret.")
+            })?;
+            keychain::set_google_client_secret(cid, secret).map_err(|e| {
+                CmdError::new("keychain", format!("Could not store the Google client secret in the Keychain: {e:#}"))
+            })?;
+        }
+        config::save(&merged)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| CmdError::new("internal", e.to_string()))?
+}
+
+/// Cancel the sign-in in progress (no-op when there is none). Additive to the M1 contract.
+#[tauri::command]
+pub async fn oauth_cancel() -> CmdResult<()> {
+    if let Some((_, tx)) = ACTIVE.lock().take() {
+        let _ = tx.send(());
+    }
+    Ok(())
+}
+
+fn client_for(provider: Provider) -> CmdResult<Client> {
+    let cfg = config::load();
+    match provider {
+        Provider::Google => {
+            let client_id = cfg.google_client_id.clone().ok_or_else(|| {
+                CmdError::new("oauth-config-missing", "Set the Google OAuth client ID first.")
+            })?;
+            let client_secret = google_secret(&cfg)?.ok_or_else(|| {
+                CmdError::new("oauth-config-missing", "Set the Google OAuth client secret first.")
+            })?;
+            Ok(Client::Google { client_id, client_secret })
+        }
+        Provider::Microsoft => {
+            let client_id = cfg.microsoft_client_id.clone().ok_or_else(|| {
+                CmdError::new("oauth-config-missing", "Set the Microsoft (Entra) application client ID first.")
+            })?;
+            Ok(Client::Microsoft { client_id, tenant: cfg.microsoft_tenant_or_default().to_string() })
+        }
+    }
+}
+
+/// Runs the browser sign-in, then `state.accounts.add(..)`, then starts the account's engine
+/// (or restarts it when the account is already running).
+#[tauri::command]
+pub async fn oauth_sign_in(state: State<'_, AppState>, provider: Provider) -> CmdResult<AccountSummary> {
+    let client = tokio::task::spawn_blocking(move || client_for(provider))
+        .await
+        .map_err(|e| CmdError::new("internal", e.to_string()))??;
+    let (used_client_id, used_tenant) = match &client {
+        Client::Google { client_id, .. } => (client_id.clone(), None),
+        Client::Microsoft { client_id, tenant } => (client_id.clone(), Some(tenant.clone())),
+    };
+
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+    if let Some((_, prev)) = ACTIVE.lock().replace((id, cancel_tx)) {
+        let _ = prev.send(()); // a new sign-in supersedes the old one
+    }
+
+    let open = |url: &str| -> anyhow::Result<()> {
+        tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))
+    };
+    let result = tokio::select! {
+        r = flow::sign_in(client, open) => r,
+        _ = cancel_rx => Err(CmdError::new("oauth-cancelled", "Sign-in cancelled.")),
+    };
+    {
+        let mut slot = ACTIVE.lock();
+        if slot.as_ref().is_some_and(|(i, _)| *i == id) {
+            *slot = None;
+        }
+    }
+    let signed_in = result?;
+
+    // The record keeps the client that issued the token (not oauth-clients.json as it is
+    // now: the user may have edited it while the browser step was pending).
+    let new = NewAccount {
+        provider,
+        email: signed_in.email,
+        display_name: signed_in.display_name,
+        refresh_token: signed_in.refresh_token,
+        graph_send: signed_in.graph_send,
+        client_id: used_client_id,
+        tenant: used_tenant,
+    };
+    let accounts = state.accounts.clone();
+    let record = tokio::task::spawn_blocking(move || accounts.add(new))
+        .await
+        .map_err(|e| CmdError::new("internal", e.to_string()))?
+        .map_err(|e| CmdError::new("account", format!("Signed in, but the account could not be saved: {e:#}")))?;
+    log::info!("oauth: added {:?} account {}", provider, record.id);
+
+    // Re-sign-in of a running account: restart it so it picks up the new token and client
+    // (restart_account holds for remote tasks such as an in-flight send); rotations reported
+    // by the old process from now on are ignored (credentials generation).
+    state.engine.credentials_replaced(&record.id);
+    if state.engine.is_running(&record.id) {
+        let engine = state.engine.clone();
+        let rid = record.id.clone();
+        tauri::async_runtime::spawn(async move { engine.restart_account(&rid).await });
+    } else {
+        state.engine.start_account(&record.id);
+    }
+    let (sync_state, detail) = state.engine.state_of(&record.id);
+    Ok(record.summary(sync_state, detail))
+}

@@ -1,0 +1,5 @@
+/* Paint the window ground before the bundle loads (no white flash).
+   A linked file, not an inline <style>: Tauri nonces inline styles in release
+   builds, which would cancel 'unsafe-inline' for the app and the mail frame. */
+html { background: #f4f1e9; }
+@media (prefers-color-scheme: dark) { html { background: #14171b; } }

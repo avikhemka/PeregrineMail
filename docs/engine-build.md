@@ -16,7 +16,7 @@ account-wide scan (§4), and the fixtures replay the real stdin handshake (§7).
 |---|---|
 | Engine | [Foundry376/Mailspring-Sync](https://github.com/Foundry376/Mailspring-Sync), C++17, GPLv3 |
 | Pinned SHA | `beea1dba87d8a8cf82e1d34e06e4f19a75df0b50` (12 Nov 2026) |
-| Patches | `patches/engine/0001..0003` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `331f57b9c5b3`) |
+| Patches | `patches/engine/0001..0004` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `5929cdfd78de`) |
 | Output | `build/engine/mailsync` (arm64, ad-hoc signed) + `build/engine/icu-tzdata/` + `BUILD-INFO.txt` |
 | Binary size | 10,263,024 bytes (9.8 MiB), arm64 only. Links only system libraries and frameworks |
 | Idle RSS | ~11–15 MB once synced and idle; ~19–22 MB peak during a sync pass (14-message account) |
@@ -176,7 +176,7 @@ The build produces about 150 warnings (deprecated `sprintf`/SASL/`SecTrustEvalua
 
 ## 4. Patches (`patches/engine/`)
 
-All three are `git format-patch` files against `beea1db` (fixed author/date, zero `From`
+All four are `git format-patch` files against `beea1db` (fixed author/date, zero `From`
 hash), applied in order, one concern each. They are regenerated from commits in a scratch
 clone (`git format-patch --zero-commit --no-signature beea1db..HEAD`), never hand-edited.
 
@@ -185,6 +185,7 @@ clone (`git format-patch --zero-commit --no-signature beea1db..HEAD`), never han
 | `0001-optional-identity-server.patch` | `87269a2b6f2d4b1ccba191015c2691edd433131a3afbcd07f048f2b718184255` |
 | `0002-body-sync-window-env.patch` | `5478a70e1d33778c30c2a5836d8a60994e237bf865208c3ff2d171b7b705de2e` |
 | `0003-remove-executable-path-check.patch` | `487a02d86a507fa07ee09b5f10054835b6c3becf63541e64331f84b81e23f684` |
+| `0004-upload-drafts.patch` | `bc582ac8675dc92e428f197a47b19f44a2f8f7aa8c615ead52e7a11387009cb2` |
 
 ### 0001-optional-identity-server.patch: no Mailspring server traffic
 
@@ -326,6 +327,90 @@ own zone data (the log says `Time zone data … (platform's own)` instead of `(s
 Peregrine must spawn it by absolute path, or set `ICU_TIMEZONE_FILES_DIR` to the bundled
 `icu-tzdata` directory (§9). The fixtures in §7 spawn by absolute path and log `(shipped)`. **Product/legal note:** someone should confirm we are comfortable
 removing it. That decision is a naming/trademark question, not a technical one.
+
+### 0004-upload-drafts.patch: drafts reach the server Drafts folder (CMP-7)
+
+Upstream's `SyncbackDraftTask` remote phase is empty ("right now we don't syncback drafts",
+`TaskProcessor.cpp:928`), so drafts were local-only (m0-findings Decision 5). The patch
+implements it in `TaskProcessor::performRemoteSyncbackDraft`:
+
+1. **Coalesce.** If a later `SyncbackDraftTask` or `SendDraftTask` for the same draft (same
+   `draft.id` or `hMsgId`), or a `DestroyDraftTask` naming it, is queued (`local`/`remote`,
+   higher Task rowid), the task does no remote work (logs `Draft <id> not uploaded: a later
+   task for it is queued`, sets `peregrineSuperseded` in the task data) and completes with no
+   error. It also does nothing if the draft row is gone or no longer a draft.
+2. **Build.** The MIME is built from the **stored** row and `MessageBody` (the latest local
+   state, not the task's snapshot), by `_buildDraftMIME`, the builder factored out of
+   `performRemoteSendDraft` (same headers, importance, attachments; `Bcc` kept, as SendDraft
+   writes it too; `perRecipientBodies` are never used, so no tracking pixels). Unlike a send,
+   an empty From is left out and a missing attachment file is skipped with a warning.
+3. **APPEND** with `\Draft \Seen` to `draftsFolder()` (role `drafts`, else `all`). On Gmail
+   the target is the `[Gmail]/Drafts` **Label** (role `drafts`; Gmail's view), and the copy
+   is recorded in All Mail, as Gmail keeps one placement per message.
+4. **Find the new copy** where the sync worker sees it: APPENDUID (non-Gmail, UIDPLUS),
+   else `findUIDsOfRecentHeaderMessageID` (re-SELECT, newest 16, Message-ID) in Drafts / All
+   Mail, taking the highest UID the draft did not already have. Its flags (and X-GM-LABELS)
+   are fetched so the placement matches what the next scan reads.
+5. **Replace.** Only once the new copy is found: the previous server copies (every non-zero
+   UID placement of the draft) are deleted with `_removeMessagesResilient` (`\Deleted` + MOVE
+   to Trash + UID EXPUNGE, as DestroyDraftTask does; on Gmail this deletes the old All Mail
+   copy for good), then in one transaction the new `(folder, UID)` is upserted on the draft
+   and the old placements and the UID-0 marker are removed. One row, one placement, no
+   orphan. If the draft was destroyed or sent during the upload, the new copy is deleted.
+
+**Ids.** A client-created draft's id is `base58(sha256(aid + ":" + hMsgId))` and never
+changes, whatever the subject or recipients. The server copy's header hash
+(`MailUtils::idForMessage`: Date, Subject, To/Cc/Bcc, Message-ID) changes on every save
+(Date is rewritten each save). So `MailProcessor::idForRemoteMessage` (used by
+`insertFallbackToUpdateMessage` and the heavy-scan id check in `syncFolderUIDRange`) maps a
+server copy that is a draft (`\Draft` flag or Gmail `\Draft` label) and whose Message-ID is
+that of a local `Message` row with `draft = 1` onto that row. The uploaded copy is therefore
+recorded on the existing draft even if the scan sees it before the task records it, and a
+draft first synced down from another client keeps its original (header-hash) id when it is
+edited here. Non-draft mail, and server drafts no local draft row claims, keep the header
+hash. A draft keeps its Message-ID across edits; the client must not change `hMsgId` when it
+saves a new version (Mailspring's client does not).
+
+**Failure.** A failed APPEND throws (`ErrorConnection` etc.: `retryable: true,
+offline: true`) before anything local changes, so the task completes with that error and
+the draft keeps its row, body and previous placement. The engine does not retry a failed
+remote phase; the next save (the client autosaves) uploads again. If the new copy cannot be
+found after a successful APPEND (logs `could not find the new copy`), old copies are left
+and the next scan records the new one on the draft via `idForRemoteMessage`; the next save
+deletes the extras.
+
+**Send / destroy.** Unchanged code: `SendDraftTask` deletes the draft's non-zero-UID copies
+once (`_removeMessageCopiesResilient`, now exactly the uploaded copy) and files Sent;
+`DestroyDraftTask`'s stub takes over the uploaded copy's placement and deletes it. A save
+queued before a send/destroy is skipped by step 1, so no copy is uploaded only to be deleted.
+`performRemoteSendDraft` now calls `_buildDraftMIME` (`strict`: From required, missing
+attachment fails); the Graph path's `bcc` array is rebuilt from the draft as before.
+
+**Harness** (in the patch; copies in `patches/engine/tests/`): `draft-syncback`
+(fake:dovecot, fake:plain, dovecot:qresync: create → one server copy with `\Draft \Seen`;
+two saves queued back to back → the first is superseded, one copy with the latest subject;
+destroy → gone), `draft-syncback-send` (fake:dovecot, dovecot:qresync: Drafts 0, Sent 1,
+one SMTP message, the draft copy deleted exactly once), `draft-syncback-gmail` (fake:gmail:
+APPEND to `[Gmail]/Drafts`, placement on All Mail with `\Draft`, edit replaces it, send),
+`draft-syncback-append-fails` (fake:dovecot: connection dropped at APPEND → task error
+`ErrorConnection`, local draft intact, next save uploads). `synced-draft-destroy{,-courier}`
+now expect the client's draft on the server (Drafts 3 before the destroys). Harness
+additions: `server_has` accepts `subject` (truth carries the Subject header), and a draft
+in `client.task` may give `id_of: <Message-ID>` to save over the existing row.
+
+Results (1 Dec 2026, `--servers fake,dovecot`): the four new scenarios pass on every server
+listed; `-k "draft or send or task or baseline or sent-copy or gmail"`: **60 passed, 0
+failed, 11 skipped** (Cyrus/Graph-only kinds) in 67 s (`build/harness-0004-targeted.log`),
+including send-draft, the Graph sends, gmail-send-*, sent-copy-*, the client-task scenarios
+and synced-draft-destroy.
+
+Limits: no Graph/EWS draft API (Microsoft 365 accounts use the IMAP path too); a failed
+upload is not retried until the next save or send; edits made to the same draft on two
+devices are last-writer-wins (both copies are recorded on one row, and the next save here
+deletes the other device's copy); Gmail's `[Gmail]/Drafts` must be visible over IMAP, else
+the copy is APPENDed to All Mail with `\Draft`, which Gmail may not show as a draft;
+`findUIDsOfRecentHeaderMessageID` only looks at the newest 16 messages, so a burst of mail
+arriving in All Mail during the upload can hide the copy until the next scan.
 
 ## 5. Integration harness
 

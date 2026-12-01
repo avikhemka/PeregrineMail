@@ -1,0 +1,289 @@
+// CMP-5: recipient tokens with local-contact autocomplete.
+// Every keystroke queries contactsSearch (latest wins; at most one request in
+// flight plus the newest pending), and results render in the same frame they
+// arrive. ↑/↓ choose, Enter/Tab take the highlighted contact, comma/semicolon
+// or paste of a list make tokens, Backspace on an empty field removes the last.
+
+import type React from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import type { Participant } from "../../lib/api";
+import { composeApi } from "./api-compose";
+import { addRecipients, formatRecipient, isValidEmail, looksLikeList, parseRecipients, splitRecipientList } from "./recipients";
+import { IconClose } from "../../app/icons";
+
+declare global {
+  interface Window {
+    /** Dev: contactsSearch result arrival → suggestions painted (ms). */
+    __pgAutocompleteTimings?: { resultToCommit: number; keyToCommit: number }[];
+  }
+}
+
+export interface RecipientFieldHandle {
+  focus(): void;
+  /** Turn whatever is typed into tokens; returns the resulting list. */
+  commit(): Participant[];
+}
+
+interface Props {
+  label: string;
+  value: Participant[];
+  onChange: (next: Participant[]) => void;
+  /** Addresses already used in the other fields (hidden from suggestions). */
+  exclude?: Participant[];
+  placeholder?: string;
+  onEscape?: () => void;
+  /** Rendered at the end of the row (e.g. the Cc/Bcc toggle). */
+  trailing?: React.ReactNode;
+}
+
+export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function RecipientField(
+  { label, value, onChange, exclude = [], placeholder, onEscape, trailing },
+  ref,
+) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [text, setText] = useState("");
+  const [sugs, setSugs] = useState<Participant[]>([]);
+  const [active, setActive] = useState(0);
+  const [focused, setFocused] = useState(false);
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const timing = useRef<{ key: number; result: number } | null>(null);
+
+  // Latest-wins search pump.
+  const [resolving, setResolving] = useState<string[]>([]);
+  const textRef = useRef("");
+  const pump = useRef({ inflight: false, next: null as string | null, seq: 0 });
+  const search = (q: string, keyAt: number) => {
+    const p = pump.current;
+    const my = ++p.seq;
+    if (!q.trim()) {
+      setSugs([]);
+      return;
+    }
+    if (p.inflight) {
+      p.next = q;
+      return;
+    }
+    p.inflight = true;
+    composeApi.contactsSearch(q, 8).then(
+      (res) => {
+        p.inflight = false;
+        const pend = p.next;
+        p.next = null;
+        if (pend !== null && pend !== q) search(pend, keyAt);
+        else if (my === p.seq || pend === q) {
+          timing.current = { key: keyAt, result: performance.now() };
+          setSugs(res);
+          setActive(0);
+        }
+      },
+      () => {
+        p.inflight = false;
+        p.next = null;
+      },
+    );
+  };
+
+  useLayoutEffect(() => {
+    const t = timing.current;
+    if (!t || !import.meta.env.DEV) return;
+    timing.current = null;
+    const now = performance.now();
+    const arr = (window.__pgAutocompleteTimings ??= []);
+    arr.push({ resultToCommit: now - t.result, keyToCommit: now - t.key });
+    if (arr.length > 200) arr.shift();
+  }, [sugs]);
+
+  textRef.current = text;
+  const excluded = new Set([...value, ...exclude].map((p) => p.email.toLowerCase()));
+  const shown = sugs.filter((s) => !excluded.has(s.email.toLowerCase()));
+  const open = focused && text.trim().length > 0 && shown.length > 0;
+
+  const add = (ps: Participant[]) => {
+    if (!ps.length) return valueRef.current;
+    const next = addRecipients(valueRef.current, ps);
+    onChange(next);
+    return next;
+  };
+  const commitText = (): Participant[] => {
+    const parsed = parseRecipients(textRef.current);
+    setText("");
+    setSugs([]);
+    return add(parsed.map(({ name, email }) => ({ name, email })));
+  };
+  /** Enter on a partial name before (or without) suggestions: look it up, keep typing meanwhile. */
+  const resolve = (q: string) => {
+    setText("");
+    setSugs([]);
+    setResolving((r) => [...r, q]);
+    composeApi
+      .contactsSearch(q, 8)
+      .catch(() => [] as Participant[])
+      .then((res) => {
+        const best = res.find((r) => !valueRef.current.some((v) => v.email.toLowerCase() === r.email.toLowerCase()));
+        add(best ? [best] : parseRecipients(q).map(({ name, email }) => ({ name, email })));
+        setResolving((r) => r.filter((x) => x !== q));
+      });
+  };
+  const take = (p: Participant) => {
+    add([p]);
+    setText("");
+    setSugs([]);
+  };
+
+  useImperativeHandle(ref, () => ({ focus: () => inputRef.current?.focus(), commit: commitText }));
+
+  useEffect(() => {
+    if (!text.trim()) setSugs([]);
+  }, [text]);
+
+  return (
+    <div className={`cf-row cf-rcpt${focused ? " is-focused" : ""}`} onMouseDown={(e) => {
+      if (e.target === e.currentTarget) {
+        e.preventDefault();
+        inputRef.current?.focus();
+      }
+    }}>
+      <label className="cf-label" onClick={() => inputRef.current?.focus()}>{label}</label>
+      <div className="cf-tokens" onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          e.preventDefault();
+          inputRef.current?.focus();
+        }
+      }}>
+        {value.map((p) => {
+          const valid = isValidEmail(p.email);
+          return (
+            <span
+              key={p.email}
+              className={`token${valid ? "" : " token--bad"}`}
+              title={valid ? formatRecipient(p) : `“${p.email}” doesn’t look like an email address`}
+              onDoubleClick={() => {
+                onChange(value.filter((x) => x !== p));
+                setText(formatRecipient(p));
+                inputRef.current?.focus();
+              }}
+            >
+              <span className="token-text">{p.name || p.email}</span>
+              <button
+                className="token-x"
+                tabIndex={-1}
+                title="Remove"
+                aria-label={`Remove ${p.email}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onChange(value.filter((x) => x !== p))}
+              >
+                <IconClose size={10} />
+              </button>
+            </span>
+          );
+        })}
+        {resolving.map((q) => (
+          <span key={`r-${q}`} className="token token--pending" title={`Looking up “${q}”…`}>
+            <span className="token-text">{q}…</span>
+          </span>
+        ))}
+        <input
+          ref={inputRef}
+          className="cf-input"
+          value={text}
+          placeholder={value.length ? "" : placeholder}
+          aria-label={label}
+          aria-autocomplete="list"
+          aria-expanded={open}
+          aria-controls={open ? `sug-${label}` : undefined}
+          aria-activedescendant={open && shown[active] ? `sug-${label}-${active}` : undefined}
+          spellCheck={false}
+          autoComplete="off"
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setFocused(false);
+            if (text.trim() && isValidEmail(parseRecipients(text)[0]?.email ?? "")) commitText();
+          }}
+          onChange={(e) => {
+            const v = e.target.value;
+            const keyAt = performance.now();
+            if (looksLikeList(v)) {
+              // A separator was typed: everything before the last one becomes tokens.
+              const parts = splitRecipientList(v);
+              const endsWithSep = /[,;\n]\s*$/.test(v);
+              const done = endsWithSep ? parts : parts.slice(0, -1);
+              const rest = endsWithSep ? "" : (parts[parts.length - 1] ?? "");
+              if (done.length === 1 && shown[active] && !done[0].includes("@")) {
+                // "ana," with a suggestion up: take the suggestion.
+                take(shown[active]);
+                setText(rest);
+                search(rest, keyAt);
+                return;
+              }
+              add(parseRecipients(done.join(",")).map(({ name, email }) => ({ name, email })));
+              setText(rest);
+              search(rest, keyAt);
+              return;
+            }
+            setText(v);
+            search(v, keyAt);
+          }}
+          onPaste={(e) => {
+            const t = e.clipboardData.getData("text/plain");
+            if (!t || !looksLikeList(t)) return;
+            e.preventDefault();
+            add(parseRecipients(text + t).map(({ name, email }) => ({ name, email })));
+            setText("");
+            setSugs([]);
+          }}
+          onKeyDown={(e) => {
+            if (open && e.key === "ArrowDown") {
+              e.preventDefault();
+              setActive((a) => (a + 1) % shown.length);
+            } else if (open && e.key === "ArrowUp") {
+              e.preventDefault();
+              setActive((a) => (a - 1 + shown.length) % shown.length);
+            } else if ((e.key === "Enter" || e.key === "Tab") && !e.metaKey && !e.shiftKey && open && shown[active]) {
+              e.preventDefault();
+              take(shown[active]);
+            } else if (e.key === "Enter" && !e.metaKey && text.trim()) {
+              e.preventDefault();
+              if (!isValidEmail(text.trim()) && !text.includes(",")) resolve(text.trim());
+              else commitText();
+            } else if (e.key === "Tab" && !e.shiftKey && text.trim()) {
+              commitText(); // and let Tab move on
+            } else if (e.key === "Backspace" && !text && value.length) {
+              e.preventDefault();
+              onChange(value.slice(0, -1));
+            } else if (e.key === "Escape" && (open || text)) {
+              e.preventDefault(); // close suggestions, not the composer
+              e.stopPropagation();
+              setSugs([]);
+              if (!open) setText("");
+            } else if (e.key === "Escape") {
+              onEscape?.();
+            }
+          }}
+        />
+      </div>
+      {trailing}
+      {open && (
+        <ul className="sugs" id={`sug-${label}`} role="listbox" aria-label="Contacts">
+          {shown.map((s, i) => (
+            <li
+              key={s.email}
+              id={`sug-${label}-${i}`}
+              role="option"
+              aria-selected={i === active}
+              className={`sug${i === active ? " is-active" : ""}`}
+              onMouseMove={() => setActive(i)}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                take(s);
+              }}
+            >
+              <span className="sug-name">{s.name || s.email}</span>
+              {s.name && <span className="sug-email">{s.email}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+});

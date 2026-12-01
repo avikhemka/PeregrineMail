@@ -1,0 +1,277 @@
+/* Thread list (NAV-1). Rows are absolutely positioned with transforms; the
+   scroller is `contain: strict` so scrolling never invalidates outer layout. */
+
+.tl {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  contain: strict;
+  padding: 0 var(--s-3);
+}
+
+.tl-spacer {
+  position: relative;
+  max-width: var(--content-max);
+  margin: 0 auto;
+}
+
+.row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: var(--row-h);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 var(--s-4) 0 18px;
+  border-radius: var(--r-3);
+  contain: layout style paint;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+
+.row:hover {
+  background: var(--hover);
+}
+
+.row--selected,
+.row--selected:hover {
+  background: var(--accent-wash);
+}
+
+.row--selected::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+/* Account dot: filled = unread, ring = read. Colour = account. */
+.row-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-pill);
+  box-shadow: inset 0 0 0 1.5px var(--acc, var(--rule-strong));
+  opacity: 0.8;
+}
+
+.row--unread .row-dot {
+  background: var(--acc);
+  box-shadow: none;
+  opacity: 1;
+}
+
+.row--skeleton .row-dot {
+  box-shadow: inset 0 0 0 1.5px var(--sunken);
+}
+
+.row-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.row-line1,
+.row-line2 {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.row-line1 {
+  gap: 7px;
+  font-size: var(--text-md);
+}
+
+.row-from {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+  font-weight: var(--weight-medium);
+}
+
+.row--unread .row-from {
+  color: var(--ink);
+  font-weight: var(--weight-bold);
+}
+
+.row-count {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.row-spacer {
+  flex: 1;
+}
+
+.row-glyph {
+  flex: none;
+  display: inline-flex;
+  align-self: center;
+  color: var(--ink-3);
+}
+
+.row-glyph--star {
+  color: var(--accent);
+}
+
+.row-time {
+  flex: none;
+  min-width: 52px;
+  text-align: right;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.row--unread .row-time {
+  color: var(--ink);
+  font-weight: var(--weight-semibold);
+}
+
+.row-line2 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+
+.row-subject {
+  flex: none;
+  max-width: 70%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+
+.row--unread .row-subject {
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.row-snippet {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-snippet::before {
+  content: "—";
+  margin: 0 0.45em;
+  color: var(--ink-4);
+}
+
+.skel {
+  display: inline-block;
+  height: 9px;
+  border-radius: 4px;
+  background: var(--sunken);
+}
+
+.tl-state {
+  max-width: 420px;
+  margin: 0 auto;
+  padding: 16vh var(--s-5) 0;
+  text-align: center;
+}
+
+.tl-state-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+}
+
+.tl-state-body {
+  margin: var(--s-2) 0 var(--s-4);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 640px) {
+  .row-subject {
+    max-width: 100%;
+  }
+  .row-snippet {
+    display: none;
+  }
+}
+
+/* ── M2: multi-select + hover actions ─────────────────────────────────── */
+
+.row-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  cursor: default;
+}
+
+/* A larger invisible hit area for click-to-select. */
+.row-dot::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+
+.row:hover .row-dot {
+  box-shadow: inset 0 0 0 1.5px var(--acc, var(--rule-strong)), 0 0 0 3px var(--hover);
+}
+
+.row--checked,
+.row--checked:hover {
+  background: var(--accent-wash);
+}
+
+.row--checked.row--selected {
+  background: var(--accent-wash-strong);
+}
+
+.row--checked .row-dot {
+  width: 14px;
+  height: 14px;
+  margin: 0 -3px;
+  background: var(--accent);
+  box-shadow: none;
+  color: var(--surface);
+  opacity: 1;
+}
+
+.row-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  margin-right: -6px;
+}
+
+.row:hover .row-actions {
+  display: inline-flex;
+}
+
+.row:hover .row-time {
+  display: none;
+}
+
+.row-act {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-2);
+  color: var(--ink-3);
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.row-act:hover {
+  background: var(--press);
+  color: var(--ink);
+}

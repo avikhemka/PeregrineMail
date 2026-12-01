@@ -1,0 +1,392 @@
+//! Split inbox (PRD §5.6 SPL-1..5). Design: docs/m1-design.md "Splits".
+//!
+//! * Splits are stored in appdb (`splits` table, ordered, rules JSON = [`rules::Rule`]).
+//!   "Other" is implicit (id [`OTHER_ID`]) and always last.
+//! * Membership is computed for every inbox thread in one pass per (`data_version`, config):
+//!   the unified inbox order snapshot from `db` is walked, each thread's cached feature row
+//!   ([`features::Store`]) is tested against the splits in order and lands in the first match
+//!   (SPL-3). Each split becomes an ordinary `db` order snapshot, so
+//!   `threads_page(View::Split{id})` pages exactly like any other view.
+//! * The engine is registered with `Db::set_split_source`; it caches one [`Membership`].
+
+pub mod commands;
+pub mod features;
+pub mod rules;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{Context, Result, anyhow};
+use parking_lot::Mutex;
+use serde::Serialize;
+
+use crate::appdb::AppDb;
+use crate::db::queries::{self, Snapshot};
+use crate::db::{Db, SplitSource};
+use crate::types::{ThreadRow, View};
+use features::{NONE, Store};
+use rules::{Compiled, Ctx, Rule};
+
+pub const OTHER_ID: &str = "other";
+pub const OTHER_NAME: &str = "Other";
+/// appdb setting: JSON array of internal domains (PRD §14, SET-1).
+pub const SETTING_INTERNAL_DOMAINS: &str = "internalDomains";
+/// appdb setting: true once the SPL-5 defaults were created (deleting them all sticks).
+pub const SETTING_DEFAULTS_SEEDED: &str = "splits.defaultsSeeded";
+const PREVIEW_SAMPLE: usize = 20;
+/// Persist the feature cache when a refresh re-read at least this many threads.
+const PERSIST_AFTER_REREAD: usize = 500;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitSummary {
+    pub id: String,
+    pub name: String,
+    pub unread: u32,
+    pub total: u32,
+    /// The stored rule (null for "Other" and for rules that failed to parse).
+    pub rules: Option<serde_json::Value>,
+    /// Set when the stored rules JSON does not parse; such a split matches nothing.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitPreview {
+    pub count: u32,
+    pub sample: Vec<ThreadRow>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct SplitDef {
+    id: String,
+    name: String,
+    raw: serde_json::Value,
+    rule: Result<Rule, String>,
+}
+
+/// Everything membership depends on besides the mail DB.
+#[derive(Debug, Clone, PartialEq)]
+struct Config {
+    splits: Vec<SplitDef>,
+    internal: Vec<String>,
+    me: Vec<String>,
+}
+
+struct SplitOut {
+    id: String,
+    snap: Arc<Snapshot>,
+    unread: u32,
+}
+
+pub struct Membership {
+    pub version: i64,
+    config: Config,
+    inbox: Arc<Snapshot>,
+    /// Feature slot per inbox position (for previews).
+    order: Vec<u32>,
+    splits: Vec<SplitOut>,
+    /// Timings of the computation that produced this (ms): refresh, evaluate, total.
+    pub timings: (f64, f64, f64),
+}
+
+type MeFn = dyn Fn() -> Vec<String> + Send + Sync;
+
+pub struct SplitEngine {
+    appdb: Arc<AppDb>,
+    me: Box<MeFn>,
+    /// Where the feature cache is persisted between launches (None: memory only).
+    cache_path: Option<PathBuf>,
+    store: Mutex<Store>,
+    cached: Mutex<Option<Arc<Membership>>>,
+}
+
+fn inbox_view() -> View {
+    View::Role { role: "inbox".into() }
+}
+
+fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1000.0
+}
+
+impl SplitEngine {
+    /// `me` returns the user's addresses (accounts + identities); called once per request.
+    pub fn new(appdb: Arc<AppDb>, me: Box<MeFn>) -> Self {
+        Self { appdb, me, cache_path: None, store: Mutex::new(Store::default()), cached: Mutex::new(None) }
+    }
+
+    /// Persist the per-thread feature cache at `path` (loaded on the first computation).
+    pub fn with_cache_path(mut self, path: PathBuf) -> Self {
+        self.cache_path = Some(path);
+        self
+    }
+
+    /// The user's addresses: account emails plus every appdb identity.
+    pub fn me_from(accounts: Arc<crate::accounts::AccountStore>, appdb: Arc<AppDb>) -> Box<MeFn> {
+        Box::new(move || {
+            let mut v: Vec<String> = accounts.list().into_iter().map(|a| a.email).collect();
+            if let Ok(ids) = appdb.identity_list(None) {
+                v.extend(ids.into_iter().map(|i| i.email));
+            }
+            v
+        })
+    }
+
+    pub fn appdb(&self) -> &AppDb {
+        &self.appdb
+    }
+
+    /// SPL-5: create Important / Team / News once, on the first run with no splits.
+    fn ensure_defaults(&self) -> Result<()> {
+        if self.appdb.setting_get::<bool>(SETTING_DEFAULTS_SEEDED)?.unwrap_or(false) {
+            return Ok(());
+        }
+        if self.appdb.split_list()?.is_empty() {
+            let now = crate::appdb::now_unix();
+            for (name, rule) in rules::default_splits() {
+                self.appdb.split_create(name, &serde_json::to_value(&rule)?, now)?;
+            }
+        }
+        self.appdb.setting_set(SETTING_DEFAULTS_SEEDED, &true)?;
+        Ok(())
+    }
+
+    pub fn internal_domains(&self) -> Result<Vec<String>> {
+        Ok(self
+            .appdb
+            .setting_get::<Vec<String>>(SETTING_INTERNAL_DOMAINS)?
+            .unwrap_or_else(|| rules::DEFAULT_INTERNAL_DOMAINS.iter().map(|s| s.to_string()).collect()))
+    }
+
+    fn config(&self) -> Result<Config> {
+        self.ensure_defaults()?;
+        let splits = self
+            .appdb
+            .split_list()?
+            .into_iter()
+            .map(|s| SplitDef {
+                rule: Rule::from_json(&s.rules).map_err(|e| e.to_string()),
+                id: s.id,
+                name: s.name,
+                raw: s.rules,
+            })
+            .collect();
+        let mut me: Vec<String> = (self.me)().into_iter().map(|m| m.trim().to_lowercase()).collect();
+        me.sort();
+        me.dedup();
+        Ok(Config { splits, internal: self.internal_domains()?, me })
+    }
+
+    /// Membership at `version` (current config). `None` while the mail DB isn't ready.
+    pub fn membership(&self, db: &Db, version: i64) -> Result<Option<Arc<Membership>>> {
+        let config = self.config()?;
+        let mut store = self.store.lock(); // serialises recomputes
+        if let Some(m) = self.cached.lock().as_ref()
+            && m.version == version
+            && m.config == config
+        {
+            return Ok(Some(m.clone()));
+        }
+        let t0 = Instant::now();
+        // Same data_version and identities (e.g. a rule edit): only re-evaluate.
+        let reuse = self
+            .cached
+            .lock()
+            .as_ref()
+            .filter(|m| m.version == version && m.config.me == config.me)
+            .map(|m| (m.inbox.clone(), m.order.clone()));
+        let (inbox, order) = match reuse {
+            Some(x) => x,
+            None => {
+                let Some(inbox) = db.snapshot_for(&inbox_view(), version)? else { return Ok(None) };
+                if store.is_empty()
+                    && let Some(p) = &self.cache_path
+                    && let Some(loaded) = Store::load(p, &config.me)
+                {
+                    *store = loaded;
+                }
+                let Some(order) = db.with_conn(|c| store.refresh(c, &inbox, &config.me))? else { return Ok(None) };
+                if store.last_reread.0 >= PERSIST_AFTER_REREAD
+                    && let Some(p) = &self.cache_path
+                    && let Err(e) = store.save(p)
+                {
+                    log::warn!("splits: saving feature cache {}: {e:#}", p.display());
+                }
+                (inbox, order)
+            }
+        };
+        let t1 = ms(t0);
+        let t2 = Instant::now();
+        let mut m = evaluate(&store, inbox, order, config, version);
+        m.timings = (t1, ms(t2), ms(t0));
+        log::debug!(
+            "splits: version {version}: {} inbox threads, {} re-read; refresh {:.1} ms, evaluate {:.1} ms",
+            m.inbox.len(),
+            store.last_reread.0,
+            t1,
+            m.timings.1
+        );
+        let m = Arc::new(m);
+        *self.cached.lock() = Some(m.clone());
+        Ok(Some(m))
+    }
+
+    fn current(&self, db: &Db) -> Result<Option<Arc<Membership>>> {
+        match db.data_version()? {
+            Some(v) => self.membership(db, v),
+            None => Ok(None),
+        }
+    }
+
+    /// Stored splits in order plus "Other", with per-split unread/total.
+    pub fn list(&self, db: &Db) -> Result<Vec<SplitSummary>> {
+        let m = self.current(db)?;
+        let config = match &m {
+            Some(m) => m.config.clone(),
+            None => self.config()?,
+        };
+        let count = |id: &str| -> (u32, u32) {
+            m.as_ref()
+                .and_then(|m| m.splits.iter().find(|s| s.id == id))
+                .map(|s| (s.unread, s.snap.len() as u32))
+                .unwrap_or((0, 0))
+        };
+        let mut out: Vec<SplitSummary> = config
+            .splits
+            .iter()
+            .map(|s| {
+                let (unread, total) = count(&s.id);
+                SplitSummary {
+                    id: s.id.clone(),
+                    name: s.name.clone(),
+                    unread,
+                    total,
+                    rules: Some(s.raw.clone()),
+                    error: s.rule.as_ref().err().cloned(),
+                }
+            })
+            .collect();
+        let (unread, total) = count(OTHER_ID);
+        out.push(SplitSummary { id: OTHER_ID.into(), name: OTHER_NAME.into(), unread, total, rules: None, error: None });
+        Ok(out)
+    }
+
+    /// How many inbox threads `rules` matches on its own (ignoring earlier splits), plus the
+    /// newest few, for the settings editor.
+    pub fn preview(&self, db: &Db, rules: &serde_json::Value) -> Result<SplitPreview> {
+        let rule = Rule::from_json(rules).map_err(|e| anyhow!("invalid rules: {e}"))?;
+        let Some(m) = self.current(db)? else { return Ok(SplitPreview { count: 0, sample: Vec::new() }) };
+        let store = self.store.lock();
+        let c = rules::compile(&rule, &store, &Ctx { internal_domains: &m.config.internal });
+        let mut hits: Vec<u32> = Vec::new();
+        for (pos, &slot) in m.order.iter().enumerate() {
+            if slot != NONE && c.eval(store.feat(slot), &store) {
+                hits.push(pos as u32);
+            }
+        }
+        drop(store);
+        let sample_snap = m.inbox.subset(&hits[..hits.len().min(PREVIEW_SAMPLE)], m.version);
+        let me = m.config.me.clone();
+        let sample = db
+            .with_conn(|c| {
+                let (keys, ts) = sample_snap.page(0, sample_snap.len());
+                queries::hydrate(c, keys, ts, &me)
+            })?
+            .unwrap_or_default();
+        Ok(SplitPreview { count: hits.len() as u32, sample })
+    }
+
+    // ------------------------------------------------------------ CRUD (SPL-4)
+
+    pub fn create(&self, name: &str, rules: &serde_json::Value) -> Result<SplitSummary> {
+        validate(name, rules)?;
+        self.ensure_defaults()?;
+        let s = self.appdb.split_create(name.trim(), rules, crate::appdb::now_unix())?;
+        Ok(SplitSummary { id: s.id, name: s.name, unread: 0, total: 0, rules: Some(s.rules), error: None })
+    }
+
+    pub fn update(&self, id: &str, name: &str, rules: &serde_json::Value) -> Result<SplitSummary> {
+        validate(name, rules)?;
+        let s = self.appdb.split_update(id, name.trim(), rules, crate::appdb::now_unix())?;
+        Ok(SplitSummary { id: s.id, name: s.name, unread: 0, total: 0, rules: Some(s.rules), error: None })
+    }
+
+    pub fn delete(&self, id: &str) -> Result<()> {
+        if id == OTHER_ID {
+            return Err(anyhow!("the Other split cannot be deleted"));
+        }
+        Ok(self.appdb.split_delete(id)?)
+    }
+
+    /// `ids`: every stored split id in the new order ("other" may be included last; it is
+    /// always last regardless).
+    pub fn reorder(&self, ids: &[String]) -> Result<()> {
+        let ids: Vec<String> = ids.iter().filter(|i| *i != OTHER_ID).cloned().collect();
+        Ok(self.appdb.split_reorder(&ids, crate::appdb::now_unix())?)
+    }
+}
+
+fn validate(name: &str, rules: &serde_json::Value) -> Result<()> {
+    if name.trim().is_empty() {
+        return Err(anyhow!("split name is empty"));
+    }
+    if name.trim().eq_ignore_ascii_case(OTHER_NAME) {
+        return Err(anyhow!("\"Other\" is reserved"));
+    }
+    Rule::from_json(rules).context("invalid rules")?;
+    Ok(())
+}
+
+/// First-match assignment of every inbox thread (SPL-3).
+fn evaluate(store: &Store, inbox: Arc<Snapshot>, order: Vec<u32>, config: Config, version: i64) -> Membership {
+    let ctx = Ctx { internal_domains: &config.internal };
+    let compiled: Vec<Option<Compiled>> =
+        config.splits.iter().map(|s| s.rule.as_ref().ok().map(|r| rules::compile(r, store, &ctx))).collect();
+    let k = compiled.len();
+    let mut positions: Vec<Vec<u32>> = vec![Vec::new(); k + 1];
+    let mut unread = vec![0u32; k + 1];
+    for (pos, &slot) in order.iter().enumerate() {
+        let (bucket, is_unread) = if slot == NONE {
+            (k, false)
+        } else {
+            let f = store.feat(slot);
+            let b = compiled.iter().position(|c| c.as_ref().is_some_and(|c| c.eval(f, store))).unwrap_or(k);
+            (b, f.unread)
+        };
+        positions[bucket].push(pos as u32);
+        unread[bucket] += is_unread as u32;
+    }
+    let mut splits: Vec<SplitOut> = config
+        .splits
+        .iter()
+        .zip(&positions)
+        .zip(&unread)
+        .map(|((s, p), u)| SplitOut {
+            id: s.id.clone(),
+            snap: Arc::new(inbox.subset(p, version)),
+            unread: *u,
+        })
+        .collect();
+    splits.push(SplitOut {
+        id: OTHER_ID.into(),
+        snap: Arc::new(inbox.subset(&positions[k], version)),
+        unread: unread[k],
+    });
+    Membership { version, config, inbox, order, splits, timings: (0.0, 0.0, 0.0) }
+}
+
+impl SplitSource for SplitEngine {
+    fn split_snapshot(&self, db: &Db, split_id: &str, version: i64) -> Result<Option<Arc<Snapshot>>> {
+        let Some(m) = self.membership(db, version)? else { return Ok(None) };
+        Ok(Some(
+            m.splits
+                .iter()
+                .find(|s| s.id == split_id)
+                .map(|s| s.snap.clone())
+                .unwrap_or_else(|| Arc::new(Snapshot::empty(version))),
+        ))
+    }
+}

@@ -1,0 +1,985 @@
+# M1 design: read-only client
+
+Exit test (PRD §11): both inboxes readable in one unified list; new mail appears
+within seconds without a refresh. Scope: Tauri shell, engine supervisor,
+onboarding + OAuth, unified thread list, thread view, live updates, design tokens.
+
+This file is the contract between workstreams. Change it first, then the code.
+
+## Layout
+
+```
+src-tauri/src/
+  lib.rs          app wiring, command registration            (lead)
+  paths.rs        app-support dirs, engine binary resolution  (lead)
+  state.rs        AppState shared by commands                 (lead)
+  types.rs        serde types crossing the bridge             (lead; additive edits ok)
+  keychain.rs     macOS Keychain get/set/delete               (W1)
+  accounts/       account store (non-secret), engine account JSON builder   (W1)
+  engine/         supervisor, stdin packets, stdout delta parser, events    (W1)
+  oauth/          Google + Microsoft PKCE loopback sign-in                  (W2)
+  db/             read-only queries over edgehill.db, HTML sanitising       (W3)
+src/
+  lib/api.ts      typed invoke/listen wrappers (mirrors types.rs)   (lead; additive)
+  lib/mock.ts     in-browser mock backend when not inside Tauri     (W4)
+  styles/         design tokens + base styles                       (W4)
+  app/, features/ shell, sidebar, thread list, thread view          (W4)
+  features/onboarding/   first-run + add-account screens            (W2)
+tools/fixtures/   synthetic mailbox generator (edgehill.db)         (W3)
+```
+
+New dependencies: `cargo add` / `pnpm add` (never hand-edit the manifests
+concurrently).
+
+## Runtime paths
+
+- Support dir: `~/Library/Application Support/Peregrine/` (override `PEREGRINE_HOME`).
+- Engine config dir (`CONFIG_DIR_PATH`, holds the one shared `edgehill.db` and
+  `mailsync-<id>.log`): `<support>/engine/`.
+- Account store (non-secret): `<support>/accounts.json`. OAuth client config
+  (client ids, tenant): `<support>/oauth-clients.json`. Secrets (refresh
+  tokens, Google client secret): Keychain service `com.peregrine.app`.
+- Engine binary: `PEREGRINE_ENGINE` env, else `<repo>/build/engine/mailsync`
+  in debug builds, else `Contents/Resources/engine/mailsync` in the bundle.
+  Spawned by absolute path; `ICU_TIMEZONE_FILES_DIR` set to its sibling
+  `icu-tzdata/`.
+- `PEREGRINE_NO_ENGINE=1`: don't spawn engines (UI dev against a synthetic DB).
+
+## Engine supervisor (W1) — rules from docs/engine-protocol.md
+
+- On app start: `mailsync --mode migrate` once, wait for success, then one
+  `--mode sync` per account. Never migrate on a per-account restart.
+- Account JSON then `null` identity as the first two stdin lines (never argv).
+  Env: `CONFIG_DIR_PATH`, `IDENTITY_SERVER=disabled`, `BODY_SYNC_MAX_AGE_DAYS=all`,
+  `GMAIL_CLIENT_ID/SECRET` (Google), `MS_OAUTH_TOKEN_URL` (tenant endpoint).
+  Account settings: `container_folder: "Peregrine"`.
+- stdout: parse every line; `ProcessAccountSecretsUpdated` → Keychain first,
+  never logged; `ProcessState` → account state; model deltas → coalesced
+  `mail:changed` event (flush at most every 30 ms).
+- Exit: classify by signal + last stderr exception (SIGABRT is the normal
+  fatal path; `invalid_grant` / 401 / 403 → `needs-auth`, no restart).
+  Otherwise restart with backoff 1 s → 2 → 5 → 10 → 30 → 60 s.
+- Scrub tokens from anything logged. Send `wake-workers` on network-up/wake.
+- Outgoing packets are built from typed structs only (wrong-typed fields
+  abort the engine). Message-scoped tasks omit `threadIds`.
+
+## Bridge contract
+
+Types live in `src-tauri/src/types.rs` and `src/lib/api.ts` (keep in sync;
+camelCase on the wire). Timestamps are unix seconds.
+
+Commands:
+
+| Command | Args | Returns | Owner |
+|---|---|---|---|
+| `accounts_list` | – | `AccountSummary[]` | W1 |
+| `account_remove` | `accountId` | – (stops engine, `--mode reset`, deletes Keychain items) | W1 |
+| `oauth_config_get` | – | `OAuthConfig` (no secrets; `googleSecretSet: bool`) | W2 |
+| `oauth_config_set` | `config: OAuthConfigInput` | – | W2 |
+| `oauth_sign_in` | `provider: "google" \| "microsoft"` | `AccountSummary` (also starts its engine) | W2 (+W1 `accounts::add`) |
+| `oauth_cancel` | – | – (cancels the sign-in in progress; its `oauth_sign_in` rejects with `oauth-cancelled`) | W2 |
+| `mailboxes_list` | – | `Mailbox[]` (all accounts) | W3 |
+| `threads_page` | `view: View, offset, limit` | `ThreadPage {total, rows}` | W3 |
+| `thread_get` | `threadId` | `ThreadDetail` | W3 |
+| `bodies_request` | `messageIds` | – (supervisor sends `need-bodies`, re-sends until bodies arrive) | W1 |
+| `engine_wake` | – | – | W1 |
+| `tasks_queue` | `tasks: TaskPayload[]` | `TaskQueueResult[]` `{id, accountId, accepted, error: CmdError \| null}` in input order (see note) | Tasks |
+
+Events (Rust → UI):
+
+- `mail:changed` `{ accountId, classes: string[], threadIds: string[], messageIds: string[] }`
+- `account:state` `{ accountId, state, detail?, progress? }` where state is
+  `starting | syncing | idle | offline | needs-auth | error`.
+- `task:update` `{ id, aid, accountId, __cls, status, error: TaskError|null, undoPlacements?, deleted? }`,
+  one event per Task model in every engine Task delta (persist and unpersist), emitted as the
+  line is read (not coalesced; every status transition arrives). Superset of overlay `TaskUpdate`.
+
+**Tasks note (`tasks_queue` / `task:update`, `src-tauri/src/engine/tasks.rs`).**
+- Validation is a strict allowlist: `__cls` ∈ ChangeUnread/Starred/Folder/LabelsTask, and since M2
+  SyncbackDraftTask / SendDraftTask / DestroyDraftTask (shapes: "Compose" below); envelope
+  `id`, `aid` (non-empty strings), `status:"local"` (required), optional `v:0`, `metadata:[]`,
+  `source:"peregrine"`, `canBeUndone`/`isUndo` (bool); unknown keys are rejected. Exactly one of
+  `threadIds`/`messageIds` (non-empty string arrays; both present, even `threadIds: []`, is
+  rejected); ChangeLabelsTask is thread-only and Label `role` must be a string; Folder `role`
+  optional (written as `""`); folder/label `aid` must equal the task's; `sourceFolderIds` must
+  not contain the destination; `restorePlacements` is `{msgId: [{folderId, bits 0..7}]}`. The
+  task is rebuilt from typed structs (`protocol::Task`) and routed by `aid` to that account's
+  stdin. Error codes: `invalid-task`, `engine-not-running`, `engines-disabled`. Nothing invalid
+  is ever written. The browser mock implements `tasks_queue` (local → remote → complete, ~5% rejected; `?reject=0..1`, `__peregrineMock.rejectNext(n)`).
+- `task:update` copies only id/class/status/error/undoPlacements (draft bodies and other task
+  payload never cross); error strings pass through the account's scrubber. `unpersist` sets
+  `deleted: true` (status `cancelled` if the delta had none). Unknown statuses are logged and
+  skipped.
+- Restart hold: each run tracks its `remote` tasks from Task deltas. `restart_account` waits
+  before SIGTERM until none are remote: up to 10 min if one is a SendDraftTask, 30 s otherwise
+  (remote non-send tasks re-run after restart anyway), then restarts with a warning. Crash
+  restarts have nothing to hold (the process is gone); account removal and app quit don't wait.
+  An exit while a SendDraftTask is remote is logged as "possibly interrupted" (the outbox
+  should mark it so, §3.5).
+
+`View`: `{ kind: "role", role: "inbox"|"starred"|"sent"|"drafts"|"all"|"trash"|"spam"|"snoozed" }`
+(unified across accounts) or `{ kind: "mailbox", id }`.
+
+## UI (W4)
+
+- Unified inbox by default; account colour dot per row (ACC-3).
+- Virtualised list, fixed row height, only visible rows + overscan in the DOM;
+  page through `threads_page` in windows of ~200 rows; requery the visible
+  window on `mail:changed` (no polling).
+- Keys in M1: J/K, Enter, Esc, G then I/S/T/D/A (inbox, starred, sent,
+  drafts, all). Full keymap and palette are M3.
+- Thread view: messages collapsed except the last unread / last one; quoted
+  text hidden behind a toggle; HTML in a sandboxed iframe (`sandbox` without
+  `allow-scripts`, `srcdoc`, CSP meta `default-src 'none'; img-src data: cid:;
+  style-src 'unsafe-inline'`); remote images blocked (READ-3 basic).
+- Design tokens in `src/styles/tokens.css`: type scale, spacing, colour
+  (light/dark via `prefers-color-scheme`), radius, motion (<120 ms).
+- When not running inside Tauri, `api.ts` uses `mock.ts` so the UI runs in a
+  plain browser for fast iteration.
+
+## Performance notes
+
+- Rust: one read-only rusqlite connection per query thread, statements cached
+  (`prepare_cached`); `PRAGMA query_only=1`; list rows only cross the bridge.
+- Unified list query uses `ThreadCategory` + `ThreadListCategoryIndex` (see
+  engine-protocol §5.4); target < 10 ms per 200-row page on 100k threads.
+
+## Identity (CMP-2/3/4/9/10)
+
+Module `src-tauri/src/identity/` — pure functions, no DB or Tauri. Inputs are
+`Identity {accountId, email, name, signatureHtml, isDefault}` (one per account
+address **and one per alias**; aliases share the account's `accountId`) and
+`ThreadMessage`, which deserialises from engine `Message` JSON (`aid`, `date`,
+`from/to/cc/bcc`, `draft`) plus an optional `deliveredTo` the caller may fill from
+raw headers (the engine does not store them). Mailspring keeps aliases as
+strings in `Account.aliases` / `defaultAlias`; the engine ignores them
+(engine-protocol: "Not read by the engine"), so Peregrine owns the identity list.
+
+**Address matching** (`normalize_address`): trim, unwrap `Name <a@b>` and
+`mailto:`, lower-case the whole address. `+tag` folding is **off** by default
+(an account can own aliases that differ only by tag, and a tagged From may be
+rejected); with it on, an exact match still beats a tag-stripped one. Dots are
+folded only for consumer `gmail.com`/`googlemail.com`, never for Workspace
+custom domains where `a.b@` and `ab@` can be different mailboxes.
+
+**Replies — `pick_reply_from` (CMP-3).** Non-draft messages, latest first:
+1. The latest message *not sent by the user* whose To/Cc/Bcc/Delivered-To
+   names an identity → that identity. If one message names several (sent to
+   both addresses), prefer the identity of the account holding that copy, then
+   To > Cc > Bcc > Delivered-To. The user's own sends are skipped here, so a
+   follow-up the owner sent from the other address (or cc'ing it) does not
+   override "the latest message addressed to the user".
+2. Else the From of the user's latest send in the thread (thread of own sends).
+3. Else the holding account's default identity (its `isDefault`, else its first).
+4. Else the global default, else the first identity.
+To reply to an older message, pass the messages up to and including it.
+
+**New mail — `pick_new_from` (CMP-4).** `DomainRules` maps domains (subdomains
+included, never bare suffixes: `notmsinp.com` ≠ `msinp.com`) to an identity
+email. Owner config: `msinp.com`, `msi.com.np` → the Microsoft 365 address; no
+rule for anything else, so it falls to the default (Google) identity. Mixed
+recipients: a rule identity is used **only if every recipient maps to the same
+identity**; any external recipient, or recipients mapping to different
+identities, → default identity. Why: the "internal" identity is a promise that
+the mail stays inside the organisation; once an outsider is on the message the
+general-purpose identity is the expected face, and choosing it is never
+surprising to internal recipients (who know both addresses). Majority or
+first-recipient rules flip From as recipients are reordered, and can expose the
+internal mailbox to outsiders. Empty or invalid recipients are ignored; nothing
+typed yet → default. A rule naming a missing identity → default. The UI should
+re-run this as recipients change only until the user touches From manually.
+`Reason` says why (e.g. `externalRecipients: [..]`) for a hint next to From.
+
+**Mismatch — `from_mismatch_warning` (CMP-10).** The thread's address is the
+same evidence CMP-3 uses (steps 1–2). Warn when the chosen From differs from it
+(case-insensitive). No evidence (list mail, new thread) → no warning, so the
+CMP-3 default never warns; only a manual switch does.
+
+**Switcher — `switcher_order` (CMP-2):** default first, then configured order,
+duplicate account+address dropped.
+
+**Signatures (CMP-9).** The signature is wrapped as
+`<div data-peregrine-signature="<identity email>">…</div>`. `apply_signature`
+removes every such wrapper (balanced `<div>` matching, case-insensitive) and
+inserts the new identity's block where the old one was; with none, just before
+the quoted text (`data-peregrine-quote`, `gmail_quote`, `divRplyFwdMsg`,
+`moz-cite-prefix`, `<blockquote>`), else at the end. An identity without a
+signature just removes the old one. Edits the user made inside the wrapper are
+replaced on switch; text outside it is never touched. A wrapper with no
+matching `</div>` is left alone rather than risk deleting quoted text.
+
+## App DB (`src-tauri/src/appdb/`)
+
+App-owned SQLite at `<support>/peregrine.db` (PRD §7.4). Pure storage and
+state logic; it never calls the engine. `AppDb::open_default()` once at
+startup, before any engine spawns; share it as `Arc<AppDb>`.
+
+- One writer connection behind a mutex; every mutation is one `IMMEDIATE`
+  transaction that re-reads the row it changes. One read-only
+  (`query_only`) connection for queries. WAL, `synchronous=FULL`,
+  `foreign_keys=ON`, 5 s busy timeout.
+- Migrations: append-only list in `migrations.rs`, tracked by
+  `PRAGMA user_version`, one transaction per step. A DB newer than the build
+  is refused (`SchemaTooNew`).
+- Times are unix seconds, passed in by the caller (`now`) for testability.
+- Tables: `outbox`, `undo_history` (ring of `UNDO_CAPACITY` = 100),
+  `snoozes` (one active per account+thread; active → woken | cancelled),
+  `follow_ups` (one active per account+thread; active → fired | cancelled |
+  replied), `identities` (one default per account), `from_rules`
+  (recipient domain → identity; parent-domain fallback; cascade on identity
+  delete), `splits` (ordered, rules as opaque JSON, M4), `settings` (key →
+  JSON).
+
+### Outbox state machine (engine-protocol §3.5, m0-findings Decision 6)
+
+```
+create ─► held (undo window) ─┐
+       ├► scheduled (later) ──┼─ release ─► queued ─ mark_sending(taskId) ─► sending
+       └► queued ◄────────────┘
+sending ─► confirm-pending   task complete, no error; or engine/app died while remote
+sending ─► failed            task complete + error
+sending ─► sent              hMsgId already seen in Sent
+confirm-pending ─► sent | unknown (not in Sent in time) | failed (late error)
+unknown ─► sent (found later)
+failed | unknown ─► queued   user retry only (duplicate warning for unknown)
+```
+
+Anything else returns `IllegalTransition`. `outbox_cancel` deletes a row only
+in held | scheduled | queued | failed | unknown.
+
+Scheduler/supervisor contract:
+- Record the send (`outbox_create`) before anything goes to the engine.
+- `outbox_mark_sending(id, taskId)` commits **before** the `queue-task`
+  packet is written. A crash between the two is recovered as
+  confirm-pending → unknown, never as a silent resend.
+- `AppDb::open` runs `outbox_recover_after_restart`: every `sending` row
+  becomes `confirm-pending` with `interrupted = true`. Supervisor calls
+  `outbox_engine_exited(accountId)` when an engine dies while sends are
+  remote. Nothing is ever requeued automatically; a retry clears the old
+  task id and needs a fresh one.
+- Correlate Task deltas with `outbox_by_task_id`, Sent messages with
+  `outbox_by_header_message_id`. Keep `attachments` until `sent`.
+- `due_items(now)` → `{ sendsToRelease, sendsReady, snoozes, followUps }`;
+  `next_due_at()` gives the earliest pending time for arming the timer.
+
+## W2 notes (OAuth + onboarding)
+
+**Rust (`src-tauri/src/oauth/`).** `pkce` (S256, 32-byte verifier/state, constant-time
+compare), `providers` (endpoints, scope sets, authorize URLs, scope checks, error hints),
+`loopback` (redirect receiver), `flow` (exchange, profile, Microsoft consent check), `config`
+(`oauth-clients.json`), `commands`. Scope sets, endpoints, URL parameters and checks mirror
+`tools/m0/m0common.py` / `tools/m0/oauth.py` exactly; change them together.
+
+- **Scopes.** Google: `openid email profile https://mail.google.com/ …/auth/contacts
+  …/auth/calendar`, `access_type=offline`, `prompt=select_account consent`. Microsoft
+  authorize: base + contacts/calendars + `outlook.office.com/IMAP.AccessAsUser.All` +
+  `outlook.office.com/SMTP.Send` + `Mail.ReadWrite Mail.Send`, `response_mode=query`,
+  `prompt=select_account`; the code exchange drops the outlook.office.com scopes (one
+  resource per token request). No "mail only" / "no Graph send" options in the app.
+- **Redirects.** Google `http://127.0.0.1:<port>` (Desktop clients accept any loopback port;
+  nothing to register). Microsoft `http://localhost:<port>` (Entra matches `http://localhost`
+  on any port; 127.0.0.1 isn't documented as port-agnostic and the portal refuses it), so the
+  receiver binds 127.0.0.1 **and** [::1] on the same port; if [::1]:port is taken it picks a
+  new port; IPv4 alone only when IPv6 loopback doesn't exist.
+- **Receiver.** Answers only `GET /` carrying this sign-in's `state` (constant-time); other
+  paths 404, other methods 405, missing/wrong state 400 (counted, ignored); first valid
+  response wins, later ones 409. 10 s per-connection deadline, 8 KiB head cap, 5 min overall
+  timeout. Small HTML page ("You can close this tab and return to Peregrine"), provider
+  text escaped and stripped of control/bidi characters. Listeners stop when the receiver is
+  dropped (success, error, timeout or cancel).
+- **Cancellation.** One sign-in at a time: starting one cancels the previous (it rejects with
+  `oauth-cancelled`); `oauth_cancel` (new, additive command) cancels explicitly. Cancel
+  covers the whole flow, including the token exchange.
+- **Microsoft checks.** After the exchange, the same refresh the engine does for its Mail
+  audience (`scope=IMAP.AccessAsUser.All SMTP.Send`, no secret, tenant token URL). Refused,
+  or `scope` lacks either → `oauth-scope-missing` with a plain explanation. A refresh token
+  rotated by that request is the one kept. `graph_send` = `grantsGraphSend(scope of the code
+  exchange)`. Google: `https://mail.google.com/` must be in the granted `scope`.
+- **Profile.** Google: OIDC userinfo `email`/`name`, id_token claims as fallback. Microsoft:
+  Graph `/me` `mail` → `userPrincipalName` → id_token `email` → `preferred_username`;
+  `displayName`. Email lowercased.
+- **Secrets.** Tokens, code and verifier are never logged; provider error text is scrubbed
+  of them before it reaches the UI. `SignedIn`'s `Debug` omits the token.
+- **Config.** `oauth_config_set` merge rule per field: absent/`null` keeps, `""` clears,
+  value sets (trimmed). Tenant validated (`[A-Za-z0-9.-]`, it goes into a URL path); no
+  tenant means `organizations`. Google secret → Keychain `google:client_secret:<clientId>`
+  (per client; see W1 M1-review fixes) only when a non-empty value is sent. File written atomically (0600 temp + fsync + rename). W1 reads the
+  same file through `accounts::OAuthClients` (same JSON shape); `oauth::config` is the writer.
+- **Error codes** (`CmdError.code`): `oauth-config-missing`, `oauth-cancelled`,
+  `oauth-timeout`, `oauth-denied`, `oauth-provider`, `oauth-token`, `oauth-scope-missing`,
+  `oauth-profile`, `oauth-loopback`, `oauth-browser`, `invalid-config`, `keychain`,
+  `account`. Messages are written for the user and carry the M0 hint (AADSTS… etc.) when one
+  applies.
+- **No `--mode test` at sign-in** (the M0 tool runs one). The engine is started right away;
+  bad IMAP/SMTP access surfaces through `account:state` (`error` / `needs-auth`).
+
+**UI (`src/features/onboarding/`).** `index.ts` exports `default Onboarding({ onDone })`,
+`AddAccount({ onAdded?, onEditClients?, accounts? })` and `ClientSetup`. Steps: welcome →
+OAuth clients → accounts. Enter submits each step; Esc cancels a pending sign-in; focus
+lands on the primary action when its button is replaced. Account rows follow
+`account:state`. Pure logic (validation, config input, labels) in `logic.ts`, tested in
+`logic.test.ts`. Mock: W2 handlers appended at the end of `src/lib/mock.ts`
+(`?oauth=configured`, `?oautherror=google|microsoft`).
+
+**Owner configuration.** Google Cloud: a **Desktop app** OAuth client (no redirect URI to
+register; loopback `http://127.0.0.1:<any port>` is allowed for that type). Entra: platform
+**Mobile and desktop applications** with redirect URI **`http://localhost`** (no port),
+**Allow public client flows = Yes**, delegated permissions as in m0-runbook §2 including
+`IMAP.AccessAsUser.All` **and** `SMTP.Send`, admin consent granted. Enter the Directory
+(tenant) ID for a single-tenant app.
+
+## W1 notes (keychain, accounts, engine supervisor)
+
+Append-only. Decisions taken while implementing `keychain.rs`, `accounts/`, `engine/`.
+
+- **Keychain**: generic passwords, service `com.peregrine.app`, account attribute = item key
+  (`<id>:refresh_token`, `google:client_secret`). `set` adds or updates in place (no
+  delete-first: a crash in between would lose a rotated token the engine reports only once).
+  `get` of a missing item is `Ok(None)`; `delete` of a missing item is `Ok(())`.
+- **accounts.json**: `{"version":1,"accounts":[AccountRecord...]}`, temp file 0600 + fsync +
+  rename. `AccountRecord` gained (serde-default, backward compatible) `clientId`, `tenant`,
+  `authedAt`: the OAuth client id and Microsoft tenant are captured from
+  `oauth-clients.json` at `add()` time, because a refresh token only works with the client
+  that issued it; records without them fall back to the current `oauth-clients.json`.
+- **Ids/colours**: id = Mailspring `idForAccount` (matches tools/m0, tested against it).
+  Colour = lowest unused `account-N` (N ≥ 1, unbounded; the UI may map N modulo its palette).
+  Re-signing in to the same mailbox keeps id and colour and replaces the token.
+- **W2 integration**: after `AccountStore::add(NewAccount)` call
+  `Supervisor::start_account(id)` for a new account, or `Supervisor::restart_account(id)`
+  (async) when re-signing in to an existing one (a running engine keeps the old token until
+  restarted). `oauth-clients.json` is read as `{googleClientId, microsoftClientId,
+  microsoftTenant}`; tenant defaults to `organizations`.
+- **Spawn**: `env_clear()` + `HOME/TMPDIR/LANG/USER` + `CONFIG_DIR_PATH`,
+  `IDENTITY_SERVER=disabled`, `BODY_SYNC_MAX_AGE_DAYS=all`, `ICU_TIMEZONE_FILES_DIR`, provider
+  vars. Args `--mode sync --info <email>`. The two handshake lines are written immediately
+  (the pipe buffers them; no need to wait for the prompt), then stdin stays open as the packet
+  channel. Launch specs are rebuilt from the Keychain on every (re)spawn.
+- **Migrate**: once per launch through a `OnceCell`; every account task awaits it, so
+  `start_account` after sign-in also works when there were no accounts at launch. Failure →
+  `account:state error` for each account ("database migration failed: …"), no sync.
+- **States**: `starting` on spawn → `syncing` (with `progress`) on the first delta →
+  `idle` when every known Folder has `syncedMinUID <= 1` and is not `busy`; `offline` from
+  `ProcessState.connectionError` only. Progress fraction = mean folder progress, floored to
+  0.01, folder = first unfinished (inbox first); events are deduplicated. A retryable
+  token-endpoint refusal in stderr (engine loops forever, no ProcessState) is surfaced as
+  `error` with a detail. `stopped` after a requested stop.
+- **Exits**: `needs-auth` (no restart) for token refusals 401/403/invalid_grant/AADSTS65001,
+  `invalid-xoauth2-resp`, `ErrorAuthentication`; `error` no restart for exit 1, exit 2,
+  `invalid_client`/`unauthorized_client`, missing client id; `offline` + restart for
+  `ErrorCertificate`/`ErrorTLSNotAvailable`; everything else `error` + restart. Backoff
+  1,2,5,10,30,60 s, reset after a ≥ 5 min run. Not yet: give-up limits, deferring restart
+  while a SendDraftTask is `remote` (M2).
+- **mail:changed**: per account, flushed 30 ms after the first buffered delta. `classes` =
+  every model class seen (incl. Folder, Label, Task, Contact...); `threadIds` = Thread ids +
+  `threadId` of Message deltas (persist and unpersist); `messageIds` = Message ids. Ids sorted
+  and deduplicated.
+- **bodies_request**: callers pass only message ids; the supervisor looks up
+  `Message.accountId` (and whether `MessageBody.value` is already set) with a short read-only
+  query on edgehill.db, groups by account, adds to the per-account pending set and sends
+  `need-bodies` immediately. Pending ids are re-sent after each spawn and every 15 s (pruned
+  through the same query) until a Message persist delta with `body` arrives. Requests for an
+  account whose engine isn't running are dropped (the UI re-requests on display).
+- **account_remove**: stop (wait ≤ 10 s) → `--mode reset` (account JSON from the record, with
+  placeholders if the token or client id is gone; reset never hits the network) → delete
+  Keychain item + record. If reset fails the record and token are kept and the command
+  returns `reset-failed`, so the removal can be retried and no orphaned mail stays in the DB.
+- **Shutdown**: `RunEvent::Exit` → SIGTERM every engine, wait ≤ 3 s, SIGKILL stragglers.
+- **Logging**: stderr and non-JSON stdout are scrubbed (port of m0common `Scrubber`, plus the
+  spawn's literal secrets and rotated tokens) and logged at debug; non-retryable engine
+  exceptions at warn. `ProcessAccountSecretsUpdated` is parsed into the token only and never
+  logged.
+- **Packets**: `engine::protocol::OutPacket` (queue-task / cancel-task / wake-workers /
+  need-bodies); tasks are typed (`ChangeUnread/Starred/Folder/LabelsTask`) with
+  `TaskTarget::{Threads, Messages}` serialising exactly one key. `Supervisor::send` validates
+  (non-empty ids, `aid` = account) before writing. M1 sends only wake-workers and need-bodies.
+- **Tests**: `cargo test --lib engine accounts keychain`; the real-engine integration test is
+  `cargo test --lib engine::it_tests -- --ignored` (temp dir, fake IMAP account on
+  127.0.0.1:9: migrate, spawn, offline via ProcessState, packets, SIGTERM → stopped, reset).
+
+- **M1-review fixes (lifecycle/onboarding/wake)**:
+  - Re-sign-in: `oauth_sign_in` calls `Supervisor::credentials_replaced(id)` after `add`, then
+    `restart_account` (background; keeps the remote-task hold) if `is_running(id)`, else
+    `start_account`. Each spawn records the credentials generation before reading the token;
+    a `ProcessAccountSecretsUpdated` from an older generation is ignored (not saved).
+  - `NewAccount` carries `client_id`/`tenant` of the client the sign-in used; `add` no
+    longer reads oauth-clients.json (supersedes "captured from oauth-clients.json" above).
+  - Google client secret is per client: Keychain `google:client_secret:<clientId>`. The
+    legacy `google:client_secret` item is moved to the key of the client configured at the
+    time (on `oauth_config_get/set`, sign-in, or spawn), never overwriting a per-client item.
+    `launch_spec` looks the secret up by the record's client id.
+  - Migrate is no longer a `OnceCell`: success is cached, failure is not (next
+    `start_account`/`start_all` retries; callers queued behind a failed attempt share its
+    error). With no accounts a failure is logged. One-shot children (migrate/reset) are
+    tracked by pid; `shutdown` SIGTERMs them with the sync engines, SIGKILLs after 3 s, and
+    blocks later `start_account`s.
+  - `run.pid` is cleared by a drop guard on every `run_once` exit path.
+  - `account_remove` success → `mail:changed {classes:[Thread,Message,Folder,Label], no ids}`
+    + `account:state stopped` (`Supervisor::announce_removed`, which also forgets state).
+  - `crate::wake`: IOKit `IORegisterForSystemPower` (HasPoweredOn) + `SCNetworkReachability`
+    on 0.0.0.0 (reachable change) on one CFRunLoop thread, raw FFI (no new crates), trailing
+    3 s debounce → `engine.wake_all()`. Nothing new exposed to the UI.
+  - Tests: `engine::sup_tests` (fake `/bin/sh` mailsync), `wake::tests`,
+    `keychain::tests`, `accounts::tests`.
+
+## Overlay (`src/lib/overlay/`)
+
+Pure TS (no React/Tauri; injectable `now`/`newId`), PRD §7.3 speed layer, ACT-1..5.
+
+- **Actions** (`createActions(createActionContext(accounts, mailboxes))`): `archive`, `trash`, `spam`,
+  `setUnread`/`toggleUnread`, `setStarred`/`toggleStar`, `moveTo(dest)`, `changeLabels(add, remove)`
+  (Gmail only). Each has `apply(row|null, threadId, view)` (null = leaves the view; `apply(null)`
+  can re-insert a snapshot for undo), `toTasks(newId)` → `PlannedTask[]` (one task per account,
+  scope and value; typed `TaskPayload` mirrors engine-protocol §3.5), and `inverse(sent)`.
+  Gmail archive = `ChangeLabelsTask` removing the inbox label (plus the label being viewed);
+  M365 archive = `ChangeFolderTask` to the `archive` folder with `sourceFolderIds` = the viewed
+  folder; trash/spam = `ChangeFolderTask` to the role folder on both. Thread-scoped tasks carry
+  only `threadIds`, message-scoped only `messageIds`.
+- **Store** (`createOverlay({ctx})`): `dispatch(action)` returns the tasks to queue;
+  `project(rows, view, asOf, window?)` applies pending patches in dispatch order, O(rows);
+  `reconcile({kind:"task", task})` for `Task` deltas and `reconcile({kind:"mail", event})` for
+  `mail:changed`; `tick()`/`nextDeadline()` for the ack timeout (no timers inside);
+  `undo()`; `subscribe()`.
+- **No-flicker rule.** `overlay.version` increases on every dispatch and reconcile event; capture it
+  before a query and pass it as `asOf`. An entry is *acked* by a `Task` delta with status `remote`
+  or `complete` (local phase committed) or by a `mail:changed` naming its thread; it records
+  `ackVersion`. Patches apply only to rows with `asOf < ackVersion`, so a confirmation that lands
+  before the requery keeps patching the stale rows. A settled (complete, no error) entry is
+  deleted the first time it is projected with `asOf >= ackVersion`.
+- **Failure (ACT-5).** `complete` + `error`, or no ack within `ackTimeoutMs` (10 s): the entry is
+  removed (row returns) and a `Notice` is returned. The engine rolls back moves itself; for
+  flag actions the notice carries `compensation` tasks (already registered) that the caller must
+  send, because the engine leaves flags until its next scan. `cancelled` drops silently.
+- **Undo (ACT-3).** Bounded history (20). Undo dispatches the inverse: flags go back to each
+  thread's prior value; label moves swap `labelsToAdd`/`labelsToRemove`; folder moves send
+  `restorePlacements` = the original's `undoPlacements` (taken from its Task delta), falling back
+  to one task per source folder (or Inbox / All Mail). Undoing a pending action works (the
+  engine runs tasks in order) and silences the original's later failure.
+- **Selection** (`selectionAfterRemoval`): next row below the acted-on rows, else above.
+- **Bridge need.** Rust must forward `Task` deltas (id, status, error, undoPlacements) to the UI
+  (e.g. a `task:update` event); `mail:changed` alone cannot report failures.
+
+## W4 notes (UI shell, thread list, thread view, mock)
+
+Design system: `docs/design-system.md`. No bridge contract changes (api.ts /
+types.rs untouched).
+
+### Layout
+
+```
+src/main.tsx                    entry; loads tokens.css + base.css
+src/app/App.tsx                 gate: splash → Onboarding (accounts_list empty) → Shell
+src/app/data.tsx                AppDataProvider: accounts (+ live account:state), mailboxes (refetch on mail:changed, rAF-coalesced)
+src/app/Shell.tsx               layout, view + selection + open-thread state, command handlers, add-account modal
+src/app/Sidebar.tsx             unified views, accounts with sync glyph, per-account mailboxes
+src/app/Palette.tsx             ⌘K hook point (filterable command list)
+src/app/keyboard.ts             window keydown → keymap; useCommand(); dev keypress timings
+src/lib/keys.ts                 Keymap (command ids, titles, default keys, sequences, handler stack)
+src/lib/pageCache.ts            PageCache (200-row pages, LRU, atomic refresh, view reset)
+src/lib/virtual.ts              windowing math
+src/lib/time.ts, format.ts, lru.ts
+src/lib/mock.ts                 in-browser backend (see below)
+src/features/threads/           useThreadPages, ThreadList (virtual), ThreadRow
+src/features/thread/            ThreadView, MailFrame (sandboxed body), threadCache (READ-5 LRU)
+```
+
+### Behaviour
+
+- **List (NAV-1)**: fixed 60 px rows, absolutely positioned with
+  `transform`, inside a `contain: strict` scroller; window = visible + 8
+  overscan each side (≈28 rows in the DOM at any list size). State only
+  changes when the window's first/last index changes. Pages of 200 rows via
+  `threads_page`, LRU of 12 pages; on-screen pages are never evicted.
+- **Live updates (NAV-5)**: every `mail:changed` schedules one
+  `PageCache.refresh()` per animation frame; it re-queries all loaded pages
+  in parallel and swaps them in atomically (no half-old list). No timers poll
+  anything. Mailbox counts refetch the same way.
+- **Selection (NAV-2)**: tracked as `{index, id}`. After a refresh the
+  selection follows the thread id; if the thread left the view, the thread
+  now at that index is selected. If the page holding the selection was
+  evicted, selection is left alone rather than guessed.
+- **Thread view**: J/K inside a thread move to the next/previous conversation
+  (Superhuman-style). Selected thread is prefetched 60 ms after selection
+  settles; the open thread's neighbours 30 ms after opening (READ-5, LRU of
+  24 details). `mail:changed` invalidates cached details by thread id or by
+  any of their message ids, then the open view refetches.
+- **Bodies**: an expanded message with `bodyHtml: null` triggers one
+  `bodies_request` for those ids; the view shows a skeleton until a
+  `mail:changed` naming the thread (or one of its message ids) arrives.
+  **W1**: the body-arrival event must carry the thread id or the message id.
+- **Quoted text**: anything with class `pg-quoted` is hidden by a style
+  element inside the frame and toggled from the parent. **W3**: please wrap
+  quoted blocks (Gmail `.gmail_quote`, Outlook `#divRplyFwdMsg`+following,
+  `blockquote[type=cite]`) in `class="pg-quoted"`.
+- **Remote content**: the banner shows when `hasRemoteContent`; the frame
+  CSP blocks every network fetch regardless of what the sanitiser leaves.
+
+### Sandbox reasoning (READ-2)
+
+`<iframe sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc=…>`
+with `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: cid:; style-src 'unsafe-inline'">`
+and `<base target="_blank">`.
+
+- No `allow-scripts`, so no script in the message can ever run (inline,
+  `<script>`, `javascript:` URLs, event handler attributes all dead). The
+  known sandbox escape needs *both* `allow-scripts` and `allow-same-origin`.
+- `allow-same-origin` is there for the parent only: it lets our code read
+  `contentDocument` to size the frame (ResizeObserver on the content root, so
+  height tracks reflow and images), toggle quoted text, forward keydown to the
+  keymap (shortcuts keep working after clicking into a message) and intercept
+  link clicks → `@tauri-apps/plugin-opener` `openUrl` (http/https/mailto
+  only; `window.open` in the browser mock).
+- No `allow-forms`, no `allow-top-navigation`: forms can't submit and the
+  frame can't navigate the app.
+- The CSP inside the frame stops all fetches (remote images, tracking pixels,
+  fonts, CSS `@import`), so READ-3's default block holds even if sanitising
+  misses something. `cid:` is allowed for when inline parts are resolved.
+- The iframe gets `color-scheme: light` so WebKit doesn't paint an opaque
+  backdrop when the app is dark.
+
+### Mock backend
+
+`pnpm dev` → the UI runs without Tauri. 2 accounts (Google + Microsoft),
+12,000 threads by default (`?threads=100000` for scale), role mailboxes plus
+labels/folders, newsletters with remote images and tracking pixels, replies
+with nested `.pg-quoted` history, attachments, ~9% of messages with null
+bodies that arrive 0.35–1 s after `bodies_request` via `mail:changed`, account
+state startup sequence (starting → syncing with progress → idle), and new
+mail / replies every 30–60 s (`?newmail=N` seconds, `0` = off). Other knobs:
+`?accounts=0` (onboarding), `?latency=ms`, `?needsauth=1`. Console:
+`__peregrineMock.newMail()`, `.reply()`, `.setState(id, state)`. Extension
+API (used by W2): `registerMockCommand`, `emitMock`, `mockAccounts`,
+`addMockAccount`.
+
+### Measured (mock, 100,000 threads; "All mail" view = 92,780 rows)
+
+Production build (`vite build` + `vite preview`), Browser pane, Apple Silicon:
+
+| Interaction | p50 | p95 | max |
+|---|---|---|---|
+| J in list (keydown → React commit + layout) | 1.8 ms | 2.4 ms | 4.8 ms |
+| Scroll step of 600 px (scroll → re-window → commit + layout) | 1.4 ms | 1.9 ms | 3.9 ms |
+| J inside an open thread (next thread pre-loaded → subject on screen) | 2.4 ms | — | — |
+
+Dev build (React dev mode + StrictMode): J 6.9 / 12 ms, scroll step
+2.2 / 6 ms. DOM rows stay at 28 regardless of list size. Frame-rate numbers
+weren't taken because the Browser pane throttles rAF while hidden; the work
+per scroll step (< 4 ms worst case) leaves most of a 16.7 ms frame free.
+In dev, `window.__pgKeyTimings` records keydown → post-paint latency for every
+handled key.
+
+### Notes for the lead
+
+- `data-tauri-drag-region` is set on the sidebar top, the main bar and the
+  onboarding strip. Tauri 2 needs `core:window:allow-start-dragging` in
+  `src-tauri/capabilities/default.json` for these to drag the window
+  (`core:default` doesn't include it).
+- Added `vitest.config.ts` (root) excluding `third_party/**`, `build/**`,
+  `src-tauri/**`: the fetched Mailspring tree ships Playwright specs that
+  vitest otherwise picks up and fails on.
+- `.claude/launch.json` has `peregrine-web` (`pnpm dev --bypass-lock`, so
+  several agents' dev servers can coexist). Vite binds `[::1]` only; open
+  `http://[::1]:1420/` if `localhost` resolves to 127.0.0.1 in your browser.
+- `AccountSummary.color` is expected to be `"account-1".."account-6"`; W1
+  should assign the next free one when adding an account.
+
+## Search (`src-tauri/src/search/`, PRD SRC-1/2)
+
+Local search over the engine DB, all accounts, re-run on every keystroke.
+`search::search_thread_ids(conn, text, limit, offset)` → thread ids ordered by
+`Thread.lastMessageReceivedTimestamp DESC`. Pieces: `lexer.rs` → `parser.rs` (AST in
+`ast.rs`, dates in `dates.rs`) → `compile.rs` (one SQL statement + bound params).
+Grammar ideas from Mailspring's `search-query-parser.ts` / `search-query-backend-local.ts`.
+
+**Grammar.** Terms are ANDed implicitly; `OR` (upper case) binds tighter than the implicit
+AND (`a b OR c` = `a AND (b OR c)`, as in Gmail); `-x` / `NOT x` negates a term, phrase,
+operator or `( group )`; `"quoted phrases"` (smart quotes accepted). Operators:
+`from:` `to:` `subject:` (FTS column filters; value may be `"quoted"`), `has:attachment`,
+`is:unread|read|starred|unstarred`, `in:`/`label:` (role names inbox, sent, drafts, trash,
+spam/junk, starred, archive, important, snoozed, all/anywhere — otherwise a folder/label
+path or display name, case-insensitive, also matching under `[Gmail]/`, `INBOX/`, `INBOX.`),
+`before:`/`after:` (also `older_than:`/`newer_than:`) with `YYYY-MM-DD`, `YYYY/MM/DD`,
+`YYYY-MM`, `YYYY`, `dec 2026` (quoted or two words), `dec`, `today`, `yesterday`, relative
+`12h`/`7d`/`2w`/`3m`/`1y`. `before:` is `<` the start of the named period, `after:` is
+`>=` it (inclusive), in local time. The parser is total: unbalanced parens, dangling `OR`,
+half-typed operators (`is:unr`, `from:`, `after:de`) are skipped, so results do not blank
+while typing. Input is capped at 1024 chars, 48 terms, 12 levels of nesting.
+
+**Prefix matching.** The last free-text/`subject:` token gets an FTS prefix (`"invoi"*`)
+only while the user is still typing it (no trailing space, or an unclosed quote).
+`from:`/`to:` always prefix-match (addresses tokenize on `.`/`@`; people type partial names).
+
+**SQL.** `SELECT T.id FROM Thread AS T WHERE … ORDER BY T.lastMessageReceivedTimestamp DESC
+LIMIT ? OFFSET ?`. Every all-text subtree (including `-term` inside an AND that has a positive
+text term) is condensed into ONE FTS5 MATCH string bound as a parameter:
+`T.id IN (SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH ?)`, e.g.
+`from:alice report -draft` → `((from_ : "alice"* AND "report") NOT "draft")`. A lone negated
+text term becomes `NOT T.id IN (…MATCH…)`. Operator terms use Thread columns
+(`unread > 0`, `starred > 0`, `hasAttachments > 0` — the columns hold counts) or a
+`ThreadCategory` subquery over `Folder`/`Label` ids, so operator-only queries never touch
+FTS. `in:drafts` also matches threads holding a `Message.draft = 1` (Gmail local drafts live
+in All Mail, engine-protocol §5.3); `in:starred` uses `Thread.starred` (no starred folder on
+Microsoft 365). Unless the query mentions Trash, Spam or `in:all`, `T.inAllMail = 1` hides
+threads that exist only in Spam/Trash. User text never enters the SQL text: it is bound, and
+inside the MATCH string every term is an FTS5 quoted string with `"` doubled; `%`/`_`/`\`
+are escaped for the `in:` LIKE patterns.
+
+**Speed.** `perf_50k_threads` (ignored test; run with `--release --ignored --nocapture`):
+50k threads where every common word hits nearly every thread — worst case FTS queries
+~50 ms, operator-only ≤ 20 ms, selective queries < 5 ms (M-series, release). Cost scales
+with the number of FTS matches (the IN-set is materialised, then ordered by date).
+
+Not yet: whole-address exact match for `from:a@b.com` (Mailspring checks Message JSON;
+we prefix-match the FTS tokens), per-account scoping, a Tauri command wrapping
+`search_thread_ids`, keyset pagination.
+
+## W3 notes (db module, sanitising, fixtures)
+
+Code: `src-tauri/src/db/{mod,queries,sanitize,css,commands,tests}.rs`,
+`tools/fixtures/gen_mailbox.py` (+ README), committed `tests/fixtures/db/small.db` (1.9 MB).
+
+**Connections.** Lazily opened `SQLITE_OPEN_READ_ONLY`, `PRAGMA query_only=1`,
+`busy_timeout` 2 s, `mmap_size` 256 MB, `cache_size` 32 MB, rusqlite `rarray` module loaded
+(list parameters keep every statement constant, so `prepare_cached` always hits). Pool of up
+to 4 connections; commands run in `tauri::async_runtime::spawn_blocking`. Missing DB or
+`user_version != 17` (first migrate still running) → empty results, never an error; a
+connection whose query errored is dropped, not pooled. One extra *watcher* connection reads
+`PRAGMA data_version` (changes on every engine commit).
+
+**Contract semantics (no type changes).**
+- `mailboxes_list`: every Folder and Label of every account. `name` = role title for role
+  categories ("Inbox", "Sent", "All Mail", …), else the last `/` component of `path`.
+  `unread`/`total` = `ThreadCounts` (threads). Sorted by role (inbox, starred, snoozed, sent,
+  drafts, all, archive, important, spam, trash, then no role), then path, then account. Gmail
+  shows an always-empty `[Gmail]/Starred` label (role `starred`) and the `Peregrine` container;
+  the UI may hide both.
+- `threads_page(view, offset, limit)`: `limit` is clamped to 1..=1000. `total` is exact.
+  Role views: `inbox`/`sent`/`snoozed`/`spam`/`trash` (and any other role string, e.g.
+  `archive`, `important`) = ThreadCategory rows of every Folder/Label with that role
+  (Gmail inbox is a Label, O365 a Folder), `inAllMail = 1` except spam/trash; `sent` is ordered
+  by `lastMessageSentTimestamp`; `all` = every thread with `inAllMail = 1`; `starred` =
+  `Thread.starred = 1 AND inAllMail = 1`; `drafts` = threads holding a `Message.draft = 1`
+  (never the Gmail Drafts label, per engine-protocol §5.3), ordered by draft date. Mailbox views
+  use the category's role for the same rules. Unknown role / id → empty page.
+  Row fields: `unread`/`starred`/`hasAttachments` from the Thread columns (counts > 0);
+  `lastMessageAt` = the view's sort key (lmrt, lmst for sent, draft date for drafts);
+  `messageCount` = Message rows of the thread (drafts included, `deleted-*` stubs excluded);
+  `snippet` = latest non-draft message's `data.snippet`, whitespace-collapsed (threads have
+  none); `participants` = up to 3 latest distinct senders that are not one of the accounts'
+  own addresses (from `accounts.json`), falling back to the latest message's recipients, then
+  to the user.
+- `thread_get(threadId)`: messages by `date` asc (`deleted-*` stubs skipped), from/to/cc/
+  flags/snippet/files from `Message.data`; `bodyHtml` is `None` when the `MessageBody` row is
+  missing **or** `value IS NULL` → UI calls `bodies_request`. Unknown thread → error code
+  `not-found`.
+
+**Thread-list strategy and numbers.** OFFSET over the engine's indexes costs O(offset) and an
+exact `COUNT` over a 30k-thread inbox costs ~15-20 ms (the only usable index for a category
+list is `ThreadListCategoryIndex (lmrt DESC, value, inAllMail, unread, id)`, so counting or
+seeking a category scans it). Instead each view gets an **order snapshot**: one pass over a
+covering index (`ThreadListCategoryIndex` / `ThreadListCategorySentIndex`; the `(value,id)`
+index + sort when the category is < 1/20 of ThreadCategory; `ThreadUnifiedStarredIndex`
+(rowids) for starred; `MessageListUnifiedDraftIndex` for drafts) collecting `(threadId, ts)`
+into one arena string. The snapshot is keyed by view and valid while `data_version` is
+unchanged (≤ 12 cached). A page = slice + PK lookups of the visible rows (`Thread` by id or
+rowid, `Message` via `MessageListThreadIndex` with one multi-path `json_extract`). So deep
+offsets cost the same as offset 0, `total` is free, and no keyset cursor is needed in the
+contract. Ties on the timestamp keep the index order (no temp B-tree), stable across
+rebuilds. Duplicate rows of one thread (several categories of one account; `all` across
+folders) share the thread's timestamp, so they are removed within the timestamp run.
+EXPLAIN QUERY PLAN assertions live in `db::tests::query_plans_use_indexes`.
+
+Timing on the 100k fixture (`cargo test --release db::tests::timing_100k -- --ignored
+--nocapture`, LTO off, M-series Mac under heavy load from parallel builds, 200-row pages):
+
+| | p50 | p95 |
+|---|---|---|
+| `threads_page` inbox (31k) off 0 / 1k / 10k / 30k | 4.0 / 1.7 / 1.7 / 1.7 ms | 4.1 / 1.8 / 1.9 / 1.9 ms |
+| `threads_page` all (91k) off 0 / 10k / 80k | 5.1 / 1.8 / 1.8 ms | 5.7 / 1.9 / 1.9 ms |
+| `threads_page` sent (33k) off 0 / 30k | 5.1 / 2.5 ms | 5.1 / 2.8 ms |
+| starred (5k), drafts (548), trash (6k), label (2k) off 0 | 3.3 / 3.3 / 2.3 / 2.0 ms | ≤ 4.9 ms |
+| first page after an engine commit (snapshot rebuild): inbox / all / sent | 15 / 21 / 16 ms | p95 includes cold page cache |
+| … starred / drafts / trash / label | 3.4 / 4.0 / 7.2 / 3.4 ms | |
+| `thread_get` (incl. sanitising every body) | 0.57 ms | 1.3 ms |
+| `mailboxes_list` | 0.02 ms | 0.04 ms |
+
+So every warm page is < 6 ms at any offset; the first page after a change to a 30-90k-thread
+view pays one 15-21 ms rebuild (still inside the 50 ms action budget, over the 10 ms page
+target). If that matters in M3: rebuild in the background on `mail:changed` (the supervisor
+already coalesces), or serve offset < 600 from a direct `LIMIT` query and the stale
+snapshot's total. Known gap: `starred` matches `Thread.starred = 1` like Mailspring (the
+column is a *count* and the partial index is `starred = 1`), so a thread with two starred
+messages is missing from the starred view; fixing it needs an engine patch (bind a boolean)
+or an extra index.
+
+**Sanitising** (`sanitize.rs`, `css.rs`). ammonia is the security boundary: allowlisted
+formatting tags incl. tables, `font`, `center`, `style`; `script`, `title`, `iframe`,
+`object`, `embed`, `svg`, `math`, `template`, form controls etc. removed with their content
+(`form`/`input` tags stripped); generic presentational attributes + `class`/`id`/`style`;
+schemes http/https/mailto/tel/cid/data; relative URLs dropped; links get
+`target="_blank" rel="noopener noreferrer"`; comments stripped. An attribute filter drops
+remote `src`/`background` (http, https, `//`, ftp) and sets `hasRemoteContent`; `data:image/*`
+(not SVG) and `cid:` are kept; `data:`/`cid:` hrefs dropped. `style` attributes and `<style>`
+sheets go through a CSS filter: comments stripped, escapes decoded before matching, drops
+`expression()`, `javascript:`/`vbscript:`, `behavior`, `-moz-binding`, `@import` (flags
+remote), `position: fixed`, `@document`/unknown at-rules, and any `url()`/`image-set()`
+except `data:image/…`/`cid:` (remote ones flag `hasRemoteContent`). A second pass over
+ammonia's output (html5ever + `markup5ever_rcdom`) sanitises `<style>` text, rewrites
+`<img src="cid:X">` to `<img data-pg-cid="X" src="data:image/gif;base64,…1×1…">` (UI: match
+`FileRef.contentId`, swap `src` for the file URL; needs `img-src` for that scheme in the
+iframe CSP) and marks quoted text with class **`pg-quoted`**: `.gmail_quote`,
+`[class*=yahoo_quoted]` and `blockquote` elements get the class when no meaningful unquoted
+text/image follows them (Mailspring's rule, so inline replies stay visible); Outlook
+`#divRplyFwdMsg`, the `<b>Sent:</b>/<b>To:</b>/<b>Subject:</b>` header block and
+"-----Original Message-----" style markers wrap the marker (with a preceding `<hr>`) and all
+following content in `div.pg-quoted` wrappers. The UI should collapse every `.pg-quoted`
+behind one toggle. Plain-text bodies (`Message.data.plaintext`) → escaped text in
+`div.pg-plaintext` (`white-space: pre-wrap`), http(s)/`www.` URLs linkified (external), and
+trailing `>` blocks (with their "On … wrote:" line) or everything after an
+"Original Message" line wrapped in `div.pg-quoted`. Remote content is never loaded in M1; a
+later "load remote content" can re-sanitise with remote URLs allowed (needs an extra
+`thread_get` arg — contract change for M3). Tests: ~60 XSS vectors (OWASP cheat sheet +
+mXSS/namespace confusion + CSS escapes) must be inert and stay inert when re-sanitised, plus
+every body in the small fixture.
+
+**Fixtures.** See `tools/fixtures/README.md`. `python3 tools/fixtures/gen_mailbox.py` → 100k
+threads / ~203k messages / ~1 GB at `build/fixtures/edgehill.db` in ~40 s; `--small` → 140
+threads at `tests/fixtures/db/small.db` (committed, used by `cargo test`). Run the app on it
+with `PEREGRINE_HOME=… PEREGRINE_NO_ENGINE=1` after copying it to `<home>/engine/edgehill.db`.
+
+## AI (`src-tauri/src/ai/`, PRD §5.10 AI-1..AI-6, §7.5)
+
+Modules: `client` (OpenRouter HTTP, `ApiKey`, status→error mapping, models), `sse`
+(incremental SSE parser + chunk interpretation), `context` (sanitised HTML → text without
+`.pg-quoted` history, thread fitting, voice samples), `prompts`, `commands`, `mod`
+(`AiService`, managed as `Arc<AiService>`; seams `KeyStore`, `MailSource`, `AiSink` for tests).
+
+Privacy (§7.5): requests go only to `https://openrouter.ai/api/v1` with the user's key, only
+from `ai_draft` / `ai_edit` / `ai_summarize` (and the public `GET /models`, sent without the
+key). Headers: `Authorization: Bearer`, `X-Title: Peregrine Mail` (no `HTTP-Referer`; it is
+optional). Body: `{model, messages, stream: true, max_tokens, temperature, usage: {include: true}}`.
+The key is in the Keychain (`openrouter:key`), held in memory only as `ApiKey` (redacted
+`Debug`, no `Display`), and scrubbed from any error text; request bodies are never logged.
+Every action builds an `AiPreview` first; the streaming command sends exactly
+`preview.messages` (tested) and also returns the preview, so the composer can show it.
+
+| Command | Args | Returns |
+|---|---|---|
+| `ai_key_set` | `key: string \| null` (null/blank deletes) | – |
+| `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}}` |
+| `ai_settings_set` | `settings: {defaultModel?, accountEnabled?: {id: bool}}` (flags merge; `""` clears the model) | – |
+| `ai_models` | `refresh?: bool` | `AiModel[] {id, name, contextLength, pricing {prompt, completion}}`, cached 1 day in app-DB setting `ai.modelsCache` (stale list returned if a refresh fails) |
+| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize", ...args}` | `AiPreview {model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples}`; sends nothing |
+| `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, model?}` | `AiStarted {requestId, preview}` |
+| `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
+| `ai_summarize` | `args: {threadId, model?}` | `AiStarted` |
+| `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}` |
+
+Events: `ai:chunk {requestId, delta}` (zero or more), then exactly one of
+`ai:done {requestId, text, usage: {promptTokens, completionTokens, totalTokens, cost?} | null}` or
+`ai:error {requestId, code, message}`. A chunk may race a cancel; ignore chunks for ids you
+cancelled.
+
+Errors. Returned by the command (nothing sent): `no-key`, `no-model` (no default and no
+`model` override; onboarding asks the user to pick one, PRD §14), `ai-disabled`, `not-found`,
+`empty`, `too-long` (edit text larger than the model's context). Via `ai:error`:
+`invalid-key` (401), `insufficient-credits` (402), `rate-limited` (429), `provider-error` (5xx
+or a mid-stream `{"error": …}` / `finish_reason: "error"` chunk), `model-unavailable` (404),
+`bad-request`, `forbidden`, `timeout` (60 s for headers and between chunks, 300 s total, 15 s
+connect), `network`, `bad-response` (unreadable chunk, or stream ended with no text),
+`cancelled`. Messages are user-facing sentences.
+
+Settings (app DB `settings`): `ai.defaultModel` (string), `ai.accountEnabled`
+(`{accountId: bool}`; missing = on, AI-5), `ai.modelsCache`. `AiService` uses the `AppDb`
+opened in `lib.rs` setup (handed in via `AiService::new_default(appdb)`).
+
+Context. Thread context comes from `Db::thread_get`: each non-draft message as
+`From/To/Cc/Date` + body text (sanitised HTML → text, `.pg-quoted` blocks dropped; snippet when
+the body isn't downloaded). Budget = model context (from the cached model list; 16,384 if
+unknown) − `max_tokens` − fixed prompt − 256, capped at 24,000 tokens; tokens are estimated as
+chars/4. Newest messages win; older ones are dropped (`[N earlier message(s) omitted]`) and a
+message that doesn't fit is cut with `[…]`. Every action refuses when the relevant account
+(the draft's account, the thread's account, or the edit's optional `accountId`) has AI off.
+
+Prompts (`prompts.rs`): each system prompt demands plain text (no markdown, no subject line,
+no commentary). Mail is wrapped in `<thread>…</thread>` with a note that it is data, not
+instructions. Draft: written as the From name (`fromName` → account display name → address
+local part), reply to the latest message in the thread's language, no invented facts
+(placeholders like `[time]`), temperature 0.7, max 1000 tokens. Edit: per-op instruction, keep
+voice/language/facts, the selection is the user message verbatim, temperature 0.3, max tokens
+`clamp(2 × est + 200, 256, 4000)`. Summary: one overview sentence + up to five `- ` lines
+(decisions, open questions, owners), temperature 0.2, max 500. AI-6 (`useVoiceSamples`): up to 4
+of the account's latest non-draft messages sent from the account address (scan of the 300
+newest via `MessageListDateIndex`), quotes removed, 40..700 chars each, added to the system
+prompt as `<example n>` style references.
+
+Not done: AI-7 (ask your inbox), browser mock handlers for `ai_*` (the mock backend has none).
+
+## Compose (`src-tauri/src/compose/`, M2: CMP-1..10, SND-1, SND-6)
+
+Owner: compose. Wiring: `lib.rs` opens the App DB (`<support>/peregrine.db`) before engines
+spawn, builds `compose::Compose` (managed as `Arc<Compose>`), subscribes it to the supervisor's
+`task:update` / `mail:changed` / `account:state` emits (`listen_any`, so no supervisor change)
+and starts its runner (one tokio task: debounced saves, outbox scheduler, Sent polling).
+
+### Commands (types in `types.rs` / `src/lib/api.ts`)
+
+| Command | Args | Returns |
+|---|---|---|
+| `identities_list` | – | `Identity[]` default first, then account order. First call seeds one identity per account (account email + display name, account default) and, once, From rules `msinp.com`, `msi.com.np` → the Microsoft 365 account's identity. Global default: setting `compose.defaultIdentityId`, else the first Google account's identity. |
+| `draft_create` | `args: {kind: "new"\|"reply"\|"replyAll"\|"forward", threadId?, messageId?, to?, subject?, bodyHtml?}` | `DraftState`. Local only (no engine, no network). |
+| `draft_get` / `drafts_list` | `draftId` / – | `DraftState` / `DraftState[]` (cache, newest first: reopen after a crash) |
+| `draft_update` | `draftId, patch: {to?, cc?, bcc?, subject?, bodyHtml?, fromIdentityId?}` | `DraftState` |
+| `draft_attach` | `draftId, paths: string[], inline?: bool` | `DraftState` (inline → `contentId`, use `cid:` in the body) |
+| `draft_detach` | `draftId, fileId` | `DraftState` |
+| `draft_send` | `draftId, options?: {sendAt?, undoWindowSec?, archiveThread?}` | `{outboxId, releaseAt, archiveThreadId}` |
+| `send_undo` | `outboxId` | `DraftState` (cancel + reopen) |
+| `outbox_list` | – | `OutboxItem[]` (sent rows kept 7 days) |
+| `outbox_retry` | `outboxId` | `OutboxItem` (failed / unknown → queued; UI warns about duplicates for unknown) |
+| `draft_discard` | `draftId` | – |
+| `contacts_search` | `query, limit? (8, max 50)` | `Participant[]` |
+
+Event `outbox:update` `{outboxId, accountId, headerMessageId, state, error}`; `state` is an
+outbox state or `cancelled` (undo / discard). Error codes: `not-found`, `invalid`, `conflict`
+(e.g. editing a draft that is in the outbox, undo after `sending`), `app-db`, `io`, `internal`.
+
+### Drafts
+
+- `draftId` is an app UUID. The Message-ID (`<UUID>@<domain of the first From>`) is fixed for the
+  draft's life, also across an account move. The engine draft id is computed as the engine does
+  (`base58(sha256(aid:hMsgId)[0..30])`, `compose::engine_draft_id`, checked against a real-engine
+  vector) and sent on every save, so later saves update the same row (omitting it on a re-save
+  would INSERT a duplicate primary key and abort the engine).
+- Every create/edit writes the draft cache (`appdb` table `drafts`, migration 2) before returning
+  (CMP-7). Edits arm one `SyncbackDraftTask` after 2 s idle; a burst of edits gives one save.
+  `draft_create` saves nothing to the engine (an untouched reply leaves no server draft). Saves
+  wait while the account's engine is not `syncing`/`idle`. Saves drop addresses with no `@`
+  (still being typed); `draft_send` refuses them. A save that completes with an error sets
+  `saveError` ("not synced"); the next successful save clears it. Restart re-arms saves of drafts
+  edited after their last save.
+- Replies (CMP-3): From = `identity::pick_reply_from` over the thread up to the message replied to
+  (`messageId`, else the latest non-draft). Recipients follow Mailspring's
+  `participantsForReply(All)`, with "me" = every identity and account address: Reply-To (unless
+  it is the user) beats From; replying to the user's own message keeps its To (reply-all also its
+  Cc); reply-all Cc's the other To/Cc minus the user's addresses and the sender; duplicates
+  (normalised) dropped, To before Cc. Subject `Re:`/`Fwd:` replaces an existing leading
+  `Re:`/`Fwd:`/`FW:`. `rthMsgId` / `fwdMsgId` = the parent's Message-ID (the engine writes
+  In-Reply-To/References from that single id, engine-protocol §3.5). The engine `threadId` is the
+  thread's id only while the draft is on the thread's account (thread ids are per account).
+- Quoting: reply = empty line, `<div data-peregrine-quote="reply">` with the attribution
+  ("On Mar 4 2026, at 3:07 pm, Name <addr> wrote:", local time) and a `gmail_quote` blockquote;
+  forward = `---------- Forwarded message ---------` block (From, Subject, Date, To, Cc) then the
+  original. The original is cleaned by a compose ammonia policy, not `db::sanitize` (that one
+  blanks remote images and adds read-view classes that would go out to recipients): scripts,
+  forms, frames, `<style>`, handlers and `javascript:` go; inline styles and remote images stay;
+  `cid:` images are dropped. A body not yet downloaded is quoted as its snippet.
+- Signatures (CMP-9): `identity::apply_signature` at create and on every From switch.
+- From switch (`fromIdentityId`) pins From (`fromReason {kind:"manual"}`); new mail re-runs
+  `pick_new_from` on recipient changes until then (replies keep CMP-3's choice). Switching to an
+  identity on another account moves the draft: `DestroyDraftTask` for the old account's engine
+  draft (queued now, or kept in setting `compose.pendingDestroys` until that engine is ready),
+  then the next save creates it on the new account. Replies re-evaluate `fromWarning` (CMP-10).
+- Attachments are copied to `<engine>/files/<id[0:2]>/<id[2:4]>/<id>/<safe name>` with
+  `localFilename` (engine-protocol §1.3; Mailspring's `safeDisplayName` rules), 25 MB per draft.
+  Forward copies each original the engine has on disk; one not downloaded yet is carried as the
+  original File JSON (it sends only once the engine has it). Detach/discard delete only copies
+  this app wrote. Copies are kept after a confirmed send.
+- `draft_discard`: DestroyDraftTask if the draft was ever saved, cancels a cancellable outbox
+  row, deletes the cache row and owned copies. Refused while the send is in flight.
+
+### Sending (SND-1, SND-6)
+
+- `draft_send` validates (recipients, addresses, the full SendDraftTask packet), then
+  `outbox_create` (UndoWindow `now + undoSendSeconds` (setting, default 10, 0..30; 0 → queued at
+  once), or At `sendAt`) **before** anything else; the draft cache row keeps `outboxId` and is
+  read-only until undo. `releaseAt` has 1 s granularity.
+- Scheduler pass (`Compose::tick`): held/scheduled rows due → `queued`; each queued row whose
+  account engine is ready → `outbox_mark_sending(new task id)` committed → SendDraftTask written
+  (`perRecipientBodies: null`, `silent: false`, the outbox's stored draft re-validated by
+  `tasks::draft_from_json`). A failed stdin write is certain non-delivery → `failed`.
+- `task:update` for that task id: `complete` + error → `failed` (`"<key>: <what>"`); `complete`
+  without error → `confirm-pending`, then a Sent lookup at once; `cancelled` → `failed`.
+- Confirmation: a non-draft Message with that Message-ID whose placement is the account's
+  sent Folder/Label, or All Mail with `\Sent` (`load::is_in_sent`). Checked on every
+  `mail:changed` with Message changes (also for `sending` and `unknown` rows) and every 10 s;
+  not found within 120 s of entering confirm-pending → `unknown`. On `sent`: draft cache row
+  deleted, and any local draft row still carrying the Message-ID (a recovered send) destroyed.
+- Restart: `AppDb::open` turns `sending` into confirm-pending (interrupted); the runner keeps
+  held/scheduled timers (a held send whose window passed while the app was closed is released
+  at startup), confirms or expires confirm-pending rows, and drops `outboxId` from drafts whose
+  row was cancelled. `account:state` `starting`/`error`/`needs-auth`/`stopped` for an account
+  with `sending` rows → `outbox_engine_exited` (confirm-pending, interrupted): a task still
+  `local` at the crash is deleted by the engine and would never complete.
+- Nothing is ever re-queued automatically; `outbox_retry` is the only path (fresh task id).
+- "Send and mark done" (CMP-8): `archiveThread: true` on a reply returns `archiveThreadId`; the
+  UI archives through the overlay when the send is released (or at once, and undoes it on undo).
+
+### Contacts (CMP-5)
+
+`ContactSearch MATCH '"w1"* "w2"*'` (each word of the query as a prefix) ∪ the address range
+`email >= q AND email < q || U+10FFFF` (`ContactEmailIndex`), joined to `Contact` by primary key
+(`CROSS JOIN`: left alone the planner walked `ContactBrowseIndex` over every contact, 60-200 ms),
+hidden skipped, ordered by `refs DESC`, one row per address. On the 100k fixture (18,694
+contacts; debug build; 10 queries × 20 runs): p50 1.7 ms, p95 10.8 ms, max 11.6 ms (worst:
+one-letter queries matching ~2,400 contacts). Measure: `cargo test --lib
+compose::tests::contacts_search_timing -- --ignored --nocapture` (`PEREGRINE_FIXTURE_DB` overrides
+the path). `draft_create` (debug): new 0.3 ms; reply-all / forward quoting a 100 KB body 5 ms p50
+(`compose::tests::draft_create_timing`, ignored).
+
+### Not done here
+
+- No real-engine send from Rust: the engine side of save → send → Sent filing is covered by the
+  harness scenario `patches/engine/tests/draft-syncback-send.yaml` (Dovecot); the Rust packets
+  are contract-tested against engine-protocol §3.5 and `tasks.rs`.
+- Snippets (CMP-11), plaintext composing, `hImportance` and identity editing commands are not
+  exposed yet (`appdb` has `identity_update` / `from_rule_set`).
+
+## M2 UI: triage + composer (`src/features/triage/`, `src/features/composer/`)
+
+**Triage (ACT-1..5).** `TriageController` (controller.ts) owns one `Overlay`: `run(action)` dispatches
+(the list repaints in the same task) then `api.tasksQueue`; `task:update` and `mail:changed` feed
+`reconcile`; one timer is armed at `nextDeadline()` after every change (no polling). A task the
+bridge refuses (`accepted: false` or a rejected promise) never reached the engine, so its patch is
+dropped as `cancelled` (no compensation) with one notice; refused compensation tasks drop silently
+(no retry loop). `ProjectedRows` (projected.ts) is what the list reads: each PageCache page
+projected with the `asOf` captured before its query (PageCache now stores `asOf` per page).
+Selection: `X`, `⇧J/⇧K`, `⌘A` (loaded rows; ≤ 2,400 loads them all first), Esc clears; actions apply
+to the selection, else the open thread, else the cursor row; NAV-2 via `selectionAfterRemoval`, and
+inside a thread a removing action moves to the next conversation. `Z` undoes the newest of {triage
+action, send still in its window}. `L` = fuzzy move/label picker (Enter moves; ⇧Enter on a Gmail
+label only adds it). Row hover shows Mark done / Star / Unread / Trash; the dot toggles selection.
+Toasts: `src/app/toasts.tsx` ("Archived · Z to undo", failures with the engine's reason).
+
+**Composer (CMP-1..10, SND-1).** Opens on the keypress with recipients/subject from the cached
+thread (`provisionalFields`), while `draftCreate` runs; the backend's draft is merged without
+touching fields the user already edited (`mergeServerDraft`). Editor: contenteditable +
+`execCommand` (no dependency; WKWebView supports all commands used; nothing to load, so it is on
+screen in ~5 ms). Autosave: `createAutosave` (500 ms debounce, one save in flight, failed patches
+retried with the next). From: `⌘⇧F` switcher (default first, 1-9 quick pick); switching swaps the
+signature locally (`applySignature`, TS twin of the Rust one) and sends `fromIdentityId`; the CMP-10
+warning shows inline and the first `⌘↵` asks for a second one. Recipient field: per-keystroke
+`contactsSearch` (latest wins, one in flight), paste of lists, Enter on a partial name before
+results resolves it to the best match. Send: `draftSend(…, {archiveThread})` → toast countdown from
+`releaseAt` → `outbox:update`; on release (queued/sending) the returned `archiveThreadId` is
+archived through the overlay ("Sent and marked done · Z"). `Z`/Undo → `sendUndo` → the composer
+reopens with the returned draft; a failed send's "Open draft" also goes through `sendUndo`.
+Attachments: `draftAttach(paths)` — Tauri drag-drop delivers paths (`onDragDropEvent`); the file
+picker and pasted non-image files need `@tauri-apps/plugin-dialog` or a bytes upload command
+(not in M2; the UI says so). Pasted images go inline as `data:` URLs — **compose: please turn
+`data:` images into inline parts (`cid:`) on save/send.** Keys typed in the composer never reach
+list shortcuts (the composer is its own key scope; scoped commands go through
+`keymap.commandsFor(chord)`). The keymap now allows several commands per chord (Enter = open
+thread, else reply all).
+
+Measured (production build + mock, `keydown → React commit + layout`, Browser pane; dev
+`__pgKeyTimings` records post-paint): J 1.8 / 5.3 ms (p50 / p95), E 1.7 / 2.2, U 1.4 / 5.0,
+S 4.3 / 5.2, # 5.6 / 6.8, Z 2.3 / 5.5, X 2.9 / 5.8; composer open (C) 4.9 ms p50 (first open
+75 ms, cold); autocomplete keystroke → suggestions committed 4.6 / 7 ms (dev, incl. mock latency),
+results → commit 0.2 / 0.5 ms.
+
+Review fixes folded in: PageCache refresh is single-flight with a trailing refresh, throttled to
+200 ms while an account syncs, and re-reads (×2 max) when pages report different `version`s;
+NAV-2 keeps the selected id and index when the id is briefly missing; `account:state` is listened
+to before `accounts_list` and early events are buffered; MailFrame intercepts `area[href]` and
+middle-click. Long-lived objects (PageCache, TriageController, the composer's draft promise and
+autosave) are `useState` initialisers, not memos, so Fast Refresh doesn't rebuild them.
+

@@ -1,0 +1,171 @@
+import { useMemo, useState } from "react";
+import type { Mailbox, View } from "../lib/api";
+import { accountColor, ROLE_VIEWS, viewKey } from "../lib/format";
+import { displayKeys } from "../lib/keys";
+import type { AccountLive } from "./data";
+import { IconChevron, IconLabel, IconPlus, Mark, RoleIcon } from "./icons";
+
+interface Props {
+  view: View;
+  onView: (v: View) => void;
+  accounts: AccountLive[];
+  mailboxes: Mailbox[];
+  onAddAccount: () => void;
+}
+
+const ROLE_ORDER = ["inbox", "sent", "drafts", "all", "archive", "trash", "spam"];
+
+export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount }: Props) {
+  const current = viewKey(view);
+  const inboxUnread = useMemo(
+    () => mailboxes.filter((m) => m.role === "inbox").reduce((n, m) => n + m.unread, 0),
+    [mailboxes],
+  );
+
+  return (
+    <nav className="sb" aria-label="Mailboxes">
+      <div className="sb-top" data-tauri-drag-region>
+        <span className="sb-brand" data-tauri-drag-region title="Peregrine">
+          <Mark />
+        </span>
+      </div>
+
+      <div className="sb-scroll scroll">
+        <ul className="sb-list">
+          {ROLE_VIEWS.map((r) => {
+            const key = `role:${r.role}`;
+            const count = r.role === "inbox" ? inboxUnread : 0;
+            return (
+              <li key={r.role}>
+                <button
+                  className={`sb-item${current === key ? " is-active" : ""}`}
+                  onClick={() => onView({ kind: "role", role: r.role })}
+                  title={`${r.title}  ·  ${displayKeys(r.keys).join(" then ")}`}
+                  aria-current={current === key ? "page" : undefined}
+                >
+                  <RoleIcon role={r.role} className="sb-icon" />
+                  <span className="sb-label">{r.title}</span>
+                  {count > 0 && (
+                    <span className="sb-count" title={`${count.toLocaleString()} unread`}>
+                      {count > 9999 ? "9999+" : count.toLocaleString()}
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+
+        <div className="sb-section">
+          <div className="sb-heading">Accounts</div>
+          {accounts.map((a) => (
+            <AccountGroup
+              key={a.id}
+              account={a}
+              mailboxes={mailboxes.filter((m) => m.accountId === a.id)}
+              current={current}
+              onView={onView}
+            />
+          ))}
+          <button className="sb-item sb-add" onClick={onAddAccount} title="Add a Google or Microsoft account">
+            <IconPlus className="sb-icon" />
+            <span className="sb-label">Add account</span>
+          </button>
+        </div>
+      </div>
+    </nav>
+  );
+}
+
+const STATE_TEXT: Record<string, string> = {
+  starting: "Starting…",
+  syncing: "Syncing",
+  idle: "Up to date",
+  offline: "Offline — will retry",
+  "needs-auth": "Needs sign-in",
+  error: "Sync error",
+  stopped: "Stopped",
+};
+
+export function SyncIndicator({ account }: { account: AccountLive }) {
+  const frac = account.progress?.fraction;
+  let text = STATE_TEXT[account.state] ?? account.state;
+  if (account.state === "syncing" && frac != null) text += ` · ${Math.round(frac * 100)}%`;
+  if (account.detail) text += ` — ${account.detail}`;
+  return (
+    <span className={`sync sync--${account.state}`} title={text} role="status" aria-label={text}>
+      <span className="sync-glyph" />
+    </span>
+  );
+}
+
+function AccountGroup({
+  account,
+  mailboxes,
+  current,
+  onView,
+}: {
+  account: AccountLive;
+  mailboxes: Mailbox[];
+  current: string;
+  onView: (v: View) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const sorted = useMemo(() => {
+    const rank = (m: Mailbox) => {
+      const i = m.role ? ROLE_ORDER.indexOf(m.role) : -1;
+      return i === -1 ? 100 : i;
+    };
+    return [...mailboxes].sort((a, b) => rank(a) - rank(b) || a.path.localeCompare(b.path));
+  }, [mailboxes]);
+  const unread = mailboxes.find((m) => m.role === "inbox")?.unread ?? 0;
+
+  return (
+    <div className={`sb-acc${open ? " is-open" : ""}`}>
+      <button
+        className="sb-item sb-acc-head"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        title={`${account.displayName} <${account.email}>`}
+      >
+        <span className="sb-acc-dot" style={{ ["--acc" as string]: accountColor(account.color) }} />
+        <span className="sb-label sb-acc-email">{account.email}</span>
+        <SyncIndicator account={account} />
+        <IconChevron open={open} size={12} className="sb-chev" />
+      </button>
+      {account.state === "needs-auth" && (
+        <div className="sb-acc-alert" role="alert">
+          Sign in again to resume sync.
+        </div>
+      )}
+      {open && (
+        <ul className="sb-list sb-sub">
+          {sorted.length === 0 && <li className="sb-empty">No mailboxes yet</li>}
+          {sorted.map((m) => {
+            const key = `mailbox:${m.id}`;
+            const depth = m.role ? 0 : m.path.split("/").length - 1;
+            const leaf = m.name.split("/").pop() ?? m.name;
+            return (
+              <li key={m.id}>
+                <button
+                  className={`sb-item sb-subitem${current === key ? " is-active" : ""}`}
+                  style={{ paddingLeft: `calc(var(--s-5) + ${depth * 12}px)` }}
+                  onClick={() => onView({ kind: "mailbox", id: m.id })}
+                  title={`${m.path} · ${m.total.toLocaleString()} conversations`}
+                  aria-current={current === key ? "page" : undefined}
+                >
+                  {m.role ? <RoleIcon role={m.role} size={14} className="sb-icon" /> : <IconLabel size={14} className="sb-icon" />}
+                  <span className="sb-label">{leaf}</span>
+                  {m.unread > 0 && m.role !== "spam" && m.role !== "trash" && (
+                    <span className="sb-count">{m.unread.toLocaleString()}</span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!open && unread > 0 && <span className="visually-hidden">{unread} unread</span>}
+    </div>
+  );
+}

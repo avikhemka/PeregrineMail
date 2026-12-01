@@ -1,0 +1,642 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api, type Mailbox, type Role, type ThreadRow, type View } from "../lib/api";
+import { OverlayError, selectionAfterRemoval, type Action, type Notice } from "../lib/overlay";
+import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
+import { keymap } from "../lib/keys";
+import { msUntilMidnight } from "../lib/time";
+import { AddAccount } from "../features/onboarding";
+import { ThreadList } from "../features/threads/ThreadList";
+import { useThreadPages } from "../features/threads/useThreadPages";
+import { ThreadView } from "../features/thread/ThreadView";
+import { onThreadChanges, peekThread, prefetchThread } from "../features/thread/threadCache";
+import { TriageController, shortLabel } from "../features/triage/controller";
+import { ProjectedRows } from "../features/triage/projected";
+import { MovePicker } from "../features/triage/MovePicker";
+import type { RowAction } from "../features/threads/ThreadRow";
+import { Composer, type ComposeInit, type SendRequest } from "../features/composer/Composer";
+import { loadIdentities } from "../features/composer/FromSwitcher";
+import { latestHeldSend, sendDraft, undoSend } from "../features/composer/sendController";
+import type { ComposeKind, DraftState } from "../features/composer/api-compose";
+import { dismissToastKey, showToast, ToastHost } from "./toasts";
+import { Palette } from "./Palette";
+import { useAppData, type AccountLive } from "./data";
+import { useCommand } from "./keyboard";
+import { accountColor } from "../lib/format";
+import { Sidebar } from "./Sidebar";
+
+interface Selection {
+  index: number;
+  id: string | null;
+}
+
+/** A Date that changes at local midnight (and whenever `bump` changes). */
+function useToday(bump: number): Date {
+  const [day, setDay] = useState(0);
+  useEffect(() => {
+    const t = setTimeout(() => setDay((d) => d + 1), msUntilMidnight() + 1000);
+    return () => clearTimeout(t);
+  }, [day]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => new Date(), [day, bump]);
+}
+
+function errMsg(e: unknown): string {
+  if (e instanceof OverlayError) return e.message;
+  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
+  return String(e);
+}
+
+/** A row for a thread we only have the detail of (thread view of a row that left the list). */
+function rowFromDetail(id: string): ThreadRow | null {
+  const d = peekThread(id);
+  if (!d) return null;
+  const last = d.messages[d.messages.length - 1];
+  return {
+    id: d.id,
+    accountId: d.accountId,
+    subject: d.subject,
+    snippet: last?.snippet ?? "",
+    participants: last?.from ?? [],
+    messageCount: d.messages.length,
+    unread: d.messages.some((m) => m.unread),
+    starred: d.messages.some((m) => m.starred),
+    hasAttachments: d.messages.some((m) => m.files.length > 0),
+    lastMessageAt: last?.date ?? 0,
+  };
+}
+
+/** The action the live "· Z to undo" toast is about (so a failure can retract it). */
+let undoToastAction: Action | null = null;
+
+function noticeToast(n: Notice) {
+  const what = shortLabel(n.action.label);
+  if (undoToastAction === n.action) {
+    dismissToastKey("undo");
+    undoToastAction = null;
+  }
+  showToast({
+    key: `fail-${n.taskId}`,
+    tone: "danger",
+    text: `${what} didn’t go through — put back`,
+    detail:
+      n.kind === "timeout"
+        ? "The mail engine didn’t answer in time."
+        : n.error?.offline
+          ? "You’re offline."
+          : (n.error?.what || n.error?.key || "The server rejected it."),
+  });
+}
+
+export function Shell() {
+  const { accounts: accountList, mailboxes, myEmails, reloadAccounts } = useAppData();
+  const accountsArr = accountList ?? [];
+  const accounts = useMemo(() => new Map(accountsArr.map((a) => [a.id, a])), [accountsArr]);
+
+  // ── triage engine (ACT-1..5) ──
+  const [triage] = useState(
+    () =>
+      new TriageController({
+        send: (tasks) => api.tasksQueue(tasks),
+        onTaskUpdate: (cb) => api.onTaskUpdate(cb),
+        onMailChanged: (cb) => api.onMailChanged(cb),
+        onNotice: noticeToast,
+      }),
+  );
+  useMemo(() => triage.setContext(accountsArr, mailboxes), [triage, accountsArr, mailboxes]);
+  useEffect(() => triage.start(), [triage]);
+  const [ov, setOv] = useState(0);
+  useEffect(() => triage.overlay.subscribe(() => setOv((v) => v + 1)), [triage]);
+  const asOf = useCallback(() => triage.overlay.version, [triage]);
+
+  const [view, setViewState] = useState<View>({ kind: "role", role: "inbox" });
+  const vkey = viewKey(view);
+  const syncing = accountsArr.some((a) => a.state === "syncing" || a.state === "starting");
+  const { cache, version } = useThreadPages(view, vkey, asOf, syncing);
+  // What the list shows: pages with pending actions folded in.
+  const rows = useMemo(() => new ProjectedRows(cache, triage.overlay, view), [cache, version, ov, vkey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [sel, setSel] = useState<Selection>({ index: 0, id: null });
+  const [checked, setChecked] = useState<Map<string, ThreadRow>>(() => new Map());
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [palette, setPalette] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [picker, setPicker] = useState<ThreadRow[] | null>(null);
+  const [composer, setComposer] = useState<(ComposeInit & { key: number }) | null>(null);
+  const lastTriageAt = useRef(0);
+  const now = useToday(version);
+
+  // Latest values for callbacks that outlive a render (send-and-mark-done).
+  const live = useRef({ rows, view, openId });
+  live.current = { rows, view, openId };
+
+  // Thread-detail cache invalidation runs app-wide.
+  useEffect(() => onThreadChanges(() => {}), []);
+  // Warm the From list so the composer's From is right on first paint.
+  useEffect(() => void loadIdentities().catch(() => {}), []);
+
+  const setView = useCallback((v: View) => {
+    setViewState((prev) => (viewKey(prev) === viewKey(v) ? prev : v));
+    setSel({ index: 0, id: null });
+    setOpenId(null);
+    setChecked(new Map());
+  }, []);
+
+  // NAV-2: keep the selection on the same thread across live updates. If the
+  // id isn't in the loaded pages, keep the cursor index *and* the id: a refresh
+  // can briefly miss a thread that moved across a page boundary, and the
+  // selection must come back to it rather than jump to a neighbour.
+  useLayoutEffect(() => {
+    const total = rows.total;
+    if (total === null) return;
+    setSel((prev) => {
+      if (total === 0) return prev.index === 0 && prev.id === null ? prev : { index: 0, id: null };
+      if (prev.id) {
+        if (rows.get(prev.index)?.id === prev.id) return prev;
+        const found = rows.findIndex((r) => r.id === prev.id);
+        if (found >= 0) return { index: found, id: prev.id };
+        const index = Math.min(prev.index, total - 1);
+        return index === prev.index ? prev : { index, id: prev.id };
+      }
+      const index = Math.min(prev.index, total - 1);
+      const row = rows.get(index);
+      if (!row) return prev;
+      return row.id === prev.id && index === prev.index ? prev : { index, id: row.id };
+    });
+  }, [rows]);
+
+  const move = (delta: number) => {
+    const total = rows.total;
+    if (!total) return true;
+    const index = Math.max(0, Math.min(total - 1, sel.index + delta));
+    if (index === sel.index) return true;
+    const row = rows.get(index);
+    if (!row) {
+      void rows.ensure(index, index + 1);
+      return true;
+    }
+    setSel({ index, id: row.id });
+    if (openId) setOpenId(row.id);
+    return true;
+  };
+
+  const openAt = useCallback(
+    (index: number) => {
+      const row = rows.get(index);
+      if (!row) return;
+      setSel({ index, id: row.id });
+      setOpenId(row.id);
+    },
+    [rows],
+  );
+
+  /** Rows an action applies to: the selection, else the open thread, else the cursor row. */
+  const targetRows = (): ThreadRow[] => {
+    if (checked.size) {
+      return [...checked.values()].map((r) => {
+        const i = rows.findIndex((x) => x.id === r.id);
+        return i >= 0 ? rows.get(i)! : r;
+      });
+    }
+    const id = openId ?? rows.get(sel.index)?.id;
+    if (!id) return [];
+    const at = rows.get(sel.index);
+    if (at?.id === id) return [at];
+    const i = rows.findIndex((r) => r.id === id);
+    const r = i >= 0 ? rows.get(i)! : rowFromDetail(id);
+    return r ? [r] : [];
+  };
+
+  /** Apply an action on screen now, queue it, and move the cursor past removed rows (NAV-2). */
+  const act = (make: (targets: ThreadRow[], origin: View) => Action, targets = targetRows()) => {
+    if (!targets.length) return true;
+    const before = rows.loadedRows().map((r) => r.id);
+    let action: Action;
+    try {
+      action = make(targets, view);
+      triage.run(action);
+    } catch (e) {
+      showToast({ tone: "danger", text: "Can’t do that here", detail: errMsg(e) });
+      return true;
+    }
+    lastTriageAt.current = Date.now();
+    const after = new ProjectedRows(cache, triage.overlay, view);
+    const removed = new Set(targets.map((t) => t.id).filter((id) => after.indexOf(id) < 0));
+    if (removed.size) {
+      const cursor = openId ?? rows.get(sel.index)?.id ?? null;
+      const next = selectionAfterRemoval(before, removed, { cursor, selected: new Set(checked.keys()) });
+      const idx = next.cursor ? after.indexOf(next.cursor) : -1;
+      setSel(idx >= 0 ? { index: idx, id: next.cursor } : { index: Math.max(0, Math.min(sel.index, (after.total ?? 1) - 1)), id: null });
+      setChecked((prev) => {
+        if (!prev.size) return prev;
+        const m = new Map(prev);
+        for (const id of removed) m.delete(id);
+        return m;
+      });
+      if (openId && removed.has(openId)) setOpenId(idx >= 0 ? next.cursor : null);
+    }
+    undoToastAction = action;
+    showToast({
+      key: "undo",
+      text: shortLabel(action.label),
+      keys: ["Z"],
+      keysLabel: "to undo",
+      action: { label: "Undo", run: () => void undo() },
+    });
+    return true;
+  };
+
+  const undo = () => {
+    const held = latestHeldSend();
+    if (held && held.at > lastTriageAt.current) {
+      void undoSend(held.outboxId);
+      return true;
+    }
+    const r = triage.undo();
+    if (!r) {
+      if (held) void undoSend(held.outboxId);
+      else showToast({ key: "undo", text: "Nothing to undo", ttl: 1500 });
+      return true;
+    }
+    showToast({ key: "undo", text: `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
+    // Put the cursor back on the first conversation that came back.
+    const after = new ProjectedRows(cache, triage.overlay, view);
+    const first = r.undone.targets[0]?.threadId;
+    const idx = first ? after.indexOf(first) : -1;
+    if (idx >= 0 && !openId) setSel({ index: idx, id: first! });
+    return true;
+  };
+
+  const a = () => triage.actions;
+  const onRowAction = useRef<(index: number, k: RowAction) => void>(() => {});
+  onRowAction.current = (index, k) => {
+    const row = rows.get(index);
+    if (!row) return;
+    const targets = checked.has(row.id) ? targetRows() : [row];
+    if (!checked.has(row.id)) setSel({ index, id: row.id });
+    if (k === "archive") act((t, o) => a().archive(t, o), targets);
+    else if (k === "trash") act((t, o) => a().trash(t, o), targets);
+    else if (k === "star") act((t, o) => a().toggleStar(t, o), targets);
+    else act((t, o) => a().toggleUnread(t, o), targets);
+  };
+  const rowAction = useCallback((i: number, k: RowAction) => onRowAction.current(i, k), []);
+
+  const toggleCheck = (index: number) => {
+    const row = rows.get(index);
+    if (!row) return;
+    setChecked((prev) => {
+      const m = new Map(prev);
+      if (m.has(row.id)) m.delete(row.id);
+      else m.set(row.id, row);
+      return m;
+    });
+  };
+  const toggleCheckRef = useRef(toggleCheck);
+  toggleCheckRef.current = toggleCheck;
+  const onToggleCheck = useCallback((i: number) => toggleCheckRef.current(i), []);
+
+  const extend = (delta: number) => {
+    const cur = rows.get(sel.index);
+    const index = Math.max(0, Math.min((rows.total ?? 1) - 1, sel.index + delta));
+    const next = rows.get(index);
+    setChecked((prev) => {
+      const m = new Map(prev);
+      if (cur) m.set(cur.id, cur);
+      if (next) m.set(next.id, next);
+      return m;
+    });
+    if (next) setSel({ index, id: next.id });
+    return true;
+  };
+
+  const selectAll = () => {
+    const total = rows.total ?? 0;
+    const take = () => setChecked(new Map(new ProjectedRows(cache, triage.overlay, view).loadedRows().map((r) => [r.id, r])));
+    take();
+    if (total > rows.loadedRows().length && total <= cache.pageSize * cache.maxPages) {
+      void cache.ensure(0, total).then(take);
+    } else if (total > cache.pageSize * cache.maxPages) {
+      showToast({ text: `Selected the ${rows.loadedRows().length} loaded conversations`, detail: "Selecting every conversation in a view this large arrives with bulk actions.", ttl: 3500 });
+    }
+    return true;
+  };
+
+  // ── compose (CMP-1) ──
+  const keySeq = useRef(0);
+  const openComposer = (kind: ComposeKind, threadId?: string) => {
+    if (composer && !composer.reopen) {
+      // One composer at a time: bring the open one back into focus.
+      document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
+      return true;
+    }
+    if (threadId) prefetchThread(threadId);
+    const acc = threadId ? (peekThread(threadId)?.accountId ?? rows.get(sel.index)?.accountId) : undefined;
+    setComposer({ key: ++keySeq.current, kind, threadId, accountId: acc, openedAt: performance.now() });
+    return true;
+  };
+  const replyTarget = () => openId ?? rows.get(sel.index)?.id;
+
+  const markDone = (threadId: string) => {
+    const { rows: r, view: v, openId: o } = live.current;
+    const i = r.findIndex((x) => x.id === threadId);
+    const row = i >= 0 ? r.get(i)! : rowFromDetail(threadId);
+    if (!row) return;
+    try {
+      triage.run(triage.actions.archive([row], v));
+      lastTriageAt.current = Date.now();
+      showToast({ key: "undo", text: "Sent and marked done", keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void undo() } });
+      if (o === threadId) setOpenId(null);
+    } catch {
+      /* archive not possible in this account: leave it */
+    }
+  };
+
+  const reopenDraft = (d: DraftState) =>
+    setComposer({ key: ++keySeq.current, kind: d.threadId ? "reply" : "new", threadId: d.threadId ?? undefined, accountId: d.accountId, reopen: d, openedAt: performance.now() });
+
+  const onSend = (req: SendRequest) => {
+    setComposer(null);
+    void sendDraft(req, {
+      reopen: reopenDraft,
+      // CMP-8: the backend echoes the thread to mark done (archiveThread on replies).
+      onReleased: (archiveThreadId) => {
+        if (archiveThreadId) markDone(archiveThreadId);
+      },
+    });
+  };
+  const onComposerClose = (how: "kept" | "discarded" | "empty") => {
+    setComposer(null);
+    if (how === "kept") showToast({ text: "Draft saved", detail: "It’s in Drafts and syncs to the server.", ttl: 2200 });
+    if (how === "discarded") showToast({ text: "Draft discarded", ttl: 2200 });
+  };
+
+  // List/thread keys are inert while a modal owns the screen.
+  const listKeys = !adding && !palette && !picker;
+  useCommand("nav.down", () => move(1), listKeys);
+  useCommand("nav.up", () => move(-1), listKeys);
+  useCommand("thread.open", () => {
+    if (openId) return false;
+    openAt(sel.index);
+    return true;
+  }, listKeys);
+  useCommand("nav.back", () => {
+    if (adding) return setAdding(false);
+    if (checked.size) return setChecked(new Map());
+    if (openId) return setOpenId(null);
+    return false;
+  });
+  const go = (role: Role) => () => setView({ kind: "role", role });
+  useCommand("go.inbox", go("inbox"));
+  useCommand("go.starred", go("starred"));
+  useCommand("go.sent", go("sent"));
+  useCommand("go.drafts", go("drafts"));
+  useCommand("go.all", go("all"));
+  useCommand("go.trash", go("trash"));
+  useCommand("go.spam", go("spam"));
+  useCommand("palette.open", () => setPalette(true));
+
+  // Triage (ACT-1, ACT-3, ACT-4)
+  useCommand("triage.archive", () => act((t, o) => a().archive(t, o)), listKeys);
+  useCommand("triage.trash", () => act((t, o) => a().trash(t, o)), listKeys);
+  useCommand("triage.unread", () => act((t, o) => a().toggleUnread(t, o)), listKeys);
+  useCommand("triage.star", () => act((t, o) => a().toggleStar(t, o)), listKeys);
+  useCommand("triage.spam", () => act((t, o) => a().spam(t, o)), listKeys);
+  useCommand("triage.move", () => {
+    const t = targetRows();
+    if (t.length) setPicker(t);
+    return true;
+  }, listKeys);
+  useCommand("triage.undo", undo, listKeys);
+  useCommand("select.toggle", () => {
+    toggleCheck(sel.index);
+    return true;
+  }, listKeys && !openId);
+  useCommand("select.extendDown", () => extend(1), listKeys && !openId);
+  useCommand("select.extendUp", () => extend(-1), listKeys && !openId);
+  useCommand("select.all", selectAll, listKeys && !openId);
+
+  // Compose (CMP-1)
+  useCommand("compose.new", () => openComposer("new"), listKeys);
+  useCommand("compose.reply", () => {
+    const id = replyTarget();
+    return id ? openComposer("reply", id) : false;
+  }, listKeys);
+  useCommand("compose.replyAll", () => (openId ? openComposer("replyAll", openId) : false), listKeys);
+  useCommand("compose.forward", () => {
+    const id = replyTarget();
+    return id ? openComposer("forward", id) : false;
+  }, listKeys);
+
+  const pickMove = (dest: Mailbox, labelOnly: boolean) => {
+    const targets = (picker ?? []).filter((r) => r.accountId === dest.accountId);
+    setPicker(null);
+    act((t, o) => (labelOnly ? a().changeLabels(t, o, [dest], []) : a().moveTo(t, o, dest)), targets);
+  };
+
+  // Warm the selected thread so Enter is instant (READ-5).
+  useEffect(() => {
+    if (!sel.id || openId) return;
+    const t = setTimeout(() => prefetchThread(sel.id!), 60);
+    return () => clearTimeout(t);
+  }, [sel.id, openId]);
+
+  const prevId = rows.get(sel.index - 1)?.id;
+  const nextId = rows.get(sel.index + 1)?.id;
+  const neighbours = useMemo(() => [nextId, prevId], [nextId, prevId]);
+
+  const title = viewTitle(view, mailboxes);
+  const vAccount = viewAccount(view, mailboxes, accountsArr);
+
+  return (
+    <div className="shell">
+      <Sidebar
+        view={view}
+        onView={setView}
+        accounts={accountsArr}
+        mailboxes={mailboxes}
+        onAddAccount={() => setAdding(true)}
+      />
+      <main className="main">
+        <div className="main-bar" data-tauri-drag-region>
+          {!openId && (
+            <div className="main-title" data-tauri-drag-region>
+              <h1 data-tauri-drag-region>{title}</h1>
+              {vAccount && (
+                <span className="main-sub" data-tauri-drag-region>
+                  <span className="acc-dot" style={{ ["--acc" as string]: accountColor(vAccount.color) }} />
+                  {vAccount.email}
+                </span>
+              )}
+              {checked.size > 0 ? (
+                <span className="main-sub main-selected" title="Actions apply to the selection. Esc clears it.">
+                  {plural(checked.size, "conversation")} selected
+                  <kbd>Esc</kbd>
+                </span>
+              ) : (
+                rows.total !== null &&
+                rows.total > 0 && (
+                  <span className="main-sub" data-tauri-drag-region>
+                    {plural(rows.total, "conversation")}
+                  </span>
+                )
+              )}
+            </div>
+          )}
+          <span className="main-bar-spacer" data-tauri-drag-region />
+          <SyncSummary accounts={accountsArr} />
+          <button className="main-k" onClick={() => setPalette(true)} title="Command palette (⌘K)">
+            <kbd>⌘</kbd>
+            <kbd>K</kbd>
+          </button>
+        </div>
+
+        <div className="main-body" hidden={!!openId}>
+          <div className="main-col">
+            <ThreadList
+              cache={rows}
+              checked={checked}
+              onToggleCheck={onToggleCheck}
+              onAction={rowAction}
+              version={version}
+              viewKey={vkey}
+              active={!openId}
+              selectedIndex={sel.index}
+              onOpen={openAt}
+              accounts={accounts}
+              mine={myEmails}
+              now={now}
+              empty={<EmptyView view={view} syncing={accountsArr.some((a) => a.state === "syncing" || a.state === "starting")} />}
+              onRetry={() => void cache.refresh()}
+            />
+          </div>
+        </div>
+
+        {openId && (
+          <ThreadView
+            key={openId}
+            threadId={openId}
+            backLabel={title}
+            neighbours={neighbours}
+            accounts={accounts}
+            mine={myEmails}
+            now={now}
+            onBack={() => setOpenId(null)}
+          />
+        )}
+
+        {composer && (
+          <Composer
+            key={composer.key}
+            init={composer}
+            detail={composer.threadId ? peekThread(composer.threadId) : undefined}
+            mine={myEmails}
+            accounts={accounts}
+            onClose={onComposerClose}
+            onSend={onSend}
+          />
+        )}
+      </main>
+
+      <ChordHint />
+      <ToastHost top={!!composer} />
+      {palette && <Palette onClose={() => setPalette(false)} />}
+      {picker && (
+        <MovePicker
+          mailboxes={mailboxes}
+          accounts={accounts}
+          accountIds={[...new Set(picker.map((r) => r.accountId))]}
+          currentMailboxId={view.kind === "mailbox" ? view.id : null}
+          count={picker.length}
+          onPick={pickMove}
+          onClose={() => setPicker(null)}
+        />
+      )}
+      {adding && (
+        <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && setAdding(false)}>
+          <div className="modal" role="dialog" aria-label="Add account">
+            <div className="modal-head">
+              <h2>Add account</h2>
+              <button className="modal-close" onClick={() => setAdding(false)} title="Close (Esc)">
+                <kbd>Esc</kbd>
+              </button>
+            </div>
+            <AddAccount accounts={accountsArr} onAdded={() => void reloadAccounts()} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SyncSummary({ accounts }: { accounts: AccountLive[] }) {
+  const busy = accounts.filter((a) => a.state === "syncing" || a.state === "starting");
+  const bad = accounts.filter((a) => a.state === "needs-auth" || a.state === "error");
+  const offline = accounts.filter((a) => a.state === "offline");
+  let text = "";
+  let cls = "";
+  if (bad.length) {
+    text = bad.length === 1 ? `${bad[0].email} needs attention` : `${bad.length} accounts need attention`;
+    cls = "is-warn";
+  } else if (offline.length) {
+    text = "Offline";
+    cls = "is-muted";
+  } else if (busy.length) {
+    const fr = busy.map((a) => a.progress?.fraction).filter((f): f is number => f != null);
+    text = fr.length ? `Syncing · ${Math.round((fr.reduce((s, f) => s + f, 0) / fr.length) * 100)}%` : "Syncing";
+    cls = "is-busy";
+  }
+  if (!text) return null;
+  return (
+    <span className={`sync-summary ${cls}`} role="status" title={accounts.map((a) => `${a.email}: ${a.state}`).join("\n")}>
+      <span className="sync-summary-dot" />
+      {text}
+    </span>
+  );
+}
+
+const EMPTY: Partial<Record<Role, [string, string]>> = {
+  inbox: ["Inbox zero.", "Nothing is waiting on you. New mail appears here on its own."],
+  starred: ["Nothing starred.", "Starred conversations collect here."],
+  sent: ["Nothing sent yet.", ""],
+  drafts: ["No drafts.", ""],
+  all: ["No mail yet.", ""],
+  trash: ["Trash is empty.", ""],
+  spam: ["No spam.", "The filters are doing their job."],
+  snoozed: ["Nothing snoozed.", ""],
+};
+
+function EmptyView({ view, syncing }: { view: View; syncing: boolean }) {
+  const [t, b] = view.kind === "role" ? (EMPTY[view.role] ?? ["Empty.", ""]) : ["This mailbox is empty.", ""];
+  return (
+    <div className={`empty${view.kind === "role" && view.role === "inbox" ? " empty--zero" : ""}`}>
+      <p className="empty-title">{t}</p>
+      {syncing ? <p className="empty-body">Still syncing — mail will appear as it arrives.</p> : b && <p className="empty-body">{b}</p>}
+    </div>
+  );
+}
+
+function ChordHint() {
+  const [seq, setSeq] = useState<string | null>(null);
+  useEffect(() => keymap.onPendingChange(setSeq), []);
+  useEffect(() => {
+    if (!seq) return;
+    const t = setTimeout(() => setSeq(null), keymap.sequenceTimeout);
+    return () => clearTimeout(t);
+  }, [seq]);
+  if (!seq) return null;
+  const goto = seq === "g";
+  return (
+    <div className="chord-hint" role="status">
+      <kbd>{seq.toUpperCase()}</kbd>
+      {goto ? (
+        <span className="chord-hint-opts">
+          <span><kbd>I</kbd> Inbox</span>
+          <span><kbd>S</kbd> Starred</span>
+          <span><kbd>T</kbd> Sent</span>
+          <span><kbd>D</kbd> Drafts</span>
+          <span><kbd>A</kbd> All mail</span>
+        </span>
+      ) : (
+        <span>…</span>
+      )}
+    </div>
+  );
+}

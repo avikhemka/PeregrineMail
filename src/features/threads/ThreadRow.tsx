@@ -1,0 +1,126 @@
+import { memo } from "react";
+import type { ThreadRow as Row } from "../../lib/api";
+import { accountColor, participantsLabel } from "../../lib/format";
+import { formatFull, formatRelative } from "../../lib/time";
+import { IconCheck, IconClip, IconEnvelope, IconStar, IconTrash } from "../../app/icons";
+
+export type RowAction = "archive" | "trash" | "star" | "unread";
+
+interface Props {
+  row: Row | undefined;
+  index: number;
+  top: number;
+  selected: boolean;
+  color: string | undefined;
+  accountLabel: string | undefined;
+  mine: Set<string>;
+  now: Date;
+  onOpen: (index: number) => void;
+  /** Multi-selected (X). */
+  checked?: boolean;
+  onToggleCheck?: (index: number) => void;
+  onAction?: (index: number, action: RowAction) => void;
+}
+
+/** One fixed-height row. Positioned absolutely by the list (transform only). */
+export const ThreadRowView = memo(function ThreadRowView({
+  row,
+  index,
+  top,
+  selected,
+  color,
+  accountLabel,
+  mine,
+  now,
+  onOpen,
+  checked = false,
+  onToggleCheck,
+  onAction,
+}: Props) {
+  const style = { transform: `translateY(${top}px)` };
+  if (!row) {
+    return (
+      <div className="row row--skeleton" style={style} aria-hidden="true">
+        <span className="row-dot" />
+        <div className="row-main">
+          <div className="row-line1">
+            <span className="skel" style={{ width: 90 + ((index * 37) % 70) }} />
+            <span className="row-spacer" />
+            <span className="skel" style={{ width: 38 }} />
+          </div>
+          <div className="row-line2">
+            <span className="skel" style={{ width: `${45 + ((index * 53) % 40)}%` }} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+  const from = participantsLabel(row.participants, mine);
+  return (
+    <div
+      className={`row${row.unread ? " row--unread" : ""}${selected ? " row--selected" : ""}${checked ? " row--checked" : ""}`}
+      style={style}
+      role="option"
+      aria-selected={selected}
+      id={`row-${index}`}
+      onClick={() => onOpen(index)}
+    >
+      <span
+        className="row-dot"
+        style={{ ["--acc" as string]: accountColor(color) }}
+        title={`${accountLabel ?? "Account"}${row.unread ? " · unread" : ""} — click to ${checked ? "deselect" : "select"} (X)`}
+        role="checkbox"
+        aria-checked={checked}
+        onClick={(e) => {
+          if (!onToggleCheck) return;
+          e.stopPropagation();
+          onToggleCheck(index);
+        }}
+      >
+        {checked && <IconCheck size={10} />}
+      </span>
+      <div className="row-main">
+        <div className="row-line1">
+          <span className="row-from" title={row.participants.map((p) => p.name ? `${p.name} <${p.email}>` : p.email).join(", ")}>
+            {from}
+          </span>
+          {row.messageCount > 1 && <span className="row-count" title={`${row.messageCount} messages`}>{row.messageCount}</span>}
+          <span className="row-spacer" />
+          {row.hasAttachments && (
+            <span className="row-glyph" title="Has attachments">
+              <IconClip size={13} />
+            </span>
+          )}
+          {row.starred && (
+            <span className="row-glyph row-glyph--star" title="Starred">
+              <IconStar size={13} filled />
+            </span>
+          )}
+          <time className="row-time" title={formatFull(row.lastMessageAt)}>
+            {formatRelative(row.lastMessageAt, now)}
+          </time>
+          {onAction && (
+            <span className="row-actions" onClick={(e) => e.stopPropagation()}>
+              <button className="row-act" title="Mark done (E)" aria-label="Mark done" onClick={() => onAction(index, "archive")}>
+                <IconCheck size={14} />
+              </button>
+              <button className="row-act" title={row.starred ? "Unstar (S)" : "Star (S)"} aria-label="Star" onClick={() => onAction(index, "star")}>
+                <IconStar size={14} filled={row.starred} />
+              </button>
+              <button className="row-act" title={row.unread ? "Mark read (U)" : "Mark unread (U)"} aria-label="Toggle unread" onClick={() => onAction(index, "unread")}>
+                <IconEnvelope size={14} />
+              </button>
+              <button className="row-act" title="Trash (#)" aria-label="Trash" onClick={() => onAction(index, "trash")}>
+                <IconTrash size={14} />
+              </button>
+            </span>
+          )}
+        </div>
+        <div className="row-line2">
+          <span className="row-subject">{row.subject || "(no subject)"}</span>
+          {row.snippet && <span className="row-snippet">{row.snippet}</span>}
+        </div>
+      </div>
+    </div>
+  );
+});

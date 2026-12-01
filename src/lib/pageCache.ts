@@ -1,0 +1,243 @@
+// Paged row cache for the virtual thread list.
+//
+// Rows are fetched in fixed pages (default 200) and kept in an LRU of pages.
+// `ensure(start, end)` loads whatever the viewport needs; `refresh()` re-queries
+// every loaded page at once and swaps them in atomically, so a live update
+// never shows a half-old/half-new list. `reset()` switches to another view and
+// drops responses from the old one.
+
+import { pagesForRange } from "./virtual";
+
+export interface PageResult<R> {
+  total: number;
+  rows: R[];
+  /** Caller-defined data version the query was issued at (the overlay's no-flicker `asOf`). */
+  asOf?: number;
+  /** Backend snapshot/data version the page was read from, when the backend reports one. */
+  version?: number;
+}
+
+export type PageFetcher<R> = (offset: number, limit: number) => Promise<PageResult<R>>;
+
+interface Page<R> {
+  rows: R[];
+  asOf: number;
+  /** Epoch the data was requested in; newer epochs win. */
+  epoch: number;
+}
+
+export interface PageCacheOptions {
+  pageSize?: number;
+  /** Max pages kept in memory; the protected (on-screen) pages are never evicted. */
+  maxPages?: number;
+}
+
+export class PageCache<R> {
+  readonly pageSize: number;
+  readonly maxPages: number;
+  /** Row count of the view, or null before the first response. */
+  total: number | null = null;
+  error: unknown = null;
+
+  private pages = new Map<number, Page<R>>();
+  private inflight = new Map<number, Promise<void>>();
+  private epoch = 0;
+  /** Responses requested before this epoch belong to a previous view. */
+  private floor = 0;
+  private protectedPages = new Set<number>();
+  private listeners = new Set<() => void>();
+
+  constructor(
+    private fetcher: PageFetcher<R>,
+    opts: PageCacheOptions = {},
+  ) {
+    this.pageSize = opts.pageSize ?? 200;
+    this.maxPages = Math.max(1, opts.maxPages ?? 10);
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private notify() {
+    for (const fn of this.listeners) fn();
+  }
+
+  get(index: number): R | undefined {
+    const page = this.pages.get(Math.floor(index / this.pageSize));
+    return page?.rows[index % this.pageSize];
+  }
+
+  /** Raw page `p` (rows + the version it was queried at), if loaded. */
+  page(p: number): { rows: readonly R[]; asOf: number } | undefined {
+    return this.pages.get(p);
+  }
+
+  isLoaded(index: number): boolean {
+    return this.pages.has(Math.floor(index / this.pageSize));
+  }
+
+  loadedPages(): number[] {
+    return [...this.pages.keys()].sort((a, b) => a - b);
+  }
+
+  /** Index of the first loaded row matching `pred`, or -1. */
+  findIndex(pred: (row: R) => boolean): number {
+    for (const p of this.loadedPages()) {
+      const rows = this.pages.get(p)!.rows;
+      for (let i = 0; i < rows.length; i++) if (pred(rows[i])) return p * this.pageSize + i;
+    }
+    return -1;
+  }
+
+  /** Make sure rows [start, end) are loaded (or loading). Marks them as on-screen. */
+  ensure(start: number, end: number): Promise<void> {
+    let want = pagesForRange(start, end, this.pageSize);
+    if (this.total !== null) {
+      const lastPage = Math.max(0, Math.ceil(this.total / this.pageSize) - 1);
+      want = want.filter((p) => p <= lastPage);
+    }
+    this.protectedPages = new Set(want);
+    const waits: Promise<void>[] = [];
+    for (const p of want) {
+      const page = this.pages.get(p);
+      if (page) {
+        // touch for LRU
+        this.pages.delete(p);
+        this.pages.set(p, page);
+      } else {
+        waits.push(this.inflight.get(p) ?? this.load(p));
+      }
+    }
+    return Promise.all(waits).then(() => undefined);
+  }
+
+  private load(p: number): Promise<void> {
+    const epoch = this.epoch;
+    const pr: Promise<void> = this.fetcher(p * this.pageSize, this.pageSize).then(
+      (res) => {
+        if (epoch < this.floor) return;
+        const cur = this.pages.get(p);
+        if (cur && cur.epoch > epoch) return;
+        this.pages.delete(p);
+        this.pages.set(p, { rows: res.rows, epoch, asOf: res.asOf ?? 0 });
+        this.total = res.total;
+        this.error = null;
+        this.evict();
+        this.notify();
+      },
+      (err) => {
+        if (epoch < this.floor) return;
+        this.error = err;
+        this.notify();
+      },
+    );
+    const tracked = pr.finally(() => {
+      if (this.inflight.get(p) === tracked) this.inflight.delete(p);
+    });
+    this.inflight.set(p, tracked);
+    return tracked;
+  }
+
+  /** Minimum gap between refreshes (set ~200 ms while an account is syncing). */
+  minRefreshIntervalMs = 0;
+  private refreshing: Promise<void> | null = null;
+  private refreshDirty = false;
+  private refreshTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastRefreshAt = -Infinity;
+
+  /**
+   * Re-query every loaded (and on-screen) page and apply all results in one
+   * step. Call on `mail:changed`. Single-flight: calls made while one runs (or
+   * while throttled) collapse into one trailing refresh.
+   */
+  refresh(): Promise<void> {
+    if (this.refreshing || this.refreshTimer) {
+      this.refreshDirty = true;
+      return this.refreshing ?? Promise.resolve();
+    }
+    const wait = this.lastRefreshAt + this.minRefreshIntervalMs - Date.now();
+    if (wait > 0) {
+      this.refreshTimer = setTimeout(() => {
+        this.refreshTimer = null;
+        this.refreshDirty = false;
+        void this.refresh();
+      }, wait);
+      return Promise.resolve();
+    }
+    this.lastRefreshAt = Date.now();
+    const run: Promise<void> = this.doRefresh().finally(() => {
+      if (this.refreshing === run) this.refreshing = null;
+      if (this.refreshDirty) {
+        this.refreshDirty = false;
+        void this.refresh();
+      }
+    });
+    this.refreshing = run;
+    return run;
+  }
+
+  private async doRefresh(): Promise<void> {
+    const epoch = ++this.epoch;
+    const set = new Set([...this.pages.keys(), ...this.protectedPages]);
+    if (set.size === 0) set.add(0);
+    const pages = [...set].sort((a, b) => a - b);
+    let results: PageResult<R>[];
+    try {
+      const fetchAll = () => Promise.all(pages.map((p) => this.fetcher(p * this.pageSize, this.pageSize)));
+      results = await fetchAll();
+      // Pages read from different backend versions can split a moving thread
+      // across a page boundary; re-read (bounded) until they agree.
+      for (let tries = 0; tries < 2 && !sameVersion(results); tries++) results = await fetchAll();
+    } catch (err) {
+      if (epoch < this.floor) return;
+      this.error = err;
+      this.notify();
+      return;
+    }
+    if (epoch < this.floor) return;
+    const total = results.length ? results[results.length - 1].total : 0;
+    pages.forEach((p, i) => {
+      const cur = this.pages.get(p);
+      if (cur && cur.epoch > epoch) return;
+      this.pages.delete(p);
+      if (results[i].rows.length > 0 || p === 0) this.pages.set(p, { rows: results[i].rows, epoch, asOf: results[i].asOf ?? 0 });
+    });
+    this.total = total;
+    this.error = null;
+    const lastPage = Math.max(0, Math.ceil(total / this.pageSize) - 1);
+    for (const p of [...this.pages.keys()]) if (p > lastPage) this.pages.delete(p);
+    this.evict();
+    this.notify();
+  }
+
+  /** Switch to a new fetcher (a different view). Drops everything. */
+  reset(fetcher?: PageFetcher<R>): void {
+    if (fetcher) this.fetcher = fetcher;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = null;
+    this.refreshDirty = false;
+    this.epoch++;
+    this.floor = this.epoch;
+    this.pages.clear();
+    this.inflight.clear();
+    this.protectedPages.clear();
+    this.total = null;
+    this.error = null;
+    this.notify();
+  }
+
+  private evict() {
+    if (this.pages.size <= this.maxPages) return;
+    for (const p of [...this.pages.keys()]) {
+      if (this.pages.size <= this.maxPages) break;
+      if (!this.protectedPages.has(p)) this.pages.delete(p);
+    }
+  }
+}
+
+function sameVersion<R>(results: PageResult<R>[]): boolean {
+  const v = results.map((r) => r.version).filter((x): x is number => x !== undefined);
+  return v.every((x) => x === v[0]);
+}

@@ -1,0 +1,63 @@
+name: draft-syncback-append-fails
+description: >
+  Peregrine patch 0004: the connection drops when the draft is APPENDed. The task completes
+  with a retryable error, the local draft is intact (row, body, UID-0 placement), nothing is
+  on the server; the next save uploads it.
+source: "TaskProcessor::performRemoteSyncbackDraft (APPEND error thrown before any local change)"
+servers:
+  - {fake: dovecot}
+mailboxes:
+  INBOX: {messages: 3}
+steps:
+  - wait: quiescent
+  - server.drop_connections: {at: {hook: before_command, session: foreground, command: "APPEND"}}
+  - client.task:
+      __cls: SyncbackDraftTask
+      draft:
+        hMsgId: "peregrine-draft-offline@example.test"
+        subject: "Written offline"
+        body: "<p>offline</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: []
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+    as: save1
+  - wait: {task: save1, timeout: 60}
+  - wait: {quiescent: true}
+  - assert:
+      server_counts: {Drafts: 0}
+      counts: {total: 4}
+  - client.task:
+      __cls: SyncbackDraftTask
+      draft:
+        id_of: "peregrine-draft-offline@example.test"
+        hMsgId: "peregrine-draft-offline@example.test"
+        subject: "Written offline, saved again"
+        body: "<p>offline</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: []
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+    as: save2
+  - wait: {task: save2, timeout: 60}
+  - wait: {quiescent: true}
+  - sync: pass
+expect:
+  task_error: {save1: {key: "ErrorConnection"}, save2: null}
+  server_counts: {Drafts: 1}
+  server_has: {Drafts: [{message_id: "peregrine-draft-offline@example.test", subject: "Written offline, saved again"}]}
+  counts: {Drafts: 1, total: 4}
+  db_matches_server: {flags: true}
+  log_absent: ["\\[critical\\]", "UNIQUE constraint"]
+  stable: {passes: 2}
+  running: true

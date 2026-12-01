@@ -1,0 +1,256 @@
+//! stdout line parser (docs/engine-protocol.md §4). One JSON object per line; non-JSON lines
+//! (the "Waiting for ..." prompts, blank lines, migrate progress) are `Text`.
+
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeltaKind {
+    Persist,
+    Unpersist,
+    MetadataExpiration,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Delta {
+    pub kind: DeltaKind,
+    pub class: String,
+    pub models: Vec<Value>,
+}
+
+pub enum EngineLine {
+    Blank,
+    /// Not JSON (prompts, progress text). Scrub before logging.
+    Text(String),
+    /// `worker-state` (test-only output) or a JSON line with no modelClass.
+    Ignored,
+    /// `ProcessAccountSecretsUpdated`: the rotated refresh token, if any. The rest of the
+    /// account JSON is dropped here so it can't be logged by accident.
+    SecretsUpdated {
+        refresh_token: Option<String>,
+    },
+    ProcessState {
+        connection_error: bool,
+    },
+    /// Other `Process*` pseudo-classes (search results, identity refresh).
+    Process(String),
+    Delta(Delta),
+}
+
+impl std::fmt::Debug for EngineLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EngineLine::Blank => write!(f, "Blank"),
+            EngineLine::Text(_) => write!(f, "Text(..)"),
+            EngineLine::Ignored => write!(f, "Ignored"),
+            EngineLine::SecretsUpdated { refresh_token } => {
+                write!(
+                    f,
+                    "SecretsUpdated {{ token: {} }}",
+                    if refresh_token.is_some() {
+                        "<redacted>"
+                    } else {
+                        "none"
+                    }
+                )
+            }
+            EngineLine::ProcessState { connection_error } => {
+                write!(f, "ProcessState({connection_error})")
+            }
+            EngineLine::Process(c) => write!(f, "Process({c})"),
+            EngineLine::Delta(d) => {
+                write!(f, "Delta({:?} {} ×{})", d.kind, d.class, d.models.len())
+            }
+        }
+    }
+}
+
+pub fn parse_line(line: &str) -> EngineLine {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return EngineLine::Blank;
+    }
+    if !trimmed.starts_with('{') {
+        return EngineLine::Text(trimmed.to_string());
+    }
+    let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(trimmed) else {
+        return EngineLine::Text(trimmed.to_string());
+    };
+    let Some(class) = obj
+        .get("modelClass")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return EngineLine::Ignored;
+    };
+    let models = match obj.remove("modelJSONs") {
+        Some(Value::Array(v)) => v,
+        _ => Vec::new(),
+    };
+    match class.as_str() {
+        "ProcessAccountSecretsUpdated" => {
+            // Keep the last non-empty token (one account per process).
+            let refresh_token = models
+                .iter()
+                .rev()
+                .filter_map(|m| m.get("settings")?.get("refresh_token")?.as_str())
+                .find(|s| !s.is_empty())
+                .map(str::to_string);
+            EngineLine::SecretsUpdated { refresh_token }
+        }
+        "ProcessState" => {
+            let connection_error = models
+                .iter()
+                .filter_map(|m| m.get("connectionError")?.as_bool())
+                .next_back()
+                .unwrap_or(false);
+            EngineLine::ProcessState { connection_error }
+        }
+        c if c.starts_with("Process") => EngineLine::Process(class),
+        _ => {
+            let kind = match obj.get("type").and_then(Value::as_str) {
+                Some("persist") => DeltaKind::Persist,
+                Some("unpersist") => DeltaKind::Unpersist,
+                Some("metadata-expiration") => DeltaKind::MetadataExpiration,
+                _ => DeltaKind::Other,
+            };
+            EngineLine::Delta(Delta {
+                kind,
+                class,
+                models,
+            })
+        }
+    }
+}
+
+impl Delta {
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        self.models.iter().filter_map(|m| m.get("id")?.as_str())
+    }
+
+    /// Thread ids this delta touches: Thread ids, and `threadId` of Messages.
+    pub fn thread_ids(&self) -> Vec<String> {
+        match self.class.as_str() {
+            "Thread" => self.ids().map(str::to_string).collect(),
+            "Message" => self
+                .models
+                .iter()
+                .filter_map(|m| m.get("threadId")?.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn message_ids(&self) -> Vec<String> {
+        if self.class == "Message" {
+            self.ids().map(str::to_string).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Message ids whose body arrived in this delta (`body` key present on a persist).
+    pub fn bodies_arrived(&self) -> Vec<String> {
+        if self.class != "Message" || self.kind != DeltaKind::Persist {
+            return Vec::new();
+        }
+        self.models
+            .iter()
+            .filter(|m| m.get("body").is_some_and(|b| !b.is_null()))
+            .filter_map(|m| m.get("id")?.as_str().map(str::to_string))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// Lines of a recorded session (tests/fixtures/engine/*.jsonl), stdout only.
+    pub(crate) fn fixture_stdout(name: &str) -> Vec<String> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../tests/fixtures/engine")
+            .join(name);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|o| o["dir"] == "stdout")
+            .filter_map(|o| o["line"].as_str().map(str::to_string))
+            .collect()
+    }
+
+    #[test]
+    fn parses_recorded_session() {
+        let lines = fixture_stdout("dovecot-basic-session.jsonl");
+        assert!(!lines.is_empty());
+        let mut classes = std::collections::BTreeMap::<String, usize>::new();
+        let mut threads = std::collections::BTreeSet::new();
+        let mut bodies = std::collections::BTreeSet::new();
+        let mut ignored = 0;
+        for l in &lines {
+            match parse_line(l) {
+                EngineLine::Delta(d) => {
+                    assert_eq!(d.kind, DeltaKind::Persist);
+                    *classes.entry(d.class.clone()).or_default() += 1;
+                    threads.extend(d.thread_ids());
+                    bodies.extend(d.bodies_arrived());
+                    if d.class == "Message" {
+                        // Every Message delta's thread is reported.
+                        for m in &d.models {
+                            assert!(threads.contains(m["threadId"].as_str().unwrap()));
+                        }
+                    }
+                }
+                EngineLine::Ignored => ignored += 1,
+                // Handshake prompts and progress text.
+                EngineLine::Text(t) => assert!(
+                    t.starts_with("Waiting for") || t.starts_with("Running"),
+                    "{t}"
+                ),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(ignored > 0, "worker-state lines are ignored");
+        for c in ["Folder", "Message", "Thread", "Task", "File"] {
+            assert!(classes.contains_key(c), "{c} missing: {classes:?}");
+        }
+        assert!(threads.iter().all(|t| t.starts_with("t:")));
+        assert_eq!(bodies.len(), 14, "initial Message batch carries 14 bodies");
+    }
+
+    #[test]
+    fn non_json_and_process_lines() {
+        assert!(matches!(parse_line(""), EngineLine::Blank));
+        assert!(matches!(
+            parse_line("Waiting for Account JSON:"),
+            EngineLine::Text(_)
+        ));
+        assert!(matches!(parse_line("{not json"), EngineLine::Text(_)));
+        assert!(matches!(
+            parse_line(
+                r#"{"type":"persist","modelClass":"ProcessState","modelJSONs":[{"id":"a","accountId":"a","connectionError":true}]}"#
+            ),
+            EngineLine::ProcessState {
+                connection_error: true
+            }
+        ));
+        let l = r#"{"type":"persist","modelClass":"ProcessAccountSecretsUpdated","modelJSONs":[{"id":"a","settings":{"refresh_token":"NEW-SECRET"}}]}"#;
+        match parse_line(l) {
+            EngineLine::SecretsUpdated { refresh_token } => {
+                assert_eq!(refresh_token.as_deref(), Some("NEW-SECRET"))
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!format!("{:?}", parse_line(l)).contains("NEW-SECRET"));
+        let u = parse_line(
+            r#"{"type":"unpersist","modelClass":"Message","modelJSONs":[{"id":"m","threadId":"t:m"}]}"#,
+        );
+        let EngineLine::Delta(d) = u else { panic!() };
+        assert_eq!(d.kind, DeltaKind::Unpersist);
+        assert_eq!(d.thread_ids(), vec!["t:m"]);
+        assert!(d.bodies_arrived().is_empty());
+    }
+}

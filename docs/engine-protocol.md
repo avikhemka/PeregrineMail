@@ -697,7 +697,7 @@ Message-scoped example (no `threadIds` key at all):
 - Mailspring refuses `messageIds` for this task (`change-labels-task.ts:91-94`). Use `threadIds`.
 - Undo: swap `labelsToAdd` and `labelsToRemove`.
 
-**SyncbackDraftTask**: save a draft locally (`TaskProcessor.cpp:1326-1366`, `1049-1090`)
+**SyncbackDraftTask**: save a draft locally and upload it (`TaskProcessor.cpp:1326-1366`, `1049-1090`; remote phase: patch 0004)
 ```json
 {"__cls":"SyncbackDraftTask","id":"<uuid>","aid":"<acct>","status":"local","v":0,
  "headerMessageId":"<uuid>@peregrine.local",
@@ -710,25 +710,33 @@ Message-scoped example (no `threadIds` key at all):
   (`MailUtils.cpp:687-693`), and the Message persist delta carries it. Later saves send it.
 - `body` is written to `MessageBody`. Keys the client sends take precedence over stored keys.
   `folders` is always discarded. `date` is set to now.
-- **Drafts written here are local-only. No engine code path uploads a draft** (no IMAP APPEND
-  to Drafts, no Graph create/PATCH), and no setting, env var or task option enables one. The
-  remote phase is an empty branch, "right now we don't syncback drafts"
-  (`TaskProcessor.cpp:928-929`). The only `appendMessage` in the engine writes the Sent copy
-  in `SendDraftTask` (`TaskProcessor.cpp:2798`).
+- **Drafts are uploaded** (Peregrine patch 0004; upstream's remote phase was empty, "right
+  now we don't syncback drafts", `TaskProcessor.cpp:928-929`). The remote phase APPENDs the
+  draft's stored state (row + `MessageBody`, MIME built like a send, Bcc kept) with
+  `\Draft \Seen` to the Drafts folder (Gmail: to the `[Gmail]/Drafts` label), deletes the
+  previous server copy after the new one exists, and moves the draft's placement to the new
+  UID. A save superseded by a later queued save/send/destroy of the same draft skips the
+  upload. A failed APPEND completes the task with the IMAP error (`retryable`/`offline` for
+  network errors) and leaves the local draft as it was; the engine does not retry, the next
+  save uploads. Details: engine-build §4 (0004).
 - The local phase (`performLocalSaveDraft`) saves the Message row and `MessageBody`, then
   `ensureDraftPlacement` adds a placement with **remoteUID 0** ("not on the server"; it also
   keeps the orphan sweep from deleting the draft) in the Folder returned by `draftsFolder()`
-  (`TaskProcessor.cpp:1092-1101`, `1365-1375`). `draftsFolder()` searches **only the `Folder`
-  table**: role `drafts`, then role `all`. On Gmail `[Gmail]/Drafts` is a Label, so **Gmail
-  drafts are placed in the All Mail Folder** with an empty label list; they never appear in the
-  Drafts label's `ThreadCategory` or `ThreadCounts`. Build every Drafts view and count from
-  `Message.draft = 1` (§5.3). `no-drafts-folder` is raised only when no Folder has role
-  `drafts` or `all`.
+  (`TaskProcessor.cpp:1092-1101`, `1365-1375`). After the upload that placement is replaced by
+  the real UID. `draftsFolder()` searches **only the `Folder` table**: role `drafts`, then role
+  `all`. On Gmail `[Gmail]/Drafts` is a Label, so **Gmail drafts are placed in the All Mail
+  Folder** (after upload with the `\Draft` label in the placement's labels). Build every
+  Drafts view and count from `Message.draft = 1` (§5.3). `no-drafts-folder` is raised only
+  when no Folder has role `drafts` or `all`.
+- **The draft's id is stable.** It stays `base58(sha256(aid + ":" + hMsgId))` (or, for a draft
+  first synced from another client, the id it was synced under) through every save and
+  upload, whatever changes in subject or recipients: a server copy flagged `\Draft` whose
+  Message-ID matches a local draft row is recorded on that row (`idForRemoteMessage`). Keep
+  `hMsgId` fixed for the life of a draft; a new `hMsgId` is a new draft.
 - Server drafts made by other clients are synced down like any folder and can be edited
-  here, but edits stay local: the stale server copy remains (and other devices keep showing
-  it) until the draft is sent or destroyed, which deletes it from the server.
-- Drafts are lost if the local database is lost. PRD CMP-7 needs an engine patch
-  (m0-findings, Decision 5).
+  here; the next save replaces their server copy with this client's version.
+- Drafts survive loss of the local database once a save has reached the server (the task
+  completed with no error).
 - `rthMsgId` (In-Reply-To) and `fwdMsgId` are used when sending to set
   `In-Reply-To`/`References`. Only the single parent id is used; the full chain is not
   (`TaskProcessor.cpp:2629-2636`).
@@ -1182,7 +1190,7 @@ For mail not yet synced locally, use the `search-remote` command (§3.2).
 | Not spam | `ChangeFolderTask` to All Mail, with `sourceFolderIds=[spam]` (`task-factory.ts:48-59`) | `ChangeFolderTask` to Inbox, with `sourceFolderIds=[spam]` |
 | Star | `\Flagged`, which shows as `\Starred` | `\Flagged` (Outlook flag) |
 | Sending | SMTP XOAUTH2 (`smtp.gmail.com:587`). Gmail files its own Sent copy, which the engine finds in All Mail. | SMTP XOAUTH2, or **Graph** with `graph_send`. Graph sending sets DeleteAfterSubmit, and the engine APPENDs its own Sent copy. |
-| Drafts | Local only; the engine never uploads them (§3.5). The UID-0 placement goes to the **All Mail Folder** (Labels are never used), with no drafts label. Server drafts from other clients are synced down. | Local only. Drafts Folder placement at UID 0. |
+| Drafts | Uploaded on save (patch 0004, §3.5): APPENDed to the `[Gmail]/Drafts` label, placement recorded on the **All Mail Folder** copy (Labels are never used for placements); UID 0 until the first upload. Server drafts from other clients are synced down. | Uploaded on save to the Drafts Folder (IMAP path, also for Graph-send accounts); UID 0 until the first upload. |
 | Snoozed (SNZ-2) | With `container_folder:"Peregrine"` the engine creates the nested label `Peregrine/Snoozed` and gives it role **`snoozed`** (`SyncWorker.cpp:904-947`; `MailUtils.cpp:468-522`). Snooze is a `ChangeLabelsTask` adding the snoozed label and removing inbox. Unsnooze is the reverse. | The engine creates the folder `Peregrine/Snoozed` (path built with the server's namespace and delimiter, so possibly `Peregrine.Snoozed` or `INBOX.Peregrine.Snoozed`) with role `snoozed`. Snooze is a `ChangeFolderTask` to it with `sourceFolderIds=[inbox]`. Unsnooze is a `ChangeFolderTask` to Inbox with `sourceFolderIds=[snoozed]`. This is Mailspring's own logic (`A:internal_packages/thread-snooze/lib/snooze-utils.ts:28-58`). |
 | Thread ids | `gThrId` (X-GM-THRID) is stored. Threading still uses references, and `ThreadGmailLookup` exists. | Threading by References / In-Reply-To (`ThreadReference`) |
 | Contacts | People API (`gpeople`). Needs the `contacts` scope, otherwise it fails quietly. | Graph contacts (`graph`). Needs `Contacts.ReadWrite`. |
@@ -1334,7 +1342,8 @@ Every must-do above, in one place.
       attachments until delivery is confirmed; clean up leftover local drafts after recovery.
 
 **Drafts and folders**
-- [ ] Drafts are local-only until the M2 engine patch; Drafts views and counts come from
+- [ ] Drafts upload on save (patch 0004): keep `hMsgId` fixed per draft, autosave via
+      SyncbackDraftTask, surface a save's task error as "not synced"; Drafts views and counts come from
       `Message.draft = 1`, never the Gmail Drafts label (§3.5, §5.3).
 - [ ] `container_folder:"Peregrine"`; find the snooze folder by role `snoozed`; disable snooze
       when an account has none (§6).

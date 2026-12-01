@@ -1,0 +1,98 @@
+name: draft-syncback
+description: >
+  Peregrine patch 0004: SyncbackDraftTask uploads the draft. The first save APPENDs it to
+  Drafts with \Draft \Seen and records the new UID on the draft in place of the UID-0
+  marker; two further saves queued back to back leave exactly one server copy, with the
+  latest subject (the superseded save does no remote work, the last one replaces the
+  previous copy). The row id never changes and the scan of Drafts does not ingest the
+  uploaded copy as a second message. DestroyDraftTask then deletes the server copy.
+source: "TaskProcessor::performRemoteSyncbackDraft, laterTaskSupersedesDraftSyncback, _buildDraftMIME; MailProcessor::idForRemoteMessage"
+servers:
+  - {fake: dovecot}
+  - {fake: plain}
+  - {dovecot: qresync}
+mailboxes:
+  INBOX: {messages: 3}
+steps:
+  - wait: quiescent
+  - client.task:
+      __cls: SyncbackDraftTask
+      draft:
+        hMsgId: "peregrine-draft-1@example.test"
+        subject: "Draft v1"
+        body: "<p>first</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}]
+        cc: []
+        bcc: [{name: "Carol", email: "carol@example.net"}]
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+    as: save1
+  - wait: {task: save1, timeout: 60}
+  - wait: {quiescent: true}
+  - sync: pass
+  - assert:
+      server_counts: {Drafts: 1}
+      server_has: {Drafts: [{message_id: "peregrine-draft-1@example.test", subject: "Draft v1", flags: ["\\Draft", "\\Seen"]}]}
+      counts: {Drafts: 1, total: 4}
+      db_matches_server: {flags: true}
+      log_present: ["Uploading draft \\S+ to \\S*Drafts", "Uploaded draft \\S+ is \\S*Drafts UID \\d+"]
+  - client.task:
+      __cls: SyncbackDraftTask
+      draft:
+        id_of: "peregrine-draft-1@example.test"
+        hMsgId: "peregrine-draft-1@example.test"
+        subject: "Draft v2"
+        body: "<p>second</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}]
+        cc: [{name: "Dan", email: "dan@example.net"}]
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+    as: save2
+  - client.task:
+      __cls: SyncbackDraftTask
+      draft:
+        id_of: "peregrine-draft-1@example.test"
+        hMsgId: "peregrine-draft-1@example.test"
+        subject: "Draft v3"
+        body: "<p>third</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}, {name: "Eve", email: "eve@example.net"}]
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+    as: save3
+  - wait: {task: save3, timeout: 60}
+  - wait: {task: save2, timeout: 60}
+  - wait: {quiescent: true}
+  - sync: pass
+  - assert:
+      server_counts: {Drafts: 1}
+      server_has: {Drafts: [{message_id: "peregrine-draft-1@example.test", subject: "Draft v3", flags: ["\\Draft", "\\Seen"]}]}
+      counts: {Drafts: 1, total: 4}
+      db_matches_server: {flags: true}
+      task_error: {save1: null, save2: null, save3: null}
+  - client.task: {__cls: DestroyDraftTask, messages: {header_message_ids: ["peregrine-draft-1@example.test"]}}
+    as: destroy
+  - wait: {task: destroy, timeout: 60}
+  - wait: {quiescent: true}
+  - sync: pass
+expect:
+  server_counts: {Drafts: 0, INBOX: 3}
+  counts: {Drafts: 0, INBOX: 3, total: 3}
+  db_matches_server: {flags: true}
+  log_absent: ["\\[critical\\]", "UNIQUE constraint", "lost a placement", "could not find the new copy"]
+  stable: {passes: 2}
+  running: true

@@ -1,0 +1,129 @@
+// App-wide data: accounts (with live sync state) and mailboxes. Both refresh
+// from backend events only — no polling.
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, type AccountStateEvent, type AccountSummary, type Mailbox, type SyncProgress } from "../lib/api";
+
+export interface AccountLive extends AccountSummary {
+  progress: SyncProgress | null;
+}
+
+interface AppData {
+  accounts: AccountLive[] | null; // null while loading
+  accountsError: string | null;
+  mailboxes: Mailbox[];
+  myEmails: Set<string>;
+  reloadAccounts: () => Promise<void>;
+}
+
+const Ctx = createContext<AppData | null>(null);
+
+export function useAppData(): AppData {
+  const v = useContext(Ctx);
+  if (!v) throw new Error("useAppData outside AppDataProvider");
+  return v;
+}
+
+/** Run `fn` at most once per animation frame (coalesces event bursts). */
+export function useFrameCoalesced(fn: () => void): () => void {
+  const ref = useRef(fn);
+  ref.current = fn;
+  const pending = useRef(false);
+  return useCallback(() => {
+    if (pending.current) return;
+    pending.current = true;
+    requestAnimationFrame(() => {
+      pending.current = false;
+      ref.current();
+    });
+  }, []);
+}
+
+function errText(e: unknown): string {
+  if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
+  return String(e);
+}
+
+export function AppDataProvider({ children }: { children: ReactNode }) {
+  const [accounts, setAccounts] = useState<AccountLive[] | null>(null);
+  const [accountsError, setAccountsError] = useState<string | null>(null);
+  const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
+
+  // account:state events that arrive before the list (or for an account the
+  // list doesn't have yet) are kept, latest per account, and applied on load.
+  const early = useRef(new Map<string, AccountStateEvent>());
+
+  const reloadAccounts = useCallback(async () => {
+    try {
+      const list = await api.accountsList();
+      setAccounts((prev) =>
+        list.map((a) => {
+          const ev = early.current.get(a.id);
+          if (ev) early.current.delete(a.id);
+          const progress = prev?.find((p) => p.id === a.id)?.progress ?? null;
+          return ev ? { ...a, state: ev.state, detail: ev.detail, progress: ev.progress } : { ...a, progress };
+        }),
+      );
+      setAccountsError(null);
+    } catch (e) {
+      setAccountsError(errText(e));
+      setAccounts((prev) => prev ?? []);
+    }
+  }, []);
+
+  const reloadMailboxes = useCallback(async () => {
+    try {
+      setMailboxes(await api.mailboxesList());
+    } catch {
+      /* sidebar keeps the last good list */
+    }
+  }, []);
+  const reloadMailboxesSoon = useFrameCoalesced(reloadMailboxes);
+
+  useEffect(() => {
+    let un1: (() => void) | undefined;
+    let un2: (() => void) | undefined;
+    let dead = false;
+    // Listen first, then load, so no transition falls between the two.
+    void api
+      .onAccountState((e) => {
+        setAccounts((prev) => {
+          if (!prev || !prev.some((a) => a.id === e.accountId)) {
+            early.current.set(e.accountId, e);
+            // An account we don't know yet (just added): refetch the list.
+            if (prev) void reloadAccounts();
+            return prev;
+          }
+          return prev.map((a) =>
+            a.id === e.accountId ? { ...a, state: e.state, detail: e.detail, progress: e.progress } : a,
+          );
+        });
+      })
+      .then(
+        (u) => {
+          if (dead) return u();
+          un1 = u;
+          void reloadAccounts();
+        },
+        () => void reloadAccounts(),
+      );
+    void reloadMailboxes();
+    void api.onMailChanged(() => reloadMailboxesSoon()).then((u) => (dead ? u() : (un2 = u)));
+    return () => {
+      dead = true;
+      un1?.();
+      un2?.();
+    };
+  }, [reloadAccounts, reloadMailboxes, reloadMailboxesSoon]);
+
+  const myEmails = useMemo(
+    () => new Set((accounts ?? []).map((a) => a.email.toLowerCase())),
+    [accounts],
+  );
+
+  const value = useMemo<AppData>(
+    () => ({ accounts, accountsError, mailboxes, myEmails, reloadAccounts }),
+    [accounts, accountsError, mailboxes, myEmails, reloadAccounts],
+  );
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}

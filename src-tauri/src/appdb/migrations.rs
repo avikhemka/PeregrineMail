@@ -1,0 +1,198 @@
+//! Versioned migrations. `PRAGMA user_version` = number of applied entries.
+//! Append only: never edit a shipped migration.
+
+use rusqlite::Connection;
+
+use super::{AppDbError, Result};
+
+pub(crate) const MIGRATIONS: &[&str] = &[
+    // 1: initial schema
+    r#"
+CREATE TABLE outbox (
+    id                TEXT PRIMARY KEY,
+    account_id        TEXT NOT NULL,
+    header_message_id TEXT NOT NULL UNIQUE,
+    draft_json        TEXT NOT NULL,
+    state             TEXT NOT NULL CHECK (state IN
+                        ('queued','held','scheduled','sending','confirm-pending','sent','failed','unknown')),
+    send_at           INTEGER,
+    created_at        INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL,
+    engine_task_id    TEXT UNIQUE,
+    error             TEXT,
+    attempts          INTEGER NOT NULL DEFAULT 0,
+    interrupted       INTEGER NOT NULL DEFAULT 0,
+    attachments_json  TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX outbox_state_send_at ON outbox(state, send_at);
+CREATE INDEX outbox_account ON outbox(account_id);
+
+CREATE TABLE undo_history (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id   TEXT,
+    kind         TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at   INTEGER NOT NULL,
+    undone       INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE snoozes (
+    id                      TEXT PRIMARY KEY,
+    account_id              TEXT NOT NULL,
+    thread_id               TEXT NOT NULL,
+    until                   INTEGER NOT NULL,
+    original_folder_ids_json TEXT NOT NULL DEFAULT '[]',
+    original_label_ids_json  TEXT NOT NULL DEFAULT '[]',
+    state                   TEXT NOT NULL CHECK (state IN ('active','woken','cancelled')),
+    created_at              INTEGER NOT NULL,
+    updated_at              INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX snoozes_one_active ON snoozes(account_id, thread_id) WHERE state = 'active';
+CREATE INDEX snoozes_due ON snoozes(state, until);
+
+CREATE TABLE follow_ups (
+    id              TEXT PRIMARY KEY,
+    account_id      TEXT NOT NULL,
+    thread_id       TEXT NOT NULL,
+    due             INTEGER NOT NULL,
+    cancel_on_reply INTEGER NOT NULL DEFAULT 1,
+    sent_message_id TEXT,
+    state           TEXT NOT NULL CHECK (state IN ('active','fired','cancelled','replied')),
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX follow_ups_one_active ON follow_ups(account_id, thread_id) WHERE state = 'active';
+CREATE INDEX follow_ups_due ON follow_ups(state, due);
+
+CREATE TABLE identities (
+    id             TEXT PRIMARY KEY,
+    account_id     TEXT NOT NULL,
+    email          TEXT NOT NULL,
+    name           TEXT NOT NULL DEFAULT '',
+    signature_html TEXT NOT NULL DEFAULT '',
+    is_default     INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (account_id, email)
+);
+CREATE UNIQUE INDEX identities_one_default ON identities(account_id) WHERE is_default = 1;
+
+CREATE TABLE from_rules (
+    domain      TEXT PRIMARY KEY,
+    identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE
+);
+
+CREATE TABLE splits (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    position   INTEGER NOT NULL,
+    rules_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE settings (
+    key        TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL
+);
+"#,
+    // 2: composer draft cache (CMP-7 crash safety; owned by src-tauri/src/compose)
+    r#"
+CREATE TABLE drafts (
+    id                TEXT PRIMARY KEY,
+    account_id        TEXT NOT NULL,
+    header_message_id TEXT NOT NULL UNIQUE,
+    state_json        TEXT NOT NULL,
+    created_at        INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL
+);
+"#,
+];
+
+pub(crate) fn latest() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
+pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current > latest() {
+        return Err(AppDbError::SchemaTooNew {
+            found: current,
+            supported: latest(),
+        });
+    }
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+        tx.commit()?;
+        log::info!("appdb: migrated to schema v{}", i + 1);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appdb::AppDb;
+
+    #[test]
+    fn fresh_db_is_at_latest_with_all_tables() {
+        let t = crate::appdb::testutil::open();
+        assert_eq!(t.db.schema_version().unwrap(), latest());
+        let tables: Vec<String> = t
+            .db
+            .read(|c| {
+                let mut s = c.prepare(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+                )?;
+                let v = s.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                Ok(v)
+            })
+            .unwrap();
+        assert_eq!(
+            tables,
+            ["drafts", "follow_ups", "from_rules", "identities", "outbox", "settings", "snoozes", "splits", "undo_history"]
+        );
+        let mode: String = t
+            .db
+            .read(|c| Ok(c.query_row("PRAGMA journal_mode", [], |r| r.get(0))?))
+            .unwrap();
+        assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn reopen_is_idempotent_and_keeps_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("sub/peregrine.db");
+        {
+            let db = AppDb::open(&p).unwrap();
+            db.setting_set("k", &42).unwrap();
+        }
+        let db = AppDb::open(&p).unwrap();
+        assert_eq!(db.schema_version().unwrap(), latest());
+        assert_eq!(db.setting_get::<i32>("k").unwrap(), Some(42));
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("peregrine.db");
+        {
+            let c = Connection::open(&p).unwrap();
+            c.pragma_update(None, "user_version", latest() + 1).unwrap();
+        }
+        match AppDb::open(&p) {
+            Err(AppDbError::SchemaTooNew { found, .. }) => assert_eq!(found, latest() + 1),
+            other => panic!("expected SchemaTooNew, got {:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn partial_migration_resumes() {
+        // A DB at v0 with nothing in it migrates cleanly; each step is its own tx.
+        let mut c = Connection::open_in_memory().unwrap();
+        migrate(&mut c).unwrap();
+        migrate(&mut c).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, latest());
+    }
+}

@@ -1,0 +1,158 @@
+// SND-1 undo send + CMP-8 send-and-mark-done, driven by `outbox:update`.
+//
+//   send(req)   → draftSend → toast "Sending in 10s · Z to undo" (countdown)
+//   Z / Undo    → sendUndo → the draft reopens in the composer
+//   held → queued/sending   (released) → onReleased (mark done) runs once
+//   sent        → "Sent" · failed → reason + "Open draft"
+
+import { dismissToast, showToast, updateToast } from "../../app/toasts";
+import { composeApi, errText, releaseAtMs, type DraftState, type OutboxUpdateEvent } from "./api-compose";
+import type { SendRequest } from "./Composer";
+
+export interface SendHooks {
+  reopen: (d: DraftState) => void;
+  /** Called once when the message leaves the undo window, with the thread to mark done (CMP-8). */
+  onReleased?: (archiveThreadId: string | null) => void;
+}
+
+interface Live {
+  outboxId: string;
+  draft: DraftState;
+  toast: number;
+  state: string;
+  released: boolean;
+  archiveThreadId: string | null;
+  hooks: SendHooks;
+  at: number;
+}
+
+const live = new Map<string, Live>();
+const early = new Map<string, OutboxUpdateEvent>();
+let listening: Promise<() => void> | null = null;
+
+function ensureListening() {
+  listening ??= composeApi.onOutboxUpdate((e) => {
+    const l = live.get(e.outboxId);
+    if (!l) {
+      early.set(e.outboxId, e); // can beat draftSend's reply
+      return;
+    }
+    apply(l, e);
+  });
+}
+
+function apply(l: Live, e: OutboxUpdateEvent) {
+  l.state = e.state;
+  switch (e.state) {
+    case "held":
+    case "scheduled":
+      return;
+    case "queued":
+    case "sending":
+    case "confirm-pending":
+      release(l);
+      updateToast(l.toast, { text: "Sending…", deadline: undefined, keys: undefined, keysLabel: undefined, action: undefined, tone: "progress", ttl: null });
+      return;
+    case "sent":
+      release(l);
+      updateToast(l.toast, { text: l.draft.subject ? `Sent “${trim(l.draft.subject)}”` : "Sent", tone: "ok", deadline: undefined, keys: undefined, keysLabel: undefined, action: undefined, ttl: 2500 });
+      live.delete(l.outboxId);
+      return;
+    case "failed":
+    case "unknown":
+      updateToast(l.toast, {
+        tone: "danger",
+        text: e.state === "failed" ? "Couldn’t send your message" : "Not sure your message was sent",
+        detail: e.error ?? (e.state === "unknown" ? "It didn’t show up in Sent. Check before sending again." : undefined),
+        deadline: undefined,
+        keys: undefined,
+        keysLabel: undefined,
+        // send_undo also takes a failed/unknown row back to an editable draft.
+        action: { label: "Open draft", run: () => void reopenFailed(l) },
+        ttl: null,
+      });
+      live.delete(l.outboxId);
+      return;
+    case "cancelled":
+      live.delete(l.outboxId);
+      return;
+  }
+}
+
+async function reopenFailed(l: Live) {
+  dismissToast(l.toast);
+  try {
+    l.hooks.reopen(await composeApi.sendUndo(l.outboxId));
+  } catch {
+    l.hooks.reopen(l.draft);
+  }
+}
+
+function release(l: Live) {
+  if (l.released) return;
+  l.released = true;
+  l.hooks.onReleased?.(l.archiveThreadId);
+}
+
+const trim = (s: string) => (s.length > 48 ? `${s.slice(0, 46)}…` : s);
+
+/** `undoWindowSec` undefined = the backend's undoSendSeconds setting (default 10). */
+export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSec?: number): Promise<void> {
+  ensureListening();
+  const toast = showToast({ tone: "progress", text: "Sending…", ttl: null });
+  let draft: DraftState | null = null;
+  try {
+    draft = await req.prepare();
+    const res = await composeApi.draftSend(draft.draftId, { undoWindowSec, archiveThread: req.markDone && !!req.threadId });
+    const l: Live = { outboxId: res.outboxId, draft, toast, state: "held", released: false, archiveThreadId: res.archiveThreadId, hooks, at: Date.now() };
+    live.set(res.outboxId, l);
+    const deadline = releaseAtMs(res.releaseAt);
+    if (deadline > Date.now() + 200) {
+      updateToast(toast, {
+        tone: "progress",
+        text: "Sending in",
+        deadline,
+        keys: ["Z"],
+        keysLabel: "to undo",
+        action: { label: "Undo", run: () => void undoSend(res.outboxId) },
+        ttl: null,
+      });
+    }
+    const pending = early.get(res.outboxId);
+    if (pending) {
+      early.delete(res.outboxId);
+      apply(l, pending);
+    }
+  } catch (e) {
+    updateToast(toast, {
+      tone: "danger",
+      text: "Couldn’t send your message",
+      detail: errText(e),
+      action: draft ? { label: "Open draft", run: () => { dismissToast(toast); hooks.reopen(draft!); } } : undefined,
+      ttl: null,
+    });
+  }
+}
+
+/** The newest send still inside its undo window, if any. */
+export function latestHeldSend(): { outboxId: string; at: number } | null {
+  let best: Live | null = null;
+  for (const l of live.values()) if ((l.state === "held" || l.state === "scheduled") && (!best || l.at > best.at)) best = l;
+  return best ? { outboxId: best.outboxId, at: best.at } : null;
+}
+
+export async function undoSend(outboxId: string): Promise<boolean> {
+  const l = live.get(outboxId);
+  if (!l) return false;
+  try {
+    const d = await composeApi.sendUndo(outboxId);
+    live.delete(outboxId);
+    dismissToast(l.toast);
+    showToast({ text: "Sending cancelled — draft reopened", ttl: 2500 });
+    l.hooks.reopen(d ?? l.draft);
+    return true;
+  } catch (e) {
+    showToast({ tone: "danger", text: "Too late to undo", detail: errText(e) });
+    return false;
+  }
+}
