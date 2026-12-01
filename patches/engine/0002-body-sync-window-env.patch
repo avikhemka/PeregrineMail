@@ -35,10 +35,10 @@ exclude messages whose fetch failed for good, and present is clamped to wanted.
  2 files changed, 233 insertions(+), 5 deletions(-)
 
 diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
-index 0270373..69dce2c 100644
+index ad80884..4efef69 100644
 --- a/MailSync/SyncWorker.cpp
 +++ b/MailSync/SyncWorker.cpp
-@@ -752,7 +752,7 @@ bool SyncWorker::syncNow()
+@@ -763,7 +763,7 @@ bool SyncWorker::syncNow()
  
          // Retrieve some message bodies. We do this concurrently with the full header
          // scan so the user sees snippets on some messages quickly.
@@ -47,7 +47,7 @@ index 0270373..69dce2c 100644
              moreToDo = true;
          }
          if (syncedMinUID > 1) {
-@@ -1511,6 +1511,203 @@ void SyncWorker::deleteVanishedUIDs(Folder & folder, IndexSet * vanished, const
+@@ -1531,6 +1531,203 @@ void SyncWorker::deleteVanishedUIDs(Folder & folder, IndexSet * vanished, const
      }
  }
  
@@ -251,7 +251,7 @@ index 0270373..69dce2c 100644
  /*
   Drops the bodies fetched more than 14 days ago of messages older than the body sync window,
   and the attachment files written with them: MailProcessor::retrievedMessageBody writes both,
-@@ -1556,6 +1753,11 @@ void SyncWorker::cleanMessageCache(Folder & folder) {
+@@ -1576,6 +1773,11 @@ void SyncWorker::cleanMessageCache(Folder & folder) {
      logger->info("-- {} message bodies deleted from local cache.", purged);
  
      // update messages body stats
@@ -263,7 +263,7 @@ index 0270373..69dce2c 100644
      folder.localStatus()[LS_BODIES_PRESENT] = countBodiesDownloaded(folder);
      folder.localStatus()[LS_BODIES_WANTED] = countBodiesNeeded(folder);
  }
-@@ -1563,7 +1765,7 @@ void SyncWorker::cleanMessageCache(Folder & folder) {
+@@ -1583,7 +1785,7 @@ void SyncWorker::cleanMessageCache(Folder & folder) {
  // Message Body Sync
  
  time_t SyncWorker::maxAgeForBodySync(Folder & folder) {
@@ -272,7 +272,7 @@ index 0270373..69dce2c 100644
  }
  
  bool SyncWorker::shouldCacheBodiesInFolder(Folder & folder) {
-@@ -1623,7 +1825,7 @@ long long SyncWorker::countBodiesNeeded(Folder & folder) {
+@@ -1643,7 +1845,7 @@ long long SyncWorker::countBodiesNeeded(Folder & folder) {
  /*
   Syncs the top N missing message bodies. Returns true if it did work, false if it did nothing.
   */
@@ -281,7 +281,7 @@ index 0270373..69dce2c 100644
      if (!shouldCacheBodiesInFolder(folder)) {
          return false;
      }
-@@ -1637,7 +1839,10 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+@@ -1657,7 +1859,10 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
      const string tail = HAS_SERVER_COPY_IN_FOLDER +
          " AND NOT EXISTS (SELECT 1 FROM MessageBody WHERE MessageBody.id = Message.id)"
          " ORDER BY Message.date DESC LIMIT ?";
@@ -293,7 +293,7 @@ index 0270373..69dce2c 100644
      SQLite::Statement recent(store->db(), "SELECT Message.id " + RECENT_BODY_CANDIDATES + tail);
      SQLite::Statement drafts(store->db(), "SELECT Message.id " + OLDER_DRAFT_BODY_CANDIDATES + tail);
      for (SQLite::Statement * missing : {&recent, &drafts}) {
-@@ -1652,6 +1857,17 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+@@ -1672,6 +1877,17 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
              ids.push_back(missing->getColumn(0).getString());
          }
      }
@@ -311,7 +311,7 @@ index 0270373..69dce2c 100644
      
      SQLite::Statement stillMissing(store->db(), "SELECT Message.* FROM Message LEFT JOIN MessageBody ON MessageBody.id = Message.id WHERE Message.id IN (" + MailUtils::qmarks(ids.size()) + ") AND MessageBody.id IS NULL");
      SQLite::Statement insertPlaceholder(store->db(), "INSERT OR IGNORE INTO MessageBody (id, value) VALUES (?, ?)");
-@@ -1721,6 +1937,16 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+@@ -1741,6 +1957,16 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
              throw;
          }
      }

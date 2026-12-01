@@ -15,10 +15,10 @@ harness does.
  1 file changed, 2 insertions(+), 9 deletions(-)
 
 diff --git a/MailSync/main.cpp b/MailSync/main.cpp
-index af437d8..e8d6341 100644
+index 94d7b0e..e67d800 100644
 --- a/MailSync/main.cpp
 +++ b/MailSync/main.cpp
-@@ -1187,15 +1187,8 @@ string exectuablePath = argv[0];
+@@ -1204,15 +1204,8 @@ string exectuablePath = argv[0];
      // Note: On Windows, SASL plugin path is configured in libetpan's mailsasl.c
      // It defaults to the executable directory, but can be overridden via SASL_PATH env var.
  

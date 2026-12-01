@@ -1,0 +1,38 @@
+name: x-mailer-empty
+description: >
+  Peregrine patch 0006: X_MAILER set to the empty string leaves the X-Mailer header out.
+source: "TaskProcessor _setXMailer"
+servers:
+  - {fake: dovecot, smtp: true}
+env:
+  X_MAILER: ""
+mailboxes:
+  INBOX: {messages: 2}
+steps:
+  - wait: quiescent
+  - client.task:
+      __cls: SendDraftTask
+      draft:
+        hMsgId: "x-mailer-empty@example.test"
+        subject: "No mailer"
+        body: "<p>hello</p>"
+        plaintext: false
+        from: [{name: "Harness Test", email: "test@example.test"}]
+        to: [{name: "Bob Builder", email: "bob@example.net"}]
+        cc: []
+        bcc: []
+        replyTo: []
+        files: []
+        rthMsgId: ""
+        fwdMsgId: ""
+      perRecipientBodies: null
+    as: send
+  - wait: {task: send, timeout: 60}
+  - wait: {quiescent: true}
+expect:
+  task_error: {send: null}
+  smtp:
+    count: 1
+    messages:
+      - {recipients: ["bob@example.net"], headers: {Subject: "No mailer", X-Mailer: null}}
+  running: true

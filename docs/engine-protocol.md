@@ -10,49 +10,73 @@ the engine pin changes.
 
 ## 0. Pinned engine, sources and citations
 
-**Pinned engine: Mailspring-Sync `beea1dba87d8a8cf82e1d34e06e4f19a75df0b50` (2026-11-12)**, plus
-`patches/engine/0001-0003`. That is the commit the Mailspring 2.0.0 app records as its `mailsync`
-submodule (`git -C third_party/Mailspring ls-tree HEAD mailsync`). `scripts/fetch-engine.sh`
-checks it out and patches it into `third_party/Mailspring-Sync-build`. Build and runtime
-evidence: `docs/engine-build.md`.
+**Pinned engine: Mailspring-Sync `e735c44bc1e92325aed8d54f77a86f0274460048` (upstream master,
+2026-11-26)**, plus `patches/engine/0001-0006`. It is 15 bug-fix commits past `beea1db`, the
+commit the Mailspring 2.0.0 app records as its `mailsync` submodule (the M0 pin; the bump and
+what it changes are below). `scripts/fetch-engine.sh` checks it out and commits the patches on
+top in `third_party/Mailspring-Sync-build`. Build and runtime evidence: `docs/engine-build.md`.
 
 | Tag | Path | Version |
 |---|---|---|
-| `E:` | Mailspring-Sync engine, C++. **Line numbers refer to the pinned `beea1db`, unpatched.** Read them with `git -C third_party/Mailspring-Sync-build show beea1db:<path>` (that checkout is created by `scripts/fetch-engine.sh`; its HEAD is `beea1db` and the patches are uncommitted edits in the worktree, so `git show` gives the unpatched lines and `git diff` shows the patches). | `beea1db` |
+| `E:` | Mailspring-Sync engine, C++. **Line numbers refer to the pinned `e735c44`, unpatched** (remapped from `beea1db` through `git diff -U0 beea1db e735c44` when the pin moved; no cited line fell inside a changed hunk). Read them with `git -C third_party/Mailspring-Sync-build show e735c44:<path>` (that checkout is created by `scripts/fetch-engine.sh`; each patch is a commit on top of `e735c44`, so `git show e735c44:<path>` gives the unpatched lines and `git log -p e735c44..HEAD` the patches). | `e735c44` |
 | `A:` | `third_party/Mailspring/app/` (Mailspring client, TS) | `app/package.json` 2.0.0, commit `aefbe60` |
 
-Citations look like `E:MailSync/main.cpp:1004`. In the patched tree
+Citations look like `E:MailSync/main.cpp:1021`. In the patched tree
 (`third_party/Mailspring-Sync-build`), line numbers in the files the patches touch shift by a
 few lines (`main.cpp`, `DAVWorker.cpp`, `MetadataWorker.cpp`, `NetworkRequestUtils.*`,
-`TaskProcessor.cpp`, `SyncWorker.cpp`).
+`TaskProcessor.cpp`, `SyncWorker.cpp`, `MailUtils.*`, `MailProcessor.cpp`, `Models/Message.*`).
 
-**`beea1db` vs upstream HEAD `e735c44`.**
-`git diff beea1db e735c44 --stat -- MailSync` changes only these files:
+**What the bump from `beea1db` (M0) to `e735c44` changed** (2 Dec 2026, re-checked against the
+full diff). `git diff beea1db e735c44 --stat -- MailSync` changes only these files:
 `DAVWorker.cpp/.hpp`, `DavXML.cpp`, `NetworkRequestUtils.cpp/.hpp`, `SyncException.cpp`,
-`SyncWorker.cpp`, `TaskProcessor.cpp` and `main.cpp`. The other files cited here are identical
-at both commits.
+`SyncWorker.cpp`, `TaskProcessor.cpp` and `main.cpp`. `constants.h`, `MailStore.*`,
+`DeltaStream.*`, the models and every other file cited here are identical at both commits.
 
-The 15 commits leave the following **unchanged**: the schema (`CURRENT_VERSION = 17`), the stdin
-commands, the delta format, the task set and the task data keys. The behaviour differences that
-matter to this document:
+The 15 commits leave the following **unchanged**: the schema (`CURRENT_VERSION = 17`, no
+`Vn_SETUP_QUERIES` change), the CLI arguments and environment variables, the stdin commands,
+the delta format, the task set and the task data keys. The behaviour differences that matter
+to this document:
 
-- `854270d`: from `e735c44`, `DestroyCategoryTask` also deletes subfolders. At `beea1db` it
-  deletes only the named folder.
-- `dba9d81`: from `e735c44`, a contacts failure no longer stops calendar sync. At `beea1db`, a
-  contacts 401/403 ends the calContacts thread for the session; mail is unaffected.
-- `13fc8ce`: from `e735c44`, a non-UTF-8 server response no longer aborts the process.
-- `2399b4b` and `c11ac48`: task unsaved-changes counter and STATUS-before-IDLE fixes.
+- `854270d`: `DestroyCategoryTask` also deletes the folder's subfolders (deepest first, read
+  from LIST). If any child holds a role (Trash, Sent, Snoozed...) nothing is deleted and the
+  task fails with the **new error key `folder-has-role-children`** (non-retryable; debuginfo
+  names the child). At `beea1db` it deleted only the named folder.
+- `dba9d81`: a contacts failure no longer stops calendar sync (logged as
+  `-X Contact sync failed; retrying on the contact cadence`). At `beea1db`, a contacts 401/403
+  ended the calContacts thread for the session; mail was unaffected.
+- `13fc8ce`: a non-UTF-8 server response no longer aborts the process. `SyncException` key and
+  debuginfo are made valid UTF-8 (invalid bytes become `?`), so task `error` JSON is always
+  valid UTF-8.
+- `c11ac48`: a refused STATUS before IDLE no longer stores zeroed counters (no spurious
+  re-fetch of the inbox); it logs a warning and still IDLEs.
+- `2399b4b`: a task's release can no longer drive a message's unsaved-changes counter (`_suc`)
+  below zero, which had left `_sa` 24 h ahead after the next task.
+- `6deee59`, `95f04e9`: insert throttling in `syncFolderUIDRange` uses wall time (yield 50 ms
+  every 500 ms), so other writers to `edgehill.db` (the Rust core never writes it, but other
+  accounts' engines do) get the write lock during a big initial sync.
+- `f5bb723`, `4898f4f`, `66b3b0a`, `9e743df`, `b12aa4d`, `e735c44`: CardDAV/CalDAV discovery
+  and fetch fixes (retry discovery after a network failure, pick the user's own address book,
+  fetch events by the listed href, skip discovery when the guessed root redirects). They can
+  change which Contact/Event rows a DAV account gets, not their shape. `4898f4f` also makes
+  the existing key `Unable to parse CalDav XML` retryable (it was thrown as a pointer and
+  non-retryable) and its debuginfo is now the URL, size and a preview, not the whole body. Peregrine's two
+  providers do not use the generic DAV path (v1 has no calendar/contacts UI, and with patch
+  0001 generic-IMAP DAV host lookup is skipped).
+- `59692ef`: libetpan is configured with `--disable-db` (build only).
 
-**Peregrine patches** (`patches/engine/`). 0001 and 0002 touch files that `e735c44` also
-changes (`DAVWorker`, `NetworkRequestUtils`, `SyncWorker`, `main.cpp`), but all three pass
-`git apply --check` on both `beea1db` and `e735c44`. Each place they apply is marked
-**[patch 0001/0002/0003]** below:
+**Peregrine patches** (`patches/engine/`). They are `git format-patch` output against
+`e735c44` (regenerated at the bump; before it they were against `beea1db` and applied to
+`e735c44` with offsets only) and `git am` cleanly in order. Each place they apply is marked
+**[patch 000N]** below:
 
 | Patch | Change | Adds / changes env |
 |---|---|---|
 | 0001-optional-identity-server | `IdentityServerDisabled()`: metadata sync, metadata and feature-usage syncback, DAV host lookup and `install-check`'s `/ping` are all skipped. `main` no longer requires `IDENTITY_SERVER`. | `IDENTITY_SERVER` becomes optional. **Any value that does not start with `http://` or `https://`** (unset, `""`, `disabled`, a typo) means no identity-server traffic. Peregrine sets `disabled`. |
 | 0002-body-sync-window-env | `SyncWorker::maxAgeForBodySync` reads the env var. With `all`, body prefetch uses a bounded per-folder backlog walk instead of re-scanning the whole account on every pass. | **new** `BODY_SYNC_MAX_AGE_DAYS` = `N` days, or `all`. Unset or invalid means 90 days. Spam and Trash bodies are never prefetched, whatever the value. |
 | 0003-remove-executable-path-check | Removes the check that `argv[0]` contains "mailspring", which made Release builds exit 2 | — |
+| 0004-upload-drafts | `SyncbackDraftTask`'s remote phase APPENDs the draft to Drafts (§3.5). | — |
+| 0005-list-headers | Header sync also fetches `List-Unsubscribe(-Post)`, `List-Id`, `Precedence` into `Message.data` (§5). | — |
+| 0006-x-mailer | Mail the engine builds (sent drafts, uploaded drafts, RSVP replies) carries `X-Mailer: Peregrine` instead of `Mailspring`; the RSVP MIME boundary prefix is `----=_Peregrine_`. | **new** `X_MAILER`: unset means `Peregrine`; any other value replaces it (control characters become spaces); `""` omits the header. Peregrine leaves it unset. |
 
 The patch descriptions above are the intended behaviour of the current patch set; see
 `docs/engine-build.md` for what each patch file does at a given revision.
@@ -67,11 +91,11 @@ The options table is at `E:MailSync/main.cpp:152-163`:
 
 | Option | Arg | Meaning |
 |---|---|---|
-| `--mode`, `-m` | required | One of `sync`, `test`, `reset`, `migrate`, `install-check`. `calendar` appears in the usage text but is not implemented: it reads the account and identity, then exits 0 (`main.cpp:1355-1401`). |
-| `--account` | optional | Account JSON (§2). **If omitted, the engine prints `\nWaiting for Account JSON:\n` and reads one line from stdin** (`main.cpp:1247-1254`). |
-| `--identity` | optional | Identity JSON, or the literal `null`. If omitted, the engine prints `\nWaiting for Identity JSON:\n` and reads one line from stdin (`main.cpp:1279-1286`). |
-| `--verbose`, `-v` | flag | Logs IMAP/SMTP traffic to the log file, except AUTH payloads (`main.cpp:1348-1350`). |
-| `--orphan`, `-o` | flag | Runs without a stdin parent. It also sends logs to **stdout** instead of the log file (`main.cpp:1306`, `1394-1398`). **Peregrine must not use it.** |
+| `--mode`, `-m` | required | One of `sync`, `test`, `reset`, `migrate`, `install-check`. `calendar` appears in the usage text but is not implemented: it reads the account and identity, then exits 0 (`main.cpp:1372-1418`). |
+| `--account` | optional | Account JSON (§2). **If omitted, the engine prints `\nWaiting for Account JSON:\n` and reads one line from stdin** (`main.cpp:1264-1271`). |
+| `--identity` | optional | Identity JSON, or the literal `null`. If omitted, the engine prints `\nWaiting for Identity JSON:\n` and reads one line from stdin (`main.cpp:1296-1303`). |
+| `--verbose`, `-v` | flag | Logs IMAP/SMTP traffic to the log file, except AUTH payloads (`main.cpp:1365-1367`). |
+| `--orphan`, `-o` | flag | Runs without a stdin parent. It also sends logs to **stdout** instead of the log file (`main.cpp:1323`, `1394-1398`). **Peregrine must not use it.** |
 | `--help` | flag | Prints usage and exits 0. |
 
 **Use long option names only.** The descriptor table declares `IDENTITY` with short option
@@ -97,7 +121,7 @@ stdin handshake described here is the contract.)
 
 **Executable path check [patch 0003].** Without the patch, a Release build exits **2**
 with no output unless the lowercased `argv[0]` contains `mailspring`
-(`main.cpp:1187-1195`). The string is assembled from substrings of the usage text.
+(`main.cpp:1204-1212`). The string is assembled from substrings of the usage text.
 The upstream test harness gets around it with a symlink named `mailspring-bin/mailsync`
 (`E:test/harness/mailsync.py:215-225`). Debug builds (`-DDEBUG=1`) skip the check.
 
@@ -105,17 +129,18 @@ The upstream test harness gets around it with a symlink named `mailspring-bin/ma
 
 | Var | Required | Used at | Meaning |
 |---|---|---|---|
-| `CONFIG_DIR_PATH` | **yes** | `main.cpp:1217-1223`, `MailStore.cpp:93`, `MailUtils.cpp:542` | Data directory. Holds the DB, logs, attachment files and SQLite temp files (`main.cpp:1228`). |
-| `IDENTITY_SERVER` | yes upstream; optional with **[patch 0001]** | `main.cpp:1218-1223`, `NetworkRequestUtils.cpp:679-697` | Base URL of the Mailspring identity server. Upstream exits 1 with usage text if it is empty. With a null identity it is contacted for generic-IMAP and Microsoft shared-mailbox DAV discovery (§2.6) and by `install-check`. **Peregrine sets `IDENTITY_SERVER=disabled` (patch 0001).** Unpatched, the value must be a non-empty, unreachable URL such as `http://127.0.0.1:9/unreachable` (what the upstream harness uses, `E:test/harness/mailsync.py:227-237`); a bare word like `disabled` would be resolved as a host name. |
+| `CONFIG_DIR_PATH` | **yes** | `main.cpp:1234-1240`, `MailStore.cpp:93`, `MailUtils.cpp:542` | Data directory. Holds the DB, logs, attachment files and SQLite temp files (`main.cpp:1245`). |
+| `IDENTITY_SERVER` | yes upstream; optional with **[patch 0001]** | `main.cpp:1235-1240`, `NetworkRequestUtils.cpp:682-700` | Base URL of the Mailspring identity server. Upstream exits 1 with usage text if it is empty. With a null identity it is contacted for generic-IMAP and Microsoft shared-mailbox DAV discovery (§2.6) and by `install-check`. **Peregrine sets `IDENTITY_SERVER=disabled` (patch 0001).** Unpatched, the value must be a non-empty, unreachable URL such as `http://127.0.0.1:9/unreachable` (what the upstream harness uses, `E:test/harness/mailsync.py:227-237`); a bare word like `disabled` would be resolved as a host name. |
 | `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` | for Gmail | `NetworkRequestUtils.cpp:232-240` | `client_secret` is added to the Google refresh request **only if `provider == "gmail"` and `settings.refresh_client_id` equals `GMAIL_CLIENT_ID` byte for byte**. Set both to Peregrine's own Google Desktop client. If the id matches but the secret is unset, an empty `client_secret=` is sent. |
 | `MS_OAUTH_TOKEN_URL` | optional | `NetworkRequestUtils.cpp:200-203` | Replaces the **whole** URL `https://login.microsoftonline.com/common/oauth2/v2.0/token` (no tenant substitution). **Set it to `https://login.microsoftonline.com/<tenant-id>/oauth2/v2.0/token` for a single-tenant Entra app.** Single-tenant apps reject `/common` with AADSTS50194, which the engine retries forever (§1.5). |
-| `MS_GRAPH_URL` | optional | `NetworkRequestUtils.cpp:371-374` | Overrides `https://graph.microsoft.com/v1.0`. Only for the fake test server. |
-| `BODY_SYNC_MAX_AGE_DAYS` | optional, **[patch 0002]** | `SyncWorker.cpp:1565-1567` (patched function) | `N` days, or `all`. Unset means 90 days. `all` prefetches every body outside Spam and Trash (those are only fetched on demand, `SyncWorker.cpp:1569-1575`) and purges none. |
+| `MS_GRAPH_URL` | optional | `NetworkRequestUtils.cpp:374-377` | Overrides `https://graph.microsoft.com/v1.0`. Only for the fake test server. |
+| `BODY_SYNC_MAX_AGE_DAYS` | optional, **[patch 0002]** | `SyncWorker.cpp:1585-1587` (patched function) | `N` days, or `all`. Unset means 90 days. `all` prefetches every body outside Spam and Trash (those are only fetched on demand, `SyncWorker.cpp:1589-1595`) and purges none. |
+| `X_MAILER` | optional, **[patch 0006]** | `TaskProcessor.cpp` `_setXMailer` (patched) | The `X-Mailer` header value on mail the engine builds. Unset means `Peregrine`; `""` omits the header; CR/LF and other control characters become spaces. Upstream hard-codes `Mailspring` (`TaskProcessor.cpp:2706`, `3726`). |
 | `ORPHAN_SWEEP_MAX_WAIT` | optional | `SyncWorker.cpp:66` | Seconds before an orphaned message is swept even while a folder is uncovered. Default 24 h. |
 | `WORKER_STATE_EVENTS` | optional | `DeltaStream.cpp:247-263` | `1` makes the engine emit `{"type":"worker-state",...}` lines (§4.4). Test-only. The client never sets it. |
 | `CALENDAR_SYNC_NOW` | test-only | `Models/Event.cpp:52` | Pins "now" for calendar tests. |
-| `SASL_PATH` | Windows/Linux | `main.cpp:564` | Location of the SASL plugins. Not needed on macOS. |
-| `ICU_TIMEZONE_FILES_DIR` | optional | `main.cpp:1155-1169` | Without it, ICU zone files are read from `icu-tzdata/` in the directory of `argv[0]`. If the engine is spawned by bare name or a relative path, that lookup fails and ICU silently falls back to macOS's own zone data. **Always spawn with an absolute path**, or set this variable. |
+| `SASL_PATH` | Windows/Linux | `main.cpp:581` | Location of the SASL plugins. Not needed on macOS. |
+| `ICU_TIMEZONE_FILES_DIR` | optional | `main.cpp:1172-1186` | Without it, ICU zone files are read from `icu-tzdata/` in the directory of `argv[0]`. If the engine is spawned by bare name or a relative path, that lookup fails and ICU silently falls back to macOS's own zone data. **Always spawn with an absolute path**, or set this variable. |
 
 The Mailspring client sets `CONFIG_DIR_PATH`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` and
 `IDENTITY_SERVER` (`A:src/mailsync-process.ts:212-221`). Variables are visible in
@@ -148,11 +173,11 @@ stdin line 2: null
 | Path | Writer | Notes |
 |---|---|---|
 | `edgehill.db` (+ `-wal`, `-shm`) | engine | **One database shared by every account process**, every mode and every worker thread (`MailStore.cpp:93`). The file name is fixed; accounts are separated only by `accountId` columns, so a separate database needs a separate `CONFIG_DIR_PATH`. WAL mode, `synchronous=NORMAL`, busy timeout 60 s, `journal_size_limit` 64 MB (`MailStore.cpp:107-125`). The processes coordinate only through WAL and `BEGIN IMMEDIATE`. |
-| `mailsync-<accountId>.log` (+ `.1`, `.2`, `.3`) | engine | Only in `sync` mode without `--orphan`. Rotating, 5 MB × 3 (`main.cpp:1306-1321`). Format is `%P %+` (pid, then spdlog's default format). |
-| `files/<id[0:2]>/<id[2:4]>/<id>/<filename>` | engine | Attachments. The id is lowercased, and the file name has `[\/:\|?*><"#]` replaced with `-` unless the File has `localFilename` (`MailUtils.cpp:542-558`, `Models/File.cpp:98-108`). `SendDraftTask` reads outgoing attachments from this same path, so the client must copy attachments there before sending (`TaskProcessor.cpp:2681-2688`). |
+| `mailsync-<accountId>.log` (+ `.1`, `.2`, `.3`) | engine | Only in `sync` mode without `--orphan`. Rotating, 5 MB × 3 (`main.cpp:1323-1338`). Format is `%P %+` (pid, then spdlog's default format). |
+| `files/<id[0:2]>/<id[2:4]>/<id>/<filename>` | engine | Attachments. The id is lowercased, and the file name has `[\/:\|?*><"#]` replaced with `-` unless the File has `localFilename` (`MailUtils.cpp:542-558`, `Models/File.cpp:98-108`). `SendDraftTask` reads outgoing attachments from this same path, so the client must copy attachments there before sending (`TaskProcessor.cpp:2763-2770`). |
 
 The engine always logs `critical` messages to **stderr**, and that includes every caught
-exception with a stack trace (`main.cpp:1340-1342`,
+exception with a stack trace (`main.cpp:1357-1359`,
 `E:Vendor/StanfordCPPLib/exceptions.cpp:691-755`). The text starts with
 `*** Mailspring Sync`. The client keeps only the text after the last such header to
 classify an exit (`A:src/mailsync-process.ts:117-130`).
@@ -161,16 +186,16 @@ classify an exit (`A:src/mailsync-process.ts:117-130`).
 
 | Mode | Reads account | Reads identity | stdout | Exit |
 |---|---|---|---|---|
-| `migrate` | no (handled before any account JSON is read) | no | Progress lines `\nRunning Setup`, `\nRunning Migration`, `\nMigration Vnn: ...` and `\nRunning Vacuum`, then `\n{"error":null}` or `\n{"error":"<what>"}` (`main.cpp:647-658`, `1233-1238`; `MailStore.cpp:222-311`) | 0 ok, 1 error |
+| `migrate` | no (handled before any account JSON is read) | no | Progress lines `\nRunning Setup`, `\nRunning Migration`, `\nMigration Vnn: ...` and `\nRunning Vacuum`, then `\n{"error":null}` or `\n{"error":"<what>"}` (`main.cpp:664-675`, `1233-1238`; `MailStore.cpp:222-311`) | 0 ok, 1 error |
 | `sync` | yes | yes | Deltas (§4) | Never exits normally; see 1.5 |
-| `test` | yes | yes | Log noise, then one JSON line: `{"error":null\|"<code>","error_service":"imap"\|"smtp"\|"microsoft graph","log":"...","account":{...}\|null,"error_advice"?,"certificates"?,"error_offline"?}` (`main.cpp:433-645`) | 0 ok, 1 fail |
+| `test` | yes | yes | Log noise, then one JSON line: `{"error":null\|"<code>","error_service":"imap"\|"smtp"\|"microsoft graph","log":"...","account":{...}\|null,"error_advice"?,"certificates"?,"error_offline"?}` (`main.cpp:450-662`) | 0 ok, 1 fail |
 | `reset` | yes | no | `\n{"error":null}` | 0/1. Deletes every row of the account (`E:MailSync/constants.h:78-101`). Run it only while that account's sync process is stopped. |
-| `install-check` | no | no | JSON with `http_check`, `imap_check`, `smtp_check`, `tidy_check` and `tz_check`. Pings `$IDENTITY_SERVER/ping` (`main.cpp:684`; skipped under patch 0001 when disabled), `imap.gmail.com` and `smtp.gmail.com` (`main.cpp:660-943`). | 0/1. Peregrine should not use it. |
+| `install-check` | no | no | JSON with `http_check`, `imap_check`, `smtp_check`, `tidy_check` and `tz_check`. Pings `$IDENTITY_SERVER/ping` (`main.cpp:701`; skipped under patch 0001 when disabled), `imap.gmail.com` and `smtp.gmail.com` (`main.cpp:677-960`). | 0/1. Peregrine should not use it. |
 
 **Run `--mode migrate` exactly once per app launch, before any `sync`, `reset` or `test`
 process, and never on a per-account restart.**
 - All schema creation and upgrades live in `MailStore::migrate()` (`MailStore.cpp:222-311`),
-  which only `--mode migrate` calls (`main.cpp:1229-1234`). `sync`, `reset` and `test` never
+  which only `--mode migrate` calls (`main.cpp:1246-1251`). `sync`, `reset` and `test` never
   migrate or check `user_version`: on a fresh or old DB they fail on missing tables (observed:
   `reset` → `{"error":"no such table: ThreadCounts"}`; `sync` → critical "database is locked").
 - Run it on every launch, not just first install, so a newer engine's schema bump is applied.
@@ -188,8 +213,8 @@ come before it, and the last line has no trailing newline (`A:src/mailsync-proce
 
 `test` with a `graph_send` account skips SMTP. It reads Graph Sent Items instead, and
 retries AADSTS65001 four times at 5 s intervals while consent replicates
-(`main.cpp:511-540`). For SMTP accounts with `smtp_verification:"login"`, it logs in
-without sending the test message (`main.cpp:547-555`).
+(`main.cpp:528-557`). For SMTP accounts with `smtp_verification:"login"`, it logs in
+without sending the test message (`main.cpp:564-572`).
 
 ### 1.5 How a `sync` process ends
 
@@ -202,22 +227,22 @@ launch-time errors and for stdin loss.
 
 | Outcome | Cause | Evidence | Peregrine action |
 |---|---|---|---|
-| exit **0** | `--help`, no args, or the unimplemented `calendar` mode | `main.cpp:1355-1401` | n/a |
-| exit **1**, stdout `{"error":"Invalid Account JSON: ..."}`, `{"error":"Account is missing required fields:<what>"}`, `{"error":"Invalid Identity JSON..."}`, `{"error":"ErrorIdentityMissingFields"}`, or usage text | Bad launch config (also missing `CONFIG_DIR_PATH`, logger setup failure) | `main.cpp:1202-1303` | Don't restart. Configuration bug. |
-| exit **2**, no output | argv[0] check (unpatched Release build only; removed by patch 0003) | `main.cpp:1187-1195` | Configuration bug. |
-| exit **141** | stdin closed/bad for more than 30 s (parent gone), via `std::exit`, so no handlers run | `main.cpp:986-998` | Expected on shutdown. Don't restart. |
+| exit **0** | `--help`, no args, or the unimplemented `calendar` mode | `main.cpp:1372-1418` | n/a |
+| exit **1**, stdout `{"error":"Invalid Account JSON: ..."}`, `{"error":"Account is missing required fields:<what>"}`, `{"error":"Invalid Identity JSON..."}`, `{"error":"ErrorIdentityMissingFields"}`, or usage text | Bad launch config (also missing `CONFIG_DIR_PATH`, logger setup failure) | `main.cpp:1219-1320` | Don't restart. Configuration bug. |
+| exit **2**, no output | argv[0] check (unpatched Release build only; removed by patch 0003) | `main.cpp:1204-1212` | Configuration bug. |
+| exit **141** | stdin closed/bad for more than 30 s (parent gone), via `std::exit`, so no handlers run | `main.cpp:1003-1015` | Expected on shutdown. Don't restart. |
 | **SIGABRT**, stderr `ErrorAuthentication` | IMAP login refused 3 times in one episode: at once, then after 30 s, then after 120 s (episodes are separated by gaps over 10 min). OAuth accounts get a fresh token on each retry. Measured ≈151 s from first rejection to exit. | `main.cpp:169-216`, `226-235`, `300-309` | **Auth failure.** Show re-auth. Don't prompt on the first failure: the engine is still retrying. |
-| **SIGABRT**, stderr `Invalid Response Code: 401`/`403`, or `Invalid Response Code: 4xx` with `invalid_grant` in the debuginfo | Token endpoint refused the refresh (revoked/expired refresh token, AADSTS70008, AADSTS65001 consent missing). Non-2xx responses go through `ValidateRequestResp`, which marks only 401, 403 and `invalid_grant` non-retryable. | `NetworkRequestUtils.cpp:345-368` | **Auth failure.** Show re-auth. |
-| *No exit*: worker sleeps 120 s and retries **forever** | Token endpoint answered another 4xx: `invalid_request` (e.g. AADSTS50194, single-tenant app hitting `/common` because `MS_OAUTH_TOKEN_URL` is unset), `unauthorized_client`, `invalid_scope`. Retryable but `offline=false`, so **no `ProcessState` delta** is emitted. | `NetworkRequestUtils.cpp:358-366`; `SyncException.hpp:31` | **Health check needed**: no Folder/Thread deltas N minutes after launch, or repeated `Invalid Response Code: 4xx` for the token URL in stderr or `mailsync-<id>.log` → configuration error. |
+| **SIGABRT**, stderr `Invalid Response Code: 401`/`403`, or `Invalid Response Code: 4xx` with `invalid_grant` in the debuginfo | Token endpoint refused the refresh (revoked/expired refresh token, AADSTS70008, AADSTS65001 consent missing). Non-2xx responses go through `ValidateRequestResp`, which marks only 401, 403 and `invalid_grant` non-retryable. | `NetworkRequestUtils.cpp:348-371` | **Auth failure.** Show re-auth. |
+| *No exit*: worker sleeps 120 s and retries **forever** | Token endpoint answered another 4xx: `invalid_request` (e.g. AADSTS50194, single-tenant app hitting `/common` because `MS_OAUTH_TOKEN_URL` is unset), `unauthorized_client`, `invalid_scope`. Retryable but `offline=false`, so **no `ProcessState` delta** is emitted. | `NetworkRequestUtils.cpp:361-369`; `SyncException.hpp:31` | **Health check needed**: no Folder/Thread deltas N minutes after launch, or repeated `Invalid Response Code: 4xx` for the token URL in stderr or `mailsync-<id>.log` → configuration error. |
 | SIGABRT, stderr `invalid-xoauth2-resp` with an OAuth `"error"` object | A **2xx** token response with no access token but an `error` key | `XOAuth2TokenManager.cpp:130-141` | **Auth failure.** |
 | SIGABRT, stderr `invalid-xoauth2-resp ... XOAuth2 token expired and Mailspring no longer does server-side token refresh` | `settings.refresh_client_id` empty; thrown before any request | `XOAuth2TokenManager.cpp:121-124` | Configuration bug. |
-| SIGABRT, stderr `ErrorCertificate` or `ErrorTLSNotAvailable` | TLS certificate rejected, or STARTTLS refused/failed. **A captive portal or TLS-intercepting proxy produces this.** | `SyncException.cpp:45-63`; `E:Vendor/mailcore2/src/core/imap/MCIMAPSession.cpp:797-860` | Relaunch with backoff after a network change; show "certificate not trusted" without marking the account auth-failed. |
+| SIGABRT, stderr `ErrorCertificate` or `ErrorTLSNotAvailable` | TLS certificate rejected, or STARTTLS refused/failed. **A captive portal or TLS-intercepting proxy produces this.** | `SyncException.cpp:79-97`; `E:Vendor/mailcore2/src/core/imap/MCIMAPSession.cpp:797-860` | Relaunch with backoff after a network change; show "certificate not trusted" without marking the account auth-failed. |
 | SIGABRT, anything else | `no-inbox`; other non-retryable `SyncException`s or any non-`SyncException` in a mail worker, including a SQLite error rethrown by `performRemote`; a malformed stdin packet (§3.1); `test-crash` | `main.cpp:233-246`, `307-318`, `1112-1115` | Restart with backoff. A stack frame in `runListenOnMainThread` means **Peregrine sent a bad packet**: log the last stdin line, don't resend it. |
-| SIGSEGV | `test-segfault`, or an engine crash | `main.cpp:1103-1108` | Restart with backoff. |
-| *No exit*: `ProcessState{connectionError:true}`, sleep 120 s or until `wake-workers`, retry | Network down: no route, DNS failure, refused/reset connection, stream dropped mid-command (mailcore `ErrorConnection`); token endpoint unreachable (curl transport errors). `connectionError:false` follows the next success. | `SyncException.cpp:21-63`; `main.cpp:236-242`, `310-320` | Show offline from `ProcessState`, never from process liveness. Send `wake-workers` on network-up, wake and resume. |
-| *No exit*, no `ProcessState` | `ErrorParse`, `ErrorFetch` (retryable, not offline); a 2xx non-token body such as a captive-portal page (retryable) | `SyncException.cpp:45-63`; `XOAuth2TokenManager.cpp:130-141` | Same health check as above. |
+| SIGSEGV | `test-segfault`, or an engine crash | `main.cpp:1120-1125` | Restart with backoff. |
+| *No exit*: `ProcessState{connectionError:true}`, sleep 120 s or until `wake-workers`, retry | Network down: no route, DNS failure, refused/reset connection, stream dropped mid-command (mailcore `ErrorConnection`); token endpoint unreachable (curl transport errors). `connectionError:false` follows the next success. | `SyncException.cpp:55-97`; `main.cpp:236-242`, `310-320` | Show offline from `ProcessState`, never from process liveness. Send `wake-workers` on network-up, wake and resume. |
+| *No exit*, no `ProcessState` | `ErrorParse`, `ErrorFetch` (retryable, not offline); a 2xx non-token body such as a captive-portal page (retryable) | `SyncException.cpp:79-97`; `XOAuth2TokenManager.cpp:130-141` | Same health check as above. |
 | *No exit* | SMTP or Graph send failure | Becomes a task error (`send-failed`, `smtp-auth-disabled`, `send-partially-failed`) on the `SendDraftTask`, which is marked `complete` (§3.4) | Handle in the outbox (§3.5). |
-| *No exit* | Calendar/contacts failure. A 401/403 or `invalid_grant` ends only that thread; other errors sleep 90 min. | `main.cpp:386-415` (its `abort()` calls are commented out) | None. |
+| *No exit* | Calendar/contacts failure. A 401/403 or `invalid_grant` ends only that thread; other errors sleep 90 min. | `main.cpp:403-432` (its `abort()` calls are commented out) | None. |
 
 Retryable errors also write critical stack traces to stderr while the process keeps running,
 so stderr content alone is not a crash signal. `worker-state` lines with `error:true` exist
@@ -245,21 +270,21 @@ launch (§3.4).
 
 ### 1.6 Threads inside one process (for reasoning about timing)
 
-- **main**: the stdin loop (`main.cpp:959-1117`).
+- **main**: the stdin loop (`main.cpp:976-1134`).
 - **background**: waits 0-4 s (`Account::startDelay`, from the first character of the
   account id; `E:MailSync/Models/Account.cpp:33-40`). It then lists folders and starts the
   foreground thread. It runs `syncNow()` passes back to back, then sleeps 120 s or until
   woken (`main.cpp:250-322`). A shallow scan runs every 2 min and a deep scan every
   10 min (`SyncWorker.cpp:30-36`).
 - **foreground**: IDLEs on Inbox (Gmail: All Mail if there is no Inbox folder). It runs
-  tasks' remote phases, `need-bodies` and Inbox body fetches (`SyncWorker.cpp:131-352`).
+  tasks' remote phases, `need-bodies` and Inbox body fetches (`SyncWorker.cpp:131-363`).
   It is created only after the background worker's first full folder/label pass
   (`main.cpp:272-288`), on every launch and restart; on a large Gmail account that pass can
   take a long time. **Tasks queued before then stay in `remote` state until it starts, and
   `need-bodies` sent before then is discarded** (§3.2).
 - **calContacts**: waits 15 s, then runs calendar passes every 15 min and contact passes
   every 75 min. Gmail uses CalDAV (`apidata.googleusercontent.com`) and the People API.
-  Microsoft uses Graph (`main.cpp:341-417`, `1369-1382`). It cannot be disabled by
+  Microsoft uses Graph (`main.cpp:341-434`, `1369-1382`). It cannot be disabled by
   configuration (see m0-findings f).
 - **metadata**: exits immediately when the identity is null (`MetadataWorker.cpp:47-50`).
 - **metadataExpiration**: always runs. It emits `metadata-expiration` deltas for local
@@ -296,8 +321,8 @@ accessors in the same file.
 | `smtp_host`, `smtp_port` | **yes** (even with `graph_send`) | no | |
 | `smtp_username` | no | no | A distinct SMTP identity for O365 shared mailboxes. If set and different from `emailAddress`, Graph calendars and contacts are turned off and the account falls back to **DAV discovery through the identity server** (§2.6; `Account.cpp:190-202`). Otherwise keep it equal to the mailbox address. |
 | `graph_send` | no | no | `true` sends mail through Microsoft Graph (`Account.cpp:185-188`). Only for `office365`/`outlook`. |
-| `container_folder` | no | no | **Parent** path of the engine's helper folder; the leaf is always `Snoozed`. `""` or `Mailspring` means `Mailspring`; other values are split on `/` (`SyncWorker.cpp:865-879`). Side effect: any non-empty value makes a folder whose path is exactly `All Mail` a duplicate view that is not synced (`MailUtils.cpp:381-384`, a Proton Bridge workaround). **Peregrine sets `"Peregrine"`** (§6). Use a single path component. |
-| `create_helper_folders` | no | no | Default `true`: `<container>/Snoozed` is created on the server, **on every folder pass in which no folder has role `snoozed`** (`Account.cpp:177-180`, `SyncWorker.cpp:904-947`). `false` disables creation and therefore snooze. |
+| `container_folder` | no | no | **Parent** path of the engine's helper folder; the leaf is always `Snoozed`. `""` or `Mailspring` means `Mailspring`; other values are split on `/` (`SyncWorker.cpp:876-890`). Side effect: any non-empty value makes a folder whose path is exactly `All Mail` a duplicate view that is not synced (`MailUtils.cpp:381-384`, a Proton Bridge workaround). **Peregrine sets `"Peregrine"`** (§6). Use a single path component. |
+| `create_helper_folders` | no | no | Default `true`: `<container>/Snoozed` is created on the server, **on every folder pass in which no folder has role `snoozed`** (`Account.cpp:177-180`, `SyncWorker.cpp:915-958`). `false` disables creation and therefore snooze. |
 | `smtp_verification` | no | no | `"login"` makes `--mode test` log in to SMTP without sending a test message. |
 | `imap_certificate_sha256`, `smtp_certificate_sha256` | no | no | Pins a certificate the user accepted. |
 
@@ -403,7 +428,7 @@ separate refresh with its own cache key.
 | Audience | Scopes requested | Used by |
 |---|---|---|
 | Mail | `https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send` | IMAP and SMTP, and therefore **all mail sync** |
-| MicrosoftGraphMail | `https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send` | `graph_send` sending (`TaskProcessor.cpp:2236`); `--mode test` |
+| MicrosoftGraphMail | `https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send` | `graph_send` sending (`TaskProcessor.cpp:2318`); `--mode test` |
 | MicrosoftGraphCalendars | `.../Calendars.ReadWrite .../Calendars.ReadWrite.Shared` | Calendar worker |
 | MicrosoftGraphContacts | `.../Contacts.ReadWrite` | Contacts worker |
 
@@ -452,15 +477,15 @@ needs `emailAddress` and `token` (`E:MailSync/Models/Identity.cpp:40-45`) and re
 
 It is used in these places:
 
-1. `MailUtils::setBaseIDVersion(createdAt)` (`main.cpp:1346-1347`, `MailUtils.cpp:713-724`). With
+1. `MailUtils::setBaseIDVersion(createdAt)` (`main.cpp:1363-1364`, `MailUtils.cpp:713-724`). With
    identity `null` it gets `time(0)`, which selects **message-id scheme 1**. That is what
    any identity created after 2018-02-15 gets, and it matches the current Mailspring client.
 2. `MetadataWorker` streams plugin metadata to and from `$IDENTITY_SERVER/metadata`,
    `/deltas`. With a null identity it returns immediately (`MetadataWorker.cpp:43-50`).
 3. `performRemoteSyncbackMetadata` and `performRemoteSendFeatureUsageEvent` return immediately when
-   the identity is null (`TaskProcessor.cpp:2098-2102`, `2972-2976`).
+   the identity is null (`TaskProcessor.cpp:2101-2105`, `2972-2976`).
 4. `CreateIdentityRequest` adds `Authorization: Basic base64(token:)`, or sends no auth if the identity is
-   null (`NetworkRequestUtils.cpp:679-697`).
+   null (`NetworkRequestUtils.cpp:682-700`).
 
 **Peregrine passes `null`.** The Mailspring 2.0 client does the same when the user skips
 sign-in (`identity-store.ts:74-77`, `mailsync-process.ts:246`). Never pass a dummy
@@ -468,24 +493,24 @@ identity: `MetadataWorker` would call the identity server with it.
 - If the server is unreachable, it retries forever with backoff of 3 s up to 300 s. This was
   observed in the run `dummy-identity-unpatched` (`docs/engine-build.md` §6).
 - If the server is reachable, a 401 or 403 is non-retryable and `abort()`s the process
-  (`MetadataWorker.cpp:73-76`, `NetworkRequestUtils.cpp:360`). A dummy without `createdAt` crashes at startup
+  (`MetadataWorker.cpp:73-76`, `NetworkRequestUtils.cpp:363`). A dummy without `createdAt` crashes at startup
 (`Identity.cpp:50`).
 
 ### 2.6 Other calls to the identity server with a null identity
 
 `POST $IDENTITY_SERVER/api/resolve-dav-hosts {domain, imapHost}` is used for CardDAV and
-CalDAV discovery (`DAVWorker.cpp:588`, `664-668`). It is **not reached for `gmail`, or for
+CalDAV discovery (`DAVWorker.cpp:690`, `664-668`). It is **not reached for `gmail`, or for
 `office365`/`outlook` accounts whose `smtp_username` is empty or equal to `emailAddress`**:
 
-- Gmail calendars use a fixed host (`DAVWorker.cpp:401-409`, `1434-1441`).
-- Contacts return early for Gmail and Microsoft (`DAVWorker.cpp:415-425`).
-- Microsoft calendars use Graph (`main.cpp:1369-1382`).
+- Gmail calendars use a fixed host (`DAVWorker.cpp:441-449`, `1434-1441`).
+- Contacts return early for Gmail and Microsoft (`DAVWorker.cpp:455-465`).
+- Microsoft calendars use Graph (`main.cpp:1386-1399`).
 
 **Exception:** a Microsoft account with a distinct `smtp_username` (a shared mailbox) does not
 sync calendars via Graph (`Account::syncsCalendarsViaGraph`, `Account.cpp:192-198`), so its
 calContacts thread runs `DAVWorker::resolveCalendarHomeURL()` and would POST the domain and
 IMAP host to the identity server. Generic IMAP accounts always do. `install-check` also GETs
-`$IDENTITY_SERVER/ping` (`main.cpp:684`).
+`$IDENTITY_SERVER/ping` (`main.cpp:701`).
 
 With patch 0001 and `IDENTITY_SERVER=disabled` (or any value not starting with `http://` /
 `https://`), discovery is skipped and `install-check` skips the ping, so no identity-server
@@ -499,25 +524,25 @@ names.
 ### 3.1 Framing and robustness
 
 Each command is one JSON object per line, UTF-8, `\n`-terminated (`DeltaStream.cpp:119-135`,
-`main.cpp:959-1117`). There is no acknowledgement of any command.
+`main.cpp:976-1134`). There is no acknowledgement of any command.
 
 What the engine does with a bad line (verified against the built binary):
 
 | Input | Result |
 |---|---|
-| Not JSON (garbage, truncated JSON, empty or whitespace line) | **Ignored silently.** `waitForJSON` swallows the parse error and returns `{}` (`DeltaStream.cpp:119-135`); the `catch (std::invalid_argument)` at `main.cpp:974-981` is dead code for this. No error is printed. |
+| Not JSON (garbage, truncated JSON, empty or whitespace line) | **Ignored silently.** `waitForJSON` swallows the parse error and returns `{}` (`DeltaStream.cpp:119-135`); the `catch (std::invalid_argument)` at `main.cpp:991-998` is dead code for this. No error is printed. |
 | JSON that is not an object, `{}`, an object without `type`, an unknown `type` string | Ignored silently. |
-| A **known** `type` whose envelope fields are missing or have the wrong JSON type | **SIGABRT.** The nlohmann `type_error` reaches `catch (...) { abort(); }` (`main.cpp:1112-1115`) and kills every worker in the process. |
+| A **known** `type` whose envelope fields are missing or have the wrong JSON type | **SIGABRT.** The nlohmann `type_error` reaches `catch (...) { abort(); }` (`main.cpp:1129-1132`) and kills every worker in the process. |
 | A valid envelope with a bad task payload (wrong `aid`, bad `messageIds`, missing payload fields) | Contained: the task is persisted `complete` with an `error` (often `unhandled-exception`), and the engine keeps running (`TaskProcessor.cpp:789-897`). A SQLite exception there is rethrown and aborts. |
 
 **Required envelope types (anything else aborts):**
 
 | Command | Fields that must be present with these types |
 |---|---|
-| every command | `type`: string (`main.cpp:1001`; `{"type":5}` aborts) |
+| every command | `type`: string (`main.cpp:1018`; `{"type":5}` aborts) |
 | `queue-task` | `task`: object, with `__cls`, `id`, `aid` and `status` all **strings**. These are read with `.get<string>()` outside `performLocal`'s try (`TaskProcessor.cpp:777-783`; `Models/Task.cpp:40-41`, `69-71`, `83`; `MailModel.cpp:54`, `59`). `status` is required even though only the engine uses it; send `"local"`. |
-| `cancel-task` | `taskId`: string (`main.cpp:1027`) |
-| `need-bodies` | `ids`: array of strings (`main.cpp:1052-1055`). A missing `ids` is harmless (no-op). |
+| `cancel-task` | `taskId`: string (`main.cpp:1044`) |
+| `need-bodies` | `ids`: array of strings (`main.cpp:1069-1072`). A missing `ids` is harmless (no-op). |
 | `search-remote`, `search-remote-cancel` | none: a missing or non-string `searchId` is ignored (`SearchWorker.cpp:137-144`) |
 
 So the Rust writer must build every packet from typed structs, never pass raw strings
@@ -527,27 +552,27 @@ through the `Task` persist deltas. A malformed account or identity line **at sta
 different: the engine prints `{"error":"Invalid Account JSON: ..."}` and exits 1 (§1.5).
 
 `test-crash` and `test-segfault` crash the engine on purpose. If stdin is closed or bad for
-more than 30 s the engine calls `exit(141)` (`main.cpp:986-998`).
+more than 30 s the engine calls `exit(141)` (`main.cpp:1003-1015`).
 
 The client raises the stdin highWaterMark to 1 MB because draft tasks can be large
 (`mailsync-process.ts:232-239`).
 
 After each handled command except `queue-task`, the engine emits a `worker-state`
 `{"worker":"main","handled":type,...}` event. This only happens with
-`WORKER_STATE_EVENTS=1` (`main.cpp:945-957`, `1109-1111`).
+`WORKER_STATE_EVENTS=1` (`main.cpp:962-974`, `1109-1111`).
 
 ### 3.2 Commands
 
 | `type` | Shape | Effect | Line |
 |---|---|---|---|
-| `queue-task` | `{"type":"queue-task","task":{<Task>}}` | Sets `task.v=0`, saves the task, runs the local phase synchronously on the main thread, then interrupts the foreground IDLE 300 ms later so the remote phase runs. | `main.cpp:1004-1025` |
-| `cancel-task` | `{"type":"cancel-task","taskId":"<id>"}` | Sets `should_cancel=true` on the stored task. Has no effect if the remote phase already ran. A long `GetManyRFC2822Task` checks it mid-run. | `main.cpp:1027-1031`, `TaskProcessor.cpp:1030-1039` |
-| `wake-workers` | `{"type":"wake-workers"}` | Marks every folder `busy`, wakes the 120 s sleepers and interrupts IDLE. Mailspring sends it on "Sync now", on resume from sleep and on coming online. | `main.cpp:1033-1047`; `A:src/flux/mailsync-bridge.ts:265-270` |
-| `need-bodies` | `{"type":"need-bodies","ids":["<messageId>",...]}` | **Fire-and-forget.** If the foreground worker exists, queues the ids in its memory and interrupts IDLE. Each fetched body arrives as a `Message` persist delta with `body` included, plus a `MessageBody` row. Works for messages of any age. **Before the foreground worker exists** (after every launch, until the first folder pass ends, §1.6) the ids are **discarded**: `if (fgWorker) ...` (`main.cpp:1055`), nothing is stored or retried, and the debug `worker-state` reports `handled:"need-bodies", interrupted:false`. The in-memory queue is also lost if the process dies. See §7 item 8 for the required pending set. | `main.cpp:1049-1057`; `SyncWorker.cpp:115-175`; `A:.../mailsync-bridge.ts:581-590` |
-| `sync-calendar` | `{"type":"sync-calendar"}` | Runs one calendar pass now (no contacts). | `main.cpp:1059-1086` |
-| `search-remote` | `{"type":"search-remote","searchId":"s1","criteria":[...],"folderIds"?:[...],"limit"?:N,"fetchLimit"?:N,"gmailRaw"?:"..."}` | Server-side IMAP SEARCH on a separate connection. A newer request supersedes the one in flight. Results come back as `ProcessSearchResult` (§4.3). | `main.cpp:1088-1097`; `SearchWorker.cpp:274-401` |
-| `search-remote-cancel` | `{"type":"search-remote-cancel","searchId":"s1"}` | | `main.cpp:1099-1101` |
-| `test-crash`, `test-segfault` | | Deliberate abort or SIGSEGV. For supervisor tests only. | `main.cpp:1103-1108` |
+| `queue-task` | `{"type":"queue-task","task":{<Task>}}` | Sets `task.v=0`, saves the task, runs the local phase synchronously on the main thread, then interrupts the foreground IDLE 300 ms later so the remote phase runs. | `main.cpp:1021-1042` |
+| `cancel-task` | `{"type":"cancel-task","taskId":"<id>"}` | Sets `should_cancel=true` on the stored task. Has no effect if the remote phase already ran. A long `GetManyRFC2822Task` checks it mid-run. | `main.cpp:1044-1048`, `TaskProcessor.cpp:1030-1039` |
+| `wake-workers` | `{"type":"wake-workers"}` | Marks every folder `busy`, wakes the 120 s sleepers and interrupts IDLE. Mailspring sends it on "Sync now", on resume from sleep and on coming online. | `main.cpp:1050-1064`; `A:src/flux/mailsync-bridge.ts:265-270` |
+| `need-bodies` | `{"type":"need-bodies","ids":["<messageId>",...]}` | **Fire-and-forget.** If the foreground worker exists, queues the ids in its memory and interrupts IDLE. Each fetched body arrives as a `Message` persist delta with `body` included, plus a `MessageBody` row. Works for messages of any age. **Before the foreground worker exists** (after every launch, until the first folder pass ends, §1.6) the ids are **discarded**: `if (fgWorker) ...` (`main.cpp:1072`), nothing is stored or retried, and the debug `worker-state` reports `handled:"need-bodies", interrupted:false`. The in-memory queue is also lost if the process dies. See §7 item 8 for the required pending set. | `main.cpp:1066-1074`; `SyncWorker.cpp:115-175`; `A:.../mailsync-bridge.ts:581-590` |
+| `sync-calendar` | `{"type":"sync-calendar"}` | Runs one calendar pass now (no contacts). | `main.cpp:1076-1103` |
+| `search-remote` | `{"type":"search-remote","searchId":"s1","criteria":[...],"folderIds"?:[...],"limit"?:N,"fetchLimit"?:N,"gmailRaw"?:"..."}` | Server-side IMAP SEARCH on a separate connection. A newer request supersedes the one in flight. Results come back as `ProcessSearchResult` (§4.3). | `main.cpp:1105-1114`; `SearchWorker.cpp:274-401` |
+| `search-remote-cancel` | `{"type":"search-remote-cancel","searchId":"s1"}` | | `main.cpp:1116-1118` |
+| `test-crash`, `test-segfault` | | Deliberate abort or SIGSEGV. For supervisor tests only. | `main.cpp:1120-1125` |
 
 `search-remote` criteria are a prefix tree (`SearchWorker.cpp:809-857`):
 - `["and"|"or", c1, c2, ...]` and `["not", c]`
@@ -571,9 +596,9 @@ A task is the client's `Model.toJSON()` (`A:src/flux/models/model.ts:41-57`, `10
 | `__cls` | **yes** (string) | Task class name. Dispatched in `TaskProcessor.cpp:794-865`. Unknown names are logged and marked `remote`, then `complete`, with no error. |
 | `id` | **yes** (string) | Any unique string. Mailspring uses `generateTempId()`. Use a UUID. |
 | `aid` | **yes** (string) | Account id. The JSON key for `accountId` is **`aid`**, not `accountId`. It must equal the process's account id, or the task fails with "You must provide an account id." |
-| `v` | set by engine | Forced to 0 on queue (`main.cpp:1005`). |
+| `v` | set by engine | Forced to 0 on queue (`main.cpp:1022`). |
 | `status` | **yes**: send `"local"` (missing aborts, §3.1) | Engine values: `local` → `remote` → `complete` or `cancelled`. |
-| `error` | engine-written | `{what, key, debuginfo, retryable, offline}` (`SyncException.cpp:73-81`), or `key:"unhandled-exception"` (`TaskProcessor.cpp:700-722`). |
+| `error` | engine-written | `{what, key, debuginfo, retryable, offline}` (`SyncException.cpp:107-115`), or `key:"unhandled-exception"` (`TaskProcessor.cpp:700-722`). |
 | `should_cancel` | engine-written | Set by `cancel-task`. |
 | `source`, `taskDescription`, `canBeUndone`, `isUndo`, `origin`, ... | optional | Client-only. Stored and echoed back unchanged. Use them to correlate overlay entries. |
 
@@ -589,7 +614,7 @@ The client also sends `"metadata": []` on every task. The harness does the same
    phase is skipped. A SQLite error leaves the task in `local` and rethrows, which aborts
    the process (`TaskProcessor.cpp:865-902`). The save emits a `Task` persist delta.
    This save, and any model changes from the local phase, are flushed within about 5 ms
-   (the main-thread store's stream delay, `main.cpp:963`). The `local` and `remote`
+   (the main-thread store's stream delay, `main.cpp:980`). The `local` and `remote`
    versions of the task usually coalesce into a single delta (§4.2).
 3. The foreground worker runs `performRemote` for every task with `status = "remote"`, in
    rowid order. A task queued while a remote phase is running is picked up in the same
@@ -605,7 +630,7 @@ The client also sends `"metadata": []` on every task. The harness does the same
    (`A:src/flux/mailsync-bridge.ts:544-562`).
 5. At startup, `cleanupTasksAfterLaunch` deletes tasks still in `local` (the engine crashed
    during their local phase), so they never reach `complete` (`TaskProcessor.cpp:731-741`,
-   called from `main.cpp:969`). Tasks in `remote` survive the restart and run when the
+   called from `main.cpp:986`). Tasks in `remote` survive the restart and run when the
    foreground worker starts (`SyncWorker.cpp:203-229`). For `SendDraftTask` that re-run is a
    no-op reported as success (§3.5). Only the last 100 `complete` or `cancelled`
    tasks per account are kept (`TaskProcessor.cpp:743-775`).
@@ -615,8 +640,8 @@ Error keys Peregrine should handle. Most are in `TaskProcessor.cpp`:
 | Key | Meaning |
 |---|---|
 | `send-failed` | Sending failed. `what`/`debuginfo` hold the reason. |
-| `send-partially-failed` | Some per-recipient sends succeeded. The successful ones follow `:::` (`TaskProcessor.cpp:2527`). |
-| `smtp-auth-disabled` | 5.7.139 (`TaskProcessor.cpp:2528-2531`). Reconnect with Graph scopes. |
+| `send-partially-failed` | Some per-recipient sends succeeded. The successful ones follow `:::` (`TaskProcessor.cpp:2609`). |
+| `smtp-auth-disabled` | 5.7.139 (`TaskProcessor.cpp:2610-2613`). Reconnect with Graph scopes. |
 | `no-sent-folder` | No folder or label with role `sent`. |
 | `no-drafts-folder` | No **Folder** row with role `drafts` or `all`. Labels are never considered (§3.5). |
 | `no-matching-folder` | The destination folder is gone. |
@@ -697,7 +722,7 @@ Message-scoped example (no `threadIds` key at all):
 - Mailspring refuses `messageIds` for this task (`change-labels-task.ts:91-94`). Use `threadIds`.
 - Undo: swap `labelsToAdd` and `labelsToRemove`.
 
-**SyncbackDraftTask**: save a draft locally and upload it (`TaskProcessor.cpp:1326-1366`, `1049-1090`; remote phase: patch 0004)
+**SyncbackDraftTask**: save a draft locally and upload it (`TaskProcessor.cpp:1329-1369`, `1049-1090`; remote phase: patch 0004)
 ```json
 {"__cls":"SyncbackDraftTask","id":"<uuid>","aid":"<acct>","status":"local","v":0,
  "headerMessageId":"<uuid>@peregrine.local",
@@ -739,10 +764,10 @@ Message-scoped example (no `threadIds` key at all):
   completed with no error).
 - `rthMsgId` (In-Reply-To) and `fwdMsgId` are used when sending to set
   `In-Reply-To`/`References`. Only the single parent id is used; the full chain is not
-  (`TaskProcessor.cpp:2629-2636`).
+  (`TaskProcessor.cpp:2711-2718`).
 - Optional `hImportance`: `"high"` or `"low"`.
 
-**SendDraftTask** (`TaskProcessor.cpp:2556-2970`; `A:src/flux/tasks/send-draft-task.ts`)
+**SendDraftTask** (`TaskProcessor.cpp:2638-3052`; `A:src/flux/tasks/send-draft-task.ts`)
 ```json
 {"__cls":"SendDraftTask","id":"<uuid>","aid":"<acct>","status":"local","v":0,
  "headerMessageId":"<hMsgId>","draft":{ <the full draft Message JSON incl. id, body, plaintext, from[0]> },
@@ -754,18 +779,21 @@ Message-scoped example (no `threadIds` key at all):
   contain `self`. Graph accounts reject it when it has more than one entry.
 - The local phase does nothing. The remote phase runs **at most once**: before it loads the
   draft, builds MIME or connects, `performRemoteSendDraft` sets `_performRemoteRan` and saves
-  the task; if the flag is already set it returns at once (`TaskProcessor.cpp:2560-2567`).
+  the task; if the flag is already set it returns at once (`TaskProcessor.cpp:2642-2649`).
   `performRemote` then marks the task `complete` **with no error** (`TaskProcessor.cpp:995-1027`).
   The engine never retries or re-sends; a re-send is always a new task.
 - Failures that are caught (SMTP/Graph errors) give `complete` + `error` (`send-failed`,
   `smtp-auth-disabled`, `send-partially-failed`). They are not retried.
 - Sending goes through SMTP, or through Graph when `graph_send` is set
-  (`TaskProcessor.cpp:2710-2728`). Afterwards the engine deletes the draft's server copies,
+  (`TaskProcessor.cpp:2792-2810`). Afterwards the engine deletes the draft's server copies,
   finds or APPENDs the Sent copy, and moves the draft's local placement to the sent message.
   The persist and unpersist deltas follow.
 - Draft `metadata` entries are copied to the sent message, or to the thread when the
-  `pluginId` starts with `thread:` (`TaskProcessor.cpp:2940-2968`).
+  `pluginId` starts with `thread:` (`TaskProcessor.cpp:3022-3050`).
 - Attachments: `draft.files[]` File JSON. Each file must exist at the §1.3 path.
+- Headers the engine adds: `Message-ID` (`draft.hMsgId`), `Date` (send time), `X-Mailer:
+  Peregrine` (**[patch 0006]**, `X_MAILER` in §1.2), `In-Reply-To`/`References` as above. The
+  uploaded Drafts copy (patch 0004) is built by the same function and carries the same headers.
 
 **What a crash or kill during a send leaves** (DB is WAL + `synchronous=NORMAL`, so committed
 writes survive a process kill):
@@ -795,7 +823,7 @@ task id) is the only record of whether the server accepted it. Do not copy Mails
 until delivery is confirmed, or a lost send cannot be retried. Clean up a leftover local draft
 after a recovered send so it cannot be sent again by accident.
 
-**DestroyDraftTask** (`TaskProcessor.cpp:1385-1451`)
+**DestroyDraftTask** (`TaskProcessor.cpp:1388-1454`)
 ```json
 {"__cls":"DestroyDraftTask","id":"<uuid>","aid":"<acct>","status":"local","v":0,"messageIds":["<draftId>"]}
 ```
@@ -805,7 +833,7 @@ remote phase **does reach the server**: it deletes every server copy with a non-
 (for example a draft another client saved) and the stubs (`TaskProcessor.cpp:383-405`,
 `1438-1449`).
 
-**SyncbackMetadataTask** (`TaskProcessor.cpp:2073-2121`; `A:src/flux/tasks/syncback-metadata-task.ts`)
+**SyncbackMetadataTask** (`TaskProcessor.cpp:2076-2124`; `A:src/flux/tasks/syncback-metadata-task.ts`)
 ```json
 {"__cls":"SyncbackMetadataTask","id":"<uuid>","aid":"<acct>","status":"local","v":0,
  "modelId":"<threadId|messageId>","modelClassName":"thread","modelHeaderMessageId":null,
@@ -826,16 +854,16 @@ remote phase **does reach the server**: it deletes every server copy with a non-
 
 | Task | Shape | Notes |
 |---|---|---|
-| `ExpungeAllInFolderTask` | `{"folder":{id,path,...}}` | Empties Trash or Spam (`TaskProcessor.cpp:3021-3044`). Needed for "Empty trash". |
-| `SyncbackCategoryTask` | `{"path":"New/Name","existingPath":"Old/Name"?}` | Creates or renames a folder or label. The engine writes `created` (`TaskProcessor.cpp:2012-2071`). |
-| `DestroyCategoryTask` | `{"path":"Name"}` | Deletes the named folder or label (`TaskProcessor.cpp:2122-2134`). From `e735c44` it also deletes subfolders and refuses role-holding children. |
-| `ChangeRoleMappingTask` | `{"path":"...","role":"archive"}` | Assigns a role to a folder locally (`TaskProcessor.cpp:2987-3019`). |
+| `ExpungeAllInFolderTask` | `{"folder":{id,path,...}}` | Empties Trash or Spam (`TaskProcessor.cpp:3103-3126`). Needed for "Empty trash". |
+| `SyncbackCategoryTask` | `{"path":"New/Name","existingPath":"Old/Name"?}` | Creates or renames a folder or label. The engine writes `created` (`TaskProcessor.cpp:2015-2074`). |
+| `DestroyCategoryTask` | `{"path":"Name"}` | Deletes the named folder or label (`TaskProcessor.cpp:2136-2216`). From `e735c44` it also deletes subfolders and refuses role-holding children. |
+| `ChangeRoleMappingTask` | `{"path":"...","role":"archive"}` | Assigns a role to a folder locally (`TaskProcessor.cpp:3069-3101`). |
 | `GetMessageRFC2822Task` | `{"messageId":"...","filepath":"/abs/out.eml"}` | Writes the raw message ("show original" / export). |
 | `GetManyRFC2822Task` | | Bulk export. Cancellable. |
 | `EventRSVPTask`, `SyncbackEventTask`, `DestroyEventTask`, `SyncbackContactTask`, `DestroyContactTask`, `*ContactGroup*` | | Calendar and contacts. Out of v1 scope. |
 
 **Never send `SendFeatureUsageEventTask`.** It is Mailspring billing telemetry. With a
-null identity it is a no-op, but it has no use for Peregrine (`TaskProcessor.cpp:2972-2985`).
+null identity it is a no-op, but it has no use for Peregrine (`TaskProcessor.cpp:3054-3067`).
 
 **Undo semantics for the other tasks.** The client builds the inverse task; the engine
 has no undo of its own:
@@ -893,7 +921,7 @@ Dispatch-only keys on `Message` (`Models/Message.cpp:604-624`):
 `860-876`):
 
 - Deltas are buffered and flushed within a delay that depends on the store:
-  - 5 ms for the main/stdin thread (`main.cpp:963`)
+  - 5 ms for the main/stdin thread (`main.cpp:980`)
   - 500 ms for the sync workers (`SyncWorker.cpp:80`)
   - 500 ms default for calendar, contacts and metadata (`MailStore.cpp:99`)
   - 0 ms for `Process*` messages, which also flush everything buffered.
@@ -1007,7 +1035,7 @@ CREATE TABLE MessageBody (id VARCHAR(40) PRIMARY KEY, value TEXT, fetchedAt DATE
 ```
 `value` is HTML. For plain-text messages it is the text and `Message.data.plaintext` is true
 (`MailProcessor.cpp:424-437`). **`value IS NULL` is a placeholder** for a fetch that is in
-progress or failed (`SyncWorker.cpp:1676-1682`). Send `need-bodies` for those, and for missing rows.
+progress or failed (`SyncWorker.cpp:1696-1702`). Send `need-bodies` for those, and for missing rows.
 
 ```sql
 CREATE TABLE MessageFolder (rowid INTEGER PRIMARY KEY, accountId VARCHAR(8) NOT NULL, messageId VARCHAR(40) NOT NULL,
@@ -1188,7 +1216,7 @@ For mail not yet synced locally, use the `search-remote` command (§3.2).
 
 | Aspect | Gmail / Google Workspace | Microsoft 365 (Exchange Online) |
 |---|---|---|
-| Folders synced | Only **All Mail, Spam, Trash**. Everything else is a **Label** row (`E:CLAUDE.md` "Gmail-Specific Behavior"; `SyncWorker.cpp:987-1014`). | Every IMAP folder is a **Folder** row. No Labels. |
+| Folders synced | Only **All Mail, Spam, Trash**. Everything else is a **Label** row (`E:CLAUDE.md` "Gmail-Specific Behavior"; `SyncWorker.cpp:998-1025`). | Every IMAP folder is a **Folder** row. No Labels. |
 | Inbox | `Label` with role `inbox` (path `INBOX`) | `Folder` with role `inbox` |
 | Placement | Exactly one per message: All Mail, Spam or Trash. Labels are X-GM-LABELS on it. | One per copy. The same message can be in several folders (Inbox plus Sent for mail to yourself). Exchange can also store duplicate Sent copies. |
 | Roles | Only from Gmail's special-use LIST flags (`GMAIL_SYSTEM_MAILBOXES`, `constants.h:467-489`) plus INBOX by name. User labels never get a role (`MailUtils.cpp:502-522`). | From special-use flags, otherwise from localized names (`COMMON_FOLDER_NAMES`, `constants.h:396-463`): Inbox, Sent Items, Drafts, Deleted Items → trash, Junk Email → spam, Archive. |
@@ -1199,17 +1227,17 @@ For mail not yet synced locally, use the `search-remote` command (§3.2).
 | Star | `\Flagged`, which shows as `\Starred` | `\Flagged` (Outlook flag) |
 | Sending | SMTP XOAUTH2 (`smtp.gmail.com:587`). Gmail files its own Sent copy, which the engine finds in All Mail. | SMTP XOAUTH2, or **Graph** with `graph_send`. Graph sending sets DeleteAfterSubmit, and the engine APPENDs its own Sent copy. |
 | Drafts | Uploaded on save (patch 0004, §3.5): APPENDed to the `[Gmail]/Drafts` label, placement recorded on the **All Mail Folder** copy (Labels are never used for placements); UID 0 until the first upload. Server drafts from other clients are synced down. | Uploaded on save to the Drafts Folder (IMAP path, also for Graph-send accounts); UID 0 until the first upload. |
-| Snoozed (SNZ-2) | With `container_folder:"Peregrine"` the engine creates the nested label `Peregrine/Snoozed` and gives it role **`snoozed`** (`SyncWorker.cpp:904-947`; `MailUtils.cpp:468-522`). Snooze is a `ChangeLabelsTask` adding the snoozed label and removing inbox. Unsnooze is the reverse. | The engine creates the folder `Peregrine/Snoozed` (path built with the server's namespace and delimiter, so possibly `Peregrine.Snoozed` or `INBOX.Peregrine.Snoozed`) with role `snoozed`. Snooze is a `ChangeFolderTask` to it with `sourceFolderIds=[inbox]`. Unsnooze is a `ChangeFolderTask` to Inbox with `sourceFolderIds=[snoozed]`. This is Mailspring's own logic (`A:internal_packages/thread-snooze/lib/snooze-utils.ts:28-58`). |
+| Snoozed (SNZ-2) | With `container_folder:"Peregrine"` the engine creates the nested label `Peregrine/Snoozed` and gives it role **`snoozed`** (`SyncWorker.cpp:915-958`; `MailUtils.cpp:468-522`). Snooze is a `ChangeLabelsTask` adding the snoozed label and removing inbox. Unsnooze is the reverse. | The engine creates the folder `Peregrine/Snoozed` (path built with the server's namespace and delimiter, so possibly `Peregrine.Snoozed` or `INBOX.Peregrine.Snoozed`) with role `snoozed`. Snooze is a `ChangeFolderTask` to it with `sourceFolderIds=[inbox]`. Unsnooze is a `ChangeFolderTask` to Inbox with `sourceFolderIds=[snoozed]`. This is Mailspring's own logic (`A:internal_packages/thread-snooze/lib/snooze-utils.ts:28-58`). |
 | Thread ids | `gThrId` (X-GM-THRID) is stored. Threading still uses references, and `ThreadGmailLookup` exists. | Threading by References / In-Reply-To (`ThreadReference`) |
 | Contacts | People API (`gpeople`). Needs the `contacts` scope, otherwise it fails quietly. | Graph contacts (`graph`). Needs `Contacts.ReadWrite`. |
 | Calendar | CalDAV at `apidata.googleusercontent.com`. Needs the `calendar` scope. | Graph calendars. Needs `Calendars.ReadWrite(.Shared)`. |
 | Token refresh | No scope parameter. Client secret needed for Desktop clients. | Per-audience scopes, no client secret, `/common` unless overridden. |
 
 **The helper folder.** On every `syncFoldersAndLabels()` pass (once at worker start, then
-every background loop iteration, `SyncWorker.cpp:425`; `main.cpp:275`), if
+every background loop iteration, `SyncWorker.cpp:436`; `main.cpp:275`), if
 `create_helper_folders` is true and no folder has role `snoozed`, the engine creates
 `<container>` if missing, then `<container>/Snoozed` on the **server**
-(`SyncWorker.cpp:807-832`, `904-947`). A folder the user deletes comes back on the next pass.
+(`SyncWorker.cpp:818-843`, `904-947`). A folder the user deletes comes back on the next pass.
 Creation errors are only logged (at error level, as is success) and sync continues.
 - Any folder under `[Mailspring]/`, `Mailspring/` or the container (case-insensitive) gets
   its last path component as its role (`MailUtils.cpp:468-487`). So an existing

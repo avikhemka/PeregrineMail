@@ -28,10 +28,10 @@ Behaviour with an http(s) IDENTITY_SERVER is unchanged.
  6 files changed, 50 insertions(+), 5 deletions(-)
 
 diff --git a/MailSync/DAVWorker.cpp b/MailSync/DAVWorker.cpp
-index d4d81c8..74bc267 100644
+index 938408c..3079a3f 100644
 --- a/MailSync/DAVWorker.cpp
 +++ b/MailSync/DAVWorker.cpp
-@@ -583,6 +583,12 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
+@@ -685,6 +685,12 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
      // we don't have to compile C++ that does DNS lookups. On Win it's a pain and on Linux it generates
      // a binary that is bound to a specific version of glibc which generates relocation errors when
      // run on Ubuntu 18.
@@ -44,7 +44,7 @@ index d4d81c8..74bc267 100644
      string domain = account->emailAddress().substr(account->emailAddress().find("@") + 1);
      string imapHost = account->IMAPHost();
      json payload = {{"domain", domain}, {"imapHost", imapHost}};
-@@ -660,6 +666,10 @@ shared_ptr<ContactBook> DAVWorker::resolveAddressBook() {
+@@ -847,6 +853,10 @@ void DAVWorker::removeContactsInBook(shared_ptr<ContactBook> ab) {
   Throws SyncException on transient errors; caller handles.
  */
  string DAVWorker::resolveCalendarHomeURL() {
@@ -71,10 +71,10 @@ index 6e98665..6b151fd 100644
      while(true) {
          try {
 diff --git a/MailSync/NetworkRequestUtils.cpp b/MailSync/NetworkRequestUtils.cpp
-index d8ae275..c8af249 100644
+index fc874ca..2cbe7f3 100644
 --- a/MailSync/NetworkRequestUtils.cpp
 +++ b/MailSync/NetworkRequestUtils.cpp
-@@ -677,7 +677,21 @@ int ParseRetryAfter(const string& retryAfter) {
+@@ -680,7 +680,21 @@ int ParseRetryAfter(const string& retryAfter) {
  
  // Shorthand methods for Identity Server
  
@@ -97,10 +97,10 @@ index d8ae275..c8af249 100644
  
      if (Identity::GetGlobal() == nullptr) {
 diff --git a/MailSync/NetworkRequestUtils.hpp b/MailSync/NetworkRequestUtils.hpp
-index cf4cc9b..f7b5628 100644
+index a0968a3..7ae2aba 100644
 --- a/MailSync/NetworkRequestUtils.hpp
 +++ b/MailSync/NetworkRequestUtils.hpp
-@@ -115,6 +115,12 @@ void ValidateRequestResp(CURLcode res, CURL * curl_handle, string resp);
+@@ -117,6 +117,12 @@ void ValidateRequestResp(CURLcode res, CURL * curl_handle, string resp);
  
  // Shorthand methods for Identity Server
  
@@ -114,10 +114,10 @@ index cf4cc9b..f7b5628 100644
  const json PerformIdentityRequest(string path, string method = "GET", const json & payload = nullptr);
  
 diff --git a/MailSync/TaskProcessor.cpp b/MailSync/TaskProcessor.cpp
-index e0e462f..a58ff36 100644
+index 1c58802..9769f69 100644
 --- a/MailSync/TaskProcessor.cpp
 +++ b/MailSync/TaskProcessor.cpp
-@@ -2096,7 +2096,7 @@ void TaskProcessor::performLocalSyncbackMetadata(Task * task) {
+@@ -2099,7 +2099,7 @@ void TaskProcessor::performLocalSyncbackMetadata(Task * task) {
  
  
  void TaskProcessor::performRemoteSyncbackMetadata(Task * task) {
@@ -126,7 +126,7 @@ index e0e462f..a58ff36 100644
          logger->info("Skipped metadata sync, not logged in.");
          return;
      }
-@@ -2970,7 +2970,7 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
+@@ -3052,7 +3052,7 @@ void TaskProcessor::performRemoteSendDraft(Task * task) {
  }
  
  void TaskProcessor::performRemoteSendFeatureUsageEvent(Task * task) {
@@ -136,10 +136,10 @@ index e0e462f..a58ff36 100644
          return;
      }
 diff --git a/MailSync/main.cpp b/MailSync/main.cpp
-index 5cc4812..af437d8 100644
+index 13be948..94d7b0e 100644
 --- a/MailSync/main.cpp
 +++ b/MailSync/main.cpp
-@@ -679,7 +679,8 @@ int runInstallCheck() {
+@@ -696,7 +696,8 @@ int runInstallCheck() {
      // Step 1: Check HTTP connectivity to identity server using curl
      string httpError = "";
      long httpCode = 0;
@@ -149,7 +149,7 @@ index 5cc4812..af437d8 100644
          string identityServer = MailUtils::getEnvUTF8("IDENTITY_SERVER");
          string pingUrl = identityServer + "/ping";
          CURL * curl_handle = CreateJSONRequest(pingUrl, "GET");
-@@ -701,7 +702,9 @@ int runInstallCheck() {
+@@ -718,7 +719,9 @@ int runInstallCheck() {
          httpError = ex.what();
      }
  
@@ -160,7 +160,7 @@ index 5cc4812..af437d8 100644
          resp["http_check"] = {{"error", httpError}};
      } else {
          resp["http_check"] = {{"status_code", httpCode}};
-@@ -1217,7 +1220,10 @@ string exectuablePath = argv[0];
+@@ -1234,7 +1237,10 @@ string exectuablePath = argv[0];
      string eConfigDirPath = MailUtils::getEnvUTF8("CONFIG_DIR_PATH");
      string eIdentityServer = MailUtils::getEnvUTF8("IDENTITY_SERVER");
  
@@ -172,7 +172,7 @@ index 5cc4812..af437d8 100644
          option::printUsage(std::cout, usage);
          return 1;
      }
-@@ -1359,6 +1365,11 @@ string exectuablePath = argv[0];
+@@ -1376,6 +1382,11 @@ string exectuablePath = argv[0];
      if (mode == "sync") {
          spdlog::get("logger")->info("------------- Starting Sync ({}) ---------------", account->emailAddress());
          spdlog::get("logger")->info("- Time zone data {}", zoneDataDescription());
