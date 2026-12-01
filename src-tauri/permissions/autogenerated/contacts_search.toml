@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-contacts-search"
+description = "Enables the contacts_search command without any pre-configured scope."
+commands.allow = ["contacts_search"]
+
+[[permission]]
+identifier = "deny-contacts-search"
+description = "Denies the contacts_search command without any pre-configured scope."
+commands.deny = ["contacts_search"]

@@ -29,7 +29,11 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
 
 ## Your steps (only you can do these)
 
+The same steps, written up per PRD §10, are in `README.md` → Setup (onboarding links there).
+
 1. Google Cloud: OAuth client type **Desktop app** (Workspace: consent screen Internal).
+   A personal Gmail (External) app left in Testing mode has its refresh token expire after
+   seven days: sign in again weekly, or publish the app.
 2. Entra ID: public client, platform "Mobile and desktop" with redirect `http://localhost`,
    delegated `IMAP.AccessAsUser.All`, `SMTP.Send`, `offline_access`, Graph `Mail.Send`,
    `Mail.ReadWrite`, admin consent; tenant IMAP enabled. `SMTP.Send` is required even
@@ -75,5 +79,12 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
   guard) and bypass any system HTTP proxy, so a mandatory corporate proxy would break both.
 - The engine harness's `search-remote-noop-refused[fake:dovecot]` fails on upstream `e735c44`
   itself (unpatched too); every other scenario passes (286 passed, 61 skipped).
+- Tauri command allow-list (SEC-7.5): app commands now go through the ACL (build.rs manifest,
+  `permissions/ui.toml`, main-window capability; guard + MockRuntime tests in
+  `src-tauri/src/acl_guard.rs`). Verified with the mock runtime and `cargo build`'s capability
+  validation, not yet clicked through in a `pnpm tauri dev` / bundled app; a missed grant would
+  show as a "not allowed" rejection in the console. `follow_up_cancel`, `follow_ups_list` and
+  `unsubscribe_info` are registered but not granted to the webview (no UI caller); grant them in
+  `ui.toml` when the UI starts calling them (the guard test will say so).
 - Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is
   real-account verification and daily use.

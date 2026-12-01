@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tasks-queue"
+description = "Enables the tasks_queue command without any pre-configured scope."
+commands.allow = ["tasks_queue"]
+
+[[permission]]
+identifier = "deny-tasks-queue"
+description = "Denies the tasks_queue command without any pre-configured scope."
+commands.deny = ["tasks_queue"]

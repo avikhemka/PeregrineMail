@@ -1,6 +1,8 @@
 //! Peregrine core. Module ownership and contracts: docs/m1-design.md.
 
 mod accounts;
+#[cfg(test)]
+mod acl_guard;
 mod ai;
 mod appdb;
 mod autostart;
@@ -153,6 +155,8 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(tray::on_window_event)
+        // SEC-7.5: each command here must also be in build.rs COMMANDS and, if the UI
+        // calls it, granted in permissions/ui.toml (enforced by acl_guard tests).
         .invoke_handler(tauri::generate_handler![
             accounts::commands::accounts_list,
             accounts::commands::account_remove,

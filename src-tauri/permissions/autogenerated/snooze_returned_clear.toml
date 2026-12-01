@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-snooze-returned-clear"
+description = "Enables the snooze_returned_clear command without any pre-configured scope."
+commands.allow = ["snooze_returned_clear"]
+
+[[permission]]
+identifier = "deny-snooze-returned-clear"
+description = "Denies the snooze_returned_clear command without any pre-configured scope."
+commands.deny = ["snooze_returned_clear"]

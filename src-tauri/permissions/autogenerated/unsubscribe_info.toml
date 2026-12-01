@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-unsubscribe-info"
+description = "Enables the unsubscribe_info command without any pre-configured scope."
+commands.allow = ["unsubscribe_info"]
+
+[[permission]]
+identifier = "deny-unsubscribe-info"
+description = "Denies the unsubscribe_info command without any pre-configured scope."
+commands.deny = ["unsubscribe_info"]
