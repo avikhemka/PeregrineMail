@@ -14,11 +14,21 @@ import {
   toConfigInput,
   upsertAccount,
   validateForm,
+  GOOGLE_TESTING_CAVEAT,
+  SETUP_DETAIL_DOC,
+  SETUP_DOC,
+  SETUP_STEP,
   type ClientForm,
 } from "./logic";
 import "./onboarding.css";
 
-const RUNBOOK = "docs/m0-runbook.md";
+function SetupRef({ step, section }: { step: number; section: number }) {
+  return (
+    <>
+      Steps: <code>{SETUP_DOC}</code> → Setup, step {step} (details: <code>{SETUP_DETAIL_DOC}</code> §{section}).
+    </>
+  );
+}
 
 function openExternal(url: string) {
   if (inTauri) {
@@ -131,9 +141,10 @@ export function ClientSetup({ config, onSaved, submitLabel = "Save and continue"
       <fieldset className="ob-fieldset">
         <legend>Google Workspace</legend>
         <p className="ob-help">
-          A <em>Desktop app</em> OAuth client from <ExtLink href="https://console.cloud.google.com/auth/clients">Google Cloud</ExtLink>.
-          Steps: <code>{RUNBOOK}</code> §1.
+          A <em>Desktop app</em> OAuth client from <ExtLink href="https://console.cloud.google.com/auth/clients">Google Cloud</ExtLink>.{" "}
+          <SetupRef step={SETUP_STEP.google} section={1} />
         </p>
+        <p className="ob-help">{GOOGLE_TESTING_CAVEAT}</p>
         <Field
           label="Client ID"
           value={form.googleClientId}
@@ -157,7 +168,7 @@ export function ClientSetup({ config, onSaved, submitLabel = "Save and continue"
         <legend>Microsoft 365</legend>
         <p className="ob-help">
           A public-client app in <ExtLink href="https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade">Entra ID</ExtLink>{" "}
-          with redirect <code>http://localhost</code>. Steps: <code>{RUNBOOK}</code> §2.
+          with redirect <code>http://localhost</code>. <SetupRef step={SETUP_STEP.microsoft} section={2} />
         </p>
         <Field
           label="Application (client) ID"

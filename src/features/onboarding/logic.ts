@@ -9,6 +9,14 @@ export interface ClientForm {
   microsoftTenant: string;
 }
 
+/** SETUP-10: where the one-time setup steps live (README "Setup", PRD §10). */
+export const SETUP_DOC = "README.md";
+export const SETUP_DETAIL_DOC = "docs/m0-runbook.md";
+export const SETUP_STEP = { google: 1, microsoft: 2 } as const;
+/** The PRD §10 caveat, shown next to the Google fields. */
+export const GOOGLE_TESTING_CAVEAT =
+  "Workspace: set the audience to Internal. A personal Gmail (External) app left in Testing mode has its sign-in expire after 7 days.";
+
 export const emptyForm: ClientForm = {
   googleClientId: "",
   googleClientSecret: "",

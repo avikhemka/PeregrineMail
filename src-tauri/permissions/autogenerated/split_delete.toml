@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-split-delete"
+description = "Enables the split_delete command without any pre-configured scope."
+commands.allow = ["split_delete"]
+
+[[permission]]
+identifier = "deny-split-delete"
+description = "Denies the split_delete command without any pre-configured scope."
+commands.deny = ["split_delete"]

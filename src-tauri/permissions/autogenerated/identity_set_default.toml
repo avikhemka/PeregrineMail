@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-identity-set-default"
+description = "Enables the identity_set_default command without any pre-configured scope."
+commands.allow = ["identity_set_default"]
+
+[[permission]]
+identifier = "deny-identity-set-default"
+description = "Denies the identity_set_default command without any pre-configured scope."
+commands.deny = ["identity_set_default"]

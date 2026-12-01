@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-split-create"
+description = "Enables the split_create command without any pre-configured scope."
+commands.allow = ["split_create"]
+
+[[permission]]
+identifier = "deny-split-create"
+description = "Denies the split_create command without any pre-configured scope."
+commands.deny = ["split_create"]

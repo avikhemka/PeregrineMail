@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-muted-list"
+description = "Enables the muted_list command without any pre-configured scope."
+commands.allow = ["muted_list"]
+
+[[permission]]
+identifier = "deny-muted-list"
+description = "Denies the muted_list command without any pre-configured scope."
+commands.deny = ["muted_list"]

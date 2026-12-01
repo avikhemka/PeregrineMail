@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-engine-wake"
+description = "Enables the engine_wake command without any pre-configured scope."
+commands.allow = ["engine_wake"]
+
+[[permission]]
+identifier = "deny-engine-wake"
+description = "Denies the engine_wake command without any pre-configured scope."
+commands.deny = ["engine_wake"]

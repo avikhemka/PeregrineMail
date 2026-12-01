@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mailboxes-list"
+description = "Enables the mailboxes_list command without any pre-configured scope."
+commands.allow = ["mailboxes_list"]
+
+[[permission]]
+identifier = "deny-mailboxes-list"
+description = "Denies the mailboxes_list command without any pre-configured scope."
+commands.deny = ["mailboxes_list"]

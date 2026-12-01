@@ -58,7 +58,13 @@ as a user in that organisation.
 1. Create a project, e.g. `peregrine-m0`.
 2. **Google Auth Platform → Branding:** set the app name and support email.
    **Audience:** User type **Internal**. Internal apps skip Google verification, including
-   for the restricted `https://mail.google.com/` scope.
+   for the restricted `https://mail.google.com/` scope, and their refresh tokens do not
+   expire weekly.
+   **Personal Gmail (no Workspace):** the user type has to be **External**. While an
+   External app's publishing status is **Testing**, Google expires its refresh tokens after
+   **seven days**, so you must sign in again every week (Settings → Accounts → Sign in
+   again), or publish the app (In production), which for `https://mail.google.com/` means
+   Google's restricted-scope verification. Add yourself under Test users while testing.
 3. **Data access** (optional for Internal apps): add `https://mail.google.com/`, `openid`,
    `email`, `profile`, `…/auth/contacts`, `…/auth/calendar`.
 4. **Clients → Create client → Application type: Desktop app.** Copy the client ID and the

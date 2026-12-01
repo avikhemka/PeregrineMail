@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-unsubscribe-one-click"
+description = "Enables the unsubscribe_one_click command without any pre-configured scope."
+commands.allow = ["unsubscribe_one_click"]
+
+[[permission]]
+identifier = "deny-unsubscribe-one-click"
+description = "Denies the unsubscribe_one_click command without any pre-configured scope."
+commands.deny = ["unsubscribe_one_click"]

@@ -1,13 +1,23 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capability for the main window",
+  "description": "Capability for the main window (SEC-7.5). App commands come only from the ui-commands set (permissions/ui.toml); of Tauri's own commands only events, title-bar dragging / double-click zoom and the dev-tools toggle are granted (no core:default); the opener may open only web and mailto links (no tel:, no reveal-in-Finder from the webview).",
   "windows": [
     "main"
   ],
   "permissions": [
-    "core:default",
-    "opener:default",
-    "core:window:allow-start-dragging"
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:webview:allow-internal-toggle-devtools",
+    "ui-commands",
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [
+        { "url": "https://*" },
+        { "url": "http://*" },
+        { "url": "mailto:*" }
+      ]
+    }
   ]
 }
