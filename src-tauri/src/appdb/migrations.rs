@@ -105,6 +105,22 @@ CREATE TABLE drafts (
     updated_at        INTEGER NOT NULL
 );
 "#,
+    // 3: AI cache (PRD §7.4; owned by src-tauri/src/ai). One row per thread, kind ("summary"),
+    // provider and model; `version_key` names the thread state it was written for.
+    r#"
+CREATE TABLE ai_cache (
+    thread_id     TEXT NOT NULL,
+    kind          TEXT NOT NULL,
+    provider      TEXT NOT NULL,
+    model         TEXT NOT NULL,
+    version_key   TEXT NOT NULL,
+    text          TEXT NOT NULL,
+    message_count INTEGER NOT NULL,
+    created_at    INTEGER NOT NULL,
+    PRIMARY KEY (thread_id, kind, provider, model)
+);
+CREATE INDEX ai_cache_created ON ai_cache(created_at);
+"#,
 ];
 
 pub(crate) fn latest() -> i64 {
@@ -150,7 +166,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             tables,
-            ["drafts", "follow_ups", "from_rules", "identities", "outbox", "settings", "snoozes", "splits", "undo_history"]
+            ["ai_cache", "drafts", "follow_ups", "from_rules", "identities", "outbox", "settings", "snoozes", "splits", "undo_history"]
         );
         let mode: String = t
             .db

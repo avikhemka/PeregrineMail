@@ -214,6 +214,7 @@ pub fn run() {
             ai::commands::ai_summarize,
             ai::commands::ai_ask,
             ai::commands::ai_cancel,
+            ai::commands::ai_cached_summary,
             reading::commands::image_allow_sender,
             reading::commands::remote_image,
             reading::commands::file_ensure,

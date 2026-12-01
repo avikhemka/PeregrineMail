@@ -1,23 +1,58 @@
 // AI-4: summary card above the thread, on ⇧S (or the palette). Streams in,
-// dismissible (Esc or ×), cached per thread for the session: invoking it again
-// shows the cached summary at once; ↻ asks again.
+// dismissible (Esc or ×). Finished summaries are kept in the app DB (PRD §7.4 AI
+// cache, per provider + model) and in memory: invoking it again — also after a
+// restart — shows the stored summary at once, as long as no message arrived since;
+// ↻ asks again.
 
 import { useEffect, useRef, useState } from "react";
-import { api, type AiPreview, type AiUsage, type ThreadDetail } from "../../lib/api";
+import { api, type AiCachedSummary, type AiPreview, type AiProvider, type AiUsage, type ThreadDetail } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
 import { displayKeys, keymap } from "../../lib/keys";
 import { describeAiError, type AiErrorView } from "./errors";
-import { accountEnabled } from "./settingsForm";
-import { aiBus, summaryCache, useAiStatus } from "./store";
+import { accountEnabled, activeProvider, providerLabel } from "./settingsForm";
+import { aiBus, summaryCache, summaryKey, useAiStatus, type CachedSummary } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard, ContextSent, IconCopy, IconQuill, IconRefresh, shortModel, usageLabel } from "./ui";
 import "./ai.css";
 
 type State =
   | { k: "hidden" }
+  /** Looking up a stored summary (local, a few ms). */
+  | { k: "checking" }
   | { k: "loading"; text: string }
   | { k: "done"; text: string; usage: AiUsage | null; model: string; messageCount: number; cached: boolean }
   | { k: "error"; err: AiErrorView };
+
+/**
+ * A stored summary for the active provider and model: the in-memory front cache first,
+ * then the app DB (which only returns one written for the thread as it is now). The
+ * in-memory entry is used only while the thread still has `messageCount` messages, so a
+ * message that arrived during the session is not summarised from memory. Local only —
+ * never sends anything. A failed lookup is "none".
+ */
+export async function findCachedSummary(
+  threadId: string,
+  provider: AiProvider,
+  model: string | null,
+  messageCount: number | null,
+  deps: { memory: Map<string, CachedSummary>; load: (threadId: string) => Promise<AiCachedSummary | null> } = { memory: summaryCache, load: api.aiCachedSummary },
+): Promise<CachedSummary | null> {
+  if (model) {
+    const k = summaryKey(provider, model, threadId);
+    const m = deps.memory.get(k);
+    if (m && (messageCount === null || m.messageCount === messageCount)) return m;
+    if (m) deps.memory.delete(k); // the thread moved on
+  }
+  try {
+    const c = await deps.load(threadId);
+    if (!c) return null;
+    const v: CachedSummary = { text: c.text, messageCount: c.messageCount, model: c.model, provider: c.provider, at: c.createdAt * 1000 };
+    deps.memory.set(summaryKey(c.provider, c.model, threadId), v);
+    return v;
+  } catch {
+    return null;
+  }
+}
 
 /** Overview sentence + "- " lines. */
 export function parseSummary(text: string): { lead: string; points: string[] } {
@@ -40,22 +75,36 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
   const [preview, setPreview] = useState<AiPreview | null>(null);
   const [copied, setCopied] = useState(false);
   const run = useRef<AiRun | null>(null);
+  const lookup = useRef(0);
   const count = detail ? detail.messages.filter((m) => !m.draft).length : 0;
+  const prov = activeProvider(status);
 
-  useEffect(() => () => run.current?.cancel(), []);
+  useEffect(
+    () => () => {
+      lookup.current++;
+      run.current?.cancel();
+    },
+    [],
+  );
 
   const request = () => {
+    lookup.current++;
     run.current?.cancel();
     setPreview(null);
     setSt({ k: "loading", text: "" });
     const messageCount = count;
+    let sent: AiPreview | null = null;
     run.current = aiBus.run(() => api.aiSummarize({ threadId }), {
-      onPreview: setPreview,
+      onPreview: (p) => {
+        sent = p;
+        setPreview(p);
+      },
       onChunk: (text) => setSt({ k: "loading", text }),
       onDone: (text, usage) => {
         run.current = null;
-        const model = status?.defaultModel ?? "";
-        summaryCache.set(threadId, { text, messageCount, model, at: Date.now() });
+        const model = sent?.model ?? status?.defaultModel ?? "";
+        const provider = sent?.provider ?? prov;
+        summaryCache.set(summaryKey(provider, model, threadId), { text, messageCount, model, provider, at: Date.now() });
         setSt({ k: "done", text, usage, model, messageCount, cached: false });
       },
       onError: (e) => {
@@ -68,10 +117,18 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
 
   const summon = () => {
     if (!usable) return false;
-    if (st.k === "loading") return true;
-    const c = summaryCache.get(threadId);
-    if (c && st.k === "hidden") setSt({ k: "done", text: c.text, usage: null, model: c.model, messageCount: c.messageCount, cached: true });
-    else request();
+    if (st.k === "loading" || st.k === "checking") return true;
+    if (st.k !== "hidden") {
+      request();
+      return true;
+    }
+    setSt({ k: "checking" });
+    const gen = ++lookup.current;
+    void findCachedSummary(threadId, prov, status?.defaultModel ?? null, count).then((c) => {
+      if (gen !== lookup.current) return; // dismissed, re-asked or unmounted meanwhile
+      if (c) setSt({ k: "done", text: c.text, usage: null, model: c.model, messageCount: c.messageCount, cached: true });
+      else request();
+    });
     return true;
   };
   useCommand("ai.summarize", summon, usable);
@@ -79,6 +136,7 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
   const dismiss = () => {
     // Esc inside the composer belongs to the composer.
     if (document.activeElement?.closest(".composer")) return false;
+    lookup.current++;
     run.current?.cancel();
     run.current = null;
     setSt({ k: "hidden" });
@@ -102,14 +160,15 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
   };
 
   return (
-    <section className={`ai-sum ai-sum--${st.k}`} aria-label="Summary" aria-busy={st.k === "loading"}>
+    <section className={`ai-sum ai-sum--${st.k === "checking" ? "loading" : st.k}`} aria-label="Summary" aria-busy={st.k === "loading" || st.k === "checking"}>
       <header className="ai-sum-head">
         <IconQuill size={14} className="ai-sum-mark" />
         <span className="ai-sum-title">Summary</span>
         <span className="ai-sum-meta">
+          {st.k === "checking" && "Looking for an earlier summary…"}
           {st.k === "loading" && (text ? "Writing…" : "Reading the conversation…")}
           {st.k === "done" && (
-            <span title={st.cached ? "Saved from earlier in this session — nothing was sent" : usageLabel(st.usage) || undefined}>
+            <span title={st.cached ? "Written earlier and kept on this Mac — nothing was sent" : usageLabel(st.usage) || undefined}>
               {st.messageCount} {st.messageCount === 1 ? "message" : "messages"}
               {st.model && ` · ${shortModel(st.model)}`}
               {st.cached && " · from earlier"}
@@ -127,8 +186,8 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
             {copied ? <span className="ai-copied">Copied</span> : <IconCopy />}
           </button>
         )}
-        {st.k !== "loading" && (
-          <button className="ai-icon" onClick={request} title="Summarise again (sends the thread to OpenRouter)" aria-label="Summarise again">
+        {st.k !== "loading" && st.k !== "checking" && (
+          <button className="ai-icon" onClick={request} title={`Summarise again (sends the thread to ${providerLabel(prov)})`} aria-label="Summarise again">
             <IconRefresh />
           </button>
         )}

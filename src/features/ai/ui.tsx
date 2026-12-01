@@ -4,7 +4,18 @@
 import { useState } from "react";
 import type { AiPreview, AiUsage } from "../../lib/api";
 import type { AiErrorView } from "./errors";
-import { openAiSettings } from "./store";
+import { activeProvider, providerLabel } from "./settingsForm";
+import { openAiSettings, peekAiStatus, useAiStatus } from "./store";
+
+/** Name of the provider a request goes to: the preview's, else the active one. */
+export function sendsTo(preview: AiPreview | null | undefined): string {
+  return providerLabel(preview?.provider ?? activeProvider(peekAiStatus()));
+}
+
+/** The active provider's name, kept current (for labels like "send to …"). */
+export function useProviderLabel(): string {
+  return providerLabel(activeProvider(useAiStatus()));
+}
 
 type P = { size?: number; className?: string };
 
@@ -147,10 +158,10 @@ export function ContextSent({
         className="ai-ctx-line"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        title={open ? "Hide the exact request" : "Show exactly what is sent to OpenRouter"}
+        title={open ? "Hide the exact request" : `Show exactly what is sent to ${sendsTo(preview)}`}
         tabIndex={-1}
       >
-        <span className="ai-ctx-label">{sent ? "Sent" : "Sends"} to OpenRouter</span>
+        <span className="ai-ctx-label">{sent ? "Sent" : "Sends"} to {sendsTo(preview)}</span>
         {loading && !preview ? (
           <span className="ai-ctx-part ai-ctx-part--muted">working out the context…</span>
         ) : (

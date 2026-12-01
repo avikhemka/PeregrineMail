@@ -14,7 +14,7 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
 | M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`, the binding gate, run locally); CI runs tests and reports bench numbers (report-only on shared runners). |
 | M4 Workflow | Done | Split inbox, snooze, follow-up, send later, undo send, late-send hold, menu-bar helper, Dock badge. |
-| M5 AI | Done (untested with a real key) | OpenRouter key in Keychain, model picker, ⌘J draft/edit, ⇧S summary, ⇧A ask your inbox (AI-7), context preview. |
+| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J draft/edit, ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7), context preview. |
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |
 
 Also built (P1): remote-image load once / always for sender, attachments with
@@ -43,7 +43,8 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
    changed, so after the `e735c44` bump it replaces the older `beea1db` build in `build/engine`.
    Paste the client ids in onboarding and sign in to both mailboxes. (Or run the M0
    command-line exit test first: `docs/m0-runbook.md`.)
-4. Optional: add an OpenRouter key in Settings → AI.
+4. Optional: in Settings → AI pick OpenRouter or the Claude API and add that provider’s key
+   (a Claude API key, `sk-ant-…`, is checked with Anthropic when you save it).
 5. Server search (SRC-4) needs **no extra scopes**: it runs inside the engine over IMAP with the
    scopes above (Google `https://mail.google.com/`, Microsoft `IMAP.AccessAsUser.All`). It needs
    an engine built with patch 0007 (`scripts/build-engine.sh`) to find mail a first sync has not
@@ -68,6 +69,27 @@ idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
 - AI-7 ask your inbox (⇧A) is built and tested against a fake OpenRouter and the small
   fixture DB; not yet tried with a real key or model. Retrieval is keyword-based (no LLM
   query rewrite), so questions phrased without words that appear in the mail find little.
+- Claude API provider (owner request, 2 Dec 2026): built over plain HTTP (no Rust SDK) and
+  tested only against a local fake
+  Anthropic server (streaming, refusal, fallback block, mid-stream error, 401/403/404/413/
+  429/529/5xx, model-list pagination, key check, no sampling params). Not yet tried with a
+  real key. Limits: the request shape is pinned to API version `2026-10-21` and the
+  `server-side-fallback-2026-07-01` beta; prices in the model picker come from a built-in list
+  (new models show "—"); usage shows tokens but no cost; a 429 shows the `retry-after` wait
+  but does not retry by itself; a reply cut off at `max_tokens` is shown as it is, without a
+  warning; older Claude models from the live list are sent without `output_config.effort` only
+  when the list marks effort unsupported, and are otherwise untested; prompt caching only marks the AI-6 voice-sample system prompt
+  and only pays off when that prefix reaches the model's minimum cacheable length.
+  **Owner to do:** the CLAUDE.md rules still say "Nothing leaves the machine except provider
+  mail traffic and user-triggered OpenRouter requests" (and "OpenRouter client" under Core);
+  they should name both AI providers. Not changed by the agent: CLAUDE.md edits are yours to
+  make. Suggested wording: "…except provider mail traffic and user-triggered requests to the
+  chosen AI provider (OpenRouter or the Claude API)." The Tauri CSP needs no change (AI
+  requests go from Rust; `connect-src` stays `'self' ipc: http://ipc.localhost`).
+- AI cache (PRD §7.4) holds finished thread summaries only (per provider + model, invalidated
+  by a new message, pruned after 90 days / 5,000 rows). Draft, edit and ask results are not
+  cached, by design. The AI-6 voice-sample toggle is still per-browser `localStorage`, not a
+  setting.
 - Server search (SRC-4) is built (engine `search-remote` + patch 0007, docs/m1-design.md "Server
   search") but untested against real Gmail X-GM-RAW / Exchange IMAP SEARCH; M365 can't search
   non-ASCII text or `has:attachment` on the server.

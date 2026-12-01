@@ -8,6 +8,7 @@
 
 #![allow(dead_code)] // wired into commands/scheduler by later milestones
 
+mod ai_cache;
 mod drafts;
 mod followups;
 mod identities;
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
+pub use ai_cache::AiCacheEntry;
 #[allow(unused_imports)]
 pub use drafts::DraftRow;
 #[allow(unused_imports)]

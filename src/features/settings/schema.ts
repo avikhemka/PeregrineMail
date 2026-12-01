@@ -26,7 +26,9 @@ export interface SettingsValues {
   "appearance.theme": Theme;
   "app.launchAtLogin": boolean;
   "keys.bindings": Record<string, string[]>;
+  "ai.provider": "openrouter" | "anthropic";
   "ai.defaultModel": string | null;
+  "ai.anthropic.defaultModel": string | null;
   "ai.accountEnabled": Record<string, boolean>;
 }
 
@@ -46,7 +48,9 @@ export const DEFAULTS: SettingsValues = {
   "appearance.theme": "system",
   "app.launchAtLogin": false,
   "keys.bindings": {},
+  "ai.provider": "openrouter",
   "ai.defaultModel": null,
+  "ai.anthropic.defaultModel": null,
   "ai.accountEnabled": {},
 };
 
@@ -121,6 +125,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "compose.defaultIdentityId":
     case "ai.defaultModel":
+    case "ai.anthropic.defaultModel":
       if (v === null || (typeof v === "string" && !v.trim())) return ok(null);
       return typeof v === "string" ? ok(v.trim()) : bad("Text or nothing.");
     case "internalDomains":
@@ -131,6 +136,8 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return list(v, (s) => (s.trim() ? s.trim() : null), "split");
     case "reading.remoteImages":
       return v === "block" || v === "allow" ? ok(v) : bad("Block or allow.");
+    case "ai.provider":
+      return v === "openrouter" || v === "anthropic" ? ok(v) : bad("OpenRouter or the Claude API (\"anthropic\").");
     case "appearance.theme":
       return v === "system" || v === "light" || v === "dark" ? ok(v) : bad("System, light or dark.");
     case "keys.bindings": {

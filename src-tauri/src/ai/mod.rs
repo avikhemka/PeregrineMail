@@ -1,15 +1,20 @@
-//! M5 AI backend (PRD §5.10 AI-1..AI-6, §7.5). See docs/m1-design.md "AI".
+//! M5 AI backend (PRD §5.10 AI-1..AI-7, §7.4 AI cache, §7.5). See docs/m1-design.md "AI".
 //!
-//! Requests go only to OpenRouter with the user's key (Keychain `openrouter:key`), and only
-//! when the user triggers an action. Every action first builds an [`AiPreview`] (the exact
-//! messages sent); the streaming commands send that same preview. Settings live in the app
-//! DB (`ai.defaultModel`, `ai.accountEnabled`, `ai.modelsCache`).
+//! Two providers behind one event stream (`provider.rs`): OpenRouter and the Claude API
+//! (owner request, 2 Dec 2026). Requests go only to the active provider, with the user's own
+//! key for it (Keychain `openrouter:key` / `anthropic:key`), and only when the user triggers
+//! an action. Every action first builds an [`AiPreview`] (the exact messages sent); the
+//! streaming commands send that same preview. Settings live in the app DB (`ai.provider`,
+//! `ai.defaultModel`, `ai.anthropic.defaultModel`, `ai.accountEnabled`, the model caches);
+//! finished summaries in the `ai_cache` table.
 
+pub mod anthropic;
 pub mod ask;
 pub mod client;
 pub mod commands;
 pub mod context;
 pub mod prompts;
+pub mod provider;
 pub mod sse;
 #[cfg(test)]
 mod tests;
@@ -21,17 +26,16 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use crate::appdb::AppDb;
+use crate::appdb::{AiCacheEntry, AppDb};
 use crate::types::{
-    AiAskArgs, AiChunkEvent, AiDoneEvent, AiErrorEvent, AiModel, AiPreview, AiRequest, AiSettingsInput,
-    AiSource, AiStatus, CmdError, CmdResult, ThreadDetail,
+    AiAskArgs, AiCachedSummary, AiChunkEvent, AiDoneEvent, AiErrorEvent, AiKeySaved, AiModel, AiPreview,
+    AiProviderStatus, AiRequest, AiSettingsInput, AiSource, AiStatus, CmdError, CmdResult, ThreadDetail,
 };
 use client::{ApiKey, ChatRequest};
+use provider::{Effort, Provider};
 
-pub const KEYCHAIN_KEY: &str = "openrouter:key";
-const S_DEFAULT_MODEL: &str = "ai.defaultModel";
+const S_PROVIDER: &str = "ai.provider";
 const S_ACCOUNT_ENABLED: &str = "ai.accountEnabled";
-const S_MODELS_CACHE: &str = "ai.modelsCache";
 const MODELS_TTL_SECS: i64 = 86_400;
 /// Context length assumed when the model is not in the cached list.
 const DEFAULT_CONTEXT: usize = 16_384;
@@ -41,6 +45,8 @@ const VOICE_SAMPLES: usize = 4;
 const VOICE_SAMPLE_CHARS: usize = 700;
 /// Reply budget for an answer from the inbox (AI-7).
 const ASK_MAX_TOKENS: u32 = 800;
+/// `ai_cache.kind` of a thread summary.
+pub const CACHE_SUMMARY: &str = "summary";
 
 pub const EV_CHUNK: &str = "ai:chunk";
 pub const EV_DONE: &str = "ai:done";
@@ -48,24 +54,24 @@ pub const EV_ERROR: &str = "ai:error";
 
 // ------------------------------------------------------------------ seams
 
-/// Where the key is stored. Real: Keychain. Tests: memory.
+/// Where each provider's key is stored. Real: Keychain (one item per provider). Tests: memory.
 pub trait KeyStore: Send + Sync {
-    fn get(&self) -> anyhow::Result<Option<String>>;
-    fn set(&self, key: &str) -> anyhow::Result<()>;
-    fn delete(&self) -> anyhow::Result<()>;
+    fn get(&self, p: Provider) -> anyhow::Result<Option<String>>;
+    fn set(&self, p: Provider, key: &str) -> anyhow::Result<()>;
+    fn delete(&self, p: Provider) -> anyhow::Result<()>;
 }
 
 pub struct KeychainStore;
 
 impl KeyStore for KeychainStore {
-    fn get(&self) -> anyhow::Result<Option<String>> {
-        crate::keychain::get(KEYCHAIN_KEY)
+    fn get(&self, p: Provider) -> anyhow::Result<Option<String>> {
+        crate::keychain::get(p.keychain_item())
     }
-    fn set(&self, key: &str) -> anyhow::Result<()> {
-        crate::keychain::set(KEYCHAIN_KEY, key)
+    fn set(&self, p: Provider, key: &str) -> anyhow::Result<()> {
+        crate::keychain::set(p.keychain_item(), key)
     }
-    fn delete(&self) -> anyhow::Result<()> {
-        crate::keychain::delete(KEYCHAIN_KEY)
+    fn delete(&self, p: Provider) -> anyhow::Result<()> {
+        crate::keychain::delete(p.keychain_item())
     }
 }
 
@@ -148,44 +154,76 @@ struct ModelsCache {
 /// Managed as `Arc<AiService>` (`app.manage(ai::AiService::new_default(appdb))`).
 pub struct AiService {
     http: reqwest::Client,
-    base_url: String,
+    openrouter_base: String,
+    anthropic_base: String,
     appdb_path: PathBuf,
     appdb: Mutex<Option<Arc<AppDb>>>,
     keys: Box<dyn KeyStore>,
-    /// Cached key lookup (`None` = not read yet).
-    key_cache: Mutex<Option<Option<ApiKey>>>,
+    /// Cached key lookups per provider (absent = not read yet).
+    key_cache: Mutex<HashMap<Provider, Option<ApiKey>>>,
     inflight: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
 }
 
-/// A request ready to send: the preview plus sampling parameters.
+/// Where a finished summary is cached (PRD §7.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CacheTarget {
+    pub thread_id: String,
+    pub version_key: String,
+    pub message_count: u32,
+}
+
+/// A request ready to send: the preview plus how to send it.
 #[derive(Debug, Clone)]
 pub struct Prepared {
     pub preview: AiPreview,
+    /// OpenRouter sampling temperature (never sent to the Claude API).
     pub temperature: f32,
+    /// Claude API `output_config.effort` (fixed per feature).
+    pub effort: Effort,
+    /// Mark the system prompt for prompt caching (a large stable prefix: AI-6 voice samples).
+    pub cache_system: bool,
+    /// Summaries: store the finished text in `ai_cache`.
+    pub cache: Option<CacheTarget>,
 }
 
 fn err(code: &str, msg: impl Into<String>) -> CmdError {
     CmdError::new(code, msg)
 }
 
+/// The thread state a summary describes: newest non-draft message id + message count.
+pub fn summary_version(t: &ThreadDetail) -> (String, u32) {
+    let msgs: Vec<_> = t.messages.iter().filter(|m| !m.draft).collect();
+    let newest = msgs.iter().enumerate().max_by_key(|(i, m)| (m.date, *i)).map(|(_, m)| m.id.as_str()).unwrap_or("");
+    (format!("{newest}:{}", msgs.len()), msgs.len() as u32)
+}
+
 impl AiService {
-    /// The app's service: OpenRouter, Keychain, and the app DB opened at startup.
+    /// The app's service: real endpoints, Keychain, and the app DB opened at startup.
     pub fn new_default(appdb: Arc<AppDb>) -> Arc<Self> {
         let s = Self::new(client::DEFAULT_BASE_URL, appdb.path().to_path_buf(), Box::new(KeychainStore));
         *s.appdb.lock() = Some(appdb);
         Arc::new(s)
     }
 
-    pub fn new(base_url: &str, appdb_path: PathBuf, keys: Box<dyn KeyStore>) -> Self {
+    /// `openrouter_base` for OpenRouter; the Claude API uses its default until
+    /// [`with_anthropic_base`](Self::with_anthropic_base).
+    pub fn new(openrouter_base: &str, appdb_path: PathBuf, keys: Box<dyn KeyStore>) -> Self {
         Self {
             http: client::http_client(),
-            base_url: base_url.to_string(),
+            openrouter_base: openrouter_base.to_string(),
+            anthropic_base: anthropic::DEFAULT_BASE_URL.to_string(),
             appdb_path,
             appdb: Mutex::new(None),
             keys,
-            key_cache: Mutex::new(None),
+            key_cache: Mutex::new(HashMap::new()),
             inflight: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))] // tests point it at a fake server
+    pub fn with_anthropic_base(mut self, base: &str) -> Self {
+        self.anthropic_base = base.to_string();
+        self
     }
 
     /// The app DB handed in at startup; tests (and a missing handle) open it lazily, without
@@ -210,30 +248,85 @@ impl AiService {
         self.appdb()?.setting_set(key, v).map_err(|e| err("internal", format!("settings: {e}")))
     }
 
-    // ---------------------------------------------------------------- key + settings
+    // ---------------------------------------------------------------- provider, key, settings
 
-    pub fn key(&self) -> CmdResult<Option<ApiKey>> {
+    /// The active provider (`ai.provider`; OpenRouter when unset or unknown).
+    pub fn provider(&self) -> CmdResult<Provider> {
+        Ok(self.setting::<String>(S_PROVIDER)?.and_then(|s| Provider::parse(&s)).unwrap_or_default())
+    }
+
+    pub fn key(&self, p: Provider) -> CmdResult<Option<ApiKey>> {
         let mut c = self.key_cache.lock();
-        if let Some(k) = c.as_ref() {
+        if let Some(k) = c.get(&p) {
             return Ok(k.clone());
         }
-        let k = self.keys.get().map_err(CmdError::from)?.and_then(ApiKey::new);
-        *c = Some(k.clone());
+        let k = self.keys.get(p).map_err(CmdError::from)?.and_then(ApiKey::new);
+        c.insert(p, k.clone());
         Ok(k)
     }
 
-    pub fn set_key(&self, key: Option<String>) -> CmdResult<()> {
+    /// Store (or, with `None`/blank, delete) `p`'s key without checking it.
+    pub fn set_key(&self, p: Provider, key: Option<String>) -> CmdResult<()> {
         match key.and_then(ApiKey::new) {
             Some(k) => {
-                self.keys.set(k.expose()).map_err(CmdError::from)?;
-                *self.key_cache.lock() = Some(Some(k));
+                self.keys.set(p, k.expose()).map_err(CmdError::from)?;
+                self.key_cache.lock().insert(p, Some(k));
             }
             None => {
-                self.keys.delete().map_err(CmdError::from)?;
-                *self.key_cache.lock() = Some(None);
+                self.keys.delete(p).map_err(CmdError::from)?;
+                self.key_cache.lock().insert(p, None);
             }
         }
         Ok(())
+    }
+
+    /// `ai_key_set`. OpenRouter keys are stored as given (OpenRouter judges them on first use).
+    /// A Claude API key must look like `sk-ant-…` and is checked with `GET /v1/models`: a
+    /// rejected key (401/403) is not saved; when the check can't run (offline, 429, 5xx) the
+    /// key is saved and `verified` is false. A successful check also fills the model cache.
+    pub async fn key_set(&self, p: Provider, key: Option<String>) -> CmdResult<AiKeySaved> {
+        let Some(k) = key.and_then(ApiKey::new) else {
+            self.set_key(p, None)?;
+            return Ok(AiKeySaved { verified: false, message: None });
+        };
+        match p {
+            Provider::Openrouter => {
+                self.set_key(p, Some(k.expose().to_string()))?;
+                Ok(AiKeySaved { verified: false, message: None })
+            }
+            Provider::Anthropic => {
+                if !anthropic::key_shape_ok(k.expose()) {
+                    return Err(err(
+                        "invalid-key",
+                        "That doesn’t look like a Claude API key. Keys start with “sk-ant-”; copy the whole key from the Claude Console.",
+                    ));
+                }
+                match anthropic::fetch_models(&self.http, &self.anthropic_base, &k).await {
+                    Ok(models) => {
+                        self.set_key(p, Some(k.expose().to_string()))?;
+                        if !models.is_empty() {
+                            let now = crate::appdb::now_unix();
+                            self.set_setting(p.s_models_cache(), &ModelsCache { fetched_at: now, models })?;
+                        }
+                        Ok(AiKeySaved { verified: true, message: None })
+                    }
+                    Err(e) if e.code == "invalid-key" || e.code == "forbidden" => Err(err(&e.code, e.message)),
+                    Err(e) => {
+                        self.set_key(p, Some(k.expose().to_string()))?;
+                        Ok(AiKeySaved { verified: false, message: Some(e.message) })
+                    }
+                }
+            }
+        }
+    }
+
+    /// `p`'s default model: the chosen one, else the provider's built-in default.
+    pub fn default_model(&self, p: Provider) -> CmdResult<Option<String>> {
+        Ok(self
+            .setting::<String>(p.s_default_model())?
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| p.fallback_model().map(String::from)))
     }
 
     fn account_flags(&self) -> CmdResult<BTreeMap<String, bool>> {
@@ -247,9 +340,18 @@ impl AiService {
 
     pub fn status(&self, mail: &dyn MailSource) -> CmdResult<AiStatus> {
         let flags = self.account_flags()?;
+        let active = self.provider()?;
+        let mut providers = BTreeMap::new();
+        for p in Provider::ALL {
+            providers.insert(
+                p.id().to_string(),
+                AiProviderStatus { configured: self.key(p)?.is_some(), default_model: self.default_model(p)? },
+            );
+        }
+        let cur = providers[active.id()].clone();
         Ok(AiStatus {
-            configured: self.key()?.is_some(),
-            default_model: self.setting::<String>(S_DEFAULT_MODEL)?.filter(|s| !s.is_empty()),
+            configured: cur.configured,
+            default_model: cur.default_model,
             per_account_enabled: mail
                 .account_ids()
                 .into_iter()
@@ -258,16 +360,25 @@ impl AiService {
                     (id, on)
                 })
                 .collect(),
+            provider: active,
+            providers,
         })
     }
 
     pub fn settings_set(&self, input: AiSettingsInput) -> CmdResult<()> {
+        if let Some(p) = input.provider {
+            self.set_setting(S_PROVIDER, p.id())?;
+        }
         if let Some(m) = input.default_model {
+            let p = match input.model_provider {
+                Some(p) => p,
+                None => self.provider()?,
+            };
             let m = m.trim().to_string();
             if m.is_empty() {
-                self.appdb()?.setting_delete(S_DEFAULT_MODEL).map_err(|e| err("internal", e.to_string()))?;
+                self.appdb()?.setting_delete(p.s_default_model()).map_err(|e| err("internal", e.to_string()))?;
             } else {
-                self.set_setting(S_DEFAULT_MODEL, &m)?;
+                self.set_setting(p.s_default_model(), &m)?;
             }
         }
         if let Some(changes) = input.account_enabled {
@@ -278,37 +389,60 @@ impl AiService {
         Ok(())
     }
 
-    fn cached_models(&self) -> Option<ModelsCache> {
-        self.setting::<ModelsCache>(S_MODELS_CACHE).ok().flatten()
+    fn cached_models(&self, p: Provider) -> Option<ModelsCache> {
+        self.setting::<ModelsCache>(p.s_models_cache()).ok().flatten()
     }
 
-    /// Model list, cached for a day in the app DB. On a failed refresh a stale list is returned.
-    pub async fn models(&self, refresh: bool) -> CmdResult<Vec<AiModel>> {
+    /// `p`'s model list (default: the active provider), cached for a day in the app DB. On a
+    /// failed refresh a stale list is returned; the Claude API falls back to the built-in list
+    /// of current models (also before a key is saved).
+    pub async fn models(&self, p: Option<Provider>, refresh: bool) -> CmdResult<Vec<AiModel>> {
+        let p = match p {
+            Some(p) => p,
+            None => self.provider()?,
+        };
         let now = crate::appdb::now_unix();
-        let cached = self.cached_models();
+        let cached = self.cached_models(p);
         if let Some(c) = &cached {
             if !refresh && now - c.fetched_at < MODELS_TTL_SECS && !c.models.is_empty() {
                 return Ok(c.models.clone());
             }
         }
-        match client::fetch_models(&self.http, &self.base_url).await {
-            Ok(models) => {
-                self.set_setting(S_MODELS_CACHE, &ModelsCache { fetched_at: now, models: models.clone() })?;
+        let fetched = match p {
+            Provider::Openrouter => client::fetch_models(&self.http, &self.openrouter_base).await,
+            Provider::Anthropic => match self.key(p)? {
+                Some(k) => anthropic::fetch_models(&self.http, &self.anthropic_base, &k).await,
+                None => return Ok(cached.map(|c| c.models).filter(|m| !m.is_empty()).unwrap_or_else(anthropic::default_models)),
+            },
+        };
+        match fetched {
+            Ok(models) if !models.is_empty() => {
+                self.set_setting(p.s_models_cache(), &ModelsCache { fetched_at: now, models: models.clone() })?;
                 Ok(models)
             }
-            Err(e) => match cached {
+            other => match cached {
                 Some(c) if !c.models.is_empty() => Ok(c.models),
-                _ => {
-                    let (c, m) = e.parts();
-                    Err(err(c, m))
-                }
+                _ if p == Provider::Anthropic => Ok(anthropic::default_models()),
+                _ => match other {
+                    Err(e) => Err(err(&e.code, e.message)),
+                    Ok(m) => Ok(m),
+                },
             },
         }
     }
 
-    fn context_length(&self, model: &str) -> usize {
-        self.cached_models()
+    fn model_info(&self, p: Provider, model: &str) -> Option<AiModel> {
+        self.cached_models(p)
             .and_then(|c| c.models.into_iter().find(|m| m.id == model))
+            .or_else(|| match p {
+                Provider::Anthropic => anthropic::default_models().into_iter().find(|m| m.id == model),
+                Provider::Openrouter => None,
+            })
+    }
+
+    /// The model's input context (OpenRouter `context_length`, Claude API `max_input_tokens`).
+    fn context_length(&self, p: Provider, model: &str) -> usize {
+        self.model_info(p, model)
             .map(|m| m.context_length as usize)
             .filter(|&n| n > 0)
             .unwrap_or(DEFAULT_CONTEXT)
@@ -316,13 +450,11 @@ impl AiService {
 
     // ---------------------------------------------------------------- prepare
 
-    fn model_for(&self, explicit: Option<&String>) -> CmdResult<String> {
+    fn model_for(&self, p: Provider, explicit: Option<&String>) -> CmdResult<String> {
         if let Some(m) = explicit.map(|s| s.trim()).filter(|s| !s.is_empty()) {
             return Ok(m.to_string());
         }
-        self.setting::<String>(S_DEFAULT_MODEL)?
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| err("no-model", "Pick a default AI model in Settings first."))
+        self.default_model(p)?.ok_or_else(|| err("no-model", "Pick a default AI model in Settings first."))
     }
 
     fn require_enabled(&self, account_id: &str) -> CmdResult<()> {
@@ -339,19 +471,29 @@ impl AiService {
             .min(MAX_THREAD_TOKENS)
     }
 
+    /// `max_tokens` actually sent: the feature's reply budget for OpenRouter; for the Claude
+    /// API a fixed 64k (thinking shares it), capped by the model's own output limit.
+    fn sent_max_tokens(&self, p: Provider, model: &str, feature: u32) -> u32 {
+        match p {
+            Provider::Openrouter => feature,
+            Provider::Anthropic => anthropic::max_tokens_for(self.model_info(p, model).and_then(|m| m.max_output_tokens)),
+        }
+    }
+
     /// Build the exact request for an action. Refuses (`ai-disabled`) when the account has
     /// AI off, `not-found` for a missing thread, `no-model`, `empty`, `too-long`.
     pub fn prepare(&self, req: &AiRequest, mail: &dyn MailSource) -> CmdResult<Prepared> {
+        let p = self.provider()?;
         if let AiRequest::Ask(a) = req {
-            return self.prepare_ask(a, mail);
+            return self.prepare_ask(p, a, mail);
         }
-        let (model, messages, max_tokens, temperature, fit, voice) = match req {
+        let (model, messages, max_tokens, temperature, effort, fit, voice, cache) = match req {
             AiRequest::Draft(a) => {
                 if a.instruction.trim().is_empty() {
                     return Err(err("empty", "Write a short instruction first."));
                 }
                 self.require_enabled(&a.account_id)?;
-                let model = self.model_for(a.model.as_ref())?;
+                let model = self.model_for(p, a.model.as_ref())?;
                 let (email, display) = mail
                     .account(&a.account_id)
                     .ok_or_else(|| err("not-found", format!("account {}", a.account_id)))?;
@@ -380,7 +522,7 @@ impl AiService {
                             self.require_enabled(&t.account_id)?;
                         }
                         let fixed = format!("{system}{}", a.instruction);
-                        let f = context::fit_thread(&t, Self::thread_budget(self.context_length(&model), max_tokens, &fixed));
+                        let f = context::fit_thread(&t, Self::thread_budget(self.context_length(p, &model), max_tokens, &fixed));
                         let text = f.text.clone();
                         fit = Some(f);
                         Some(text)
@@ -388,7 +530,7 @@ impl AiService {
                     None => None,
                 };
                 let user = prompts::draft_user(&a.instruction, thread_text.as_deref());
-                (model, prompts::messages(system, user), max_tokens, 0.7, fit, samples.len())
+                (model, prompts::messages(system, user), max_tokens, 0.7, provider::EFFORT_DRAFT, fit, samples.len(), None)
             }
             AiRequest::Edit(a) => {
                 if a.text.trim().is_empty() {
@@ -397,17 +539,17 @@ impl AiService {
                 if let Some(acct) = &a.account_id {
                     self.require_enabled(acct)?;
                 }
-                let model = self.model_for(a.model.as_ref())?;
+                let model = self.model_for(p, a.model.as_ref())?;
                 let system = prompts::edit_system(a.op, a.tone.as_deref());
                 let est = context::estimate_tokens(&a.text);
                 let max_tokens = (est * 2 + 200).clamp(256, 4000) as u32;
-                if est + context::estimate_tokens(&system) + max_tokens as usize + 256 > self.context_length(&model) {
+                if est + context::estimate_tokens(&system) + max_tokens as usize + 256 > self.context_length(p, &model) {
                     return Err(err("too-long", "The selected text is too long for this model."));
                 }
-                (model, prompts::messages(system, a.text.clone()), max_tokens, 0.3, None, 0)
+                (model, prompts::messages(system, a.text.clone()), max_tokens, 0.3, provider::EFFORT_EDIT, None, 0, None)
             }
             AiRequest::Summarize(a) => {
-                let model = self.model_for(a.model.as_ref())?;
+                let model = self.model_for(p, a.model.as_ref())?;
                 let t = mail
                     .thread(&a.thread_id)
                     .map_err(CmdError::from)?
@@ -415,18 +557,21 @@ impl AiService {
                 self.require_enabled(&t.account_id)?;
                 let system = prompts::summarize_system();
                 let max_tokens = 500;
-                let f = context::fit_thread(&t, Self::thread_budget(self.context_length(&model), max_tokens, &system));
+                let f = context::fit_thread(&t, Self::thread_budget(self.context_length(p, &model), max_tokens, &system));
                 let user = prompts::summarize_user(&f.text);
-                (model, prompts::messages(system, user), max_tokens, 0.2, Some(f), 0)
+                let (version_key, message_count) = summary_version(&t);
+                let cache = CacheTarget { thread_id: a.thread_id.clone(), version_key, message_count };
+                (model, prompts::messages(system, user), max_tokens, 0.2, provider::EFFORT_SUMMARY, Some(f), 0, Some(cache))
             }
             AiRequest::Ask(_) => unreachable!("handled above"),
         };
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
         Ok(Prepared {
             preview: AiPreview {
+                provider: p,
+                max_tokens: self.sent_max_tokens(p, &model, max_tokens),
                 model,
                 messages,
-                max_tokens,
                 estimated_prompt_tokens: est as u32,
                 truncated: fit.as_ref().is_some_and(|f| f.truncated),
                 omitted_messages: fit.as_ref().map(|f| f.omitted as u32).unwrap_or(0),
@@ -437,6 +582,9 @@ impl AiService {
                 sources_left_out: 0,
             },
             temperature,
+            effort,
+            cache_system: voice > 0,
+            cache,
         })
     }
 
@@ -444,12 +592,12 @@ impl AiService {
     /// them into the budget as numbered sources, and build the request. Errors: `empty`,
     /// `no-model`, `no-results` (nothing matched, or nothing left to search for), `ai-disabled`
     /// (every match is on an account with AI off).
-    pub fn prepare_ask(&self, a: &AiAskArgs, mail: &dyn MailSource) -> CmdResult<Prepared> {
+    pub fn prepare_ask(&self, p: Provider, a: &AiAskArgs, mail: &dyn MailSource) -> CmdResult<Prepared> {
         let question = a.question.trim();
         if question.is_empty() {
             return Err(err("empty", "Type a question first."));
         }
-        let model = self.model_for(a.model.as_ref())?;
+        let model = self.model_for(p, a.model.as_ref())?;
         let (candidates, queries): (Vec<String>, Vec<String>) = match &a.thread_ids {
             Some(ids) => (ids.iter().take(ask::MAX_SOURCES).cloned().collect(), Vec::new()),
             None => {
@@ -494,7 +642,7 @@ impl AiService {
         }
         let today = context::fmt_date(crate::appdb::now_unix());
         let system = prompts::ask_system(&today[..10]);
-        let budget = Self::thread_budget(self.context_length(&model), ASK_MAX_TOKENS, &format!("{system}{question}"));
+        let budget = Self::thread_budget(self.context_length(p, &model), ASK_MAX_TOKENS, &format!("{system}{question}"));
         let (sources_text, sources, _) = ask::fit_sources(&threads, budget);
         if sources.is_empty() {
             // No room for even one source (a very long question, or a tiny context): never
@@ -508,9 +656,10 @@ impl AiService {
         let left_out = matched.saturating_sub(sources.len()) as u32;
         Ok(Prepared {
             preview: AiPreview {
+                provider: p,
+                max_tokens: self.sent_max_tokens(p, &model, ASK_MAX_TOKENS),
                 model,
                 messages,
-                max_tokens: ASK_MAX_TOKENS,
                 estimated_prompt_tokens: est as u32,
                 truncated: sources.iter().any(|s: &AiSource| s.truncated),
                 omitted_messages: 0,
@@ -521,22 +670,94 @@ impl AiService {
                 sources_left_out: left_out,
             },
             temperature: 0.2,
+            effort: provider::EFFORT_ASK,
+            cache_system: false,
+            cache: None,
         })
+    }
+
+    // ---------------------------------------------------------------- AI cache (§7.4)
+
+    /// The stored summary of `thread_id` for the active provider and its default model, only
+    /// when it was written for the thread as it is now (newest message and count). Local only.
+    pub fn cached_summary(&self, thread_id: &str, mail: &dyn MailSource) -> CmdResult<Option<AiCachedSummary>> {
+        let p = self.provider()?;
+        if self.key(p)?.is_none() {
+            return Ok(None);
+        }
+        let Some(model) = self.default_model(p)? else { return Ok(None) };
+        let Some(t) = mail.thread(thread_id).map_err(CmdError::from)? else { return Ok(None) };
+        if !self.account_enabled(&t.account_id)? {
+            return Ok(None);
+        }
+        let (version_key, _) = summary_version(&t);
+        let e = self
+            .appdb()?
+            .ai_cache_get(thread_id, CACHE_SUMMARY, p.id(), &model)
+            .map_err(|e| err("internal", format!("ai cache: {e}")))?;
+        Ok(e.filter(|e| e.version_key == version_key).map(|e| AiCachedSummary {
+            text: e.text,
+            provider: p,
+            model: e.model,
+            message_count: e.message_count,
+            created_at: e.created_at,
+        }))
     }
 
     // ---------------------------------------------------------------- streaming
 
-    /// Start streaming `p`. Returns the request id at once; events follow on `sink`.
+    fn build(&self, p: &Prepared, key: &ApiKey) -> ChatRequest {
+        let pv = &p.preview;
+        match pv.provider {
+            Provider::Openrouter => {
+                client::build_chat_request(&self.openrouter_base, key, &pv.model, &pv.messages, pv.max_tokens, p.temperature)
+            }
+            Provider::Anthropic => {
+                // Effort is always set, except for a model the list says has no effort control.
+                let no_effort = self.model_info(Provider::Anthropic, &pv.model).and_then(|m| m.supports_effort) == Some(false);
+                anthropic::build_request(
+                    &self.anthropic_base,
+                    key,
+                    &pv.model,
+                    &pv.messages,
+                    pv.max_tokens,
+                    (!no_effort).then_some(p.effort),
+                    p.cache_system,
+                )
+            }
+        }
+    }
+
+    /// Start streaming `p` to the provider it was prepared for. Returns the request id at
+    /// once; events follow on `sink`.
     pub fn start(&self, p: &Prepared, sink: Arc<dyn AiSink>) -> CmdResult<String> {
-        let key = self.key()?.ok_or_else(|| err("no-key", "Add an OpenRouter API key in Settings first."))?;
-        let req: ChatRequest = client::build_chat_request(
-            &self.base_url,
-            &key,
-            &p.preview.model,
-            &p.preview.messages,
-            p.preview.max_tokens,
-            p.temperature,
-        );
+        let prov = p.preview.provider;
+        let key = self.key(prov)?.ok_or_else(|| {
+            err(
+                "no-key",
+                match prov {
+                    Provider::Openrouter => "Add an OpenRouter API key in Settings first.",
+                    Provider::Anthropic => "Add a Claude API key in Settings first.",
+                },
+            )
+        })?;
+        let req = self.build(p, &key);
+        // Summaries are kept in the AI cache once finished (§7.4).
+        let cache = match &p.cache {
+            Some(c) => self.appdb().ok().map(|db| {
+                (db, AiCacheEntry {
+                    thread_id: c.thread_id.clone(),
+                    kind: CACHE_SUMMARY.into(),
+                    provider: prov.id().into(),
+                    model: p.preview.model.clone(),
+                    version_key: c.version_key.clone(),
+                    text: String::new(),
+                    message_count: c.message_count,
+                    created_at: 0,
+                })
+            }),
+            None => None,
+        };
         let id = uuid::Uuid::new_v4().to_string();
         let http = self.http.clone();
         let inflight = self.inflight.clone();
@@ -554,11 +775,21 @@ impl AiService {
                 return;
             }
             match result {
-                Ok((text, usage)) => sink.done(AiDoneEvent { request_id: rid, text, usage }),
+                Ok((text, usage)) => {
+                    if let Some((db, mut e)) = cache {
+                        if !text.trim().is_empty() {
+                            e.text = text.clone();
+                            e.created_at = crate::appdb::now_unix();
+                            if let Err(er) = db.ai_cache_put(&e) {
+                                log::warn!("ai: summary not cached: {er}");
+                            }
+                        }
+                    }
+                    sink.done(AiDoneEvent { request_id: rid, text, usage })
+                }
                 Err(e) => {
-                    let (code, message) = e.parts();
-                    log::info!("ai: request failed: {code}");
-                    sink.error(AiErrorEvent { request_id: rid, code: code.into(), message: message.into() });
+                    log::info!("ai: request failed: {}", e.code);
+                    sink.error(AiErrorEvent { request_id: rid, code: e.code, message: e.message, retry_after: e.retry_after });
                 }
             }
         });
@@ -575,6 +806,7 @@ impl AiService {
             request_id: request_id.into(),
             code: "cancelled".into(),
             message: "Cancelled.".into(),
+            retry_after: None,
         });
         true
     }

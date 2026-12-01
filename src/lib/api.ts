@@ -257,17 +257,31 @@ export interface CmdError {
   message: string;
 }
 
-// ---- AI (M5; src-tauri/src/ai). Error codes: no-key, no-model, ai-disabled, not-found,
-// empty, too-long, no-results (ask: nothing matched) (commands); invalid-key, insufficient-credits, rate-limited, provider-error,
-// model-unavailable, bad-request, forbidden, timeout, network, bad-response, cancelled (ai:error).
+// ---- AI (M5; src-tauri/src/ai). Two providers, one event stream: OpenRouter and the Claude
+// API. Error codes: no-key, no-model, ai-disabled, not-found, empty, too-long, no-results (ask:
+// nothing matched) (commands); invalid-key, insufficient-credits, rate-limited, provider-error,
+// model-unavailable, bad-request, forbidden, timeout, network, bad-response, refused (Claude
+// API declined), cancelled (ai:error).
 
-export interface AiStatus {
+export type AiProvider = "openrouter" | "anthropic";
+
+export interface AiProviderStatus {
   configured: boolean;
   defaultModel: string | null;
-  perAccountEnabled: Record<string, boolean>;
 }
 
-/** USD per token, decimal strings as OpenRouter reports them. */
+export interface AiStatus {
+  /** The active provider has a key (AI-1: everything AI is hidden when false). */
+  configured: boolean;
+  /** The active provider's default model. */
+  defaultModel: string | null;
+  perAccountEnabled: Record<string, boolean>;
+  /** Absent from an older backend = OpenRouter. */
+  provider?: AiProvider;
+  providers?: Partial<Record<AiProvider, AiProviderStatus>>;
+}
+
+/** USD per token, decimal strings. "" = unknown (Claude API models outside the built-in list). */
 export interface AiPricing {
   prompt: string;
   completion: string;
@@ -276,15 +290,40 @@ export interface AiPricing {
 export interface AiModel {
   id: string;
   name: string;
+  /** Input context (Claude API: max_input_tokens). */
   contextLength: number;
   pricing: AiPricing;
+  /** Output cap (Claude API: max_tokens). */
+  maxOutputTokens?: number;
+  /** Claude API capabilities.effort.supported, when the list says (false: effort is not sent). */
+  supportsEffort?: boolean;
 }
 
 export interface AiSettingsInput {
-  /** "" clears it. */
+  /** "" clears it. For `modelProvider`, else the active provider. */
   defaultModel?: string | null;
   /** Merged into the stored flags. */
   accountEnabled?: Record<string, boolean> | null;
+  /** Switch the active provider. */
+  provider?: AiProvider | null;
+  modelProvider?: AiProvider | null;
+}
+
+/** ai_key_set result. A rejected Claude API key fails the command (invalid-key) instead. */
+export interface AiKeySaved {
+  /** The provider accepted the key (Claude API: GET /v1/models). */
+  verified: boolean;
+  /** Why it couldn't be checked (offline, …); the key is saved anyway. */
+  message: string | null;
+}
+
+/** PRD §7.4: a summary kept in the app DB, valid for the thread as it is now. */
+export interface AiCachedSummary {
+  text: string;
+  provider: AiProvider;
+  model: string;
+  messageCount: number;
+  createdAt: number;
 }
 
 export type AiEditOp = "shorten" | "lengthen" | "fix-grammar" | "tone";
@@ -350,8 +389,10 @@ export interface AiMessage {
   content: string;
 }
 
-/** Exactly what is sent to OpenRouter (PRD §7.5). */
+/** Exactly what is sent (PRD §7.5). Claude API: system messages go in `system`. */
 export interface AiPreview {
+  /** Where it goes (absent from an older backend = OpenRouter). */
+  provider?: AiProvider;
   model: string;
   messages: AiMessage[];
   maxTokens: number;
@@ -396,6 +437,8 @@ export interface AiErrorEvent {
   requestId: string;
   code: string;
   message: string;
+  /** rate-limited: seconds the provider asked us to wait. */
+  retryAfter?: number;
 }
 
 // ---- Compose / send (M2; src-tauri/src/compose; docs/m1-design.md "Compose"). Error codes:
@@ -587,12 +630,16 @@ export const api = {
   // engine; invalid tasks are rejected, never written.
   tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),
 
-  // AI (M5). Nothing is sent to OpenRouter except by aiDraft/aiEdit/aiSummarize/aiAsk/aiModels.
-  aiKeySet: (key: string | null) => call<void>("ai_key_set", { key }),
+  // AI (M5). Nothing is sent to the AI provider except by aiDraft/aiEdit/aiSummarize/aiAsk,
+  // aiModels and (Claude API key check) aiKeySet.
+  /** `provider` defaults to the active one; null/"" deletes. A Claude API key is checked first. */
+  aiKeySet: (key: string | null, provider?: AiProvider) => call<AiKeySaved>("ai_key_set", { key, provider: provider ?? null }),
   aiStatus: () => call<AiStatus>("ai_status"),
   aiSettingsSet: (settings: AiSettingsInput) => call<void>("ai_settings_set", { settings }),
-  /** Cached for a day; `refresh` refetches. */
-  aiModels: (refresh = false) => call<AiModel[]>("ai_models", { refresh }),
+  /** Cached for a day; `refresh` refetches. `provider` defaults to the active one. */
+  aiModels: (refresh = false, provider?: AiProvider) => call<AiModel[]>("ai_models", { refresh, provider: provider ?? null }),
+  /** PRD §7.4: the stored summary for the active provider and model, if still current. Local. */
+  aiCachedSummary: (threadId: string) => call<AiCachedSummary | null>("ai_cached_summary", { threadId }),
   /** Builds the exact request an action would send; sends nothing. */
   aiPreview: (request: AiRequest) => call<AiPreview>("ai_preview", { request }),
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),

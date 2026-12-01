@@ -297,7 +297,7 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
 ];
 
-/** M5: AI (AI-1..4, AI-7). ai.compose, ai.summarize and ai.ask only list once an OpenRouter key is set. */
+/** M5: AI (AI-1..4, AI-7). ai.compose, ai.summarize and ai.ask only list once the active AI provider (OpenRouter or the Claude API) has a key. */
 export const M5_COMMANDS: CommandDef[] = [
   { id: "ai.settings", title: "AI settings", group: "AI" },
   { id: "ai.compose", title: "Draft or edit with AI (in the composer)", keys: ["mod+j"], group: "AI" },

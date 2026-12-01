@@ -525,18 +525,35 @@ pub type CmdResult<T> = Result<T, CmdError>;
 
 // ------------------------------------------------------------------ AI (M5, src-tauri/src/ai)
 
+pub use crate::ai::provider::Provider as AiProvider;
+
 /// `ai_status` result.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiStatus {
-    /// An OpenRouter key is stored (AI-1: hide AI features when false).
+    /// The active provider has a key stored (AI-1: hide AI features when false).
     pub configured: bool,
+    /// The active provider's default model.
     pub default_model: Option<String>,
     /// Every known account; AI is on unless switched off (AI-5).
     pub per_account_enabled: std::collections::BTreeMap<String, bool>,
+    /// The active provider (`ai.provider`).
+    #[serde(default)]
+    pub provider: AiProvider,
+    /// Each provider's own key state and default model, by provider id.
+    #[serde(default)]
+    pub providers: std::collections::BTreeMap<String, AiProviderStatus>,
 }
 
-/// OpenRouter prices are USD per token, as decimal strings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProviderStatus {
+    pub configured: bool,
+    pub default_model: Option<String>,
+}
+
+/// USD per token, as decimal strings. Empty = unknown (Claude API models not in the
+/// built-in price list).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiPricing {
@@ -549,15 +566,52 @@ pub struct AiPricing {
 pub struct AiModel {
     pub id: String,
     pub name: String,
+    /// Input context (OpenRouter `context_length`, Claude API `max_input_tokens`).
     pub context_length: u64,
     pub pricing: AiPricing,
+    /// Output cap (Claude API `max_tokens`), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u64>,
+    /// Claude API `capabilities.effort.supported`, when the model list says. `Some(false)`:
+    /// `output_config.effort` is left out of requests (older models reject it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_effort: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSettingsInput {
+    /// Default model of `model_provider` (else the active provider); "" clears it.
     pub default_model: Option<String>,
     pub account_enabled: Option<std::collections::BTreeMap<String, bool>>,
+    /// Switch the active provider.
+    #[serde(default)]
+    pub provider: Option<AiProvider>,
+    /// Which provider `default_model` is for.
+    #[serde(default)]
+    pub model_provider: Option<AiProvider>,
+}
+
+/// `ai_key_set` result: saved, and whether the provider accepted it (the Claude API key is
+/// checked with `GET /v1/models`; a rejected key is not saved and the command fails instead).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiKeySaved {
+    pub verified: bool,
+    /// Why it could not be checked (offline, rate-limited, …).
+    pub message: Option<String>,
+}
+
+/// `ai_cached_summary` result (PRD §7.4 AI cache).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCachedSummary {
+    pub text: String,
+    pub provider: AiProvider,
+    pub model: String,
+    /// Non-draft messages in the thread when it was written.
+    pub message_count: u32,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -662,10 +716,14 @@ impl AiMessage {
     }
 }
 
-/// Exactly what would be sent to OpenRouter for a request.
+/// Exactly what would be sent for a request: system messages become the Claude API's
+/// `system`, user messages its `messages`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiPreview {
+    /// Where it is sent.
+    #[serde(default)]
+    pub provider: AiProvider,
     pub model: String,
     pub messages: Vec<AiMessage>,
     pub max_tokens: u32,
@@ -734,6 +792,9 @@ pub struct AiErrorEvent {
     pub request_id: String,
     pub code: String,
     pub message: String,
+    /// `rate-limited`: seconds the provider asked us to wait (`retry-after`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<u64>,
 }
 
 // ---- Workflow (M4): snooze, follow-up, late sends (src-tauri/src/snooze) -------------------

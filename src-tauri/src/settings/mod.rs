@@ -292,7 +292,7 @@ impl Settings {
         let file = json!({
             "$comment": "Peregrine settings. Rewritten by the app on every change; edits made here are \
                          applied at the next launch (invalid values are ignored with a warning). \
-                         No secrets are stored here: account tokens and the OpenRouter key stay in the Keychain. \
+                         No secrets are stored here: account tokens and the AI keys (OpenRouter, Claude API) stay in the Keychain. \
                          Keys: docs/m1-design.md \"M6 Settings\".",
             "version": FILE_VERSION,
             "settings": snap.values,

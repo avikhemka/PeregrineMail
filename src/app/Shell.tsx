@@ -540,7 +540,7 @@ export function Shell() {
   // ── M5 AI-7: ask your inbox. Without a key the feature stays hidden (AI-1): the key only says how to set it up. ──
   useCommand("ai.ask", () => {
     if (!aiStatus?.configured) {
-      showToast({ key: "ai-ask", text: "Add an OpenRouter key to ask your inbox", ttl: 3000, action: { label: "AI settings", run: () => openAiSettings("key") } });
+      showToast({ key: "ai-ask", text: aiStatus?.provider === "anthropic" ? "Add a Claude API key to ask your inbox" : "Add an OpenRouter key to ask your inbox", ttl: 3000, action: { label: "AI settings", run: () => openAiSettings("key") } });
       return true;
     }
     setAsking(true);

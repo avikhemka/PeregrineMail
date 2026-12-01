@@ -230,8 +230,20 @@ pub static KEYS: &[KeyDef] = &[
         validate: key_bindings,
     },
     KeyDef {
+        key: "ai.provider",
+        doc: "AI provider: \"openrouter\" or \"anthropic\" (the Claude API). Each has its own Keychain key.",
+        default: || json!("openrouter"),
+        validate: |v| one_of(v, &["openrouter", "anthropic"]),
+    },
+    KeyDef {
         key: "ai.defaultModel",
         doc: "OpenRouter model id used by AI actions. The key itself is in the Keychain.",
+        default: || Value::Null,
+        validate: |v| opt_string(v, 200),
+    },
+    KeyDef {
+        key: "ai.anthropic.defaultModel",
+        doc: "Claude API model id used by AI actions (null = claude-opus-5-5). The key itself is in the Keychain.",
         default: || Value::Null,
         validate: |v| opt_string(v, 200),
     },

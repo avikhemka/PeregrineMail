@@ -1,8 +1,10 @@
-//! Incremental Server-Sent Events parser for OpenRouter's streaming chat completions, plus
-//! interpretation of each `data:` payload (OpenAI-compatible chunk, mid-stream error, usage).
+//! Incremental Server-Sent Events parser shared by both AI providers, plus interpretation of
+//! OpenRouter's `data:` payloads (OpenAI-compatible chunk, mid-stream error, usage). The
+//! Anthropic payloads are interpreted in `anthropic.rs`.
 //!
 //! Bytes are buffered until a full line is available, so UTF-8 sequences and lines split
-//! across network chunks are handled. Comment lines (`: OPENROUTER PROCESSING`) are ignored.
+//! across network chunks are handled; CRLF and LF line ends both work. Comment lines
+//! (`: OPENROUTER PROCESSING`) are ignored; `event:` names are kept in [`RawEvent`].
 
 use serde::Deserialize;
 
@@ -16,10 +18,29 @@ pub enum SseEvent {
     Done,
 }
 
+/// One dispatched event: its `event:` name (if any) and the joined `data:` lines.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawEvent {
+    pub event: Option<String>,
+    pub data: String,
+}
+
+impl RawEvent {
+    /// OpenRouter's view of the event.
+    pub fn simple(&self) -> SseEvent {
+        if self.data.trim() == "[DONE]" {
+            SseEvent::Done
+        } else {
+            SseEvent::Data(self.data.clone())
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SseParser {
     buf: Vec<u8>,
     data: Vec<String>,
+    event: Option<String>,
 }
 
 impl SseParser {
@@ -27,8 +48,21 @@ impl SseParser {
         Self::default()
     }
 
-    /// Feed raw bytes; returns every event completed by them.
+    /// Feed raw bytes; returns every event completed by them (OpenRouter view; the stream loop
+    /// uses [`push_raw`](Self::push_raw)).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn push(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
+        self.push_raw(bytes).iter().map(RawEvent::simple).collect()
+    }
+
+    /// End of stream: dispatch a trailing event that had no blank line after it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn finish(&mut self) -> Vec<SseEvent> {
+        self.finish_raw().iter().map(RawEvent::simple).collect()
+    }
+
+    /// Like [`push`](Self::push), keeping `event:` names.
+    pub fn push_raw(&mut self, bytes: &[u8]) -> Vec<RawEvent> {
         self.buf.extend_from_slice(bytes);
         let mut out = Vec::new();
         while let Some(nl) = self.buf.iter().position(|&b| b == b'\n') {
@@ -43,8 +77,8 @@ impl SseParser {
         out
     }
 
-    /// End of stream: dispatch a trailing event that had no blank line after it.
-    pub fn finish(&mut self) -> Vec<SseEvent> {
+    /// Like [`finish`](Self::finish), keeping `event:` names.
+    pub fn finish_raw(&mut self) -> Vec<RawEvent> {
         let mut out = Vec::new();
         if !self.buf.is_empty() {
             let rest = std::mem::take(&mut self.buf);
@@ -55,7 +89,7 @@ impl SseParser {
         out
     }
 
-    fn line(&mut self, line: &str, out: &mut Vec<SseEvent>) {
+    fn line(&mut self, line: &str, out: &mut Vec<RawEvent>) {
         if line.is_empty() {
             self.dispatch(out);
             return;
@@ -67,22 +101,20 @@ impl SseParser {
             Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
             None => (line, ""),
         };
-        if field == "data" {
-            self.data.push(value.to_string());
+        match field {
+            "data" => self.data.push(value.to_string()),
+            "event" => self.event = Some(value.to_string()),
+            _ => {} // id:, retry: are not used by either provider.
         }
-        // event:, id:, retry: are not used by OpenRouter.
     }
 
-    fn dispatch(&mut self, out: &mut Vec<SseEvent>) {
+    fn dispatch(&mut self, out: &mut Vec<RawEvent>) {
+        let event = self.event.take();
         if self.data.is_empty() {
-            return;
+            return; // an event with no data is not dispatched (SSE spec)
         }
         let data = std::mem::take(&mut self.data).join("\n");
-        if data.trim() == "[DONE]" {
-            out.push(SseEvent::Done);
-        } else {
-            out.push(SseEvent::Data(data));
-        }
+        out.push(RawEvent { event, data });
     }
 }
 
@@ -91,8 +123,11 @@ impl SseParser {
 pub struct ChunkInfo {
     pub delta: Option<String>,
     pub usage: Option<AiUsage>,
-    /// Mid-stream error (`{"error": {...}}`, or `finish_reason: "error"`).
+    /// Mid-stream error (`{"error": {...}}`, or `finish_reason: "error"`; Anthropic: an
+    /// `error` event or a `refusal` stop).
     pub error: Option<(String, String)>,
+    /// The provider said the message is complete (Anthropic `message_stop`).
+    pub done: bool,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +263,22 @@ mod tests {
     fn multi_line_data_joined_and_trailing_event_flushed() {
         let ev = all(&[b"data: a\ndata: b\n\ndata:c"]);
         assert_eq!(ev, vec![SseEvent::Data("a\nb".into()), SseEvent::Data("c".into())]);
+    }
+
+    #[test]
+    fn raw_events_keep_names_and_reset_between_events() {
+        let mut p = SseParser::new();
+        let mut ev = p.push_raw(b"event: message_start\r\ndata: {\"a\":1}\r\n\r\nevent: ping\n");
+        ev.extend(p.push_raw(b"data: {}\n\n: c\ndata: x\n\nevent: lonely\n\n"));
+        ev.extend(p.finish_raw());
+        assert_eq!(
+            ev,
+            vec![
+                RawEvent { event: Some("message_start".into()), data: "{\"a\":1}".into() },
+                RawEvent { event: Some("ping".into()), data: "{}".into() },
+                RawEvent { event: None, data: "x".into() },
+            ]
+        );
     }
 
     #[test]
