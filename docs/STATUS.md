@@ -77,8 +77,8 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   this certificate" step (the engine supports `*_certificate_sha256` pinning; not wired).
   Changing the servers of an added account means removing and adding it again (the id is
   derived from the servers and user names); adding the same address again with other servers,
-  or an address that is already signed in, is refused. The reverse (an OAuth sign-in for an
-  address already added with a password) is not refused. A password of a few characters is
+  or an address that is already signed in, is refused. So is the reverse (an OAuth sign-in for
+  an address already added with a password), after the browser step. A password of a few characters is
   scrubbed wherever it occurs, which makes that account's debug log and task error texts hard
   to read (parsing and exit classification use the raw output and are unaffected). One
   password serves IMAP and SMTP. The engine's
@@ -126,7 +126,12 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   at local midnight and count every attempt that reached the provider (offline attempts do
   not); three rejected requests in a row pause the queue for 6 h; low battery comes from `pmset` (cached 2 min); "offline" is noticed through
   network errors (back-off), not the system's reachability API. Cached summaries stay visible
-  for an account whose AI switch is turned off later (nothing new is sent for it).
+  for an account whose AI switch is turned off later (nothing new is sent for it). An account
+  added while an automatic switch is on starts with its AI switch off (also for ⌘J / ⇧S, which
+  then say AI is off for the account) until it is turned on in Settings → AI; the browser mock
+  does not model this. A thread whose newest message has no body yet waits up to 10 minutes
+  for it before its snippet is summarised or classified. Removing an account deletes its AI
+  cache rows.
 - AI cache (PRD §7.4) holds finished thread summaries, automatic one-line summaries and AI
   categories (per provider + model; summaries invalidated by a new message; pruned after
   90 days / 20,000 rows). Draft, edit and ask results are not

@@ -83,6 +83,32 @@ impl AppDb {
         Ok(out)
     }
 
+    /// Every thread that has a cached entry of any kind (ACC-6: which of them belong to an
+    /// account being removed is decided against the mail DB).
+    pub fn ai_cache_thread_ids(&self) -> Result<Vec<String>> {
+        self.read(|c| {
+            let mut st = c.prepare_cached("SELECT DISTINCT thread_id FROM ai_cache")?;
+            let rows = st.query_map([], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// ACC-6: drop every entry (any kind, provider and model) of these threads. Returns the
+    /// number of rows deleted.
+    pub fn ai_cache_delete_threads(&self, thread_ids: &[String]) -> Result<usize> {
+        if thread_ids.is_empty() {
+            return Ok(0);
+        }
+        self.write(|tx| {
+            let mut n = 0;
+            let mut st = tx.prepare_cached("DELETE FROM ai_cache WHERE thread_id = ?1")?;
+            for id in thread_ids {
+                n += st.execute([id])?;
+            }
+            Ok(n)
+        })
+    }
+
     /// Insert or replace the entry, then prune by age and row count.
     pub fn ai_cache_put(&self, e: &AiCacheEntry) -> Result<()> {
         self.write(|tx| {
@@ -145,6 +171,24 @@ mod tests {
         drop(t.db);
         let db = AppDb::open(&path).unwrap();
         assert_eq!(db.ai_cache_get("t1", "summary", "anthropic", "claude-opus-5-5").unwrap().unwrap().version_key, "m10:4");
+    }
+
+    #[test]
+    fn deletes_every_entry_of_the_given_threads_only() {
+        let t = crate::appdb::testutil::open();
+        let now = crate::appdb::now_unix();
+        for (thread, kind, model) in [("t1", "summary", "m"), ("t1", "line", "m"), ("t1", "category", "other"), ("t2", "line", "m")] {
+            let mut e = entry(thread, model, now);
+            e.kind = kind.into();
+            t.db.ai_cache_put(&e).unwrap();
+        }
+        let mut ids = t.db.ai_cache_thread_ids().unwrap();
+        ids.sort();
+        assert_eq!(ids, ["t1", "t2"]);
+        assert_eq!(t.db.ai_cache_delete_threads(&[]).unwrap(), 0);
+        assert_eq!(t.db.ai_cache_delete_threads(&["t1".into(), "missing".into()]).unwrap(), 3);
+        assert_eq!(t.db.ai_cache_thread_ids().unwrap(), ["t2"]);
+        assert!(t.db.ai_cache_get("t2", "line", "anthropic", "m").unwrap().is_some());
     }
 
     #[test]

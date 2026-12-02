@@ -473,7 +473,10 @@ Append-only. Decisions taken while implementing `keychain.rs`, `accounts/`, `eng
    those rows owned: its debounced saves and save-task map entries, its drafts' owned staged
    copies and every outbox row's attachment paths under `files/`, its entries in
    `compose.pendingFollowUps`, `compose.lateHeld` and `compose.pendingDestroys`; then
-   `outbox:update {state: "cancelled"}` per removed row.
+   `outbox:update {state: "cancelled"}` per removed row. Then the `ai_cache` rows of its
+   threads (summaries, one-line summaries, AI categories; every provider and model). The
+   table is keyed by thread only, so the threads are matched against the mail DB's `Thread`
+   rows in step 2, before the reset (a failure there also returns `mail-db`, nothing deleted).
 5. `AccountDataOwner::account_removed` for the workflow (drops its `workflow.pendingTasks`,
    `workflow.returned` entries and `workflow.snoozeCats` entries of snoozes that no longer
    exist; emits `snooze:changed`) and settings (drops its `ai.accountEnabled` entry, clears
@@ -1158,6 +1161,15 @@ Speed (100k fixture, release, `ai::tests::ask_timing_100k`, ignored; set
 Two features run without a per-thread request, so both sit behind AI-5: **off by default**, one
 setting each, and the per-account AI switch still applies. They share one background queue.
 
+The opt-in covers the mailboxes that existed when it was given: an account added while either
+switch is on (`imap_account_add`, or an `oauth_sign_in` that creates a new record; not a
+re-auth) gets `ai.accountEnabled[id] = false` before its engine starts
+(`AiService::account_added`), so nothing of it is sent until the user turns its AI switch on.
+With both switches off a new account has no entry (missing = on, as before). Removing an
+account (ACC-6) deletes its `ai_cache` rows (the threads are matched against the mail DB before
+the reset; the table has no account column) and its switch; the queue skips an account that is
+being removed and drops a reply that arrives for it.
+
 - **AI-8** one-line summaries of long inbox threads, shown in the thread list row in place of
   the snippet (italic, `✦`, same line box: the row stays 60 px).
 - **SPL-6** AI categories: the user names categories (name + a short text of what belongs);
@@ -1182,7 +1194,10 @@ blocks a command or the UI). A pass (`run_once`):
    (`pmset -g batt`, cached 2 min; `ai.auto.pauseOnLowBattery`), or when today's requests or
    tokens reached the caps (`cap-reached`);
 3. walks the newest 300 unified-inbox threads (`threads_page(inbox)`, newest first), skipping
-   accounts with AI off, and takes up to `min(2, requests left)` jobs: per thread the category
+   accounts with AI off (or being removed) and threads whose newest message has no body yet
+   (the engine stores headers first; such a thread is read again every 10 s for up to 10 min,
+   then its snippet is used: a category is sticky, so it should not be made from a snippet
+   while the body is on its way), and takes up to `min(2, requests left)` jobs: per thread the category
    first (it moves the thread between splits), then the summary. A thread's detail is read only
    when its list-row hint `(messageCount, lastMessageAt)` changed since it was last looked at;
 4. drops any job whose estimate (prompt estimate + reply budget) would cross the token cap;

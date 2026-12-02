@@ -204,6 +204,18 @@ impl AccountStore {
             ),
         };
         let records = self.records.lock();
+        // One account per mailbox, both ways: an address already added with a password
+        // (ACC-9) is not added a second time by a sign-in. It would sync the mailbox twice
+        // and double every thread (and every automatic AI request for it).
+        if let Some(r) = records
+            .iter()
+            .find(|r| r.id != id && r.provider == Provider::Imap && r.email.eq_ignore_ascii_case(&email))
+        {
+            anyhow::bail!(
+                "{} is already added as an IMAP/SMTP account. Remove that account first to add it with a sign-in.",
+                r.email
+            );
+        }
         let color = records
             .iter()
             .find(|r| r.id == id)
@@ -627,6 +639,18 @@ mod tests {
         store.upsert(g).unwrap();
         let e = store.prepare_password_record(&imap_new("pw")).unwrap_err().to_string();
         assert!(e.contains("already added with a sign-in"), "{e}");
+        // The reverse: a mailbox added with a password is not added again by a sign-in
+        // (whatever the case of the address), while signing in to another mailbox still works.
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::load_from(dir.path().join("accounts.json")).unwrap();
+        let rec = store.prepare_password_record(&imap_new("pw")).unwrap();
+        store.upsert(rec.clone()).unwrap();
+        for p in [Provider::Google, Provider::Microsoft] {
+            let e = store.prepare_record(new_acct(p, "Owner@Example.org")).unwrap_err().to_string();
+            assert!(e.contains("already added as an IMAP/SMTP account"), "{e}");
+        }
+        assert!(store.prepare_record(new_acct(Provider::Google, "other@example.org")).is_ok());
+        assert_eq!(store.list(), vec![rec]);
     }
 
     fn id_for_provider_str(p: &str, email: &str) -> String {

@@ -44,7 +44,7 @@ import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
 import { AiAsk } from "../features/ai/AiAsk";
-import { openAiSettings, useAiStatus } from "../features/ai/store";
+import { openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
 import { autoSummaryStore } from "../features/ai/autoSummary";
@@ -193,6 +193,15 @@ export function Shell() {
   useEffect(() => {
     if (aiScope) autoSummaryStore.setScope(aiScope);
   }, [aiScope]);
+  // AI-5: the per-account AI switches follow the account list. An account added while
+  // automatic AI is on starts with AI off; a removed one loses its switch.
+  const accountIdsKey = accountsArr.map((a) => a.id).join(",");
+  const aiAccountsSeen = useRef(accountIdsKey);
+  useEffect(() => {
+    if (aiAccountsSeen.current === accountIdsKey) return;
+    aiAccountsSeen.current = accountIdsKey;
+    void refreshAiStatus();
+  }, [accountIdsKey]);
   const [adding, setAdding] = useState(false);
   const [picker, setPicker] = useState<ThreadRow[] | null>(null);
   const [composer, setComposer] = useState<(ComposeInit & { key: number }) | null>(null);

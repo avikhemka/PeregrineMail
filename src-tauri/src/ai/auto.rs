@@ -13,6 +13,14 @@
 //!   the Mac and do not count against the request cap). [`REJECT_LIMIT`] rejected requests in
 //!   a row pause the queue like a key error. After the category list is edited nothing is
 //!   classified for [`CATEGORY_SETTLE_SECS`].
+//! * A thread whose newest message has no body yet (the engine stores headers first, bodies a
+//!   moment later; a newly added account syncs thousands of headers before their bodies) waits
+//!   up to [`BODY_WAIT_SECS`] for it, looked at again every [`BODY_RECHECK_SECS`]: a category
+//!   is sticky and a summary is keyed by the message, so an answer made from the snippet alone
+//!   would stay. After that (a message outside the ACC-7 body window never gets one) the
+//!   snippet is used.
+//! * An account that is being removed (ACC-6) or is gone is skipped, and a reply that arrives
+//!   for it is not stored.
 //! * Order: the newest [`WINDOW`] unified-inbox threads, newest first; per thread the
 //!   category first (it moves the thread between splits), then the summary.
 //! * The queue runs on its own thread with its own single-threaded runtime: it never blocks a
@@ -80,6 +88,10 @@ pub const CATEGORY_SETTLE_SECS: i64 = 45;
 /// success in between mean the requests themselves are wrong for this model (for example it
 /// rejects structured output): pause like a key error instead of spending one request a thread.
 pub const REJECT_LIMIT: u32 = 3;
+/// How long a thread waits for the body of its newest message before the snippet is used.
+pub const BODY_WAIT_SECS: i64 = 600;
+/// A waiting thread is read again at most this often.
+pub const BODY_RECHECK_SECS: i64 = 10;
 
 pub const EV_AUTO: &str = "ai:auto";
 
@@ -361,6 +373,9 @@ struct State {
     settle_until: i64,
     /// Thread-level rejections in a row ([`REJECT_LIMIT`]).
     rejects: u32,
+    /// Threads waiting for the body of their newest message: that message's id, when the
+    /// wait began and when to look again ([`BODY_WAIT_SECS`], [`BODY_RECHECK_SECS`]).
+    body_wait: HashMap<String, (String, i64, i64)>,
     last: Option<Outcome>,
 }
 
@@ -371,6 +386,7 @@ enum JobKind {
 
 struct Job {
     thread_id: String,
+    account_id: String,
     kind: JobKind,
     prepared: Prepared,
     est_tokens: u64,
@@ -477,6 +493,12 @@ impl AutoAi {
         (now < until).then(|| (until - now) as u64)
     }
 
+    /// Seconds until a thread waiting for a body is due for another look (None: none waits).
+    fn body_recheck_left(&self, now: i64) -> Option<u64> {
+        let s = self.state.lock();
+        s.body_wait.values().filter(|w| w.2 > now).map(|w| (w.2 - now) as u64).min()
+    }
+
     fn finish(&self, o: Outcome) -> Outcome {
         self.state.lock().last = Some(o.clone());
         o
@@ -540,6 +562,12 @@ impl AutoAi {
                     self.state.lock().rejects = 0;
                     usage.requests += 1;
                     usage.tokens += u.map(|u| u.total_tokens).filter(|&t| t > 0).unwrap_or(job.est_tokens);
+                    // ACC-6: the account was removed while the request was out. Its cache rows
+                    // are gone (or about to go); the answer is dropped, not stored.
+                    if !mail.account_active(&job.account_id) {
+                        log::info!("ai auto: {} dropped: its account was removed", job.thread_id);
+                        continue;
+                    }
                     match job.kind {
                         JobKind::Line { version_key, message_count, hint } => {
                             if let Some(line) = clean_line(&text) {
@@ -671,10 +699,12 @@ impl AutoAi {
             }
         };
         let in_window: HashSet<String> = recents.iter().map(|r| r.id.clone()).collect();
-        let (labelled, seen_cat, seen_line, settling) = {
+        let (labelled, seen_cat, seen_line, settling, body_wait) = {
             let s = self.state.lock();
-            (s.labels.keys().cloned().collect::<HashSet<_>>(), s.seen_cat.clone(), s.seen_line.clone(), now < s.settle_until)
+            (s.labels.keys().cloned().collect::<HashSet<_>>(), s.seen_cat.clone(), s.seen_line.clone(), now < s.settle_until, s.body_wait.clone())
         };
+        // Changes to the body waits: Some = (re)start or extend, None = the body is here.
+        let mut waits: Vec<(String, Option<(String, i64, i64)>)> = Vec::new();
         let classify = cfg.classify() && !settling;
         // Cached summaries whose row count moved without new mail (a draft came or went).
         let mut recounted = Vec::new();
@@ -686,7 +716,9 @@ impl AutoAi {
             if jobs.len() >= slots {
                 break;
             }
-            let on = *enabled.entry(r.account_id.clone()).or_insert_with(|| self.ai.account_enabled(&r.account_id).unwrap_or(false));
+            let on = *enabled
+                .entry(r.account_id.clone())
+                .or_insert_with(|| mail.account_active(&r.account_id) && self.ai.account_enabled(&r.account_id).unwrap_or(false));
             if !on {
                 continue;
             }
@@ -694,6 +726,10 @@ impl AutoAi {
             let want_cat = classify && !labelled.contains(&r.id) && !seen_cat.contains(&r.id);
             let want_line = cfg.summaries && seen_line.get(&r.id) != Some(&hint);
             if !want_cat && !want_line {
+                continue;
+            }
+            // Waiting for a body and not due for another look yet.
+            if body_wait.get(&r.id).is_some_and(|w| now < w.2) {
                 continue;
             }
             let t = match mail.thread(&r.id) {
@@ -708,11 +744,27 @@ impl AutoAi {
             if t.account_id != r.account_id && !t.account_id.is_empty() && !self.ai.account_enabled(&t.account_id).unwrap_or(false) {
                 continue;
             }
-            let has_mail = t.messages.iter().any(|m| !m.draft);
+            // The newest message came without its body so far: give the sync a moment, so the
+            // (sticky) answer is made from the mail and not from its snippet.
+            let newest = t.messages.iter().filter(|m| !m.draft).max_by_key(|m| m.date);
+            match newest.filter(|m| m.body_html.is_none()) {
+                Some(m) => {
+                    let since = body_wait.get(&r.id).filter(|w| w.0 == m.id).map(|w| w.1).unwrap_or(now);
+                    if now - since < BODY_WAIT_SECS {
+                        waits.push((r.id.clone(), Some((m.id.clone(), since, now + BODY_RECHECK_SECS))));
+                        continue;
+                    }
+                    // Waited long enough (outside the body window, or the fetch failed).
+                    waits.push((r.id.clone(), Some((m.id.clone(), since, 0))));
+                }
+                None if body_wait.contains_key(&r.id) => waits.push((r.id.clone(), None)),
+                None => {}
+            }
+            let has_mail = newest.is_some();
             if want_cat {
                 if has_mail {
                     let prepared = self.prepare_category(p, model, &t, &cfg.categories);
-                    jobs.push(job(&r.id, JobKind::Category, prepared, CATEGORY_MAX_TOKENS));
+                    jobs.push(job(&r, JobKind::Category, prepared, CATEGORY_MAX_TOKENS));
                 } else {
                     new_seen_cat.push(r.id.clone());
                 }
@@ -737,7 +789,7 @@ impl AutoAi {
                         let prepared = self.prepare_line(p, model, &t);
                         // The list row's count (what the UI compares with), drafts included.
                         let kind = JobKind::Line { version_key: vk, message_count: r.message_count, hint };
-                        jobs.push(job(&r.id, kind, prepared, LINE_MAX_TOKENS));
+                        jobs.push(job(&r, kind, prepared, LINE_MAX_TOKENS));
                     }
                 }
             }
@@ -748,6 +800,15 @@ impl AutoAi {
         let mut s = self.state.lock();
         s.seen_line.extend(new_seen_line);
         s.seen_cat.extend(new_seen_cat);
+        for (id, w) in waits {
+            match w {
+                Some(w) => s.body_wait.insert(id, w),
+                None => s.body_wait.remove(&id),
+            };
+        }
+        if s.body_wait.len() > 2 * WINDOW {
+            s.body_wait.retain(|id, _| in_window.contains(id));
+        }
         // Forget threads that left the window (bounded memory).
         if s.seen_line.len() > 2 * WINDOW {
             s.seen_line.retain(|id, _| in_window.contains(id));
@@ -916,6 +977,10 @@ impl AutoAi {
                         // Classify as soon as the category edits have settled.
                         wait = wait.min(Duration::from_secs(left + 1));
                     }
+                    if let Some(left) = me.body_recheck_left(now) {
+                        // Threads waiting for a message body: look again when they are due.
+                        wait = wait.min(Duration::from_secs(left + 1));
+                    }
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
                         // Coalesce bursts (a sync emits many mail:changed events).
@@ -930,9 +995,9 @@ impl AutoAi {
     }
 }
 
-fn job(id: &str, kind: JobKind, prepared: Prepared, reply: u32) -> Job {
+fn job(r: &Recent, kind: JobKind, prepared: Prepared, reply: u32) -> Job {
     let est_tokens = prepared.preview.estimated_prompt_tokens as u64 + reply as u64;
-    Job { thread_id: id.to_string(), kind, prepared, est_tokens }
+    Job { thread_id: r.id.clone(), account_id: r.account_id.clone(), kind, prepared, est_tokens }
 }
 
 fn is_retryable(code: &str) -> bool {

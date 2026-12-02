@@ -220,7 +220,11 @@ fn start_or_restart(state: &AppState, id: &str) {
 /// names). Errors: `invalid` (form; `field` set), `imap-test-failed` (the server check;
 /// `field` set), `account` (saving), `not-found` (removed meanwhile).
 #[tauri::command]
-pub async fn imap_account_add(state: State<'_, AppState>, input: ImapAccountInput) -> CmdResult<AccountSummary> {
+pub async fn imap_account_add(
+    state: State<'_, AppState>,
+    ai: State<'_, std::sync::Arc<crate::ai::AiService>>,
+    input: ImapAccountInput,
+) -> CmdResult<AccountSummary> {
     let input = normalize(input);
     let errs = validate(&input);
     if !errs.is_empty() {
@@ -247,11 +251,16 @@ pub async fn imap_account_add(state: State<'_, AppState>, input: ImapAccountInpu
     }
     let accounts = state.accounts.clone();
     let password = new.password;
+    let is_new = state.accounts.get(&rec.id).is_none();
     let record = tokio::task::spawn_blocking(move || accounts.add_password_account(rec, &password))
         .await
         .map_err(|e| CmdError::new("internal", e.to_string()))?
         .map_err(|e| CmdError::new("account", format!("The server check passed, but the account could not be saved: {e:#}")))?;
     log::info!("imap: added password account {}", record.id);
+    if is_new {
+        // Before its engine starts: with automatic AI on, a new mailbox starts with AI off.
+        crate::ai::commands::new_account_ai_default(ai.inner(), &record.id).await;
+    }
     start_or_restart(&state, &record.id);
     let (s, d) = state.engine.state_of(&record.id);
     Ok(record.summary(s, d))

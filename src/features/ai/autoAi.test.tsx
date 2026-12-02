@@ -54,6 +54,8 @@ describe("automatic AI settings (AI-5)", () => {
   it("the section says mail goes to the provider, and shows the switches off", () => {
     const html = renderToStaticMarkup(<AutoAiSettings provider="anthropic" />);
     expect(html).toContain("Off by default");
+    // AI-5 with a later account (ACC-9 or a new sign-in): the opt-in does not extend to it.
+    expect(html).toContain("an account you add while a switch here is on starts with AI off");
     expect(html).toContain("sends the text of your newest Inbox conversations to Claude API");
     expect(html).toContain("Automatic one-line summaries (sends mail to Claude API)");
     expect(html).toContain("Automatic AI categories (sends mail to Claude API)");

@@ -82,6 +82,11 @@ pub trait MailSource: Send + Sync {
     /// (email, display name) of an account.
     fn account(&self, account_id: &str) -> Option<(String, String)>;
     fn account_ids(&self) -> Vec<String>;
+    /// Whether the account exists and is not being removed (ACC-6). The automatic queue
+    /// neither reads nor stores anything for an account that is not.
+    fn account_active(&self, account_id: &str) -> bool {
+        self.account(account_id).is_some()
+    }
     fn voice_samples(&self, account_id: &str, email: &str, n: usize, max_chars: usize) -> anyhow::Result<Vec<String>>;
     /// Local search (AI-7): total matches for `query` and the newest `limit` (thread id, date).
     fn search(&self, _query: &str, _limit: usize) -> anyhow::Result<ask::Hits> {
@@ -110,6 +115,9 @@ impl MailSource for AppMail {
     }
     fn account_ids(&self) -> Vec<String> {
         self.accounts.list().into_iter().map(|a| a.id).collect()
+    }
+    fn account_active(&self, account_id: &str) -> bool {
+        self.accounts.active().iter().any(|a| a.id == account_id)
     }
     fn voice_samples(&self, account_id: &str, email: &str, n: usize, max_chars: usize) -> anyhow::Result<Vec<String>> {
         Ok(self
@@ -358,6 +366,25 @@ impl AiService {
     /// AI-5: on by default once a key exists; off only when switched off.
     pub fn account_enabled(&self, account_id: &str) -> CmdResult<bool> {
         Ok(self.account_flags()?.get(account_id).copied().unwrap_or(true))
+    }
+
+    /// AI-5 with automatic AI: the background features were switched on for the mailboxes
+    /// that existed then. An account added while one of them is on therefore starts with its
+    /// AI switch **off** (nothing of it is sent until the user turns it on in Settings → AI);
+    /// with both off it starts like any other (missing = on: AI then only runs when asked).
+    /// An account that already has a switch position keeps it. Returns whether it was set.
+    pub fn account_added(&self, account_id: &str) -> CmdResult<bool> {
+        let cfg = auto::AutoConfig::load(self.appdb()?.as_ref());
+        if !(cfg.summaries || cfg.categorize) {
+            return Ok(false);
+        }
+        let mut flags = self.account_flags()?;
+        if flags.contains_key(account_id) {
+            return Ok(false);
+        }
+        flags.insert(account_id.to_string(), false);
+        self.set_setting(S_ACCOUNT_ENABLED, &flags)?;
+        Ok(true)
     }
 
     pub fn status(&self, mail: &dyn MailSource) -> CmdResult<AiStatus> {

@@ -22,6 +22,8 @@ const NOW: i64 = 1_800_000_000;
 #[derive(Default)]
 struct Mail {
     threads: Mutex<Vec<ThreadDetail>>, // newest first
+    /// Accounts removed (or being removed) meanwhile.
+    removed: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Mail {
@@ -45,6 +47,9 @@ impl MailSource for Mail {
     }
     fn account_ids(&self) -> Vec<String> {
         vec!["a1".into(), "a2".into()]
+    }
+    fn account_active(&self, id: &str) -> bool {
+        !self.removed.lock().contains(id)
     }
     fn voice_samples(&self, _: &str, _: &str, _: usize, _: usize) -> anyhow::Result<Vec<String>> {
         Ok(Vec::new())
@@ -535,6 +540,124 @@ async fn offline_attempts_do_not_use_the_request_cap() {
     let u = e.auto.status(NOW + 30).usage;
     assert_eq!(u.requests, 2);
     assert!(u.tokens > 0);
+}
+
+/// ACC-6 with the queue: an account removed while its request is out gets no cache row and
+/// no event, and nothing more is read or sent for it.
+#[tokio::test]
+async fn a_reply_for_a_removed_account_is_not_stored() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    let mail = e.mail.clone();
+    e.fake.set(move |req| {
+        // The removal lands while the first two requests (t1 of a1, t3 of a2) are in flight.
+        mail.removed.lock().insert("a1".into());
+        default_reply(req)
+    });
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    let db = e.ai.appdb().unwrap();
+    assert_eq!(db.ai_cache_get("t1", KIND_LINE, "openrouter", "test/model").unwrap(), None, "nothing stored for the removed account");
+    assert!(db.ai_cache_get("t3", KIND_LINE, "openrouter", "test/model").unwrap().is_some());
+    assert_eq!(*e.sink.summaries.lock(), vec!["t3".to_string()]);
+    assert_eq!(e.auto.usage(&db, NOW).requests, 2, "the request was made, so it counts");
+    // Its other threads (t4) are not sent afterwards.
+    assert_eq!(e.run(NOW + 1).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 2);
+    assert_eq!(db.ai_cache_thread_ids().unwrap(), vec!["t3".to_string()]);
+}
+
+/// The engine stores a message before its body. The queue waits for the body of a thread's
+/// newest message (bounded) instead of summarising or classifying its snippet.
+#[tokio::test]
+async fn waits_for_the_body_of_the_newest_message() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.set(reg::AI_CATEGORIES_KEY, cats());
+    let no_body = |on: bool| {
+        let mut g = e.mail.threads.lock();
+        let m = g.iter_mut().find(|t| t.id == "t1").unwrap().messages.last_mut().unwrap();
+        m.snippet = "Only the snippet so far".into();
+        m.body_html = if on { None } else { Some("<p>The whole message, at last.</p>".into()) };
+    };
+    no_body(true);
+    // t1 waits; the others go ahead.
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    let subjects: Vec<String> = e.fake.sent.lock().iter().map(subject_of).collect();
+    assert_eq!(subjects, ["t3", "t4"]);
+    // Not read again before the re-check is due, body or not.
+    no_body(false);
+    assert_eq!(e.run(NOW + BODY_RECHECK_SECS - 1).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 2);
+    assert_eq!(e.auto.body_recheck_left(NOW + BODY_RECHECK_SECS - 1), Some(1));
+    // The body is there: summarised from the mail, not the snippet.
+    assert_eq!(e.run(NOW + BODY_RECHECK_SECS).await, Outcome::Worked(1));
+    let sent = e.fake.sent.lock()[2].clone();
+    assert_eq!(subject_of(&sent), "t1");
+    assert!(user_text(&sent).contains("The whole message, at last."));
+    assert!(!user_text(&sent).contains("Only the snippet so far"));
+    assert_eq!(e.auto.body_recheck_left(NOW + BODY_RECHECK_SECS), None);
+
+    // Classification waits the same way, and a body that never comes (outside the ACC-7 body
+    // window) does not hold a thread back for ever: after the wait the snippet is used.
+    let e = env();
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    e.set(reg::AI_CATEGORIES_KEY, cats());
+    e.fake.set(|_| Ok((r#"{"category":"none"}"#.into(), usage(50))));
+    {
+        let mut g = e.mail.threads.lock();
+        g.truncate(1);
+        let m = g[0].messages.last_mut().unwrap();
+        m.snippet = "Only the snippet so far".into();
+        m.body_html = None;
+    }
+    assert_eq!(e.run(NOW).await, Outcome::Idle);
+    assert_eq!(e.run(NOW + BODY_WAIT_SECS - 1).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 0);
+    assert_eq!(e.run(NOW + BODY_WAIT_SECS + BODY_RECHECK_SECS).await, Outcome::Worked(1));
+    assert!(user_text(&e.fake.sent.lock()[0]).contains("Only the snippet so far"));
+    // A newer message without a body starts a new wait.
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.mail.push_message("t1", "later");
+    e.mail.threads.lock()[0].messages.last_mut().unwrap().body_html = None;
+    assert_eq!(e.run(NOW + BODY_WAIT_SECS + BODY_RECHECK_SECS + 1).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 1);
+}
+
+/// AI-5 with ACC-9 / a new sign-in: the background features were switched on for the
+/// mailboxes that existed then, so an account added later starts with AI off.
+#[tokio::test]
+async fn an_account_added_while_automatic_ai_is_on_starts_with_ai_off() {
+    let e = env();
+    // Both features off: a new account is like any other (AI only runs when asked).
+    assert!(!e.ai.account_added("early").unwrap());
+    assert!(e.ai.account_enabled("early").unwrap());
+
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    assert!(e.ai.account_added("a3").unwrap());
+    assert!(!e.ai.account_enabled("a3").unwrap());
+    // Accounts that were there keep their position, set or not.
+    assert!(e.ai.account_enabled("a1").unwrap() && e.ai.account_enabled("a2").unwrap());
+    e.ai.settings_set(AiSettingsInput { account_enabled: Some([("a2".into(), true)].into()), ..Default::default() }).unwrap();
+    assert!(!e.ai.account_added("a2").unwrap(), "a re-added position is kept");
+    assert!(e.ai.account_enabled("a2").unwrap());
+
+    // Nothing of the new account is sent, however new its mail is.
+    e.mail.threads.lock().insert(0, thread("t0", "a3", 6, "Mail of the mailbox added later."));
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
+    assert_eq!(e.run(NOW + 2).await, Outcome::Idle);
+    let subjects: Vec<String> = e.fake.sent.lock().iter().map(subject_of).collect();
+    assert_eq!(subjects, ["t1", "t3", "t4"]);
+    // Until the user switches it on.
+    e.ai.settings_set(AiSettingsInput { account_enabled: Some([("a3".into(), true)].into()), ..Default::default() }).unwrap();
+    assert_eq!(e.run(NOW + 3).await, Outcome::Worked(1));
+    assert_eq!(subject_of(&e.fake.sent.lock()[3]), "t0");
+
+    // The category switch alone counts as "on" too.
+    let e = env();
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    assert!(e.ai.account_added("a3").unwrap());
+    assert!(!e.ai.account_enabled("a3").unwrap());
 }
 
 #[test]

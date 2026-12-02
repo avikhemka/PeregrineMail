@@ -68,7 +68,8 @@ export function AutoAiSettings({ provider }: { provider: AiProvider }) {
       <h3 id="ai-auto-h">Automatic AI</h3>
       <p className="ai-help ai-auto-warn" id="ai-auto-warn">
         Off by default. When you switch one on, Peregrine sends the text of your newest Inbox conversations to {svc} in the
-        background, without asking each time, within the daily limits below. Accounts with AI off are never included.
+        background, without asking each time, within the daily limits below. Accounts with AI off are never included,
+        and an account you add while a switch here is on starts with AI off: turn it on under Accounts above to include it.
       </p>
       <label className="ai-acc ai-auto-row">
         <span className="ai-auto-label">

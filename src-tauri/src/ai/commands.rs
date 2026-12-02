@@ -28,6 +28,25 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> CmdResult<R> + Send + '
         .map_err(|e| CmdError::new("internal", e.to_string()))?
 }
 
+/// Called by the add-account commands for an account that did not exist before, before its
+/// engine starts (`AiService::account_added`): with an automatic AI feature on, the new
+/// mailbox starts with its AI switch off. A failure is logged and, to stay on the safe side,
+/// retried once; the account is added either way.
+pub async fn new_account_ai_default(ai: &Arc<AiService>, account_id: &str) {
+    let ai = ai.clone();
+    let id = account_id.to_string();
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        ai.account_added(&id).or_else(|_| ai.account_added(&id)).map(|off| (off, id))
+    })
+    .await;
+    match r {
+        Ok(Ok((true, id))) => log::info!("ai: automatic AI is on, so the new account {id} starts with AI off"),
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => log::warn!("ai: AI switch of the new account not set: {}", e.message),
+        Err(e) => log::warn!("ai: AI switch of the new account not set: {e}"),
+    }
+}
+
 /// Save (or, with null/blank, delete) a provider's key; `provider` defaults to the active one.
 /// A Claude API key is checked against `GET /v1/models` first (see `AiService::key_set`).
 #[tauri::command]
