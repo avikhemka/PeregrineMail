@@ -290,3 +290,15 @@ fn removed_account_entries_are_dropped() {
     let f = file_json(&t);
     assert!(f["identities"].as_array().unwrap().iter().all(|i| i["accountId"] != "acc-g"));
 }
+
+#[test]
+fn signature_sanitiser_keeps_pasted_images_only_as_image_sources() {
+    let png = "data:image/png;base64,iVBORw0KGgo=";
+    let out = super::clean_signature(&format!(
+        r#"<img src="{png}"><img src="data:image/svg+xml;base64,PHN2Zz4="><a href="data:text/html;base64,PHNjcmlwdD4=">x</a><img src="https://example.com/l.png">"#
+    ));
+    assert!(out.contains(&format!(r#"src="{png}""#)), "{out}");
+    assert!(!out.contains("svg+xml"), "{out}");
+    assert!(!out.contains("data:text"), "{out}");
+    assert!(out.contains(r#"src="https://example.com/l.png""#), "{out}");
+}

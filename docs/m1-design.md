@@ -2188,6 +2188,12 @@ own default. A stored value that fails validation reads as the default in `setti
 | `identity_set_default` | `id` | – (that account's default + `compose.defaultIdentityId`) |
 | `from_rules_list` | – | `[{domain, identityId}]` |
 | `from_rule_set` / `from_rule_remove` | `domain, identityId` / `domain` | `{domain, identityId}` / bool |
+| `signatures_import_status` | – | `[ImportStatus]`, one per Google account: `{accountId, state: never\|running\|ok\|error, lastImportedAt, lastAttemptAt, error: {code, message}?, editedLocally: [email], gmailDiffers: [email], updated, created}` |
+| `signatures_import` | `accountId, overwrite?` | `ImportStatus`. Gmail signature import ("Refresh from Gmail", `src-tauri/src/gmailsig`): `GET gmail/v1/users/me/settings/sendAs` with an in-memory access token (refresh grant at Google's token endpoint, reused until a minute before expiry); updates matching identities' signatures (cleaned like any signature; hosted images stay URLs) and adds verified send-as addresses as aliases. `overwrite` replaces signatures edited here; without it (and in automatic imports) a signature that differs from the last imported one (hash per identity, app-DB row `gmailSignatureImport:<accountId>`) is kept and listed in `gmailDiffers`. Errors: `gmail-api-disabled` ("Enable the Gmail API in your Google Cloud project …"), `offline`, `token-refused`, `scope-missing`, `oauth-client`, `busy`. Automatic runs: after a Google sign-in (3 s later, in the background) and a few seconds after launch for Google accounts never imported. Progress: event `signatures:import` (an `ImportStatus`) |
+
+Signatures may contain pasted images as `data:image/(png|jpeg|gif|webp);base64` sources (only on
+`img src`); a draft turns them into `cid:` inline parts at create and on every From switch, like
+pasted body images (CMP-6). Settings warns when a signature is over 50 KB (sent with every email).
 
 The UI reloads the composer's identity cache after edits (`invalidateIdentities()` in
 `FromSwitcher.tsx`); compose itself reads identities from the app DB on every call.

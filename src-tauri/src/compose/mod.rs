@@ -792,6 +792,10 @@ impl Compose {
             }
         };
         rec.updated_at = now;
+        // A signature with pasted (data:) images goes out as cid: inline parts (CMP-6).
+        let (body, files) = inline::extract(&self.files_root, &rec.body_html, &rec.files)?;
+        rec.body_html = body;
+        rec.files = files;
         let _g = self.op.lock();
         self.store(&rec)?;
         Ok(rec.state())
@@ -825,7 +829,11 @@ impl Compose {
 
     /// Switch From: signature swap; a different account moves the draft.
     fn switch_from(&self, rec: &mut DraftRecord, new: SendIdentity) -> Result<()> {
-        rec.body_html = identity::apply_signature(&rec.body_html, Some(&pure_identity(&new)));
+        let body = identity::apply_signature(&rec.body_html, Some(&pure_identity(&new)));
+        // The new signature's data: images become inline parts; the old one's are dropped.
+        let (body, files) = inline::extract(&self.files_root, &body, &rec.files)?;
+        rec.body_html = body;
+        rec.files = files;
         if new.account_id != rec.account_id {
             if let Some(old) = rec.engine_saved_on.take() {
                 let mid = rec.engine_id_on(&old);

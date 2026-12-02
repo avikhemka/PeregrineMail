@@ -71,8 +71,12 @@ as a user in that organisation.
    client secret. Download the JSON, because the console may show the secret only once.
    Desktop clients accept `http://127.0.0.1:<any port>` redirects, so you don't register a
    redirect URI.
-5. Optional, for contact sync: enable the **People API** in the project. Without it, contact
-   sync logs errors but mail is not affected.
+5. **APIs & Services → Library**: enable the **Gmail API** (Peregrine reads your Gmail
+   signatures and verified "Send mail as" addresses with it, `users.settings.sendAs.list`,
+   and imports them into Settings → Identities; without it Settings shows "Enable the Gmail
+   API…" and mail is not affected). Optional, for contact sync: the **People API**; for
+   calendar: the **CalDAV API**. Without those, contact / calendar sync logs errors but mail
+   is not affected.
 6. Workspace admin checks (admin.google.com):
    - **Apps → Google Workspace → Gmail → End User Access → POP and IMAP access**: IMAP enabled.
    - **Security → Access and data control → API controls**: if third-party access is

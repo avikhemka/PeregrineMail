@@ -9,6 +9,7 @@ mod autostart;
 mod compose;
 mod db;
 mod engine;
+mod gmailsig;
 mod identity;
 mod keychain;
 mod oauth;
@@ -61,6 +62,19 @@ pub fn run() {
             }
             // ACC-7: the offline body window, before any engine spawns.
             engine.set_body_window(&settings.body_window_env());
+            // Gmail signature import (Settings → Identities): background only, results in the
+            // app DB; never-imported Google accounts are imported a few seconds after launch.
+            let sigimport = gmailsig::SigImport::new(
+                appdb.clone(),
+                settings.clone(),
+                Arc::new(gmailsig::StoreSource(accounts.clone())),
+                Arc::new(gmailsig::ReqwestHttp::new()),
+                Arc::new(gmailsig::TauriImportEvents(app.handle().clone())),
+            );
+            if !paths::engines_disabled() {
+                sigimport.start_at_launch(gmailsig::LAUNCH_DELAY);
+            }
+            app.manage(sigimport);
             app.manage(settings);
             // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
             let search_svc = Arc::new(search::SearchService::new(Some(appdb.clone())));
@@ -278,6 +292,8 @@ pub fn run() {
             settings::commands::from_rules_list,
             settings::commands::from_rule_set,
             settings::commands::from_rule_remove,
+            gmailsig::commands::signatures_import,
+            gmailsig::commands::signatures_import_status,
             uilog::ui_log,
         ])
         .build(tauri::generate_context!())

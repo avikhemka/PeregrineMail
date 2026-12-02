@@ -476,13 +476,33 @@ thread_local! {
             .add_tag_attributes("img", ["src", "alt", "width", "height"])
             .add_tag_attributes("font", ["color", "face", "size"])
             .add_tags(["font"])
+            .add_url_schemes(["data"])
+            .attribute_filter(|element, attribute, value| {
+                // data: URLs only as embedded raster images (CMP-6: they become cid: inline
+                // parts when the signature lands in a draft); never in links or elsewhere.
+                if value.trim_start().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:"))
+                    && !(element == "img" && attribute == "src" && is_inline_image(value))
+                {
+                    return None;
+                }
+                Some(value.into())
+            })
             .link_rel(Some("noopener noreferrer"));
         b
     };
 }
 
+/// `data:image/(png|jpeg|gif|webp);base64,…`
+fn is_inline_image(v: &str) -> bool {
+    let v = v.trim_start().to_ascii_lowercase();
+    ["png", "jpeg", "jpg", "gif", "webp"]
+        .iter()
+        .any(|t| v.starts_with(&format!("data:image/{t};base64,")))
+}
+
 /// Signatures go out in mail: scripts, handlers, frames and `javascript:` URLs are removed;
-/// inline styles, links and images stay.
+/// inline styles, links and images stay (hosted images as their URL, pasted ones as
+/// `data:image/...;base64` sources).
 pub fn clean_signature(html: &str) -> String {
     if html.trim().is_empty() {
         return String::new();
@@ -501,6 +521,8 @@ impl crate::accounts::purge::AccountDataOwner for Settings {
             {
                 self.appdb.setting_set("ai.accountEnabled", &m)?;
             }
+            // Gmail signature import bookkeeping (not a user setting).
+            self.appdb.setting_delete(&crate::gmailsig::state_key(account_id))?;
             if let Some(id) = self.appdb.setting_get::<String>("compose.defaultIdentityId")?
                 && self.appdb.identity_get(&id).is_err()
             {
