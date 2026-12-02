@@ -732,11 +732,16 @@ Message-scoped example (no `threadIds` key at all):
 ```json
 {"__cls":"SyncbackDraftTask","id":"<uuid>","aid":"<acct>","status":"local","v":0,
  "headerMessageId":"<uuid>@peregrine.local",
- "draft":{"__cls":"Message","aid":"<acct>","id":"<omit on first save>","hMsgId":"<uuid>@peregrine.local",
+ "draft":{"__cls":"Message","v":0,"aid":"<acct>","id":"<omit on first save>","hMsgId":"<uuid>@peregrine.local",
    "subject":"Hi","body":"<p>html</p>","plaintext":false,"draft":true,
    "from":[{"name":"Owner","email":"owner@example.com"}],"to":[{"name":"A","email":"a@x.com"}],
    "cc":[],"bcc":[],"replyTo":[],"files":[],"rthMsgId":null,"fwdMsgId":null,"threadId":"","metadata":[]}}
 ```
+- **`draft.v` is required (send 0).** `inflateClientDraftJSON` builds a new draft's base
+  without `v`, and the `Message` constructor reads `version()` with `.get<int>()`, so a draft
+  with no `v` fails every SyncbackDraftTask and SendDraftTask with `[json.exception.type_error.302]
+  type must be number, but is null` (found on real Gmail, 2 Dec 2026; the fake engine accepted
+  it). For an existing draft the engine keeps its stored version and bumps it.
 - On the **first save, omit `draft.id`**. The engine assigns `id = base58(sha256(aid + ":" + hMsgId))`
   (`MailUtils.cpp:687-693`), and the Message persist delta carries it. Later saves send it.
 - `body` is written to `MessageBody`. Keys the client sends take precedence over stored keys.

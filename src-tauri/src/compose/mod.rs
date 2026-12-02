@@ -305,6 +305,7 @@ impl DraftRecord {
         };
         DraftMessage {
             cls: "Message",
+            v: 0,
             aid: self.account_id.clone(),
             id: Some(self.engine_id_on(&self.account_id)),
             h_msg_id: self.header_message_id.clone(),
