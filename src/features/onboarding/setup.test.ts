@@ -26,7 +26,7 @@ describe("one-time setup notes", () => {
 
   it("README Setup has the four PRD §10 steps in order", () => {
     const s = setupSection(readme);
-    const steps = ["1. **Google.**", "2. **Microsoft 365.**", "3. **OpenRouter**", "4. **Run.**"];
+    const steps = ["1. **Google.**", "2. **Microsoft 365.**", "3. **AI**", "4. **Run.**"];
     const at = steps.map((t) => s.indexOf(t));
     at.forEach((i, n) => expect(i, steps[n]).toBeGreaterThan(-1));
     expect([...at].sort((a, b) => a - b)).toEqual(at);
@@ -53,7 +53,7 @@ describe("one-time setup notes", () => {
 
   it("Run step has the build commands", () => {
     const s = setupSection(readme);
-    for (const t of ["scripts/fetch-engine.sh", "scripts/build-engine.sh", "pnpm install && pnpm tauri dev", "Settings → AI"]) {
+    for (const t of ["scripts/build-app.sh --open", "build/app/Peregrine.app", "scripts/build-engine.sh", "pnpm install && pnpm tauri dev", "Settings → AI", "Claude API", "OpenRouter"]) {
       expect(s, t).toContain(t);
     }
   });
