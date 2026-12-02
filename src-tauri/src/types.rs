@@ -693,7 +693,8 @@ pub struct AiCategory {
 #[serde(rename_all = "camelCase")]
 pub struct AiAutoSummary {
     pub text: String,
-    /// Non-draft messages when it was written; the UI shows it only while the row agrees.
+    /// The list row's message count (drafts included) the line stands for; the UI shows it
+    /// only while the row agrees.
     pub message_count: u32,
     pub created_at: i64,
 }

@@ -119,6 +119,24 @@ describe("thread-list summaries (AI-8)", () => {
     autoSummaryStore.invalidate(["b"]);
     await autoSummaryStore.flushNow();
     expect(summaries.mock.calls[1][0]).toEqual(["b"]);
+    // A re-read keeps the old line until the new one is here (no flash back to the snippet).
+    autoSummaryStore.invalidate(["a"]);
+    expect(autoSummaryStore.get("a", 5)).toBe("Line for a");
+    await autoSummaryStore.flushNow();
+    // Another provider or model: its own lines, never the old one's under the new name.
+    const calls = summaries.mock.calls.length;
+    autoSummaryStore.setScope("anthropic|claude-x");
+    expect(autoSummaryStore.get("a", 5)).toBeNull();
+    await autoSummaryStore.flushNow();
+    expect(summaries.mock.calls[calls][0]).toEqual(["a", "b", "short"]);
+    expect(autoSummaryStore.get("a", 5)).toBe("Line for a");
+    // Rows that scrolled far away are dropped; the ones on screen stay.
+    autoSummaryStore.request(Array.from({ length: 4100 }, (_, i) => `far${i}`));
+    await autoSummaryStore.flushNow();
+    autoSummaryStore.request(["a"]);
+    autoSummaryStore.request(["a", "b"]);
+    await autoSummaryStore.flushNow();
+    expect(summaries.mock.calls[summaries.mock.calls.length - 1][0]).toEqual(["b"]); // b was dropped, a (on screen) kept
     // Off hides everything at once.
     autoSummaryStore.setEnabled(false);
     expect(autoSummaryStore.get("a", 5)).toBeNull();

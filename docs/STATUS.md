@@ -100,8 +100,9 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   classification accuracy and real token use per request are unmeasured, and it has not run in
   the bundled app. Choices: "long" = 4+ messages or 6,000+ characters of text; the queue looks
   at the newest 300 inbox threads only; a classification is sticky per thread (new replies
-  don't re-classify; editing a category does); the daily caps reset at local midnight and count
-  every attempt; low battery comes from `pmset` (cached 2 min); "offline" is noticed through
+  don't re-classify; editing a category does, 45 s after the last edit); the daily caps reset
+  at local midnight and count every attempt that reached the provider (offline attempts do
+  not); three rejected requests in a row pause the queue for 6 h; low battery comes from `pmset` (cached 2 min); "offline" is noticed through
   network errors (back-off), not the system's reachability API. Cached summaries stay visible
   for an account whose AI switch is turned off later (nothing new is sent for it).
 - AI cache (PRD §7.4) holds finished thread summaries, automatic one-line summaries and AI

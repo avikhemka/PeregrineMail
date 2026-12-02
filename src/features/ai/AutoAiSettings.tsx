@@ -203,7 +203,8 @@ export function CategoryEditor({ categories }: { categories: AiCategoryDef[] }) 
     <div className="ai-cats" aria-labelledby="ai-cats-h">
       <h4 id="ai-cats-h">AI categories</h4>
       <p className="ai-help">
-        Name a category and say in a few words what belongs in it. Editing a category sorts its conversations again.
+        Name a category and say in a few words what belongs in it. Editing a category sorts its conversations again,
+        about a minute after your last change; each one sorted again counts against today’s limit.
       </p>
       {draft.length === 0 && <p className="ai-help ai-help--empty">No categories yet, e.g. “Receipts” or “Recruiting”.</p>}
       <ul className="ai-cat-list">

@@ -47,6 +47,7 @@ import { AiAsk } from "../features/ai/AiAsk";
 import { openAiSettings, useAiStatus } from "../features/ai/store";
 import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
+import { autoSummaryStore } from "../features/ai/autoSummary";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
 
 /** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here". */
@@ -186,6 +187,11 @@ export function Shell() {
   // AI-7 ask your inbox (⇧A).
   const [asking, setAsking] = useState(false);
   const aiStatus = useAiStatus();
+  // AI-8: list summaries are cached per provider and model; a switch drops the old one's lines.
+  const aiScope = aiStatus ? `${aiStatus.provider ?? "openrouter"}|${aiStatus.defaultModel ?? ""}` : "";
+  useEffect(() => {
+    if (aiScope) autoSummaryStore.setScope(aiScope);
+  }, [aiScope]);
   const [adding, setAdding] = useState(false);
   const [picker, setPicker] = useState<ThreadRow[] | null>(null);
   const [composer, setComposer] = useState<(ComposeInit & { key: number }) | null>(null);

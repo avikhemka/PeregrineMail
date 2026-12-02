@@ -6,6 +6,10 @@
 import { api, type AiAutoSummary } from "../../lib/api";
 
 let enabled = false;
+/** Provider and model the cached lines were read for (the backend keys them by both). */
+let scope = "";
+/** Entries kept for rows that scrolled away; beyond this the off-screen ones are dropped. */
+const MAX_CACHED = 4000;
 /** threadId → summary, or null when asked and there is none. */
 let cache = new Map<string, AiAutoSummary | null>();
 const pending = new Set<string>();
@@ -70,10 +74,24 @@ export const autoSummaryStore = {
     }
     notify();
   },
+  /** The active provider and model changed: the lines of the old one are not shown as the new one's. */
+  setScope(next: string) {
+    if (next === scope) return;
+    scope = next;
+    if (!enabled) return;
+    cache = new Map();
+    pending.clear();
+    for (const id of visible) pending.add(id);
+    if (pending.size) schedule();
+    notify();
+  },
   /** The rows on screen: fetch what isn't known yet. */
   request(ids: string[]) {
     visible = new Set(ids);
     if (!enabled) return;
+    if (cache.size > MAX_CACHED) {
+      for (const id of cache.keys()) if (!visible.has(id)) cache.delete(id);
+    }
     let added = false;
     for (const id of ids) {
       if (!cache.has(id) && !pending.has(id)) {
@@ -89,11 +107,12 @@ export const autoSummaryStore = {
     const s = cache.get(threadId);
     return s && s.messageCount === messageCount ? s.text : null;
   },
-  /** New results for these threads: forget and re-read the visible ones. */
+  /** New results for these threads: re-read the visible ones (their old line stays until the
+   *  new one is here, so a row never flashes back to its snippet), forget the rest. */
   invalidate(ids: string[]) {
     for (const id of ids) {
-      cache.delete(id);
       if (visible.has(id)) pending.add(id);
+      else cache.delete(id);
     }
     if (pending.size) schedule();
   },
@@ -108,6 +127,7 @@ export const autoSummaryStore = {
   /** Tests. */
   reset() {
     enabled = false;
+    scope = "";
     cache = new Map();
     pending.clear();
     visible = new Set();

@@ -9,7 +9,10 @@
 //!   at most [`CONCURRENCY`] requests at once, exponential back-off on 429 / 5xx / network
 //!   errors (honouring `retry-after`), a long pause on key or billing errors, and a pause while
 //!   the Mac runs on battery at 20 % or less (`pmset`, checked at most every two minutes).
-//!   Being offline shows up as network errors, so it backs off too.
+//!   Being offline shows up as network errors, so it backs off too (those attempts never left
+//!   the Mac and do not count against the request cap). [`REJECT_LIMIT`] rejected requests in
+//!   a row pause the queue like a key error. After the category list is edited nothing is
+//!   classified for [`CATEGORY_SETTLE_SECS`].
 //! * Order: the newest [`WINDOW`] unified-inbox threads, newest first; per thread the
 //!   category first (it moves the thread between splits), then the summary.
 //! * The queue runs on its own thread with its own single-threaded runtime: it never blocks a
@@ -70,6 +73,13 @@ const BACKOFF_MAX_SECS: i64 = 3_600;
 /// Key, billing or model errors: wait this long (or until the settings change).
 const BLOCKED_SECS: i64 = 6 * 3_600;
 const LINE_MAX_CHARS: usize = 160;
+/// After the category list changes, wait this long before classifying again: the editor saves
+/// field by field, and every save invalidates cached answers.
+pub const CATEGORY_SETTLE_SECS: i64 = 45;
+/// This many thread-level rejections in a row (bad request, unreadable reply, …) with no
+/// success in between mean the requests themselves are wrong for this model (for example it
+/// rejects structured output): pause like a key error instead of spending one request a thread.
+pub const REJECT_LIMIT: u32 = 3;
 
 pub const EV_AUTO: &str = "ai:auto";
 
@@ -345,6 +355,12 @@ struct State {
     /// Current valid classifications, and what they were loaded for.
     labels: HashMap<String, String>,
     labels_for: Option<String>,
+    /// Fingerprint of the category list last seen while classifying, and the time before
+    /// which nothing is classified ([`CATEGORY_SETTLE_SECS`] after it changed).
+    cats_key: Option<String>,
+    settle_until: i64,
+    /// Thread-level rejections in a row ([`REJECT_LIMIT`]).
+    rejects: u32,
     last: Option<Outcome>,
 }
 
@@ -386,6 +402,7 @@ impl AutoAi {
             let mut s = self.state.lock();
             s.backoff_until = 0;
             s.failures = 0;
+            s.rejects = 0;
             s.last_error = None;
         }
         self.wake.notify_one();
@@ -404,7 +421,16 @@ impl AutoAi {
     }
 
     /// Reload the classifications when categories, provider or model changed, and push them.
-    fn refresh_labels(&self, db: &AppDb, cfg: &AutoConfig, p: Provider, model: Option<&str>) {
+    fn refresh_labels(&self, db: &AppDb, cfg: &AutoConfig, p: Provider, model: Option<&str>, now: i64) {
+        {
+            // An edited category list: let the edits settle before anything is re-classified.
+            let ck = cfg.classify().then(|| none_key(&cfg.categories));
+            let mut s = self.state.lock();
+            if s.cats_key.is_some() && ck.is_some() && s.cats_key != ck {
+                s.settle_until = now + CATEGORY_SETTLE_SECS;
+            }
+            s.cats_key = ck;
+        }
         let want = match (cfg.classify(), model) {
             (true, Some(m)) => Some(format!("{}|{m}|{}", p.id(), none_key(&cfg.categories))),
             _ => None,
@@ -442,7 +468,13 @@ impl AutoAi {
         let cfg = AutoConfig::load(&db);
         let p = self.ai.provider().unwrap_or_default();
         let model = self.ai.default_model(p).ok().flatten();
-        self.refresh_labels(&db, &cfg, p, model.as_deref());
+        self.refresh_labels(&db, &cfg, p, model.as_deref(), crate::appdb::now_unix());
+    }
+
+    /// Seconds until the category edits have settled (None: not waiting).
+    fn settle_left(&self, now: i64) -> Option<u64> {
+        let until = self.state.lock().settle_until;
+        (now < until).then(|| (until - now) as u64)
     }
 
     fn finish(&self, o: Outcome) -> Outcome {
@@ -456,7 +488,7 @@ impl AutoAi {
         let cfg = AutoConfig::load(&db);
         let p = self.ai.provider().unwrap_or_default();
         let model = self.ai.default_model(p).ok().flatten();
-        self.refresh_labels(&db, &cfg, p, model.as_deref());
+        self.refresh_labels(&db, &cfg, p, model.as_deref(), now);
         if !cfg.any() {
             return self.finish(Outcome::Off);
         }
@@ -474,7 +506,7 @@ impl AutoAi {
             return self.finish(Outcome::CapReached);
         }
         let slots = CONCURRENCY.min((cfg.max_requests - usage.requests) as usize);
-        let mut jobs = self.collect(mail, &db, &cfg, p, &model, slots);
+        let mut jobs = self.collect(mail, &db, &cfg, p, &model, slots, now);
         if jobs.is_empty() {
             return self.finish(Outcome::Idle);
         }
@@ -501,9 +533,11 @@ impl AutoAi {
         let mut new_lines = Vec::new();
         let mut labels_changed = false;
         let mut failure: Option<StreamError> = None;
+        let mut rejected: Option<StreamError> = None;
         for (job, res) in jobs.into_iter().zip(results) {
             match res {
                 Ok((text, u)) => {
+                    self.state.lock().rejects = 0;
                     usage.requests += 1;
                     usage.tokens += u.map(|u| u.total_tokens).filter(|&t| t > 0).unwrap_or(job.est_tokens);
                     match job.kind {
@@ -549,8 +583,15 @@ impl AutoAi {
                     }
                 }
                 Err(e) => {
-                    // The request reached the provider (or tried to): it counts against the cap.
-                    usage.requests += 1;
+                    // A request that reached the provider counts against the cap; one that never
+                    // left (offline) does not, or a day offline would use the day up.
+                    if e.code != "network" {
+                        usage.requests += 1;
+                    }
+                    // The provider may have worked on (and billed) a request that died midway.
+                    if matches!(e.code.as_str(), "timeout" | "bad-response") {
+                        usage.tokens += job.est_tokens;
+                    }
                     if is_retryable(&e.code) || is_blocking(&e.code) {
                         if failure.is_none() {
                             failure = Some(e);
@@ -560,6 +601,7 @@ impl AutoAi {
                         // request): don't retry it until the thread changes.
                         log::info!("ai auto: {} skipped: {}", job.thread_id, e.code);
                         let mut s = self.state.lock();
+                        s.rejects += 1;
                         match job.kind {
                             JobKind::Line { hint, .. } => {
                                 s.seen_line.insert(job.thread_id, hint);
@@ -568,6 +610,8 @@ impl AutoAi {
                                 s.seen_cat.insert(job.thread_id);
                             }
                         }
+                        drop(s);
+                        rejected = Some(e);
                     }
                 }
             }
@@ -588,6 +632,13 @@ impl AutoAi {
                     let wait = e.retry_after.map(|r| r as i64).unwrap_or(exp).clamp(1, BACKOFF_MAX_SECS);
                     s.backoff_until = now + wait;
                     s.last_error = Some(e.message.clone());
+                }
+                None if s.rejects >= REJECT_LIMIT => {
+                    // Every recent request was turned down: stop until the settings change.
+                    s.rejects = 0;
+                    s.backoff_until = now + BLOCKED_SECS;
+                    s.last_error = rejected.as_ref().map(|e| e.message.clone());
+                    failure = rejected.take();
                 }
                 None => {
                     s.failures = 0;
@@ -610,7 +661,8 @@ impl AutoAi {
     }
 
     /// The next jobs, newest thread first.
-    fn collect(&self, mail: &dyn MailSource, db: &AppDb, cfg: &AutoConfig, p: Provider, model: &str, slots: usize) -> Vec<Job> {
+    #[allow(clippy::too_many_arguments)]
+    fn collect(&self, mail: &dyn MailSource, db: &AppDb, cfg: &AutoConfig, p: Provider, model: &str, slots: usize, now: i64) -> Vec<Job> {
         let recents = match mail.inbox_recent(WINDOW) {
             Ok(r) => r,
             Err(e) => {
@@ -619,10 +671,13 @@ impl AutoAi {
             }
         };
         let in_window: HashSet<String> = recents.iter().map(|r| r.id.clone()).collect();
-        let (labelled, seen_cat, seen_line) = {
+        let (labelled, seen_cat, seen_line, settling) = {
             let s = self.state.lock();
-            (s.labels.keys().cloned().collect::<HashSet<_>>(), s.seen_cat.clone(), s.seen_line.clone())
+            (s.labels.keys().cloned().collect::<HashSet<_>>(), s.seen_cat.clone(), s.seen_line.clone(), now < s.settle_until)
         };
+        let classify = cfg.classify() && !settling;
+        // Cached summaries whose row count moved without new mail (a draft came or went).
+        let mut recounted = Vec::new();
         let mut enabled: HashMap<String, bool> = HashMap::new();
         let mut jobs = Vec::new();
         let mut new_seen_line = Vec::new();
@@ -636,7 +691,7 @@ impl AutoAi {
                 continue;
             }
             let hint = (r.message_count, r.last_message_at);
-            let want_cat = cfg.classify() && !labelled.contains(&r.id) && !seen_cat.contains(&r.id);
+            let want_cat = classify && !labelled.contains(&r.id) && !seen_cat.contains(&r.id);
             let want_line = cfg.summaries && seen_line.get(&r.id) != Some(&hint);
             if !want_cat && !want_line {
                 continue;
@@ -668,15 +723,27 @@ impl AutoAi {
                 } else {
                     let vk = line_key(&t);
                     let cached = db.ai_cache_get(&r.id, KIND_LINE, p.id(), model).ok().flatten();
-                    if cached.is_some_and(|c| c.version_key == vk) {
+                    if let Some(c) = cached.filter(|c| c.version_key == vk) {
+                        // Still the summary of this mail. The row shows it only while its
+                        // message count agrees, and drafts count there: keep it in step.
+                        if c.message_count != r.message_count {
+                            match db.ai_cache_put(&AiCacheEntry { message_count: r.message_count, ..c }) {
+                                Ok(()) => recounted.push(r.id.clone()),
+                                Err(e) => log::warn!("ai auto: summary count not updated: {e}"),
+                            }
+                        }
                         new_seen_line.push((r.id.clone(), hint));
                     } else {
                         let prepared = self.prepare_line(p, model, &t);
-                        let kind = JobKind::Line { version_key: vk, message_count: t.messages.len() as u32, hint };
+                        // The list row's count (what the UI compares with), drafts included.
+                        let kind = JobKind::Line { version_key: vk, message_count: r.message_count, hint };
                         jobs.push(job(&r.id, kind, prepared, LINE_MAX_TOKENS));
                     }
                 }
             }
+        }
+        if !recounted.is_empty() {
+            self.sink.summaries(recounted);
         }
         let mut s = self.state.lock();
         s.seen_line.extend(new_seen_line);
@@ -844,7 +911,11 @@ impl AutoAi {
                 loop {
                     let now = crate::appdb::now_unix();
                     let out = me.run_once(mail.as_ref(), now).await;
-                    let wait = Self::wait_after(&out, now);
+                    let mut wait = Self::wait_after(&out, now);
+                    if let Some(left) = me.settle_left(now) {
+                        // Classify as soon as the category edits have settled.
+                        wait = wait.min(Duration::from_secs(left + 1));
+                    }
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
                         // Coalesce bursts (a sync emits many mail:changed events).

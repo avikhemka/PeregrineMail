@@ -435,9 +435,16 @@ async fn classification_structured_validated_cached_and_invalidated() {
         ]),
     );
     e.fake.set(|_| Ok((r#"{"category":"recruiting"}"#.into(), usage(200))));
-    assert_eq!(e.run(NOW + 7).await, Outcome::Worked(2));
-    assert_eq!(e.run(NOW + 8).await, Outcome::Worked(1));
-    assert_eq!(e.run(NOW + 9).await, Outcome::Idle);
+    // The editor saves field by field: nothing is re-classified until the edits settle, and
+    // the stale answers have already left the splits.
+    assert_eq!(e.run(NOW + 7).await, Outcome::Idle);
+    assert_eq!(e.run(NOW + 7 + CATEGORY_SETTLE_SECS - 1).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 4, "nothing is sent while the category edits settle");
+    assert_eq!(e.auto.labels(), [("t1".to_string(), "receipts".to_string())].into_iter().collect());
+    let t = NOW + 7 + CATEGORY_SETTLE_SECS;
+    assert_eq!(e.run(t).await, Outcome::Worked(2));
+    assert_eq!(e.run(t + 1).await, Outcome::Worked(1));
+    assert_eq!(e.run(t + 2).await, Outcome::Idle);
     let asked: Vec<String> = e.fake.sent.lock()[4..].iter().map(subject_of).collect();
     assert_eq!(asked, ["t2", "t3", "t4"]);
     assert_eq!(e.auto.labels()["t1"], "receipts");
@@ -447,15 +454,87 @@ async fn classification_structured_validated_cached_and_invalidated() {
     e.set(reg::AI_CATEGORIES_KEY, json!([{"id": "receipts", "name": "Receipts", "description": "Invoices, receipts and order confirmations"}]));
     e.fake.set(|_| Ok((r#"{"category":"none"}"#.into(), usage(200))));
     let before = e.fake.count();
-    while matches!(e.run(NOW + 10).await, Outcome::Worked(_)) {}
+    let t = t + 3;
+    assert_eq!(e.run(t).await, Outcome::Idle, "settling again");
+    while matches!(e.run(t + CATEGORY_SETTLE_SECS).await, Outcome::Worked(_)) {}
     assert_eq!(e.fake.count() - before, 3, "t2, t3, t4 (were recruiting)");
     assert_eq!(e.auto.labels()["t1"], "receipts");
     assert_eq!(e.auto.labels()["t4"], "none");
 
     // Categorize off: the splits get no labels (AI rules match nothing, threads fall through).
     e.set(reg::AUTO_CATEGORIZE_KEY, json!(false));
-    assert_eq!(e.run(NOW + 11).await, Outcome::Off);
+    assert_eq!(e.run(t + CATEGORY_SETTLE_SECS + 1).await, Outcome::Off);
     assert!(e.sink.labels.lock().last().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_does_not_hide_or_redo_the_summary() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    while matches!(e.run(NOW).await, Outcome::Worked(_)) {}
+    let sent = e.fake.count();
+    assert_eq!(e.auto.summaries_for(&["t1".into()])["t1"].message_count, 5);
+    e.sink.summaries.lock().clear();
+
+    // The user starts a reply: the row now counts 6 messages, but the mail is the same.
+    {
+        let mut g = e.mail.threads.lock();
+        let t1 = g.iter_mut().find(|t| t.id == "t1").unwrap();
+        let mut d = msg("t1-draft", "a1", "Sure, Friday", 1_700_009_000);
+        d.draft = true;
+        t1.messages.push(d);
+    }
+    assert_eq!(e.run(NOW + 1).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), sent, "a draft is not new mail: nothing is sent");
+    let s = e.auto.summaries_for(&["t1".into()]);
+    assert_eq!((s["t1"].message_count, s["t1"].text.as_str()), (6, "Ana asks about t1."), "the line follows the row's count");
+    assert_eq!(e.sink.summaries.lock().clone(), ["t1"], "the UI is told to re-read it");
+
+    // The draft is discarded: back to 5, still no request.
+    e.mail.threads.lock().iter_mut().find(|t| t.id == "t1").unwrap().messages.pop();
+    assert_eq!(e.run(NOW + 2).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), sent);
+    assert_eq!(e.auto.summaries_for(&["t1".into()])["t1"].message_count, 5);
+}
+
+#[tokio::test]
+async fn repeated_rejections_pause_the_queue() {
+    let e = env();
+    for i in 0..6 {
+        e.mail.add(thread(&format!("x{i}"), "a1", 4, "More mail."));
+    }
+    e.set(reg::AI_CATEGORIES_KEY, cats());
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    // A model that turns down every structured-output request.
+    e.fake.set(|_| Err(StreamError::new("bad-request", "response_format is not supported")));
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    let out = e.run(NOW + 1).await;
+    assert_eq!(out, Outcome::Backoff(NOW + 1 + BLOCKED_SECS), "4 rejections in a row: paused, not one request a thread");
+    assert_eq!(e.fake.count(), 4);
+    assert_eq!(e.run(NOW + 60).await, Outcome::Backoff(NOW + 1 + BLOCKED_SECS));
+    assert_eq!(e.fake.count(), 4);
+    let st = e.auto.status(NOW + 60);
+    assert_eq!((st.state.as_str(), st.detail.as_deref()), ("backoff", Some("response_format is not supported")));
+    // A success in between resets the count.
+    e.auto.nudge(true);
+    e.fake.set(default_reply);
+    assert_eq!(e.run(NOW + 61).await, Outcome::Worked(2));
+    assert_eq!(e.auto.state.lock().rejects, 0);
+}
+
+#[tokio::test]
+async fn offline_attempts_do_not_use_the_request_cap() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.fake.set(|_| Err(StreamError::new("network", "Could not reach OpenRouter")));
+    assert_eq!(e.run(NOW).await, Outcome::Backoff(NOW + 30));
+    assert_eq!(e.auto.status(NOW).usage.requests, 0, "the requests never left the Mac");
+    // A timeout may have been worked on: it counts, with its estimated tokens.
+    e.fake.set(|_| Err(StreamError::new("timeout", "too slow")));
+    assert!(matches!(e.run(NOW + 30).await, Outcome::Backoff(_)));
+    let u = e.auto.status(NOW + 30).usage;
+    assert_eq!(u.requests, 2);
+    assert!(u.tokens > 0);
 }
 
 #[test]

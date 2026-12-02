@@ -1085,15 +1085,22 @@ blocks a command or the UI). A pass (`run_once`):
    when its list-row hint `(messageCount, lastMessageAt)` changed since it was last looked at;
 4. drops any job whose estimate (prompt estimate + reply budget) would cross the token cap;
 5. sends the jobs concurrently (at most 2 in flight), stores results in `ai_cache`, counts
-   usage (the provider's `total_tokens`, else the estimate; every attempt counts as a request),
-   and emits `ai:auto`.
+   usage, and emits `ai:auto`. Usage: the provider's `total_tokens`, else the estimate. Every
+   attempt that reached the provider counts as a request, failures included; a `network`
+   failure never left the Mac and does not count (a day offline must not use the day up). A
+   `timeout` or `bad-response` may have been worked on, so its estimate is added to the tokens.
 
 Errors: `rate-limited`, `provider-error`, `timeout`, `network` (this is how being offline
 shows) → back off `retry-after` or 30 s × 2^(n−1), capped at 1 h; `invalid-key`,
 `insufficient-credits`, `forbidden`, `model-unavailable` → pause 6 h (a key/settings change
 ends it: `ai_key_set`, `ai_settings_set` and `settings:changed` for `ai.*` call
 `nudge(reset)`); anything else (refusal, too long, bad request) skips that thread until it
-changes. Wake-ups: settings changes and `mail:changed` (2 s coalescing), else every 1 s while
+changes. Three such rejections in a row with no success between them (`REJECT_LIMIT`; for
+example a model that turns down structured output) pause the queue for 6 h like a key error,
+with the provider's message in the status line, instead of spending one request a thread.
+After the category list changes nothing is classified for 45 s (`CATEGORY_SETTLE_SECS`,
+restarted by each further change): the editor saves field by field and every save
+invalidates cached answers. The stale answers leave the splits at once. Wake-ups: settings changes and `mail:changed` (2 s coalescing), else every 1 s while
 working, 2 min idle, 5 min off/paused, 15 min at the cap.
 
 Requests reuse the provider abstraction (`AiService::build`): effort `low` on the Claude API,
@@ -1111,8 +1118,11 @@ stripped, ≈ 1 500 tokens). Short threads never get a summary.
 
 **Cache** (`ai_cache`, keyed thread + kind + provider + model, now ≤ 20 000 rows):
 - `line`: `version_key = "l1:<newest non-draft message id>:<non-draft count>"`, so new mail makes
-  it stale and the next pass writes a new one. `message_count` = all messages in the thread;
-  the row shows the line only while `row.messageCount` equals it (no flash of a stale line).
+  it stale and the next pass writes a new one. `message_count` = the list row's count
+  (drafts included); the row shows the line only while `row.messageCount` equals it (no stale
+  line under new mail). A draft that comes or goes changes the row's count but not the
+  `version_key`: the pass updates `message_count` in place and emits `ai:auto`, with no request,
+  so the line is neither hidden nor redone.
 - `category`: text = the category id or `none`. `version_key = "c1:<id>:<hash(id, name, text)>"`
   for a category, `"c1:none:<hash of every category>"` for `none`. Editing a category's name or
   text invalidates the threads classified into it; any change to the list invalidates the
@@ -1135,7 +1145,9 @@ messageCount, createdAt}}` (local cache only, empty while the feature is off). E
 
 **UI**: `src/features/ai/AutoAiSettings.tsx` (Settings → AI: the two switches, limits, battery,
 status line with today's usage, category editor); `src/features/ai/autoSummary.ts` (row store:
-the list asks for the rows in its window, one batched call per 30 ms, re-asks on `ai:auto`;
+the list asks for the rows in its window, one batched call per 30 ms, re-asks on `ai:auto`
+keeping the old line until the new one is read; cleared when the active provider or model
+changes (`setScope`, from the Shell); off-screen entries dropped beyond 4,000;
 rows read it synchronously through `useSyncExternalStore`); split editor condition "AI category
 is / is not" (checkboxes of the defined categories, a note that unclassified mail falls
 through, deleted ids flagged). Browser mock: `src/features/ai/mockAuto.ts` (a keyword
@@ -1143,7 +1155,8 @@ through, deleted ids flagged). Browser mock: `src/features/ai/mockAuto.ts` (a ke
 
 **Tests**: `ai::auto::tests` (fake provider: default-off and AI-5 gating, newest-first,
 concurrency ≤ 2, request and token caps, day rollover, 429/5xx back-off, key-error pause and
-reset, refusal skip, battery pause, cache hits across a restart, regeneration on new mail,
+reset, refusal skip, the pause after repeated rejections, offline attempts not counted, the
+settle delay after a category edit, a draft neither hiding nor redoing a summary, battery pause, cache hits across a restart, regeneration on new mail,
 structured output and validation, invalidation on category edits and removal, Claude API body
 with effort + format), `splits::tests::ai_category_*`, settings validation, and
 `src/features/ai/autoAi.test.tsx`.
