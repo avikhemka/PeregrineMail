@@ -178,6 +178,19 @@ fn opt_string(v: &Value, max: usize) -> Result<Value, String> {
     }
 }
 
+/// A key's earlier default, when a release changed it. The settings.json mirror writes every
+/// effective value, defaults included, so after an upgrade the file still says the old
+/// default; importing that for a key the user never set (no app-DB row) would pin them to the
+/// old default. `import_value` treats it as "unchanged" instead. A user who chose the old
+/// value in the app has a row and keeps it.
+pub fn former_default(key: &str) -> Option<Value> {
+    match key {
+        // wave 3: "block" → "trusted" (load images for people you know).
+        "reading.remoteImages" => Some(json!("block")),
+        _ => None,
+    }
+}
+
 /// ACC-7: `BODY_SYNC_MAX_AGE_DAYS` for every account's engine.
 pub const SYNC_BODY_WINDOW_KEY: &str = "sync.bodyWindowDays";
 
@@ -215,13 +228,37 @@ pub static KEYS: &[KeyDef] = &[
     // Reading / notification keys are owned by `reading/` (m1-design "Reading"); same shapes here.
     KeyDef {
         key: "reading.remoteImages",
-        doc: "Remote images: \"block\" (default; also blocks tracking pixels) or \"allow\" (READ-3).",
-        default: || json!("block"),
-        validate: |v| one_of(v, &["block", "allow"]),
+        doc: "Remote images (READ-3): \"trusted\" (default: load for people you know, see reading.trust*), \"block\" or \"allow\". Tracking pixels are always removed.",
+        default: || json!("trusted"),
+        validate: |v| one_of(v, &["trusted", "block", "allow"]),
+    },
+    KeyDef {
+        key: "reading.trustOrganization",
+        doc: "With \"trusted\": load images from your organisation (your account / alias domains and internalDomains, public mail providers excluded).",
+        default: || json!(true),
+        validate: boolean,
+    },
+    KeyDef {
+        key: "reading.trustFrequent",
+        doc: "With \"trusted\": load images from people you have emailed at least reading.trustFrequentMin times.",
+        default: || json!(true),
+        validate: boolean,
+    },
+    KeyDef {
+        key: "reading.trustFrequentMin",
+        doc: "Sent messages to an address before it counts as a frequent correspondent, 1–10.",
+        default: || json!(2),
+        validate: |v| int_range(v, 1, 10, "messages"),
     },
     KeyDef {
         key: "reading.imageAllowSenders",
         doc: "Sender addresses whose remote images always load (READ-3 \"Always load from …\").",
+        default: || json!([]),
+        validate: |v| string_list(v, normalize_address, "email address", 5000),
+    },
+    KeyDef {
+        key: "reading.imageBlockSenders",
+        doc: "Sender addresses whose remote images never load (\"Never load images from …\"); overrides every other rule.",
         default: || json!([]),
         validate: |v| string_list(v, normalize_address, "email address", 5000),
     },

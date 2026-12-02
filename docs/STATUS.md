@@ -440,3 +440,33 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   With the screen locked every run is `no_frame` and the gate now reports a breach instead
   of a DOM time; idle CPU is then 0.0-0.1 %, consistent with the idle-CPU cost being a
   running CSS animation.
+
+## Smart remote images (wave 3, images: owner request)
+
+"Don't load everybody's remote images, but load people from my own organisation or people I
+email very frequently." Contract: docs/m1-design.md "Reading" → "People you know".
+
+- New default `reading.remoteImages = "trusted"` ("Load for people you know (recommended)";
+  also "Block all" / "Load all"). Installs that never chose (no app-DB row) move to it; the
+  `settings.json` mirror's old `"block"` is not imported as a choice (`registry::former_default`).
+  Anyone who picked Block or Load automatically in the app keeps it.
+- People you know = organisation (your account / alias domains + `internalDomains`, subdomains
+  match, public mail providers excluded; the domains found are shown in Settings), frequent
+  correspondents (sent to ≥ N times across accounts, N = 2, 1-10), the allow list; a new
+  "Never load images from" list overrides all of them. Each rule has a toggle.
+- The sent-recipient counts are built in the background after the launch warm-up and updated
+  incrementally on `mail:changed`; the per-message decision is hash lookups (no SQL on open).
+  100k fixture: build 341 ms p50 (`reading.trust_build`, report only; 50.7k sent messages,
+  9.4k addresses), decision p95 0.00018 ms (`reading.image_decision`, gate 0.05 ms).
+- The body-cache key holds the decision's outcome; prefetch / hidden pre-layout use the same
+  `thread_get`, so strangers' images are never fetched ahead.
+- Thread view: blocked → banner with Load images (⇧I), "Always for <sender>" and a ⋯ menu with
+  "Never for <sender>"; never-listed → a one-line note (Load once / Undo); loaded by trust → no
+  note, only a faint image mark by the date (tooltip says why; its menu offers Never). Palette:
+  "Always / Never load images from this sender".
+- Limitation: the engine stores no Authentication-Results / DMARC, so a forged From in your
+  domain is trusted (Settings says so in one line). Partial guard: a Reply-To outside your
+  organisation turns the organisation rule off for that message. Images still only go through
+  the `remote_image` proxy.
+- Not done: the counts are not persisted (rebuilt each launch, ~0.3 s in the background);
+  deleted sent mail is only subtracted at the next full build; not tried against real accounts.

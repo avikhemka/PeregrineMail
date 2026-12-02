@@ -92,6 +92,8 @@ permissions = [
   "allow-ai-style-set",
   "allow-ai-style-generate",
   "allow-image-allow-sender",
+  "allow-image-block-sender",
+  "allow-image-trust-info",
   "allow-remote-image",
   "allow-file-ensure",
   "allow-file-open",

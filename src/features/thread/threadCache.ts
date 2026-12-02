@@ -245,6 +245,31 @@ export function onThreadChanges(fn: ChangeListener): () => void {
   return () => changeListeners.delete(fn);
 }
 
+/**
+ * READ-3: the image policy changed (Settings, "Always / Never for <sender>", the trust set
+ * built after launch). Every cached render may be the other policy's: mark all stale (they
+ * keep painting until refetched, no flash), re-warm, and tell open views to revalidate.
+ */
+export function refreshImagePolicy(): void {
+  const ids = [...cache.keys()];
+  for (const id of ids) {
+    const e = cache.peek(id);
+    if (e) e.stale = true;
+  }
+  warmAround(warmSet);
+  for (const l of changeListeners) l(ids, []);
+}
+
+let trustInstalled = false;
+/** Re-render on `reading:image-trust` (installed once, by the first thread view). */
+export function installImageTrustRefresh(listen: (cb: () => void) => Promise<unknown>): void {
+  if (trustInstalled) return;
+  trustInstalled = true;
+  void listen(refreshImagePolicy).catch(() => {
+    trustInstalled = false;
+  });
+}
+
 /** Tests only. */
 export function _resetThreadCache(): void {
   cache.clear();

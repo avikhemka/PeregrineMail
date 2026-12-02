@@ -318,9 +318,13 @@ pub struct MessageReading {
     /// Remote images are kept as `img[data-pg-remote]` for the image proxy (READ-3).
     #[serde(default)]
     pub remote_loaded: bool,
-    /// Why remote images load: "message" (load once) | "sender" | "global"; None when blocked.
+    /// Why remote images load: "message" (load once) | "sender" | "global" | "org" (same
+    /// organisation) | "frequent" (you often email them); None when blocked.
     #[serde(default)]
     pub remote_reason: Option<String>,
+    /// The sender is on `reading.imageBlockSenders` ("Never load images from …").
+    #[serde(default)]
+    pub remote_sender_blocked: bool,
     /// Tracking pixels dropped in load-remote mode.
     #[serde(default)]
     pub trackers_blocked: u32,
@@ -401,6 +405,18 @@ pub struct Unsubscribe {
     pub subject: Option<String>,
     #[serde(default)]
     pub body: Option<String>,
+}
+
+/// READ-3 `image_trust_info`: what "people you know" covers right now (Settings → Reading).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageTrustInfo {
+    /// Your organisation's domains (accounts, aliases, `internalDomains`; public providers removed).
+    pub domains: Vec<String>,
+    /// Addresses you have sent mail to at least `reading.trustFrequentMin` times.
+    pub frequent_count: u32,
+    /// The background count of your sent mail has finished (until then `frequentCount` is 0).
+    pub ready: bool,
 }
 
 /// `thread_get` options (all optional on the wire).

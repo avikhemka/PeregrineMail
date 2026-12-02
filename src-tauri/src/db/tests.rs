@@ -537,6 +537,51 @@ fn thread_refs_cover_the_whole_view() {
     assert!(db.thread_refs(&View::Mailbox { id: "nope".into() }).unwrap().rows.is_empty());
 }
 
+/// READ-3 "people you know": the trust decision picks the render, and the body cache never
+/// serves a render made under the other decision (its key holds the outcome).
+#[test]
+fn thread_get_trusted_policy_and_body_cache_follow_the_decision() {
+    use crate::reading::trust::Trust;
+    let (_d, path) = small_db();
+    let db = Db::new(path.clone());
+    let raw = Connection::open(&path).unwrap();
+    let (tid, mid): (String, String) = raw
+        .query_row(
+            "SELECT M.threadId, M.id FROM Message M JOIN MessageBody B ON B.id = M.id
+              WHERE B.value LIKE '%cdn.news.weekly.test%' AND json_extract(M.data, '$.from[0].email') = 'digest@news.weekly.test' LIMIT 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let get = |p: &sanitize::RemotePolicy| {
+        let d = db.thread_get_with(&tid, p, &Default::default()).unwrap().unwrap();
+        d.messages.into_iter().find(|m| m.id == mid).unwrap()
+    };
+    let org = |d: &str| sanitize::RemotePolicy {
+        trusted: true,
+        trust: Trust { org: [d.to_string()].into_iter().collect(), frequent: None },
+        ..Default::default()
+    };
+    // Sender's domain is a subdomain of an organisation domain: loaded, reason "org".
+    let trusted = get(&org("weekly.test"));
+    assert!(trusted.reading.remote_loaded);
+    assert_eq!(trusted.reading.remote_reason.as_deref(), Some("org"));
+    assert!(trusted.body_html.as_deref().unwrap().contains("data-pg-remote"));
+    // Another organisation: the blocked render, never the cached trusted one.
+    let other = get(&org("elsewhere.test"));
+    assert!(!other.reading.remote_loaded && other.reading.remote_reason.is_none());
+    assert!(!other.body_html.as_deref().unwrap().contains("cdn.news.weekly.test"));
+    // The block list overrides the organisation rule and is reported for the banner.
+    let mut blocked = org("weekly.test");
+    blocked.block.insert("digest@news.weekly.test".into());
+    let b = get(&blocked);
+    assert!(!b.reading.remote_loaded && b.reading.remote_sender_blocked);
+    assert_eq!(b.body_html, other.body_html);
+    // Back to trusted: same render as the first time (from the cache).
+    assert_eq!(get(&org("weekly.test")).body_html, trusted.body_html);
+    assert!(!get(&org("weekly.test")).reading.remote_sender_blocked);
+}
+
 /// B5: `expanded_only` renders the bodies the view opens expanded (unread ones, the last one,
 /// and `expand`); the others are flagged `body_deferred` and carry no HTML. Renders come
 /// from the body cache and equal the sanitiser's output.

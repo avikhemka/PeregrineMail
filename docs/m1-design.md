@@ -2207,8 +2207,12 @@ attachment criterion).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `reading.remoteImages` | `"block"` \| `"allow"` | `"block"` | READ-3 global policy. `allow` loads remote images in every message (still through the proxy, still no trackers). |
-| `reading.imageAllowSenders` | `string[]` (lower-cased addresses) | `[]` | READ-3 "Always load from <sender>". Matched against the message's first From address. |
+| `reading.remoteImages` | `"trusted"` \| `"block"` \| `"allow"` | `"trusted"` | READ-3 global policy. `trusted` loads remote images for people you know (below), `block` for nobody, `allow` for every message (always through the proxy, never trackers). No row = `trusted`: installs that never chose moved from the old default `block` (see "People you know"). |
+| `reading.trustOrganization` | `bool` | `true` | With `trusted`: senders in your organisation. |
+| `reading.trustFrequent` | `bool` | `true` | With `trusted`: people you have sent mail to at least `reading.trustFrequentMin` times. |
+| `reading.trustFrequentMin` | int 1..10 | `2` | Threshold for the rule above. |
+| `reading.imageAllowSenders` | `string[]` (lower-cased addresses) | `[]` | READ-3 "Always for <sender>". Matched against the message's first From address. |
+| `reading.imageBlockSenders` | `string[]` (lower-cased addresses) | `[]` | READ-3 "Never for <sender>": overrides every rule (organisation, frequent, allow list, `allow`), but not an explicit "Load images" for one message. Adding an address to one list removes it from the other. |
 | `reading.mutedThreads` | `[{accountId, threadId, mutedAt}]` (`mutedAt` unix s) | `[]` | ACT-6. Muted threads never notify; a new message on a muted thread that is in the inbox is archived. |
 | `notify.enabled` | `bool` | `true` | NAV-7 master switch for new-mail notifications. |
 | `notify.splits` | `string[]` | `["important"]` | NAV-7: which inbox splits notify. Each entry is a split id **or** a split name (case-insensitive), `"other"` for Other, or `"inbox"` for every inbox thread. `[]` = no notifications. |
@@ -2219,10 +2223,15 @@ The settings UI can write these keys directly; commands below also write the fir
 ### Commands (types in `types.rs` "Reading"; UI wrappers in `src/features/thread/readingApi.ts`)
 
 `thread_get(threadId, options?: {loadRemote: messageId[]})` — `MessageView` gains (flattened)
-`remoteLoaded`, `remoteReason` ("message" | "sender" | "global"), `trackersBlocked`, `unsubscribe`
+`remoteLoaded`, `remoteReason` ("message" | "sender" | "global" | "org" | "frequent"),
+`remoteSenderBlocked` (sender on the never list), `trackersBlocked`, `unsubscribe`
 (`{method: "one-click"|"mailto"|"url", target, subject?, body?}`) and `invite` (READ-7,
-`InviteView | null`, below). `image_allow_sender(email, allow)
-→ string[]`, `remote_image(url) → data: URL`, `file_ensure(fileId) → path`, `file_open(fileId)`,
+`InviteView | null`, below). `image_allow_sender(email, allow) → string[]` (allow list),
+`image_block_sender(email, block) → string[]` (block list), `image_trust_info() → {domains,
+frequentCount, ready}` (Settings: organisation domains found, people at the current threshold,
+whether the background count finished); event `reading:image-trust` (the set changed: the UI
+marks cached conversations stale and re-renders, `threadCache.refreshImagePolicy`),
+`remote_image(url) → data: URL`, `file_ensure(fileId) → path`, `file_open(fileId)`,
 `file_save(fileId, path?) → path | null` (no path = system Save dialog, Downloads first; null =
 cancelled), `file_quicklook(fileId) → bool` (toggle), `file_data_url(fileId) → data: URL`,
 `unsubscribe_info(messageId)`, `unsubscribe_one_click(messageId) → HTTP status`,
@@ -2272,8 +2281,51 @@ from Rust only, so no capability entries.
   lookup refused on the next connection, redirect hops to a private name / IP literal /
   `localhost` refused, redirect cap.
 - "Load images" (⇧I / banner button) is per message for the session (`threadCache` keeps the ids
-  and sends them with every `thread_get`). "Always from <sender>" writes
-  `reading.imageAllowSenders`; the note under the header then offers "Stop".
+  and sends them with every `thread_get`). "Always for <sender>" writes
+  `reading.imageAllowSenders`; the note under the header then offers "Stop". "Never for
+  <sender>" sits in the banner's ⋯ menu and in the menu of the faint image mark shown in the
+  header of a message whose images loaded by trust (no note or banner then; the mark's tooltip
+  says why). A never-listed sender gets a one-line note ("Load once" / "Undo") instead of the
+  banner. Palette: "Always / Never load images from this sender" (newest other sender).
+  Any image-setting change marks every cached conversation stale (`refreshImagePolicy`).
+
+#### People you know (default policy `trusted`; `reading/trust.rs`)
+
+Decision per message (`RemotePolicy::reason`, in this order): "Load images" for the message →
+block list (none) → allow list ("sender") → `allow` ("global") → with `trusted`: organisation
+("org") → frequent correspondent ("frequent") → none.
+
+- **Organisation**: the From domain equals or is a subdomain of a domain of your accounts,
+  identities / aliases or `internalDomains`, minus public mail providers
+  (`trust::PUBLIC_PROVIDERS` + `PROVIDER_FAMILIES` such as `hotmail.*`, `yahoo.*`, `gmx.*`; the
+  one maintained list, mirrored for the browser mock in `src/features/thread/imageTrust.ts`).
+  Domains are re-read at most every 10 s. **Spoofing:** the engine stores no
+  Authentication-Results / ARC / DMARC data (`Message.data` keeps only the envelope, References
+  and the List-* headers of patch 0005), so a forged From in your domain is trusted like a real
+  one. Guard: a message whose Reply-To domain is outside your organisation is not trusted by this
+  rule. Images still only come through the `remote_image` proxy (no cookies, no Referer, public
+  hosts only, trackers dropped), so the leak is "opened" plus your IP. Settings says so in one line.
+- **Frequent correspondents**: recipients (To / Cc / Bcc, each once per message, never yourself)
+  of messages you sent — the AI-6 voice test: Gmail `\Sent` label, a copy in a Sent mailbox,
+  or one of your addresses as From; drafts never — counted over all accounts into an in-memory
+  `TrustSet` (address → count). Full build on a background thread after the launch warm-up
+  (`bootstrap::start` `after`), reading the messages of threads in Sent mailboxes (no Sent
+  mailbox yet: messages from your addresses); then incremental per `mail:changed` (PK lookups of
+  the changed ids not yet counted, coalesced on one worker; a backlog over 400 ids, such as an
+  initial sync, becomes a full build at most every 2 min). Removals are only settled by the
+  next full build. Not persisted (rebuilt at each launch). The set is swapped whole behind an
+  `Arc`, so a `thread_get` takes a pointer and each decision is hash lookups (budget
+  `reading.image_decision`, p95 ≤ 0.05 ms; build `reading.trust_build`, report only).
+- **Body cache**: the sanitised-body LRU (`db/bodies.rs`) keys on the decision's outcome
+  (`RenderOpts::load_remote`), so trusting or untrusting a sender never serves the other render
+  (test `thread_get_trusted_policy_and_body_cache_follow_the_decision`).
+- **Prefetch / hidden pre-layout** (Q4 warm, B6 `Prerender`) call the same `thread_get`, so a
+  stranger's images are never fetched ahead of time and a trusted sender's are, like on open.
+- **Migration**: installs that never touched the setting have no app-DB row and read the new
+  default. The `settings.json` mirror of an older build says `"block"` for them; the import
+  treats a key's former default (`registry::former_default`) as "unchanged" when there is no row,
+  so it does not pin them to `block`. Anyone who picked Block or Load automatically in the app
+  has a row and keeps it.
 
 ### READ-4 attachments
 
@@ -2441,8 +2493,12 @@ registered: it is never in the file and `settings_set` refuses it.
 | `compose.defaultIdentityId` | identity id \| null | null (first Google identity) | compose `identities` | global default From (set via `identity_set_default`) |
 | `compose.snippets` | `[{id, name, trigger, body}]` | `[]` | `src/features/thread/snippets.ts` | CMP-11 (shape per "Reading") |
 | `internalDomains` | domain[] (lower-case, `@`/trailing dot stripped) | `["msinp.com","msi.com.np"]` | splits `internal_domains` | Team split, "from my organisation" rule |
-| `reading.remoteImages` | `"block"` \| `"allow"` | `"block"` | reading | READ-3 global policy |
+| `reading.remoteImages` | `"trusted"` \| `"block"` \| `"allow"` | `"trusted"` | reading | READ-3 global policy ("Load for people you know" / "Block all" / "Load all") |
+| `reading.trustOrganization` | bool | `true` | reading | READ-3 trusted: your organisation |
+| `reading.trustFrequent` | bool | `true` | reading | READ-3 trusted: people you email often |
+| `reading.trustFrequentMin` | int 1..10 | `2` | reading | READ-3 sent messages before someone counts |
 | `reading.imageAllowSenders` | address[] (lower-case) | `[]` | reading | READ-3 always load for these senders |
+| `reading.imageBlockSenders` | address[] (lower-case) | `[]` | reading | READ-3 never load for these senders (overrides all rules) |
 | `notify.enabled` | bool | `true` | reading (notifications) | NAV-7 master switch |
 | `notify.splits` | string[] (split id or name, `"other"`, `"inbox"`) | `["important"]` | reading (notifications) | NAV-7 which splits notify; `[]` = none |
 | `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |

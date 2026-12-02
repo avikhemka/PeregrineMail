@@ -44,9 +44,24 @@ function backend(): Promise<Backend> {
 
 const call = async <T,>(cmd: string, args?: Record<string, unknown>) => (await backend()).invoke<T>(cmd, args);
 
+/** READ-3 `image_trust_info`: what "people you know" covers (Settings → Reading). */
+export interface ImageTrustInfo {
+  /** Organisation domains (account / alias domains + internalDomains, public providers removed). */
+  domains: string[];
+  /** Addresses sent to at least reading.trustFrequentMin times. */
+  frequentCount: number;
+  /** The background count of your sent mail has finished. */
+  ready: boolean;
+}
+
 export const readingApi = {
-  /** READ-3 "Always load from <sender>" (allow=false removes). Returns the allowlist. */
+  /** READ-3 "Always load from <sender>" (allow=false removes; also clears a block). Returns the allowlist. */
   imageAllowSender: (email: string, allow: boolean) => call<string[]>("image_allow_sender", { email, allow }),
+  /** READ-3 "Never load images from <sender>" (block=false removes; also clears an allow). Returns the block list. */
+  imageBlockSender: (email: string, block: boolean) => call<string[]>("image_block_sender", { email, block }),
+  imageTrustInfo: () => call<ImageTrustInfo>("image_trust_info"),
+  /** The "people you know" set changed (first build after launch): re-render conversations. */
+  onImageTrust: async (cb: () => void) => (await backend()).listen<null>("reading:image-trust", () => cb()),
   /** One remote image through the Rust proxy, as a data: URL. */
   remoteImage: (url: string) => call<string>("remote_image", { url }),
   /** READ-4. Local path (downloads through the engine first if needed). */

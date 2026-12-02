@@ -379,7 +379,8 @@ impl Settings {
                             Err(why) => warn.push(format!("{k} {why}; kept the current value")),
                             Ok(nv) => {
                                 let cur = self.appdb.setting_get::<Value>(k).ok().flatten();
-                                let unchanged = cur.as_ref() == Some(&nv) || (cur.is_none() && nv == (def.default)());
+                                let unchanged = cur.as_ref() == Some(&nv)
+                                    || (cur.is_none() && (nv == (def.default)() || registry::former_default(k).as_ref() == Some(&nv)));
                                 if unchanged {
                                     continue;
                                 }

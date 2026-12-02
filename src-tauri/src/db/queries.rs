@@ -1085,6 +1085,8 @@ struct MessageJson {
     from: Vec<ContactJson>,
     to: Vec<ContactJson>,
     cc: Vec<ContactJson>,
+    #[serde(rename = "replyTo")]
+    reply_to: Vec<ContactJson>,
     date: Option<f64>,
     unread: bool,
     starred: bool,
@@ -1158,7 +1160,11 @@ pub fn thread_get_policy(
         } else {
             None
         };
-        let reason = policy.reason(&mid, m.from.first().and_then(|c| c.email.as_deref()));
+        // READ-3: the decision (hash lookups) picks the render; the body cache key holds its
+        // outcome (`RenderOpts::load_remote`), so a policy change never reuses another render.
+        let from = m.from.first().and_then(|c| c.email.as_deref());
+        let reason = policy.reason(&mid, from, m.reply_to.first().and_then(|c| c.email.as_deref()));
+        let sender_blocked = reason.is_none() && policy.sender_blocked(from);
         let opts = sanitize::RenderOpts { load_remote: reason.is_some() };
         let rendered = body.as_deref().map(|b| match cache {
             Some(c) => c.render(&mid, b, m.plaintext, opts),
@@ -1171,6 +1177,7 @@ pub fn thread_get_policy(
         let reading = crate::types::MessageReading {
             remote_loaded: rendered.as_ref().is_some_and(|s| s.remote_loaded),
             remote_reason: reason.filter(|_| rendered.as_ref().is_some_and(|s| s.remote_loaded)).map(str::to_string),
+            remote_sender_blocked: sender_blocked,
             trackers_blocked: rendered.as_ref().map_or(0, |s| s.trackers_blocked),
             unsubscribe,
             // READ-7: filled by `reading::Reading::attach_invites` (it reads the .ics from disk).

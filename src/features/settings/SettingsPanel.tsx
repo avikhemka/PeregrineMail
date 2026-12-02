@@ -16,9 +16,10 @@ import { errorText, settingsApi } from "./api";
 import { Identities } from "./Identities";
 import { OfflineWindow } from "./OfflineWindow";
 import { Shortcuts } from "./Shortcuts";
-import { normalizeAddress, type ImagePolicy, type Snippet, type Theme } from "./schema";
+import { ImageSettings } from "./ImageSettings";
+import { type Snippet, type Theme } from "./schema";
 import { dismissWarnings, useSettings } from "./store";
-import { ChipList, Group, Row, SaveNote, Toggle, useSettingWriter } from "./ui";
+import { Group, Row, SaveNote, Toggle, useSettingWriter } from "./ui";
 import "./settings.css";
 
 export type SectionId = "accounts" | "identities" | "sending" | "reading" | "notifications" | "appearance" | "shortcuts" | "splits" | "ai" | "general";
@@ -536,13 +537,7 @@ function Snippets() {
 
 function Reading() {
   const { values } = useSettings();
-  const policy = useSettingWriter();
-  const list = useSettingWriter();
   const markRead = useSettingWriter();
-  const opts: { v: ImagePolicy; title: string; help: string }[] = [
-    { v: "block", title: "Block", help: "Recommended. Load them per message, or always for a sender, from the banner above the mail." },
-    { v: "allow", title: "Load automatically", help: "Every message loads its images. Known tracking pixels are still removed." },
-  ];
   return (
     <>
       <Group title="Opening mail" id="set-open" aside={<SaveNote state={markRead.state} />}>
@@ -550,31 +545,7 @@ function Reading() {
           <Toggle label="Mark as read when opened" checked={values["reading.markReadOnOpen"]} onChange={(v) => void markRead.write("reading.markReadOnOpen", v)} />
         </Row>
       </Group>
-      <Group title="Remote images" id="set-img" aside={<SaveNote state={policy.state} />}>
-        <div className="set-choices" role="radiogroup" aria-label="Remote images">
-          {opts.map((o) => (
-            <label key={o.v} className={`set-choice${values["reading.remoteImages"] === o.v ? " is-on" : ""}`}>
-              <input type="radio" name="set-img" checked={values["reading.remoteImages"] === o.v} onChange={() => void policy.write("reading.remoteImages", o.v)} />
-              <span className="set-choice-title">{o.title}</span>
-              <span className="set-help">{o.help}</span>
-            </label>
-          ))}
-        </div>
-      </Group>
-      <Group title="Always load images from" id="set-allow" aside={<SaveNote state={list.state} />}>
-        <p className="set-help set-help--lead">
-          {values["reading.remoteImages"] === "allow" ? "Images load for everyone right now; this list applies when you switch back to Block." : "Senders you trust. Add one here or with “Always load from …” on a message."}
-        </p>
-        <ChipList
-          label="Senders whose images load"
-          values={values["reading.imageAllowSenders"]}
-          onChange={(v) => void list.write("reading.imageAllowSenders", v)}
-          normalize={normalizeAddress}
-          placeholder="name@example.com"
-          invalidText={(s) => `“${s}” isn’t an email address.`}
-          empty="No senders yet."
-        />
-      </Group>
+      <ImageSettings />
     </>
   );
 }

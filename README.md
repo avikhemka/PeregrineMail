@@ -13,6 +13,10 @@ Milestones M0 to M6 are built and tested against local fakes; nothing has yet ru
 against real Gmail or Microsoft 365 accounts. Current state and known limits:
 [`docs/STATUS.md`](docs/STATUS.md).
 
+Remote images load only for people you know by default (your organisation, people you
+email often, your allow list), always through a private proxy with trackers removed;
+Settings → Reading changes it.
+
 ## Setup
 
 One-time, about an hour (PRD §10). You need a Mac on Apple Silicon with Xcode

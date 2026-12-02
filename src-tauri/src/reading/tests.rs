@@ -267,11 +267,44 @@ fn notification_text() {
 #[test]
 fn remote_policy_reasons() {
     let mut p = crate::db::sanitize::RemotePolicy::default();
-    assert_eq!(p.reason("m1", Some("news@x.com")), None);
+    assert_eq!(p.reason("m1", Some("news@x.com"), None), None);
     p.senders.insert("news@x.com".into());
-    assert_eq!(p.reason("m1", Some(" News@X.com")), Some("sender"));
+    assert_eq!(p.reason("m1", Some(" News@X.com"), None), Some("sender"));
     p.messages.insert("m2".into());
-    assert_eq!(p.reason("m2", None), Some("message"));
+    assert_eq!(p.reason("m2", None, None), Some("message"));
     p.all = true;
-    assert_eq!(p.reason("m3", Some("other@y.com")), Some("global"));
+    assert_eq!(p.reason("m3", Some("other@y.com"), None), Some("global"));
+}
+
+#[test]
+fn trusted_policy_and_block_list_precedence() {
+    use super::trust::{Trust, TrustSet};
+    use std::sync::Arc;
+    let mut ts = TrustSet { built: true, ..Default::default() };
+    ts.sent_to.insert("pal@friends.test".into(), 3);
+    let mut p = crate::db::sanitize::RemotePolicy {
+        trusted: true,
+        trust: Trust { org: ["msinp.com".to_string()].into_iter().collect(), frequent: Some((Arc::new(ts), 2)) },
+        ..Default::default()
+    };
+    assert_eq!(p.reason("m", Some("ram@msinp.com"), None), Some("org"));
+    assert_eq!(p.reason("m", Some("pal@friends.test"), None), Some("frequent"));
+    assert_eq!(p.reason("m", Some("stranger@shop.test"), None), None);
+    // The block list overrides the organisation, frequent and allow rules and "Load all"...
+    p.block.insert("ram@msinp.com".into());
+    p.block.insert("pal@friends.test".into());
+    p.senders.insert("pal@friends.test".into());
+    assert_eq!(p.reason("m", Some("Ram@MSINP.com"), None), None);
+    assert_eq!(p.reason("m", Some("pal@friends.test"), None), None);
+    assert!(p.sender_blocked(Some(" RAM@msinp.com")));
+    p.all = true;
+    assert_eq!(p.reason("m", Some("ram@msinp.com"), None), None);
+    // ...but not an explicit "Load images" for the message.
+    p.messages.insert("m".into());
+    assert_eq!(p.reason("m", Some("ram@msinp.com"), None), Some("message"));
+    // Block (default policy) and "Load all" ignore the trust rules / use global.
+    let q = crate::db::sanitize::RemotePolicy { trusted: false, ..p.clone() };
+    assert_eq!(q.reason("x", Some("other@msinp.com"), None), Some("global"));
+    let r = crate::db::sanitize::RemotePolicy { trusted: false, all: false, ..p };
+    assert_eq!(r.reason("x", Some("other@msinp.com"), None), None);
 }

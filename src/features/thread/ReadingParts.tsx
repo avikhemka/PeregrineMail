@@ -31,20 +31,68 @@ const REASON_TEXT: Record<string, string> = {
   global: "Images load for all mail (Settings → Reading)",
 };
 
+/** Loaded because you know the sender ("people you know"): no note, only the header mark. */
+export const isTrustReason = (r: string | null | undefined): r is "org" | "frequent" => r === "org" || r === "frequent";
+
+/** Tooltip of the header mark for images loaded by trust. */
+export function trustTooltip(m: MessageView, sender: string | null): string {
+  const who = sender ?? "this sender";
+  const why = m.remoteReason === "org" ? `${who} is in your organisation` : `you often email ${who}`;
+  const trackers = m.trackersBlocked ?? 0;
+  const t = trackers ? ` ${trackers === 1 ? "1 tracker" : `${trackers} trackers`} blocked.` : " Tracking pixels stay blocked.";
+  return `Images loaded because ${why}.${t}`;
+}
+
+/**
+ * READ-3 header mark for images loaded by trust (organisation / frequent correspondent): a
+ * faint image icon with a tooltip; opening it offers "Never load images from <sender>".
+ * Nothing else is shown, so a known sender's mail looks like plain mail.
+ */
+export function TrustedImagesMark({ m, sender, onBlockSender }: { m: MessageView; sender: string | null; onBlockSender?: (block: boolean) => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false);
+  if (!m.remoteLoaded || !isTrustReason(m.remoteReason)) return null;
+  const tip = trustTooltip(m, sender);
+  return (
+    <details className="img-trust" onClick={(e) => e.stopPropagation()}>
+      <summary className="img-trust-mark" title={tip} aria-label={tip}>
+        <IconImage size={12} />
+      </summary>
+      {sender && onBlockSender && (
+        <div className="img-trust-menu" role="menu">
+          <button
+            role="menuitem"
+            className="img-menu-item"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              onBlockSender(true).finally(() => setBusy(false));
+            }}
+          >
+            {busy ? "Saving…" : `Never load images from ${sender}`}
+          </button>
+        </div>
+      )}
+    </details>
+  );
+}
+
 export function RemoteImages({
   m,
   sender,
   onLoadOnce,
   onAllowSender,
+  onBlockSender,
 }: {
   m: MessageView;
   sender: string | null;
   onLoadOnce: () => Promise<unknown>;
   onAllowSender: (allow: boolean) => Promise<unknown>;
+  /** "Never load images from <sender>" (true) or undo (false). */
+  onBlockSender?: (block: boolean) => Promise<unknown>;
 }) {
-  const [busy, setBusy] = useState<null | "once" | "sender">(null);
+  const [busy, setBusy] = useState<null | "once" | "sender" | "block">(null);
   const [error, setError] = useState<string | null>(null);
-  const run = (which: "once" | "sender", f: () => Promise<unknown>) => {
+  const run = (which: "once" | "sender" | "block", f: () => Promise<unknown>) => {
     setBusy(which);
     setError(null);
     f().then(
@@ -56,6 +104,8 @@ export function RemoteImages({
     );
   };
   const trackers = m.trackersBlocked ?? 0;
+  // People you know: no note at all (TrustedImagesMark in the header carries the tooltip).
+  if (m.remoteLoaded && isTrustReason(m.remoteReason)) return null;
   if (m.remoteLoaded) {
     return (
       <div className="remote-note" role="note">
@@ -76,19 +126,52 @@ export function RemoteImages({
     );
   }
   if (!m.hasRemoteContent) return null;
+  const loadBtn = (
+    <button className="banner-btn" disabled={busy !== null} onClick={() => run("once", onLoadOnce)} title="Load this message's images once, through Peregrine's private image proxy (⇧I)">
+      {busy === "once" ? "Loading…" : "Load images"}
+      <kbd>⇧I</kbd>
+    </button>
+  );
+  if (m.remoteSenderBlocked && sender) {
+    // The user said "never" for this sender: a quiet line, not the full banner.
+    return (
+      <div className="remote-note remote-note--blocked" role="note">
+        <IconShield size={13} />
+        <span>You never load images from {sender}.</span>
+        <button className="link-btn" disabled={busy !== null} onClick={() => run("once", onLoadOnce)} title="Load this message's images once (⇧I)">
+          {busy === "once" ? "Loading…" : "Load once"}
+        </button>
+        {onBlockSender && (
+          <button className="link-btn" disabled={busy !== null} onClick={() => run("block", () => onBlockSender(false))} title={`Remove ${sender} from “Never load images from”`}>
+            {busy === "block" ? "Updating…" : "Undo"}
+          </button>
+        )}
+        {error && <span className="remote-error" role="alert">{error}</span>}
+      </div>
+    );
+  }
   return (
     <div className="remote-banner" role="note">
       <IconShield size={14} />
       <span className="remote-banner-text">Remote images are blocked to keep senders from tracking you.</span>
       <span className="remote-banner-actions">
-        <button className="banner-btn" disabled={busy !== null} onClick={() => run("once", onLoadOnce)} title="Load this message's images once, through Peregrine's private image proxy (⇧I)">
-          {busy === "once" ? "Loading…" : "Load images"}
-          <kbd>⇧I</kbd>
-        </button>
+        {loadBtn}
         {sender && (
           <button className="banner-btn banner-btn--quiet" disabled={busy !== null} onClick={() => run("sender", () => onAllowSender(true))} title={`Always load images in mail from ${sender}. Tracking pixels stay blocked.`}>
-            {busy === "sender" ? "Saving…" : `Always from ${sender}`}
+            {busy === "sender" ? "Saving…" : `Always for ${sender}`}
           </button>
+        )}
+        {sender && onBlockSender && (
+          <details className="banner-more">
+            <summary className="banner-btn banner-btn--quiet" title="More image options" aria-label="More image options">
+              ⋯
+            </summary>
+            <div className="img-trust-menu" role="menu">
+              <button role="menuitem" className="img-menu-item" disabled={busy !== null} onClick={() => run("block", () => onBlockSender(true))}>
+                {busy === "block" ? "Saving…" : `Never for ${sender}`}
+              </button>
+            </div>
+          </details>
         )}
       </span>
       {error && <span className="remote-error" role="alert">Couldn’t load images: {error}</span>}

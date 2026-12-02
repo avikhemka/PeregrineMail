@@ -57,29 +57,51 @@ pub struct RenderOpts {
     pub load_remote: bool,
 }
 
-/// READ-3: which messages render with remote images (see `reading` for the settings).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// READ-3: which messages render with remote images (see `reading` for the settings and
+/// `reading::trust` for "people you know").
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RemotePolicy {
     /// `reading.remoteImages = "allow"`.
     pub all: bool,
+    /// `reading.remoteImages = "trusted"` (the default): load for people you know (`trust`).
+    pub trusted: bool,
     /// `reading.imageAllowSenders` (lower-case addresses).
     pub senders: HashSet<String>,
+    /// `reading.imageBlockSenders` (lower-case addresses): never, whatever else says so, except
+    /// an explicit "Load images" for the message.
+    pub block: HashSet<String>,
+    /// The organisation / frequent-correspondent rules (used when `trusted`).
+    pub trust: crate::reading::trust::Trust,
     /// "Load images" for this render (message ids).
     pub messages: HashSet<String>,
 }
 
 impl RemotePolicy {
-    /// Why this message loads remote images: "message" | "sender" | "global"; None = blocked.
-    pub fn reason(&self, message_id: &str, from: Option<&str>) -> Option<&'static str> {
+    /// Why this message loads remote images: "message" | "sender" | "global" | "org" |
+    /// "frequent"; None = blocked. `reply_to` is the first Reply-To address (organisation rule
+    /// guard). Hash lookups only, no I/O: this is the per-message cost on thread open.
+    pub fn reason(&self, message_id: &str, from: Option<&str>, reply_to: Option<&str>) -> Option<&'static str> {
         if self.messages.contains(message_id) {
-            Some("message")
-        } else if from.is_some_and(|f| self.senders.contains(&f.trim().to_ascii_lowercase())) {
+            return Some("message");
+        }
+        let from = from.map(|f| f.trim().to_ascii_lowercase());
+        let from = from.as_deref().filter(|f| !f.is_empty());
+        if from.is_some_and(|f| self.block.contains(f)) {
+            None
+        } else if from.is_some_and(|f| self.senders.contains(f)) {
             Some("sender")
         } else if self.all {
             Some("global")
+        } else if self.trusted {
+            from.and_then(|f| self.trust.reason(f, reply_to))
         } else {
             None
         }
+    }
+
+    /// The sender is on the block list ("Never load images from …").
+    pub fn sender_blocked(&self, from: Option<&str>) -> bool {
+        !self.block.is_empty() && from.is_some_and(|f| self.block.contains(&f.trim().to_ascii_lowercase()))
     }
 }
 

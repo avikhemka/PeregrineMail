@@ -195,6 +195,7 @@ pub fn run() {
                 paths::engine_config_dir().join("files"),
             );
             reading.listen(app.handle());
+            let trust = reading.clone();
             app.manage(reading);
             app.manage(workflow);
             let kick = compose.clone();
@@ -208,6 +209,8 @@ pub fn run() {
                 db.clone(),
                 app.state::<Arc<splits::SplitEngine>>().inner().clone(),
                 accounts.list().into_iter().map(|a| a.email).collect(),
+                // READ-3: the frequent-correspondent set, after the launch warm-up.
+                move || trust.start_trust(),
             );
             app.manage(boot);
             app.manage(AppState { accounts, engine: engine.clone(), db });
@@ -321,6 +324,8 @@ pub fn run() {
             ai::commands::ai_auto_status,
             ai::commands::ai_auto_summaries,
             reading::commands::image_allow_sender,
+            reading::commands::image_block_sender,
+            reading::commands::image_trust_info,
             reading::commands::remote_image,
             reading::commands::file_ensure,
             reading::commands::file_open,

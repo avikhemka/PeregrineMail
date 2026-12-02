@@ -4,9 +4,11 @@
 //!
 //! The sanitiser stays the security boundary: only its output is stored, and the key holds
 //! everything that output depends on — the message id, a keyed hash and the length of the
-//! raw body, the plaintext flag and the remote-image mode (`RenderOpts::load_remote`). A
-//! policy change ("Load images", the sender allowlist, the global setting) therefore looks
-//! up a different key and can never be served HTML rendered under another policy; a body the
+//! raw body, the plaintext flag and the remote-image mode (`RenderOpts::load_remote`, the
+//! outcome of the per-message READ-3 decision, `RemotePolicy::reason`). A policy change ("Load
+//! images", the allow / block lists, the global setting, "people you know" trusting or no
+//! longer trusting a sender) therefore looks up a different key and can never be served HTML
+//! rendered under another decision (db/tests.rs `thread_get_trusted_policy_*`); a body the
 //! engine rewrites (a draft, a re-download) hashes differently. The hash is SipHash with a
 //! per-process random key, so bodies cannot be crafted offline to collide.
 //!

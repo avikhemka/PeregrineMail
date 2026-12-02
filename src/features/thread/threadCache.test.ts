@@ -200,3 +200,23 @@ describe("stale-while-revalidate", () => {
     expect(cache.missingBodies(d, ["a", "b", "c"])).toEqual(["a"]);
   });
 });
+
+describe("READ-3 image policy change", () => {
+  it("marks every cached render stale (still shown), re-warms and tells open views", async () => {
+    cache.warmAround(["t1", "t2"]);
+    await answer("t1");
+    await answer("t2");
+    const seen: string[][] = [];
+    const un = cache.onThreadChanges((tids) => seen.push(tids));
+    expect(cache.isFresh("t1") && cache.isFresh("t2")).toBe(true);
+    cache.refreshImagePolicy();
+    // Old renders keep painting while the new policy's render is fetched.
+    expect(cache.peekThread("t1")?.id).toBe("t1");
+    expect(cache.isFresh("t1")).toBe(false);
+    expect(calls.map((c) => c.id).sort()).toEqual(["t1", "t2"]);
+    expect(seen[0]?.sort()).toEqual(["t1", "t2"]);
+    await answer("t1");
+    expect(cache.isFresh("t1")).toBe(true);
+    un();
+  });
+});
