@@ -50,6 +50,42 @@ jobs:
         working-directory: src-tauri
         run: cargo test --lib
 
+  # Every shortcut in every context, end to end against the UI build + in-browser mock
+  # (tests/e2e-shortcuts, inventory in tests/e2e-shortcuts/inventory.json). A hard gate:
+  # many actions have no button, so a broken shortcut is a broken feature.
+  e2e-shortcuts:
+    name: shortcuts end-to-end
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile --ignore-workspace
+        working-directory: bench/ui
+      - name: Chromium (cached)
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('bench/ui/pnpm-lock.yaml') }}
+      - run: node node_modules/playwright-core/cli.js install chromium-headless-shell
+        working-directory: bench/ui
+      - name: shortcuts (pnpm e2e:shortcuts)
+        run: pnpm e2e:shortcuts -- --jobs 3 --retries 1 --coverage
+      - name: failure details
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-shortcuts
+          path: build/e2e-shortcuts/
+          if-no-files-found: ignore
+
   bench:
     name: performance budgets (Rust core + UI end-to-end)
     runs-on: macos-15

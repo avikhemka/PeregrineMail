@@ -10,7 +10,8 @@
     "tauri": "tauri",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "dev:app": "tauri dev"
+    "dev:app": "tauri dev",
+    "e2e:shortcuts": "node tests/e2e-shortcuts/inventory.mjs --check && node tests/e2e-shortcuts/run.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

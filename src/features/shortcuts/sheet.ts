@@ -130,7 +130,12 @@ export const SHEET_COMMAND = "help.shortcuts";
 
 /** The sheet's own effective keys (Settings may rebind or unbind "Keyboard shortcuts"). */
 export function sheetKeys(defs: readonly CommandInfo[], overridesIn: Overrides): string[] {
-  const def = defs.find((d) => d.id === SHEET_COMMAND);
+  return commandKeys(defs, overridesIn, SHEET_COMMAND);
+}
+
+/** A command's effective keys (the user's remaps included). */
+export function commandKeys(defs: readonly CommandInfo[], overridesIn: Overrides, id: string): string[] {
+  const def = defs.find((d) => d.id === id);
   if (!def) return [];
   return effectiveKeys(def, knownOverrides([...defs], overridesIn)).map(normalizeSequence);
 }
@@ -138,6 +143,8 @@ export function sheetKeys(defs: readonly CommandInfo[], overridesIn: Overrides):
 /** What a keydown does while the sheet is open. The sheet owns the keyboard: nothing reaches the keymap. */
 export type SheetKeyAction =
   | { kind: "close" }
+  /** The key of Settings (⌘,): the sheet's footer advertises it, so it opens Settings → Shortcuts. */
+  | { kind: "settings" }
   | { kind: "scroll"; by: "line" | "page"; dir: 1 | -1 }
   | { kind: "type"; text: string }
   | { kind: "erase" }
@@ -149,14 +156,18 @@ export type SheetKeyAction =
  * chords close it. A plain character only closes from an empty box (so the box can still be
  * filtered by "?" after typing something); a chord with ⌘/⌃/⌥ always closes.
  */
-export function sheetKeyAction(e: KeyLike, o: { inFilter: boolean; filter: string; closeKeys: readonly string[] }): SheetKeyAction {
+export function sheetKeyAction(
+  e: KeyLike,
+  o: { inFilter: boolean; filter: string; closeKeys: readonly string[]; settingsKeys?: readonly string[] },
+): SheetKeyAction {
   if (e.key === "Escape") return { kind: "close" };
   const chord = chordFromEvent(e);
   if (!chord) return { kind: "native" };
+  const modified = !!(e.metaKey || e.ctrlKey || e.altKey);
   if (o.closeKeys.includes(chord)) {
-    const modified = !!(e.metaKey || e.ctrlKey || e.altKey);
     if (modified || !o.inFilter || o.filter === "") return { kind: "close" };
   }
+  if (o.settingsKeys?.includes(chord) && (modified || !o.inFilter)) return { kind: "settings" };
   if (e.key === "ArrowDown" || e.key === "ArrowUp") return { kind: "scroll", by: "line", dir: e.key === "ArrowDown" ? 1 : -1 };
   if (e.key === "PageDown" || e.key === "PageUp") return { kind: "scroll", by: "page", dir: e.key === "PageDown" ? 1 : -1 };
   if (!o.inFilter && !e.metaKey && !e.ctrlKey && !e.altKey) {

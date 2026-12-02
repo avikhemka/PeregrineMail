@@ -23,7 +23,14 @@ interface Props {
   now: Date;
   /** Keys are live (no thread open, no modal). */
   active: boolean;
+  /** The conversation open over this view (opened from it), if any. */
+  openId?: string | null;
+  /** J/K step through Snoozed's own order while a conversation opened from it is shown (no modal). */
+  following?: boolean;
   onOpen: (threadId: string) => void;
+  /** Snoozed's order (thread ids, soonest first) whenever it changes: the Shell picks the
+   *  conversation E / # move on to from it, so triage follows the same order as J / K. */
+  onOrder?: (threadIds: string[]) => void;
 }
 
 type Display = SnoozeItem & { subject: string; snippet: string; participants: Participant[] };
@@ -39,7 +46,7 @@ function withDetail(s: SnoozeItem): Display {
   };
 }
 
-export function SnoozedView({ accounts, mine, now, active, onOpen }: Props) {
+export function SnoozedView({ accounts, mine, now, active, openId = null, following = false, onOpen, onOrder }: Props) {
   const [items, setItems] = useState<SnoozeItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
@@ -88,6 +95,11 @@ export function SnoozedView({ accounts, mine, now, active, onOpen }: Props) {
 
   const shown = useMemo(() => (items ?? []).map(withDetail), [items, now]); // eslint-disable-line react-hooks/exhaustive-deps
   const cur = shown[Math.min(cursor, shown.length - 1)];
+  const orderKey = shown.map((s) => s.threadId).join("\n");
+  useEffect(() => {
+    onOrder?.(orderKey ? orderKey.split("\n") : []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderKey]);
 
   useEffect(() => {
     if (cursor > 0 && cursor >= shown.length) setCursor(Math.max(0, shown.length - 1));
@@ -95,6 +107,12 @@ export function SnoozedView({ accounts, mine, now, active, onOpen }: Props) {
   useEffect(() => {
     listRef.current?.querySelector(".snz-row.is-active")?.scrollIntoView({ block: "nearest" });
   }, [cursor]);
+
+  // The open conversation keeps the cursor on its row, so Esc comes back to it.
+  const openIndex = openId ? shown.findIndex((s) => s.threadId === openId) : -1;
+  useEffect(() => {
+    if (openIndex >= 0) setCursor(openIndex);
+  }, [openIndex]);
 
   const keys = active && !editing;
   const step = (d: number) => {
@@ -104,6 +122,21 @@ export function SnoozedView({ accounts, mine, now, active, onOpen }: Props) {
   };
   useCommand("nav.down", () => step(1), keys);
   useCommand("nav.up", () => step(-1), keys);
+  // In a conversation opened from here, J/K open the next / previous snoozed one in place
+  // (Snoozed's order, soonest first), like J/K in a conversation opened from a list.
+  const follow = (d: number) => {
+    if (!shown.length) return true;
+    const last = shown.length - 1;
+    // The open conversation left Snoozed (it returned, or was unsnoozed): the row that slid
+    // under the cursor is the next one, so J opens it rather than skipping it.
+    const to = openIndex >= 0 ? Math.max(0, Math.min(last, openIndex + d)) : Math.max(0, Math.min(last, d > 0 ? cursor : cursor - 1));
+    if (shown[to].threadId === openId) return true;
+    setCursor(to);
+    onOpen(shown[to].threadId);
+    return true;
+  };
+  useCommand("nav.down", () => follow(1), following && !editing);
+  useCommand("nav.up", () => follow(-1), following && !editing);
   useCommand("thread.open", () => (cur ? (onOpen(cur.threadId), true) : false), keys);
   useCommand("snooze.open", () => (cur ? (setEditing(cur), true) : false), keys);
   const unsnooze = (s: SnoozeItem | undefined) => {

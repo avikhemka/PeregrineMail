@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { presets } from "../../lib/when";
-import { dueBucket, dueLabel, followUpText, nextFollowUp, pickerChoice, snoozedText, sortSnoozes, toUnix } from "./model";
+import { dueBucket, dueLabel, followUpText, nextFollowUp, nextSnoozed, pickerChoice, snoozedText, sortSnoozes, toUnix } from "./model";
 import { SnoozeStore } from "./store";
 import { installWorkflowMock, type MockThreadLike } from "./mockWorkflow";
 
@@ -146,5 +146,23 @@ describe("workflow mock", () => {
     await m.call("split_reorder", { ids: ["spl-team", "spl-important", "spl-news"] });
     // Ana is at an internal domain and Team now comes first.
     expect(m.splitOf(m.threads[0])).toBe("spl-team");
+  });
+});
+
+describe("nextSnoozed: E / # in a conversation opened from Snoozed", () => {
+  const order = ["a", "b", "c", "d"];
+  it("opens the next snoozed conversation, in Snoozed's order", () => {
+    expect(nextSnoozed(order, "a", new Set(["a"]))).toBe("b");
+    expect(nextSnoozed(order, "b", new Set(["b"]))).toBe("c");
+  });
+  it("skips conversations removed with it", () => {
+    expect(nextSnoozed(order, "a", new Set(["a", "b"]))).toBe("c");
+  });
+  it("the last one falls back to the previous; none left closes back to Snoozed", () => {
+    expect(nextSnoozed(order, "d", new Set(["d"]))).toBe("c");
+    expect(nextSnoozed(["a"], "a", new Set(["a"]))).toBeNull();
+  });
+  it("an id no longer in Snoozed opens nothing", () => {
+    expect(nextSnoozed(order, "z", new Set(["z"]))).toBeNull();
   });
 });

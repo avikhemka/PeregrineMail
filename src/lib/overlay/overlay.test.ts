@@ -9,6 +9,7 @@ import {
   removedIds,
   type ChangeFolderTask,
   type ChangeLabelsTask,
+  type OverlayEvent,
   type TaskPayload,
 } from "./index";
 
@@ -429,6 +430,55 @@ describe("overlapping actions on one thread", () => {
     ov.dispatch(A.archive(rows, INBOX));
     expect(ov.project(rows, INBOX, 0)).toEqual([]);
     expect(ov.project(rows, STARRED, 0)[0].unread).toBe(false);
+  });
+});
+
+describe("a mail:changed acks only the oldest unfinished change on a thread", () => {
+  const changed = (threadIds: string[]): OverlayEvent => ({ kind: "mail", event: { accountId: "g", classes: ["Thread"], threadIds, messageIds: [] } });
+
+  it("U U U: the earlier task's commit does not ack the later presses (no flip back)", () => {
+    const { ov } = setup();
+    const rows = [row("a", "g", 1000, { unread: true })];
+    const [p1] = ov.dispatch(A.setUnread(rows, INBOX, false));
+    const [p2] = ov.dispatch(A.setUnread(rows, INBOX, true));
+    const [p3] = ov.dispatch(A.setUnread(rows, INBOX, false));
+    // The engine commits task 1 (task 2 and 3 are still batched / queued).
+    ov.reconcile(task(p1.task.id, "remote"));
+    ov.reconcile(changed(["a"]));
+    expect(ov.project([row("a", "g", 1000, { unread: false })], INBOX, ov.version)[0].unread).toBe(false);
+    // Task 2 commits: the DB says unread, task 3 is still pending.
+    ov.reconcile(task(p2.task.id, "remote"));
+    ov.reconcile(changed(["a"]));
+    expect(ov.project([row("a", "g", 1000, { unread: true })], INBOX, ov.version)[0].unread).toBe(false);
+    ov.reconcile(task(p3.task.id, "remote"));
+    ov.reconcile(changed(["a"]));
+    expect(ov.project([row("a", "g", 1000, { unread: false })], INBOX, ov.version)[0].unread).toBe(false);
+  });
+
+  it("E then Z: the archive's commit does not hide the row the undo brought back", () => {
+    const { ov } = setup();
+    const rows = [row("a", "g", 2000), row("b", "g", 1000)];
+    const [p] = ov.dispatch(A.archive([rows[0]], INBOX));
+    const u = ov.undo()!;
+    expect(ids(ov.project(rows, INBOX, ov.version))).toEqual(["a", "b"]);
+    // The archive lands in the engine; the requery no longer has "a" (the undo has not run yet).
+    ov.reconcile(task(p.task.id, "remote"));
+    ov.reconcile(changed(["a"]));
+    expect(ids(ov.project([rows[1]], INBOX, ov.version))).toEqual(["a", "b"]);
+    // The undo lands: fresh rows have "a" again and it stays.
+    ov.reconcile(task(u.planned[0].task.id, "remote"));
+    ov.reconcile(changed(["a"]));
+    expect(ids(ov.project(rows, INBOX, ov.version))).toEqual(["a", "b"]);
+  });
+
+  it("a mail:changed still acks a lone pending change (the Task delta may come later)", () => {
+    const { ov } = setup();
+    const rows = [row("a", "g", 1000, { starred: false })];
+    ov.dispatch(A.setStarred(rows, INBOX, true));
+    ov.reconcile(changed(["a"]));
+    const db = [row("a", "g", 1000, { starred: false })];
+    // Acked: fresh rows are taken as they are.
+    expect(ov.project(db, INBOX, ov.version)).toBe(db);
   });
 });
 

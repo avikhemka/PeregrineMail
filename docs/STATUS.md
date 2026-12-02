@@ -508,3 +508,40 @@ email very frequently." Contract: docs/m1-design.md "Reading" → "People you kn
   rebuilt (`scripts/build-app.sh`); throughput on Gmail is expected to be many times the old
   ~1 body/s but was not measured.
 
+## Shortcut end-to-end suite (wave 3, shortcut-e2e)
+
+- `pnpm e2e:shortcuts` (tests/e2e-shortcuts/) presses every shortcut in every context against
+  the UI build and the in-browser mock in headless Chromium: 318 cases over a generated
+  inventory of 61 commands, 40 component-local key groups and rebinding (542 command×context
+  cells, each "works" or "must do nothing"). The inventory generator reads command ids, keys and
+  every `useCommand` / `keymap.on` site from the code and fails when an annotation is missing or
+  stale. CI job `e2e-shortcuts` (macos-15) runs it with `--jobs 3 --retries 1 --coverage` as a
+  hard gate; a full run with `--coverage` also fails if any inventory cell has no passing test.
+  How to run and how to add a case: README "Development", tests/e2e-shortcuts/README.md.
+- Shortcut bugs it found, all fixed:
+  - Keys reached the view under Settings (focus sits on a button, not a field): G-sequences
+    switched the view behind it; ⇧S toasted or started a summary; ⇧U started an unsubscribe,
+    ⇧I loaded images, Space opened Quick Look. go.*, ai.summarize (AiHost fallback and
+    AiSummary) and the conversation's reading keys are now gated on the shell's modal flag.
+  - ⌘K / ⌘J on Settings' section list were taken as K / J (and swallowed). ⌘K over Settings now
+    opens the palette in its place. ⌘1 could not be recorded as a shortcut (the ⌘-digit section
+    keys took it while recording; ⌘⇧digit also jumped sections).
+  - ⌘, over the shortcut sheet did nothing although the sheet advertises it: it now opens
+    Settings → Shortcuts. ⌘K over the sheet stays inert by design (the sheet owns the keyboard).
+  - C did nothing in Snoozed and Scheduled (gated on the list's keys); it needs no row.
+  - Space in a conversation opened with the keyboard did not scroll (focus on <body>): it now
+    pages the conversation itself when there is no attachment.
+  - Fast repeats flickered or ended wrong: U U U / S S S flipped back and could stick on the
+    wrong value, and Z after E E E hid restored rows again. Cause: a mail:changed acked every
+    pending change on the thread, including ones still batched (src/lib/overlay/store.ts); it
+    now acks only the oldest unsettled one. The mock now applies an account's tasks in order,
+    like the engine.
+  - E on a search result (or in All mail / Starred / Sent) gave no feedback: the toast policy
+    was never told whether the row left the list. Undo of a quiet action is now quiet only
+    when the restored row is on screen.
+  - Recent searches from the current session never showed under `/` (a cached first load
+    overwrote them). ⇧↓ in the search field submitted the search.
+  - Dead `src/app/Palette.tsx` (still registering a Back handler) removed.
+- Not covered by this suite (mock limits): native menu accelerators and WKWebView key events
+  (check ⌘-chords in the real app), engine-only semantics (left to the Rust contract tests),
+  and which file Quick Look previews (the mock only counts calls).

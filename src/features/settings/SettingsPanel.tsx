@@ -11,6 +11,7 @@ import { headerStatus, offlineStatus } from "../../lib/syncStatus";
 import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import { AiSettings } from "../ai/AiSettings";
+import type { SettingsFocus } from "../ai/store";
 import { useSplits } from "../splits/useSplits";
 import { cancelReauth, reauthDeps, startReauth, useReauthAny } from "../accounts/reauth";
 import { errorText, settingsApi } from "./api";
@@ -41,8 +42,28 @@ const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
 /** ⌘1…⌘9, then ⌘0 for the tenth section. */
 const navKey = (i: number) => (i < 9 ? String(i + 1) : i === 9 ? "0" : "");
 
-export function SettingsPanel({ section, onClose, onAddAccount }: { section?: SectionId; onClose: () => void; onAddAccount: () => void }) {
-  const [cur, setCur] = useState<SectionId>(section ?? "accounts");
+/** Where Settings → AI puts the cursor when an AI card or link opened it (`n` changes per request). */
+export interface AiFocus {
+  focus?: SettingsFocus;
+  accountId?: string;
+  n: number;
+}
+
+export function SettingsPanel({ section, aiFocus, onClose, onAddAccount }: { section?: SectionId; aiFocus?: AiFocus | null; onClose: () => void; onAddAccount: () => void }) {
+  const [cur, setCurRaw] = useState<SectionId>(section ?? "accounts");
+  // An AI card's focus request is one-shot: it applies to the AI section it opened, and is spent
+  // as soon as the owner picks a section themselves (nav click, ⌘digit, J/K). Otherwise walking
+  // back onto AI would remount it and pull the cursor out of the section list into a field.
+  const [spent, setSpent] = useState<number | null>(null);
+  const focusReq = aiFocus && aiFocus.n !== spent ? aiFocus : null;
+  const focusRef = useRef(focusReq);
+  focusRef.current = focusReq;
+  const setCur = (id: SectionId) => {
+    if (focusRef.current) setSpent(focusRef.current.n);
+    setCurRaw(id);
+  };
+  const setCurRef = useRef(setCur);
+  setCurRef.current = setCur;
   const { accounts } = useAppData();
   const { path, warnings, loaded } = useSettings();
   const sheet = useRef<HTMLDivElement>(null);
@@ -50,12 +71,15 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
   const navRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
-    if (section) setCur(section);
-  }, [section]);
+    if (section) setCurRaw(section);
+    // A new AI-card request re-opens AI even when `section` was already "ai".
+  }, [section, aiFocus?.n]);
   useEffect(() => {
     body.current?.scrollTo({ top: 0 });
   }, [cur]);
   useEffect(() => {
+    // An AI card's "AI settings" / "Choose a model": the section focused its field already.
+    if (focusReq?.focus && cur === "ai") return;
     navRefs.current[SECTIONS.findIndex((s) => s.id === cur)]?.focus({ preventScroll: true });
     // Only on open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -79,14 +103,16 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
   // ⌘1…⌘9, ⌘0 jump to a section.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && !e.altKey && !e.ctrlKey && /^Digit[0-9]$/.test(e.code)) {
+      // The Shortcuts recorder owns every key while it records (⌘1 must be bindable).
+      if (sheet.current?.querySelector(".set-key-row.is-recording")) return;
+      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && /^Digit[0-9]$/.test(e.code)) {
         const d = Number(e.code.slice(5));
         const i = d === 0 ? 9 : d - 1;
         const s = SECTIONS[i];
         if (s) {
           e.preventDefault();
           e.stopPropagation();
-          setCur(s.id);
+          setCurRef.current(s.id);
           navRefs.current[i]?.focus({ preventScroll: true });
         }
       }
@@ -104,6 +130,8 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
           <h2 className="set-title">Settings</h2>
           <ul
             onKeyDown={(e) => {
+              // ⌘K / ⌘J are not K / J: chords go on to the keymap.
+              if (e.metaKey || e.ctrlKey || e.altKey) return;
               const i = SECTIONS.findIndex((s) => s.id === cur);
               const step = e.key === "ArrowDown" || e.key === "j" ? 1 : e.key === "ArrowUp" || e.key === "k" ? -1 : 0;
               if (!step) return;
@@ -181,7 +209,7 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
                 <span />
               </div>
             ) : (
-              <Section id={cur} accounts={accounts ?? []} onAddAccount={onAddAccount} onClose={onClose} />
+              <Section id={cur} accounts={accounts ?? []} aiFocus={section === "ai" ? focusReq : null} onAddAccount={onAddAccount} onClose={onClose} />
             )}
           </div>
         </div>
@@ -190,7 +218,7 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
   );
 }
 
-function Section({ id, accounts, onAddAccount, onClose }: { id: SectionId; accounts: AccountLive[]; onAddAccount: () => void; onClose: () => void }): ReactNode {
+function Section({ id, accounts, aiFocus, onAddAccount, onClose }: { id: SectionId; accounts: AccountLive[]; aiFocus?: AiFocus | null; onAddAccount: () => void; onClose: () => void }): ReactNode {
   switch (id) {
     case "accounts":
       return <Accounts accounts={accounts} onAddAccount={onAddAccount} />;
@@ -209,7 +237,8 @@ function Section({ id, accounts, onAddAccount, onClose }: { id: SectionId; accou
     case "splits":
       return <Splits onClose={onClose} />;
     case "ai":
-      return <AiSettings embedded accounts={accounts} onClose={onClose} />;
+      // Keyed by the request: a second "Choose a model" focuses the field again.
+      return <AiSettings key={aiFocus?.n ?? 0} accounts={accounts} focus={aiFocus?.focus} focusAccount={aiFocus?.accountId} />;
     case "general":
       return <General />;
   }

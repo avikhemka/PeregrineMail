@@ -91,6 +91,7 @@ export const ThreadRowView = memo(function ThreadRowView({
       role="option"
       aria-selected={selected}
       id={`row-${index}`}
+      data-thread-id={row.id}
       onClick={() => onOpen(index)}
       onMouseEnter={
         row.server

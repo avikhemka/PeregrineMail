@@ -54,3 +54,14 @@ export function nextFollowUp(days: number | null, dir: 1 | -1 = 1): number | nul
   const i = all.indexOf(days);
   return all[(i + dir + all.length) % all.length];
 }
+
+/** The conversation to open after `openId` left the view (E / # in a conversation opened from
+ *  Snoozed): the next snoozed one in `order` not removed with it, else the previous one, else
+ *  none (back to the Snoozed list). An id no longer in `order` has no place: none. */
+export function nextSnoozed(order: readonly string[], openId: string, removed: ReadonlySet<string>): string | null {
+  const i = order.indexOf(openId);
+  if (i < 0) return null;
+  for (let j = i + 1; j < order.length; j++) if (!removed.has(order[j]) && order[j] !== openId) return order[j];
+  for (let j = i - 1; j >= 0; j--) if (!removed.has(order[j]) && order[j] !== openId) return order[j];
+  return null;
+}

@@ -1,7 +1,8 @@
 // Optimistic overlay store (PRD §7.3, ACT-2/3/5). Pure TypeScript: no React, no Tauri, no timers.
 //
 // Lifecycle of one entry (one per engine task):
-//   dispatched ─(Task delta remote|complete, or mail:changed naming its thread)→ acked
+//   dispatched ─(Task delta remote|complete, or mail:changed naming its thread while no earlier
+//              unsettled entry is on that thread)→ acked
 //   acked      ─(Task delta complete, no error)→ settled ─(a projection as of a later version)→ dropped
 //   any        ─(Task complete with error | cancelled)→ reverted + notice
 //   dispatched ─(no ack within ackTimeoutMs)→ "still working" notice; patch and undo history kept
@@ -422,13 +423,20 @@ export class Overlay {
     if (ev.kind === "mail") {
       const ids = new Set(ev.event.threadIds);
       if (ids.size > 0) {
+        // A mail:changed is evidence for the OLDEST unfinished change on a thread only. A later
+        // change on the same thread (U pressed again, Z after E) may still be in the batcher or
+        // queued behind it in the engine: acking it here would make the next requery skip its
+        // patch and show the DB without it (the row flips back, a restored row vanishes). Such
+        // entries wait for their own Task delta, which always comes. Entries iterate in dispatch order.
+        const busy = new Set<string>();
         for (const e of this.entries.values()) {
+          if (e.hold || e.accountId !== ev.event.accountId) continue;
           // Bulk entries are acked by their Task deltas only (a mail:changed naming one loaded
           // row says nothing about the other parts).
-          if (e.bulk || e.hold) continue;
-          if (e.ackVersion === null && e.accountId === ev.event.accountId && e.threadIds.some((t) => ids.has(t))) {
+          if (!e.bulk && e.ackVersion === null && e.threadIds.some((t) => ids.has(t)) && !e.threadIds.some((t) => busy.has(t))) {
             e.ackVersion = this._version;
           }
+          if (!e.settled) for (const t of e.threadIds) busy.add(t);
         }
       }
     } else {

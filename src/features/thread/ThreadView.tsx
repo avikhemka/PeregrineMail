@@ -71,6 +71,9 @@ interface Props {
   /** P1: `threadId` is on screen with its messages (after paint). Threads skipped past with
    *  J before they were shown never get it. */
   onShown?: (threadId: string) => void;
+  /** False while a shell modal (Settings, palette, a picker…) owns the screen: the reading keys
+   *  (⇧U, ⇧I, Space, ⇧S…) must not act on the conversation hidden under it. Default true. */
+  keysActive?: boolean;
 }
 
 function errText(e: unknown): string {
@@ -99,7 +102,7 @@ interface Shown {
 }
 const shownFor = (id: string, d?: ThreadDetail): Shown => ({ id, detail: d, expanded: d ? initialExpanded(d) : new Set(), showAll: false, error: null });
 
-export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack, rowStarred, rowUnread, onShown }: Props) {
+export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack, rowStarred, rowUnread, onShown, keysActive = true }: Props) {
   const [shown, setShown] = useState<Shown>(() => shownFor(threadId, peekThread(threadId)));
   // A cached next thread replaces the old one in this very render (no effect round trip).
   let cur = shown;
@@ -244,18 +247,18 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     if (!otherSender) return false;
     allowSender(otherSender, true).catch((e) => toast("Couldn’t save", errText(e), true));
     return true;
-  }, !!otherSender && !unsub);
+  }, !!otherSender && !unsub && keysActive);
   useCommand("thread.neverImages", () => {
     if (!otherSender) return false;
     blockSender(otherSender, true).catch((e) => toast("Couldn’t save", errText(e), true));
     return true;
-  }, !!otherSender && !unsub);
+  }, !!otherSender && !unsub && keysActive);
   useCommand("thread.loadImages", () => {
     const ids = detail?.messages.filter((m) => m.hasRemoteContent && !m.remoteLoaded && expanded.has(m.id)).map((m) => m.id) ?? [];
     if (!ids.length) return false;
     loadOnce(ids).catch((e) => toast("Couldn’t load images", errText(e), true));
     return true;
-  }, !!detail && !unsub);
+  }, !!detail && !unsub && keysActive);
 
   // ── READ-6 ──
   const latestUnsub = detail ? [...detail.messages].reverse().find((m) => m.unsubscribe) : undefined;
@@ -274,7 +277,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     }
     askUnsub(latestUnsub);
     return true;
-  }, !!detail && !unsub);
+  }, !!detail && !unsub && keysActive);
 
   // ── ACT-6: the shell runs thread.mute / thread.unmute over the open conversation ──
   const muted = useSyncExternalStore(muteStore.subscribe, () => (detail ? muteStore.isMuted(detail.accountId, tid) : false));
@@ -292,10 +295,17 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
         }
       }
     }
-    if (!fileId) return false; // Space scrolls as usual
+    if (!fileId) {
+      // No attachment: Space pages down. Scroll the conversation itself: after a keyboard open
+      // focus is on <body>, which the browser's own Space scroll can't move.
+      const el = scroller.current;
+      if (!el || el.scrollHeight <= el.clientHeight) return false;
+      el.scrollBy({ top: Math.max(40, el.clientHeight - 40) });
+      return true;
+    }
     readingApi.fileQuicklook(fileId).catch((e) => toast("Couldn’t preview the attachment", errText(e), true));
     return true;
-  }, !!detail && !unsub);
+  }, !!detail && !unsub && keysActive);
 
   // Collapse long runs of read messages into one "N earlier" divider.
   const items = useMemo(() => {
@@ -388,7 +398,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
               </div>
             </header>
 
-            <AiSummary key={tid} threadId={tid} detail={detail} />
+            <AiSummary key={tid} threadId={tid} detail={detail} keysActive={keysActive} />
 
             <ol className="tv-msgs">
               {items.map((it) =>

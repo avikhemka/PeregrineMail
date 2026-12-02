@@ -1,0 +1,992 @@
+// Compose group: C / R / Enter (reply all) / F, the composer's own commands (⌘↵, ⌘⇧F, ⌘⇧⌫,
+// ⌘⇧L, ⌘⌥R), Scheduled (⌫, ⌘↵), and the composer-local keys (formatting, link, Subject Enter,
+// recipients, From switcher, snippets, list keys blocked). Every case presses real keys and
+// checks what the owner would see.
+
+import { test, assert } from "../lib/harness.mjs";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── local probes ────────────────────────────────────────────────────────
+
+/** Everything about the open composer (null when none). */
+function cmpProbe() {
+  const all = document.querySelectorAll("section.composer");
+  const c = all[0];
+  if (!c) return null;
+  const txt = (el) => (el ? el.textContent.replace(/\s+/g, " ").trim() : null);
+  const act = document.activeElement;
+  const inside = !!act && c.contains(act);
+  let focus = "outside";
+  if (inside) {
+    if (act.classList.contains("ed-body")) focus = "body";
+    else if (act.id === "cmp-subject") focus = "subject";
+    else if (act.closest(".from-pop")) focus = "from";
+    else if (act.closest(".when")) focus = "when";
+    else if (act.closest(".ed-link")) focus = "link";
+    else if (act.tagName === "INPUT" && act.getAttribute("aria-label")) focus = act.getAttribute("aria-label").toLowerCase();
+    else focus = act.tagName.toLowerCase();
+  }
+  const field = (label) => {
+    const inp = c.querySelector(`input[aria-label="${label}"]`);
+    if (!inp) return null;
+    const box = inp.parentElement;
+    return {
+      chips: [...box.querySelectorAll(".token:not(.token--pending) .token-x")].map((b) => b.getAttribute("aria-label").replace(/^Remove /, "")),
+      text: inp.value,
+      sugs: [...c.querySelectorAll(`#sug-${label} li`)].map((li) => ({ email: li.querySelector(".sug-email")?.textContent ?? li.textContent, active: li.getAttribute("aria-selected") === "true" })),
+    };
+  };
+  const body = c.querySelector(".ed-body");
+  const pop = c.querySelector(".from-pop");
+  return {
+    count: all.length,
+    title: c.getAttribute("aria-label"),
+    context: txt(c.querySelector(".cmp-context")),
+    focus,
+    to: field("To"),
+    cc: field("Cc"),
+    subject: c.querySelector("#cmp-subject")?.value ?? null,
+    bodyHtml: body?.innerHTML ?? "",
+    bodyText: txt(body) ?? "",
+    from: txt(c.querySelector(".from-btn .from-email")),
+    fromReason: txt(c.querySelector(".from-reason")),
+    switcher: pop ? { active: txt(pop.querySelector(".from-opt.is-active .from-opt-email")), options: [...pop.querySelectorAll(".from-opt .from-opt-email")].map(txt) } : null,
+    later: !!c.querySelector(".when--inline"),
+    laterInput: c.querySelector(".when--inline input")?.value ?? null,
+    followUp: c.querySelector("select.fu-select")?.value ?? null,
+    problem: txt(c.querySelector(".cmp-problem")),
+    link: c.querySelector(".ed-link input") ? { value: c.querySelector(".ed-link input").value } : null,
+    marks: Object.fromEntries([...c.querySelectorAll(".ed-tool")].map((b) => [b.getAttribute("aria-label"), b.getAttribute("aria-pressed") === "true"])),
+  };
+}
+
+/** The Scheduled panel's rows. */
+function schProbe() {
+  const rows = [...document.querySelectorAll(".sch-row")];
+  return rows.map((r) => ({
+    subject: r.querySelector(".sch-subject")?.textContent ?? null,
+    active: r.classList.contains("is-active"),
+    state: (/sch-state--([\w-]+)/.exec(r.querySelector(".sch-state")?.className ?? "") ?? [])[1] ?? null,
+    dup: !!r.querySelector(".sch-dup"),
+  }));
+}
+
+const cmp = (app) => app.eval(cmpProbe);
+const sch = (app) => app.eval(schProbe);
+
+async function cmpUntil(app, pred, what, timeout = 4000) {
+  const t0 = Date.now();
+  let c;
+  for (;;) {
+    c = await cmp(app);
+    try {
+      if (pred(c)) return c;
+    } catch {
+      /* not yet */
+    }
+    if (Date.now() - t0 > timeout) throw Object.assign(new Error(`Timed out after ${timeout} ms waiting for: ${what} (composer: ${JSON.stringify(c)?.slice(0, 600)})`), { state: c });
+    await sleep(25);
+  }
+}
+
+async function schUntil(app, pred, what, timeout = 5000) {
+  const t0 = Date.now();
+  let s;
+  for (;;) {
+    s = await sch(app);
+    try {
+      if (pred(s)) return s;
+    } catch {
+      /* not yet */
+    }
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out after ${timeout} ms waiting for: ${what} (scheduled: ${JSON.stringify(s)})`);
+    await sleep(25);
+  }
+}
+
+/** Compare subjects modulo whitespace and an Re:/Fwd: prefix. */
+const bare = (s) => (s ?? "").replace(/^\s*((re|fwd?):\s*)+/i, "").replace(/\s+/g, " ").trim();
+
+/** Wait until the list has settled (rows shown, no conversation). */
+const listReady = (app) => app.until((s) => !s.thread && s.rows.length > 0 && s.cursor, "list with a cursor");
+
+/** Open a composer with C and wait for focus in To. */
+async function compose(app) {
+  await app.press("c");
+  return cmpUntil(app, (c) => c?.title === "New message" && c.focus === "to", "New message composer with focus in To");
+}
+
+/** Type an address into the focused recipient field and commit it with Enter. */
+async function addRecipient(app, email, field = "to") {
+  await app.type(email);
+  await app.press("enter");
+  return cmpUntil(app, (c) => c[field].chips.includes(email) && c[field].text === "", `${email} became a chip`);
+}
+
+async function focusSubject(app) {
+  await app.page.focus("section.composer #cmp-subject");
+  await app.settle();
+}
+async function focusBody(app) {
+  // focus() puts the caret at the start of the body, above the signature (a click in the
+  // middle of the box lands inside the signature).
+  await app.page.focus("section.composer .ed-body");
+  await app.settle();
+}
+
+/** A composer, a recipient, a subject, ⌘⇧L, preset 1: one scheduled send in the outbox. */
+async function scheduleOne(app, subject) {
+  await compose(app);
+  await addRecipient(app, "priya.n@larkhill.co");
+  await focusSubject(app);
+  await app.type(subject);
+  await app.press("mod+shift+l");
+  await cmpUntil(app, (c) => c.later && c.focus === "when", "Send later picker open");
+  await app.press("1");
+  await app.until((s) => !s.composer && s.toasts.some((t) => /^Scheduled for/.test(t)), "scheduled toast, composer closed", 5000);
+}
+
+/** Close every modal / search / composer with Esc until the plain list is back. */
+async function backToList(app) {
+  for (let i = 0; i < 6; i++) {
+    const s = await app.state();
+    if (!s.dialogs.length && !s.search && !s.composer && !s.thread) return s;
+    await app.press("escape");
+    await sleep(60);
+  }
+  return app.until((s) => !s.dialogs.length && !s.search && !s.composer && !s.thread, "back to the plain list");
+}
+
+// Contexts where C / R / F / Enter must do nothing. Each opener returns a check that proves
+// the key went to the context (or simply that the context is still showing).
+function app_eval_focused() {
+  const a = document.activeElement;
+  return a && "value" in a ? a.value : null;
+}
+
+const CONTEXTS = {
+  async typing(app) {
+    await app.press("/");
+    await app.until((s) => s.search?.focused, "search field focused");
+    return { typed: true, still: (s) => s.search?.focused };
+  },
+  async palette(app) {
+    await app.press("mod+k");
+    await app.until((s) => s.dialogs.includes("Command palette"), "palette open");
+    return { typed: true, still: (s) => s.dialogs.includes("Command palette") };
+  },
+  async sheet(app) {
+    await app.press("?");
+    await app.until((s) => s.dialogs.includes("Keyboard shortcuts"), "shortcut sheet open");
+    return { typed: false, still: (s) => s.dialogs.includes("Keyboard shortcuts") };
+  },
+  async settings(app) {
+    await app.press("mod+,");
+    await app.until((s) => s.dialogs.includes("Settings"), "settings open");
+    return { typed: false, still: (s) => s.dialogs.includes("Settings") };
+  },
+  async "move-picker"(app) {
+    await app.press("l");
+    await app.until((s) => s.dialogs.includes("Move or label"), "move picker open");
+    return { typed: true, still: (s) => s.dialogs.includes("Move or label") };
+  },
+  async "when-picker"(app) {
+    await app.press("h");
+    await app.until((s) => s.dialogs.some((d) => /^Snooze/.test(d)), "snooze picker open");
+    return { typed: true, still: (s) => s.dialogs.some((d) => /^Snooze/.test(d)) };
+  },
+  async "ai-ask"(app) {
+    await app.press("shift+a");
+    await app.until((s) => s.dialogs.includes("Ask your inbox"), "Ask your inbox open");
+    return { typed: true, still: (s) => s.dialogs.includes("Ask your inbox") };
+  },
+  async "split-editor"(app) {
+    await app.press("mod+k");
+    await app.until((s) => s.dialogs.includes("Command palette"), "palette open");
+    await app.type("edit splits");
+    await app.press("enter");
+    await app.until((s) => s.dialogs.includes("Edit splits"), "split editor open");
+    return { typed: false, still: (s) => s.dialogs.includes("Edit splits") };
+  },
+};
+
+/**
+ * In each context, press `key` and prove nothing composer-ish happened: no composer, the
+ * context still showing, and (for a printable key in a field) the key landed in that field.
+ */
+async function inertIn(app, contexts, key, { inThread = false, printable = true } = {}) {
+  for (const ctx of contexts) {
+    await backToList(app);
+    if (inThread) await app.openThread();
+    const before = await app.state();
+    const c = await CONTEXTS[ctx](app);
+    const valueBefore = await app.eval(app_eval_focused);
+    await app.press(key);
+    await sleep(250);
+    const s = await app.state();
+    assert.equal(s.composer, null, `${key} in ${ctx}: no composer may open (got ${JSON.stringify(s.composer)})`);
+    // A field's own Enter (submit the search, run the palette item, pick, ask) may close it.
+    if (printable || !c.typed) assert.ok(c.still(s), `${key} in ${ctx}: the ${ctx} is still showing (dialogs ${JSON.stringify(s.dialogs)}, search ${JSON.stringify(s.search)})`);
+    if (c.typed && printable) {
+      const v = await app.eval(app_eval_focused);
+      assert.equal(v, `${valueBefore ?? ""}${key}`, `${key} in ${ctx}: typed into the field`);
+    }
+    if (inThread && (printable || !c.typed)) assert.equal(s.thread?.id, before.thread?.id, `${key} in ${ctx}: the conversation stays open`);
+  }
+  await backToList(app);
+}
+
+/** Press `key` and prove the list/thread did not change and no composer or dialog appeared. */
+async function inertHere(app, key, what) {
+  await app.unchanged(
+    () => app.press(key),
+    (s) => ({ composer: s.composer, dialogs: s.dialogs, title: s.title, thread: s.thread?.id ?? null, rows: s.rows.slice(0, 5).map((r) => [r.id, r.unread, r.starred, r.checked]), cursor: s.cursor?.id ?? null, toasts: s.toasts }),
+    `${key} in ${what}`,
+  );
+}
+
+// ── compose.new (C) ─────────────────────────────────────────────────────
+
+test("C in the list opens 'New message' with focus in To; a second C (focus outside) refocuses the same composer; C inside it types a c", { covers: ["compose.new@list", "compose.new@composer"] }, async (app) => {
+  let c = await compose(app);
+  assert.equal(c.count, 1);
+  assert.deepEqual(c.to.chips, []);
+  await app.type("ana");
+  await app.blur();
+  c = await cmp(app);
+  assert.equal(c.focus, "outside");
+  await app.press("c");
+  c = await cmpUntil(app, (x) => x.focus !== "outside", "C refocused the open composer");
+  assert.equal(c.count, 1, "still one composer");
+  assert.equal(c.title, "New message");
+  assert.equal(c.to.text, "ana", "what was typed is kept");
+  assert.equal(c.focus, "to");
+  // C typed inside the composer is text, not a shortcut.
+  await app.press("c");
+  c = await cmp(app);
+  assert.equal(c.count, 1);
+  assert.equal(c.to.text, "anac", "C inside the composer types a c");
+});
+
+test("C in a conversation, in search results and with rows selected opens 'New message'", { covers: ["compose.new@thread", "compose.new@search", "compose.new@selection"] }, async (app) => {
+  // thread
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await compose(app);
+  s = await app.state();
+  assert.equal(s.thread?.id, tid, "the conversation stays open under the composer");
+  await app.press("escape");
+  await app.until((x) => !x.composer && x.thread?.id === tid, "Esc closed the empty composer, conversation still open");
+  await app.press("escape");
+  await listReady(app);
+
+  // search: / text Enter → results, focus out of the field
+  await app.press("/");
+  await app.until((x) => x.search?.focused, "search focused");
+  await app.type("a");
+  await app.press("enter");
+  s = await app.until((x) => x.search && !x.search.focused && x.rows.length, "search results, focus out");
+  await compose(app);
+  s = await app.state();
+  assert.ok(s.search, "search stays active under the composer");
+  await app.press("escape");
+  await app.until((x) => !x.composer, "composer closed");
+  await backToList(app);
+  await app.blur();
+
+  // selection: X, ⇧J
+  await app.press("x", "shift+j");
+  s = await app.until((x) => x.rows.filter((r) => r.checked).length === 2, "two rows checked");
+  await compose(app);
+  s = await app.state();
+  assert.equal(s.rows.filter((r) => r.checked).length, 2, "the selection survives opening the composer");
+});
+
+test("C does nothing in a field, the palette, the sheet, Settings, the pickers, Ask and Edit splits", { covers: ["compose.new@typing", "compose.new@palette", "compose.new@sheet", "compose.new@settings", "compose.new@move-picker", "compose.new@when-picker", "compose.new@ai-ask", "compose.new@split-editor"], query: { splits: null }, timeout: 40_000 }, async (app) => {
+  await inertIn(app, ["typing", "palette", "sheet", "settings", "move-picker", "when-picker", "ai-ask", "split-editor"], "c");
+});
+
+// C needs no row, so it works in Scheduled and Snoozed too (they run their own J/K/Enter/H/⌫).
+// Esc then returns to the same panel.
+test("C in Scheduled opens a new message", { covers: ["compose.new@scheduled"] }, async (app) => {
+  await app.press("g o");
+  await app.until((x) => x.title === "Scheduled", "Scheduled panel");
+  await app.press("c");
+  await cmpUntil(app, (c) => c?.title === "New message", "C in Scheduled opens the composer", 1500);
+  await app.press("escape");
+  await cmpUntil(app, (c) => c === null, "composer closed");
+  assert.equal((await app.state()).title, "Scheduled", "back in Scheduled");
+});
+
+test("C in Snoozed opens a new message", { covers: ["compose.new@snoozed"] }, async (app) => {
+  await app.press("g h");
+  await app.until((x) => x.title === "Snoozed", "Snoozed view");
+  await app.press("c");
+  await cmpUntil(app, (c) => c?.title === "New message", "C in Snoozed opens the composer", 1500);
+  await app.press("escape");
+  await cmpUntil(app, (c) => c === null, "composer closed");
+  assert.equal((await app.state()).title, "Snoozed", "back in Snoozed");
+});
+
+// ── compose.reply (R) ───────────────────────────────────────────────────
+
+test("R in the list replies to the cursor row (focus in the body); R in the composer types r", { covers: ["compose.reply@list", "compose.reply@composer"] }, async (app) => {
+  await app.press("j", "j");
+  let s = await app.until((x) => x.cursor?.index === 2, "cursor on row 2");
+  const row = s.cursor;
+  await app.press("r");
+  let c = await cmpUntil(app, (x) => x?.title === "Reply" && x.focus === "body", "Reply composer, focus in the body");
+  c = await cmpUntil(app, (x) => bare(x.subject) === bare(row.subject) && /^re:/i.test(x.subject), `subject Re: ${row.subject}`);
+  assert.ok(c.to.chips.length >= 1, "the reply is addressed");
+  s = await app.state();
+  assert.equal(s.cursor?.id, row.id, "cursor did not move");
+  await app.press("r");
+  c = await cmp(app);
+  assert.equal(c.count, 1);
+  assert.match(c.bodyText, /^r/, "R inside the body is text");
+});
+
+test("R in a conversation replies to it, after AI status loads late, a palette open/close and J/K", { covers: ["compose.reply@thread"], query: { aistatusdelay: "1500" } }, async (app) => {
+  const t0 = Date.now();
+  await app.openThread();
+  await app.press("j", "j", "k");
+  let s = await app.until((x) => x.thread, "a conversation");
+  await app.press("mod+k");
+  await app.until((x) => x.dialogs.includes("Command palette"), "palette");
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "palette closed");
+  await sleep(Math.max(0, 1900 - (Date.now() - t0)));
+  await app.press("j");
+  s = await app.until((x) => x.thread && x.thread.id !== s.thread.id, "J opened the next conversation");
+  const th = s.thread;
+  await app.press("r");
+  let c = await cmpUntil(app, (x) => x?.title === "Reply" && x.focus === "body", "Reply composer");
+  c = await cmpUntil(app, (x) => bare(x.subject) === bare(th.subject), `reply to ${th.subject}`);
+  assert.equal(bare(c.context), bare(th.subject), "the composer names the open conversation");
+  // Esc closes the composer, not the conversation; the next Esc closes the conversation.
+  await app.press("escape");
+  s = await app.until((x) => !x.composer, "composer closed");
+  assert.equal(s.thread?.id, th.id, "the conversation is still open after the composer's Esc");
+  await app.press("escape");
+  await listReady(app);
+});
+
+test("R in search results replies to the cursor result", { covers: ["compose.reply@search"] }, async (app) => {
+  await app.press("/");
+  await app.until((x) => x.search?.focused, "search focused");
+  await app.type("a");
+  await app.press("enter");
+  let s = await app.until((x) => x.search && !x.search.focused && x.rows.length > 2, "results");
+  await app.press("j");
+  s = await app.until((x) => x.cursor?.index === 1, "cursor on result 1");
+  const row = s.cursor;
+  await app.press("r");
+  await cmpUntil(app, (x) => x?.title === "Reply" && bare(x.subject) === bare(row.subject), `reply to ${row.subject}`);
+});
+
+test("R does nothing in a field, the palette, the sheet, Settings, the pickers, Ask and Edit splits", { covers: ["compose.reply@typing", "compose.reply@palette", "compose.reply@sheet", "compose.reply@settings", "compose.reply@move-picker", "compose.reply@when-picker", "compose.reply@ai-ask", "compose.reply@split-editor"], query: { splits: null }, timeout: 40_000 }, async (app) => {
+  await inertIn(app, ["typing", "palette", "sheet", "settings", "move-picker", "when-picker", "ai-ask", "split-editor"], "r");
+});
+
+// ── compose.replyAll (Enter in a conversation) ──────────────────────────
+
+test("Enter in a conversation opens 'Reply all'; in the list Enter opens instead; Enter in the body is a newline", { covers: ["compose.replyAll@thread", "compose.replyAll@list", "compose.replyAll@composer"] }, async (app) => {
+  await app.press("enter");
+  let s = await app.until((x) => x.thread, "Enter in the list opened the conversation");
+  await sleep(250);
+  assert.equal((await app.state()).composer, null, "Enter in the list opens, never replies");
+  const th = s.thread;
+  await app.press("enter");
+  let c = await cmpUntil(app, (x) => x?.title === "Reply all" && x.focus === "body", "Reply all composer");
+  c = await cmpUntil(app, (x) => bare(x.subject) === bare(th.subject), "reply all to the open conversation");
+  await app.type("one");
+  await app.press("enter");
+  await app.type("two");
+  c = await cmp(app);
+  assert.equal(c.count, 1, "Enter in the body did not open another composer");
+  assert.match(c.bodyHtml, /one[\s\S]*(<br>|<\/div>|<\/p>)[\s\S]*two/, "Enter made a new line");
+});
+
+test("Enter replies all after ⇧S, Esc on the card, and J/K between conversations", { covers: ["compose.replyAll@thread"] }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary, "summary card");
+  await app.press("escape");
+  await app.until((x) => !x.summary && x.thread, "card dismissed, conversation open");
+  await app.press("j", "j", "k");
+  let s = await app.until((x) => x.thread, "a conversation");
+  await sleep(150);
+  s = await app.state();
+  const th = s.thread;
+  await app.press("enter");
+  await cmpUntil(app, (x) => x?.title === "Reply all" && bare(x.subject) === bare(th.subject), "Reply all to the current conversation");
+});
+
+test("Enter does nothing composer-ish in a field, the palette, the sheet, Settings, the pickers, Ask and Edit splits (from a conversation)", { covers: ["compose.replyAll@typing", "compose.replyAll@palette", "compose.replyAll@sheet", "compose.replyAll@settings", "compose.replyAll@move-picker", "compose.replyAll@when-picker", "compose.replyAll@ai-ask", "compose.replyAll@split-editor"], query: { splits: null }, timeout: 60_000 }, async (app) => {
+  // Enter belongs to whatever has focus there (submit search, run the palette item, pick a
+  // folder or time, ask): never "Reply all".
+  await inertIn(app, ["palette", "sheet", "settings", "move-picker", "when-picker", "ai-ask"], "enter", { inThread: true, printable: false });
+  // Typing in the search field (from the list: / leaves the conversation) and Edit splits.
+  await inertIn(app, ["typing", "split-editor"], "enter", { printable: false });
+});
+
+// ── compose.forward (F) ─────────────────────────────────────────────────
+
+test("F forwards the cursor row in the list and the open conversation; focus in To", { covers: ["compose.forward@list", "compose.forward@thread", "compose.forward@composer"] }, async (app) => {
+  await app.press("j");
+  let s = await app.until((x) => x.cursor?.index === 1, "row 1");
+  const row = s.cursor;
+  await app.press("f");
+  let c = await cmpUntil(app, (x) => x?.title === "Forward" && x.focus === "to", "Forward composer, focus in To");
+  c = await cmpUntil(app, (x) => /^fwd?:/i.test(x.subject) && bare(x.subject) === bare(row.subject), `Fwd: ${row.subject}`);
+  assert.deepEqual(c.to.chips, [], "a forward starts with nobody in To");
+  await app.press("f");
+  c = await cmp(app);
+  assert.equal(c.to.text, "f", "F in To types f");
+  // Esc: closes the suggestions for "f", clears the text, then closes the composer.
+  await app.press("escape", "escape", "escape");
+  await app.until((x) => !x.composer, "closed");
+
+  s = await app.openThread();
+  const th = s.thread;
+  await app.press("j", "k");
+  s = await app.until((x) => x.thread?.id === th.id, "back on the same conversation");
+  await app.press("f");
+  await cmpUntil(app, (x) => x?.title === "Forward" && bare(x.subject) === bare(th.subject), "forward of the open conversation");
+});
+
+test("F does nothing in a field, the palette, the sheet, Settings, the pickers, Ask and Edit splits", { covers: ["compose.forward@typing", "compose.forward@palette", "compose.forward@sheet", "compose.forward@settings", "compose.forward@move-picker", "compose.forward@when-picker", "compose.forward@ai-ask", "compose.forward@split-editor"], query: { splits: null }, timeout: 40_000 }, async (app) => {
+  await inertIn(app, ["typing", "palette", "sheet", "settings", "move-picker", "when-picker", "ai-ask", "split-editor"], "f");
+});
+
+// ── composer.send (⌘↵) ──────────────────────────────────────────────────
+
+test("⌘↵ with no recipient explains and stays; with one it sends (Sent toast, composer gone)", { covers: ["composer.send@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("hello");
+  await app.press("mod+enter");
+  let c = await cmpUntil(app, (x) => x?.problem, "inline problem");
+  assert.match(c.problem, /Add at least one recipient/);
+  assert.equal(c.focus, "to", "focus moved to To");
+  assert.ok(!(await app.state()).toasts.some((t) => /^Sent/.test(t)), "nothing sent");
+  await addRecipient(app, "oskar@larkhill.co");
+  await app.press("mod+enter");
+  const s = await app.until((x) => !x.composer && x.toasts.some((t) => /^Sent/.test(t)), "sent: composer closed, Sent toast");
+  assert.ok(s.toasts.some((t) => /Sent/.test(t)));
+});
+
+test("⌘↵ sends a reply opened in a conversation after Settings open/close and J/K (the composer's own scope)", { covers: ["composer.send@composer"] }, async (app) => {
+  await app.press("mod+,");
+  await app.until((x) => x.dialogs.includes("Settings"), "settings");
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "settings closed");
+  await app.blur();
+  await app.openThread();
+  await app.press("j", "k", "j");
+  let s = await app.until((x) => x.thread, "conversation");
+  const tid = s.thread.id;
+  await app.press("r");
+  await cmpUntil(app, (x) => x?.title === "Reply" && x.to.chips.length > 0 && x.focus === "body", "reply addressed");
+  await app.type("Thanks");
+  await app.press("mod+enter");
+  s = await app.until((x) => !x.composer && x.toasts.some((t) => /^Sent/.test(t)), "reply sent");
+  assert.equal(s.thread?.id ?? tid, tid);
+});
+
+test("⌘↵ does nothing in the list, a conversation, or the search field", { covers: ["composer.send@list", "composer.send@thread", "composer.send@typing"] }, async (app) => {
+  await inertHere(app, "mod+enter", "the list");
+  await app.openThread();
+  await inertHere(app, "mod+enter", "a conversation");
+  await app.press("escape");
+  await listReady(app);
+  await app.press("/");
+  await app.until((x) => x.search?.focused, "search field");
+  await app.type("a");
+  await app.press("mod+enter");
+  await sleep(300);
+  const s = await app.state();
+  assert.equal(s.composer, null);
+  assert.ok(!s.toasts.some((t) => /^Sent|Scheduling|Sending/.test(t)), `no send toast (${JSON.stringify(s.toasts)})`);
+});
+
+// ── composer.from (⌘⇧F) and the From switcher ───────────────────────────
+
+test("⌘⇧F opens the From switcher and closes it again; arrows / ⌃N ⌃P move, Enter picks, Esc closes", { covers: ["composer.from@composer", "from.switcher@composer"] }, async (app) => {
+  let c = await compose(app);
+  await cmpUntil(app, (x) => x.from && /@/.test(x.from), "From known");
+  c = await cmp(app);
+  const startFrom = c.from;
+  await app.press("mod+shift+f");
+  c = await cmpUntil(app, (x) => x.switcher && x.focus === "from", "switcher open and focused");
+  assert.ok(c.switcher.options.length >= 2, `several identities (${c.switcher.options})`);
+  assert.equal(c.switcher.active, startFrom, "the current address is highlighted");
+  // second press closes
+  await app.press("mod+shift+f");
+  c = await cmpUntil(app, (x) => !x.switcher, "⌘⇧F again closed the switcher");
+  assert.equal(c.count, 1);
+  // reopen; move with arrows and ⌃N/⌃P
+  await app.press("mod+shift+f");
+  c = await cmpUntil(app, (x) => x.switcher, "reopened");
+  const opts = c.switcher.options;
+  await app.press("down");
+  c = await cmpUntil(app, (x) => x.switcher.active === opts[1], "↓ moved to option 2");
+  await app.press("up");
+  c = await cmpUntil(app, (x) => x.switcher.active === opts[0], "↑ back to option 1");
+  await app.press("ctrl+n");
+  c = await cmpUntil(app, (x) => x.switcher.active === opts[1], "⌃N moved to option 2");
+  await app.press("ctrl+n", "ctrl+p");
+  c = await cmpUntil(app, (x) => x.switcher.active === opts[1], "⌃N then ⌃P: option 2");
+  // Esc closes the switcher only
+  await app.press("escape");
+  c = await cmpUntil(app, (x) => !x.switcher, "Esc closed the switcher");
+  assert.equal(c.count, 1, "the composer stays");
+  assert.equal(c.from, startFrom, "nothing picked");
+  // pick option 2 with Enter
+  await app.press("mod+shift+f");
+  await cmpUntil(app, (x) => x.switcher, "reopened");
+  await app.press("down", "enter");
+  c = await cmpUntil(app, (x) => !x.switcher && x.from === opts[1], `From is now ${opts[1]}`);
+  assert.equal(c.focus, "body", "focus goes to the body after picking");
+  assert.match(c.fromReason ?? "", /Chosen by you/);
+});
+
+test("⌘⇧F does nothing in the list or a conversation", { covers: ["composer.from@list", "composer.from@thread"] }, async (app) => {
+  await inertHere(app, "mod+shift+f", "the list");
+  await app.openThread();
+  await inertHere(app, "mod+shift+f", "a conversation");
+});
+
+// ── composer.discard (⌘⇧⌫) ──────────────────────────────────────────────
+
+test("⌘⇧⌫ discards the draft: composer gone, 'Draft discarded'; works from To, Subject and the body", { covers: ["composer.discard@composer"] }, async (app) => {
+  for (const where of ["to", "subject", "body"]) {
+    await compose(app);
+    await app.type("someone@example.com");
+    if (where === "subject") {
+      await focusSubject(app);
+      await app.type("Plans");
+    }
+    if (where === "body") {
+      await focusBody(app);
+      await app.type("Draft text");
+    }
+    const c = await cmp(app);
+    assert.equal(c.focus, where);
+    await app.press("mod+shift+backspace");
+    await app.until((x) => !x.composer && x.toasts.some((t) => /Draft discarded/.test(t)), `discarded from ${where}`);
+    await app.until((x) => !x.toasts.length, "toast gone", 4000).catch(() => {});
+  }
+});
+
+test("⌘⇧⌫ does nothing in the list or a conversation", { covers: ["composer.discard@list", "composer.discard@thread"] }, async (app) => {
+  await inertHere(app, "mod+shift+backspace", "the list");
+  await app.openThread();
+  await inertHere(app, "mod+shift+backspace", "a conversation");
+});
+
+// ── composer.sendLater (⌘⇧L) ────────────────────────────────────────────
+
+test("⌘⇧L opens Send later in the composer; Esc closes only the picker; picking a time schedules it", { covers: ["composer.sendLater@composer"] }, async (app) => {
+  await compose(app);
+  await addRecipient(app, "hana.mensah@larkhill.co");
+  await focusSubject(app);
+  await app.type("Later");
+  await app.press("mod+shift+l");
+  let c = await cmpUntil(app, (x) => x.later && x.focus === "when", "Send later picker open and focused");
+  let s = await app.state();
+  assert.ok(s.dialogs.includes("Send later"), `picker is a dialog named Send later (${s.dialogs})`);
+  await app.press("escape");
+  c = await cmpUntil(app, (x) => !x.later, "Esc closed the picker");
+  assert.equal(c.count, 1, "the composer stays open");
+  assert.equal(c.subject, "Later");
+  // from the body this time
+  await focusBody(app);
+  await app.press("mod+shift+l");
+  await cmpUntil(app, (x) => x.later && x.focus === "when", "picker again");
+  await app.press("1");
+  s = await app.until((x) => !x.composer && x.toasts.some((t) => /^Scheduled for/.test(t)), "scheduled");
+  await app.press("g o");
+  await app.until((x) => x.title === "Scheduled", "Scheduled");
+  const rows = await schUntil(app, (r) => r.some((x) => x.subject === "Later"), "the send is in Scheduled");
+  assert.equal(rows.find((x) => x.subject === "Later").state, "scheduled");
+});
+
+test("⌘⇧L does nothing in the list or a conversation", { covers: ["composer.sendLater@list", "composer.sendLater@thread"] }, async (app) => {
+  await inertHere(app, "mod+shift+l", "the list");
+  await app.openThread();
+  await inertHere(app, "mod+shift+l", "a conversation");
+});
+
+// ── composer.followUp (⌘⌥R) ─────────────────────────────────────────────
+
+test("⌘⌥R cycles 'Remind me if no reply' off → 1 → 2 → 3 → 5 → 7 → 14 → off, from any field", { covers: ["composer.followUp@composer"] }, async (app) => {
+  let c = await compose(app);
+  assert.equal(c.followUp, "");
+  const want = ["1", "2", "3", "5", "7", "14", ""];
+  for (const [i, v] of want.entries()) {
+    if (i === 2) await focusSubject(app);
+    if (i === 4) await focusBody(app);
+    await app.press("mod+alt+r");
+    c = await cmpUntil(app, (x) => x.followUp === v, `follow-up ${v || "off"} after ${i + 1} presses`);
+  }
+  assert.equal(c.count, 1);
+  assert.equal(c.subject, "", "no r typed into Subject");
+  assert.equal(c.bodyText.includes("®"), false, "no ® typed into the body");
+});
+
+test("⌘⌥R does nothing in the list or a conversation", { covers: ["composer.followUp@list", "composer.followUp@thread"] }, async (app) => {
+  await inertHere(app, "mod+alt+r", "the list");
+  await app.openThread();
+  await inertHere(app, "mod+alt+r", "a conversation");
+});
+
+// ── Scheduled: ⌫ cancel, ⌘↵ send now ────────────────────────────────────
+
+test("Scheduled: ⌫ cancels the cursor send (it leaves Scheduled, 'Send cancelled — it's in Drafts'); J moves first", { covers: ["scheduled.cancel@scheduled"] }, async (app) => {
+  await scheduleOne(app, "First");
+  await scheduleOne(app, "Second");
+  await app.press("g o");
+  await app.until((x) => x.title === "Scheduled", "Scheduled");
+  let rows = await schUntil(app, (r) => r.filter((x) => x.state === "scheduled").length === 2, "two scheduled");
+  assert.ok(rows[0].active);
+  await app.press("j");
+  rows = await schUntil(app, (r) => r[1].active, "cursor on the second");
+  const victim = rows[1].subject;
+  const keep = rows[0].subject;
+  await app.press("backspace");
+  await app.until((x) => x.toasts.some((t) => /Send cancelled/.test(t)), "cancel toast");
+  rows = await schUntil(app, (r) => !r.some((x) => x.subject === victim), `${victim} left Scheduled`);
+  assert.deepEqual(rows.map((x) => x.subject), [keep], "the other send is untouched");
+  // The inventory's effect also says "opens as a draft": the app shows a toast with Open.
+  assert.equal((await app.state()).composer, null, "⌫ cancels without opening the composer (toast offers Open)");
+});
+
+test("Scheduled: ⌘↵ sends the cursor send now", { covers: ["scheduled.sendNow@scheduled"] }, async (app) => {
+  await scheduleOne(app, "Now please");
+  await app.press("g o");
+  await app.until((x) => x.title === "Scheduled", "Scheduled");
+  await schUntil(app, (r) => r.length === 1 && r[0].state === "scheduled", "one scheduled");
+  await app.press("mod+enter");
+  await app.until((x) => x.toasts.some((t) => /Sending now/.test(t)), "Sending now toast");
+  await schUntil(app, (r) => r[0].state !== "scheduled", "no longer scheduled", 4000);
+  assert.equal((await app.state()).composer, null);
+});
+
+test("Scheduled: ⌘↵ on a send that may have been delivered asks first, then retries on a second ⌘↵", { covers: ["scheduled.sendNow@scheduled"] }, async (app) => {
+  await scheduleOne(app, "Maybe twice");
+  await app.eval(() => window.__peregrineMock.unknownNextSend());
+  await app.press("g o");
+  await app.until((x) => x.title === "Scheduled", "Scheduled");
+  await schUntil(app, (r) => r[0]?.state === "scheduled", "scheduled");
+  await app.press("mod+enter");
+  await schUntil(app, (r) => r[0].state === "unknown", "the send ended unknown", 6000);
+  await app.press("mod+enter");
+  let rows = await schUntil(app, (r) => r[0].dup, "duplicate warning shown");
+  assert.equal(rows[0].state, "unknown", "first ⌘↵ only asks");
+  await app.press("mod+enter");
+  await app.until((x) => x.toasts.some((t) => /Trying again/.test(t)), "second ⌘↵ retries");
+});
+
+test("⌫ and ⌘↵ in the list, in Snoozed and in a field never touch a scheduled send", { covers: ["scheduled.cancel@list", "scheduled.cancel@snoozed", "scheduled.cancel@typing", "scheduled.sendNow@list", "scheduled.sendNow@snoozed"], query: { snoozefast: "1" } }, async (app) => {
+  await scheduleOne(app, "Stay put");
+  const check = async (what) => {
+    await app.press("g o");
+    await app.until((x) => x.title === "Scheduled", "Scheduled");
+    const rows = await schUntil(app, (r) => r.length > 0, "outbox loaded");
+    assert.deepEqual(rows.map((r) => [r.subject, r.state]), [["Stay put", "scheduled"]], `after ${what} the send is still scheduled`);
+  };
+  // list
+  await app.press("g i");
+  await listReady(app);
+  await app.press("backspace", "mod+enter");
+  await sleep(300);
+  await check("⌫ / ⌘↵ in the list");
+  // snoozed: snooze row 0 first
+  await app.press("g i");
+  await listReady(app);
+  await app.press("h");
+  await app.until((x) => x.dialogs.some((d) => /^Snooze/.test(d)), "snooze picker");
+  await app.press("1");
+  await app.until((x) => !x.dialogs.length, "snoozed");
+  await app.press("g h");
+  await app.until((x) => x.title === "Snoozed" && x.snoozed > 0, "Snoozed with one");
+  await app.press("mod+enter");
+  await sleep(300);
+  await check("⌘↵ in Snoozed");
+  await app.press("g h");
+  await app.until((x) => x.title === "Snoozed" && x.snoozed > 0, "Snoozed with one");
+  await app.press("backspace"); // unsnoozes there (snooze.cancel), never cancels a send
+  await sleep(300);
+  await check("⌫ in Snoozed");
+  // typing in the search field from Scheduled
+  await app.press("/");
+  await app.until((x) => x.search?.focused, "search field");
+  await app.type("ab");
+  await app.press("backspace", "backspace");
+  let s = await app.state();
+  assert.equal(s.search.value, "", "⌫ deleted the typed text");
+  await app.press("escape", "escape");
+  await app.blur();
+  await check("⌫ in the search field");
+});
+
+// ── composer-local keys ─────────────────────────────────────────────────
+
+test("⌘B ⌘I ⌘U format the selection in the body (toolbar shows it)", { covers: ["composer.bold@composer", "composer.italic@composer", "composer.underline@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("hello");
+  for (let i = 0; i < 5; i++) await app.page.keyboard.press("Shift+ArrowLeft");
+  await app.press("mod+b");
+  let c = await cmpUntil(app, (x) => /<(b|strong)>hello<\/(b|strong)>/.test(x.bodyHtml), "bold");
+  assert.equal(c.marks.Bold, true, "Bold button pressed");
+  await app.press("mod+i");
+  c = await cmpUntil(app, (x) => /<(i|em)>/.test(x.bodyHtml), "italic");
+  await app.press("mod+u");
+  c = await cmpUntil(app, (x) => /<u>/.test(x.bodyHtml), "underline");
+  assert.equal(c.count, 1);
+  const s = await app.state();
+  assert.deepEqual(s.dialogs, [], "⌘I / ⌘U opened nothing else");
+  // ⌘B again removes bold
+  await app.press("mod+b");
+  await cmpUntil(app, (x) => !/<(b|strong)>/.test(x.bodyHtml), "⌘B toggled bold off");
+});
+
+test("⌘⇧8 bullets, ⌘⇧7 numbers, ⌘⇧9 quotes (and again un-quotes)", { covers: ["composer.bullets@composer", "composer.numbers@composer", "composer.quote@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("item");
+  await app.press("mod+shift+8");
+  await cmpUntil(app, (x) => /<ul>[\s\S]*item/.test(x.bodyHtml), "bulleted list");
+  await app.press("mod+shift+8");
+  await cmpUntil(app, (x) => !/<ul>/.test(x.bodyHtml), "⌘⇧8 again removes the bullets");
+  await app.press("mod+shift+7");
+  await cmpUntil(app, (x) => /<ol>[\s\S]*item/.test(x.bodyHtml), "numbered list");
+  await app.press("mod+shift+7");
+  await cmpUntil(app, (x) => !/<ol>/.test(x.bodyHtml), "⌘⇧7 again removes the numbers");
+  await app.press("mod+shift+9");
+  await cmpUntil(app, (x) => /<blockquote>[\s\S]*item/.test(x.bodyHtml), "quote block");
+  await app.press("mod+shift+9");
+  await cmpUntil(app, (x) => !/<blockquote>[\s\S]*item/.test(x.bodyHtml), "⌘⇧9 again un-quotes");
+  const c = await cmp(app);
+  assert.ok(!/[*&(]/.test(c.bodyText.replace(/\(.*\)/g, "")), `no * & ( typed (${c.bodyText})`);
+});
+
+test("⌘K in the body opens the link field, never the palette; Enter applies; Esc cancels back to the body", { covers: ["composer.link@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("see ");
+  await app.press("mod+k");
+  let c = await cmpUntil(app, (x) => x.link && x.focus === "link", "link field open and focused");
+  let s = await app.state();
+  assert.ok(!s.dialogs.includes("Command palette"), "⌘K in the body must not open the palette");
+  await app.type("example.com");
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.link && /<a href="https:\/\/example\.com">example\.com<\/a>/.test(x.bodyHtml), "link inserted");
+  assert.equal(c.focus, "body");
+  await app.press("mod+k");
+  await cmpUntil(app, (x) => x.link, "link field again");
+  await app.type("nope.org");
+  await app.press("escape");
+  c = await cmpUntil(app, (x) => !x.link && x.focus === "body", "Esc cancelled back to the body");
+  assert.equal(c.count, 1, "the composer is still open");
+  assert.ok(!/nope\.org/.test(c.bodyHtml), "cancelled link not inserted");
+  // ⌘K from To does not open the palette either
+  await app.page.focus('section.composer input[aria-label="To"]');
+  await app.press("mod+k");
+  await sleep(250);
+  s = await app.state();
+  assert.ok(!s.dialogs.includes("Command palette"), "⌘K in the composer's To field must not open the palette");
+});
+
+test("Enter in Subject moves focus to the body (no send, no newline in Subject)", { covers: ["composer.subjectEnter@composer"] }, async (app) => {
+  await compose(app);
+  await focusSubject(app);
+  await app.type("Quarterly");
+  await app.press("enter");
+  const c = await cmpUntil(app, (x) => x.focus === "body", "focus in the body");
+  assert.equal(c.subject, "Quarterly");
+  assert.equal(c.count, 1);
+  assert.equal(c.problem, null, "Enter did not try to send");
+});
+
+test("List keys typed in the composer are text: E S J # G I / ? fire nothing", { covers: ["composer.listKeysBlocked@composer"] }, async (app) => {
+  const before = await app.state();
+  await compose(app);
+  await focusBody(app);
+  await app.type("esj#gi/?");
+  // the sequence G I pressed as keys too
+  await app.press("g i");
+  await sleep(300);
+  const s = await app.state();
+  const c = await cmp(app);
+  assert.match(c.bodyText, /esj#gi\/\?gi/, `all typed into the body (${c.bodyText})`);
+  assert.equal(s.title, before.title);
+  assert.deepEqual(s.dialogs, [], "no sheet / palette");
+  assert.equal(s.search, null, "no search");
+  assert.equal(s.chordHint, null, "no pending G");
+  assert.deepEqual(s.rows.slice(0, 5).map((r) => [r.id, r.starred, r.unread]), before.rows.slice(0, 5).map((r) => [r.id, r.starred, r.unread]), "nothing archived / starred / marked");
+  assert.equal(s.cursor?.id, before.cursor?.id, "J did not move the cursor");
+  // and in To
+  await app.page.focus('section.composer input[aria-label="To"]');
+  await app.type("esj");
+  const s2 = await app.state();
+  assert.equal((await cmp(app)).to.text, "esj");
+  assert.deepEqual(s2.rows.slice(0, 5).map((r) => r.id), before.rows.slice(0, 5).map((r) => r.id));
+});
+
+test("To autocomplete: ↓/↑ move the suggestion, Enter takes it; Tab takes it too", { covers: ["recipient.suggest@composer"] }, async (app) => {
+  await compose(app);
+  await app.type("larkhill");
+  let c = await cmpUntil(app, (x) => x.to.sugs.length >= 2, "suggestions for larkhill");
+  assert.ok(c.to.sugs[0].active);
+  const second = c.to.sugs[1].email;
+  await app.press("down");
+  c = await cmpUntil(app, (x) => x.to.sugs[1]?.active, "↓ highlights the second");
+  await app.press("down", "up");
+  c = await cmpUntil(app, (x) => x.to.sugs[1]?.active, "↓↑ back on the second");
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => x.to.chips.includes(second) && x.to.text === "", `Enter took ${second}`);
+  assert.equal(c.focus, "to");
+  await app.type("larkhill");
+  c = await cmpUntil(app, (x) => x.to.sugs.length >= 1, "suggestions again (the chip is excluded)");
+  const first = c.to.sugs[0].email;
+  assert.notEqual(first, second);
+  await app.press("tab");
+  c = await cmpUntil(app, (x) => x.to.chips.includes(first), `Tab took ${first}`);
+  assert.deepEqual(c.to.chips, [second, first]);
+});
+
+test("A typed address becomes a chip on Enter and on Tab; ⌫ in an empty field removes the last chip", { covers: ["recipient.commit@composer", "recipient.backspace@composer"] }, async (app) => {
+  await compose(app);
+  await addRecipient(app, "zed@nowhere.example");
+  await app.type("yan@nowhere.example");
+  await app.press("tab");
+  let c = await cmpUntil(app, (x) => x.to.chips.includes("yan@nowhere.example"), "Tab committed the address");
+  assert.notEqual(c.focus, "to", "Tab moved on");
+  await app.page.focus('section.composer input[aria-label="To"]');
+  await app.press("backspace");
+  c = await cmpUntil(app, (x) => x.to.chips.length === 1, "⌫ removed the last chip");
+  assert.deepEqual(c.to.chips, ["zed@nowhere.example"]);
+  await app.press("backspace");
+  c = await cmpUntil(app, (x) => x.to.chips.length === 0, "⌫ again removed the other");
+  await app.press("backspace");
+  c = await cmp(app);
+  assert.equal(c.count, 1, "⌫ in an empty field with no chips does nothing");
+});
+
+test("Esc in To: closes suggestions, then clears the text, then closes the composer", { covers: ["recipient.escape@composer"] }, async (app) => {
+  await compose(app);
+  await app.type("larkhill");
+  await cmpUntil(app, (x) => x.to.sugs.length > 0, "suggestions");
+  await app.press("escape");
+  let c = await cmpUntil(app, (x) => x.to.sugs.length === 0, "first Esc closed the suggestions");
+  assert.equal(c.to.text, "larkhill", "text kept");
+  assert.equal(c.count, 1);
+  await app.press("escape");
+  c = await cmpUntil(app, (x) => x.to.text === "", "second Esc cleared the text");
+  assert.equal(c.count, 1);
+  await app.press("escape");
+  await app.until((x) => !x.composer, "third Esc closed the composer");
+});
+
+test("Snippets: ;ty then Space and ;cal then Tab expand in the body; an unknown trigger stays", { covers: ["snippet.expand@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type(";ty");
+  await app.press("space");
+  let c = await cmpUntil(app, (x) => /I’ll take a look/.test(x.bodyText), ";ty expanded");
+  assert.ok(!/;ty/.test(c.bodyText), "the trigger is replaced");
+  await app.type(" ;cal");
+  await app.press("tab");
+  c = await cmpUntil(app, (x) => /cal\.example\/sam/.test(x.bodyText), ";cal expanded on Tab");
+  assert.equal(c.focus, "body", "Tab expanding a snippet keeps focus in the body");
+  await app.type(" ;nope");
+  await app.press("space");
+  c = await cmp(app);
+  assert.match(c.bodyText, /;nope/, "an unknown trigger is left as typed");
+});
+
+// ── order-sensitive: Esc inside the composer after other nav.back owners came and went ───
+
+test("Esc in a reply closes the composer even when the summary card was shown after the composer opened", { covers: ["composer.send@composer"] }, async (app) => {
+  // Composer's nav.back is registered at mount; ⇧S (focus outside the composer) shows the
+  // summary card, whose nav.back is newer. Back in the composer, Esc must still close it.
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await app.press("r");
+  await cmpUntil(app, (x) => x?.title === "Reply" && x.focus === "body", "reply open");
+  await app.type("Draft");
+  await app.blur();
+  await app.press("shift+s");
+  s = await app.until((x) => x.summary, "summary card shown");
+  await focusBody(app);
+  await app.press("escape");
+  s = await app.until((x) => !x.composer || !x.summary, "Esc did something", 2000);
+  assert.equal(s.composer, null, `Esc inside the composer must close the composer (summary ${s.summary}, composer ${JSON.stringify(s.composer)})`);
+  assert.equal(s.thread?.id, tid);
+});
+
+test("Esc in the composer closes it after the shortcut sheet opened and closed over it", { covers: [] }, async (app) => {
+  await compose(app);
+  await app.type("x@y.example");
+  await app.blur();
+  await app.press("?");
+  await app.until((x) => x.dialogs.includes("Keyboard shortcuts"), "sheet open");
+  await app.press("escape");
+  let s = await app.until((x) => !x.dialogs.length, "sheet closed");
+  assert.ok(s.composer, "Esc on the sheet left the composer open");
+  await focusBody(app);
+  await app.press("escape");
+  s = await app.until((x) => !x.composer, "Esc in the composer closed it", 2000);
+});
+
+test("Composer commands keep working when the AI status loads while the composer is open", { covers: ["composer.followUp@composer", "composer.from@composer", "composer.send@composer"], query: { aistatusdelay: "1500" } }, async (app) => {
+  const t0 = Date.now();
+  await app.openThread();
+  await app.press("enter");
+  await cmpUntil(app, (x) => x?.title === "Reply all" && x.focus === "body" && x.to.chips.length > 0, "reply all addressed");
+  await sleep(Math.max(0, 1900 - (Date.now() - t0)));
+  await app.press("mod+alt+r");
+  await cmpUntil(app, (x) => x.followUp === "1", "⌘⌥R after AI status loaded");
+  await app.press("mod+shift+f");
+  await cmpUntil(app, (x) => x.switcher, "⌘⇧F after AI status loaded");
+  await app.press("escape");
+  await cmpUntil(app, (x) => !x.switcher, "switcher closed");
+  await focusBody(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /^Sent/.test(t)), "⌘↵ sent");
+});
+
+test("Repeated compose: R, Esc, F, Esc, C, Esc, then R again opens a fresh reply each time", { covers: ["compose.reply@thread", "compose.forward@thread", "compose.new@thread"] }, async (app) => {
+  const s = await app.openThread();
+  const tid = s.thread.id;
+  for (const [key, title] of [["r", "Reply"], ["f", "Forward"], ["c", "New message"], ["r", "Reply"], ["enter", "Reply all"]]) {
+    await app.press(key);
+    const c = await cmpUntil(app, (x) => x?.title === title, `${key} → ${title}`);
+    assert.equal(c.count, 1);
+    // An untouched composer closes on one Esc (empty) — Forward/New focus To, still empty.
+    await app.press("escape");
+    const st = await app.until((x) => !x.composer, `${title} closed`);
+    assert.equal(st.thread?.id, tid, "the conversation stays open");
+    assert.ok(!st.toasts.some((t) => /discarded/i.test(t)), "closing an empty composer is silent");
+  }
+});
+
+test("C, R, F and Enter do nothing behind the Add-account modal (list and conversation); Esc closes only the modal", { covers: ["compose.new@add-account", "compose.reply@add-account", "compose.forward@add-account", "compose.replyAll@add-account"] }, async (app) => {
+  for (const inThread of [false, true]) {
+    const t = inThread ? await app.openThread() : await app.state();
+    await app.click(".sb-add");
+    await app.until((x) => x.dialogs.includes("Add account"), "Add account open");
+    // Enter (Reply all) only in the conversation: in the list it opens, which a modal also blocks.
+    for (const k of inThread ? ["c", "r", "f", "enter"] : ["c", "r", "f"]) {
+      await app.unchanged(() => app.press(k), (x) => ({ composer: x.composer, dialogs: x.dialogs, thread: x.thread?.id ?? null }), `${k} behind Add account`);
+    }
+    await app.press("escape");
+    const s = await app.until((x) => !x.dialogs.length, "Esc closes Add account");
+    assert.equal(s.composer, null, "no composer opened");
+    assert.equal(s.thread?.id ?? null, inThread ? t.thread.id : null, "the conversation (if any) stays");
+  }
+});

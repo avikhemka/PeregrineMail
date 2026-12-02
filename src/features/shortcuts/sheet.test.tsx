@@ -144,6 +144,26 @@ describe("shortcut sheet: keys", () => {
     offs.forEach((off) => off());
   });
 
+  it("⌘, (the key its footer advertises) opens Settings from the sheet, still without reaching the keymap", () => {
+    const fired = vi.fn(() => true);
+    const off = keymap.on("settings.open", fired);
+    const close = vi.fn();
+    const open = vi.fn();
+    const input = { focus: vi.fn() };
+    const listener = sheetKeyListener(() => ({ q: "", closeKeys: ["?"], onClose: close, input, list: null, setQ: () => {}, settingsKeys: ["mod+,"], onOpenSettings: open }));
+    let stopped = false;
+    const e = keydown(",", { tagName: "BODY" }, { metaKey: true, code: "Comma", stopPropagation: () => (stopped = true) });
+    listener(e);
+    expect(stopped).toBe(true);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(fired).not.toHaveBeenCalled();
+    // In the filter box too (a modified chord is never typed text).
+    listener(keydown(",", input, { metaKey: true, code: "Comma", stopPropagation: () => {} }));
+    expect(open).toHaveBeenCalledTimes(2);
+    off();
+  });
+
   it("hints follow the binding and disappear when it is unbound", async () => {
     expect(renderToStaticMarkup(<ShortcutsHint className="h" />)).toBe('<p class="h"><kbd>?</kbd> for shortcuts</p>');
     await setSetting("keys.bindings", { "help.shortcuts": ["mod+/"] });
