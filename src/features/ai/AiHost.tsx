@@ -21,7 +21,8 @@ export function AiHost() {
     setOpen({});
     return true;
   });
-  // Registered first, so the thread view's handler wins when a thread is open.
+  // A fallback: the open conversation's handler (AiSummary) always wins, whatever order the
+  // two registered in (this one re-registers when the AI status loads).
   useCommand(
     "ai.summarize",
     () => {
@@ -29,6 +30,7 @@ export function AiHost() {
       return true;
     },
     !!status?.configured,
+    { fallback: true },
   );
 
   if (!open) return null;

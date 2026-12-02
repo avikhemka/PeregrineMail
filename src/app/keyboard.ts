@@ -52,11 +52,12 @@ export function useGlobalKeys(): void {
  * Attach a handler to a command while the component is mounted (and `enabled`).
  * The latest closure is always used, so callers needn't memoise.
  */
-export function useCommand(id: string, handler: Handler, enabled = true): void {
+export function useCommand(id: string, handler: Handler, enabled = true, opts?: { fallback?: boolean }): void {
   const ref = useRef(handler);
   ref.current = handler;
+  const fallback = !!opts?.fallback;
   useEffect(() => {
     if (!enabled) return;
-    return keymap.on(id, () => ref.current());
-  }, [id, enabled]);
+    return keymap.on(id, () => ref.current(), { fallback });
+  }, [id, enabled, fallback]);
 }
