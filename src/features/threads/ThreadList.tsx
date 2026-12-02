@@ -14,6 +14,18 @@ import "./threads.css";
 /** Must match --row-h in tokens.css. */
 export const ROW_H = 60;
 const OVERSCAN = 8;
+/** B2: a view with no rows yet shows nothing this long, then skeleton rows (most reads land
+ *  well inside it, so the skeleton never flashes). */
+export const SKELETON_DELAY_MS = 150;
+
+declare global {
+  interface Window {
+    /** Dev/bench: view-switch keydown → the new view's real rows painted, ms (B2). */
+    __pgViewRows?: number[];
+    /** Dev/bench: when the last handled keydown happened (performance.now()). */
+    __pgLastKeyAt?: number;
+  }
+}
 
 interface Props {
   cache: RowSource;
@@ -54,6 +66,42 @@ export function ThreadList({
 
   const loading = cache.total === null;
   const count = loading ? Math.max(1, Math.ceil(vh / ROW_H)) : cache.total!;
+
+  // Skeleton rows only once a read has taken longer than SKELETON_DELAY_MS.
+  const [skeleton, setSkeleton] = useState(false);
+  useEffect(() => {
+    if (!loading) {
+      setSkeleton(false);
+      return;
+    }
+    const t = setTimeout(() => setSkeleton(true), SKELETON_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [loading, viewKey]);
+
+  // Dev/bench (ui.view_switch_to_rows): from the keydown that switched views to the first paint
+  // with the new view's rows.
+  const switchPending = useRef(false);
+  const firstKey = useRef(viewKey);
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV) return;
+    if (firstKey.current !== viewKey) {
+      firstKey.current = viewKey;
+      switchPending.current = true;
+    }
+    if (!switchPending.current || loading || !cache.get(0)) return;
+    switchPending.current = false;
+    const t0 = window.__pgLastKeyAt;
+    if (t0 === undefined) return;
+    requestAnimationFrame(() => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        const arr = (window.__pgViewRows ??= []);
+        arr.push(performance.now() - t0);
+        if (arr.length > 500) arr.shift();
+      };
+      ch.port2.postMessage(0);
+    });
+  }, [viewKey, loading, version, cache]);
 
   useLayoutEffect(() => {
     const el = scrollRef.current;
@@ -114,7 +162,7 @@ export function ThreadList({
 
   const rows: ReactNode[] = [];
   const seen = new Set<string>();
-  for (let i = win.start; i < win.end; i++) {
+  for (let i = win.start; i < (loading && !skeleton ? win.start : win.end); i++) {
     const row = loading ? undefined : cache.get(i);
     let key = row ? row.id : `slot-${i}`;
     if (seen.has(key)) key = `${key}@${i}`; // transient duplicate across pages

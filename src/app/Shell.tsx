@@ -7,6 +7,8 @@ import { msUntilMidnight } from "../lib/time";
 import { AddAccount } from "../features/onboarding";
 import { ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
+import { prefetchTargets } from "../features/threads/viewPages";
+import { adjustMailboxes, adjustSplits, PatchCarry, setCountsClock } from "../features/threads/optimisticCounts";
 import { ThreadView } from "../features/thread/ThreadView";
 import { onThreadChanges, peekThread, prefetchThread } from "../features/thread/threadCache";
 import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
@@ -44,7 +46,7 @@ import { LatePrompt } from "../features/scheduled/LatePrompt";
 import { SplitTabs } from "../features/splits/SplitTabs";
 import { SplitEditor } from "../features/splits/SplitEditor";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
-import { effectiveView, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
+import { effectiveView, splitsAsOf, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
 import { AiAsk } from "../features/ai/AiAsk";
 import { openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
@@ -73,8 +75,15 @@ function useToday(bump: number): Date {
     const t = setTimeout(() => setDay((d) => d + 1), msUntilMidnight() + 1000);
     return () => clearTimeout(t);
   }, [day]);
+  // Q3: the same Date within a minute (the row times' granularity), so a refresh that changed
+  // nothing doesn't hand every memoised row a new `now`.
+  const last = useRef<Date | null>(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => new Date(), [day, bump]);
+  return useMemo(() => {
+    const d = new Date();
+    if (last.current && Math.floor(last.current.getTime() / 60_000) === Math.floor(d.getTime() / 60_000)) return last.current;
+    return (last.current = d);
+  }, [day, bump]);
 }
 
 function errMsg(e: unknown): string {
@@ -129,7 +138,7 @@ function noticeToast(n: Notice) {
 }
 
 export function Shell() {
-  const { accounts: accountList, mailboxes, myEmails, reloadAccounts } = useAppData();
+  const { accounts: accountList, mailboxes, mailboxesAsOf, myEmails, reloadAccounts } = useAppData();
   const accountsArr = accountList ?? [];
   const accounts = useMemo(() => new Map(accountsArr.map((a) => [a.id, a])), [accountsArr]);
 
@@ -177,10 +186,13 @@ export function Shell() {
   const [ov, setOv] = useState(0);
   useEffect(() => triage.overlay.subscribe(() => setOv((v) => v + 1)), [triage]);
   const asOf = useCallback(() => triage.overlay.version, [triage]);
+  // P2: count reads are stamped with the overlay version (see optimisticCounts.ts).
+  useState(() => setCountsClock(() => triage.overlay.version));
 
   const [chosenView, setViewState] = useState<View>({ kind: "role", role: "inbox" });
   // M4 (SPL-1): with splits, the inbox is shown one split at a time.
-  const { splits, reload: reloadSplits } = useSplits();
+  const syncing = accountsArr.some((a) => a.state === "syncing" || a.state === "starting");
+  const { splits, reload: reloadSplits } = useSplits({ syncing });
   const baseView = useMemo(() => effectiveView(chosenView, splits), [chosenView, splits]);
   const [panel, setPanel] = useState<"scheduled" | null>(null);
   const [snoozePick, setSnoozePick] = useState<ThreadRow[] | null>(null);
@@ -196,14 +208,19 @@ export function Shell() {
   // ACT-6: muted markers in the list and the conversation header.
   useEffect(() => void muteStore.load(), []);
   const vkey = viewKey(baseView);
-  const syncing = accountsArr.some((a) => a.state === "syncing" || a.state === "starting");
-  const { cache, version } = useThreadPages(baseView, vkey, asOf, syncing);
+  const [openId, setOpenId] = useState<string | null>(null);
+  // B2: warm the views Tab and g are likely to open next. Q3: a hidden list refreshes when shown.
+  const splitIds = useMemo(() => (splitsEnabled(splits) ? splits.map((s) => s.id) : null), [splits]);
+  const warm = useMemo(() => prefetchTargets(baseView, splitIds), [baseView, splitIds]);
+  const listVisible = !openId && panel === null && !(baseView.kind === "role" && baseView.role === "snoozed");
+  const { cache, version, restoreBase } = useThreadPages(baseView, vkey, asOf, syncing, { visible: listVisible, prefetch: warm });
   // M3 search (SRC-1..3): results replace the list through the same cache; triage, J/K and
   // Enter act on them as in any view. `view` is what actions and projections see.
   const search = useSearchMode({
     cache,
     view: baseView,
     asOf,
+    restoreBase,
     onResults: () => {
       setSel({ index: 0, id: null });
       setChecked(new Map());
@@ -221,7 +238,6 @@ export function Shell() {
   const [allSel, setAllSel] = useState<AllSelection | null>(null);
   const allRef = useRef(allSel);
   allRef.current = allSel;
-  const [openId, setOpenId] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
   // "?" shortcut sheet: the command ids that were live when it opened (null = closed).
   const [sheet, setSheet] = useState<ReadonlySet<string> | null>(null);
@@ -354,7 +370,7 @@ export function Shell() {
 
   const openAt = useCallback(
     (index: number) => {
-      const row = rows.get(index);
+      const row = live.current.rows.get(index);
       if (!row) return;
       // CMP-7: in Drafts, opening a draft resumes it in the composer (no draft: the thread).
       if (live.current.view.kind === "role" && live.current.view.role === "drafts") {
@@ -371,7 +387,7 @@ export function Shell() {
       setChecked((prev) => (prev.size ? new Map() : prev));
       clearReturnedBadge([row.id]);
     },
-    [rows],
+    [], // stable (reads the latest rows), so memoised rows skip re-rendering (Q3)
   );
 
   /** Rows an action applies to: the open thread, else the selection, else the cursor row.
@@ -1072,6 +1088,17 @@ export function Shell() {
     [mailboxes, accountsArr, aiCategories],
   );
   const vAccount = viewAccount(view, mailboxes, accountsArr);
+  // P2: badges move with the keypress (pending patches folded in, never counted twice).
+  const mbCarry = useRef<PatchCarry>(null);
+  const splCarry = useRef<PatchCarry>(null);
+  const sidebarMailboxes = useMemo(
+    () => adjustMailboxes(mailboxes, (mbCarry.current ??= new PatchCarry()).take(triage.overlay, mailboxesAsOf)),
+    [mailboxes, mailboxesAsOf, ov, triage], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const tabSplits = useMemo(
+    () => (splits ? adjustSplits(splits, (splCarry.current ??= new PatchCarry()).take(triage.overlay, splitsAsOf())) : splits),
+    [splits, ov, triage], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   return (
     <div className="shell">
@@ -1080,7 +1107,7 @@ export function Shell() {
         onView={setView}
         extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: panel === "scheduled", count: needsYouCount, onClick: () => keymap.run("go.scheduled") }]}
         accounts={accountsArr}
-        mailboxes={mailboxes}
+        mailboxes={sidebarMailboxes}
         onAddAccount={() => setAdding(true)}
       />
       <main className="main">
@@ -1152,7 +1179,7 @@ export function Shell() {
           ) : (
           <div className={`main-col${view.kind === "split" && splitsEnabled(splits) ? " main-col--split" : ""}`}>
             {view.kind === "split" && splitsEnabled(splits) && (
-              <SplitTabs splits={splits} active={view.id} onSelect={(id) => setView({ kind: "split", id })} onEdit={() => keymap.run("splits.edit")} names={splitNames} />
+              <SplitTabs splits={tabSplits ?? splits} active={view.id} onSelect={(id) => setView({ kind: "split", id })} onEdit={() => keymap.run("splits.edit")} names={splitNames} />
             )}
             <ThreadList
               cache={rows}

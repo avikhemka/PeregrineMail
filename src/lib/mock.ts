@@ -837,8 +837,12 @@ registerMockCommand("oauth_sign_in", async ({ provider }) => {
   );
 });
 
+/** Bench: calls per command since load (ui.sync_storm_reads). */
+const callCounts = new Map<string, number>();
+
 export const mockBackend: Backend = {
   async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+    callCounts.set(cmd, (callCounts.get(cmd) ?? 0) + 1);
     const h = commands.get(cmd);
     if (!h) throw { code: "not-implemented", message: `mock: ${cmd}` };
     return (await h(args ?? {})) as T;
@@ -863,7 +867,33 @@ if (typeof window !== "undefined") {
     setState: (id: string, s: SyncState, detail?: string) => setAccountState(id, s, detail ?? null),
     accounts: () => accounts,
     threadCount: () => threads.length,
+    syncStorm,
+    calls: () => Object.fromEntries(callCounts),
   };
+}
+
+// Bench (ui.key_j_during_sync): a sync storm. `hz` mail:changed events a second, rotating
+// through what a real initial sync sends: thread commits naming threads near the top of the
+// inbox, bodies (Message only) and folder status (Folder only); accounts show "syncing" while
+// it runs. syncStorm(0) stops it and puts the accounts back to idle.
+let stormTimer: ReturnType<typeof setInterval> | null = null;
+function syncStorm(hz: number) {
+  if (stormTimer) clearInterval(stormTimer);
+  stormTimer = null;
+  if (!hz) {
+    for (const a of accounts) setAccountState(a.id, "idle");
+    return;
+  }
+  for (const a of accounts) setAccountState(a.id, "syncing", null, 0.5);
+  let n = 0;
+  stormTimer = setInterval(() => {
+    const t = threads[(n * 7) % Math.min(threads.length, 300)];
+    const aid = t?.row.accountId ?? accounts[0]?.id ?? "";
+    const kind = n++ % 3;
+    if (kind === 0) emitChanged({ accountId: aid, classes: ["Message", "Thread"], threadIds: t ? [t.row.id] : [], messageIds: [] });
+    else if (kind === 1) emitChanged({ accountId: aid, classes: ["Message"], threadIds: t ? [t.row.id] : [], messageIds: [] });
+    else emitChanged({ accountId: aid, classes: ["Folder"], threadIds: [], messageIds: [] });
+  }, 1000 / hz);
 }
 
 // ── W2: OAuth onboarding mock (overrides the minimal defaults above) ─────

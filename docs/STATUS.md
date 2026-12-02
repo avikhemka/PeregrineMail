@@ -302,3 +302,18 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   "syncing" shows only after 1 s; build-engine.sh checks the engine's schema version against
   `ENGINE_SCHEMA_VERSION`.
 - Not checked against a real account yet; harness and fake-engine tests only.
+
+## Lists: instant view switching and quieter sync (wave 3, lists)
+
+- B2: per-view first-page cache (8 views) filled by the live list and an idle prefetch of the
+  adjacent splits and g targets; Tab, g i/s/t/d and Esc from search swap it in during the
+  switching render, then refresh behind it. Pages a change touched are never shown (see
+  m1-design "Lists"). Skeleton rows only after 150 ms with nothing to show.
+- Q3: `mail:changed` scoped by class (bodies, tasks, folder status no longer refresh every
+  list, split and the sidebar); splits throttled to 200 ms while syncing; a hidden list waits
+  until shown; equal rows keep their objects (memoised rows skip no-op refreshes).
+- Q8 selection highlight not animated; P2 sidebar and split badges move with the keypress
+  (pending patches, no double count when the engine confirms); P7 hover prefetch (65 ms).
+- Mock UI bench (headless Chromium, load 7-30): view switch → rows p50/p95 31/40 ms before,
+  15/24 ms after (rows in the keypress frame); backend reads during a 5 Hz sync storm
+  15.2/s before, 6.6/s after. Not checked in the real app or against a real account.

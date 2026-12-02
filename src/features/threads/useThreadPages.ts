@@ -1,9 +1,26 @@
 // Owns the PageCache for the current view and keeps it live.
+//
+// B2: a view switch swaps the view's cached first page in during the render that switches
+// (viewPages.ts), so the first frame after Tab / g i / Esc already shows its rows; the page is
+// then refreshed behind it. Without a usable cached page the list resets and reads the view.
+// Q3: `mail:changed` is scoped by class (changeScope.ts); a hidden list only notes that it is
+// behind and refreshes when it is shown again.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type ThreadRow, type View } from "../../lib/api";
+import { viewKey as keyOf } from "../../lib/format";
 import { PageCache, type BatchFetcher, type PageFetcher } from "../../lib/pageCache";
 import { useFrameCoalesced } from "../../app/data";
+import { changeScope } from "./changeScope";
+import { changeSeq, clearViewPages, firstPageFor, noteViewChange, prefetchViews, putFirstPage, stopPrefetch, type FirstPageFetch } from "./viewPages";
+
+declare global {
+  interface Window {
+    /** Dev/bench: empty the per-view first-page cache (ui.view_switch_to_rows_cold). */
+    __pgViewCacheClear?: () => void;
+  }
+}
+if (import.meta.env.DEV && typeof window !== "undefined") window.__pgViewCacheClear = clearViewPages;
 
 // PRD §7.3.3: the webview holds a few hundred rows at most. 100-row pages, at most 4 kept
 // (400 rows); the list's window plus a 50-row lookahead spans at most 3 of them.
@@ -19,63 +36,171 @@ export const LOOKAHEAD = 50;
 export function fetcherFor(view: View, asOf: () => number): PageFetcher<ThreadRow> {
   const batch: BatchFetcher<ThreadRow> = async (offsets, limit, since) => {
     const v = asOf();
+    const stamp = changeSeq();
     const r = await api.threadsPages(view, offsets, limit, since);
     return {
       total: r.total,
       totalExact: r.totalExact,
       version: r.version,
       asOf: v,
+      stamp,
       pages: r.pages ? r.pages.map((p) => p.rows) : null,
     };
   };
   const one = async (offset: number, limit: number) => {
     const r = await batch([offset], limit);
-    return { total: r.total, rows: r.pages?.[0] ?? [], asOf: r.asOf, version: r.version, totalExact: r.totalExact };
+    return { total: r.total, rows: r.pages?.[0] ?? [], asOf: r.asOf, stamp: r.stamp, version: r.version, totalExact: r.totalExact };
   };
   return Object.assign(one, { batch });
 }
+
+/** Q3: a refreshed row equal to the held one keeps the held object (memoised rows skip it). */
+export function sameRow(a: ThreadRow, b: ThreadRow): boolean {
+  if (
+    a.id !== b.id ||
+    a.accountId !== b.accountId ||
+    a.subject !== b.subject ||
+    a.snippet !== b.snippet ||
+    a.messageCount !== b.messageCount ||
+    a.unread !== b.unread ||
+    a.starred !== b.starred ||
+    a.hasAttachments !== b.hasAttachments ||
+    a.lastMessageAt !== b.lastMessageAt ||
+    a.server !== b.server ||
+    a.participants.length !== b.participants.length
+  )
+    return false;
+  for (let i = 0; i < a.participants.length; i++) {
+    const p = a.participants[i];
+    const q = b.participants[i];
+    if (p.email !== q.email || p.name !== q.name) return false;
+  }
+  const ca = a.categoryIds;
+  const cb = b.categoryIds;
+  if (ca === cb) return true;
+  if (!ca || !cb || ca.length !== cb.length) return false;
+  for (let i = 0; i < ca.length; i++) if (ca[i] !== cb[i]) return false;
+  return true;
+}
+
+const firstPageFetch =
+  (asOf: () => number): FirstPageFetch =>
+  async (view, since) => {
+    const v = asOf();
+    const seq = changeSeq();
+    const r = await api.threadsPages(view, [0], PAGE_SIZE, since);
+    if (!r.pages) return { unchanged: true, asOf: v, seq };
+    return { page: { rows: r.pages[0]?.rows ?? [], total: r.total, totalExact: r.totalExact, version: r.version, asOf: v, seq } };
+  };
 
 export interface ThreadPages {
   cache: PageCache<ThreadRow>;
   /** Bumps whenever cache contents change; use as a render dependency. */
   version: number;
+  /** Esc from search: put the view's cached first page back at once. False: nothing usable. */
+  restoreBase: () => boolean;
 }
 
-export function useThreadPages(view: View, viewKey: string, asOf: () => number, syncing = false): ThreadPages {
+export interface ThreadPagesOptions {
+  /** False while the list is not on screen (a thread, a panel): refreshes wait until shown. */
+  visible?: boolean;
+  /** Views to keep warm at idle (B2), e.g. prefetchTargets(view, splitIds). */
+  prefetch?: View[];
+}
+
+export function useThreadPages(view: View, viewKey: string, asOf: () => number, syncing = false, opts: ThreadPagesOptions = {}): ThreadPages {
+  const visible = opts.visible ?? true;
+  const base = useRef<PageFetcher<ThreadRow> | null>(null);
+  const keyRef = useRef(viewKey);
   // useState, not useMemo: created exactly once (Fast Refresh re-runs memos,
   // which used to leave the list on a fresh, never-loaded cache).
-  // View changes go through reset() below.
-  const [cache] = useState(() => new PageCache<ThreadRow>(fetcherFor(view, asOf), { pageSize: PAGE_SIZE, maxPages: MAX_PAGES, lookahead: LOOKAHEAD }));
+  const [cache] = useState(() => {
+    const f = fetcherFor(view, asOf);
+    base.current = f;
+    return new PageCache<ThreadRow>(f, { pageSize: PAGE_SIZE, maxPages: MAX_PAGES, lookahead: LOOKAHEAD, idOf: (r) => r.id, same: sameRow });
+  });
   const [version, setVersion] = useState(0);
 
-  useEffect(() => cache.subscribe(() => setVersion((v) => v + 1)), [cache]);
+  useEffect(
+    () =>
+      cache.subscribe(() => {
+        setVersion((v) => v + 1);
+        // B2: the live list keeps its view's cached first page current (not while it shows a search).
+        if (cache.currentFetcher === base.current) {
+          const fp = cache.firstPage();
+          if (fp) putFirstPage(keyRef.current, { ...fp, seq: fp.stamp ?? -1 });
+        }
+      }),
+    [cache],
+  );
 
-  const applied = useRef(viewKey);
-  useEffect(() => {
-    if (applied.current !== viewKey) {
-      applied.current = viewKey;
-      cache.reset(fetcherFor(view, asOf));
+  // View switch, during render: the commit that shows the new view already holds its rows
+  // (or nothing, never the previous view's rows under the new title).
+  const applied = useRef<string | null>(null);
+  if (applied.current !== viewKey) {
+    const first = applied.current === null;
+    applied.current = viewKey;
+    keyRef.current = viewKey;
+    if (!first) {
+      const f = fetcherFor(view, asOf);
+      base.current = f;
+      const hit = firstPageFor(viewKey);
+      if (hit) {
+        cache.replace(f, { rows: hit.rows as ThreadRow[], total: hit.total, totalExact: hit.totalExact, version: hit.version, asOf: hit.asOf, stamp: hit.seq });
+        void cache.refresh();
+      } else cache.reset(f);
     }
+  }
+  useEffect(() => {
     void cache.ensure(0, 1);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewKey]);
+  }, [cache, viewKey]);
 
   // While any account syncs, deltas arrive every few ms: refresh at most ~5×/s.
   useEffect(() => {
     cache.minRefreshIntervalMs = syncing ? 200 : 0;
   }, [cache, syncing]);
 
-  // Live updates: requery loaded pages once per frame, however many events.
-  const refreshSoon = useFrameCoalesced(() => void cache.refresh());
+  // Live updates: requery loaded pages once per frame, however many events; a hidden list only
+  // remembers that it is behind.
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const behind = useRef(false);
+  const refreshSoon = useFrameCoalesced(() => {
+    if (!visibleRef.current) {
+      behind.current = true;
+      return;
+    }
+    behind.current = false;
+    void cache.refresh();
+  });
+  useEffect(() => {
+    if (visible && behind.current) refreshSoon();
+  }, [visible, refreshSoon]);
+
   useEffect(() => {
     let un: (() => void) | undefined;
     let dead = false;
-    void api.onMailChanged(() => refreshSoon()).then((u) => (dead ? u() : (un = u)));
+    void api
+      .onMailChanged((e) => {
+        const scope = changeScope(e);
+        if (!scope.list) return;
+        const ids = e.threadIds ?? [];
+        if (scope.list === "touched" && ids.length) {
+          // A body arrived: only a list showing one of its threads can change (the snippet).
+          noteViewChange(ids, false, true);
+          const set = new Set(ids);
+          if (cache.findIndex((r) => set.has(r.id)) < 0) return;
+        } else noteViewChange(ids.length ? ids : null);
+        refreshSoon();
+      })
+      .then((u) => (dead ? u() : (un = u)));
     // SPL-6: classifications re-sort split views without a mail-DB change.
     let unAi: (() => void) | undefined;
     void api
       .onAiAuto((e) => {
-        if (e.kind === "category") refreshSoon();
+        if (e.kind !== "category") return;
+        noteViewChange(null, true);
+        if (keyRef.current.startsWith("split:")) refreshSoon();
       })
       .then((u) => (dead ? u() : (unAi = u)));
     return () => {
@@ -83,7 +208,27 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
       un?.();
       unAi?.();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSoon]);
 
-  return { cache, version };
+  // B2: keep the likely next views warm at idle.
+  const targets = opts.prefetch;
+  const targetsKey = useMemo(() => (targets ?? []).map(keyOf).join("|"), [targets]);
+  useEffect(() => {
+    if (!targets?.length) return;
+    prefetchViews({ targets, current: viewKey, fetch: firstPageFetch(asOf), syncing, delayMs: 200 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetsKey, viewKey, syncing]);
+  useEffect(() => () => stopPrefetch(), []);
+
+  const restoreBase = () => {
+    const f = base.current;
+    const hit = f ? firstPageFor(keyRef.current) : undefined;
+    if (!f || !hit) return false;
+    cache.replace(f, { rows: hit.rows as ThreadRow[], total: hit.total, totalExact: hit.totalExact, version: hit.version, asOf: hit.asOf, stamp: hit.seq });
+    void cache.refresh();
+    return true;
+  };
+
+  return { cache, version, restoreBase };
 }

@@ -188,6 +188,54 @@ await page.keyboard.press("g");
 await page.keyboard.press("i");
 await sleep(300);
 
+// B2: view switch -> the new view's real rows painted (window.__pgViewRows: keydown to the
+// post-paint of the first frame holding them; a skeleton frame doesn't count). Warm: the
+// per-view first-page cache as the app keeps it (the views visited plus idle prefetch).
+// Cold: the cache emptied right before each key, so every switch reads the view (report only).
+const SWITCHES = [["Tab"], ["Tab"], ["Shift+Tab"], ["g", "s"], ["g", "i"], ["g", "t"], ["g", "i"], ["g", "d"], ["g", "i"]];
+async function viewSwitches(rounds, { cold = false } = {}) {
+  const out = [];
+  for (let r = 0; r < rounds; r++) {
+    for (const seq of SWITCHES) {
+      if (cold) await page.evaluate(() => window.__pgViewCacheClear?.());
+      const before = await page.evaluate(() => (window.__pgViewRows ?? []).length);
+      for (const k of seq) await page.keyboard.press(k);
+      await sleep(cold ? 250 : 400);
+      out.push(...(await page.evaluate((b) => (window.__pgViewRows ?? []).slice(b), before)));
+    }
+  }
+  return out;
+}
+await focusList();
+await viewSwitches(1); // warm-up: visits each view once (and lets idle prefetch run)
+record("ui.view_switch_to_rows", await viewSwitches(3), 50);
+record("ui.view_switch_to_rows_cold", await viewSwitches(2, { cold: true }), null);
+await page.keyboard.press("g");
+await page.keyboard.press("i");
+await sleep(300);
+
+// Q3: J while the engine syncs (the mock emits mail:changed at 5 Hz: thread commits near the
+// top of the inbox, bodies, folder status; accounts "syncing", so lists refresh <= 5x/s).
+await focusList();
+await page.evaluate(() => window.__peregrineMock?.syncStorm?.(5));
+await sleep(500);
+await keys("j", 5);
+const callsAt = await page.evaluate(() => window.__peregrineMock?.calls?.() ?? {});
+const stormT0 = Date.now();
+record("ui.key_j_during_sync", await keys("j", 40, { settle: 120 }), 50);
+const callsEnd = await page.evaluate(() => window.__peregrineMock?.calls?.() ?? {});
+const stormSec = (Date.now() - stormT0) / 1000;
+await keys("k", 20);
+await page.evaluate(() => window.__peregrineMock?.syncStorm?.(0));
+await sleep(300);
+// Q3: list, split and sidebar reads per second during the storm (report only).
+{
+  const per = (c) => +(((callsEnd[c] ?? 0) - (callsAt[c] ?? 0)) / stormSec).toFixed(2);
+  const reads = { threads_pages: per("threads_pages"), splits_list: per("splits_list"), mailboxes_list: per("mailboxes_list") };
+  results.metrics["ui.sync_storm_reads_per_s"] = { value: +(reads.threads_pages + reads.splits_list + reads.mailboxes_list).toFixed(2), ...reads, note: "backend reads per second while the mock emits mail:changed at 5 Hz (1/3 thread commits, 1/3 bodies, 1/3 folder status); report only" };
+  console.error(`${"ui.sync_storm_reads_per_s".padEnd(30)} ${JSON.stringify(reads)}`);
+}
+
 // Search: '/', type queries char by char (latest wins; the 25 ms debounce is part of the
 // number). The mock's search_threads is a linear JS scan + sort of every thread per
 // keystroke (~60-90 ms at 100k), so at 100k this measures the mock, not Peregrine: the
