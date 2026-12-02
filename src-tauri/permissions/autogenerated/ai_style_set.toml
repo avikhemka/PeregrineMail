@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-style-set"
+description = "Enables the ai_style_set command without any pre-configured scope."
+commands.allow = ["ai_style_set"]
+
+[[permission]]
+identifier = "deny-ai-style-set"
+description = "Denies the ai_style_set command without any pre-configured scope."
+commands.deny = ["ai_style_set"]

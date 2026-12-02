@@ -36,6 +36,8 @@ impl KeyStore for MemKeys {
 
 struct MemMail {
     threads: HashMap<String, ThreadDetail>,
+    queries: Mutex<Vec<voice::VoiceQuery>>,
+    style_samples: Mutex<usize>,
 }
 
 impl MailSource for MemMail {
@@ -52,8 +54,16 @@ impl MailSource for MemMail {
     fn account_ids(&self) -> Vec<String> {
         vec!["a1".into(), "a2".into()]
     }
-    fn voice_samples(&self, _: &str, _: &str, n: usize, _: usize) -> anyhow::Result<Vec<String>> {
-        Ok(vec!["Cheers, talk soon. Dana".to_string(); n.min(3)])
+    fn voice_samples(&self, q: &voice::VoiceQuery) -> anyhow::Result<Vec<voice::VoiceSample>> {
+        self.queries.lock().push(q.clone());
+        let mut v = vec![voice::VoiceSample { text: "Cheers, talk soon. Dana".into(), to: None, reply: false }; 3.min(q.max_samples)];
+        if q.reply.is_none() {
+            // style generation: as many as `samples_for_style` says
+            v = vec![voice::VoiceSample { text: "Cheers, talk soon. Dana".into(), to: None, reply: true }; *self.style_samples.lock()];
+        } else if !q.recipients.is_empty() {
+            v[0].to = Some("Bob".into());
+        }
+        Ok(v)
     }
 }
 
@@ -88,7 +98,7 @@ fn mail() -> MemMail {
         "t2".into(),
         ThreadDetail { id: "t2".into(), account_id: "a2".into(), subject: "Ops".into(), messages: vec![msg("m2", "a2", "Eve", "<p>x</p>")] },
     );
-    MemMail { threads }
+    MemMail { threads, queries: Mutex::new(Vec::new()), style_samples: Mutex::new(30) }
 }
 
 struct Svc {
@@ -257,6 +267,7 @@ fn draft_req() -> AiRequest {
         draft_id: None,
         from_name: None,
         use_voice_samples: true,
+        recipients: vec![],
         model: None,
     })
 }
@@ -299,6 +310,7 @@ fn status_settings_and_account_gate() {
                 draft_id: None,
                 from_name: None,
                 use_voice_samples: false,
+                recipients: vec![],
                 model: None,
             }),
             &m,
@@ -338,7 +350,7 @@ fn prepare_builds_expected_messages() {
     assert_eq!(p.messages.len(), 2);
     assert!(p.messages[0].content.contains("as Dana Smith"));
     assert_eq!(p.voice_samples, 3);
-    assert!(p.messages[0].content.contains("<example 3>"));
+    assert!(p.messages[0].content.contains("<example 3 kind=\"new\">"));
     assert!(p.messages[1].content.contains("Lunch on Friday?"));
     assert!(p.messages[1].content.contains("Instruction: Say yes, suggest 1pm"));
     assert!(!p.truncated);
@@ -356,6 +368,7 @@ fn prepare_builds_expected_messages() {
                 draft_id: None,
                 from_name: None,
                 use_voice_samples: false,
+                recipients: vec![],
                 model: Some("other/model".into()),
             }),
             &m,
@@ -596,9 +609,6 @@ impl MailSource for FixtureMail {
     }
     fn account_ids(&self) -> Vec<String> {
         vec![GOOGLE.into(), MSFT.into()]
-    }
-    fn voice_samples(&self, _: &str, _: &str, _: usize, _: usize) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
     }
     fn search(&self, q: &str, limit: usize) -> anyhow::Result<super::ask::Hits> {
         Ok(self.search.thread_ids(&self.db, q, limit, &crate::search::Ctx::local_now())?.unwrap_or_default())
@@ -1335,4 +1345,169 @@ async fn redirects_are_not_followed_so_the_key_stays_with_the_provider() {
     assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Error(c, _)) if c == "provider-error"));
     assert_eq!(srv.seen.lock().len(), 1);
     assert!(other.seen.lock().is_empty(), "the redirect target never sees the request or the key");
+}
+
+// ------------------------------------------------------------------ AI-6 writing style
+
+fn style_req(acct: &str) -> AiRequest {
+    AiRequest::Style(AiStyleArgs { account_id: acct.into(), model: None })
+}
+
+#[test]
+fn style_profile_saved_per_account_and_reported() {
+    let s = configured("http://unused");
+    let m = mail();
+    assert_eq!(s.ai.style_get("a1").unwrap(), "");
+    assert!(s.ai.status(&m).unwrap().style_profiles.is_empty());
+    assert_eq!(s.ai.style_set("a1", "  - You write short, warm emails.\r\n- Sign off “D”.  ").unwrap(), "- You write short, warm emails.\n- Sign off “D”.");
+    s.ai.style_set("a2", "Formal.").unwrap();
+    assert_eq!(s.ai.style_get("a1").unwrap(), "- You write short, warm emails.\n- Sign off “D”.");
+    let st = s.ai.status(&m).unwrap();
+    assert_eq!(st.style_profiles.get("a1"), Some(&true));
+    assert_eq!(st.style_profiles.get("a2"), Some(&true));
+    // Too long is refused and the stored text stays.
+    let e = s.ai.style_set("a1", &"é".repeat(STYLE_MAX_CHARS + 1)).unwrap_err();
+    assert_eq!(e.code, "too-long");
+    assert!(s.ai.style_get("a1").unwrap().starts_with("- You write short"));
+    assert!(s.ai.style_set("a1", &"é".repeat(STYLE_MAX_CHARS)).is_ok(), "the limit counts characters");
+    // Blank deletes, only that account.
+    s.ai.style_set("a1", "   ").unwrap();
+    assert_eq!(s.ai.style_get("a1").unwrap(), "");
+    assert_eq!(s.ai.style_get("a2").unwrap(), "Formal.");
+    // Serialised for the UI.
+    let v = serde_json::to_value(s.ai.status(&m).unwrap()).unwrap();
+    assert_eq!(v["styleProfiles"], serde_json::json!({"a2": true}));
+}
+
+#[test]
+fn draft_with_style_on_sends_profile_and_recipient_samples() {
+    let s = configured("http://unused");
+    let m = mail();
+    s.ai.style_set("a1", "- You open with “Hi first-name,”.\n- Short paragraphs.").unwrap();
+    let mut r = draft_req();
+    if let AiRequest::Draft(a) = &mut r {
+        a.recipients = vec!["Carol@Example.com".into(), "dana@example.com".into()];
+    }
+    let p = s.ai.prepare(&r, &m).unwrap();
+    let sys = &p.preview.messages[0].content;
+    assert!(sys.contains("How Dana Smith writes"), "{sys}");
+    assert!(sys.contains("<style>\n- You open with “Hi first-name,”.\n- Short paragraphs.\n</style>"), "{sys}");
+    assert!(sys.contains("<example 1 to=\"Bob\" kind=\"new\">"), "{sys}");
+    assert!(p.preview.style_profile);
+    assert_eq!(p.preview.voice_samples, 3);
+    assert_eq!(p.preview.voice_matched, 1);
+    assert!(p.cache_system);
+    // The query: the draft's recipients plus the thread's participants, minus the user; a reply
+    // that leaves its own thread out.
+    let q = m.queries.lock().last().cloned().unwrap();
+    assert_eq!(q.recipients, ["carol@example.com", "bob@example.com"]);
+    assert_eq!(q.reply, Some(true));
+    assert_eq!(q.exclude_thread.as_deref(), Some("t1"));
+    assert_eq!((q.max_samples, q.max_chars, q.total_chars), (voice::DRAFT_SAMPLES, voice::DRAFT_SAMPLE_CHARS, voice::DRAFT_TOTAL_CHARS));
+    // Preview JSON carries the flags.
+    let v = serde_json::to_value(&p.preview).unwrap();
+    assert_eq!((v["styleProfile"].clone(), v["voiceMatched"].clone()), (serde_json::json!(true), serde_json::json!(1)));
+
+    // A new email: kind "new", no thread to exclude.
+    let mut r = draft_req();
+    if let AiRequest::Draft(a) = &mut r {
+        a.thread_id = None;
+    }
+    s.ai.prepare(&r, &m).unwrap();
+    let q = m.queries.lock().last().cloned().unwrap();
+    assert_eq!((q.reply, q.exclude_thread.clone(), q.recipients.len()), (Some(false), None, 0));
+}
+
+#[test]
+fn draft_with_style_off_sends_neither_profile_nor_samples() {
+    let s = configured("http://unused");
+    let m = mail();
+    s.ai.style_set("a1", "- Very short.").unwrap();
+    let mut r = draft_req();
+    if let AiRequest::Draft(a) = &mut r {
+        a.use_voice_samples = false;
+        a.recipients = vec!["carol@example.com".into()];
+    }
+    let p = s.ai.prepare(&r, &m).unwrap();
+    let sys = &p.preview.messages[0].content;
+    assert!(!sys.contains("How Dana Smith writes") && !sys.contains("<style>") && !sys.contains("<example"), "{sys}");
+    assert!(!p.preview.style_profile);
+    assert_eq!((p.preview.voice_samples, p.preview.voice_matched), (0, 0));
+    assert!(!p.cache_system);
+    assert!(m.queries.lock().is_empty(), "the mail DB is not even read");
+    // On, with no profile: samples only.
+    s.ai.style_set("a1", "").unwrap();
+    let p = s.ai.prepare(&draft_req(), &m).unwrap();
+    assert!(!p.preview.style_profile && p.preview.voice_samples == 3);
+    assert!(!p.preview.messages[0].content.contains("<style>"));
+}
+
+#[test]
+fn style_generate_prepare_and_refusals() {
+    let s = configured("http://unused");
+    let m = mail();
+    let p = s.ai.prepare(&style_req("a1"), &m).unwrap();
+    assert_eq!(p.preview.voice_samples, 30);
+    assert_eq!(p.preview.thread_messages, 0);
+    assert!(p.preview.messages[0].content.contains("how Dana Smith writes"));
+    assert!(p.preview.messages[1].content.contains("<email n=\"30\" kind=\"reply\">"));
+    assert_eq!(p.effort, provider::EFFORT_STYLE);
+    let q = m.queries.lock().last().cloned().unwrap();
+    assert_eq!((q.reply, q.max_samples), (None, voice::STYLE_SAMPLES));
+    assert!(q.recipients.is_empty());
+    // Too little sent mail.
+    *m.style_samples.lock() = 2;
+    assert_eq!(s.ai.prepare(&style_req("a1"), &m).unwrap_err().code, "no-samples");
+    *m.style_samples.lock() = 30;
+    // AI off for the account, unknown account, no model.
+    s.ai.settings_set(AiSettingsInput { account_enabled: Some([("a2".to_string(), false)].into()), ..Default::default() }).unwrap();
+    assert_eq!(s.ai.prepare(&style_req("a2"), &m).unwrap_err().code, "ai-disabled");
+    assert_eq!(s.ai.prepare(&style_req("zz"), &m).unwrap_err().code, "not-found");
+    let bare = svc("http://unused");
+    assert_eq!(bare.ai.prepare(&style_req("a1"), &m).unwrap_err().code, "no-model");
+    // The request deserialises from the UI's shape.
+    let r: AiRequest = serde_json::from_value(serde_json::json!({"action": "style", "accountId": "a1"})).unwrap();
+    assert!(matches!(r, AiRequest::Style(a) if a.account_id == "a1"));
+    let d: AiDraftArgs = serde_json::from_value(serde_json::json!({"accountId": "a1", "instruction": "x", "recipients": ["b@x.com"]})).unwrap();
+    assert_eq!(d.recipients, ["b@x.com"]);
+    let d: AiDraftArgs = serde_json::from_value(serde_json::json!({"accountId": "a1", "instruction": "x"})).unwrap();
+    assert!(d.recipients.is_empty(), "older UI");
+}
+
+#[tokio::test]
+async fn style_generate_streams_from_openrouter() {
+    let srv = mock(sse_response(&[
+        "data: {\"choices\":[{\"delta\":{\"content\":\"- You open with “Hi”.\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    ]))
+    .await;
+    let s = configured(&srv.base);
+    let p = s.ai.prepare(&style_req("a1"), &mail()).unwrap();
+    let evs = run_one(&s.ai, &p).await;
+    assert!(matches!(evs.last(), Some(Ev::Done(t, _)) if t == "- You open with “Hi”."), "{evs:?}");
+    let seen = srv.seen.lock().clone();
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    let sent: Vec<AiMessage> = serde_json::from_value(body["messages"].clone()).unwrap();
+    assert_eq!(sent, p.preview.messages, "preview is exactly what is sent (§7.5)");
+    assert_eq!(body["max_tokens"], 900);
+    // Nothing is stored by generating: the user reviews and saves.
+    assert_eq!(s.ai.style_get("a1").unwrap(), "");
+}
+
+#[tokio::test]
+async fn style_generate_on_claude_sends_no_sampling_params() {
+    let srv = mock(ant_reply("- You write briefly.")).await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&style_req("a1"), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(t, _)) if t == "- You write briefly."));
+    let seen = srv.seen.lock().clone();
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    let mut keys = Vec::new();
+    all_keys(&body, &mut keys);
+    for banned in ["temperature", "top_p", "top_k", "thinking"] {
+        assert!(!keys.iter().any(|k| k == banned), "{banned} sent: {body}");
+    }
+    assert_eq!(body["output_config"]["effort"], "medium");
+    assert_eq!(body["messages"][0]["content"], p.preview.messages[1].content);
 }

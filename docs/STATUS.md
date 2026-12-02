@@ -27,6 +27,30 @@ default (AI-5): AI-8 one-line summaries of long inbox threads in the list rows, 
 categories (an "AI category is X" split condition). One background queue with daily request and
 token caps, at most 2 requests at once, back-off on 429/5xx/offline and a low-battery pause;
 results in the app-DB AI cache. Settings → AI → Automatic AI; docs/m1-design.md "Automatic AI".
+**Gmail signature import**: Gmail signatures and verified send-as aliases are imported into
+Identities in the background after a Google sign-in and once at launch for accounts never
+imported, plus "Refresh from Gmail" in Settings → Identities. Local edits are never
+overwritten automatically. Needs the **Gmail API** enabled in the Google Cloud project
+(README Setup step 1); untested against a real Gmail account. Microsoft 365 / IMAP accounts get
+a paste-your-Outlook-signature hint; signatures over 50 KB get a size warning.
+
+**Write in my voice v2 (AI-6, branch `feat-voice-v2`).** The ⌘J "Use my writing style" switch
+now sends (a) a per-account **writing-style profile** (Settings → AI → Your writing style:
+plain text ≤ 2,000 chars in the app DB `ai.styleProfiles`, editable, mirrored to
+`settings.json`, dropped with the account; "Generate from my sent mail" streams one from ~36
+recent sent emails via `ai_style_generate`, user-triggered, nothing saved until Save) and
+(b) up to 12 examples (≤ 800 chars each, ≤ 9,000 in all) of the user's own **sent** mail
+(`ai/voice.rs`: Sent folder / Gmail Sent label threads plus an FTS lookup of each recipient,
+ranked: to the draft's recipients (labelled `to="<name>"`, at most 8), then same kind
+(reply/new), then newest; quotes, signatures, auto-generated, short and near-duplicate mail
+skipped; the thread being replied to excluded). Off sends neither. The "Context sent" line
+and preview show the notes and how many samples went to these recipients. Not yet tried with
+real sent mail or a real key; selection timing on the 100k fixture in docs/m1-design.md "AI".
+Review fixes: ⌘↵ no longer saves mid-generate; the composer's setup link focuses that
+account's box; the recipient lookup only takes this account's sent threads, newest first; an
+account with few sent threads no longer walks the whole category index (new gated budget
+`ai.voice_samples_few_sent`); wrapped `On … <x@y>` / `wrote:` attributions are cut; the
+disclosure now says names inside the emails are sent.
 
 ## Performance (100k-thread fixture, under load)
 
@@ -186,6 +210,14 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   looked at in the running app.
 - The Dock badge follows `notify.splits` and is hidden while notifications are off; it is a
   count of unread conversations (not messages) and, for "inbox", of every account's inbox.
+- Shortcut sheet (`feat-shortcut-sheet`): `?` outside a text field opens every command with its
+  effective keys (remaps included), grouped, filterable, with a composer section (formatting,
+  ⌘J AI bar and its 1–4 edit menu) and the search operators; commands that do nothing in the
+  current view are dimmed (a snapshot of live keymap handlers when it opens). `help.shortcuts`
+  is a normal keymap command (palette, rebindable; the close key and hints follow the binding).
+  While open the sheet owns the keyboard (window capture listener), so nothing fires behind it.
+  A one-letter filter matches keys only. AI composer rows dim without an AI key.
+  Bench `ui.shortcuts_open`, 50 ms budget.
 - Not built: nothing from the PRD (P0, P1 or P2) is left unbuilt (audit of 2 Dec 2026); everything remaining is
   real-account verification and daily use.
 - Triage gaps closed on `w1/triage` (CMP-6, ACT-4, SND-3, §7.3.3), with these limits:

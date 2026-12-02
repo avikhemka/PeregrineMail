@@ -81,6 +81,9 @@ permissions = [
   "allow-ai-auto-summaries",
   "allow-ai-ask",
   "allow-ai-cancel",
+  "allow-ai-style-get",
+  "allow-ai-style-set",
+  "allow-ai-style-generate",
   "allow-image-allow-sender",
   "allow-remote-image",
   "allow-file-ensure",
@@ -102,5 +105,7 @@ permissions = [
   "allow-from-rules-list",
   "allow-from-rule-set",
   "allow-from-rule-remove",
+  "allow-signatures-import",
+  "allow-signatures-import-status",
   "allow-ui-log",
 ]

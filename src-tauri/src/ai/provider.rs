@@ -93,6 +93,8 @@ pub const EFFORT_DRAFT: Effort = Effort::Medium;
 pub const EFFORT_EDIT: Effort = Effort::Low;
 pub const EFFORT_SUMMARY: Effort = Effort::Low;
 pub const EFFORT_ASK: Effort = Effort::Medium;
+/// AI-6: describing someone's writing style from a few dozen emails.
+pub const EFFORT_STYLE: Effort = Effort::Medium;
 
 #[cfg(test)]
 mod tests {

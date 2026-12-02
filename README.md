@@ -25,7 +25,10 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    screen's user type (Audience) to **Internal**: no Google verification is needed and
    tokens do not expire weekly. Scopes: `https://mail.google.com/`, `openid`, `email`,
    `profile` (plus `contacts` and `calendar`, which the engine also uses). IMAP must be
-   enabled for the domain (Workspace admin → Gmail → End User Access).
+   enabled for the domain (Workspace admin → Gmail → End User Access). In APIs &
+   Services → Library, enable the **Gmail API** (Peregrine imports your Gmail
+   signatures and send-as aliases into Settings → Identities), alongside the **People
+   API** and **CalDAV API** (contacts and calendar). Mail works without them.
 
    > **Personal Gmail / External apps:** an External app left in **Testing** mode has
    > its refresh tokens expired by Google after **seven days**. You then have to sign in
@@ -44,6 +47,12 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
 3. **AI** (optional). In Settings → AI choose **OpenRouter** (key from openrouter.ai) or
    the **Claude API** (key `sk-ant-…` from platform.claude.com → API keys), and paste the
    key. It is stored in the macOS Keychain. Without a key, the AI features stay hidden.
+   Then set up **Your writing style** (same screen, per account): write a few notes on how
+   you write, or press **Generate from my sent mail** (sends the text of about 36 of your
+   recent sent emails to the provider you chose, with quotes and signatures removed; names
+   inside the emails are included), review the
+   result and **Save**. With **Use my writing style** on in the ⌘J bar, drafts get these notes
+   plus up to 12 of your own sent emails, ones to the same people first.
 
 4. **Run.** Build the app (engine included) and open it:
 
@@ -62,6 +71,11 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    Microsoft client ID (and tenant ID), then sign in to each account. Client IDs go to
    Peregrine's settings; the Google secret and all tokens go only to the Keychain.
    Signed downloads come later.
+
+   **Shortcuts.** Press `?` for all shortcuts (anywhere outside a text field): every
+   command with the keys that work now, filterable by name or key (one letter, like `e`,
+   finds what that key does). `⌘K` is the command
+   palette; change any shortcut in Settings → Keyboard shortcuts (`⌘,`).
 
    **Debugging.** To run with detailed logs (core, engine and UI errors in one file):
 

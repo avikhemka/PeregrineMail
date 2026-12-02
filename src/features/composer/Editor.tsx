@@ -11,6 +11,7 @@
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { IconBold, IconItalic, IconLink, IconListBullet, IconListNumber, IconQuote, IconUnderline } from "../../app/icons";
 import { splitPaste } from "./attachments";
+import { resolveHosted, toDisplay, toStored } from "./hostedImages";
 
 export interface EditorHandle {
   focus(atStart?: boolean): void;
@@ -76,7 +77,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
   const [marks, setMarks] = useState({ b: false, i: false, u: false });
 
   useLayoutEffect(() => {
-    if (el.current) el.current.innerHTML = initialHtml;
+    if (el.current) el.current.innerHTML = toDisplay(initialHtml, true);
+    resolveHosted(el.current);
     checkEmpty();
     // initial content only; later changes go through the handle
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -107,9 +109,12 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
       el.current?.focus();
       if (atStart) caretToStart();
     },
-    getHtml: () => el.current?.innerHTML ?? "",
+    // Signature images with a hosted URL are shown through the image proxy (hostedImages.ts);
+    // what leaves the editor always carries the hosted URL again.
+    getHtml: () => toStored(el.current?.innerHTML ?? ""),
     setHtml(html) {
-      if (el.current) el.current.innerHTML = html;
+      if (el.current) el.current.innerHTML = toDisplay(html, true);
+      resolveHosted(el.current);
       checkEmpty();
     },
     insertHtml(html) {

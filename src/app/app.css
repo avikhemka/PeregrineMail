@@ -406,6 +406,15 @@ button.sync-summary:hover {
   color: var(--ink-3);
 }
 
+.empty-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: var(--s-5) 0 0;
+  font-size: var(--text-xs);
+  color: var(--ink-4);
+}
+
 .empty--zero::before {
   content: "";
   display: block;

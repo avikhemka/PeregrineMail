@@ -2,11 +2,20 @@
 
 import { inTauri, type Identity } from "../../lib/api";
 import type { SettingKey, SettingsSnapshot, SettingsValues } from "./schema";
+import type { SignatureImportStatus } from "./signatureImport";
 
-async function backend() {
+interface SettingsBackend {
+  invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T>;
+  listen<T>(event: string, cb: (payload: T) => void): Promise<() => void>;
+}
+
+async function backend(): Promise<SettingsBackend> {
   if (inTauri) {
-    const core = await import("@tauri-apps/api/core");
-    return { invoke: <T,>(cmd: string, args?: Record<string, unknown>) => core.invoke<T>(cmd, args) };
+    const [core, ev] = await Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]);
+    return {
+      invoke: <T,>(cmd: string, args?: Record<string, unknown>) => core.invoke<T>(cmd, args),
+      listen: <T,>(event: string, cb: (p: T) => void) => ev.listen<T>(event, (e) => cb(e.payload)),
+    };
   }
   return (await import("../../lib/mock")).mockBackend;
 }
@@ -38,6 +47,15 @@ export const settingsApi = {
   fromRulesList: () => call<FromRule[]>("from_rules_list"),
   fromRuleSet: (domain: string, identityId: string) => call<FromRule>("from_rule_set", { domain, identityId }),
   fromRuleRemove: (domain: string) => call<boolean>("from_rule_remove", { domain }),
+  /** Gmail signature import status of every Google account (local reads only). */
+  signaturesImportStatus: () => call<SignatureImportStatus[]>("signatures_import_status"),
+  /** “Refresh from Gmail”. `overwrite` replaces signatures edited here. Rejects `{code, message}`
+   *  (`gmail-api-disabled`, `offline`, `token-refused`, `busy`, ...). */
+  signaturesImport: (accountId: string, overwrite: boolean) =>
+    call<SignatureImportStatus>("signatures_import", { accountId, overwrite }),
+  /** Import progress and results (`signatures:import`), automatic imports included. */
+  onSignaturesImport: async (cb: (s: SignatureImportStatus) => void) =>
+    (await backend()).listen<SignatureImportStatus>("signatures:import", cb),
 };
 
 export function errorText(e: unknown): string {

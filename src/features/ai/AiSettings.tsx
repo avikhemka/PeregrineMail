@@ -14,10 +14,24 @@ import { refreshAiStatus, useAiStatus, type SettingsFocus } from "./store";
 import { describeAiError } from "./errors";
 import { IconQuill, IconRefresh } from "./ui";
 import { AutoAiSettings } from "./AutoAiSettings";
+import { StyleSettings } from "./style";
 import "./ai.css";
 
 /** `embedded`: rendered inside Settings (M6) — no modal chrome, Esc belongs to the host. */
-export function AiSettings({ accounts, focus, onClose, embedded = false }: { accounts: AccountLive[]; focus?: SettingsFocus; onClose: () => void; embedded?: boolean }) {
+export function AiSettings({
+  accounts,
+  focus,
+  focusAccount,
+  onClose,
+  embedded = false,
+}: {
+  accounts: AccountLive[];
+  focus?: SettingsFocus;
+  /** With focus "style": the account whose writing-style box gets the cursor. */
+  focusAccount?: string;
+  onClose: () => void;
+  embedded?: boolean;
+}) {
   const status = useAiStatus();
   // The switch is optimistic: the chosen provider shows at once, the backend follows.
   const [picked, setPicked] = useState<AiProvider | null>(null);
@@ -42,6 +56,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
 
   useEffect(() => {
     if (embedded && !focus) return;
+    if (focus === "style" && configured) return; // the style section focuses itself
     if (focus === "model" && configured) modelSearch.current?.focus();
     else if (!configured || focus === "key") keyRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -273,6 +288,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
                 </ul>
               )}
             </section>
+            <StyleSettings accounts={accounts} status={status} provider={prov} autoFocus={focus === "style"} focusAccount={focusAccount} />
             <AutoAiSettings provider={prov} />
           </>
         )}

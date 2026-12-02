@@ -50,6 +50,8 @@ export interface SettingsValues {
   "ai.defaultModel": string | null;
   "ai.anthropic.defaultModel": string | null;
   "ai.accountEnabled": Record<string, boolean>;
+  /** AI-6: writing-style notes per account (≤ 2,000 characters each). */
+  "ai.styleProfiles": Record<string, string>;
   /** AI-8 / SPL-6 automatic AI: off by default (AI-5). */
   "ai.auto.summaries": boolean;
   "ai.auto.categorize": boolean;
@@ -80,6 +82,7 @@ export const DEFAULTS: SettingsValues = {
   "ai.defaultModel": null,
   "ai.anthropic.defaultModel": null,
   "ai.accountEnabled": {},
+  "ai.styleProfiles": {},
   "ai.auto.summaries": false,
   "ai.auto.categorize": false,
   "ai.auto.maxRequestsPerDay": 200,
@@ -203,6 +206,17 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       if (!v || typeof v !== "object" || Array.isArray(v) || Object.values(v).some((x) => typeof x !== "boolean"))
         return bad("An object of account → on/off.");
       return ok(v);
+    case "ai.styleProfiles": {
+      if (!v || typeof v !== "object" || Array.isArray(v)) return bad("An object of account → text.");
+      const out: Record<string, string> = {};
+      for (const [k, t] of Object.entries(v as Record<string, unknown>)) {
+        if (typeof t !== "string") return bad("An object of account → text.");
+        const x = t.trim();
+        if ([...x].length > 2000) return bad("Each writing style can be at most 2000 characters.");
+        if (x) out[k] = x;
+      }
+      return ok(out);
+    }
     case "compose.snippets":
       if (!Array.isArray(v)) return bad("A list of snippets.");
       for (const s of v) {

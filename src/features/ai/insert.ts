@@ -7,6 +7,8 @@
 // signature block and the quoted text (both in `after`, or untouched in
 // `before`) are never parsed or rewritten, only carried along verbatim.
 
+import { toStored } from "../composer/hostedImages";
+
 /** Serialised form of the marker element the composer inserts (`markerHtml("a")`). */
 export const markerHtml = (name: "a" | "b" | "end") => `<span data-pg-ai-mark="${name}"></span>`;
 
@@ -128,9 +130,10 @@ export function composeBody(split: Split, text: string, opts: { live?: boolean; 
   return split.before + gen + end + split.after;
 }
 
-/** Remove any leftover live wrappers / markers (what autosave must never store). */
+/** Remove any leftover live wrappers / markers (what autosave must never store), and put
+ *  proxied signature images back to their hosted URL (some callers read the DOM directly). */
 export function cleanBody(html: string): string {
-  return strip(html, "a", "b", "end").replace(/<(span|div) class="pg-ai-live">([\s\S]*?)<\/\1>/g, "$2");
+  return strip(toStored(html), "a", "b", "end").replace(/<(span|div) class="pg-ai-live">([\s\S]*?)<\/\1>/g, "$2");
 }
 
 export function wordCount(text: string): number {

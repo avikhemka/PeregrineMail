@@ -354,6 +354,8 @@ export interface AiStatus {
   /** Absent from an older backend = OpenRouter. */
   provider?: AiProvider;
   providers?: Partial<Record<AiProvider, AiProviderStatus>>;
+  /** AI-6: accounts with a saved writing-style profile (absent from an older backend). */
+  styleProfiles?: Record<string, boolean>;
 }
 
 /** USD per token, decimal strings. "" = unknown (Claude API models outside the built-in list). */
@@ -455,8 +457,11 @@ export interface AiDraftArgs {
   draftId?: string | null;
   /** Name of the chosen From identity; defaults to the account's display name. */
   fromName?: string | null;
-  /** AI-6: include a few recent sent messages as style examples. */
+  /** AI-6 "Use my writing style": the account's style profile plus examples of the user's
+   *  own sent mail. */
   useVoiceSamples?: boolean;
+  /** AI-6: the draft's To/Cc addresses; examples sent to them come first. */
+  recipients?: string[];
   model?: string | null;
 }
 
@@ -482,7 +487,14 @@ export interface AiAskArgs {
   model?: string | null;
 }
 
+/** AI-6: write a style profile from the account's recent sent mail. */
+export interface AiStyleArgs {
+  accountId: string;
+  model?: string | null;
+}
+
 export type AiRequest =
+  | ({ action: "style" } & AiStyleArgs)
   | ({ action: "draft" } & AiDraftArgs)
   | ({ action: "edit" } & AiEditArgs)
   | ({ action: "summarize" } & AiSummarizeArgs)
@@ -528,6 +540,10 @@ export interface AiPreview {
   searchQueries?: string[];
   /** ask only: matching threads not sent (cap, budget, or AI off for their account). */
   sourcesLeftOut?: number;
+  /** AI-6: the account's writing-style profile is included. */
+  styleProfile?: boolean;
+  /** AI-6: voice samples that went to one of the draft's recipients. */
+  voiceMatched?: number;
 }
 
 export interface AiStarted {
@@ -768,7 +784,7 @@ export const api = {
   // engine; invalid tasks are rejected, never written.
   tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),
 
-  // AI (M5). Nothing is sent to the AI provider except by aiDraft/aiEdit/aiSummarize/aiAsk,
+  // AI (M5). Nothing is sent to the AI provider except by aiDraft/aiEdit/aiSummarize/aiAsk/aiStyleGenerate,
   // aiModels and (Claude API key check) aiKeySet.
   /** `provider` defaults to the active one; null/"" deletes. A Claude API key is checked first. */
   aiKeySet: (key: string | null, provider?: AiProvider) => call<AiKeySaved>("ai_key_set", { key, provider: provider ?? null }),
@@ -789,6 +805,12 @@ export const api = {
   aiAutoSummaries: (threadIds: string[]) => call<Record<string, AiAutoSummary>>("ai_auto_summaries", { threadIds }),
   /** AI-7. Pass the previewed sources' threadIds so what was shown is what is sent. */
   aiAsk: (args: AiAskArgs) => call<AiStarted>("ai_ask", { args }),
+  /** AI-6: the account's writing-style profile ("" when none). Local. */
+  aiStyleGet: (accountId: string) => call<string>("ai_style_get", { accountId }),
+  /** AI-6: save it (≤ 2,000 chars; blank deletes). Returns what was stored. Local. */
+  aiStyleSet: (accountId: string, text: string) => call<string>("ai_style_set", { accountId, text }),
+  /** AI-6: send recent sent mail to the provider and stream back a style profile (not saved). */
+  aiStyleGenerate: (accountId: string) => call<AiStarted>("ai_style_generate", { accountId }),
   /** Emits ai:error {code:"cancelled"}; false if the request had already finished. */
   aiCancel: (requestId: string) => call<boolean>("ai_cancel", { requestId }),
 

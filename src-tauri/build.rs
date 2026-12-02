@@ -76,6 +76,9 @@ const COMMANDS: &[&str] = &[
     "ai_auto_summaries",
     "ai_ask",
     "ai_cancel",
+    "ai_style_get",
+    "ai_style_set",
+    "ai_style_generate",
     "image_allow_sender",
     "remote_image",
     "file_ensure",
@@ -98,6 +101,8 @@ const COMMANDS: &[&str] = &[
     "from_rules_list",
     "from_rule_set",
     "from_rule_remove",
+    "signatures_import",
+    "signatures_import_status",
     "ui_log",
 ];
 

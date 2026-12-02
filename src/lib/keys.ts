@@ -185,6 +185,20 @@ export class Keymap {
     return [...this.defs.values()].filter((d) => this.availability.get(d.id)?.() ?? true).map((d) => ({ ...d, keys: this.keysFor(d.id) }));
   }
 
+  /** False while the command's `setAvailability` predicate is false (e.g. AI without a key). */
+  isAvailable(id: string): boolean {
+    return this.availability.get(id)?.() ?? true;
+  }
+
+  /**
+   * True when the command would do something right now: available (see `setAvailability`)
+   * and some view has a handler attached. The shortcut sheet dims the rest.
+   */
+  isLive(id: string): boolean {
+    if (!this.isAvailable(id)) return false;
+    return (this.handlers.get(id)?.length ?? 0) > 0;
+  }
+
   /** Attach a handler; returns a detach function. */
   on(id: string, handler: Handler): () => void {
     const list = this.handlers.get(id) ?? [];
@@ -329,6 +343,7 @@ export const M3_COMMANDS: CommandDef[] = [
 /** M6: settings (SET-1..5). Sections are palette entries too. */
 export const M6_COMMANDS: CommandDef[] = [
   { id: "settings.open", title: "Settings", keys: ["mod+,"], group: "General" },
+  { id: "help.shortcuts", title: "Keyboard shortcuts", keys: ["?"], group: "General" },
   { id: "settings.shortcuts", title: "Settings: Keyboard shortcuts", group: "Settings" },
   { id: "settings.appearance", title: "Settings: Appearance (light / dark)", group: "Settings" },
   { id: "settings.identities", title: "Settings: Identities and signatures", group: "Settings" },
