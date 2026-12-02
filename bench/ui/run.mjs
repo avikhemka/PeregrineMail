@@ -147,6 +147,16 @@ for (let i = 0; i < 15; i++) {
 record("ui.palette_open", pal, 50);
 await focusList();
 
+// Shortcut sheet ("?") open; Escape closes.
+const sheet = [];
+for (let i = 0; i < 15; i++) {
+  sheet.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("?"), 150)));
+  await page.keyboard.press("Escape");
+  await sleep(120);
+}
+record("ui.shortcuts_open", sheet, 50);
+await focusList();
+
 // Composer (C) open + autocomplete keystrokes in To; Escape closes and keeps the draft.
 const comp = [];
 const auto = [];

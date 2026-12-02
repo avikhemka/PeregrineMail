@@ -23,6 +23,7 @@ import { latestHeldSend, sendDraft, undoSend } from "../features/composer/sendCo
 import type { ComposeKind, DraftState } from "../features/composer/api-compose";
 import { dismissToastKey, showToast, ToastHost } from "./toasts";
 import { Palette } from "../features/palette/Palette";
+import { ShortcutSheet } from "../features/shortcuts/ShortcutSheet";
 import { SearchBar } from "../features/search/SearchBar";
 import { SearchEmpty } from "../features/search/SearchEmpty";
 import { SEARCH_VIEW, useSearchMode } from "../features/search/useSearchMode";
@@ -185,6 +186,8 @@ export function Shell() {
   allRef.current = allSel;
   const [openId, setOpenId] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
+  // "?" shortcut sheet: the command ids that were live when it opened (null = closed).
+  const [sheet, setSheet] = useState<ReadonlySet<string> | null>(null);
   // AI-7 ask your inbox (⇧A).
   const [asking, setAsking] = useState(false);
   const aiStatus = useAiStatus();
@@ -608,7 +611,7 @@ export function Shell() {
 
   // List/thread keys are inert while a modal owns the screen.
   const snoozedView = view.kind === "role" && view.role === "snoozed";
-  const modal = adding || palette || asking || !!picker || !!snoozePick || splitEditor !== false || settings !== false;
+  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || splitEditor !== false || settings !== false;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   const listKeys = !modal && !ownList;
@@ -645,6 +648,11 @@ export function Shell() {
     });
   };
   useCommand("palette.open", () => setPalette(true));
+  // "?": snapshot which commands do something here before the sheet (a modal) turns list keys off.
+  useCommand("help.shortcuts", () => {
+    setSheet(new Set(keymap.definitions().map((d) => d.id).filter((id) => keymap.isLive(id))));
+    return true;
+  }, !modal);
   // ── M6: settings. The panel's own handlers (registered later) close it again. ──
   const openSettings = (s: SectionId) => () => {
     setPalette(false);
@@ -1057,6 +1065,7 @@ export function Shell() {
           onClose={() => setPalette(false)}
         />
       )}
+      {sheet && <ShortcutSheet live={sheet} onClose={() => setSheet(null)} onOpenSettings={() => requestAnimationFrame(() => keymap.run("settings.shortcuts"))} />}
       {picker && (
         <MovePicker
           mailboxes={mailboxes}
@@ -1164,6 +1173,9 @@ function EmptyView({ view, syncing }: { view: View; syncing: boolean }) {
     <div className={`empty${view.kind === "role" && view.role === "inbox" ? " empty--zero" : ""}`}>
       <p className="empty-title">{t}</p>
       {syncing ? <p className="empty-body">Still syncing — mail will appear as it arrives.</p> : b && <p className="empty-body">{b}</p>}
+      <p className="empty-hint">
+        <kbd>?</kbd> for shortcuts
+      </p>
     </div>
   );
 }

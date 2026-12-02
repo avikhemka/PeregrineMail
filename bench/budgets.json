@@ -23,6 +23,7 @@
     "ui.key_e_done": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
     "ui.open_cached_thread_j": { "stat": "p95", "max": 50, "why": "PRD open cached thread 50 ms (J inside a thread; next thread pre-loaded)." },
     "ui.palette_open": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
+    "ui.shortcuts_open": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms (? -> shortcut sheet painted)." },
     "ui.composer_open": { "stat": "p95", "max": 50, "why": "PRD composer 50 ms (C -> composer painted, __pgComposerOpen)." },
     "ui.autocomplete_keystroke": { "stat": "p95", "max": 30, "why": "PRD autocomplete 30 ms (keystroke -> suggestions committed, incl. mock latency)." },
     "ui.key_tab_split": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },

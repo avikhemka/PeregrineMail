@@ -1,0 +1,218 @@
+/* "?" shortcut sheet. A raised sheet like the palette, wider: groups flow in columns.
+   Colours come from tokens only, so light and dark both follow tokens.css. */
+
+.sks-scrim {
+  padding-top: 8vh;
+}
+
+.sks {
+  width: min(880px, 100%);
+  max-height: min(720px, 84vh);
+  display: flex;
+  flex-direction: column;
+  border-radius: var(--r-4);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
+  overflow: hidden;
+  animation: pg-rise var(--dur-3) var(--ease-out);
+}
+
+.sks-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  height: 56px;
+  padding: 0 var(--s-4) 0 var(--s-5);
+  border-bottom: 1px solid var(--rule);
+}
+
+.sks-title {
+  margin: 0;
+  flex: none;
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-display);
+  color: var(--ink);
+}
+
+.sks-filter {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 var(--s-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-md);
+  outline: none;
+}
+
+.sks-filter:focus {
+  border-color: var(--accent);
+}
+
+.sks-filter::placeholder {
+  color: var(--ink-4);
+}
+
+.sks-close {
+  flex: none;
+  border: 0;
+  background: none;
+  padding: var(--s-1);
+  opacity: 0.75;
+}
+
+.sks-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--s-3) var(--s-5) var(--s-4);
+}
+
+.sks-cols {
+  columns: 2 340px;
+  column-gap: var(--s-6);
+}
+
+.sks-group {
+  break-inside: avoid;
+  margin-bottom: var(--s-4);
+}
+
+.sks-group h3 {
+  margin: 0 0 var(--s-1);
+  padding-top: var(--s-2);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--ink-4);
+}
+
+.sks-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sks-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-3);
+  min-height: 28px;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+.sks-row:last-child {
+  border-bottom: 0;
+}
+
+.sks-row.is-dim {
+  opacity: 0.45;
+}
+
+.sks-row-title {
+  min-width: 0;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sks-note {
+  font-size: var(--text-2xs);
+  color: var(--ink-4);
+}
+
+.sks-op {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--accent-ink);
+}
+
+.sks-keys {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sks-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sks-keys .set-kbd {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.sks-keys kbd {
+  min-width: 19px;
+  height: 19px;
+  font-size: var(--text-2xs);
+}
+
+.sks-or {
+  font-size: var(--text-2xs);
+  color: var(--ink-4);
+}
+
+.sks-none {
+  color: var(--ink-4);
+}
+
+.sks-empty {
+  padding: var(--s-6) 0;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: var(--text-md);
+}
+
+.sks-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-4);
+  padding: var(--s-2) var(--s-5);
+  border-top: 1px solid var(--rule);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.sks-foot-hint {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sks-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--link);
+  cursor: pointer;
+}
+
+.sks-link:hover {
+  text-decoration: underline;
+}
+
+@media (max-width: 560px) {
+  .sks-title,
+  .sks-foot-hint {
+    display: none;
+  }
+}
