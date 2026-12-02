@@ -1420,3 +1420,10 @@
   line-height: var(--leading-read);
   resize: vertical;
 }
+
+.set-version {
+  margin-top: var(--s-3);
+  color: var(--ink-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}

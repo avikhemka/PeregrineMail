@@ -142,6 +142,10 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
             >
               Show in Finder
             </button>
+            <p className="set-version" title={__APP_COMMIT__ ? `Built from commit ${__APP_COMMIT__}` : undefined}>
+              Peregrine {__APP_VERSION__}
+              {__APP_COMMIT__ && <span> · {__APP_COMMIT__}</span>}
+            </p>
           </div>
         </nav>
         <div className="set-main">
