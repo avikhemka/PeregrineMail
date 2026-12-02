@@ -100,8 +100,10 @@ Commands:
 Events (Rust → UI):
 
 - `mail:changed` `{ accountId, classes: string[], threadIds: string[], messageIds: string[] }`
-- `account:state` `{ accountId, state, detail?, progress? }` where state is
-  `starting | syncing | idle | offline | needs-auth | error`.
+- `account:state` `{ accountId, state, detail?, progress?, bodies? }` where state is
+  `starting | syncing | idle | offline | needs-auth | error`; `progress` is header sync,
+  `bodies` `{have, want, fraction}` the offline body download, separate from `state`
+  (engine-protocol §4.4, patch 0016).
 - `engine:sync-state` `{ accountId, state: "idle" | "syncing" | "offline" | "error", detail: string | null, at: number /* unix ms */ }`:
   what one account's engine is doing (from its worker-state deltas and process up/down/offline;
   emitted by the engine supervisor). Consumed by the sync indicator (`src/features/sync`), which

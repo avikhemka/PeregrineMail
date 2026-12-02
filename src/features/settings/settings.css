@@ -531,6 +531,9 @@
   font-size: var(--text-xs);
   color: var(--ink-3);
 }
+.set-account-offline {
+  font-variant-numeric: tabular-nums;
+}
 .set-account-acts {
   display: flex;
   gap: var(--s-1);

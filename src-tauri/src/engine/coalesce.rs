@@ -1,6 +1,7 @@
 //! Coalesces model deltas into one `mail:changed` event per account, flushed at most
 //! `FLUSH_DELAY` after the first buffered delta (docs/m1-design.md). Also tracks folder sync
-//! progress from `Folder.localStatus` for `account:state`.
+//! progress from `Folder.localStatus` for `account:state`: header sync (`busy`, the walk to
+//! UID 1) apart from the offline body download (`peregrineBodiesBusy`, patch 0016).
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::{Duration, Instant};
@@ -86,10 +87,16 @@ pub struct FolderTracker {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SyncSummary {
-    /// All known folders fully scanned and none busy.
+    /// All known folders' headers fully scanned and none busy with header work.
     pub done: bool,
     pub progress: SyncProgress,
+    /// Some folder's body prefetch still has work (patch 0016 `peregrineBodiesBusy`): the
+    /// offline download, which is not header sync and does not make the account "syncing".
+    pub bodies_busy: bool,
 }
+
+/// Folder `localStatus` key for body prefetch work (patch 0016).
+const LS_BODIES_BUSY: &str = "peregrineBodiesBusy";
 
 impl FolderTracker {
     pub fn update(&mut self, d: &Delta) {
@@ -126,8 +133,14 @@ impl FolderTracker {
         }
         let mut total = 0.0;
         let mut done = true;
+        let mut bodies_busy = false;
         let mut active: Vec<&FolderInfo> = Vec::new();
         for f in self.folders.values() {
+            bodies_busy |= f
+                .status
+                .as_ref()
+                .and_then(|s| s.get(LS_BODIES_BUSY)?.as_bool())
+                .unwrap_or(false);
             let p = f.status.as_ref().and_then(folder_progress).unwrap_or(0.0);
             let busy = f
                 .status
@@ -147,6 +160,7 @@ impl FolderTracker {
                 folder: active.first().map(|f| f.name.clone()),
                 fraction: (total / self.folders.len() as f64) as f32,
             },
+            bodies_busy,
         })
     }
 }
@@ -222,5 +236,24 @@ mod tests {
         assert!(!s.done);
         assert_eq!(s.progress.fraction, 0.25);
         assert_eq!(s.progress.folder.as_deref(), Some("INBOX"));
+        assert!(!s.bodies_busy);
+    }
+
+    #[test]
+    fn body_backlog_is_not_header_sync() {
+        // Patch 0016: headers current everywhere, All Mail still prefetching bodies.
+        let mut t = FolderTracker::default();
+        t.update(&delta(r#"{"type":"persist","modelClass":"Folder","modelJSONs":[{"id":"a","path":"[Gmail]/All Mail","role":"all","localStatus":{"uidnext":30825,"syncedMinUID":1,"busy":false,"peregrineBodiesBusy":true}},{"id":"b","path":"[Gmail]/Spam","role":"spam","localStatus":{"uidnext":2465,"syncedMinUID":1,"busy":false}}]}"#));
+        let s = t.summary().unwrap();
+        assert!(s.done, "{s:?}");
+        assert_eq!(s.progress.fraction, 1.0);
+        assert!(s.bodies_busy);
+        // The backlog drains.
+        t.update(&delta(r#"{"type":"persist","modelClass":"Folder","modelJSONs":[{"id":"a","localStatus":{"uidnext":30825,"syncedMinUID":1,"busy":false,"peregrineBodiesBusy":false}}]}"#));
+        let s = t.summary().unwrap();
+        assert!(s.done && !s.bodies_busy, "{s:?}");
+        // Header work (a wake marks every folder busy) is syncing again.
+        t.update(&delta(r#"{"type":"persist","modelClass":"Folder","modelJSONs":[{"id":"b","localStatus":{"uidnext":2465,"syncedMinUID":1,"busy":true}}]}"#));
+        assert!(!t.summary().unwrap().done);
     }
 }

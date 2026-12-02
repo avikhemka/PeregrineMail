@@ -83,7 +83,7 @@ use self::sync_state::{EVENT_SYNC_STATE, SyncStateEvent, WireSyncState, WorkerTr
 use self::tasks::{RemoteTasks, task_from_json, task_updates};
 use crate::accounts::AccountStore;
 use crate::types::{
-    AccountStateEvent, CmdError, MailChangedEvent, SyncProgress, SyncState, TaskError,
+    AccountStateEvent, BodyProgress, CmdError, MailChangedEvent, SyncProgress, SyncState, TaskError,
     TaskQueueResult, TaskStatus, TaskUpdateEvent,
 };
 
@@ -113,6 +113,11 @@ const VACUUM_DUE_AFTER_SECS: i64 = 29 * 24 * 3600;
 const TERM_GRACE: Duration = Duration::from_secs(5);
 /// `engine:sync-state`: how long worker activity must last before it shows as syncing.
 const SYNCING_SHOWN_AFTER: Duration = Duration::from_millis(1000);
+/// While an account's offline body download runs (patch 0016 `peregrineBodiesBusy`), its
+/// percentage (`bodies::progress`, a read-only count on the mail DB, ~0.3 s on 30k messages)
+/// is recounted at most this often, off the async runtime and never awaited by the stdout
+/// loop. The UI shows it as a quiet secondary line, so a coarse cadence is enough.
+const BODY_PROGRESS_EVERY: Duration = Duration::from_secs(30);
 const STDERR_TAIL_LINES: usize = 200;
 const MIGRATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const RESET_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -205,6 +210,8 @@ struct StateEntry {
     state: SyncState,
     detail: Option<String>,
     progress: Option<SyncProgress>,
+    /// The offline body download, independent of `state` (see `StateStore::set_bodies`).
+    bodies: Option<BodyProgress>,
 }
 
 /// `--mode migrate` bookkeeping: done once it succeeds; a failure is kept only so callers
@@ -702,6 +709,7 @@ impl Supervisor {
             state: SyncState::Stopped,
             detail: None,
             progress: None,
+            bodies: None,
         });
     }
 
@@ -1182,6 +1190,11 @@ impl Supervisor {
         let mut workers = WorkerTracker::default();
         let mut connection_error = false;
         let mut seen_delta = false;
+        // The offline body download (patch 0016): a previous process's figure is stale.
+        let mut body_watch = BodyWatch::new(id.clone(), cfg.body_window.clone(), self.db_path.clone());
+        self.states.set_bodies(&id, None);
+        let mut body_tick = tokio::time::interval(BODY_PROGRESS_EVERY);
+        body_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut stop_rx = run.stop_tx.subscribe();
         let mut term_deadline: Option<tokio::time::Instant> = if run.stopping() {
             Some(tokio::time::Instant::now() + TERM_GRACE)
@@ -1262,6 +1275,17 @@ impl Supervisor {
                             if d.class == "Folder" || !matches!(self.state_of(&id).0, SyncState::Syncing | SyncState::Idle) {
                                 self.update_sync_state(&id, connection_error, seen_delta, &tracker);
                             }
+                            if d.class == "Folder" {
+                                if let Some(s) = tracker.summary() {
+                                    // Headers current: a background pass that only fetches
+                                    // bodies is not "syncing" for the indicator either.
+                                    if workers.headers_current(s.done) {
+                                        let (st, detail) = workers.state();
+                                        StateStore::set_sync_from_workers(&self.states, &id, st, detail);
+                                    }
+                                    body_watch.set_busy(s.bodies_busy, &self.states);
+                                }
+                            }
                         }
                     }
                 }
@@ -1270,6 +1294,9 @@ impl Supervisor {
                 }
                 _ = resend.tick() => {
                     self.resend_bodies(run, true).await;
+                }
+                _ = body_tick.tick(), if body_watch.busy => {
+                    body_watch.refresh(&self.states);
                 }
                 _ = async { let _ = stop_rx.wait_for(|s| *s).await; }, if term_deadline.is_none() => {
                     term(run);
@@ -1285,6 +1312,8 @@ impl Supervisor {
         if let Some(ev) = coalescer.take() {
             self.states.sink.mail_changed(ev);
         }
+        // The download stops with the process.
+        body_watch.set_busy(false, &self.states);
         *run.stdin.lock() = None;
         run.fg_up.store(false, Ordering::SeqCst);
         // A search in flight died with the process.
@@ -1457,23 +1486,115 @@ impl StateStore {
         detail: Option<String>,
         progress: Option<SyncProgress>,
     ) {
-        let entry = StateEntry {
-            state,
-            detail,
-            progress,
-        };
-        {
+        let entry = {
             let mut map = self.map.lock();
+            // The body download is kept across state changes; a stopped account has none.
+            let bodies = match state {
+                SyncState::Stopped => None,
+                _ => map.get(id).and_then(|e| e.bodies.clone()),
+            };
+            let entry = StateEntry { state, detail, progress, bodies };
             if map.get(id) == Some(&entry) {
                 return;
             }
             map.insert(id.to_string(), entry.clone());
-        }
+            entry
+        };
+        self.emit_entry(id, entry);
+    }
+
+    /// The offline body download changed (`None`: none running). Emitted as an
+    /// `account:state` carrying the account's current state; nothing before it has one.
+    fn set_bodies(&self, id: &str, bodies: Option<BodyProgress>) {
+        let entry = {
+            let mut map = self.map.lock();
+            let Some(e) = map.get_mut(id) else { return };
+            if e.bodies == bodies {
+                return;
+            }
+            e.bodies = bodies;
+            e.clone()
+        };
+        self.emit_entry(id, entry);
+    }
+
+    fn emit_entry(&self, id: &str, entry: StateEntry) {
         self.sink.account_state(AccountStateEvent {
             account_id: id.to_string(),
             state: entry.state,
             detail: entry.detail,
             progress: entry.progress,
+            bodies: entry.bodies,
+        });
+    }
+}
+
+/// One process's offline body download: whether the engine reports a backlog
+/// (`peregrineBodiesBusy` on any folder) and the percentage counted from the mail DB
+/// (`bodies::progress`), recounted on a blocking thread at most every `BODY_PROGRESS_EVERY`
+/// while the backlog lasts, one count at a time. A count that finishes after the backlog
+/// ended (or a new one started) is dropped.
+struct BodyWatch {
+    id: String,
+    window: String,
+    db: PathBuf,
+    busy: bool,
+    /// Bumped when the backlog starts or ends: a count from an earlier one is stale.
+    generation: Arc<AtomicU64>,
+    inflight: Arc<AtomicBool>,
+    last: Option<Instant>,
+}
+
+impl BodyWatch {
+    fn new(id: String, window: String, db: PathBuf) -> Self {
+        Self {
+            id,
+            window,
+            db,
+            busy: false,
+            generation: Arc::new(AtomicU64::new(0)),
+            inflight: Arc::new(AtomicBool::new(false)),
+            last: None,
+        }
+    }
+
+    fn set_busy(&mut self, busy: bool, states: &Arc<StateStore>) {
+        if busy == self.busy {
+            return;
+        }
+        self.busy = busy;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.last = None;
+        if busy {
+            self.refresh(states);
+        } else {
+            states.set_bodies(&self.id, None);
+        }
+    }
+
+    fn refresh(&mut self, states: &Arc<StateStore>) {
+        if !self.busy
+            || self.last.is_some_and(|t| t.elapsed() < BODY_PROGRESS_EVERY / 2)
+            || self.inflight.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        self.last = Some(Instant::now());
+        let generation = self.generation.load(Ordering::SeqCst);
+        let (gen_now, inflight, states) = (self.generation.clone(), self.inflight.clone(), states.clone());
+        let (id, window, db) = (self.id.clone(), self.window.clone(), self.db.clone());
+        tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            let res = bodies::progress(&db, &id, &window, now_ms() / 1000);
+            inflight.store(false, Ordering::SeqCst);
+            match res {
+                Ok(p) if gen_now.load(Ordering::SeqCst) == generation => {
+                    log::debug!("engine {id}: offline bodies {}/{} (counted in {:?})", p.have, p.want, started.elapsed());
+                    states.set_bodies(&id, Some(p));
+                }
+                Ok(_) => {}
+                Err(e) => log::debug!("engine {id}: could not count offline bodies: {e:#}"),
+            }
         });
     }
 }

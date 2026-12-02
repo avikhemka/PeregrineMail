@@ -646,7 +646,13 @@ function emitChanged(e: MailChangedEvent) {
   emitMock("mail:changed", e);
 }
 
-function setAccountState(id: string, state: SyncState, detail: string | null = null, progress: number | null = null) {
+function setAccountState(
+  id: string,
+  state: SyncState,
+  detail: string | null = null,
+  progress: number | null = null,
+  bodies: { have: number; want: number } | null = null,
+) {
   const a = accounts.find((x) => x.id === id);
   if (!a) return;
   a.state = state;
@@ -656,6 +662,7 @@ function setAccountState(id: string, state: SyncState, detail: string | null = n
     state,
     detail,
     progress: progress === null ? null : { folder: "INBOX", fraction: progress },
+    bodies: bodies && { ...bodies, fraction: Math.floor((bodies.have / bodies.want) * 100) / 100 },
   };
   emitMock("account:state", ev);
 }
@@ -676,6 +683,14 @@ function startSimulation() {
       setTimeout(() => setAccountState(a.id, "syncing", null, f), 600 + i * 900 + k * 500),
     );
     setTimeout(() => setAccountState(a.id, "idle"), 900 + i * 900 + steps.length * 500);
+    // The first account then downloads bodies for offline (patch 0016): idle, with a quiet line.
+    if (i === 0) {
+      const want = 30_824;
+      for (let k = 0; k <= 10; k++) {
+        const have = k === 10 ? want : Math.round(want * (0.42 + k * 0.05));
+        setTimeout(() => setAccountState(a.id, "idle", null, null, k === 10 ? null : { have, want }), 1200 + steps.length * 500 + k * 3000);
+      }
+    }
   });
   if (NEWMAIL_SEC !== 0) scheduleNewMail();
 }

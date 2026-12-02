@@ -2,7 +2,7 @@
 // from backend events only — no polling.
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, type AccountStateEvent, type AccountSummary, type Mailbox, type SyncProgress } from "../lib/api";
+import { api, type AccountStateEvent, type AccountSummary, type BodyProgress, type Mailbox, type SyncProgress } from "../lib/api";
 import { bootData } from "../lib/boot";
 import { nextFrame } from "../lib/frame";
 import { changeScope } from "../features/threads/changeScope";
@@ -13,6 +13,13 @@ const LAZY_MAILBOXES_MS = 2000;
 
 export interface AccountLive extends AccountSummary {
   progress: SyncProgress | null;
+  /** The offline body download (secondary to `state`; see lib/syncStatus.ts). */
+  bodies?: BodyProgress | null;
+}
+
+/** An `account:state` event applied to an account. */
+function applyEvent(a: AccountSummary, e: AccountStateEvent): AccountLive {
+  return { ...a, state: e.state, detail: e.detail, progress: e.progress, bodies: e.bodies ?? null };
 }
 
 interface AppData {
@@ -63,8 +70,8 @@ export function mergeAccounts(
 ): AccountLive[] {
   return list.map((a) => {
     const ev = events.get(a.id);
-    const progress = prev?.find((p) => p.id === a.id)?.progress ?? null;
-    return ev ? { ...a, state: ev.state, detail: ev.detail, progress: ev.progress } : { ...a, progress };
+    const held = prev?.find((p) => p.id === a.id);
+    return ev ? applyEvent(a, ev) : { ...a, progress: held?.progress ?? null, bodies: held?.bodies ?? null };
   });
 }
 
@@ -164,7 +171,7 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
             return prev;
           }
           return prev.map((a) =>
-            a.id === e.accountId ? { ...a, state: e.state, detail: e.detail, progress: e.progress } : a,
+            a.id === e.accountId ? applyEvent(a, e) : a,
           );
         });
       })
