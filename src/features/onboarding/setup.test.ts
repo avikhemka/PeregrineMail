@@ -36,7 +36,7 @@ describe("one-time setup notes", () => {
 
   it("Google step covers Desktop app, Internal, scopes and the 7-day Testing caveat", () => {
     const s = setupSection(readme);
-    for (const t of ["Desktop app", "Internal", "https://mail.google.com/", "Testing", "seven days", "publish"]) {
+    for (const t of ["Desktop app", "Internal", "https://mail.google.com/", "Testing", "seven days", "publish", "Gmail API"]) {
       expect(s, t).toContain(t);
     }
     expect(runbook).toMatch(/Testing[\s\S]{0,120}seven days/);

@@ -1597,8 +1597,15 @@ installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id
 // Automatic AI (AI-8, SPL-6; src/features/ai/mockAuto.ts): off until switched on in Settings → AI.
 installAutoMock({ register: registerMockCommand, rows: () => threads.map((t) => t.row), byId: (id) => byId.get(id)?.row });
 
-// ── M6: settings (src/features/settings/mockSettings.ts; ?settingswarn=1) ──
-installSettingsMock({ register: registerMockCommand, latency, accountEmails: () => accounts.map((a) => a.email), params });
+// ── M6: settings (src/features/settings/mockSettings.ts; ?settingswarn=1, ?gmailsig=disabled|offline|refused) ──
+installSettingsMock({
+  register: registerMockCommand,
+  latency,
+  accountEmails: () => accounts.map((a) => a.email),
+  accounts: () => accounts,
+  emit: emitMock,
+  params,
+});
 // ACC-7: a new offline window restarts every engine (starting → syncing → up to date).
 {
   const inner = commands.get("settings_set");

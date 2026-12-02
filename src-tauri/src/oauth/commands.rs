@@ -135,6 +135,7 @@ pub(crate) fn check_reauth_email(expected: Option<&str>, signed_in: &str) -> Cmd
 pub async fn oauth_sign_in(
     state: State<'_, AppState>,
     ai: State<'_, std::sync::Arc<crate::ai::AiService>>,
+    sigimport: State<'_, std::sync::Arc<crate::gmailsig::SigImport>>,
     provider: Provider,
     account_id: Option<String>,
 ) -> CmdResult<AccountSummary> {
@@ -233,6 +234,25 @@ pub async fn oauth_sign_in(
         tauri::async_runtime::spawn(async move { engine.restart_account(&rid).await });
     } else {
         state.engine.start_account(&record.id);
+    }
+    // Gmail signatures: in the background, after the first inbox paint; never delays this
+    // result. A re-auth of an account never imported (e.g. the Gmail API was off) retries too.
+    if provider == Provider::Google {
+        let s = sigimport.inner().clone();
+        let rid = record.id.clone();
+        let new = !before.contains(&record.id);
+        tauri::async_runtime::spawn(async move {
+            let todo = new || tokio::task::spawn_blocking({
+                let s = s.clone();
+                let rid = rid.clone();
+                move || s.never_imported().contains(&rid)
+            })
+            .await
+            .unwrap_or(false);
+            if todo {
+                s.spawn_auto(rid, crate::gmailsig::SIGN_IN_DELAY);
+            }
+        });
     }
     let (sync_state, detail) = state.engine.state_of(&record.id);
     Ok(record.summary(sync_state, detail))

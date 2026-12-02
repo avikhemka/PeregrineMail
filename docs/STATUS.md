@@ -27,6 +27,12 @@ default (AI-5): AI-8 one-line summaries of long inbox threads in the list rows, 
 categories (an "AI category is X" split condition). One background queue with daily request and
 token caps, at most 2 requests at once, back-off on 429/5xx/offline and a low-battery pause;
 results in the app-DB AI cache. Settings → AI → Automatic AI; docs/m1-design.md "Automatic AI".
+**Gmail signature import**: Gmail signatures and verified send-as aliases are imported into
+Identities in the background after a Google sign-in and once at launch for accounts never
+imported, plus "Refresh from Gmail" in Settings → Identities. Local edits are never
+overwritten automatically. Needs the **Gmail API** enabled in the Google Cloud project
+(README Setup step 1); untested against a real Gmail account. Microsoft 365 / IMAP accounts get
+a paste-your-Outlook-signature hint; signatures over 50 KB get a size warning.
 
 ## Performance (100k-thread fixture, under load)
 

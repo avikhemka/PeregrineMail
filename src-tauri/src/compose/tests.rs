@@ -1076,6 +1076,41 @@ fn pasted_images_are_sent_as_inline_parts() {
     assert_eq!(item.draft["files"][0]["contentId"], cid.as_str());
 }
 
+/// CMP-6 + CMP-9: a signature with a pasted (data:) image, e.g. imported from Gmail or typed
+/// in Settings, goes through the same inline path: the draft gets a cid: part at create, the
+/// editor still sees the image, and the sent body has no data: URI. Switching From drops the
+/// old signature's part.
+#[test]
+fn data_image_signature_becomes_a_cid_part() {
+    let e = env();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    let ids = e.c.identities().unwrap();
+    // Stored through the signature sanitiser, which keeps data:image sources.
+    let sig = crate::settings::clean_signature(&format!(r#"<p>Alex</p><img src="data:image/png;base64,{png}" alt="logo">"#));
+    assert!(sig.contains("data:image/png;base64,"), "{sig}");
+    e.c.appdb.identity_update(&ids[0].id, "Alex", &sig).unwrap();
+    e.c.appdb.identity_update(&ids[1].id, "Alex", "<p>MS sig</p>").unwrap();
+
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    assert_eq!(d.attachments.len(), 1, "the signature image is an inline part");
+    let cid = d.attachments[0].content_id.clone().unwrap();
+    assert!(cid.ends_with(super::inline::CID_SUFFIX));
+    assert!(d.body_html.contains("data:image/png"), "editor still sees the image");
+
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    let item = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    let sent = item.draft["body"].as_str().unwrap();
+    assert!(sent.contains(&format!("cid:{cid}")) && !sent.contains("data:"), "{sent}");
+    assert_eq!(item.draft["files"][0]["contentId"], cid.as_str());
+
+    // From switch: the other signature has no image, so the part goes.
+    let d2 = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    assert_eq!(d2.attachments.len(), 1);
+    let d2 = e.c.draft_update(&d2.draft_id, DraftPatch { from_identity_id: Some(ids[1].id.clone()), ..Default::default() }).unwrap();
+    assert!(d2.body_html.contains("MS sig"));
+    assert!(d2.attachments.is_empty(), "old signature image dropped");
+}
+
 /// SND-3: editing a scheduled send (send_undo) hands back its time and follow-up, so the
 /// reopened composer can re-queue it for the same moment; an undo-window hold has no time.
 #[test]

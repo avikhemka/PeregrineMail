@@ -290,3 +290,34 @@ fn removed_account_entries_are_dropped() {
     let f = file_json(&t);
     assert!(f["identities"].as_array().unwrap().iter().all(|i| i["accountId"] != "acc-g"));
 }
+
+#[test]
+fn signature_sanitiser_keeps_pasted_images_only_as_image_sources() {
+    let png = "data:image/png;base64,iVBORw0KGgo=";
+    let out = super::clean_signature(&format!(
+        r#"<img src="{png}"><img src="data:image/svg+xml;base64,PHN2Zz4="><a href="data:text/html;base64,PHNjcmlwdD4=">x</a><img src="https://example.com/l.png">"#
+    ));
+    assert!(out.contains(&format!(r#"src="{png}""#)), "{out}");
+    assert!(!out.contains("svg+xml"), "{out}");
+    assert!(!out.contains("data:text"), "{out}");
+    assert!(out.contains(r#"src="https://example.com/l.png""#), "{out}");
+
+    // Parser-normalisation bypasses: leading controls and tab/newline inside the scheme
+    // still read as data: to a URL parser, so they are judged as data: too.
+    let tricks = super::clean_signature(concat!(
+        r#"<a href="&#1;data:text/html,<script>alert(1)</script>">a</a>"#,
+        r#"<a href="da&#9;ta:text/html;base64,PHNjcmlwdD4=">b</a>"#,
+        r#"<a href="d&#10;ata:text/html;base64,PHNjcmlwdD4=">c</a>"#,
+        r#"<img src="da&#9;ta:image/svg+xml,<svg/>">"#,
+        r#"<img src="&#1;data:image/svg+xml;base64,PHN2Zz4=">"#,
+        r#"<img src="data:image/png;base64,iVBOR&quot;onerror=x">"#,
+    ));
+    assert!(!tricks.contains("href"), "{tricks}");
+    assert!(!tricks.contains("svg") && !tricks.contains("text/html") && !tricks.contains("src="), "{tricks}");
+
+    // An accepted image comes out in the canonical form the draft's cid: conversion matches.
+    for raw in [" data:image/png;base64,iVBORw0KGgo=", "DATA:IMAGE/PNG;BASE64,iVBORw0KGgo=", "da&#9;ta:image/png;base64,iVBOR\nw0KGgo="] {
+        let out = super::clean_signature(&format!(r#"<img src="{raw}">"#));
+        assert_eq!(out, format!(r#"<img src="{png}">"#), "{raw}");
+    }
+}

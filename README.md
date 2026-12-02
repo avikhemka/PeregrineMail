@@ -25,7 +25,10 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    screen's user type (Audience) to **Internal**: no Google verification is needed and
    tokens do not expire weekly. Scopes: `https://mail.google.com/`, `openid`, `email`,
    `profile` (plus `contacts` and `calendar`, which the engine also uses). IMAP must be
-   enabled for the domain (Workspace admin → Gmail → End User Access).
+   enabled for the domain (Workspace admin → Gmail → End User Access). In APIs &
+   Services → Library, enable the **Gmail API** (Peregrine imports your Gmail
+   signatures and send-as aliases into Settings → Identities), alongside the **People
+   API** and **CalDAV API** (contacts and calendar). Mail works without them.
 
    > **Personal Gmail / External apps:** an External app left in **Testing** mode has
    > its refresh tokens expired by Google after **seven days**. You then have to sign in

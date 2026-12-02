@@ -1,15 +1,60 @@
 // SET-1: identities (name, signature, default, aliases), From rules (recipient domain →
 // identity, CMP-4) and internal domains (Team split, "from my organisation").
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { providerLabel, type Identity } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import type { AccountLive } from "../../app/data";
 import { invalidateIdentities, useIdentities } from "../composer/FromSwitcher";
+import { resolveHosted, toDisplay, toStored } from "../composer/hostedImages";
 import { errorText, settingsApi, type FromRule } from "./api";
 import { normalizeAddress, normalizeDomain } from "./schema";
+import { importStatusLine, OUTLOOK_SIGNATURE_HINT, signatureSizeWarning, type SignatureImportStatus } from "./signatureImport";
 import { useSettings } from "./store";
 import { ChipList, Group, SaveNote, useSaver, useSettingWriter } from "./ui";
+
+/** Gmail signature import status per Google account, kept current by `signatures:import`
+ *  (automatic imports included). An import that finishes reloads the identities. */
+function useSignatureImports(onFinished: () => Promise<void>) {
+  const [byAccount, setByAccount] = useState<Record<string, SignatureImportStatus>>({});
+  const finished = useRef(onFinished);
+  finished.current = onFinished;
+  const put = (s: SignatureImportStatus) => setByAccount((m) => ({ ...m, [s.accountId]: s }));
+  const reloadStatus = () =>
+    settingsApi.signaturesImportStatus().then(
+      (list) => setByAccount(Object.fromEntries(list.map((s) => [s.accountId, s]))),
+      () => {},
+    );
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let gone = false;
+    void reloadStatus();
+    void settingsApi
+      .onSignaturesImport((s) => {
+        put(s);
+        if (s.state !== "running") void finished.current();
+      })
+      .then((u) => (gone ? u() : (off = u)));
+    return () => {
+      gone = true;
+      off?.();
+    };
+  }, []);
+  /** Import now. Returns the new status (undefined on failure: the error is in the status). */
+  const refresh = async (accountId: string, overwrite: boolean): Promise<SignatureImportStatus | undefined> => {
+    let s: SignatureImportStatus | undefined;
+    try {
+      s = await settingsApi.signaturesImport(accountId, overwrite);
+      put(s);
+    } catch {
+      // The status (with its message) arrives as an event too; read it in case it was missed.
+      await reloadStatus();
+    }
+    await finished.current();
+    return s;
+  };
+  return { byAccount, refresh };
+}
 
 function useIdentityList() {
   const cached = useIdentities();
@@ -21,6 +66,7 @@ function useIdentityList() {
 
 export function Identities({ accounts }: { accounts: AccountLive[] }) {
   const { list, reload } = useIdentityList();
+  const imports = useSignatureImports(reload);
   const [rules, setRules] = useState<FromRule[] | null>(null);
   const [rulesErr, setRulesErr] = useState<string | null>(null);
   const loadRules = () =>
@@ -48,7 +94,13 @@ export function Identities({ accounts }: { accounts: AccountLive[] }) {
     <>
       {accounts.length === 0 && <p className="set-empty">Add an account first — each account brings its own address.</p>}
       {accounts.map((a) => (
-        <AccountIdentities key={a.id} account={a} identities={list.filter((i) => i.accountId === a.id)} onChanged={reload} />
+        <AccountIdentities
+          key={a.id}
+          account={a}
+          identities={list.filter((i) => i.accountId === a.id)}
+          onChanged={reload}
+          gmail={a.provider === "google" ? { status: imports.byAccount[a.id], refresh: (overwrite) => imports.refresh(a.id, overwrite) } : undefined}
+        />
       ))}
       <FromRules identities={list} rules={rules} error={rulesErr} reload={loadRules} />
       <InternalDomains />
@@ -56,7 +108,97 @@ export function Identities({ accounts }: { accounts: AccountLive[] }) {
   );
 }
 
-function AccountIdentities({ account, identities, onChanged }: { account: AccountLive; identities: Identity[]; onChanged: () => Promise<void> }) {
+export function GmailImportView({
+  status,
+  confirming,
+  onRefresh,
+  onConfirm,
+  onCancel,
+  nowMs,
+}: {
+  status: SignatureImportStatus | undefined;
+  /** Addresses whose local signature Gmail's would replace (asking), or null. */
+  confirming: string[] | null;
+  onRefresh: () => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+  nowMs?: number;
+}) {
+  const running = status?.state === "running";
+  const line = importStatusLine(status, nowMs);
+  const differs = status?.gmailDiffers ?? [];
+  return (
+    <div className="set-gmail">
+      <div className="set-gmail-row">
+        <button
+          className="set-btn set-btn--tiny"
+          disabled={running || !!confirming}
+          onClick={onRefresh}
+          title="Fetch the signatures (and verified “Send mail as” addresses) set in Gmail"
+        >
+          {running ? "Importing…" : "Refresh from Gmail"}
+        </button>
+        <span className={`set-gmail-status${line.bad ? " is-bad" : ""}`} role="status">
+          {line.text}
+        </span>
+      </div>
+      {confirming && (
+        <p className="set-confirm-inline set-gmail-confirm">
+          You edited the signature of {confirming.join(", ")} here. Replace it with Gmail’s?
+          <button className="set-btn set-btn--danger set-btn--tiny" onClick={onConfirm}>
+            Replace
+          </button>
+          <button className="set-btn set-btn--quiet set-btn--tiny" onClick={onCancel}>
+            Keep mine
+          </button>
+        </p>
+      )}
+      {!confirming && differs.length > 0 && (
+        <p className="set-help">
+          Gmail has a different signature for {differs.join(", ")}; yours was kept. Refresh from Gmail to use Gmail’s.
+        </p>
+      )}
+    </div>
+  );
+}
+
+type Refresh = (overwrite: boolean) => Promise<SignatureImportStatus | undefined>;
+
+/** Refresh never decides from cached UI state: it imports without overwriting (the core
+ *  keeps every signature edited here and reports where Gmail's differs), and only then asks
+ *  whether to replace those, re-running with overwrite on "Replace". */
+export async function refreshFromGmail(refresh: Refresh, ask: (differs: string[]) => void): Promise<void> {
+  const s = await refresh(false);
+  if (s && s.gmailDiffers.length > 0) ask(s.gmailDiffers);
+}
+
+function GmailImport({ status, refresh }: { status: SignatureImportStatus | undefined; refresh: Refresh }) {
+  const [confirming, setConfirming] = useState<string[] | null>(null);
+  return (
+    <GmailImportView
+      status={status}
+      confirming={confirming}
+      onRefresh={() => void refreshFromGmail(refresh, setConfirming)}
+      onConfirm={() => {
+        setConfirming(null);
+        void refresh(true);
+      }}
+      onCancel={() => setConfirming(null)}
+    />
+  );
+}
+
+function AccountIdentities({
+  account,
+  identities,
+  onChanged,
+  gmail,
+}: {
+  account: AccountLive;
+  identities: Identity[];
+  onChanged: () => Promise<void>;
+  gmail?: { status: SignatureImportStatus | undefined; refresh: Refresh };
+}) {
   const [adding, setAdding] = useState(false);
   return (
     <Group
@@ -69,6 +211,7 @@ function AccountIdentities({ account, identities, onChanged }: { account: Accoun
         </span>
       }
     >
+      {gmail ? <GmailImport status={gmail.status} refresh={gmail.refresh} /> : <p className="set-help set-help--lead">{OUTLOOK_SIGNATURE_HINT}</p>}
       <ul className="set-ids">
         {/* Stable order (own address first, then aliases A–Z): making one default doesn't move it. */}
         {[...identities]
@@ -94,7 +237,18 @@ function IdentityCard({ ident, own, onChanged }: { ident: Identity; own: boolean
   const [confirmDel, setConfirmDel] = useState(false);
   const sigRef = useRef<HTMLDivElement>(null);
   const lastSig = useRef(ident.signatureHtml);
+  const [sigHtml, setSigHtml] = useState(ident.signatureHtml);
   useEffect(() => setName(ident.name), [ident.name]);
+  // A Gmail import (or another window) replaced the stored signature.
+  useEffect(() => {
+    lastSig.current = ident.signatureHtml;
+    setSigHtml(ident.signatureHtml);
+  }, [ident.signatureHtml]);
+  const sizeWarning = signatureSizeWarning(sigHtml);
+  // Hosted images (e.g. a Gmail logo) are shown through the image proxy; the stored HTML
+  // keeps their URL (hostedImages.ts).
+  const displayHtml = useMemo(() => toDisplay(ident.signatureHtml), [ident.signatureHtml]);
+  useEffect(() => resolveHosted(sigRef.current), [displayHtml]);
 
   const save = (patch: { name?: string; signatureHtml?: string }) =>
     saver.run(async () => {
@@ -104,7 +258,7 @@ function IdentityCard({ ident, own, onChanged }: { ident: Identity; own: boolean
     });
 
   const saveSig = () => {
-    const html = sigRef.current?.innerHTML ?? "";
+    const html = toStored(sigRef.current?.innerHTML ?? "");
     const clean = html === "<br>" ? "" : html;
     if (clean !== lastSig.current) void save({ signatureHtml: clean });
   };
@@ -196,8 +350,9 @@ function IdentityCard({ ident, own, onChanged }: { ident: Identity; own: boolean
             aria-multiline="true"
             aria-labelledby={`sig-${ident.id}`}
             data-placeholder="No signature"
-            dangerouslySetInnerHTML={{ __html: ident.signatureHtml }}
+            dangerouslySetInnerHTML={{ __html: displayHtml }}
             onBlur={saveSig}
+            onInput={(e) => setSigHtml(toStored((e.target as HTMLDivElement).innerHTML))}
             onKeyDown={(e) => {
               if (e.metaKey && ["b", "i", "u"].includes(e.key.toLowerCase())) {
                 e.preventDefault();
@@ -207,6 +362,11 @@ function IdentityCard({ ident, own, onChanged }: { ident: Identity; own: boolean
           />
         </div>
         <p className="set-help">Added to new mail and replies from this address; switching From swaps it.</p>
+        {sizeWarning && (
+          <p className="set-help is-warn" role="note">
+            {sizeWarning}
+          </p>
+        )}
       </div>
     </li>
   );

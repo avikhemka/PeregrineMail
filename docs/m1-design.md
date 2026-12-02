@@ -2188,6 +2188,25 @@ own default. A stored value that fails validation reads as the default in `setti
 | `identity_set_default` | `id` | – (that account's default + `compose.defaultIdentityId`) |
 | `from_rules_list` | – | `[{domain, identityId}]` |
 | `from_rule_set` / `from_rule_remove` | `domain, identityId` / `domain` | `{domain, identityId}` / bool |
+| `signatures_import_status` | – | `[ImportStatus]`, one per Google account: `{accountId, state: never\|running\|ok\|error, lastImportedAt, lastAttemptAt, error: {code, message}?, editedLocally: [email], gmailDiffers: [email], updated, created}` |
+| `signatures_import` | `accountId, overwrite?` | `ImportStatus`. Gmail signature import ("Refresh from Gmail", `src-tauri/src/gmailsig`): `GET gmail/v1/users/me/settings/sendAs` with an in-memory access token (refresh grant at Google's token endpoint, reused until a minute before expiry); updates matching identities' signatures (cleaned like any signature; hosted images stay URLs) and adds verified send-as addresses as aliases. `overwrite` replaces signatures edited here; without it (and in automatic imports) a signature that differs from the last imported one (hash per identity, app-DB row `gmailSignatureImport:<accountId>`) is kept and listed in `gmailDiffers`. Errors: `gmail-api-disabled` ("Enable the Gmail API in your Google Cloud project …"), `offline`, `token-refused`, `scope-missing`, `oauth-client`, `busy`. Automatic runs: after a Google sign-in (3 s later, in the background) and a few seconds after launch for Google accounts never imported. Progress: event `signatures:import` (an `ImportStatus`) |
+
+Signatures may contain pasted images as `data:image/(png|jpeg|gif|webp);base64` sources (only on
+`img src`); a draft turns them into `cid:` inline parts at create and on every From switch, like
+pasted body images (CMP-6). Settings warns when a signature is over 50 KB (sent with every email).
+The sanitiser judges `data:` on the value as a URL parser reads it (leading controls dropped,
+tab/CR/LF removed) and stores accepted images in the canonical `data:image/<type>;base64,<payload>`
+form. Hosted (`https`) signature images stay URLs in stored and sent HTML; the composer (signature
+block only) and the Settings editor show them through `remote_image` (`composer/hostedImages.ts`:
+`data-pg-hosted` marker in the DOM, URL restored on every read), so the webview CSP stays
+`img-src 'self' data: blob:`.
+
+Gmail import, manual refresh: the UI first imports with `overwrite: false` and asks "Replace /
+Keep mine" only for the returned `gmailDiffers`, then re-runs with `overwrite: true`.
+`editedLocally` covers only identities Gmail has (an import record). An imported alias removed
+here is not re-created (its import record is a tombstone). An import whose account is removed
+meanwhile writes nothing (account check and writes under one lock; `SigImport` is an
+`AccountDataOwner` that drops the token and anything written after the purge).
 
 The UI reloads the composer's identity cache after edits (`invalidateIdentities()` in
 `FromSwitcher.tsx`); compose itself reads identities from the app DB on every call.

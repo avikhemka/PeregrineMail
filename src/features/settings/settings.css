@@ -653,6 +653,36 @@
   grid-column: 2;
   margin: 0;
 }
+.set-help.is-warn {
+  color: var(--state-warn);
+}
+/* Gmail signature import: one quiet row above the account's identities. */
+.set-gmail {
+  margin: 0 0 var(--s-3);
+}
+.set-gmail-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-3);
+}
+.set-gmail-status {
+  min-width: 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-ui);
+  color: var(--ink-3);
+}
+.set-gmail-status.is-bad {
+  color: var(--state-danger);
+}
+.set-gmail-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  margin: var(--s-2) 0 0;
+}
+.set-gmail .set-help {
+  margin-top: var(--s-1);
+}
 .set-sig {
   border: 1px solid var(--rule-strong);
   border-radius: var(--r-2);

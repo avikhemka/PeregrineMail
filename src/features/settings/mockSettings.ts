@@ -5,9 +5,15 @@
 // (`pg.mock.settings`) so a reload keeps them. The compose mock reads identities and
 // From rules through `settingsMock`, so edits show up in the composer.
 //
+// Also signatures_import / signatures_import_status (Gmail signature import): the Google
+// account's own identity gets a sample "Gmail" signature unless it was edited here (same
+// rules as src-tauri/src/gmailsig), with `signatures:import` events.
+//
 // Knobs: ?settingswarn=1 pretends settings.json had invalid entries at launch.
+//        ?gmailsig=disabled|offline|refused makes the Gmail import fail that way.
 
 import { DEFAULTS, normalizeAddress, normalizeDomain, validateSetting, type SettingKey, type SettingsValues } from "./schema";
+import type { SignatureImportStatus } from "./signatureImport";
 
 export interface MockIdent {
   id: string;
@@ -25,6 +31,8 @@ interface Persisted {
   aliases: MockIdent[];
   deleted: string[];
   rules: Record<string, string> | null; // domain → identity email
+  /** Gmail import per account: last imported signature per identity id, outcome. */
+  gmail?: Record<string, { lastImportedAt: number | null; error: { code: string; message: string } | null; imported: Record<string, string>; differs: string[]; updated: number }>;
 }
 
 const KEY = "pg.mock.settings";
@@ -94,7 +102,20 @@ type Register = (cmd: string, h: (args: Record<string, unknown>) => unknown) => 
 const invalid = (message: string) => ({ code: "invalid", message });
 const notFound = (message: string) => ({ code: "not-found", message });
 
-export function installSettingsMock(d: { register: Register; latency: (lo: number, hi: number) => Promise<void>; accountEmails: () => string[]; params: URLSearchParams }): void {
+const GMAIL_ERRORS: Record<string, { code: string; message: string }> = {
+  disabled: { code: "gmail-api-disabled", message: "Enable the Gmail API in your Google Cloud project (APIs & Services → Library → Gmail API), then Refresh." },
+  offline: { code: "offline", message: "Offline: couldn't reach Gmail. Refresh when you're back online." },
+  refused: { code: "token-refused", message: "Google refused this account's sign-in. Re-authenticate it in Settings → Accounts, then Refresh." },
+};
+
+export function installSettingsMock(d: {
+  register: Register;
+  latency: (lo: number, hi: number) => Promise<void>;
+  accountEmails: () => string[];
+  accounts?: () => { id: string; email: string; displayName: string; provider: string }[];
+  emit?: (event: string, payload: unknown) => void;
+  params: URLSearchParams;
+}): void {
   // The compose mock hands in its list with the overlay already applied.
   const idents = () => baseIdentities();
   const warnings =
@@ -192,6 +213,72 @@ export function installSettingsMock(d: { register: Register; latency: (lo: numbe
     p.rules = r;
     save();
     return had;
+  });
+
+  // ── Gmail signature import ──
+  const running = new Set<string>();
+  const google = () => (d.accounts?.() ?? []).filter((a) => a.provider === "google");
+  const gstate = (id: string) => (p.gmail ??= {})[id] ?? { lastImportedAt: null, error: null, imported: {}, differs: [], updated: 0 };
+  const edited = (i: MockIdent, last: string | undefined) => (last === undefined ? i.signatureHtml.trim() !== "" : i.signatureHtml !== last);
+  const status = (accountId: string): SignatureImportStatus => {
+    const st = gstate(accountId);
+    const own = idents().filter((i) => i.accountId === accountId);
+    return {
+      accountId,
+      state: running.has(accountId) ? "running" : st.error ? "error" : st.lastImportedAt ? "ok" : "never",
+      lastImportedAt: st.lastImportedAt,
+      lastAttemptAt: st.lastImportedAt,
+      error: st.error,
+      // Only identities Gmail has (an import record), like the Rust side.
+      editedLocally: own.filter((i) => st.imported[i.id] !== undefined && edited(i, st.imported[i.id])).map((i) => i.email),
+      gmailDiffers: own.filter((i) => st.differs.includes(i.id)).map((i) => i.email),
+      updated: st.updated,
+      created: 0,
+    };
+  };
+  d.register("signatures_import_status", async () => {
+    await d.latency(1, 4);
+    return google().map((a) => status(a.id));
+  });
+  d.register("signatures_import", async ({ accountId, overwrite }) => {
+    const acc = google().find((a) => a.id === accountId);
+    if (!acc) throw notFound("Not a Google account (or it was removed).");
+    if (running.has(acc.id)) throw { code: "busy", message: "Already importing from Gmail." };
+    running.add(acc.id);
+    d.emit?.("signatures:import", status(acc.id));
+    await d.latency(400, 900);
+    running.delete(acc.id);
+    const st = gstate(acc.id);
+    const fail = GMAIL_ERRORS[d.params.get("gmailsig") ?? ""];
+    if (fail) {
+      p.gmail![acc.id] = { ...st, error: fail };
+      save();
+      d.emit?.("signatures:import", status(acc.id));
+      throw fail;
+    }
+    const own = idents().find((i) => i.accountId === acc.id && i.email.toLowerCase() === acc.email.toLowerCase());
+    const gmail = `<div><b>${acc.displayName}</b><br><span style="color:#5f6368">${acc.email}</span></div>`;
+    let updated = 0;
+    const differs: string[] = [];
+    const imported = { ...st.imported };
+    if (own) {
+      if (own.signatureHtml === gmail) imported[own.id] = gmail;
+      else if (overwrite || !edited(own, st.imported[own.id])) {
+        const alias = p.aliases.find((a) => a.id === own.id);
+        if (alias) alias.signatureHtml = gmail;
+        else p.edits[own.id] = { name: own.name, signatureHtml: gmail };
+        imported[own.id] = gmail;
+        updated = 1;
+      } else {
+        differs.push(own.id);
+        imported[own.id] ??= "";
+      }
+    }
+    p.gmail![acc.id] = { lastImportedAt: Math.floor(Date.now() / 1000), error: null, imported, differs, updated };
+    save();
+    const s = status(acc.id);
+    d.emit?.("signatures:import", s);
+    return s;
   });
 
   const w = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
