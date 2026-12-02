@@ -1,4 +1,5 @@
-//! Q1: warm the core at launch, on a background thread started at the end of `setup`, so
+//! Q1: warm the core at launch, on the background thread `bootstrap::start` runs at the end
+//! of `setup` (after it has prepared the B4 `bootstrap` reply), so
 //! the UI's first requests find their data built: the mailbox list, the inbox order
 //! snapshot and its first page (SQLite and OS page caches), split membership and the first
 //! split's first page. Never on the window's path; every step is best effort.
@@ -14,17 +15,6 @@ use crate::types::View;
 
 /// The list's first request: page 0, `PAGE_SIZE` rows (src/features/threads/useThreadPages.ts).
 const FIRST_PAGE: u32 = 100;
-
-pub fn start(db: Arc<Db>, splits: Arc<SplitEngine>, me: Vec<String>) {
-    let spawned = std::thread::Builder::new().name("warm".into()).spawn(move || {
-        if let Err(e) = run(&db, &splits, &me) {
-            log::warn!("warm: {e:#}");
-        }
-    });
-    if let Err(e) = spawned {
-        log::warn!("warm: spawn: {e}");
-    }
-}
 
 /// Timings of each step (ms), for the log and the tests.
 #[derive(Debug, Default)]

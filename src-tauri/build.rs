@@ -8,6 +8,7 @@
 //! src/lib.rs fails if this list, `generate_handler!` and the permission set drift.
 
 const COMMANDS: &[&str] = &[
+    "bootstrap",
     "accounts_list",
     "account_remove",
     "imap_account_add",

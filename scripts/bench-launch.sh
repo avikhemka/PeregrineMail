@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Cold launch, RSS and idle CPU of the release .app against build/dev-home (fixture DB,
-# PEREGRINE_NO_ENGINE=1). Budgets (PRD §8): launch 1.5 s, 500 MB, idle CPU ~0.
+# PEREGRINE_NO_ENGINE=1). Budgets (bench/budgets.json): launch 1.5 s, rows on screen 0.8 s,
+# footprint 300 MB, idle CPU ~0.
 #
 #   scripts/bench-launch.sh [--build] [--app PATH] [--runs N] [--idle SECONDS] [--out FILE]
 #
 # --build (or no bundle yet) runs `tauri build --bundles app` from $BENCH_SRC_ROOT (default:
 # the repo; scripts/bench.sh --snapshot sets it to the HEAD export) into $CARGO_TARGET_DIR.
-# The launch marker is the `bench: first threads_page served` log line
-# (src-tauri/src/db/commands.rs). Note: the app window opens on screen while it runs.
+# The launch markers are the `bench: first threads_page served` log line
+# (src-tauri/src/db/commands.rs, also logged by `bootstrap`) and `bench: first rows painted`
+# (src/lib/launchMark.ts, B4: app.launch_to_rows_ms). Memory is gated on footprint; RSS is
+# report only. Note: the app window opens on screen while it runs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

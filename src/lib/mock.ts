@@ -26,6 +26,7 @@ import type {
   AccountStateEvent,
   AccountSummary,
   Backend,
+  BootData,
   ImapAccountInput,
   ServerConfig,
   FileRef,
@@ -792,6 +793,19 @@ registerMockCommand("threads_pages", async (args) => {
     rows: list.slice(offset, offset + limit).map(rowOf),
   }));
   return { version: "mock", total: list.length, totalExact: true, pages } satisfies ThreadPages;
+});
+// B4: the launch call, composed from the mock's own commands (src-tauri/src/bootstrap.rs).
+registerMockCommand("bootstrap", async () => {
+  const inv = <T,>(cmd: string, args?: Record<string, unknown>) => mockBackend.invoke<T>(cmd, args);
+  const [accs, mbs, settings, splits] = await Promise.all([
+    inv<AccountSummary[]>("accounts_list"),
+    inv<Mailbox[]>("mailboxes_list"),
+    inv<BootData["settings"]>("settings_get_all").catch(() => null),
+    inv<BootData["splits"]>("splits_list").catch(() => null),
+  ]);
+  const startView: View = splits?.some((s) => s.id !== "other") ? { kind: "split", id: splits[0].id } : { kind: "role", role: "inbox" };
+  const page = accs.length ? await inv<ThreadPages>("threads_pages", { view: startView, offsets: [0], limit: 100 }) : null;
+  return { accounts: accs, mailboxes: mbs, settings, splits, startView, page, limit: 100, debugTimings: false, preparedMs: 0 } satisfies BootData;
 });
 // CMP-6 paperclip: there is no native Open dialog in a browser (the composer uses its file input).
 registerMockCommand("attach_pick_files", async () => []);

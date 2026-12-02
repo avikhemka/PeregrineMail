@@ -12,6 +12,7 @@ import { api, type ThreadRow, type View } from "../../lib/api";
 import { viewKey as keyOf } from "../../lib/format";
 import { PageCache, type BatchFetcher, type PageFetcher } from "../../lib/pageCache";
 import { useFrameCoalesced } from "../../app/data";
+import { onLateBootPage, takeBootPage } from "../../lib/boot";
 import { changeScope } from "./changeScope";
 import { changeSeq, clearViewPages, firstPageFor, noteViewChange, prefetchViews, putFirstPage, stopPrefetch, type FirstPageFetch } from "./viewPages";
 
@@ -94,6 +95,25 @@ const firstPageFetch =
     return { page: { rows: r.pages[0]?.rows ?? [], total: r.total, totalExact: r.totalExact, version: r.version, asOf: v, seq } };
   };
 
+type BootPage = NonNullable<ReturnType<typeof takeBootPage>>;
+
+/** A boot page as a PageCache first page. It was read before the app mounted: asOf 0 (every
+ *  pending overlay entry applies) and change stamp 0 (every change logged since may touch it). */
+function bootResult(boot: BootPage) {
+  return { ...boot, asOf: 0, stamp: 0 };
+}
+
+/** B4: seed a fresh cache with the boot page for `key`, and the per-view first-page cache too
+ *  (the cache's subscriber is not attached yet). False when no boot page is waiting. */
+function seedBoot(c: PageCache<ThreadRow>, f: PageFetcher<ThreadRow>, key: string): boolean {
+  const boot = takeBootPage(key);
+  if (!boot) return false;
+  const first = bootResult(boot);
+  c.replace(f, first);
+  putFirstPage(key, { rows: first.rows, total: first.total, totalExact: first.totalExact, version: first.version, asOf: 0, seq: 0 });
+  return true;
+}
+
 export interface ThreadPages {
   cache: PageCache<ThreadRow>;
   /** Bumps whenever cache contents change; use as a render dependency. */
@@ -118,12 +138,49 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
   const keyRef = useRef(viewKey);
   // useState, not useMemo: created exactly once (Fast Refresh re-runs memos,
   // which used to leave the list on a fresh, never-loaded cache).
+  // B4: the start view's page 0 from `bootstrap` is the first frame's rows (no skeleton).
+  const seeded = useRef(false);
   const [cache] = useState(() => {
     const f = fetcherFor(view, asOf);
     base.current = f;
-    return new PageCache<ThreadRow>(f, { pageSize: PAGE_SIZE, maxPages: MAX_PAGES, lookahead: LOOKAHEAD, idOf: (r) => r.id, same: sameRow });
+    const c = new PageCache<ThreadRow>(f, { pageSize: PAGE_SIZE, maxPages: MAX_PAGES, lookahead: LOOKAHEAD, idOf: (r) => r.id, same: sameRow });
+    if (seedBoot(c, f, viewKey)) seeded.current = true;
+    return c;
   });
   const [version, setVersion] = useState(0);
+  // Catch up on anything that changed between the boot read and the live listener below.
+  const catchUp = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleCatchUp = () => {
+    if (catchUp.current) clearTimeout(catchUp.current);
+    catchUp.current = setTimeout(() => void cache.refresh(), 300);
+  };
+  useEffect(() => {
+    if (seeded.current) scheduleCatchUp();
+    return () => {
+      if (catchUp.current) clearTimeout(catchUp.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cache]);
+
+  // A boot reply that came after the mount stopped waiting: its page 0 replaces the list's
+  // own first fetch when that has not landed yet.
+  const current = useRef({ view, viewKey });
+  current.current = { view, viewKey };
+  useEffect(
+    () =>
+      onLateBootPage(() => {
+        // Not over a search (the view's own fetcher only), nor over rows already in.
+        if (cache.isLoaded(0) || cache.currentFetcher !== base.current) return;
+        const boot = takeBootPage(current.current.viewKey);
+        if (!boot) return;
+        const f = fetcherFor(current.current.view, asOf);
+        base.current = f;
+        cache.replace(f, bootResult(boot));
+        scheduleCatchUp();
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cache],
+  );
 
   useEffect(
     () =>
@@ -148,11 +205,19 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
     if (!first) {
       const f = fetcherFor(view, asOf);
       base.current = f;
-      const hit = firstPageFor(viewKey);
-      if (hit) {
-        cache.replace(f, { rows: hit.rows as ThreadRow[], total: hit.total, totalExact: hit.totalExact, version: hit.version, asOf: hit.asOf, stamp: hit.seq });
-        void cache.refresh();
-      } else cache.reset(f);
+      // B4: the fallback path shows the inbox until the split list arrives, then switches to the
+      // start split: a late boot reply's page 0 for it is still good (it wins over the view cache).
+      const boot = takeBootPage(viewKey);
+      if (boot) {
+        cache.replace(f, bootResult(boot));
+        scheduleCatchUp();
+      } else {
+        const hit = firstPageFor(viewKey);
+        if (hit) {
+          cache.replace(f, { rows: hit.rows as ThreadRow[], total: hit.total, totalExact: hit.totalExact, version: hit.version, asOf: hit.asOf, stamp: hit.seq });
+          void cache.refresh();
+        } else cache.reset(f);
+      }
     }
   }
   useEffect(() => {

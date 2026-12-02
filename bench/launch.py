@@ -8,8 +8,16 @@ PEREGRINE_HOME=<home> PEREGRINE_NO_ENGINE=1 (fixture DB, no engines, see
 tools/fixtures/README.md) and measures:
 
   launch_ms    exec -> the `bench: first threads_page served` log line
-               (src-tauri/src/db/commands.rs): Rust + webview + JS boot + first query.
+               (src-tauri/src/db/commands.rs; the `bootstrap` command logs it too):
+               Rust + webview + JS boot + first query.
                Disk cache is warm (no `purge`, it needs root); run 1 is the coldest.
+  rows_ms      exec -> `bench: first rows painted` (src/lib/launchMark.ts, forwarded through
+               ui_log): the first frame showing real list rows, what the user sees (B4).
+               Logged only with PEREGRINE_DEBUG_TIMINGS=1, which this script sets. A run
+               whose rows reached the DOM without a frame (window not on screen) logs
+               `bench: first rows in DOM, no frame` instead: it is recorded as
+               rows_outcome "no_frame" and is not a paint time. The gated median needs a
+               real paint in more than half the runs, else it is None (a breach).
   rss_mb       RSS of the app process + the WebKit XPC processes that appeared with it
                (WebContent / Networking / GPU are launchd children, not ours, so they are
                matched by name and by "not running before launch"), 10 s after launch.
@@ -30,6 +38,8 @@ import time
 from pathlib import Path
 
 MARK = "bench: first threads_page served"
+ROWS = "bench: first rows painted"
+ROWS_OTHER = {"bench: first rows in DOM, no frame": "no_frame", "bench: list empty": "empty", "bench: no rows painted": "gave_up"}
 WEBKIT = re.compile(r"com\.apple\.WebKit\.(WebContent|Networking|GPU)")
 
 
@@ -83,10 +93,11 @@ def tree(rows, root, webkit_new):
 
 def one_run(exe, home, idle, settle):
     before = {p for p, r in procs().items() if WEBKIT.search(r[3])}
-    env = dict(os.environ, PEREGRINE_HOME=str(home), PEREGRINE_NO_ENGINE="1", RUST_LOG=os.environ.get("RUST_LOG", "info"))
+    env = dict(os.environ, PEREGRINE_HOME=str(home), PEREGRINE_NO_ENGINE="1", PEREGRINE_DEBUG_TIMINGS="1", RUST_LOG=os.environ.get("RUST_LOG", "info"))
     t0 = time.perf_counter()
     p = subprocess.Popen([str(exe)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, bufsize=1)
     seen = threading.Event()
+    rows_seen = threading.Event()
     when = {}
     log = []
 
@@ -96,10 +107,23 @@ def one_run(exe, home, idle, settle):
             if MARK in line and not seen.is_set():
                 when["t"] = time.perf_counter()
                 seen.set()
+            if not rows_seen.is_set():
+                if ROWS in line:
+                    when["rows"] = time.perf_counter()
+                    when["rows_outcome"] = "painted"
+                    rows_seen.set()
+                else:
+                    for text, outcome in ROWS_OTHER.items():
+                        if text in line:
+                            when["rows_outcome"] = outcome
+                            rows_seen.set()
 
     threading.Thread(target=reader, daemon=True).start()
     ok = seen.wait(30)
     launch_ms = round((when["t"] - t0) * 1000, 1) if ok else None
+    rows_ok = rows_seen.wait(max(0.1, 30 - (time.perf_counter() - t0)))
+    rows_ms = round((when["rows"] - t0) * 1000, 1) if rows_ok and "rows" in when else None
+    rows_outcome = when.get("rows_outcome", "missing")
     time.sleep(max(0, settle - (time.perf_counter() - t0)))
     rows = procs()
     webkit_new = {q for q, r in rows.items() if WEBKIT.search(r[3]) and q not in before}
@@ -130,6 +154,8 @@ def one_run(exe, home, idle, settle):
         p.kill()
     return {
         "launch_ms": launch_ms,
+        "rows_ms": rows_ms,
+        "rows_outcome": rows_outcome,
         "rss_mb": rss_mb,
         "rss_mb_after_idle": rss_after_idle,
         "rss_by_process_kb": rss,
@@ -140,6 +166,15 @@ def one_run(exe, home, idle, settle):
         "processes": len(pids),
         "log_tail": log[-8:] if not ok else [],
     }
+
+
+def painted_median(runs):
+    """Median exec -> rows painted over the runs that really painted; None unless more than
+    half of all runs did (a run with no frame, an empty list or no rows is not a paint)."""
+    rm = sorted(x["rows_ms"] for x in runs if x.get("rows_outcome") == "painted" and x["rows_ms"] is not None)
+    if not runs or len(rm) * 2 <= len(runs):
+        return None
+    return rm[len(rm) // 2]
 
 
 def main():
@@ -160,16 +195,19 @@ def main():
     runs = []
     for i in range(a.runs):
         r = one_run(exe, home, a.idle if i == 0 else min(a.idle, 10), a.settle)
-        print(f"app run {i + 1}: launch {r['launch_ms']} ms, rss {r['rss_mb']} MB, footprint {r['footprint_mb']} MB ({r['processes']} procs), idle cpu {r['idle_cpu_pct']} %", file=sys.stderr)
+        print(f"app run {i + 1}: launch {r['launch_ms']} ms, rows {r['rows_ms']} ms ({r['rows_outcome']}), rss {r['rss_mb']} MB, footprint {r['footprint_mb']} MB ({r['processes']} procs), idle cpu {r['idle_cpu_pct']} %", file=sys.stderr)
         runs.append(r)
         time.sleep(1)
     lm = sorted(x["launch_ms"] for x in runs if x["launch_ms"] is not None)
+    rows_median = painted_median(runs)
     first = runs[0]
     metrics = {
         "app.cold_launch_ms": {"value": first["launch_ms"], "note": "run 1 (coldest available without purge)"},
         "app.launch_ms_median": {"value": lm[len(lm) // 2] if lm else None, "runs": [x["launch_ms"] for x in runs]},
-        "app.rss_mb": {"value": max(x["rss_mb"] for x in runs), "by_process_kb": first["rss_by_process_kb"], "note": "10 s after launch, app + its WebKit processes, two fixture accounts, no engines"},
-        "app.footprint_mb": {"value": max((x["footprint_mb"] or 0) for x in runs) or None, "note": "physical footprint (Activity Monitor 'Memory'); RSS also counts the clean, reclaimable mmap of edgehill.db (PRAGMA mmap_size=256 MB per connection)"},
+        "app.launch_to_rows_ms": {"value": rows_median, "runs": [x["rows_ms"] for x in runs], "outcomes": [x["rows_outcome"] for x in runs], "note": "exec -> first frame painted with real list rows (median of painted runs; None unless more than half the runs painted)"},
+        "app.cold_launch_to_rows_ms": {"value": first["rows_ms"], "outcome": first["rows_outcome"], "note": "run 1 (coldest available without purge); report only"},
+        "app.rss_mb": {"value": max(x["rss_mb"] for x in runs), "by_process_kb": first["rss_by_process_kb"], "note": "10 s after launch, app + its WebKit processes, two fixture accounts, no engines; report only (counts the clean mmap of the DB)"},
+        "app.footprint_mb": {"value": max((x["footprint_mb"] or 0) for x in runs) or None, "note": "physical footprint (Activity Monitor 'Memory'), the memory gate; RSS also counts the clean, reclaimable mmap of edgehill.db (PRAGMA mmap_size=256 MB per connection)"},
         "app.idle_cpu_pct": {"value": first["idle_cpu_pct"], "window_s": a.idle, "cumulative_cpu_s": first["idle_cpu_cumulative_s"]},
     }
     out = {"metrics": metrics, "env": {"app": str(app), "home": str(home), "engines": "disabled (PEREGRINE_NO_ENGINE=1)"}, "runs": runs}
