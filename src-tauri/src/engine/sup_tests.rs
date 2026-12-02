@@ -880,3 +880,30 @@ async fn short_worker_activity_does_not_flash_syncing() {
     h.sup.forget(ACCT);
     assert!(h.sup.sync_states().is_empty());
 }
+
+/// A body count that started before the backlog ended must not write its figure after the
+/// end cleared it: the generation check and the write happen under the state lock.
+#[test]
+fn stale_body_count_is_dropped_after_the_backlog_ends() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let h = harness(vec![], 0);
+    let states = h.sup.states.clone();
+    states.set(ACCT, SyncState::Idle, None, None);
+    let generation = AtomicU64::new(1);
+    let started_at = generation.load(Ordering::SeqCst);
+
+    // A count from this backlog lands while it lasts.
+    states.set_bodies_if(ACCT, Some(BodyProgress::new(1, 4)), || generation.load(Ordering::SeqCst) == started_at);
+    assert_eq!(states.map.lock()[ACCT].bodies, Some(BodyProgress::new(1, 4)));
+
+    // The backlog ends (BodyWatch::set_busy(false)): bump, then clear.
+    generation.fetch_add(1, Ordering::SeqCst);
+    states.set_bodies(ACCT, None);
+    let events = h.rec.states.lock().len();
+
+    // A count taken before the end finishes now: dropped, no event.
+    states.set_bodies_if(ACCT, Some(BodyProgress::new(3, 4)), || generation.load(Ordering::SeqCst) == started_at);
+    assert_eq!(states.map.lock()[ACCT].bodies, None);
+    assert_eq!(h.rec.states.lock().len(), events);
+    assert_eq!(h.rec.states.lock().last().unwrap().bodies, None);
+}

@@ -457,7 +457,13 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
 - Engine patch 0016 (docs/engine-build.md): background backlog batches of 150, 10 bodies per
   UID FETCH (≤ 2 MB a chunk, ≤ 32 MB / 90 s a pass), no wait between passes, yields up to 5 s
   per chunk while the foreground is busy; `busy` is header work only, body work is
-  `peregrineBodiesBusy`. Fake server: 120 bodies in 12 FETCHes, ~0.4 s.
+  `peregrineBodiesBusy`. Fake server: 120 bodies in 12 FETCHes, ~0.4 s. After review: a chunk
+  is stamped attempted only once its FETCH returns (a quit mid-FETCH no longer loses up to 10
+  bodies for good); the pass after markAllFoldersBusy checks all headers before any body
+  (launch/wake no longer shows "Syncing" for the sum of the folders' body passes) and reruns
+  at once only for folders that still had body work; a stale body
+  count can no longer outlive the backlog; a removed folder is dropped from the summary; the
+  mock's download simulation is off with `newmail=0` (UI bench) or `offline=0`.
 - Not checked against the real accounts: the running app still has the old engine until it is
   rebuilt (`scripts/build-app.sh`); throughput on Gmail is expected to be many times the old
   ~1 body/s but was not measured.

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::delta::Delta;
+use super::delta::{Delta, DeltaKind};
 use crate::types::{MailChangedEvent, SyncProgress};
 
 pub const FLUSH_DELAY: Duration = Duration::from_millis(30);
@@ -101,6 +101,16 @@ const LS_BODIES_BUSY: &str = "peregrineBodiesBusy";
 impl FolderTracker {
     pub fn update(&mut self, d: &Delta) {
         if d.class != "Folder" {
+            return;
+        }
+        // A folder deleted on the server (or renamed: a new id) is unpersisted; its last
+        // localStatus must not keep the account syncing or downloading.
+        if d.kind == DeltaKind::Unpersist {
+            for m in &d.models {
+                if let Some(id) = m.get("id").and_then(Value::as_str) {
+                    self.folders.remove(id);
+                }
+            }
             return;
         }
         for m in &d.models {
@@ -255,5 +265,17 @@ mod tests {
         // Header work (a wake marks every folder busy) is syncing again.
         t.update(&delta(r#"{"type":"persist","modelClass":"Folder","modelJSONs":[{"id":"b","localStatus":{"uidnext":2465,"syncedMinUID":1,"busy":true}}]}"#));
         assert!(!t.summary().unwrap().done);
+    }
+
+    #[test]
+    fn unpersisted_folder_is_forgotten() {
+        // A folder removed mid-backlog must not leave its stale flags behind.
+        let mut t = FolderTracker::default();
+        t.update(&delta(r#"{"type":"persist","modelClass":"Folder","modelJSONs":[{"id":"a","path":"INBOX","role":"inbox","localStatus":{"uidnext":30,"syncedMinUID":1,"busy":false}},{"id":"b","path":"Old","role":"","localStatus":{"uidnext":20,"syncedMinUID":5,"busy":true,"peregrineBodiesBusy":true}}]}"#));
+        let s = t.summary().unwrap();
+        assert!(!s.done && s.bodies_busy, "{s:?}");
+        t.update(&delta(r#"{"type":"unpersist","modelClass":"Folder","modelJSONs":[{"id":"b"}]}"#));
+        let s = t.summary().unwrap();
+        assert!(s.done && !s.bodies_busy, "{s:?}");
     }
 }

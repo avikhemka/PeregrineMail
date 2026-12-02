@@ -1031,8 +1031,11 @@ lost and an account that needs sign-in emits its `error` only once.
 - **[patch 0016]** once every folder's headers are current (the `account:state` header
   summary below is done), a running background counts as idle: with a long body window it
   loops over the offline body backlog for hours, and that is not "syncing". The foreground's
-  `busy` still is. A wake (`wake-workers`, launch) marks every folder `busy`, which makes the
-  background's header work count again until each folder's pass clears it.
+  `busy` still is. A wake (`wake-workers`, launch, an error retry) marks every folder `busy`,
+  which makes the background's header work count again until each folder's pass clears it;
+  the pass after it checks every folder's headers before fetching any backlog body (rerunning
+  at once only for folders whose last pass had body work), so that takes one quick pass, not
+  the sum of the folders' body passes.
 
 **Header sync vs the offline body download (`account:state`, patch 0016).** The core folds
 the Folder deltas' `localStatus` (`src-tauri/src/engine/coalesce.rs`) into `account:state`
@@ -1048,7 +1051,10 @@ the Folder deltas' `localStatus` (`src-tauri/src/engine/coalesce.rs`) into `acco
   fetched). Counted read-only from the mail DB (`engine::bodies::progress`, an index probe per
   message, ~0.3 s on 30k messages) on a blocking thread, at most every 30 s
   (`BODY_PROGRESS_EVERY`), never awaited by the stdout loop. `null` when no backlog runs, the
-  process exits or the account stops. It never makes the account `syncing` and never drives
+  process exits or the account stops; a count that finishes after the backlog ended is
+  dropped (generation checked and written under the state lock, which also orders the
+  `account:state` events). A Folder `unpersist` delta drops that folder from the summary, so a
+  folder deleted mid-backlog leaves no stale `busy` or `peregrineBodiesBusy`. It never makes the account `syncing` and never drives
   `engine:sync-state`; the UI shows it as a quiet secondary line ("Downloading for offline ·
   55%", `src/lib/syncStatus.ts`) in Settings → Accounts, the sidebar account tooltip and the
   sync indicator's popover (an info row, which does not show the indicator).
@@ -1153,7 +1159,7 @@ The id is `base58(sha256(accountId + ":" + path))` (`MailUtils.cpp:639-644`). `r
 `uidnext`, `syncedMinUID`, `bodiesPresent`, `bodiesWanted`, `messageCount` and so on
 (`constants.h:34-51`). With patch 0016 `busy` means header work only, and
 `peregrineBodiesBusy` (bool) says the folder's last background pass still fetched bodies
-(§4.4).
+(§4.4); it is cleared with `busy` when the folder's STATUS fails and the pass skips it.
 
 ```sql
 CREATE TABLE ThreadCategory (id VARCHAR(40) /*threadId*/, value VARCHAR(40) /*folderId or labelId*/,

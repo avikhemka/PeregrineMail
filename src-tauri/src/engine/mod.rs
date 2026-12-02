@@ -1486,35 +1486,43 @@ impl StateStore {
         detail: Option<String>,
         progress: Option<SyncProgress>,
     ) {
-        let entry = {
-            let mut map = self.map.lock();
-            // The body download is kept across state changes; a stopped account has none.
-            let bodies = match state {
-                SyncState::Stopped => None,
-                _ => map.get(id).and_then(|e| e.bodies.clone()),
-            };
-            let entry = StateEntry { state, detail, progress, bodies };
-            if map.get(id) == Some(&entry) {
-                return;
-            }
-            map.insert(id.to_string(), entry.clone());
-            entry
+        // Emitted under the map lock: `set` and `set_bodies` run on the stdout loop and on the
+        // body-count thread, and events must reach the UI in the order the map took them.
+        let mut map = self.map.lock();
+        // The body download is kept across state changes; a stopped account has none.
+        let bodies = match state {
+            SyncState::Stopped => None,
+            _ => map.get(id).and_then(|e| e.bodies.clone()),
         };
+        let entry = StateEntry { state, detail, progress, bodies };
+        if map.get(id) == Some(&entry) {
+            return;
+        }
+        map.insert(id.to_string(), entry.clone());
         self.emit_entry(id, entry);
     }
 
     /// The offline body download changed (`None`: none running). Emitted as an
     /// `account:state` carrying the account's current state; nothing before it has one.
     fn set_bodies(&self, id: &str, bodies: Option<BodyProgress>) {
-        let entry = {
-            let mut map = self.map.lock();
-            let Some(e) = map.get_mut(id) else { return };
-            if e.bodies == bodies {
-                return;
-            }
-            e.bodies = bodies;
-            e.clone()
-        };
+        self.set_bodies_if(id, bodies, || true);
+    }
+
+    /// `set_bodies` when `current()` still holds, checked under the map lock. A body count
+    /// passes its generation check here, so a backlog that ends (generation bumped, then
+    /// `set_bodies(None)`, which takes the same lock) can never be overwritten by a count
+    /// that started before it.
+    fn set_bodies_if(&self, id: &str, bodies: Option<BodyProgress>, current: impl FnOnce() -> bool) {
+        let mut map = self.map.lock();
+        if !current() {
+            return;
+        }
+        let Some(e) = map.get_mut(id) else { return };
+        if e.bodies == bodies {
+            return;
+        }
+        e.bodies = bodies;
+        let entry = e.clone();
         self.emit_entry(id, entry);
     }
 
@@ -1588,11 +1596,12 @@ impl BodyWatch {
             let res = bodies::progress(&db, &id, &window, now_ms() / 1000);
             inflight.store(false, Ordering::SeqCst);
             match res {
-                Ok(p) if gen_now.load(Ordering::SeqCst) == generation => {
+                Ok(p) => {
                     log::debug!("engine {id}: offline bodies {}/{} (counted in {:?})", p.have, p.want, started.elapsed());
-                    states.set_bodies(&id, Some(p));
+                    // Dropped if the backlog ended (or restarted) since: checked and written
+                    // under the state lock, which `set_busy(false)` clears through after its bump.
+                    states.set_bodies_if(&id, Some(p), || gen_now.load(Ordering::SeqCst) == generation);
                 }
-                Ok(_) => {}
                 Err(e) => log::debug!("engine {id}: could not count offline bodies: {e:#}"),
             }
         });
