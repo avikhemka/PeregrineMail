@@ -190,6 +190,17 @@ impl Store {
         &self.slab[slot as usize]
     }
 
+    /// The `Thread` rowid of a thread id this store has seen (SPL-6 AI labels are keyed by id).
+    pub fn rowid_of(&self, thread_id: &str) -> Option<i64> {
+        self.index.get(thread_id).map(|&s| self.slab[s as usize].rowid)
+    }
+
+    /// Name a synthetic thread (rule unit tests).
+    #[cfg(test)]
+    pub fn test_name(&mut self, thread_id: &str, slot: u32) {
+        self.index.insert(thread_id.into(), slot);
+    }
+
     pub fn is_empty(&self) -> bool {
         self.slab.is_empty()
     }

@@ -7,6 +7,8 @@ import type { RowSource } from "../triage/projected";
 import { computeWindow, revealScrollTop, sameWindow, type RowWindow } from "../../lib/virtual";
 import type { AccountLive } from "../../app/data";
 import { ThreadRowView, type RowAction } from "./ThreadRow";
+import { autoSummaryStore } from "../ai/autoSummary";
+import { useSettings } from "../settings/store";
 import "./threads.css";
 
 /** Must match --row-h in tokens.css. */
@@ -93,6 +95,22 @@ export function ThreadList({
   useEffect(() => {
     if (!loading && win.end > win.start) void cache.ensure(win.start, win.end);
   }, [cache, loading, win.start, win.end, version]);
+
+  // AI-8: one-line summaries for the rows on screen (local cache only, batched, off by default).
+  const autoSummaries = useSettings().values["ai.auto.summaries"];
+  useEffect(() => {
+    autoSummaryStore.listen();
+    autoSummaryStore.setEnabled(autoSummaries);
+  }, [autoSummaries]);
+  useEffect(() => {
+    if (loading || !autoSummaries) return;
+    const ids: string[] = [];
+    for (let i = win.start; i < win.end; i++) {
+      const r = cache.get(i);
+      if (r && !r.server) ids.push(r.id);
+    }
+    autoSummaryStore.request(ids);
+  }, [cache, loading, autoSummaries, win.start, win.end, version]);
 
   const rows: ReactNode[] = [];
   const seen = new Set<string>();

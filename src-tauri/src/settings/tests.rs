@@ -69,11 +69,29 @@ fn set_validates_per_key_and_mirrors_to_file() {
         ("keys.bindings", json!({"nav.down": "j"})),
         ("keys.bindings", json!({"bad id!": ["j"]})),
         ("no.such.key", json!(1)),
+        ("ai.auto.summaries", json!("yes")),
+        ("ai.auto.maxRequestsPerDay", json!(0)),
+        ("ai.auto.maxTokensPerDay", json!(999)),
+        ("ai.categories", json!([{"name": ""}])),
+        ("ai.categories", json!([{"id": "none", "name": "Nothing"}])),
+        ("ai.categories", json!([{"id": "Bad Id", "name": "X"}])),
+        ("ai.categories", json!([{"id": "a", "name": "A"}, {"id": "a", "name": "B"}])),
+        ("ai.categories", json!([{"name": "A", "description": "x".repeat(301)}])),
     ] {
         let e = t.s.set(k, &v).unwrap_err();
         assert_eq!(e.code(), "invalid", "{k} {v}");
     }
     assert_eq!(t.db.setting_get::<u32>("undoSendSeconds").unwrap(), Some(20));
+
+    // Automatic AI is off by default (AI-5); categories get ids from their names.
+    let snap = t.s.snapshot().unwrap();
+    assert_eq!(snap.values["ai.auto.summaries"], json!(false));
+    assert_eq!(snap.values["ai.auto.categorize"], json!(false));
+    assert_eq!(snap.values["ai.categories"], json!([]));
+    assert_eq!(
+        t.s.set("ai.categories", &json!([{"name": " Receipts & invoices ", "description": " Orders "}, {"id": "jobs", "name": "Recruiting"}])).unwrap(),
+        json!([{"id": "receipts-invoices", "name": "Receipts & invoices", "description": "Orders"}, {"id": "jobs", "name": "Recruiting", "description": ""}])
+    );
 
     // Normalisation.
     assert_eq!(t.s.set("internalDomains", &json!(["@Hooli.Test", "hooli.test", "corp.hooli.test."])).unwrap(), json!(["hooli.test", "corp.hooli.test"]));

@@ -276,7 +276,109 @@ pub static KEYS: &[KeyDef] = &[
         default: || json!({}),
         validate: account_flags,
     },
+    // Automatic AI (AI-5, AI-8, SPL-6): off by default; when on, mail content of the newest
+    // inbox conversations is sent to the active provider in the background.
+    KeyDef {
+        key: AUTO_SUMMARIES_KEY,
+        doc: "AI-8: write a one-line summary of long inbox conversations in the background (sends their \
+              text to the AI provider). Off by default.",
+        default: || json!(false),
+        validate: boolean,
+    },
+    KeyDef {
+        key: AUTO_CATEGORIZE_KEY,
+        doc: "SPL-6: sort inbox conversations into your AI categories in the background (sends their text \
+              to the AI provider). Off by default.",
+        default: || json!(false),
+        validate: boolean,
+    },
+    KeyDef {
+        key: AUTO_MAX_REQUESTS_KEY,
+        doc: "Automatic AI: at most this many requests a day (local time), 1–5000.",
+        default: || json!(200),
+        validate: |v| int_range(v, 1, 5000, "requests"),
+    },
+    KeyDef {
+        key: AUTO_MAX_TOKENS_KEY,
+        doc: "Automatic AI: at most this many tokens (prompt + reply) a day, 1000–10000000.",
+        default: || json!(300_000),
+        validate: |v| int_range(v, 1000, 10_000_000, "tokens"),
+    },
+    KeyDef {
+        key: AUTO_PAUSE_BATTERY_KEY,
+        doc: "Automatic AI pauses while the Mac runs on battery at 20% or less.",
+        default: || json!(true),
+        validate: boolean,
+    },
+    KeyDef {
+        key: AI_CATEGORIES_KEY,
+        doc: "SPL-6 AI categories: a list of objects with an id, a name and a short text saying what belongs \
+              in it. Split rules use {\"aiCategory\": [id]}. Editing a category re-sorts its conversations.",
+        default: || json!([]),
+        validate: ai_categories,
+    },
 ];
+
+pub const AUTO_SUMMARIES_KEY: &str = "ai.auto.summaries";
+pub const AUTO_CATEGORIZE_KEY: &str = "ai.auto.categorize";
+pub const AUTO_MAX_REQUESTS_KEY: &str = "ai.auto.maxRequestsPerDay";
+pub const AUTO_MAX_TOKENS_KEY: &str = "ai.auto.maxTokensPerDay";
+pub const AUTO_PAUSE_BATTERY_KEY: &str = "ai.auto.pauseOnLowBattery";
+pub const AI_CATEGORIES_KEY: &str = "ai.categories";
+pub const MAX_AI_CATEGORIES: usize = 20;
+
+/// `[{id, name, description}]`: ids are `[a-z0-9-]`, 1–40 long, unique and not `none`;
+/// names 1–40 characters; descriptions up to 300. Ids are derived from the name when missing.
+fn ai_categories(v: &Value) -> Result<Value, String> {
+    let arr = v.as_array().ok_or("must be a list of categories")?;
+    if arr.len() > MAX_AI_CATEGORIES {
+        return Err(format!("at most {MAX_AI_CATEGORIES} categories"));
+    }
+    let mut out: Vec<Value> = Vec::with_capacity(arr.len());
+    let mut ids: Vec<String> = Vec::new();
+    for (i, c) in arr.iter().enumerate() {
+        let o = c.as_object().ok_or_else(|| format!("category {} must be an object", i + 1))?;
+        let name = o.get("name").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if name.is_empty() || name.chars().count() > 40 {
+            return Err(format!("category {} needs a name of 1–40 characters", i + 1));
+        }
+        let desc = o.get("description").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        if desc.chars().count() > 300 {
+            return Err(format!("category “{name}”: the description is longer than 300 characters"));
+        }
+        let id = match o.get("id").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => id.to_string(),
+            None => category_slug(name),
+        };
+        if id.len() > 40 || !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') || id.is_empty() {
+            return Err(format!("category “{name}”: id “{id}” must be 1–40 of a–z, 0–9 and -"));
+        }
+        if id == "none" {
+            return Err("“none” is reserved (it means no category fits)".into());
+        }
+        if ids.contains(&id) {
+            return Err(format!("two categories share the id “{id}”"));
+        }
+        ids.push(id.clone());
+        out.push(json!({ "id": id, "name": name, "description": desc }));
+    }
+    Ok(Value::Array(out))
+}
+
+/// "Receipts & invoices" → "receipts-invoices".
+pub fn category_slug(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.trim().to_ascii_lowercase().chars() {
+        if c.is_ascii_alphanumeric() {
+            s.push(c);
+        } else if !s.ends_with('-') && !s.is_empty() {
+            s.push('-');
+        }
+    }
+    let s: String = s.trim_end_matches('-').chars().take(40).collect();
+    let s = s.trim_end_matches('-').to_string();
+    if s.is_empty() || s == "none" { format!("cat-{}", name.len()) } else { s }
+}
 
 pub fn get(key: &str) -> Option<&'static KeyDef> {
     KEYS.iter().find(|k| k.key == key)

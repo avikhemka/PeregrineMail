@@ -677,6 +677,65 @@ pub struct AiCachedSummary {
     pub created_at: i64,
 }
 
+/// One user-defined AI category (SPL-6), stored in the `ai.categories` setting.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCategory {
+    /// Stable id the split rules reference (`{"aiCategory": ["receipts"]}`).
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// `ai_auto_summaries` entry (AI-8): the one-line summary of a long thread.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAutoSummary {
+    pub text: String,
+    /// The list row's message count (drafts included) the line stands for; the UI shows it
+    /// only while the row agrees.
+    pub message_count: u32,
+    pub created_at: i64,
+}
+
+/// Today's automatic AI usage against the caps.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAutoUsage {
+    /// Local calendar day `YYYY-MM-DD` the counters belong to.
+    pub day: String,
+    pub requests: u32,
+    pub tokens: u64,
+}
+
+/// `ai_auto_status`: what the background queue is doing (AI-5, AI-8, SPL-6).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAutoStatus {
+    pub summaries: bool,
+    pub categorize: bool,
+    /// `off` | `no-key` | `no-model` | `idle` | `working` | `paused-battery` | `backoff` | `cap-reached`
+    pub state: String,
+    pub detail: Option<String>,
+    pub usage: AiAutoUsage,
+    pub max_requests: u32,
+    pub max_tokens: u64,
+    /// Unix seconds; set while backing off.
+    pub resume_at: Option<i64>,
+    pub provider: AiProvider,
+    pub model: Option<String>,
+}
+
+/// `ai:auto` event: new automatic results for these threads.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAutoEvent {
+    /// `summary` or `category`.
+    pub kind: String,
+    pub thread_ids: Vec<String>,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum AiEditOp {

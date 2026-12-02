@@ -979,7 +979,7 @@ summary that finishes (`ai:done`, non-empty) is upserted; failed or cancelled on
 `ai_cached_summary(threadId)` returns the row for the active provider and its default model only
 when its `version_key` matches the thread now (a new message invalidates it; a new draft does
 not), the provider has a key and the thread's account has AI on. Each write prunes rows older
-than 90 days and keeps the newest 5,000. UI: ⇧S shows a stored summary at once, marked "from
+than 90 days and keeps the newest 20,000 (all kinds; was 5,000 before automatic AI). UI: ⇧S shows a stored summary at once, marked "from
 earlier", without sending anything (in-memory front cache in `store.ts`, keyed the same way and
 used only while the thread's non-draft message count is unchanged);
 ↻ asks again.
@@ -1050,6 +1050,121 @@ matched, or pinned threads gone), `ai-disabled`, `too-long` (no room for one sou
 
 Speed (100k fixture, release, `ai::tests::ask_timing_100k`, ignored; set
 `PEREGRINE_FIXTURE_DB`): retrieval + context for six questions 10–48 ms.
+
+## Automatic AI (`src-tauri/src/ai/auto.rs`, PRD AI-5, AI-8, SPL-6)
+
+Two features run without a per-thread request, so both sit behind AI-5: **off by default**, one
+setting each, and the per-account AI switch still applies. They share one background queue.
+
+- **AI-8** one-line summaries of long inbox threads, shown in the thread list row in place of
+  the snippet (italic, `✦`, same line box: the row stays 60 px).
+- **SPL-6** AI categories: the user names categories (name + a short text of what belongs);
+  the queue classifies inbox threads; split rules can say `{"aiCategory": [ids]}`.
+
+**Settings** (registry, mirrored to `settings.json`): `ai.auto.summaries` (false),
+`ai.auto.categorize` (false), `ai.auto.maxRequestsPerDay` (200, 1–5000),
+`ai.auto.maxTokensPerDay` (300 000, 1 000–10 000 000), `ai.auto.pauseOnLowBattery` (true),
+`ai.categories` (`[{id, name, description}]`, ≤ 20; id `[a-z0-9-]{1,40}`, unique, not `none`,
+derived from the name when missing and kept on rename so split rules survive; name 1–40
+chars; text ≤ 300). Today's usage is internal app-DB state `ai.auto.usage`
+(`{day, requests, tokens}`, local day). Settings → AI says, above both switches, that the text
+of the newest inbox conversations goes to the active provider (OpenRouter or the Claude API)
+in the background; each switch's accessible name repeats it.
+
+**Queue** (`AutoAi`, one thread `ai-auto` with its own current-thread Tokio runtime; it never
+blocks a command or the UI). A pass (`run_once`):
+1. loads the settings; pushes the current classifications to the split engine when the
+   categories, provider or model changed (and clears them when categorize is off);
+2. stops when both features are off (`off`), there is no key for the active provider
+   (`no-key`) or no model (`no-model`), while backing off, on battery at ≤ 20 %
+   (`pmset -g batt`, cached 2 min; `ai.auto.pauseOnLowBattery`), or when today's requests or
+   tokens reached the caps (`cap-reached`);
+3. walks the newest 300 unified-inbox threads (`threads_page(inbox)`, newest first), skipping
+   accounts with AI off, and takes up to `min(2, requests left)` jobs: per thread the category
+   first (it moves the thread between splits), then the summary. A thread's detail is read only
+   when its list-row hint `(messageCount, lastMessageAt)` changed since it was last looked at;
+4. drops any job whose estimate (prompt estimate + reply budget) would cross the token cap;
+5. sends the jobs concurrently (at most 2 in flight), stores results in `ai_cache`, counts
+   usage, and emits `ai:auto`. Usage: the provider's `total_tokens`, else the estimate. Every
+   attempt that reached the provider counts as a request, failures included; a `network`
+   failure never left the Mac and does not count (a day offline must not use the day up). A
+   `timeout` or `bad-response` may have been worked on, so its estimate is added to the tokens.
+
+Errors: `rate-limited`, `provider-error`, `timeout`, `network` (this is how being offline
+shows) → back off `retry-after` or 30 s × 2^(n−1), capped at 1 h; `invalid-key`,
+`insufficient-credits`, `forbidden`, `model-unavailable` → pause 6 h (a key/settings change
+ends it: `ai_key_set`, `ai_settings_set` and `settings:changed` for `ai.*` call
+`nudge(reset)`); anything else (refusal, too long, bad request) skips that thread until it
+changes. Three such rejections in a row with no success between them (`REJECT_LIMIT`; for
+example a model that turns down structured output) pause the queue for 6 h like a key error,
+with the provider's message in the status line, instead of spending one request a thread.
+After the category list changes nothing is classified for 45 s (`CATEGORY_SETTLE_SECS`,
+restarted by each further change): the editor saves field by field and every save
+invalidates cached answers. The stale answers leave the splits at once. Wake-ups: settings changes and `mail:changed` (2 s coalescing), else every 1 s while
+working, 2 min idle, 5 min off/paused, 15 min at the cap.
+
+Requests reuse the provider abstraction (`AiService::build`): effort `low` on the Claude API,
+temperature 0.2 on OpenRouter. Summary: `prompts::line_summary_system` (one sentence, ≤ 20
+words), thread context ≤ 6 000 tokens, reply ≤ 120 tokens; the reply is cleaned to one line
+(≤ 160 chars). Classification: `prompts::categorize_system` lists `id: name — text`; context
+≤ 1 500 tokens, reply ≤ 60; **structured output** — OpenRouter
+`response_format: {type: "json_schema", json_schema: {name, strict, schema}}`, Claude API
+`output_config.format: {type: "json_schema", schema}` — schema `{"category": enum[ids…, "none"]}`.
+The answer is validated again (`parse_category`): anything but a known id (bad JSON, unknown
+id, missing field) becomes `none`.
+
+**"Long"** (AI-8): ≥ 4 non-draft messages, or ≥ 6 000 characters of message text (HTML
+stripped, ≈ 1 500 tokens). Short threads never get a summary.
+
+**Cache** (`ai_cache`, keyed thread + kind + provider + model, now ≤ 20 000 rows):
+- `line`: `version_key = "l1:<newest non-draft message id>:<non-draft count>"`, so new mail makes
+  it stale and the next pass writes a new one. `message_count` = the list row's count
+  (drafts included); the row shows the line only while `row.messageCount` equals it (no stale
+  line under new mail). A draft that comes or goes changes the row's count but not the
+  `version_key`: the pass updates `message_count` in place and emits `ai:auto`, with no request,
+  so the line is neither hidden nor redone.
+- `category`: text = the category id or `none`. `version_key = "c1:<id>:<hash(id, name, text)>"`
+  for a category, `"c1:none:<hash of every category>"` for `none`. Editing a category's name or
+  text invalidates the threads classified into it; any change to the list invalidates the
+  `none` answers (a new or changed category may fit them); deleting a category invalidates its
+  threads. Otherwise a classification is sticky: new replies don't re-classify.
+
+**Splits** (`splits/rules.rs`): `Rule::AiCategory(ids)` → `Compiled::AiCategory(rowids)`, built
+from the labels the queue pushes (`SplitEngine::set_ai_labels`, a generation counter in the
+split `Config`). A new generation re-evaluates membership at the same `data_version` without
+touching the mail DB (the same path as a rule edit). **Until a thread is classified, a split
+whose rule mentions `aiCategory` anywhere (also under `not`) does not take it**, so it falls
+through to the later splits; `split_preview` applies the same gate. With categorize off the
+labels are empty: such splits take nothing. The UI refreshes split tabs and pages on
+`ai:auto {kind:"category"}`.
+
+**Commands**: `ai_auto_status` → `{summaries, categorize, state, detail, usage, maxRequests,
+maxTokens, resumeAt, provider, model}`; `ai_auto_summaries {threadIds}` → `{id: {text,
+messageCount, createdAt}}` (local cache only, empty while the feature is off). Event `ai:auto
+{kind: "summary"|"category", threadIds}`.
+
+**UI**: `src/features/ai/AutoAiSettings.tsx` (Settings → AI: the two switches, limits, battery,
+status line with today's usage, category editor); `src/features/ai/autoSummary.ts` (row store:
+the list asks for the rows in its window, one batched call per 30 ms, re-asks on `ai:auto`
+keeping the old line until the new one is read; cleared when the active provider or model
+changes (`setScope`, from the Shell); off-screen entries dropped beyond 4,000;
+rows read it synchronously through `useSyncExternalStore`); split editor condition "AI category
+is / is not" (checkboxes of the defined categories, a note that unclassified mail falls
+through, deleted ids flagged). Browser mock: `src/features/ai/mockAuto.ts` (a keyword
+"classifier" and a canned summary for 4+ message threads, only while the settings are on).
+
+**Tests**: `ai::auto::tests` (fake provider: default-off and AI-5 gating, newest-first,
+concurrency ≤ 2, request and token caps, day rollover, 429/5xx back-off, key-error pause and
+reset, refusal skip, the pause after repeated rejections, offline attempts not counted, the
+settle delay after a category edit, a draft neither hiding nor redoing a summary, battery pause, cache hits across a restart, regeneration on new mail,
+structured output and validation, invalidation on category edits and removal, Claude API body
+with effort + format), `splits::tests::ai_category_*`, settings validation, and
+`src/features/ai/autoAi.test.tsx`.
+
+**Measured**: UI bench (`scripts/bench.sh --ui`, mock 100k) with the features off:
+key j p95 19.4 ms, scroll 0/599 dropped frames; with `node bench/ui/run.mjs --auto-ai`
+(summaries and categories on, ~⅓ of rows show a line): key j p95 21.9 ms, Tab split p95 18.0 ms,
+scroll 1/599 dropped (p95 frame 16.8 ms); every gated UI budget holds. Split recompute when labels change (100k fixture, release): 2.8 ms median, same path as a rule edit.
 
 ## Compose (`src-tauri/src/compose/`, M2: CMP-1..10, SND-1, SND-6)
 
@@ -1256,7 +1371,7 @@ over 25 MB never leaves the webview (error chip). Drop uses Tauri's drag-drop pa
 (`draft_attach`). The paperclip opens the native Open dialog (`attach_pick_files` →
 `draft_attach`); in a browser (mock) it uses the hidden file input and the same byte upload.
 
-## Splits (`src-tauri/src/splits/`, PRD §5.6 SPL-1..5, M4)
+## Splits (`src-tauri/src/splits/`, PRD §5.6 SPL-1..6, M4)
 
 Ordered inbox tabs. Splits live in appdb `splits` (position order, `rules_json`); "Other"
 (id `other`) is implicit and always last. A thread lands in the **first** split it matches
@@ -1270,7 +1385,9 @@ same snapshot/hydrate path as every other view.
 (someone else sent a non-draft message with a user address in **To**, not only Cc/Bcc),
 `{"mailbox":[folder/label ids]}`, `{"hasAttachment":bool}`, `{"mailingList":bool}`,
 `{"internal":"sender"|"any"}` (sender — or sender/recipient — domain in the configured
-internal domains). Addresses are `a@b.com`; domains `b.com` or `@b.com` and match subdomains.
+internal domains), `{"aiCategory":[category ids]}` (SPL-6: the background classifier put the
+thread in one of these categories; a split whose rule uses it anywhere never takes a thread
+that is not classified yet — see "Automatic AI"). Addresses are `a@b.com`; domains `b.com` or `@b.com` and match subdomains.
 Case-insensitive. The user's own addresses (account emails + appdb identities) never count as
 senders/recipients, so replying from `msinp.com` does not make an external thread "Team".
 
@@ -1337,6 +1454,7 @@ costs re-reads.
 |---|---|
 | recompute after an engine commit (inbox snapshot rebuild ~10 ms + version check of every thread + evaluate) | **~30 ms** median |
 | rule edit (same data_version: evaluate only) | ~1.2 ms |
+| SPL-6 AI labels changed (1,000 labelled, an AI split first; evaluate only) | 2.8 ms median (2 Dec run, rule edit 3.1 ms in the same run) |
 | evaluate pass alone (31k threads, 3 rules + Other) | ~1.3–1.8 ms |
 | `threads_page(split)` 50 rows, offsets 0…end | 0.5–2 ms (inbox: 1.7–4 ms) |
 | `splits_list` (cached membership) / `split_preview` | 0.02 ms / ~1 ms |
@@ -1931,6 +2049,12 @@ registered: it is never in the file and `settings_set` refuses it.
 | `ai.defaultModel` | string \| null | null | ai | OpenRouter default model |
 | `ai.anthropic.defaultModel` | string \| null | null (= `claude-opus-5-5`) | ai | Claude API default model |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
+| `ai.auto.summaries` | bool | `false` | ai `auto` | AI-8 automatic one-line summaries (sends mail to the provider in the background) |
+| `ai.auto.categorize` | bool | `false` | ai `auto` | SPL-6 automatic AI categories (same) |
+| `ai.auto.maxRequestsPerDay` | int 1..5000 | `200` | ai `auto` | daily request cap (local day) |
+| `ai.auto.maxTokensPerDay` | int 1000..10000000 | `300000` | ai `auto` | daily token cap |
+| `ai.auto.pauseOnLowBattery` | bool | `true` | ai `auto` | pause on battery at ≤ 20 % |
+| `ai.categories` | `[{id, name, description}]` (≤ 20) | `[]` | ai `auto`, split editor | SPL-6 categories; ids referenced by `{"aiCategory": […]}` |
 
 `null` (or blank text for the string keys) deletes the row, so owners see "unset" and use their
 own default. A stored value that fails validation reads as the default in `settings_get_all`.

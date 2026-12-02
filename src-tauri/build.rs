@@ -70,6 +70,8 @@ const COMMANDS: &[&str] = &[
     "ai_edit",
     "ai_summarize",
     "ai_cached_summary",
+    "ai_auto_status",
+    "ai_auto_summaries",
     "ai_ask",
     "ai_cancel",
     "image_allow_sender",

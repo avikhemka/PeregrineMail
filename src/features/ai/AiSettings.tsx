@@ -13,6 +13,7 @@ import { activeProvider, checkKey, filterModels, formatContext, isFree, priceLab
 import { refreshAiStatus, useAiStatus, type SettingsFocus } from "./store";
 import { describeAiError } from "./errors";
 import { IconQuill, IconRefresh } from "./ui";
+import { AutoAiSettings } from "./AutoAiSettings";
 import "./ai.css";
 
 /** `embedded`: rendered inside Settings (M6) — no modal chrome, Esc belongs to the host. */
@@ -124,7 +125,8 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
     <>
         <p className="ai-set-lede">
           Peregrine talks to the AI provider you choose with your own key. Nothing is sent unless you ask — a draft, an
-          edit, a summary or a question — and Peregrine shows what goes out first.
+          edit, a summary or a question — and Peregrine shows what goes out first. The automatic features below are the
+          only exception, and only once you switch them on.
         </p>
 
         <section className="ai-set-sec" aria-labelledby="ai-prov-h">
@@ -271,6 +273,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
                 </ul>
               )}
             </section>
+            <AutoAiSettings provider={prov} />
           </>
         )}
     </>

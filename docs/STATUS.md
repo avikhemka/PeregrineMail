@@ -20,7 +20,11 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 Also built (P1): remote-image load once / always for sender, attachments with
 Quick Look, one-key unsubscribe, notifications and Dock badge per chosen split, mute from
 the list or the conversation (with unmute, a muted marker and Z undo), snippets.
-P2: read-only calendar invitation cards (READ-7).
+P2: read-only calendar invitation cards (READ-7); **automatic AI** (branch `w2/aiauto`), off by
+default (AI-5): AI-8 one-line summaries of long inbox threads in the list rows, and SPL-6 AI
+categories (an "AI category is X" split condition). One background queue with daily request and
+token caps, at most 2 requests at once, back-off on 429/5xx/offline and a low-battery pause;
+results in the app-DB AI cache. Settings → AI → Automatic AI; docs/m1-design.md "Automatic AI".
 
 ## Performance (100k-thread fixture, under load)
 
@@ -92,8 +96,18 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   make. Suggested wording: "…except provider mail traffic and user-triggered requests to the
   chosen AI provider (OpenRouter or the Claude API)." The Tauri CSP needs no change (AI
   requests go from Rust; `connect-src` stays `'self' ipc: http://ipc.localhost`).
-- AI cache (PRD §7.4) holds finished thread summaries only (per provider + model, invalidated
-  by a new message, pruned after 90 days / 5,000 rows). Draft, edit and ask results are not
+- Automatic AI (AI-8, SPL-6) is tested against a fake provider only: real-model summary quality,
+  classification accuracy and real token use per request are unmeasured, and it has not run in
+  the bundled app. Choices: "long" = 4+ messages or 6,000+ characters of text; the queue looks
+  at the newest 300 inbox threads only; a classification is sticky per thread (new replies
+  don't re-classify; editing a category does, 45 s after the last edit); the daily caps reset
+  at local midnight and count every attempt that reached the provider (offline attempts do
+  not); three rejected requests in a row pause the queue for 6 h; low battery comes from `pmset` (cached 2 min); "offline" is noticed through
+  network errors (back-off), not the system's reachability API. Cached summaries stay visible
+  for an account whose AI switch is turned off later (nothing new is sent for it).
+- AI cache (PRD §7.4) holds finished thread summaries, automatic one-line summaries and AI
+  categories (per provider + model; summaries invalidated by a new message; pruned after
+  90 days / 20,000 rows). Draft, edit and ask results are not
   cached, by design. The AI-6 voice-sample toggle is still per-browser `localStorage`, not a
   setting.
 - Server search (SRC-4) is built (engine `search-remote` + patch 0007, docs/m1-design.md "Server

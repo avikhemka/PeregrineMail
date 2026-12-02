@@ -1,5 +1,6 @@
-//! AI cache (PRD §7.4): finished AI output worth keeping across restarts, today thread
-//! summaries (AI-4). Keyed by thread, kind, provider and model, so a summary written by one
+//! AI cache (PRD §7.4): finished AI output worth keeping across restarts: thread summaries
+//! (AI-4, kind `summary`), automatic one-line summaries (AI-8, kind `line`) and AI categories
+//! (SPL-6, kind `category`). Keyed by thread, kind, provider and model, so a summary written by one
 //! model is never shown as another's; `version_key` is the thread state it describes (the
 //! caller compares it with the thread's current one). Old rows are pruned on write.
 
@@ -10,7 +11,7 @@ use super::{AppDb, Result};
 /// Rows older than this are dropped on the next write.
 const MAX_AGE_SECS: i64 = 90 * 86_400;
 /// At most this many rows are kept (newest win).
-const MAX_ROWS: i64 = 5_000;
+const MAX_ROWS: i64 = 20_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AiCacheEntry {
@@ -46,6 +47,40 @@ impl AppDb {
             )
             .optional()?)
         })
+    }
+
+    /// Every entry of `kind` written by `provider`/`model` (SPL-6 labels).
+    pub fn ai_cache_list(&self, kind: &str, provider: &str, model: &str) -> Result<Vec<AiCacheEntry>> {
+        self.read(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT thread_id, version_key, text, message_count, created_at FROM ai_cache \
+                 WHERE kind=?1 AND provider=?2 AND model=?3",
+            )?;
+            let rows = st.query_map(params![kind, provider, model], |r| {
+                Ok(AiCacheEntry {
+                    thread_id: r.get(0)?,
+                    kind: kind.into(),
+                    provider: provider.into(),
+                    model: model.into(),
+                    version_key: r.get(1)?,
+                    text: r.get(2)?,
+                    message_count: r.get(3)?,
+                    created_at: r.get(4)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// The entries of `kind` for these threads (missing ones are left out).
+    pub fn ai_cache_get_many(&self, thread_ids: &[String], kind: &str, provider: &str, model: &str) -> Result<Vec<AiCacheEntry>> {
+        let mut out = Vec::with_capacity(thread_ids.len());
+        for id in thread_ids {
+            if let Some(e) = self.ai_cache_get(id, kind, provider, model)? {
+                out.push(e);
+            }
+        }
+        Ok(out)
     }
 
     /// Insert or replace the entry, then prune by age and row count.

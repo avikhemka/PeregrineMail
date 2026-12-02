@@ -35,6 +35,7 @@ import type {
   View,
 } from "./api";
 import { installAiMock } from "../features/ai/mockAi";
+import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
@@ -1510,6 +1511,8 @@ if (typeof window !== "undefined") {
 
 // ── M5: AI mock (src/features/ai/mockAi.ts; knobs ?ai=configured|key, ?aierror=<code>, ?aifail=0) ──
 installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, rows: () => threads.map((t) => t.row), params });
+// Automatic AI (AI-8, SPL-6; src/features/ai/mockAuto.ts): off until switched on in Settings → AI.
+installAutoMock({ register: registerMockCommand, rows: () => threads.map((t) => t.row), byId: (id) => byId.get(id)?.row });
 
 // ── M6: settings (src/features/settings/mockSettings.ts; ?settingswarn=1) ──
 installSettingsMock({ register: registerMockCommand, latency, accountEmails: () => accounts.map((a) => a.email), params });
@@ -1559,6 +1562,20 @@ installSearchMock({ register: registerMockCommand, threads: () => threads, mailb
   });
   const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
   if (mock) mock.wakeSnoozes = wf.wakeSnoozes;
+  // Automatic AI settings change what the mock "classifier" and "summariser" return.
+  const inner = commands.get("settings_set");
+  if (inner)
+    registerMockCommand("settings_set", async (args) => {
+      const out = await inner(args);
+      const key = String(args.key ?? "");
+      if (key === "ai.categories" || key === "ai.auto.categorize") {
+        wf.refreshSplits();
+        setTimeout(() => emitMock("ai:auto", { kind: "category", threadIds: [] }), 300);
+      }
+      if (key === "ai.auto.summaries")
+        setTimeout(() => emitMock("ai:auto", { kind: "summary", threadIds: threads.slice(0, 200).map((t) => t.row.id) }), 300);
+      return out;
+    });
 }
 
 // ── M4 backend extras (src-tauri/src/snooze): read-side commands the workflow mock doesn't cover ──

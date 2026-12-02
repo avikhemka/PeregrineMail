@@ -1,0 +1,585 @@
+//! Automatic AI queue (AI-5, AI-8, SPL-6) against a fake provider: default-off and AI-5
+//! gating, newest-first order, concurrency, daily caps, back-off, cache hits, regeneration
+//! on new mail, structured-output classification, and invalidation when a category changes.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+
+use super::super::tests::MemKeys;
+use super::*;
+use crate::ai::provider::Provider;
+use crate::types::{AiSettingsInput, MessageView, Participant};
+
+const KEY: &str = "sk-or-v1-test-0123456789-SECRETKEY";
+const NOW: i64 = 1_800_000_000;
+
+// ------------------------------------------------------------------ fakes
+
+#[derive(Default)]
+struct Mail {
+    threads: Mutex<Vec<ThreadDetail>>, // newest first
+}
+
+impl Mail {
+    fn add(&self, t: ThreadDetail) {
+        self.threads.lock().push(t);
+    }
+    fn push_message(&self, id: &str, body: &str) {
+        let mut g = self.threads.lock();
+        let t = g.iter_mut().find(|t| t.id == id).unwrap();
+        let n = t.messages.len();
+        t.messages.push(msg(&format!("{id}-m{n}"), &t.account_id, body, 1_700_000_000 + n as i64 * 60));
+    }
+}
+
+impl MailSource for Mail {
+    fn thread(&self, id: &str) -> anyhow::Result<Option<ThreadDetail>> {
+        Ok(self.threads.lock().iter().find(|t| t.id == id).cloned())
+    }
+    fn account(&self, _: &str) -> Option<(String, String)> {
+        Some(("me@example.com".into(), "Me".into()))
+    }
+    fn account_ids(&self) -> Vec<String> {
+        vec!["a1".into(), "a2".into()]
+    }
+    fn voice_samples(&self, _: &str, _: &str, _: usize, _: usize) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    fn inbox_recent(&self, limit: usize) -> anyhow::Result<Vec<Recent>> {
+        Ok(self
+            .threads
+            .lock()
+            .iter()
+            .take(limit)
+            .map(|t| Recent {
+                id: t.id.clone(),
+                account_id: t.account_id.clone(),
+                message_count: t.messages.len() as u32,
+                last_message_at: t.messages.iter().map(|m| m.date).max().unwrap_or(0),
+            })
+            .collect())
+    }
+}
+
+fn msg(id: &str, acct: &str, body: &str, date: i64) -> MessageView {
+    MessageView {
+        id: id.into(),
+        account_id: acct.into(),
+        from: vec![Participant { name: Some("Ana".into()), email: "ana@example.com".into() }],
+        to: vec![],
+        cc: vec![],
+        date,
+        unread: false,
+        starred: false,
+        draft: false,
+        snippet: String::new(),
+        body_html: Some(format!("<p>{body}</p>")),
+        has_remote_content: false,
+        files: vec![],
+        reading: Default::default(),
+    }
+}
+
+fn thread(id: &str, acct: &str, n: usize, body: &str) -> ThreadDetail {
+    ThreadDetail {
+        id: id.into(),
+        account_id: acct.into(),
+        subject: format!("Subject {id}"),
+        messages: (0..n).map(|i| msg(&format!("{id}-m{i}"), acct, body, 1_700_000_000 + i as i64 * 60)).collect(),
+    }
+}
+
+type Reply = Result<(String, Option<AiUsage>), StreamError>;
+
+/// The fake provider: records every request and answers with `reply`.
+struct Fake {
+    sent: Mutex<Vec<ChatRequest>>,
+    reply: Mutex<Box<dyn Fn(&ChatRequest) -> Reply + Send + Sync>>,
+    in_flight: AtomicUsize,
+    max_in_flight: AtomicUsize,
+}
+
+impl Fake {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            sent: Mutex::new(Vec::new()),
+            reply: Mutex::new(Box::new(default_reply)),
+            in_flight: AtomicUsize::new(0),
+            max_in_flight: AtomicUsize::new(0),
+        })
+    }
+    fn set(&self, f: impl Fn(&ChatRequest) -> Reply + Send + Sync + 'static) {
+        *self.reply.lock() = Box::new(f);
+    }
+    fn count(&self) -> usize {
+        self.sent.lock().len()
+    }
+    fn transport(self: &Arc<Self>) -> Transport {
+        let me = self.clone();
+        Arc::new(move |req: ChatRequest| {
+            let me = me.clone();
+            Box::pin(async move {
+                let n = me.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                me.max_in_flight.fetch_max(n, Ordering::SeqCst);
+                me.sent.lock().push(req.clone());
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                let r = (me.reply.lock())(&req);
+                me.in_flight.fetch_sub(1, Ordering::SeqCst);
+                r
+            })
+        })
+    }
+}
+
+fn usage(t: u64) -> Option<AiUsage> {
+    Some(AiUsage { prompt_tokens: t - 10, completion_tokens: 10, total_tokens: t, cost: None })
+}
+
+/// Summaries get a line naming the thread; classification answers "none".
+fn default_reply(req: &ChatRequest) -> Reply {
+    if req.body.get("response_format").is_some() || req.body["output_config"].get("format").is_some() {
+        return Ok((r#"{"category":"none"}"#.into(), usage(300)));
+    }
+    let text = user_text(req);
+    let id = text.split("Subject ").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("?").to_string();
+    Ok((format!("\"Ana asks about {id}.\"\nextra line"), usage(500)))
+}
+
+fn user_text(req: &ChatRequest) -> String {
+    req.body["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").map(|m| m["content"].as_str().unwrap_or("").to_string()).collect()
+}
+
+fn subject_of(req: &ChatRequest) -> String {
+    let t = user_text(req);
+    t.split("Subject ").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("?").to_string()
+}
+
+#[derive(Default)]
+struct Sink {
+    summaries: Mutex<Vec<String>>,
+    labels: Mutex<Vec<HashMap<String, String>>>,
+}
+
+impl AutoSink for Sink {
+    fn summaries(&self, ids: Vec<String>) {
+        self.summaries.lock().extend(ids);
+    }
+    fn labels(&self, m: HashMap<String, String>) {
+        self.labels.lock().push(m);
+    }
+}
+
+struct Env {
+    ai: Arc<AiService>,
+    auto: Arc<AutoAi>,
+    fake: Arc<Fake>,
+    sink: Arc<Sink>,
+    mail: Arc<Mail>,
+    battery_low: Arc<AtomicBool>,
+    _dir: tempfile::TempDir,
+}
+
+impl Env {
+    fn set(&self, key: &str, v: Value) {
+        self.ai.appdb().unwrap().setting_set(key, &v).unwrap();
+    }
+    fn restart(&self) -> Arc<AutoAi> {
+        let low = self.battery_low.clone();
+        AutoAi::new(self.ai.clone(), self.fake.transport(), Arc::new(move || low.load(Ordering::SeqCst)), self.sink.clone())
+    }
+    async fn run(&self, now: i64) -> Outcome {
+        self.auto.run_once(self.mail.as_ref(), now).await
+    }
+}
+
+fn env() -> Env {
+    let dir = tempfile::tempdir().unwrap();
+    let ai = Arc::new(AiService::new("http://127.0.0.1:9", dir.path().join("peregrine.db"), Box::new(MemKeys::default())));
+    ai.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
+    ai.settings_set(AiSettingsInput { default_model: Some("test/model".into()), ..Default::default() }).unwrap();
+    let fake = Fake::new();
+    let sink = Arc::new(Sink::default());
+    let battery_low = Arc::new(AtomicBool::new(false));
+    let low = battery_low.clone();
+    let auto = AutoAi::new(ai.clone(), fake.transport(), Arc::new(move || low.load(Ordering::SeqCst)), sink.clone());
+    let mail = Arc::new(Mail::default());
+    // Newest first: t1 long (5 messages), t2 short, t3 long by text, t4 long (4 messages, older).
+    mail.add(thread("t1", "a1", 5, "Can we move the review to Friday?"));
+    mail.add(thread("t2", "a1", 1, "Thanks!"));
+    mail.add(thread("t3", "a2", 2, &"A very long report paragraph. ".repeat(250)));
+    mail.add(thread("t4", "a1", 4, "Budget numbers attached."));
+    Env { ai, auto, fake, sink, mail, battery_low, _dir: dir }
+}
+
+fn cats() -> Value {
+    json!([
+        {"id": "receipts", "name": "Receipts", "description": "Invoices, receipts and order confirmations"},
+        {"id": "recruiting", "name": "Recruiting", "description": "Candidates, interviews, job offers"}
+    ])
+}
+
+// ------------------------------------------------------------------ tests
+
+#[tokio::test]
+async fn off_by_default_and_ai5_gating() {
+    let e = env();
+    assert_eq!(AutoConfig::load(&e.ai.appdb().unwrap()).summaries, false);
+    assert_eq!(e.run(NOW).await, Outcome::Off);
+    assert_eq!(e.fake.count(), 0, "nothing is sent while both features are off");
+    let st = e.auto.status(NOW);
+    assert_eq!((st.summaries, st.categorize, st.state.as_str()), (false, false, "off"));
+
+    // Categorize on but no categories defined: still nothing to do.
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    assert_eq!(e.run(NOW).await, Outcome::Off);
+
+    // Summaries on, every account switched off (AI-5): nothing leaves.
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.ai.settings_set(AiSettingsInput { account_enabled: Some([("a1".into(), false), ("a2".into(), false)].into()), ..Default::default() }).unwrap();
+    assert_eq!(e.run(NOW).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 0);
+
+    // Only a2 on: only its thread goes out.
+    e.ai.settings_set(AiSettingsInput { account_enabled: Some([("a2".into(), true)].into()), ..Default::default() }).unwrap();
+    assert_eq!(e.run(NOW).await, Outcome::Worked(1));
+    assert_eq!(subject_of(&e.fake.sent.lock()[0]), "t3");
+
+    // No key for the active provider: nothing is sent.
+    e.ai.set_key(Provider::Openrouter, None).unwrap();
+    e.ai.settings_set(AiSettingsInput { account_enabled: Some([("a1".into(), true)].into()), ..Default::default() }).unwrap();
+    assert_eq!(e.run(NOW).await, Outcome::NoKey);
+    assert_eq!(e.fake.count(), 1);
+    assert_eq!(e.auto.status(NOW).state, "no-key");
+}
+
+#[tokio::test]
+async fn summaries_long_threads_newest_first_cached_and_regenerated() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    let first: Vec<String> = e.fake.sent.lock().iter().map(subject_of).collect();
+    assert_eq!(first, ["t1", "t3"], "newest first; the short t2 is skipped");
+    assert!(e.fake.max_in_flight.load(Ordering::SeqCst) <= CONCURRENCY);
+    assert_eq!(e.fake.max_in_flight.load(Ordering::SeqCst), 2, "two requests ran together");
+    // Low effort, short reply, the thread text in the prompt.
+    let body = e.fake.sent.lock()[0].body.clone();
+    assert_eq!(body["max_tokens"], 120);
+    assert!(user_text(&e.fake.sent.lock()[0]).contains("move the review to Friday"));
+    assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
+    assert_eq!(subject_of(&e.fake.sent.lock()[2]), "t4");
+    assert_eq!(e.run(NOW + 2).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 3);
+
+    // Cached: one clean line each, shown for the row's message count.
+    let got = e.auto.summaries_for(&["t1".into(), "t2".into(), "t3".into(), "t4".into()]);
+    assert_eq!(got.len(), 3);
+    assert_eq!(got["t1"].text, "Ana asks about t1.");
+    assert_eq!(got["t1"].message_count, 5);
+    assert!(!got.contains_key("t2"));
+    assert_eq!(e.sink.summaries.lock().clone(), ["t1", "t3", "t4"]);
+
+    // A restart (fresh queue) hits the cache: nothing is sent again.
+    let auto2 = e.restart();
+    assert_eq!(auto2.run_once(e.mail.as_ref(), NOW + 3).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 3);
+
+    // New mail in t4 → only t4 is summarised again.
+    e.mail.push_message("t4", "Revised numbers.");
+    assert_eq!(e.run(NOW + 4).await, Outcome::Worked(1));
+    assert_eq!(subject_of(&e.fake.sent.lock()[3]), "t4");
+    assert_eq!(e.auto.summaries_for(&["t4".into()])["t4"].message_count, 5);
+    assert_eq!(e.run(NOW + 5).await, Outcome::Idle);
+
+    // Turning the feature off hides the summaries (and stops the queue).
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(false));
+    assert!(e.auto.summaries_for(&["t1".into()]).is_empty());
+    assert_eq!(e.run(NOW + 6).await, Outcome::Off);
+}
+
+#[tokio::test]
+async fn daily_request_and_token_caps() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.set(reg::AUTO_MAX_REQUESTS_KEY, json!(1));
+    assert_eq!(e.run(NOW).await, Outcome::Worked(1), "a cap of 1 sends one request, not two");
+    assert_eq!(e.run(NOW + 1).await, Outcome::CapReached);
+    assert_eq!(e.fake.count(), 1);
+    let st = e.auto.status(NOW + 1);
+    assert_eq!((st.state.as_str(), st.usage.requests, st.usage.tokens, st.max_requests), ("cap-reached", 1, 500, 1));
+    // The next local day starts from zero.
+    assert_eq!(e.run(NOW + 86_400).await, Outcome::Worked(1));
+    assert_eq!(e.auto.status(NOW + 86_400).usage.requests, 1);
+
+}
+
+#[tokio::test]
+async fn token_cap_never_starts_a_request_that_would_cross_it() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.set(reg::AUTO_MAX_TOKENS_KEY, json!(1000));
+    // t3 alone is estimated near 2 000 tokens: it never goes out today.
+    let mut last = e.run(NOW).await;
+    assert_eq!(last, Outcome::Worked(1), "t1 fits, t3 does not");
+    for i in 1..5 {
+        if !matches!(last, Outcome::Worked(_)) {
+            break;
+        }
+        last = e.run(NOW + i).await;
+    }
+    assert_eq!(last, Outcome::CapReached);
+    let sent: Vec<String> = e.fake.sent.lock().iter().map(subject_of).collect();
+    assert!(!sent.contains(&"t3".to_string()), "{sent:?}");
+    assert_eq!(e.auto.status(NOW + 5).state, "cap-reached");
+}
+
+#[tokio::test]
+async fn backs_off_on_429_and_5xx_and_pauses_on_key_errors() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.fake.set(|_| Err(StreamError { code: "rate-limited".into(), message: "slow down".into(), retry_after: Some(7) }));
+    assert_eq!(e.run(NOW).await, Outcome::Backoff(NOW + 7));
+    assert_eq!(e.fake.count(), 2);
+    assert_eq!(e.run(NOW + 3).await, Outcome::Backoff(NOW + 7));
+    assert_eq!(e.fake.count(), 2, "nothing is sent while backing off");
+    let st = e.auto.status(NOW + 3);
+    assert_eq!((st.state.as_str(), st.resume_at, st.detail.as_deref()), ("backoff", Some(NOW + 7), Some("slow down")));
+
+    // 5xx without retry-after: exponential (30 s, then 60 s).
+    e.fake.set(|_| Err(StreamError::new("provider-error", "boom")));
+    assert_eq!(e.run(NOW + 8).await, Outcome::Backoff(NOW + 8 + 60), "second failure in a row");
+    e.fake.set(default_reply);
+    assert_eq!(e.run(NOW + 8 + 60).await, Outcome::Worked(2), "the same threads are retried");
+    assert_eq!(e.auto.state.lock().failures, 0);
+
+    // A rejected key pauses for hours; a settings change (nudge) clears it.
+    e.mail.push_message("t1", "One more.");
+    e.fake.set(|_| Err(StreamError::new("invalid-key", "bad key")));
+    let t = NOW + 200;
+    assert_eq!(e.run(t).await, Outcome::Backoff(t + BLOCKED_SECS));
+    e.auto.nudge(true);
+    e.fake.set(default_reply);
+    assert!(matches!(e.run(t + 1).await, Outcome::Worked(_)));
+
+    // A refused thread is not retried until it changes.
+    e.mail.push_message("t4", "Again.");
+    e.fake.set(|_| Err(StreamError::new("refusal", "declined")));
+    let before = e.fake.count();
+    assert!(matches!(e.run(t + 2).await, Outcome::Worked(_)));
+    assert_eq!(e.run(t + 3).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), before + 1);
+}
+
+#[tokio::test]
+async fn pauses_on_low_battery() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.battery_low.store(true, Ordering::SeqCst);
+    assert_eq!(e.run(NOW).await, Outcome::PausedBattery);
+    assert_eq!(e.fake.count(), 0);
+    e.set(reg::AUTO_PAUSE_BATTERY_KEY, json!(false));
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+}
+
+#[tokio::test]
+async fn classification_structured_validated_cached_and_invalidated() {
+    let e = env();
+    e.set(reg::AI_CATEGORIES_KEY, cats());
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    // t1 → receipts, t2 → an unknown id, t3 → not JSON, t4 → recruiting.
+    e.fake.set(|req| {
+        let text = match subject_of(req).as_str() {
+            "t1" => r#"{"category": "receipts"}"#,
+            "t2" => r#"{"category": "lunch"}"#,
+            "t3" => "receipts, I think",
+            _ => "```json\n{\"category\":\"recruiting\"}\n```",
+        };
+        Ok((text.into(), usage(200)))
+    });
+    for i in 0..2 {
+        assert_eq!(e.run(NOW + i).await, Outcome::Worked(2));
+    }
+    assert_eq!(e.run(NOW + 5).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 4, "no summaries: that feature is off");
+    let want: HashMap<String, String> =
+        [("t1", "receipts"), ("t2", "none"), ("t3", "none"), ("t4", "recruiting")].into_iter().map(|(a, b)| (a.into(), b.into())).collect();
+    assert_eq!(e.auto.labels(), want);
+    assert_eq!(e.sink.labels.lock().last().unwrap(), &want, "the split engine gets every classification");
+
+    // Structured output with the known ids as an enum.
+    let req = e.fake.sent.lock()[0].clone();
+    let rf = &req.body["response_format"];
+    assert_eq!(rf["type"], "json_schema");
+    assert_eq!(rf["json_schema"]["schema"]["properties"]["category"]["enum"], json!(["receipts", "recruiting", "none"]));
+    assert!(req.body["messages"][0]["content"].as_str().unwrap().contains("receipts: Receipts — Invoices"));
+
+    // Restart: labels come from the cache, nothing is sent.
+    let auto2 = e.restart();
+    e.sink.labels.lock().clear();
+    auto2.prime();
+    assert_eq!(e.sink.labels.lock().clone(), vec![want.clone()], "launch: cached labels reach the splits at once");
+    assert_eq!(auto2.run_once(e.mail.as_ref(), NOW + 6).await, Outcome::Idle);
+    assert_eq!(auto2.labels(), want);
+    assert_eq!(e.fake.count(), 4);
+
+    // Recruiting's description changes: its thread and the "none" answers are asked again;
+    // the receipts answer stands.
+    e.set(
+        reg::AI_CATEGORIES_KEY,
+        json!([
+            {"id": "receipts", "name": "Receipts", "description": "Invoices, receipts and order confirmations"},
+            {"id": "recruiting", "name": "Recruiting", "description": "Hiring: candidates and offers"}
+        ]),
+    );
+    e.fake.set(|_| Ok((r#"{"category":"recruiting"}"#.into(), usage(200))));
+    // The editor saves field by field: nothing is re-classified until the edits settle, and
+    // the stale answers have already left the splits.
+    assert_eq!(e.run(NOW + 7).await, Outcome::Idle);
+    assert_eq!(e.run(NOW + 7 + CATEGORY_SETTLE_SECS - 1).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 4, "nothing is sent while the category edits settle");
+    assert_eq!(e.auto.labels(), [("t1".to_string(), "receipts".to_string())].into_iter().collect());
+    let t = NOW + 7 + CATEGORY_SETTLE_SECS;
+    assert_eq!(e.run(t).await, Outcome::Worked(2));
+    assert_eq!(e.run(t + 1).await, Outcome::Worked(1));
+    assert_eq!(e.run(t + 2).await, Outcome::Idle);
+    let asked: Vec<String> = e.fake.sent.lock()[4..].iter().map(subject_of).collect();
+    assert_eq!(asked, ["t2", "t3", "t4"]);
+    assert_eq!(e.auto.labels()["t1"], "receipts");
+    assert_eq!(e.auto.labels()["t2"], "recruiting");
+
+    // Removing a category: its threads are classified again.
+    e.set(reg::AI_CATEGORIES_KEY, json!([{"id": "receipts", "name": "Receipts", "description": "Invoices, receipts and order confirmations"}]));
+    e.fake.set(|_| Ok((r#"{"category":"none"}"#.into(), usage(200))));
+    let before = e.fake.count();
+    let t = t + 3;
+    assert_eq!(e.run(t).await, Outcome::Idle, "settling again");
+    while matches!(e.run(t + CATEGORY_SETTLE_SECS).await, Outcome::Worked(_)) {}
+    assert_eq!(e.fake.count() - before, 3, "t2, t3, t4 (were recruiting)");
+    assert_eq!(e.auto.labels()["t1"], "receipts");
+    assert_eq!(e.auto.labels()["t4"], "none");
+
+    // Categorize off: the splits get no labels (AI rules match nothing, threads fall through).
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(false));
+    assert_eq!(e.run(t + CATEGORY_SETTLE_SECS + 1).await, Outcome::Off);
+    assert!(e.sink.labels.lock().last().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_draft_does_not_hide_or_redo_the_summary() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    while matches!(e.run(NOW).await, Outcome::Worked(_)) {}
+    let sent = e.fake.count();
+    assert_eq!(e.auto.summaries_for(&["t1".into()])["t1"].message_count, 5);
+    e.sink.summaries.lock().clear();
+
+    // The user starts a reply: the row now counts 6 messages, but the mail is the same.
+    {
+        let mut g = e.mail.threads.lock();
+        let t1 = g.iter_mut().find(|t| t.id == "t1").unwrap();
+        let mut d = msg("t1-draft", "a1", "Sure, Friday", 1_700_009_000);
+        d.draft = true;
+        t1.messages.push(d);
+    }
+    assert_eq!(e.run(NOW + 1).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), sent, "a draft is not new mail: nothing is sent");
+    let s = e.auto.summaries_for(&["t1".into()]);
+    assert_eq!((s["t1"].message_count, s["t1"].text.as_str()), (6, "Ana asks about t1."), "the line follows the row's count");
+    assert_eq!(e.sink.summaries.lock().clone(), ["t1"], "the UI is told to re-read it");
+
+    // The draft is discarded: back to 5, still no request.
+    e.mail.threads.lock().iter_mut().find(|t| t.id == "t1").unwrap().messages.pop();
+    assert_eq!(e.run(NOW + 2).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), sent);
+    assert_eq!(e.auto.summaries_for(&["t1".into()])["t1"].message_count, 5);
+}
+
+#[tokio::test]
+async fn repeated_rejections_pause_the_queue() {
+    let e = env();
+    for i in 0..6 {
+        e.mail.add(thread(&format!("x{i}"), "a1", 4, "More mail."));
+    }
+    e.set(reg::AI_CATEGORIES_KEY, cats());
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    // A model that turns down every structured-output request.
+    e.fake.set(|_| Err(StreamError::new("bad-request", "response_format is not supported")));
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    let out = e.run(NOW + 1).await;
+    assert_eq!(out, Outcome::Backoff(NOW + 1 + BLOCKED_SECS), "4 rejections in a row: paused, not one request a thread");
+    assert_eq!(e.fake.count(), 4);
+    assert_eq!(e.run(NOW + 60).await, Outcome::Backoff(NOW + 1 + BLOCKED_SECS));
+    assert_eq!(e.fake.count(), 4);
+    let st = e.auto.status(NOW + 60);
+    assert_eq!((st.state.as_str(), st.detail.as_deref()), ("backoff", Some("response_format is not supported")));
+    // A success in between resets the count.
+    e.auto.nudge(true);
+    e.fake.set(default_reply);
+    assert_eq!(e.run(NOW + 61).await, Outcome::Worked(2));
+    assert_eq!(e.auto.state.lock().rejects, 0);
+}
+
+#[tokio::test]
+async fn offline_attempts_do_not_use_the_request_cap() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.fake.set(|_| Err(StreamError::new("network", "Could not reach OpenRouter")));
+    assert_eq!(e.run(NOW).await, Outcome::Backoff(NOW + 30));
+    assert_eq!(e.auto.status(NOW).usage.requests, 0, "the requests never left the Mac");
+    // A timeout may have been worked on: it counts, with its estimated tokens.
+    e.fake.set(|_| Err(StreamError::new("timeout", "too slow")));
+    assert!(matches!(e.run(NOW + 30).await, Outcome::Backoff(_)));
+    let u = e.auto.status(NOW + 30).usage;
+    assert_eq!(u.requests, 2);
+    assert!(u.tokens > 0);
+}
+
+#[test]
+fn claude_api_request_carries_effort_and_json_schema() {
+    let dir = tempfile::tempdir().unwrap();
+    let ai = Arc::new(AiService::new("http://127.0.0.1:9", dir.path().join("p.db"), Box::new(MemKeys::default())));
+    ai.set_key(Provider::Anthropic, Some("sk-ant-test-0123456789".into())).unwrap();
+    ai.settings_set(AiSettingsInput { provider: Some(Provider::Anthropic), ..Default::default() }).unwrap();
+    let fake = Fake::new();
+    let auto = AutoAi::new(ai.clone(), fake.transport(), Arc::new(|| false), Arc::new(Sink::default()));
+    let cs: Vec<AiCategory> = serde_json::from_value(cats()).unwrap();
+    let t = thread("t1", "a1", 2, "Your order #123 has shipped");
+    let p = auto.prepare_category(Provider::Anthropic, "claude-opus-5-5", &t, &cs);
+    let req = ai.build(&p, &ai.key(Provider::Anthropic).unwrap().unwrap());
+    assert_eq!(req.body["output_config"]["effort"], "low");
+    assert_eq!(req.body["output_config"]["format"]["type"], "json_schema");
+    assert_eq!(req.body["output_config"]["format"]["schema"]["required"], json!(["category"]));
+    assert!(req.body.get("temperature").is_none());
+    // The one-line summary: low effort, no schema.
+    let p = auto.prepare_line(Provider::Anthropic, "claude-opus-5-5", &t);
+    let req = ai.build(&p, &ai.key(Provider::Anthropic).unwrap().unwrap());
+    assert_eq!(req.body["output_config"], json!({"effort": "low"}));
+}
+
+#[test]
+fn helpers() {
+    let cs: Vec<AiCategory> = serde_json::from_value(cats()).unwrap();
+    assert_eq!(parse_category(r#"{"category":"Receipts"}"#, &cs), "receipts");
+    assert_eq!(parse_category(r#"{"category":"other"}"#, &cs), "none");
+    assert_eq!(parse_category("not json", &cs), "none");
+    assert_eq!(parse_category(r#"{"cat":"receipts"}"#, &cs), "none");
+    assert_eq!(clean_line("  \n- Summary: \"Ana   wants Friday.\"\nmore").as_deref(), Some("Ana wants Friday."));
+    assert_eq!(clean_line("   "), None);
+    assert!(clean_line(&"word ".repeat(100)).unwrap().chars().count() <= LINE_MAX_CHARS);
+    assert!(parse_pmset("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t18%; discharging; 0:40 remaining"));
+    assert!(!parse_pmset("Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t64%; discharging"));
+    assert!(!parse_pmset("Now drawing from 'AC Power'\n -InternalBattery-0 (id=1)\t5%; charging"));
+    assert!(!parse_pmset(""));
+    assert!(is_long(&thread("x", "a1", 4, "hi")));
+    assert!(!is_long(&thread("x", "a1", 3, "hi")));
+    assert!(is_long(&thread("x", "a1", 1, &"y".repeat(LONG_MIN_CHARS))));
+    // Keys: a description edit moves only that category's key; any edit moves "none".
+    let mut cs2 = cs.clone();
+    cs2[1].description = "changed".into();
+    assert_eq!(category_key(&cs[0]), category_key(&cs2[0]));
+    assert_ne!(category_key(&cs[1]), category_key(&cs2[1]));
+    assert_ne!(none_key(&cs), none_key(&cs2));
+}

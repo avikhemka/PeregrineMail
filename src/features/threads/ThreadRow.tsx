@@ -6,6 +6,7 @@ import { IconCheck, IconClip, IconEnvelope, IconStar, IconTrash } from "../../ap
 import { snoozeStore } from "../snooze/store";
 import { muteStore } from "../thread/mute";
 import { IconMute } from "../thread/ReadingParts";
+import { autoSummaryStore } from "../ai/autoSummary";
 import "../snooze/snooze.css";
 
 export type RowAction = "archive" | "trash" | "star" | "unread";
@@ -47,6 +48,8 @@ export const ThreadRowView = memo(function ThreadRowView({
   const style = { transform: `translateY(${top}px)` };
   // ACT-6 marker (the store changes without the row changing).
   const muted = useSyncExternalStore(muteStore.subscribe, () => (row ? muteStore.isMuted(row.accountId, row.id) : false));
+  // AI-8: the automatic one-line summary replaces the snippet (same line, same height).
+  const aiLine = useSyncExternalStore(autoSummaryStore.subscribe, () => (row ? autoSummaryStore.get(row.id, row.messageCount) : null));
   if (!row) {
     return (
       <div className="row row--skeleton" style={style} aria-hidden="true">
@@ -142,7 +145,14 @@ export const ThreadRowView = memo(function ThreadRowView({
         </div>
         <div className="row-line2">
           <span className="row-subject">{row.subject || "(no subject)"}</span>
-          {row.snippet && <span className="row-snippet">{row.snippet}</span>}
+          {aiLine ? (
+            <span className="row-snippet row-snippet--ai" title={`AI summary (written automatically): ${aiLine}`}>
+              <span className="row-ai-mark" aria-label="AI summary">✦</span>
+              {aiLine}
+            </span>
+          ) : (
+            row.snippet && <span className="row-snippet">{row.snippet}</span>
+          )}
         </div>
       </div>
     </div>

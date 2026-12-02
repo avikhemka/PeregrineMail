@@ -75,6 +75,8 @@ permissions = [
   "allow-ai-edit",
   "allow-ai-summarize",
   "allow-ai-cached-summary",
+  "allow-ai-auto-status",
+  "allow-ai-auto-summaries",
   "allow-ai-ask",
   "allow-ai-cancel",
   "allow-image-allow-sender",
