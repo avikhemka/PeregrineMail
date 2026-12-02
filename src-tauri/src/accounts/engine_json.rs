@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use super::AccountRecord;
-use crate::types::Provider;
+use crate::types::{Provider, ServerConfig};
 
 /// `settings.container_folder` (docs/engine-protocol.md §6).
 pub const CONTAINER_FOLDER: &str = "Peregrine";
@@ -69,6 +69,7 @@ pub fn engine_provider(p: Provider) -> &'static str {
     match p {
         Provider::Google => "gmail",
         Provider::Microsoft => "office365",
+        Provider::Imap => "imap",
     }
 }
 
@@ -113,9 +114,24 @@ pub fn id_for_account(email: &str, fields: &[(&str, &str)]) -> String {
     digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
-/// Account id for a mailbox of this provider (settings as `build_settings` makes them).
+/// ACC-9: account id of a password account, from the servers and user names as entered
+/// (Mailspring derives it the same way for its IMAP onboarding).
+pub fn id_for_server(email: &str, s: &ServerConfig) -> String {
+    id_for_account(
+        email,
+        &[
+            ("imap_username", s.imap_username.as_str()),
+            ("imap_host", s.imap_host.as_str()),
+            ("smtp_username", s.smtp_username.as_str()),
+            ("smtp_host", s.smtp_host.as_str()),
+        ],
+    )
+}
+
+/// Account id for a mailbox of an OAuth provider (settings as `build_settings` makes them).
+/// Password accounts use `id_for_server`.
 pub fn id_for_provider(p: Provider, email: &str) -> String {
-    let s = server_settings(engine_provider(p)).expect("known provider");
+    let s = server_settings(engine_provider(p)).expect("OAuth provider");
     id_for_account(
         email,
         &[
@@ -135,16 +151,69 @@ pub fn client_id_for(rec: &AccountRecord, clients: &OAuthClients) -> Option<Stri
         .or_else(|| match rec.provider {
             Provider::Google => clients.google_client_id.clone(),
             Provider::Microsoft => clients.microsoft_client_id.clone(),
+            Provider::Imap => None,
         })
         .filter(|s| !s.is_empty())
 }
 
-/// The engine account JSON (contains the refresh token: never log it; stdin only).
+/// ACC-9: the engine account JSON of a password account (contains the password: never log
+/// it; stdin only). Provider `imap`, no `refresh_token`; `imap_password` and `smtp_password`
+/// are both the one password. `smtp_verification: "login"` makes `--mode test` log in to
+/// SMTP without sending a test message (engine-protocol §2.1).
+pub fn build_password_account_json(rec: &AccountRecord, password: &str) -> Result<Value> {
+    if password.is_empty() {
+        anyhow::bail!("password is empty");
+    }
+    if rec.provider != Provider::Imap {
+        anyhow::bail!("not a password account");
+    }
+    let s = rec.server.as_ref().context("password account has no server settings")?;
+    let email = rec.email.as_str();
+    let mut settings = Map::new();
+    for (k, v) in [
+        ("imap_host", json!(s.imap_host)),
+        ("imap_port", json!(s.imap_port)),
+        ("imap_username", json!(s.imap_username)),
+        ("imap_password", json!(password)),
+        ("imap_security", json!(s.imap_security.engine_value())),
+        ("imap_allow_insecure_ssl", json!(false)),
+        ("smtp_host", json!(s.smtp_host)),
+        ("smtp_port", json!(s.smtp_port)),
+        ("smtp_username", json!(s.smtp_username)),
+        ("smtp_password", json!(password)),
+        ("smtp_security", json!(s.smtp_security.engine_value())),
+        ("smtp_allow_insecure_ssl", json!(false)),
+        ("smtp_verification", json!("login")),
+        ("container_folder", json!(CONTAINER_FOLDER)),
+    ] {
+        settings.insert(k.into(), v);
+    }
+    Ok(json!({
+        "id": rec.id,
+        "__cls": "Account",
+        "name": rec.display_name,
+        "provider": engine_provider(Provider::Imap),
+        "emailAddress": email,
+        "settings": Value::Object(settings),
+        "label": email,
+        "autoaddress": {"type": "bcc", "value": ""},
+        "aliases": [],
+        "syncState": "ok",
+        "authedAt": rec.authed_at,
+        "color": "",
+    }))
+}
+
+/// The engine account JSON of an OAuth account (contains the refresh token: never log it;
+/// stdin only). Password accounts use `build_password_account_json`.
 pub fn build_account_json(
     rec: &AccountRecord,
     refresh_token: &str,
     clients: &OAuthClients,
 ) -> Result<Value> {
+    if rec.provider == Provider::Imap {
+        anyhow::bail!("password account: use build_password_account_json");
+    }
     if refresh_token.is_empty() {
         anyhow::bail!("refresh token is empty");
     }
@@ -220,12 +289,13 @@ pub fn provider_env(
                 .unwrap_or_else(|| clients.tenant());
             env.push(("MS_OAUTH_TOKEN_URL".into(), microsoft_token_url(tenant)));
         }
+        Provider::Imap => {}
     }
     env
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::process::Command;
 
@@ -262,6 +332,102 @@ mod tests {
             client_id: Some(client.into()),
             tenant: Some("tenant-x".into()),
             authed_at: 1_767_225_600,
+            server: None,
+        }
+    }
+
+    pub(crate) fn imap_server() -> ServerConfig {
+        use crate::types::ServerSecurity;
+        ServerConfig {
+            imap_host: "mail.example.org".into(),
+            imap_port: 993,
+            imap_security: ServerSecurity::Ssl,
+            imap_username: "owner".into(),
+            smtp_host: "smtp.example.org".into(),
+            smtp_port: 587,
+            smtp_security: ServerSecurity::Starttls,
+            smtp_username: "owner".into(),
+        }
+    }
+
+    fn imap_rec() -> AccountRecord {
+        let server = imap_server();
+        AccountRecord {
+            id: id_for_server("owner@example.org", &server),
+            provider: Provider::Imap,
+            email: "owner@example.org".into(),
+            display_name: "Owner".into(),
+            color: "account-3".into(),
+            graph_send: false,
+            client_id: None,
+            tenant: None,
+            authed_at: 1_767_225_600,
+            server: Some(server),
+        }
+    }
+
+    /// ACC-9: the password account JSON has the engine's password-account shape.
+    #[test]
+    fn password_account_json_shape() {
+        let r = imap_rec();
+        let j = build_password_account_json(&r, "pw-SECRET").unwrap();
+        assert_eq!(j["provider"], "imap");
+        assert_eq!(j["id"], r.id);
+        assert_eq!(j["emailAddress"], "owner@example.org");
+        let s = &j["settings"];
+        assert_eq!(s["imap_host"], "mail.example.org");
+        assert_eq!(s["imap_port"], 993);
+        assert_eq!(s["imap_security"], "SSL / TLS");
+        assert_eq!(s["imap_username"], "owner");
+        assert_eq!(s["imap_password"], "pw-SECRET");
+        assert_eq!(s["smtp_host"], "smtp.example.org");
+        assert_eq!(s["smtp_port"], 587);
+        assert_eq!(s["smtp_security"], "STARTTLS");
+        assert_eq!(s["smtp_username"], "owner");
+        assert_eq!(s["smtp_password"], "pw-SECRET");
+        assert_eq!(s["imap_allow_insecure_ssl"], false);
+        assert_eq!(s["smtp_allow_insecure_ssl"], false);
+        assert_eq!(s["smtp_verification"], "login");
+        assert_eq!(s["container_folder"], "Peregrine");
+        for k in ["refresh_token", "refresh_client_id", "graph_send"] {
+            assert!(s.get(k).is_none(), "{k} must not be set");
+        }
+        // Cleartext is any other string to the engine.
+        let mut r2 = imap_rec();
+        r2.server.as_mut().unwrap().smtp_security = crate::types::ServerSecurity::None;
+        let j2 = build_password_account_json(&r2, "pw").unwrap();
+        assert_eq!(j2["settings"]["smtp_security"], "none");
+        // Refuses an empty password, a missing server and an OAuth record.
+        assert!(build_password_account_json(&r, "").is_err());
+        let mut no_server = imap_rec();
+        no_server.server = None;
+        assert!(build_password_account_json(&no_server, "pw").is_err());
+        let g = rec(Provider::Google, "a@b.com", "", "gid", false);
+        assert!(build_password_account_json(&g, "pw").is_err());
+        assert!(build_account_json(&r, "rt", &OAuthClients::default()).is_err());
+        assert!(provider_env(&r, &OAuthClients::default(), Some("sec")).is_empty());
+        assert_eq!(client_id_for(&r, &OAuthClients { google_client_id: Some("x".into()), ..Default::default() }), None);
+    }
+
+    /// ACC-9: the id comes from the user-entered user names and hosts (Mailspring's
+    /// `idForAccount`), checked against tools/m0's Python port.
+    #[test]
+    fn password_account_id_matches_reference() {
+        let s = imap_server();
+        let id = id_for_server("owner@example.org", &s);
+        assert_eq!(id.len(), 8);
+        // Another user name or host is another account.
+        let mut other = s.clone();
+        other.imap_username = "owner@example.org".into();
+        assert_ne!(id_for_server("owner@example.org", &other), id);
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let script = "import sys; sys.path.insert(0,'tools/m0'); import m0common as c\n\
+            print(c.id_for_account('owner@example.org', {'imap_username':'owner','imap_host':'mail.example.org','smtp_username':'owner','smtp_host':'smtp.example.org'}))";
+        if let Some(out) =
+            python().and_then(|mut p| p.arg("-c").arg(script).current_dir(&repo).output().ok())
+            && out.status.success()
+        {
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), id);
         }
     }
 

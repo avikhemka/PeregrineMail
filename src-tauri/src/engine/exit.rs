@@ -35,6 +35,19 @@ pub enum ExitClass {
 }
 
 impl ExitClass {
+    /// The same class with its text scrubbed. `classify_exit` reads raw engine output (a
+    /// literal secret must not break the exception JSON it looks for), so the detail it
+    /// quotes is scrubbed here before anyone sees it.
+    pub fn scrubbed(self, scrub: &super::scrub::Scrubber) -> Self {
+        match self {
+            ExitClass::Config(s) => ExitClass::Config(scrub.scrub(&s)),
+            ExitClass::NeedsAuth(s) => ExitClass::NeedsAuth(scrub.scrub(&s)),
+            ExitClass::Network(s) => ExitClass::Network(scrub.scrub(&s)),
+            ExitClass::Fatal(s) => ExitClass::Fatal(scrub.scrub(&s)),
+            other => other,
+        }
+    }
+
     pub fn restart(&self) -> bool {
         !matches!(
             self,
@@ -142,7 +155,8 @@ fn short(body: &str) -> String {
     body.chars().take(200).collect()
 }
 
-/// `code`/`signal` from the child's ExitStatus. Texts must already be scrubbed.
+/// `code`/`signal` from the child's ExitStatus. The texts are raw engine output; pass the
+/// result through `ExitClass::scrubbed` before showing or logging it.
 pub fn classify_exit(
     code: Option<i32>,
     signal: Option<i32>,
@@ -268,6 +282,34 @@ mod tests {
             "*** Mailspring Sync\n*** {}\n*** MailSync/main.cpp:200 foo\n",
             serde_json::json!({"what": "x", "key": key, "debuginfo": debug, "retryable": false, "offline": false})
         )
+    }
+
+    /// ACC-9: exits are classified on raw output and scrubbed afterwards, so a password that
+    /// is a word of the exception JSON cannot hide a refused sign-in, and no secret reaches
+    /// the detail text.
+    #[test]
+    fn classified_raw_then_scrubbed() {
+        use crate::engine::scrub::Scrubber;
+        for pw in ["key", "Error", "a"] {
+            let scrub = Scrubber::for_account(
+                &serde_json::json!({"settings": {"imap_username": "o", "imap_password": pw}}),
+                Vec::<String>::new(),
+            );
+            let raw = exc("ErrorAuthentication", "");
+            // What the old order (scrub, then parse) saw: no ErrorAuthentication.
+            assert!(
+                last_exception(&scrub.scrub(&raw)).is_none_or(|e| e["key"] != "ErrorAuthentication"),
+                "{pw}"
+            );
+            let c = abrt(&raw).scrubbed(&scrub);
+            assert_eq!(c.state(), SyncState::NeedsAuth, "{pw}");
+        }
+        let scrub = Scrubber::new(["literal-secret-value"]);
+        let body = r#"{"error":"invalid_grant","error_description":"literal-secret-value"}"#;
+        let raw = exc("Invalid Response Code: 400", &format!("https://oauth2.googleapis.com/token RETURNED {body}"));
+        let c = abrt(&raw).scrubbed(&scrub);
+        assert!(matches!(c, ExitClass::NeedsAuth(_)), "{c:?}");
+        assert!(!c.detail().unwrap().contains("literal-secret-value"), "{c:?}");
     }
 
     fn abrt(stderr: &str) -> ExitClass {

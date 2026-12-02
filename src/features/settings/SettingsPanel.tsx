@@ -3,7 +3,7 @@
 // "Saved" confirms, and a backend refusal rolls the control back with the reason.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { api, type AccountSummary } from "../../lib/api";
+import { api, providerLabel, type AccountSummary } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import { keymap } from "../../lib/keys";
 import { useAppData, type AccountLive } from "../../app/data";
@@ -288,7 +288,7 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                       {a.email}
                     </span>
                     <span className="set-account-meta">
-                      {a.displayName} · {a.provider === "google" ? "Google" : "Microsoft 365"}
+                      {a.displayName} · {providerLabel(a.provider)}
                     </span>
                   </span>
                   <span className={`set-state set-state--${a.state}`} title={a.detail ?? state}>
@@ -308,9 +308,13 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                         className={a.state === "needs-auth" ? "set-btn set-btn--go set-btn--tiny" : "set-hover-act"}
                         disabled={busy === a.id}
                         onClick={() => reauth(a)}
-                        title={`Opens the provider’s sign-in for ${a.email} in your browser and replaces the stored token`}
+                        title={
+                          a.provider === "imap"
+                            ? `Asks for the password of ${a.email}, checks it with the server and replaces the one in the Keychain`
+                            : `Opens the provider’s sign-in for ${a.email} in your browser and replaces the stored token`
+                        }
                       >
-                        Sign in again
+                        {a.provider === "imap" ? "Update password" : "Sign in again"}
                       </button>
                     )}
                     <button className="set-hover-act set-hover-act--danger" onClick={() => setConfirm(a.id)} title="Remove this account from Peregrine">
@@ -318,7 +322,11 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                     </button>
                   </span>
                 </div>
-                {a.state === "needs-auth" && <p className="set-help set-account-note">Sync is paused until you sign in again.</p>}
+                {a.state === "needs-auth" && (
+                  <p className="set-help set-account-note">
+                    {a.provider === "imap" ? "Sync is paused: the server refused the password." : "Sync is paused until you sign in again."}
+                  </p>
+                )}
                 {(err?.id === a.id || (reauthing?.accountId === a.id && reauthing.phase === "error")) && (
                   <p className="set-help is-bad" role="alert">
                     {err?.id === a.id ? err.text : reauthing?.phase === "error" ? reauthing.message : ""}

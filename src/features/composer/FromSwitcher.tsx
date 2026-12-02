@@ -1,7 +1,7 @@
 // CMP-2: From switcher (⌘⇧F). Every identity across all accounts, default first.
 
 import { useEffect, useRef, useState } from "react";
-import type { AccountSummary } from "../../lib/api";
+import { providerLabel, type AccountSummary } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import { IconCheck } from "../../app/icons";
 import { composeApi, identityKey, type Identity } from "./api-compose";
@@ -102,7 +102,7 @@ export function FromSwitcher({
               e.preventDefault();
               onPick(i);
             }}
-            title={`${i.name} <${i.email}>${acc ? ` · ${acc.provider === "google" ? "Google" : "Microsoft 365"} account ${acc.email}` : ""}`}
+            title={`${i.name} <${i.email}>${acc ? ` · ${providerLabel(acc.provider)} account ${acc.email}` : ""}`}
           >
             <span className="acc-dot" style={{ ["--acc" as string]: accountColor(acc?.color) }} />
             <span className="from-opt-name">{i.name}</span>

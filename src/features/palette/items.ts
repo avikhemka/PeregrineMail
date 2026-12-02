@@ -77,8 +77,8 @@ export function reauthItems(accounts: readonly AccountSummary[], color: (a: Acco
     .map((a) => ({
       key: `reauth:${a.id}`,
       kind: "command",
-      title: `Sign in again: ${a.email}`,
-      keywords: "account reauthenticate re-auth login log in needs sign-in sync paused token",
+      title: a.provider === "imap" ? `Enter password again: ${a.email}` : `Sign in again: ${a.email}`,
+      keywords: "account reauthenticate re-auth login log in needs sign-in sync paused token password",
       tag: "Account",
       color: color(a),
       weight: 1.05,

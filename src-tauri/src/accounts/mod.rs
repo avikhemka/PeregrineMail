@@ -9,6 +9,9 @@
 
 pub mod commands;
 pub mod engine_json;
+pub mod imap;
+#[cfg(test)]
+mod imap_it;
 pub mod launch;
 pub mod purge;
 #[cfg(test)]
@@ -23,7 +26,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::keychain;
-use crate::types::{AccountSummary, Provider, SyncState};
+use crate::types::{AccountSummary, Provider, ServerConfig, SyncState};
 
 
 #[cfg(test)]
@@ -54,6 +57,29 @@ pub struct AccountRecord {
     /// Unix seconds of the sign-in (account JSON `authedAt`).
     #[serde(default)]
     pub authed_at: i64,
+    /// ACC-9: IMAP/SMTP servers of a password account (`Provider::Imap`); `None` for OAuth
+    /// accounts and in files written before ACC-9. The password is in the Keychain
+    /// (`keychain::password_key`), never here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<ServerConfig>,
+}
+
+/// ACC-9: what `imap_account_add` hands to the account store once `--mode test` passed.
+#[derive(Clone)]
+pub struct NewPasswordAccount {
+    pub email: String,
+    pub display_name: String,
+    pub server: ServerConfig,
+    pub password: String,
+}
+
+impl std::fmt::Debug for NewPasswordAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewPasswordAccount")
+            .field("email", &self.email)
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a successful OAuth sign-in hands to the account store (W2 → W1).
@@ -151,6 +177,9 @@ impl AccountStore {
     /// Builds the record for a new sign-in (no side effects besides reading current records).
     /// The client id and tenant come from the sign-in itself, never from oauth-clients.json.
     fn prepare_record(&self, acct: NewAccount) -> Result<AccountRecord> {
+        if acct.provider == Provider::Imap {
+            anyhow::bail!("IMAP/SMTP accounts are added with a password, not a sign-in");
+        }
         if acct.refresh_token.is_empty() {
             anyhow::bail!("sign-in returned no refresh token");
         }
@@ -164,7 +193,7 @@ impl AccountStore {
         }
         let client_id = Some(acct.client_id.trim().to_string());
         let tenant = match acct.provider {
-            Provider::Google => None,
+            Provider::Google | Provider::Imap => None,
             Provider::Microsoft => Some(
                 acct.tenant
                     .as_deref()
@@ -190,7 +219,94 @@ impl AccountStore {
             client_id,
             tenant,
             authed_at: now_secs(),
+            server: None,
         })
+    }
+
+    /// ACC-9: the record of a password account, before anything is saved (`--mode test`
+    /// runs on it first). The id comes from the servers and user names as entered, so
+    /// adding the same mailbox again updates it (and keeps its colour).
+    pub fn prepare_password_record(&self, acct: &NewPasswordAccount) -> Result<AccountRecord> {
+        let email = acct.email.trim().to_string();
+        if email.is_empty() {
+            anyhow::bail!("no email address");
+        }
+        let id = engine_json::id_for_server(&email, &acct.server);
+        let records = self.records.lock();
+        if let Some(r) = records.iter().find(|r| r.id == id)
+            && r.provider != Provider::Imap
+        {
+            anyhow::bail!("{} is already added with a sign-in", r.email);
+        }
+        // One account per mailbox: the same address under another id (an OAuth sign-in, or
+        // other servers / user names) would sync the mailbox twice and double every thread.
+        if let Some(r) = records.iter().find(|r| r.id != id && r.email.eq_ignore_ascii_case(&email)) {
+            if r.provider == Provider::Imap {
+                anyhow::bail!(
+                    "{} is already added with other servers or user names. Remove that account first to change them.",
+                    r.email
+                );
+            }
+            anyhow::bail!("{} is already added with a sign-in", r.email);
+        }
+        let color = records
+            .iter()
+            .find(|r| r.id == id)
+            .map(|r| r.color.clone())
+            .unwrap_or_else(|| next_color(&records));
+        Ok(AccountRecord {
+            id,
+            provider: Provider::Imap,
+            email,
+            display_name: acct.display_name.trim().to_string(),
+            color,
+            graph_send: false,
+            client_id: None,
+            tenant: None,
+            authed_at: now_secs(),
+            server: Some(acct.server.clone()),
+        })
+    }
+
+    /// ACC-9: persist a password account (password in the Keychain, record in
+    /// accounts.json). `rec` comes from `prepare_password_record`.
+    pub fn add_password_account(&self, rec: AccountRecord, password: &str) -> Result<AccountRecord> {
+        if rec.provider != Provider::Imap || rec.server.is_none() {
+            anyhow::bail!("not a password account");
+        }
+        if password.is_empty() {
+            anyhow::bail!("password is empty");
+        }
+        let key = keychain::password_key(&rec.id);
+        let known = self.get(&rec.id).is_some();
+        keychain::set_in(&self.service, &key, password)?;
+        if let Err(e) = self.upsert(rec.clone()) {
+            // A new account that could not be saved leaves no password behind. (An existing
+            // one keeps the password just checked with its server.)
+            if !known {
+                let _ = keychain::delete_in(&self.service, &key);
+            }
+            return Err(e);
+        }
+        Ok(rec)
+    }
+
+    /// ACC-9 re-auth: replace the stored password of an existing password account.
+    pub fn set_password(&self, id: &str, password: &str) -> Result<()> {
+        match self.get(id) {
+            Some(r) if r.provider == Provider::Imap => {}
+            Some(_) => anyhow::bail!("not a password account"),
+            None => anyhow::bail!("unknown account {id}"),
+        }
+        if password.is_empty() {
+            anyhow::bail!("password is empty");
+        }
+        keychain::set_in(&self.service, &keychain::password_key(id), password)
+    }
+
+    /// ACC-9: the stored password of a password account.
+    pub fn password(&self, id: &str) -> Result<Option<String>> {
+        keychain::get_in(&self.service, &keychain::password_key(id))
     }
 
     fn upsert(&self, rec: AccountRecord) -> Result<()> {
@@ -209,6 +325,7 @@ impl AccountStore {
     /// `--mode reset` is the caller's job (`commands::account_remove`).
     pub fn remove(&self, id: &str) -> Result<()> {
         keychain::delete_in(&self.service, &keychain::refresh_token_key(id))?;
+        keychain::delete_in(&self.service, &keychain::password_key(id))?;
         let mut records = self.records.lock();
         let next: Vec<_> = records.iter().filter(|r| r.id != id).cloned().collect();
         if next.len() != records.len() {
@@ -303,6 +420,7 @@ mod tests {
         let (client_id, tenant) = match provider {
             Provider::Google => ("gid.apps.googleusercontent.com", None),
             Provider::Microsoft => ("ms-client", Some("tenant-1".to_string())),
+            Provider::Imap => ("", None),
         };
         NewAccount {
             provider,
@@ -393,6 +511,122 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names.len(), 1, "{names:?}");
+    }
+
+    /// ACC-9: an accounts.json written before ACC-9 (no `server`) still loads, and a file
+    /// with a password account round-trips; OAuth records are written without `server`.
+    #[test]
+    fn accounts_file_before_and_after_acc9() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        fs::write(
+            &path,
+            r#"{"version":1,"accounts":[{"id":"3fa1c2d4","provider":"google","email":"a@example.com","displayName":"A","color":"account-1","graphSend":false,"clientId":"gid","authedAt":5}]}"#,
+        )
+        .unwrap();
+        let store = AccountStore::load_from(path.clone()).unwrap();
+        let old = store.get("3fa1c2d4").unwrap();
+        assert_eq!(old.server, None);
+        assert_eq!(old.provider, Provider::Google);
+        let rec = store.prepare_password_record(&imap_new("pw")).unwrap();
+        store.upsert(rec.clone()).unwrap();
+        store.upsert(old.clone()).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        assert!(raw.contains(r#""provider": "imap""#), "{raw}");
+        assert!(raw.contains(r#""imapSecurity": "ssl""#), "{raw}");
+        assert_eq!(raw.matches("\"server\"").count(), 1, "OAuth records carry no server: {raw}");
+        let again = AccountStore::load_from(path).unwrap();
+        assert_eq!(again.get(&rec.id).unwrap(), rec);
+        assert_eq!(again.get("3fa1c2d4").unwrap(), old);
+    }
+
+    fn imap_new(password: &str) -> NewPasswordAccount {
+        NewPasswordAccount {
+            email: " owner@example.org ".into(),
+            display_name: "Owner".into(),
+            server: engine_json::tests::imap_server(),
+            password: password.into(),
+        }
+    }
+
+    /// ACC-9: the password goes to the Keychain (`<id>:password`) and never to
+    /// accounts.json; re-auth replaces it; removal deletes it.
+    #[test]
+    fn password_account_keychain_lifecycle() {
+        let service = format!("com.peregrine.test.{}", uuid::Uuid::new_v4());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        let store = AccountStore::load_from(path.clone()).unwrap().with_keychain_service(&service);
+        let new = imap_new("first-PASSWORD-value");
+        let rec = store.prepare_password_record(&new).unwrap();
+        assert_eq!(rec.email, "owner@example.org");
+        assert_eq!(rec.provider, Provider::Imap);
+        assert_eq!(rec.id, engine_json::id_for_server("owner@example.org", &new.server));
+        assert_eq!(keychain::password_key(&rec.id), format!("{}:password", rec.id));
+        // Nothing is saved by prepare.
+        assert!(store.list().is_empty());
+        assert_eq!(store.password(&rec.id).unwrap(), None);
+        store.add_password_account(rec.clone(), &new.password).unwrap();
+        assert_eq!(store.password(&rec.id).unwrap().as_deref(), Some("first-PASSWORD-value"));
+        assert!(!fs::read_to_string(&path).unwrap().contains("PASSWORD"), "no password in accounts.json");
+        // Re-adding the same mailbox keeps the colour.
+        assert_eq!(store.prepare_password_record(&new).unwrap().color, rec.color);
+        // Re-auth.
+        store.set_password(&rec.id, "second-PASSWORD-value").unwrap();
+        assert_eq!(store.password(&rec.id).unwrap().as_deref(), Some("second-PASSWORD-value"));
+        assert!(store.set_password(&rec.id, "").is_err());
+        assert!(store.set_password("nope", "x").is_err());
+        assert!(store.add_password_account(rec.clone(), "").is_err());
+        // The same address with other servers is refused (one account per mailbox).
+        let mut other = new.clone();
+        other.email = "OWNER@example.org".into();
+        other.server.imap_host = "imap2.example.org".into();
+        let e = store.prepare_password_record(&other).unwrap_err().to_string();
+        assert!(e.contains("already added"), "{e}");
+        // Removal deletes the Keychain item.
+        store.remove(&rec.id).unwrap();
+        assert_eq!(store.password(&rec.id).unwrap(), None);
+        assert!(store.list().is_empty());
+    }
+
+    /// ACC-9: a new account whose record cannot be written leaves no Keychain item.
+    #[test]
+    fn password_is_not_left_behind_when_the_record_cannot_be_saved() {
+        let service = format!("com.peregrine.test.{}", uuid::Uuid::new_v4());
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("gone");
+        fs::create_dir(&sub).unwrap();
+        let store = AccountStore::load_from(sub.join("accounts.json")).unwrap().with_keychain_service(&service);
+        let new = imap_new("left-behind-PASSWORD");
+        let rec = store.prepare_password_record(&new).unwrap();
+        // accounts.json cannot be written: its directory is now a file.
+        fs::remove_dir_all(&sub).unwrap();
+        fs::write(&sub, b"x").unwrap();
+        assert!(store.add_password_account(rec.clone(), &new.password).is_err());
+        assert_eq!(store.password(&rec.id).unwrap(), None);
+        assert!(store.list().is_empty());
+    }
+
+    #[test]
+    fn oauth_path_refuses_imap_and_password_path_refuses_an_oauth_mailbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::load_from(dir.path().join("accounts.json")).unwrap();
+        let mut a = new_acct(Provider::Imap, "x@example.org");
+        a.client_id = "c".into();
+        assert!(store.prepare_record(a).is_err());
+        // An OAuth record whose id collides with the password one is not overwritten.
+        let mut rec = store.prepare_password_record(&imap_new("pw")).unwrap();
+        rec.provider = Provider::Google;
+        rec.server = None;
+        store.upsert(rec).unwrap();
+        assert!(store.prepare_password_record(&imap_new("pw")).is_err());
+        // Nor is a mailbox that is already signed in added a second time with a password.
+        let dir = tempfile::tempdir().unwrap();
+        let store = AccountStore::load_from(dir.path().join("accounts.json")).unwrap();
+        let g = store.prepare_record(new_acct(Provider::Google, "Owner@Example.org")).unwrap();
+        store.upsert(g).unwrap();
+        let e = store.prepare_password_record(&imap_new("pw")).unwrap_err().to_string();
+        assert!(e.contains("already added with a sign-in"), "{e}");
     }
 
     fn id_for_provider_str(p: &str, email: &str) -> String {

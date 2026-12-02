@@ -49,6 +49,7 @@ import { SettingsPanel, type SectionId } from "../features/settings/SettingsPane
 import { useSettings } from "../features/settings/store";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
+import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
 
 /** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here". */
 type ActOpts = { text?: string; quiet?: boolean };
@@ -1071,6 +1072,7 @@ export function Shell() {
           </div>
         </div>
       )}
+      <PasswordPrompt accounts={accountsArr} />
     </div>
   );
 }
@@ -1118,7 +1120,13 @@ function SyncSummary({
         onClick={() => (one ? (waiting ? onCancelReauth() : onReauth(one)) : onOpenAccounts())}
       >
         <span className="sync-summary-dot" />
-        {one && waiting ? "Waiting for browser… · Cancel" : one ? `${one.email} needs sign-in · Sign in again` : text}
+        {one && waiting
+          ? "Waiting for browser… · Cancel"
+          : one && one.provider === "imap"
+            ? `${one.email} needs its password · Enter password`
+            : one
+              ? `${one.email} needs sign-in · Sign in again`
+              : text}
       </button>
     );
   }

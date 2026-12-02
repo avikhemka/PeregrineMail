@@ -3,7 +3,35 @@
 
 import type { TaskPayload } from "./overlay/types";
 
-export type Provider = "google" | "microsoft";
+export type Provider = "google" | "microsoft" | "imap";
+
+/** ACC-9: transport security of one IMAP or SMTP connection. */
+export type ServerSecurity = "ssl" | "starttls" | "none";
+
+/** ACC-9: the servers of a password (IMAP/SMTP) account. Not secret. */
+export interface ServerConfig {
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: ServerSecurity;
+  imapUsername: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: ServerSecurity;
+  smtpUsername: string;
+}
+
+/** ACC-9 `imap_account_add` input. The password goes to the Keychain only. */
+export interface ImapAccountInput {
+  email: string;
+  displayName: string;
+  server: ServerConfig;
+  password: string;
+}
+
+/** Short provider name for account lists and tooltips. */
+export function providerLabel(p: Provider): string {
+  return p === "google" ? "Google" : p === "microsoft" ? "Microsoft 365" : "IMAP/SMTP";
+}
 export type SyncState =
   | "starting"
   | "syncing"
@@ -300,6 +328,8 @@ export interface ThreadDetail {
 export interface CmdError {
   code: string;
   message: string;
+  /** The form field the error is about (ACC-9 IMAP form), when there is one. */
+  field?: string;
 }
 
 // ---- AI (M5; src-tauri/src/ai). Two providers, one event stream: OpenRouter and the Claude
@@ -718,6 +748,13 @@ export const api = {
     call<AccountSummary>("oauth_sign_in", accountId ? { provider, accountId } : { provider }),
   // Cancels the sign-in in progress (its oauthSignIn rejects with code "oauth-cancelled").
   oauthCancel: () => call<void>("oauth_cancel"),
+  // ACC-9: add a generic IMAP/SMTP account. The engine's `--mode test` checks the servers and
+  // password first (seconds); nothing is saved unless it passes. Errors: "invalid" and
+  // "imap-test-failed", both with `field`.
+  imapAccountAdd: (input: ImapAccountInput) => call<AccountSummary>("imap_account_add", { input }),
+  // ACC-9 re-auth: check the new password, then replace the stored one and restart sync.
+  imapPasswordUpdate: (accountId: string, password: string) =>
+    call<AccountSummary>("imap_password_update", { accountId, password }),
   mailboxesList: () => call<Mailbox[]>("mailboxes_list"),
   threadsPage: (view: View, offset: number, limit: number) =>
     call<ThreadPage>("threads_page", { view, offset, limit }),
