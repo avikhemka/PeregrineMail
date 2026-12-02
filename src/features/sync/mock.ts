@@ -147,8 +147,14 @@ export function installSyncMock<T extends MockThreadLike>(deps: SyncMockDeps<T>)
   });
 
   // engine:sync-state follows the mock's account states (contract: idle/syncing/offline/error).
-  const syncState = (accountId: string, state: EngineSyncState["state"], detail: string | null = null) =>
-    deps.emit("engine:sync-state", { accountId, state, detail, at: Date.now() } satisfies EngineSyncState);
+  // The last state per account answers `engine_sync_states` (snapshot, then events).
+  const last = new Map<string, EngineSyncState>();
+  const syncState = (accountId: string, state: EngineSyncState["state"], detail: string | null = null) => {
+    const e: EngineSyncState = { accountId, state, detail, at: Date.now() };
+    last.set(accountId, e);
+    deps.emit("engine:sync-state", e);
+  };
+  deps.register("engine_sync_states", async () => [...last.values()]);
   void deps.listen("account:state", (p) => {
     const e = p as AccountStateEvent;
     const state: EngineSyncState["state"] =

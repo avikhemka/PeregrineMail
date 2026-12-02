@@ -22,7 +22,6 @@ const COMMANDS: &[&str] = &[
     "oauth_cancel",
     "mailboxes_list",
     "threads_pages",
-    "thread_refs",
     "bulk_select",
     "bulk_queue",
     "bulk_rows",

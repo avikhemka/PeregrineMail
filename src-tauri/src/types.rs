@@ -182,6 +182,11 @@ pub struct TaskQueueResult {
     pub accepted: bool,
     /// Why it was rejected (`invalid-task`, `engine-not-running`, `engines-disabled`).
     pub error: Option<CmdError>,
+    /// B8: accepted but held until the account's engine is up (starting, restarting, backoff,
+    /// migrating). No Task delta comes until then, however long that takes; the UI must not
+    /// time the change out meanwhile.
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

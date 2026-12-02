@@ -29,7 +29,6 @@ permissions = [
   "allow-oauth-cancel",
   "allow-mailboxes-list",
   "allow-threads-pages",
-  "allow-thread-refs",
   "allow-bulk-select",
   "allow-bulk-queue",
   "allow-bulk-rows",

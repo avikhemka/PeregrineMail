@@ -449,6 +449,7 @@ async fn tasks_queued_while_starting_are_held_and_flushed_in_order() {
     h.sup.start_account(ACCT);
     let res = h.sup.queue_tasks(vec![star_task("t-1", false), star_task("t-1-undo", true), star_task("t-2", false)]);
     assert!(res.iter().all(|r| r.accepted && r.error.is_none()), "{:?}", res.iter().map(|r| &r.error).collect::<Vec<_>>());
+    assert!(res.iter().all(|r| r.held), "a held task says so (the UI must not time it out)");
     assert_eq!(h.sup.held_tasks(ACCT), 3);
     // A task with no running engine for its account is still rejected at once.
     let other = h.sup.queue_tasks(vec![json!({"__cls":"ChangeStarredTask","id":"x","aid":"other-acct",
@@ -459,6 +460,7 @@ async fn tasks_queued_while_starting_are_held_and_flushed_in_order() {
     assert_eq!(h.sup.held_tasks(ACCT), 0);
     let res = h.sup.queue_tasks(vec![star_task("t-3", false)]);
     assert!(res[0].accepted);
+    assert!(!res[0].held, "written at once once the engine is up");
     until("later task written", 5, || stdin_lines(&h, "queue-task").len() == 4).await;
     let order: Vec<String> = stdin_lines(&h, "queue-task")
         .iter()

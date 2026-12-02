@@ -1,7 +1,7 @@
 // B3 / B1: PageCache with a batch fetcher (threads_pages): one call per refresh, "unchanged"
 // replies, and follow-ups while the backend's total is an estimate.
 import { describe, expect, it } from "vitest";
-import { PageCache, type BatchFetcher, type PageFetcher } from "./pageCache";
+import { MAX_BATCH_PAGES, PageCache, type BatchFetcher, type PageFetcher } from "./pageCache";
 
 const rows = (n: number, p = "t") => Array.from({ length: n }, (_, i) => `${p}${i}`);
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -122,5 +122,52 @@ describe("PageCache with a batch fetcher", () => {
     expect(be.calls[0].since).toBeUndefined();
     await flush();
     expect(c.get(0)).toBe("u0");
+  });
+});
+
+describe("PageCache batch limits and unchanged replies", () => {
+  it("never pins more than maxPages, however long the range", async () => {
+    const be = batchBackend(rows(5000));
+    const c = new PageCache(be.fetcher, { pageSize: 100, maxPages: 4 });
+    await c.ensure(0, 5000);
+    expect(c.loadedPages()).toEqual([0, 1, 2, 3]);
+    expect(be.calls.length).toBe(4);
+  });
+
+  it("a refresh never sends more offsets than threads_pages accepts", async () => {
+    const be = batchBackend(rows(5000));
+    const c = new PageCache(be.fetcher, { pageSize: 100, maxPages: 40 });
+    await c.ensure(0, 3000); // 30 pages, more than one batch may carry
+    be.calls.length = 0;
+    await c.refresh();
+    expect(be.calls).toHaveLength(1);
+    expect(be.calls[0].offsets.length).toBeLessThanOrEqual(MAX_BATCH_PAGES);
+    expect(c.error).toBeNull();
+    expect(c.loadedPages().length).toBeLessThanOrEqual(MAX_BATCH_PAGES);
+  });
+
+  it("an unchanged reply re-stamps the held pages with the request's asOf", async () => {
+    let asOf = 1;
+    const data = rows(250);
+    const batch: BatchFetcher<string> = async (offsets, limit, since) => {
+      const a = asOf;
+      if (since === "v1") return { total: data.length, version: "v1", asOf: a, pages: null };
+      return { total: data.length, version: "v1", asOf: a, pages: offsets.map((o) => data.slice(o, o + limit)) };
+    };
+    const one = async (offset: number, limit: number) => {
+      const r = await batch([offset], limit);
+      return { total: r.total, rows: r.pages?.[0] ?? [], asOf: r.asOf, version: r.version };
+    };
+    const c = new PageCache<string>(Object.assign(one, { batch }), { pageSize: 100 });
+    await c.ensure(0, 150);
+    expect(c.page(0)!.asOf).toBe(1);
+    const before = c.page(0)!.rows;
+    let notified = 0;
+    c.subscribe(() => notified++);
+    asOf = 7; // an overlay entry was acked since the pages were read
+    await c.refresh();
+    expect(c.page(0)!.rows).toBe(before);
+    expect([c.page(0)!.asOf, c.page(1)!.asOf]).toEqual([7, 7]);
+    expect(notified).toBe(1);
   });
 });

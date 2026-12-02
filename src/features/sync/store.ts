@@ -6,13 +6,16 @@
 //                  need nothing: pending() marks entries past the ack timeout
 //   outbox         sends queued / sending / confirming (scheduled ones are listed, not "work")
 //   work           other calls in flight (snooze), via track()
-//   engine         `engine:sync-state` per account (syncing / offline / error); until an
-//                  account has one, its `account:state` (setAccounts) stands in, so the state
-//                  at startup and a build without the emitter still show sync and offline
+//   engine         `engine:sync-state` per account (syncing / offline / error): the
+//                  `engine_sync_states` snapshot plus events (engineState, newest `at` wins);
+//                  until an account has one, its `account:state` (setAccounts) stands in, so
+//                  a build without the emitter still shows sync and offline. Only listed
+//                  accounts count (a removed account's last state is ignored).
 //
 // Quiet by design: hidden when idle; shown only after SHOW_AFTER_MS of continuous work (a fast
 // ack never flickers it), at once for a failure or an engine error, and when offline with
-// changes waiting. Once shown for work it stays at least MIN_VISIBLE_MS (no blink when the work
+// changes waiting. An `engine:sync-state` "syncing" is already debounced by the core
+// (SYNCING_SHOWN_AFTER, engine-protocol §4.4), so it shows at once rather than waiting again. Once shown for work it stays at least MIN_VISIBLE_MS (no blink when the work
 // ends just after it appeared). Pure TypeScript with injectable clock and timers (tests drive it).
 
 import type { EngineSyncState, OutboxItem, OutboxState, Provider, SyncState } from "../../lib/api";
@@ -152,12 +155,27 @@ export class SyncStore {
   }
 
   setAccounts(list: SyncAccount[]): void {
+    // An account that left the list (removed) stops counting: engines() skips ids not listed.
+    // The core sends nothing when it forgets one, so its last "error" would otherwise stay
+    // red. Entries are kept, not deleted, so a list that is briefly empty loses nothing.
     this.accounts = list;
     this.changed();
   }
 
+  /** An `engine:sync-state` event or a snapshot entry; an older one than held is ignored. */
   engineState(e: EngineSyncState): void {
+    const cur = this.engine.get(e.accountId);
+    if (cur && cur.at > e.at) return;
     this.engine.set(e.accountId, e);
+    this.changed();
+  }
+
+  /** The `engine_sync_states` snapshot (read once the listener is attached). */
+  engineStates(list: readonly EngineSyncState[]): void {
+    for (const e of list) {
+      const cur = this.engine.get(e.accountId);
+      if (!cur || cur.at <= e.at) this.engine.set(e.accountId, e);
+    }
     this.changed();
   }
 
@@ -241,6 +259,8 @@ export class SyncStore {
     if (busy) {
       // New work while still showing for the last: continuous, stay up.
       if (this.busySince === null) this.busySince = this.lingerUntil !== null ? now - SHOW_AFTER_MS : now;
+      // The core only reports "syncing" once it has lasted 1 s: no second wait here.
+      if (this.engineSyncing()) this.busySince = Math.min(this.busySince, now - SHOW_AFTER_MS);
       this.lingerUntil = null;
     } else if (this.busySince !== null) {
       const shownAt = this.busySince + SHOW_AFTER_MS;
@@ -264,8 +284,18 @@ export class SyncStore {
     return this.overlay?.pending() ?? [];
   }
 
+  private known(id: string): boolean {
+    return this.accounts.some((a) => a.id === id);
+  }
+
+  /** An `engine:sync-state` "syncing" for a listed account (not the account:state stand-in). */
+  private engineSyncing(): boolean {
+    for (const [id, e] of this.engine) if (e.state === "syncing" && this.known(id)) return true;
+    return false;
+  }
+
   /** Engine state per account: `engine:sync-state` once the account has one, else its
-   *  `account:state`. */
+   *  `account:state`. Only accounts in the list count. */
   private engines(): Map<string, Pick<EngineSyncState, "state" | "detail">> {
     const out = new Map<string, Pick<EngineSyncState, "state" | "detail">>();
     for (const a of this.accounts) {
@@ -275,7 +305,7 @@ export class SyncStore {
         s === "syncing" || s === "starting" ? "syncing" : s === "offline" ? "offline" : s === "error" ? "error" : s === "idle" ? "idle" : null;
       if (state) out.set(a.id, { state, detail: state === "error" ? (a.detail ?? null) : null });
     }
-    for (const [id, e] of this.engine) out.set(id, e);
+    for (const [id, e] of this.engine) if (this.known(id)) out.set(id, e);
     return out;
   }
 

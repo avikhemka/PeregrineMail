@@ -137,6 +137,8 @@ pub struct BulkQueued {
     pub parts: u32,
     /// Threads targeted.
     pub count: u32,
+    /// B8: some of its tasks are held until the engine is up (see `TaskQueueResult::held`).
+    pub held: bool,
     /// Chunks the engine refused (never queued).
     pub rejected: Vec<BulkRejected>,
 }
@@ -465,18 +467,22 @@ fn gone(handle: &str) -> CmdError {
 /// Merge engine results back per template.
 fn results(per_template: Vec<(String, u32, u32)>, tasks: &[Value], res: Vec<TaskQueueResult>) -> Vec<BulkQueued> {
     let mut rejected: HashMap<String, Vec<BulkRejected>> = HashMap::new();
+    let mut held: HashSet<String> = HashSet::new();
     for (t, r) in tasks.iter().zip(res) {
-        if r.accepted {
-            continue;
-        }
         let cid = t.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
         let base = cid.split('.').next().unwrap_or_default().to_string();
+        if r.accepted {
+            if r.held {
+                held.insert(base);
+            }
+            continue;
+        }
         let error = r.error.unwrap_or_else(|| CmdError::new("engine-not-running", "the mail engine refused it"));
         rejected.entry(base).or_default().push(BulkRejected { id: cid, error });
     }
     per_template
         .into_iter()
-        .map(|(id, parts, count)| BulkQueued { rejected: rejected.remove(&id).unwrap_or_default(), id, parts, count })
+        .map(|(id, parts, count)| BulkQueued { rejected: rejected.remove(&id).unwrap_or_default(), held: held.contains(&id), id, parts, count })
         .collect()
 }
 
@@ -767,8 +773,8 @@ mod tests {
     #[test]
     fn results_group_rejections_by_template() {
         let tasks = vec![json!({"id": "A.0"}), json!({"id": "A.1"}), json!({"id": "B.0"})];
-        let ok = |id: &str| TaskQueueResult { id: Some(id.into()), account_id: None, accepted: true, error: None };
-        let res = vec![ok("A.0"), TaskQueueResult { id: Some("A.1".into()), account_id: None, accepted: false, error: Some(CmdError::new("engine-not-running", "x")) }, ok("B.0")];
+        let ok = |id: &str| TaskQueueResult { id: Some(id.into()), account_id: None, accepted: true, error: None, held: false };
+        let res = vec![ok("A.0"), TaskQueueResult { id: Some("A.1".into()), account_id: None, accepted: false, error: Some(CmdError::new("engine-not-running", "x")), held: false }, ok("B.0")];
         let out = results(vec![("A".into(), 2, 600), ("B".into(), 1, 3)], &tasks, res);
         assert_eq!(out[0].rejected.len(), 1);
         assert_eq!(out[0].rejected[0].id, "A.1");
@@ -808,7 +814,7 @@ mod tests {
                 // First bulk_queue: reads the folder / label ids, then expands.
                 let (tasks, per) = sel.expand(&templates, &HashSet::new()).unwrap();
                 q.push(s.elapsed().as_secs_f64() * 1e3);
-                let res: Vec<TaskQueueResult> = tasks.iter().map(|_| TaskQueueResult { id: None, account_id: None, accepted: true, error: None }).collect();
+                let res: Vec<TaskQueueResult> = tasks.iter().map(|_| TaskQueueResult { id: None, account_id: None, accepted: true, error: None, held: false }).collect();
                 let out = results(per, &tasks, res);
                 bytes = serde_json::to_vec(&summary).unwrap().len() + serde_json::to_vec(&templates).unwrap().len() + serde_json::to_vec(&out).unwrap().len();
                 let _ = st.insert(sel);

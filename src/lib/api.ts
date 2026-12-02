@@ -63,16 +63,6 @@ export interface AccountStateEvent {
   progress: SyncProgress | null;
 }
 
-/** `engine:sync-state` (engine-protocol §4.4): what an account's engine is doing now. Read
- * `engineSyncStates()` once, then listen: events are sent only on change. */
-export interface EngineSyncStateEvent {
-  accountId: string;
-  state: "idle" | "syncing" | "offline" | "error";
-  detail: string | null;
-  /** unix ms of the change */
-  at: number;
-}
-
 export interface MailChangedEvent {
   accountId: string;
   classes: string[];
@@ -111,6 +101,8 @@ export interface TaskQueueResult {
   accepted: boolean;
   /** code: "invalid-task" | "engine-not-running" | "engines-disabled" */
   error: CmdError | null;
+  /** B8: accepted but held until the account's engine is up; no Task delta until then. */
+  held?: boolean;
 }
 
 export interface OAuthConfig {
@@ -772,9 +764,12 @@ export interface BulkQueued {
   parts: number;
   count: number;
   rejected: { id: string; error: CmdError }[];
+  /** B8: some of its tasks are held until the engine is up. */
+  held?: boolean;
 }
 
-/** `engine:sync-state` (core → UI): what one account's engine is doing. */
+/** `engine:sync-state` (engine-protocol §4.4, core → UI): what one account's engine is doing.
+ * Listen, then read `engineSyncStates()` once: events are sent only on change. */
 export interface EngineSyncState {
   accountId: string;
   state: "idle" | "syncing" | "offline" | "error";
@@ -838,8 +833,6 @@ export const api = {
    *  `since` = the version the caller holds, an unchanged view answers `pages: null`. */
   threadsPages: (view: View, offsets: number[], limit: number, since?: string) =>
     call<ThreadPages>("threads_pages", { view, offsets, limit, since: since ?? null }),
-  /** ACT-4 select all: every row of `view`, light (no subject, senders or snippet). */
-  threadRefs: (view: View) => call<ThreadPage>("thread_refs", { view }),
   /** ACT-4 select all, kept in Rust: per-account counts and a handle (no ids cross the bridge).
    *  `skip`: ids left out; `skipHandles`: earlier selections whose acted-on threads to leave out. */
   /** `cutoff`: leave out threads newer than this (the top of the list on screen); null: none. */
@@ -856,8 +849,8 @@ export const api = {
     call<ThreadDetail>("thread_get", options ? { threadId, options } : { threadId }),
   bodiesRequest: (messageIds: string[]) => call<void>("bodies_request", { messageIds }),
   engineWake: () => call<void>("engine_wake"),
-  /** The last `engine:sync-state` per account (read before listening). */
-  engineSyncStates: () => call<EngineSyncStateEvent[]>("engine_sync_states"),
+  /** The last `engine:sync-state` per account (read once the listener is attached). */
+  engineSyncStates: () => call<EngineSyncState[]>("engine_sync_states"),
   // Validates each task (engine-protocol §3.3-3.5 allowlist) and queues it on its account's
   // engine; invalid tasks are rejected, never written.
   tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),

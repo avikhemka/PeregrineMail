@@ -586,7 +586,7 @@ After each handled command except `queue-task`, the engine emits a `worker-state
 
 | `type` | Shape | Effect | Line |
 |---|---|---|---|
-| `queue-task` | `{"type":"queue-task","task":{<Task>}}` | Sets `task.v=0`, saves the task, runs the local phase synchronously on the main thread, then interrupts the foreground IDLE 300 ms later so the remote phase runs. Peregrine (B8): while the account's engine is starting, migrating, in restart backoff or restarting, `tasks_queue` accepts tasks and holds them in memory, in order, writing them right after the next handshake and before anything queued later (so an undo stays behind its original); held tasks get a failed `task:update` (`error.key: "engine-not-running"`) if the run ends for good. An account with no run at all (stopped, needs sign-in) is still rejected with `engine-not-running`. Not persisted across app quit. | `main.cpp:1021-1042`; `src-tauri/src/engine/mod.rs` `queue_task` |
+| `queue-task` | `{"type":"queue-task","task":{<Task>}}` | Sets `task.v=0`, saves the task, runs the local phase synchronously on the main thread, then interrupts the foreground IDLE 300 ms later so the remote phase runs. Peregrine (B8): while the account's engine is starting, migrating, in restart backoff or restarting, `tasks_queue` accepts tasks and holds them in memory, in order, writing them right after the next handshake and before anything queued later (so an undo stays behind its original); held tasks get a failed `task:update` (`error.key: "engine-not-running"`) if the run ends for good. A held task's `TaskQueueResult` (and its template's `BulkQueued`) says `held: true`, so the UI does not time the change out while it waits. An account with no run at all (stopped, needs sign-in) is still rejected with `engine-not-running`. Not persisted across app quit. | `main.cpp:1021-1042`; `src-tauri/src/engine/mod.rs` `queue_task` |
 | `cancel-task` | `{"type":"cancel-task","taskId":"<id>"}` | Sets `should_cancel=true` on the stored task. Has no effect if the remote phase already ran. A long `GetManyRFC2822Task` checks it mid-run. | `main.cpp:1044-1048`, `TaskProcessor.cpp:1030-1039` |
 | `wake-workers` | `{"type":"wake-workers"}` | Marks every folder `busy`, wakes the 120 s sleepers and interrupts IDLE. Mailspring sends it on "Sync now", on resume from sleep and on coming online. | `main.cpp:1050-1064`; `A:src/flux/mailsync-bridge.ts:265-270` |
 | `need-bodies` | `{"type":"need-bodies","ids":["<messageId>",...]}` | **Fire-and-forget.** If the foreground worker exists, queues the ids in its memory and interrupts IDLE. Each fetched body arrives as a `Message` persist delta with `body` included, plus a `MessageBody` row. Works for messages of any age. **[patch 0009]** An id already queued moves to the front instead of being queued twice, and a message whose body is already stored is skipped (log `- Body for message ID <id> is already stored`), **unless one of its attachment files is missing or empty on disk**: then the body is fetched again, which writes the files (log `... is stored but a file of it is missing; fetching again`). This is how Peregrine downloads an attachment on demand (m1-design READ-4). **Before the foreground worker exists** the ids are **discarded**: `if (fgWorker) ...`, nothing is stored or retried, and the `worker-state` ack reports `handled:"need-bodies", interrupted:false`. With patch 0009 the foreground announces itself with a `worker-state` `{"worker":"foreground","state":"busy"}` as it starts; Peregrine holds requests until that event, sends them once then, sends new ones at once afterwards, and re-sends what is still missing every 60 s (§7 item 8). The in-memory queue is lost if the process dies. | `main.cpp` `need-bodies`; `SyncWorker::idleQueueBodiesToSync`, `idleCycleIteration`; patch 0009 |
@@ -1005,7 +1005,8 @@ The core parses them (`EngineLine::WorkerState`) and emits the Tauri event
 ```
 
 Emitted only when `state` or `detail` changes (`src-tauri/src/engine/sync_state.rs`).
-**The UI reads the snapshot first, then listens**: command `engine_sync_states` returns the
+**The UI listens, then reads the snapshot** (a newer `at` wins, so an event that lands
+before the snapshot answer is not overwritten): command `engine_sync_states` returns the
 last event of every account (`[{accountId, state, detail, at}]`), since events emitted before
 the webview's listener exists (app launch, where spawn is ~3 ms after setup; a reload) are
 lost and an account that needs sign-in emits its `error` only once.
@@ -1020,7 +1021,9 @@ lost and an account that needs sign-in emits its `error` only once.
   (`SYNCING_SHOWN_AFTER`), and dropped if anything else is set first: the foreground leaves
   IDLE for every task, `need-bodies` and pushed message, and most 120 s background passes are
   quick, so without it the indicator would flash on every keypress. Spawn's `syncing` and
-  every other change are immediate; the UI needs no debounce of its own;
+  every other change are immediate. The core owns this debounce: the UI shows an
+  `engine:sync-state` "syncing" at once (its own 1 s wait applies to overlay, outbox and other
+  work, and to the `account:state` stand-in before the first event);
 - process exit: stopped → `idle` with `detail: "stopped"`; a network exit → `offline`; any
   other exit (restart backoff), a failed migrate or launch, or a needed sign-in → `error` with
   the reason.

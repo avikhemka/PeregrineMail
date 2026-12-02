@@ -349,6 +349,43 @@ describe("reconcile", () => {
     expect(ov.pendingCount).toBe(1);
   });
 
+  it("B8: a task the core holds (engine starting) keeps its patch past the hard timeout", () => {
+    const { ov, clock } = setup({ ackTimeoutMs: 1000, hardTimeoutMs: 5000 });
+    const rows = [row("a")];
+    const [p] = ov.dispatch(A.archive(rows, INBOX));
+    ov.markHeld([p.task.id]);
+    clock.advance(1000);
+    expect(ov.tick()).toMatchObject([{ kind: "slow" }]);
+    expect(ov.nextDeadline()).toBeNull(); // waiting for the engine, however long
+    clock.advance(600_000);
+    expect(ov.tick()).toEqual([]);
+    expect(ids(ov.project(rows, INBOX, 0))).toEqual([]); // still archived on screen
+    expect(ov.pending()).toHaveLength(1); // still listed by the sync indicator
+    // The engine has it (first Task delta): the clock restarts from here.
+    ov.reconcile(task(p.task.id, "local"));
+    expect(ov.nextDeadline()).toBe(clock.now() + 5000);
+  });
+
+  it("B8: a held task that fails after its patch timed out still raises a failure", () => {
+    const { ov, clock } = setup({ ackTimeoutMs: 1000, hardTimeoutMs: 5000 });
+    const rows = [row("a")];
+    const [p] = ov.dispatch(A.archive(rows, INBOX));
+    clock.advance(1000);
+    ov.tick();
+    clock.advance(4000);
+    ov.tick(); // patch dropped
+    expect(ids(ov.project(rows, INBOX, 0))).toEqual(["a"]);
+    const n = ov.reconcile(task(p.task.id, "complete", { error: { key: "engine-not-running", what: "the engine is not running" } }));
+    expect(n).toMatchObject([{ kind: "failed", taskId: p.task.id, threadIds: ["a"] }]);
+    // Undone meanwhile: no notice for it.
+    const [p2] = ov.dispatch(A.archive([row("b")], INBOX));
+    clock.advance(5000);
+    ov.tick();
+    ov.tick();
+    ov.undo();
+    expect(ov.reconcile(task(p2.task.id, "complete", { error: { key: "x" } }))).toEqual([]);
+  });
+
   it("acked entries never time out", () => {
     const { ov, clock } = setup({ ackTimeoutMs: 100 });
     const [p] = ov.dispatch(A.archive([row("a")], INBOX));

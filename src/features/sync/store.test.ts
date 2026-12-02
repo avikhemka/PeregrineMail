@@ -99,11 +99,9 @@ describe("sync indicator state", () => {
     expect(v.rows.find((r) => r.key === "e:g")?.text).toBe("Offline — 3 changes will sync when you reconnect");
   });
 
-  it("engine syncing counts as work (after a second); an engine error shows at once, red", () => {
+  it("engine syncing counts as work, shown at once (the core already waited 1 s); an engine error shows at once, red", () => {
     const h = harness();
     h.s.engineState({ accountId: "m", state: "syncing", detail: null, at: 0 });
-    expect(h.s.snapshot().visible).toBe(false);
-    h.advance(SHOW_AFTER_MS);
     expect(h.s.snapshot()).toMatchObject({ visible: true, tone: "busy", headline: "Syncing Microsoft 365…" });
     h.s.engineState({ accountId: "m", state: "idle", detail: null, at: 1 });
     expect(h.s.snapshot().visible).toBe(true); // just appeared: stays a moment
@@ -212,6 +210,29 @@ describe("sync indicator state", () => {
     h.s.engineState({ accountId: "g", state: "idle", detail: null, at: 1 });
     v = h.s.snapshot();
     expect(v.rows.some((r) => r.text.includes("offline"))).toBe(false);
+  });
+
+  it("a removed account's last engine error stops counting (the core sends nothing on forget)", () => {
+    const h = harness();
+    h.s.engineState({ accountId: "g", state: "error", detail: "Sign in again", at: 1 });
+    expect(h.s.snapshot().tone).toBe("error");
+    h.s.setAccounts([{ id: "m", email: "s.rivera@larkhill.co", provider: "microsoft" }]);
+    expect(h.s.snapshot()).toMatchObject({ visible: false, rows: [] });
+  });
+
+  it("the engine_sync_states snapshot fills states set before listening; newer events win", () => {
+    const h = harness();
+    h.s.engineState({ accountId: "m", state: "idle", detail: null, at: 50 });
+    h.s.engineStates([
+      { accountId: "g", state: "error", detail: "login rejected; retrying", at: 10 },
+      { accountId: "m", state: "offline", detail: null, at: 40 }, // older than the event
+    ]);
+    const v = h.s.snapshot();
+    expect(v).toMatchObject({ visible: true, tone: "error", headline: "Gmail: login rejected; retrying" });
+    expect(v.rows.some((r) => r.tone === "offline")).toBe(false);
+    // An event older than what is held is ignored too.
+    h.s.engineState({ accountId: "g", state: "idle", detail: null, at: 5 });
+    expect(h.s.snapshot().tone).toBe("error");
   });
 
   it("progressive wording", () => {

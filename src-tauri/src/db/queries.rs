@@ -662,6 +662,7 @@ pub fn hydrate(conn: &Connection, keys: PageKeys<'_>, sort_ts: &[i64], me: &[Str
 
 /// ACT-4 select all: the rows of a page of keys with only what an action needs (id, account,
 /// unread / starred, attachments flag, category ids); no subject, senders or snippet.
+#[cfg(test)]
 pub fn hydrate_refs(conn: &Connection, keys: PageKeys<'_>, sort_ts: &[i64]) -> Result<Vec<ThreadRow>> {
     let ordered = thread_rows_in_order(conn, keys, sort_ts.len())?;
     let mut cats = category_ids(conn, &ordered)?;
@@ -967,7 +968,9 @@ impl Db {
     }
 
     /// ACT-4 select all: every thread of `view`, in list order, as light rows (`hydrate_refs`),
-    /// read from one snapshot. `total` is the view's row count at that snapshot.
+    /// read from one snapshot. `total` is the view's row count at that snapshot. No longer a
+    /// command (select all uses `bulk_select`); kept for the bulk tests and timings.
+    #[cfg(test)]
     pub fn thread_refs(&self, view: &View) -> Result<ThreadPage> {
         let empty = ThreadPage { total: 0, offset: 0, rows: Vec::new(), server_total: 0 };
         let Some(version) = self.data_version()? else { return Ok(empty) };

@@ -178,6 +178,8 @@ export class TriageController {
     const sent = this.bulkInFlight > 0 ? this.bulkTail.then(() => this.batcher.add(tasks)) : this.batcher.add(tasks);
     sent.then(
       (results) => {
+        const held = results.flatMap((r, i) => (r.accepted && r.held ? [tasks[i].id] : []));
+        if (held.length) this.overlay.markHeld(held);
         const bad = results.map((r, i) => (r.accepted ? null : { id: tasks[i].id, r })).filter((x) => x !== null);
         const what = bad[0]?.r.error?.message ?? bad[0]?.r.error?.code ?? "the mail engine refused it";
         refuse(bad.map((b) => b.id), what);
@@ -230,6 +232,8 @@ export class TriageController {
       .then(
         (results) => {
           const notices: Notice[] = [];
+          const held = results.filter((r) => r.held).map((r) => r.id);
+          if (held.length) this.overlay.markHeld(held);
           for (const r of results) {
             notices.push(...this.overlay.setParts(r.id, r.parts, r.rejected.map((x) => ({ id: x.id, error: { what: x.error?.message ?? x.error?.code } }))));
           }

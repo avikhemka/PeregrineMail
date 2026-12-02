@@ -520,6 +520,7 @@ impl Supervisor {
                     account_id: account_id.clone(),
                     accepted: false,
                     error: Some(CmdError::new(code, msg)),
+                    held: false,
                 };
                 if crate::paths::engines_disabled() {
                     return reject("engines-disabled", "engines are disabled".into());
@@ -533,11 +534,12 @@ impl Supervisor {
                 };
                 let aid = task.aid.clone();
                 match self.queue_task(task) {
-                    Ok(()) => TaskQueueResult {
+                    Ok(held) => TaskQueueResult {
                         id: id.clone(),
                         account_id: account_id.clone(),
                         accepted: true,
                         error: None,
+                        held,
                     },
                     Err(QueueError::Invalid(e)) => {
                         log::warn!("tasks_queue: rejected task: {e}");
@@ -553,8 +555,8 @@ impl Supervisor {
 
     /// B8: writes the task to the account's engine, or holds it (in order) while the engine is
     /// starting, restarting or in backoff. Held tasks are written right after the handshake,
-    /// before any task queued later.
-    fn queue_task(&self, task: protocol::Task) -> Result<(), QueueError> {
+    /// before any task queued later. `Ok(true)`: held (not written yet).
+    fn queue_task(&self, task: protocol::Task) -> Result<bool, QueueError> {
         let aid = task.aid.clone();
         let packet = OutPacket::QueueTask { task };
         let line = packet
@@ -579,7 +581,7 @@ impl Supervisor {
                     }
                     if tx.send(held_task.line.clone()).is_ok() {
                         *run.last_sent.lock() = Some(held_task.last_sent());
-                        return Ok(());
+                        return Ok(false);
                     }
                 }
             }
@@ -598,7 +600,7 @@ impl Supervisor {
             log::info!("engine {aid}: not running yet; holding tasks until it starts");
         }
         queue.push_back(held_task);
-        Ok(())
+        Ok(true)
     }
 
     /// B8: called once the new process's stdin is the packet channel. Sets it and writes the

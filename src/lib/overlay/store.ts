@@ -120,6 +120,9 @@ interface Entry {
   undone: boolean;
   /** The "still working" notice went out. */
   warned: boolean;
+  /** B8: the core holds the task until the account's engine is up (tasks_queue said
+   *  `held`). No hard timeout until its first Task delta: it is waiting, not lost. */
+  engineHeld?: boolean;
   record: UndoRecord;
   planned: PlannedTask;
   bulk?: BulkParts;
@@ -428,7 +431,7 @@ export class Overlay {
     for (const e of [...this.entries.values()]) {
       if (e.ackVersion !== null || e.hold) continue;
       const age = now - e.createdAt;
-      if (age >= this.hardTimeoutMs) {
+      if (age >= this.hardTimeoutMs && !e.engineHeld) {
         this.remove(e);
         changed = true;
       } else if (age >= this.ackTimeoutMs && !e.warned) {
@@ -456,6 +459,7 @@ export class Overlay {
     let min: number | null = null;
     for (const e of this.entries.values()) {
       if (e.ackVersion !== null || e.hold) continue;
+      if (e.warned && e.engineHeld) continue; // waits for the engine, however long
       const d = e.createdAt + (e.warned ? this.hardTimeoutMs : this.ackTimeoutMs);
       if (min === null || d < min) min = d;
     }
@@ -579,8 +583,30 @@ export class Overlay {
     return { e: b?.bulk ? b : undefined, record: this.records.get(base) };
   }
 
+  /**
+   * B8: tasks the core holds until the account's engine is up (starting, migrating, restart
+   * backoff). They keep their patch past the hard timeout; their first Task delta (the engine
+   * has them) restarts the clock, and a held task that fails comes back as a failed Task.
+   */
+  markHeld(taskIds: readonly string[]): void {
+    let changed = false;
+    for (const id of taskIds) {
+      const e = this.entries.get(id) ?? this.entryOf(id).e;
+      if (e && !e.engineHeld && e.ackVersion === null) {
+        e.engineHeld = true;
+        changed = true;
+      }
+    }
+    if (changed) this.changed(false);
+  }
+
   private onTask(u: TaskUpdate, notices: Notice[]): void {
     const { e, record } = this.entryOf(u.id);
+    if (e?.engineHeld) {
+      // The engine has it now: the usual timeouts run from here.
+      e.engineHeld = false;
+      e.createdAt = this.now();
+    }
     if (record && u.undoPlacements) record.placements.set(u.id, u.undoPlacements);
     if (record && (u.undoPlacements || u.status !== "local")) record.seen.add(u.id);
     if (e?.bulk) {
@@ -598,7 +624,22 @@ export class Overlay {
       // Patch already dropped (hard timeout) but the engine got to it after all: it did
       // happen, so undo may include it.
       if (record && u.status === "complete" && !u.error) record.failed.delete(u.id);
-      if (record && (u.status === "cancelled" || (u.status === "complete" && u.error))) record.failed.add(u.id);
+      if (record && (u.status === "cancelled" || (u.status === "complete" && u.error))) {
+        // Failed after its patch timed out (rows already back): still say so, once per
+        // action, unless it was undone meanwhile. Cancelled is ours (no notice).
+        const live = this.undoStack.includes(record);
+        if (u.status === "complete" && live && !record.failed.has(u.id) && !notices.some((n) => n.action === record.action)) {
+          notices.push({
+            kind: "failed",
+            taskId: u.id,
+            threadIds: record.planned.find((p) => p.task.id === u.id)?.threadIds ?? [],
+            action: record.action,
+            error: u.error ?? null,
+            message: failureMessage(record.action, u.error ?? null),
+          });
+        }
+        record.failed.add(u.id);
+      }
       // A bulk template whose every part has now failed failed as a whole.
       const base = baseTaskId(u.id);
       const parts = record?.parts.get(base);

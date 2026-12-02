@@ -75,8 +75,9 @@ at ⌘A (prior flags, labels it had or lacked). E pressed before Rust answers is
 (overlay hold) and runs when the selection is in; Z cancels it. Rapid E E E within 150 ms is
 one engine task per kind and account (`TaskBatcher`); Task deltas fan out to each action, so
 Z still undoes one at a time. The bottom-right sync indicator (`src/features/sync`) shows
-unconfirmed changes, sends, snoozes and `engine:sync-state` after 1 s of continuous work (at
-once when offline with changes waiting or on failure: red, with Retry / Undo); the "still
+unconfirmed changes, sends and snoozes after 1 s of continuous work, and engine syncing as
+soon as `engine:sync-state` reports it (the core already waited 1 s; at once when offline with
+changes waiting or on failure: red, with Retry / Undo); the "still
 working" toast is gone. Budgets: `ui.bulk_done_100`, `ui.bulk_done_1000`, `ui.select_all_done`
 (p95 ≤ 50), `ipc.select_all_bytes` (≤ 1 MB), `db.bulk_select.inbox` (p50 ≤ 100).
 
@@ -297,7 +298,7 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   DB is at schema 17 and VACUUM is not due (~360 ms per launch).
 - Review fixes: held tasks are decided under one lock (no task stranded or written to a
   dying process during a restart; overlapping restarts counted); `engine_sync_states` command
-  returns the last `engine:sync-state` per account (read it, then listen); worker-driven
+  returns the last `engine:sync-state` per account (the indicator listens, then reads it); worker-driven
   "syncing" shows only after 1 s; build-engine.sh checks the engine's schema version against
   `ENGINE_SCHEMA_VERSION`.
 - Not checked against a real account yet; harness and fake-engine tests only.

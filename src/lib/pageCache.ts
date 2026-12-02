@@ -57,6 +57,8 @@ interface Page<R> {
 /** Follow-ups while the backend's total is an estimate: first delay and the most tries. */
 const INEXACT_RETRY_MS = 120;
 const INEXACT_RETRIES = 8;
+/** Most offsets one batch call may carry (threads_pages' MAX_OFFSETS in db/commands.rs). */
+export const MAX_BATCH_PAGES = 16;
 
 export interface PageCacheOptions {
   pageSize?: number;
@@ -167,6 +169,8 @@ export class PageCache<R> {
       const lastPage = Math.max(0, Math.ceil(this.total / this.pageSize) - 1);
       want = want.filter((p) => p <= lastPage);
     }
+    // Never pin more than `maxPages` (PRD §7.3.3): a runaway range keeps its first pages.
+    if (want.length > this.maxPages) want = want.slice(0, this.maxPages);
     this.protectedPages = new Set(want);
     const waits: Promise<void>[] = [];
     for (const p of want) {
@@ -285,6 +289,15 @@ export class PageCache<R> {
 
   /** B3: every page in one call from one snapshot; "unchanged" keeps the rows. */
   private async doBatchRefresh(batch: BatchFetcher<R>, epoch: number, pages: number[]): Promise<void> {
+    // threads_pages takes at most MAX_BATCH_PAGES offsets: keep the pages nearest the screen
+    // and drop the rest (they would be re-read on demand anyway).
+    if (pages.length > MAX_BATCH_PAGES) {
+      const prot = [...this.protectedPages];
+      const dist = (p: number) => (prot.length ? Math.min(...prot.map((q) => Math.abs(p - q))) : p);
+      const keep = new Set([...pages].sort((a, b) => dist(a) - dist(b) || a - b).slice(0, MAX_BATCH_PAGES));
+      for (const p of pages) if (!keep.has(p)) this.pages.delete(p);
+      pages = pages.filter((p) => keep.has(p));
+    }
     // `since` only when every page held was read at the same version and all are loaded.
     const held = pages.map((p) => this.pages.get(p));
     const v0 = held[0]?.version;
@@ -313,8 +326,19 @@ export class PageCache<R> {
         if (rows.length > 0 || p === 0) this.pages.set(p, { rows, epoch, asOf: res.asOf ?? 0, version: res.version });
       });
     }
+    // "Unchanged": the held rows equal the DB as of the request, so they are current as of
+    // its asOf too. Re-stamp them, or an overlay entry acked meanwhile never settles.
+    let restamped = false;
+    if (res.pages === null && res.asOf !== undefined) {
+      for (const p of pages) {
+        const cur = this.pages.get(p);
+        if (!cur || cur.epoch > epoch || cur.asOf >= res.asOf) continue;
+        cur.asOf = res.asOf;
+        restamped = true;
+      }
+    }
     this.setTotal(res.total, res.totalExact);
-    const changed = res.pages !== null || this.total !== before;
+    const changed = res.pages !== null || restamped || this.total !== before;
     this.error = null;
     this.noteExact(res.totalExact);
     const lastPage = Math.max(0, Math.ceil((this.total ?? 0) / this.pageSize) - 1);

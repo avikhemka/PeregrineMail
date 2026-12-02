@@ -26,13 +26,18 @@ interface Seg {
   start: number;
   len: number;
   rows: readonly ThreadRow[] | null;
+  /** Raw page index (loaded segments only). */
+  page?: number;
 }
 
 export class ProjectedRows implements RowSource {
   readonly total: number | null;
   readonly error: unknown;
   private segs: Seg[] = [];
+  /** Rows the overlay took off loaded pages (projected indexes run ahead of raw ones by this). */
   private removed = 0;
+  /** A pending whole-view removal: unloaded pages are skipped and never counted in `removed`. */
+  private cleared = false;
 
   constructor(
     private cache: PageCache<ThreadRow>,
@@ -49,16 +54,15 @@ export class ProjectedRows implements RowSource {
     const size = cache.pageSize;
     const pages = Math.max(1, Math.ceil(rawTotal / size));
     // ACT-4: a pending select-all removal empties the view, pages not loaded included.
-    const cleared = overlay.clearsView(view);
+    const cleared = (this.cleared = overlay.clearsView(view));
     let at = 0;
     for (let p = 0; p < pages; p++) {
       const raw = cache.page(p);
       const rawLen = Math.max(0, Math.min(size, rawTotal - p * size));
       if (!raw) {
-        if (cleared) {
-          this.removed += rawLen;
-          continue;
-        }
+        // Not added to `removed`: ensure() must never reach for skipped pages (on a 31k-row
+        // view that loaded and pinned every page, then overflowed threads_pages' batch limit).
+        if (cleared) continue;
         this.push(at, rawLen, null);
         at += rawLen;
         continue;
@@ -66,18 +70,18 @@ export class ProjectedRows implements RowSource {
       let rows = overlay.project(raw.rows, view, raw.asOf, { offset: p * size, atEnd: p === pages - 1 });
       // M4: conversations snoozed from this window leave every list but Snoozed at once (SNZ-1).
       if (hideSnoozed) rows = rows.filter((r) => !snoozeStore.isHidden(r.id));
-      this.push(at, rows.length, rows);
+      this.push(at, rows.length, rows, p);
       this.removed += raw.rows.length - rows.length;
       at += rows.length;
     }
     this.total = at;
   }
 
-  private push(start: number, len: number, rows: readonly ThreadRow[] | null) {
+  private push(start: number, len: number, rows: readonly ThreadRow[] | null, page?: number) {
     const last = this.segs[this.segs.length - 1];
     // Merge runs of unloaded pages so lookups stay short on huge views.
     if (!rows && last && !last.rows) last.len += len;
-    else this.segs.push({ start, len, rows });
+    else this.segs.push({ start, len, rows, page });
   }
 
   private seg(index: number): Seg | undefined {
@@ -122,6 +126,22 @@ export class ProjectedRows implements RowSource {
   }
 
   ensure(start: number, end: number): Promise<void> {
+    if (this.cleared) {
+      // Every projected row sits on a loaded page: keep the pages holding the requested rows
+      // and load nothing past them (an unloaded page of a cleared view shows no rows).
+      let lo = Infinity;
+      let hi = -1;
+      for (const s of this.segs) {
+        if (!s.rows || s.page === undefined || s.len === 0) continue;
+        if (s.start < end && s.start + s.len > start) {
+          lo = Math.min(lo, s.page);
+          hi = Math.max(hi, s.page);
+        }
+      }
+      if (hi < 0) return this.cache.ensure(0, 1);
+      const size = this.cache.pageSize;
+      return this.cache.ensure(lo * size, (hi + 1) * size);
+    }
     // Projected indexes run ahead of raw ones by the rows the overlay removed.
     return this.cache.ensure(start, end + this.removed);
   }

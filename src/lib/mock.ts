@@ -793,13 +793,6 @@ registerMockCommand("threads_pages", async (args) => {
   }));
   return { version: "mock", total: list.length, totalExact: true, pages } satisfies ThreadPages;
 });
-// ACT-4 select all: every row of the view, light (no subject, senders or snippet).
-registerMockCommand("thread_refs", async (args) => {
-  const list = threadsFor(args.view as View);
-  await latency(5, 20);
-  const rows = list.map((t) => ({ ...rowOf(t), subject: "", snippet: "", participants: [] }));
-  return { total: list.length, offset: 0, rows } satisfies ThreadPage;
-});
 // CMP-6 paperclip: there is no native Open dialog in a browser (the composer uses its file input).
 registerMockCommand("attach_pick_files", async () => []);
 registerMockCommand("thread_get", async ({ threadId }) => {

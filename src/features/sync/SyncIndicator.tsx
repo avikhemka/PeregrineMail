@@ -27,7 +27,17 @@ function useFeeds(): void {
     let dead = false;
     const uns: (() => void)[] = [];
     const keep = (p: Promise<() => void>) => void p.then((u) => (dead ? u() : uns.push(u)), () => {});
-    keep(api.onEngineSyncState((e) => syncStore.engineState(e)));
+    // Listen first, then read the snapshot: states set before the webview existed (launch, a
+    // reload) are never re-sent. Newer events win over the snapshot (by `at`).
+    keep(
+      api.onEngineSyncState((e) => syncStore.engineState(e)).then((u) => {
+        api.engineSyncStates().then(
+          (list) => !dead && syncStore.engineStates(list),
+          () => {},
+        );
+        return u;
+      }),
+    );
     keep(api.onOutboxUpdate((u) => syncStore.outboxUpdate(u)));
     api.outboxList().then(
       (items) => !dead && syncStore.outboxItems(items),

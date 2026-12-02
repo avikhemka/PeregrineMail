@@ -87,15 +87,14 @@ Commands:
 | `imap_password_update` | `accountId, password` | `AccountSummary`; checks the password with `--mode test`, then replaces the Keychain item and restarts sync (ACC-9 re-auth) | W2 |
 | `mailboxes_list` | – | `Mailbox[]` (all accounts) | W3 |
 | `threads_pages` | `view: View, offsets: u32[] (1..=16), limit, since: string \| null` | `ThreadPages {version, total, totalExact, pages: ThreadPage[] \| null}`: one page per offset, all from one snapshot; `pages: null` = unchanged since `since`. Replaced `threads_page` (removed). See "Thread list paging" | core |
-| `thread_refs` | `view: View` | `ThreadPage {total, offset: 0, rows}`: every row of the view, in list order, from one snapshot, as light rows (`id, accountId, unread, starred, hasAttachments, lastMessageAt, categoryIds`; `subject`, `snippet`, `participants` empty). ACT-4 select all; never cached in the list. | triage |
 | `bulk_select` | `view: View, skip: string[], skipHandles?: string[], cutoff?: number \| null` | `BulkSummary {handle, total, accounts: [{accountId, count, unread, starred}], newest}`. ACT-4 ⌘A: Rust keeps every thread of the view (list order) minus `skip`, minus every thread the selections `skipHandles` acted on (a pending bulk removal), minus threads with a sort timestamp above `cutoff` (the top of the list on screen; null when page 0 is not loaded). `newest` = newest timestamp in the selection (the overlay's predicate cutoff). See "Select all and bulk actions". | bulk |
-| `bulk_queue` | `handle, skip: string[], templates: {task, filter: BulkFilter}[]` | `BulkQueued[] {id, parts, count, rejected: {id, error}[]}` per template. Each template (a task payload with `id` (no dots), `aid`, no target key) is expanded over the selection's threads of `aid` that pass `filter` and are not in `skip`, in chunks of ≤ 500 threads with task ids `id.0`, `id.1`, … (`parts` of them; 0 = nothing matched), then queued on the engine. `not-found` when the selection expired. | bulk |
+| `bulk_queue` | `handle, skip: string[], templates: {task, filter: BulkFilter}[]` | `BulkQueued[] {id, parts, count, rejected: {id, error}[], held}` per template (`held`: some parts wait for the engine, B8). Each template (a task payload with `id` (no dots), `aid`, no target key) is expanded over the selection's threads of `aid` that pass `filter` and are not in `skip`, in chunks of ≤ 500 threads with task ids `id.0`, `id.1`, … (`parts` of them; 0 = nothing matched), then queued on the engine. `not-found` when the selection expired. | bulk |
 | `bulk_rows` | `handle, skip: string[]` | `ThreadRow[]`, light (id, account, flags, `lastMessageAt` = sort timestamp, `categoryIds`): snooze and mute of a whole selection. | bulk |
 | `bulk_drop` | `handle` | `bool`: forget a selection that ended unused (Esc, view change, a new ⌘A). | bulk |
 | `thread_get` | `threadId` | `ThreadDetail` | W3 |
 | `bodies_request` | `messageIds` | – (supervisor sends `need-bodies`, re-sends until bodies arrive) | W1 |
 | `engine_wake` | – | – | W1 |
-| `tasks_queue` | `tasks: TaskPayload[]` | `TaskQueueResult[]` `{id, accountId, accepted, error: CmdError \| null}` in input order (see note) | Tasks |
+| `tasks_queue` | `tasks: TaskPayload[]` | `TaskQueueResult[]` `{id, accountId, accepted, error: CmdError \| null, held}` in input order (see note; `held`: accepted but waiting for the engine, B8) | Tasks |
 
 Events (Rust → UI):
 
@@ -123,7 +122,11 @@ Events (Rust → UI):
   not contain the destination; `restorePlacements` is `{msgId: [{folderId, bits 0..7}]}`. The
   task is rebuilt from typed structs (`protocol::Task`) and routed by `aid` to that account's
   stdin; while that engine is starting or restarting the task is held in memory and written,
-  in order, after the handshake (engine-protocol §3.2). Error codes: `invalid-task`,
+  in order, after the handshake (engine-protocol §3.2), and its result says `held: true`.
+  The overlay then keeps the change past its 120 s hard timeout (`Overlay.markHeld`): it is
+  waiting, not lost, and stays in the sync indicator; its first Task delta restarts the clock,
+  and a held task that fails later (the run ended for good) raises the usual failure notice,
+  even when its patch had already timed out. Error codes: `invalid-task`,
   `engine-not-running` (no run for the account), `engines-disabled`. Nothing invalid
   is ever written. The browser mock implements `tasks_queue` (local → remote → complete, ~5% rejected; `?reject=0..1`, `__peregrineMock.rejectNext(n)`).
 - `task:update` copies only id/class/status/error/undoPlacements (draft bodies and other task
@@ -953,13 +956,20 @@ connection whose query errored is dropped, not pooled. One extra *watcher* conne
   donate priority).
 - **UI** (`fetcherFor` in `useThreadPages.ts`, `PageCache`). Every read goes through
   `threads_pages`; a page load sends one offset, a refresh every loaded/protected page with
-  `since` = the version they share (omitted when they differ). "Unchanged" keeps the rows (and
-  their overlay `asOf`) and does not re-render. While `totalExact` is false the cache refreshes
+  `since` = the version they share (omitted when they differ), never more than 16 offsets
+  (`MAX_OFFSETS`; the cache keeps the pages nearest the screen and drops the rest, and `ensure`
+  never pins more than `maxPages`). "Unchanged" keeps the rows and re-stamps their overlay
+  `asOf` with the request's (they equal the DB as of then), re-rendering only when that moved,
+  so an overlay entry acked meanwhile settles. While `totalExact` is false the cache refreshes
   again after 120 ms, backing off, at most 8 times; once the snapshot exists that costs an
   "unchanged" reply. A provisional total never replaces an exact count the cache already holds
   for the view (`PageCache.total` keeps the last exact one; `totalExact` is false only on a
   view's first visit before its snapshot), so the header count and scroll height don't flip
-  after each commit. ⌘A select-all takes its count from the `thread_refs` result once loaded. Search fetchers have no batch and keep the per-page path.
+  after each commit. ⌘A select-all takes its count from `bulk_select`'s `BulkSummary.total` (in a search, from
+  the refs `PageCache.fetchRows` pages through). While a whole-view select-all removal is
+  pending (`Overlay.clearsView`), `ProjectedRows` skips the unloaded pages and its `ensure`
+  asks only for the loaded pages holding the requested rows, never the rest of the view.
+  Search fetchers have no batch and keep the per-page path.
 - **Launch warm-up** (Q1, `db/warm.rs`). The end of `setup` (after the pin source is set, before
   the engines start) spawns a thread that reads the mailbox list, the inbox's first page (fast
   path, warms SQLite and the OS cache), the inbox snapshot, split membership (`splits.list`) and

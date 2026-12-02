@@ -234,7 +234,6 @@ pub fn run() {
             oauth::commands::oauth_cancel,
             db::commands::mailboxes_list,
             db::commands::threads_pages,
-            db::commands::thread_refs,
             db::bulk::bulk_select,
             db::bulk::bulk_queue,
             db::bulk::bulk_rows,

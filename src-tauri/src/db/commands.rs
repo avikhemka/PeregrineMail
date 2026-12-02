@@ -5,7 +5,7 @@ use tauri::State;
 use crate::db::Db;
 use crate::db::queries::ThreadPages;
 use crate::state::AppState;
-use crate::types::{CmdError, CmdResult, Mailbox, ThreadDetail, ThreadGetOptions, ThreadPage, View};
+use crate::types::{CmdError, CmdResult, Mailbox, ThreadDetail, ThreadGetOptions, View};
 
 /// Run a blocking DB closure off the async runtime.
 async fn blocking<R: Send + 'static>(
@@ -54,11 +54,6 @@ pub async fn threads_pages(
     Ok(out)
 }
 
-/// ACT-4: every thread of `view` as light rows (select all in a view of any size).
-#[tauri::command]
-pub async fn thread_refs(state: State<'_, AppState>, view: View) -> CmdResult<ThreadPage> {
-    blocking(&state.db, move |db| db.thread_refs(&view)).await
-}
 
 #[tauri::command]
 pub async fn thread_get(
