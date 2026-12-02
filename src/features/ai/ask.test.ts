@@ -1,12 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { AiPreview, AiSource } from "../../lib/api";
+import type { AiSource } from "../../lib/api";
 import { Keymap, M1_COMMANDS, M2_COMMANDS, M3_COMMANDS, M4_COMMANDS, M5_COMMANDS, M6_COMMANDS } from "../../lib/keys";
 import { allConflicts } from "../settings/keymapEdit";
 import { READING_COMMANDS } from "../thread/readingCommands";
 import { commandItems } from "../palette/items";
-import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, previewKey, rememberAsk, splitCitations, withoutSource } from "./ask";
+import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, rememberAsk, sessionOnClose, splitCitations } from "./ask";
 import { describeAiError } from "./errors";
-import { contextParts } from "./ui";
 
 const src = (n: number, over: Partial<AiSource> = {}): AiSource => ({
   n,
@@ -17,21 +16,6 @@ const src = (n: number, over: Partial<AiSource> = {}): AiSource => ({
   date: 1_700_000_000,
   messages: 2,
   truncated: false,
-  ...over,
-});
-
-const preview = (over: Partial<AiPreview> = {}): AiPreview => ({
-  model: "test/model",
-  messages: [],
-  maxTokens: 800,
-  estimatedPromptTokens: 4000,
-  truncated: false,
-  omittedMessages: 0,
-  threadMessages: 5,
-  voiceSamples: 0,
-  sources: [src(1), src(2), src(3)],
-  searchQueries: ["lunch thursday", "lunch", "thursday"],
-  sourcesLeftOut: 0,
   ...over,
 });
 
@@ -65,30 +49,12 @@ describe("ask: citations (AI-7)", () => {
   });
 });
 
-describe("ask: sources and session", () => {
-  it("removes a source from the pinned list, else from the preview", () => {
-    const p = preview();
-    expect(withoutSource(p, null, "t2")).toEqual(["t1", "t3"]);
-    expect(withoutSource(p, ["t3", "t1"], "t1")).toEqual(["t3"]);
-    expect(withoutSource(null, null, "t1")).toEqual([]);
-  });
-
-  it("keys previews by trimmed question and pinned threads", () => {
-    expect(previewKey(" lunch ", null)).toBe(previewKey("lunch", null));
-    expect(previewKey("lunch", ["t1"])).not.toBe(previewKey("lunch", null));
-  });
-
+describe("ask: session and errors", () => {
   it("remembers the last question for the session", () => {
-    rememberAsk({ question: "q", pinned: null, sent: preview(), answer: "a [1]", usage: null, stopped: false });
+    rememberAsk({ question: "q", sources: [src(1)], answer: "a [1]", stopped: false });
     expect(lastAsk()?.answer).toBe("a [1]");
     rememberAsk(null);
     expect(lastAsk()).toBeNull();
-  });
-
-  it("describes the request as conversations, with what was left out (PRD §7.5)", () => {
-    const parts = contextParts({ preview: preview({ sourcesLeftOut: 4, truncated: true }) }).map((p) => p.text);
-    expect(parts).toEqual(["3 conversations · 5 messages", "4 more matches not sent", "trimmed to fit"]);
-    expect(contextParts({ preview: preview({ sources: [src(1)], threadMessages: 1 }) }).map((p) => p.text)).toEqual(["1 conversation · 1 message"]);
   });
 
   it("words too-long for a question, not a selection", () => {
@@ -125,5 +91,18 @@ describe("ask: shortcut and palette", () => {
     const item = commandItems(k.commands()).find((i) => i.action.kind === "command" && i.action.id === "ai.ask");
     expect(item?.keys).toEqual(["shift+a"]);
     expect(k.definitions().find((d) => d.id === "ai.ask")?.keys).toEqual(["shift+a"]);
+  });
+
+  it("keeps an answer only with the question it answered", () => {
+    const base = { question: "When is the board meeting?", asked: "When is the board meeting?", phase: "done" as const, answer: "Tuesday [1]", sources: [src(1)], stopped: false };
+    expect(sessionOnClose(base)).toEqual({ question: "When is the board meeting?", sources: [src(1)], answer: "Tuesday [1]", stopped: false });
+    // Edited after the answer, closed without sending: the answer comes back under its own question.
+    const edited = sessionOnClose({ ...base, question: "What did Ravi say about pricing" });
+    expect(edited.question).toBe("When is the board meeting?");
+    expect(edited.answer).toBe("Tuesday [1]");
+    // No answer yet: the typed text is kept as a draft, with nothing under it.
+    expect(sessionOnClose({ ...base, phase: "prompt", answer: "", question: "draft" })).toEqual({ question: "draft", sources: [], answer: "", stopped: false });
+    // Closed mid-stream: kept as stopped.
+    expect(sessionOnClose({ ...base, phase: "streaming" }).stopped).toBe(true);
   });
 });

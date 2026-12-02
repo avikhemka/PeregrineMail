@@ -44,6 +44,8 @@ impl AppDb {
                 params![account_id],
             )?;
             let del = |table: &str| tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), params![account_id]);
+            // The AI spend log keeps the money spent, without the account it was spent for.
+            tx.execute("UPDATE ai_usage SET account_id = NULL WHERE account_id = ?1", params![account_id])?;
             Ok(AccountPurge {
                 drafts: del("drafts")?,
                 outbox: del("outbox")?,

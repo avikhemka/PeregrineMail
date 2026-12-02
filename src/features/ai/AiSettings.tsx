@@ -15,6 +15,7 @@ import { describeAiError } from "./errors";
 import { IconQuill, IconRefresh } from "./ui";
 import { AutoAiSettings } from "./AutoAiSettings";
 import { StyleSettings } from "./style";
+import { SpendSettings } from "./SpendSettings";
 import "./ai.css";
 
 /** `embedded`: rendered inside Settings (M6) — no modal chrome, Esc belongs to the host. */
@@ -45,6 +46,8 @@ export function AiSettings({
   const [keyErr, setKeyErr] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  /** Bumped on every key save or removal: Spend refetches OpenRouter's total for the new key. */
+  const [keyGen, setKeyGen] = useState(0);
   const [note, setNote] = useState<string | null>(null);
   const keyRef = useRef<HTMLInputElement>(null);
   const modelSearch = useRef<HTMLInputElement>(null);
@@ -98,6 +101,7 @@ export function AiSettings({
     setKeyErr(null);
     try {
       const r = await api.aiKeySet(c.key, prov);
+      setKeyGen((g) => g + 1);
       setKey(""); // never kept, never echoed
       setReplacing(false);
       setNote(
@@ -126,6 +130,7 @@ export function AiSettings({
     setConfirmRemove(false);
     try {
       await api.aiKeySet(null, prov);
+      setKeyGen((g) => g + 1);
       setNote(`Key removed. AI features are hidden until ${info.label} has a key again.`);
       await refreshAiStatus();
     } catch (e) {
@@ -140,8 +145,8 @@ export function AiSettings({
     <>
         <p className="ai-set-lede">
           Peregrine talks to the AI provider you choose with your own key. Nothing is sent unless you ask — a draft, an
-          edit, a summary or a question — and Peregrine shows what goes out first. The automatic features below are the
-          only exception, and only once you switch them on.
+          edit, a summary or a question. The automatic features below are the only exception, and only once you switch
+          them on. What it costs is counted under Spend.
         </p>
 
         <section className="ai-set-sec" aria-labelledby="ai-prov-h">
@@ -291,6 +296,9 @@ export function AiSettings({
             <StyleSettings accounts={accounts} status={status} provider={prov} autoFocus={focus === "style"} focusAccount={focusAccount} />
             <AutoAiSettings provider={prov} />
           </>
+        )}
+        {(configured || providerStatus(status, "openrouter").configured || providerStatus(status, "anthropic").configured) && (
+          <SpendSettings openrouter={activeProvider(status) === "openrouter" && providerStatus(status, "openrouter").configured} keyGen={keyGen} />
         )}
     </>
   );

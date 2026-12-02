@@ -626,7 +626,6 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         threadId={init.threadId}
         draftId={() => draftRef.current?.draftId}
         recipients={() => [...to, ...cc].map((p) => p.email)}
-        detail={detail}
         isReply={init.kind === "reply" || init.kind === "replyAll"}
         onBodyChange={(html) => edit("body", { bodyHtml: html })}
         guard={aiGuard}

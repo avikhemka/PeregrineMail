@@ -1493,6 +1493,11 @@ async fn style_generate_streams_from_openrouter() {
     assert_eq!(body["max_tokens"], 900);
     // Nothing is stored by generating: the user reviews and saves.
     assert_eq!(s.ai.style_get("a1").unwrap(), "");
+    // The spend log counts it as its own feature, on its account.
+    let sp = spend_after(&s.ai, 1).await;
+    assert_eq!(sp.by_feature[0].key, spend::KIND_STYLE);
+    assert_eq!(p.kind, spend::KIND_STYLE);
+    assert_eq!(p.account_id.as_deref(), Some("a1"));
 }
 
 #[tokio::test]
@@ -1510,4 +1515,152 @@ async fn style_generate_on_claude_sends_no_sampling_params() {
     }
     assert_eq!(body["output_config"]["effort"], "medium");
     assert_eq!(body["messages"][0]["content"], p.preview.messages[1].content);
+}
+
+// ------------------------------------------------------------------ spend log
+
+/// The spend totals once `n` requests are logged (recording runs after the last event).
+async fn spend_after(s: &AiService, n: u64) -> AiSpend {
+    for _ in 0..200 {
+        let sp = s.spend(0, 0).unwrap();
+        if sp.all_time.requests >= n {
+            return sp;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{n} request(s) never logged: {:?}", s.spend(0, 0).unwrap());
+}
+
+#[tokio::test]
+async fn openrouter_spend_is_what_openrouter_reports() {
+    let srv = mock(sse_response(&[
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Yes\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":120,\"completion_tokens\":7,\"total_tokens\":127,\"cost\":0.25,\"prompt_tokens_details\":{\"cached_tokens\":20}}}\n\n",
+        "data: [DONE]\n\n",
+    ]))
+    .await;
+    let s = configured(&srv.base);
+    let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+    let sp = spend_after(&s.ai, 1).await;
+    assert_eq!((sp.all_time.cost_usd, sp.all_time.estimated_usd, sp.all_time.tokens), (0.25, 0.0, 127));
+    assert_eq!((sp.today.requests, sp.month.requests), (1, 1));
+    assert_eq!(sp.by_feature[0].key, "draft");
+    assert_eq!((sp.by_model[0].key.as_str(), sp.by_model[0].provider.as_str()), ("test/model", "openrouter"));
+    let row: (String, Option<String>, i64, i64, String) = s
+        .ai
+        .appdb()
+        .unwrap()
+        .read(|c| {
+            Ok(c.query_row("SELECT outcome, account_id, input_tokens, cache_read_tokens, cost_source FROM ai_usage", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?)
+        })
+        .unwrap();
+    assert_eq!(row, ("ok".into(), Some("a1".into()), 100, 20, "provider".into()));
+}
+
+#[tokio::test]
+async fn claude_spend_is_estimated_at_list_price_with_cache_rates() {
+    let srv = mock(ant_reply("ok")).await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&summarize_t1(), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+    let sp = spend_after(&s.ai, 1).await;
+    // Opus 5.5: 300 uncached × $4 + 900 cache reads × $0.20 + 3 out × $20, per million.
+    let want = (300.0 * 4.0 + 900.0 * 0.20 + 3.0 * 20.0) / 1e6;
+    assert!((sp.all_time.cost_usd - want).abs() < 1e-12, "{sp:?}");
+    assert_eq!(sp.all_time.estimated_usd, sp.all_time.cost_usd);
+    assert_eq!(sp.by_feature[0].key, "summarize");
+}
+
+#[tokio::test]
+async fn failed_and_cancelled_requests_that_used_tokens_are_logged() {
+    // Claude API error mid-stream: prompt from message_start, output estimated from the text.
+    let chunks = sse_events(&[
+        ("message_start", MSG_START),
+        ("content_block_delta", &text_delta(0, "Part of it")),
+        ("error", r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#),
+    ]);
+    let srv = mock(ant_stream(&chunks)).await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Error(..))));
+    let sp = spend_after(&s.ai, 1).await;
+    assert_eq!(sp.all_time.tokens, 300 + 900 + 3, "{sp:?}");
+    assert!(sp.all_time.cost_usd > 0.0);
+
+    // A request refused before it started (HTTP 429) costs nothing and is not logged.
+    let srv = mock(http_json("429 Too Many Requests", "", r#"{"type":"error","error":{"type":"rate_limit_error","message":"slow"}}"#)).await;
+    let s = ant_configured(&srv.base);
+    let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Error(c, _)) if c == "rate-limited"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(s.ai.spend(0, 0).unwrap().all_time.requests, 0);
+
+    // Cancelled by the user after some text.
+    let mut script = sse_response(&["data: {\"choices\":[{\"delta\":{\"content\":\"Hello there\"}}]}\n\n"]);
+    script.push(Step::HangUntilClosed);
+    let srv = mock(script).await;
+    let s = configured(&srv.base);
+    let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink = Arc::new(ChanSink(tx));
+    let rid = s.ai.start(&p, sink.clone()).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap();
+    assert!(s.ai.cancel(&rid, sink.as_ref()));
+    let sp = spend_after(&s.ai, 1).await;
+    assert_eq!(sp.all_time.tokens, p.preview.estimated_prompt_tokens as u64 + 3);
+    assert_eq!(sp.all_time.unpriced, 1, "no price known for test/model");
+    let outcome: String = s.ai.appdb().unwrap().read(|c| Ok(c.query_row("SELECT outcome FROM ai_usage", [], |r| r.get(0))?)).unwrap();
+    assert_eq!(outcome, "cancelled");
+    assert_eq!(s.ai.spend_clear().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn openrouter_key_total_is_fetched_and_cached() {
+    let srv = mock_by(Arc::new(|head: &str| {
+        assert!(head.starts_with("GET /api/v1/key "), "{head}");
+        http_json("200 OK", "", r#"{"data":{"label":"sk-or-v1-abc...","usage":3.5,"limit":null}}"#)
+    }))
+    .await;
+    let s = svc(&srv.base);
+    assert_eq!(s.ai.openrouter_usage(false).await.unwrap(), None, "no key, no request");
+    assert!(srv.seen.lock().is_empty());
+    s.ai.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
+    assert_eq!(s.ai.openrouter_usage(false).await.unwrap().unwrap().usage_usd, 3.5);
+    assert_eq!(s.ai.openrouter_usage(false).await.unwrap().unwrap().usage_usd, 3.5);
+    assert_eq!(srv.seen.lock().len(), 1, "cached");
+    assert!(srv.seen.lock()[0].head.to_ascii_lowercase().contains(&format!("authorization: bearer {}", KEY.to_ascii_lowercase())));
+    s.ai.openrouter_usage(true).await.unwrap();
+    assert_eq!(srv.seen.lock().len(), 2, "refresh fetches again");
+}
+
+#[tokio::test]
+async fn openrouter_key_total_only_for_the_chosen_provider_and_current_key() {
+    let srv = mock_by(Arc::new(|_: &str| {
+        let mut steps = vec![Step::Sleep(300)];
+        steps.extend(http_json("200 OK", "", r#"{"data":{"usage":7.25}}"#));
+        steps
+    }))
+    .await;
+    let s = svc(&srv.base);
+    s.ai.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
+    // A key saved for OpenRouter while the Claude API is the chosen provider: nothing is sent.
+    s.ai.settings_set(AiSettingsInput { provider: Some(Provider::Anthropic), ..Default::default() }).unwrap();
+    assert_eq!(s.ai.openrouter_usage(true).await.unwrap(), None);
+    assert!(srv.seen.lock().is_empty(), "no request to a provider not in use");
+    s.ai.settings_set(AiSettingsInput { provider: Some(Provider::Openrouter), ..Default::default() }).unwrap();
+
+    // The key is replaced while its total is being fetched: the old key's total is dropped.
+    let (old, _) = tokio::join!(s.ai.openrouter_usage(false), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        s.ai.set_key(Provider::Openrouter, Some("sk-or-v1-another-key-0000".into())).unwrap();
+    });
+    assert_eq!(old.unwrap(), None, "a total for the replaced key is never shown");
+    assert_eq!(srv.seen.lock().len(), 1);
+    // The new key gets its own fetch, not the stale value.
+    assert_eq!(s.ai.openrouter_usage(false).await.unwrap().unwrap().usage_usd, 7.25);
+    assert_eq!(srv.seen.lock().len(), 2);
+    assert!(srv.seen.lock()[1].head.contains("sk-or-v1-another-key-0000"));
 }

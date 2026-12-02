@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-spend-clear"
+description = "Enables the ai_spend_clear command without any pre-configured scope."
+commands.allow = ["ai_spend_clear"]
+
+[[permission]]
+identifier = "deny-ai-spend-clear"
+description = "Denies the ai_spend_clear command without any pre-configured scope."
+commands.deny = ["ai_spend_clear"]

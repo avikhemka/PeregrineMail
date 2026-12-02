@@ -989,11 +989,17 @@ unchanged). Each provider has its own Keychain item (`openrouter:key`, `anthropi
 default model (`ai.defaultModel`, `ai.anthropic.defaultModel`, which falls back to
 `claude-opus-5-5`) and its own cached model list (`ai.modelsCache`, `ai.anthropic.modelsCache`).
 With no key for the active provider, AI features are hidden (AI-1), whatever the other
-provider has. Per-account on/off (AI-5) and the context preview (§7.5) are shared. Settings ›
-AI shows a provider switch (OpenRouter | Claude API, a radio group; ←/→ move it, a dot marks
-which has a key); switching makes that provider active at once, and the key field and model
-picker below it are that provider's. Every "Sends to …" line, error and tooltip names the
-provider the request goes to (`AiPreview.provider`).
+provider has. Per-account on/off (AI-5) is shared. Settings › AI shows a provider switch
+(OpenRouter | Claude API, a radio group; ←/→ move it, a dot marks which has a key); switching
+makes that provider active at once, and the key field and model picker below it are that
+provider's. Errors name the provider when the fix is there (a key, credits).
+
+Decluttered (owner request, Dec 2026): the AI surfaces (composer bar, thread summary, ask
+your inbox) show only what the action needs: the input, progress, the result, errors and
+stop / retry / undo. No model badges, provider names, token or cost chips, and no "what will
+be sent" line or exact-request panel; `ai_preview` is gone. Model and provider choice and
+costs live only in Settings › AI. (This replaces the earlier PRD §7.5 "context sent" UI; the
+privacy guarantees below are unchanged.)
 
 Privacy (§7.5): requests go only to the active provider — `https://openrouter.ai/api/v1` or
 `https://api.anthropic.com` — with the user's key for it, only from `ai_draft` / `ai_edit` /
@@ -1002,9 +1008,35 @@ key; the Claude API's `GET /v1/models`, which needs the key, also used to check 
 saved). Requests go from Rust, so the Tauri CSP (`connect-src 'self' ipc: http://ipc.localhost`)
 is unchanged. The AI HTTP client follows no redirects, so a key header never reaches another host.
 Keys are held in memory only as `ApiKey` (redacted `Debug`, no `Display`) and scrubbed from any
-error text; request bodies are never logged. Every action builds an `AiPreview` first; the
-streaming command sends exactly `preview.messages` (tested for both providers) and also returns
-the preview, so the UI can show it.
+error text; request bodies are never logged. Every action builds an `AiPreview` first (internal);
+the streaming command sends exactly `preview.messages` (tested for both providers) and returns
+only `AiStarted {requestId, model, provider, sources?}`.
+
+Spend (`ai/spend.rs`, `appdb/ai_usage.rs`, app-DB migration 4). Every request that reached the
+provider is logged in `ai_usage` {at, account_id, kind (`draft` `edit` `summarize` `ask`
+`style` `auto-summary` `auto-category`), provider, model, input / output / cache-read / cache-write
+tokens, cost_usd, cost_source (`provider` | `estimated` | `unknown`), outcome (`ok` | `error` |
+`cancelled`)}; `input_tokens` excludes the cached part. Failed and cancelled streams count once
+the provider accepted the request (2xx): the stream's `Meter` keeps what was reported
+(Claude API `message_start`, the final usage) and estimates the rest (prompt from the preview,
+output ~4 characters a token). Requests refused before they start (4xx, offline) are not
+logged. OpenRouter cost is its per-request `usage.cost` (`provider`); without it, the model's
+listed per-token prices (`estimated`). Claude API cost is computed at list price
+(`anthropic::cost_usd`): uncached input, 5-minute cache writes (1.25 × input), cache reads (per
+model) and output, each at its own rate; Haiku 5.5 bills prompts over 100k tokens at its
+higher tier; a dated snapshot id (`claude-haiku-4-5-20251001`, Vertex `…@20251101`) prices as its
+alias; an unknown model is `unknown` (counted, not costed; the UI shows "—" or "N unpriced",
+never $0). The row is written after the
+last event, off the async workers, so it never delays `ai:done`. Removing an account clears its
+id from the log and keeps the money. Settings › AI › Spend reads `ai_spend` (one read snapshot for all its queries): all time from
+`ai_usage_rollup` (per kind / provider / model / cost source, updated in the insert's
+transaction), today, this month and the 30-day breakdowns as range scans of a covering `at`
+index, so it does not slow down as history grows (bench `ai.spend`, 100k rows: p95 ≈ 11–17 ms
+under load, budget 40); and, while OpenRouter is the chosen provider and has a key,
+`ai_openrouter_usage` in the background (`GET /api/v1/key` → `data.usage`, cached ten minutes in
+memory per key generation: saving or removing the key drops the value and any fetch still in
+flight for the old key) shown as "OpenRouter says: $X total for this key". "Clear history" is a
+two-step button that disarms itself after 4 s, on Esc or on a click elsewhere.
 
 OpenRouter wire: `POST /chat/completions`, headers `Authorization: Bearer`, `X-Title: Peregrine
 Mail` (no `HTTP-Referer`). Body: `{model, messages, stream: true, max_tokens, temperature, usage:
@@ -1048,20 +1080,22 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}, provider, providers: {openrouter, anthropic: {configured, defaultModel}}, styleProfiles: {accountId: true}}`; `configured` / `defaultModel` are the active provider's; `styleProfiles` lists accounts with a saved AI-6 profile |
 | `ai_settings_set` | `settings: {provider?, defaultModel?, modelProvider?, accountEnabled?: {id: bool}}` (flags merge; `""` clears the model of `modelProvider`, default the active provider) | – |
 | `ai_models` | `refresh?: bool`, `provider?` (default: active) | `AiModel[] {id, name, contextLength, pricing {prompt, completion}, maxOutputTokens?, supportsEffort?}`, cached 1 day per provider (stale list returned if a refresh fails) |
-| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize"\|"ask"\|"style", ...args}` | `AiPreview {provider, model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples, styleProfile, voiceMatched}`; sends nothing |
-| `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, recipients?: string[], model?}` | `AiStarted {requestId, preview}` |
+| `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, recipients?: string[], model?}` | `AiStarted {requestId, model, provider}` |
 | `ai_style_get` | `accountId` | `string` (the AI-6 writing-style profile, `""` when none); local |
 | `ai_style_set` | `accountId, text` | `string` stored (trimmed; blank deletes; > 2,000 chars → `too-long`); rewrites `settings.json`; local |
-| `ai_style_generate` | `accountId` | `AiStarted`; streams a style profile written from ~36 recent sent emails (`ai_preview {action: "style", accountId}` shows the request). Nothing is stored. Errors as drafts, plus `no-samples` (fewer than 3 usable sent emails) |
+| `ai_style_generate` | `accountId` | `AiStarted`; streams a style profile written from ~36 recent sent emails (logged in the spend log as kind `style`). Nothing is stored. Errors as drafts, plus `no-samples` (fewer than 3 usable sent emails) |
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
 | `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt} \| null` (local only; see "AI cache") |
-| `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}` |
+| `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}`; what the request had used is still logged |
+| `ai_spend` | `dayStart`, `monthStart` (unix s, local midnight) | `AiSpend {today, month, allTime: {costUsd, estimatedUsd, requests, tokens, unpriced}, byFeature, byModel: [{key, provider?, costUsd, estimatedUsd, requests, tokens, unpriced}] (last 30 days, top 8), since}`; local only |
+| `ai_spend_clear` | – | rows deleted |
+| `ai_openrouter_usage` | `refresh?` | `{usageUsd, fetchedAt} \| null` (null unless OpenRouter is the chosen provider and has a key; last known value for this key when offline) |
 
 Events: `ai:chunk {requestId, delta}` (zero or more), then exactly one of
-`ai:done {requestId, text, usage: {promptTokens, completionTokens, totalTokens, cost?} | null}` or
+`ai:done {requestId, text, usage: {promptTokens, completionTokens, totalTokens, cost?, cacheReadTokens, cacheWriteTokens} | null}` or
 `ai:error {requestId, code, message, retryAfter?}`. A chunk may race a cancel; ignore chunks
-for ids you cancelled. Requests go to the provider the preview names (`AiPreview.provider`).
+for ids you cancelled. The UI does not show `usage`; spend is in Settings › AI.
 
 Errors (both providers use the same codes). Returned by the command (nothing sent): `no-key`
 (names the active provider), `no-model` (OpenRouter with no default and no `model` override;
@@ -1131,7 +1165,7 @@ text without `.pg-quoted` blocks, then cut at a `-- ` signature, mobile footers,
 line left dangling at the end, is dropped too) or an Outlook `From:/Sent:` block, `>` lines dropped. Skipped:
 < 40 chars, list mail (`hListId`/`hListUnsub`/`hPrec`), calendar responses, auto-replies,
 near-duplicates (same first 12 words, or ≥ 80 % shared words), the thread being replied to.
-The preview's `styleProfile` / `voiceSamples` / `voiceMatched` drive the "Context sent" line.
+The internal preview records `styleProfile` / `voiceSamples` / `voiceMatched` (tests only; no UI since the declutter).
 Timing on the 100k fixture (`ai::voice::tests::timing_100k`, budget `ai.voice_samples` p95 ≤ 20 ms): p50 6.5 ms, p95 13 ms, first call in a fresh process ~50 ms; the sent-thread
 step for an account with few or no sent threads (`ai.voice_samples_few_sent`, p95 ≤ 5 ms)
 p95 1.5 ms (the index walk alone took 20–33 ms there); generating a profile reads 36 samples in ~75 ms.
@@ -1153,17 +1187,13 @@ unverified, `?aierror=refused` exercises a refusal).
 
 | Command | Args | Returns |
 |---|---|---|
-| `ai_preview` | `request: {action: "ask", question, threadIds?, model?}` | `AiPreview` plus `sources: AiSource[] {n, threadId, accountId, subject, from, date, messages, truncated}`, `searchQueries: string[]`, `sourcesLeftOut: number`; local only, sends nothing |
-| `ai_ask` | `args: {question, threadIds?, model?}` | `AiStarted`; events as above |
+| `ai_ask` | `args: {question, threadIds?, model?}` | `AiStarted` with `sources: AiSource[] {n, threadId, accountId, subject, from, date, messages, truncated}`; events as above |
 
-Flow. ⇧A (`ai.ask`, palette "Ask your inbox…", remappable) opens a panel. As the question is
-typed (280 ms debounce) the UI calls `ai_preview` with `action: "ask"`: the backend runs local
-searches and shows the numbered sources and the "Sends to <provider>" line (§7.5). ↵ sends
-only when that preview is current for the question (otherwise ↵ refreshes it); `ai_ask` gets
-the preview's `threadIds` and `model`, so the same threads, in the same order, go to the same
-model (tested: sent messages equal the preview's). The question is read-only while an answer
-streams. × on a source drops it (the preview is rebuilt pinned to the
-remaining ids). Answers stream; Esc stops (`ai_cancel`), then closes. `[n]` citations and the
+Flow. ⇧A (`ai.ask`, palette "Ask your inbox…", remappable) opens a panel. ↵ calls `ai_ask`:
+the backend runs the local searches, picks the sources and sends them with the question in one
+step (no preview round trip); the numbered sources come back with `AiStarted` and are listed
+under the answer. The question is read-only while an answer streams. Answers stream; Esc stops
+(`ai_cancel`), then closes. `[n]` citations and the
 source rows open the thread in the app (⌘1–9 too); the panel closes and ⇧A brings back the last
 question and answer (session memory only). With no key, ⇧A shows a toast pointing to AI
 settings and the palette hides the command (AI-1).

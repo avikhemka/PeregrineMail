@@ -8,14 +8,14 @@
 // until Save.
 
 import { useEffect, useRef, useState } from "react";
-import { api, type AiPreview, type AiProvider, type AiStatus } from "../../lib/api";
+import { api, type AiProvider, type AiStatus } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import type { AccountLive } from "../../app/data";
 import { describeAiError, type AiErrorView } from "./errors";
 import { providerLabel } from "./settingsForm";
 import { aiBus, openAiSettings, refreshAiStatus } from "./store";
 import type { AiRun } from "./stream";
-import { AiErrorCard, ContextSent } from "./ui";
+import { AiErrorCard } from "./ui";
 
 /** The writing-style box of an account (Settings focuses it from the composer link). */
 export const styleBoxId = (accountId: string) => `ai-style-${accountId}`;
@@ -140,7 +140,6 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
   const [phase, setPhase] = useState<Phase>(initial === undefined ? "loading" : "idle");
   const [note, setNote] = useState<string | null>(null);
   const [err, setErr] = useState<AiErrorView | null>(null);
-  const [preview, setPreview] = useState<AiPreview | null>(null);
   const run = useRef<AiRun | null>(null);
   const before = useRef("");
   const id = account.id;
@@ -194,10 +193,8 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
     before.current = text;
     setErr(null);
     setNote(null);
-    setPreview(null);
     setPhase("generating");
     run.current = aiBus.run(() => api.aiStyleGenerate(id), {
-      onPreview: setPreview,
       onChunk: (t) => setText(t),
       onDone: (t) => {
         run.current = null;
@@ -301,7 +298,6 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
       {over && <p className="ai-help is-bad" role="alert">Too long by {(len - STYLE_MAX).toLocaleString("en-US")} characters.</p>}
       {err && <AiErrorCard err={err} onRetry={generate} compact />}
       {note && !err && <p className="ai-note" role="status">{note}</p>}
-      {preview && <ContextSent preview={preview} sent kind="style" />}
     </li>
   );
 }

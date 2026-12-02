@@ -142,11 +142,61 @@ pub struct StreamError {
     pub message: String,
     /// Seconds to wait before retrying (429 `retry-after`).
     pub retry_after: Option<u64>,
+    /// Tokens the provider worked on (and bills) before the request failed: set once the
+    /// provider had accepted the request. Tokens it had not reported yet are estimated.
+    pub usage: Option<AiUsage>,
 }
 
 impl StreamError {
     pub fn new(code: impl Into<String>, msg: impl Into<String>) -> Self {
-        Self { code: code.into(), message: msg.into(), retry_after: None }
+        Self { code: code.into(), message: msg.into(), retry_after: None, usage: None }
+    }
+}
+
+/// What a stream has consumed so far, readable after it fails or is aborted (a cancelled
+/// request is still billed for the work the provider did). Shared with the streaming task.
+#[derive(Debug, Default)]
+pub struct Meter {
+    st: parking_lot::Mutex<MeterState>,
+    /// Prompt size estimate, used while the provider has not reported it.
+    est_prompt: u64,
+}
+
+#[derive(Debug, Default)]
+struct MeterState {
+    /// The provider answered 2xx: from here on the request is billed.
+    accepted: bool,
+    /// The provider's own final usage (OpenRouter's last chunk, Claude API `message_delta`).
+    last: Option<AiUsage>,
+    /// Claude API `message_start` totals (prompt and cache tokens, before any output).
+    start: Option<AiUsage>,
+    out_chars: usize,
+}
+
+impl Meter {
+    pub fn new(est_prompt: u64) -> Self {
+        Self { st: Default::default(), est_prompt }
+    }
+
+    /// Usage to bill for a request that did not finish: None when it never reached the
+    /// provider. Output not reported yet is estimated from the text streamed (~4 chars a token).
+    pub fn partial(&self) -> Option<AiUsage> {
+        let s = self.st.lock();
+        if !s.accepted {
+            return None;
+        }
+        if let Some(u) = &s.last {
+            return Some(u.clone());
+        }
+        let out = s.out_chars.div_ceil(4) as u64;
+        let mut u = s.start.clone().unwrap_or_default();
+        if u.prompt_tokens == 0 {
+            u.prompt_tokens = self.est_prompt;
+        }
+        u.completion_tokens = u.completion_tokens.max(out);
+        u.total_tokens = u.prompt_tokens + u.completion_tokens;
+        u.cost = None;
+        Some(u)
     }
 }
 
@@ -195,7 +245,7 @@ pub(crate) async fn http_error(provider: Provider, key: &ApiKey, resp: reqwest::
                 .and_then(|e| e.message);
             let msg = msg.map(|m| key.scrub(&m));
             let (c, m) = provider_error(&status.to_string(), msg.as_deref());
-            StreamError { code: c, message: m, retry_after: wait }
+            StreamError { code: c, message: m, retry_after: wait, usage: None }
         }
         Provider::Anthropic => {
             let (ty, msg) = anthropic::parse_error_body(body.as_deref().unwrap_or(""));
@@ -216,12 +266,25 @@ fn interpret_event(provider: Provider, st: &mut anthropic::StreamState, ev: &Raw
     }
 }
 
-/// Send `req` and stream it: `on_delta` per text chunk. Returns the full text and usage.
-/// Dropping the future (task abort) drops the response and closes the connection.
+/// Send `req` and stream it: `on_delta` per text chunk. Returns the full text and usage; a
+/// failure after the provider accepted the request carries the usage so far
+/// ([`StreamError::usage`]). Dropping the future (task abort) closes the connection.
 pub async fn stream_chat(
     client: &reqwest::Client,
     req: &ChatRequest,
+    on_delta: impl FnMut(&str),
+) -> Result<(String, Option<AiUsage>), StreamError> {
+    let meter = Meter::new((req.body.to_string().len() / 4) as u64);
+    stream_chat_metered(client, req, on_delta, &meter).await
+}
+
+/// [`stream_chat`], recording consumption in `meter` as it goes (so the usage of an
+/// aborted task can still be read).
+pub async fn stream_chat_metered(
+    client: &reqwest::Client,
+    req: &ChatRequest,
     mut on_delta: impl FnMut(&str),
+    meter: &Meter,
 ) -> Result<(String, Option<AiUsage>), StreamError> {
     let svc = capitalised(req.provider.service());
     let fut = async {
@@ -237,6 +300,7 @@ pub async fn stream_chat(
         if !resp.status().is_success() {
             return Err(http_error(req.provider, &req.key, resp).await);
         }
+        meter.st.lock().accepted = true;
         let mut parser = SseParser::new();
         let mut state = anthropic::StreamState::default();
         let mut text = String::new();
@@ -255,6 +319,17 @@ pub async fn stream_chat(
             };
             for ev in events {
                 let info = interpret_event(req.provider, &mut state, &ev);
+                {
+                    let mut m = meter.st.lock();
+                    if let Some(d) = &info.delta {
+                        m.out_chars += d.len();
+                    }
+                    if let Some(u) = &info.usage {
+                        m.last = Some(u.clone());
+                    } else if req.provider == Provider::Anthropic {
+                        m.start = Some(state.usage());
+                    }
+                }
                 if let Some(delta) = info.delta {
                     text.push_str(&delta);
                     on_delta(&delta);
@@ -288,10 +363,38 @@ pub async fn stream_chat(
             _ => Ok((text, usage)),
         }
     };
-    match tokio::time::timeout(TOTAL_TIMEOUT, fut).await {
+    let r = match tokio::time::timeout(TOTAL_TIMEOUT, fut).await {
         Ok(r) => r,
         Err(_) => Err(StreamError::new("timeout", "The response took too long and was stopped.")),
+    };
+    r.map_err(|mut e| {
+        e.usage = meter.partial();
+        e
+    })
+}
+
+/// OpenRouter `GET /key`: the key's total spend in USD (`data.usage`), as OpenRouter counts it.
+pub async fn fetch_key_usage(client: &reqwest::Client, base_url: &str, key: &ApiKey) -> Result<f64, StreamError> {
+    let url = format!("{}/key", base_url.trim_end_matches('/'));
+    let resp = client
+        .get(&url)
+        .header("Authorization", format!("Bearer {}", key.expose()))
+        .header("X-Title", APP_TITLE)
+        .timeout(MODELS_TIMEOUT)
+        .send()
+        .await
+        .map_err(|e| net_error(Provider::Openrouter, Some(key), &e))?;
+    if !resp.status().is_success() {
+        return Err(http_error(Provider::Openrouter, key, resp).await);
     }
+    let body = resp.text().await.map_err(|e| net_error(Provider::Openrouter, Some(key), &e))?;
+    parse_key_usage(&body).ok_or_else(|| StreamError::new("bad-response", "OpenRouter sent an unreadable key status."))
+}
+
+/// `{"data": {"usage": 1.23, ...}}` → 1.23.
+pub fn parse_key_usage(body: &str) -> Option<f64> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    v["data"]["usage"].as_f64().filter(|u| u.is_finite() && *u >= 0.0)
 }
 
 #[derive(Deserialize)]
@@ -387,6 +490,24 @@ mod tests {
         assert!(!format!("{key:?}").contains("SECRET"));
         assert_eq!(key.scrub(&format!("bad key {KEY}!")), "bad key [redacted]!");
         assert!(ApiKey::new("   ").is_none());
+    }
+
+    #[test]
+    fn meter_partial_usage() {
+        let m = Meter::new(500);
+        assert_eq!(m.partial(), None, "never reached the provider");
+        m.st.lock().accepted = true;
+        m.st.lock().out_chars = 41;
+        let u = m.partial().unwrap();
+        assert_eq!((u.prompt_tokens, u.completion_tokens, u.total_tokens, u.cost), (500, 11, 511, None));
+        m.st.lock().start = Some(AiUsage { prompt_tokens: 900, cache_read_tokens: 800, total_tokens: 900, ..Default::default() });
+        let u = m.partial().unwrap();
+        assert_eq!((u.prompt_tokens, u.cache_read_tokens, u.completion_tokens), (900, 800, 11));
+        let fin = AiUsage { prompt_tokens: 900, completion_tokens: 30, total_tokens: 930, cost: Some(0.01), ..Default::default() };
+        m.st.lock().last = Some(fin.clone());
+        assert_eq!(m.partial(), Some(fin));
+        assert_eq!(parse_key_usage(r#"{"data":{"label":"x","usage":12.5,"limit":null}}"#), Some(12.5));
+        assert_eq!(parse_key_usage(r#"{"data":{}}"#), None);
     }
 
     #[test]

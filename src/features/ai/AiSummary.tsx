@@ -5,14 +5,14 @@
 // ↻ asks again.
 
 import { useEffect, useRef, useState } from "react";
-import { api, type AiCachedSummary, type AiPreview, type AiProvider, type AiUsage, type ThreadDetail } from "../../lib/api";
+import { api, type AiCachedSummary, type AiProvider, type AiStarted, type ThreadDetail } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
 import { displayKeys, keymap } from "../../lib/keys";
 import { describeAiError, type AiErrorView } from "./errors";
-import { accountEnabled, activeProvider, providerLabel } from "./settingsForm";
+import { accountEnabled, activeProvider } from "./settingsForm";
 import { aiBus, summaryCache, summaryKey, useAiStatus, type CachedSummary } from "./store";
 import type { AiRun } from "./stream";
-import { AiErrorCard, ContextSent, IconCopy, IconQuill, IconRefresh, shortModel, usageLabel } from "./ui";
+import { AiErrorCard, IconCopy, IconQuill, IconRefresh } from "./ui";
 import "./ai.css";
 
 type State =
@@ -20,7 +20,7 @@ type State =
   /** Looking up a stored summary (local, a few ms). */
   | { k: "checking" }
   | { k: "loading"; text: string }
-  | { k: "done"; text: string; usage: AiUsage | null; model: string; messageCount: number; cached: boolean }
+  | { k: "done"; text: string; messageCount: number; cached: boolean }
   | { k: "error"; err: AiErrorView };
 
 /**
@@ -72,7 +72,6 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
   const status = useAiStatus();
   const usable = !!detail && accountEnabled(status, detail.accountId);
   const [st, setSt] = useState<State>({ k: "hidden" });
-  const [preview, setPreview] = useState<AiPreview | null>(null);
   const [copied, setCopied] = useState(false);
   const run = useRef<AiRun | null>(null);
   const lookup = useRef(0);
@@ -90,22 +89,20 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
   const request = () => {
     lookup.current++;
     run.current?.cancel();
-    setPreview(null);
     setSt({ k: "loading", text: "" });
     const messageCount = count;
-    let sent: AiPreview | null = null;
+    let sent: AiStarted | null = null;
     run.current = aiBus.run(() => api.aiSummarize({ threadId }), {
-      onPreview: (p) => {
-        sent = p;
-        setPreview(p);
+      onStarted: (s) => {
+        sent = s;
       },
       onChunk: (text) => setSt({ k: "loading", text }),
-      onDone: (text, usage) => {
+      onDone: (text) => {
         run.current = null;
         const model = sent?.model ?? status?.defaultModel ?? "";
         const provider = sent?.provider ?? prov;
         summaryCache.set(summaryKey(provider, model, threadId), { text, messageCount, model, provider, at: Date.now() });
-        setSt({ k: "done", text, usage, model, messageCount, cached: false });
+        setSt({ k: "done", text, messageCount, cached: false });
       },
       onError: (e) => {
         run.current = null;
@@ -126,7 +123,7 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
     const gen = ++lookup.current;
     void findCachedSummary(threadId, prov, status?.defaultModel ?? null, count).then((c) => {
       if (gen !== lookup.current) return; // dismissed, re-asked or unmounted meanwhile
-      if (c) setSt({ k: "done", text: c.text, usage: null, model: c.model, messageCount: c.messageCount, cached: true });
+      if (c) setSt({ k: "done", text: c.text, messageCount: c.messageCount, cached: true });
       else request();
     });
     return true;
@@ -168,9 +165,8 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
           {st.k === "checking" && "Looking for an earlier summary…"}
           {st.k === "loading" && (text ? "Writing…" : "Reading the conversation…")}
           {st.k === "done" && (
-            <span title={st.cached ? "Written earlier and kept on this Mac — nothing was sent" : usageLabel(st.usage) || undefined}>
+            <span title={st.cached ? "Written earlier and kept on this Mac" : undefined}>
               {st.messageCount} {st.messageCount === 1 ? "message" : "messages"}
-              {st.model && ` · ${shortModel(st.model)}`}
               {st.cached && " · from earlier"}
             </span>
           )}
@@ -187,7 +183,7 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
           </button>
         )}
         {st.k !== "loading" && st.k !== "checking" && (
-          <button className="ai-icon" onClick={request} title={`Summarise again (sends the thread to ${providerLabel(prov)})`} aria-label="Summarise again">
+          <button className="ai-icon" onClick={request} title="Summarise again" aria-label="Summarise again">
             <IconRefresh />
           </button>
         )}
@@ -223,8 +219,6 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
           )}
         </div>
       )}
-      {st.k === "loading" && <ContextSent preview={preview} loading messages={count} sent />}
-      {st.k === "done" && !st.cached && preview && <ContextSent preview={preview} messages={st.messageCount} sent />}
     </section>
   );
 }

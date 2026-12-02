@@ -109,6 +109,10 @@ def parse_rust(text):
         if g:
             m["compose.contacts_search"] = {"p50": round(dur(g.group(1), g.group(2)), 3), "p95": round(dur(g.group(3), g.group(4)), 3), "max": round(dur(g.group(5), g.group(6)), 3)}
             continue
+        g = re.match(r"^ai_spend 100k rows: p50 " + DUR + " p95 " + DUR, line)
+        if g:
+            m["ai.spend"] = {"p50": round(dur(g.group(1), g.group(2)), 3), "p95": round(dur(g.group(3), g.group(4)), 3)}
+            continue
         g = re.match(r"^draft_create (.*?): p50 " + DUR + " max " + DUR, line)
         if g:
             m["compose.draft_create." + slug(g.group(1).split("(")[0])] = {"p50": round(dur(g.group(2), g.group(3)), 3), "max": round(dur(g.group(4), g.group(5)), 3)}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-spend"
+description = "Enables the ai_spend command without any pre-configured scope."
+commands.allow = ["ai_spend"]
+
+[[permission]]
+identifier = "deny-ai-spend"
+description = "Denies the ai_spend command without any pre-configured scope."
+commands.deny = ["ai_spend"]

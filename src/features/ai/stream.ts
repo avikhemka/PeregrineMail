@@ -9,7 +9,7 @@
 // - Command errors (no-key, no-model, ai-disabled, …) come back as `onError`
 //   too, so callers have exactly one failure path.
 
-import type { AiChunkEvent, AiDoneEvent, AiErrorEvent, AiPreview, AiStarted, AiUsage } from "../../lib/api";
+import type { AiChunkEvent, AiDoneEvent, AiErrorEvent, AiStarted, AiUsage } from "../../lib/api";
 
 export interface AiErr {
   code: string;
@@ -21,8 +21,8 @@ export interface RunCallbacks {
   onChunk?: (text: string, delta: string) => void;
   onDone?: (text: string, usage: AiUsage | null) => void;
   onError?: (err: AiErr) => void;
-  /** The exact request (PRD §7.5), as soon as the command returns it. */
-  onPreview?: (p: AiPreview) => void;
+  /** The request started: its model, provider and (ask) sources. */
+  onStarted?: (s: AiStarted) => void;
 }
 
 export interface AiRun {
@@ -116,7 +116,7 @@ export class AiBus {
           this.early.delete(started.requestId);
           return;
         }
-        cb.onPreview?.(started.preview);
+        cb.onStarted?.(started);
         const l: Live = { text: "", cb, finished: false };
         this.live.set(started.requestId, l);
         const buffered = this.early.get(started.requestId);
