@@ -44,9 +44,12 @@ import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
 import { AiAsk } from "../features/ai/AiAsk";
-import { openAiSettings, useAiStatus } from "../features/ai/store";
+import { openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
+import { useSettings } from "../features/settings/store";
+import { autoSummaryStore } from "../features/ai/autoSummary";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
+import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
 
 /** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here". */
 type ActOpts = { text?: string; quiet?: boolean };
@@ -185,6 +188,20 @@ export function Shell() {
   // AI-7 ask your inbox (⇧A).
   const [asking, setAsking] = useState(false);
   const aiStatus = useAiStatus();
+  // AI-8: list summaries are cached per provider and model; a switch drops the old one's lines.
+  const aiScope = aiStatus ? `${aiStatus.provider ?? "openrouter"}|${aiStatus.defaultModel ?? ""}` : "";
+  useEffect(() => {
+    if (aiScope) autoSummaryStore.setScope(aiScope);
+  }, [aiScope]);
+  // AI-5: the per-account AI switches follow the account list. An account added while
+  // automatic AI is on starts with AI off; a removed one loses its switch.
+  const accountIdsKey = accountsArr.map((a) => a.id).join(",");
+  const aiAccountsSeen = useRef(accountIdsKey);
+  useEffect(() => {
+    if (aiAccountsSeen.current === accountIdsKey) return;
+    aiAccountsSeen.current = accountIdsKey;
+    void refreshAiStatus();
+  }, [accountIdsKey]);
   const [adding, setAdding] = useState(false);
   const [picker, setPicker] = useState<ThreadRow[] | null>(null);
   const [composer, setComposer] = useState<(ComposeInit & { key: number }) | null>(null);
@@ -846,12 +863,14 @@ export function Shell() {
   const neighbours = useMemo(() => [nextId, prevId], [nextId, prevId]);
 
   const title = panel === "scheduled" ? "Scheduled" : viewTitle(view, mailboxes);
+  const aiCategories = useSettings().values["ai.categories"];
   const splitNames = useMemo(
     () => ({
       mailbox: (id: string) => mailboxes.find((m) => m.id === id)?.name ?? id,
       account: (id: string) => accountsArr.find((a) => a.id === id)?.email ?? id,
+      aiCategory: (id: string) => aiCategories.find((c) => c.id === id)?.name ?? id,
     }),
-    [mailboxes, accountsArr],
+    [mailboxes, accountsArr, aiCategories],
   );
   const vAccount = viewAccount(view, mailboxes, accountsArr);
 
@@ -1062,6 +1081,7 @@ export function Shell() {
           </div>
         </div>
       )}
+      <PasswordPrompt accounts={accountsArr} />
     </div>
   );
 }
@@ -1109,7 +1129,13 @@ function SyncSummary({
         onClick={() => (one ? (waiting ? onCancelReauth() : onReauth(one)) : onOpenAccounts())}
       >
         <span className="sync-summary-dot" />
-        {one && waiting ? "Waiting for browser… · Cancel" : one ? `${one.email} needs sign-in · Sign in again` : text}
+        {one && waiting
+          ? "Waiting for browser… · Cancel"
+          : one && one.provider === "imap"
+            ? `${one.email} needs its password · Enter password`
+            : one
+              ? `${one.email} needs sign-in · Sign in again`
+              : text}
       </button>
     );
   }

@@ -347,7 +347,7 @@ pub fn plan_imap(q: &Query, ctx: &Ctx, folders: &[FolderInfo]) -> R<Plan> {
 pub fn plan_for(provider: Provider, q: &Query, ctx: &Ctx, folders: &[FolderInfo]) -> R<Plan> {
     match provider {
         Provider::Google => plan_gmail(q, ctx, folders),
-        Provider::Microsoft => plan_imap(q, ctx, folders),
+        Provider::Microsoft | Provider::Imap => plan_imap(q, ctx, folders),
     }
 }
 

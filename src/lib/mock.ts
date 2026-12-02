@@ -9,6 +9,10 @@
 //   ?newmail=10       seconds between simulated new-mail arrivals (default 30–60 s; 0 = off)
 //   ?needsauth=1      put the second account into needs-auth
 //   ?reauthwrong=1    re-auth of an account "picks another mailbox" (oauth-wrong-account)
+//   ?imap=1           add a third, IMAP/SMTP password account (ACC-9)
+//   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
+//   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
+//                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
 //
 // Dev console: window.__peregrineMock.newMail(), .reply(), .setState(id, state)
 //
@@ -22,6 +26,8 @@ import type {
   AccountStateEvent,
   AccountSummary,
   Backend,
+  ImapAccountInput,
+  ServerConfig,
   FileRef,
   Mailbox,
   MailChangedEvent,
@@ -35,6 +41,7 @@ import type {
   View,
 } from "./api";
 import { installAiMock } from "../features/ai/mockAi";
+import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
@@ -214,6 +221,28 @@ function makeAccount(i: number, provider: Provider, email: string, displayName: 
 
 function mailboxesFor(acc: MockAccount): Mailbox[] {
   const g = acc.provider === "google";
+  // ACC-9: a generic IMAP server: folders only, Dovecot-style names.
+  if (acc.provider === "imap") {
+    const f = (key: string, name: string, role: string | null): Mailbox => ({
+      id: `${acc.id}:${key}`,
+      accountId: acc.id,
+      name,
+      path: role === "inbox" ? "INBOX" : name,
+      role,
+      kind: "folder",
+      unread: 0,
+      total: 0,
+    });
+    return [
+      f("inbox", "Inbox", "inbox"),
+      f("sent", "Sent", "sent"),
+      f("drafts", "Drafts", "drafts"),
+      f("archive", "Archive", "archive"),
+      f("trash", "Trash", "trash"),
+      f("spam", "Junk", "spam"),
+      f("f-family", "Family", null),
+    ];
+  }
   const mk = (key: string, name: string, role: string | null, kind: "folder" | "label" = g ? "label" : "folder"): Mailbox => ({
     id: `${acc.id}:${key}`,
     accountId: acc.id,
@@ -343,6 +372,13 @@ function generate() {
     accounts[1].state = "needs-auth";
     accounts[1].detail = "Microsoft asked to sign in again.";
   }
+  if (params.get("imap")) {
+    accounts.push(makeAccount(3, "imap", "sam@fastmail.example", "Sam Rivera"));
+    if (params.get("imap") === "needsauth") {
+      accounts[2].state = "needs-auth";
+      accounts[2].detail = "mail server refused the sign-in";
+    }
+  }
   mailboxes = accounts.flatMap(mailboxesFor);
   const r = mulberry32(42);
   const now = nowSec();
@@ -351,7 +387,8 @@ function generate() {
   let ts = now - 60 * 7;
   for (let i = 0; i < THREAD_COUNT; i++) {
     const age = i / Math.max(1, THREAD_COUNT);
-    const acc = r() < 0.6 ? accounts[0] : accounts[1];
+    const x = r();
+    const acc = accounts.length > 2 && x > 0.9 ? accounts[2] : x < 0.6 ? accounts[0] : accounts[1];
     const t = genThread(acc, nextThreadNo++, ts, roleFor(r, age), r, age);
     threads.push(t);
     byId.set(t.row.id, t);
@@ -909,6 +946,53 @@ if (typeof window !== "undefined") {
         displayName: "Sam Rivera",
       }) as MockAccount,
     );
+  });
+}
+
+// ── ACC-9: IMAP/SMTP password accounts (imap_account_add / imap_password_update) ──
+// The "server check" takes ~1.2 s. Failures: see the knobs at the top of this file.
+{
+  const testFail = (server: ServerConfig, password: string): { code: string; message: string; field: string } | null => {
+    if (server.imapHost.startsWith("bad."))
+      return { code: "imap-test-failed", field: "imapHost", message: `Could not connect to the IMAP server ${server.imapHost} on port ${server.imapPort}. Check the host name and port.` };
+    if (server.imapPort === 143 && server.imapSecurity === "ssl")
+      return {
+        code: "imap-test-failed",
+        field: "imapHost",
+        message: `The IMAP server ${server.imapHost}:143 did not accept SSL/TLS. Port 993 (IMAP) and 465 (SMTP) normally use SSL/TLS; 143 and 587 use STARTTLS.`,
+      };
+    if (password === "wrong")
+      return { code: "imap-test-failed", field: "password", message: `The IMAP server ${server.imapHost} refused user name “${server.imapUsername}” with this password.` };
+    return null;
+  };
+  registerMockCommand("imap_account_add", async ({ input }) => {
+    const i = input as ImapAccountInput;
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(i.email ?? "")) throw { code: "invalid", field: "email", message: "That doesn't look like an email address." };
+    if (!i.password) throw { code: "invalid", field: "password", message: "Enter the password." };
+    // One account per mailbox, as the backend (AccountStore::prepare_password_record).
+    const signedIn = accounts.find((a) => a.provider !== "imap" && a.email.toLowerCase() === i.email.toLowerCase());
+    if (signedIn) throw { code: "invalid", field: "email", message: `${signedIn.email} is already added with a sign-in` };
+    await sleep(1200);
+    const fail = testFail(i.server, i.password);
+    if (fail) throw fail;
+    const existing = accounts.find((a) => a.provider === "imap" && a.email === i.email);
+    if (existing) {
+      setAccountState(existing.id, "idle");
+      return strip(existing);
+    }
+    return strip(addMockAccount({ provider: "imap", email: i.email, displayName: i.displayName || i.email.split("@")[0] }) as MockAccount);
+  });
+  registerMockCommand("imap_password_update", async ({ accountId, password }) => {
+    const a = accounts.find((x) => x.id === accountId);
+    if (!a) throw { code: "not-found", message: `No account ${String(accountId)}` };
+    if (a.provider !== "imap") throw { code: "invalid", message: `${a.email} signs in through its provider, not with a password` };
+    if (!password) throw { code: "invalid", field: "password", message: "Enter the password." };
+    await sleep(900);
+    if (password === "wrong")
+      throw { code: "imap-test-failed", field: "password", message: `The IMAP server refused user name “${a.email}” with this password.` };
+    setAccountState(a.id, "syncing", null, 0.5);
+    setTimeout(() => setAccountState(a.id, "idle"), 1200);
+    return strip(a);
   });
 }
 
@@ -1510,6 +1594,8 @@ if (typeof window !== "undefined") {
 
 // ── M5: AI mock (src/features/ai/mockAi.ts; knobs ?ai=configured|key, ?aierror=<code>, ?aifail=0) ──
 installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, rows: () => threads.map((t) => t.row), params });
+// Automatic AI (AI-8, SPL-6; src/features/ai/mockAuto.ts): off until switched on in Settings → AI.
+installAutoMock({ register: registerMockCommand, rows: () => threads.map((t) => t.row), byId: (id) => byId.get(id)?.row });
 
 // ── M6: settings (src/features/settings/mockSettings.ts; ?settingswarn=1) ──
 installSettingsMock({ register: registerMockCommand, latency, accountEmails: () => accounts.map((a) => a.email), params });
@@ -1559,6 +1645,20 @@ installSearchMock({ register: registerMockCommand, threads: () => threads, mailb
   });
   const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
   if (mock) mock.wakeSnoozes = wf.wakeSnoozes;
+  // Automatic AI settings change what the mock "classifier" and "summariser" return.
+  const inner = commands.get("settings_set");
+  if (inner)
+    registerMockCommand("settings_set", async (args) => {
+      const out = await inner(args);
+      const key = String(args.key ?? "");
+      if (key === "ai.categories" || key === "ai.auto.categorize") {
+        wf.refreshSplits();
+        setTimeout(() => emitMock("ai:auto", { kind: "category", threadIds: [] }), 300);
+      }
+      if (key === "ai.auto.summaries")
+        setTimeout(() => emitMock("ai:auto", { kind: "summary", threadIds: threads.slice(0, 200).map((t) => t.row.id) }), 300);
+      return out;
+    });
 }
 
 // ── M4 backend extras (src-tauri/src/snooze): read-side commands the workflow mock doesn't cover ──

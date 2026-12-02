@@ -10,6 +10,7 @@
 
 pub mod anthropic;
 pub mod ask;
+pub mod auto;
 pub mod client;
 pub mod commands;
 pub mod context;
@@ -81,10 +82,19 @@ pub trait MailSource: Send + Sync {
     /// (email, display name) of an account.
     fn account(&self, account_id: &str) -> Option<(String, String)>;
     fn account_ids(&self) -> Vec<String>;
+    /// Whether the account exists and is not being removed (ACC-6). The automatic queue
+    /// neither reads nor stores anything for an account that is not.
+    fn account_active(&self, account_id: &str) -> bool {
+        self.account(account_id).is_some()
+    }
     fn voice_samples(&self, account_id: &str, email: &str, n: usize, max_chars: usize) -> anyhow::Result<Vec<String>>;
     /// Local search (AI-7): total matches for `query` and the newest `limit` (thread id, date).
     fn search(&self, _query: &str, _limit: usize) -> anyhow::Result<ask::Hits> {
         Ok((0, Vec::new()))
+    }
+    /// Automatic AI (AI-8, SPL-6): the newest `limit` unified-inbox threads, newest first.
+    fn inbox_recent(&self, _limit: usize) -> anyhow::Result<Vec<auto::Recent>> {
+        Ok(Vec::new())
     }
 }
 
@@ -106,6 +116,9 @@ impl MailSource for AppMail {
     fn account_ids(&self) -> Vec<String> {
         self.accounts.list().into_iter().map(|a| a.id).collect()
     }
+    fn account_active(&self, account_id: &str) -> bool {
+        self.accounts.active().iter().any(|a| a.id == account_id)
+    }
     fn voice_samples(&self, account_id: &str, email: &str, n: usize, max_chars: usize) -> anyhow::Result<Vec<String>> {
         Ok(self
             .db
@@ -115,6 +128,20 @@ impl MailSource for AppMail {
     fn search(&self, query: &str, limit: usize) -> anyhow::Result<ask::Hits> {
         let Some(s) = &self.search else { return Ok((0, Vec::new())) };
         Ok(s.thread_ids(&self.db, query, limit, &crate::search::Ctx::local_now())?.unwrap_or_default())
+    }
+    fn inbox_recent(&self, limit: usize) -> anyhow::Result<Vec<auto::Recent>> {
+        let view = crate::types::View::Role { role: "inbox".into() };
+        let page = self.db.threads_page(&view, 0, limit as u32, &[])?;
+        Ok(page
+            .rows
+            .into_iter()
+            .map(|r| auto::Recent {
+                id: r.id,
+                account_id: r.account_id,
+                message_count: r.message_count,
+                last_message_at: r.last_message_at,
+            })
+            .collect())
     }
 }
 
@@ -184,6 +211,9 @@ pub struct Prepared {
     pub cache_system: bool,
     /// Summaries: store the finished text in `ai_cache`.
     pub cache: Option<CacheTarget>,
+    /// Structured output: the reply must be JSON matching this schema (SPL-6 categories).
+    /// OpenRouter `response_format: json_schema`, Claude API `output_config.format`.
+    pub json_schema: Option<serde_json::Value>,
 }
 
 fn err(code: &str, msg: impl Into<String>) -> CmdError {
@@ -336,6 +366,25 @@ impl AiService {
     /// AI-5: on by default once a key exists; off only when switched off.
     pub fn account_enabled(&self, account_id: &str) -> CmdResult<bool> {
         Ok(self.account_flags()?.get(account_id).copied().unwrap_or(true))
+    }
+
+    /// AI-5 with automatic AI: the background features were switched on for the mailboxes
+    /// that existed then. An account added while one of them is on therefore starts with its
+    /// AI switch **off** (nothing of it is sent until the user turns it on in Settings → AI);
+    /// with both off it starts like any other (missing = on: AI then only runs when asked).
+    /// An account that already has a switch position keeps it. Returns whether it was set.
+    pub fn account_added(&self, account_id: &str) -> CmdResult<bool> {
+        let cfg = auto::AutoConfig::load(self.appdb()?.as_ref());
+        if !(cfg.summaries || cfg.categorize) {
+            return Ok(false);
+        }
+        let mut flags = self.account_flags()?;
+        if flags.contains_key(account_id) {
+            return Ok(false);
+        }
+        flags.insert(account_id.to_string(), false);
+        self.set_setting(S_ACCOUNT_ENABLED, &flags)?;
+        Ok(true)
     }
 
     pub fn status(&self, mail: &dyn MailSource) -> CmdResult<AiStatus> {
@@ -585,6 +634,7 @@ impl AiService {
             effort,
             cache_system: voice > 0,
             cache,
+            json_schema: None,
         })
     }
 
@@ -673,6 +723,7 @@ impl AiService {
             effort: provider::EFFORT_ASK,
             cache_system: false,
             cache: None,
+            json_schema: None,
         })
     }
 
@@ -707,6 +758,27 @@ impl AiService {
     // ---------------------------------------------------------------- streaming
 
     fn build(&self, p: &Prepared, key: &ApiKey) -> ChatRequest {
+        let mut req = self.build_plain(p, key);
+        if let Some(schema) = &p.json_schema {
+            match req.provider {
+                Provider::Openrouter => {
+                    req.body["response_format"] = serde_json::json!({
+                        "type": "json_schema",
+                        "json_schema": { "name": "answer", "strict": true, "schema": schema },
+                    });
+                }
+                Provider::Anthropic => {
+                    if !req.body["output_config"].is_object() {
+                        req.body["output_config"] = serde_json::json!({});
+                    }
+                    req.body["output_config"]["format"] = serde_json::json!({ "type": "json_schema", "schema": schema });
+                }
+            }
+        }
+        req
+    }
+
+    fn build_plain(&self, p: &Prepared, key: &ApiKey) -> ChatRequest {
         let pv = &p.preview;
         match pv.provider {
             Provider::Openrouter => {

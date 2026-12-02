@@ -7,6 +7,8 @@
 // with no splits. Console: __peregrineMock.wakeSnoozes() returns everything now.
 
 import type { MailChangedEvent, Mailbox, Participant, SplitRule, ThreadRow } from "../../lib/api";
+import { mockAiCategoryOf } from "../ai/mockAuto";
+import { usesAi } from "../splits/rules";
 
 export interface MockThreadLike {
   row: ThreadRow;
@@ -35,7 +37,7 @@ interface Deps {
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-export function installWorkflowMock(d: Deps): { wakeSnoozes: () => void } {
+export function installWorkflowMock(d: Deps): { wakeSnoozes: () => void; refreshSplits: () => void } {
   // ── snooze ─────────────────────────────────────────────────────────
   type Snz = { id: string; accountId: string; threadId: string; until: number; createdAt: number; timer?: ReturnType<typeof setTimeout> };
   const snoozes = new Map<string, Snz>(); // by thread id
@@ -183,11 +185,17 @@ export function installWorkflowMock(d: Deps): { wakeSnoozes: () => void } {
     if ("hasAttachment" in r) return t.row.hasAttachments === r.hasAttachment;
     if ("mailingList" in r) return (t.kind === "newsletter" || t.kind === "notification") === r.mailingList;
     if ("internal" in r) return others.some((s) => addrMatch(s.email, INTERNAL));
+    if ("aiCategory" in r) {
+      const c = mockAiCategoryOf(t.row);
+      return c !== null && r.aiCategory.includes(c);
+    }
     return false;
   };
+  // SPL-6: a rule with an AI condition never takes a thread the classifier hasn't sorted.
+  const matches = (r: SplitRule, t: MockThreadLike, me: Set<string>) => (!usesAi(r) || mockAiCategoryOf(t.row) !== null) && evalRule(r, t, me);
   const splitOf = (t: MockThreadLike): string => {
     const me = mine();
-    for (const s of splits) if (evalRule(s.rules, t, me)) return s.id;
+    for (const s of splits) if (matches(s.rules, t, me)) return s.id;
     return "other";
   };
   // Memoised per thread until the next split edit (the list asks per row).
@@ -263,9 +271,9 @@ export function installWorkflowMock(d: Deps): { wakeSnoozes: () => void } {
     await d.latency(1, 4);
     if (!rules || typeof rules !== "object") throw { code: "invalid", message: "The rule is not valid" };
     const me = mine();
-    const hits = inboxThreads().filter((t) => evalRule(rules as SplitRule, t, me));
+    const hits = inboxThreads().filter((t) => matches(rules as SplitRule, t, me));
     return { count: hits.length, sample: hits.slice(0, 20).map((t) => ({ ...t.row })) };
   });
 
-  return { wakeSnoozes: () => wake([...snoozes.keys()]) };
+  return { wakeSnoozes: () => wake([...snoozes.keys()]), refreshSplits: splitsChanged };
 }

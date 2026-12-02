@@ -8,6 +8,64 @@ use serde::{Deserialize, Serialize};
 pub enum Provider {
     Google,
     Microsoft,
+    /// ACC-9: a generic IMAP/SMTP server with a password (engine provider `imap`).
+    Imap,
+}
+
+/// ACC-9: transport security of one IMAP or SMTP connection. Engine strings: `SSL / TLS`,
+/// `STARTTLS`, anything else = cleartext (engine-protocol §2.1).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerSecurity {
+    Ssl,
+    Starttls,
+    None,
+}
+
+impl ServerSecurity {
+    pub fn engine_value(self) -> &'static str {
+        match self {
+            ServerSecurity::Ssl => "SSL / TLS",
+            ServerSecurity::Starttls => "STARTTLS",
+            ServerSecurity::None => "none",
+        }
+    }
+}
+
+/// ACC-9: the servers of a password account. Not secret: kept in accounts.json, and the
+/// `server` part of `ImapAccountInput`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerConfig {
+    pub imap_host: String,
+    pub imap_port: u16,
+    pub imap_security: ServerSecurity,
+    pub imap_username: String,
+    pub smtp_host: String,
+    pub smtp_port: u16,
+    pub smtp_security: ServerSecurity,
+    pub smtp_username: String,
+}
+
+/// ACC-9 `imap_account_add` input. `password` goes to the Keychain only; never logged
+/// (Debug leaves it out).
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImapAccountInput {
+    pub email: String,
+    #[serde(default)]
+    pub display_name: String,
+    pub server: ServerConfig,
+    pub password: String,
+}
+
+impl std::fmt::Debug for ImapAccountInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImapAccountInput")
+            .field("email", &self.email)
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -567,11 +625,18 @@ pub struct OutboxUpdateEvent {
 pub struct CmdError {
     pub code: String,
     pub message: String,
+    /// The form field the error is about (ACC-9 IMAP form), when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
 }
 
 impl CmdError {
     pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { code: code.into(), message: message.into() }
+        Self { code: code.into(), message: message.into(), field: None }
+    }
+    pub fn with_field(mut self, field: impl Into<String>) -> Self {
+        self.field = Some(field.into());
+        self
     }
     pub fn not_implemented(what: &str) -> Self {
         Self::new("not-implemented", what)
@@ -675,6 +740,65 @@ pub struct AiCachedSummary {
     /// Non-draft messages in the thread when it was written.
     pub message_count: u32,
     pub created_at: i64,
+}
+
+/// One user-defined AI category (SPL-6), stored in the `ai.categories` setting.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiCategory {
+    /// Stable id the split rules reference (`{"aiCategory": ["receipts"]}`).
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// `ai_auto_summaries` entry (AI-8): the one-line summary of a long thread.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAutoSummary {
+    pub text: String,
+    /// The list row's message count (drafts included) the line stands for; the UI shows it
+    /// only while the row agrees.
+    pub message_count: u32,
+    pub created_at: i64,
+}
+
+/// Today's automatic AI usage against the caps.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAutoUsage {
+    /// Local calendar day `YYYY-MM-DD` the counters belong to.
+    pub day: String,
+    pub requests: u32,
+    pub tokens: u64,
+}
+
+/// `ai_auto_status`: what the background queue is doing (AI-5, AI-8, SPL-6).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAutoStatus {
+    pub summaries: bool,
+    pub categorize: bool,
+    /// `off` | `no-key` | `no-model` | `idle` | `working` | `paused-battery` | `backoff` | `cap-reached`
+    pub state: String,
+    pub detail: Option<String>,
+    pub usage: AiAutoUsage,
+    pub max_requests: u32,
+    pub max_tokens: u64,
+    /// Unix seconds; set while backing off.
+    pub resume_at: Option<i64>,
+    pub provider: AiProvider,
+    pub model: Option<String>,
+}
+
+/// `ai:auto` event: new automatic results for these threads.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAutoEvent {
+    /// `summary` or `category`.
+    pub kind: String,
+    pub thread_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

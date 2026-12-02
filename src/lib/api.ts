@@ -3,7 +3,35 @@
 
 import type { TaskPayload } from "./overlay/types";
 
-export type Provider = "google" | "microsoft";
+export type Provider = "google" | "microsoft" | "imap";
+
+/** ACC-9: transport security of one IMAP or SMTP connection. */
+export type ServerSecurity = "ssl" | "starttls" | "none";
+
+/** ACC-9: the servers of a password (IMAP/SMTP) account. Not secret. */
+export interface ServerConfig {
+  imapHost: string;
+  imapPort: number;
+  imapSecurity: ServerSecurity;
+  imapUsername: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecurity: ServerSecurity;
+  smtpUsername: string;
+}
+
+/** ACC-9 `imap_account_add` input. The password goes to the Keychain only. */
+export interface ImapAccountInput {
+  email: string;
+  displayName: string;
+  server: ServerConfig;
+  password: string;
+}
+
+/** Short provider name for account lists and tooltips. */
+export function providerLabel(p: Provider): string {
+  return p === "google" ? "Google" : p === "microsoft" ? "Microsoft 365" : "IMAP/SMTP";
+}
 export type SyncState =
   | "starting"
   | "syncing"
@@ -130,7 +158,10 @@ export type SplitRule =
   | { mailbox: string[] }
   | { hasAttachment: boolean }
   | { mailingList: boolean }
-  | { internal: "sender" | "any" };
+  | { internal: "sender" | "any" }
+  /** SPL-6: the background classifier put the thread in one of these AI categories (ids from
+   *  the `ai.categories` setting). A split using it never takes an unclassified thread. */
+  | { aiCategory: string[] };
 
 export interface SplitSummary {
   id: string;
@@ -297,6 +328,8 @@ export interface ThreadDetail {
 export interface CmdError {
   code: string;
   message: string;
+  /** The form field the error is about (ACC-9 IMAP form), when there is one. */
+  field?: string;
 }
 
 // ---- AI (M5; src-tauri/src/ai). Two providers, one event stream: OpenRouter and the Claude
@@ -366,6 +399,51 @@ export interface AiCachedSummary {
   model: string;
   messageCount: number;
   createdAt: number;
+}
+
+/** SPL-6: one user-defined AI category (setting `ai.categories`). */
+export interface AiCategory {
+  id: string;
+  name: string;
+  description: string;
+}
+
+/** AI-8: the automatic one-line summary of a long thread (`ai_auto_summaries`). Show it only
+ *  while the row's messageCount still equals `messageCount`. */
+export interface AiAutoSummary {
+  text: string;
+  messageCount: number;
+  createdAt: number;
+}
+
+export interface AiAutoUsage {
+  /** Local day, YYYY-MM-DD. */
+  day: string;
+  requests: number;
+  tokens: number;
+}
+
+export type AiAutoState = "off" | "no-key" | "no-model" | "idle" | "working" | "paused-battery" | "backoff" | "cap-reached";
+
+/** `ai_auto_status`: the background queue (AI-5, AI-8, SPL-6). */
+export interface AiAutoStatus {
+  summaries: boolean;
+  categorize: boolean;
+  state: AiAutoState;
+  detail: string | null;
+  usage: AiAutoUsage;
+  maxRequests: number;
+  maxTokens: number;
+  /** Unix seconds, while backing off. */
+  resumeAt: number | null;
+  provider: AiProvider;
+  model: string | null;
+}
+
+/** `ai:auto`: new automatic results (summaries for these threads, or new categories). */
+export interface AiAutoEvent {
+  kind: "summary" | "category";
+  threadIds: string[];
 }
 
 export type AiEditOp = "shorten" | "lengthen" | "fix-grammar" | "tone";
@@ -670,6 +748,13 @@ export const api = {
     call<AccountSummary>("oauth_sign_in", accountId ? { provider, accountId } : { provider }),
   // Cancels the sign-in in progress (its oauthSignIn rejects with code "oauth-cancelled").
   oauthCancel: () => call<void>("oauth_cancel"),
+  // ACC-9: add a generic IMAP/SMTP account. The engine's `--mode test` checks the servers and
+  // password first (seconds); nothing is saved unless it passes. Errors: "invalid" and
+  // "imap-test-failed", both with `field`.
+  imapAccountAdd: (input: ImapAccountInput) => call<AccountSummary>("imap_account_add", { input }),
+  // ACC-9 re-auth: check the new password, then replace the stored one and restart sync.
+  imapPasswordUpdate: (accountId: string, password: string) =>
+    call<AccountSummary>("imap_password_update", { accountId, password }),
   mailboxesList: () => call<Mailbox[]>("mailboxes_list"),
   threadsPage: (view: View, offset: number, limit: number) =>
     call<ThreadPage>("threads_page", { view, offset, limit }),
@@ -698,6 +783,10 @@ export const api = {
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
   aiEdit: (args: AiEditArgs) => call<AiStarted>("ai_edit", { args }),
   aiSummarize: (args: AiSummarizeArgs) => call<AiStarted>("ai_summarize", { args }),
+  /** Automatic AI (AI-5/AI-8/SPL-6): queue state, today's usage and caps. Local. */
+  aiAutoStatus: () => call<AiAutoStatus>("ai_auto_status"),
+  /** AI-8: cached one-line summaries of these threads (missing = none). Local. */
+  aiAutoSummaries: (threadIds: string[]) => call<Record<string, AiAutoSummary>>("ai_auto_summaries", { threadIds }),
   /** AI-7. Pass the previewed sources' threadIds so what was shown is what is sent. */
   aiAsk: (args: AiAskArgs) => call<AiStarted>("ai_ask", { args }),
   /** Emits ai:error {code:"cancelled"}; false if the request had already finished. */
@@ -776,4 +865,6 @@ export const api = {
     (await backend()).listen<AiDoneEvent>("ai:done", cb),
   onAiError: async (cb: (e: AiErrorEvent) => void) =>
     (await backend()).listen<AiErrorEvent>("ai:error", cb),
+  onAiAuto: async (cb: (e: AiAutoEvent) => void) =>
+    (await backend()).listen<AiAutoEvent>("ai:auto", cb),
 };

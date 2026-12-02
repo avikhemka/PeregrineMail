@@ -17,6 +17,8 @@ description = "App commands the Peregrine main window calls."
 permissions = [
   "allow-accounts-list",
   "allow-account-remove",
+  "allow-imap-account-add",
+  "allow-imap-password-update",
   "allow-bodies-request",
   "allow-engine-wake",
   "allow-tasks-queue",
@@ -75,6 +77,8 @@ permissions = [
   "allow-ai-edit",
   "allow-ai-summarize",
   "allow-ai-cached-summary",
+  "allow-ai-auto-status",
+  "allow-ai-auto-summaries",
   "allow-ai-ask",
   "allow-ai-cancel",
   "allow-image-allow-sender",

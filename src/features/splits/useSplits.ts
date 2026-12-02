@@ -46,14 +46,20 @@ export function useSplits(): { splits: SplitSummary[] | null; reload: () => Prom
     listeners.add(setSplits);
     if (!cached) void refreshSplits();
     let frame = 0;
-    const un = api.onMailChanged(() => {
+    const soon = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => void refreshSplits());
+    };
+    const un = api.onMailChanged(soon);
+    // SPL-6: new AI categories move threads between splits.
+    const unAi = api.onAiAuto((e) => {
+      if (e.kind === "category") soon();
     });
     return () => {
       listeners.delete(setSplits);
       cancelAnimationFrame(frame);
       void un.then((f) => f());
+      void unAi.then((f) => f());
     };
   }, []);
   const reload = useCallback(() => refreshSplits(), []);

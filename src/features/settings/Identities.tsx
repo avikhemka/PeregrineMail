@@ -2,7 +2,7 @@
 // identity, CMP-4) and internal domains (Team split, "from my organisation").
 
 import { useEffect, useRef, useState } from "react";
-import type { Identity } from "../../lib/api";
+import { providerLabel, type Identity } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import type { AccountLive } from "../../app/data";
 import { invalidateIdentities, useIdentities } from "../composer/FromSwitcher";
@@ -65,7 +65,7 @@ function AccountIdentities({ account, identities, onChanged }: { account: Accoun
       aside={
         <span className="set-acc-tag">
           <span className="acc-dot" style={{ ["--acc" as string]: accountColor(account.color) }} />
-          {account.provider === "google" ? "Google" : "Microsoft 365"}
+          {providerLabel(account.provider)}
         </span>
       }
     >

@@ -351,7 +351,7 @@ async fn server_search_round_trip_for_both_providers() {
     let folders = |_: &str| vec![FolderInfo { id: "F_inbox".into(), path: "Inbox".into(), role: "inbox".into() }];
     let ctx = Ctx::local_now();
 
-    for (provider, query) in [(Provider::Microsoft, "invoice in:inbox"), (Provider::Google, "invoice in:inbox")] {
+    for (provider, query) in [(Provider::Microsoft, "invoice in:inbox"), (Provider::Google, "invoice in:inbox"), (Provider::Imap, "invoice in:inbox")] {
         let n = statuses.lock().len();
         let st = reg.start(query, &[(ACCT.to_string(), provider)], &folders, h.sup.as_ref(), &ctx).unwrap();
         until("search result", 5, || statuses.lock().len() > n).await;
@@ -364,7 +364,7 @@ async fn server_search_round_trip_for_both_providers() {
         assert_eq!(p["type"], "search-remote");
         assert_eq!(p["searchId"], json!(st.search_id));
         match provider {
-            Provider::Microsoft => {
+            Provider::Microsoft | Provider::Imap => {
                 assert_eq!(p["criteria"], json!(["text", "invoice"]));
                 assert_eq!(p["folderIds"], json!(["F_inbox"]));
                 assert!(p.get("gmailRaw").is_none());

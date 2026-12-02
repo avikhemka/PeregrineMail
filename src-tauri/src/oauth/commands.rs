@@ -95,7 +95,13 @@ fn client_for(provider: Provider) -> CmdResult<Client> {
             })?;
             Ok(Client::Microsoft { client_id, tenant: cfg.microsoft_tenant_or_default().to_string() })
         }
+        Provider::Imap => Err(imap_not_oauth()),
     }
+}
+
+/// ACC-9: IMAP/SMTP accounts use a password (`imap_account_add` / `imap_password_update`).
+fn imap_not_oauth() -> CmdError {
+    CmdError::new("invalid", "IMAP/SMTP accounts use a password, not a browser sign-in.")
 }
 
 /// ACC-5: re-authentication of `expected` must come back as that mailbox. Signing in as
@@ -128,9 +134,13 @@ pub(crate) fn check_reauth_email(expected: Option<&str>, signed_in: &str) -> Cmd
 #[tauri::command]
 pub async fn oauth_sign_in(
     state: State<'_, AppState>,
+    ai: State<'_, std::sync::Arc<crate::ai::AiService>>,
     provider: Provider,
     account_id: Option<String>,
 ) -> CmdResult<AccountSummary> {
+    if provider == Provider::Imap {
+        return Err(imap_not_oauth());
+    }
     let expected_email = match account_id.as_deref() {
         None => None,
         Some(id) => {
@@ -142,6 +152,7 @@ pub async fn oauth_sign_in(
                 let name = match provider {
                     Provider::Google => "Google",
                     Provider::Microsoft => "Microsoft 365",
+                    Provider::Imap => "IMAP/SMTP",
                 };
                 return Err(CmdError::new("invalid", format!("{} is not a {name} account", rec.email)));
             }
@@ -201,11 +212,16 @@ pub async fn oauth_sign_in(
         tenant: used_tenant,
     };
     let accounts = state.accounts.clone();
+    let before: std::collections::HashSet<String> = state.accounts.list().into_iter().map(|r| r.id).collect();
     let record = tokio::task::spawn_blocking(move || accounts.add(new))
         .await
         .map_err(|e| CmdError::new("internal", e.to_string()))?
         .map_err(|e| CmdError::new("account", format!("Signed in, but the account could not be saved: {e:#}")))?;
     log::info!("oauth: added {:?} account {}", provider, record.id);
+    if !before.contains(&record.id) {
+        // Before its engine starts: with automatic AI on, a new mailbox starts with AI off.
+        crate::ai::commands::new_account_ai_default(ai.inner(), &record.id).await;
+    }
 
     // Re-sign-in of a running account: restart it so it picks up the new token and client
     // (restart_account holds for remote tasks such as an in-flight send); rotations reported

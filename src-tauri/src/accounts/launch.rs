@@ -5,7 +5,7 @@
 use anyhow::Result;
 
 use super::AccountStore;
-use super::engine_json::{OAuthClients, build_account_json, provider_env};
+use super::engine_json::{OAuthClients, build_account_json, build_password_account_json, provider_env};
 use crate::engine::process::LaunchSpec;
 use crate::engine::{AccountSource, LaunchError};
 use crate::keychain;
@@ -20,6 +20,24 @@ impl AccountSource for AccountStore {
         let rec = self
             .get(account_id)
             .ok_or_else(|| LaunchError::Config(format!("unknown account {account_id}")))?;
+        if rec.provider == Provider::Imap {
+            // ACC-9: the password, read fresh from the Keychain on every spawn.
+            let password = self
+                .password(account_id)
+                .map_err(|e| LaunchError::Config(format!("{e:#}")))?
+                .filter(|p| !p.is_empty())
+                .ok_or_else(|| {
+                    LaunchError::NeedsAuth("no password in the Keychain; enter it again".into())
+                })?;
+            let account_json = build_password_account_json(&rec, &password)
+                .map_err(|e| LaunchError::Config(format!("{e:#}")))?;
+            return Ok(LaunchSpec {
+                email: rec.email.clone(),
+                account_json,
+                env: Vec::new(),
+                secrets: vec![password],
+            });
+        }
         let clients = OAuthClients::load().map_err(|e| LaunchError::Config(format!("{e:#}")))?;
         let token = self
             .refresh_token(account_id)
@@ -37,7 +55,7 @@ impl AccountSource for AccountStore {
                 }
                 None => None,
             },
-            Provider::Microsoft => None,
+            Provider::Microsoft | Provider::Imap => None,
         };
         let account_json = build_account_json(&rec, &token, &clients)
             .map_err(|e| LaunchError::Config(format!("{e:#}")))?;
@@ -64,6 +82,15 @@ pub fn reset_account_json(store: &AccountStore, account_id: &str) -> Result<serd
     let mut rec = store
         .get(account_id)
         .ok_or_else(|| anyhow::anyhow!("unknown account {account_id}"))?;
+    if rec.provider == Provider::Imap {
+        let password = store
+            .password(account_id)
+            .ok()
+            .flatten()
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "peregrine-reset-placeholder".into());
+        return build_password_account_json(&rec, &password);
+    }
     let clients = OAuthClients::load().unwrap_or_default();
     if super::engine_json::client_id_for(&rec, &clients).is_none() {
         rec.client_id = Some("peregrine-reset".into());

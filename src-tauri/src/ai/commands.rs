@@ -1,6 +1,7 @@
 //! Tauri commands for AI (see docs/m1-design.md "AI"). Blocking work (Keychain, SQLite)
 //! runs on the blocking pool.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use tauri::{AppHandle, State};
@@ -9,11 +10,12 @@ use super::{AiService, AiSink, AppMail, TauriSink};
 use crate::search::SearchService;
 use crate::state::AppState;
 use crate::types::{
-    AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiPreview, AiProvider, AiRequest,
+    AiAskArgs, AiAutoStatus, AiAutoSummary, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiPreview, AiProvider, AiRequest,
     AiSettingsInput, AiStarted, AiStatus, AiSummarizeArgs, CmdError, CmdResult,
 };
 
 type Ai<'a> = State<'a, Arc<AiService>>;
+type Auto<'a> = State<'a, Arc<super::auto::AutoAi>>;
 type Search<'a> = State<'a, Arc<SearchService>>;
 
 fn mail(state: &AppState, search: Option<&Search<'_>>) -> AppMail {
@@ -26,11 +28,31 @@ async fn blocking<R: Send + 'static>(f: impl FnOnce() -> CmdResult<R> + Send + '
         .map_err(|e| CmdError::new("internal", e.to_string()))?
 }
 
+/// Called by the add-account commands for an account that did not exist before, before its
+/// engine starts (`AiService::account_added`): with an automatic AI feature on, the new
+/// mailbox starts with its AI switch off. A failure is logged and, to stay on the safe side,
+/// retried once; the account is added either way.
+pub async fn new_account_ai_default(ai: &Arc<AiService>, account_id: &str) {
+    let ai = ai.clone();
+    let id = account_id.to_string();
+    let r = tauri::async_runtime::spawn_blocking(move || {
+        ai.account_added(&id).or_else(|_| ai.account_added(&id)).map(|off| (off, id))
+    })
+    .await;
+    match r {
+        Ok(Ok((true, id))) => log::info!("ai: automatic AI is on, so the new account {id} starts with AI off"),
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => log::warn!("ai: AI switch of the new account not set: {}", e.message),
+        Err(e) => log::warn!("ai: AI switch of the new account not set: {e}"),
+    }
+}
+
 /// Save (or, with null/blank, delete) a provider's key; `provider` defaults to the active one.
 /// A Claude API key is checked against `GET /v1/models` first (see `AiService::key_set`).
 #[tauri::command]
-pub async fn ai_key_set(ai: Ai<'_>, key: Option<String>, provider: Option<AiProvider>) -> CmdResult<AiKeySaved> {
+pub async fn ai_key_set(ai: Ai<'_>, auto: Auto<'_>, key: Option<String>, provider: Option<AiProvider>) -> CmdResult<AiKeySaved> {
     let ai = ai.inner().clone();
+    let auto = auto.inner().clone();
     let p = match provider {
         Some(p) => p,
         None => {
@@ -38,7 +60,9 @@ pub async fn ai_key_set(ai: Ai<'_>, key: Option<String>, provider: Option<AiProv
             blocking(move || a.provider()).await?
         }
     };
-    ai.key_set(p, key).await
+    let r = ai.key_set(p, key).await;
+    auto.nudge(true);
+    r
 }
 
 /// PRD §7.4: the persisted summary of a thread, when it still matches the thread. Local only.
@@ -57,9 +81,25 @@ pub async fn ai_status(ai: Ai<'_>, state: State<'_, AppState>) -> CmdResult<AiSt
 }
 
 #[tauri::command]
-pub async fn ai_settings_set(ai: Ai<'_>, settings: AiSettingsInput) -> CmdResult<()> {
+pub async fn ai_settings_set(ai: Ai<'_>, auto: Auto<'_>, settings: AiSettingsInput) -> CmdResult<()> {
     let ai = ai.inner().clone();
-    blocking(move || ai.settings_set(settings)).await
+    let r = blocking(move || ai.settings_set(settings)).await;
+    auto.nudge(true);
+    r
+}
+
+/// Automatic AI (AI-5, AI-8, SPL-6): state, today's usage and the caps. Local only.
+#[tauri::command]
+pub async fn ai_auto_status(auto: Auto<'_>) -> CmdResult<AiAutoStatus> {
+    let auto = auto.inner().clone();
+    blocking(move || Ok(auto.status(crate::appdb::now_unix()))).await
+}
+
+/// AI-8: the cached one-line summaries of these threads (absent = none yet). Local only.
+#[tauri::command]
+pub async fn ai_auto_summaries(auto: Auto<'_>, thread_ids: Vec<String>) -> CmdResult<HashMap<String, AiAutoSummary>> {
+    let auto = auto.inner().clone();
+    blocking(move || Ok(auto.summaries_for(&thread_ids))).await
 }
 
 #[tauri::command]

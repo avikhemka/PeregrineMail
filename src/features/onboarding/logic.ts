@@ -91,12 +91,14 @@ export function toConfigInput(form: ClientForm): OAuthConfigInput {
 
 export function providerConfigured(cfg: OAuthConfig | null, p: Provider): boolean {
   if (!cfg) return false;
+  if (p === "imap") return true; // ACC-9: a password, no OAuth client
   return p === "google" ? !!cfg.googleClientId && cfg.googleSecretSet : !!cfg.microsoftClientId;
 }
 
 export const providerName: Record<Provider, string> = {
   google: "Google Workspace",
   microsoft: "Microsoft 365",
+  imap: "Other (IMAP/SMTP)",
 };
 
 export function isCmdError(e: unknown): e is CmdError {

@@ -29,7 +29,7 @@ use crate::db::queries::{self, Snapshot};
 use crate::db::{Db, SplitSource};
 use crate::types::{ThreadRow, View};
 use features::{NONE, Store};
-use rules::{Compiled, Ctx, Rule};
+use rules::{AiLabels, Compiled, Ctx, Rule};
 
 pub const OTHER_ID: &str = "other";
 pub const OTHER_NAME: &str = "Other";
@@ -75,6 +75,8 @@ struct Config {
     splits: Vec<SplitDef>,
     internal: Vec<String>,
     me: Vec<String>,
+    /// SPL-6: generation of the AI labels (a change re-evaluates only).
+    ai_gen: u64,
 }
 
 struct SplitOut {
@@ -103,6 +105,8 @@ pub struct SplitEngine {
     cache_path: Option<PathBuf>,
     store: Mutex<Store>,
     cached: Mutex<Option<Arc<Membership>>>,
+    /// SPL-6 classifications, pushed by the automatic AI queue.
+    ai: Mutex<Arc<AiLabels>>,
 }
 
 fn inbox_view() -> View {
@@ -116,7 +120,14 @@ fn ms(t: Instant) -> f64 {
 impl SplitEngine {
     /// `me` returns the user's addresses (accounts + identities); called once per request.
     pub fn new(appdb: Arc<AppDb>, me: Box<MeFn>) -> Self {
-        Self { appdb, me, cache_path: None, store: Mutex::new(Store::default()), cached: Mutex::new(None) }
+        Self {
+            appdb,
+            me,
+            cache_path: None,
+            store: Mutex::new(Store::default()),
+            cached: Mutex::new(None),
+            ai: Mutex::new(Arc::new(AiLabels::default())),
+        }
     }
 
     /// Persist the per-thread feature cache at `path` (loaded on the first computation).
@@ -138,6 +149,21 @@ impl SplitEngine {
 
     pub fn appdb(&self) -> &AppDb {
         &self.appdb
+    }
+
+    /// SPL-6: replace the AI classifications (thread id → category id or `"none"`). Returns
+    /// false (and changes nothing) when they are the same as before.
+    pub fn set_ai_labels(&self, by_thread: HashMap<String, String>) -> bool {
+        let mut g = self.ai.lock();
+        if g.by_thread == by_thread {
+            return false;
+        }
+        *g = Arc::new(AiLabels { generation: g.generation + 1, by_thread });
+        true
+    }
+
+    pub fn ai_labels(&self) -> Arc<AiLabels> {
+        self.ai.lock().clone()
     }
 
     /// SPL-5: create Important / Team / News once, on the first run with no splits.
@@ -178,7 +204,8 @@ impl SplitEngine {
         let mut me: Vec<String> = (self.me)().into_iter().map(|m| m.trim().to_lowercase()).collect();
         me.sort();
         me.dedup();
-        Ok(Config { splits, internal: self.internal_domains()?, me })
+        let ai_gen = self.ai.lock().generation;
+        Ok(Config { splits, internal: self.internal_domains()?, me, ai_gen })
     }
 
     /// Membership at `version` (current config). `None` while the mail DB isn't ready.
@@ -223,7 +250,8 @@ impl SplitEngine {
         };
         let t1 = ms(t0);
         let t2 = Instant::now();
-        let mut m = evaluate(&store, inbox, order, config, version);
+        let ai = self.ai_labels();
+        let mut m = evaluate(&store, inbox, order, config, version, &ai);
         m.timings = (t1, ms(t2), ms(t0));
         log::debug!(
             "splits: version {version}: {} inbox threads, {} re-read; refresh {:.1} ms, evaluate {:.1} ms",
@@ -300,11 +328,21 @@ impl SplitEngine {
     pub fn preview(&self, db: &Db, rules: &serde_json::Value) -> Result<SplitPreview> {
         let rule = Rule::from_json(rules).map_err(|e| anyhow!("invalid rules: {e}"))?;
         let Some(m) = self.current(db)? else { return Ok(SplitPreview { count: 0, sample: Vec::new() }) };
+        let ai = self.ai_labels();
         let store = self.store.lock();
-        let c = rules::compile(&rule, &store, &Ctx { internal_domains: &m.config.internal });
+        let c = rules::compile(&rule, &store, &Ctx { internal_domains: &m.config.internal, ai: Some(&ai) });
+        // SPL-6: a rule with an AI condition never takes an unclassified thread.
+        let classified = rule.uses_ai().then(|| ai.classified(&store));
         let mut hits: Vec<u32> = Vec::new();
         for (pos, &slot) in m.order.iter().enumerate() {
-            if slot != NONE && c.eval(store.feat(slot), &store) {
+            if slot == NONE {
+                continue;
+            }
+            let f = store.feat(slot);
+            if classified.as_ref().is_some_and(|c| !c.contains(&f.rowid)) {
+                continue;
+            }
+            if c.eval(f, &store) {
                 hits.push(pos as u32);
             }
         }
@@ -361,11 +399,16 @@ fn validate(name: &str, rules: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
-/// First-match assignment of every inbox thread (SPL-3).
-fn evaluate(store: &Store, inbox: Arc<Snapshot>, order: Vec<u32>, config: Config, version: i64) -> Membership {
-    let ctx = Ctx { internal_domains: &config.internal };
-    let compiled: Vec<Option<Compiled>> =
-        config.splits.iter().map(|s| s.rule.as_ref().ok().map(|r| rules::compile(r, store, &ctx))).collect();
+/// First-match assignment of every inbox thread (SPL-3). A split whose rule has an AI
+/// condition (SPL-6) is skipped for threads not classified yet, so they fall through.
+fn evaluate(store: &Store, inbox: Arc<Snapshot>, order: Vec<u32>, config: Config, version: i64, ai: &AiLabels) -> Membership {
+    let ctx = Ctx { internal_domains: &config.internal, ai: Some(ai) };
+    let compiled: Vec<Option<(Compiled, bool)>> = config
+        .splits
+        .iter()
+        .map(|s| s.rule.as_ref().ok().map(|r| (rules::compile(r, store, &ctx), r.uses_ai())))
+        .collect();
+    let classified = if compiled.iter().flatten().any(|(_, uses)| *uses) { ai.classified(store) } else { Default::default() };
     let k = compiled.len();
     let mut positions: Vec<Vec<u32>> = vec![Vec::new(); k + 1];
     let mut unread = vec![0u32; k + 1];
@@ -374,7 +417,10 @@ fn evaluate(store: &Store, inbox: Arc<Snapshot>, order: Vec<u32>, config: Config
             (k, false)
         } else {
             let f = store.feat(slot);
-            let b = compiled.iter().position(|c| c.as_ref().is_some_and(|c| c.eval(f, store))).unwrap_or(k);
+            let b = compiled
+                .iter()
+                .position(|c| c.as_ref().is_some_and(|(c, uses)| (!uses || classified.contains(&f.rowid)) && c.eval(f, store)))
+                .unwrap_or(k);
             (b, f.unread)
         };
         positions[bucket].push(pos as u32);

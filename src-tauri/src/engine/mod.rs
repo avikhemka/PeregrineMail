@@ -9,7 +9,7 @@
 //!   account JSON + `null` on stdin right away (the pipe buffers them, so there's no need to
 //!   wait for the "Waiting for Account JSON" prompt; the prompt lines are skipped as text),
 //!   then keep stdin open as the packet channel. stdout is parsed line by line; stderr is
-//!   scrubbed, logged at debug and its tail kept for exit classification.
+//!   scrubbed, logged at debug; its raw tail is kept in memory for exit classification.
 //! - Exit → `exit::classify_exit`; restart with backoff 1,2,5,10,30,60 s unless stopped,
 //!   needs-auth or a config error. A run of ≥ 5 min resets the backoff.
 //! - Body requests keep a per-account pending set, re-sent every 15 s and after each spawn
@@ -43,6 +43,7 @@ pub mod process;
 pub mod protocol;
 pub mod scrub;
 pub mod tasks;
+pub mod test_mode;
 
 #[cfg(test)]
 mod it_tests;
@@ -91,6 +92,8 @@ const TERM_GRACE: Duration = Duration::from_secs(5);
 const STDERR_TAIL_LINES: usize = 200;
 const MIGRATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const RESET_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// `--mode test` (ACC-9): connect, list folders, SMTP login. Slow servers take seconds.
+const TEST_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// Where supervisor events go (Tauri in the app, a recorder in tests).
 pub trait EventSink: Send + Sync {
@@ -605,7 +608,7 @@ impl Supervisor {
         self.ensure_migrated()
             .await
             .map_err(|e| anyhow::anyhow!("migration failed: {e}"))?;
-        let scrub = Scrubber::new(secret_strings(account_json));
+        let scrub = Scrubber::for_account(account_json, secret_strings(account_json));
         let r = run_oneshot(
             &self.cfg,
             "reset",
@@ -620,6 +623,32 @@ impl Supervisor {
             anyhow::bail!("--mode reset failed: {}", r.error_text());
         }
         Ok(())
+    }
+
+    /// ACC-9: `--mode test` on an account JSON (the engine's own IMAP + SMTP login check,
+    /// engine-protocol §1.4). Nothing is written to the mail DB. The output is reduced to a
+    /// scrubbed `TestReport`; the raw line (which echoes the password) is dropped. Skipped
+    /// (reported ok) when engines are disabled.
+    pub async fn test_account(&self, account_json: &serde_json::Value) -> Result<test_mode::TestReport> {
+        if crate::paths::engines_disabled() {
+            log::info!("engines disabled: skipping --mode test");
+            return Ok(test_mode::TestReport { ok: true, skipped: true, ..Default::default() });
+        }
+        self.ensure_migrated()
+            .await
+            .map_err(|e| anyhow::anyhow!("migration failed: {e}"))?;
+        let scrub = Scrubber::for_account(account_json, secret_strings(account_json));
+        let r = run_oneshot(
+            &self.cfg,
+            "test",
+            &[],
+            Some(format!("{account_json}\nnull\n")),
+            &scrub,
+            TEST_TIMEOUT,
+            &self.oneshots,
+        )
+        .await?;
+        Ok(test_mode::parse_test_output(r.code, r.last_json.as_ref(), &scrub))
     }
 
     /// Stop every engine (app quit): SIGTERM all sync and one-shot (migrate/reset)
@@ -807,7 +836,7 @@ impl Supervisor {
     ) -> Result<ExitClass> {
         use std::os::unix::process::ExitStatusExt;
         let id = run.id.clone();
-        let scrubber = Arc::new(RwLock::new(Scrubber::new(spec.secrets.iter().cloned())));
+        let scrubber = Arc::new(RwLock::new(Scrubber::for_account(&spec.account_json, spec.secrets.iter().cloned())));
 
         let cfg = EngineConfig { body_window: self.body_window(), ..self.cfg.clone() };
         let mut cmd = cfg.command("sync", &spec.env);
@@ -865,7 +894,10 @@ impl Supervisor {
                 let mut loops = 0u32;
                 while let Ok(Some(line)) = lines.next_line().await {
                     let clean = scrubber.read().scrub(&line);
-                    if let Some(exc) = exit::parse_exception_line(&clean) {
+                    // Parsed from the raw line: scrubbing a literal secret (a password can be
+                    // any text, `key` or `Error` included) must not hide the exception. Only
+                    // the scrubbed text is logged.
+                    if let Some(exc) = exit::parse_exception_line(&line) {
                         // Retryable ones (offline, parse/fetch hiccups) are routine.
                         if exc.get("retryable").and_then(|v| v.as_bool()) == Some(true) {
                             log::debug!("engine {id} exception: {}", truncate(&clean, 400));
@@ -895,8 +927,10 @@ impl Supervisor {
                     } else {
                         log::debug!("engine {id} stderr: {}", truncate(&clean, 400));
                     }
+                    // The tail stays raw (memory only) for the same reason; `run_once`
+                    // scrubs what the classification says before it is shown or logged.
                     let mut t = tail.lock();
-                    t.push_back(clean);
+                    t.push_back(line);
                     if t.len() > STDERR_TAIL_LINES {
                         t.pop_front();
                     }
@@ -1035,16 +1069,16 @@ impl Supervisor {
         run.pid.store(0, Ordering::SeqCst);
         let _ = tokio::time::timeout(Duration::from_secs(2), stderr_task).await;
         let stderr_text = tail.lock().iter().cloned().collect::<Vec<_>>().join("\n");
-        let log_text = scrubber
-            .read()
-            .scrub(&process::tail_file(&self.cfg.log_file(&id), 256 * 1024));
+        let log_text = process::tail_file(&self.cfg.log_file(&id), 256 * 1024);
+        // Classified on the raw texts, then scrubbed (see the stderr task).
         let class = classify_exit(
             status.code(),
             status.signal(),
             &stderr_text,
             &log_text,
             run.stopping(),
-        );
+        )
+        .scrubbed(&scrubber.read());
         log::info!(
             "engine {id}: exited ({:?}/{:?}) → {class:?}",
             status.code(),

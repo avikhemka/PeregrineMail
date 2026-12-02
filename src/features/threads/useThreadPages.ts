@@ -56,9 +56,17 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
     let un: (() => void) | undefined;
     let dead = false;
     void api.onMailChanged(() => refreshSoon()).then((u) => (dead ? u() : (un = u)));
+    // SPL-6: classifications re-sort split views without a mail-DB change.
+    let unAi: (() => void) | undefined;
+    void api
+      .onAiAuto((e) => {
+        if (e.kind === "category") refreshSoon();
+      })
+      .then((u) => (dead ? u() : (unAi = u)));
     return () => {
       dead = true;
       un?.();
+      unAi?.();
     };
   }, [refreshSoon]);
 

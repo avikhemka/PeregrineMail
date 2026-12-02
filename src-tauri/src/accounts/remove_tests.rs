@@ -204,6 +204,14 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
             .unwrap();
             touch(&file(&files_root, fid, "report.pdf"));
         }
+        // One thread per account, for the AI cache rows below.
+        for (tid, acct) in [("t:ai-gone", &gone.id), ("t:ai-kept", &kept.id)] {
+            c.execute(
+                "INSERT INTO Thread (id, accountId, version, data) VALUES (?1, ?2, 1, '{}')",
+                params![tid, acct],
+            )
+            .unwrap();
+        }
     }
     let gone_file = file(&files_root, "aa11gone", "report.pdf");
     let kept_file = file(&files_root, "bb22kept", "report.pdf");
@@ -225,6 +233,28 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
     let appdb = Arc::new(AppDb::open(&support.join("peregrine.db")).unwrap());
     let gone_ident = seed_app_db(&appdb, &gone.id, &gone_staged);
     seed_app_db(&appdb, &kept.id, &kept_staged);
+    // AI cache (keyed by thread only): a summary, an automatic one-line summary and an AI
+    // category of the removed account's thread, under two providers; one row of the other
+    // account's thread; one of a thread the mail DB no longer has.
+    let ai_row = |thread: &str, kind: &str, provider: &str| crate::appdb::AiCacheEntry {
+        thread_id: thread.into(),
+        kind: kind.into(),
+        provider: provider.into(),
+        model: "m".into(),
+        version_key: "v".into(),
+        text: "Text derived from the mail".into(),
+        message_count: 1,
+        created_at: crate::appdb::now_unix(),
+    };
+    for (thread, kind, provider) in [
+        ("t:ai-gone", "summary", "anthropic"),
+        ("t:ai-gone", "line", "openrouter"),
+        ("t:ai-gone", "category", "openrouter"),
+        ("t:ai-kept", "line", "openrouter"),
+        ("t:ai-nowhere", "line", "openrouter"),
+    ] {
+        appdb.ai_cache_put(&ai_row(thread, kind, provider)).unwrap();
+    }
     let rec = Arc::new(Rec::default());
     let sup = Arc::new(Supervisor::with_parts(
         rec.clone(),
@@ -322,6 +352,11 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
     let rules = appdb.from_rule_list().unwrap();
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].domain, format!("{}.example", kept.id));
+    // AI cache: every row of the removed account's thread, and only those.
+    assert_eq!(report.ai_cache, 3);
+    let mut cached = appdb.ai_cache_thread_ids().unwrap();
+    cached.sort();
+    assert_eq!(cached, ["t:ai-kept", "t:ai-nowhere"]);
     // Settings and bookkeeping.
     let pending: serde_json::Value = appdb.setting_get("workflow.pendingTasks").unwrap().unwrap();
     assert_eq!(pending, json!([{"aid": kept.id, "id": "t2"}]));

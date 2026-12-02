@@ -1275,6 +1275,16 @@ Creation errors are only logged (at error level, as is success) and sync continu
    + PKCE flow with a loopback redirect, exchanges the code, reads the user's address, builds
    the account JSON, and validates it with `--mode test` (`A:.../onboarding-helpers.ts:326-577`).
    See m0-findings §OAuth for the endpoints and scopes.
+   **Peregrine (ACC-9)** uses `--mode test` for password (`provider: "imap"`) accounts only:
+   `Supervisor::test_account` writes the account JSON and `null` on stdin, after the
+   once-per-launch migrate, with a 90 s timeout. The JSON line echoes the whole account
+   (`imap_password`/`smtp_password` included) in `account`, and `log` is the IMAP/SMTP
+   transcript, so Peregrine keeps only `error`, `error_service`, `error_advice` and
+   `error_offline`, scrubbed, and never logs or stores the rest. With
+   `smtp_verification: "login"` SMTP is only logged in to (no test message is sent). Success
+   = exit 0 and `error: null`. Error codes seen against the harness's fake servers:
+   `ErrorAuthentication` (service `imap`), `ErrorConnection` (closed port). OAuth sign-ins
+   are not re-checked with `--mode test`.
 5. **Draft creation flow** (`A:src/flux/stores/draft-factory.ts:57-91`; `draft-store.ts:395-425`, `560-720`):
    - Create a draft with a new `hMsgId` (Mailspring uses `<UUID>@getmailspring.com`; Peregrine should use its own domain), `from:[defaultMe]`, `draft:true`, `body`, and `plaintext`.
    - For replies, set `rthMsgId` to the parent's `headerMessageId`, the subject to `Re: ...`, recipients by reply or reply-all rules, and quote the body. For forwards, set `fwdMsgId` and copy the attachments into `files/`.

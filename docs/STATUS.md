@@ -20,7 +20,13 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 Also built (P1): remote-image load once / always for sender, attachments with
 Quick Look, one-key unsubscribe, notifications and Dock badge per chosen split, mute from
 the list or the conversation (with unmute, a muted marker and Z undo), snippets.
-P2: read-only calendar invitation cards (READ-7).
+P2: read-only calendar invitation cards (READ-7); generic IMAP/SMTP accounts with a password
+(ACC-9, "Other (IMAP/SMTP)" in Add account; checked with the engine's `--mode test`, password
+in the Keychain only; docs/m1-design.md "IMAP/SMTP accounts"); **automatic AI**, off by
+default (AI-5): AI-8 one-line summaries of long inbox threads in the list rows, and SPL-6 AI
+categories (an "AI category is X" split condition). One background queue with daily request and
+token caps, at most 2 requests at once, back-off on 429/5xx/offline and a low-battery pause;
+results in the app-DB AI cache. Settings → AI → Automatic AI; docs/m1-design.md "Automatic AI".
 
 ## Performance (100k-thread fixture, under load)
 
@@ -58,6 +64,26 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
 
 ## Known gaps and risks
 
+- ACC-9 IMAP/SMTP accounts: verified only against the engine harness's fake IMAP (Dovecot
+  personality) and fake SMTP in cleartext on 127.0.0.1 (`accounts::imap_it`, ignored test:
+  `--mode test` with right / wrong password / closed port, sync to idle from the Keychain
+  password, folder roles incl. the `Peregrine/Snoozed` folder, no labels). **Unverified:** any
+  real provider (Fastmail, iCloud, a hosted Dovecot/Postfix), SSL/TLS and STARTTLS against a
+  real certificate, sending and the Sent copy from the app (the engine's own harness covers
+  send + Sent APPEND for `imap` accounts on Dovecot), snooze and archive actions from the app on
+  a generic server (a server without an Archive folder makes archive fail with "This account
+  has no Archive folder"), and the add / re-auth form in the real Tauri window (checked in the
+  browser mock only). Untrusted (self-signed) certificates are refused; there is no "trust
+  this certificate" step (the engine supports `*_certificate_sha256` pinning; not wired).
+  Changing the servers of an added account means removing and adding it again (the id is
+  derived from the servers and user names); adding the same address again with other servers,
+  or an address that is already signed in, is refused. So is the reverse (an OAuth sign-in for
+  an address already added with a password), after the browser step. A password of a few characters is
+  scrubbed wherever it occurs, which makes that account's debug log and task error texts hard
+  to read (parsing and exit classification use the raw output and are unaffected). One
+  password serves IMAP and SMTP. The engine's
+  own log file (`mailsync-<id>.log`) is written by the engine; mailcore marks login commands
+  private and the engine drops them, but Peregrine cannot scrub that file.
 - Real Gmail/M365 behaviour unverified: OAuth, Graph send, draft upload on real Gmail,
   snooze label/folder creation, refresh-token rotation, memory with two engines.
 - Outgoing mail says `X-Mailer: Peregrine` (engine patch 0006; was `Mailspring`). The IMAP `ID`
@@ -92,8 +118,23 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   make. Suggested wording: "…except provider mail traffic and user-triggered requests to the
   chosen AI provider (OpenRouter or the Claude API)." The Tauri CSP needs no change (AI
   requests go from Rust; `connect-src` stays `'self' ipc: http://ipc.localhost`).
-- AI cache (PRD §7.4) holds finished thread summaries only (per provider + model, invalidated
-  by a new message, pruned after 90 days / 5,000 rows). Draft, edit and ask results are not
+- Automatic AI (AI-8, SPL-6) is tested against a fake provider only: real-model summary quality,
+  classification accuracy and real token use per request are unmeasured, and it has not run in
+  the bundled app. Choices: "long" = 4+ messages or 6,000+ characters of text; the queue looks
+  at the newest 300 inbox threads only; a classification is sticky per thread (new replies
+  don't re-classify; editing a category does, 45 s after the last edit); the daily caps reset
+  at local midnight and count every attempt that reached the provider (offline attempts do
+  not); three rejected requests in a row pause the queue for 6 h; low battery comes from `pmset` (cached 2 min); "offline" is noticed through
+  network errors (back-off), not the system's reachability API. Cached summaries stay visible
+  for an account whose AI switch is turned off later (nothing new is sent for it). An account
+  added while an automatic switch is on starts with its AI switch off (also for ⌘J / ⇧S, which
+  then say AI is off for the account) until it is turned on in Settings → AI; the browser mock
+  does not model this. A thread whose newest message has no body yet waits up to 10 minutes
+  for it before its snippet is summarised or classified. Removing an account deletes its AI
+  cache rows.
+- AI cache (PRD §7.4) holds finished thread summaries, automatic one-line summaries and AI
+  categories (per provider + model; summaries invalidated by a new message; pruned after
+  90 days / 20,000 rows). Draft, edit and ask results are not
   cached, by design. The AI-6 voice-sample toggle is still per-browser `localStorage`, not a
   setting.
 - Server search (SRC-4) is built (engine `search-remote` + patch 0007, docs/m1-design.md "Server

@@ -3,13 +3,16 @@
 //! 1. stop its engine and wait for the process to exit (a send already on the wire gets up
 //!    to a minute to finish first);
 //! 2. list its attachment directories on disk (File rows in the read-only mail DB, read
-//!    before the reset deletes them). If that fails the removal stops here, nothing deleted;
+//!    before the reset deletes them) and which threads with AI cache rows are its own. If
+//!    that fails the removal stops here, nothing deleted;
 //! 3. `--mode reset`: the engine deletes the account's mail-DB rows. On failure nothing else
 //!    is touched and the record and token stay, so the removal can be retried;
 //! 4. app DB: `Compose::forget_account` drops its drafts, outbox rows (every state), snoozes,
 //!    follow-ups, undo history, identities and their From rules (`AppDb::delete_account`),
-//!    plus staged attachment copies and send bookkeeping; the workflow and settings owners
-//!    then drop their own per-account entries (`AccountDataOwner`);
+//!    plus staged attachment copies and send bookkeeping; the AI cache rows of its threads
+//!    (summaries, one-line summaries and AI categories: text derived from its mail; the
+//!    threads are listed in step 2, `ai_cache` has no account column); the workflow and
+//!    settings owners then drop their own per-account entries (`AccountDataOwner`);
 //! 5. files: the attachment files from step 2 and the engine logs `mailsync-<id>.log` with
 //!    their rotations;
 //! 6. Keychain item and `accounts.json` record (`AccountStore::remove`);
@@ -44,6 +47,8 @@ pub struct RemovalReport {
     pub app_db: AccountPurge,
     pub attachment_files: usize,
     pub log_files: usize,
+    /// AI cache rows (summaries, one-line summaries, AI categories) of the account's threads.
+    pub ai_cache: usize,
 }
 
 /// Account ids are hex digests (`engine_json::id_for_account`). Anything else is never used
@@ -75,6 +80,19 @@ pub fn attachment_dirs(
             && let Some(dir) = p.parent()
         {
             out.push(dir.to_path_buf());
+        }
+    }
+    Ok(out)
+}
+
+/// Of `thread_ids`, the ones that belong to `account_id` (Thread rows in the mail DB). Used
+/// for the AI cache, which is keyed by thread only.
+pub fn threads_of_account(c: &Connection, account_id: &str, thread_ids: &[String]) -> anyhow::Result<Vec<String>> {
+    let mut st = c.prepare("SELECT 1 FROM Thread WHERE id = ?1 AND accountId = ?2")?;
+    let mut out = Vec::new();
+    for id in thread_ids {
+        if st.exists([id.as_str(), account_id])? {
+            out.push(id.clone());
         }
     }
     Ok(out)
@@ -213,6 +231,18 @@ impl Removal<'_> {
         r
     }
 
+    /// Threads of the account that have AI cache rows (read before the reset).
+    fn ai_cache_threads(&self, account_id: &str) -> anyhow::Result<Vec<String>> {
+        let cached = self.compose.appdb.ai_cache_thread_ids()?;
+        if cached.is_empty() {
+            return Ok(cached);
+        }
+        Ok(self
+            .mail
+            .with_conn(|c| threads_of_account(c, account_id, &cached))?
+            .unwrap_or_default())
+    }
+
     async fn purge(
         &self,
         account_id: &str,
@@ -233,6 +263,15 @@ impl Removal<'_> {
                 )
             })?
             .unwrap_or_default();
+        // The same goes for the AI cache: its rows name threads only, and after the reset
+        // nothing says whose a thread was.
+        let ai_threads = self.ai_cache_threads(account_id).map_err(|e| {
+            log::error!("account_remove {account_id}: listing AI cache rows: {e:#}");
+            CmdError::new(
+                "mail-db",
+                format!("Could not list the account's cached AI summaries: {e:#}. Nothing was removed; try again."),
+            )
+        })?;
         if let Err(e) = self.engine.reset_account(reset_json).await {
             log::error!("account_remove {account_id}: {e:#}");
             return Err(CmdError::new("reset-failed", format!("{e:#}")));
@@ -242,7 +281,7 @@ impl Removal<'_> {
         // no sends), although its record stays until the Keychain item is gone.
         self.accounts.begin_purge(account_id);
         // Synchronous file and DB work: keep it off the async workers' hot path.
-        let (app_db, attachment_files, log_files) =
+        let (app_db, attachment_files, log_files, ai_cache) =
             tokio::task::block_in_place(|| -> CmdResult<_> {
                 let app_db = self.compose.forget_account(account_id).map_err(|e| {
                     CmdError::new(
@@ -250,6 +289,14 @@ impl Removal<'_> {
                         format!(
                             "Could not delete the account's local data: {e}. Try removing it again."
                         ),
+                    )
+                })?;
+                // Summaries and categories of its mail. The automatic AI queue no longer sees
+                // the account (`begin_purge`), so nothing is written back.
+                let ai_cache = self.compose.appdb.ai_cache_delete_threads(&ai_threads).map_err(|e| {
+                    CmdError::new(
+                        "app-db",
+                        format!("Could not delete the account's cached AI summaries: {e}. Try removing it again."),
                     )
                 })?;
                 for o in self.owners {
@@ -260,7 +307,7 @@ impl Removal<'_> {
                     .filter(|d| remove_dir_under(self.files_root, d))
                     .count();
                 let log_files = remove_logs(self.engine_dir, account_id);
-                Ok((app_db, attachment_files, log_files))
+                Ok((app_db, attachment_files, log_files, ai_cache))
             })?;
         self.accounts.remove(account_id).map_err(|e| {
             CmdError::new(
@@ -286,10 +333,12 @@ impl Removal<'_> {
             app_db,
             attachment_files,
             log_files,
+            ai_cache,
         };
         log::info!(
-            "account {account_id} removed: {} app-DB rows, {} attachment files, {} log files",
+            "account {account_id} removed: {} app-DB rows, {} AI cache rows, {} attachment files, {} log files",
             report.app_db.total(),
+            report.ai_cache,
             report.attachment_files,
             report.log_files
         );

@@ -176,6 +176,18 @@
   color: var(--ink-4);
 }
 
+/* AI-8: automatic one-line summary in place of the snippet; same line box, quieter tone. */
+.row-snippet--ai {
+  font-style: italic;
+}
+
+.row-ai-mark {
+  margin-right: 0.3em;
+  font-style: normal;
+  font-size: 0.85em;
+  color: var(--ink-4);
+}
+
 .skel {
   display: inline-block;
   height: 9px;

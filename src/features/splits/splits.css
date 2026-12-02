@@ -550,3 +550,10 @@
   text-decoration-color: var(--rule-strong);
   text-underline-offset: 3px;
 }
+
+/* SPL-6: the note under a rule that uses an AI category. */
+.spl-ai-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}

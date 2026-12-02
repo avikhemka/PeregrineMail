@@ -81,8 +81,10 @@ Commands:
 | `account_remove` | `accountId` | – (ACC-6: stops engine, `--mode reset`, deletes its app-DB rows, staged copies, attachment files, engine logs, Keychain item and record; see "Account removal (ACC-6)") | W1 |
 | `oauth_config_get` | – | `OAuthConfig` (no secrets; `googleSecretSet: bool`) | W2 |
 | `oauth_config_set` | `config: OAuthConfigInput` | – | W2 |
-| `oauth_sign_in` | `provider: "google" \| "microsoft"`, `accountId?` | `AccountSummary` (also starts its engine). With `accountId` (ACC-5 re-auth): the authorize URL carries `login_hint=<its email>` (Google `prompt=consent`, no chooser; Microsoft no `prompt`), and a sign-in that returns another mailbox fails with `oauth-wrong-account` ("Signed in as X, but this account is Y. Sign in with Y instead.") before anything is stored or restarted. `not-found` for an unknown id (also when the account was removed while the browser step was open), `invalid` for a provider mismatch | W2 (+W1 `accounts::add`) |
+| `oauth_sign_in` | `provider: "google" \| "microsoft"` (`"imap"` → `invalid`), `accountId?` | `AccountSummary` (also starts its engine). With `accountId` (ACC-5 re-auth): the authorize URL carries `login_hint=<its email>` (Google `prompt=consent`, no chooser; Microsoft no `prompt`), and a sign-in that returns another mailbox fails with `oauth-wrong-account` ("Signed in as X, but this account is Y. Sign in with Y instead.") before anything is stored or restarted. `not-found` for an unknown id (also when the account was removed while the browser step was open), `invalid` for a provider mismatch | W2 (+W1 `accounts::add`) |
 | `oauth_cancel` | – | – (cancels the sign-in in progress; its `oauth_sign_in` rejects with `oauth-cancelled`) | W2 |
+| `imap_account_add` | `input: ImapAccountInput` `{email, displayName, server: ServerConfig, password}` | `AccountSummary` (also starts its engine) after `--mode test` passed; `invalid` / `imap-test-failed` carry `field`. ACC-9, see "IMAP/SMTP accounts" | W2 |
+| `imap_password_update` | `accountId, password` | `AccountSummary`; checks the password with `--mode test`, then replaces the Keychain item and restarts sync (ACC-9 re-auth) | W2 |
 | `mailboxes_list` | – | `Mailbox[]` (all accounts) | W3 |
 | `threads_page` | `view: View, offset, limit` | `ThreadPage {total, rows}` | W3 |
 | `thread_refs` | `view: View` | `ThreadPage {total, offset: 0, rows}`: every row of the view, in list order, from one snapshot, as light rows (`id, accountId, unread, starred, hasAttachments, lastMessageAt, categoryIds`; `subject`, `snippet`, `participants` empty). ACT-4 select all; never cached in the list. | triage |
@@ -471,7 +473,10 @@ Append-only. Decisions taken while implementing `keychain.rs`, `accounts/`, `eng
    those rows owned: its debounced saves and save-task map entries, its drafts' owned staged
    copies and every outbox row's attachment paths under `files/`, its entries in
    `compose.pendingFollowUps`, `compose.lateHeld` and `compose.pendingDestroys`; then
-   `outbox:update {state: "cancelled"}` per removed row.
+   `outbox:update {state: "cancelled"}` per removed row. Then the `ai_cache` rows of its
+   threads (summaries, one-line summaries, AI categories; every provider and model). The
+   table is keyed by thread only, so the threads are matched against the mail DB's `Thread`
+   rows in step 2, before the reset (a failure there also returns `mail-db`, nothing deleted).
 5. `AccountDataOwner::account_removed` for the workflow (drops its `workflow.pendingTasks`,
    `workflow.returned` entries and `workflow.snoozeCats` entries of snoozes that no longer
    exist; emits `snooze:changed`) and settings (drops its `ai.accountEnabled` entry, clears
@@ -534,6 +539,106 @@ a second removal is `busy`; a failed reset deletes nothing and sync resumes; an 
     3 s debounce → `engine.wake_all()`. Nothing new exposed to the UI.
   - Tests: `engine::sup_tests` (fake `/bin/sh` mailsync), `wake::tests`,
     `keychain::tests`, `accounts::tests`.
+
+## IMAP/SMTP accounts (ACC-9, P2: `src-tauri/src/accounts/imap.rs`, `src/features/onboarding/imap.ts`)
+
+A generic mailbox with a password, next to the two OAuth providers. Built 2 Dec 2026
+(branch `w2/imap`).
+
+- **Provider.** `Provider::Imap` (`"imap"` on the wire and in accounts.json); engine provider
+  `imap` (`engine_json::engine_provider`). Every `match` on `Provider` handles it: no OAuth
+  client (`client_id_for` → none, `provider_env` → no env, `oauth_sign_in` / `client_for`
+  refuse it with `invalid`), server search plans it like Microsoft (`plan_imap`, IMAP SEARCH
+  over folders), and the UI treats it like Microsoft wherever it tests `provider === "google"`
+  (folders only, no labels: archive = move to the Archive-role folder, snooze = the
+  `Peregrine/Snoozed` folder, Gmail-only label actions refused).
+- **Record.** `AccountRecord.server: Option<ServerConfig>` (`imapHost/Port/Security/Username`,
+  `smtpHost/Port/Security/Username`; security `ssl` | `starttls` | `none`), `serde(default)`
+  and left out for OAuth records, so accounts.json files from before ACC-9 load unchanged.
+  The id is Mailspring's `idForAccount` over the user-entered user names and hosts
+  (`engine_json::id_for_server`, checked against `tools/m0/m0common.py`); the same mailbox
+  added again updates its record and keeps its colour, and an id that belongs to an OAuth
+  record is refused.
+- **Secret.** One password for IMAP and SMTP, in the Keychain only: item `<id>:password`
+  (`keychain::password_key`). `AccountStore::add_password_account` / `set_password` /
+  `password`; `remove` deletes it with the refresh-token item. Never in accounts.json, a log,
+  an error text or a test fixture. `ImapAccountInput` and `NewPasswordAccount` leave it out of
+  `Debug`.
+- **Engine JSON** (`engine_json::build_password_account_json`): provider `imap`, the
+  host/port/user name of each side, `imap_password` = `smtp_password` = the password,
+  `imap_security`/`smtp_security` as `SSL / TLS` | `STARTTLS` | `none`, both
+  `*_allow_insecure_ssl: false`, `smtp_verification: "login"` (so `--mode test` logs in to
+  SMTP instead of sending a test message), `container_folder: "Peregrine"`, no
+  `refresh_token`. The supervisor's `launch_spec` reads the password from the Keychain on
+  every spawn (missing → needs-auth "no password in the Keychain"); `reset_account_json`
+  uses a placeholder when it is gone. `build_account_json` refuses a password record.
+- **Scrubbing.** `Scrubber::for_account` (used for sync, reset and test processes) adds each
+  password at any length (the 6-character floor of `Scrubber::add` does not apply), its
+  JSON-escaped and base64 forms and the base64 `AUTH PLAIN` blob, and two patterns catch
+  `LOGIN <user> <password>` (upper-case command only, so prose and the JSON around it are
+  left alone) and `AUTH PLAIN <base64>` in any transcript. Because a password can be any
+  text (`key`, `Error`, one letter), nothing is parsed from scrubbed output: stderr
+  exception lines and the exit classification (`exit::classify_exit`) read the raw text kept
+  in memory, and the resulting `ExitClass` goes through `ExitClass::scrubbed` before it is
+  shown or logged; `--mode test` keeps an engine error code (`Error` + letters) and the
+  service (`imap` | `smtp`) as they are and scrubs only free text.
+- **One account per mailbox.** `prepare_password_record` refuses an address (compared
+  without case) that is already added under another id: with a sign-in, or as a password
+  account with other servers / user names (`invalid`, field `email`). A new account whose
+  record cannot be written has its Keychain item deleted again.
+- **Validation** (`imap_account_add`): the form is trimmed (hosts lower-cased; the password
+  is kept exactly) and validated (`accounts::imap::validate`, mirrored by
+  `validateImapForm`): email shape, host names (letters, digits, `.-_`, or `[IPv6]`; no
+  scheme, no spaces), ports 1..65535, user names, a password without CR/LF/NUL. Then the
+  engine's own check, `Supervisor::test_account` → `mailsync --mode test` (ensures migrate
+  first; 90 s timeout; skipped when `PEREGRINE_NO_ENGINE=1`): IMAP connect + login + folder
+  list (an Inbox must exist), then SMTP login. Its JSON line echoes the account, password
+  included, and a protocol log, so only `error`, `error_service`, `error_advice` and
+  `error_offline` are kept, scrubbed (`engine::test_mode::TestReport`). Only on success are
+  the Keychain item and the record written and the engine started (or restarted, with a
+  credentials-generation bump, when the mailbox was already added).
+- **Errors** (`CmdError` now has an optional `field`, the form field to point at): `invalid`
+  (form), `imap-test-failed` (`accounts::imap::test_error`: ErrorAuthentication → which side
+  refused which user name, on `password`; ErrorConnection → host and port, or "offline";
+  ErrorCertificate → untrusted certificate, not accepted; ErrorTLSNotAvailable /
+  ErrorStartTLSNotAvailable → the port/security pairs; ErrorInvalidAccount → no Inbox;
+  ErrorNoImplementedAuthMethods; app-password errors; ErrorParse; anything else by code, plus
+  the engine's TLS advice), `account` / `keychain` (saving), `not-found` (removed during the
+  check).
+- **Re-auth** (`imap_password_update(accountId, password)`): same check with the stored
+  servers and the new password, then `set_password` and a restart. UI: `startReauth` on an
+  `imap` account sets the shared re-auth state to phase `password` instead of opening a
+  browser; `PasswordPrompt` (mounted in the Shell, above Settings) asks for it, keeps the
+  prompt open with the server's reason on a refusal, and resolves the `startReauth` promise
+  on save or cancel. Every existing entry point (sidebar alert, title-bar warning, palette,
+  Settings › Accounts) works unchanged; their labels say "Enter password" / "Update password".
+- **Onboarding.** `AddAccount` lists "Other (IMAP/SMTP)" under the two OAuth providers; its
+  form (`ImapSetup`) has email, name, password, IMAP host/port/security/user name and SMTP
+  host/port/security/user name. Autodiscovery is local guessing only: `imap.<domain>` /
+  `smtp.<domain>` filled from the address until the user types a host, and the standard port
+  follows the security choice (993/143, 465/587/25) unless a custom port was typed. No
+  lookup service, no network request. Empty user names mean the email address. Cleartext
+  shows a warning. The first-run OAuth-clients step has "Skip: IMAP/SMTP only".
+- **Commands** (`build.rs` COMMANDS, `ui.toml`): `imap_account_add { input:
+  ImapAccountInput }` → `AccountSummary`; `imap_password_update { accountId, password }` →
+  `AccountSummary`.
+- **Mock** (`src/lib/mock.ts`): both commands, with a ~1 s "server check". Password `wrong`
+  → ErrorAuthentication text on `password`; a host starting `bad.` → connection error on
+  `imapHost`; port 143 with SSL/TLS → the TLS error. `?imap=1` adds a third, IMAP account
+  (Dovecot-style folders), `?imap=needsauth` starts it in needs-auth.
+- **Tests.** Rust: `accounts::engine_json` (JSON shape, id vs the Python reference),
+  `accounts::tests` (old accounts.json loads, Keychain lifecycle incl. removal, OAuth path
+  refuses `imap`), `engine::scrub` (password forms), `engine::test_mode` (canned success /
+  auth failure / offline / no JSON), `accounts::imap` (validation, error texts),
+  `engine::sup_tests` (server search plan for `imap`). Ignored, real engine:
+  `accounts::imap_it` (`PEREGRINE_ENGINE=… cargo test --lib accounts::imap_it -- --ignored`)
+  starts the engine harness's fake IMAP (Dovecot personality) + fake SMTP through
+  `tools/fixtures/fake_imap_smtp.py`, runs `--mode test` with a wrong password
+  (ErrorAuthentication / imap), a closed port (ErrorConnection) and the right one (ok), saves
+  the account, syncs it to idle from the Keychain password, and checks the folder roles
+  (inbox, sent, trash, archive, snoozed; no labels) and that no event carries the password.
+  UI: `src/features/onboarding/imap.test.tsx` (guesses, ports, validation, input, the form
+  and the "Other" row render, submit through the mock, password re-auth state).
 
 ## Overlay (`src/lib/overlay/`)
 
@@ -979,7 +1084,7 @@ summary that finishes (`ai:done`, non-empty) is upserted; failed or cancelled on
 `ai_cached_summary(threadId)` returns the row for the active provider and its default model only
 when its `version_key` matches the thread now (a new message invalidates it; a new draft does
 not), the provider has a key and the thread's account has AI on. Each write prunes rows older
-than 90 days and keeps the newest 5,000. UI: ⇧S shows a stored summary at once, marked "from
+than 90 days and keeps the newest 20,000 (all kinds; was 5,000 before automatic AI). UI: ⇧S shows a stored summary at once, marked "from
 earlier", without sending anything (in-memory front cache in `store.ts`, keyed the same way and
 used only while the thread's non-draft message count is unchanged);
 ↻ asks again.
@@ -1050,6 +1155,133 @@ matched, or pinned threads gone), `ai-disabled`, `too-long` (no room for one sou
 
 Speed (100k fixture, release, `ai::tests::ask_timing_100k`, ignored; set
 `PEREGRINE_FIXTURE_DB`): retrieval + context for six questions 10–48 ms.
+
+## Automatic AI (`src-tauri/src/ai/auto.rs`, PRD AI-5, AI-8, SPL-6)
+
+Two features run without a per-thread request, so both sit behind AI-5: **off by default**, one
+setting each, and the per-account AI switch still applies. They share one background queue.
+
+The opt-in covers the mailboxes that existed when it was given: an account added while either
+switch is on (`imap_account_add`, or an `oauth_sign_in` that creates a new record; not a
+re-auth) gets `ai.accountEnabled[id] = false` before its engine starts
+(`AiService::account_added`), so nothing of it is sent until the user turns its AI switch on.
+With both switches off a new account has no entry (missing = on, as before). Removing an
+account (ACC-6) deletes its `ai_cache` rows (the threads are matched against the mail DB before
+the reset; the table has no account column) and its switch; the queue skips an account that is
+being removed and drops a reply that arrives for it.
+
+- **AI-8** one-line summaries of long inbox threads, shown in the thread list row in place of
+  the snippet (italic, `✦`, same line box: the row stays 60 px).
+- **SPL-6** AI categories: the user names categories (name + a short text of what belongs);
+  the queue classifies inbox threads; split rules can say `{"aiCategory": [ids]}`.
+
+**Settings** (registry, mirrored to `settings.json`): `ai.auto.summaries` (false),
+`ai.auto.categorize` (false), `ai.auto.maxRequestsPerDay` (200, 1–5000),
+`ai.auto.maxTokensPerDay` (300 000, 1 000–10 000 000), `ai.auto.pauseOnLowBattery` (true),
+`ai.categories` (`[{id, name, description}]`, ≤ 20; id `[a-z0-9-]{1,40}`, unique, not `none`,
+derived from the name when missing and kept on rename so split rules survive; name 1–40
+chars; text ≤ 300). Today's usage is internal app-DB state `ai.auto.usage`
+(`{day, requests, tokens}`, local day). Settings → AI says, above both switches, that the text
+of the newest inbox conversations goes to the active provider (OpenRouter or the Claude API)
+in the background; each switch's accessible name repeats it.
+
+**Queue** (`AutoAi`, one thread `ai-auto` with its own current-thread Tokio runtime; it never
+blocks a command or the UI). A pass (`run_once`):
+1. loads the settings; pushes the current classifications to the split engine when the
+   categories, provider or model changed (and clears them when categorize is off);
+2. stops when both features are off (`off`), there is no key for the active provider
+   (`no-key`) or no model (`no-model`), while backing off, on battery at ≤ 20 %
+   (`pmset -g batt`, cached 2 min; `ai.auto.pauseOnLowBattery`), or when today's requests or
+   tokens reached the caps (`cap-reached`);
+3. walks the newest 300 unified-inbox threads (`threads_page(inbox)`, newest first), skipping
+   accounts with AI off (or being removed) and threads whose newest message has no body yet
+   (the engine stores headers first; such a thread is read again every 10 s for up to 10 min,
+   then its snippet is used: a category is sticky, so it should not be made from a snippet
+   while the body is on its way), and takes up to `min(2, requests left)` jobs: per thread the category
+   first (it moves the thread between splits), then the summary. A thread's detail is read only
+   when its list-row hint `(messageCount, lastMessageAt)` changed since it was last looked at;
+4. drops any job whose estimate (prompt estimate + reply budget) would cross the token cap;
+5. sends the jobs concurrently (at most 2 in flight), stores results in `ai_cache`, counts
+   usage, and emits `ai:auto`. Usage: the provider's `total_tokens`, else the estimate. Every
+   attempt that reached the provider counts as a request, failures included; a `network`
+   failure never left the Mac and does not count (a day offline must not use the day up). A
+   `timeout` or `bad-response` may have been worked on, so its estimate is added to the tokens.
+
+Errors: `rate-limited`, `provider-error`, `timeout`, `network` (this is how being offline
+shows) → back off `retry-after` or 30 s × 2^(n−1), capped at 1 h; `invalid-key`,
+`insufficient-credits`, `forbidden`, `model-unavailable` → pause 6 h (a key/settings change
+ends it: `ai_key_set`, `ai_settings_set` and `settings:changed` for `ai.*` call
+`nudge(reset)`); anything else (refusal, too long, bad request) skips that thread until it
+changes. Three such rejections in a row with no success between them (`REJECT_LIMIT`; for
+example a model that turns down structured output) pause the queue for 6 h like a key error,
+with the provider's message in the status line, instead of spending one request a thread.
+After the category list changes nothing is classified for 45 s (`CATEGORY_SETTLE_SECS`,
+restarted by each further change): the editor saves field by field and every save
+invalidates cached answers. The stale answers leave the splits at once. Wake-ups: settings changes and `mail:changed` (2 s coalescing), else every 1 s while
+working, 2 min idle, 5 min off/paused, 15 min at the cap.
+
+Requests reuse the provider abstraction (`AiService::build`): effort `low` on the Claude API,
+temperature 0.2 on OpenRouter. Summary: `prompts::line_summary_system` (one sentence, ≤ 20
+words), thread context ≤ 6 000 tokens, reply ≤ 120 tokens; the reply is cleaned to one line
+(≤ 160 chars). Classification: `prompts::categorize_system` lists `id: name — text`; context
+≤ 1 500 tokens, reply ≤ 60; **structured output** — OpenRouter
+`response_format: {type: "json_schema", json_schema: {name, strict, schema}}`, Claude API
+`output_config.format: {type: "json_schema", schema}` — schema `{"category": enum[ids…, "none"]}`.
+The answer is validated again (`parse_category`): anything but a known id (bad JSON, unknown
+id, missing field) becomes `none`.
+
+**"Long"** (AI-8): ≥ 4 non-draft messages, or ≥ 6 000 characters of message text (HTML
+stripped, ≈ 1 500 tokens). Short threads never get a summary.
+
+**Cache** (`ai_cache`, keyed thread + kind + provider + model, now ≤ 20 000 rows):
+- `line`: `version_key = "l1:<newest non-draft message id>:<non-draft count>"`, so new mail makes
+  it stale and the next pass writes a new one. `message_count` = the list row's count
+  (drafts included); the row shows the line only while `row.messageCount` equals it (no stale
+  line under new mail). A draft that comes or goes changes the row's count but not the
+  `version_key`: the pass updates `message_count` in place and emits `ai:auto`, with no request,
+  so the line is neither hidden nor redone.
+- `category`: text = the category id or `none`. `version_key = "c1:<id>:<hash(id, name, text)>"`
+  for a category, `"c1:none:<hash of every category>"` for `none`. Editing a category's name or
+  text invalidates the threads classified into it; any change to the list invalidates the
+  `none` answers (a new or changed category may fit them); deleting a category invalidates its
+  threads. Otherwise a classification is sticky: new replies don't re-classify.
+
+**Splits** (`splits/rules.rs`): `Rule::AiCategory(ids)` → `Compiled::AiCategory(rowids)`, built
+from the labels the queue pushes (`SplitEngine::set_ai_labels`, a generation counter in the
+split `Config`). A new generation re-evaluates membership at the same `data_version` without
+touching the mail DB (the same path as a rule edit). **Until a thread is classified, a split
+whose rule mentions `aiCategory` anywhere (also under `not`) does not take it**, so it falls
+through to the later splits; `split_preview` applies the same gate. With categorize off the
+labels are empty: such splits take nothing. The UI refreshes split tabs and pages on
+`ai:auto {kind:"category"}`.
+
+**Commands**: `ai_auto_status` → `{summaries, categorize, state, detail, usage, maxRequests,
+maxTokens, resumeAt, provider, model}`; `ai_auto_summaries {threadIds}` → `{id: {text,
+messageCount, createdAt}}` (local cache only, empty while the feature is off). Event `ai:auto
+{kind: "summary"|"category", threadIds}`.
+
+**UI**: `src/features/ai/AutoAiSettings.tsx` (Settings → AI: the two switches, limits, battery,
+status line with today's usage, category editor); `src/features/ai/autoSummary.ts` (row store:
+the list asks for the rows in its window, one batched call per 30 ms, re-asks on `ai:auto`
+keeping the old line until the new one is read; cleared when the active provider or model
+changes (`setScope`, from the Shell); off-screen entries dropped beyond 4,000;
+rows read it synchronously through `useSyncExternalStore`); split editor condition "AI category
+is / is not" (checkboxes of the defined categories, a note that unclassified mail falls
+through, deleted ids flagged). Browser mock: `src/features/ai/mockAuto.ts` (a keyword
+"classifier" and a canned summary for 4+ message threads, only while the settings are on).
+
+**Tests**: `ai::auto::tests` (fake provider: default-off and AI-5 gating, newest-first,
+concurrency ≤ 2, request and token caps, day rollover, 429/5xx back-off, key-error pause and
+reset, refusal skip, the pause after repeated rejections, offline attempts not counted, the
+settle delay after a category edit, a draft neither hiding nor redoing a summary, battery pause, cache hits across a restart, regeneration on new mail,
+structured output and validation, invalidation on category edits and removal, Claude API body
+with effort + format), `splits::tests::ai_category_*`, settings validation, and
+`src/features/ai/autoAi.test.tsx`.
+
+**Measured**: UI bench (`scripts/bench.sh --ui`, mock 100k) with the features off:
+key j p95 19.4 ms, scroll 0/599 dropped frames; with `node bench/ui/run.mjs --auto-ai`
+(summaries and categories on, ~⅓ of rows show a line): key j p95 21.9 ms, Tab split p95 18.0 ms,
+scroll 1/599 dropped (p95 frame 16.8 ms); every gated UI budget holds. Split recompute when labels change (100k fixture, release): 2.8 ms median, same path as a rule edit.
 
 ## Compose (`src-tauri/src/compose/`, M2: CMP-1..10, SND-1, SND-6)
 
@@ -1256,7 +1488,7 @@ over 25 MB never leaves the webview (error chip). Drop uses Tauri's drag-drop pa
 (`draft_attach`). The paperclip opens the native Open dialog (`attach_pick_files` →
 `draft_attach`); in a browser (mock) it uses the hidden file input and the same byte upload.
 
-## Splits (`src-tauri/src/splits/`, PRD §5.6 SPL-1..5, M4)
+## Splits (`src-tauri/src/splits/`, PRD §5.6 SPL-1..6, M4)
 
 Ordered inbox tabs. Splits live in appdb `splits` (position order, `rules_json`); "Other"
 (id `other`) is implicit and always last. A thread lands in the **first** split it matches
@@ -1270,7 +1502,9 @@ same snapshot/hydrate path as every other view.
 (someone else sent a non-draft message with a user address in **To**, not only Cc/Bcc),
 `{"mailbox":[folder/label ids]}`, `{"hasAttachment":bool}`, `{"mailingList":bool}`,
 `{"internal":"sender"|"any"}` (sender — or sender/recipient — domain in the configured
-internal domains). Addresses are `a@b.com`; domains `b.com` or `@b.com` and match subdomains.
+internal domains), `{"aiCategory":[category ids]}` (SPL-6: the background classifier put the
+thread in one of these categories; a split whose rule uses it anywhere never takes a thread
+that is not classified yet — see "Automatic AI"). Addresses are `a@b.com`; domains `b.com` or `@b.com` and match subdomains.
 Case-insensitive. The user's own addresses (account emails + appdb identities) never count as
 senders/recipients, so replying from `msinp.com` does not make an external thread "Team".
 
@@ -1337,6 +1571,7 @@ costs re-reads.
 |---|---|
 | recompute after an engine commit (inbox snapshot rebuild ~10 ms + version check of every thread + evaluate) | **~30 ms** median |
 | rule edit (same data_version: evaluate only) | ~1.2 ms |
+| SPL-6 AI labels changed (1,000 labelled, an AI split first; evaluate only) | 2.8 ms median (2 Dec run, rule edit 3.1 ms in the same run) |
 | evaluate pass alone (31k threads, 3 rules + Other) | ~1.3–1.8 ms |
 | `threads_page(split)` 50 rows, offsets 0…end | 0.5–2 ms (inbox: 1.7–4 ms) |
 | `splits_list` (cached membership) / `split_preview` | 0.02 ms / ~1 ms |
@@ -1931,6 +2166,12 @@ registered: it is never in the file and `settings_set` refuses it.
 | `ai.defaultModel` | string \| null | null | ai | OpenRouter default model |
 | `ai.anthropic.defaultModel` | string \| null | null (= `claude-opus-5-5`) | ai | Claude API default model |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
+| `ai.auto.summaries` | bool | `false` | ai `auto` | AI-8 automatic one-line summaries (sends mail to the provider in the background) |
+| `ai.auto.categorize` | bool | `false` | ai `auto` | SPL-6 automatic AI categories (same) |
+| `ai.auto.maxRequestsPerDay` | int 1..5000 | `200` | ai `auto` | daily request cap (local day) |
+| `ai.auto.maxTokensPerDay` | int 1000..10000000 | `300000` | ai `auto` | daily token cap |
+| `ai.auto.pauseOnLowBattery` | bool | `true` | ai `auto` | pause on battery at ≤ 20 % |
+| `ai.categories` | `[{id, name, description}]` (≤ 20) | `[]` | ai `auto`, split editor | SPL-6 categories; ids referenced by `{"aiCategory": […]}` |
 
 `null` (or blank text for the string keys) deletes the row, so owners see "unset" and use their
 own default. A stored value that fails validation reads as the default in `settings_get_all`.

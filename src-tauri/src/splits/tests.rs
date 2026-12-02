@@ -101,7 +101,7 @@ fn domain_and_bulk_matching() {
 
 fn eval_one(store: &Store, slot: u32, rule: serde_json::Value, internal: &[&str]) -> bool {
     let internal: Vec<String> = internal.iter().map(|s| s.to_string()).collect();
-    let c = compile(&Rule::from_json(&rule).unwrap(), store, &Ctx { internal_domains: &internal });
+    let c = compile(&Rule::from_json(&rule).unwrap(), store, &Ctx { internal_domains: &internal, ai: None });
     c.eval(store.feat(slot), store)
 }
 
@@ -378,5 +378,107 @@ fn timing_100k() {
         m.timings.0,
         b.store.lock().last_reread.0
     );
+
+    // SPL-6: AI labels arrive (5 000 classified threads, an AI split first): re-evaluate only.
+    let inbox = e.db.threads_page(&View::Role { role: "inbox".into() }, 0, 5000, &[]).unwrap().rows;
+    let id = e.engine.create("Receipts", &json!({"aiCategory": ["receipts"]})).unwrap().id;
+    let mut order = vec![id];
+    order.extend(list.iter().filter(|s| s.id != OTHER_ID).map(|s| s.id.clone()));
+    e.engine.reorder(&order).unwrap();
+    e.engine.membership(&e.db, v).unwrap();
+    let mut ai = Vec::new();
+    for i in 0..10 {
+        let labels = inbox
+            .iter()
+            .enumerate()
+            .map(|(j, r)| (r.id.clone(), if (j + i) % 3 == 0 { "receipts" } else { "none" }.to_string()))
+            .collect();
+        e.engine.set_ai_labels(labels);
+        let t = Instant::now();
+        let m = e.engine.membership(&e.db, v).unwrap().unwrap();
+        ai.push((t.elapsed().as_secs_f64() * 1e3, m.timings.1));
+    }
+    ai.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    println!("AI labels recompute ({} labelled): median {:.1} ms (evaluate {:.1})", inbox.len(), ai[5].0, ai[5].1);
+}
+
+// ------------------------------------------------------------------ SPL-6 AI categories
+
+#[test]
+fn ai_category_rule_shape_and_matching() {
+    let v = json!({"any": [{"aiCategory": ["receipts", "recruiting"]}, {"not": {"aiCategory": ["news"]}}]});
+    let r = Rule::from_json(&v).unwrap();
+    assert_eq!(serde_json::to_value(&r).unwrap(), v);
+    assert!(r.uses_ai());
+    assert!(!Rule::from_json(&json!({"all": [{"hasAttachment": true}]})).unwrap().uses_ai());
+    assert!(Rule::from_json(&json!({"aiCategory": "receipts"})).is_err(), "a list of ids");
+
+    let mut s = Store::default();
+    let a = s.test_push("g1", &["shop@store.test"], &[], &["INBOX-g"], Feat { rowid: 11, ..Default::default() });
+    let b = s.test_push("g1", &["hr@corp.test"], &[], &["INBOX-g"], Feat { rowid: 12, ..Default::default() });
+    let c = s.test_push("g1", &["pal@example.com"], &[], &["INBOX-g"], Feat { rowid: 13, ..Default::default() });
+    s.test_name("ta", a);
+    s.test_name("tb", b);
+    s.test_name("tc", c);
+    let labels = rules::AiLabels {
+        generation: 1,
+        by_thread: [("ta", "receipts"), ("tb", "none")].into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+    };
+    let eval = |slot: u32, rule: serde_json::Value| {
+        let c = compile(&Rule::from_json(&rule).unwrap(), &s, &Ctx { internal_domains: &[], ai: Some(&labels) });
+        c.eval(s.feat(slot), &s)
+    };
+    assert!(eval(a, json!({"aiCategory": ["receipts"]})));
+    assert!(!eval(b, json!({"aiCategory": ["receipts"]})));
+    assert!(!eval(c, json!({"aiCategory": ["receipts"]})), "unclassified never matches the condition");
+    assert!(eval(a, json!({"aiCategory": ["recruiting", "receipts"]})));
+    // Without labels nothing matches.
+    let none = compile(&Rule::from_json(&json!({"aiCategory": ["receipts"]})).unwrap(), &s, &Ctx { internal_domains: &[], ai: None });
+    assert!(!none.eval(s.feat(a), &s));
+    assert_eq!(labels.classified(&s).len(), 2);
+}
+
+#[test]
+fn ai_category_splits_wait_for_classification_and_recompute_on_labels() {
+    let e = small();
+    let inbox: Vec<String> = ids(&e.db, &View::Role { role: "inbox".into() });
+    assert!(inbox.len() >= 4, "fixture inbox: {}", inbox.len());
+    let before: Vec<(String, u32)> = e.engine.list(&e.db).unwrap().into_iter().map(|s| (s.id, s.total)).collect();
+
+    // First splits: an AI category, and its negation. Neither takes unclassified mail.
+    let rec = e.engine.create("Receipts", &json!({"aiCategory": ["receipts"]})).unwrap();
+    let not_rec = e.engine.create("Not receipts", &json!({"not": {"aiCategory": ["receipts"]}})).unwrap();
+    let mut order = vec![rec.id.clone(), not_rec.id.clone()];
+    order.extend(before.iter().filter(|(id, _)| id != OTHER_ID).map(|(id, _)| id.clone()));
+    e.engine.reorder(&order).unwrap();
+    let list = e.engine.list(&e.db).unwrap();
+    assert_eq!(list[0].total, 0, "nothing classified yet");
+    assert_eq!(list[1].total, 0, "unclassified threads fall through a negated AI condition too");
+    let rest: Vec<(String, u32)> = list[2..].iter().map(|s| (s.id.clone(), s.total)).collect();
+    assert_eq!(rest, before, "the other splits are unchanged");
+
+    // Classifications arrive: two receipts, one "none".
+    let v = e.db.data_version().unwrap().unwrap();
+    let m0 = e.engine.membership(&e.db, v).unwrap().unwrap();
+    let labels: std::collections::HashMap<String, String> = [(&inbox[0], "receipts"), (&inbox[1], "receipts"), (&inbox[2], "none")]
+        .into_iter()
+        .map(|(t, c)| (t.clone(), c.to_string()))
+        .collect();
+    assert!(e.engine.set_ai_labels(labels.clone()));
+    assert!(!e.engine.set_ai_labels(labels), "same labels: no recompute");
+    let m1 = e.engine.membership(&e.db, v).unwrap().unwrap();
+    assert!(!Arc::ptr_eq(&m0, &m1), "labels re-evaluate membership at the same data_version");
+    let mut got = ids(&e.db, &split(&rec.id));
+    got.sort();
+    let mut want = vec![inbox[0].clone(), inbox[1].clone()];
+    want.sort();
+    assert_eq!(got, want);
+    assert_eq!(ids(&e.db, &split(&not_rec.id)), vec![inbox[2].clone()]);
+    let total: u32 = e.engine.list(&e.db).unwrap().iter().map(|s| s.total).sum();
+    assert_eq!(total as usize, inbox.len(), "every inbox thread is in exactly one split");
+
+    // The editor preview applies the same rule.
+    assert_eq!(e.engine.preview(&e.db, &json!({"aiCategory": ["receipts"]})).unwrap().count, 2);
+    assert_eq!(e.engine.preview(&e.db, &json!({"not": {"aiCategory": ["receipts"]}})).unwrap().count, 1);
 }
 
