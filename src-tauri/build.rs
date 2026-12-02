@@ -98,6 +98,7 @@ const COMMANDS: &[&str] = &[
     "from_rules_list",
     "from_rule_set",
     "from_rule_remove",
+    "ui_log",
 ];
 
 fn main() {
