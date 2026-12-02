@@ -53,6 +53,7 @@ pnpm install && pnpm tauri dev   # run the app
 pnpm typecheck && pnpm test      # UI tests
 (cd src-tauri && cargo test --lib)
 scripts/bench.sh [--ui] [--app]  # performance budgets (fail on breach)
+pnpm e2e:shortcuts   # every shortcut, every context (must stay green)
 python3 tools/fixtures/gen_mailbox.py   # 100k synthetic mailbox
 ```
 

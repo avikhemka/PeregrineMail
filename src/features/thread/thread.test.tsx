@@ -2,7 +2,8 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { FileRef, InviteView, MessageView } from "../../lib/api";
-import { Attachments, listedFiles, RemoteImages, UnsubscribeButton } from "./ReadingParts";
+import { Attachments, listedFiles, RemoteImages, TrustedImagesMark, trustTooltip, UnsubscribeButton } from "./ReadingParts";
+import { domainIn, isPublicProvider, orgDomains } from "./imageTrust";
 import { InviteCard } from "./InviteCard";
 import { badgeOf, formatWhen, guestSummary, instantOf } from "./invite";
 import { describeUnsubscribe } from "./readingApi";
@@ -26,7 +27,7 @@ const msg = (over: Partial<MessageView> = {}): MessageView => ({
 });
 const noop = async () => {};
 const remote = (m: MessageView, sender: string | null = "digest@lumen.example") =>
-  renderToStaticMarkup(<RemoteImages m={m} sender={sender} onLoadOnce={noop} onAllowSender={noop} />);
+  renderToStaticMarkup(<RemoteImages m={m} sender={sender} onLoadOnce={noop} onAllowSender={noop} onBlockSender={noop} />);
 
 describe("READ-3 remote images", () => {
   it("renders nothing without remote content", () => {
@@ -36,11 +37,38 @@ describe("READ-3 remote images", () => {
     const html = remote(msg({ hasRemoteContent: true }));
     expect(html).toContain("Remote images are blocked");
     expect(html).toContain("Load images");
-    expect(html).toContain("Always from digest@lumen.example");
+    expect(html).toContain("Always for digest@lumen.example");
     expect(html).toContain("⇧I");
+    // "Never for" sits in the banner's overflow, not as a third button.
+    expect(html).toMatch(/<details class="banner-more">.*Never for digest@lumen\.example/);
   });
-  it("blocked, own message: no allow-sender action", () => {
-    expect(remote(msg({ hasRemoteContent: true }), null)).not.toContain("Always from");
+  it("blocked, own message: no allow / never actions", () => {
+    const html = remote(msg({ hasRemoteContent: true }), null);
+    expect(html).not.toContain("Always for");
+    expect(html).not.toContain("Never for");
+  });
+  it("sender on the never list: a quiet line with load once and undo, no banner", () => {
+    const html = remote(msg({ hasRemoteContent: true, remoteSenderBlocked: true }));
+    expect(html).not.toContain("Remote images are blocked");
+    expect(html).toContain("You never load images from digest@lumen.example");
+    expect(html).toContain("Load once");
+    expect(html).toContain(">Undo<");
+  });
+  it("loaded because you know the sender: no note, no banner (clutter rule)", () => {
+    for (const r of ["org", "frequent"]) {
+      expect(remote(msg({ hasRemoteContent: true, remoteLoaded: true, remoteReason: r, trackersBlocked: 1 }))).toBe("");
+    }
+  });
+  it("trusted header mark: tooltip says why, menu offers Never", () => {
+    const org = msg({ hasRemoteContent: true, remoteLoaded: true, remoteReason: "org" });
+    const html = renderToStaticMarkup(<TrustedImagesMark m={org} sender="ram@msinp.com" onBlockSender={noop} />);
+    expect(html).toContain("img-trust-mark");
+    expect(html).toContain("ram@msinp.com is in your organisation");
+    expect(html).toContain("Never load images from ram@msinp.com");
+    expect(trustTooltip({ ...org, remoteReason: "frequent", trackersBlocked: 2 }, "pal@x.test")).toBe("Images loaded because you often email pal@x.test. 2 trackers blocked.");
+    // Nothing for other reasons or blocked images.
+    expect(renderToStaticMarkup(<TrustedImagesMark m={{ ...org, remoteReason: "sender" }} sender="a@b.test" />)).toBe("");
+    expect(renderToStaticMarkup(<TrustedImagesMark m={msg({ hasRemoteContent: true })} sender="a@b.test" />)).toBe("");
   });
   it("loaded once: note and tracker count, no banner", () => {
     const html = remote(msg({ hasRemoteContent: true, remoteLoaded: true, remoteReason: "message", trackersBlocked: 2 }));
@@ -52,6 +80,18 @@ describe("READ-3 remote images", () => {
     const html = remote(msg({ hasRemoteContent: true, remoteLoaded: true, remoteReason: "sender" }));
     expect(html).toContain("always load from this sender");
     expect(html).toContain(">Stop<");
+  });
+});
+
+describe("READ-3 people you know (browser mirror of trust.rs)", () => {
+  it("excludes public providers, matches subdomains and alias domains", () => {
+    expect(["gmail.com", "hotmail.co.uk", "yahoo.co.in", "gmx.de", "live.com", "icloud.com"].every(isPublicProvider)).toBe(true);
+    expect(isPublicProvider("msinp.com") || isPublicProvider("live-events.com")).toBe(false);
+    const org = new Set(orgDomains(["sam@msinp.com", "sam@gmail.com", "alias@msi.com.np"], ["sub.msinp.com", "@Example.org"]));
+    expect([...org]).toEqual(["example.org", "msi.com.np", "msinp.com"]);
+    expect(domainIn("mail.msinp.com", org)).toBe(true);
+    expect(domainIn("msinp.com.evil.test", org)).toBe(false);
+    expect(domainIn("com.np", org)).toBe(false);
   });
 });
 

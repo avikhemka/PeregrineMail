@@ -6,6 +6,7 @@ mod acl_guard;
 mod ai;
 mod appdb;
 mod autostart;
+mod bootstrap;
 mod compose;
 mod db;
 mod engine;
@@ -36,13 +37,16 @@ use crate::state::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let started = std::time::Instant::now();
+    let _ = bootstrap::STARTED.set(started);
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .setup(|app| {
+        .setup(move |app| {
+            let setup_at = started.elapsed();
             paths::ensure_dirs()?;
             let accounts = Arc::new(AccountStore::load()?);
             let engine = Arc::new(Supervisor::new(app.handle().clone(), accounts.clone()));
@@ -191,17 +195,24 @@ pub fn run() {
                 paths::engine_config_dir().join("files"),
             );
             reading.listen(app.handle());
+            let trust = reading.clone();
             app.manage(reading);
             app.manage(workflow);
             let kick = compose.clone();
             app.manage(compose);
-            // Q1: build the start view's data off the main thread (after the pin source is
-            // set: pins are part of the inbox order), so the first list request is served warm.
-            db::warm::start(
+            // B4 + Q1: read the first frame's data (start view page 0, splits, mailboxes) off
+            // the main thread while the webview loads, then warm the rest (after the pin
+            // source is set: pins are part of the inbox order). `bootstrap` hands it over.
+            let boot = Arc::new(bootstrap::Boot::default());
+            bootstrap::start(
+                boot.clone(),
                 db.clone(),
                 app.state::<Arc<splits::SplitEngine>>().inner().clone(),
                 accounts.list().into_iter().map(|a| a.email).collect(),
+                // READ-3: the frequent-correspondent set, after the launch warm-up.
+                move || trust.start_trust(),
             );
+            app.manage(boot);
             app.manage(AppState { accounts, engine: engine.clone(), db });
             if !paths::engines_disabled() {
                 engine.start_all();
@@ -214,12 +225,27 @@ pub fn run() {
                     kick.kick();
                 });
             }
+            log::info!(
+                "launch: setup {:.0}-{:.0} ms after start",
+                setup_at.as_secs_f64() * 1e3,
+                started.elapsed().as_secs_f64() * 1e3
+            );
             Ok(())
         })
-        .on_window_event(tray::on_window_event)
+        .on_window_event(|w, e| {
+            tray::on_window_event(w, e);
+            // P6: back to the app after a quiet minute → check for new mail now.
+            if let tauri::WindowEvent::Focused(true) = e
+                && !paths::engines_disabled()
+                && let Some(s) = w.try_state::<AppState>()
+            {
+                wake::on_focus(&s.engine);
+            }
+        })
         // SEC-7.5: each command here must also be in build.rs COMMANDS and, if the UI
         // calls it, granted in permissions/ui.toml (enforced by acl_guard tests).
         .invoke_handler(tauri::generate_handler![
+            bootstrap::bootstrap,
             accounts::commands::accounts_list,
             accounts::commands::account_remove,
             accounts::imap::imap_account_add,
@@ -298,6 +324,8 @@ pub fn run() {
             ai::commands::ai_auto_status,
             ai::commands::ai_auto_summaries,
             reading::commands::image_allow_sender,
+            reading::commands::image_block_sender,
+            reading::commands::image_trust_info,
             reading::commands::remote_image,
             reading::commands::file_ensure,
             reading::commands::file_open,
@@ -325,6 +353,7 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
+    log::info!("launch: built {:.0} ms after start", started.elapsed().as_secs_f64() * 1e3);
 
     app.run(|handle, event| match event {
         RunEvent::Exit => {

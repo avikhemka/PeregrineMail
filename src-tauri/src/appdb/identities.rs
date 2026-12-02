@@ -56,9 +56,16 @@ fn normalize_domain(d: &str) -> String {
 }
 
 impl AppDb {
+    /// Run an identity write; bump `config_gen` after it commits (addresses changed).
+    fn bump_config_gen_after<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let r = f();
+        self.bump_config_gen();
+        r
+    }
+
     /// Add an identity. The first identity of an account becomes its default.
     pub fn identity_add(&self, n: NewIdentity) -> Result<Identity> {
-        self.write(|tx| {
+        self.bump_config_gen_after(|| self.write(|tx| {
             let has_any: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM identities WHERE account_id=?1)",
                 [&n.account_id],
@@ -83,14 +90,14 @@ impl AppDb {
                 e => e.into(),
             })?;
             get_in(tx, &id)
-        })
+        }))
     }
 
     /// Seed an account's first identity: inserts only when the account has none, in one
     /// write transaction, so concurrent first uses (draft_create racing identities_list)
     /// never collide on UNIQUE(account_id, email). Returns whether a row was added.
     pub fn identity_seed(&self, n: NewIdentity) -> Result<bool> {
-        self.write(|tx| {
+        self.bump_config_gen_after(|| self.write(|tx| {
             let has_any: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM identities WHERE account_id=?1)",
                 [&n.account_id],
@@ -105,7 +112,7 @@ impl AppDb {
                 params![new_id(), n.account_id, n.email.trim(), n.name, n.signature_html],
             )?;
             Ok(added > 0)
-        })
+        }))
     }
 
     /// Update name / signature (email and account are fixed).
@@ -134,7 +141,7 @@ impl AppDb {
     /// Delete an identity (and its From rules). If it was the default, the
     /// account's oldest remaining identity becomes default.
     pub fn identity_delete(&self, id: &str) -> Result<()> {
-        self.write(|tx| {
+        self.bump_config_gen_after(|| self.write(|tx| {
             let cur = get_in(tx, id)?;
             tx.execute("DELETE FROM identities WHERE id=?1", [id])?;
             if cur.is_default {
@@ -145,7 +152,7 @@ impl AppDb {
                 )?;
             }
             Ok(())
-        })
+        }))
     }
 
     pub fn identity_get(&self, id: &str) -> Result<Identity> {

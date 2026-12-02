@@ -86,6 +86,7 @@ to this document:
 | 0013-headers-before-bodies | No background body prefetch for a folder whose initial walk to UID 1 is unfinished (§1.6). | — |
 | 0014-calendar-contacts-env | `CALENDAR_CONTACTS_SYNC=0` leaves out the calendar/contacts worker (§1.6). | **new** `CALENDAR_CONTACTS_SYNC`; Peregrine leaves it unset. |
 | 0015-login-retry-worker-state | A worker waiting to retry a rejected login emits a `worker-state` sleeping with `error` and `reason: "login-rejected"` (§4.4). | — |
+| 0016-background-body-batches | The background's body prefetch takes up to 150 messages per folder per pass and fetches them 10 per UID FETCH (one RFC822.SIZE FETCH first; ≤ 2 MB a chunk, ≤ 32 MB or 90 s a pass), waiting before each chunk (≤ 5 s) while the foreground is busy. Folder `localStatus.busy` is header work only; body work left is the new `localStatus.peregrineBodiesBusy` (§4.4, §5.1). | — |
 
 The patch descriptions above are the intended behaviour of the current patch set; see
 `docs/engine-build.md` for what each patch file does at a given revision.
@@ -586,7 +587,7 @@ After each handled command except `queue-task`, the engine emits a `worker-state
 
 | `type` | Shape | Effect | Line |
 |---|---|---|---|
-| `queue-task` | `{"type":"queue-task","task":{<Task>}}` | Sets `task.v=0`, saves the task, runs the local phase synchronously on the main thread, then interrupts the foreground IDLE 300 ms later so the remote phase runs. Peregrine (B8): while the account's engine is starting, migrating, in restart backoff or restarting, `tasks_queue` accepts tasks and holds them in memory, in order, writing them right after the next handshake and before anything queued later (so an undo stays behind its original); held tasks get a failed `task:update` (`error.key: "engine-not-running"`) if the run ends for good. A held task's `TaskQueueResult` (and its template's `BulkQueued`) says `held: true`, so the UI does not time the change out while it waits. An account with no run at all (stopped, needs sign-in) is still rejected with `engine-not-running`. Not persisted across app quit. | `main.cpp:1021-1042`; `src-tauri/src/engine/mod.rs` `queue_task` |
+| `queue-task` | `{"type":"queue-task","task":{<Task>}}` | Sets `task.v=0`, saves the task, runs the local phase synchronously on the main thread, then interrupts the foreground IDLE 300 ms later so the remote phase runs. Peregrine (B8): while the account's engine is starting, migrating, in restart backoff or restarting, `tasks_queue` accepts tasks and holds them in memory, in order, writing them right after the next handshake and before anything queued later (so an undo stays behind its original); held tasks get a failed `task:update` (`error.key: "engine-not-running"`) if the run ends for good (or the account is forgotten), exactly once, sent under the same lock that takes them out, so they are out before any later task is rejected for want of a run; a held task is never dropped silently (a stdin channel that closed under a flush leaves them held, in order). Every task written to a process's stdin (held or not) is tracked until its first Task delta; if the process exits first, the ones not in the mail DB's `Task` table go back to the front of the held queue, in order, for the next process (or fail as above if the run ends for good). One the DB shows the engine saved is left to the engine, which re-runs it on its next start (a second `queue-task` with the same id would fail the engine's INSERT); if the run has ended for good it waits for the next launch with no failure event. After a bad-packet abort nothing is re-sent: the unacknowledged tasks not in the DB fail. A held task's `TaskQueueResult` (and its template's `BulkQueued`) says `held: true`, so the UI does not time the change out while it waits. An account with no run at all (stopped, needs sign-in) is still rejected with `engine-not-running`. Not persisted across app quit. | `main.cpp:1021-1042`; `src-tauri/src/engine/mod.rs` `queue_task` |
 | `cancel-task` | `{"type":"cancel-task","taskId":"<id>"}` | Sets `should_cancel=true` on the stored task. Has no effect if the remote phase already ran. A long `GetManyRFC2822Task` checks it mid-run. | `main.cpp:1044-1048`, `TaskProcessor.cpp:1030-1039` |
 | `wake-workers` | `{"type":"wake-workers"}` | Marks every folder `busy`, wakes the 120 s sleepers and interrupts IDLE. Mailspring sends it on "Sync now", on resume from sleep and on coming online. | `main.cpp:1050-1064`; `A:src/flux/mailsync-bridge.ts:265-270` |
 | `need-bodies` | `{"type":"need-bodies","ids":["<messageId>",...]}` | **Fire-and-forget.** If the foreground worker exists, queues the ids in its memory and interrupts IDLE. Each fetched body arrives as a `Message` persist delta with `body` included, plus a `MessageBody` row. Works for messages of any age. **[patch 0009]** An id already queued moves to the front instead of being queued twice, and a message whose body is already stored is skipped (log `- Body for message ID <id> is already stored`), **unless one of its attachment files is missing or empty on disk**: then the body is fetched again, which writes the files (log `... is stored but a file of it is missing; fetching again`). This is how Peregrine downloads an attachment on demand (m1-design READ-4). **Before the foreground worker exists** the ids are **discarded**: `if (fgWorker) ...`, nothing is stored or retried, and the `worker-state` ack reports `handled:"need-bodies", interrupted:false`. With patch 0009 the foreground announces itself with a `worker-state` `{"worker":"foreground","state":"busy"}` as it starts; Peregrine holds requests until that event, sends them once then, sends new ones at once afterwards, and re-sends what is still missing every 60 s (§7 item 8). The in-memory queue is lost if the process dies. | `main.cpp` `need-bodies`; `SyncWorker::idleQueueBodiesToSync`, `idleCycleIteration`; patch 0009 |
@@ -1027,6 +1028,36 @@ lost and an account that needs sign-in emits its `error` only once.
 - process exit: stopped → `idle` with `detail: "stopped"`; a network exit → `offline`; any
   other exit (restart backoff), a failed migrate or launch, or a needed sign-in → `error` with
   the reason.
+- **[patch 0016]** once every folder's headers are current (the `account:state` header
+  summary below is done), a running background counts as idle: with a long body window it
+  loops over the offline body backlog for hours, and that is not "syncing". The foreground's
+  `busy` still is. A wake (`wake-workers`, launch, an error retry) marks every folder `busy`,
+  which makes the background's header work count again until each folder's pass clears it;
+  the pass after it checks every folder's headers before fetching any backlog body (rerunning
+  at once only for folders whose last pass had body work), so that takes one quick pass, not
+  the sum of the folders' body passes.
+
+**Header sync vs the offline body download (`account:state`, patch 0016).** The core folds
+the Folder deltas' `localStatus` (`src-tauri/src/engine/coalesce.rs`) into `account:state`
+`{accountId, state, detail, progress, bodies}`:
+- header sync: `syncing` with `progress` (mean folder progress, floored to 0.01) until every
+  folder has `syncedMinUID <= 1` and `busy: false`, then `idle` ("Up to date"). With patch
+  0016 `busy` is header work only (the walk to UID 1, an unfinished deep scan), so a body
+  backlog no longer keeps an account "Syncing · 100%".
+- the offline body download: while any folder's last pass reported
+  `peregrineBodiesBusy: true`, `bodies` is `{have, want, fraction}`: messages in the body
+  window (`BODY_SYNC_MAX_AGE_DAYS`, drafts of any age) with a server copy outside spam and
+  trash, and how many of them have a `MessageBody` row (stored, failed for good, or being
+  fetched). Counted read-only from the mail DB (`engine::bodies::progress`, an index probe per
+  message, ~0.3 s on 30k messages) on a blocking thread, at most every 30 s
+  (`BODY_PROGRESS_EVERY`), never awaited by the stdout loop. `null` when no backlog runs, the
+  process exits or the account stops; a count that finishes after the backlog ended is
+  dropped (generation checked and written under the state lock, which also orders the
+  `account:state` events). A Folder `unpersist` delta drops that folder from the summary, so a
+  folder deleted mid-backlog leaves no stale `busy` or `peregrineBodiesBusy`. It never makes the account `syncing` and never drives
+  `engine:sync-state`; the UI shows it as a quiet secondary line ("Downloading for offline ·
+  55%", `src/lib/syncStatus.ts`) in Settings → Accounts, the sidebar account tooltip and the
+  sync indicator's popover (an info row, which does not show the indicator).
 
 ---
 
@@ -1126,7 +1157,9 @@ The id is `base58(sha256(accountId + ":" + path))` (`MailUtils.cpp:639-644`). `r
 `inbox`, `sent`, `drafts`, `spam`, `trash`, `archive`, `all`, `important`, `starred`,
 `snoozed`, or `""` (`MailUtils.cpp:371-373`). `data.localStatus` holds sync progress: `busy`,
 `uidnext`, `syncedMinUID`, `bodiesPresent`, `bodiesWanted`, `messageCount` and so on
-(`constants.h:34-51`).
+(`constants.h:34-51`). With patch 0016 `busy` means header work only, and
+`peregrineBodiesBusy` (bool) says the folder's last background pass still fetched bodies
+(§4.4); it is cleared with `busy` when the folder's STATUS fails and the pass skips it.
 
 ```sql
 CREATE TABLE ThreadCategory (id VARCHAR(40) /*threadId*/, value VARCHAR(40) /*folderId or labelId*/,

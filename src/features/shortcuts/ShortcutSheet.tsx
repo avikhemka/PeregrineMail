@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { displayKeys, keymap } from "../../lib/keys";
 import { useSettings } from "../settings/store";
 import { Kbd } from "../settings/ui";
-import { COMPOSER_GROUP, filterRows, groupRows, sheetKeyAction, sheetKeys, sheetRows, type SheetRow } from "./sheet";
+import { COMPOSER_GROUP, commandKeys, filterRows, groupRows, sheetKeyAction, sheetKeys, sheetRows, type SheetRow } from "./sheet";
 import "./sheet.css";
 
 interface Props {
@@ -26,6 +26,9 @@ export interface SheetKeyState {
   input: Pick<HTMLInputElement, "focus"> | null;
   list: Pick<HTMLElement, "scrollBy" | "clientHeight"> | null;
   setQ: (f: (cur: string) => string) => void;
+  /** Single-chord keys of "Settings" (⌘,), which the footer advertises: they open Settings → Shortcuts. */
+  settingsKeys?: readonly string[];
+  onOpenSettings?: () => void;
 }
 
 /** The sheet's window keydown listener (capture phase): it takes every key while the sheet is up. */
@@ -33,11 +36,15 @@ export function sheetKeyListener(get: () => SheetKeyState): (e: KeyboardEvent) =
   return (e) => {
     e.stopPropagation();
     if (e.isComposing) return;
-    const { q, closeKeys, onClose, input, list, setQ } = get();
-    const a = sheetKeyAction(e, { inFilter: !!input && (e.target as unknown) === input, filter: q, closeKeys });
+    const { q, closeKeys, onClose, input, list, setQ, settingsKeys, onOpenSettings } = get();
+    const a = sheetKeyAction(e, { inFilter: !!input && (e.target as unknown) === input, filter: q, closeKeys, settingsKeys });
     if (a.kind === "native") return;
     e.preventDefault();
     if (a.kind === "close") onClose();
+    else if (a.kind === "settings") {
+      onClose();
+      onOpenSettings?.();
+    }
     else if (a.kind === "scroll") list?.scrollBy({ top: a.dir * (a.by === "line" ? 48 : list.clientHeight - 40) });
     else {
       // Typing with focus elsewhere in the sheet goes to the filter box.
@@ -75,8 +82,9 @@ export function ShortcutSheet({ live, onClose, onOpenSettings }: Props) {
   const sheetKey = useSheetKey();
 
   // Latest state for the window listener, which is installed once.
-  const state = useRef<SheetKeyState>({ q, closeKeys, onClose, input: null, list: null, setQ });
-  state.current = { q, closeKeys, onClose, input: inputRef.current, list: listRef.current, setQ };
+  const settingsKeys = useMemo(() => commandKeys(keymap.definitions(), overrides, "settings.open").filter((k) => !k.includes(" ")), [overrides]);
+  const state = useRef<SheetKeyState>({ q, closeKeys, onClose, input: null, list: null, setQ, settingsKeys, onOpenSettings });
+  state.current = { q, closeKeys, onClose, input: inputRef.current, list: listRef.current, setQ, settingsKeys, onOpenSettings };
   useEffect(() => {
     // Capture phase on window runs before the keymap's listener (and the composer's scope), so
     // stopping the event here keeps every shortcut away from the views behind the sheet, even

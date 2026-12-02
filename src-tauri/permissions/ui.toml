@@ -15,6 +15,7 @@
 identifier = "ui-commands"
 description = "App commands the Peregrine main window calls."
 permissions = [
+  "allow-bootstrap",
   "allow-accounts-list",
   "allow-account-remove",
   "allow-imap-account-add",
@@ -91,6 +92,8 @@ permissions = [
   "allow-ai-style-set",
   "allow-ai-style-generate",
   "allow-image-allow-sender",
+  "allow-image-block-sender",
+  "allow-image-trust-info",
   "allow-remote-image",
   "allow-file-ensure",
   "allow-file-open",

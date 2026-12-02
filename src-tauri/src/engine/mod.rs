@@ -22,8 +22,10 @@
 //!   coalesced) and updates the run's set of `remote` tasks.
 //! - B8: while an account's engine is starting, migrating, in restart backoff or being
 //!   restarted, its tasks are held in memory, in order, and written right after the next
-//!   handshake (before anything queued later, so an undo stays behind what it undoes). Tasks
-//!   still held when the run ends for good get a failed `task:update` (`engine-not-running`).
+//!   handshake (before anything queued later, so an undo stays behind what it undoes). A task
+//!   written to a process that exits before its first Task delta is held again (unless the
+//!   mail DB shows the engine saved it). Tasks still held when the run ends for good get a
+//!   failed `task:update` (`engine-not-running`).
 //! - `engine:sync-state` (`sync_state.rs`) folds worker-state lines, `ProcessState` and the
 //!   process lifecycle into idle / syncing / offline / error per account.
 //! - `--mode migrate` is skipped when the mail DB is already at the engine's schema version
@@ -83,7 +85,7 @@ use self::sync_state::{EVENT_SYNC_STATE, SyncStateEvent, WireSyncState, WorkerTr
 use self::tasks::{RemoteTasks, task_from_json, task_updates};
 use crate::accounts::AccountStore;
 use crate::types::{
-    AccountStateEvent, CmdError, MailChangedEvent, SyncProgress, SyncState, TaskError,
+    AccountStateEvent, BodyProgress, CmdError, MailChangedEvent, SyncProgress, SyncState, TaskError,
     TaskQueueResult, TaskStatus, TaskUpdateEvent,
 };
 
@@ -113,6 +115,11 @@ const VACUUM_DUE_AFTER_SECS: i64 = 29 * 24 * 3600;
 const TERM_GRACE: Duration = Duration::from_secs(5);
 /// `engine:sync-state`: how long worker activity must last before it shows as syncing.
 const SYNCING_SHOWN_AFTER: Duration = Duration::from_millis(1000);
+/// While an account's offline body download runs (patch 0016 `peregrineBodiesBusy`), its
+/// percentage (`bodies::progress`, a read-only count on the mail DB, ~0.3 s on 30k messages)
+/// is recounted at most this often, off the async runtime and never awaited by the stdout
+/// loop. The UI shows it as a quiet secondary line, so a coarse cadence is enough.
+const BODY_PROGRESS_EVERY: Duration = Duration::from_secs(30);
 const STDERR_TAIL_LINES: usize = 200;
 const MIGRATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const RESET_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -185,6 +192,10 @@ struct AccountRun {
     last_sent: Mutex<Option<String>>,
     /// Tasks currently `remote` in this process (from Task deltas).
     remote_tasks: Mutex<RemoteTasks>,
+    /// B8: tasks written to the current process's stdin channel whose first Task delta has
+    /// not been seen yet, in write order. When the process exits they go back to the front
+    /// of `held` (or fail), so one it never read is not lost with its stdin.
+    unacked: Mutex<VecDeque<HeldTask>>,
 }
 
 impl AccountRun {
@@ -205,6 +216,8 @@ struct StateEntry {
     state: SyncState,
     detail: Option<String>,
     progress: Option<SyncProgress>,
+    /// The offline body download, independent of `state` (see `StateStore::set_bodies`).
+    bodies: Option<BodyProgress>,
 }
 
 /// `--mode migrate` bookkeeping: done once it succeeds; a failure is kept only so callers
@@ -240,7 +253,14 @@ pub struct Supervisor {
     /// goes: `queue_task`, the handshake flush, a run's end (`runs.remove` + failing what is
     /// held) and `restart_account`'s start/end all happen under it, so a task is written to
     /// a live run's stdin, held for the next handshake, or failed, never lost between them.
-    /// Lock order: `held`, then `runs`, then `restarting`, then a run's `stdin`.
+    /// Failing is one step under it too: the tasks come out of `held` and their failed
+    /// `task:update`s go out before it is released, so once a later task sees no run (and is
+    /// rejected), every task accepted before it has failed.
+    /// A task written to a process that exits without taking it (no Task delta) comes back
+    /// here from the run's `unacked` (`requeue_unacked`), ahead of anything held since.
+    /// Lock order: `held`, then `runs`, then `restarting`, then a run's `stdin`, then its
+    /// `unacked`; the event sink is called under `held` and must never call back into the
+    /// supervisor.
     held: Mutex<HashMap<String, VecDeque<HeldTask>>>,
     /// `restart_account` calls in progress per account (they can overlap: body window change
     /// plus a re-sign-in): their tasks are held, not rejected, between the old run's end and
@@ -337,6 +357,7 @@ impl Supervisor {
                 fg_up: AtomicBool::new(false),
                 last_sent: Mutex::new(None),
                 remote_tasks: Mutex::new(RemoteTasks::default()),
+                unacked: Mutex::new(VecDeque::new()),
             });
             runs.insert(account_id.to_string(), run.clone());
             run
@@ -346,8 +367,9 @@ impl Supervisor {
         tauri::async_runtime::spawn(async move {
             me.clone().account_task(run.clone()).await;
             // Under `held`: a task queued from now on sees no run (rejected) or a restart
-            // (held for the next run); one queued before is in `held` and fails here.
-            let failed = {
+            // (held for the next run); one queued before is in `held` and fails here, before
+            // the lock is released.
+            {
                 let mut held = me.held.lock();
                 let still_registered = {
                     let mut runs = me.runs.lock();
@@ -357,13 +379,10 @@ impl Supervisor {
                     runs.contains_key(&run.id)
                 };
                 // A restart picks the held tasks up in its new run; any other end is final.
-                if still_registered || me.restarting.lock().contains_key(&run.id) {
-                    None
-                } else {
-                    held.remove(&run.id)
+                if !still_registered && !me.restarting.lock().contains_key(&run.id) {
+                    me.fail_tasks(&run.id, held.remove(&run.id));
                 }
-            };
-            me.fail_tasks(&run.id, failed);
+            }
             // Signal after removal so `restart_account` can start a fresh run at once.
             let _ = run.done_tx.send(true);
         });
@@ -405,7 +424,8 @@ impl Supervisor {
             .await;
         {
             // Under `held`: from here a task is held for the new run, never written to the
-            // process being stopped (its unread stdin is lost with it).
+            // process being stopped (what it was sent and did not take comes back to `held`
+            // when it exits).
             let _held = self.held.lock();
             let old = self.runs.lock().get(account_id).cloned();
             *self.restarting.lock().entry(account_id.to_string()).or_insert(0) += 1;
@@ -421,7 +441,7 @@ impl Supervisor {
         } else {
             self.start_account(account_id);
         }
-        let failed = {
+        {
             let mut held = self.held.lock();
             let running = self.runs.lock().contains_key(account_id);
             let last = {
@@ -436,9 +456,10 @@ impl Supervisor {
                 n.unwrap_or(0) == 0
             };
             // Another restart still in progress delivers or fails them when it is done.
-            if last && (gone || !running) { held.remove(account_id) } else { None }
-        };
-        self.fail_tasks(account_id, failed);
+            if last && (gone || !running) {
+                self.fail_tasks(account_id, held.remove(account_id));
+            }
+        }
     }
 
     /// ACC-7: the offline body window (`BODY_SYNC_MAX_AGE_DAYS`) for sync processes started
@@ -573,14 +594,27 @@ impl Supervisor {
                 let stdin = run.stdin.lock();
                 if let Some(tx) = stdin.as_ref() {
                     // Normally empty here (the handshake flushed it); written first if not,
-                    // so the order holds.
-                    if let Some(queue) = held.remove(&aid) {
-                        for t in queue {
-                            let _ = tx.send(t.line);
+                    // so the order holds. A closed channel (the process just exited) takes
+                    // nothing: what it refused stays held, in order, with this task behind it.
+                    // `unacked` is locked across each send, so the task's Task delta cannot
+                    // be looked for there before it is in it.
+                    let mut sent = true;
+                    let mut unacked = run.unacked.lock();
+                    if let Some(mut queue) = held.remove(&aid) {
+                        while let Some(t) = queue.pop_front() {
+                            if tx.send(t.line.clone()).is_err() {
+                                queue.push_front(t);
+                                held.insert(aid.clone(), queue);
+                                sent = false;
+                                break;
+                            }
+                            *run.last_sent.lock() = Some(t.last_sent());
+                            unacked.push_back(t);
                         }
                     }
-                    if tx.send(held_task.line.clone()).is_ok() {
+                    if sent && tx.send(held_task.line.clone()).is_ok() {
                         *run.last_sent.lock() = Some(held_task.last_sent());
+                        unacked.push_back(held_task);
                         return Ok(false);
                     }
                 }
@@ -615,26 +649,91 @@ impl Supervisor {
             held.remove(&run.id).unwrap_or_default()
         };
         let n = queue.len();
+        // `run_once` holds the receiver, so these sends succeed; what the process then never
+        // takes is in `unacked` (locked across the sends, like `queue_task`) and goes back to
+        // `held` when it exits.
+        let mut unacked = run.unacked.lock();
         for t in queue {
             *run.last_sent.lock() = Some(t.last_sent());
-            let _ = tx.send(t.line);
+            let _ = tx.send(t.line.clone());
+            unacked.push_back(t);
         }
+        drop(unacked);
         *run.stdin.lock() = Some(tx);
         if n > 0 {
             log::info!("engine {}: wrote {n} held task(s) after the handshake", run.id);
         }
     }
 
+    /// B8: the process is gone. The tasks written to its stdin that it never acknowledged (no
+    /// Task delta) go back to the front of `held`, in order, ahead of anything held since, so
+    /// the next process gets them first (or the run's final end fails them). One already in the
+    /// mail DB's `Task` table is the engine's (it re-runs it on its next start) and is not
+    /// re-sent: a second `queue-task` with that id would fail the engine's INSERT. After a
+    /// bad-packet abort nothing is re-sent (the packet that aborted it may be among them): the
+    /// ones not in the DB fail instead.
+    async fn requeue_unacked(&self, run: &AccountRun, bad_packet: bool) {
+        // `run_once` clears it on a normal exit; an error return after the handshake may not
+        // have. Under `held`, so from here no task is written to the dead channel.
+        {
+            let _held = self.held.lock();
+            *run.stdin.lock() = None;
+        }
+        let ids: Vec<String> = run.unacked.lock().iter().map(|t| t.id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let db = self.db_path.clone();
+        let in_db = tokio::task::spawn_blocking(move || tasks_in_mail_db(&db, &ids))
+            .await
+            .unwrap_or_default();
+        let mut held = self.held.lock();
+        let unacked = std::mem::take(&mut *run.unacked.lock());
+        let (taken, again): (VecDeque<HeldTask>, VecDeque<HeldTask>) =
+            unacked.into_iter().partition(|t| in_db.contains(&t.id));
+        if !taken.is_empty() {
+            log::info!(
+                "engine {}: {} unacknowledged task(s) are in the mail DB; the engine re-runs them",
+                run.id,
+                taken.len()
+            );
+        }
+        if again.is_empty() {
+            return;
+        }
+        if bad_packet {
+            self.fail_tasks_with(
+                &run.id,
+                Some(again),
+                "the engine stopped on a stdin packet before taking this task; it was not re-sent",
+            );
+            return;
+        }
+        log::info!(
+            "engine {}: {} task(s) written but not taken; holding them for the next process",
+            run.id,
+            again.len()
+        );
+        let queue = held.entry(run.id.clone()).or_default();
+        for t in again.into_iter().rev() {
+            queue.push_front(t);
+        }
+    }
+
     /// B8: the account's engine stopped for good (needs sign-in, config error, stopped,
     /// removed): its held tasks fail, so the UI rolls their optimistic changes back.
-    /// Emits a failed `task:update` for each task in `queue`, which the caller took out of
-    /// `held` under its lock (the events go out after the lock is released).
+    /// Emits a failed `task:update` for each task in `queue`. The caller took `queue` out of
+    /// `held` and still holds that lock, so taking a task out and failing it is one step.
     fn fail_tasks(&self, account_id: &str, queue: Option<VecDeque<HeldTask>>) {
+        self.fail_tasks_with(account_id, queue, "the engine stopped before this task reached it");
+    }
+
+    fn fail_tasks_with(&self, account_id: &str, queue: Option<VecDeque<HeldTask>>, what: &str) {
         let Some(queue) = queue else { return };
         if queue.is_empty() {
             return;
         }
-        log::warn!("engine {account_id}: {} held task(s) failed: the engine is not running", queue.len());
+        log::warn!("engine {account_id}: {} task(s) failed: {what}", queue.len());
         for t in queue {
             self.states.sink.task_update(TaskUpdateEvent {
                 id: t.id,
@@ -643,7 +742,7 @@ impl Supervisor {
                 cls: t.cls,
                 status: TaskStatus::Complete,
                 error: Some(TaskError {
-                    what: Some("the engine stopped before this task reached it".into()),
+                    what: Some(what.into()),
                     key: Some("engine-not-running".into()),
                     debuginfo: None,
                     retryable: Some(false),
@@ -665,7 +764,11 @@ impl Supervisor {
     pub fn forget(&self, account_id: &str) {
         self.states.map.lock().remove(account_id);
         self.states.forget_sync(account_id);
-        self.held.lock().remove(account_id);
+        {
+            // Normally empty (the run's end failed them); never dropped without a failure.
+            let mut held = self.held.lock();
+            self.fail_tasks(account_id, held.remove(account_id));
+        }
         self.cred_gen.lock().remove(account_id);
         self.removing.lock().remove(account_id);
     }
@@ -702,6 +805,7 @@ impl Supervisor {
             state: SyncState::Stopped,
             detail: None,
             progress: None,
+            bodies: None,
         });
     }
 
@@ -1024,6 +1128,7 @@ impl Supervisor {
                     ExitClass::Fatal(format!("could not start the engine: {e:#}"))
                 }
             };
+            self.requeue_unacked(&run, class == ExitClass::BadPacket).await;
             if class == ExitClass::Stopped || run.stopping() {
                 self.states.set_sync(&id, WireSyncState::Idle, Some("stopped".into()));
                 self.set_state(&id, SyncState::Stopped, None, None);
@@ -1182,6 +1287,11 @@ impl Supervisor {
         let mut workers = WorkerTracker::default();
         let mut connection_error = false;
         let mut seen_delta = false;
+        // The offline body download (patch 0016): a previous process's figure is stale.
+        let mut body_watch = BodyWatch::new(id.clone(), cfg.body_window.clone(), self.db_path.clone());
+        self.states.set_bodies(&id, None);
+        let mut body_tick = tokio::time::interval(BODY_PROGRESS_EVERY);
+        body_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut stop_rx = run.stop_tx.subscribe();
         let mut term_deadline: Option<tokio::time::Instant> = if run.stopping() {
             Some(tokio::time::Instant::now() + TERM_GRACE)
@@ -1254,6 +1364,12 @@ impl Supervisor {
                             }
                             if d.class == "Task" {
                                 for u in task_updates(&d, &id, &scrubber.read()) {
+                                    {
+                                        let mut unacked = run.unacked.lock();
+                                        if let Some(i) = unacked.iter().position(|t| t.id == u.id) {
+                                            unacked.remove(i);
+                                        }
+                                    }
                                     run.remote_tasks.lock().apply(&u);
                                     self.states.sink.task_update(u);
                                 }
@@ -1261,6 +1377,17 @@ impl Supervisor {
                             coalescer.add(&d, Instant::now());
                             if d.class == "Folder" || !matches!(self.state_of(&id).0, SyncState::Syncing | SyncState::Idle) {
                                 self.update_sync_state(&id, connection_error, seen_delta, &tracker);
+                            }
+                            if d.class == "Folder" {
+                                if let Some(s) = tracker.summary() {
+                                    // Headers current: a background pass that only fetches
+                                    // bodies is not "syncing" for the indicator either.
+                                    if workers.headers_current(s.done) {
+                                        let (st, detail) = workers.state();
+                                        StateStore::set_sync_from_workers(&self.states, &id, st, detail);
+                                    }
+                                    body_watch.set_busy(s.bodies_busy, &self.states);
+                                }
                             }
                         }
                     }
@@ -1270,6 +1397,9 @@ impl Supervisor {
                 }
                 _ = resend.tick() => {
                     self.resend_bodies(run, true).await;
+                }
+                _ = body_tick.tick(), if body_watch.busy => {
+                    body_watch.refresh(&self.states);
                 }
                 _ = async { let _ = stop_rx.wait_for(|s| *s).await; }, if term_deadline.is_none() => {
                     term(run);
@@ -1285,6 +1415,8 @@ impl Supervisor {
         if let Some(ev) = coalescer.take() {
             self.states.sink.mail_changed(ev);
         }
+        // The download stops with the process.
+        body_watch.set_busy(false, &self.states);
         *run.stdin.lock() = None;
         run.fg_up.store(false, Ordering::SeqCst);
         // A search in flight died with the process.
@@ -1457,23 +1589,124 @@ impl StateStore {
         detail: Option<String>,
         progress: Option<SyncProgress>,
     ) {
-        let entry = StateEntry {
-            state,
-            detail,
-            progress,
+        // Emitted under the map lock: `set` and `set_bodies` run on the stdout loop and on the
+        // body-count thread, and events must reach the UI in the order the map took them.
+        let mut map = self.map.lock();
+        // The body download is kept across state changes; a stopped account has none.
+        let bodies = match state {
+            SyncState::Stopped => None,
+            _ => map.get(id).and_then(|e| e.bodies.clone()),
         };
-        {
-            let mut map = self.map.lock();
-            if map.get(id) == Some(&entry) {
-                return;
-            }
-            map.insert(id.to_string(), entry.clone());
+        let entry = StateEntry { state, detail, progress, bodies };
+        if map.get(id) == Some(&entry) {
+            return;
         }
+        map.insert(id.to_string(), entry.clone());
+        self.emit_entry(id, entry);
+    }
+
+    /// The offline body download changed (`None`: none running). Emitted as an
+    /// `account:state` carrying the account's current state; nothing before it has one.
+    fn set_bodies(&self, id: &str, bodies: Option<BodyProgress>) {
+        self.set_bodies_if(id, bodies, || true);
+    }
+
+    /// `set_bodies` when `current()` still holds, checked under the map lock. A body count
+    /// passes its generation check here, so a backlog that ends (generation bumped, then
+    /// `set_bodies(None)`, which takes the same lock) can never be overwritten by a count
+    /// that started before it.
+    fn set_bodies_if(&self, id: &str, bodies: Option<BodyProgress>, current: impl FnOnce() -> bool) {
+        let mut map = self.map.lock();
+        if !current() {
+            return;
+        }
+        let Some(e) = map.get_mut(id) else { return };
+        if e.bodies == bodies {
+            return;
+        }
+        e.bodies = bodies;
+        let entry = e.clone();
+        self.emit_entry(id, entry);
+    }
+
+    fn emit_entry(&self, id: &str, entry: StateEntry) {
         self.sink.account_state(AccountStateEvent {
             account_id: id.to_string(),
             state: entry.state,
             detail: entry.detail,
             progress: entry.progress,
+            bodies: entry.bodies,
+        });
+    }
+}
+
+/// One process's offline body download: whether the engine reports a backlog
+/// (`peregrineBodiesBusy` on any folder) and the percentage counted from the mail DB
+/// (`bodies::progress`), recounted on a blocking thread at most every `BODY_PROGRESS_EVERY`
+/// while the backlog lasts, one count at a time. A count that finishes after the backlog
+/// ended (or a new one started) is dropped.
+struct BodyWatch {
+    id: String,
+    window: String,
+    db: PathBuf,
+    busy: bool,
+    /// Bumped when the backlog starts or ends: a count from an earlier one is stale.
+    generation: Arc<AtomicU64>,
+    inflight: Arc<AtomicBool>,
+    last: Option<Instant>,
+}
+
+impl BodyWatch {
+    fn new(id: String, window: String, db: PathBuf) -> Self {
+        Self {
+            id,
+            window,
+            db,
+            busy: false,
+            generation: Arc::new(AtomicU64::new(0)),
+            inflight: Arc::new(AtomicBool::new(false)),
+            last: None,
+        }
+    }
+
+    fn set_busy(&mut self, busy: bool, states: &Arc<StateStore>) {
+        if busy == self.busy {
+            return;
+        }
+        self.busy = busy;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.last = None;
+        if busy {
+            self.refresh(states);
+        } else {
+            states.set_bodies(&self.id, None);
+        }
+    }
+
+    fn refresh(&mut self, states: &Arc<StateStore>) {
+        if !self.busy
+            || self.last.is_some_and(|t| t.elapsed() < BODY_PROGRESS_EVERY / 2)
+            || self.inflight.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        self.last = Some(Instant::now());
+        let generation = self.generation.load(Ordering::SeqCst);
+        let (gen_now, inflight, states) = (self.generation.clone(), self.inflight.clone(), states.clone());
+        let (id, window, db) = (self.id.clone(), self.window.clone(), self.db.clone());
+        tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            let res = bodies::progress(&db, &id, &window, now_ms() / 1000);
+            inflight.store(false, Ordering::SeqCst);
+            match res {
+                Ok(p) => {
+                    log::debug!("engine {id}: offline bodies {}/{} (counted in {:?})", p.have, p.want, started.elapsed());
+                    // Dropped if the backlog ended (or restarted) since: checked and written
+                    // under the state lock, which `set_busy(false)` clears through after its bump.
+                    states.set_bodies_if(&id, Some(p), || gen_now.load(Ordering::SeqCst) == generation);
+                }
+                Err(e) => log::debug!("engine {id}: could not count offline bodies: {e:#}"),
+            }
         });
     }
 }
@@ -1542,6 +1775,34 @@ impl HeldTask {
     fn last_sent(&self) -> String {
         format!("{} {}", self.kind, Scrubber::default().scrub(&self.line))
     }
+}
+
+/// B8: which of `ids` have a row in the mail DB's `Task` table (opened read-only). Empty when
+/// the DB or the table is missing or unreadable: those tasks are re-sent, and a duplicate the
+/// engine refuses aborts it as a bad packet, after which nothing is re-sent.
+fn tasks_in_mail_db(db: &std::path::Path, ids: &[String]) -> HashSet<String> {
+    fn check(db: &std::path::Path, ids: &[String]) -> rusqlite::Result<HashSet<String>> {
+        use rusqlite::{Connection, OpenFlags, OptionalExtension};
+        let c = Connection::open_with_flags(
+            db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let mut q = c.prepare("SELECT 1 FROM Task WHERE id = ?1")?;
+        let mut found = HashSet::new();
+        for id in ids {
+            if q.query_row([id], |_| Ok(())).optional()?.is_some() {
+                found.insert(id.clone());
+            }
+        }
+        Ok(found)
+    }
+    if !db.exists() {
+        return HashSet::new();
+    }
+    check(db, ids).unwrap_or_else(|e| {
+        log::warn!("engine: could not read the Task table: {e}");
+        HashSet::new()
+    })
 }
 
 /// Q7: whether `--mode migrate` has work to do on this mail DB. False only when the DB opens

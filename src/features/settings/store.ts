@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 import { keymap } from "../../lib/keys";
 import { errorText, settingsApi } from "./api";
 import { applyOverrides, knownOverrides } from "./keymapEdit";
-import { DEFAULTS, validateSetting, type SettingKey, type SettingsValues } from "./schema";
+import { DEFAULTS, validateSetting, type SettingKey, type SettingsSnapshot, type SettingsValues } from "./schema";
 import { applyTheme } from "./theme";
 
 interface State {
@@ -28,6 +28,14 @@ function emit(next: State) {
 function applyOwned(v: SettingsValues) {
   applyTheme(v["appearance.theme"]);
   applyOverrides(keymap, knownOverrides(keymap.definitions(), v["keys.bindings"]));
+}
+
+/** B4: take the snapshot `bootstrap` carried (src/lib/boot.ts) instead of a startup fetch. */
+export function seedSettings(snap: SettingsSnapshot): void {
+  const values = { ...DEFAULTS, ...(snap.values as Partial<SettingsValues>) } as SettingsValues;
+  applyOwned(values);
+  emit({ values, loaded: true, path: snap.path, warnings: snap.warnings ?? [] });
+  loading = Promise.resolve();
 }
 
 /** Load once (startup); later calls re-fetch. */

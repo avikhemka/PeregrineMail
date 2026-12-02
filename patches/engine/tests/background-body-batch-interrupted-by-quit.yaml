@@ -1,0 +1,25 @@
+name: background-body-batch-interrupted-by-quit
+description: >
+  Peregrine patch 0016: the client quits mailsync (SIGTERM) while the background fetches a
+  batch of backlog bodies in one UID FETCH. The messages of that chunk are stamped attempted
+  only once the FETCH returns, so they are still unattempted reservations, released at the
+  next launch and fetched then: none is left as a failed (empty) body.
+source: "Peregrine patches/engine/0016-background-body-batches.patch; SyncWorker::fetchBodiesInBatches"
+servers:
+  - {fake: dovecot}
+env:
+  BODY_SYNC_MAX_AGE_DAYS: all
+mailboxes:
+  INBOX: {messages: {count: 40, age_days: 200}}
+setup:
+  - server.pause: {at: {hook: before_command, command: "UID FETCH \\d+[:,][0-9:,]+ BODY\\.PEEK\\[\\]", delay: 10}}
+steps:
+  - wait: {log: "sent \\d+ UID FETCH \\d+[:,][0-9:,]+ BODY\\.PEEK\\[\\]", timeout: 120}
+  - restart: {}
+  - wait: {quiescent: true, timeout: 180}
+expect:
+  log_present: ["Released \\d+ body fetches left reserved by the previous run"]
+  unfetched_bodies: {max: 0}
+  counts: {INBOX: 40}
+  db_matches_server: {}
+  running: true

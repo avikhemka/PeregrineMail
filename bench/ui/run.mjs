@@ -94,7 +94,9 @@ await sleep(500);
 
 /** Read new entries of a window array hook after running `act`. */
 async function hook(name, act, settle = 150) {
-  const before = await page.evaluate((n) => (window[n] ?? []).length, name);
+  // Start the hook array afresh: the app caps each at 500 entries (shift() past that), so a
+  // length taken from a full array never grows and slice(before) would come back empty.
+  const before = await page.evaluate((n) => (window[n] = []).length, name);
   await act();
   await sleep(settle);
   return page.evaluate(([n, b]) => (window[n] ?? []).slice(b), [name, before]);
@@ -133,8 +135,37 @@ await sleep(300);
 const inThread = await keys("j", 30, { settle: 250 });
 record("ui.open_cached_thread_j", inThread, 50);
 results.metrics["ui.open_first_thread_enter"] = { value: enter[0] ?? null, note: "first Enter (thread_get round trip through the mock, not cached)" };
+
+// B6: J inside a thread → every open body's iframe loaded at its final height, painted
+// (window.__pgThreadStable, src/features/thread/openTimings.ts).
+const stable = [];
+for (let i = 0; i < 30; i++) stable.push(...(await hook("__pgThreadStable", () => page.keyboard.press("j"), 300)));
+record("ui.thread_open_to_stable", stable, 100);
 await page.keyboard.press("Escape");
 await sleep(300);
+await focusList();
+
+// Q4: J J then Enter 30 ms later from the list: the thread must paint from the prefetch cache,
+// never the skeleton (window.__pgThreadSkeletons counts skeleton mounts).
+{
+  const skel = () => page.evaluate(() => window.__pgThreadSkeletons ?? 0);
+  const before = await skel();
+  const opens = [];
+  for (let i = 0; i < 20; i++) {
+    // Fast J: two rows on (past the neighbour the open thread warmed), Enter 30 ms later.
+    await page.keyboard.press("j");
+    await sleep(10);
+    await page.keyboard.press("j");
+    await sleep(30);
+    opens.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("Enter"), 200)));
+    await page.keyboard.press("Escape");
+    await sleep(150);
+    await focusList();
+  }
+  const n = (await skel()) - before;
+  results.metrics["ui.open_thread_fast_j"] = { value: n, budget_max: 0, enter: stats(opens), note: "skeleton mounts over 20 × (J, 10 ms, J, 30 ms, Enter) from the list" };
+  console.error(`${"ui.open_thread_fast_j".padEnd(30)} ${n} skeletons in 20 opens; Enter p95 ${stats(opens).p95} ms`);
+}
 await focusList();
 
 // Palette (⌘K) open; Escape closes.
@@ -188,8 +219,56 @@ await page.keyboard.press("g");
 await page.keyboard.press("i");
 await sleep(300);
 
-// Search: '/', type queries char by char (latest wins; the 25 ms debounce is part of the
-// number). The mock's search_threads is a linear JS scan + sort of every thread per
+// B2: view switch -> the new view's real rows painted (window.__pgViewRows: keydown to the
+// post-paint of the first frame holding them; a skeleton frame doesn't count). Warm: the
+// per-view first-page cache as the app keeps it (the views visited plus idle prefetch).
+// Cold: the cache emptied right before each key, so every switch reads the view (report only).
+const SWITCHES = [["Tab"], ["Tab"], ["Shift+Tab"], ["g", "s"], ["g", "i"], ["g", "t"], ["g", "i"], ["g", "d"], ["g", "i"]];
+async function viewSwitches(rounds, { cold = false } = {}) {
+  const out = [];
+  for (let r = 0; r < rounds; r++) {
+    for (const seq of SWITCHES) {
+      if (cold) await page.evaluate(() => window.__pgViewCacheClear?.());
+      const before = await page.evaluate(() => (window.__pgViewRows = []).length);
+      for (const k of seq) await page.keyboard.press(k);
+      await sleep(cold ? 250 : 400);
+      out.push(...(await page.evaluate((b) => (window.__pgViewRows ?? []).slice(b), before)));
+    }
+  }
+  return out;
+}
+await focusList();
+await viewSwitches(1); // warm-up: visits each view once (and lets idle prefetch run)
+record("ui.view_switch_to_rows", await viewSwitches(3), 50);
+record("ui.view_switch_to_rows_cold", await viewSwitches(2, { cold: true }), null);
+await page.keyboard.press("g");
+await page.keyboard.press("i");
+await sleep(300);
+
+// Q3: J while the engine syncs (the mock emits mail:changed at 5 Hz: thread commits near the
+// top of the inbox, bodies, folder status; accounts "syncing", so lists refresh <= 5x/s).
+await focusList();
+await page.evaluate(() => window.__peregrineMock?.syncStorm?.(5));
+await sleep(500);
+await keys("j", 5);
+const callsAt = await page.evaluate(() => window.__peregrineMock?.calls?.() ?? {});
+const stormT0 = Date.now();
+record("ui.key_j_during_sync", await keys("j", 40, { settle: 120 }), 50);
+const callsEnd = await page.evaluate(() => window.__peregrineMock?.calls?.() ?? {});
+const stormSec = (Date.now() - stormT0) / 1000;
+await keys("k", 20);
+await page.evaluate(() => window.__peregrineMock?.syncStorm?.(0));
+await sleep(300);
+// Q3: list, split and sidebar reads per second during the storm (report only).
+{
+  const per = (c) => +(((callsEnd[c] ?? 0) - (callsAt[c] ?? 0)) / stormSec).toFixed(2);
+  const reads = { threads_pages: per("threads_pages"), splits_list: per("splits_list"), mailboxes_list: per("mailboxes_list") };
+  results.metrics["ui.sync_storm_reads_per_s"] = { value: +(reads.threads_pages + reads.splits_list + reads.mailboxes_list).toFixed(2), ...reads, note: "backend reads per second while the mock emits mail:changed at 5 Hz (1/3 thread commits, 1/3 bodies, 1/3 folder status); report only" };
+  console.error(`${"ui.sync_storm_reads_per_s".padEnd(30)} ${JSON.stringify(reads)}`);
+}
+
+// Search: '/', type queries char by char, one key every 180 ms (Q2: no debounce, so each
+// key is sent at once with nothing in flight; latest wins). The mock's search_threads is a linear JS scan + sort of every thread per
 // keystroke (~60-90 ms at 100k), so at 100k this measures the mock, not Peregrine: the
 // 100k number is report-only and the gated one runs against a 12k-thread mock (scan
 // ~8 ms, about the Rust engine's p50). The core 100k search cost is gated by
@@ -200,7 +279,7 @@ async function searchRun(pg) {
     await pg.keyboard.press("/");
     await sleep(250);
     for (const ch of q) {
-      const before = await pg.evaluate(() => (window.__pgSearchTimings ?? []).length);
+      const before = await pg.evaluate(() => (window.__pgSearchTimings = []).length);
       await pg.keyboard.type(ch);
       await sleep(180);
       out.push(...(await pg.evaluate((b) => (window.__pgSearchTimings ?? []).slice(b), before)));
@@ -213,7 +292,35 @@ async function searchRun(pg) {
   }
   return out;
 }
+// Burst: a fast typist (one key every BURST_KEY_MS) types a whole query, so keys arrive while
+// a query is in flight and Q2's trailing coalescing runs. One sample per query: last key ->
+// results for the final text painted (the newest timing; it is measured from the newest key).
+const BURST_KEY_MS = 30;
+async function searchBurst(pg, rounds = 3) {
+  const out = [];
+  for (let r = 0; r < rounds; r++) {
+    for (const q of ["budget", "from:ana", "kickoff notes", "is:unread", "invoice"]) {
+      await pg.keyboard.press("/");
+      await sleep(250);
+      const before = await pg.evaluate(() => (window.__pgSearchTimings = []).length);
+      for (const ch of q) {
+        await pg.keyboard.type(ch);
+        await sleep(BURST_KEY_MS);
+      }
+      await sleep(700);
+      const got = await pg.evaluate((b) => (window.__pgSearchTimings ?? []).slice(b), before);
+      if (got.length) out.push(got[got.length - 1]);
+      await pg.keyboard.press("Escape");
+      await sleep(100);
+      await pg.keyboard.press("Escape");
+      await sleep(250);
+      await pg.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+    }
+  }
+  return out;
+}
 record("ui.search_keystroke_mock100k", await searchRun(page), null);
+record("ui.search_burst_mock100k", await searchBurst(page, 1), null);
 
 // Scroll: drive the list's scrollTop from rAF (main-thread scroll, the worst case) and
 // count frames that missed the 16.7 ms vsync.
@@ -311,7 +418,7 @@ async function selectFirst(n) {
     await page.keyboard.press("Escape");
     await sleep(300);
     await quiet();
-    const before = await page.evaluate(() => (window.__pgKeyTimings ?? []).length);
+    const before = await page.evaluate(() => (window.__pgKeyTimings = []).length); // fresh: see hook()
     const t = await page.evaluate(() => performance.now());
     await page.keyboard.press("Meta+a");
     // The Rust (mock) selection answers while the user reaches for the next key.
@@ -353,7 +460,8 @@ async function selectFirst(n) {
   await p2.goto(`${base}/?threads=12000&newmail=0`);
   await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
   await sleep(500);
-  record("ui.search_keystroke", await searchRun(p2), 100);
+  record("ui.search_keystroke", await searchRun(p2), 60);
+  record("ui.search_burst", await searchBurst(p2), 60);
   await p2.close();
 }
 

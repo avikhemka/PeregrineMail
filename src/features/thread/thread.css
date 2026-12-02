@@ -272,6 +272,72 @@
   text-underline-offset: 2px;
 }
 
+.remote-note--blocked svg {
+  flex: none;
+}
+
+/* READ-3 "people you know": a faint mark in the message header, menu on click. */
+.img-trust,
+.banner-more {
+  position: relative;
+  flex: none;
+}
+
+.img-trust > summary,
+.banner-more > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.img-trust > summary::-webkit-details-marker,
+.banner-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.img-trust-mark {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 2px;
+  border-radius: var(--r-1);
+  color: var(--ink-3);
+  opacity: 0.45;
+}
+
+.img-trust-mark:hover,
+.img-trust[open] .img-trust-mark,
+.img-trust-mark:focus-visible {
+  opacity: 1;
+}
+
+.img-trust-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 200px;
+  padding: 4px;
+  border-radius: var(--r-2);
+  background: var(--surface-raised);
+  border: 1px solid var(--rule-strong);
+  box-shadow: var(--shadow-overlay);
+}
+
+.img-menu-item {
+  display: block;
+  width: 100%;
+  padding: 5px var(--s-2);
+  border-radius: var(--r-1);
+  text-align: left;
+  font-size: var(--text-xs);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.img-menu-item:hover:not(:disabled) {
+  background: var(--surface);
+}
+
 .link-btn {
   color: var(--link);
   font-size: inherit;
@@ -833,4 +899,20 @@
   .invite-tile {
     display: none;
   }
+}
+
+/* B6: hidden pre-render of the next conversation's bodies (height cache only). Same column
+   width as the real messages; never visible, never interactive. */
+.tv-prerender {
+  position: relative;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* B5: a collapsed body being fetched on expand (a few ms): holds its height, no skeleton. */
+.body-pending {
+  border-radius: var(--r-3);
+  background: var(--mail-paper);
 }

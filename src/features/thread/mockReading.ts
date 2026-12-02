@@ -5,6 +5,9 @@
 
 import type { InviteView, MessageView, ThreadDetail, Unsubscribe } from "../../lib/api";
 import type { MutedThread, Snippet } from "./readingApi";
+import { settingsMock } from "../settings/mockSettings";
+import type { ImagePolicy } from "../settings/schema";
+import { domainIn, domainOf, orgDomains } from "./imageTrust";
 
 type Handler = (args: Record<string, unknown>) => Promise<unknown>;
 
@@ -13,6 +16,18 @@ interface Deps {
   emit: <T>(event: string, payload: T) => void;
   threadDetail: (id: string) => ThreadDetail;
   latency: (lo: number, hi: number) => Promise<void>;
+  /** The mock accounts' addresses (organisation domains). */
+  accountEmails?: () => string[];
+}
+
+/** Automated senders never count as "frequent" in the mock (nobody writes to digest@). */
+const AUTOMATED = /^(digest|letters|hello|news|noreply|no-reply|alerts|receipts|builds|itinerary|updates)@/;
+
+/** The mock's "people you emailed": a stable third of the person-like addresses. */
+function mockSentCount(email: string): number {
+  if (AUTOMATED.test(email)) return 0;
+  const h = hash(email);
+  return h % 3 === 0 ? 2 + (h % 5) : h % 3 === 1 ? 1 : 0;
 }
 
 const GIF = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
@@ -94,8 +109,24 @@ export function mockInvite(d: ThreadDetail, m: MessageView): InviteView | null {
 }
 
 export function installReadingMock(d: Deps): void {
-  const allowSenders = new Set<string>();
-  let policy: "block" | "allow" = "block";
+  // ?images=block|allow|trusted overrides the setting (bench / demos).
+  let policyOverride: ImagePolicy | null = null;
+  const policy = (): ImagePolicy => policyOverride ?? settingsMock.value("reading.remoteImages");
+  const org = () =>
+    new Set(settingsMock.value("reading.trustOrganization") ? orgDomains(d.accountEmails?.() ?? [], settingsMock.value("internalDomains")) : []);
+  /** Same order as RemotePolicy::reason (src-tauri/src/db/sanitize.rs). */
+  const reasonFor = (id: string, from: string, once: Set<string>, ctx: { org: Set<string>; allow: Set<string>; block: Set<string> }) => {
+    if (once.has(id)) return "message";
+    if (ctx.block.has(from)) return null;
+    if (ctx.allow.has(from)) return "sender";
+    const p = policy();
+    if (p === "allow") return "global";
+    if (p !== "trusted") return null;
+    const dom = domainOf(from);
+    if (dom && domainIn(dom, ctx.org)) return "org";
+    if (settingsMock.value("reading.trustFrequent") && mockSentCount(from) >= settingsMock.value("reading.trustFrequentMin")) return "frequent";
+    return null;
+  };
   let muted: MutedThread[] = [];
   let snippets: Snippet[] = [
     { id: "s1", name: "Thanks, will review", trigger: "ty", body: "Thanks — I’ll take a look and get back to you by end of day." },
@@ -106,13 +137,32 @@ export function installReadingMock(d: Deps): void {
   d.register("thread_get", async (args) => {
     await d.latency(8, 25);
     const base = d.threadDetail(String(args.threadId));
-    const once = new Set(((args.options as { loadRemote?: string[] } | undefined)?.loadRemote) ?? []);
+    const opts = (args.options as { loadRemote?: string[]; expandedOnly?: boolean; expand?: string[] } | undefined) ?? {};
+    const once = new Set(opts.loadRemote ?? []);
+    const expand = new Set(opts.expand ?? []);
+    const last = base.messages.length - 1;
+    const ctx = {
+      org: org(),
+      allow: new Set(settingsMock.value("reading.imageAllowSenders")),
+      block: new Set(settingsMock.value("reading.imageBlockSenders")),
+    };
     return {
       ...base,
-      messages: base.messages.map((m) => {
+      messages: base.messages.map((m, i) => {
+        // B5: collapsed messages come back without their body (thread_get expandedOnly).
+        if (opts.expandedOnly && m.bodyHtml !== null && !(m.unread || i === last || expand.has(m.id))) {
+          return { ...m, bodyHtml: null, bodyDeferred: true, hasRemoteContent: false, unsubscribe: unsubscribeFor(m), invite: null };
+        }
         const from = m.from[0]?.email.toLowerCase() ?? "";
-        const reason = once.has(m.id) ? "message" : allowSenders.has(from) ? "sender" : policy === "allow" ? "global" : null;
-        const extra = { unsubscribe: unsubscribeFor(m), invite: mockInvite(base, m), remoteLoaded: false, remoteReason: null as string | null, trackersBlocked: 0 };
+        const reason = reasonFor(m.id, from, once, ctx);
+        const extra = {
+          unsubscribe: unsubscribeFor(m),
+          invite: mockInvite(base, m),
+          remoteLoaded: false,
+          remoteReason: null as string | null,
+          remoteSenderBlocked: !reason && ctx.block.has(from),
+          trackersBlocked: 0,
+        };
         if (reason && m.bodyHtml && m.hasRemoteContent) {
           const r = loadRemote(m.bodyHtml);
           return { ...m, ...extra, bodyHtml: r.html, remoteLoaded: true, remoteReason: reason, trackersBlocked: r.trackers };
@@ -121,11 +171,27 @@ export function installReadingMock(d: Deps): void {
       }),
     };
   });
-  d.register("image_allow_sender", async ({ email, allow }) => {
-    const e = String(email).toLowerCase();
-    if (allow) allowSenders.add(e);
-    else allowSenders.delete(e);
-    return [...allowSenders].sort();
+  /** Add to / remove from one list; adding also removes from the other (as reading/mod.rs). */
+  const setList = (key: "reading.imageAllowSenders" | "reading.imageBlockSenders", other: typeof key, email: unknown, on: boolean) => {
+    const e = String(email).trim().toLowerCase();
+    if (!e.includes("@")) throw { code: "internal", message: `not an address: ${e}` };
+    const list = settingsMock.value(key).filter((x) => x !== e);
+    if (on) {
+      list.push(e);
+      settingsMock.set(other, settingsMock.value(other).filter((x) => x !== e));
+    }
+    list.sort();
+    settingsMock.set(key, list);
+    return list;
+  };
+  d.register("image_allow_sender", async ({ email, allow }) => setList("reading.imageAllowSenders", "reading.imageBlockSenders", email, !!allow));
+  d.register("image_block_sender", async ({ email, block }) => setList("reading.imageBlockSenders", "reading.imageAllowSenders", email, !!block));
+  d.register("image_trust_info", async () => {
+    await d.latency(2, 10);
+    const domains = orgDomains(d.accountEmails?.() ?? [], settingsMock.value("internalDomains"));
+    // A plausible count for the demo, moving with the threshold.
+    const min = settingsMock.value("reading.trustFrequentMin");
+    return { domains, frequentCount: Math.max(0, Math.round(140 / min) - 6), ready: true };
   });
   d.register("remote_image", async ({ url }) => {
     await sleep(120 + Math.random() * 380);
@@ -182,6 +248,8 @@ export function installReadingMock(d: Deps): void {
 
   if (typeof window !== "undefined") {
     const w = window as unknown as { __peregrineMock?: Record<string, unknown> };
-    if (w.__peregrineMock) w.__peregrineMock.setRemoteImages = (p: "block" | "allow") => (policy = p);
+    if (w.__peregrineMock) w.__peregrineMock.setRemoteImages = (p: ImagePolicy | null) => (policyOverride = p);
+    const q = new URLSearchParams(window.location?.search ?? "").get("images");
+    if (q === "block" || q === "allow" || q === "trusted") policyOverride = q;
   }
 }

@@ -6,6 +6,7 @@ import { providerLabel, type Identity } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import type { AccountLive } from "../../app/data";
 import { invalidateIdentities, useIdentities } from "../composer/FromSwitcher";
+import { refreshImagePolicy } from "../thread/threadCache";
 import { resolveHosted, toDisplay, toStored } from "../composer/hostedImages";
 import { errorText, settingsApi, type FromRule } from "./api";
 import { normalizeAddress, normalizeDomain } from "./schema";
@@ -60,7 +61,11 @@ function useIdentityList() {
   const cached = useIdentities();
   const [list, setList] = useState<Identity[] | null>(cached);
   useEffect(() => setList(cached), [cached]);
-  const reload = async () => setList(await invalidateIdentities());
+  // Aliases are part of "your organisation" (READ-3 images): cached renders follow.
+  const reload = async () => {
+    setList(await invalidateIdentities());
+    refreshImagePolicy();
+  };
   return { list, reload };
 }
 
@@ -516,7 +521,7 @@ function InternalDomains() {
       <ChipList
         label="Internal domains"
         values={values.internalDomains}
-        onChange={(v) => void w.write("internalDomains", v)}
+        onChange={(v) => void w.write("internalDomains", v).then(() => refreshImagePolicy())}
         normalize={normalizeDomain}
         placeholder="Add a domain — e.g. example.com"
         invalidText={(s) => `“${s}” isn’t a domain.`}

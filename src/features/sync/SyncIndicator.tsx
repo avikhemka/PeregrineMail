@@ -6,7 +6,8 @@
 // there is nothing to say.
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, type Provider, type SyncState } from "../../lib/api";
+import { api, type BodyProgress, type Provider, type SyncState } from "../../lib/api";
+import { offlineStatus } from "../../lib/syncStatus";
 import { accountColor } from "../../lib/format";
 import { syncStore, type SyncTone } from "./store";
 import "./sync.css";
@@ -17,6 +18,7 @@ export interface SyncIndicatorAccount {
   provider: Provider;
   color: string;
   progress?: { fraction: number } | null;
+  bodies?: BodyProgress | null;
   state?: SyncState;
   detail?: string | null;
 }
@@ -50,7 +52,10 @@ function useFeeds(): void {
   }, []);
 }
 
-function Glyph({ tone }: { tone: SyncTone }) {
+/** `spin`: animate the busy glyph. Only while the indicator is shown: a hidden button keeps
+ *  its children in the render tree (opacity/visibility), and an infinite animation there keeps
+ *  WebKit's display link ticking at idle (app.idle_cpu_pct). */
+export function Glyph({ tone, spin }: { tone: SyncTone; spin: boolean }) {
   if (tone === "error") {
     return (
       <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
@@ -68,7 +73,7 @@ function Glyph({ tone }: { tone: SyncTone }) {
     );
   }
   return (
-    <svg className="sync-ind-spin" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+    <svg className={spin ? "sync-ind-spin" : undefined} width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
       <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.6" />
       <path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
     </svg>
@@ -80,7 +85,16 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
   useFeeds();
   useEffect(() => {
     syncStore.setAccounts(
-      accounts.map((a) => ({ id: a.id, email: a.email, provider: a.provider, color: a.color, progress: a.progress?.fraction ?? null, state: a.state, detail: a.detail })),
+      accounts.map((a) => ({
+        id: a.id,
+        email: a.email,
+        provider: a.provider,
+        color: a.color,
+        progress: a.progress?.fraction ?? null,
+        bodies: a.state && offlineStatus(a.state, a.bodies) ? a.bodies!.fraction : null,
+        state: a.state,
+        detail: a.detail,
+      })),
     );
   }, [accounts]);
   const [open, setOpen] = useState(false);
@@ -203,7 +217,7 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
           }
         }}
       >
-        <Glyph tone={v.tone} />
+        <Glyph tone={v.tone} spin={v.visible} />
       </button>
     </div>
   );

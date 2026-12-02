@@ -6,6 +6,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
+import { nextFrame } from "../../lib/frame";
 import { showToast, dismissToast } from "../../app/toasts";
 import { ownsOutbox } from "../composer/sendController";
 import { workflowApi, type OutboxItemM4 } from "../snooze/api";
@@ -40,7 +41,8 @@ export function useOutboxAttention(openScheduled: () => void): number {
 
   useEffect(() => {
     let dead = false;
-    let frame = 0;
+    // P6: coalesced on nextFrame, so it still runs while the window is hidden.
+    let cancel: (() => void) | null = null;
     let toast: number | null = null;
     const load = () =>
       void workflowApi
@@ -66,15 +68,15 @@ export function useOutboxAttention(openScheduled: () => void): number {
         })
         .catch(() => {});
     const again = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(load);
+      cancel?.();
+      cancel = nextFrame(load);
     };
     load();
     const un = [api.onOutboxUpdate(again), workflowApi.onOutboxLate(again)];
     window.addEventListener("focus", again);
     return () => {
       dead = true;
-      cancelAnimationFrame(frame);
+      cancel?.();
       window.removeEventListener("focus", again);
       for (const p of un) void p.then((f) => f()).catch(() => {});
     };

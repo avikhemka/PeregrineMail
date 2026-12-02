@@ -130,6 +130,8 @@ export class Keymap {
   private bindings = new Map<string, string[]>();
   private prefixes = new Set<string>();
   private handlers = new Map<string, Handler[]>();
+  /** Handlers tried only after every normal one declined (see `on`). */
+  private fallbacks = new Map<string, Handler[]>();
   /** Commands hidden from `commands()` (the palette) while their predicate is false. */
   private availability = new Map<string, () => boolean>();
   private pending: { seq: string; at: number } | null = null;
@@ -196,16 +198,20 @@ export class Keymap {
    */
   isLive(id: string): boolean {
     if (!this.isAvailable(id)) return false;
-    return (this.handlers.get(id)?.length ?? 0) > 0;
+    return (this.handlers.get(id)?.length ?? 0) + (this.fallbacks.get(id)?.length ?? 0) > 0;
   }
 
   /** Attach a handler; returns a detach function. */
-  on(id: string, handler: Handler): () => void {
-    const list = this.handlers.get(id) ?? [];
+  /** Handlers are tried newest first. A `fallback` handler runs only after every normal one
+   *  declined, whenever it was registered (e.g. "open a conversation first" for ⇧S): order of
+   *  registration must not decide which wins, since effects re-register when their deps change. */
+  on(id: string, handler: Handler, opts?: { fallback?: boolean }): () => void {
+    const map = opts?.fallback ? this.fallbacks : this.handlers;
+    const list = map.get(id) ?? [];
     list.push(handler);
-    this.handlers.set(id, list);
+    map.set(id, list);
     return () => {
-      const cur = this.handlers.get(id);
+      const cur = map.get(id);
       if (!cur) return;
       const i = cur.lastIndexOf(handler);
       if (i >= 0) cur.splice(i, 1);
@@ -214,10 +220,11 @@ export class Keymap {
 
   /** Run a command by id (keys and, later, the palette). True if handled. */
   run(id: string): boolean {
-    const list = this.handlers.get(id);
-    if (!list) return false;
-    for (let i = list.length - 1; i >= 0; i--) {
-      if (list[i]() !== false) return true;
+    for (const list of [this.handlers.get(id), this.fallbacks.get(id)]) {
+      if (!list) continue;
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i]() !== false) return true;
+      }
     }
     return false;
   }

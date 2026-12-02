@@ -1,12 +1,22 @@
-// Toasts: one small store + one host. Used for undo ("Archived · Z to undo"),
-// failures (ACT-5, with the reason), and undo-send countdowns (SND-1).
+// Toasts: one small store + one host. P4 "toast diet": a toast is for what the user can't
+// otherwise see: a failure (ACT-5, with the reason), an undo for something that is not
+// obvious on screen (Trash, Move, Mute, bulk actions), and "Sent · Undo" for the undo-send
+// window (SND-1). Routine E / S / U say nothing: the row leaving or changing is the
+// feedback, and Z still undoes them. Compact, bottom-left of the mail column (the sync
+// indicator is bottom-right), ~3 s.
 //
-// A toast with a `key` replaces the live toast with the same key instead of
-// stacking (so rapid E E E shows one undo toast, always for the newest action).
+// A toast with a `key` replaces the live toast with the same key instead of stacking (so
+// rapid # # # shows one undo toast, always for the newest action).
 
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useSyncExternalStore } from "react";
 
 export type ToastTone = "neutral" | "danger" | "progress" | "ok";
+
+/** Default lifetime of a toast (danger: DANGER_TTL_MS). */
+export const TOAST_TTL_MS = 3000;
+export const DANGER_TTL_MS = 8000;
+/** At most this many on screen (they sit over the bottom of the list). */
+const MAX_TOASTS = 3;
 
 export interface ToastSpec {
   key?: string;
@@ -16,12 +26,11 @@ export interface ToastSpec {
   detail?: string;
   /** Keyboard hint shown as kbd chips, e.g. ["Z"]. */
   keys?: string[];
+  /** Tooltip for the kbd chips (e.g. "to undo"). */
   keysLabel?: string;
   action?: { label: string; run: () => void };
-  /** ms until it disappears; null = until dismissed/updated. Default 4 s (danger: 8 s). */
+  /** ms until it disappears; null = until dismissed/updated. Default 3 s (danger: 8 s). */
   ttl?: number | null;
-  /** Epoch ms; shows a live countdown ("in 9 s") and a draining bar. */
-  deadline?: number;
 }
 
 export interface Toast extends ToastSpec {
@@ -39,15 +48,42 @@ function emit() {
   for (const l of listeners) l();
 }
 
-function arm(t: Toast) {
-  const old = timers.get(t.id);
+function disarm(id: number) {
+  const old = timers.get(id);
   if (old) clearTimeout(old);
-  timers.delete(t.id);
-  const ttl = t.ttl === undefined ? (t.tone === "danger" ? 8000 : 4000) : t.ttl;
+  timers.delete(id);
+}
+
+function arm(t: Toast) {
+  disarm(t.id);
+  const ttl = t.ttl === undefined ? (t.tone === "danger" ? DANGER_TTL_MS : TOAST_TTL_MS) : t.ttl;
   if (ttl !== null) timers.set(t.id, setTimeout(() => dismissToast(t.id), ttl));
 }
 
+const advertisesZ = (keys?: string[]) => !!keys?.includes("Z");
+
+/** Only the newest toast may show the Z chip: Z undoes the newest action, so an older toast's
+ *  chip would promise an undo Z no longer does (its Undo button still works). */
+export function dropUndoKeys(except?: number): void {
+  let hit = false;
+  const next = toasts.map((t) => {
+    if (t.id === except || !advertisesZ(t.keys)) return t;
+    hit = true;
+    const keys = t.keys!.filter((k) => k !== "Z");
+    return { ...t, keys: keys.length ? keys : undefined, keysLabel: keys.length ? t.keysLabel : undefined };
+  });
+  if (!hit) return;
+  toasts = next;
+  emit();
+}
+
 export function showToast(spec: ToastSpec): number {
+  const id = showToastInner(spec);
+  if (advertisesZ(spec.keys)) dropUndoKeys(id);
+  return id;
+}
+
+function showToastInner(spec: ToastSpec): number {
   if (spec.key) {
     const cur = toasts.find((t) => t.key === spec.key);
     if (cur) {
@@ -59,25 +95,28 @@ export function showToast(spec: ToastSpec): number {
     }
   }
   const t: Toast = { ...spec, id: nextId++, createdAt: Date.now() };
-  toasts = [...toasts, t].slice(-4);
+  const all = [...toasts, t];
+  for (const gone of all.slice(0, -MAX_TOASTS)) disarm(gone.id);
+  toasts = all.slice(-MAX_TOASTS);
   arm(t);
   emit();
   return t.id;
 }
 
-export function updateToast(id: number, patch: Partial<ToastSpec>): void {
+/** Patch a live toast. False when it has gone (dismissed or expired). */
+export function updateToast(id: number, patch: Partial<ToastSpec>): boolean {
   const cur = toasts.find((t) => t.id === id);
-  if (!cur) return;
+  if (!cur) return false;
   const next: Toast = { ...cur, ...patch };
   toasts = toasts.map((t) => (t.id === id ? next : t));
   if ("ttl" in patch) arm(next);
   emit();
+  if (advertisesZ(patch.keys)) dropUndoKeys(id);
+  return true;
 }
 
 export function dismissToast(id: number): void {
-  const old = timers.get(id);
-  if (old) clearTimeout(old);
-  timers.delete(id);
+  disarm(id);
   if (!toasts.some((t) => t.id === id)) return;
   toasts = toasts.filter((t) => t.id !== id);
   emit();
@@ -110,32 +149,11 @@ export function ToastHost({ top = false }: { top?: boolean }) {
   );
 }
 
-function Countdown({ deadline }: { deadline: number }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (now >= deadline) return;
-    // One timeout per displayed second while the toast is visible.
-    const t = setTimeout(() => setNow(Date.now()), ((deadline - now) % 1000 || 1000) + 5);
-    return () => clearTimeout(t);
-  }, [now, deadline]);
-  const s = Math.max(0, Math.ceil((deadline - now) / 1000));
-  return <span className="toast-count">{s > 0 ? `${s}s` : "a moment"}</span>;
-}
-
 function ToastView({ t }: { t: Toast }) {
-  const total = t.deadline ? Math.max(1, t.deadline - t.createdAt) : 0;
   return (
     <div className={`toast toast--${t.tone ?? "neutral"}`} role={t.tone === "danger" ? "alert" : "status"}>
       <div className="toast-main">
-        <span className="toast-text">
-          {t.text}
-          {t.deadline && (
-            <>
-              {" "}
-              <Countdown deadline={t.deadline} />
-            </>
-          )}
-        </span>
+        <span className="toast-text">{t.text}</span>
         {t.detail && <span className="toast-detail">{t.detail}</span>}
       </div>
       {t.keys && (
@@ -143,7 +161,6 @@ function ToastView({ t }: { t: Toast }) {
           {t.keys.map((k) => (
             <kbd key={k}>{k}</kbd>
           ))}
-          {t.keysLabel && <span>{t.keysLabel}</span>}
         </span>
       )}
       {t.action && (
@@ -154,12 +171,6 @@ function ToastView({ t }: { t: Toast }) {
       <button className="toast-close" onClick={() => dismissToast(t.id)} title="Dismiss" aria-label="Dismiss">
         ×
       </button>
-      {t.deadline && (
-        <span
-          className="toast-bar"
-          style={{ animationDuration: `${Math.max(0, t.deadline - Date.now())}ms`, ["--from" as string]: String((t.deadline - Date.now()) / total) }}
-        />
-      )}
     </div>
   );
 }

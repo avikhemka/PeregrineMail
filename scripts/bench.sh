@@ -75,9 +75,9 @@ if [[ $RUST == 1 ]]; then
   set +e
   cargo test --release --lib --manifest-path "$SRC/src-tauri/Cargo.toml" -- \
     --ignored --nocapture --test-threads=1 --exact \
-    db::tests::timing_100k search::eval_tests::timing_100k splits::tests::timing_100k \
+    db::tests::timing_100k db::tests::timing_thread_get_heavy search::eval_tests::timing_100k splits::tests::timing_100k \
     compose::tests::contacts_search_timing compose::tests::draft_create_timing \
-    ai::voice::tests::timing_100k \
+    ai::voice::tests::timing_100k reading::trust::tests::timing_100k \
     appdb::ai_usage::tests::spend_timing \
     engine::sup_tests::timing_engine \
     db::bulk::tests::timing_100k \

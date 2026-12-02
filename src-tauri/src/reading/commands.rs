@@ -6,14 +6,31 @@ use std::sync::Arc;
 use tauri::State;
 
 use super::Reading;
-use crate::types::{CmdError, CmdResult, MutedThread, Snippet, Unsubscribe};
+use crate::types::{CmdError, CmdResult, ImageTrustInfo, MutedThread, Snippet, Unsubscribe};
 
 type R<'a> = State<'a, Arc<Reading>>;
 
-/// READ-3 "Always load from <sender>" (or stop). Returns the new allowlist.
+/// READ-3 "Always load from <sender>" (or stop). Returns the new allowlist; allowing also
+/// removes the address from the block list.
 #[tauri::command]
 pub async fn image_allow_sender(reading: R<'_>, email: String, allow: bool) -> CmdResult<Vec<String>> {
     Ok(reading.image_allow_sender(&email, allow)?)
+}
+
+/// READ-3 "Never load images from <sender>" (or undo). Returns the new block list; blocking
+/// also removes the address from the allow list.
+#[tauri::command]
+pub async fn image_block_sender(reading: R<'_>, email: String, block: bool) -> CmdResult<Vec<String>> {
+    Ok(reading.image_block_sender(&email, block)?)
+}
+
+/// READ-3 Settings: organisation domains found and the frequent-correspondent count.
+#[tauri::command]
+pub async fn image_trust_info(reading: R<'_>) -> CmdResult<ImageTrustInfo> {
+    let r = reading.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || r.image_trust_info())
+        .await
+        .map_err(|e| CmdError::new("internal", e.to_string()))
 }
 
 /// READ-3: one remote image through the proxy, as a `data:` URL.

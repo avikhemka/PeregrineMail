@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ThreadRow, type View } from "../../lib/api";
 import type { PageCache } from "../../lib/pageCache";
+import { whenIdle } from "../../lib/idle";
 import { fetcherFor } from "../threads/useThreadPages";
 import { SearchSession } from "./session";
 
@@ -28,12 +29,41 @@ export interface SearchMode {
   tick: number;
 }
 
-export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf: () => number; onResults: () => void }): SearchMode {
+/** Q2: build the backend's search base this long after launch, at idle, so the first "/"
+ *  keystroke finds it ready (search.first_build is 80–140 ms on 12k threads). */
+export const SEARCH_WARM_DELAY_MS = 1500;
+
+export function useSearchMode(o: {
+  cache: PageCache<ThreadRow>;
+  view: View;
+  asOf: () => number;
+  onResults: () => void;
+  /** B2: put the base view's cached first page back at once (false: nothing usable). */
+  restoreBase?: () => boolean;
+  /** Reset to the base view's own fetcher (so the live list keeps feeding the view cache). */
+  resetBase?: () => void;
+}): SearchMode {
   const live = useRef(o);
   live.current = o;
   const [session, setSession] = useState<SearchSession | null>(null);
   const [focusTick, setFocusTick] = useState(0);
   const [tick, setTick] = useState(0);
+  const sessionOpen = useRef(false);
+  sessionOpen.current = session !== null;
+
+  // Q2: warm the search base at idle shortly after launch instead of on "/".
+  useEffect(() => {
+    let cancelIdle: (() => void) | null = null;
+    const t = setTimeout(() => {
+      cancelIdle = whenIdle(() => {
+        if (!sessionOpen.current) void api.searchThreads("", 0, 1).catch(() => {});
+      });
+    }, SEARCH_WARM_DELAY_MS);
+    return () => {
+      clearTimeout(t);
+      cancelIdle?.();
+    };
+  }, []);
 
   const open = useCallback(
     (text?: string) => {
@@ -43,7 +73,19 @@ export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf
           search: (q, off, lim) => api.searchThreads(q, off, lim),
           remoteStart: (q) => api.searchRemoteStart(q),
           remoteCancel: (q) => api.searchRemoteCancel(q),
-          cache: live.current.cache,
+          // Leaving search (or clearing the query) shows the base view's cached first page
+          // when there is one, instead of an empty list while it is read again (B2).
+          cache: {
+            replace: (f, first) => live.current.cache.replace(f, first),
+            reset: (f) => {
+              const o = live.current;
+              if (o.restoreBase?.()) return;
+              if (o.resetBase) o.resetBase();
+              else o.cache.reset(f);
+            },
+            ensure: (a, b) => live.current.cache.ensure(a, b),
+            refresh: () => live.current.cache.refresh(),
+          },
           baseFetcher: () => fetcherFor(live.current.view, live.current.asOf),
           asOf: () => live.current.asOf(),
           onChange: () => setTick((t) => t + 1),
@@ -63,7 +105,8 @@ export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf
           },
         });
         setSession(s);
-        // Warm the backend's search base so the first keystroke is as fast as the rest.
+        // Re-warm (cheap when the idle warm-up's base is still current; rebuilds it after sync
+        // moved the data version) so the first keystroke is as fast as the rest.
         void api.searchThreads("", 0, 1).catch(() => {});
       }
       if (text !== undefined && text !== s.text) {

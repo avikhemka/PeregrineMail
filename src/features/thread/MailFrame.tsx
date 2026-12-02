@@ -104,34 +104,78 @@ async function openExternal(url: string) {
   }
 }
 
+// B6: frame heights per (message, width bucket), so a message opened again (J back, the
+// hidden pre-render of the next thread) paints at its final height instead of 80 px and a
+// jump. Quoted text hidden (the default) only; bounded.
+const HEIGHT_CACHE_MAX = 2000;
+const WIDTH_BUCKET_PX = 24;
+const heights = new Map<string, number>();
+/** The last frame width seen: frames in the reading column all share it. */
+let lastWidth = 0;
+const heightKey = (id: string, width: number) => `${id}|${Math.round(width / WIDTH_BUCKET_PX)}`;
+export function cachedFrameHeight(id: string, width = lastWidth): number | undefined {
+  return width ? heights.get(heightKey(id, width)) : undefined;
+}
+function rememberHeight(id: string, width: number, h: number) {
+  if (!width || h <= 0) return;
+  const k = heightKey(id, width);
+  heights.delete(k);
+  heights.set(k, h);
+  if (heights.size > HEIGHT_CACHE_MAX) heights.delete(heights.keys().next().value as string);
+}
+
 interface Props {
   html: string;
   title: string;
   /** Content-ID → attachment file id, for inline (cid:) images. */
   cidFiles?: Record<string, string>;
+  /** B6: the message id keys the height cache. */
+  messageId?: string;
+  /** B6 hidden pre-render: lay out and record the height only. Never resolves images (so a
+   *  hidden frame never loads remote images), adds no listeners. */
+  measureOnly?: boolean;
+  /** Called once the document has loaded and its height is applied. */
+  onStable?: (messageId: string | undefined) => void;
 }
 
-export const MailFrame = memo(function MailFrame({ html, title, cidFiles }: Props) {
+export const MailFrame = memo(function MailFrame({ html, title, cidFiles, messageId, measureOnly, onStable }: Props) {
   const ref = useRef<HTMLIFrameElement>(null);
-  const [height, setHeight] = useState(80);
+  const [height, setHeight] = useState(() => (messageId && cachedFrameHeight(messageId)) || 80);
   const [hasQuoted, setHasQuoted] = useState(false);
   const [showQuoted, setShowQuoted] = useState(false);
+  const showQuotedRef = useRef(showQuoted);
+  showQuotedRef.current = showQuoted;
   const srcDoc = useMemo(() => buildSrcDoc(html), [html]);
   const roRef = useRef<ResizeObserver | null>(null);
+
+  // The real width before the first paint: a cached height for it wins over the guess.
+  useLayoutEffect(() => {
+    const w = ref.current?.clientWidth ?? 0;
+    if (!w) return;
+    lastWidth = w;
+    const h = messageId ? cachedFrameHeight(messageId, w) : undefined;
+    if (h) setHeight((prev) => (prev === h ? prev : h));
+  }, [messageId]);
 
   const measure = useCallback(() => {
     const doc = ref.current?.contentDocument;
     const root = doc?.getElementById("pg-root");
     if (!root) return;
     const h = Math.ceil(root.getBoundingClientRect().height);
+    const w = ref.current?.clientWidth ?? 0;
+    if (messageId && !showQuotedRef.current) rememberHeight(messageId, w, h);
     setHeight((prev) => (Math.abs(prev - h) > 1 ? h : prev));
-  }, []);
+  }, [messageId]);
 
   const onLoad = useCallback(() => {
     const frame = ref.current;
     const doc = frame?.contentDocument;
     if (!doc) return;
     const root = doc.getElementById("pg-root");
+    if (measureOnly) {
+      measure();
+      return;
+    }
     setHasQuoted(!!doc.querySelector(".pg-quoted"));
     roRef.current?.disconnect();
     if (root) {
@@ -140,6 +184,7 @@ export const MailFrame = memo(function MailFrame({ html, title, cidFiles }: Prop
       roRef.current = ro;
     }
     measure();
+    onStable?.(messageId);
     const loadedDoc = doc;
     resolveImages(doc, cidFiles, () => ref.current?.contentDocument === loadedDoc);
     // Links open in the system browser; nothing navigates inside the app.
@@ -157,7 +202,7 @@ export const MailFrame = memo(function MailFrame({ html, title, cidFiles }: Prop
     });
     // Keep shortcuts working after a click into the message.
     doc.addEventListener("keydown", (e) => dispatchKey(e));
-  }, [measure, cidFiles]);
+  }, [measure, cidFiles, measureOnly, onStable, messageId]);
 
   useEffect(() => () => roRef.current?.disconnect(), []);
 

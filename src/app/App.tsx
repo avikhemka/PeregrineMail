@@ -1,9 +1,12 @@
-import Onboarding from "../features/onboarding";
+import { lazyPreload } from "../lib/lazy";
 import { Mark } from "./icons";
 import { AppDataProvider, useAppData } from "./data";
 import { useGlobalKeys } from "./keyboard";
 import { Shell } from "./Shell";
 import "./app.css";
+
+/** P8: only a first run needs it (main.tsx loads it before mounting when there is no account). */
+export const Onboarding = lazyPreload(() => import("../features/onboarding").then((m) => m.default));
 
 function Gate() {
   const { accounts, reloadAccounts } = useAppData();

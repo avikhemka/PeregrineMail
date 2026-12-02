@@ -1,7 +1,10 @@
 // Typed bridge to the Rust core. Mirrors src-tauri/src/types.rs (keep in sync).
 // Outside Tauri (plain browser dev) every call goes to ./mock.ts instead.
 
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { BulkAccount, BulkFilter, TaskPayload } from "./overlay/types";
+import type { SettingsSnapshot } from "../features/settings/schema";
 
 export type Provider = "google" | "microsoft" | "imap";
 
@@ -56,11 +59,23 @@ export interface SyncProgress {
   fraction: number;
 }
 
+/** The offline body download (patch 0016): messages in the "Keep message bodies for" window
+ *  whose body is here (`have`) out of all of them (`want`); `fraction` is floored to whole
+ *  percent. Separate from header sync: an `idle` account can still be downloading. */
+export interface BodyProgress {
+  have: number;
+  want: number;
+  fraction: number;
+}
+
 export interface AccountStateEvent {
   accountId: string;
   state: SyncState;
   detail: string | null;
+  /** Header sync progress while `state` is syncing. */
   progress: SyncProgress | null;
+  /** The offline body download while it runs; null (or absent, older cores) otherwise. */
+  bodies?: BodyProgress | null;
 }
 
 export interface MailChangedEvent {
@@ -271,13 +286,17 @@ export interface MessageView {
   // Reading (READ-3/6; src-tauri types.rs MessageReading, flattened). Optional: older mocks omit them.
   /** Remote images kept as img[data-pg-remote] for the Rust image proxy. */
   remoteLoaded?: boolean;
-  /** Why images load: "message" (load once) | "sender" | "global". */
+  /** Why images load: "message" (load once) | "sender" | "global" | "org" (your organisation) | "frequent" (you often email them) | "self" (your own sent mail). */
   remoteReason?: string | null;
+  /** The sender is on the "Never load images from" list. */
+  remoteSenderBlocked?: boolean;
   /** Tracking pixels dropped while loading images. */
   trackersBlocked?: number;
   unsubscribe?: Unsubscribe | null;
   /** READ-7: calendar invitation in this message (display only). */
   invite?: InviteView | null;
+  /** B5: the body is downloaded but not rendered (collapsed; thread_get expandedOnly). */
+  bodyDeferred?: boolean;
 }
 
 /** READ-7 (types.rs InviteView). kind: "request" | "updated" | "cancelled" | "reply" | "counter" | "event". */
@@ -332,6 +351,9 @@ export interface Unsubscribe {
 /** thread_get options. loadRemote: message ids to render with images ("Load images", this call only). */
 export interface ThreadGetOptions {
   loadRemote?: string[];
+  /** B5: render only the bodies opened expanded (unread ones, the last one) and `expand`. */
+  expandedOnly?: boolean;
+  expand?: string[];
 }
 
 export interface ThreadDetail {
@@ -787,29 +809,44 @@ export interface Backend {
 
 export const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
+/** B4: the Tauri API is imported statically, so the first IPC (`bootstrap`, src/lib/boot.ts)
+ *  leaves as soon as the boot chunk runs, not after a dynamic import resolves. */
+const tauriBackend: Backend = {
+  invoke: <T,>(cmd: string, args?: Record<string, unknown>) => tauriInvoke<T>(cmd, args),
+  listen: async <T,>(event: string, cb: (p: T) => void) => tauriListen<T>(event, (e) => cb(e.payload)),
+};
+
 let backendPromise: Promise<Backend> | null = null;
 
 function backend(): Promise<Backend> {
   if (!backendPromise) {
-    backendPromise = inTauri
-      ? Promise.all([import("@tauri-apps/api/core"), import("@tauri-apps/api/event")]).then(
-          ([core, ev]) => ({
-            invoke: <T,>(cmd: string, args?: Record<string, unknown>) => core.invoke<T>(cmd, args),
-            listen: async <T,>(event: string, cb: (p: T) => void) => {
-              const un = await ev.listen<T>(event, (e) => cb(e.payload));
-              return un;
-            },
-          }),
-        )
-      : import("./mock").then((m) => m.mockBackend);
+    backendPromise = inTauri ? Promise.resolve(tauriBackend) : import("./mock").then((m) => m.mockBackend);
   }
   return backendPromise;
+}
+
+/** B4 `bootstrap`: everything the first frame needs, in one call (src-tauri/src/bootstrap.rs). */
+export interface BootData {
+  accounts: AccountSummary[];
+  /** null: not read (fetch them the normal way). */
+  mailboxes: Mailbox[] | null;
+  settings: SettingsSnapshot | null;
+  splits: SplitSummary[] | null;
+  /** The first split when splits are on, else the inbox. */
+  startView: View;
+  /** Page 0 of `startView` (`limit` rows); null without accounts or a ready mail DB. */
+  page: ThreadPages | null;
+  limit: number;
+  /** B10: log keypress → paint and thread-open timings to the core log (debug-app.sh). */
+  debugTimings: boolean;
+  preparedMs: number;
 }
 
 const call = async <T,>(cmd: string, args?: Record<string, unknown>) =>
   (await backend()).invoke<T>(cmd, args);
 
 export const api = {
+  bootstrap: () => call<BootData>("bootstrap"),
   accountsList: () => call<AccountSummary[]>("accounts_list"),
   accountRemove: (accountId: string) => call<void>("account_remove", { accountId }),
   oauthConfigGet: () => call<OAuthConfig>("oauth_config_get"),
@@ -903,8 +940,8 @@ export const api = {
   /** CMP-6: attach a pasted file by its bytes (raw IPC body; the browser mock takes the size). */
   draftAttachBytes: async (draftId: string, filename: string, file: Blob): Promise<DraftState> => {
     if (inTauri) {
-      const [core, buf] = await Promise.all([import("@tauri-apps/api/core"), file.arrayBuffer()]);
-      return core.invoke<DraftState>("draft_attach_bytes", new Uint8Array(buf), {
+      const buf = await file.arrayBuffer();
+      return tauriInvoke<DraftState>("draft_attach_bytes", new Uint8Array(buf), {
         headers: { "x-draft-id": encodeURIComponent(draftId), "x-filename": encodeURIComponent(filename) },
       });
     }

@@ -1,0 +1,30 @@
+name: background-body-backlog-batches
+description: >
+  Peregrine patch 0016: with BODY_SYNC_MAX_AGE_DAYS=all, 120 messages older than 90 days make a
+  body backlog. The background fetches it several bodies per UID FETCH (ten at a time, after
+  one RFC822.SIZE FETCH for the batch), not one round trip per message, and every body
+  arrives. Once the backlog is drained the folder's `busy` (header work) and
+  `peregrineBodiesBusy` (body work) are both false.
+source: "Peregrine patches/engine/0016-background-body-batches.patch; SyncWorker::fetchBodiesInBatches"
+servers:
+  - {fake: dovecot}
+env:
+  BODY_SYNC_MAX_AGE_DAYS: all
+mailboxes:
+  # Older than upstream's 90 days: all of them come through the backlog walk.
+  INBOX: {messages: {count: 120, age_days: 200}}
+steps:
+  - wait: {quiescent: true, timeout: 180}
+expect:
+  log_present:
+    - "Body backlog in INBOX: \\d+ queued"
+    - "Fetched \\d+ bodies from INBOX in \\d+ FETCHes"
+  log_count:
+    # Ten bodies per FETCH: at least the twelve chunks, no per-message FETCH for the backlog.
+    'sent \d+ UID FETCH \d+[:,][0-9:,]+ BODY\.PEEK\[\]': {min: 12}
+    'sent \d+ UID FETCH \d+ BODY\.PEEK\[\]': {max: 0}
+  unfetched_bodies: {max: 0}
+  counts: {INBOX: 120}
+  folder_status: {INBOX: {syncedMinUID: 1, busy: false, peregrineBodiesBusy: false}}
+  db_matches_server: {}
+  running: true

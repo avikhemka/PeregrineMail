@@ -125,3 +125,35 @@ describe("Keymap", () => {
     expect(k.run("go.spam")).toBe(false);
   });
 });
+
+describe("fallback handlers", () => {
+  it("a fallback runs only when no normal handler takes the command, whatever the order", () => {
+    const k = new Keymap();
+    const calls: string[] = [];
+    const offView = k.on("ai.summarize", () => {
+      calls.push("view");
+      return true;
+    });
+    // Registered later (e.g. re-registered when the AI status loaded): must still not win.
+    const offFallback = k.on("ai.summarize", () => {
+      calls.push("fallback");
+      return true;
+    }, { fallback: true });
+    expect(k.run("ai.summarize")).toBe(true);
+    expect(calls).toEqual(["view"]);
+    offView();
+    expect(k.run("ai.summarize")).toBe(true);
+    expect(calls).toEqual(["view", "fallback"]);
+    offFallback();
+    expect(k.run("ai.summarize")).toBe(false);
+  });
+
+  it("a declining handler lets the fallback run", () => {
+    const k = new Keymap();
+    k.on("x", () => false);
+    let hit = false;
+    k.on("x", () => { hit = true; }, { fallback: true });
+    expect(k.run("x")).toBe(true);
+    expect(hit).toBe(true);
+  });
+});

@@ -300,6 +300,26 @@ impl SplitEngine {
         Ok(out)
     }
 
+    /// Stored splits in order plus "Other", without counts (unread/total 0): reads only the
+    /// app DB, never membership. Launch (B4) decides its start view from this.
+    pub fn defs(&self) -> Result<Vec<SplitSummary>> {
+        let config = self.config()?;
+        let mut out: Vec<SplitSummary> = config
+            .splits
+            .iter()
+            .map(|s| SplitSummary {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                unread: 0,
+                total: 0,
+                rules: Some(s.raw.clone()),
+                error: s.rule.as_ref().err().cloned(),
+            })
+            .collect();
+        out.push(SplitSummary { id: OTHER_ID.into(), name: OTHER_NAME.into(), unread: 0, total: 0, rules: None, error: None });
+        Ok(out)
+    }
+
     /// Stored splits in order plus "Other", with per-split unread/total.
     pub fn list(&self, db: &Db) -> Result<Vec<SplitSummary>> {
         let m = self.current(db)?;

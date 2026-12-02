@@ -64,3 +64,19 @@ describe("ProjectedRows with a whole-view removal pending", () => {
     expect(calls[0].length).toBeLessThanOrEqual(MAX_PAGES);
   });
 });
+
+describe("ProjectedRows.current (targets on pages not loaded)", () => {
+  it("keeps starred rows, drops archived ones, and collects nothing", () => {
+    let n = 0;
+    const o = createOverlay({ ctx, newId: () => `T${++n}` });
+    const rows = Array.from({ length: 5 }, (_, i) => row(`u${i}`, 1000 - i));
+    o.dispatch(A.toggleStar(rows, INBOX));
+    const starred = ProjectedRows.current(rows, o, INBOX);
+    expect([...starred.keys()]).toEqual(rows.map((r) => r.id));
+    expect([...starred.values()].every((r) => r.starred)).toBe(true);
+    o.dispatch(A.archive(rows.slice(0, 2), INBOX));
+    expect([...ProjectedRows.current(rows, o, INBOX).keys()]).toEqual(["u2", "u3", "u4"]);
+    // Read-only: the patches are still there to project the loaded pages.
+    expect(o.project(rows, INBOX, 0).map((r) => r.id)).toEqual(["u2", "u3", "u4"]);
+  });
+});

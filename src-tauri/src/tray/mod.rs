@@ -156,8 +156,16 @@ pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate
             }
             _ => {}
         });
-    if let Some(icon) = app.default_window_icon().cloned() {
-        b = b.icon(icon);
+    // The Peregrine mark as a macOS template image: monochrome, so the menu bar tints it for
+    // light, dark and the selected state. 44 px tall for Retina (shown at 22 pt).
+    match tauri::image::Image::from_bytes(include_bytes!("../../icons/tray-template@2x.png")) {
+        Ok(icon) => b = b.icon(icon).icon_as_template(true),
+        Err(e) => {
+            log::warn!("tray: template icon: {e}");
+            if let Some(icon) = app.default_window_icon().cloned() {
+                b = b.icon(icon);
+            }
+        }
     }
     b.build(app)?;
 
@@ -177,7 +185,16 @@ pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate
 
     // Dock badge (NAV-7): at launch, on every mail change and when the chosen splits change.
     let badge = Arc::new(Badge { appdb: appdb.clone(), mail, splits });
-    set_badge(app, &badge);
+    // Off the main thread: with splits chosen the count needs split membership (tens to
+    // hundreds of ms on a large mailbox), and `setup` blocks the window's first load (B4).
+    {
+        let (handle, badge) = (app.clone(), badge.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            // After the launch read: building membership now would hold up page 0 (B4).
+            crate::bootstrap::wait_for_launch_read(std::time::Duration::from_secs(5));
+            set_badge(&handle, &badge);
+        });
+    }
     let refresh = {
         let handle = app.clone();
         move || {

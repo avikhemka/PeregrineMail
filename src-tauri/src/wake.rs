@@ -31,6 +31,44 @@ pub fn debounce_loop(rx: mpsc::Receiver<&'static str>, quiet: Duration, fire: im
     }
 }
 
+/// P6: an account counts as stale on window focus when neither its sync state nor a focus
+/// wake has moved for this long.
+pub const FOCUS_STALE_MS: i64 = 60_000;
+
+/// Unix ms of the last focus-triggered wake (0: never).
+static LAST_FOCUS_WAKE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// P6: should regaining focus send `wake-workers`? `accounts` holds each running account's
+/// shown state and the unix ms it last changed (`engine:sync-state`). An account already
+/// syncing needs nothing; any other whose last change and the last focus wake are both older
+/// than `FOCUS_STALE_MS` does (an idle engine's state does not move while its IDLE or 120 s
+/// pass finds nothing, so "last change" is when it last had something to do).
+pub fn focus_should_wake(accounts: &[(bool, i64)], last_focus_wake: i64, now: i64) -> bool {
+    accounts
+        .iter()
+        .any(|&(syncing, at)| !syncing && now - at.max(last_focus_wake) > FOCUS_STALE_MS)
+}
+
+/// P6: the main window regained focus. Sends `wake-workers` when some account has not
+/// synced for over a minute, so new mail is checked for the moment you come back instead of
+/// at the engine's next pass. Rate-limited to one per `FOCUS_STALE_MS`.
+pub fn on_focus(engine: &crate::engine::Supervisor) {
+    use crate::engine::sync_state::{WireSyncState, now_ms};
+    use std::sync::atomic::Ordering;
+    let states: Vec<(bool, i64)> = engine
+        .sync_states()
+        .into_iter()
+        .filter(|s| engine.is_running(&s.account_id))
+        .map(|s| (s.state == WireSyncState::Syncing, s.at))
+        .collect();
+    let now = now_ms();
+    if focus_should_wake(&states, LAST_FOCUS_WAKE.load(Ordering::Relaxed), now) {
+        LAST_FOCUS_WAKE.store(now, Ordering::Relaxed);
+        log::info!("wake: window focus after a quiet minute; sending wake-workers");
+        engine.wake_all();
+    }
+}
+
 /// Starts the monitor threads; `on_wake` runs (debounced) on its own thread.
 pub fn start(on_wake: impl Fn() + Send + 'static) {
     let (tx, rx) = mpsc::channel::<&'static str>();
@@ -243,6 +281,25 @@ mod tests {
         drop(tx);
         debounce_loop(rx, Duration::from_secs(10), |_| *n2.lock().unwrap() += 1);
         assert_eq!(*n.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn focus_wakes_only_stale_idle_accounts() {
+        let now = 1_000_000;
+        let min = FOCUS_STALE_MS;
+        // Nothing running: nothing to wake.
+        assert!(!focus_should_wake(&[], 0, now));
+        // Synced 10 s ago: fresh.
+        assert!(!focus_should_wake(&[(false, now - 10_000)], 0, now));
+        // Idle for over a minute: wake.
+        assert!(focus_should_wake(&[(false, now - min - 1)], 0, now));
+        // Already syncing (however long ago it started): leave it.
+        assert!(!focus_should_wake(&[(true, now - 10 * min)], 0, now));
+        // One stale account among fresh ones is enough.
+        assert!(focus_should_wake(&[(false, now - 1_000), (false, now - 2 * min)], 0, now));
+        // A focus wake 20 s ago covers it (rapid app switching sends one, not one per focus).
+        assert!(!focus_should_wake(&[(false, now - 2 * min)], now - 20_000, now));
+        assert!(focus_should_wake(&[(false, now - 2 * min)], now - min - 1, now));
     }
 
     /// Registers the real IOKit/SystemConfiguration hooks (no events expected in a test).

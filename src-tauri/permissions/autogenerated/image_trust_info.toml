@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-image-trust-info"
+description = "Enables the image_trust_info command without any pre-configured scope."
+commands.allow = ["image_trust_info"]
+
+[[permission]]
+identifier = "deny-image-trust-info"
+description = "Denies the image_trust_info command without any pre-configured scope."
+commands.deny = ["image_trust_info"]

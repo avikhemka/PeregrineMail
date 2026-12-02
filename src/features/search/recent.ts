@@ -5,7 +5,7 @@ import { api } from "../../lib/api";
 
 const MAX = 20;
 let cache: string[] = [];
-let loaded: Promise<string[]> | null = null;
+let loaded: Promise<void> | null = null;
 const listeners = new Set<(l: string[]) => void>();
 
 function set(l: string[]) {
@@ -18,15 +18,16 @@ export function recentSearches(): string[] {
   return cache;
 }
 
-/** Load once (and again with `refresh`). */
+/** Load once (and again with `refresh`). Resolves to the list as it is NOW: a query added
+ *  since the first load must not be replaced by that load's (older) answer. */
 export function loadRecentSearches(refresh = false): Promise<string[]> {
   if (!loaded || refresh) {
     loaded = api.searchRecent().then(
-      (l) => (set(l), l),
-      () => cache,
+      (l) => set(l),
+      () => {},
     );
   }
-  return loaded;
+  return loaded.then(() => cache);
 }
 
 /** Remember a query: shown at once, persisted in the background. */

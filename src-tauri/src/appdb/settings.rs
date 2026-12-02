@@ -12,6 +12,7 @@ impl AppDb {
     }
 
     fn setting_changed(&self, key: &str) {
+        self.bump_config_gen();
         let hook = self.setting_hook.read().clone();
         if let Some(h) = hook {
             h(key);

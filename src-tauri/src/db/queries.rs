@@ -1033,14 +1033,36 @@ impl Db {
         Ok(self.with_conn(mailboxes_list)?.unwrap_or_default())
     }
 
+    /// Every body, remote images blocked (AI context, tests).
     pub fn thread_get(&self, thread_id: &str) -> Result<Option<ThreadDetail>> {
-        self.thread_get_with(thread_id, &sanitize::RemotePolicy::default())
+        self.thread_get_with(thread_id, &sanitize::RemotePolicy::default(), &BodySelect::default())
     }
 
     /// READ-3: `policy` decides per message whether remote images are kept for the proxy.
-    pub fn thread_get_with(&self, thread_id: &str, policy: &sanitize::RemotePolicy) -> Result<Option<ThreadDetail>> {
-        Ok(self.with_conn(|c| thread_get_policy(c, thread_id, policy))?.flatten())
+    /// B5: `select` picks which bodies are rendered; renders come from the body cache.
+    pub fn thread_get_with(
+        &self,
+        thread_id: &str,
+        policy: &sanitize::RemotePolicy,
+        select: &BodySelect,
+    ) -> Result<Option<ThreadDetail>> {
+        Ok(self.with_conn(|c| thread_get_policy(c, thread_id, policy, select, Some(&self.bodies)))?.flatten())
     }
+
+    /// Drop every cached sanitised body (benches).
+    #[cfg(test)]
+    pub fn clear_body_cache(&self) {
+        self.bodies.clear();
+    }
+}
+
+/// B5: which bodies `thread_get` renders. Default: all of them. `expanded_only`: only the
+/// messages the conversation view opens expanded (every unread one and the last one) and
+/// those in `expand`; the others come back with `bodyDeferred` instead of HTML.
+#[derive(Debug, Clone, Default)]
+pub struct BodySelect {
+    pub expanded_only: bool,
+    pub expand: HashSet<String>,
 }
 
 // ------------------------------------------------------------------ thread view
@@ -1063,6 +1085,12 @@ struct MessageJson {
     from: Vec<ContactJson>,
     to: Vec<ContactJson>,
     cc: Vec<ContactJson>,
+    #[serde(rename = "replyTo")]
+    reply_to: Vec<ContactJson>,
+    /// Copies: folder id → bits (READ-3 Spam / Trash / Sent placement).
+    folders: HashMap<String, serde::de::IgnoredAny>,
+    /// Gmail X-GM-LABELS (`\Sent`).
+    labels: Vec<String>,
     date: Option<f64>,
     unread: bool,
     starred: bool,
@@ -1083,7 +1111,13 @@ fn to_participants(v: Vec<ContactJson>) -> Vec<Participant> {
         .collect()
 }
 
-pub fn thread_get_policy(conn: &Connection, thread_id: &str, policy: &sanitize::RemotePolicy) -> Result<Option<ThreadDetail>> {
+pub fn thread_get_policy(
+    conn: &Connection,
+    thread_id: &str,
+    policy: &sanitize::RemotePolicy,
+    select: &BodySelect,
+    cache: Option<&super::bodies::BodyCache>,
+) -> Result<Option<ThreadDetail>> {
     let mut stmt = conn.prepare_cached("SELECT id, accountId, subject FROM Thread WHERE id = ?1")?;
     let head = stmt
         .query_row([thread_id], |r| {
@@ -1093,13 +1127,21 @@ pub fn thread_get_policy(conn: &Connection, thread_id: &str, policy: &sanitize::
         .or_else(|e| if e == rusqlite::Error::QueryReturnedNoRows { Ok(None) } else { Err(e) })?;
     let Some((id, account_id, subject)) = head else { return Ok(None) };
 
+    // Headers first; a body is read only for the messages that render one (B5).
+    struct Head {
+        mid: String,
+        account_id: Option<String>,
+        m: MessageJson,
+        date: i64,
+        has_body: bool,
+    }
     let mut stmt = conn.prepare_cached(
-        "SELECT M.id, M.accountId, M.data, M.date, B.value
+        "SELECT M.id, M.accountId, M.data, M.date, B.value IS NOT NULL
            FROM Message AS M LEFT JOIN MessageBody AS B ON B.id = M.id
           WHERE M.threadId = ?1 ORDER BY M.date ASC, M.id ASC",
     )?;
     let mut rows = stmt.query([thread_id])?;
-    let mut messages = Vec::new();
+    let mut heads = Vec::new();
     while let Some(r) = rows.next()? {
         let mid: String = r.get(0)?;
         if mid.starts_with("deleted-") {
@@ -1107,10 +1149,49 @@ pub fn thread_get_policy(conn: &Connection, thread_id: &str, policy: &sanitize::
         }
         let data: Option<String> = r.get(2)?;
         let m: MessageJson = data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
-        let body: Option<String> = r.get(4)?;
-        let reason = policy.reason(&mid, m.from.first().and_then(|c| c.email.as_deref()));
+        let date = m.date.map(|d| d as i64).unwrap_or(ts(r, 3)?);
+        heads.push(Head { mid, account_id: r.get(1)?, m, date, has_body: r.get::<_, Option<bool>>(4)?.unwrap_or(false) });
+    }
+    drop(rows);
+    let last = heads.len().saturating_sub(1);
+    // READ-3 people-you-know guards: which folders are Spam / Trash / Sent (a small table; only
+    // read when the trusted policy is in force).
+    let mut junk_boxes: HashSet<String> = HashSet::new();
+    let mut sent_boxes: HashSet<String> = HashSet::new();
+    if policy.trusted {
+        let mut st = conn.prepare_cached("SELECT id, role FROM Folder WHERE role IN ('spam', 'trash', 'sent')")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let (id, role): (String, String) = (r.get(0)?, r.get(1)?);
+            if role == "sent" { sent_boxes.insert(id) } else { junk_boxes.insert(id) };
+        }
+    }
+    let mut body_stmt = conn.prepare_cached("SELECT value FROM MessageBody WHERE id = ?1")?;
+    let mut messages = Vec::with_capacity(heads.len());
+    for (i, Head { mid, account_id: msg_account, m, date, has_body }) in heads.into_iter().enumerate() {
+        let wanted = !select.expanded_only || m.unread || i == last || select.expand.contains(&mid);
+        let body: Option<String> = if has_body && wanted {
+            use rusqlite::OptionalExtension;
+            body_stmt.query_row([&mid], |r| r.get::<_, Option<String>>(0)).optional()?.flatten()
+        } else {
+            None
+        };
+        // READ-3: the decision (hash lookups) picks the render; the body cache key holds its
+        // outcome (`RenderOpts::load_remote`), so a policy change never reuses another render.
+        let from = m.from.first().and_then(|c| c.email.as_deref());
+        let reply_to: Vec<&str> = m.reply_to.iter().filter_map(|c| c.email.as_deref()).collect();
+        let placement = crate::reading::trust::Placement {
+            reply_to: &reply_to,
+            junk: m.folders.keys().any(|f| junk_boxes.contains(f)),
+            sent: m.labels.iter().any(|l| l == "\\Sent") || m.folders.keys().any(|f| sent_boxes.contains(f)),
+        };
+        let reason = policy.reason(&mid, from, &placement);
+        let sender_blocked = reason.is_none() && policy.sender_blocked(from);
         let opts = sanitize::RenderOpts { load_remote: reason.is_some() };
-        let rendered = body.as_deref().map(|b| sanitize::render_body_with(b, m.plaintext, opts));
+        let rendered = body.as_deref().map(|b| match cache {
+            Some(c) => c.render(&mid, b, m.plaintext, opts),
+            None => Arc::new(sanitize::render_body_with(b, m.plaintext, opts)),
+        });
         let unsubscribe = m
             .h_list_unsub
             .as_deref()
@@ -1118,24 +1199,26 @@ pub fn thread_get_policy(conn: &Connection, thread_id: &str, policy: &sanitize::
         let reading = crate::types::MessageReading {
             remote_loaded: rendered.as_ref().is_some_and(|s| s.remote_loaded),
             remote_reason: reason.filter(|_| rendered.as_ref().is_some_and(|s| s.remote_loaded)).map(str::to_string),
+            remote_sender_blocked: sender_blocked,
             trackers_blocked: rendered.as_ref().map_or(0, |s| s.trackers_blocked),
             unsubscribe,
             // READ-7: filled by `reading::Reading::attach_invites` (it reads the .ics from disk).
             invite: None,
+            body_deferred: has_body && !wanted,
         };
         messages.push(MessageView {
             id: mid,
-            account_id: r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+            account_id: msg_account.unwrap_or_default(),
             from: to_participants(m.from),
             to: to_participants(m.to),
             cc: to_participants(m.cc),
-            date: m.date.map(|d| d as i64).unwrap_or(ts(r, 3)?),
+            date,
             unread: m.unread,
             starred: m.starred,
             draft: m.draft,
             snippet: m.snippet.unwrap_or_default(),
             has_remote_content: rendered.as_ref().is_some_and(|s| s.has_remote_content),
-            body_html: rendered.map(|s| s.html),
+            body_html: rendered.map(|s| s.html.clone()),
             files: m
                 .files
                 .into_iter()

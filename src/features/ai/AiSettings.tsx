@@ -7,31 +7,27 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AiModel, type AiProvider } from "../../lib/api";
 import { accountColor } from "../../lib/format";
-import { useCommand } from "../../app/keyboard";
 import type { AccountLive } from "../../app/data";
 import { activeProvider, checkKey, filterModels, formatContext, isFree, priceLabel, provider as idPrefix, PROVIDER_INFO, PROVIDERS, providerStatus } from "./settingsForm";
 import { refreshAiStatus, useAiStatus, type SettingsFocus } from "./store";
 import { describeAiError } from "./errors";
-import { IconQuill, IconRefresh } from "./ui";
+import { IconRefresh } from "./ui";
 import { AutoAiSettings } from "./AutoAiSettings";
 import { StyleSettings } from "./style";
 import { SpendSettings } from "./SpendSettings";
 import "./ai.css";
 
-/** `embedded`: rendered inside Settings (M6) — no modal chrome, Esc belongs to the host. */
+/** Settings → AI (M6). `focus` (from an AI card's "AI settings" / "Choose a model", or the
+ *  composer's writing-style link) puts the cursor on that part when the section opens. */
 export function AiSettings({
   accounts,
   focus,
   focusAccount,
-  onClose,
-  embedded = false,
 }: {
   accounts: AccountLive[];
   focus?: SettingsFocus;
   /** With focus "style": the account whose writing-style box gets the cursor. */
   focusAccount?: string;
-  onClose: () => void;
-  embedded?: boolean;
 }) {
   const status = useAiStatus();
   // The switch is optimistic: the chosen provider shows at once, the backend follows.
@@ -51,17 +47,15 @@ export function AiSettings({
   const [note, setNote] = useState<string | null>(null);
   const keyRef = useRef<HTMLInputElement>(null);
   const modelSearch = useRef<HTMLInputElement>(null);
-
-  useCommand("nav.back", () => {
-    onClose();
-    return true;
-  }, !embedded);
+  const replaceRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (embedded && !focus) return;
+    if (!focus) return;
     if (focus === "style" && configured) return; // the style section focuses itself
     if (focus === "model" && configured) modelSearch.current?.focus();
-    else if (!configured || focus === "key") keyRef.current?.focus();
+    else if (!configured) keyRef.current?.focus();
+    // A saved key the provider refused: the cursor on Replace… (↵ opens the key field).
+    else if (focus === "key") replaceRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [configured]);
 
@@ -204,6 +198,8 @@ export function AiSettings({
             >
               <input
                 ref={keyRef}
+                // Replace…: the field mounts with the cursor in it (keyboard-first).
+                autoFocus={replacing}
                 className={`ai-field${keyErr ? " is-bad" : ""}`}
                 type="password"
                 autoComplete="off"
@@ -243,7 +239,7 @@ export function AiSettings({
               <span className="ai-key-dots" aria-hidden="true">••••••••••••</span>
               <span className="ai-key-state">Saved in Keychain</span>
               <span className="ai-spacer" />
-              <button className="ai-btn ai-btn--quiet" onClick={() => setReplacing(true)}>
+              <button ref={replaceRef} className="ai-btn ai-btn--quiet" onClick={() => setReplacing(true)}>
                 Replace…
               </button>
               <button
@@ -302,22 +298,7 @@ export function AiSettings({
         )}
     </>
   );
-  if (embedded) return <div className="ai-set ai-set--embedded">{body}</div>;
-  return (
-    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal ai-set" role="dialog" aria-label="AI settings">
-        <div className="modal-head">
-          <h2>
-            <IconQuill size={17} className="ai-set-mark" /> AI
-          </h2>
-          <button className="modal-close" onClick={onClose} title="Close (Esc)">
-            <kbd>Esc</kbd>
-          </button>
-        </div>
-        {body}
-      </div>
-    </div>
-  );
+  return <div className="ai-set ai-set--embedded">{body}</div>;
 }
 
 function ModelPicker({ provider, current, searchRef }: { provider: AiProvider; current: string | null; searchRef: React.RefObject<HTMLInputElement | null> }) {

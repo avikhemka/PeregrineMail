@@ -8,6 +8,7 @@
 //! src/lib.rs fails if this list, `generate_handler!` and the permission set drift.
 
 const COMMANDS: &[&str] = &[
+    "bootstrap",
     "accounts_list",
     "account_remove",
     "imap_account_add",
@@ -86,6 +87,8 @@ const COMMANDS: &[&str] = &[
     "ai_style_set",
     "ai_style_generate",
     "image_allow_sender",
+    "image_block_sender",
+    "image_trust_info",
     "remote_image",
     "file_ensure",
     "file_open",

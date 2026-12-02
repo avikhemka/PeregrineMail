@@ -1,0 +1,258 @@
+// Hand-written half of the shortcut inventory: for every keymap command (whose ids, titles,
+// default keys and handler sites the generator reads from the code, see inventory.mjs) the
+// contexts it must work in, the contexts where it must do nothing, and the effect a test
+// should observe. Effects come from reading the handlers; "code:" notes record where the code
+// as written may disagree with the expectation (a test will settle it).
+//
+// The generator fails when a command in the code has no entry here, or an entry names a
+// command, context or source text that no longer exists, so this file cannot silently rot.
+
+/** Where a shortcut can be pressed. Each test sets one up before pressing. */
+export const CONTEXTS = {
+  list: "A mail list (Inbox, splits off), nothing open, focus on the page (not in a field)",
+  thread: "A conversation open (Enter on a row)",
+  search: "Search active (/ then Enter), results listed, focus out of the field",
+  selection: "Rows checked with X / ⇧J / ⇧K in a list",
+  "select-all": "Every row of the view selected with ⌘A",
+  split: "Split inbox on (?splits default), a split tab active, nothing open",
+  drafts: "Drafts view (G D)",
+  snoozed: "Snoozed view (G H) with at least one snoozed conversation",
+  "snoozed-thread": "A conversation opened from Snoozed (Enter on a snoozed row)",
+  scheduled: "Scheduled panel (G O) with at least one scheduled send",
+  composer: "Composer open (C / R / F), focus inside it",
+  "ai-bar": "AI bar open in the composer (⌘J)",
+  "ai-summary": "Summary card shown in an open conversation (⇧S)",
+  typing: "Focus in a text field outside the composer: search field, palette input, settings field",
+  palette: "Command palette open (⌘K)",
+  sheet: "Shortcut sheet open (?)",
+  settings: "Settings open (⌘,)",
+  "move-picker": "Move or label picker open (L)",
+  "when-picker": "Snooze / send-later time picker open (H, ⌘⇧L)",
+  "ai-ask": "Ask your inbox open (⇧A)",
+  "split-editor": "Edit splits open (palette: Edit splits…)",
+  "add-account": "The Add-account modal open (sidebar + Add account, or Settings → Accounts → Add account)",
+  "ai-card": "An AI error card's or toast's 'AI settings' / 'Choose a model' (summary card, AI bar, ⇧A without a key)",
+  "composer-summary": "A reply composer and a summary card both open in a conversation",
+  "confirm-dialog": "A confirm dialog in a conversation (unsubscribe by email / web)",
+  "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
+  "no-ai-key": "AI not configured (?ai= absent)",
+};
+
+/** The five test groups the suite is split into (one agent / one case file each). */
+export const GROUPS = ["navigation", "triage", "compose", "ai-search-palette", "reading-and-misc"];
+
+// Every dialog that owns the screen. A command inert "in modals" must be inert in each of these,
+// so a new modal added here gets a cell (and a case) for every such command.
+const MODALS = ["palette", "sheet", "settings", "move-picker", "when-picker", "ai-ask", "split-editor", "add-account"];
+const LISTISH = ["list", "thread", "search"];
+
+// Shorthands. works: contexts where the effect must happen; inert: where nothing may happen.
+// effect: one string, or { context: string } where it differs by context.
+const c = (testGroup, works, inert, effect, notes) => ({ testGroup, works, inert, effect, ...(notes ? { notes } : {}) });
+
+export const COMMANDS = {
+  // ── navigation ────────────────────────────────────────────────────────
+  "nav.down": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "snoozed-thread", "scheduled"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker", "add-account"], {
+    list: "cursor moves to the next row (aria-selected), list scrolls to keep it visible",
+    thread: "the next conversation opens in place (READ-5, from the prefetch cache)",
+    search: "cursor moves to the next result",
+    split: "cursor moves within the split",
+    selection: "cursor moves; the checked rows stay checked",
+    snoozed: "cursor moves to the next snoozed row (SnoozedView's own handler)",
+    "snoozed-thread": "the next snoozed conversation opens in place (Snoozed's order, not the role view's rows); Esc returns to Snoozed on it",
+    scheduled: "cursor moves to the next scheduled send (ScheduledView's own handler)",
+  }, "J and ↓. In the palette / pickers ↓ is their own list key (see localKeys)."),
+  "nav.up": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "snoozed-thread", "scheduled"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker", "add-account"], "mirror of nav.down: previous row / previous conversation; stops at the first row"),
+  "thread.open": c("navigation", ["list", "search", "split", "drafts", "snoozed", "scheduled"], ["typing", "sheet", "settings"], {
+    list: "the cursor row's conversation opens (article.tv[data-thread-id] = row id), list hidden",
+    search: "the result opens; the query is saved to recent searches",
+    split: "the cursor row opens",
+    drafts: "a draft row resumes in the composer (CMP-7); a thread without a draft opens as a conversation",
+    snoozed: "the snoozed conversation opens",
+    scheduled: "the scheduled message opens in the composer for editing (no longer scheduled until re-sent)",
+  }, "Enter. In an open conversation thread.open declines and Enter becomes compose.replyAll."),
+  "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog"], ["list"], {
+    thread: "the conversation closes; the list shows with the cursor on that row",
+    search: "search closes; the view and cursor it was opened from come back",
+    selection: "the selection clears (rows unchecked), nothing else",
+    composer: "the composer closes and keeps the draft (no toast)",
+    "ai-summary": "the summary card closes first; the conversation stays open",
+    "composer-summary": "focus in the composer: the composer closes, the card stays; focus elsewhere: the card closes first, then the composer (whichever opened first)",
+    "add-account": "the Add-account modal closes first; a reply composer, a summary card and the conversation under it stay",
+    "ai-bar": "the AI bar closes (or cancels a streaming run); the composer stays",
+    typing: "search field: first Esc dismisses suggestions, next leaves search; settings field: blurs the field first",
+    palette: "palette closes", sheet: "sheet closes", settings: "settings closes", "move-picker": "picker closes, nothing moved",
+    "when-picker": "picker closes, nothing snoozed", "ai-ask": "Ask closes", "split-editor": "editor closes, nothing saved",
+    "late-prompt": "keeps the late send scheduled", "confirm-dialog": "dialog closes, nothing sent",
+  }, "Escape is the one key that passes through text fields (dispatchKey). Handlers stack: the newest open layer closes first."),
+  "go.inbox": c("navigation", ["list", "thread", "search", "selection", "snoozed", "scheduled"], ["typing", "composer", "sheet", "palette", "settings", "add-account"], "title becomes Inbox (G then I within 1.2 s; the chord hint shows G while pending)", "go.* are gated on the shell's modal flag: over Settings (focus on a nav button) they must not switch the view underneath."),
+  "go.starred": c("navigation", ["list", "thread"], ["typing", "composer", "sheet", "settings"], "title becomes Starred"),
+  "go.sent": c("navigation", ["list", "thread"], ["typing", "composer", "sheet", "settings"], "title becomes Sent"),
+  "go.drafts": c("navigation", ["list", "thread"], ["typing", "composer", "sheet", "settings"], "title becomes Drafts"),
+  "go.all": c("navigation", ["list", "thread"], ["typing", "composer", "sheet", "settings"], "title becomes All mail (Done)"),
+  "go.trash": c("navigation", ["list", "thread"], ["typing", "composer", "sheet", "settings"], "title becomes Trash"),
+  "go.spam": c("navigation", ["list", "thread"], ["typing", "composer", "sheet", "settings"], "title becomes Spam"),
+  "go.snoozed": c("navigation", ["list", "thread", "scheduled"], ["typing", "composer", "sheet", "settings"], "Snoozed view: the snoozed list (or 'Nothing snoozed.')"),
+  "go.scheduled": c("navigation", ["list", "thread", "snoozed"], ["typing", "composer", "sheet", "settings"], "Scheduled panel replaces the list; any open conversation and selection close"),
+  "split.next": c("navigation", ["split"], ["thread", "list", "typing", "composer", ...MODALS], "the next split tab becomes active (wraps); its rows show", "Tab. Inert means: the keymap declines (no splits / a conversation open) and Tab does browser focus traversal instead."),
+  "split.prev": c("navigation", ["split"], ["thread", "list", "typing", "composer", ...MODALS], "the previous split tab becomes active (wraps)"),
+
+  // ── triage ────────────────────────────────────────────────────────────
+  "triage.archive": c("triage", ["list", "thread", "search", "selection", "select-all", "split", "snoozed-thread"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], {
+    list: "the cursor row leaves the list, cursor lands on the next row; no toast (P4: the row leaving is the feedback), Z undoes",
+    thread: "the conversation is marked done and the next one opens (NAV-2)",
+    search: "the result is marked done (stays or leaves per the query); when it stays listed, a 'Marked done · Z' toast says so",
+    selection: "every checked row leaves; selection clears",
+    "select-all": "every row of the view is marked done (Rust lists the rest); undo toast",
+    split: "the row leaves the split",
+    "snoozed-thread": "the next conversation in Snoozed's order opens (the one J would open), not the role view's next row; none left: back to Snoozed",
+  }, "E"),
+  "triage.trash": c("triage", ["list", "thread", "selection", "select-all", "snoozed-thread"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], {
+    list: "rows go to Trash, leave the view, undo toast",
+    thread: "the open conversation goes to Trash and the next one opens; undo toast",
+    selection: "the checked rows go to Trash and leave the view; undo toast",
+    "select-all": "every row of the view goes to Trash; undo toast",
+    "snoozed-thread": "the conversation goes to Trash and the next one in Snoozed's order opens",
+  }, "#"),
+  "triage.unread": c("triage", ["list", "thread", "selection", "select-all"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "unread toggles (row--unread class); in a conversation it marks it unread and the conversation stays open", "U"),
+  "triage.star": c("triage", ["list", "thread", "selection", "select-all", "search"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "star toggles (row-glyph--star); a second S unstars", "S"),
+  "triage.spam": c("triage", ["list", "thread", "selection"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "rows go to Spam and leave the view; undo toast", "!"),
+  "triage.move": c("triage", ["list", "thread", "selection", "select-all"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "the Move or label picker opens for the targets", "L"),
+  "triage.undo": c("triage", ["list", "thread", "search"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "the last triage / snooze / mute / one-click unsubscribe is undone: rows come back with their prior labels, toast 'Undone'", "Z"),
+  "thread.mute": c("triage", ["list", "thread", "selection", "select-all"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "rows get the muted glyph and are archived; toast 'Muted · later replies skip the inbox'; on already-muted rows M unmutes", "M"),
+  "thread.unmute": c("triage", ["palette"], [], "palette only: unmutes the targets, or toast 'Not muted'"),
+  "snooze.open": c("triage", ["list", "thread", "selection", "select-all", "snoozed", "scheduled"], ["typing", "composer", "sheet", "settings"], {
+    list: "the When picker opens for the cursor row; picking a time removes it from the list",
+    thread: "the When picker opens for the conversation",
+    selection: "the When picker opens for the checked rows",
+    "select-all": "the When picker opens for every row of the view",
+    snoozed: "reschedule: the When picker opens for the cursor snooze",
+    scheduled: "reschedule: the When picker opens for the cursor send (if it can be rescheduled)",
+  }, "H"),
+  "snooze.cancel": c("triage", ["snoozed"], ["list", "thread", "typing"], "the cursor snooze is cancelled: the row leaves Snoozed and the conversation is back in the inbox", "⌫, shared with scheduled.cancel (each only has a handler in its own view)"),
+  "select.toggle": c("triage", ["list", "search", "split", "select-all"], ["thread", "typing", "composer", ...MODALS], "the cursor row is checked / unchecked (row--checked; 'N selected' in the bar). After ⌘A it excludes the row.", "X"),
+  "select.extendDown": c("triage", ["list", "search", "selection"], ["thread", "typing", "composer", ...MODALS], "the cursor row and the next are checked; cursor moves down", "⇧J, ⇧↓"),
+  "select.extendUp": c("triage", ["list", "search", "selection"], ["thread", "typing", "composer", ...MODALS], "the cursor row and the previous are checked; cursor moves up", "⇧K, ⇧↑"),
+  "select.all": c("triage", ["list", "search", "split"], ["thread", "typing", "composer", ...MODALS], "every row is checked; the bar shows the view's total 'N selected' (beyond the loaded page)", "⌘A. In a text field ⌘A selects the text instead."),
+
+  // ── compose ───────────────────────────────────────────────────────────
+  "compose.new": c("compose", ["list", "thread", "search", "selection", "snoozed", "scheduled"], ["typing", "composer", ...MODALS], "composer 'New message' opens with focus in To; a second C refocuses the open one", "C"),
+  "compose.reply": c("compose", ["list", "thread", "search"], ["typing", "composer", ...MODALS], "composer 'Reply' opens on the cursor row's / open conversation, focus in the body", "R"),
+  "compose.replyAll": c("compose", ["thread"], ["list", "typing", "composer", ...MODALS], "composer 'Reply all' opens on the open conversation", "Enter inside a conversation (in the list Enter opens instead)"),
+  "compose.forward": c("compose", ["list", "thread"], ["typing", "composer", ...MODALS], "composer 'Forward' opens", "F"),
+  "composer.send": c("compose", ["composer"], ["list", "thread", "typing"], "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays", "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS)."),
+  "composer.sendLater": c("compose", ["composer"], ["list", "thread"], "the Send later time picker opens in the composer; picking a time schedules the send", "⌘⇧L"),
+  "composer.followUp": c("compose", ["composer"], ["list", "thread"], "cycles 'Remind me if no reply' (off → N days → …) shown in the composer footer", "⌘⌥R"),
+  "composer.from": c("compose", ["composer"], ["list", "thread"], "the From switcher opens (and closes on a second press)", "⌘⇧F"),
+  "composer.discard": c("compose", ["composer"], ["list", "thread"], "the composer closes, the draft is deleted, toast 'Draft discarded'", "⌘⇧⌫"),
+  "scheduled.cancel": c("compose", ["scheduled"], ["list", "snoozed", "typing"], "the cursor send is cancelled: it leaves Scheduled, toast 'Send cancelled — it's in Drafts' with an Open action (no composer opens)", "⌫ in Scheduled"),
+  "scheduled.sendNow": c("compose", ["scheduled"], ["list", "snoozed"], "the cursor send goes now (failed / unknown ones ask to confirm a possible duplicate first)", "⌘↵ in Scheduled"),
+
+  // ── AI, search, palette, sheet, settings ─────────────────────────────
+  "ai.compose": c("ai-search-palette", ["composer", "ai-bar"], ["list", "thread", "no-ai-key"], {
+    composer: "the AI bar opens: draft mode with an empty body / no selection, edit mode (1-4 ops) with a selection",
+    "ai-bar": "⌘J again closes the bar (ignored while streaming)",
+  }, "⌘J"),
+  "ai.summarize": c("ai-search-palette", ["thread", "list", "ai-summary"], ["typing", "composer", "no-ai-key", "sheet", "settings", "palette"], {
+    thread: "a summary card streams in (section.ai-sum: loading → done); never the 'open a conversation' toast (regression 5ccfe89)",
+    list: "toast 'Open a conversation to summarise it' (AiHost fallback)",
+    "ai-summary": "⇧S again re-asks the model",
+  }, "⇧S. Inert with no AI key (AI-1: no surface at all)."),
+  "ai.ask": c("ai-search-palette", ["list", "thread", "search", "no-ai-key"], ["typing", "composer", ...MODALS], {
+    list: "the Ask your inbox dialog opens with focus in the question",
+    thread: "Ask opens over the conversation",
+    search: "Ask opens over the results",
+    "no-ai-key": "toast 'Add an OpenRouter key to ask your inbox' with an AI settings action",
+  }, "⇧A"),
+  "ai.settings": c("ai-search-palette", ["palette", "ai-card"], [], {
+    palette: "Settings opens on the AI section",
+    "ai-card": "Settings opens on the AI section with the cursor in the key / model field (one dialog, even over Settings); list keys stay inert behind it, Esc closes it",
+  }, "ai-card runs openAiSettings (src/features/ai/store.ts), which the Shell routes to Settings → AI"),
+  "search.open": c("ai-search-palette", ["list", "thread", "selection", "split", "snoozed", "scheduled", "search"], ["typing", "composer", ...MODALS], "the search field shows in the bar with focus; an open conversation closes; the selection clears", "/"),
+  "palette.open": c("ai-search-palette", ["list", "thread", "search", "selection", "snoozed", "scheduled", "settings", "add-account"], ["typing", "composer", "sheet"], {
+    list: "the command palette opens with focus in its input",
+    settings: "Settings closes and the palette opens in its place (never two dialogs stacked)",
+    "add-account": "Add account closes and the palette opens in its place (never two dialogs stacked)",
+  }, "⌘K. In the composer ⌘K is 'insert link' (composer-local). Over the sheet it is inert by design: the sheet owns the keyboard (ShortcutSheet's capture listener); Esc first."),
+  "help.shortcuts": c("ai-search-palette", ["list", "thread", "search", "snoozed", "scheduled", "sheet"], ["typing", "composer", "palette", "settings", "move-picker", "when-picker", "ai-ask", "add-account"], {
+    list: "the shortcut sheet opens; commands with no live handler here are dimmed",
+    sheet: "? again closes the sheet (its close key, the user's binding)",
+  }, "?"),
+  "settings.open": c("ai-search-palette", ["list", "thread", "search", "settings", "sheet", "add-account"], ["typing", "composer"], {
+    list: "Settings opens on Accounts", settings: "⌘, again closes Settings", "add-account": "Add account closes and Settings opens on Accounts in its place (one dialog)", sheet: "the sheet closes and Settings opens on Shortcuts (the sheet's footer advertises ⌘,; the sheet handles the key itself)",
+  }, "⌘,"),
+  "settings.shortcuts": c("ai-search-palette", ["palette", "sheet"], [], "palette: Settings opens on Shortcuts. Sheet: its 'Change shortcuts' link runs it"),
+  "settings.appearance": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Appearance"),
+  "settings.identities": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Identities"),
+  "settings.accounts": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Accounts"),
+
+  // ── reading and the rest ─────────────────────────────────────────────
+  "thread.loadImages": c("reading-and-misc", ["thread"], ["list", "typing", "composer", "settings", "confirm-dialog"], "blocked remote images in the expanded messages load (the 'images blocked' bar goes); with none blocked ⇧I does nothing", "⇧I"),
+  "thread.alwaysImages": c("reading-and-misc", ["palette"], [], "palette, in a conversation from someone else: images from that sender always load"),
+  "thread.neverImages": c("reading-and-misc", ["palette"], [], "palette, in a conversation from someone else: images from that sender never load"),
+  "thread.unsubscribe": c("reading-and-misc", ["thread"], ["list", "typing", "composer", "settings", "confirm-dialog"], "one-click: held with a Z-undo toast; mailto / web: a confirm dialog; no header: toast 'This conversation has no unsubscribe link'", "⇧U"),
+  "attachment.quicklook": c("reading-and-misc", ["thread"], ["list", "typing", "composer", "settings"], "Quick Look opens the focused (else newest) attachment; with no attachment Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open)", "Space. mock: file_quicklook resolves true with no visible effect, see the report's mock limits."),
+  "splits.edit": c("reading-and-misc", ["palette"], [], "palette only: Edit splits opens on the current split"),
+  "splits.new": c("reading-and-misc", ["palette"], [], "palette only: Edit splits opens on a new split"),
+  "snippet.*": c("reading-and-misc", ["composer", "palette"], ["list"], "typing ;trigger then Space / Tab in the composer body inserts the snippet; the palette lists 'Insert snippet: …' while a composer is open"),
+};
+
+// ── keys that never reach the keymap (handled inside one component) ──────────────────
+// `source` + `match`: the generator checks the text is still in that file.
+const k = (id, testGroup, scope, keys, effect, source, match, works = [scope], inert = []) => ({ id, testGroup, scope, keys, effect, source, match, works, inert });
+
+export const LOCAL_KEYS = [
+  // composer
+  k("composer.bold", "compose", "composer", ["mod+b"], "bold in the body (document.execCommand)", "src/features/composer/Editor.tsx", 'k === "b"'),
+  k("composer.italic", "compose", "composer", ["mod+i"], "italic", "src/features/composer/Editor.tsx", 'k === "i"'),
+  k("composer.underline", "compose", "composer", ["mod+u"], "underline", "src/features/composer/Editor.tsx", 'k === "u"'),
+  k("composer.link", "compose", "composer", ["mod+k"], "the link field opens (Enter applies, Esc cancels back to the body); ⌘K never opens the palette from the body", "src/features/composer/Editor.tsx", "openLink()"),
+  k("composer.bullets", "compose", "composer", ["mod+shift+8"], "bulleted list", "src/features/composer/Editor.tsx", "insertUnorderedList"),
+  k("composer.numbers", "compose", "composer", ["mod+shift+7"], "numbered list", "src/features/composer/Editor.tsx", "insertOrderedList"),
+  k("composer.quote", "compose", "composer", ["mod+shift+9"], "quote block", "src/features/composer/Editor.tsx", "quote()"),
+  k("composer.subjectEnter", "compose", "composer", ["enter"], "Enter in Subject moves focus to the body", "src/features/composer/Composer.tsx", 'e.key === "Enter" && !e.metaKey'),
+  k("composer.listKeysBlocked", "compose", "composer", ["e", "s", "j", "#", "g i", "/", "?"], "typed into the composer; no list shortcut fires (the composer stops propagation)", "src/features/composer/Composer.tsx", "e.stopPropagation()"),
+  k("recipient.suggest", "compose", "composer", ["down", "up", "enter", "tab"], "To autocomplete: arrows move the suggestion, Enter / Tab accept it as a chip", "src/features/composer/RecipientField.tsx", 'open && e.key === "ArrowDown"'),
+  k("recipient.commit", "compose", "composer", ["enter", "tab"], "a typed address becomes a chip", "src/features/composer/RecipientField.tsx", 'e.key === "Tab" && !e.shiftKey && text.trim()'),
+  k("recipient.backspace", "compose", "composer", ["backspace"], "in an empty field, removes the last chip", "src/features/composer/RecipientField.tsx", 'e.key === "Backspace" && !text && value.length'),
+  k("recipient.escape", "compose", "composer", ["escape"], "closes suggestions / clears the typed text first; the next Esc closes the composer", "src/features/composer/RecipientField.tsx", 'e.key === "Escape" && (open || text)'),
+  k("from.switcher", "compose", "composer", ["down", "up", "ctrl+n", "ctrl+p", "enter", "escape"], "From switcher: move, pick, close", "src/features/composer/FromSwitcher.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
+  k("snippet.expand", "compose", "composer", ["space", "tab"], "after ;trigger in the body, the snippet replaces the trigger", "src/features/thread/snippets.ts", 'e.key !== " " && e.key !== "Tab"'),
+  // AI bar
+  k("aiBar.escape", "ai-search-palette", "ai-bar", ["escape"], "streaming: cancel; tone list: back; else close the bar", "src/features/ai/AiComposer.tsx", 'if (k === "Escape")'),
+  k("aiBar.toggle", "ai-search-palette", "ai-bar", ["mod+j"], "closes the bar (not while streaming)", "src/features/ai/AiComposer.tsx", '(e.metaKey || e.ctrlKey) && k.toLowerCase() === "j"'),
+  k("aiBar.draftEnter", "ai-search-palette", "ai-bar", ["enter"], "draft mode: starts the draft from the instructions", "src/features/ai/AiComposer.tsx", "startDraft();"),
+  k("aiBar.ops", "ai-search-palette", "ai-bar", ["1", "2", "3", "4"], "edit mode: 1 Shorten, 2 Lengthen, 3 Fix grammar, 4 Change tone…", "src/features/ai/AiComposer.tsx", "pickOp(n - 1)"),
+  k("aiBar.opCycle", "ai-search-palette", "ai-bar", ["right", "down", "tab", "left", "up", "shift+tab", "enter"], "edit mode: move between the ops, Enter picks", "src/features/ai/AiComposer.tsx", "setOpIdx((i) => (i + 1) % OPS.length)"),
+  k("aiBar.tones", "ai-search-palette", "ai-bar", ["1", "2", "3", "4", "5", "6", "enter"], "tone list: 1-6 pick Friendly…Apologetic; Enter uses the typed tone", "src/features/ai/AiComposer.tsx", 'startEdit("tone", TONES[n - 1].toLowerCase())'),
+  k("aiBar.review", "ai-search-palette", "ai-bar", ["enter", "r"], "review: Enter accepts the edit, R retries", "src/features/ai/AiComposer.tsx", "retryRef.current()"),
+  k("aiBar.inserted", "ai-search-palette", "ai-bar", ["z", "mod+z", "enter"], "after insertion: Z / ⌘Z undo it as one step, Enter closes", "src/features/ai/AiComposer.tsx", "undoInsertion();"),
+  k("aiBar.errorEnter", "ai-search-palette", "ai-bar", ["enter"], "error: Enter runs the card's next step (retry / settings)", "src/features/ai/AiComposer.tsx", "[data-ai-next]"),
+  k("aiBar.bodyUndo", "ai-search-palette", "composer", ["mod+z"], "in the body right after an insertion, ⌘Z removes the whole insertion", "src/features/ai/AiComposer.tsx", "if (undoInsertion())"),
+  // Ask
+  k("ask.enter", "ai-search-palette", "ai-ask", ["enter", "shift+enter"], "Enter asks; ⇧Enter is a new line", "src/features/ai/AiAsk.tsx", 'e.key !== "Enter" || e.shiftKey'),
+  // palette
+  k("palette.nav", "ai-search-palette", "palette", ["down", "up", "ctrl+n", "ctrl+p", "pagedown", "pageup"], "moves the active item (wraps for arrows)", "src/features/palette/Palette.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
+  k("palette.enter", "ai-search-palette", "palette", ["enter"], "runs the active command (or opens the mailbox / split / contact / search) and closes", "src/features/palette/Palette.tsx", 'e.key === "Enter"'),
+  // search field
+  k("searchField.suggest", "ai-search-palette", "typing", ["down", "up", "tab", "right"], "moves through / accepts suggestions (operators, contacts, mailboxes, dates)", "src/features/search/SearchBar.tsx", 'case "ArrowDown":'),
+  k("searchField.enter", "ai-search-palette", "typing", ["enter", "mod+enter"], "Enter runs the search (focus goes to the results); ⌘↵ also searches the server", "src/features/search/SearchBar.tsx", "void s.searchServer();"),
+  k("searchField.escape", "ai-search-palette", "typing", ["escape"], "first Esc dismisses suggestions, the next leaves search", "src/features/search/SearchBar.tsx", "setDismissed(true)"),
+  // sheet
+  k("sheet.keys", "ai-search-palette", "sheet", ["escape", "?", "down", "up", "pagedown", "pageup", "a", "backspace"], "Esc / ? close; arrows / pages scroll; letters type into the filter; every other key is swallowed", "src/features/shortcuts/sheet.ts", 'if (e.key === "Escape") return { kind: "close" }'),
+  // settings
+  k("settings.sectionKeys", "ai-search-palette", "settings", ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9", "mod+0"], "⌘1…⌘9, ⌘0 jump to Accounts, Identities, Sending, Reading, Notifications, Appearance, Shortcuts, Splits, AI, General", "src/features/settings/SettingsPanel.tsx", "/^Digit[0-9]$/.test(e.code)"),
+  k("settings.navKeys", "ai-search-palette", "settings", ["j", "k", "down", "up"], "with focus in the section list, J / K / arrows move between sections", "src/features/settings/SettingsPanel.tsx", 'e.key === "ArrowDown" || e.key === "j"'),
+  k("settings.recordShortcut", "ai-search-palette", "settings", ["escape", "any"], "recording a binding: every key is captured (a sequence after 900 ms); Esc with nothing typed cancels", "src/features/settings/Shortcuts.tsx", 'e.key === "Escape" && !r.chords.length'),
+  // pickers and dialogs
+  k("movePicker.keys", "triage", "move-picker", ["down", "up", "ctrl+n", "ctrl+p", "enter", "shift+enter"], "move the active mailbox; Enter moves there; ⇧Enter adds the Gmail label only", "src/features/triage/MovePicker.tsx", "onPick(cur, e.shiftKey && gmailLabel(cur))"),
+  k("whenPicker.keys", "triage", "when-picker", ["down", "up", "ctrl+n", "ctrl+p", "enter", "escape"], "move the active time; Enter snoozes / schedules; Esc closes", "src/features/snooze/WhenPicker.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
+  k("splitEditor.keys", "reading-and-misc", "split-editor", ["mod+enter", "escape", "alt+up", "alt+down"], "⌘↵ saves, Esc closes, ⌥↑/⌥↓ reorder the split", "src/features/splits/SplitEditor.tsx", 'e.key === "Enter" && (e.metaKey || e.ctrlKey)'),
+  k("confirmDialog.keys", "reading-and-misc", "confirm-dialog", ["enter", "escape"], "Enter confirms (sends the unsubscribe), Esc cancels; every other key is swallowed", "src/features/thread/ReadingParts.tsx", 'else if (e.key === "Enter") goRef.current()'),
+  k("latePrompt.keys", "reading-and-misc", "late-prompt", ["enter", "e", "escape"], "Enter sends now, E edits it, Esc keeps it scheduled", "src/features/scheduled/LatePrompt.tsx", 'e.key === "e" || e.key === "E"'),
+];
+
+/** Remapping (SET-4): proved by one test per binding kind. */
+export const REBINDING = [
+  { id: "rebind", testGroup: "ai-search-palette", works: ["settings"], inert: [], effect: "Settings → Shortcuts: click Star's chip, press Y: Y stars, S no longer does; Reset brings S back. Also: a sequence (G X), a modified chord (⌘⇧Y), and Remove leaving a command keyless (gone from the sheet)." },
+];

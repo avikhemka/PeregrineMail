@@ -198,7 +198,7 @@ The build produces about 150 warnings (deprecated `sprintf`/SASL/`SecTrustEvalua
 
 ## 4. Patches (`patches/engine/`)
 
-All fifteen are `git format-patch` files against the pin `e735c44` (fixed author/date, zero `From`
+All sixteen are `git format-patch` files against the pin `e735c44` (fixed author/date, zero `From`
 hash, no `[PATCH n/m]` numbering), applied in order, one concern each. They are regenerated
 from commits in a scratch clone (`git format-patch -N --zero-commit --no-signature
 e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside the patch
@@ -221,6 +221,7 @@ e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside t
 | `0013-headers-before-bodies.patch` | `c19740261b23672fb7bbbeba750a0dcee91d9cde68167065bfef76fd6995ee25` |
 | `0014-calendar-contacts-env.patch` | `fad0f7d30c93cfba11ce7e938d17108be717a1cbb9a3c2369461a1446354d308` |
 | `0015-login-retry-worker-state.patch` | `ceff29d88b35e46c476ddc8173fee5e2391abe09944051d9e511766e32738a19` |
+| `0016-background-body-batches.patch` | `37b56a5d5871ebaaf267cd16a75073a680138a8404043bffa34440799318c008` |
 
 ### 0001-optional-identity-server.patch: no Mailspring server traffic
 
@@ -643,6 +644,74 @@ and emitted no worker-state around it, so `engine:sync-state` kept showing the l
 "reason":"login-rejected"}` before the wait (the foreground `busy` after it; the background's
 next pass `running`), which the core reports as `error` / "login rejected; retrying".
 Scenario `login-rejected-worker-state` (fake:dovecot; harness expectation `worker_states`).
+
+**0016-background-body-batches.patch** (owner report: "Syncing · 100%" for hours). With
+"Keep message bodies for: All mail" the background drained the offline backlog at about one
+body a second (30 reserved per pass, one UID FETCH round trip each; log `Body backlog in
+[Gmail]/All Mail: 30 queued` every 30-60 s), and since the pass set the folder's `busy` for
+body work as well, the core showed a fully listed account as syncing for the whole backlog.
+- The background (`syncMessageBodies(..., includeBacklog=true)`) reserves up to 150 messages
+  per folder per pass and fetches them in `SyncWorker::fetchBodiesInBatches`, newest first:
+  one `UID FETCH <set> (UID RFC822.SIZE)` for the batch, then 10 bodies per `UID FETCH <set>
+  BODY.PEEK[]` (mailcore's `fetchMessagesRawByUID`, which the search worker already uses), a
+  chunk at most 2 MB unless one message is larger. A pass stops after 32 MB or 90 s and
+  releases the rest; `syncNow` already reruns at once while a folder did work, so there is no
+  wait between passes and the other folders' headers are still checked between them. Log:
+  `Fetched N bodies from <path> in K FETCHes, T ms (S KB[, yielded Y ms to the foreground][,
+  released R for the next pass])`.
+- Before each chunk the background waits while the foreground worker is busy (a task, a
+  `need-bodies`, new mail in its idle folder), at most 5 s per chunk. `DeltaStream` remembers
+  the foreground's last worker state for this (`foregroundBusy()`), whether or not
+  `WORKER_STATE_EVENTS` is on. The two workers use separate IMAP connections; the wait gives
+  the user's work the bandwidth and the database's write lock.
+- A message the batch could not get (no copy in this folder, left out of the response, a
+  chunk refused NO/BAD) is fetched alone by `syncMessageBody`, which tries its other copies. A
+  connection or parse error releases the chunk and everything after it and throws, as the
+  per-message loop does; the 0002 backlog marks advance only when the whole batch was fetched.
+- `localStatus.busy` is header work only (`syncedMinUID > 1` or an unfinished deep scan); a
+  folder whose last pass still fetched bodies has `localStatus.peregrineBodiesBusy: true`.
+  `markFolderStatusSynced` and the STATUS-failed skip clear both. The core reads the pair to report "Up to date" plus a
+  separate offline-download percentage (engine-protocol §4.4).
+- A message is stamped attempted (`fetchedAt`) only once its chunk's FETCH has returned, just
+  before it is stored or fetched alone. A SIGTERM mid-FETCH (quit, restart, a body-window
+  change) leaves the chunk as unattempted reservations, which `releaseUnattemptedBodyFetches`
+  frees at the next launch; stamping the chunk up front left up to 10 bodies "failed for good"
+  per quit (review finding).
+- The first pass after `markAllFoldersBusy` (launch, wake, error retry) checks every folder's
+  headers and clears its `busy` without background body prefetch (log `- <path>: headers first
+  after marking all folders busy; body prefetch on the next pass`). Otherwise folder k's `busy`
+  stayed true through the body passes (up to 90 s each) of folders 1..k-1, and the account read
+  "Syncing" for minutes after every launch or wake. The pass reruns at once only when a
+  folder's last pass still had body work (`peregrineBodiesBusy`, or no flag yet); other
+  folders' new bodies wait for the next regular pass (at most 120 s; log `body prefetch not
+  pending`), so a wake with no backlog costs no second pass. An unconditional rerun also broke
+  upstream's `sent-copy-cleanup-store-refused`, whose refused STORE must survive one pass.
+- The foreground's batches are unchanged (30, one FETCH each, interruptible by queued work,
+  0011).
+Scenarios `background-body-batch-interrupted-by-quit` (SIGTERM during a 10-body FETCH: the
+chunk is released at launch and fetched, `unfetched_bodies: 0`; fails with the chunk stamped
+up front, 10 left) and `background-bodies-after-headers-on-restart` (two folders with a
+backlog, restart mid-backlog: both folders' header checks log before the first body batch).
+Review re-run (3 Dec 2026, 0001..0016 with the fixes, sha256 above): full suite on fake and
+dovecot, `-n 8`: **300 passed, 2 failed, 61 skipped**. `search-remote-noop-refused` is
+upstream's (§8). `search-remote-fetch-dropped-twice` is a log-timing flake made likelier by
+0016's quicker wake pass: the engine logs `connection lost ..., reconnecting` at ~0.05 s, but
+the final check (~1.6 s) can run before the engine's debounced log flush; it passed 5 of 5 with
+the check delayed 2.5 s, and 4 of 4 on 0001..0015. With the first version of the fix (an
+unconditional rerun after every wake) `sent-copy-cleanup-store-refused` failed every time.
+Scenario `background-body-backlog-batches` (fake:dovecot, `BODY_SYNC_MAX_AGE_DAYS=all`, 120
+messages 200 days old): 12 batched FETCHes and no single-UID body FETCH, every body stored,
+`busy` and `peregrineBodiesBusy` false at the end; 120 bodies in ~0.4 s. Upstream's
+`body-fetch-connection-dropped` dropped the connection only on single-UID body FETCHes, which
+the background no longer sends; it now matches batched ones too (`UID FETCH [\d:,]+
+BODY.PEEK[]`) and passes (the chunk and the rest are released, then fetched).
+
+**Full suite with 0001..0016 (3 Dec 2026),** `pytest test --servers fake,dovecot -n 6`
+(Docker Dovecot up, `build/harness-0016-full.log`): **297 passed, 3 failed, 61 skipped** in
+7 min 32 s. `search-remote-noop-refused[fake:dovecot]` is upstream's (above).
+`conformance probe_idle` and `search-remote-fetch-dropped-twice[fake:dovecot]` passed when
+re-run (3/3 for the latter; its engine log was identical to the 0015 build's in the failed
+run, the harness simply did not count the line), so timing under `-n 6`.
 
 `build-engine.sh`'s smoke test also checks that the schema version the built engine's
 migrate leaves (`PRAGMA user_version`) equals `ENGINE_SCHEMA_VERSION` in

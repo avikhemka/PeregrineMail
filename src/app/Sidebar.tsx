@@ -5,6 +5,7 @@ import { displayKeys } from "../lib/keys";
 import { ReauthAlert } from "../features/accounts/ReauthAlert";
 import type { AccountLive } from "./data";
 import { IconChevron, IconLabel, IconPlus, Mark, RoleIcon } from "./icons";
+import { headerStatus, offlineStatus } from "../lib/syncStatus";
 
 /** A non-mail view in the unified list (M4: Scheduled), shown after the role named in `after`. */
 export interface SidebarExtra {
@@ -40,7 +41,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
     <nav className="sb" aria-label="Mailboxes">
       <div className="sb-top" data-tauri-drag-region>
         <span className="sb-brand" data-tauri-drag-region title="Peregrine">
-          <Mark />
+          <Mark size={20} />
         </span>
       </div>
 
@@ -122,10 +123,11 @@ const STATE_TEXT: Record<string, string> = {
 };
 
 export function SyncIndicator({ account }: { account: AccountLive }) {
-  const frac = account.progress?.fraction;
-  let text = STATE_TEXT[account.state] ?? account.state;
-  if (account.state === "syncing" && frac != null) text += ` · ${Math.round(frac * 100)}%`;
+  // The glyph follows header sync only; the offline body download is in the tooltip.
+  let text = headerStatus(account.state, account.progress, STATE_TEXT);
   if (account.detail) text += ` — ${account.detail}`;
+  const offline = offlineStatus(account.state, account.bodies);
+  if (offline) text += `\n${offline}`;
   return (
     <span className={`sync sync--${account.state}`} title={text} role="status" aria-label={text}>
       <span className="sync-glyph" />

@@ -6,6 +6,7 @@
 // their modules), so the first frame is complete; contacts arrive per keystroke.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { pointerMoved } from "../../lib/hoverIntent";
 import { api, type AccountSummary, type Mailbox, type Participant, type View } from "../../lib/api";
 import { displayKeys, keymap } from "../../lib/keys";
 import { accountColor } from "../../lib/format";
@@ -266,7 +267,7 @@ function PaletteRow({ index, r, active, onHover, onRun }: { index: number; r: Ra
       role="option"
       aria-selected={active}
       className={`pal-row pal-row--${it.kind}${active ? " is-active" : ""}`}
-      onMouseMove={active ? undefined : onHover}
+      onMouseMove={active ? undefined : () => pointerMoved() && onHover()}
       onClick={onRun}
       title={it.detail ? `${it.title} — ${it.detail}` : undefined}
     >

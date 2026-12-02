@@ -1,0 +1,1393 @@
+// Group "ai-search-palette": ⌘K, ⌘J, ⇧S, ⇧A, /, ⌘,, ?, the palette-only commands (AI settings,
+// Settings: …), and the component-local keys of the AI bar, Ask, the palette, the search field,
+// the shortcut sheet and Settings (inventory.json: testGroup "ai-search-palette"), plus rebinding.
+//
+// Every command is pressed in every context the inventory lists for it: "works" contexts assert
+// the effect on screen, "inert" contexts assert that nothing a shortcut could change did change
+// (and that no toast appeared). Several cases build up state first (open a thread, let the AI
+// status load late, open and close modals, move between conversations) so a handler that
+// registered in the wrong order would lose.
+
+import { test, assert } from "../lib/harness.mjs";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ── local helpers ───────────────────────────────────────────────────────
+
+/** What any shortcut in this group could change (search value is left out: fields take typed keys). */
+const sig = (s) => ({
+  title: s.title,
+  thread: s.thread?.id ?? null,
+  dialogs: s.dialogs,
+  summary: s.summary,
+  aiBar: s.aiBar,
+  composer: s.composer?.title ?? null,
+  settings: s.settingsSection,
+  searchOpen: !!s.search,
+  checked: checked(s),
+  split: s.split,
+});
+
+/** Press `key` and prove nothing changed: no view, dialog, card or bar change, and no new toast. */
+async function inert(app, key, what, pick = sig) {
+  const before = await app.state();
+  await app.unchanged(() => app.press(key), pick, `${key} in ${what}`);
+  const after = await app.state();
+  const fresh = after.toasts.filter((t) => !before.toasts.includes(t));
+  assert.deepEqual(fresh, [], `${key} in ${what} showed a toast`);
+  return after;
+}
+
+/** Rows checked with X (the shared probe's selectedCount misses "2 conversations selected"). */
+const checked = (s) => s.rows.filter((r) => r.checked).length;
+const has = (s, d) => s.dialogs.includes(d);
+const only = (s, d) => s.dialogs.length === 1 && s.dialogs[0] === d;
+const PAL = "Command palette";
+const SHEET = "Keyboard shortcuts";
+const SETTINGS = "Settings";
+const ASK = "Ask your inbox";
+
+/** DOM reads the shared probe does not cover. */
+const dom = {
+  palActive: (app) =>
+    app.eval(() => {
+      const opts = [...document.querySelectorAll(".pal-list [role=option]")];
+      return { index: opts.findIndex((o) => o.getAttribute("aria-selected") === "true"), count: opts.length, title: document.querySelector(".pal-list [role=option][aria-selected=true] .pal-title")?.textContent ?? null };
+    }),
+  palInput: (app) => app.eval(() => document.querySelector(".pal-input")?.value ?? null),
+  askPhase: (app) => app.eval(() => /ai-ask--(\w+)/.exec(document.querySelector(".ai-ask")?.className ?? "")?.[1] ?? null),
+  askInput: (app) => app.eval(() => document.querySelector(".ai-ask-input")?.value ?? null),
+  body: (app) => app.eval(() => document.querySelector("section.composer .ed-body")?.innerText.replace(/\s+/g, " ").trim() ?? null),
+  firstPara: (app) => app.eval(() => document.querySelector("section.composer .ed-body > p")?.textContent ?? null),
+  aiOps: (app) => app.eval(() => ({ ops: !!document.querySelector(".ai-ops"), tones: !!document.querySelector(".ai-tones"), active: [...document.querySelectorAll(".ai-ops .ai-op")].findIndex((b) => b.classList.contains("is-active")), status: document.querySelector(".ai-bar .ai-status")?.textContent ?? null })),
+  aiInput: (app) => app.eval(() => document.activeElement?.classList.contains("ai-input") ?? false),
+  sheetScroll: (app) => app.eval(() => document.querySelector(".sks-body")?.scrollTop ?? null),
+  sheetFilter: (app) => app.eval(() => document.querySelector(".sks-filter")?.value ?? null),
+  sheetDim: (app, id) => app.eval((i) => document.querySelector(`.sks-row[data-cmd="${i}"]`)?.classList.contains("is-dim") ?? null, id),
+  sbPop: (app) => app.eval(() => ({ open: !!document.querySelector(".sb-pop:not(.sb-pop--hint)"), active: document.querySelector(".sb-input")?.getAttribute("aria-activedescendant") ?? null })),
+};
+
+/** In a composer body: the key is typed as `ch` and nothing else happens. */
+async function typesIntoBody(app, key, ch, what) {
+  const before = await dom.body(app);
+  await inert(app, key, what);
+  const after = await dom.body(app);
+  assert.equal(after.split(ch).length, before.split(ch).length + 1, `${ch} typed into the body (before: ${JSON.stringify(before)}, after: ${JSON.stringify(after)})`);
+}
+
+/** ⌘K, wait for the palette with focus in its input. */
+async function openPalette(app) {
+  await app.press("mod+k");
+  return app.until((s) => has(s, PAL) && s.focus?.cls?.includes("pal-input"), "palette open, focus in its input");
+}
+
+/** Open the palette, type `query`, move to the row titled `title` with ↓, run it with ↵. */
+async function paletteRun(app, query, title) {
+  await openPalette(app);
+  await app.type(query);
+  for (let i = 0; i < 30; i++) {
+    const a = await dom.palActive(app);
+    if (a.title === title) break;
+    await app.press("down");
+  }
+  const a = await dom.palActive(app);
+  assert.equal(a.title, title, `palette row "${title}" for "${query}"`);
+  await app.press("enter");
+  return app.until((s) => !has(s, PAL), "palette closed after ↵");
+}
+
+async function closeAll(app) {
+  for (let i = 0; i < 4; i++) {
+    const s = await app.state();
+    if (!s.dialogs.length) break;
+    await app.press("escape");
+    await sleep(80);
+  }
+  await app.blur();
+}
+
+/** Compose a message and schedule it (⌘⇧L ↵), so Scheduled has a row. */
+async function scheduleOne(app) {
+  await app.press("c");
+  await app.until((s) => s.composer?.focused, "composer open");
+  await app.type("bob@example.com");
+  await app.press("enter");
+  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.type("Body text");
+  await app.press("mod+shift+l");
+  await app.until((s) => has(s, "Send later"), "send-later picker");
+  await app.press("enter");
+  await app.until((s) => !s.composer && s.toasts.some((t) => /Scheduled for/.test(t)), "scheduled");
+}
+
+/** Contexts from inventory.json, each set up the way the owner would get there. */
+const CTX = {
+  list: async (app) => app.until((s) => s.rows.length && !s.thread && !s.dialogs.length, "list"),
+  thread: async (app) => app.openThread(),
+  search: async (app) => {
+    const word = (await app.state()).rows[0].subject.split(/\W+/).find((w) => w.length > 3);
+    await app.press("/");
+    await app.until((s) => s.search?.focused, "search field focused");
+    await app.type(word);
+    await app.press("enter");
+    return app.until((s) => s.search && !s.search.focused && s.rows.length, `results for "${word}", focus out of the field`);
+  },
+  selection: async (app) => {
+    await app.press("x", "shift+j");
+    return app.until((s) => checked(s) >= 2, "two rows checked");
+  },
+  split: async (app) => app.until((s) => s.split && s.rows.length, "a split tab active"),
+  snoozed: async (app) => {
+    await app.press("h");
+    await app.until((s) => has(s, "Snooze until"), "snooze picker");
+    await app.press("enter");
+    await app.until((s) => !s.dialogs.length && s.toasts.some((t) => /Snoozed until/.test(t)), "snoozed one");
+    await app.press("g h");
+    return app.until((s) => s.title === "Snoozed" && s.snoozed >= 1, "Snoozed view with a row");
+  },
+  scheduled: async (app) => {
+    await scheduleOne(app);
+    await app.press("g o");
+    return app.until((s) => s.title === "Scheduled" && s.scheduled, "Scheduled panel with a row");
+  },
+  /** New message, focus in the body. */
+  composer: async (app) => {
+    await app.press("c");
+    await app.until((s) => s.composer?.focused, "composer open");
+    await app.page.click("section.composer .ed-body > p:first-child");
+    return app.until((s) => s.focus?.label === "Message", "focus in the body");
+  },
+  /** Reply in an open conversation, focus in the body. */
+  reply: async (app) => {
+    await app.openThread();
+    await app.press("r");
+    await app.until((s) => s.composer?.focused, "reply composer open");
+    await app.page.click("section.composer .ed-body > p:first-child");
+    return app.until((s) => s.focus?.label === "Message" && s.thread, "focus in the reply body");
+  },
+  typing: async (app) => {
+    await app.press("/");
+    return app.until((s) => s.search?.focused, "search field focused");
+  },
+  palette: async (app) => openPalette(app),
+  sheet: async (app) => {
+    await app.press("?");
+    return app.until((s) => has(s, SHEET), "shortcut sheet open");
+  },
+  settings: async (app) => {
+    await app.press("mod+,");
+    return app.until((s) => has(s, SETTINGS) && s.settingsSection === "Accounts", "Settings open on Accounts");
+  },
+  "move-picker": async (app) => {
+    await app.press("l");
+    return app.until((s) => has(s, "Move or label"), "move picker open");
+  },
+  "when-picker": async (app) => {
+    await app.press("h");
+    return app.until((s) => has(s, "Snooze until"), "snooze picker open");
+  },
+  "ai-ask": async (app) => {
+    await app.press("shift+a");
+    return app.until((s) => has(s, ASK) && s.focus?.cls?.includes("ai-ask-input"), "Ask open");
+  },
+  "split-editor": async (app) => {
+    await paletteRun(app, "edit splits", "Edit splits…");
+    return app.until((s) => has(s, "Edit splits"), "split editor open");
+  },
+};
+
+/** For contexts that need knobs. */
+const CTX_QUERY = { split: { splits: null } };
+
+/** Composer body with a selected sentence, AI bar opened on it (edit mode). */
+async function editBar(app) {
+  await CTX.composer(app);
+  await app.type("This sentence is the one the AI will rewrite for us.");
+  await app.press("shift+home");
+  await app.press("mod+j");
+  return app.until((s) => s.aiBar === "prompt:edit", "AI bar in edit mode");
+}
+
+/** Composer body empty, AI bar opened in draft mode. */
+async function draftBar(app) {
+  await CTX.composer(app);
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:draft", "AI bar in draft mode");
+  assert.ok(await dom.aiInput(app), "focus in the AI instruction field");
+}
+
+/** Draft mode → instruction → ↵ → inserted. */
+async function insertDraft(app) {
+  await draftBar(app);
+  await app.type("thank them for the update");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:draft", "drafting");
+  return app.until((s) => s.aiBar === "inserted:draft", "draft inserted", 10000);
+}
+
+// ════════════════════════════════════════════════════════════════════════
+// palette.open (⌘K)
+// ════════════════════════════════════════════════════════════════════════
+
+for (const ctx of ["list", "thread", "search", "selection", "snoozed", "scheduled"]) {
+  test(`⌘K opens the palette in ${ctx}; Esc closes it back to ${ctx}`, { covers: [`palette.open@${ctx}`] }, async (app) => {
+    const before = await CTX[ctx](app);
+    await openPalette(app);
+    let s = await app.state();
+    assert.ok(only(s, PAL), `only the palette is open (dialogs: ${JSON.stringify(s.dialogs)})`);
+    assert.equal(await dom.palInput(app), "", "the input starts empty");
+    // ⌘K again: focus is in the input, so it does nothing (one palette, still open).
+    await app.press("mod+k");
+    s = await app.state();
+    assert.ok(only(s, PAL), "⌘K inside the palette leaves one palette open");
+    await app.press("escape");
+    s = await app.until((x) => !has(x, PAL), "palette closed");
+    assert.equal(s.title, before.title, "same view behind");
+    assert.equal(s.thread?.id ?? null, before.thread?.id ?? null, "same conversation behind");
+    assert.equal(checked(s), checked(before), "selection kept");
+  });
+}
+
+test("⌘K does nothing over the shortcut sheet (the sheet owns the keyboard); after Esc ⌘K opens the palette", { covers: ["palette.open@sheet"] }, async (app) => {
+  // By design (ShortcutSheet.tsx, commit f2681e5): no shortcut reaches the views behind the sheet.
+  await CTX.sheet(app);
+  const filter = await dom.sheetFilter(app);
+  const s = await inert(app, "mod+k", "the shortcut sheet");
+  assert.deepEqual(s.dialogs, [SHEET], "only the sheet is open");
+  assert.equal(await dom.sheetFilter(app), filter, "the filter box is unchanged");
+  await app.press("escape");
+  await app.until((x) => x.dialogs.length === 0, "sheet closed");
+  await openPalette(app);
+});
+
+test("⌘K does nothing while typing in the search field", { covers: ["palette.open@typing"] }, async (app) => {
+  await CTX.typing(app);
+  await inert(app, "mod+k", "the search field");
+  assert.ok((await app.state()).search.focused, "focus stays in the field");
+});
+
+test("⌘K in the composer body does not open the palette", { covers: ["palette.open@composer"] }, async (app) => {
+  await CTX.composer(app);
+  await app.press("mod+k");
+  await sleep(300);
+  const s = await app.state();
+  assert.ok(!has(s, PAL), `palette opened over the composer (dialogs: ${JSON.stringify(s.dialogs)})`);
+  assert.ok(s.composer, "composer still open");
+});
+
+/** ⌘K over Settings: the palette takes over (Settings closes; one dialog, never two stacked). */
+async function paletteReplacesSettings(app, what) {
+  const before = await app.state();
+  await app.press("mod+k");
+  const s = await app.until((x) => has(x, PAL), `palette over ${what}`, 1500).catch((e) => e.state);
+  assert.deepEqual(s.dialogs, [PAL], `⌘K over ${what}: expected only the palette (dialogs: ${JSON.stringify(s.dialogs)})`);
+  assert.equal(s.title, before.title, "same view behind");
+  await app.press("escape");
+  const after = await app.until((x) => x.dialogs.length === 0, "palette closed");
+  assert.equal(after.title, before.title, "Esc returns to the same view");
+}
+
+test("⌘K over Settings opens the palette in its place (the section list does not take ⌘K as K)", { covers: ["palette.open@settings"] }, async (app) => {
+  // Focus sits on a section button: the list's J/K handler must not take ⌘K as K.
+  await CTX.settings(app);
+  const section = (await app.state()).settingsSection;
+  await paletteReplacesSettings(app, "Settings");
+  await app.press("mod+,");
+  const s = await app.until((x) => has(x, SETTINGS), "settings again");
+  assert.equal(s.settingsSection, section, "the section list did not move");
+});
+
+test("⌘K over Settings after a click moved focus off the section list opens the palette in its place", { covers: ["palette.open@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.click(".set-sheet .set-title"); // plain text: focus leaves the section buttons
+  await paletteReplacesSettings(app, "Settings (focus off the section list)");
+});
+
+test("⌘J does nothing over Settings (the section list does not take it as J)", { covers: [] }, async (app) => {
+  await CTX.settings(app);
+  await inert(app, "mod+j", "Settings");
+});
+
+test("⌘K still opens the palette after a thread, late AI status, Settings, the sheet and J/K moves (order)", { covers: ["palette.open@thread"], query: { aistatusdelay: "1200" } }, async (app) => {
+  await app.openThread();
+  await app.press("j", "j", "k");
+  await sleep(1300); // AI status lands under the open conversation
+  await app.press("mod+,");
+  await app.until((s) => has(s, SETTINGS), "settings");
+  await app.press("mod+,");
+  await app.until((s) => !has(s, SETTINGS), "settings closed");
+  await app.press("?");
+  await app.until((s) => has(s, SHEET), "sheet");
+  await app.press("escape");
+  await app.until((s) => !has(s, SHEET), "sheet closed");
+  const tid = (await app.state()).thread.id;
+  await openPalette(app);
+  await app.press("escape");
+  const s = await app.until((x) => !x.dialogs.length, "closed");
+  assert.equal(s.thread?.id, tid, "Esc closed the palette, not the conversation");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// Palette-only commands: AI settings, Settings: …
+// ════════════════════════════════════════════════════════════════════════
+
+const PALETTE_SETTINGS = [
+  ["ai.settings", "ai settings", "AI settings", "AI"],
+  ["settings.shortcuts", "keyboard shortcuts", "Settings: Keyboard shortcuts", "Shortcuts"],
+  ["settings.appearance", "appearance", "Settings: Appearance (light / dark)", "Appearance"],
+  ["settings.identities", "identities", "Settings: Identities and signatures", "Identities"],
+  ["settings.accounts", "settings accounts", "Settings: Accounts", "Accounts"],
+];
+for (const [id, query, title, section] of PALETTE_SETTINGS) {
+  test(`Palette "${title}" opens Settings on ${section}`, { covers: [`${id}@palette`] }, async (app) => {
+    await paletteRun(app, query, title);
+    const s = await app.until((x) => has(x, SETTINGS) && x.settingsSection === section, `Settings on ${section}`);
+    assert.ok(only(s, SETTINGS), `only Settings is open (dialogs: ${JSON.stringify(s.dialogs)})`);
+  });
+}
+
+test("Palette AI settings opens Settings → AI after a thread, late AI status, J/K and a modal (order)", { covers: ["ai.settings@palette"], query: { aistatusdelay: "1000" } }, async (app) => {
+  await app.openThread();
+  await sleep(1100);
+  await app.press("j", "k", "j");
+  await app.press("shift+a");
+  await app.until((s) => has(s, ASK), "ask");
+  await app.press("escape");
+  await app.until((s) => !has(s, ASK), "ask closed");
+  await paletteRun(app, "ai settings", "AI settings");
+  const s = await app.until((x) => has(x, SETTINGS) && x.settingsSection === "AI", "Settings → AI");
+  assert.ok(only(s, SETTINGS), `one Settings sheet, no separate AI panel (dialogs: ${JSON.stringify(s.dialogs)})`);
+});
+
+test("Sheet: 'Change shortcuts in Settings' opens Settings on Shortcuts", { covers: ["settings.shortcuts@sheet"] }, async (app) => {
+  await CTX.sheet(app);
+  await app.click(".sks-foot .sks-link");
+  const s = await app.until((x) => has(x, SETTINGS) && x.settingsSection === "Shortcuts", "Settings → Shortcuts");
+  assert.ok(!has(s, SHEET), "the sheet closed");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// ai.compose (⌘J) and the AI bar's keys
+// ════════════════════════════════════════════════════════════════════════
+
+test("⌘J in an empty new-message body opens the AI bar in draft mode, focus in its field", { covers: ["ai.compose@composer"] }, async (app) => {
+  await draftBar(app);
+});
+
+test("⌘J with a selection opens the AI bar in edit mode (1–4 ops)", { covers: ["ai.compose@composer"] }, async (app) => {
+  await editBar(app);
+  const o = await dom.aiOps(app);
+  assert.ok(o.ops && o.active === 0, `ops listed, first active (${JSON.stringify(o)})`);
+});
+
+test("⌘J in a reply (inside a conversation, after J/K moves) opens the draft bar", { covers: ["ai.compose@composer"] }, async (app) => {
+  await app.openThread();
+  await app.press("j", "j", "k");
+  await app.until((s) => s.thread, "conversation");
+  await app.press("r");
+  await app.until((s) => s.composer?.focused, "reply open");
+  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:draft", "AI bar in draft mode in the reply");
+});
+
+test("⌘J again closes the AI bar and puts focus back in the body", { covers: ["ai.compose@ai-bar", "aiBar.toggle@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  await app.press("mod+j");
+  let s = await app.until((x) => x.aiBar === null, "bar closed");
+  assert.equal(s.focus?.label, "Message", "focus back in the body");
+  await app.press("mod+j");
+  s = await app.until((x) => x.aiBar === "prompt:draft", "⌘J reopens it");
+  await editBarToggle(app);
+});
+
+async function editBarToggle(app) {
+  // Edit mode too: ⌘J from the ops row closes.
+  await app.press("mod+j");
+  await app.until((x) => x.aiBar === null, "closed again");
+}
+
+test("⌘J is ignored while the draft is streaming", { covers: ["aiBar.toggle@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  await app.type("say hello");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:draft", "streaming");
+  await app.press("mod+j");
+  const s = await app.state();
+  assert.ok(s.aiBar === "streaming:draft" || s.aiBar === "inserted:draft", `⌘J did not close the bar mid-stream (aiBar: ${s.aiBar})`);
+});
+
+for (const ctx of ["list", "thread"]) {
+  test(`⌘J does nothing in ${ctx}`, { covers: [`ai.compose@${ctx}`] }, async (app) => {
+    await CTX[ctx](app);
+    await inert(app, "mod+j", ctx);
+  });
+}
+
+test("⌘J does nothing with no AI key (list and composer)", { covers: ["ai.compose@no-ai-key"], query: { ai: null } }, async (app) => {
+  await inert(app, "mod+j", "the list without a key");
+  await CTX.composer(app);
+  await inert(app, "mod+j", "the composer without a key");
+});
+
+test("AI bar draft: ↵ writes from the instructions, inserts, ↵ keeps it", { covers: ["aiBar.draftEnter@ai-bar", "aiBar.inserted@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  // ↵ with no instructions does nothing.
+  await app.press("enter");
+  await sleep(200);
+  assert.equal((await app.state()).aiBar, "prompt:draft", "↵ with an empty field does not start");
+  await app.type("thank them for the update");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:draft", "streaming");
+  await app.until((s) => s.aiBar === "inserted:draft", "inserted", 10000);
+  const text = await dom.firstPara(app);
+  assert.ok(text && text.trim().length > 0, "the draft is in the body");
+  await app.press("enter");
+  const s = await app.until((x) => x.aiBar === null, "↵ closed the bar");
+  assert.equal(s.focus?.label, "Message", "focus back in the body");
+  assert.equal(await dom.firstPara(app), text, "the draft stays");
+});
+
+for (const key of ["z", "mod+z"]) {
+  test(`AI bar after insertion: ${key === "z" ? "Z" : "⌘Z"} undoes the whole draft`, { covers: ["aiBar.inserted@ai-bar"] }, async (app) => {
+    await insertDraft(app);
+    await app.press(key);
+    const s = await app.until((x) => x.aiBar === null && x.toasts.some((t) => /AI text removed/.test(t)), "undone");
+    assert.equal((await dom.firstPara(app)).trim(), "", "body back to empty");
+    assert.ok(s.composer, "composer still open");
+  });
+}
+
+test("⌘Z in the body right after an insertion removes the whole insertion", { covers: ["aiBar.bodyUndo@composer"] }, async (app) => {
+  await insertDraft(app);
+  await app.press("enter"); // keep: focus back in the body
+  await app.until((s) => s.aiBar === null && s.focus?.label === "Message", "bar closed, focus in body");
+  assert.ok((await dom.firstPara(app)).trim().length > 0, "draft in the body");
+  await app.press("mod+z");
+  await app.until((s) => s.toasts.some((t) => /AI text removed/.test(t)), "toast 'AI text removed'");
+  assert.equal((await dom.firstPara(app)).trim(), "", "the whole insertion is gone in one ⌘Z");
+});
+
+test("AI bar Esc: while streaming cancels (body restored, bar back to the prompt); then closes", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  await app.type("write a long reply");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:draft", "streaming");
+  await app.press("escape");
+  let s = await app.until((x) => x.aiBar === "prompt:draft", "cancelled back to the prompt");
+  assert.ok(s.composer, "the composer did not close");
+  assert.equal((await dom.firstPara(app)).trim(), "", "the half-written draft was taken out");
+  await app.press("escape");
+  s = await app.until((x) => x.aiBar === null, "second Esc closes the bar");
+  assert.ok(s.composer, "composer still open (Esc belonged to the bar)");
+});
+
+test("AI bar Esc: in the tone list goes back to the ops; again closes", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
+  await editBar(app);
+  await app.press("4");
+  let o = await dom.aiOps(app);
+  assert.ok(o.tones, "4 opened the tone list");
+  await app.press("escape");
+  o = await dom.aiOps(app);
+  assert.ok(o.ops && !o.tones, `Esc went back to the ops (${JSON.stringify(o)})`);
+  assert.equal((await app.state()).aiBar, "prompt:edit");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed");
+});
+
+const OPS = [
+  ["1", /Shorten/i],
+  ["2", /Lengthen|Expand|Longer/i],
+  ["3", /grammar/i],
+];
+for (const [key, label] of OPS) {
+  test(`AI bar edit: ${key} runs its op and shows the review`, { covers: ["aiBar.ops@ai-bar"] }, async (app) => {
+    await editBar(app);
+    await app.press(key);
+    await app.until((s) => s.aiBar === "streaming:edit", "rewriting");
+    await app.until((s) => s.aiBar === "review:edit", "review", 10000);
+    const o = await dom.aiOps(app);
+    assert.match(o.status ?? "", label, `review status names the op (${o.status})`);
+  });
+}
+
+test("AI bar edit: 4 opens the tone list", { covers: ["aiBar.ops@ai-bar"] }, async (app) => {
+  await editBar(app);
+  await app.press("4");
+  await sleep(100);
+  const o = await dom.aiOps(app);
+  assert.ok(o.tones && !o.ops, `tone list shown (${JSON.stringify(o)})`);
+});
+
+test("AI bar edit: →/↓/Tab and ←/↑/⇧Tab move between ops (wrapping); ↵ picks", { covers: ["aiBar.opCycle@ai-bar"] }, async (app) => {
+  await editBar(app);
+  const at = async () => (await dom.aiOps(app)).active;
+  const steps = [
+    ["right", 1],
+    ["down", 2],
+    ["tab", 3],
+    ["tab", 0],
+    ["left", 3],
+    ["up", 2],
+    ["shift+tab", 1],
+    ["shift+tab", 0],
+    ["up", 3],
+    ["down", 0],
+  ];
+  for (const [k, want] of steps) {
+    await app.press(k);
+    assert.equal(await at(), want, `after ${k}`);
+  }
+  await app.press("right", "right"); // Fix grammar
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:edit", "↵ ran the active op");
+  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
+  assert.match((await dom.aiOps(app)).status ?? "", /grammar/i);
+});
+
+for (const [n, tone] of [["1", "friendly"], ["6", "apologetic"]]) {
+  test(`AI bar tones: ${n} picks ${tone}`, { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
+    await editBar(app);
+    await app.press("4");
+    await app.press(n);
+    await app.until((s) => s.aiBar === "streaming:edit", "rewriting");
+    await app.until((s) => s.aiBar === "review:edit", "review", 10000);
+    assert.match((await dom.aiOps(app)).status ?? "", new RegExp(`New ${tone} version`, "i"));
+  });
+}
+
+test("AI bar tones: ↵ uses the typed tone; digits typed after text go into the field", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
+  await editBar(app);
+  await app.press("4");
+  await app.type("pirate 2");
+  await sleep(100);
+  assert.equal((await app.state()).aiBar, "prompt:edit", "the 2 after text was typed, not a pick");
+  assert.equal(await app.eval(() => document.querySelector(".ai-input--tone")?.value), "pirate 2");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
+  assert.match((await dom.aiOps(app)).status ?? "", /New pirate 2 version/i);
+});
+
+test("AI bar review: R retries, ↵ replaces the selection (toast with ⌘Z undo)", { covers: ["aiBar.review@ai-bar"] }, async (app) => {
+  await editBar(app);
+  const before = await dom.firstPara(app);
+  await app.press("1");
+  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
+  await app.press("r");
+  await app.until((s) => s.aiBar === "streaming:edit", "R retried");
+  await app.until((s) => s.aiBar === "review:edit", "review again", 10000);
+  await app.press("enter");
+  const s = await app.until((x) => x.aiBar === null && x.toasts.some((t) => /Replaced with AI text/.test(t)), "replaced");
+  assert.notEqual(await dom.firstPara(app), before, "the selection was replaced");
+  assert.equal(s.focus?.label, "Message", "focus back in the body");
+  // ⌘Z right after restores the original.
+  await app.press("mod+z");
+  await app.until((x) => x.toasts.some((t) => /Original text restored/.test(t)), "⌘Z restored the original");
+  assert.equal(await dom.firstPara(app), before);
+});
+
+test("AI bar error: ↵ runs the card's next step (retry succeeds)", { covers: ["aiBar.errorEnter@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  await app.eval(() => window.__peregrineMock.aiFailNext("rate-limited"));
+  await app.type("say thanks");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "error:draft", "error card", 10000);
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:draft" || s.aiBar === "inserted:draft", "↵ retried");
+  await app.until((s) => s.aiBar === "inserted:draft", "inserted after retry", 10000);
+});
+
+test("AI bar error with no default model: ↵ opens Settings → AI (one dialog, cursor in the model search); Esc twice closes it, the composer stays", { covers: ["aiBar.errorEnter@ai-bar", "ai.settings@ai-card"], query: { ai: "key" } }, async (app) => {
+  await CTX.composer(app);
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "error:draft", "no-model error at once");
+  await app.press("enter");
+  let s = await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI", "Settings → AI, no other dialog");
+  s = await app.until((x) => /^Search .* models$/.test(x.focus?.label ?? ""), "cursor in the model search");
+  await app.press("escape");
+  await app.until((x) => only(x, SETTINGS) && !x.focus?.editable, "first Esc leaves the field");
+  await app.press("escape");
+  s = await app.until((x) => !x.dialogs.length, "second Esc closes Settings");
+  assert.ok(s.composer, "the composer is still open");
+});
+
+/** After Settings → AI closed over a conversation `opened` from the cursor row (`row`, taken
+ *  before it opened): Esc to the list and check the row was not starred / marked unread behind
+ *  Settings (the hidden list shows no flags while the conversation is open). */
+async function rowUntouched(app, row) {
+  await app.press("escape");
+  const s = await app.until((x) => !x.thread && x.cursor?.id === row.id, "back on the row in the list");
+  assert.equal(s.cursor.unread, false, "U did not mark it unread behind Settings");
+  assert.equal(s.cursor.starred, row.starred, "S did not star it behind Settings");
+  assert.equal(s.cursor.muted, row.muted, "M did not mute it behind Settings");
+}
+
+/** Settings → AI opened from a card, with focus taken off its field: list keys must do nothing. */
+async function listKeysInertOverAiSettings(app, threadId) {
+  await app.blur();
+  // openFlags: the open conversation's unread / star / mute, so S or U acting on it shows.
+  const pick = (x) => ({ thread: x.thread?.id ?? null, flags: x.openFlags, dialogs: x.dialogs, section: x.settingsSection, rows: x.rows.map((r) => r.id).slice(0, 6), composer: x.composer?.title ?? null });
+  for (const k of ["j", "k", "e", "#", "s", "u", "c", "r"]) await app.unchanged(() => app.press(k), pick, `${k} behind Settings → AI`, 200);
+  const s = await app.state();
+  assert.equal(s.thread?.id ?? null, threadId);
+}
+
+test("Summary card 'Choose a model': Settings → AI with the cursor in the model search; J/E/#/S do nothing behind it; Esc goes back to the conversation", { covers: ["ai.settings@ai-card"], query: { ai: "key", reject: "0" } }, async (app) => {
+  const row = (await app.state()).cursor;
+  const t = await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "error", "no-model card");
+  await app.click("section.ai-sum [data-ai-next]");
+  await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI", "Settings → AI, no standalone AI panel");
+  await app.until((x) => /^Search .* models$/.test(x.focus?.label ?? ""), "cursor in the model search");
+  await listKeysInertOverAiSettings(app, t.thread.id);
+  await app.press("escape");
+  const s = await app.until((x) => !x.dialogs.length, "Esc closes Settings");
+  assert.equal(s.thread?.id, t.thread.id, "back to the same conversation");
+  if ((await app.state()).summary) await app.press("escape");
+  await rowUntouched(app, row);
+});
+
+test("Summary card 'AI settings' (key refused): Settings → AI with the cursor on Replace… (↵ opens the key field); list keys do nothing behind it", { covers: ["ai.settings@ai-card"], query: { aierror: "invalid-key", reject: "0" } }, async (app) => {
+  const row = (await app.state()).cursor;
+  const t = await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "error", "key-refused card", 10_000);
+  await app.click("section.ai-sum [data-ai-next]");
+  await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI", "Settings → AI");
+  await app.settle(100);
+  assert.match(await app.eval(() => document.activeElement?.textContent ?? ""), /Replace/, "cursor on Replace…");
+  await app.press("enter");
+  await app.settle(100);
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("type")), "password", "↵ opens the key field with the cursor in it");
+  await listKeysInertOverAiSettings(app, t.thread.id);
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "Esc closes Settings");
+  if ((await app.state()).summary) await app.press("escape");
+  await rowUntouched(app, row);
+});
+
+test("⇧A toast 'AI settings' clicked over Settings: Settings switches to AI (never a second panel under it); Esc closes", { covers: ["ai.settings@ai-card"], query: { ai: null } }, async (app) => {
+  await app.press("shift+a");
+  await app.until((x) => x.toasts.some((t) => /ask your inbox/i.test(t)), "toast with an AI settings action");
+  await app.press("mod+,");
+  await app.until((x) => only(x, SETTINGS) && x.settingsSection === "Accounts", "Settings on Accounts");
+  await app.click(".toasts .toast-action");
+  let s = await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI", "Settings → AI in place");
+  await app.until((x) => x.focus?.editable, "cursor in the key field");
+  await app.press("escape", "escape");
+  s = await app.until((x) => !x.dialogs.length, "closed");
+  assert.equal(s.title, "Inbox");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// ai.summarize (⇧S)
+// ════════════════════════════════════════════════════════════════════════
+
+test("⇧S in the list: toast 'Open a conversation to summarise it', no card", { covers: ["ai.summarize@list"] }, async (app) => {
+  await app.press("shift+s");
+  const s = await app.until((x) => x.toasts.some((t) => /Open a conversation to summarise/.test(t)), "toast");
+  assert.equal(s.summary, null);
+  assert.equal(s.thread, null);
+});
+
+test("⇧S in a conversation streams a summary; ⇧S on the card asks again", { covers: ["ai.summarize@thread", "ai.summarize@ai-summary"] }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  await app.until((s) => s.summary, "card");
+  await app.until((s) => s.summary === "done", "done", 10000);
+  await app.press("shift+s");
+  let s = await app.until((x) => x.summary === "loading", "⇧S on the card re-asks (loading)", 3000);
+  assert.ok(!s.toasts.some((t) => /Open a conversation/.test(t)));
+  s = await app.until((x) => x.summary === "done", "done again", 10000);
+});
+
+test("⇧S after J/K through conversations, palette and Settings opened and closed (order)", { covers: ["ai.summarize@thread"] }, async (app) => {
+  await app.openThread();
+  await app.press("j", "j", "k", "j");
+  await openPalette(app);
+  await app.press("escape");
+  await app.until((s) => !has(s, PAL), "palette closed");
+  await app.press("mod+,");
+  await app.until((s) => has(s, SETTINGS), "settings");
+  await app.press("escape");
+  await app.until((s) => !has(s, SETTINGS), "settings closed");
+  await app.press("?");
+  await app.until((s) => has(s, SHEET), "sheet");
+  await app.press("?");
+  await app.until((s) => !has(s, SHEET), "sheet closed");
+  const tid = (await app.state()).thread.id;
+  await app.press("shift+s");
+  const s = await app.until((x) => x.summary || x.toasts.some((t) => /Open a conversation/.test(t)), "⇧S did something");
+  assert.ok(s.summary, `summary card, not a toast (toasts: ${JSON.stringify(s.toasts)})`);
+  assert.equal(s.thread.id, tid);
+});
+
+test("⇧S with the AI status landing late, after J/K moves and a list round-trip (order)", { covers: ["ai.summarize@thread", "ai.summarize@list"], query: { aistatusdelay: "1500" } }, async (app) => {
+  // Before the status loads ⇧S does nothing at all.
+  await inert(app, "shift+s", "the list before the AI status loads");
+  await app.openThread();
+  await app.press("j", "k", "j");
+  await sleep(1700);
+  await app.press("escape");
+  await app.until((s) => !s.thread, "list");
+  await app.press("shift+s");
+  await app.until((s) => s.toasts.some((t) => /Open a conversation/.test(t)), "list toast after status");
+  await app.press("enter");
+  await app.until((s) => s.thread, "open");
+  await app.until((s) => !s.toasts.some((t) => /Open a conversation/.test(t)), "toast gone", 5000);
+  await app.press("shift+s");
+  const s = await app.until((x) => x.summary || x.toasts.length, "⇧S did something");
+  assert.ok(s.summary && !s.toasts.some((t) => /Open a conversation/.test(t)), `summary, not the list toast (toasts: ${JSON.stringify(s.toasts)})`);
+});
+
+test("⇧S while typing in the search field types S, no summary or toast", { covers: ["ai.summarize@typing"] }, async (app) => {
+  await CTX.typing(app);
+  await inert(app, "shift+s", "the search field");
+  assert.equal((await app.state()).search.value, "S", "S went into the field");
+});
+
+test("⇧S in a reply body types S; no summary card", { covers: ["ai.summarize@composer"] }, async (app) => {
+  await CTX.reply(app);
+  await typesIntoBody(app, "shift+s", "S", "the reply body");
+});
+
+test("⇧S with no AI key does nothing in the list or a conversation", { covers: ["ai.summarize@no-ai-key"], query: { ai: null } }, async (app) => {
+  await inert(app, "shift+s", "the list without a key");
+  await app.openThread();
+  await inert(app, "shift+s", "a conversation without a key");
+});
+
+test("⇧S over the shortcut sheet does nothing (list and conversation)", { covers: ["ai.summarize@sheet"] }, async (app) => {
+  await CTX.sheet(app);
+  await inert(app, "shift+s", "the sheet over the list", (s) => ({ ...sig(s) }));
+  await app.press("escape");
+  await app.until((s) => !has(s, SHEET), "closed");
+  await app.openThread();
+  await CTX.sheet(app);
+  await inert(app, "shift+s", "the sheet over a conversation");
+});
+
+test("⇧S over Settings does nothing (no toast over the list)", { covers: ["ai.summarize@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await inert(app, "shift+s", "Settings over the list");
+});
+
+test("⇧S over Settings does nothing (no summary behind, over a conversation)", { covers: ["ai.summarize@settings"] }, async (app) => {
+  await app.openThread();
+  await CTX.settings(app);
+  await inert(app, "shift+s", "Settings over a conversation");
+});
+
+test("⇧S in the palette types into its input", { covers: ["ai.summarize@palette"] }, async (app) => {
+  await app.openThread();
+  await CTX.palette(app);
+  await inert(app, "shift+s", "the palette");
+  assert.equal(await dom.palInput(app), "S");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// ai.ask (⇧A) and Ask's keys
+// ════════════════════════════════════════════════════════════════════════
+
+for (const ctx of ["list", "thread", "search"]) {
+  test(`⇧A opens Ask your inbox in ${ctx}, focus in the question; Esc returns`, { covers: [`ai.ask@${ctx}`] }, async (app) => {
+    const before = await CTX[ctx](app);
+    await app.press("shift+a");
+    let s = await app.until((x) => has(x, ASK) && x.focus?.cls?.includes("ai-ask-input"), "Ask open, focus in question");
+    assert.ok(only(s, ASK));
+    assert.equal(s.thread?.id ?? null, before.thread?.id ?? null, "opened over what was there");
+    assert.equal(await dom.askInput(app), "", "question empty (⇧A was not typed into it)");
+    await app.press("escape");
+    s = await app.until((x) => !has(x, ASK), "closed");
+    assert.equal(s.thread?.id ?? null, before.thread?.id ?? null);
+    assert.equal(!!s.search, !!before.search, "search still active");
+  });
+}
+
+test("⇧A with the AI status loading late, after J/K in a conversation and Settings (order)", { covers: ["ai.ask@thread"], query: { aistatusdelay: "1200" } }, async (app) => {
+  await app.openThread();
+  await app.press("j", "k");
+  await app.press("mod+,");
+  await app.until((s) => has(s, SETTINGS), "settings");
+  await sleep(1300);
+  await app.press("mod+,");
+  await app.until((s) => !has(s, SETTINGS), "closed");
+  await app.press("shift+a");
+  const s = await app.until((x) => has(x, ASK) || x.toasts.length, "⇧A did something");
+  assert.ok(has(s, ASK), `Ask opened (toasts: ${JSON.stringify(s.toasts)})`);
+});
+
+test("⇧A with no AI key: a toast pointing to AI settings, no dialog", { covers: ["ai.ask@no-ai-key"], query: { ai: null } }, async (app) => {
+  await app.press("shift+a");
+  const s = await app.until((x) => x.toasts.some((t) => /Add an OpenRouter key to ask your inbox/.test(t)), "toast");
+  assert.ok(!has(s, ASK));
+});
+
+for (const ctx of ["typing", "palette", "sheet", "settings", "move-picker", "when-picker", "split-editor"]) {
+  test(`⇧A does nothing in ${ctx}`, { covers: [`ai.ask@${ctx}`] }, async (app) => {
+    await CTX[ctx](app);
+    await inert(app, "shift+a", ctx);
+  });
+}
+
+test("⇧A in the composer types A", { covers: ["ai.ask@composer"] }, async (app) => {
+  await CTX.composer(app);
+  await typesIntoBody(app, "shift+a", "A", "the composer");
+});
+
+test("⇧A inside Ask types A into the question", { covers: ["ai.ask@ai-ask"] }, async (app) => {
+  await CTX["ai-ask"](app);
+  await inert(app, "shift+a", "Ask");
+  assert.equal(await dom.askInput(app), "A");
+});
+
+test("Ask: ⇧↵ does not ask, ↵ asks and streams an answer", { covers: ["ask.enter@ai-ask"] }, async (app) => {
+  await CTX["ai-ask"](app);
+  await app.press("enter");
+  await sleep(150);
+  assert.equal(await dom.askPhase(app), "prompt", "↵ with no question does nothing");
+  await app.type("when is the offsite?");
+  await app.press("shift+enter");
+  await sleep(300);
+  assert.equal(await dom.askPhase(app), "prompt", "⇧↵ did not ask");
+  await app.press("enter");
+  const t0 = Date.now();
+  let phase;
+  while (Date.now() - t0 < 10000) {
+    phase = await dom.askPhase(app);
+    if (phase === "done") break;
+    await sleep(50);
+  }
+  assert.equal(phase, "done", "↵ asked and the answer finished");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// search.open (/) and the search field's keys
+// ════════════════════════════════════════════════════════════════════════
+
+for (const ctx of ["list", "thread", "selection", "snoozed", "scheduled", "search"]) {
+  test(`/ in ${ctx} focuses the search field; a conversation closes; the selection clears`, { covers: [`search.open@${ctx}`] }, async (app) => {
+    await CTX[ctx](app);
+    await app.press("/");
+    const s = await app.until((x) => x.search?.focused, "search field focused");
+    assert.equal(s.thread, null, "no conversation open");
+    assert.equal(checked(s), 0, "no rows checked");
+    assert.equal(s.search.value.includes("/"), false, "/ was not typed into the field");
+  });
+}
+
+test("/ with a split tab active focuses the search field", { covers: ["search.open@split"], query: CTX_QUERY.split }, async (app) => {
+  await CTX.split(app);
+  await app.press("/");
+  await app.until((x) => x.search?.focused, "search field focused");
+});
+
+test("/ while typing in the search field types /", { covers: ["search.open@typing"] }, async (app) => {
+  await CTX.typing(app);
+  await inert(app, "/", "the search field");
+  assert.equal((await app.state()).search.value, "/");
+});
+
+test("/ in the composer body types /", { covers: ["search.open@composer"] }, async (app) => {
+  await CTX.composer(app);
+  await typesIntoBody(app, "/", "/", "the composer");
+});
+
+for (const ctx of ["palette", "sheet", "settings", "move-picker", "when-picker", "ai-ask", "split-editor"]) {
+  test(`/ does nothing in ${ctx}`, { covers: [`search.open@${ctx}`] }, async (app) => {
+    await CTX[ctx](app);
+    await inert(app, "/", ctx);
+  });
+}
+
+test("Search field: ↓/↑ move through suggestions, Tab accepts", { covers: ["searchField.suggest@typing"] }, async (app) => {
+  await CTX.typing(app);
+  await app.type("is");
+  let p = await dom.sbPop(app);
+  assert.ok(p.open, "operator suggestions open (is:unread, is:starred)");
+  assert.equal(p.active, null, "none active yet");
+  await app.press("down");
+  p = await dom.sbPop(app);
+  assert.equal(p.active, "sb-opt-0");
+  await app.press("down");
+  assert.equal((await dom.sbPop(app)).active, "sb-opt-1");
+  await app.press("up", "up");
+  assert.equal((await dom.sbPop(app)).active, null, "↑ back to none");
+  assert.equal((await app.state()).search.value, "is", "arrows typed nothing");
+  await app.press("tab");
+  const s = await app.state();
+  assert.match(s.search.value, /^is:\w+/, `Tab completed the first suggestion (${s.search.value})`);
+  assert.ok(s.search.focused, "focus stays in the field");
+});
+
+test("Search field: → accepts the active suggestion at the end of the text", { covers: ["searchField.suggest@typing"] }, async (app) => {
+  await CTX.typing(app);
+  await app.type("is");
+  await app.press("down", "down", "right");
+  const s = await app.state();
+  assert.match(s.search.value, /^is:starred/, `→ accepted (${s.search.value})`);
+});
+
+test("Search field: ↵ runs the search and moves focus to the results", { covers: ["searchField.enter@typing", "search.open@search"] }, async (app) => {
+  const s = await CTX.search(app);
+  assert.equal(s.title, null, "results replaced the view title");
+  // J moves in the results now that focus left the field.
+  const first = s.cursor?.id;
+  await app.press("j");
+  await app.until((x) => x.cursor && x.cursor.id !== first, "J moves in the results");
+});
+
+test("Search field: ⌘↵ also searches the server", { covers: ["searchField.enter@typing"] }, async (app) => {
+  await CTX.typing(app);
+  const word = (await app.state()).rows[0]?.subject?.split(/\W+/).find((w) => w.length > 3) ?? "report";
+  await app.type(word);
+  await app.press("mod+enter");
+  await app.until((s) => s.search && !s.search.focused, "focus left the field");
+  const server = await app.eval(() => new Promise((r) => setTimeout(() => r(document.querySelector(".sb-server")?.textContent ?? null), 600)));
+  assert.ok(server && !/Search server/.test(server), `a server search ran (sb-server: ${server})`);
+});
+
+test("Search field: first Esc dismisses suggestions, the next leaves search", { covers: ["searchField.escape@typing"] }, async (app) => {
+  await CTX.typing(app);
+  await app.type("is");
+  assert.ok((await dom.sbPop(app)).open, "suggestions open");
+  await app.press("escape");
+  let s = await app.state();
+  assert.ok(!(await dom.sbPop(app)).open, "suggestions dismissed");
+  assert.ok(s.search?.focused, "still in the field");
+  await app.press("escape");
+  s = await app.until((x) => !x.search && x.title === "Inbox", "search left, back to Inbox");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// settings.open (⌘,) and Settings' own keys
+// ════════════════════════════════════════════════════════════════════════
+
+for (const ctx of ["list", "thread", "search"]) {
+  test(`⌘, opens Settings on Accounts in ${ctx}; ⌘, again closes`, { covers: [`settings.open@${ctx}`, "settings.open@settings"] }, async (app) => {
+    const before = await CTX[ctx](app);
+    await app.press("mod+,");
+    let s = await app.until((x) => has(x, SETTINGS) && x.settingsSection === "Accounts", "Settings on Accounts");
+    assert.ok(only(s, SETTINGS));
+    await app.press("mod+,");
+    s = await app.until((x) => !has(x, SETTINGS), "closed");
+    assert.equal(s.thread?.id ?? null, before.thread?.id ?? null, "same conversation behind");
+    assert.equal(!!s.search, !!before.search);
+  });
+}
+
+test("⌘, reopens on Accounts after moving to another section; works after J/K and a palette round-trip", { covers: ["settings.open@settings", "settings.open@list"] }, async (app) => {
+  await app.press("j", "j");
+  await openPalette(app);
+  await app.press("escape");
+  await CTX.settings(app);
+  await app.press("mod+6");
+  await app.until((s) => s.settingsSection === "Appearance", "Appearance");
+  await app.press("mod+,");
+  await app.until((s) => !has(s, SETTINGS), "closed");
+  await app.press("mod+,");
+  await app.until((s) => has(s, SETTINGS) && s.settingsSection === "Accounts", "reopened on Accounts");
+});
+
+test("⌘, over the shortcut sheet opens Settings (the sheet advertises it)", { covers: ["settings.open@sheet"] }, async (app) => {
+  await CTX.sheet(app);
+  await app.press("mod+,");
+  // The sheet closes, then Settings opens on the next frame (as the footer link does).
+  const s = await app.until((x) => has(x, SETTINGS), "⌘, opened Settings", 1500).catch((e) => e.state);
+  assert.ok(has(s, SETTINGS) && !has(s, SHEET), `expected Settings instead of the sheet; dialogs: ${JSON.stringify(s.dialogs)}`);
+  assert.equal(s.settingsSection, "Shortcuts", "Settings opens on Shortcuts, like the footer link");
+});
+
+test("⌘, does nothing while typing in the search field", { covers: ["settings.open@typing"] }, async (app) => {
+  await CTX.typing(app);
+  await inert(app, "mod+,", "the search field");
+});
+
+test("⌘, does nothing in the composer body", { covers: ["settings.open@composer"] }, async (app) => {
+  await CTX.composer(app);
+  await inert(app, "mod+,", "the composer");
+});
+
+test("Settings: ⌘1…⌘9, ⌘0 jump to each section", { covers: ["settings.sectionKeys@settings"] }, async (app) => {
+  await CTX.settings(app);
+  const want = ["Accounts", "Identities", "Sending", "Reading", "Notifications", "Appearance", "Shortcuts", "Splits", "AI", "General"];
+  for (const [i, name] of want.entries()) {
+    const k = i === 9 ? "mod+0" : `mod+${i + 1}`;
+    await app.press(k);
+    await app.until((s) => s.settingsSection === name, `${k} → ${name}`);
+  }
+  assert.ok(has(await app.state(), SETTINGS), "Settings still open");
+});
+
+test("Settings: J / K / ↓ / ↑ move between sections with focus in the list", { covers: ["settings.navKeys@settings"] }, async (app) => {
+  await CTX.settings(app);
+  const steps = [
+    ["j", "Identities"],
+    ["j", "Sending"],
+    ["k", "Identities"],
+    ["down", "Sending"],
+    ["up", "Identities"],
+    ["k", "Accounts"],
+    ["k", "General"], // wraps
+    ["j", "Accounts"],
+  ];
+  for (const [k, name] of steps) {
+    await app.press(k);
+    await app.until((s) => s.settingsSection === name, `${k} → ${name}`);
+  }
+  const s = await app.state();
+  assert.equal(s.title, "Inbox", "J/K did not move anything behind Settings");
+  assert.equal(s.thread, null);
+});
+
+test("Settings: recording a shortcut, Esc with nothing typed cancels (Settings stays open)", { covers: ["settings.recordShortcut@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+7");
+  await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
+  const row = '.set-key-row:has(.set-key-title[title="triage.star"])';
+  await app.click(`${row} .set-key-btn`);
+  await app.page.waitForSelector(`${row}.is-recording`);
+  await app.press("escape");
+  await app.page.waitForSelector(`${row}:not(.is-recording)`);
+  const s = await app.state();
+  assert.ok(has(s, SETTINGS), "Esc cancelled the recording, not Settings");
+  assert.equal(await app.eval((r) => document.querySelector(r)?.classList.contains("is-changed"), row), false, "nothing changed");
+});
+
+test("Settings: ⌘1 can be recorded as a shortcut (the section keys do not take it while recording)", { covers: ["settings.recordShortcut@settings", "settings.sectionKeys@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+7");
+  await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
+  const row = '.set-key-row:has(.set-key-title[title="ai.settings"])';
+  await app.click(`${row} .set-key-add`);
+  await app.page.waitForSelector(`${row}.is-recording`);
+  await app.press("mod+1");
+  await sleep(700);
+  const s = await app.state();
+  assert.equal(s.settingsSection, "Shortcuts", `⌘1 while recording switched Settings to ${s.settingsSection} (the recording is lost)`);
+  await app.page.waitForSelector(`${row}.is-changed`, { timeout: 3000 });
+});
+
+test("Settings: while recording, every key is captured (Q J recorded; J does not move the section)", { covers: ["settings.recordShortcut@settings"] }, async (app) => {
+  const rows = (await app.state()).rows.map((r) => r.id);
+  await CTX.settings(app);
+  await app.press("mod+7");
+  await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
+  const row = '.set-key-row:has(.set-key-title[title="ai.settings"])';
+  await app.click(`${row} .set-key-add`);
+  await app.page.waitForSelector(`${row}.is-recording`);
+  await app.press("q j");
+  await app.page.waitForSelector(`${row}.is-changed`, { timeout: 4000 });
+  const s = await app.state();
+  assert.equal(s.settingsSection, "Shortcuts", "J was recorded, not handled by the section list");
+  assert.match(await app.eval((r) => document.querySelector(r)?.textContent ?? "", row), /Q\s*J/, "Q J recorded as a sequence");
+  await app.press("escape");
+  await app.until((x) => !has(x, SETTINGS), "closed");
+  await app.blur();
+  assert.deepEqual((await app.state()).rows.map((r) => r.id), rows, "nothing archived behind");
+  // And the new binding works: Q J opens Settings → AI.
+  await app.press("q j");
+  await app.until((x) => has(x, SETTINGS) && x.settingsSection === "AI", "Q J runs AI settings");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// help.shortcuts (?) and the sheet's keys
+// ════════════════════════════════════════════════════════════════════════
+
+for (const ctx of ["list", "thread", "search", "snoozed", "scheduled"]) {
+  test(`? opens the shortcut sheet in ${ctx}; ? again closes it`, { covers: [`help.shortcuts@${ctx}`, "help.shortcuts@sheet"] }, async (app) => {
+    const before = await CTX[ctx](app);
+    await app.press("?");
+    let s = await app.until((x) => has(x, SHEET), "sheet open");
+    assert.ok(only(s, SHEET));
+    assert.equal(await dom.sheetFilter(app), "", "? was not typed into the filter");
+    if (ctx === "list") {
+      assert.equal(await dom.sheetDim(app, "nav.down"), false, "J is live in the list");
+      assert.equal(await dom.sheetDim(app, "ai.compose"), true, "⌘J is dimmed in the list");
+    }
+    if (ctx === "thread") assert.equal(await dom.sheetDim(app, "ai.compose"), true, "⌘J is dimmed in a conversation");
+    await app.press("?");
+    s = await app.until((x) => !has(x, SHEET), "? closed it");
+    assert.equal(s.thread?.id ?? null, before.thread?.id ?? null);
+    assert.equal(s.title, before.title);
+  });
+}
+
+for (const ctx of ["typing", "palette", "settings", "move-picker", "when-picker", "ai-ask"]) {
+  test(`? does nothing in ${ctx}`, { covers: [`help.shortcuts@${ctx}`] }, async (app) => {
+    await CTX[ctx](app);
+    await inert(app, "?", ctx);
+  });
+}
+
+test("? in the composer body types ?", { covers: ["help.shortcuts@composer"] }, async (app) => {
+  await CTX.composer(app);
+  await typesIntoBody(app, "?", "?", "the composer");
+});
+
+test("Sheet: Esc closes; arrows and pages scroll; nothing reaches the list", { covers: ["sheet.keys@sheet"] }, async (app) => {
+  const s0 = await app.state();
+  await CTX.sheet(app);
+  assert.equal(await dom.sheetScroll(app), 0);
+  await app.press("down");
+  const a = await dom.sheetScroll(app);
+  assert.ok(a > 0, `↓ scrolled (${a})`);
+  await app.press("pagedown");
+  const b = await dom.sheetScroll(app);
+  assert.ok(b > a, `PageDown scrolled further (${b})`);
+  await app.press("up");
+  assert.ok((await dom.sheetScroll(app)) < b, "↑ scrolled back");
+  await app.press("pageup", "pageup");
+  assert.equal(await dom.sheetScroll(app), 0, "PageUp to the top");
+  await app.press("escape");
+  const s = await app.until((x) => !has(x, SHEET), "Esc closed");
+  assert.equal(s.cursor.id, s0.cursor.id, "the arrows did not move the list cursor");
+});
+
+test("Sheet: letters filter (not shortcuts), ⌫ erases, ? types once the filter has text", { covers: ["sheet.keys@sheet"] }, async (app) => {
+  const rows = (await app.state()).rows.map((r) => ({ id: r.id, starred: r.starred }));
+  await CTX.sheet(app);
+  await app.press("e", "s", "a");
+  assert.equal(await dom.sheetFilter(app), "esa");
+  await app.press("backspace");
+  assert.equal(await dom.sheetFilter(app), "es");
+  await app.press("?");
+  assert.equal(await dom.sheetFilter(app), "es?", "? with text in the filter types");
+  assert.ok(has(await app.state(), SHEET), "still open");
+  // Click into the sheet body (focus leaves the filter): typing still goes to the filter.
+  await app.page.click(".sks-title");
+  await app.press("a");
+  assert.equal(await dom.sheetFilter(app), "es?a", "typed into the filter from elsewhere in the sheet");
+  await app.press("escape");
+  await app.until((x) => !has(x, SHEET), "closed");
+  assert.deepEqual((await app.state()).rows.map((r) => ({ id: r.id, starred: r.starred })), rows, "E/S never archived or starred");
+});
+
+test("Sheet: with focus off the filter, Backspace erases and ? closes when empty", { covers: ["sheet.keys@sheet"] }, async (app) => {
+  await CTX.sheet(app);
+  await app.page.click(".sks-title");
+  await app.press("j");
+  assert.equal(await dom.sheetFilter(app), "j");
+  await app.page.click(".sks-title");
+  await app.press("backspace");
+  assert.equal(await dom.sheetFilter(app), "");
+  await app.page.click(".sks-title");
+  await app.press("?");
+  await app.until((x) => !has(x, SHEET), "? closed with an empty filter");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// The palette's own keys
+// ════════════════════════════════════════════════════════════════════════
+
+test("Palette: ↓/↑ and ⌃N/⌃P move (wrapping), PageDown/PageUp jump 8", { covers: ["palette.nav@palette"] }, async (app) => {
+  await CTX.palette(app);
+  let a = await dom.palActive(app);
+  assert.equal(a.index, 0);
+  const n = a.count;
+  assert.ok(n > 10, `enough rows to page (${n})`);
+  const steps = [
+    ["down", 1],
+    ["ctrl+n", 2],
+    ["up", 1],
+    ["ctrl+p", 0],
+    ["up", n - 1],
+    ["down", 0],
+    ["pagedown", 8],
+    ["pagedown", 16],
+    ["pageup", 8],
+    ["pageup", 0],
+    ["pageup", 0],
+  ];
+  for (const [k, want] of steps) {
+    await app.press(k);
+    a = await dom.palActive(app);
+    assert.equal(a.index, want, `after ${k}`);
+  }
+  assert.equal(await dom.palInput(app), "", "⌃N / ⌃P typed nothing");
+});
+
+test("Palette: ↵ runs the active command and closes (Go to Starred)", { covers: ["palette.enter@palette"] }, async (app) => {
+  await paletteRun(app, "go to starred", "Go to Starred");
+  await app.until((s) => s.title === "Starred", "Starred view");
+});
+
+test("Palette: ↵ on a typed command after moving with ↓ runs that one, not the first", { covers: ["palette.enter@palette"] }, async (app) => {
+  await openPalette(app);
+  await app.type("settings");
+  await app.press("down");
+  const a = await dom.palActive(app);
+  assert.ok(a.index === 1 && a.title, "second row active");
+  await app.press("enter");
+  await app.until((s) => !has(s, PAL), "closed");
+  const want = { "Settings: Keyboard shortcuts": "Shortcuts", "Settings: Appearance (light / dark)": "Appearance", "Settings: Identities and signatures": "Identities", "Settings: Accounts": "Accounts", Settings: "Accounts", "AI settings": "AI" }[a.title];
+  // The command runs on the frame after the palette closes: wait for its effect, not a fixed time.
+  if (want) await app.until((s) => s.settingsSection === want, `ran "${a.title}" (Settings on ${want})`);
+  else {
+    await sleep(200);
+    const s = await app.state();
+    assert.ok(s.dialogs.length || s.title, `ran "${a.title}"`);
+  }
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// Rebinding (Settings → Shortcuts)
+// ════════════════════════════════════════════════════════════════════════
+
+const STAR = '.set-key-row:has(.set-key-title[title="triage.star"])';
+
+async function shortcutsSection(app) {
+  await CTX.settings(app);
+  await app.press("mod+7");
+  await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
+}
+
+async function leaveSettings(app) {
+  await app.press("escape");
+  await app.until((x) => !has(x, SETTINGS), "settings closed");
+  await app.blur();
+}
+
+/** Click a chip (or "+"/"Add shortcut") of `row`, press `keys`, wait for it to be saved. */
+async function record(app, row, which, keys) {
+  await app.click(`${row} ${which}`);
+  await app.page.waitForSelector(`${row}.is-recording`);
+  await app.press(keys);
+  await app.page.waitForSelector(`${row}:not(.is-recording)`, { timeout: 4000 });
+}
+
+test("Rebind: Reset brings S back for Star", { covers: ["rebind@settings"] }, async (app) => {
+  await shortcutsSection(app);
+  await record(app, STAR, ".set-key-btn", "y");
+  await app.page.waitForSelector(`${STAR}.is-changed`);
+  await app.click(`${STAR} .set-key-reset`);
+  await app.page.waitForSelector(`${STAR}:not(.is-changed)`);
+  await leaveSettings(app);
+  await inert(app, "y", "the list after Reset");
+  await app.press("s");
+  await app.until((s) => s.rows[0].starred, "S stars again");
+});
+
+test("Rebind: a sequence (G X) stars; S no longer does", { covers: ["rebind@settings"] }, async (app) => {
+  await shortcutsSection(app);
+  await record(app, STAR, ".set-key-btn", "g x");
+  await app.page.waitForSelector(`${STAR}.is-changed`);
+  await leaveSettings(app);
+  await inert(app, "s", "the list (S unbound)");
+  await app.press("g x");
+  await app.until((s) => s.rows[0].starred, "G X stars");
+});
+
+test("Rebind: a modified chord (⌘⇧Y) stars", { covers: ["rebind@settings"] }, async (app) => {
+  await shortcutsSection(app);
+  await record(app, STAR, ".set-key-btn", "mod+shift+y");
+  await app.page.waitForSelector(`${STAR}.is-changed`);
+  await leaveSettings(app);
+  await app.press("mod+shift+y");
+  await app.until((s) => s.rows[0].starred, "⌘⇧Y stars");
+});
+
+test("Rebind: Remove leaves Star keyless; S does nothing and the sheet shows no key", { covers: ["rebind@settings"] }, async (app) => {
+  await shortcutsSection(app);
+  await app.click(`${STAR} .set-key-x`);
+  await app.page.waitForSelector(`${STAR} .set-key-add.is-empty`);
+  await leaveSettings(app);
+  await inert(app, "s", "the list (Star unbound)");
+  assert.equal((await app.state()).rows[0].starred, false);
+  await app.press("?");
+  await app.until((s) => has(s, SHEET), "sheet");
+  const none = await app.eval(() => !!document.querySelector('.sks-row[data-cmd="triage.star"] .sks-none'));
+  assert.ok(none, "the sheet shows — for Star");
+});
+
+test("Rebind ⇧S → ⇧Z: ⇧Z summarises in a conversation, ⇧S no longer does (survives J/K)", { covers: ["rebind@settings", "ai.summarize@thread"] }, async (app) => {
+  await shortcutsSection(app);
+  const row = '.set-key-row:has(.set-key-title[title="ai.summarize"])';
+  await record(app, row, ".set-key-btn", "shift+z");
+  await app.page.waitForSelector(`${row}.is-changed`);
+  await leaveSettings(app);
+  await app.openThread();
+  await app.press("j", "k");
+  await app.until((s) => s.thread, "conversation");
+  await inert(app, "shift+s", "a conversation (⇧S unbound)");
+  await app.press("shift+z");
+  await app.until((s) => s.summary, "⇧Z summarises");
+});
+
+test("Rebind ⌘K → ⌘⇧P: the palette follows; ⌘K does nothing", { covers: ["rebind@settings", "palette.open@list"] }, async (app) => {
+  await shortcutsSection(app);
+  const row = '.set-key-row:has(.set-key-title[title="palette.open"])';
+  await record(app, row, ".set-key-btn", "mod+shift+p");
+  await app.page.waitForSelector(`${row}.is-changed`);
+  await leaveSettings(app);
+  await inert(app, "mod+k", "the list (⌘K unbound)");
+  await app.press("mod+shift+p");
+  await app.until((s) => has(s, PAL), "⌘⇧P opens the palette");
+});
+
+// ── Settings → AI opened from a card: the cursor request is one-shot ─────
+
+test("Settings → AI from a card, then ⌘1 and J down the section list: reaching AI keeps the cursor in the list (the card's field focus is spent)", { covers: ["ai.settings@ai-card", "settings.navKeys@settings", "settings.sectionKeys@settings"], query: { ai: "key" } }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "error", "no-model card");
+  await app.click("section.ai-sum [data-ai-next]");
+  await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI" && /^Search .* models$/.test(x.focus?.label ?? ""), "Settings → AI, cursor in the model search");
+  await app.press("mod+1");
+  await app.until((x) => x.settingsSection === "Accounts", "⌘1: Accounts");
+  const navFocused = () => app.eval(() => !!document.activeElement?.classList.contains("set-nav-item"));
+  for (let i = 0; i < 8; i++) await app.press("j");
+  let s = await app.until((x) => x.settingsSection === "AI", "J ×8: AI");
+  await app.settle(100);
+  assert.ok(await navFocused(), `focus stays on the section list (focus: ${JSON.stringify(s.focus)})`);
+  await app.press("j");
+  s = await app.until((x) => x.settingsSection === "General", "one more J: General");
+  // The mouse: clicking AI in the list does not pull the cursor into a field either.
+  await app.page.click(".set-nav-item:has-text('AI')");
+  await app.until((x) => x.settingsSection === "AI", "AI clicked");
+  await app.settle(100);
+  assert.ok(!(await app.state()).focus?.editable, "no field took the cursor");
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "Esc closes Settings");
+});
+
+// ── Over the Add-account modal: one dialog at a time ─────────────────────
+
+async function addAccountOpen(app) {
+  await app.click(".sb-add");
+  return app.until((x) => only(x, "Add account"), "Add account open");
+}
+
+test("⌘K over Add account: the modal closes and the palette opens in its place (one dialog), in the list and over a conversation", { covers: ["palette.open@add-account"] }, async (app) => {
+  for (const inThread of [false, true]) {
+    const t = inThread ? await app.openThread() : null;
+    await addAccountOpen(app);
+    await app.press("mod+k");
+    let s = await app.until((x) => only(x, PAL) && x.focus?.editable, "only the palette, cursor in its input");
+    // What is typed goes into the visible palette.
+    await app.type("inbox");
+    assert.equal(await app.eval(() => document.querySelector("[role=dialog] input.pal-input")?.value), "inbox");
+    await app.press("escape");
+    s = await app.until((x) => !x.dialogs.length, "one Esc closes it: nothing left");
+    assert.equal(s.thread?.id ?? null, t?.thread.id ?? null, "the conversation (if any) stays");
+  }
+});
+
+test("⌘, over Add account: the modal closes and Settings opens on Accounts in its place (one dialog)", { covers: ["settings.open@add-account"] }, async (app) => {
+  const t = await app.openThread();
+  await addAccountOpen(app);
+  await app.press("mod+,");
+  let s = await app.until((x) => only(x, SETTINGS) && x.settingsSection === "Accounts", "only Settings, on Accounts");
+  await app.press("escape");
+  s = await app.until((x) => !x.dialogs.length, "one Esc closes it: nothing left");
+  assert.equal(s.thread?.id, t.thread.id, "the conversation stays");
+});
+
+test("Over Add account: ? / ⇧A / slash do nothing (no sheet, no Ask, no search under it)", { covers: ["help.shortcuts@add-account", "ai.ask@add-account", "search.open@add-account"] }, async (app) => {
+  await addAccountOpen(app);
+  const pick = (x) => ({ dialogs: x.dialogs, search: x.search, title: x.title, toasts: x.toasts });
+  for (const k of ["?", "shift+a", "/"]) await app.unchanged(() => app.press(k), pick, `${k} behind Add account`, 250);
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "closed");
+});

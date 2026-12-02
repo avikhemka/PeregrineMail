@@ -3,7 +3,8 @@
 // inline feedback in the form and drives the browser mock.
 
 export type Theme = "system" | "light" | "dark";
-export type ImagePolicy = "block" | "allow";
+/** READ-3: "trusted" = load for people you know (default), "block" = never, "allow" = always. */
+export type ImagePolicy = "trusted" | "block" | "allow";
 /** ACC-7: how much mail keeps its body on this Mac: "all", or the newest N days. */
 export type BodyWindow = "all" | number;
 /** The choices the Settings panel offers (any 1–73000 is valid, e.g. from settings.json). */
@@ -38,7 +39,16 @@ export interface SettingsValues {
   "compose.defaultIdentityId": string | null;
   internalDomains: string[];
   "reading.remoteImages": ImagePolicy;
+  /** With "trusted": your organisation's domains count as people you know. */
+  "reading.trustOrganization": boolean;
+  /** With "trusted": people you've emailed at least `reading.trustFrequentMin` times. */
+  "reading.trustFrequent": boolean;
+  "reading.trustFrequentMin": number;
   "reading.imageAllowSenders": string[];
+  /** "Never load images from": overrides every other rule. */
+  "reading.imageBlockSenders": string[];
+  /** P1: opening a conversation marks it read (default on). */
+  "reading.markReadOnOpen": boolean;
   "notify.enabled": boolean;
   "notify.splits": string[];
   "compose.snippets": Snippet[];
@@ -69,8 +79,13 @@ export const DEFAULTS: SettingsValues = {
   "compose.sendAndMarkDone": true,
   "compose.defaultIdentityId": null,
   internalDomains: ["msinp.com", "msi.com.np"],
-  "reading.remoteImages": "block",
+  "reading.remoteImages": "trusted",
+  "reading.trustOrganization": true,
+  "reading.trustFrequent": true,
+  "reading.trustFrequentMin": 2,
   "reading.imageAllowSenders": [],
+  "reading.imageBlockSenders": [],
+  "reading.markReadOnOpen": true,
   "notify.enabled": true,
   "notify.splits": ["important"],
   "compose.snippets": [],
@@ -157,6 +172,9 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "sendLateThresholdMinutes":
       return intRange(v, 1, 10080, "minutes");
     case "compose.sendAndMarkDone":
+    case "reading.markReadOnOpen":
+    case "reading.trustOrganization":
+    case "reading.trustFrequent":
     case "notify.enabled":
     case "app.launchAtLogin":
     case "ai.auto.summaries":
@@ -171,11 +189,14 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "internalDomains":
       return list(v, normalizeDomain, "domain");
     case "reading.imageAllowSenders":
+    case "reading.imageBlockSenders":
       return list(v, normalizeAddress, "email address");
+    case "reading.trustFrequentMin":
+      return intRange(v, 1, 10, "messages");
     case "notify.splits":
       return list(v, (s) => (s.trim() ? s.trim() : null), "split");
     case "reading.remoteImages":
-      return v === "block" || v === "allow" ? ok(v) : bad("Block or allow.");
+      return v === "trusted" || v === "block" || v === "allow" ? ok(v) : bad("People you know, block or allow.");
     case "ai.provider":
       return v === "openrouter" || v === "anthropic" ? ok(v) : bad("OpenRouter or the Claude API (\"anthropic\").");
     case "appearance.theme":

@@ -1,6 +1,6 @@
 // READ-1..7 (+ ACT-6 mute): conversation view.
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, inTauri, type MessageView, type ThreadDetail, type Unsubscribe } from "../../lib/api";
 import { accountColor, displayName } from "../../lib/format";
 import { formatFull, formatRelative } from "../../lib/time";
@@ -9,15 +9,19 @@ import { IconBack, IconStar } from "../../app/icons";
 import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import { keymap } from "../../lib/keys";
-import { MailFrame } from "./MailFrame";
-import { invalidateAllThreads, loadImagesOnce, loadThread, onThreadChanges, peekThread, prefetchThread } from "./threadCache";
+import { cachedFrameHeight, MailFrame } from "./MailFrame";
+import { isFresh, loadImagesOnce, loadThread, missingBodies, onThreadChanges, peekThread, refreshImagePolicy, requestBodies, wantBodies } from "./threadCache";
+import { loadSettings } from "../settings/store";
+import { withThreadFlags } from "./threadFlags";
+import { noteThreadSkeleton, StableTracker } from "./openTimings";
 import "./thread.css";
 import "./readingCommands";
 import { AiSummary } from "../ai/AiSummary";
 import { describeUnsubscribe, readingApi } from "./readingApi";
-import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, UnsubscribeButton } from "./ReadingParts";
+import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, TrustedImagesMark, UnsubscribeButton } from "./ReadingParts";
 import { InviteCard } from "./InviteCard";
 import { muteStore } from "./mute";
+import { scheduleUnsubscribe } from "./unsubscribeUndo";
 
 const toast = (text: string, detail?: string, danger?: boolean) =>
   showToast({ text, detail, tone: danger ? "danger" : "neutral" });
@@ -30,11 +34,11 @@ async function openExternal(url: string) {
   } else window.open(url, "_blank", "noopener,noreferrer");
 }
 
-/** READ-6: do the confirmed unsubscribe. */
+/** READ-6: do the unsubscribe (one-click: held for the undo window, P5; the others after
+ *  their confirm dialog). */
 export async function runUnsubscribe(m: MessageView, u: Unsubscribe, senderName: string): Promise<void> {
   if (u.method === "one-click") {
-    await readingApi.unsubscribeOneClick(m.id);
-    toast(`Unsubscribed from ${senderName}`, "The sender confirmed the request. It can take a few days to stop.");
+    scheduleUnsubscribe(m.id, senderName, (id) => readingApi.unsubscribeOneClick(id));
   } else if (u.method === "mailto") {
     const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const draft = await api.draftCreate({
@@ -54,11 +58,22 @@ export async function runUnsubscribe(m: MessageView, u: Unsubscribe, senderName:
 interface Props {
   threadId: string;
   backLabel: string;
+  /** Threads after this one in the direction of travel (the first is pre-rendered hidden). */
   neighbours: (string | undefined)[];
   accounts: Map<string, AccountLive>;
   mine: Set<string>;
   now: Date;
   onBack: () => void;
+  /** Thread-level flags of `threadId`'s projected row (overlay included): the header star and
+   *  unread marks follow S / U / mark-read-on-open / Z / rollback at once. Unset: as fetched. */
+  rowStarred?: boolean;
+  rowUnread?: boolean;
+  /** P1: `threadId` is on screen with its messages (after paint). Threads skipped past with
+   *  J before they were shown never get it. */
+  onShown?: (threadId: string) => void;
+  /** False while a shell modal (Settings, palette, a picker…) owns the screen: the reading keys
+   *  (⇧U, ⇧I, Space, ⇧S…) must not act on the conversation hidden under it. Default true. */
+  keysActive?: boolean;
 }
 
 function errText(e: unknown): string {
@@ -75,38 +90,75 @@ function initialExpanded(d: ThreadDetail): Set<string> {
   return s;
 }
 
-export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack }: Props) {
-  const [detail, setDetail] = useState<ThreadDetail | undefined>(() => peekThread(threadId));
-  const [error, setError] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Set<string>>(() => {
+/** The conversation on screen. B6: it changes only once the next one is ready, so J never
+ *  flashes a skeleton or an empty column: a cached thread switches in the keypress render,
+ *  an uncached one keeps the previous on screen until it lands. */
+interface Shown {
+  id: string;
+  detail?: ThreadDetail;
+  expanded: Set<string>;
+  showAll: boolean;
+  error: string | null;
+}
+const shownFor = (id: string, d?: ThreadDetail): Shown => ({ id, detail: d, expanded: d ? initialExpanded(d) : new Set(), showAll: false, error: null });
+
+export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack, rowStarred, rowUnread, onShown, keysActive = true }: Props) {
+  const [shown, setShown] = useState<Shown>(() => shownFor(threadId, peekThread(threadId)));
+  // A cached next thread replaces the old one in this very render (no effect round trip).
+  let cur = shown;
+  if (shown.id !== threadId) {
     const d = peekThread(threadId);
-    return d ? initialExpanded(d) : new Set();
-  });
-  const [showAll, setShowAll] = useState(false);
-  const requested = useRef(new Set<string>());
+    if (d) {
+      cur = shownFor(threadId, d);
+      setShown(cur);
+    }
+  }
+  const { id: tid, detail: fetched, expanded, showAll, error } = cur;
+  // What is drawn: the fetched detail with the row's thread-level flags (only once it is the
+  // thread the row belongs to; the held previous one stays as fetched).
+  const detail = useMemo(
+    () => (fetched && tid === threadId ? withThreadFlags(fetched, { starred: rowStarred, unread: rowUnread }) : fetched),
+    [fetched, tid, threadId, rowStarred, rowUnread],
+  );
+  const onShownRef = useRef(onShown);
+  onShownRef.current = onShown;
+  const hasDetail = !!fetched;
+  useEffect(() => {
+    if (hasDetail && tid === threadId) onShownRef.current?.(tid);
+  }, [tid, threadId, hasDetail]);
+  const setExpanded = useCallback((f: (prev: Set<string>) => Set<string>) => setShown((p) => ({ ...p, expanded: f(p.expanded) })), []);
+  const setShowAll = (v: boolean) => setShown((p) => ({ ...p, showAll: v }));
   const [unsub, setUnsub] = useState<{ m: MessageView; u: Unsubscribe; name: string } | null>(null);
+  const scroller = useRef<HTMLElement>(null);
+
+  // A new conversation starts at the top.
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [tid]);
 
   // Load (instant when pre-loaded) and follow live changes.
   useEffect(() => {
     let live = true;
     const apply = (d: ThreadDetail) => {
       if (!live) return;
-      setDetail(d);
-      setError(null);
-      setExpanded((prev) => {
-        if (prev.size === 0) return initialExpanded(d);
+      setShown((prev) => {
+        if (prev.id !== threadId) return shownFor(threadId, d);
         // Newly arrived unread messages open themselves.
-        const next = new Set(prev);
-        for (const m of d.messages) if (m.unread && !prev.has(m.id)) next.add(m.id);
+        const next = prev.expanded.size === 0 ? initialExpanded(d) : new Set(prev.expanded);
+        for (const m of d.messages) if (m.unread && !prev.expanded.has(m.id)) next.add(m.id);
         if (d.messages.length) next.add(d.messages[d.messages.length - 1].id);
-        return next;
+        return { ...prev, detail: d, error: null, expanded: next };
       });
     };
-    loadThread(threadId).then(apply, (e) => live && setError(errText(e)));
+    const fail = (e: unknown) => {
+      if (!live) return;
+      setShown((prev) => (prev.id === threadId && prev.detail ? prev : { ...shownFor(threadId), error: errText(e) }));
+    };
+    loadThread(threadId).then(apply, fail);
     const un = onThreadChanges((tids) => {
-      // The cache was invalidated before listeners run: a miss means one of
-      // our messages changed even if the event didn't name the thread.
-      if (tids.includes(threadId) || !peekThread(threadId)) {
+      // mail:changed marked the cache stale before listeners run: revalidate when it named
+      // this thread or one of its messages (the old detail stays on screen meanwhile).
+      if (tids.includes(threadId) || !isFresh(threadId)) {
         loadThread(threadId).then(apply, () => {});
       }
     });
@@ -116,57 +168,107 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     };
   }, [threadId]);
 
-  // READ-5: warm the neighbours.
+  // B5: the cache fetches the expanded bodies with the thread; a message expanded after a lean
+  // load is fetched now, and bodies the engine hasn't downloaded are asked for once
+  // (mail:changed brings them).
+  // A thread being shown asks again for bodies still missing (an earlier ask may have been
+  // lost: offline, engine restart); later re-renders are deduplicated in the cache.
+  const askedFor = useRef<string | null>(null);
   useEffect(() => {
-    const t = setTimeout(() => neighbours.forEach(prefetchThread), 30);
-    return () => clearTimeout(t);
-  }, [neighbours]);
-
-  // Bodies the engine hasn't fetched yet: ask once; mail:changed brings them.
-  useEffect(() => {
+    const detail = fetched;
     if (!detail) return;
-    const missing = detail.messages
-      .filter((m) => m.bodyHtml === null && expanded.has(m.id) && !requested.current.has(m.id))
-      .map((m) => m.id);
-    if (missing.length) {
-      missing.forEach((id) => requested.current.add(id));
-      void api.bodiesRequest(missing).catch(() => missing.forEach((id) => requested.current.delete(id)));
+    wantBodies(tid, expanded);
+    if (missingBodies(detail, expanded).length) {
+      loadThread(tid, { force: true }).then(
+        (d) => setShown((p) => (p.id === tid ? { ...p, detail: d } : p)),
+        () => {},
+      );
     }
-  }, [detail, expanded]);
+    const force = askedFor.current !== tid;
+    askedFor.current = tid;
+    requestBodies(
+      detail.messages.filter((m) => m.bodyHtml === null && !m.bodyDeferred && expanded.has(m.id)).map((m) => m.id),
+      { force },
+    );
+  }, [tid, fetched, expanded]);
+
+  // Bench (dev builds): keydown -> every open body loaded at its final height.
+  const tracker = useRef(new StableTracker());
+  tracker.current.expect(tid, detail ? detail.messages.filter((m) => expanded.has(m.id) && m.bodyHtml !== null).map((m) => m.id) : []);
+  const onStable = useCallback((mid: string | undefined) => tracker.current.loaded(mid), []);
 
   const acc = detail ? accounts.get(detail.accountId) : undefined;
 
   // ── READ-3 ──
-  const reload = useCallback((d: ThreadDetail) => setDetail(d), []);
+  const reload = useCallback((d: ThreadDetail) => setShown((p) => (p.id === d.id ? { ...p, detail: d } : p)), []);
   const loadOnce = useCallback(
     async (ids: string[]) => {
       let d: ThreadDetail | undefined;
-      for (const id of ids) d = await loadImagesOnce(threadId, id);
+      for (const id of ids) d = await loadImagesOnce(tid, id);
       if (d) reload(d);
     },
-    [threadId, reload],
+    [tid, reload],
   );
+  // "Always / Never for <sender>": every cached render may follow the old lists. A change
+  // that can stop images loading drops cached renders that loaded them (`narrowed`); one that
+  // only adds keeps them painting while refetched. Then re-render this thread and refresh
+  // Settings' copy of the lists.
+  const afterImageList = useCallback(async (narrowed: boolean) => {
+    refreshImagePolicy({ narrowed });
+    reload(await loadThread(tid));
+    void loadSettings();
+  }, [tid, reload]);
   const allowSender = useCallback(
     async (email: string, allow: boolean) => {
       await readingApi.imageAllowSender(email, allow);
-      invalidateAllThreads();
-      reload(await loadThread(threadId));
+      await afterImageList(!allow);
       toast(allow ? `Images from ${email} will always load` : `Images from ${email} are blocked again`);
     },
-    [threadId, reload],
+    [afterImageList],
   );
+  const blockSender = useCallback(
+    async (email: string, block: boolean) => {
+      await readingApi.imageBlockSender(email, block);
+      await afterImageList(block);
+      toast(block ? `Images from ${email} will never load` : `Images from ${email} follow your settings again`);
+    },
+    [afterImageList],
+  );
+  // Palette: the newest message from someone else in this conversation.
+  const otherSender = (() => {
+    const ms = detail?.messages ?? [];
+    for (let i = ms.length - 1; i >= 0; i--) {
+      const e = ms[i].from[0]?.email;
+      if (e && !mine.has(e.toLowerCase())) return e.toLowerCase();
+    }
+    return null;
+  })();
+  useCommand("thread.alwaysImages", () => {
+    if (!otherSender) return false;
+    allowSender(otherSender, true).catch((e) => toast("Couldn’t save", errText(e), true));
+    return true;
+  }, !!otherSender && !unsub && keysActive);
+  useCommand("thread.neverImages", () => {
+    if (!otherSender) return false;
+    blockSender(otherSender, true).catch((e) => toast("Couldn’t save", errText(e), true));
+    return true;
+  }, !!otherSender && !unsub && keysActive);
   useCommand("thread.loadImages", () => {
     const ids = detail?.messages.filter((m) => m.hasRemoteContent && !m.remoteLoaded && expanded.has(m.id)).map((m) => m.id) ?? [];
     if (!ids.length) return false;
     loadOnce(ids).catch((e) => toast("Couldn’t load images", errText(e), true));
     return true;
-  }, !!detail && !unsub);
+  }, !!detail && !unsub && keysActive);
 
   // ── READ-6 ──
   const latestUnsub = detail ? [...detail.messages].reverse().find((m) => m.unsubscribe) : undefined;
   const askUnsub = (m: MessageView) => {
     const from = m.from[0];
-    setUnsub({ m, u: m.unsubscribe!, name: from ? displayName(from) : "this sender" });
+    const name = from ? displayName(from) : "this sender";
+    // P5: one-click needs no dialog: it is held for the undo window (Z / Undo drops it).
+    // Email and web unsubscribes keep theirs (they open a composer or the browser).
+    if (m.unsubscribe!.method === "one-click") void runUnsubscribe(m, m.unsubscribe!, name);
+    else setUnsub({ m, u: m.unsubscribe!, name });
   };
   useCommand("thread.unsubscribe", () => {
     if (!latestUnsub) {
@@ -175,10 +277,10 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     }
     askUnsub(latestUnsub);
     return true;
-  }, !!detail && !unsub);
+  }, !!detail && !unsub && keysActive);
 
   // ── ACT-6: the shell runs thread.mute / thread.unmute over the open conversation ──
-  const muted = useSyncExternalStore(muteStore.subscribe, () => (detail ? muteStore.isMuted(detail.accountId, threadId) : false));
+  const muted = useSyncExternalStore(muteStore.subscribe, () => (detail ? muteStore.isMuted(detail.accountId, tid) : false));
 
   // ── READ-4: Space = Quick Look (focused attachment, else the newest one) ──
   useCommand("attachment.quicklook", () => {
@@ -193,10 +295,17 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
         }
       }
     }
-    if (!fileId) return false; // Space scrolls as usual
+    if (!fileId) {
+      // No attachment: Space pages down. Scroll the conversation itself: after a keyboard open
+      // focus is on <body>, which the browser's own Space scroll can't move.
+      const el = scroller.current;
+      if (!el || el.scrollHeight <= el.clientHeight) return false;
+      el.scrollBy({ top: Math.max(40, el.clientHeight - 40) });
+      return true;
+    }
     readingApi.fileQuicklook(fileId).catch((e) => toast("Couldn’t preview the attachment", errText(e), true));
     return true;
-  }, !!detail && !unsub);
+  }, !!detail && !unsub && keysActive);
 
   // Collapse long runs of read messages into one "N earlier" divider.
   const items = useMemo(() => {
@@ -231,7 +340,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     });
 
   return (
-    <article className="tv scroll" aria-label={detail?.subject ?? "Conversation"}>
+    <article className="tv scroll" aria-label={detail?.subject ?? "Conversation"} data-thread-id={tid} ref={scroller}>
       <div className="tv-col">
         <div className="tv-top">
           <button className="tv-back" onClick={onBack} title="Back to the list (Esc)">
@@ -289,7 +398,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
               </div>
             </header>
 
-            <AiSummary threadId={threadId} detail={detail} />
+            <AiSummary key={tid} threadId={tid} detail={detail} keysActive={keysActive} />
 
             <ol className="tv-msgs">
               {items.map((it) =>
@@ -311,10 +420,14 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                     now={now}
                     onLoadOnce={() => loadOnce([it.m.id])}
                     onAllowSender={allowSender}
+                    onBlockSender={blockSender}
+                    onStable={onStable}
                   />
                 ),
               )}
             </ol>
+            {/* B6: lay out the next conversation's open bodies hidden, so J lands at final heights. */}
+            <Prerender id={neighbours[0]} after={tid} />
           </>
         )}
       </div>
@@ -345,6 +458,8 @@ function Message({
   now,
   onLoadOnce,
   onAllowSender,
+  onBlockSender,
+  onStable,
 }: {
   m: MessageView;
   open: boolean;
@@ -353,8 +468,11 @@ function Message({
   now: Date;
   onLoadOnce: () => Promise<unknown>;
   onAllowSender: (email: string, allow: boolean) => Promise<unknown>;
+  onBlockSender: (email: string, block: boolean) => Promise<unknown>;
+  onStable?: (messageId: string | undefined) => void;
 }) {
   const from = m.from[0];
+  const sender = from && !mine.has(from.email.toLowerCase()) ? from.email.toLowerCase() : null;
   const cidFiles = useMemo(() => {
     const out: Record<string, string> = {};
     for (const f of m.files) if (f.contentId) out[f.contentId] = f.id;
@@ -400,14 +518,16 @@ function Message({
             {m.cc.length > 0 && <span> · cc {people(m.cc, mine)}</span>}
           </div>
         </div>
+        <TrustedImagesMark m={m} sender={sender} onBlockSender={(block) => onBlockSender(from!.email, block)} />
         <time className="msg-date" title={formatFull(m.date)}>{formatFull(m.date)}</time>
       </div>
 
       <RemoteImages
         m={m}
-        sender={from && !mine.has(from.email.toLowerCase()) ? from.email.toLowerCase() : null}
+        sender={sender}
         onLoadOnce={onLoadOnce}
         onAllowSender={(allow) => onAllowSender(from!.email, allow)}
+        onBlockSender={(block) => onBlockSender(from!.email, block)}
       />
 
       {m.invite && (
@@ -418,7 +538,10 @@ function Message({
       )}
 
       <div className="msg-body">
-        {m.bodyHtml === null ? (
+        {m.bodyHtml === null && m.bodyDeferred ? (
+          // Downloaded; fetched with this expand in a few ms: hold its last height, no skeleton.
+          <div className="body-pending" style={{ height: cachedFrameHeight(m.id) ?? 80 }} aria-busy="true" />
+        ) : m.bodyHtml === null ? (
           <div className="body-skeleton" aria-label="Downloading message" aria-busy="true">
             <span className="skel" style={{ width: "92%" }} />
             <span className="skel" style={{ width: "84%" }} />
@@ -427,7 +550,7 @@ function Message({
             <span className="body-skeleton-note">Downloading message…</span>
           </div>
         ) : (
-          <MailFrame html={m.bodyHtml} title={`Message from ${fromName}`} cidFiles={cidFiles} />
+          <MailFrame html={m.bodyHtml} title={`Message from ${fromName}`} cidFiles={cidFiles} messageId={m.id} onStable={onStable} />
         )}
       </div>
 
@@ -436,7 +559,68 @@ function Message({
   );
 }
 
+/** B6: the next conversation's expanded bodies in hidden, measure-only frames (no images,
+ *  no listeners) to fill the height cache. Small threads only: a hidden parse of a long
+ *  body would cost the main thread more than the jump it saves. */
+const PRERENDER_MAX_BYTES = 200_000;
+/** Without requestIdleCallback (WebKit, i.e. the app) there is no idle signal: wait for a
+ *  quiet spell with no key pressed, and only for small bodies, so the hidden parse can't land
+ *  on the next J. Not yet measured in WKWebView. */
+const PRERENDER_QUIET_MS = 400;
+const PRERENDER_MAX_BYTES_NO_IDLE = 50_000;
+function Prerender({ id, after }: { id: string | undefined; after: string }) {
+  const [d, setD] = useState<ThreadDetail | undefined>(() => (id ? peekThread(id) : undefined));
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    setReady(false);
+    if (!id) {
+      setD(undefined);
+      return;
+    }
+    let live = true;
+    setD(peekThread(id));
+    loadThread(id).then((x) => live && setD(x), () => {});
+    // After the current conversation has painted and the main thread is idle (WebKit has no
+    // requestIdleCallback: a short delay instead; J before it fires cancels it).
+    const w = window as Window & { requestIdleCallback?: (f: () => void) => number; cancelIdleCallback?: (h: number) => void };
+    const go = () => live && setReady(true);
+    const idle = w.requestIdleCallback ? w.requestIdleCallback(go) : undefined;
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (late !== undefined) clearTimeout(late);
+      late = setTimeout(go, PRERENDER_QUIET_MS);
+    };
+    if (idle === undefined) {
+      arm();
+      window.addEventListener("keydown", arm, true);
+    }
+    return () => {
+      live = false;
+      if (idle !== undefined) w.cancelIdleCallback?.(idle);
+      if (late !== undefined) clearTimeout(late);
+      window.removeEventListener("keydown", arm, true);
+    };
+  }, [id, after]);
+  if (!ready || !d || d.id === after) return null;
+  const open = initialExpanded(d);
+  const frames = d.messages.filter((m) => open.has(m.id) && m.bodyHtml !== null && cachedFrameHeight(m.id) === undefined);
+  const cap = "requestIdleCallback" in window ? PRERENDER_MAX_BYTES : PRERENDER_MAX_BYTES_NO_IDLE;
+  if (!frames.length || frames.reduce((n, m) => n + (m.bodyHtml?.length ?? 0), 0) > cap) return null;
+  return (
+    <ol className="tv-msgs tv-prerender" aria-hidden="true">
+      {frames.map((m) => (
+        <li key={m.id} className="msg msg--open">
+          <div className="msg-body">
+            <MailFrame html={m.bodyHtml!} title="" messageId={m.id} measureOnly />
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function ThreadSkeleton() {
+  useEffect(noteThreadSkeleton, []);
   return (
     <div className="tv-skeleton" aria-busy="true" aria-label="Loading conversation">
       <span className="skel skel--title" />

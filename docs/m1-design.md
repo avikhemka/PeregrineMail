@@ -91,7 +91,8 @@ Commands:
 | `bulk_queue` | `handle, skip: string[], templates: {task, filter: BulkFilter}[]` | `BulkQueued[] {id, parts, count, rejected: {id, error}[], held}` per template (`held`: some parts wait for the engine, B8). Each template (a task payload with `id` (no dots), `aid`, no target key) is expanded over the selection's threads of `aid` that pass `filter` and are not in `skip`, in chunks of ≤ 500 threads with task ids `id.0`, `id.1`, … (`parts` of them; 0 = nothing matched), then queued on the engine. `not-found` when the selection expired. | bulk |
 | `bulk_rows` | `handle, skip: string[]` | `ThreadRow[]`, light (id, account, flags, `lastMessageAt` = sort timestamp, `categoryIds`): snooze and mute of a whole selection. | bulk |
 | `bulk_drop` | `handle` | `bool`: forget a selection that ended unused (Esc, view change, a new ⌘A). | bulk |
-| `thread_get` | `threadId` | `ThreadDetail` | W3 |
+| `bootstrap` | – | `Bootstrap {accounts, mailboxes, settings, splits, startView, page, limit, debugTimings, preparedMs}`: everything the first render needs in one call, page 0 of the start view included. See "Launch" | B4 |
+| `thread_get` | `threadId, options?: {loadRemote?: string[], expandedOnly?: bool, expand?: string[]}` | `ThreadDetail`; with `expandedOnly` only the bodies the view opens expanded (unread, the last, `expand`) are rendered, the rest come back `bodyHtml: null, bodyDeferred: true`. See "Thread open: instant and stable" | W3, B5 |
 | `bodies_request` | `messageIds` | – (supervisor sends `need-bodies`, re-sends until bodies arrive) | W1 |
 | `engine_wake` | – | – | W1 |
 | `tasks_queue` | `tasks: TaskPayload[]` | `TaskQueueResult[]` `{id, accountId, accepted, error: CmdError \| null, held}` in input order (see note; `held`: accepted but waiting for the engine, B8) | Tasks |
@@ -99,8 +100,10 @@ Commands:
 Events (Rust → UI):
 
 - `mail:changed` `{ accountId, classes: string[], threadIds: string[], messageIds: string[] }`
-- `account:state` `{ accountId, state, detail?, progress? }` where state is
-  `starting | syncing | idle | offline | needs-auth | error`.
+- `account:state` `{ accountId, state, detail?, progress?, bodies? }` where state is
+  `starting | syncing | idle | offline | needs-auth | error`; `progress` is header sync,
+  `bodies` `{have, want, fraction}` the offline body download, separate from `state`
+  (engine-protocol §4.4, patch 0016).
 - `engine:sync-state` `{ accountId, state: "idle" | "syncing" | "offline" | "error", detail: string | null, at: number /* unix ms */ }`:
   what one account's engine is doing (from its worker-state deltas and process up/down/offline;
   emitted by the engine supervisor). Consumed by the sync indicator (`src/features/sync`), which
@@ -210,6 +213,64 @@ App commands go through Tauri's ACL, deny by default:
   (`prepare_cached`); `PRAGMA query_only=1`; list rows only cross the bridge.
 - Unified list query uses `ThreadCategory` + `ThreadListCategoryIndex` (see
   engine-protocol §5.4); target < 10 ms per 200-row page on 100k threads.
+
+### Launch (B4, P8, B10; `src-tauri/src/bootstrap.rs`, `src/lib/{boot,bootStart,lazy,launchMark,timings}.ts`)
+
+- **One call.** `bootstrap` returns `{accounts, mailboxes, settings, splits, startView, page,
+  limit, debugTimings, preparedMs}`. `startView` is the first split when splits are on (any
+  split besides Other), else the inbox; `page` is that view's page 0 (100 rows) exactly as
+  `threads_pages` returns it. The mail-DB part is read on the startup warm thread at the end of
+  `setup` (`bootstrap::start`, then the Q1 warm), while the webview loads; the first call takes
+  it (waiting up to 3 s), any later call reads fresh. Page 0 never waits on split membership:
+  the start view comes from the split definitions (`SplitEngine::defs`, app DB only) and its
+  page 0 from the B1 inbox head; the counted list (`splits.list`, membership) is read after
+  it, and the reply waits at most 120 ms more for it, else `splits` carries the definitions
+  with zero counts (the UI's 300 ms `splits_list` catch-up fills them in). Logs
+  `bootstrap: prepared in … ms`, `bootstrap: split counts … ms` and `bootstrap: served in … ms
+  (…; split counts included | not ready, definitions only)`, and the
+  `bench: first threads_page served` marker.
+- **UI.** `main.tsx` imports `lib/bootStart` first, so the call leaves before the app's modules
+  evaluate (the Tauri API is a static import in `api.ts`). React mounts once the reply is in
+  (at most 1 s, then the old per-command path) with everything seeded: AppDataProvider's
+  accounts and mailboxes, the settings store (`seedSettings`: theme and shortcuts before the
+  first paint), the split list (`seedSplits`: the first fetch is already the split, no
+  inbox-then-split double fetch) and the list's page 0 (`useThreadPages` → `PageCache.replace`,
+  handed over once, only to the start view). The first frame is real rows: no splash, no
+  skeleton. 300 ms later one `threads_pages` refresh with `since` (normally "unchanged") and
+  one `splits_list` catch up on anything that changed before the live listeners attached.
+  No accounts: the onboarding chunk is loaded before the mount. Each seed step is guarded
+  (`seedSafely`): one that throws falls back to that consumer's own fetch and the app still
+  mounts. A reply that arrives after the 1 s wait still offers its page 0 for 3 s
+  (`onLateBootPage`): the list takes it when it has not loaded that view yet, including when
+  the fallback path switches from the inbox to the start split once the split list arrives.
+  AppDataProvider keeps every `account:state` event seen while an `accounts_list` call is in
+  flight and applies it over the reply (events and invoke replies are not ordered).
+- **No last-session snapshot.** Painting the previous session's rows from the app DB was left
+  out: it stores mail content a second time on disk, and on any launch after new mail the
+  stale rows would be swapped for the real ones a few frames later (a visible jump), while the
+  real page 0 is already read during webview load.
+- **Code split (P8).** Settings, Onboarding / Add account, SplitEditor, AI ask and AI settings
+  are `lazyPreload` components (`src/lib/lazy.tsx`): their chunks load one per idle slot
+  after the first rows are painted (or the list settles empty; at once on the onboarding
+  screen; 3 s at the latest), and once loaded they render directly (no Suspense frame), so
+  opening them stays synchronous.
+- **Real-app timings (B10).** With `PEREGRINE_DEBUG_TIMINGS=1` (set by `scripts/debug-app.sh`)
+  the UI logs at debug, target `ui`, `timing: key=<key> paint_ms=…` (keydown → after the next
+  paint; keys typed into fields are `(typing)`, never their text) and
+  `timing: thread_open via=… head_ms=… body_ms=…` (input → the conversation header, then a
+  message body frame, painted). Nothing about the mail is logged.
+  `grep 'timing:' ~/Library/Logs/Peregrine/latest.log`.
+- **Bench.** `src/lib/launchMark.ts` has one first-rows watcher per launch (`firstRows`):
+  `painted` after the first frame showing real rows (rows that reach the DOM before the first
+  frame are reported at that frame's paint), `empty` (the list's empty state), `noFrame` (rows
+  in the DOM and no frame within 500 ms: window not on screen) or `gaveUp` (10 s). It also
+  triggers the P8 preload. Only with the debug-timings flag does it log, and only `painted`
+  logs `bench: first rows painted`; the others log different text. `bench/launch.py` sets
+  the flag and times exec → that line as `app.launch_to_rows_ms` (gate ≤ 800 ms): the median
+  of the runs that painted, None (a breach) unless more than half of them did; run 1 alone
+  is `app.cold_launch_to_rows_ms` (report only).
+  Memory is gated on `app.footprint_mb` ≤ 300 (physical footprint, app + WebKit processes);
+  `app.rss_mb` is report-only (it counts the clean mmap of the mail DB).
 
 ## Identity (CMP-2/3/4/9/10)
 
@@ -554,6 +615,11 @@ a second removal is `busy`; a failed reset deletes nothing and sync resumes; an 
   - `crate::wake`: IOKit `IORegisterForSystemPower` (HasPoweredOn) + `SCNetworkReachability`
     on 0.0.0.0 (reachable change) on one CFRunLoop thread, raw FFI (no new crates), trailing
     3 s debounce → `engine.wake_all()`. Nothing new exposed to the UI.
+  - P6 `wake::on_focus` (main window `Focused(true)`): `wake_all()` when some running,
+    non-syncing account's last `engine:sync-state` change and the last focus wake are both
+    over `FOCUS_STALE_MS` (60 s) old, so new mail is checked the moment you come back. The UI's
+    live refreshes (`useFrameCoalesced`, split counts) use `lib/frame.ts` `nextFrame`: a 250 ms
+    timer while `document.hidden` (rAF never fires then), so the list is current behind the window.
   - Tests: `engine::sup_tests` (fake `/bin/sh` mailsync), `wake::tests`,
     `keychain::tests`, `accounts::tests`.
 
@@ -739,10 +805,11 @@ src/features/thread/            ThreadView, MailFrame (sandboxed body), threadCa
   now at that index is selected. If the page holding the selection was
   evicted, selection is left alone rather than guessed.
 - **Thread view**: J/K inside a thread move to the next/previous conversation
-  (Superhuman-style). Selected thread is prefetched 60 ms after selection
-  settles; the open thread's neighbours 30 ms after opening (READ-5, LRU of
-  24 details). `mail:changed` invalidates cached details by thread id or by
-  any of their message ids, then the open view refetches.
+  (Superhuman-style). Prefetch (READ-5) is the Q4 warm set: the cursor and
+  the next three in the direction of travel plus one behind, at once, LRU of
+  64 details; see "Thread open: instant and stable". `mail:changed` marks
+  cached details stale by thread id or by any of their message ids, then the
+  open view revalidates.
 - **Bodies**: an expanded message with `bodyHtml: null` triggers one
   `bodies_request` for those ids; the view shows a skeleton until a
   `mail:changed` naming the thread (or one of its message ids) arrives.
@@ -1576,7 +1643,17 @@ to the selection, else the open thread, else the cursor row; NAV-2 via `selectio
 inside a thread a removing action moves to the next conversation. `Z` undoes the newest of {triage
 action, send still in its window}. `L` = fuzzy move/label picker (Enter moves; ⇧Enter on a Gmail
 label only adds it). Row hover shows Mark done / Star / Unread / Trash; the dot toggles selection.
-Toasts: `src/app/toasts.tsx` ("Archived · Z to undo", failures with the engine's reason).
+Toasts: `src/app/toasts.tsx`. P4 toast diet: compact, bottom-left of the mail column (the sync
+indicator is bottom-right; top-right under the main bar while the composer is open), 3 s
+(danger 8 s), at most three. Routine E / S / U show nothing when the screen shows the change
+(`app/toastPolicy.ts`: E only when the row left the list, so E in All Mail / Starred / Sent /
+search keeps "Marked done · Z"; Z still undoes them, failures still toast and are listed by the
+sync indicator with Undo/Retry); their undo is quiet only when the restored row is on screen
+again (otherwise "Undone: …"). Only the newest toast shows the Z chip (`dropUndoKeys`; a quiet
+action drops every chip). Trash, Spam, Move, Mute and select-all actions keep "… · Z / Undo".
+No "Draft saved". Undo send shows "Sent · Z / Undo" for exactly the undo window, no countdown
+(with an undo window of 0, "Sent" for 2 s); a send that fails before the backend accepts it
+raises a new danger toast if "Sent" has already gone.
 
 **Composer (CMP-1..10, SND-1).** Opens on the keypress with recipients/subject from the cached
 thread (`provisionalFields`), while `draftCreate` runs; the backend's draft is merged without
@@ -1587,8 +1664,9 @@ retried with the next). From: `⌘⇧F` switcher (default first, 1-9 quick pick)
 signature locally (`applySignature`, TS twin of the Rust one) and sends `fromIdentityId`; the CMP-10
 warning shows inline and the first `⌘↵` asks for a second one. Recipient field: per-keystroke
 `contactsSearch` (latest wins, one in flight), paste of lists, Enter on a partial name before
-results resolves it to the best match. Send: `draftSend(…, {archiveThread})` → toast countdown from
-`releaseAt` → `outbox:update`; on release (queued/sending) the returned `archiveThreadId` is
+results resolves it to the best match. Send: `draftSend(…, {archiveThread})` → toast "Sent · Undo"
+on the keypress, live until `releaseAt` (no countdown; P4) → `outbox:update` (released and sent say
+nothing more; failed/unknown raise a danger toast); on release (queued/sending) the returned `archiveThreadId` is
 archived through the overlay ("Sent and marked done · Z"). `Z`/Undo → `sendUndo` → the composer
 reopens with the returned draft; a failed send's "Open draft" also goes through `sendUndo`.
 Attachments: `draftAttach(paths)` — Tauri drag-drop delivers paths (`onDragDropEvent`); the file
@@ -1940,7 +2018,7 @@ clears it (send now, with the undo window), a pick in Send later replaces it, an
 passed meanwhile sends now. The follow-up it carried comes back too. Edit takes the message out of
 the outbox, so closing that composer without sending while the chip is still on reports
 `onClose("unscheduled")` and Shell says "No longer scheduled — it won’t be sent" (it is in
-Drafts); with the chip cleared it is the usual "Draft saved". Cancel (⌫) and its "Open"
+Drafts); with the chip cleared nothing is shown (P4: no "Draft saved" toast). Cancel (⌫) and its "Open"
 reopen a plain draft (`plainDraft`: no schedule). Z on a just-scheduled send reopens it with the
 chip, so it can be cleared or kept. `outbox:late` → modal "This was due … Send now (↵) /
 Keep scheduled (Esc) / Edit (E)", queued one at a time.
@@ -2014,10 +2092,14 @@ tools) every call builds inline as before. Gate: `search.keystroke_after_commit`
 200-row first page incl. hydrate, M-series under parallel-build load): every keystroke of 13
 typed queries p50 7.5 ms / p95 30 ms / max 89 ms (`a` = 91k hits: 38 ms); base rebuild after an
 engine commit 36 ms (so a keystroke right after a commit ≈ 45-75 ms); first search after launch
-(FTS map + base) ~110-140 ms, paid when the bar opens (warm-up call), not on a keystroke.
+(FTS map + base) ~110-140 ms, paid at idle 1.5 s after launch (Q2 warm-up call; again when the
+bar opens), not on a keystroke.
 
-**UI.** `/` (`search.open`) swaps the main-bar title for `SearchBar`; `SearchSession` (25 ms
-debounce, latest wins) installs results with `PageCache.replace(fetcher, firstPage)` (atomic, no
+**UI.** `/` (`search.open`) swaps the main-bar title for `SearchBar`; `SearchSession` (Q2: no
+debounce: a keystroke with nothing in flight is sent at once; keystrokes during a query coalesce
+into one trailing query for the newest text; latest wins, but the in-flight answer is still
+shown when the newest text extends it; clearing the box restores the base view at once; the search base is warmed at idle 1.5 s
+after launch, and again when the bar opens) installs results with `PageCache.replace(fetcher, firstPage)` (atomic, no
 empty frame) on the shell's one cache, so ThreadList, J/K/Enter, selection, triage and the overlay
 work unchanged; projections/actions use `SEARCH_VIEW` = role `all` (Mark done keeps a result,
 Trash/Spam remove it; M365 moves use every source folder). Esc: completions → thread → leave
@@ -2127,8 +2209,12 @@ attachment criterion).
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `reading.remoteImages` | `"block"` \| `"allow"` | `"block"` | READ-3 global policy. `allow` loads remote images in every message (still through the proxy, still no trackers). |
-| `reading.imageAllowSenders` | `string[]` (lower-cased addresses) | `[]` | READ-3 "Always load from <sender>". Matched against the message's first From address. |
+| `reading.remoteImages` | `"trusted"` \| `"block"` \| `"allow"` | `"trusted"` | READ-3 global policy. `trusted` loads remote images for people you know (below), `block` for nobody, `allow` for every message (always through the proxy, never trackers). No row = `trusted`: installs that never chose moved from the old default `block` (see "People you know"). |
+| `reading.trustOrganization` | `bool` | `true` | With `trusted`: senders in your organisation. |
+| `reading.trustFrequent` | `bool` | `true` | With `trusted`: people you have sent mail to at least `reading.trustFrequentMin` times. |
+| `reading.trustFrequentMin` | int 1..10 | `2` | Threshold for the rule above. |
+| `reading.imageAllowSenders` | `string[]` (lower-cased addresses) | `[]` | READ-3 "Always for <sender>". Matched against the message's first From address. |
+| `reading.imageBlockSenders` | `string[]` (lower-cased addresses) | `[]` | READ-3 "Never for <sender>": overrides every rule (organisation, frequent, allow list, `allow`), but not an explicit "Load images" for one message. Adding an address to one list removes it from the other. |
 | `reading.mutedThreads` | `[{accountId, threadId, mutedAt}]` (`mutedAt` unix s) | `[]` | ACT-6. Muted threads never notify; a new message on a muted thread that is in the inbox is archived. |
 | `notify.enabled` | `bool` | `true` | NAV-7 master switch for new-mail notifications. |
 | `notify.splits` | `string[]` | `["important"]` | NAV-7: which inbox splits notify. Each entry is a split id **or** a split name (case-insensitive), `"other"` for Other, or `"inbox"` for every inbox thread. `[]` = no notifications. |
@@ -2139,10 +2225,17 @@ The settings UI can write these keys directly; commands below also write the fir
 ### Commands (types in `types.rs` "Reading"; UI wrappers in `src/features/thread/readingApi.ts`)
 
 `thread_get(threadId, options?: {loadRemote: messageId[]})` — `MessageView` gains (flattened)
-`remoteLoaded`, `remoteReason` ("message" | "sender" | "global"), `trackersBlocked`, `unsubscribe`
+`remoteLoaded`, `remoteReason` ("message" | "sender" | "global" | "org" | "frequent" | "self"),
+`remoteSenderBlocked` (sender on the never list), `trackersBlocked`, `unsubscribe`
 (`{method: "one-click"|"mailto"|"url", target, subject?, body?}`) and `invite` (READ-7,
-`InviteView | null`, below). `image_allow_sender(email, allow)
-→ string[]`, `remote_image(url) → data: URL`, `file_ensure(fileId) → path`, `file_open(fileId)`,
+`InviteView | null`, below). `image_allow_sender(email, allow) → string[]` (allow list),
+`image_block_sender(email, block) → string[]` (block list), `image_trust_info() → {domains,
+frequentCount, ready}` (Settings: organisation domains found, people at the current threshold,
+whether the background count finished); event `reading:image-trust` `{narrowed}` (the trust set
+or your organisation changed; `narrowed`: someone stopped being trusted. The UI, listening from
+app start in Shell and asking `image_trust_info().ready` once to catch a build that finished
+first, runs `threadCache.refreshImagePolicy`),
+`remote_image(url) → data: URL`, `file_ensure(fileId) → path`, `file_open(fileId)`,
 `file_save(fileId, path?) → path | null` (no path = system Save dialog, Downloads first; null =
 cancelled), `file_quicklook(fileId) → bool` (toggle), `file_data_url(fileId) → data: URL`,
 `unsubscribe_info(messageId)`, `unsubscribe_one_click(messageId) → HTTP status`,
@@ -2192,8 +2285,71 @@ from Rust only, so no capability entries.
   lookup refused on the next connection, redirect hops to a private name / IP literal /
   `localhost` refused, redirect cap.
 - "Load images" (⇧I / banner button) is per message for the session (`threadCache` keeps the ids
-  and sends them with every `thread_get`). "Always from <sender>" writes
-  `reading.imageAllowSenders`; the note under the header then offers "Stop".
+  and sends them with every `thread_get`). "Always for <sender>" writes
+  `reading.imageAllowSenders`; the note under the header then offers "Stop". "Never for
+  <sender>" sits in the banner's ⋯ menu and in the menu of the faint image mark shown in the
+  header of a message whose images loaded by trust (no note or banner then; the mark's tooltip
+  says why). A never-listed sender gets a one-line note ("Load once" / "Undo") instead of the
+  banner. Palette: "Always / Never load images from this sender" (newest other sender).
+  Any image-setting, identity or internal-domain change runs `refreshImagePolicy`: when it can
+  stop images loading (`narrowed`, the default) cached renders that loaded images are dropped,
+  so none is painted (or its images fetched) under the looser policy; the rest are marked stale
+  and keep painting while refetched.
+
+#### People you know (default policy `trusted`; `reading/trust.rs`)
+
+Decision per message (`RemotePolicy::reason`, in this order): "Load images" for the message →
+block list (none) → allow list ("sender") → `allow` ("global") → with `trusted`
+(`trust::Trust::reason`): a copy in Spam / Junk or Trash (none: the provider's spam verdict is
+the one authentication signal the engine keeps) → your own address as From ("self" with Sent
+evidence, else none: "from yourself" forgeries) → every Reply-To must be the sender, in your
+organisation or a frequent correspondent (else none) → organisation ("org") → frequent
+correspondent ("frequent") → none.
+
+- **Organisation**: the From domain equals or is a subdomain of a domain of your accounts,
+  identities / aliases or `internalDomains`, minus public mail providers
+  (`trust::PUBLIC_PROVIDERS` + `PROVIDER_FAMILIES` such as `hotmail.*`, `yahoo.*`, `gmx.*`; the
+  one maintained list, mirrored for the browser mock in `src/features/thread/imageTrust.ts`).
+  `internalDomains` unset reads its registry default, as in Settings and the Team split. The
+  policy inputs (mode, toggles, threshold, allow / block sets, organisation domains, your
+  addresses) are cached in `Reading` and rebuilt only when `AppDb::config_gen` (bumped by every
+  setting or identity write) or the account list changes; a change of the organisation emits
+  `reading:image-trust`. **Spoofing:** the engine stores no Authentication-Results / ARC / DMARC
+  data (`Message.data` keeps only the envelope, References and the List-* headers of patch
+  0005), so a forged From in your domain, or of someone you email often, or on your allow list,
+  is trusted like a real one. Guards: Spam / Trash copies, "from yourself" without Sent
+  evidence, and a Reply-To that is neither the sender, your organisation nor a frequent
+  correspondent all turn the people-you-know rules off for that message. Images still only come
+  through the `remote_image` proxy (no cookies, no Referer, public hosts only, trackers
+  dropped), so the leak is "opened" plus your IP. Settings says so in one line.
+- **Frequent correspondents**: recipients (To / Cc / Bcc, each once per message, never yourself)
+  of messages you sent, with positive Sent evidence only (Gmail `\Sent` label or a copy in a
+  Sent mailbox; a From of yours is not enough, since an inbound forgery "from you" would make its
+  recipients trusted; drafts never), each send once by row id and RFC Message-ID (the same send
+  in both mailboxes, or Exchange's duplicate Sent copy) — counted over all accounts into an
+  in-memory `TrustSet` (address → count). Full build on a background thread after the launch
+  warm-up (`bootstrap::start` `after`), reading the messages of threads in Sent mailboxes (no
+  Sent mailbox yet: empty); then incremental per `mail:changed` (PK lookups of the changed ids
+  not yet counted, coalesced on one worker; a backlog over 400 ids, such as an initial sync,
+  becomes a full build at most every 2 min). If the launch build found no mail DB, the next
+  change schedules it again; ids that arrive while a full build reads are applied incrementally
+  after it. A full build that changes who is frequent, or an increment that makes someone
+  frequent, emits `reading:image-trust`. Removals are only settled by the next full build. Not persisted (rebuilt at each launch). The set is swapped whole behind an
+  `Arc`, so a `thread_get` takes a pointer and each decision is hash lookups (budget
+  `reading.image_decision`, p95 ≤ 0.05 ms; build `reading.trust_build`, report only).
+- **Body cache**: the sanitised-body LRU (`db/bodies.rs`) keys on the decision's outcome
+  (`RenderOpts::load_remote`), so trusting or untrusting a sender never serves the other render
+  (test `thread_get_trusted_policy_and_body_cache_follow_the_decision`).
+- **Prefetch / hidden pre-layout** (Q4 warm, B6 `Prerender`) call the same `thread_get` and only
+  cache HTML (`Prerender` uses `MailFrame measureOnly`, which resolves no images): remote images
+  are only ever fetched when the message is shown, and then only per the current decision.
+- **Migration** (one-shot): installs that never touched the setting have no app-DB row and read
+  the new default. The `settings.json` mirror of an older build (file `version` 1) says
+  `"block"` for them; the import treats a key's former default (`registry::former_default`,
+  with the file version that changed it, 2) as "unchanged" when there is no row and the file is
+  older, so it does not pin them to `block`. That launch rewrites the file at version 2; from
+  then on a hand edit to `"block"` imports like any other value. Anyone who picked Block or Load
+  automatically in the app has a row and keeps it.
 
 ### READ-4 attachments
 
@@ -2219,8 +2375,14 @@ downloading, red chip + retry on error, toast on save.
 URI) → `unsubscribe_one_click` POSTs `List-Unsubscribe=One-Click` from Rust (URL re-read from the
 mail DB, not taken from the UI; public hosts only; no cookies); else mailto → `draft_create` (kind
 new, to/subject/body from the URI) and the shell opens the composer on it (`pg:open-draft` window
-event) so nothing is sent without the user; else https/http link → opened in the browser. Every
-method goes through a confirmation dialog (↵ confirms, Esc cancels).
+event) so nothing is sent without the user; else https/http link → opened in the browser. Mailto
+and web go through a confirmation dialog (↵ confirms, Esc cancels). One-click has no dialog (P5,
+`features/thread/unsubscribeUndo.ts`): the toast "Unsubscribing from X · Z / Undo" shows at once and
+the POST is held for `UNSUB_UNDO_MS` (5 s), like undo-send; Undo or Z (while it is the newest
+undoable action) drops it before anything leaves the machine; closing the window only hides it
+(the hold runs on), but quitting the app inside the hold drops the request (hence
+"Unsubscribing", not "Unsubscribed"; a page reload tries it on `pagehide`); a failed POST raises
+a danger toast.
 
 ### READ-7 calendar invitations (read-only)
 
@@ -2355,8 +2517,12 @@ registered: it is never in the file and `settings_set` refuses it.
 | `compose.defaultIdentityId` | identity id \| null | null (first Google identity) | compose `identities` | global default From (set via `identity_set_default`) |
 | `compose.snippets` | `[{id, name, trigger, body}]` | `[]` | `src/features/thread/snippets.ts` | CMP-11 (shape per "Reading") |
 | `internalDomains` | domain[] (lower-case, `@`/trailing dot stripped) | `["msinp.com","msi.com.np"]` | splits `internal_domains` | Team split, "from my organisation" rule |
-| `reading.remoteImages` | `"block"` \| `"allow"` | `"block"` | reading | READ-3 global policy |
+| `reading.remoteImages` | `"trusted"` \| `"block"` \| `"allow"` | `"trusted"` | reading | READ-3 global policy ("Load for people you know" / "Block all" / "Load all") |
+| `reading.trustOrganization` | bool | `true` | reading | READ-3 trusted: your organisation |
+| `reading.trustFrequent` | bool | `true` | reading | READ-3 trusted: people you email often |
+| `reading.trustFrequentMin` | int 1..10 | `2` | reading | READ-3 sent messages before someone counts |
 | `reading.imageAllowSenders` | address[] (lower-case) | `[]` | reading | READ-3 always load for these senders |
+| `reading.imageBlockSenders` | address[] (lower-case) | `[]` | reading | READ-3 never load for these senders (overrides all rules) |
 | `notify.enabled` | bool | `true` | reading (notifications) | NAV-7 master switch |
 | `notify.splits` | string[] (split id or name, `"other"`, `"inbox"`) | `["important"]` | reading (notifications) | NAV-7 which splits notify; `[]` = none |
 | `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |
@@ -2423,7 +2589,7 @@ committed `setting_set`/`setting_delete`, so e.g. `ai_settings_set` is mirrored 
 ```json
 {
   "$comment": "…edits are applied at the next launch… no secrets…",
-  "version": 1,
+  "version": 2,
   "settings": { "undoSendSeconds": 10, "...": "every registered key, effective value" },
   "identities": [{ "accountId": "…", "email": "…", "name": "…", "signatureHtml": "…" }],
   "fromRules": [{ "domain": "msinp.com", "identity": "me@msinp.com" }],
@@ -2574,12 +2740,12 @@ scripts/bench-launch.sh --build   # rebuild the .app first
 | UI open cached thread (J in thread, p95) | 22 ms | 50 ms |
 | UI palette ⌘K / composer C (p95) | 23 / 3.7 ms | 50 ms |
 | UI autocomplete keystroke (p95) | 5.2 ms | 30 ms |
-| UI search keystroke, 12k mock (p95; incl. 25 ms debounce) | 50 ms | 100 ms |
+| UI search keystroke, 12k mock (p95; no debounce since Q2) | 50 ms | 60 ms |
 | UI search keystroke, 100k mock (p95) | 117 ms | report (mock-bound) |
 | UI scroll, dropped frames | 0 / 600 | ≤ 1 % |
 | App launch → first page (median of runs; single runs 0.48-2.3 s) | 0.5-1.0 s | 1.5 s |
-| App RSS (app + WebKit) / physical footprint | 350-420 / 120-130 MB | 500 MB / report |
-| App idle CPU over 30 s | 0.03-0.2 % | 1 % |
+| App RSS (app + WebKit) / physical footprint | 350-420 / 120-130 MB | report / 300 MB (B10) |
+| App idle CPU over 30 s | 0.03-0.2 % (wave 3 measured ~1.2 %: hidden sync spinner, fixed; see STATUS) | 1 % |
 
 **Findings.**
 - `search.page_cached` (paging the current query, offsets 0-19k) is 17-18 ms: ~8x a
@@ -2595,3 +2761,145 @@ scripts/bench-launch.sh --build   # rebuild the .app first
   keystroke, which keeps the FTS map (~ base rebuild 36 ms + the keystroke).
 - A view's first page in a fresh process costs 60-145 ms (cold SQLite/OS cache); inbox's is
   inside the launch number.
+
+## Thread open: instant and stable (wave 3, speed plan Q4, B5, B6, P1)
+
+**Prefetch (Q4, `src/features/thread/threadCache.ts`).** The thread-detail LRU holds 64
+threads. The shell calls `warmAround([cursor, +1, +2, +3, -1])` on every cursor move, in
+the direction of travel (J/K set it), with no timers; at most 3 `thread_get` run at once
+and a newer call replaces the queue (latest wins). Server-only search rows are not warmed.
+While search results are being replaced keystroke by keystroke (the cursor has not moved by
+key), only the top hit is warmed, once results have been quiet for 100 ms. Hover intent
+(65 ms, real pointer movement only: `pointerMoved()`) goes through the same queue and cap
+(`warmExtra`); only explicit intent (reply, opening from Snoozed) fetches outside it. `mail:changed` marks the entries it
+touches stale instead of dropping them: `peekThread` keeps returning the old detail (no
+skeleton, no blank), the warm set is fetched again at once, and an open view revalidates in
+place. A change that lands while a fetch of that thread is in flight (the fetch may have
+read the DB before the commit) chains one more fetch, and everyone waiting on the entry gets
+the newer detail. When a loaded detail's newest message has no body, `bodies_request` goes
+out for it (prefetches included). Asks are deduplicated for 30 s only, and a thread being
+shown asks again for its missing bodies: `bodies_request` does not report whether the engine
+fetched the body, so an ask lost offline or to an engine restart must not stick.
+
+**Bodies (B5, `src-tauri/src/db/bodies.rs`, `thread_get` options).** `thread_get` takes
+`{expandedOnly, expand}`: with `expandedOnly` only the bodies the view opens expanded are
+rendered (every unread message, the last one, and the ids in `expand`); the others come back
+with `bodyHtml: null, bodyDeferred: true`. The view sends what it has expanded
+(`wantBodies`), so a revalidation never loses a body it shows; expanding a deferred message
+refetches with it in `expand` (a few ms, shown as a held-height block, not a skeleton).
+`Db::thread_get` without options (AI context) renders every body. Sanitised bodies are
+cached in Rust in an LRU (48 MB of HTML / 4,096 entries) keyed by message id, a keyed
+SipHash and length of the raw body, the plaintext flag and the remote-image mode. The
+sanitiser stays the security boundary: only its output is cached, and a policy change
+(Load images, the sender allowlist, the global setting) or a rewritten body is a different
+key, so it can never be served HTML rendered under another policy.
+
+**No layout shift (B6).** The thread view is no longer remounted per J (`key={openId}` is
+gone): a cached next thread replaces the old one in the keypress render; an uncached one
+keeps the previous conversation on screen until it lands (the skeleton only on a first open
+with nothing to show). `MailFrame` keeps frame heights per (message id, 24 px width bucket)
+and starts a frame at its cached height. When the browser is idle after a conversation
+opens (`requestIdleCallback`), the next one's expanded bodies (up to 200 KB of HTML) are laid
+out in hidden measure-only frames. WebKit (the app) has no `requestIdleCallback`: there it
+waits for 400 ms with no key pressed and takes at most 50 KB, so the hidden parse cannot land
+on the next J (not yet measured in WKWebView). The frames (`.tv-prerender`: no image resolution, so no remote image ever loads
+in a hidden frame; no listeners) to fill the height cache.
+
+**Mark read on open (P1).** A conversation is marked read when it is actually on screen
+(`ThreadView` `onShown`, after paint), whatever opened it: Enter, J/K inside a thread, the
+next one after an action or snooze removes the open one, the Snoozed panel, an AI answer's
+source, Drafts. Threads skipped past with J before they were shown, and prefetches, are never
+marked. It goes through the overlay, optimistic, and is quiet
+(`TriageController.run(action, {undoable: false, quiet: true})`): no toast, and a refusal or
+failure puts it back without a notice or sync-indicator row. It is kept out of Z's history so
+Z after E in a thread still undoes the E; U marks it unread again. Setting
+`reading.markReadOnOpen` (bool, default `true`; Settings → Reading → Opening mail).
+
+**Thread flags from the row.** The open view does not patch the cached detail for S / U. It
+draws the detail with the thread-level star / unread state of the open thread's projected
+row (`withThreadFlags`, `rowStarred` / `rowUnread` props), so S, U, mark-read-on-open, Z and
+a rolled-back failure all show at once, and a revalidation of the not-yet-changed DB cannot
+flicker them. A thread opened outside the list (Snoozed, an AI source) shows the fetched
+flags until the engine's delta.
+
+**Budgets.** `db.thread_get.heavy_expanded` (p95 ≤ 5 ms: what the UI calls, `expandedOnly`,
+re-open from the body cache; ~0.6 ms), `db.thread_get.heavy_first_open` (p95 ≤ 30 ms: first
+open, empty body cache, expanded bodies sanitised; measured 13-19 ms, above the plan's 10 ms
+target, so the keypress relies on the Q4 prefetch paying it), `db.thread_get.heavy` (p95 ≤
+15 ms: every body, the AI-context path, from the body cache; ~1.2 ms), report-only
+`heavy_uncached` (the pre-B5 path, ~37 ms). These time the Rust call only, not IPC
+serialisation of the bodies (about 1 MB of JSON for the all-bodies call); `ui.thread_open_to_stable` (p95 ≤ 100 ms: J in a thread
+→ every open body's iframe loaded at its final height, painted; `__pgThreadStable`);
+`ui.open_thread_fast_j` (0 skeleton mounts over 20 × J, 10 ms, J, 30 ms, Enter; `__pgThreadSkeletons`).
+The 100k fixture now has 50 heavy conversations (`gen_mailbox.py`, one in 2,000 threads; half
+with bodies of exactly ~100 KB for the bench, half 30-300 KB); the small fixture is unchanged.
+
+## Lists: view switching, sync scoping, optimistic counts (wave 3)
+
+Files: `src/features/threads/{viewPages,changeScope,optimisticCounts}.ts`, `useThreadPages.ts`,
+`ThreadList.tsx`, `ThreadRow.tsx`; `Overlay.countPatches` in `src/lib/overlay/store.ts`.
+
+- **B2 per-view first pages** (`viewPages.ts`). An LRU of 8 `{viewKey → page 0, total,
+  totalExact, version, asOf, seq}`. The live list writes its own first page there on every
+  change; an idle pass (`prefetchViews`, `requestIdleCallback` or a 30 ms timer in WKWebView)
+  reads the views a key is likely to open (`prefetchTargets`: the splits next to the current
+  one, the first split or Inbox, Starred, Sent, Drafts, the other splits, All mail), one view
+  per idle slot, passing the held version so an unchanged view costs no rows. On a view switch
+  `useThreadPages` swaps the cached page in **during the render that switches**
+  (`PageCache.replace`, then `refresh()` behind it), so the first commit already shows the new
+  view's rows and the cursor (NAV-2) lands on its first row; with nothing usable it resets
+  (`reset`), and `ThreadList` draws nothing for 150 ms (`SKELETON_DELAY_MS`) before skeleton
+  rows. Esc from search uses the same path (`restoreBase` through `useSearchMode`).
+- **Staleness rule.** Every list-relevant `mail:changed` is logged with a sequence number
+  (`changeSeq`) and its thread ids; every read stores the sequence number current when it was
+  issued (`PageResult.stamp`). A cached page is *fresh* (no change since), *usable* (changes
+  named only threads it doesn't hold, or only delivered a body for one of its rows: it may lack
+  new mail, which the refresh adds) or *stale* (a change named one of its rows, named no
+  threads, or fell off the 512-entry log): stale pages are never shown. This is what keeps the
+  overlay's `asOf` rule sound across views: the overlay may drop a confirmed patch as soon as
+  any list reads past its ack, but the confirming event names the thread, so a cached page that
+  still holds the pre-action row is stale and the view is read instead. Rows are projected with
+  the page's own `asOf`, so pending (unconfirmed) actions apply to cached pages as to fresh ones.
+  While an account syncs the idle pass runs at most every 2 s and re-reads only stale pages.
+  After a change the pass waits until input has been idle for 1 s (`INPUT_IDLE_MS`) and then
+  re-reads only stale pages of the 3 likeliest targets (`CHANGE_TARGETS`); fast triage costs no
+  background reads. Changes to list membership that have no `mail:changed` (split edits, snooze
+  undo) call `noteViewChange(null, …)` so cached pages are stale. Esc from search falls back to
+  `resetBase()` (the view's own fetcher), so the live list keeps feeding the cache.
+- **Overlay gc across pages.** Pages of one list can be read at different overlay versions.
+  `ProjectedRows` passes the oldest loaded page's `asOf` as `gcAsOf`, so projecting a newer page
+  never collects a settled patch an older page still relies on.
+- **Q3 scoped `mail:changed`** (`changeScope.ts`). `Thread` or any unknown class (or no
+  classes) refreshes everything. `Message`/`MessageBody`/`File` alone (a body arrived) refreshes
+  only a list holding one of the event's threads (the snippet comes from the newest message);
+  splits and the sidebar skip it. `Task`, contacts, calendars and `Process*` refresh nothing.
+  `Folder` alone (sync progress, or a rename) refetches the sidebar at most every 2 s; `Label`
+  refetches it at once. `useSplits` takes the list's 200 ms throttle while an account syncs. A
+  hidden list (a panel, Scheduled, Snoozed; not an open thread, which E / J advance through)
+  only notes that it is behind and refreshes when shown. Refreshes keep equal rows' objects (and a page's array when nothing changed:
+  `PageCache` `idOf`/`same`, `sameRow`), `onOpen` is stable and `now` changes once a minute, so
+  memoised rows skip a no-op refresh; `myEmails` is keyed on the addresses, not the accounts
+  (sync progress replaced it many times a second).
+- **Q8** the selected row's highlight has no transition (in or out); hover still fades in.
+- **P2 optimistic counts** (`optimisticCounts.ts`). Count reads (`mailboxes_list`,
+  `splits_list`) are stamped with the overlay version captured before them.
+  `Overlay.countPatches(asOf)` lists threads whose non-bulk patches that read doesn't show
+  (`ackVersion` null or later): the row before them and the row after them in any view. A
+  mailbox counts a thread if the row's `categoryIds` hold it (else the inbox for inbox/split
+  actions, or the mailbox it was acted in); a split if the action was taken in it, or the split
+  whose cached first page holds the thread. `unread` and `total` move by after - before. A
+  patch the overlay drops after it completed is carried (`PatchCarry`) until a count read at or
+  after its ack lands, so a badge never steps back for a frame; a failed or cancelled one is
+  dropped at once. Row patches are idempotent, count deltas are not: a read may run after the
+  engine committed a task but before the UI saw the confirming event, so a count read that lands
+  while any count patch is unconfirmed as of its `asOf` is held (`CountGate`; the badge keeps the
+  last trusted read plus the patches) and retried; a run of held reads ends after 1 s
+  (`COUNT_HOLD_MAX_MS`), which can still double-count briefly. Not covered: moves *into* a folder (the destination's count follows the
+  engine), select-all actions, snooze.
+- **P7 hover prefetch.** A pointer resting 65 ms on a row calls `prefetchThread` (server-search
+  rows excluded); leaving the row cancels it.
+- **Benches** (`bench/ui/run.mjs`): `ui.view_switch_to_rows` (keydown → first paint with the
+  new view's real rows, `__pgViewRows`; Tab, ⇧Tab, g s/i/t/d), `ui.view_switch_to_rows_cold`
+  (cache emptied before each key, `__pgViewCacheClear`, report only), `ui.key_j_during_sync`
+  (J while `__peregrineMock.syncStorm(5)` emits 5 events/s), `ui.sync_storm_reads_per_s`
+  (backend reads per second during the storm, report only).

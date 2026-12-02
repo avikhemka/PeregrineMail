@@ -4,11 +4,14 @@ import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Ac
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
 import { keymap } from "../lib/keys";
 import { msUntilMidnight } from "../lib/time";
-import { AddAccount } from "../features/onboarding";
+import { lazyPreload } from "../lib/lazy";
 import { ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
+import { noteViewChange, prefetchTargets } from "../features/threads/viewPages";
+import { adjustMailboxes, adjustSplits, PatchCarry, setCountsClock } from "../features/threads/optimisticCounts";
 import { ThreadView } from "../features/thread/ThreadView";
-import { onThreadChanges, peekThread, prefetchThread } from "../features/thread/threadCache";
+import { installImageTrustRefresh, onThreadChanges, peekThread, prefetchThread, warmAround } from "../features/thread/threadCache";
+import { readingApi } from "../features/thread/readingApi";
 import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
@@ -24,6 +27,9 @@ import { useOutboxAttention } from "../features/scheduled/attention";
 import { latestHeldSend, sendDraft, undoSend } from "../features/composer/sendController";
 import type { ComposeKind, DraftState } from "../features/composer/api-compose";
 import { dismissToastKey, showToast, ToastHost } from "./toasts";
+import { quietAction, quietUndo } from "./toastPolicy";
+import { cancelUnsubscribe, latestPendingUnsubscribe } from "../features/thread/unsubscribeUndo";
+import { installHoverIntent } from "../lib/hoverIntent";
 import { Palette } from "../features/palette/Palette";
 import { ShortcutSheet, ShortcutsHint } from "../features/shortcuts/ShortcutSheet";
 import { SearchBar } from "../features/search/SearchBar";
@@ -42,17 +48,22 @@ import { snoozeStore } from "../features/snooze/store";
 import { ScheduledView } from "../features/scheduled/ScheduledView";
 import { LatePrompt } from "../features/scheduled/LatePrompt";
 import { SplitTabs } from "../features/splits/SplitTabs";
-import { SplitEditor } from "../features/splits/SplitEditor";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
-import { effectiveView, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
+import { effectiveView, splitsAsOf, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
-import { AiAsk } from "../features/ai/AiAsk";
-import { openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
-import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
+import { nextSnoozed } from "../features/snooze/model";
+import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
+import type { AiFocus, SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
 import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
+
+// P8: off the launch path; loaded at idle after launch (src/lib/lazy.tsx).
+const AddAccount = lazyPreload(() => import("../features/onboarding").then((m) => m.AddAccount));
+const SplitEditor = lazyPreload(() => import("../features/splits/SplitEditor").then((m) => m.SplitEditor));
+const AiAsk = lazyPreload(() => import("../features/ai/AiAsk").then((m) => m.AiAsk));
+const SettingsPanel = lazyPreload(() => import("../features/settings/SettingsPanel").then((m) => m.SettingsPanel));
 
 /** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here";
  *  `origin` is the view the action was taken in (default: the one on screen). */
@@ -73,8 +84,15 @@ function useToday(bump: number): Date {
     const t = setTimeout(() => setDay((d) => d + 1), msUntilMidnight() + 1000);
     return () => clearTimeout(t);
   }, [day]);
+  // Q3: the same Date within a minute (the row times' granularity), so a refresh that changed
+  // nothing doesn't hand every memoised row a new `now`.
+  const last = useRef<Date | null>(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => new Date(), [day, bump]);
+  return useMemo(() => {
+    const d = new Date();
+    if (last.current && Math.floor(last.current.getTime() / 60_000) === Math.floor(d.getTime() / 60_000)) return last.current;
+    return (last.current = d);
+  }, [day, bump]);
 }
 
 function errMsg(e: unknown): string {
@@ -103,9 +121,13 @@ function rowFromDetail(id: string): ThreadRow | null {
 }
 
 const INBOX_VIEW: View = { kind: "role", role: "inbox" };
+/** Search results quiet for this long before the top hit is prefetched (no prefetch per keystroke). */
+const SEARCH_WARM_QUIET_MS = 100;
 
 /** The action the live "· Z to undo" toast is about (so a failure can retract it). */
 let undoToastAction: Action | null = null;
+/** Actions that went by without a toast (P4): their undo is quiet too when the row is back on screen. */
+const quietActions = new WeakSet<Action>();
 
 function noticeToast(n: Notice) {
   const what = shortLabel(n.action.label);
@@ -129,9 +151,11 @@ function noticeToast(n: Notice) {
 }
 
 export function Shell() {
-  const { accounts: accountList, mailboxes, myEmails, reloadAccounts } = useAppData();
+  const { accounts: accountList, mailboxes, mailboxesAsOf, myEmails, reloadAccounts } = useAppData();
   const accountsArr = accountList ?? [];
   const accounts = useMemo(() => new Map(accountsArr.map((a) => [a.id, a])), [accountsArr]);
+  // P3: a keydown owns the row highlight until the mouse really moves.
+  useEffect(() => installHoverIntent(), []);
 
   // ── triage engine (ACT-1..5) ──
   const [triage] = useState(
@@ -177,10 +201,13 @@ export function Shell() {
   const [ov, setOv] = useState(0);
   useEffect(() => triage.overlay.subscribe(() => setOv((v) => v + 1)), [triage]);
   const asOf = useCallback(() => triage.overlay.version, [triage]);
+  // P2: count reads are stamped with the overlay version (see optimisticCounts.ts).
+  useState(() => setCountsClock(() => triage.overlay.version, (v) => triage.overlay.countPatches(v)));
 
   const [chosenView, setViewState] = useState<View>({ kind: "role", role: "inbox" });
   // M4 (SPL-1): with splits, the inbox is shown one split at a time.
-  const { splits, reload: reloadSplits } = useSplits();
+  const syncing = accountsArr.some((a) => a.state === "syncing" || a.state === "starting");
+  const { splits, reload: reloadSplits } = useSplits({ syncing });
   const baseView = useMemo(() => effectiveView(chosenView, splits), [chosenView, splits]);
   const [panel, setPanel] = useState<"scheduled" | null>(null);
   const [snoozePick, setSnoozePick] = useState<ThreadRow[] | null>(null);
@@ -196,14 +223,22 @@ export function Shell() {
   // ACT-6: muted markers in the list and the conversation header.
   useEffect(() => void muteStore.load(), []);
   const vkey = viewKey(baseView);
-  const syncing = accountsArr.some((a) => a.state === "syncing" || a.state === "starting");
-  const { cache, version } = useThreadPages(baseView, vkey, asOf, syncing);
+  const [openId, setOpenId] = useState<string | null>(null);
+  // B2: warm the views Tab and g are likely to open next. Q3: a list behind a panel (or the
+  // Snoozed view) refreshes when shown. An open thread does not count as hidden: the list is the
+  // reading view's navigation source (E / J advance through it), so it must stay current.
+  const splitIds = useMemo(() => (splitsEnabled(splits) ? splits.map((s) => s.id) : null), [splits]);
+  const warm = useMemo(() => prefetchTargets(baseView, splitIds), [baseView, splitIds]);
+  const listVisible = panel === null && !(baseView.kind === "role" && baseView.role === "snoozed");
+  const { cache, version, restoreBase, resetBase } = useThreadPages(baseView, vkey, asOf, syncing, { visible: listVisible, prefetch: warm });
   // M3 search (SRC-1..3): results replace the list through the same cache; triage, J/K and
   // Enter act on them as in any view. `view` is what actions and projections see.
   const search = useSearchMode({
     cache,
     view: baseView,
     asOf,
+    restoreBase,
+    resetBase,
     onResults: () => {
       setSel({ index: 0, id: null });
       setChecked(new Map());
@@ -221,7 +256,6 @@ export function Shell() {
   const [allSel, setAllSel] = useState<AllSelection | null>(null);
   const allRef = useRef(allSel);
   allRef.current = allSel;
-  const [openId, setOpenId] = useState<string | null>(null);
   const [palette, setPalette] = useState(false);
   // "?" shortcut sheet: the command ids that were live when it opened (null = closed).
   const [sheet, setSheet] = useState<ReadonlySet<string> | null>(null);
@@ -281,6 +315,9 @@ export function Shell() {
 
   // Thread-detail cache invalidation runs app-wide.
   useEffect(() => onThreadChanges(() => {}), []);
+  // READ-3: re-render cached conversations when "people you know" changes. Installed at app
+  // start (the launch build's event usually comes before any conversation is open).
+  useEffect(() => installImageTrustRefresh(readingApi.onImageTrust, () => readingApi.imageTrustInfo().then((i) => i.ready)), []);
   // Warm the From list so the composer's From is right on first paint.
   useEffect(() => void loadIdentities().catch(() => {}), []);
   useIdentitiesFollowAccounts(accountsArr.map((a) => a.id));
@@ -337,6 +374,27 @@ export function Shell() {
     if (missing.length) setChecked((prev) => new Map([...prev, ...missing.map((r) => [r.id, r] as const)]));
   }, [rows, allSel, checked, openId]);
 
+  // Q4: the direction the cursor last moved (prefetch runs ahead of it).
+  const travel = useRef(1);
+  // P1: mark read on open (a setting, default on): optimistic through the overlay, quiet (no
+  // toast, no sync-indicator entry if refused), kept out of Z's history (Z after E in a thread
+  // undoes the E); U marks it unread again. It runs when the conversation is actually on
+  // screen (ThreadView onShown), whatever opened it (Enter, J/K, after an action, Snoozed, an
+  // AI answer's source, Drafts); threads skipped past with J and prefetches are never marked.
+  const markReadOnOpen = useSettings().values["reading.markReadOnOpen"] !== false;
+  const onThreadShown = (id: string) => {
+    if (!markReadOnOpen || id !== live.current.openId) return;
+    const r = live.current.rows;
+    const at = r.get(sel.index)?.id === id ? sel.index : r.indexOf(id);
+    const row = at >= 0 ? r.get(at) : rowFromDetail(id);
+    if (!row?.unread) return;
+    try {
+      triage.run(triage.actions.setUnread([row], live.current.view, false), { undoable: false, quiet: true });
+    } catch {
+      /* not possible here: leave it unread */
+    }
+  };
+
   const move = (delta: number) => {
     const total = rows.total;
     if (!total) return true;
@@ -347,6 +405,7 @@ export function Shell() {
       void rows.ensure(index, index + 1);
       return true;
     }
+    travel.current = delta < 0 ? -1 : 1;
     setSel({ index, id: row.id });
     if (openId) setOpenId(row.id);
     return true;
@@ -354,7 +413,7 @@ export function Shell() {
 
   const openAt = useCallback(
     (index: number) => {
-      const row = rows.get(index);
+      const row = live.current.rows.get(index);
       if (!row) return;
       // CMP-7: in Drafts, opening a draft resumes it in the composer (no draft: the thread).
       if (live.current.view.kind === "role" && live.current.view.role === "drafts") {
@@ -371,17 +430,19 @@ export function Shell() {
       setChecked((prev) => (prev.size ? new Map() : prev));
       clearReturnedBadge([row.id]);
     },
-    [rows],
+    [], // stable (reads the latest rows), so memoised rows skip re-rendering (Q3)
   );
 
   /** Rows an action applies to: the open thread, else the selection, else the cursor row.
    *  A selection only counts while the list it was made in is on screen. */
   const targetRows = (): ThreadRow[] => {
     if (checked.size && !openId) {
-      return [...checked.values()].map((r) => {
-        const i = rows.findIndex((x) => x.id === r.id);
-        return i >= 0 ? rows.get(i)! : r;
-      });
+      const loaded = new Map(rows.loadedRows().map((r) => [r.id, r] as const));
+      // Rows checked on pages since evicted: their snapshot with the pending patches on it, or a
+      // second S would see them unstarred and star again instead of toggling back.
+      const gone = [...checked.values()].filter((r) => !loaded.has(r.id));
+      const now = gone.length ? ProjectedRows.current(gone, triage.overlay, view) : null;
+      return [...checked.values()].map((r) => loaded.get(r.id) ?? now?.get(r.id) ?? r);
     }
     const id = openId ?? rows.get(sel.index)?.id;
     if (!id) return [];
@@ -478,6 +539,8 @@ export function Shell() {
     allRows(all).then(use, (e) => showToast({ tone: "danger", text: "Couldn’t load the whole selection", detail: errMsg(e) }));
     return true;
   };
+  /** Snoozed's order (soonest first), reported by SnoozedView while it is the view. */
+  const snoozedOrder = useRef<string[]>([]);
   const actRef = useRef<(make: Make, targets: ThreadRow[], opts?: ActOpts, bulk?: BulkSelection) => Action | null>(() => null);
   /** act() on the current targets (every row of the view when all are selected). */
   const actOn = (make: Make) => {
@@ -509,7 +572,13 @@ export function Shell() {
     const after = new ProjectedRows(cache, triage.overlay, view);
     // One pass over the loaded rows (a select-all target list can be the whole view).
     const stillShown = new Set(after.loadedRows().map((r) => r.id));
-    const removed = new Set(targets.map((t) => t.id).filter((id) => !stillShown.has(id)));
+    // A target on a page that isn't loaded (a selection made while scrolling, pages since
+    // evicted) is not "removed" for being absent: S on 1,000 checked rows must keep all 1,000
+    // checked. Those rows are judged by the overlay instead.
+    const loadedBefore = new Set(before);
+    const unloaded = targets.filter((t) => !stillShown.has(t.id) && !loadedBefore.has(t.id));
+    const kept = unloaded.length ? ProjectedRows.current(unloaded, triage.overlay, view) : null;
+    const removed = new Set(targets.map((t) => t.id).filter((id) => !stillShown.has(id) && !kept?.has(id)));
     if (bulk) for (const id of before) if (!stillShown.has(id)) removed.add(id);
     if (removed.size) {
       const cursor = openId ?? rows.get(sel.index)?.id ?? null;
@@ -522,7 +591,21 @@ export function Shell() {
         for (const id of removed) m.delete(id);
         return m;
       });
-      if (openId && removed.has(openId)) setOpenId(idx >= 0 ? next.cursor : null);
+      if (openId && removed.has(openId)) {
+        // Opened from Snoozed: the next conversation is the next snoozed one (the order J / K
+        // step through), not the next row of the role view behind it. None left: back to Snoozed.
+        if (view.kind === "role" && view.role === "snoozed") setOpenId(nextSnoozed(snoozedOrder.current, openId, removed));
+        else setOpenId(idx >= 0 ? next.cursor : null);
+      }
+    }
+    // E is quiet only when the row left the list (search, All mail, Starred keep it: say so).
+    if (quietAction(action, { text: opts.text, removed: removed.size })) {
+      quietActions.add(action);
+      // P4: routine E/S/U say nothing; an older action's undo toast would now be wrong (Z
+      // undoes this one), so it goes.
+      undoToastAction = null;
+      dismissToastKey("undo");
+      return action;
     }
     undoToastAction = action;
     showToast({
@@ -548,6 +631,12 @@ export function Shell() {
       return true;
     }
     const snoozedAt = lastSnoozeAt();
+    // P5: a one-click unsubscribe still held for its undo window, newer than anything else Z
+    // could undo, is dropped before it leaves the machine.
+    const unsub = latestPendingUnsubscribe();
+    if (unsub && unsub.at > lastTriageAt.current && unsub.at > snoozedAt && unsub.at > (latestHeldSend()?.at ?? 0) && unsub.at > (lastMute()?.at ?? 0)) {
+      return cancelUnsubscribe(unsub.messageId);
+    }
     // ACT-6: a mute that archived nothing (so lastTriageAt did not move) and is newer than the
     // last snooze and held send goes first; otherwise Z would undo one of those older actions.
     if (muteAloneIsNewest(lastMute(), lastTriageAt.current, snoozedAt, latestHeldSend()?.at ?? 0)) {
@@ -558,7 +647,10 @@ export function Shell() {
     }
     if (snoozedAt && snoozedAt > lastTriageAt.current && snoozedAt > (latestHeldSend()?.at ?? 0)) {
       // The rows come back with the requery (the cancel moves them back on the server).
-      void undoLastSnooze().then(() => cache.refresh());
+      void undoLastSnooze().then(() => {
+        noteViewChange(null);
+        return cache.refresh();
+      });
       return true;
     }
     const held = latestHeldSend();
@@ -587,11 +679,14 @@ export function Shell() {
     }
     const unmuted = takeMuteOf(r.undone);
     if (unmuted) void setMuted(unmuted, false).catch(unmuteFailed);
-    showToast({ key: "undo", text: unmuted ? "Undone: unmuted and put back" : `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
     // Put the cursor back on the first conversation that came back.
     const after = new ProjectedRows(cache, triage.overlay, view);
     const first = r.undone.targets[0]?.threadId;
     const idx = first ? after.indexOf(first) : -1;
+    // P4: undoing a routine E/S/U is as quiet as doing it, when the row is back on screen.
+    const restoredShown = idx >= 0 || (openId != null && r.undone.targets.some((t) => t.threadId === openId));
+    if (!unmuted && quietUndo({ wasQuiet: quietActions.has(r.undone), restoredShown })) dismissToastKey("undo");
+    else showToast({ key: "undo", text: unmuted ? "Undone: unmuted and put back" : `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
     if (idx >= 0 && !openId) setSel({ index: idx, id: first! });
     return true;
   };
@@ -754,8 +849,8 @@ export function Shell() {
     setComposer(null);
     // SND-3: Edit took the message out of Scheduled; closing without sending leaves it unsent.
     if (how === "unscheduled") showToast({ tone: "danger", text: "No longer scheduled — it won’t be sent", detail: "It’s in Drafts. Open it there to send or schedule it again.", ttl: 8000 });
-    if (how === "kept") showToast({ text: "Draft saved", detail: "It’s in Drafts and syncs to the server.", ttl: 2200 });
-    if (how === "discarded") showToast({ text: "Draft discarded", ttl: 2200 });
+    // P4: no "Draft saved" (Esc keeping the draft is the expected, routine outcome).
+    if (how === "discarded") showToast({ text: "Draft discarded", ttl: 2000 });
   };
 
   // List/thread keys are inert while a modal owns the screen.
@@ -764,28 +859,37 @@ export function Shell() {
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   const listKeys = !modal && !ownList;
-  useCommand("nav.down", () => move(1), listKeys);
-  useCommand("nav.up", () => move(-1), listKeys);
+  // A conversation opened from Snoozed: SnoozedView steps J/K through its own list.
+  const snoozedFollow = !modal && snoozedView && !!openId;
+  useCommand("nav.down", () => move(1), listKeys && !snoozedFollow);
+  useCommand("nav.up", () => move(-1), listKeys && !snoozedFollow);
   useCommand("thread.open", () => {
     if (openId) return false;
     openAt(sel.index);
     return true;
   }, listKeys);
   useCommand("nav.back", () => {
-    if (adding) return setAdding(false);
     if (checked.size) return setChecked(new Map());
     if (openId) return setOpenId(null);
     if (search.active) return closeSearch();
     return false;
   });
+  // The Add-account modal's own Esc: registered when it opens, so it is the newest handler and
+  // closes the modal before anything under it (a reply composer, a summary card) sees Esc.
+  useCommand("nav.back", () => {
+    setAdding(false);
+    return true;
+  }, adding);
   const go = (role: Role) => () => setView({ kind: "role", role });
-  useCommand("go.inbox", go("inbox"));
-  useCommand("go.starred", go("starred"));
-  useCommand("go.sent", go("sent"));
-  useCommand("go.drafts", go("drafts"));
-  useCommand("go.all", go("all"));
-  useCommand("go.trash", go("trash"));
-  useCommand("go.spam", go("spam"));
+  // G-sequences switch the view: never underneath a modal (Settings keeps focus on a button, so
+  // the keys reach the keymap). The palette's "Go to …" runs after the palette has closed.
+  useCommand("go.inbox", go("inbox"), !modal);
+  useCommand("go.starred", go("starred"), !modal);
+  useCommand("go.sent", go("sent"), !modal);
+  useCommand("go.drafts", go("drafts"), !modal);
+  useCommand("go.all", go("all"), !modal);
+  useCommand("go.trash", go("trash"), !modal);
+  useCommand("go.spam", go("spam"), !modal);
   // ACC-5: re-auth started away from the account's own row (title bar, palette). The sidebar
   // and Settings show a failure inline; here it is also a toast, since neither may be on screen.
   const reauthAccount = (a: AccountLive) => {
@@ -796,8 +900,12 @@ export function Shell() {
         showToast({ key: `reauth:${a.id}`, tone: "danger", text: `Could not sign in to ${a.email}`, detail: s.message });
     });
   };
+  // ⌘K takes over from Settings (the palette holds the Settings commands). The shortcut sheet owns
+  // the keyboard, so ⌘K never reaches here while it is open; closing it covers other routes.
   useCommand("palette.open", () => {
     setSheet(null);
+    setSettings(false);
+    setAdding(false); // never a palette under (or over) Add account: one dialog at a time
     setPalette(true);
   });
   // "?": snapshot which commands do something here before the sheet (a modal) turns list keys off.
@@ -809,15 +917,32 @@ export function Shell() {
   const openSettings = (s: SectionId) => () => {
     setPalette(false);
     setSheet(null);
+    setAdding(false);
+    setAiFocus(null);
     setSettings(s);
     return true;
   };
+  // AI cards ("AI settings", "Choose a model"), the ⇧A toast and the composer's writing-style
+  // link: Settings → AI with the cursor on that part. Settings is a shell modal, so list keys
+  // and Esc behave as they do over ⌘, (no second, standalone AI panel).
+  const aiFocusSeq = useRef(0);
+  const [aiFocus, setAiFocus] = useState<AiFocus | null>(null);
+  useEffect(
+    () =>
+      onOpenAiSettings((focus, accountId) => {
+        setPalette(false);
+        setSheet(null);
+        setAdding(false);
+        setAiFocus({ focus, accountId, n: ++aiFocusSeq.current });
+        setSettings("ai");
+      }),
+    [],
+  );
   useCommand("settings.open", openSettings("accounts"));
   useCommand("settings.shortcuts", openSettings("shortcuts"));
   useCommand("settings.appearance", openSettings("appearance"));
   useCommand("settings.identities", openSettings("identities"));
   useCommand("settings.accounts", openSettings("accounts"));
-  // Shell's effects run after AiHost's, so this wins: AI settings live in the Settings sheet.
   useCommand("ai.settings", openSettings("ai"));
 
   // ── M3: search (SRC-1..3, SRC-5) ──
@@ -889,15 +1014,17 @@ export function Shell() {
     }
     return withTargets((t) => t.length && setSnoozePick(t));
   }, listKeys);
-  useCommand("go.snoozed", go("snoozed"));
-  useCommand("go.scheduled", () => {
+  useCommand("go.snoozed", go("snoozed"), !modal);
+  const goScheduled = () => {
     setOpenId(null);
     setChecked(new Map());
     setPanel("scheduled");
     return true;
-  });
-  // Failed / unknown / late-held sends: Scheduled badge + a persistent notice.
-  const needsYouCount = useOutboxAttention(() => keymap.run("go.scheduled"));
+  };
+  useCommand("go.scheduled", goScheduled, !modal);
+  // Failed / unknown / late-held sends: Scheduled badge + a persistent notice. A click works
+  // whatever is open (it is not a key), so it calls the handler, not the gated command.
+  const needsYouCount = useOutboxAttention(goScheduled);
   const splitKeys = !modal && !ownList && !openId && view.kind === "split" && splitsEnabled(splits);
   const switchSplit = (dir: 1 | -1) => {
     const id = splitsEnabled(splits) ? stepSplit(splits, view.kind === "split" ? view.id : null, dir) : null;
@@ -948,7 +1075,9 @@ export function Shell() {
     const idx = next.cursor ? after.indexOf(next.cursor) : -1;
     setSel(idx >= 0 ? { index: idx, id: next.cursor } : { index: Math.max(0, Math.min(sel.index, (after.total ?? 1) - 1)), id: null });
     setChecked(new Map());
-    if (openId && removed.has(openId)) setOpenId(idx >= 0 ? next.cursor : null);
+    if (openId && removed.has(openId)) {
+      setOpenId(idx >= 0 ? next.cursor : null);
+    }
   };
 
   // Triage (ACT-1, ACT-3, ACT-4)
@@ -1024,7 +1153,8 @@ export function Shell() {
   useCommand("select.all", selectAll, listKeys && !openId);
 
   // Compose (CMP-1)
-  useCommand("compose.new", () => openComposer("new"), listKeys);
+  // C needs no row: it works in Snoozed and Scheduled too (their own list keys are J/K/Enter/H/⌫).
+  useCommand("compose.new", () => openComposer("new"), !modal);
   useCommand("compose.reply", () => {
     const id = replyTarget();
     return id ? openComposer("reply", id) : false;
@@ -1049,17 +1179,35 @@ export function Shell() {
     act((t, o) => (labelOnly ? a().changeLabels(t, o, [dest], []) : a().moveTo(t, o, dest)), targets);
   };
 
-  // Warm the selected thread so Enter is instant (READ-5).
-  useEffect(() => {
-    if (!sel.id || openId) return;
-    const t = setTimeout(() => prefetchThread(sel.id!), 60);
-    return () => clearTimeout(t);
-  }, [sel.id, openId]);
-
   const selectedCount = allSel ? Math.max(0, allSel.total - allSel.excluded.size) : checked.size;
-  const prevId = rows.get(sel.index - 1)?.id;
-  const nextId = rows.get(sel.index + 1)?.id;
-  const neighbours = useMemo(() => [nextId, prevId], [nextId, prevId]);
+  // Q4: warm the cursor's thread and the next ones in the direction of travel (and one
+  // behind), at once and on every move, so Enter and J paint from the cache (READ-5).
+  // Server-only search rows are left alone (they download when opened, as on hover).
+  const localId = (i: number) => {
+    const r = rows.get(i);
+    return r && !r.server ? r.id : undefined;
+  };
+  const ahead = (k: number) => localId(sel.index + k * travel.current);
+  const [ahead1, ahead2, ahead3, behind] = [ahead(1), ahead(2), ahead(3), ahead(-1)];
+  const cursorId = openId ?? (rows.get(sel.index)?.server ? undefined : (sel.id ?? localId(sel.index)));
+  // While search results are being replaced keystroke by keystroke (cursor not yet moved by
+  // key: sel.id is null after each result set), warm only the top hit once results go quiet;
+  // the full directional warm resumes on the first J/K/Enter.
+  const searchSettling = search.active && !openId && sel.id === null;
+  useEffect(() => {
+    if (searchSettling) {
+      const t = setTimeout(() => warmAround([cursorId]), SEARCH_WARM_QUIET_MS);
+      return () => clearTimeout(t);
+    }
+    warmAround([cursorId, ahead1, ahead2, ahead3, behind]);
+  }, [cursorId, ahead1, ahead2, ahead3, behind, searchSettling]);
+  const neighbours = useMemo(() => [ahead1, behind], [ahead1, behind]);
+  // The open thread's projected row (overlay included): its star / unread state is what the
+  // conversation shows (S, U, mark-read-on-open, Z and rollbacks follow at once).
+  const openRow = useMemo(
+    () => (openId ? (rows.get(sel.index)?.id === openId ? rows.get(sel.index) : rows.get(rows.indexOf(openId))) : undefined),
+    [rows, openId, sel.index],
+  );
 
   const title = panel === "scheduled" ? "Scheduled" : viewTitle(view, mailboxes);
   const aiCategories = useSettings().values["ai.categories"];
@@ -1072,15 +1220,26 @@ export function Shell() {
     [mailboxes, accountsArr, aiCategories],
   );
   const vAccount = viewAccount(view, mailboxes, accountsArr);
+  // P2: badges move with the keypress (pending patches folded in, never counted twice).
+  const mbCarry = useRef<PatchCarry>(null);
+  const splCarry = useRef<PatchCarry>(null);
+  const sidebarMailboxes = useMemo(
+    () => adjustMailboxes(mailboxes, (mbCarry.current ??= new PatchCarry()).take(triage.overlay, mailboxesAsOf)),
+    [mailboxes, mailboxesAsOf, ov, triage], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const tabSplits = useMemo(
+    () => (splits ? adjustSplits(splits, (splCarry.current ??= new PatchCarry()).take(triage.overlay, splitsAsOf())) : splits),
+    [splits, ov, triage], // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   return (
     <div className="shell">
       <Sidebar
         view={baseView}
         onView={setView}
-        extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: panel === "scheduled", count: needsYouCount, onClick: () => keymap.run("go.scheduled") }]}
+        extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: panel === "scheduled", count: needsYouCount, onClick: goScheduled }]}
         accounts={accountsArr}
-        mailboxes={mailboxes}
+        mailboxes={sidebarMailboxes}
         onAddAccount={() => setAdding(true)}
       />
       <main className="main">
@@ -1143,7 +1302,12 @@ export function Shell() {
               accounts={accounts}
               mine={myEmails}
               now={now}
-              active={!modal && !openId}
+              active={!modal && !openId && !composer}
+              openId={openId}
+              following={snoozedFollow}
+              onOrder={(ids) => {
+                snoozedOrder.current = ids;
+              }}
               onOpen={(id) => {
                 prefetchThread(id);
                 setOpenId(id);
@@ -1152,7 +1316,7 @@ export function Shell() {
           ) : (
           <div className={`main-col${view.kind === "split" && splitsEnabled(splits) ? " main-col--split" : ""}`}>
             {view.kind === "split" && splitsEnabled(splits) && (
-              <SplitTabs splits={splits} active={view.id} onSelect={(id) => setView({ kind: "split", id })} onEdit={() => keymap.run("splits.edit")} names={splitNames} />
+              <SplitTabs splits={tabSplits ?? splits} active={view.id} onSelect={(id) => setView({ kind: "split", id })} onEdit={() => keymap.run("splits.edit")} names={splitNames} />
             )}
             <ThreadList
               cache={rows}
@@ -1184,7 +1348,6 @@ export function Shell() {
 
         {openId && (
           <ThreadView
-            key={openId}
             threadId={openId}
             backLabel={search.active ? "Search" : title}
             neighbours={neighbours}
@@ -1192,6 +1355,10 @@ export function Shell() {
             mine={myEmails}
             now={now}
             onBack={() => setOpenId(null)}
+            rowStarred={openRow?.starred}
+            rowUnread={openRow?.unread}
+            onShown={onThreadShown}
+            keysActive={!modal}
           />
         )}
 
@@ -1229,15 +1396,24 @@ export function Shell() {
           mailboxes={mailboxes}
           initial={splitEditor}
           onClose={() => setSplitEditor(false)}
-          onChanged={() => void reloadSplits().then(() => cache.refresh())}
+          onChanged={() => {
+            // Split membership changed without a mail:changed: cached split pages are stale.
+            noteViewChange(null, true);
+            void reloadSplits().then(() => cache.refresh());
+          }}
         />
       )}
       {settings !== false && (
         <SettingsPanel
           section={settings}
-          onClose={() => setSettings(false)}
+          aiFocus={aiFocus}
+          onClose={() => {
+            setSettings(false);
+            setAiFocus(null);
+          }}
           onAddAccount={() => {
             setSettings(false);
+            setAiFocus(null);
             setAdding(true);
           }}
         />
@@ -1246,7 +1422,7 @@ export function Shell() {
       <ToastHost top={!!composer} />
       <SyncIndicator accounts={accountsArr} />
       {asking && <AiAsk accounts={accountsArr} onClose={() => setAsking(false)} onOpenThread={openFromAsk} />}
-      <AiHost />
+      <AiHost keysActive={!modal} />
       {palette && (
         <Palette
           mailboxes={mailboxes}

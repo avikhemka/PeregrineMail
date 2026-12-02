@@ -20,6 +20,7 @@
 
 import type { EngineSyncState, OutboxItem, OutboxState, Provider, SyncState } from "../../lib/api";
 import type { Action, Notice, Overlay, PendingInfo } from "../../lib/overlay";
+import { percent } from "../../lib/syncStatus";
 
 export const SHOW_AFTER_MS = 1000;
 /** Once shown for work, the indicator stays at least this long. */
@@ -34,6 +35,9 @@ export interface SyncAccount {
   color?: string;
   /** Initial-sync progress (0..1) while syncing, when the engine reports it. */
   progress?: number | null;
+  /** The offline body download's progress (0..1) while it runs (`account:state.bodies`).
+   *  Listed as a quiet info row; it never makes the indicator busy or visible. */
+  bodies?: number | null;
   /** `account:state`: stands in for `engine:sync-state` until the account has one. */
   state?: SyncState;
   detail?: string | null;
@@ -395,7 +399,12 @@ export class SyncStore {
         });
       } else if (e.state === "syncing") {
         const prog = this.accounts.find((a) => a.id === aid)?.progress;
-        rows.push({ key: `e:${aid}`, accountId: aid, text: `Syncing ${name}${prog != null && prog < 1 ? ` · ${Math.round(prog * 100)}%` : ""}…`, tone: "busy" });
+        rows.push({ key: `e:${aid}`, accountId: aid, text: `Syncing ${name}${prog != null && prog < 1 ? ` · ${percent(prog)}%` : ""}…`, tone: "busy" });
+      }
+      // The offline body download: information, not work (patch 0016, engine-protocol §4.4).
+      const dl = this.accounts.find((a) => a.id === aid)?.bodies;
+      if (dl != null && dl < 1 && (e.state === "idle" || e.state === "syncing")) {
+        rows.push({ key: `b:${aid}`, accountId: aid, text: `Downloading ${name} for offline · ${percent(dl)}%`, tone: "info" });
       }
     }
     if (scheduled) rows.push({ key: "o:scheduled", accountId: null, text: `${plural(scheduled, "scheduled send")}`, tone: "info" });

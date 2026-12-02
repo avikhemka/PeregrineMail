@@ -4,6 +4,8 @@ import { keymap, type CommandDef } from "../../lib/keys";
 
 export const READING_COMMANDS: CommandDef[] = [
   { id: "thread.loadImages", title: "Load images in this conversation", keys: ["shift+i"], group: "Conversation" },
+  { id: "thread.alwaysImages", title: "Always load images from this sender", group: "Conversation" },
+  { id: "thread.neverImages", title: "Never load images from this sender", group: "Conversation" },
   { id: "thread.unsubscribe", title: "Unsubscribe", keys: ["shift+u"], group: "Conversation" },
   { id: "thread.mute", title: "Mute conversation", keys: ["m"], group: "Triage" },
   { id: "thread.unmute", title: "Unmute conversation", group: "Triage" },

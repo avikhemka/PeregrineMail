@@ -101,6 +101,31 @@ pub struct SyncProgress {
     pub fraction: f32,
 }
 
+/// The offline body download (engine-protocol §4.4): messages in the body window whose body
+/// is stored (or failed for good) out of all of them, from the mail DB. Separate from header
+/// sync: an account whose headers are current is `idle` while this is still running.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyProgress {
+    pub have: u64,
+    pub want: u64,
+    /// have / want, floored to whole percent (0.0..=1.0).
+    pub fraction: f32,
+}
+
+impl BodyProgress {
+    pub fn new(have: u64, want: u64) -> Self {
+        let have = have.min(want);
+        // Floored: 99.6% still reads 99%, and 100% means every body is here.
+        let fraction = if want == 0 { 1.0 } else { ((have * 100 / want) as f32) / 100.0 };
+        Self { have, want, fraction }
+    }
+
+    pub fn complete(&self) -> bool {
+        self.have >= self.want
+    }
+}
+
 /// Payload of the `account:state` event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,7 +133,11 @@ pub struct AccountStateEvent {
     pub account_id: String,
     pub state: SyncState,
     pub detail: Option<String>,
+    /// Header sync progress while `state` is syncing.
     pub progress: Option<SyncProgress>,
+    /// The offline body download while the engine still has a backlog; None otherwise.
+    #[serde(default)]
+    pub bodies: Option<BodyProgress>,
 }
 
 /// Payload of the `mail:changed` event (coalesced engine deltas).
@@ -318,9 +347,13 @@ pub struct MessageReading {
     /// Remote images are kept as `img[data-pg-remote]` for the image proxy (READ-3).
     #[serde(default)]
     pub remote_loaded: bool,
-    /// Why remote images load: "message" (load once) | "sender" | "global"; None when blocked.
+    /// Why remote images load: "message" (load once) | "sender" | "global" | "org" (same
+    /// organisation) | "frequent" (you often email them); None when blocked.
     #[serde(default)]
     pub remote_reason: Option<String>,
+    /// The sender is on `reading.imageBlockSenders` ("Never load images from …").
+    #[serde(default)]
+    pub remote_sender_blocked: bool,
     /// Tracking pixels dropped in load-remote mode.
     #[serde(default)]
     pub trackers_blocked: u32,
@@ -331,6 +364,10 @@ pub struct MessageReading {
     /// .ics file), when the body is downloaded and it parses. Display only.
     #[serde(default)]
     pub invite: Option<InviteView>,
+    /// B5: the body is downloaded but was not rendered (a collapsed message; `thread_get`
+    /// with `expandedOnly`). Ask again with its id in `expand` to get it.
+    #[serde(default)]
+    pub body_deferred: bool,
 }
 
 /// READ-7 invitation summary (`reading::invite`). `kind`: "request" | "updated" (REQUEST with
@@ -399,12 +436,29 @@ pub struct Unsubscribe {
     pub body: Option<String>,
 }
 
+/// READ-3 `image_trust_info`: what "people you know" covers right now (Settings → Reading).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageTrustInfo {
+    /// Your organisation's domains (accounts, aliases, `internalDomains`; public providers removed).
+    pub domains: Vec<String>,
+    /// Addresses you have sent mail to at least `reading.trustFrequentMin` times.
+    pub frequent_count: u32,
+    /// The background count of your sent mail has finished (until then `frequentCount` is 0).
+    pub ready: bool,
+}
+
 /// `thread_get` options (all optional on the wire).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ThreadGetOptions {
     /// READ-3 "Load images" for these message ids (this render only; not persisted).
     pub load_remote: Vec<String>,
+    /// B5: render only the bodies the view opens expanded (unread ones and the last one) plus
+    /// `expand`; the rest come back with `bodyDeferred`.
+    pub expanded_only: bool,
+    /// B5: message ids whose bodies are wanted too (the user expanded them).
+    pub expand: Vec<String>,
 }
 
 /// `file:progress` (READ-4): `phase` = "downloading" | "ready" | "error".

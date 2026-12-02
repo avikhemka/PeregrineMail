@@ -302,3 +302,246 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   "syncing" shows only after 1 s; build-engine.sh checks the engine's schema version against
   `ENGINE_SCHEMA_VERSION`.
 - Not checked against a real account yet; harness and fake-engine tests only.
+
+## Perceived-speed polish (wave 3, polish: speed plan Q2, P3-P6)
+
+- Q2 search: no 25 ms debounce. A keystroke with nothing in flight goes out at once;
+  keystrokes during a query coalesce into one trailing query for the newest text. The search
+  base is warmed at idle 1.5 s after launch (and again when `/` opens). Clearing the box puts
+  the base view back at once; an in-flight answer is shown only while the newest text extends
+  it (otherwise dropped). Budget `ui.search_keystroke` (one key per 180 ms, nothing in flight)
+  tightened to p95 ≤ 60 ms; new `ui.search_burst` (a word typed at 30 ms a key, last key ->
+  final results painted) gates the trailing path. The honest gain is the removed 25 ms
+  debounce; the wave-2 "before" figure was taken at load ~286 and is not comparable.
+- P3: overlays (palette, modals, sheets, toasts) enter opacity-only in 40 ms (`--dur-3`; 0 with
+  reduced motion). After a keydown the row under a resting pointer is not highlighted until the
+  mouse really moves (`lib/hoverIntent.ts`; also stops the palette's hover-select on WebKit's
+  synthetic mousemoves). Not done: the snooze WhenPicker's hover-select still follows synthetic
+  mousemoves.
+- P4 toast diet: compact, bottom-left (top-right while the composer is open), 3 s, at most
+  three. No toast for routine E / S / U when the screen shows it (E keeps "Marked done · Z" in
+  views the row stays in: All Mail, Starred, Sent, search); their undo is quiet only when the
+  row is back on screen. Only the newest toast shows the Z chip. No "Draft saved"; "Sent · Z / Undo" for the undo window instead of a countdown,
+  nothing on release or delivery. Errors and non-obvious undos (Trash, Spam, Move, Mute, bulk)
+  keep theirs.
+- P5: one-click unsubscribe has no confirm dialog; the POST is held 5 s with Undo / Z
+  ("Unsubscribing from X": quitting the app inside the hold drops the request).
+- P6: window focus after a quiet minute sends `wake-workers`; live list and split refreshes
+  run on a timer while the window is hidden.
+- Not checked in the real app with real accounts; unit tests and the UI bench only.
+
+## Thread open speed round (wave 3, thread: Q4, B5, B6, P1)
+
+- Q4: the thread cache holds 64; the shell warms the cursor's thread and three ahead in the
+  direction of travel (and one behind) on every move, no timers, at most 3 requests in
+  flight, latest wins. `mail:changed` marks entries stale (still painted) and re-warms. The
+  newest message's missing body is requested as soon as a detail lands (deduplicated for
+  30 s; opening a thread asks again). A change during an in-flight fetch chains a refetch.
+- B5: `thread_get {expandedOnly, expand}` renders only the bodies the view shows; the rest
+  carry `bodyDeferred`. Sanitised bodies are cached in Rust (`db/bodies.rs`) keyed by
+  message id, body hash and remote-image mode. The open view takes thread-level star/unread
+  from the projected row (S, U, Z, rollback follow). The 100k fixture
+  has 50 heavy (10 × 30-300 KB HTML) conversations; the small fixture is unchanged.
+  `gen_mailbox.py` now skips the FTS5 shadow-table DDL (SQLite 3.54 refuses it).
+- B6: no remount per J; the previous conversation stays until the next is ready; frame
+  heights cached per message and width; the next conversation's small bodies are laid out
+  hidden (no images) at idle (WebKit: after 400 ms with no key, at most 50 KB; unmeasured).
+- P1: a conversation is marked read once it is on screen, from any entry point (optimistic,
+  quiet even when refused, not in Z's history; U undoes; J-skipped threads stay unread);
+  Settings → Reading → "Mark as read when opened" (`reading.markReadOnOpen`, default on).
+- Numbers: re-open of a heavy thread (the UI's `expandedOnly` call, body cache) p95 ~0.6 ms,
+  gated ≤ 5; first open (nothing cached) p95 13-19 ms, gated ≤ 30, above the 10 ms target, so
+  it relies on the prefetch; all bodies from the cache 1.2 ms (36.7 ms uncached). Rust call
+  only, IPC not included; `ui.open_thread_fast_j` 0 skeletons in 20
+  (was 20); `ui.thread_open_to_stable` p95 25-28 ms (was 35 ms). The UI mock has small
+  bodies, so the layout-shift fix is not exercised on heavy HTML in the bench; not checked
+  in the real app (WKWebView) or against real accounts.
+
+## Lists: instant view switching and quieter sync (wave 3, lists)
+
+- B2: per-view first-page cache (8 views) filled by the live list and an idle prefetch of the
+  adjacent splits and g targets; Tab, g i/s/t/d and Esc from search swap it in during the
+  switching render, then refresh behind it. Pages a change touched are never shown (see
+  m1-design "Lists"). Skeleton rows only after 150 ms with nothing to show.
+- Q3: `mail:changed` scoped by class (bodies, tasks, folder status no longer refresh every
+  list, split and the sidebar); splits throttled to 200 ms while syncing; a hidden list waits
+  until shown (a panel or Snoozed; an open thread keeps its list current, E / J advance
+  through it); equal rows keep their objects (memoised rows skip no-op refreshes).
+- Q8 selection highlight not animated; P2 sidebar and split badges move with the keypress
+  (pending patches; a count read that may already include an unconfirmed action is held, at
+  most 1 s, so it is not counted twice); P7 hover prefetch (65 ms).
+- Review fixes: an open thread no longer pauses its list's refreshes (E past row 100 closed the
+  reading view); the overlay collects settled patches only up to the oldest loaded page's
+  `asOf`; split edits and snooze undo mark cached pages stale; Esc from search after a miss
+  keeps feeding the view cache; after a change the prefetch waits for 1 s without input and
+  re-reads only the 3 likeliest stale views.
+- Mock UI bench (headless Chromium, load 7-51): view switch → rows p50/p95 30.7/39.6 ms before,
+  16.1/27.1 ms after (rows in the keypress frame); a cold switch (cache emptied) is still two
+  frames, 32.6/36.2 → 30.4/36.6 ms. Backend reads during a 5 Hz sync storm 15.2/s before,
+  7.05/s after (threads 3.5, splits 1.76, mailboxes 1.76). Not checked in the real app or
+  against a real account.
+
+## Launch round (wave 3, launch: B4, P8, B10)
+
+- B4: one `bootstrap` command (src-tauri/src/bootstrap.rs) returns accounts, mailboxes,
+  settings, splits, the start view (first split when splits are on) and its page 0. The mail-DB
+  half is read on the startup warm thread while the webview loads. The UI sends it as the boot
+  chunk's first statement (Tauri API imported statically) and mounts React once it is in, with
+  everything seeded: no splash, no skeleton, no inbox-then-split double fetch. Contract:
+  docs/m1-design.md "Launch". Fallback: no reply in 1 s → the old per-command path (a late
+  reply's page 0 is still used).
+- Release app, fixture, no engines, 5 runs: exec → first real rows painted (median)
+  628 → 518 ms (`app.launch_to_rows_ms`, gate 800); exec → first page served 548 → 463 ms.
+  Time line of one launch: Tauri build ~80 ms, AppKit start to `setup` ~250 ms, webview
+  navigation ~350 ms, rows painted ~520 ms.
+- Last-session row snapshot: not done (mail content stored a second time, and a visible row
+  swap after new mail, while the real page 0 is already ready by the time the UI asks).
+- P8: Settings, Onboarding / Add account, SplitEditor, AI ask and AI settings are separate
+  chunks, preloaded one per idle slot after the first rows paint; once loaded they render with
+  no Suspense frame. Boot chunk 659 → 562 KB JS (205 → 179 KB gzip), CSS 118 → 91 KB.
+- B10: `scripts/debug-app.sh` sets `PEREGRINE_DEBUG_TIMINGS=1`; the release webview then logs
+  `timing: key=… paint_ms=…` and `timing: thread_open via=… head_ms=… body_ms=…` at debug to
+  the core log (`grep 'timing:' ~/Library/Logs/Peregrine/latest.log`). Only the "installed"
+  line was checked in the real app (no synthetic keystrokes here). Memory is gated on
+  `app.footprint_mb` ≤ 300 (138 MB); `app.rss_mb` is report only.
+- Open: `app.idle_cpu_pct` measures ~1.2 % (budget 1) on both this branch and the wave-2 base
+  at the same time; the app process shows active CVDisplayLink threads while idle, so some
+  infinite CSS animation is running with engines disabled (the sync indicator spinner is the
+  likely one, src/features/sync/sync.css). Integration fix: the busy glyph is only given
+  its spin class while the indicator is visible, and the CSS animation is scoped to
+  `.sync-ind.is-visible`, so nothing animates at idle. Not re-measured yet (run
+  `scripts/bench.sh --app`).
+- Wave-3 integration fixes: search results warm only the top hit after 100 ms quiet (no
+  prefetch per keystroke; server-only rows never warmed); hover prefetch needs real pointer
+  movement and goes through the capped Q4 queue (`warmExtra`); the B10 thread-open probe keys
+  on `article.tv[data-thread-id]` and ignores the hidden B6 pre-render frames; no row
+  background transitions under `data-kbd-nav`; outbox attention, Scheduled and Snoozed
+  refreshes coalesce on `nextFrame` (run while hidden); one shared idle gate (`lib/idle.ts`:
+  input quiet 250 ms, then idle) for the B2 view pass (full passes too; a new target list
+  drops the old one), the P8 chunk preload and the Q2 search warm; the launch view pass starts
+  after the 300 ms catch-up.
+- Review fixes (launch): page 0 no longer waits on split membership. The start view comes
+  from the split definitions and page 0 from the B1 inbox head (56-71 ms on the 100k fixture,
+  was 114-148 ms behind a full membership build); the counted split list follows, and the
+  reply waits at most 120 ms for it. The launch Dock badge count now waits for that read
+  (`bootstrap::wait_for_launch_read`): building membership at the same time made the head
+  read give up. The UI waits at most 1 s for the reply (was 1.5 s), seeds each part under a
+  guard (a throwing seed falls back, the app still mounts), and still uses a late reply's
+  page 0. Account state events seen while `accounts_list` is in flight win over its reply.
+  The launch mark now waits for a real frame: before, rows reaching the DOM ahead of the
+  first frame (the normal fast launch) were logged as "painted", so the earlier 518 ms
+  median was mostly DOM time. Runs without a frame log a different line and do not count;
+  the median needs a real paint in more than half the runs; `app.cold_launch_to_rows_ms`
+  (run 1) is report only. The mark and its bench line are on only with
+  `PEREGRINE_DEBUG_TIMINGS=1` (bench/launch.py sets it); one shared watcher also stops on
+  the empty list and triggers the P8 preload. Real paints, 5 runs, load 4-5 (build before
+  the badge wait): exec → rows
+  painted median 549 ms (`app.launch_to_rows_ms`), exec → first page served 460 ms.
+  With the screen locked every run is `no_frame` and the gate now reports a breach instead
+  of a DOM time; idle CPU is then 0.0-0.1 %, consistent with the idle-CPU cost being a
+  running CSS animation.
+
+## Smart remote images (wave 3, images: owner request)
+
+"Don't load everybody's remote images, but load people from my own organisation or people I
+email very frequently." Contract: docs/m1-design.md "Reading" → "People you know".
+
+- New default `reading.remoteImages = "trusted"` ("Load for people you know (recommended)";
+  also "Block all" / "Load all"). Installs that never chose (no app-DB row) move to it; the
+  `settings.json` mirror's old `"block"` is not imported as a choice, once: files older than
+  version 2 (`registry::former_default`); a later hand edit to `"block"` imports.
+  Anyone who picked Block or Load automatically in the app keeps it.
+- People you know = organisation (your account / alias domains + `internalDomains`, subdomains
+  match, public mail providers excluded; the domains found are shown in Settings), frequent
+  correspondents (sent to ≥ N times across accounts, N = 2, 1-10), the allow list; a new
+  "Never load images from" list overrides all of them. Each rule has a toggle.
+- The sent-recipient counts (positive Sent evidence only, each send once by Message-ID) are
+  built in the background after the launch warm-up (retried on the next change if the mail DB
+  was not there yet) and updated incrementally on `mail:changed`; the per-message decision is
+  hash lookups (no mail-DB SQL beyond one small Folder-role read per thread; policy inputs are
+  cached until a setting / identity / account change).
+  100k fixture: build 341 ms p50 (`reading.trust_build`, report only; 50.7k sent messages,
+  9.4k addresses), decision p95 0.00018 ms (`reading.image_decision`, gate 0.05 ms).
+- The body-cache key holds the decision's outcome; prefetch / hidden pre-layout only cache HTML
+  (images are fetched only when shown). A change that can stop images loading drops cached
+  renders that loaded them; the `reading:image-trust` listener is installed at app start.
+- Thread view: blocked → banner with Load images (⇧I), "Always for <sender>" and a ⋯ menu with
+  "Never for <sender>"; never-listed → a one-line note (Load once / Undo); loaded by trust → no
+  note, only a faint image mark by the date (tooltip says why; its menu offers Never). Palette:
+  "Always / Never load images from this sender".
+- Limitation: the engine stores no Authentication-Results / DMARC, so a forged From in your
+  domain or of someone you email often is trusted (Settings says so in one line). Guards: never
+  for Spam / Trash copies, "from yourself" only with Sent evidence, and a Reply-To that is not
+  the sender / your organisation / a frequent correspondent turns both rules off for that
+  message. Images still only go through the `remote_image` proxy.
+- Not done: the counts are not persisted (rebuilt each launch, ~0.3 s in the background);
+  deleted sent mail is only subtracted at the next full build; not tried against real accounts.
+
+## Brand (logo kit)
+
+- The Peregrine logo kit is in `assets/brand/` (SVG masters, README, preview). App icon: `src-tauri/icons/` from the kit's `tauri-light` set (black falcon on white). Menu-bar tray: a monochrome template image (`icons/tray-template@2x.png`) that macOS tints for light, dark and selected. In the UI, `Mark` (src/app/icons.tsx) draws the falcon in the text colour (sidebar, launch splash, onboarding). Dev favicons in `public/`.
+
+## Sync status: header sync apart from the offline body download (wave 3, sync-status)
+
+- Owner report: Settings → Accounts showed Gmail "Syncing · 100%" for hours. Headers were
+  current; the engine was draining the "Keep message bodies for: All mail" backlog at ~1 body/s
+  and set the folders' `busy` for it, and the background's "running" kept
+  `engine:sync-state` syncing.
+- Status: `account:state` reads `idle` ("Up to date") once every folder's headers are current;
+  the download is a separate `bodies {have, want, fraction}` counted read-only from the mail DB
+  (`engine::bodies::progress`, ≤ every 30 s, blocking thread, only while the engine reports a
+  backlog). `engine:sync-state` treats a running background as idle once headers are current.
+  The UI shows "Downloading for offline · 55%" as a quiet line in Settings → Accounts, the
+  sidebar account tooltip and as an info row in the sync popover; no spinner
+  (`src/lib/syncStatus.ts`). Contract: engine-protocol §4.4.
+- Engine patch 0016 (docs/engine-build.md): background backlog batches of 150, 10 bodies per
+  UID FETCH (≤ 2 MB a chunk, ≤ 32 MB / 90 s a pass), no wait between passes, yields up to 5 s
+  per chunk while the foreground is busy; `busy` is header work only, body work is
+  `peregrineBodiesBusy`. Fake server: 120 bodies in 12 FETCHes, ~0.4 s. After review: a chunk
+  is stamped attempted only once its FETCH returns (a quit mid-FETCH no longer loses up to 10
+  bodies for good); the pass after markAllFoldersBusy checks all headers before any body
+  (launch/wake no longer shows "Syncing" for the sum of the folders' body passes) and reruns
+  at once only for folders that still had body work; a stale body
+  count can no longer outlive the backlog; a removed folder is dropped from the summary; the
+  mock's download simulation is off with `newmail=0` (UI bench) or `offline=0`.
+- Not checked against the real accounts: the running app still has the old engine until it is
+  rebuilt (`scripts/build-app.sh`); throughput on Gmail is expected to be many times the old
+  ~1 body/s but was not measured.
+
+## Shortcut end-to-end suite (wave 3, shortcut-e2e)
+
+- `pnpm e2e:shortcuts` (tests/e2e-shortcuts/) presses every shortcut in every context against
+  the UI build and the in-browser mock in headless Chromium: 318 cases over a generated
+  inventory of 61 commands, 40 component-local key groups and rebinding (542 command×context
+  cells, each "works" or "must do nothing"). The inventory generator reads command ids, keys and
+  every `useCommand` / `keymap.on` site from the code and fails when an annotation is missing or
+  stale. CI job `e2e-shortcuts` (macos-15) runs it with `--jobs 3 --retries 1 --coverage` as a
+  hard gate; a full run with `--coverage` also fails if any inventory cell has no passing test.
+  How to run and how to add a case: README "Development", tests/e2e-shortcuts/README.md.
+- Shortcut bugs it found, all fixed:
+  - Keys reached the view under Settings (focus sits on a button, not a field): G-sequences
+    switched the view behind it; ⇧S toasted or started a summary; ⇧U started an unsubscribe,
+    ⇧I loaded images, Space opened Quick Look. go.*, ai.summarize (AiHost fallback and
+    AiSummary) and the conversation's reading keys are now gated on the shell's modal flag.
+  - ⌘K / ⌘J on Settings' section list were taken as K / J (and swallowed). ⌘K over Settings now
+    opens the palette in its place. ⌘1 could not be recorded as a shortcut (the ⌘-digit section
+    keys took it while recording; ⌘⇧digit also jumped sections).
+  - ⌘, over the shortcut sheet did nothing although the sheet advertises it: it now opens
+    Settings → Shortcuts. ⌘K over the sheet stays inert by design (the sheet owns the keyboard).
+  - C did nothing in Snoozed and Scheduled (gated on the list's keys); it needs no row.
+  - Space in a conversation opened with the keyboard did not scroll (focus on <body>): it now
+    pages the conversation itself when there is no attachment.
+  - Fast repeats flickered or ended wrong: U U U / S S S flipped back and could stick on the
+    wrong value, and Z after E E E hid restored rows again. Cause: a mail:changed acked every
+    pending change on the thread, including ones still batched (src/lib/overlay/store.ts); it
+    now acks only the oldest unsettled one. The mock now applies an account's tasks in order,
+    like the engine.
+  - E on a search result (or in All mail / Starred / Sent) gave no feedback: the toast policy
+    was never told whether the row left the list. Undo of a quiet action is now quiet only
+    when the restored row is on screen.
+  - Recent searches from the current session never showed under `/` (a cached first load
+    overwrote them). ⇧↓ in the search field submitted the search.
+  - Dead `src/app/Palette.tsx` (still registering a Back handler) removed.
+- Not covered by this suite (mock limits): native menu accelerators and WKWebView key events
+  (check ⌘-chords in the real app), engine-only semantics (left to the Rust contract tests),
+  and which file Quick Look previews (the mock only counts calls).
