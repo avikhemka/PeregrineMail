@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type AccountSummary, type Participant } from "../../lib/api";
 import { accountColor, participantsLabel } from "../../lib/format";
+import { nextFrame } from "../../lib/frame";
 import { formatFull } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
 import { loadThread, peekThread } from "../thread/threadCache";
@@ -58,15 +59,16 @@ export function SnoozedView({ accounts, mine, now, active, onOpen }: Props) {
 
   useEffect(() => {
     void load();
-    let frame = 0;
+    // P6: coalesced on nextFrame, so it still runs while the window is hidden.
+    let cancel: (() => void) | null = null;
     const again = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => void load());
+      cancel?.();
+      cancel = nextFrame(() => void load());
     };
     const un = [api.onMailChanged(again), workflowApi.onSnoozeReturned(again)];
     const unStore = snoozeStore.subscribe(again);
     return () => {
-      cancelAnimationFrame(frame);
+      cancel?.();
       unStore();
       for (const p of un) void p.then((f) => f()).catch(() => {});
     };

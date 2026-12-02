@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type AccountSummary, type DraftState } from "../../lib/api";
 import { accountColor } from "../../lib/format";
+import { nextFrame } from "../../lib/frame";
 import { formatFull } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
 import { workflowApi, type OutboxItemM4 } from "../snooze/api";
@@ -42,14 +43,15 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
 
   useEffect(() => {
     void load();
-    let frame = 0;
+    // P6: coalesced on nextFrame, so it still runs while the window is hidden.
+    let cancel: (() => void) | null = null;
     const again = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => void load());
+      cancel?.();
+      cancel = nextFrame(() => void load());
     };
     const un = [api.onOutboxUpdate(again), workflowApi.onOutboxLate(again)];
     return () => {
-      cancelAnimationFrame(frame);
+      cancel?.();
       for (const p of un) void p.then((f) => f()).catch(() => {});
     };
   }, [load]);

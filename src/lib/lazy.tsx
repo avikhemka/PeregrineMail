@@ -3,6 +3,7 @@
 // still synchronous: once loaded, the component renders directly, with no Suspense frame.
 
 import { lazy, Suspense, useState, type ComponentType } from "react";
+import { whenIdle } from "./idle";
 
 export interface Preloadable<P> {
   (props: P): React.ReactElement;
@@ -43,11 +44,9 @@ export function lazyPreload<P extends object>(load: () => Promise<ComponentType<
   return Panel as Preloadable<P>;
 }
 
-type IdleWindow = Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number };
-
-/** Load every split panel, one per idle slot (WKWebView has no requestIdleCallback: a timer). */
+/** Load every split panel, one per idle slot, through the shared idle gate (lib/idle: input
+ *  quiet first, so a J or Enter never lands behind a chunk's evaluation). */
 export function preloadAllAtIdle(delayMs = 400): void {
-  const w = window as IdleWindow;
   const queue = [...all];
   const next = () => {
     const p = queue.shift();
@@ -56,8 +55,7 @@ export function preloadAllAtIdle(delayMs = 400): void {
   };
   const schedule = () => {
     if (!queue.length) return;
-    if (w.requestIdleCallback) w.requestIdleCallback(next, { timeout: 2000 });
-    else setTimeout(next, 50);
+    whenIdle(next, { timeout: 2000 });
   };
   setTimeout(schedule, delayMs);
 }

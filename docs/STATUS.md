@@ -407,7 +407,19 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
 - Open: `app.idle_cpu_pct` measures ~1.2 % (budget 1) on both this branch and the wave-2 base
   at the same time; the app process shows active CVDisplayLink threads while idle, so some
   infinite CSS animation is running with engines disabled (the sync indicator spinner is the
-  likely one, src/features/sync/sync.css). Not changed here.
+  likely one, src/features/sync/sync.css). Integration fix: the busy glyph is only given
+  its spin class while the indicator is visible, and the CSS animation is scoped to
+  `.sync-ind.is-visible`, so nothing animates at idle. Not re-measured yet (run
+  `scripts/bench.sh --app`).
+- Wave-3 integration fixes: search results warm only the top hit after 100 ms quiet (no
+  prefetch per keystroke; server-only rows never warmed); hover prefetch needs real pointer
+  movement and goes through the capped Q4 queue (`warmExtra`); the B10 thread-open probe keys
+  on `article.tv[data-thread-id]` and ignores the hidden B6 pre-render frames; no row
+  background transitions under `data-kbd-nav`; outbox attention, Scheduled and Snoozed
+  refreshes coalesce on `nextFrame` (run while hidden); one shared idle gate (`lib/idle.ts`:
+  input quiet 250 ms, then idle) for the B2 view pass (full passes too; a new target list
+  drops the old one), the P8 chunk preload and the Q2 search warm; the launch view pass starts
+  after the 300 ms catch-up.
 - Review fixes (launch): page 0 no longer waits on split membership. The start view comes
   from the split definitions and page 0 from the B1 inbox head (56-71 ms on the 100k fixture,
   was 114-148 ms behind a full membership build); the counted split list follows, and the

@@ -14,7 +14,7 @@
     "db.thread_get.heavy_first_open": { "stat": "p95", "max": 30, "why": "B5: first open of a heavy thread, empty body cache, expanded bodies only (sanitise). Measured 13-19 ms p95: above the plan's 10 ms target, so the keypress relies on the Q4 prefetch paying this before J/Enter. Ceiling so it can't regress unseen. Rust call only." },
     "db.thread_get.heavy_uncached": { "stat": "p95", "max": 200, "gate": false, "why": "B5 baseline: every body through the sanitiser on every call (the pre-B5 path). Report only." },
     "db.mailboxes_list": { "stat": "p95", "max": 10, "why": "sidebar on launch and after every commit." },
-    "search.keystroke": { "stat": "p95", "max": 60, "why": "every keystroke of typed queries, evaluate + hydrate 200 rows (PRD local search 100 ms; 25 ms UI debounce + render on top)." },
+    "search.keystroke": { "stat": "p95", "max": 60, "why": "every keystroke of typed queries, evaluate + hydrate 200 rows (PRD local search 100 ms; the UI adds only render on top, no debounce since Q2)." },
     "search.keystroke_after_commit": { "stat": "p95", "max": 60, "why": "keystroke right after an engine commit that indexed mail: served from the previous base while the new one builds in the background (B9). Same budget as search.keystroke." },
     "search.keystroke_after_commit_inline": { "stat": "p95", "max": 400, "gate": false, "why": "the same without B9 (FTS map update + base rebuild on the keystroke). Report only, for comparison." },
     "search.first_keystroke": { "stat": "p95", "max": 400, "gate": false, "why": "first keystroke in a fresh SearchService: FTS map + base build (~120-150 ms on an idle machine; the UI pre-warms it when the bar opens). Report only." },
@@ -69,7 +69,7 @@
     "ui.select_all_hold": { "stat": "p95", "max": 50, "why": "ACT-4: S pressed right after Cmd+A, before bulk_select answered -> shown at once on the loaded rows (overlay hold)." }
   },
   "app": {
-    "app.launch_ms_median": { "stat": "value", "max": 1500, "why": "PRD cold launch 1.5 s (exec -> first threads_page served), median of the runs: single launches swing 0.5-2.3 s with other load on the machine." },
+    "app.launch_ms_median": { "stat": "value", "max": 1500, "why": "PRD cold launch 1.5 s (exec -> the `bench: first threads_page served` marker, logged when bootstrap serves page 0), median of the runs: single launches swing 0.5-2.3 s with other load on the machine." },
     "app.cold_launch_ms": { "stat": "value", "max": 1500, "gate": false, "why": "run 1 alone (the first launch after a build also pays Gatekeeper's first-run assessment); report only." },
     "app.launch_to_rows_ms": { "stat": "value", "max": 800, "unit": "ms", "why": "B4: exec -> first frame painted with real list rows (src/lib/launchMark.ts), median of the runs that painted; None (a breach) unless more than half did: what launching feels like (one bootstrap call, no splash or skeleton)." },
     "app.cold_launch_to_rows_ms": { "stat": "value", "max": 1500, "unit": "ms", "gate": false, "why": "B4: run 1 alone, exec -> rows painted (the coldest launch the bench can make without purge); report only, to keep the worst case visible." },

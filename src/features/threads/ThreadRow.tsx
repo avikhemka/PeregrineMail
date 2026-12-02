@@ -7,7 +7,8 @@ import { snoozeStore } from "../snooze/store";
 import { muteStore } from "../thread/mute";
 import { IconMute } from "../thread/ReadingParts";
 import { autoSummaryStore } from "../ai/autoSummary";
-import { prefetchThread } from "../thread/threadCache";
+import { warmExtra } from "../thread/threadCache";
+import { pointerMoved } from "../../lib/hoverIntent";
 import "../snooze/snooze.css";
 
 export type RowAction = "archive" | "trash" | "star" | "unread";
@@ -96,10 +97,13 @@ export const ThreadRowView = memo(function ThreadRowView({
           ? undefined
           : () => {
               unhover();
+              // P3: a row that scrolled under a resting pointer (keyboard navigation) is not
+              // hover intent; WebKit sends synthetic mouse events for it.
+              if (!pointerMoved()) return;
               const id = row.id;
               hover.current = setTimeout(() => {
                 hover.current = null;
-                prefetchThread(id);
+                if (pointerMoved()) warmExtra(id);
               }, HOVER_INTENT_MS);
             }
       }

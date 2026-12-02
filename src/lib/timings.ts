@@ -41,11 +41,16 @@ export function keyLabel(e: Pick<KeyboardEvent, "key" | "metaKey" | "ctrlKey" | 
   return mods + (k.length === 1 && editable ? "(char)" : k);
 }
 
-/** Identity of the conversation on screen: the ThreadView element and its label. */
-function threadMark(): { el: Element | null; label: string | null } {
+/** Identity of the conversation on screen: the ThreadView element and the thread it draws.
+ *  The view is not remounted per J (Q4/B6), so the element alone does not change; the
+ *  `data-thread-id` attribute does (compared here only, never logged). */
+function threadMark(): { el: Element | null; id: string | null } {
   const el = document.querySelector("article.tv");
-  return { el, label: el?.getAttribute("aria-label") ?? null };
+  return { el, id: el?.getAttribute("data-thread-id") ?? null };
 }
+
+/** A body frame of the conversation shown, not of the hidden pre-layout of the next one (B6). */
+export const SHOWN_BODY = ".tv-msgs:not(.tv-prerender) .msg--open .mail-frame";
 
 /**
  * Watch for the conversation on screen to change after an input at `t0`: logs when its header
@@ -67,14 +72,14 @@ export function watchThreadOpen(t0: number, via: string, sink: Sink, now: () => 
       return;
     }
     const m = threadMark();
-    const changed = m.el !== null && (m.el !== before.el || m.label !== before.label);
+    const changed = m.el !== null && (m.el !== before.el || m.id !== before.id);
     if (changed && !headAsked && m.el?.querySelector(".tv-head")) {
       headAsked = true;
       afterNextPaint(() => {
         head ??= now() - t0;
       });
     }
-    if (changed && m.el?.querySelector(".msg--open .mail-frame")) {
+    if (changed && m.el?.querySelector(SHOWN_BODY)) {
       afterNextPaint(() => {
         const body = now() - t0;
         sink(`timing: thread_open via=${via} head_ms=${r1(head ?? body)} body_ms=${r1(body)}`);

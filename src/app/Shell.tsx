@@ -119,6 +119,8 @@ function rowFromDetail(id: string): ThreadRow | null {
 }
 
 const INBOX_VIEW: View = { kind: "role", role: "inbox" };
+/** Search results quiet for this long before the top hit is prefetched (no prefetch per keystroke). */
+const SEARCH_WARM_QUIET_MS = 100;
 
 /** The action the live "· Z to undo" toast is about (so a failure can retract it). */
 let undoToastAction: Action | null = null;
@@ -1124,12 +1126,25 @@ export function Shell() {
   const selectedCount = allSel ? Math.max(0, allSel.total - allSel.excluded.size) : checked.size;
   // Q4: warm the cursor's thread and the next ones in the direction of travel (and one
   // behind), at once and on every move, so Enter and J paint from the cache (READ-5).
-  const ahead = (k: number) => rows.get(sel.index + k * travel.current)?.id;
+  // Server-only search rows are left alone (they download when opened, as on hover).
+  const localId = (i: number) => {
+    const r = rows.get(i);
+    return r && !r.server ? r.id : undefined;
+  };
+  const ahead = (k: number) => localId(sel.index + k * travel.current);
   const [ahead1, ahead2, ahead3, behind] = [ahead(1), ahead(2), ahead(3), ahead(-1)];
-  const cursorId = openId ?? sel.id ?? rows.get(sel.index)?.id;
+  const cursorId = openId ?? (rows.get(sel.index)?.server ? undefined : (sel.id ?? localId(sel.index)));
+  // While search results are being replaced keystroke by keystroke (cursor not yet moved by
+  // key: sel.id is null after each result set), warm only the top hit once results go quiet;
+  // the full directional warm resumes on the first J/K/Enter.
+  const searchSettling = search.active && !openId && sel.id === null;
   useEffect(() => {
+    if (searchSettling) {
+      const t = setTimeout(() => warmAround([cursorId]), SEARCH_WARM_QUIET_MS);
+      return () => clearTimeout(t);
+    }
     warmAround([cursorId, ahead1, ahead2, ahead3, behind]);
-  }, [cursorId, ahead1, ahead2, ahead3, behind]);
+  }, [cursorId, ahead1, ahead2, ahead3, behind, searchSettling]);
   const neighbours = useMemo(() => [ahead1, behind], [ahead1, behind]);
   // The open thread's projected row (overlay included): its star / unread state is what the
   // conversation shows (S, U, mark-read-on-open, Z and rollbacks follow at once).

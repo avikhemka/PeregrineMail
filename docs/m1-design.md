@@ -91,7 +91,8 @@ Commands:
 | `bulk_queue` | `handle, skip: string[], templates: {task, filter: BulkFilter}[]` | `BulkQueued[] {id, parts, count, rejected: {id, error}[], held}` per template (`held`: some parts wait for the engine, B8). Each template (a task payload with `id` (no dots), `aid`, no target key) is expanded over the selection's threads of `aid` that pass `filter` and are not in `skip`, in chunks of ≤ 500 threads with task ids `id.0`, `id.1`, … (`parts` of them; 0 = nothing matched), then queued on the engine. `not-found` when the selection expired. | bulk |
 | `bulk_rows` | `handle, skip: string[]` | `ThreadRow[]`, light (id, account, flags, `lastMessageAt` = sort timestamp, `categoryIds`): snooze and mute of a whole selection. | bulk |
 | `bulk_drop` | `handle` | `bool`: forget a selection that ended unused (Esc, view change, a new ⌘A). | bulk |
-| `thread_get` | `threadId` | `ThreadDetail` | W3 |
+| `bootstrap` | – | `Bootstrap {accounts, mailboxes, settings, splits, startView, page, limit, debugTimings, preparedMs}`: everything the first render needs in one call, page 0 of the start view included. See "Launch" | B4 |
+| `thread_get` | `threadId, options?: {loadRemote?: string[], expandedOnly?: bool, expand?: string[]}` | `ThreadDetail`; with `expandedOnly` only the bodies the view opens expanded (unread, the last, `expand`) are rendered, the rest come back `bodyHtml: null, bodyDeferred: true`. See "Thread open: instant and stable" | W3, B5 |
 | `bodies_request` | `messageIds` | – (supervisor sends `need-bodies`, re-sends until bodies arrive) | W1 |
 | `engine_wake` | – | – | W1 |
 | `tasks_queue` | `tasks: TaskPayload[]` | `TaskQueueResult[]` `{id, accountId, accepted, error: CmdError \| null, held}` in input order (see note; `held`: accepted but waiting for the engine, B8) | Tasks |
@@ -802,10 +803,11 @@ src/features/thread/            ThreadView, MailFrame (sandboxed body), threadCa
   now at that index is selected. If the page holding the selection was
   evicted, selection is left alone rather than guessed.
 - **Thread view**: J/K inside a thread move to the next/previous conversation
-  (Superhuman-style). Selected thread is prefetched 60 ms after selection
-  settles; the open thread's neighbours 30 ms after opening (READ-5, LRU of
-  24 details). `mail:changed` invalidates cached details by thread id or by
-  any of their message ids, then the open view refetches.
+  (Superhuman-style). Prefetch (READ-5) is the Q4 warm set: the cursor and
+  the next three in the direction of travel plus one behind, at once, LRU of
+  64 details; see "Thread open: instant and stable". `mail:changed` marks
+  cached details stale by thread id or by any of their message ids, then the
+  open view revalidates.
 - **Bodies**: an expanded message with `bodyHtml: null` triggers one
   `bodies_request` for those ids; the view shows a skeleton until a
   `mail:changed` naming the thread (or one of its message ids) arrives.
@@ -2014,7 +2016,7 @@ clears it (send now, with the undo window), a pick in Send later replaces it, an
 passed meanwhile sends now. The follow-up it carried comes back too. Edit takes the message out of
 the outbox, so closing that composer without sending while the chip is still on reports
 `onClose("unscheduled")` and Shell says "No longer scheduled — it won’t be sent" (it is in
-Drafts); with the chip cleared it is the usual "Draft saved". Cancel (⌫) and its "Open"
+Drafts); with the chip cleared nothing is shown (P4: no "Draft saved" toast). Cancel (⌫) and its "Open"
 reopen a plain draft (`plainDraft`: no schedule). Z on a just-scheduled send reopens it with the
 chip, so it can be cleared or kept. `outbox:late` → modal "This was due … Send now (↵) /
 Keep scheduled (Esc) / Edit (E)", queued one at a time.
@@ -2658,12 +2660,12 @@ scripts/bench-launch.sh --build   # rebuild the .app first
 | UI open cached thread (J in thread, p95) | 22 ms | 50 ms |
 | UI palette ⌘K / composer C (p95) | 23 / 3.7 ms | 50 ms |
 | UI autocomplete keystroke (p95) | 5.2 ms | 30 ms |
-| UI search keystroke, 12k mock (p95; incl. 25 ms debounce) | 50 ms | 100 ms |
+| UI search keystroke, 12k mock (p95; no debounce since Q2) | 50 ms | 60 ms |
 | UI search keystroke, 100k mock (p95) | 117 ms | report (mock-bound) |
 | UI scroll, dropped frames | 0 / 600 | ≤ 1 % |
 | App launch → first page (median of runs; single runs 0.48-2.3 s) | 0.5-1.0 s | 1.5 s |
-| App RSS (app + WebKit) / physical footprint | 350-420 / 120-130 MB | 500 MB / report |
-| App idle CPU over 30 s | 0.03-0.2 % | 1 % |
+| App RSS (app + WebKit) / physical footprint | 350-420 / 120-130 MB | report / 300 MB (B10) |
+| App idle CPU over 30 s | 0.03-0.2 % (wave 3 measured ~1.2 %: hidden sync spinner, fixed; see STATUS) | 1 % |
 
 **Findings.**
 - `search.page_cached` (paging the current query, offsets 0-19k) is 17-18 ms: ~8x a
@@ -2685,7 +2687,11 @@ scripts/bench-launch.sh --build   # rebuild the .app first
 **Prefetch (Q4, `src/features/thread/threadCache.ts`).** The thread-detail LRU holds 64
 threads. The shell calls `warmAround([cursor, +1, +2, +3, -1])` on every cursor move, in
 the direction of travel (J/K set it), with no timers; at most 3 `thread_get` run at once
-and a newer call replaces the queue (latest wins). `mail:changed` marks the entries it
+and a newer call replaces the queue (latest wins). Server-only search rows are not warmed.
+While search results are being replaced keystroke by keystroke (the cursor has not moved by
+key), only the top hit is warmed, once results have been quiet for 100 ms. Hover intent
+(65 ms, real pointer movement only: `pointerMoved()`) goes through the same queue and cap
+(`warmExtra`); only explicit intent (reply, opening from Snoozed) fetches outside it. `mail:changed` marks the entries it
 touches stale instead of dropping them: `peekThread` keeps returning the old detail (no
 skeleton, no blank), the warm set is fetched again at once, and an open view revalidates in
 place. A change that lands while a fetch of that thread is in flight (the fetch may have

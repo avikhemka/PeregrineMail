@@ -294,7 +294,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     });
 
   return (
-    <article className="tv scroll" aria-label={detail?.subject ?? "Conversation"} ref={scroller}>
+    <article className="tv scroll" aria-label={detail?.subject ?? "Conversation"} data-thread-id={tid} ref={scroller}>
       <div className="tv-col">
         <div className="tv-top">
           <button className="tv-back" onClick={onBack} title="Back to the list (Esc)">

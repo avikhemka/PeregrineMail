@@ -21,6 +21,7 @@
 
 import type { ThreadRow, View } from "../../lib/api";
 import { LRU } from "../../lib/lru";
+import { noteInput as noteInputAt, resetInput, sinceInput, whenIdle } from "../../lib/idle";
 import { viewKey } from "../../lib/format";
 
 export interface FirstPage {
@@ -96,7 +97,7 @@ export function dropFirstPage(key: string): void {
 export function clearViewPages(): void {
   pages.clear();
   pf.lastPassAt = -Infinity;
-  lastInputAt = -Infinity;
+  resetInput();
   log = [];
   logFloor = -Infinity;
 }
@@ -161,38 +162,25 @@ interface PrefetchState {
   minGapMs: number;
   /** "full": every target (a new view or target list); "change": only re-reads after changes. */
   mode: "full" | "change";
+  /** Bumped by prefetchViews: a running pass with an older one stops. */
+  gen: number;
   /** schedule() was called during a pass: run again after it (delay). */
   again: number | null;
 }
 
-const pf: PrefetchState = { targets: [], current: "", fetch: null, timer: null, running: false, lastPassAt: -Infinity, minGapMs: 0, mode: "full", again: null };
+const pf: PrefetchState = { targets: [], current: "", fetch: null, timer: null, running: false, lastPassAt: -Infinity, minGapMs: 0, mode: "full", gen: 0, again: null };
 
 /** After a change, re-reads wait for this long without a key or click (fast triage costs no reads). */
 export const INPUT_IDLE_MS = 1000;
 /** After a change, only the most likely next views are re-read; the rest are read when opened. */
 export const CHANGE_TARGETS = 3;
 
-let lastInputAt = -Infinity;
-let inputHooked = false;
-function hookInput() {
-  if (inputHooked || typeof window === "undefined") return;
-  inputHooked = true;
-  const note = () => {
-    lastInputAt = Date.now();
-  };
-  window.addEventListener("keydown", note, { capture: true, passive: true });
-  window.addEventListener("pointerdown", note, { capture: true, passive: true });
-}
-/** For tests: pretend a key was pressed now. */
-export function noteInput(at = Date.now()): void {
-  lastInputAt = at;
-}
+/** For tests: pretend a key was pressed now (the shared input clock in lib/idle). */
+export const noteInput = noteInputAt;
+const sinceLastInput = () => sinceInput();
 
-const idle = (fn: () => void) => {
-  const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-  if (ric) ric.call(globalThis, fn, { timeout: 500 });
-  else setTimeout(fn, 30);
-};
+/** One read per idle slot, through the shared gate (input quiet for INPUT_QUIET_MS). */
+const idle = (fn: () => void) => void whenIdle(fn, { timeout: 500 });
 
 /**
  * Keep the first pages of `targets` warm (excluding `current`, which the live list keeps):
@@ -201,7 +189,7 @@ const idle = (fn: () => void) => {
  * (a sync commits every few ms).
  */
 export function prefetchViews(o: { targets: View[]; current: string; fetch: FirstPageFetch; syncing: boolean; delayMs?: number }): void {
-  hookInput();
+  pf.gen++;
   pf.targets = o.targets.slice(0, VIEW_CACHE_SIZE - 1);
   pf.current = o.current;
   pf.fetch = o.fetch;
@@ -241,7 +229,7 @@ async function pass() {
   if (pf.running || !pf.fetch) return;
   const full = pf.mode === "full";
   if (!full) {
-    const quiet = Date.now() - lastInputAt;
+    const quiet = sinceLastInput();
     if (quiet < INPUT_IDLE_MS) {
       schedule(INPUT_IDLE_MS - quiet);
       return;
@@ -250,6 +238,7 @@ async function pass() {
   pf.mode = "change";
   pf.running = true;
   pf.lastPassAt = Date.now();
+  const gen = pf.gen;
   try {
     const targets = full ? pf.targets : pf.targets.slice(0, CHANGE_TARGETS);
     for (const v of targets) {
@@ -261,7 +250,7 @@ async function pass() {
       const st = have ? pageState(key, have) : "stale";
       if (st === "fresh" || (st === "usable" && (!full || pf.minGapMs > 1000))) continue;
       // A change re-read stops for input (the key's own reads come first).
-      if (!full && Date.now() - lastInputAt < INPUT_IDLE_MS) {
+      if (!full && sinceLastInput() < INPUT_IDLE_MS) {
         pf.again = INPUT_IDLE_MS;
         return;
       }
@@ -276,8 +265,15 @@ async function pass() {
       } catch {
         /* a view that can't be read now is read when opened */
       }
-      // Yield between views so a keypress never waits behind the whole pass.
+      // Yield between views so a keypress never waits behind the whole pass (a full pass
+      // also waits for input to be quiet: lib/idle).
       await new Promise<void>((res) => idle(res));
+      // New targets (a view switch) while this pass ran: drop the old list, start over.
+      if (pf.gen !== gen) {
+        pf.mode = "full";
+        pf.again = 0;
+        return;
+      }
     }
   } finally {
     pf.running = false;

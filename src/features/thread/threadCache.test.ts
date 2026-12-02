@@ -76,6 +76,22 @@ describe("Q4 prefetch", () => {
     expect(calls).toEqual([]);
   });
 
+  it("hover (warmExtra) queues under the same cap; the next warmAround replaces it", async () => {
+    cache.warmAround(["t1", "t2", "t3"]);
+    cache.warmExtra("h1");
+    expect(calls.map((c) => c.id)).toEqual(["t1", "t2", "t3"]);
+    await answer("t1");
+    expect(calls.map((c) => c.id)).toEqual(["t2", "t3", "h1"]);
+    // Cached / in flight: nothing more.
+    cache.warmExtra("h1");
+    cache.warmExtra("t2");
+    expect(calls.map((c) => c.id)).toEqual(["t2", "t3", "h1"]);
+    cache.warmExtra("h2");
+    cache.warmAround(["t4"]);
+    await answer("t2");
+    expect(calls.map((c) => c.id)).toEqual(["t3", "h1", "t4"]);
+  });
+
   it("asks for lean bodies plus what the view expanded", async () => {
     cache.wantBodies("t1", ["t1:m1"]);
     void cache.loadThread("t1");

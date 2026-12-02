@@ -253,6 +253,31 @@ describe("B2 prefetch after changes (reads per action)", () => {
     await vi.runAllTimersAsync();
     expect(calls).toEqual(["starred", "sent"]);
   });
+
+  it("a full pass waits for quiet input and drops its old targets when new ones come", async () => {
+    const calls: string[] = [];
+    let release: (() => void) | null = null;
+    const fetch = vi.fn(async (v: View) => {
+      calls.push(name(v));
+      if (name(v) === "a") await new Promise<void>((r) => (release = r));
+      return { page: page([name(v)], 1) };
+    });
+    noteInput();
+    prefetchViews({ targets: ["a", "b", "c"].map((id) => ({ kind: "split", id }) as View), current: "role:inbox", fetch, syncing: false, delayMs: 0 });
+    // Keys keep coming: no read.
+    for (let i = 0; i < 4; i++) {
+      await vi.advanceTimersByTimeAsync(100);
+      noteInput();
+    }
+    expect(calls).toEqual([]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(calls).toEqual(["a"]);
+    // A view switch while "a" is being read: the old pass stops after it (no b, c).
+    prefetchViews({ targets: ["x", "y"].map((id) => ({ kind: "split", id }) as View), current: "split:a", fetch, syncing: false, delayMs: 0 });
+    release!();
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(["a", "x", "y"]);
+  });
 });
 
 describe("Q3 PageCache keeps equal rows", () => {

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type ThreadRow, type View } from "../../lib/api";
 import type { PageCache } from "../../lib/pageCache";
+import { whenIdle } from "../../lib/idle";
 import { fetcherFor } from "../threads/useThreadPages";
 import { SearchSession } from "./session";
 
@@ -31,20 +32,6 @@ export interface SearchMode {
 /** Q2: build the backend's search base this long after launch, at idle, so the first "/"
  *  keystroke finds it ready (search.first_build is 80–140 ms on 12k threads). */
 export const SEARCH_WARM_DELAY_MS = 1500;
-
-/** Run `fn` once the main thread is idle, at most `timeout` ms later. Returns a cancel. */
-function whenIdle(fn: () => void, timeout = 1000): () => void {
-  const w = window as Window & {
-    requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
-    cancelIdleCallback?: (h: number) => void;
-  };
-  if (w.requestIdleCallback) {
-    const h = w.requestIdleCallback(fn, { timeout });
-    return () => w.cancelIdleCallback?.(h);
-  }
-  const t = setTimeout(fn, 0);
-  return () => clearTimeout(t);
-}
 
 export function useSearchMode(o: {
   cache: PageCache<ThreadRow>;

@@ -283,9 +283,14 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
   // B2: keep the likely next views warm at idle.
   const targets = opts.prefetch;
   const targetsKey = useMemo(() => (targets ?? []).map(keyOf).join("|"), [targets]);
+  // The first pass (launch) waits until the 300 ms catch-up refresh has landed, so the view
+  // reads don't queue in front of it; later passes start sooner. Both wait for quiet input.
+  const firstPass = useRef(true);
   useEffect(() => {
     if (!targets?.length) return;
-    prefetchViews({ targets, current: viewKey, fetch: firstPageFetch(asOf), syncing, delayMs: 200 });
+    const delayMs = firstPass.current ? 450 : 200;
+    firstPass.current = false;
+    prefetchViews({ targets, current: viewKey, fetch: firstPageFetch(asOf), syncing, delayMs });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetsKey, viewKey, syncing]);
   useEffect(() => () => stopPrefetch(), []);

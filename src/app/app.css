@@ -622,6 +622,15 @@ button.sync-summary:hover {
   background: transparent;
 }
 
+/* Q8 under P3: no row background animates while the keyboard drives. Otherwise the row J
+   just left, still under the resting pointer (so still :hover), fades its selection out over
+   --dur-1 and two rows look selected. A real mousemove clears data-kbd-nav: hover fades again. */
+:root[data-kbd-nav] .row:hover,
+:root[data-kbd-nav] .snz-row:hover,
+:root[data-kbd-nav] .sch-row:hover {
+  transition: none;
+}
+
 :root[data-kbd-nav] .row:hover .row-actions {
   display: none;
 }

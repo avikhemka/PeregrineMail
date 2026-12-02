@@ -189,6 +189,17 @@ export function warmAround(ids: readonly (string | undefined)[]): void {
   pump();
 }
 
+/** One more thread (hover intent): queued behind the warm set, under the same in-flight cap;
+ *  the next `warmAround` replaces it (latest wins). */
+export function warmExtra(id: string | undefined): void {
+  if (!id) return;
+  const e = cache.peek(id);
+  if (e && (e.loading || !e.stale)) return;
+  if (!queue.includes(id)) queue.push(id);
+  pump();
+}
+
+/** Fetch now, outside the cap: for explicit intent (opening, replying). */
 export function prefetchThread(id: string | undefined): void {
   if (!id) return;
   const e = cache.peek(id);
