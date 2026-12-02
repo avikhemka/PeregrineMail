@@ -6,8 +6,11 @@
 #
 # The log gets the core (debug), the engine's stderr and change stream (scrubbed of
 # tokens by the core), and the UI's errors and warnings (target `ui`, via
-# src/lib/logForward.ts). It goes to ~/Library/Logs/Peregrine/debug-<time>.log, with
-# latest.log pointing at the newest. Override the filter with RUST_LOG.
+# src/lib/logForward.ts), plus (B10, PEREGRINE_DEBUG_TIMINGS=1) `timing:` lines: keypress ->
+# paint and thread open, measured in the release WKWebView (src/lib/timings.ts):
+#   grep 'timing:' ~/Library/Logs/Peregrine/latest.log
+# It goes to ~/Library/Logs/Peregrine/debug-<time>.log, with latest.log pointing at the
+# newest. Override the filter with RUST_LOG.
 # The engine's own log files stay in <support dir>/engine.
 set -euo pipefail
 
@@ -28,6 +31,8 @@ LOG="$LOG_DIR/debug-$(date +%Y%m%d-%H%M%S).log"
 ln -sf "$LOG" "$LOG_DIR/latest.log"
 
 export RUST_LOG="${RUST_LOG:-info,peregrine_lib=debug,peregrine=debug,ui=debug}"
+# B10: the UI logs keypress -> paint and thread-open timings (`timing:` lines, target ui).
+export PEREGRINE_DEBUG_TIMINGS="${PEREGRINE_DEBUG_TIMINGS:-1}"
 export RUST_BACKTRACE=1
 SUPPORT="${PEREGRINE_HOME:-$HOME/Library/Application Support/Peregrine}"
 

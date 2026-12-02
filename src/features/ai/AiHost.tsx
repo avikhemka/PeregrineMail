@@ -5,8 +5,11 @@ import { useEffect, useState } from "react";
 import { useAppData } from "../../app/data";
 import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
-import { AiSettings } from "./AiSettings";
+import { lazyPreload } from "../../lib/lazy";
 import { onOpenAiSettings, useAiStatus, type SettingsFocus } from "./store";
+
+// P8: the AI settings panel is its own chunk, preloaded at idle (src/lib/lazy.tsx).
+const AiSettings = lazyPreload(() => import("./AiSettings").then((m) => m.AiSettings));
 
 export function AiHost() {
   const { accounts } = useAppData();

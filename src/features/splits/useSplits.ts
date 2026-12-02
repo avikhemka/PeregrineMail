@@ -36,6 +36,11 @@ export function refreshSplits(): Promise<void> {
   return inflight;
 }
 
+/** B4: the list `bootstrap` carried, so the first render already shows the right view. */
+export function seedSplits(list: SplitSummary[]): void {
+  cached ??= list;
+}
+
 export function peekSplits(): SplitSummary[] | null {
   return cached;
 }

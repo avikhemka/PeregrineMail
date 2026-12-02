@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type ThreadRow, type View } from "../../lib/api";
 import { PageCache, type BatchFetcher, type PageFetcher } from "../../lib/pageCache";
 import { useFrameCoalesced } from "../../app/data";
+import { takeBootPage } from "../../lib/boot";
 
 // PRD §7.3.3: the webview holds a few hundred rows at most. 100-row pages, at most 4 kept
 // (400 rows); the list's window plus a 50-row lookahead spans at most 3 of them.
@@ -45,8 +46,24 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
   // useState, not useMemo: created exactly once (Fast Refresh re-runs memos,
   // which used to leave the list on a fresh, never-loaded cache).
   // View changes go through reset() below.
-  const [cache] = useState(() => new PageCache<ThreadRow>(fetcherFor(view, asOf), { pageSize: PAGE_SIZE, maxPages: MAX_PAGES, lookahead: LOOKAHEAD }));
+  // B4: the start view's page 0 from `bootstrap` is the first frame's rows (no skeleton).
+  const seeded = useRef(false);
+  const [cache] = useState(() => {
+    const c = new PageCache<ThreadRow>(fetcherFor(view, asOf), { pageSize: PAGE_SIZE, maxPages: MAX_PAGES, lookahead: LOOKAHEAD });
+    const boot = takeBootPage(viewKey);
+    if (boot) {
+      c.replace(fetcherFor(view, asOf), { ...boot, asOf: 0 });
+      seeded.current = true;
+    }
+    return c;
+  });
   const [version, setVersion] = useState(0);
+  // Catch up on anything that changed between the boot read and the live listener below.
+  useEffect(() => {
+    if (!seeded.current) return;
+    const t = setTimeout(() => void cache.refresh(), 300);
+    return () => clearTimeout(t);
+  }, [cache]);
 
   useEffect(() => cache.subscribe(() => setVersion((v) => v + 1)), [cache]);
 

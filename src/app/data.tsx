@@ -3,6 +3,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type AccountStateEvent, type AccountSummary, type Mailbox, type SyncProgress } from "../lib/api";
+import { bootData } from "../lib/boot";
 
 export interface AccountLive extends AccountSummary {
   progress: SyncProgress | null;
@@ -45,9 +46,13 @@ function errText(e: unknown): string {
 }
 
 export function AppDataProvider({ children }: { children: ReactNode }) {
-  const [accounts, setAccounts] = useState<AccountLive[] | null>(null);
+  // B4: the first render has what `bootstrap` read (src/lib/boot.ts); the effect below still
+  // listens, then reloads, so nothing that changed since is missed.
+  const [accounts, setAccounts] = useState<AccountLive[] | null>(
+    () => bootData()?.accounts.map((a) => ({ ...a, progress: null })) ?? null,
+  );
   const [accountsError, setAccountsError] = useState<string | null>(null);
-  const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
+  const [mailboxes, setMailboxes] = useState<Mailbox[]>(() => bootData()?.mailboxes ?? []);
 
   // account:state events that arrive before the list (or for an account the
   // list doesn't have yet) are kept, latest per account, and applied on load.

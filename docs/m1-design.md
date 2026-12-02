@@ -211,6 +211,44 @@ App commands go through Tauri's ACL, deny by default:
 - Unified list query uses `ThreadCategory` + `ThreadListCategoryIndex` (see
   engine-protocol §5.4); target < 10 ms per 200-row page on 100k threads.
 
+### Launch (B4, P8, B10; `src-tauri/src/bootstrap.rs`, `src/lib/{boot,bootStart,lazy,launchMark,timings}.ts`)
+
+- **One call.** `bootstrap` returns `{accounts, mailboxes, settings, splits, startView, page,
+  limit, debugTimings, preparedMs}`. `startView` is the first split when splits are on (any
+  split besides Other), else the inbox; `page` is that view's page 0 (100 rows) exactly as
+  `threads_pages` returns it. The mail-DB part is read on the startup warm thread at the end of
+  `setup` (`bootstrap::start`, then the Q1 warm), while the webview loads; the first call takes
+  it (waiting up to 3 s), any later call reads fresh. Logs `bootstrap: prepared in … ms` and
+  `bootstrap: served in … ms`, and the `bench: first threads_page served` marker.
+- **UI.** `main.tsx` imports `lib/bootStart` first, so the call leaves before the app's modules
+  evaluate (the Tauri API is a static import in `api.ts`). React mounts once the reply is in
+  (at most 1.5 s, then the old per-command path) with everything seeded: AppDataProvider's
+  accounts and mailboxes, the settings store (`seedSettings`: theme and shortcuts before the
+  first paint), the split list (`seedSplits`: the first fetch is already the split, no
+  inbox-then-split double fetch) and the list's page 0 (`useThreadPages` → `PageCache.replace`,
+  handed over once, only to the start view). The first frame is real rows: no splash, no
+  skeleton. 300 ms later one `threads_pages` refresh with `since` (normally "unchanged") and
+  one `splits_list` catch up on anything that changed before the live listeners attached.
+  No accounts: the onboarding chunk is loaded before the mount.
+- **No last-session snapshot.** Painting the previous session's rows from the app DB was left
+  out: it stores mail content a second time on disk, and on any launch after new mail the
+  stale rows would be swapped for the real ones a few frames later (a visible jump), while the
+  real page 0 is already read during webview load.
+- **Code split (P8).** Settings, Onboarding / Add account, SplitEditor, AI ask and AI settings
+  are `lazyPreload` components (`src/lib/lazy.tsx`): their chunks load one per idle slot
+  after the first rows are painted, and once loaded they render directly (no Suspense frame),
+  so opening them stays synchronous.
+- **Real-app timings (B10).** With `PEREGRINE_DEBUG_TIMINGS=1` (set by `scripts/debug-app.sh`)
+  the UI logs at debug, target `ui`, `timing: key=<key> paint_ms=…` (keydown → after the next
+  paint; keys typed into fields are `(typing)`, never their text) and
+  `timing: thread_open via=… head_ms=… body_ms=…` (input → the conversation header, then a
+  message body frame, painted). Nothing about the mail is logged.
+  `grep 'timing:' ~/Library/Logs/Peregrine/latest.log`.
+- **Bench.** `bench/launch.py` also times exec → `bench: first rows painted`
+  (`src/lib/launchMark.ts`, via `ui_log`) as `app.launch_to_rows_ms` (gate ≤ 800 ms median).
+  Memory is gated on `app.footprint_mb` ≤ 300 (physical footprint, app + WebKit processes);
+  `app.rss_mb` is report-only (it counts the clean mmap of the mail DB).
+
 ## Identity (CMP-2/3/4/9/10)
 
 Module `src-tauri/src/identity/` — pure functions, no DB or Tauri. Inputs are

@@ -4,7 +4,7 @@ import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Ac
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
 import { keymap } from "../lib/keys";
 import { msUntilMidnight } from "../lib/time";
-import { AddAccount } from "../features/onboarding";
+import { lazyPreload } from "../lib/lazy";
 import { ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
 import { ThreadView } from "../features/thread/ThreadView";
@@ -42,17 +42,21 @@ import { snoozeStore } from "../features/snooze/store";
 import { ScheduledView } from "../features/scheduled/ScheduledView";
 import { LatePrompt } from "../features/scheduled/LatePrompt";
 import { SplitTabs } from "../features/splits/SplitTabs";
-import { SplitEditor } from "../features/splits/SplitEditor";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
-import { AiAsk } from "../features/ai/AiAsk";
 import { openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
-import { SettingsPanel, type SectionId } from "../features/settings/SettingsPanel";
+import type { SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
 import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
+
+// P8: off the launch path; loaded at idle after launch (src/lib/lazy.tsx).
+const AddAccount = lazyPreload(() => import("../features/onboarding").then((m) => m.AddAccount));
+const SplitEditor = lazyPreload(() => import("../features/splits/SplitEditor").then((m) => m.SplitEditor));
+const AiAsk = lazyPreload(() => import("../features/ai/AiAsk").then((m) => m.AiAsk));
+const SettingsPanel = lazyPreload(() => import("../features/settings/SettingsPanel").then((m) => m.SettingsPanel));
 
 /** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here";
  *  `origin` is the view the action was taken in (default: the one on screen). */

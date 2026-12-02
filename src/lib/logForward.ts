@@ -4,6 +4,7 @@
 // unhandled promise rejections; rate-limited so a render loop cannot flood the log.
 // Only installed inside Tauri; the browser mock keeps the normal console.
 
+import { invoke } from "@tauri-apps/api/core";
 import { inTauri } from "./api";
 
 const WINDOW_MS = 10_000;
@@ -26,8 +27,6 @@ export function installLogForwarding(): void {
   let windowStart = 0;
   let sent = 0;
   let dropped = 0;
-  let invokePromise: Promise<(cmd: string, args: Record<string, unknown>) => Promise<unknown>> | null = null;
-  const invoker = () => (invokePromise ??= import("@tauri-apps/api/core").then((c) => c.invoke));
 
   const send = (level: Level, message: string) => {
     const now = performance.now();
@@ -46,7 +45,6 @@ export function installLogForwarding(): void {
   };
   const forward = async (level: Level, message: string) => {
     try {
-      const invoke = await invoker();
       await invoke("ui_log", { level, message });
     } catch {
       // Never let logging fail loudly (and never recurse into console.error).

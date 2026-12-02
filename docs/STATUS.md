@@ -302,3 +302,31 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   "syncing" shows only after 1 s; build-engine.sh checks the engine's schema version against
   `ENGINE_SCHEMA_VERSION`.
 - Not checked against a real account yet; harness and fake-engine tests only.
+
+## Launch round (wave 3, launch: B4, P8, B10)
+
+- B4: one `bootstrap` command (src-tauri/src/bootstrap.rs) returns accounts, mailboxes,
+  settings, splits, the start view (first split when splits are on) and its page 0. The mail-DB
+  half is read on the startup warm thread while the webview loads. The UI sends it as the boot
+  chunk's first statement (Tauri API imported statically) and mounts React once it is in, with
+  everything seeded: no splash, no skeleton, no inbox-then-split double fetch. Contract:
+  docs/m1-design.md "Launch". Fallback: no reply in 1.5 s → the old per-command path.
+- Release app, fixture, no engines, 5 runs: exec → first real rows painted (median)
+  628 → 518 ms (`app.launch_to_rows_ms`, gate 800); exec → first page served 548 → 463 ms.
+  Time line of one launch: Tauri build ~80 ms, AppKit start to `setup` ~250 ms, webview
+  navigation ~350 ms, rows painted ~520 ms. The core's split membership read (100-580 ms
+  under load) is the one part that can still land on the critical path.
+- Last-session row snapshot: not done (mail content stored a second time, and a visible row
+  swap after new mail, while the real page 0 is already ready by the time the UI asks).
+- P8: Settings, Onboarding / Add account, SplitEditor, AI ask and AI settings are separate
+  chunks, preloaded one per idle slot after the first rows paint; once loaded they render with
+  no Suspense frame. Boot chunk 659 → 562 KB JS (205 → 179 KB gzip), CSS 118 → 91 KB.
+- B10: `scripts/debug-app.sh` sets `PEREGRINE_DEBUG_TIMINGS=1`; the release webview then logs
+  `timing: key=… paint_ms=…` and `timing: thread_open via=… head_ms=… body_ms=…` at debug to
+  the core log (`grep 'timing:' ~/Library/Logs/Peregrine/latest.log`). Only the "installed"
+  line was checked in the real app (no synthetic keystrokes here). Memory is gated on
+  `app.footprint_mb` ≤ 300 (138 MB); `app.rss_mb` is report only.
+- Open: `app.idle_cpu_pct` measures ~1.2 % (budget 1) on both this branch and the wave-2 base
+  at the same time; the app process shows active CVDisplayLink threads while idle, so some
+  infinite CSS animation is running with engines disabled (the sync indicator spinner is the
+  likely one, src/features/sync/sync.css). Not changed here.
