@@ -207,6 +207,12 @@ pub struct DraftMessage {
     #[serde(rename = "__cls")]
     pub cls: &'static str, // "Message"
     pub aid: String,
+    /// Model version. The engine reads it with `.get<int>()` when it inflates client draft
+    /// JSON (`TaskProcessor::inflateClientDraftJSON` → `Message` → `version()`), and its base
+    /// for a new draft has no `v`, so leaving it out fails every SyncbackDraftTask and
+    /// SendDraftTask with `type must be number, but is null`. Always 0: the engine keeps the
+    /// stored version of an existing draft and bumps it itself.
+    pub v: u32,
     /// `base58(sha256(aid + ":" + hMsgId))`. Sending it on the first save is equivalent to
     /// omitting it (the engine derives the same id), and later saves must send it.
     #[serde(skip_serializing_if = "Option::is_none")]

@@ -484,6 +484,8 @@ fn from_switch_moves_draft_and_swaps_signature() {
     assert_eq!(q[0]["__cls"], "SyncbackDraftTask");
     assert_eq!(q[0]["aid"], M);
     assert_eq!(q[0]["draft"]["id"], engine_draft_id(M, &d.header_message_id));
+    // The engine reads draft["v"] with .get<int>(); null fails every save on a real engine.
+    assert_eq!(q[0]["draft"]["v"], json!(0));
 }
 
 // ---- task JSON shapes vs engine-protocol §3.5, accepted by tasks.rs -----------------------
@@ -501,7 +503,7 @@ fn draft_task_shapes() {
     let dkeys: HashSet<&str> = dr.as_object().unwrap().keys().map(String::as_str).collect();
     assert_eq!(
         dkeys,
-        HashSet::from(["__cls", "aid", "id", "hMsgId", "subject", "body", "plaintext", "draft", "from", "to", "cc", "bcc",
+        HashSet::from(["__cls", "v", "aid", "id", "hMsgId", "subject", "body", "plaintext", "draft", "from", "to", "cc", "bcc",
             "replyTo", "files", "rthMsgId", "fwdMsgId", "threadId", "metadata"])
     );
     assert_eq!(t["headerMessageId"], dr["hMsgId"]);
@@ -528,6 +530,7 @@ fn draft_task_shapes() {
     assert_eq!(send["perRecipientBodies"], Value::Null);
     assert_eq!(send["silent"], false);
     assert_eq!(send["draft"]["id"], engine_draft_id(G, &d.header_message_id));
+    assert_eq!(send["draft"]["v"], json!(0), "the engine needs a numeric draft version");
     assert_eq!(send["id"], e.c.appdb.outbox_get(&r.outbox_id).unwrap().engine_task_id.unwrap());
     task_from_json(send).unwrap();
 

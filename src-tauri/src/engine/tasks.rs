@@ -33,7 +33,7 @@ pub const ALLOWED_CLASSES: &[&str] = &[
 ];
 
 const DRAFT_KEYS: &[&str] = &[
-    "__cls", "aid", "id", "hMsgId", "subject", "body", "plaintext", "draft", "from", "to", "cc",
+    "__cls", "v", "aid", "id", "hMsgId", "subject", "body", "plaintext", "draft", "from", "to", "cc",
     "bcc", "replyTo", "files", "rthMsgId", "fwdMsgId", "threadId", "metadata", "hImportance",
 ];
 const FILE_KEYS: &[&str] = &[
@@ -217,6 +217,9 @@ pub fn draft_from_json(v: &Value) -> R<DraftMessage> {
     if o.get("draft").is_some_and(|d| d.as_bool() != Some(true)) {
         return Err("draft.draft must be true".into());
     }
+    if o.get("v").is_some_and(|v| v.as_u64().is_none()) {
+        return Err("draft.v must be a non-negative integer".into());
+    }
     if o.get("metadata")
         .is_some_and(|m| m.as_array().is_none_or(|a| !a.is_empty()))
     {
@@ -229,6 +232,7 @@ pub fn draft_from_json(v: &Value) -> R<DraftMessage> {
     };
     Ok(DraftMessage {
         cls: "Message",
+        v: 0,
         aid: str_field(o, "aid", "draft")?,
         id: match o.get("id") {
             None => None,
