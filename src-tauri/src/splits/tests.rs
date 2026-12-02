@@ -331,6 +331,36 @@ fn timing_100k() {
     let (tot, re, ev) = warm[warm.len() / 2];
     println!("warm (new data_version, incl. inbox snapshot rebuild): median {tot:.1} ms (refresh {re:.1}, evaluate {ev:.1}); max {:.1}", warm.last().unwrap().0);
 
+    // B1: a split's first page (100 rows) right after an engine commit, before membership:
+    // only the head of the inbox is read and classified. Every split; sparse ones may need
+    // the full computation (reported with the time it took to give up).
+    {
+        use crate::db::SplitSource;
+        let mut head = Vec::new();
+        let mut fallback: Vec<f64> = Vec::new();
+        for (i, s) in e.engine.list(&e.db).unwrap().iter().enumerate() {
+            for k in 0..5 {
+                e.db.clear_snapshots();
+                let t = Instant::now();
+                let p = e.engine.split_head(&e.db, &s.id, v + 100 + (i * 10 + k) as i64, 100).unwrap();
+                let dt = t.elapsed().as_secs_f64() * 1e3;
+                match p {
+                    Some(_) => head.push(dt),
+                    None => fallback.push(dt),
+                }
+            }
+        }
+        head.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "split first page from the inbox head: median {:.1} ms; max {:.1} ({} samples; {} gave up for full membership after max {:.1} ms)",
+            head[head.len() / 2],
+            head.last().unwrap(),
+            head.len(),
+            fallback.len(),
+            fallback.iter().cloned().fold(0.0, f64::max)
+        );
+    }
+
     // Rule edit only (same version): evaluation pass, no SQL besides config.
     e.engine.membership(&e.db, v).unwrap();
     let mut edit = Vec::new();
@@ -378,6 +408,29 @@ fn timing_100k() {
         m.timings.0,
         b.store.lock().last_reread.0
     );
+
+    // Q1: launch warm-up in a fresh process state (new Db, persisted feature cache), then the
+    // UI's first requests: inbox page 0 and the first split's page 0 (100 rows).
+    {
+        let db = Arc::new(Db::new(e.db.path().to_path_buf()));
+        let w = Arc::new(SplitEngine::new(e.engine.appdb.clone(), me()).with_cache_path(e._dir.path().join("splits-features.json")));
+        db.set_split_source(w.clone());
+        let me_v: Vec<String> = ME.iter().map(|s| s.to_string()).collect();
+        let warmed = crate::db::warm::run(&db, &w, &me_v).unwrap().unwrap();
+        let first = w.list(&db).unwrap()[0].id.clone();
+        let t = Instant::now();
+        let p = db.threads_pages(&View::Role { role: "inbox".into() }, &[0], 100, &me_v, None).unwrap();
+        let inbox_ms = t.elapsed().as_secs_f64() * 1e3;
+        assert!(p.total_exact, "inbox snapshot built by the warm-up");
+        let t = Instant::now();
+        let p = db.threads_pages(&split(&first), &[0], 100, &me_v, None).unwrap();
+        let split_ms = t.elapsed().as_secs_f64() * 1e3;
+        assert!(p.total_exact, "membership computed by the warm-up");
+        println!(
+            "launch warm-up: {:.1} ms (inbox page {:.1}, inbox snapshot {:.1}, splits {:.1}); first page after it: inbox {inbox_ms:.2} ms, split {split_ms:.2} ms",
+            warmed.total, warmed.first_page, warmed.inbox_snapshot, warmed.splits
+        );
+    }
 
     // SPL-6: AI labels arrive (5 000 classified threads, an AI split first): re-evaluate only.
     let inbox = e.db.threads_page(&View::Role { role: "inbox".into() }, 0, 5000, &[]).unwrap().rows;
@@ -482,3 +535,59 @@ fn ai_category_splits_wait_for_classification_and_recompute_on_labels() {
     assert_eq!(e.engine.preview(&e.db, &json!({"not": {"aiCategory": ["receipts"]}})).unwrap().count, 1);
 }
 
+
+/// B1 for splits: a split's first page from classifying only the head of the inbox is
+/// exactly the first rows of the split under full membership, for every split and length,
+/// whether the head covers the inbox or not; `threads_pages` serves it before membership.
+#[test]
+fn split_head_equals_full_membership_prefix() {
+    use crate::db::SplitSource;
+    let base = small();
+    let path = base.db.path().to_path_buf();
+    // Heads of 4..16 threads on a ~36-thread inbox: partial heads and the grow step.
+    let appdb = base.engine.appdb.clone();
+    let engine = Arc::new(SplitEngine::new(appdb, Box::new(|| ME.iter().map(|s| s.to_string()).collect())).with_head(4, 16));
+    let db = Arc::new(Db::new(path));
+    db.set_split_source(engine.clone());
+    let v = db.data_version().unwrap().unwrap();
+    let list = base.engine.list(&base.db).unwrap();
+    let full: Vec<(String, Vec<String>)> = list.iter().map(|s| (s.id.clone(), ids(&base.db, &split(&s.id)))).collect();
+    let mut partial = 0;
+    for (id, want) in &full {
+        for need in [1usize, 2, 3, 5, 8, 40] {
+            let Some(p) = engine.split_head(&db, id, v, need).unwrap() else {
+                // Sparse split: fewer than `need` rows in the largest head; the caller computes all.
+                continue;
+            };
+            let (keys, _) = p.snap.page(0, p.snap.len());
+            let got: Vec<String> = match keys {
+                crate::db::queries::PageKeys::Ids(v) => v.into_iter().map(str::to_string).collect(),
+                crate::db::queries::PageKeys::Rowids(r) => { assert!(r.is_empty(), "split snapshots are id-mode"); Vec::new() }
+            };
+            if p.complete {
+                assert_eq!(&got, want, "{id} need={need} complete");
+                assert!(p.total_exact);
+            } else {
+                partial += 1;
+                assert_eq!(got[..need].to_vec(), want[..need].to_vec(), "{id} need={need}");
+                assert!(p.total as usize >= got.len());
+            }
+        }
+        // Served through threads_pages before membership exists, then exact.
+        let r = db.threads_pages(&split(id), &[0], 2, &[], None).unwrap();
+        let rows: Vec<String> = r.pages.unwrap().remove(0).rows.into_iter().map(|r| r.id).collect();
+        assert_eq!(rows, want[..want.len().min(2)].to_vec(), "{id} via threads_pages");
+    }
+    assert!(partial > 0, "no partial head was exercised");
+    // After full membership: exact and "unchanged" since that version.
+    let first = &full[0].0;
+    db.snapshot_for(&split(first), v).unwrap();
+    let r = db.threads_pages(&split(first), &[0], 2, &[], None).unwrap();
+    assert!(r.total_exact && r.build_at.is_none());
+    assert!(db.threads_pages(&split(first), &[0], 2, &[], Some(&r.version)).unwrap().pages.is_none());
+    // A rule edit changes the version (same data_version).
+    engine.update(first, "Important", &json!({"hasAttachment": true})).unwrap();
+    let r2 = db.threads_pages(&split(first), &[0], 2, &[], Some(&r.version)).unwrap();
+    assert_ne!(r2.version, r.version);
+    assert!(r2.pages.is_some());
+}

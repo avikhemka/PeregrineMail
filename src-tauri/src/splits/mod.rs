@@ -107,6 +107,8 @@ pub struct SplitEngine {
     cached: Mutex<Option<Arc<Membership>>>,
     /// SPL-6 classifications, pushed by the automatic AI queue.
     ai: Mutex<Arc<AiLabels>>,
+    /// Inbox head sizes for a split's first page (B1): first try, largest try.
+    head: (usize, usize),
 }
 
 fn inbox_view() -> View {
@@ -127,7 +129,15 @@ impl SplitEngine {
             store: Mutex::new(Store::default()),
             cached: Mutex::new(None),
             ai: Mutex::new(Arc::new(AiLabels::default())),
+            head: (HEAD_MIN, HEAD_MAX),
         }
+    }
+
+    /// Smaller inbox heads, so the small fixture exercises a partial head (tests).
+    #[cfg(test)]
+    pub fn with_head(mut self, min: usize, max: usize) -> Self {
+        self.head = (min, max);
+        self
     }
 
     /// Persist the per-thread feature cache at `path` (loaded on the first computation).
@@ -445,7 +455,89 @@ fn evaluate(store: &Store, inbox: Arc<Snapshot>, order: Vec<u32>, config: Config
     Membership { version, config, inbox, order, splits, timings: (0.0, 0.0, 0.0) }
 }
 
+/// Head of the inbox classified for a split's first page (B1): at least this many threads,
+/// growing ×4 up to `HEAD_MAX` for sparse splits before giving up (full membership).
+const HEAD_MIN: usize = 1000;
+const HEAD_MAX: usize = 4000;
+
+fn config_stamp(config: &Config) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{config:?}").hash(&mut h);
+    // Kept under 2^53 so it survives a JS number, should it ever be parsed.
+    h.finish() & ((1 << 52) - 1)
+}
+
+impl SplitEngine {
+    fn split_of(m: &Membership, split_id: &str) -> Arc<Snapshot> {
+        m.splits
+            .iter()
+            .find(|s| s.id == split_id)
+            .map(|s| s.snap.clone())
+            .unwrap_or_else(|| Arc::new(Snapshot::empty(m.version)))
+    }
+}
+
 impl SplitSource for SplitEngine {
+    fn split_state(&self, split_id: &str, version: i64) -> Result<(u64, Option<Arc<Snapshot>>)> {
+        let config = self.config()?;
+        let stamp = config_stamp(&config);
+        let cached = self
+            .cached
+            .lock()
+            .as_ref()
+            .filter(|m| m.version == version && m.config == config)
+            .map(|m| Self::split_of(m, split_id));
+        Ok((stamp, cached))
+    }
+
+    fn split_head(&self, db: &Db, split_id: &str, version: i64, need: usize) -> Result<Option<queries::Prefix>> {
+        let config = self.config()?;
+        // A full computation is running: its result is what the caller waits for.
+        let Some(mut store) = self.store.try_lock() else { return Ok(None) };
+        if store.is_empty()
+            && let Some(p) = &self.cache_path
+            && let Some(loaded) = Store::load(p, &config.me)
+        {
+            *store = loaded;
+        }
+        let ai = self.ai_labels();
+        let (head_min, head_max) = self.head;
+        let mut head = need.saturating_mul(8).max(head_min);
+        loop {
+            let Some(prefix) = db.fast_prefix(&inbox_view(), version, head)? else { return Ok(None) };
+            let Some(order) = db.with_conn(|c| store.refresh_head(c, &prefix.snap, &config.me))? else { return Ok(None) };
+            let inbox_len = prefix.snap.len();
+            let m = evaluate(&store, Arc::new(prefix.snap), order, config.clone(), version, &ai);
+            let snap = Self::split_of(&m, split_id);
+            drop(m);
+            let snap = Arc::try_unwrap(snap).unwrap_or_else(|a| {
+                let all: Vec<u32> = (0..a.len() as u32).collect();
+                a.subset(&all, version)
+            });
+            if prefix.complete {
+                let n = snap.len() as u32;
+                return Ok(Some(queries::Prefix { snap, complete: true, total: n, total_exact: true }));
+            }
+            if snap.len() >= need {
+                // Extrapolate the split's share of the head to the whole inbox.
+                let est = (snap.len() as u64 * prefix.total as u64 / inbox_len.max(1) as u64) as u32;
+                let total = est.max(snap.len() as u32);
+                return Ok(Some(queries::Prefix { snap, complete: false, total, total_exact: false }));
+            }
+            // Grow to what the split's share of this head suggests (+25 %), ×4 when it had
+            // none; give up early when even the largest head would not do.
+            let want = match snap.len() {
+                0 => head * 4,
+                k => need * head / k * 5 / 4,
+            };
+            if head >= head_max || want > head_max * 2 {
+                return Ok(None);
+            }
+            head = want.clamp(head + 1, head_max);
+        }
+    }
+
     fn split_snapshot(&self, db: &Db, split_id: &str, version: i64) -> Result<Option<Arc<Snapshot>>> {
         let Some(m) = self.membership(db, version)? else { return Ok(None) };
         Ok(Some(

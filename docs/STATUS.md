@@ -34,6 +34,10 @@ All gated budgets pass (`scripts/bench.sh`, `--ui`, `--app`). Highlights:
 keypress → paint p95 16–22 ms, palette 23 ms, composer 4 ms, autocomplete 5 ms,
 search keystroke p95 26 ms (core), 0/600 dropped scroll frames, launch 0.5–1.0 s,
 idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
+Core data path (wave 2): a view's first page is served before its snapshot exists (worst
+view 29 → 6-9 ms), refreshes are one `threads_pages` call (no torn pages, "unchanged" in
+0.03 ms), a launch warm-up builds the start view off the window path, and search keystrokes
+during sync use the previous base (p95 ~105 → ~55 ms). docs/m1-design.md "Thread list paging".
 
 ## Your steps (only you can do these)
 

@@ -7,6 +7,12 @@
 // every loaded page at once and swaps them in atomically, so a live update
 // never shows a half-old/half-new list. `reset()` switches to another view and
 // drops responses from the old one.
+//
+// A fetcher with `batch` (thread lists: `threads_pages`, B3) refreshes in one call that
+// reads every page from one backend snapshot, passing the version the list holds: an
+// "unchanged" reply keeps the rows as they are. While the backend reports `totalExact:
+// false` (B1: a view's first pages served before its snapshot exists) the cache asks
+// again shortly, which costs an "unchanged" reply once the exact count is known.
 
 import { pagesForRange } from "./virtual";
 
@@ -16,17 +22,39 @@ export interface PageResult<R> {
   /** Caller-defined data version the query was issued at (the overlay's no-flicker `asOf`). */
   asOf?: number;
   /** Backend snapshot/data version the page was read from, when the backend reports one. */
-  version?: number;
+  version?: number | string;
+  /** False while `total` is an estimate (the backend has not counted the view yet). */
+  totalExact?: boolean;
 }
 
-export type PageFetcher<R> = (offset: number, limit: number) => Promise<PageResult<R>>;
+/** Several pages from one backend snapshot. `pages: null` = unchanged since `since`. */
+export interface BatchResult<R> {
+  total: number;
+  totalExact?: boolean;
+  version?: string;
+  asOf?: number;
+  pages: R[][] | null;
+}
+
+export type BatchFetcher<R> = (offsets: number[], limit: number, since?: string) => Promise<BatchResult<R>>;
+
+export type PageFetcher<R> = ((offset: number, limit: number) => Promise<PageResult<R>>) & {
+  /** One call for several pages (refresh); see the header. */
+  batch?: BatchFetcher<R>;
+};
 
 interface Page<R> {
   rows: R[];
   asOf: number;
   /** Epoch the data was requested in; newer epochs win. */
   epoch: number;
+  /** Backend version the rows were read at (batch fetchers). */
+  version?: string;
 }
+
+/** Follow-ups while the backend's total is an estimate: first delay and the most tries. */
+const INEXACT_RETRY_MS = 120;
+const INEXACT_RETRIES = 8;
 
 export interface PageCacheOptions {
   pageSize?: number;
@@ -154,9 +182,10 @@ export class PageCache<R> {
         const cur = this.pages.get(p);
         if (cur && cur.epoch > epoch) return;
         this.pages.delete(p);
-        this.pages.set(p, { rows: res.rows, epoch, asOf: res.asOf ?? 0 });
+        this.pages.set(p, { rows: res.rows, epoch, asOf: res.asOf ?? 0, version: typeof res.version === "string" ? res.version : undefined });
         this.total = res.total;
         this.error = null;
+        this.noteExact(res.totalExact);
         this.evict();
         this.notify();
       },
@@ -216,6 +245,7 @@ export class PageCache<R> {
     const set = new Set([...this.pages.keys(), ...this.protectedPages]);
     if (set.size === 0) set.add(0);
     const pages = [...set].sort((a, b) => a - b);
+    if (this.fetcher.batch) return this.doBatchRefresh(this.fetcher.batch, epoch, pages);
     let results: PageResult<R>[];
     try {
       const fetchAll = () => Promise.all(pages.map((p) => this.fetcher(p * this.pageSize, this.pageSize)));
@@ -245,10 +275,74 @@ export class PageCache<R> {
     this.notify();
   }
 
+  /** B3: every page in one call from one snapshot; "unchanged" keeps the rows. */
+  private async doBatchRefresh(batch: BatchFetcher<R>, epoch: number, pages: number[]): Promise<void> {
+    // `since` only when every page held was read at the same version and all are loaded.
+    const held = pages.map((p) => this.pages.get(p));
+    const v0 = held[0]?.version;
+    const since = v0 !== undefined && held.every((h) => h !== undefined && h.version === v0) ? v0 : undefined;
+    let res: BatchResult<R>;
+    try {
+      res = await batch(
+        pages.map((p) => p * this.pageSize),
+        this.pageSize,
+        since,
+      );
+    } catch (err) {
+      if (epoch < this.floor) return;
+      this.error = err;
+      this.notify();
+      return;
+    }
+    if (epoch < this.floor) return;
+    const changed = res.pages !== null || res.total !== this.total;
+    if (res.pages !== null) {
+      pages.forEach((p, i) => {
+        const cur = this.pages.get(p);
+        if (cur && cur.epoch > epoch) return;
+        this.pages.delete(p);
+        const rows = res.pages![i] ?? [];
+        if (rows.length > 0 || p === 0) this.pages.set(p, { rows, epoch, asOf: res.asOf ?? 0, version: res.version });
+      });
+    }
+    this.total = res.total;
+    this.error = null;
+    this.noteExact(res.totalExact);
+    const lastPage = Math.max(0, Math.ceil(res.total / this.pageSize) - 1);
+    for (const p of [...this.pages.keys()]) if (p > lastPage) this.pages.delete(p);
+    this.evict();
+    if (changed) this.notify();
+  }
+
+  private inexactTimer: ReturnType<typeof setTimeout> | null = null;
+  private inexactTries = 0;
+
+  /** B1: while the total is an estimate, refresh again shortly (bounded, backing off). */
+  private noteExact(exact: boolean | undefined) {
+    if (exact !== false) {
+      this.inexactTries = 0;
+      return;
+    }
+    if (this.inexactTimer || this.inexactTries >= INEXACT_RETRIES) return;
+    const delay = INEXACT_RETRY_MS * 2 ** Math.min(this.inexactTries, 4);
+    this.inexactTries++;
+    this.inexactTimer = setTimeout(() => {
+      this.inexactTimer = null;
+      void this.refresh();
+    }, delay);
+  }
+
+  private clearInexact() {
+    if (this.inexactTimer) clearTimeout(this.inexactTimer);
+    this.inexactTimer = null;
+    this.inexactTries = 0;
+  }
+
   /** Switch to a new fetcher (a different view). Drops everything. */
   reset(fetcher?: PageFetcher<R>): void {
     if (fetcher) this.fetcher = fetcher;
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.clearInexact();
     this.refreshTimer = null;
     this.refreshDirty = false;
     this.epoch++;
@@ -268,6 +362,7 @@ export class PageCache<R> {
   replace(fetcher: PageFetcher<R>, first: PageResult<R>): void {
     this.fetcher = fetcher;
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.clearInexact();
     this.refreshTimer = null;
     this.refreshDirty = false;
     this.epoch++;
@@ -276,9 +371,15 @@ export class PageCache<R> {
     this.inflight.clear();
     this.protectedPages.clear();
     // Page 0 holds exactly one page (a caller may hand over a longer first answer).
-    this.pages.set(0, { rows: first.rows.slice(0, this.pageSize), epoch: this.epoch, asOf: first.asOf ?? 0 });
+    this.pages.set(0, {
+      rows: first.rows.slice(0, this.pageSize),
+      epoch: this.epoch,
+      asOf: first.asOf ?? 0,
+      version: typeof first.version === "string" ? first.version : undefined,
+    });
     this.total = first.total;
     this.error = null;
+    this.noteExact(first.totalExact);
     this.notify();
   }
 

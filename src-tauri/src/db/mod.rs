@@ -6,12 +6,18 @@
 //! * While the DB is missing or not yet migrated (`user_version != 17`) every query returns
 //!   empty results instead of an error.
 //! * Thread lists are served from per-view "order snapshots" (see `queries.rs`), validated
-//!   against `PRAGMA data_version` read on a dedicated watcher connection.
+//!   against `PRAGMA data_version` read on a dedicated watcher connection. A view's first
+//!   pages are served from a direct prefix read until its snapshot is built (B1), and
+//!   `threads_pages` reads several pages from one snapshot (B3).
+//! * `warm` builds the start view's data on a background thread at launch (Q1).
 
 pub mod commands;
 mod css;
 pub mod queries;
 pub mod sanitize;
+#[cfg(test)]
+mod prefix_tests;
+pub mod warm;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +42,10 @@ pub struct Db {
     pool: Mutex<Vec<Connection>>,
     watcher: Mutex<Option<Connection>>,
     snapshots: Mutex<HashMap<ViewKey, Arc<queries::Snapshot>>>,
+    /// One build lock per view: concurrent first requests share one snapshot build.
+    building: Mutex<HashMap<ViewKey, Arc<Mutex<()>>>>,
+    /// Views with a background snapshot build queued or running (`build_in_background`).
+    pending: Mutex<std::collections::HashSet<ViewKey>>,
     /// Serves `View::Split` snapshots (the `splits` module). Unset: split views are empty.
     split_source: Mutex<Option<Arc<dyn SplitSource>>>,
     /// Inbox pins (threads returned by snooze / follow-up, the `snooze` module). Unset: none.
@@ -55,6 +65,16 @@ pub struct InboxPin {
 }
 
 /// Source of inbox pins (SNZ-3 "returns to the top", SNZ-5 resurfacing).
+/// Run the calling thread at utility QoS: background rebuilds (snapshots, the search base)
+/// yield the performance cores to the keystroke path.
+pub(crate) fn background_priority() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: sets the calling thread's own QoS class; no pointers involved.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
 pub trait PinSource: Send + Sync {
     fn inbox_pins(&self) -> HashMap<String, InboxPin>;
 }
@@ -63,6 +83,19 @@ pub trait PinSource: Send + Sync {
 /// Implementations cache per version and may call back into `Db` (e.g. `snapshot_for`).
 pub trait SplitSource: Send + Sync {
     fn split_snapshot(&self, db: &Db, split_id: &str, version: i64) -> Result<Option<Arc<queries::Snapshot>>>;
+
+    /// A stamp of everything besides `version` that membership depends on (rules, the
+    /// user's addresses, AI labels), and the split's snapshot if membership at `version`
+    /// with that configuration is already computed.
+    fn split_state(&self, _split_id: &str, _version: i64) -> Result<(u64, Option<Arc<queries::Snapshot>>)> {
+        Ok((0, None))
+    }
+
+    /// B1 for splits: the split's first `need` rows from classifying only the head of the
+    /// inbox. `None` when that can't answer (the caller computes full membership).
+    fn split_head(&self, _db: &Db, _split_id: &str, _version: i64, _need: usize) -> Result<Option<queries::Prefix>> {
+        Ok(None)
+    }
 }
 
 impl Db {
@@ -73,6 +106,8 @@ impl Db {
             pool: Mutex::new(Vec::new()),
             watcher: Mutex::new(None),
             snapshots: Mutex::new(HashMap::new()),
+            building: Mutex::new(HashMap::new()),
+            pending: Mutex::new(std::collections::HashSet::new()),
             split_source: Mutex::new(None),
             pin_source: Mutex::new(None),
             pin_gen: std::sync::atomic::AtomicI64::new(0),
@@ -174,8 +209,16 @@ impl Db {
         self.snapshots.lock().get(key).filter(|s| s.version == version).cloned()
     }
 
+    fn build_gate(&self, key: &ViewKey) -> Arc<Mutex<()>> {
+        self.building.lock().entry(key.clone()).or_default().clone()
+    }
+
     fn snapshot_put(&self, key: ViewKey, snap: Arc<queries::Snapshot>) {
         let mut m = self.snapshots.lock();
+        // A late build of an older version never replaces a newer snapshot.
+        if m.get(&key).is_some_and(|s| s.version > snap.version) {
+            return;
+        }
         if m.len() >= SNAPSHOT_MAX && !m.contains_key(&key) {
             // Evict the stalest (lowest version, then arbitrary).
             if let Some(k) = m.iter().min_by_key(|(_, s)| s.version).map(|(k, _)| k.clone()) {

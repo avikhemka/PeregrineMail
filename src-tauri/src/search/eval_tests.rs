@@ -286,6 +286,33 @@ fn search_threads_sees_newly_indexed_threads() {
     assert_eq!(svc.page(&db, "zebracorn", 0, 10, &[], &now()).unwrap().total, 0);
 }
 
+/// B9: after an engine commit, a keystroke (new query text) is answered from the previous
+/// base while the new one builds in the background; the same query's refresh (what
+/// `mail:changed` triggers) waits for the current base and sees the commit.
+#[test]
+fn keystroke_after_commit_uses_previous_base_until_rebuilt() {
+    let (t, db) = small_db();
+    let db = Arc::new(db);
+    let svc = SearchService::new(None);
+    svc.set_background_db(db.clone());
+    assert_eq!(svc.page(&db, "zebra", 0, 10, &[], &now()).unwrap().total, 0);
+    let rw = Connection::open(t.0.join("edgehill.db")).unwrap();
+    index_thread(&rw, "t:zebra", "zebracorn sighting");
+    // New text after the commit: served at once from the old base (no new thread yet).
+    let stale = svc.page(&db, "zebrac", 0, 10, &[], &now()).unwrap();
+    assert_eq!(stale.total, 0, "keystroke answered from the previous base");
+    svc.wait_background();
+    // The same query again (the refresh): current base.
+    let fresh = svc.page(&db, "zebrac", 0, 10, &[], &now()).unwrap();
+    assert_eq!(fresh.total, 1);
+    assert_eq!(fresh.rows[0].id, "t:zebra");
+    // Without a background DB every call waits for the current base.
+    let inline = SearchService::new(None);
+    inline.page(&db, "a", 0, 10, &[], &now()).unwrap();
+    index_thread(&rw, "t:zebra2", "zebracorn again");
+    assert_eq!(inline.page(&db, "zebraco", 0, 10, &[], &now()).unwrap().total, 2);
+}
+
 fn index_thread(rw: &Connection, id: &str, subject: &str) {
     rw.execute(
         "INSERT INTO Thread (id, accountId, version, data, subject, unread, starred, lastMessageReceivedTimestamp, inAllMail, hasAttachments)
@@ -469,7 +496,8 @@ fn timing_100k() {
     }
     println!("{:<44} p50 {:>7.2} ms   p95 {:>7.2} ms   max {:>7.2} ms (n={})", "ALL keystrokes (warm base)", pct(all.clone(), 0.5), pct(all.clone(), 0.95), pct(all.clone(), 1.0), all.len());
 
-    // Keystroke right after an engine commit: base rebuild + query.
+    // First keystroke in a fresh service: FTS map + base build + query (the UI pre-warms
+    // this when the bar opens).
     let mut cold = Vec::new();
     for q in ["bud", "from:bo", "is:unread in:inbox", "a"] {
         for _ in 0..5 {
@@ -479,21 +507,26 @@ fn timing_100k() {
             cold.push(s.elapsed().as_secs_f64() * 1e3);
         }
     }
-    println!("{:<44} p50 {:>7.2} ms   p95 {:>7.2} ms", "keystroke incl. base rebuild", pct(cold.clone(), 0.5), pct(cold, 0.95));
+    println!("{:<44} p50 {:>7.2} ms   p95 {:>7.2} ms", "first keystroke (FTS map + base build)", pct(cold.clone(), 0.5), pct(cold, 0.95));
 
-    // Keystroke right after an engine commit that indexed a message (FTS map updated
-    // incrementally, base rebuilt), on a scratch copy of the fixture.
-    {
+    // Keystroke right after an engine commit that indexed a message, on a scratch copy of
+    // the fixture. B9: served from the previous base while the new one builds in the
+    // background (the app's setup); without it, FTS map update + base rebuild + query.
+    for background in [false, true] {
         let dir = std::env::temp_dir().join(format!("peregrine-fts-bench-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let copy = dir.join("edgehill.db");
         std::fs::copy(&path, &copy).unwrap();
-        let cdb = Db::new(copy.clone());
+        let cdb = Arc::new(Db::new(copy.clone()));
         let rw = Connection::open(&copy).unwrap();
         let svc = SearchService::new(None);
+        if background {
+            svc.set_background_db(cdb.clone());
+        }
         svc.page(&cdb, "warm", 0, 200, &me, &ctx).unwrap();
         let mut after_index = Vec::new();
-        for (i, q) in ["bud", "from:bo", "invoice", "a", "budget", "is:unread in:inbox", "legal", "the"].iter().cycle().take(24).enumerate() {
+        // The first round (8 keystrokes) warms the freshly copied file's OS cache and is not counted.
+        for (i, q) in ["bud", "from:bo", "invoice", "a", "budget", "is:unread in:inbox", "legal", "the"].iter().cycle().take(32).enumerate() {
             rw.execute(
                 "INSERT INTO ThreadSearch (content_id, subject, to_, from_, categories, body) VALUES (?1, 'bench new mail', '', '', '', 'body')",
                 [format!("bench:{i}")],
@@ -502,9 +535,13 @@ fn timing_100k() {
             svc.clear_results_for_test();
             let s = Instant::now();
             svc.page(&cdb, q, 0, 200, &me, &ctx).unwrap();
-            after_index.push(s.elapsed().as_secs_f64() * 1e3);
+            if i >= 8 {
+                after_index.push(s.elapsed().as_secs_f64() * 1e3);
+            }
         }
-        println!("{:<44} p50 {:>7.2} ms   p95 {:>7.2} ms", "keystroke right after an indexing commit", pct(after_index.clone(), 0.5), pct(after_index, 0.95));
+        let label = if background { "keystroke after a commit" } else { "keystroke after a commit, inline rebuild" };
+        println!("{:<44} p50 {:>7.2} ms   p95 {:>7.2} ms", label, pct(after_index.clone(), 0.5), pct(after_index, 0.95));
+        svc.wait_background();
         drop(rw);
         let _ = std::fs::remove_dir_all(&dir);
     }

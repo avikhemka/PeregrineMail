@@ -399,17 +399,45 @@ fn timing_100k() {
         ("label Receipts".into(), View::Mailbox { id: label }),
     ];
     for (name, view) in &views {
-        // Cold: snapshot rebuilt on every call (what happens right after an engine commit).
+        // Cold: no snapshot at this version (a view's first page, or the first page after an
+        // engine commit): `threads_pages` serves it from a prefix read (B1). The first
+        // sample of the first view is the process's first touch (cold SQLite). 100 rows: the UI's
+        // page (`useThreadPages.ts` PAGE_SIZE).
         let mut cold = Vec::new();
         for _ in 0..10 {
             db.clear_snapshots();
             let s = Instant::now();
-            let p = db.threads_page(view, 0, 200, &me).unwrap();
+            let p = db.threads_pages(view, &[0], 100, &me, None).unwrap();
             cold.push(s.elapsed().as_secs_f64() * 1e3);
             assert!(p.total > 0 || name == "drafts");
         }
+        // The full order snapshot that is then built in the background.
+        let mut build = Vec::new();
+        for _ in 0..5 {
+            db.clear_snapshots();
+            let v = db.data_version().unwrap().unwrap();
+            let s = Instant::now();
+            db.snapshot_for(view, v).unwrap();
+            build.push(s.elapsed().as_secs_f64() * 1e3);
+        }
         let total = db.threads_page(view, 0, 1, &me).unwrap().total;
-        report(&format!("threads_page {name} off=0 (snapshot rebuild) [{total}]"), cold);
+        report(&format!("threads_page {name} off=0 (cold: no snapshot) [{total}]"), cold);
+        report(&format!("snapshot_build {name}"), build);
+        // B3: a list refresh = the loaded pages in one call (4 × 100 rows), and the reply when
+        // nothing changed since the version the list holds.
+        let mut refresh = Vec::new();
+        let mut same = Vec::new();
+        for _ in 0..N {
+            let s = Instant::now();
+            let r = db.threads_pages(view, &[0, 100, 200, 300], 100, &me, None).unwrap();
+            refresh.push(s.elapsed().as_secs_f64() * 1e3);
+            let s = Instant::now();
+            let u = db.threads_pages(view, &[0, 100, 200, 300], 100, &me, Some(&r.version)).unwrap();
+            same.push(s.elapsed().as_secs_f64() * 1e3);
+            assert!(u.pages.is_none());
+        }
+        report(&format!("pages_batch {name} refresh 4x100"), refresh);
+        report(&format!("pages_batch {name} unchanged"), same);
         for off in [0u32, 1_000, 10_000, 30_000, 80_000] {
             if off >= total {
                 continue;
@@ -437,6 +465,25 @@ fn timing_100k() {
         }
         let n = db.thread_refs(&role(name)).unwrap().rows.len();
         report(&format!("thread_refs {name} [{n} rows, {} KB JSON]", bytes / 1024), t);
+    }
+
+    // B1 equivalence on the 100k fixture: the prefix read is exactly the snapshot's head.
+    let version = db.data_version().unwrap().unwrap();
+    for (name, view) in &views {
+        db.clear_snapshots();
+        let full = db.snapshot_for(view, version).unwrap().unwrap();
+        for need in [1usize, 100, 600] {
+            let Some(p) = db.fast_prefix(view, version, need).unwrap() else { continue };
+            let n = need.min(full.len());
+            let (a, at) = full.page(0, n);
+            let (b, bt) = p.snap.page(0, n);
+            let key = |k: super::queries::PageKeys<'_>| match k {
+                super::queries::PageKeys::Ids(v) => v.into_iter().map(str::to_string).collect::<Vec<_>>(),
+                super::queries::PageKeys::Rowids(v) => v.iter().map(|r| r.to_string()).collect(),
+            };
+            assert_eq!(key(a), key(b), "{name} need={need}");
+            assert_eq!(at, bt, "{name} need={need}");
+        }
     }
 
     let ids: Vec<String> = db

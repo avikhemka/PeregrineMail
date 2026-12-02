@@ -64,6 +64,8 @@ pub fn run() {
             app.manage(settings);
             // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
             let search_svc = Arc::new(search::SearchService::new(Some(appdb.clone())));
+            // B9: keystrokes during sync are served from the previous base while it rebuilds.
+            search_svc.set_background_db(db.clone());
             // Server search (SRC-4): engine results update it and reach the UI as `search:remote`.
             {
                 let svc = search_svc.clone();
@@ -170,6 +172,13 @@ pub fn run() {
             app.manage(workflow);
             let kick = compose.clone();
             app.manage(compose);
+            // Q1: build the start view's data off the main thread (after the pin source is
+            // set: pins are part of the inbox order), so the first list request is served warm.
+            db::warm::start(
+                db.clone(),
+                app.state::<Arc<splits::SplitEngine>>().inner().clone(),
+                accounts.list().into_iter().map(|a| a.email).collect(),
+            );
             app.manage(AppState { accounts, engine: engine.clone(), db });
             if !paths::engines_disabled() {
                 engine.start_all();
@@ -200,7 +209,7 @@ pub fn run() {
             oauth::commands::oauth_sign_in,
             oauth::commands::oauth_cancel,
             db::commands::mailboxes_list,
-            db::commands::threads_page,
+            db::commands::threads_pages,
             db::commands::thread_refs,
             db::commands::thread_get,
             search::commands::search_threads,
