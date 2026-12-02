@@ -8,7 +8,7 @@ import { AddAccount } from "../features/onboarding";
 import { ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
 import { ThreadView } from "../features/thread/ThreadView";
-import { onThreadChanges, patchThreadFlags, peekThread, prefetchThread, warmAround } from "../features/thread/threadCache";
+import { onThreadChanges, peekThread, prefetchThread, warmAround } from "../features/thread/threadCache";
 import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
@@ -339,15 +339,20 @@ export function Shell() {
 
   // Q4: the direction the cursor last moved (prefetch runs ahead of it).
   const travel = useRef(1);
-  // P1: mark read on open (a setting, default on): optimistic through the overlay, no toast,
-  // kept out of Z's history (Z after E in a thread undoes the E); U marks it unread again.
-  // Prefetching never marks anything.
+  // P1: mark read on open (a setting, default on): optimistic through the overlay, quiet (no
+  // toast, no sync-indicator entry if refused), kept out of Z's history (Z after E in a thread
+  // undoes the E); U marks it unread again. It runs when the conversation is actually on
+  // screen (ThreadView onShown), whatever opened it (Enter, J/K, after an action, Snoozed, an
+  // AI answer's source, Drafts); threads skipped past with J and prefetches are never marked.
   const markReadOnOpen = useSettings().values["reading.markReadOnOpen"] !== false;
-  const markOpenedRef = useRef((_row: ThreadRow | undefined) => {});
-  markOpenedRef.current = (row) => {
-    if (!markReadOnOpen || !row?.unread) return;
+  const onThreadShown = (id: string) => {
+    if (!markReadOnOpen || id !== live.current.openId) return;
+    const r = live.current.rows;
+    const at = r.get(sel.index)?.id === id ? sel.index : r.indexOf(id);
+    const row = at >= 0 ? r.get(at) : rowFromDetail(id);
+    if (!row?.unread) return;
     try {
-      triage.run(triage.actions.setUnread([row], live.current.view, false), { undoable: false });
+      triage.run(triage.actions.setUnread([row], live.current.view, false), { undoable: false, quiet: true });
     } catch {
       /* not possible here: leave it unread */
     }
@@ -365,10 +370,7 @@ export function Shell() {
     }
     travel.current = delta < 0 ? -1 : 1;
     setSel({ index, id: row.id });
-    if (openId) {
-      setOpenId(row.id);
-      markOpenedRef.current(row);
-    }
+    if (openId) setOpenId(row.id);
     return true;
   };
 
@@ -387,7 +389,6 @@ export function Shell() {
       }
       setSel({ index, id: row.id });
       setOpenId(row.id);
-      markOpenedRef.current(row);
       // The list (and its checkboxes) is hidden now: keys act on the open thread only.
       setChecked((prev) => (prev.size ? new Map() : prev));
       clearReturnedBadge([row.id]);
@@ -528,13 +529,6 @@ export function Shell() {
     lastTriageAt.current = Date.now();
     clearReturnedBadge(targets.map((t) => t.id));
     const after = new ProjectedRows(cache, triage.overlay, view);
-    if (action.kind === "star" || action.kind === "unread") {
-      // B5: the open conversation shows the user's own change at once (no refetch).
-      for (const t of targets) {
-        const r = after.get(after.indexOf(t.id));
-        if (r) patchThreadFlags(t.id, { starred: r.starred, unread: r.unread });
-      }
-    }
     // One pass over the loaded rows (a select-all target list can be the whole view).
     const stillShown = new Set(after.loadedRows().map((r) => r.id));
     const removed = new Set(targets.map((t) => t.id).filter((id) => !stillShown.has(id)));
@@ -552,7 +546,6 @@ export function Shell() {
       });
       if (openId && removed.has(openId)) {
         setOpenId(idx >= 0 ? next.cursor : null);
-        if (idx >= 0) markOpenedRef.current(after.get(idx));
       }
     }
     undoToastAction = action;
@@ -981,7 +974,6 @@ export function Shell() {
     setChecked(new Map());
     if (openId && removed.has(openId)) {
       setOpenId(idx >= 0 ? next.cursor : null);
-      if (idx >= 0) markOpenedRef.current(after.get(idx));
     }
   };
 
@@ -1093,6 +1085,12 @@ export function Shell() {
     warmAround([cursorId, ahead1, ahead2, ahead3, behind]);
   }, [cursorId, ahead1, ahead2, ahead3, behind]);
   const neighbours = useMemo(() => [ahead1, behind], [ahead1, behind]);
+  // The open thread's projected row (overlay included): its star / unread state is what the
+  // conversation shows (S, U, mark-read-on-open, Z and rollbacks follow at once).
+  const openRow = useMemo(
+    () => (openId ? (rows.get(sel.index)?.id === openId ? rows.get(sel.index) : rows.get(rows.indexOf(openId))) : undefined),
+    [rows, openId, sel.index],
+  );
 
   const title = panel === "scheduled" ? "Scheduled" : viewTitle(view, mailboxes);
   const aiCategories = useSettings().values["ai.categories"];
@@ -1224,6 +1222,9 @@ export function Shell() {
             mine={myEmails}
             now={now}
             onBack={() => setOpenId(null)}
+            rowStarred={openRow?.starred}
+            rowUnread={openRow?.unread}
+            onShown={onThreadShown}
           />
         )}
 

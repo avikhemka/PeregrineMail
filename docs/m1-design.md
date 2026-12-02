@@ -2604,8 +2604,12 @@ the direction of travel (J/K set it), with no timers; at most 3 `thread_get` run
 and a newer call replaces the queue (latest wins). `mail:changed` marks the entries it
 touches stale instead of dropping them: `peekThread` keeps returning the old detail (no
 skeleton, no blank), the warm set is fetched again at once, and an open view revalidates in
-place. When a loaded detail's newest message has no body, `bodies_request` goes out for it
-once (prefetches included).
+place. A change that lands while a fetch of that thread is in flight (the fetch may have
+read the DB before the commit) chains one more fetch, and everyone waiting on the entry gets
+the newer detail. When a loaded detail's newest message has no body, `bodies_request` goes
+out for it (prefetches included). Asks are deduplicated for 30 s only, and a thread being
+shown asks again for its missing bodies: `bodies_request` does not report whether the engine
+fetched the body, so an ask lost offline or to an engine restart must not stick.
 
 **Bodies (B5, `src-tauri/src/db/bodies.rs`, `thread_get` options).** `thread_get` takes
 `{expandedOnly, expand}`: with `expandedOnly` only the bodies the view opens expanded are
@@ -2625,23 +2629,36 @@ gone): a cached next thread replaces the old one in the keypress render; an unca
 keeps the previous conversation on screen until it lands (the skeleton only on a first open
 with nothing to show). `MailFrame` keeps frame heights per (message id, 24 px width bucket)
 and starts a frame at its cached height. When the browser is idle after a conversation
-opens, the next one's expanded bodies (up to 200 KB of HTML) are laid out in hidden
-measure-only frames (`.tv-prerender`: no image resolution, so no remote image ever loads
+opens (`requestIdleCallback`), the next one's expanded bodies (up to 200 KB of HTML) are laid
+out in hidden measure-only frames. WebKit (the app) has no `requestIdleCallback`: there it
+waits for 400 ms with no key pressed and takes at most 50 KB, so the hidden parse cannot land
+on the next J (not yet measured in WKWebView). The frames (`.tv-prerender`: no image resolution, so no remote image ever loads
 in a hidden frame; no listeners) to fill the height cache.
 
-**Mark read on open (P1).** Opening a conversation (Enter, J/K inside a thread, the next one
-after an action or snooze removes the open one) marks it read through the overlay, optimistic and without a toast.
-It is kept out of Z's history (`TriageController.run(action, {undoable: false})`) so Z after
-E in a thread still undoes the E; U marks it unread again. Prefetching never marks anything.
-Setting `reading.markReadOnOpen` (bool, default `true`; Settings → Reading → Opening mail).
+**Mark read on open (P1).** A conversation is marked read when it is actually on screen
+(`ThreadView` `onShown`, after paint), whatever opened it: Enter, J/K inside a thread, the
+next one after an action or snooze removes the open one, the Snoozed panel, an AI answer's
+source, Drafts. Threads skipped past with J before they were shown, and prefetches, are never
+marked. It goes through the overlay, optimistic, and is quiet
+(`TriageController.run(action, {undoable: false, quiet: true})`): no toast, and a refusal or
+failure puts it back without a notice or sync-indicator row. It is kept out of Z's history so
+Z after E in a thread still undoes the E; U marks it unread again. Setting
+`reading.markReadOnOpen` (bool, default `true`; Settings → Reading → Opening mail).
 
-**Own actions patch the cache.** S and U update the cached detail of their threads at once
-(`patchThreadFlags`), so the open view's star and unread markers follow the key; the
-engine's delta then revalidates.
+**Thread flags from the row.** The open view does not patch the cached detail for S / U. It
+draws the detail with the thread-level star / unread state of the open thread's projected
+row (`withThreadFlags`, `rowStarred` / `rowUnread` props), so S, U, mark-read-on-open, Z and
+a rolled-back failure all show at once, and a revalidation of the not-yet-changed DB cannot
+flicker them. A thread opened outside the list (Snoozed, an AI source) shows the fetched
+flags until the engine's delta.
 
-**Budgets.** `db.thread_get.heavy` (p95 ≤ 15 ms: re-open of a 10 × ~100 KB HTML thread,
-every body, from the body cache), report-only `db.thread_get.heavy_expanded`,
-`heavy_first_open`, `heavy_uncached`; `ui.thread_open_to_stable` (p95 ≤ 100 ms: J in a thread
+**Budgets.** `db.thread_get.heavy_expanded` (p95 ≤ 5 ms: what the UI calls, `expandedOnly`,
+re-open from the body cache; ~0.6 ms), `db.thread_get.heavy_first_open` (p95 ≤ 30 ms: first
+open, empty body cache, expanded bodies sanitised; measured 13-19 ms, above the plan's 10 ms
+target, so the keypress relies on the Q4 prefetch paying it), `db.thread_get.heavy` (p95 ≤
+15 ms: every body, the AI-context path, from the body cache; ~1.2 ms), report-only
+`heavy_uncached` (the pre-B5 path, ~37 ms). These time the Rust call only, not IPC
+serialisation of the bodies (about 1 MB of JSON for the all-bodies call); `ui.thread_open_to_stable` (p95 ≤ 100 ms: J in a thread
 → every open body's iframe loaded at its final height, painted; `__pgThreadStable`);
 `ui.open_thread_fast_j` (0 skeleton mounts over 20 × J, 10 ms, J, 30 ms, Enter; `__pgThreadSkeletons`).
 The 100k fixture now has 50 heavy conversations (`gen_mailbox.py`, one in 2,000 threads; half

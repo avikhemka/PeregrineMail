@@ -1,6 +1,7 @@
 // Q4 / B5: thread-detail cache — prefetch without timers (capped, latest wins), stale-while-
 // revalidate after mail:changed with re-warm, lean bodies (expandedOnly + expand), newest
-// body requested on load, own flag changes patched in place.
+// body requested on load (deduplicated for a while, forced on open), a change during a fetch
+// chains a refetch; thread-level flags from the projected row (withThreadFlags).
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MailChangedEvent, MessageView, ThreadDetail, ThreadGetOptions } from "../../lib/api";
 
@@ -20,6 +21,7 @@ vi.mock("../../lib/api", () => ({
 }));
 
 const cache = await import("./threadCache");
+const { withThreadFlags } = await import("./threadFlags");
 
 const msg = (id: string, over: Partial<MessageView> = {}): MessageView => ({
   id,
@@ -117,23 +119,64 @@ describe("stale-while-revalidate", () => {
     await expect(p).resolves.toMatchObject({ id: "t2" });
   });
 
-  it("patches the user's own star / read changes into the cached detail and tells views", async () => {
+  it("a change during an in-flight fetch chains one more fetch; waiters get the newer detail", async () => {
     const seen: string[][] = [];
     cache.onThreadChanges((t) => seen.push(t));
+    await flush();
     void cache.loadThread("t1");
-    await answer("t1", detail("t1", [msg("t1:m1", { unread: true }), msg("t1:m2", { unread: true })]));
-    cache.patchThreadFlags("t1", { starred: true, unread: false });
-    const d = cache.peekThread("t1")!;
-    expect(d.messages.map((m) => [m.unread, m.starred])).toEqual([
+    await answer("t1");
+    emit({ accountId: "a", classes: ["Message"], threadIds: ["t1"], messageIds: [] });
+    // The view revalidates; that fetch (F1) may read the DB before the next commit.
+    const p = cache.loadThread("t1");
+    expect(calls.filter((c) => c.id === "t1").length).toBe(1);
+    emit({ accountId: "a", classes: ["Message"], threadIds: ["t1"], messageIds: [] });
+    // Joins F1 (no second request while it runs) ...
+    expect(cache.loadThread("t1")).toBe(p);
+    expect(calls.filter((c) => c.id === "t1").length).toBe(1);
+    await answer("t1", detail("t1", [msg("t1:m1", { snippet: "pre" })]));
+    // ... and F1 landing starts F2, whose result everyone waiting gets.
+    expect(calls.filter((c) => c.id === "t1").length).toBe(1);
+    const fresh = detail("t1", [msg("t1:m1", { snippet: "post" })]);
+    await answer("t1", fresh);
+    await expect(p).resolves.toBe(fresh);
+    expect(cache.peekThread("t1")).toBe(fresh);
+    expect(cache.isFresh("t1")).toBe(true);
+    expect(calls).toEqual([]);
+  });
+
+  it("body asks expire and a forced ask (thread opened) goes out again", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      cache.requestBodies(["m1"]);
+      cache.requestBodies(["m1"]);
+      expect(bodies).toEqual([["m1"]]);
+      // Opening the thread again asks again (offline earlier, engine restarted, ...).
+      cache.requestBodies(["m1"], { force: true });
+      expect(bodies).toEqual([["m1"], ["m1"]]);
+      vi.setSystemTime(Date.now() + cache.BODY_ASK_TTL_MS + 1);
+      cache.requestBodies(["m1"]);
+      expect(bodies.length).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("withThreadFlags shows the row's star / read state on the detail", () => {
+    const d = detail("t1", [msg("t1:m1", { unread: true }), msg("t1:m2", { unread: true })]);
+    const p = withThreadFlags(d, { starred: true, unread: false });
+    expect(p.messages.map((m) => [m.unread, m.starred])).toEqual([
       [false, false],
       [false, true],
     ]);
-    expect(seen).toEqual([["t1"]]);
-    await expect(cache.loadThread("t1")).resolves.toBe(d);
-    expect(calls).toEqual([]);
-    // Nothing to change: no notification.
-    cache.patchThreadFlags("t1", { starred: true });
-    expect(seen.length).toBe(1);
+    expect(d.messages[0].unread).toBe(true);
+    // Already matching: the same object (no re-render churn).
+    expect(withThreadFlags(p, { starred: true, unread: false })).toBe(p);
+    expect(withThreadFlags(p, {})).toBe(p);
+    const back = withThreadFlags(p, { starred: false, unread: true });
+    expect(back.messages.map((m) => [m.unread, m.starred])).toEqual([
+      [false, false],
+      [true, false],
+    ]);
   });
 
   it("missingBodies lists expanded messages whose bodies were deferred", () => {

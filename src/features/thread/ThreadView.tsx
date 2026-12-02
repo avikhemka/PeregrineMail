@@ -11,6 +11,7 @@ import { showToast } from "../../app/toasts";
 import { keymap } from "../../lib/keys";
 import { cachedFrameHeight, MailFrame } from "./MailFrame";
 import { invalidateAllThreads, isFresh, loadImagesOnce, loadThread, missingBodies, onThreadChanges, peekThread, requestBodies, wantBodies } from "./threadCache";
+import { withThreadFlags } from "./threadFlags";
 import { noteThreadSkeleton, StableTracker } from "./openTimings";
 import "./thread.css";
 import "./readingCommands";
@@ -61,6 +62,13 @@ interface Props {
   mine: Set<string>;
   now: Date;
   onBack: () => void;
+  /** Thread-level flags of `threadId`'s projected row (overlay included): the header star and
+   *  unread marks follow S / U / mark-read-on-open / Z / rollback at once. Unset: as fetched. */
+  rowStarred?: boolean;
+  rowUnread?: boolean;
+  /** P1: `threadId` is on screen with its messages (after paint). Threads skipped past with
+   *  J before they were shown never get it. */
+  onShown?: (threadId: string) => void;
 }
 
 function errText(e: unknown): string {
@@ -89,7 +97,7 @@ interface Shown {
 }
 const shownFor = (id: string, d?: ThreadDetail): Shown => ({ id, detail: d, expanded: d ? initialExpanded(d) : new Set(), showAll: false, error: null });
 
-export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack }: Props) {
+export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack, rowStarred, rowUnread, onShown }: Props) {
   const [shown, setShown] = useState<Shown>(() => shownFor(threadId, peekThread(threadId)));
   // A cached next thread replaces the old one in this very render (no effect round trip).
   let cur = shown;
@@ -100,7 +108,19 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
       setShown(cur);
     }
   }
-  const { id: tid, detail, expanded, showAll, error } = cur;
+  const { id: tid, detail: fetched, expanded, showAll, error } = cur;
+  // What is drawn: the fetched detail with the row's thread-level flags (only once it is the
+  // thread the row belongs to; the held previous one stays as fetched).
+  const detail = useMemo(
+    () => (fetched && tid === threadId ? withThreadFlags(fetched, { starred: rowStarred, unread: rowUnread }) : fetched),
+    [fetched, tid, threadId, rowStarred, rowUnread],
+  );
+  const onShownRef = useRef(onShown);
+  onShownRef.current = onShown;
+  const hasDetail = !!fetched;
+  useEffect(() => {
+    if (hasDetail && tid === threadId) onShownRef.current?.(tid);
+  }, [tid, threadId, hasDetail]);
   const setExpanded = useCallback((f: (prev: Set<string>) => Set<string>) => setShown((p) => ({ ...p, expanded: f(p.expanded) })), []);
   const setShowAll = (v: boolean) => setShown((p) => ({ ...p, showAll: v }));
   const [unsub, setUnsub] = useState<{ m: MessageView; u: Unsubscribe; name: string } | null>(null);
@@ -146,7 +166,11 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   // B5: the cache fetches the expanded bodies with the thread; a message expanded after a lean
   // load is fetched now, and bodies the engine hasn't downloaded are asked for once
   // (mail:changed brings them).
+  // A thread being shown asks again for bodies still missing (an earlier ask may have been
+  // lost: offline, engine restart); later re-renders are deduplicated in the cache.
+  const askedFor = useRef<string | null>(null);
   useEffect(() => {
+    const detail = fetched;
     if (!detail) return;
     wantBodies(tid, expanded);
     if (missingBodies(detail, expanded).length) {
@@ -155,8 +179,13 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
         () => {},
       );
     }
-    requestBodies(detail.messages.filter((m) => m.bodyHtml === null && !m.bodyDeferred && expanded.has(m.id)).map((m) => m.id));
-  }, [tid, detail, expanded]);
+    const force = askedFor.current !== tid;
+    askedFor.current = tid;
+    requestBodies(
+      detail.messages.filter((m) => m.bodyHtml === null && !m.bodyDeferred && expanded.has(m.id)).map((m) => m.id),
+      { force },
+    );
+  }, [tid, fetched, expanded]);
 
   // Bench (dev builds): keydown -> every open body loaded at its final height.
   const tracker = useRef(new StableTracker());
@@ -477,6 +506,11 @@ function Message({
  *  no listeners) to fill the height cache. Small threads only: a hidden parse of a long
  *  body would cost the main thread more than the jump it saves. */
 const PRERENDER_MAX_BYTES = 200_000;
+/** Without requestIdleCallback (WebKit, i.e. the app) there is no idle signal: wait for a
+ *  quiet spell with no key pressed, and only for small bodies, so the hidden parse can't land
+ *  on the next J. Not yet measured in WKWebView. */
+const PRERENDER_QUIET_MS = 400;
+const PRERENDER_MAX_BYTES_NO_IDLE = 50_000;
 function Prerender({ id, after }: { id: string | undefined; after: string }) {
   const [d, setD] = useState<ThreadDetail | undefined>(() => (id ? peekThread(id) : undefined));
   const [ready, setReady] = useState(false);
@@ -494,17 +528,27 @@ function Prerender({ id, after }: { id: string | undefined; after: string }) {
     const w = window as Window & { requestIdleCallback?: (f: () => void) => number; cancelIdleCallback?: (h: number) => void };
     const go = () => live && setReady(true);
     const idle = w.requestIdleCallback ? w.requestIdleCallback(go) : undefined;
-    const late = idle === undefined ? setTimeout(go, 150) : undefined;
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const arm = () => {
+      if (late !== undefined) clearTimeout(late);
+      late = setTimeout(go, PRERENDER_QUIET_MS);
+    };
+    if (idle === undefined) {
+      arm();
+      window.addEventListener("keydown", arm, true);
+    }
     return () => {
       live = false;
       if (idle !== undefined) w.cancelIdleCallback?.(idle);
       if (late !== undefined) clearTimeout(late);
+      window.removeEventListener("keydown", arm, true);
     };
   }, [id, after]);
   if (!ready || !d || d.id === after) return null;
   const open = initialExpanded(d);
   const frames = d.messages.filter((m) => open.has(m.id) && m.bodyHtml !== null && cachedFrameHeight(m.id) === undefined);
-  if (!frames.length || frames.reduce((n, m) => n + (m.bodyHtml?.length ?? 0), 0) > PRERENDER_MAX_BYTES) return null;
+  const cap = "requestIdleCallback" in window ? PRERENDER_MAX_BYTES : PRERENDER_MAX_BYTES_NO_IDLE;
+  if (!frames.length || frames.reduce((n, m) => n + (m.bodyHtml?.length ?? 0), 0) > cap) return null;
   return (
     <ol className="tv-msgs tv-prerender" aria-hidden="true">
       {frames.map((m) => (

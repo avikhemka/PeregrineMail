@@ -52,6 +52,8 @@ export class TriageController {
    *  order the actions were made (bulk_queue expands on a worker before it writes). */
   private bulkInFlight = 0;
   private bulkTail: Promise<void> = Promise.resolve();
+  /** Actions run with `quiet`: their notices (slow, failed) are not reported. */
+  private readonly quiet = new WeakSet<Action>();
   private timer: unknown = null;
   private timerAt: number | null = null;
   private readonly now: () => number;
@@ -125,9 +127,12 @@ export class TriageController {
   }
 
   /** Apply on screen now (synchronously), then queue. Throws OverlayError if it can't be built.
-   *  `undoable: false` keeps it out of Z's history (P1 mark read on open: U puts it back). */
-  run(action: Action, opts: { undoable?: boolean } = {}): PlannedTask[] {
-    const planned = this.overlay.dispatch(action, opts);
+   *  `undoable: false` keeps it out of Z's history (P1 mark read on open: U puts it back).
+   *  `quiet`: something the user did not ask for (P1): a refusal or failure still puts it
+   *  back on screen (and compensates), but raises no notice (no toast, no sync-indicator row). */
+  run(action: Action, opts: { undoable?: boolean; quiet?: boolean } = {}): PlannedTask[] {
+    if (opts.quiet) this.quiet.add(action);
+    const planned = this.overlay.dispatch(action, { undoable: opts.undoable });
     this.queue(planned, action);
     return planned;
   }
@@ -249,7 +254,7 @@ export class TriageController {
     for (const c of this.overlay.takeCompensation()) this.queue(c, null);
     for (const n of notices) {
       if (n.compensation?.length) this.queue(n.compensation, null);
-      this.deps.onNotice(n);
+      if (!this.quiet.has(n.action)) this.deps.onNotice(n);
     }
     this.arm();
   }

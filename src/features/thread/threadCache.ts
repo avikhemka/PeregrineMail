@@ -6,14 +6,18 @@
 //   call replaces the queue (latest wins), so fast J never piles up stale requests.
 // - `mail:changed` marks the entries it touches stale instead of dropping them: the old
 //   detail keeps painting instantly (stale-while-revalidate) and the warm set is fetched
-//   again right away (re-warm after invalidation).
+//   again right away (re-warm after invalidation). A change that lands while a fetch is in
+//   flight (it may have read the DB before the commit) chains one more fetch, and everyone
+//   waiting on the entry gets the second result.
 // - Bodies: `thread_get` renders only the bodies the view opens expanded (unread ones, the
 //   last one) plus `expand` (what the user expanded, `wantBodies`); the rest come back with
 //   `bodyDeferred`. Rust caches sanitised renders (src-tauri/src/db/bodies.rs).
 // - When the newest message's body isn't downloaded yet, `bodies_request` goes out as soon
-//   as the detail lands (also for prefetches), once per message.
-// - The user's own flag changes (S, U) patch the cached detail (`patchThreadFlags`) so the
-//   open view follows at once; the engine's delta then revalidates.
+//   as the detail lands (also for prefetches). Asks are deduplicated for BODY_ASK_TTL_MS only
+//   (bodies_request does not report whether the engine fetched it: offline, or an engine
+//   restart, loses the ask), and opening a thread asks again (`requestBodies(.., {force})`).
+// - The user's own S / U are not written into the cached detail: the open view takes the
+//   thread-level flags from the projected row (overlay), so undo and rollback follow.
 
 import { api, type ThreadDetail } from "../../lib/api";
 import { LRU } from "../../lib/lru";
@@ -38,8 +42,13 @@ const cache = new LRU<string, Entry>(THREAD_CACHE_SIZE);
 const loadOnce = new Set<string>();
 // B5: message ids per thread whose bodies the view wants besides the default expanded ones.
 const expandWanted = new Map<string, Set<string>>();
-// Bodies asked of the engine (once per message per session; mail:changed brings them).
-const bodiesAsked = new Set<string>();
+// Bodies asked of the engine: message id -> when (mail:changed brings them).
+const bodiesAsked = new Map<string, number>();
+export const BODY_ASK_TTL_MS = 30_000;
+const askedRecently = (id: string, now: number) => {
+  const at = bodiesAsked.get(id);
+  return at !== undefined && now - at < BODY_ASK_TTL_MS;
+};
 
 /** "Load images" for one message: re-renders its thread with remote images. */
 export function loadImagesOnce(threadId: string, messageId: string): Promise<ThreadDetail> {
@@ -79,16 +88,18 @@ function fetchDetail(id: string): Promise<ThreadDetail> {
 /** Ask the engine for the newest message's body when it isn't downloaded (Q4). */
 function askNewestBody(d: ThreadDetail): void {
   const last = d.messages[d.messages.length - 1];
-  if (!last || last.bodyHtml !== null || last.bodyDeferred || bodiesAsked.has(last.id)) return;
-  bodiesAsked.add(last.id);
-  void api.bodiesRequest([last.id]).catch(() => bodiesAsked.delete(last.id));
+  if (!last || last.bodyHtml !== null || last.bodyDeferred) return;
+  requestBodies([last.id]);
 }
 
-/** Ask the engine for these bodies once each (the view's expanded messages). */
-export function requestBodies(ids: string[]): void {
-  const fresh = ids.filter((id) => !bodiesAsked.has(id));
+/** Ask the engine for these bodies (the view's expanded messages), deduplicated for
+ *  BODY_ASK_TTL_MS; `force` (a thread being opened) asks again regardless. */
+export function requestBodies(ids: string[], opts: { force?: boolean } = {}): void {
+  const now = Date.now();
+  const fresh = opts.force ? [...new Set(ids)] : ids.filter((id) => !askedRecently(id, now));
   if (!fresh.length) return;
-  fresh.forEach((id) => bodiesAsked.add(id));
+  fresh.forEach((id) => bodiesAsked.set(id, now));
+  while (bodiesAsked.size > 4096) bodiesAsked.delete(bodiesAsked.keys().next().value as string);
   void api.bodiesRequest(fresh).catch(() => fresh.forEach((id) => bodiesAsked.delete(id)));
 }
 
@@ -99,6 +110,9 @@ function start(id: string, prev?: Entry): Entry {
       entry.value = d;
       entry.messageIds = new Set(d.messages.map((m) => m.id));
       entry.loading = false;
+      // mail:changed during the fetch: this read may predate that commit. Fetch once more
+      // and hand everyone waiting on this entry the newer detail.
+      if (entry.stale && cache.peek(id) === entry) return start(id, entry).promise;
       askNewestBody(d);
       return d;
     },
@@ -199,27 +213,6 @@ export function invalidateThreads(threadIds: string[], messageIds: string[]): bo
     }
   }
   return touched;
-}
-
-/** P1/B5: the user's own S / U, shown in the cached detail at once (thread-level flags as
- *  the list shows them). The engine's delta then revalidates it. */
-export function patchThreadFlags(id: string, flags: { unread?: boolean; starred?: boolean }): void {
-  const e = cache.peek(id);
-  const d = e?.value;
-  if (!e || !d || !d.messages.length) return;
-  let messages = d.messages;
-  const last = messages.length - 1;
-  if (flags.starred !== undefined && messages.some((m) => m.starred) !== flags.starred) {
-    messages = messages.map((m, i) => (flags.starred ? (i === last ? { ...m, starred: true } : m) : m.starred ? { ...m, starred: false } : m));
-  }
-  if (flags.unread !== undefined && messages.some((m) => m.unread) !== flags.unread) {
-    messages = messages.map((m, i) => (flags.unread ? (i === last ? { ...m, unread: true } : m) : m.unread ? { ...m, unread: false } : m));
-  }
-  if (messages === d.messages) return;
-  const next = { ...d, messages };
-  e.value = next;
-  if (!e.loading) e.promise = Promise.resolve(next);
-  for (const l of changeListeners) l([id], []);
 }
 
 type ChangeListener = (threadIds: string[], messageIds: string[]) => void;

@@ -308,19 +308,24 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
 - Q4: the thread cache holds 64; the shell warms the cursor's thread and three ahead in the
   direction of travel (and one behind) on every move, no timers, at most 3 requests in
   flight, latest wins. `mail:changed` marks entries stale (still painted) and re-warms. The
-  newest message's missing body is requested as soon as a detail lands.
+  newest message's missing body is requested as soon as a detail lands (deduplicated for
+  30 s; opening a thread asks again). A change during an in-flight fetch chains a refetch.
 - B5: `thread_get {expandedOnly, expand}` renders only the bodies the view shows; the rest
   carry `bodyDeferred`. Sanitised bodies are cached in Rust (`db/bodies.rs`) keyed by
-  message id, body hash and remote-image mode. S/U patch the cached detail. The 100k fixture
+  message id, body hash and remote-image mode. The open view takes thread-level star/unread
+  from the projected row (S, U, Z, rollback follow). The 100k fixture
   has 50 heavy (10 × 30-300 KB HTML) conversations; the small fixture is unchanged.
   `gen_mailbox.py` now skips the FTS5 shadow-table DDL (SQLite 3.54 refuses it).
 - B6: no remount per J; the previous conversation stays until the next is ready; frame
   heights cached per message and width; the next conversation's small bodies are laid out
-  hidden (no images) at idle.
-- P1: opening marks read (optimistic, no toast, not in Z's history; U undoes);
+  hidden (no images) at idle (WebKit: after 400 ms with no key, at most 50 KB; unmeasured).
+- P1: a conversation is marked read once it is on screen, from any entry point (optimistic,
+  quiet even when refused, not in Z's history; U undoes; J-skipped threads stay unread);
   Settings → Reading → "Mark as read when opened" (`reading.markReadOnOpen`, default on).
-- Numbers: `db.thread_get.heavy` p95 1.2 ms (was 36.7 ms uncached); first open of a heavy
-  thread p95 18.6 ms with expanded bodies only; `ui.open_thread_fast_j` 0 skeletons in 20
+- Numbers: re-open of a heavy thread (the UI's `expandedOnly` call, body cache) p95 ~0.6 ms,
+  gated ≤ 5; first open (nothing cached) p95 13-19 ms, gated ≤ 30, above the 10 ms target, so
+  it relies on the prefetch; all bodies from the cache 1.2 ms (36.7 ms uncached). Rust call
+  only, IPC not included; `ui.open_thread_fast_j` 0 skeletons in 20
   (was 20); `ui.thread_open_to_stable` p95 25-28 ms (was 35 ms). The UI mock has small
   bodies, so the layout-shift fix is not exercised on heavy HTML in the bench; not checked
   in the real app (WKWebView) or against real accounts.
