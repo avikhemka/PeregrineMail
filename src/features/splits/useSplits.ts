@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type View } from "../../lib/api";
 import { splitsApi, type SplitSummary } from "./api";
+import { nextFrame } from "../../lib/frame";
 
 type Listener = (s: SplitSummary[]) => void;
 let cached: SplitSummary[] | null = null;
@@ -45,10 +46,16 @@ export function useSplits(): { splits: SplitSummary[] | null; reload: () => Prom
   useEffect(() => {
     listeners.add(setSplits);
     if (!cached) void refreshSplits();
-    let frame = 0;
+    // P6: nextFrame keeps split counts current while the window is hidden. The first pending
+    // frame wins (no re-arm per event): hidden, nextFrame is a 250 ms timer, and re-arming it on
+    // every delta of a sync burst would starve the refresh until the stream paused.
+    let cancel: (() => void) | null = null;
     const soon = () => {
-      cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => void refreshSplits());
+      if (cancel) return;
+      cancel = nextFrame(() => {
+        cancel = null;
+        void refreshSplits();
+      });
     };
     const un = api.onMailChanged(soon);
     // SPL-6: new AI categories move threads between splits.
@@ -57,7 +64,7 @@ export function useSplits(): { splits: SplitSummary[] | null; reload: () => Prom
     });
     return () => {
       listeners.delete(setSplits);
-      cancelAnimationFrame(frame);
+      cancel?.();
       void un.then((f) => f());
       void unAi.then((f) => f());
     };

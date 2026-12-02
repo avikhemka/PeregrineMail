@@ -216,7 +216,16 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(tray::on_window_event)
+        .on_window_event(|w, e| {
+            tray::on_window_event(w, e);
+            // P6: back to the app after a quiet minute → check for new mail now.
+            if let tauri::WindowEvent::Focused(true) = e
+                && !paths::engines_disabled()
+                && let Some(s) = w.try_state::<AppState>()
+            {
+                wake::on_focus(&s.engine);
+            }
+        })
         // SEC-7.5: each command here must also be in build.rs COMMANDS and, if the UI
         // calls it, granted in permissions/ui.toml (enforced by acl_guard tests).
         .invoke_handler(tauri::generate_handler![

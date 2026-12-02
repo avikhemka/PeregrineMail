@@ -24,6 +24,9 @@ import { useOutboxAttention } from "../features/scheduled/attention";
 import { latestHeldSend, sendDraft, undoSend } from "../features/composer/sendController";
 import type { ComposeKind, DraftState } from "../features/composer/api-compose";
 import { dismissToastKey, showToast, ToastHost } from "./toasts";
+import { quietAction } from "./toastPolicy";
+import { cancelUnsubscribe, latestPendingUnsubscribe } from "../features/thread/unsubscribeUndo";
+import { installHoverIntent } from "../lib/hoverIntent";
 import { Palette } from "../features/palette/Palette";
 import { ShortcutSheet, ShortcutsHint } from "../features/shortcuts/ShortcutSheet";
 import { SearchBar } from "../features/search/SearchBar";
@@ -132,6 +135,8 @@ export function Shell() {
   const { accounts: accountList, mailboxes, myEmails, reloadAccounts } = useAppData();
   const accountsArr = accountList ?? [];
   const accounts = useMemo(() => new Map(accountsArr.map((a) => [a.id, a])), [accountsArr]);
+  // P3: a keydown owns the row highlight until the mouse really moves.
+  useEffect(() => installHoverIntent(), []);
 
   // ── triage engine (ACT-1..5) ──
   const [triage] = useState(
@@ -524,6 +529,13 @@ export function Shell() {
       });
       if (openId && removed.has(openId)) setOpenId(idx >= 0 ? next.cursor : null);
     }
+    if (quietAction(action, opts)) {
+      // P4: routine E/S/U say nothing; an older action's undo toast would now be wrong (Z
+      // undoes this one), so it goes.
+      undoToastAction = null;
+      dismissToastKey("undo");
+      return action;
+    }
     undoToastAction = action;
     showToast({
       key: "undo",
@@ -548,6 +560,12 @@ export function Shell() {
       return true;
     }
     const snoozedAt = lastSnoozeAt();
+    // P5: a one-click unsubscribe still held for its undo window, newer than anything else Z
+    // could undo, is dropped before it leaves the machine.
+    const unsub = latestPendingUnsubscribe();
+    if (unsub && unsub.at > lastTriageAt.current && unsub.at > snoozedAt && unsub.at > (latestHeldSend()?.at ?? 0) && unsub.at > (lastMute()?.at ?? 0)) {
+      return cancelUnsubscribe(unsub.messageId);
+    }
     // ACT-6: a mute that archived nothing (so lastTriageAt did not move) and is newer than the
     // last snooze and held send goes first; otherwise Z would undo one of those older actions.
     if (muteAloneIsNewest(lastMute(), lastTriageAt.current, snoozedAt, latestHeldSend()?.at ?? 0)) {
@@ -587,7 +605,9 @@ export function Shell() {
     }
     const unmuted = takeMuteOf(r.undone);
     if (unmuted) void setMuted(unmuted, false).catch(unmuteFailed);
-    showToast({ key: "undo", text: unmuted ? "Undone: unmuted and put back" : `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
+    // P4: undoing a routine E/S/U is as quiet as doing it (the row comes back under the cursor).
+    if (!unmuted && quietAction(r.undone)) dismissToastKey("undo");
+    else showToast({ key: "undo", text: unmuted ? "Undone: unmuted and put back" : `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
     // Put the cursor back on the first conversation that came back.
     const after = new ProjectedRows(cache, triage.overlay, view);
     const first = r.undone.targets[0]?.threadId;
@@ -754,8 +774,8 @@ export function Shell() {
     setComposer(null);
     // SND-3: Edit took the message out of Scheduled; closing without sending leaves it unsent.
     if (how === "unscheduled") showToast({ tone: "danger", text: "No longer scheduled — it won’t be sent", detail: "It’s in Drafts. Open it there to send or schedule it again.", ttl: 8000 });
-    if (how === "kept") showToast({ text: "Draft saved", detail: "It’s in Drafts and syncs to the server.", ttl: 2200 });
-    if (how === "discarded") showToast({ text: "Draft discarded", ttl: 2200 });
+    // P4: no "Draft saved" (Esc keeping the draft is the expected, routine outcome).
+    if (how === "discarded") showToast({ text: "Draft discarded", ttl: 2000 });
   };
 
   // List/thread keys are inert while a modal owns the screen.

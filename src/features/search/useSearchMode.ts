@@ -28,12 +28,46 @@ export interface SearchMode {
   tick: number;
 }
 
+/** Q2: build the backend's search base this long after launch, at idle, so the first "/"
+ *  keystroke finds it ready (search.first_build is 80–140 ms on 12k threads). */
+export const SEARCH_WARM_DELAY_MS = 1500;
+
+/** Run `fn` once the main thread is idle, at most `timeout` ms later. Returns a cancel. */
+function whenIdle(fn: () => void, timeout = 1000): () => void {
+  const w = window as Window & {
+    requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number;
+    cancelIdleCallback?: (h: number) => void;
+  };
+  if (w.requestIdleCallback) {
+    const h = w.requestIdleCallback(fn, { timeout });
+    return () => w.cancelIdleCallback?.(h);
+  }
+  const t = setTimeout(fn, 0);
+  return () => clearTimeout(t);
+}
+
 export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf: () => number; onResults: () => void }): SearchMode {
   const live = useRef(o);
   live.current = o;
   const [session, setSession] = useState<SearchSession | null>(null);
   const [focusTick, setFocusTick] = useState(0);
   const [tick, setTick] = useState(0);
+  const sessionOpen = useRef(false);
+  sessionOpen.current = session !== null;
+
+  // Q2: warm the search base at idle shortly after launch instead of on "/".
+  useEffect(() => {
+    let cancelIdle: (() => void) | null = null;
+    const t = setTimeout(() => {
+      cancelIdle = whenIdle(() => {
+        if (!sessionOpen.current) void api.searchThreads("", 0, 1).catch(() => {});
+      });
+    }, SEARCH_WARM_DELAY_MS);
+    return () => {
+      clearTimeout(t);
+      cancelIdle?.();
+    };
+  }, []);
 
   const open = useCallback(
     (text?: string) => {
@@ -63,7 +97,8 @@ export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf
           },
         });
         setSession(s);
-        // Warm the backend's search base so the first keystroke is as fast as the rest.
+        // Re-warm (cheap when the idle warm-up's base is still current; rebuilds it after sync
+        // moved the data version) so the first keystroke is as fast as the rest.
         void api.searchThreads("", 0, 1).catch(() => {});
       }
       if (text !== undefined && text !== s.text) {

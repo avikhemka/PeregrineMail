@@ -68,7 +68,10 @@
   --dur-instant: 0ms;
   --dur-1: 60ms;   /* hover, press */
   --dur-2: 90ms;   /* expand, reveal */
-  --dur-3: 115ms;  /* overlay in */
+  /* P3: overlays (palette, modals, toasts) enter opacity-only in 40 ms: legible in the
+     first frames instead of ~140 ms later. */
+  --dur-3: 40ms;   /* overlay in */
+  --dur-shake: 115ms; /* invalid-input shake (feedback, not an entrance) */
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
 
@@ -179,5 +182,6 @@
     --dur-1: 0ms;
     --dur-2: 0ms;
     --dur-3: 0ms;
+    --dur-shake: 0ms;
   }
 }

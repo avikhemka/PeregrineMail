@@ -302,3 +302,30 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   "syncing" shows only after 1 s; build-engine.sh checks the engine's schema version against
   `ENGINE_SCHEMA_VERSION`.
 - Not checked against a real account yet; harness and fake-engine tests only.
+
+## Perceived-speed polish (wave 3, polish: speed plan Q2, P3-P6)
+
+- Q2 search: no 25 ms debounce. A keystroke with nothing in flight goes out at once;
+  keystrokes during a query coalesce into one trailing query for the newest text. The search
+  base is warmed at idle 1.5 s after launch (and again when `/` opens). Clearing the box puts
+  the base view back at once; an in-flight answer is shown only while the newest text extends
+  it (otherwise dropped). Budget `ui.search_keystroke` (one key per 180 ms, nothing in flight)
+  tightened to p95 ≤ 60 ms; new `ui.search_burst` (a word typed at 30 ms a key, last key ->
+  final results painted) gates the trailing path. The honest gain is the removed 25 ms
+  debounce; the wave-2 "before" figure was taken at load ~286 and is not comparable.
+- P3: overlays (palette, modals, sheets, toasts) enter opacity-only in 40 ms (`--dur-3`; 0 with
+  reduced motion). After a keydown the row under a resting pointer is not highlighted until the
+  mouse really moves (`lib/hoverIntent.ts`; also stops the palette's hover-select on WebKit's
+  synthetic mousemoves). Not done: the snooze WhenPicker's hover-select still follows synthetic
+  mousemoves.
+- P4 toast diet: compact, bottom-left (top-right while the composer is open), 3 s, at most
+  three. No toast for routine E / S / U when the screen shows it (E keeps "Marked done · Z" in
+  views the row stays in: All Mail, Starred, Sent, search); their undo is quiet only when the
+  row is back on screen. Only the newest toast shows the Z chip. No "Draft saved"; "Sent · Z / Undo" for the undo window instead of a countdown,
+  nothing on release or delivery. Errors and non-obvious undos (Trash, Spam, Move, Mute, bulk)
+  keep theirs.
+- P5: one-click unsubscribe has no confirm dialog; the POST is held 5 s with Undo / Z
+  ("Unsubscribing from X": quitting the app inside the hold drops the request).
+- P6: window focus after a quiet minute sends `wake-workers`; live list and split refreshes
+  run on a timer while the window is hidden.
+- Not checked in the real app with real accounts; unit tests and the UI bench only.
