@@ -98,8 +98,18 @@ pnpm typecheck && pnpm test                    # UI tests
 (cd src-tauri && cargo test --lib)             # core tests (includes the command allow-list guard)
 /usr/bin/python3 -m unittest discover tools/m0 # M0 tooling
 scripts/bench.sh [--ui] [--app]                # performance budgets
+pnpm e2e:shortcuts                             # every shortcut, every context (must stay green)
 pnpm dev                                       # UI only, in a browser, against src/lib/mock.ts
 ```
+
+`pnpm e2e:shortcuts` presses every keyboard shortcut in every context (list, conversation,
+search, selection, Snoozed, Scheduled, composer, each modal) against the UI build and the
+in-browser mock, in headless Chromium. Many actions have no button, so CI treats it as a hard
+gate (`e2e-shortcuts` job). It needs bench/ui's Chromium once: `cd bench/ui && pnpm install
+--ignore-workspace && node node_modules/playwright-core/cli.js install chromium-headless-shell`.
+Useful flags (`node tests/e2e-shortcuts/run.mjs …`): `--grep text`, `--jobs n`, `--retries n`,
+`--coverage`, `--headed`, `--list`. A new or changed shortcut needs an entry in
+`tests/e2e-shortcuts/annotations.mjs` and a case; see `tests/e2e-shortcuts/README.md`.
 
 Developing without engines against a synthetic mailbox: `tools/fixtures/README.md`.
 Agent and contributor rules: `CLAUDE.md`. Contracts: `docs/m1-design.md`.

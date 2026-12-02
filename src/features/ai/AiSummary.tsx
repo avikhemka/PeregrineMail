@@ -68,7 +68,9 @@ export function parseSummary(text: string): { lead: string; points: string[] } {
   return { lead: lead.join(" "), points };
 }
 
-export function AiSummary({ threadId, detail }: { threadId: string; detail: ThreadDetail | undefined }) {
+/** `keysActive` false: a shell modal is open over the conversation, ⇧S must not start a summary
+ *  behind it (the card itself stays as it is). */
+export function AiSummary({ threadId, detail, keysActive = true }: { threadId: string; detail: ThreadDetail | undefined; keysActive?: boolean }) {
   const status = useAiStatus();
   const usable = !!detail && accountEnabled(status, detail.accountId);
   const [st, setSt] = useState<State>({ k: "hidden" });
@@ -128,7 +130,7 @@ export function AiSummary({ threadId, detail }: { threadId: string; detail: Thre
     });
     return true;
   };
-  useCommand("ai.summarize", summon, usable);
+  useCommand("ai.summarize", summon, usable && keysActive);
 
   const dismiss = () => {
     // Esc inside the composer belongs to the composer.

@@ -41,7 +41,8 @@ test("S stars the cursor row; S again unstars", { covers: ["triage.star@list"] }
 ```
 
 - Each test gets a fresh browser context and page, loaded at
-  `?threads=300&newmail=0&splits=0&ai=configured&aifail=0` with the list focused.
+  `?threads=300&newmail=0&splits=0&ai=configured&aifail=0&reject=0` with the list focused
+  (`reject=0`: the mock's random 5% server rejections are off; failure-path tests turn them on).
   `opts.query` overrides knobs (`{ splits: null }` turns splits back on, `{ ai: null }` = no
   AI key, `latesend: "1"`, `aistatusdelay: "1500"`, … see the top of `src/lib/mock.ts` and the
   `install*Mock` files). `opts.init` runs in the page before load (seed `localStorage`).
@@ -55,6 +56,8 @@ test("S stars the cursor row; S again unstars", { covers: ["triage.star@list"] }
   `focus`.
 - `app.until(pred, what)` polls until true; `app.unchanged(act, pick, what)` proves a key
   did nothing. Prefer observable state over timing.
-- `covers: ["<id>@<context>"]` ties the test to inventory cells (`--coverage`).
+- `covers: ["<id>@<context>"]` ties the test to inventory cells. `--coverage` on a full run
+  (CI) fails when any inventory cell has no passing test, so a new command, context or local
+  key in `annotations.mjs` needs a case before it can merge.
 - Rows carry `data-thread-id` (`.tl [role=option][data-thread-id]`); the open conversation is
   `article.tv[data-thread-id]`.

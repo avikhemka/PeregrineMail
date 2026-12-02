@@ -1108,7 +1108,13 @@ function syncStorm(hz: number) {
         break;
     }
   };
+  // The engine runs an account's tasks one after another, in the order queued: the local phase
+  // of each task lands after the previous one's (a later task never overtakes an earlier one).
+  const tail = new Map<string, number>();
   const run = (t: T) => {
+    const now = Date.now();
+    const at = Math.max(now, tail.get(t.aid) ?? 0) + 15 + Math.random() * 45;
+    tail.set(t.aid, at);
     const reject = forceReject > 0 ? (forceReject--, true) : Math.random() < REJECT_RATE;
     const ths = threadsOf(t).map((id) => byId.get(id)).filter((x): x is MockThread => !!x);
     const before = ths.map((th) => ({ th, role: th.role, labels: [...th.labels], unread: th.row.unread, starred: th.row.starred }));
@@ -1145,7 +1151,7 @@ function syncStorm(hz: number) {
           emitMock("task:update", { ...base, status: "complete", error: null });
         }
       }, 300 + Math.random() * 700);
-    }, 15 + Math.random() * 45);
+    }, at - now);
   };
   registerMockCommand("tasks_queue", async ({ tasks }) => {
     await latency(1, 3);

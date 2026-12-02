@@ -6,7 +6,8 @@
 //   --grep x     only tests whose "file › name" contains x (case-insensitive; several allowed)
 //   --jobs n     tests run in parallel browser contexts (default 4)
 //   --build      force a UI rebuild (otherwise only when src/ is newer than the build)
-//   --coverage   also print which inventory cells (command × context) have a test
+//   --coverage   also print which inventory cells (command × context) have a passing test; on a
+//                full run (no --grep) an uncovered cell, or a `covers` naming no cell, fails the run
 //   --list       list the tests and exit
 //   --retries n  re-run a failed test up to n times before reporting it (default 0)
 //
@@ -128,6 +129,7 @@ const count = (s) => results.filter((r) => r.status === s).length;
 if (results.some((r) => r.retried && r.status === "pass")) console.log("* passed on a retry (flaky: worth a look)");
 console.log(`\n${count("pass")} passed, ${count("fail")} failed, ${count("skip")} skipped (${tests.length} tests, ${((Date.now() - tStart) / 1000).toFixed(1)} s)`);
 
+let coverageGap = false;
 if (flag("--coverage")) {
   const inv = JSON.parse(readFileSync(join(here, "inventory.json"), "utf8"));
   const covered = new Set();
@@ -147,6 +149,13 @@ if (flag("--coverage")) {
   for (const [g, v] of Object.entries(byGroup)) console.log(`  ${g.padEnd(20)} ${String(v.covered).padStart(4)} / ${v.cells}`);
   const unknown = [...covered].filter((c) => !cells.has(c));
   if (unknown.length) console.log(`  covers that match no inventory cell: ${unknown.join(", ")}`);
+  const missing = [...cells].filter((c) => !covered.has(c));
+  if (missing.length) console.log(`  cells with no passing test: ${missing.join(", ")}`);
+  // Every shortcut in every context: a full run must cover the whole inventory.
+  if (!args.includes("--grep") && (missing.length || unknown.length)) {
+    coverageGap = true;
+    console.log("Coverage incomplete: every inventory cell needs a passing test (cases/*.mjs `covers`).");
+  }
 }
 
-process.exit(count("fail") ? 1 : 0);
+process.exit(count("fail") || coverageGap ? 1 : 0);

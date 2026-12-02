@@ -34,7 +34,9 @@ export function test(name, opts, fn) {
 }
 
 /** Small and fast: 300 threads, no simulated new mail, no splits, AI on without random failures. */
-export const DEFAULT_QUERY = { threads: "300", newmail: "0", splits: "0", ai: "configured", aifail: "0" };
+// reject=0: the mock otherwise refuses 5% of server writes at random (a test of a failure path
+// sets reject or uses the mock's forceReject).
+export const DEFAULT_QUERY = { threads: "300", newmail: "0", splits: "0", ai: "configured", aifail: "0", reject: "0" };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -112,7 +114,7 @@ function probe() {
     title: txt(q(".main-title h1")),
     subtitle: txt(q(".main-title .main-sub")),
     selectedCount: (() => {
-      const m = /(\d[\d,]*) selected/.exec(txt(q(".main-selected")) ?? "");
+      const m = /(\d[\d,]*) conversations? selected/.exec(txt(q(".main-selected")) ?? "");
       return m ? Number(m[1].replace(/,/g, "")) : 0;
     })(),
     split: txt(q(".spl-tab.is-active .spl-name")),

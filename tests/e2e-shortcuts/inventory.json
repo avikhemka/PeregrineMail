@@ -37,8 +37,8 @@
       "commands": 15,
       "localKeys": 0,
       "works": 62,
-      "inert": 66,
-      "cells": 128
+      "inert": 75,
+      "cells": 137
     },
     "triage": {
       "commands": 15,
@@ -50,9 +50,9 @@
     "compose": {
       "commands": 11,
       "localKeys": 15,
-      "works": 32,
+      "works": 34,
       "inert": 53,
-      "cells": 85
+      "cells": 87
     },
     "ai-search-palette": {
       "commands": 12,
@@ -65,13 +65,13 @@
       "commands": 8,
       "localKeys": 3,
       "works": 12,
-      "inert": 12,
-      "cells": 24
+      "inert": 15,
+      "cells": 27
     },
     "total": {
       "commands": 61,
       "localKeys": 40,
-      "cells": 528
+      "cells": 542
     }
   },
   "commands": [
@@ -86,8 +86,8 @@
       "definedIn": "src/features/thread/readingCommands.ts:6",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:253",
-          "enabled": "!!detail && !unsub"
+          "at": "src/features/thread/ThreadView.tsx:256",
+          "enabled": "!!detail && !unsub && keysActive"
         }
       ],
       "works": [
@@ -97,6 +97,7 @@
         "list",
         "typing",
         "composer",
+        "settings",
         "confirm-dialog"
       ],
       "effect": "blocked remote images in the expanded messages load (the 'images blocked' bar goes); with none blocked ⇧I does nothing",
@@ -111,8 +112,8 @@
       "definedIn": "src/features/thread/readingCommands.ts:7",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:243",
-          "enabled": "!!otherSender && !unsub"
+          "at": "src/features/thread/ThreadView.tsx:246",
+          "enabled": "!!otherSender && !unsub && keysActive"
         }
       ],
       "works": [
@@ -130,8 +131,8 @@
       "definedIn": "src/features/thread/readingCommands.ts:8",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:248",
-          "enabled": "!!otherSender && !unsub"
+          "at": "src/features/thread/ThreadView.tsx:251",
+          "enabled": "!!otherSender && !unsub && keysActive"
         }
       ],
       "works": [
@@ -151,8 +152,8 @@
       "definedIn": "src/features/thread/readingCommands.ts:9",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:270",
-          "enabled": "!!detail && !unsub"
+          "at": "src/features/thread/ThreadView.tsx:273",
+          "enabled": "!!detail && !unsub && keysActive"
         }
       ],
       "works": [
@@ -162,6 +163,7 @@
         "list",
         "typing",
         "composer",
+        "settings",
         "confirm-dialog"
       ],
       "effect": "one-click: held with a Z-undo toast; mailto / web: a confirm dialog; no header: toast 'This conversation has no unsubscribe link'",
@@ -178,7 +180,7 @@
       "definedIn": "src/features/thread/readingCommands.ts:10",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1095",
+          "at": "src/app/Shell.tsx:1107",
           "enabled": "listKeys"
         }
       ],
@@ -213,7 +215,7 @@
       "definedIn": "src/features/thread/readingCommands.ts:11",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1096",
+          "at": "src/app/Shell.tsx:1108",
           "enabled": "listKeys"
         }
       ],
@@ -234,8 +236,8 @@
       "definedIn": "src/features/thread/readingCommands.ts:12",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:283",
-          "enabled": "!!detail && !unsub"
+          "at": "src/features/thread/ThreadView.tsx:286",
+          "enabled": "!!detail && !unsub && keysActive"
         }
       ],
       "works": [
@@ -244,9 +246,10 @@
       "inert": [
         "list",
         "typing",
-        "composer"
+        "composer",
+        "settings"
       ],
-      "effect": "Quick Look opens the focused (else newest) attachment; with no attachment Space scrolls the conversation",
+      "effect": "Quick Look opens the focused (else newest) attachment; with no attachment Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open)",
       "notes": "Space. mock: file_quicklook resolves true with no visible effect, see the report's mock limits."
     },
     {
@@ -261,7 +264,7 @@
       "definedIn": "src/lib/keys.ts:285",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:851",
+          "at": "src/app/Shell.tsx:856",
           "enabled": "listKeys"
         },
         {
@@ -313,7 +316,7 @@
       "definedIn": "src/lib/keys.ts:286",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:852",
+          "at": "src/app/Shell.tsx:857",
           "enabled": "listKeys"
         },
         {
@@ -355,7 +358,7 @@
       "definedIn": "src/lib/keys.ts:287",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:853",
+          "at": "src/app/Shell.tsx:858",
           "enabled": "listKeys"
         },
         {
@@ -401,11 +404,7 @@
       "definedIn": "src/lib/keys.ts:288",
       "handlers": [
         {
-          "at": "src/app/Palette.tsx:19",
-          "enabled": "always"
-        },
-        {
-          "at": "src/app/Shell.tsx:858",
+          "at": "src/app/Shell.tsx:863",
           "enabled": "always"
         },
         {
@@ -417,7 +416,7 @@
           "enabled": "!embedded"
         },
         {
-          "at": "src/features/ai/AiSummary.tsx:143",
+          "at": "src/features/ai/AiSummary.tsx:145",
           "enabled": "st.k !== \"hidden\""
         },
         {
@@ -501,8 +500,8 @@
       "definedIn": "src/lib/keys.ts:289",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:866",
-          "enabled": "always"
+          "at": "src/app/Shell.tsx:873",
+          "enabled": "!modal"
         }
       ],
       "works": [
@@ -517,10 +516,11 @@
         "typing",
         "composer",
         "sheet",
-        "palette"
+        "palette",
+        "settings"
       ],
       "effect": "title becomes Inbox (G then I within 1.2 s; the chord hint shows G while pending)",
-      "notes": "code: go.* handlers are not gated on modals; only text focus / the sheet's capture listener stop them. Settings has focus on a nav button, so G I there switches the view underneath — likely a bug, tests will show."
+      "notes": "go.* are gated on the shell's modal flag: over Settings (focus on a nav button) they must not switch the view underneath."
     },
     {
       "id": "go.starred",
@@ -533,8 +533,8 @@
       "definedIn": "src/lib/keys.ts:290",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:867",
-          "enabled": "always"
+          "at": "src/app/Shell.tsx:874",
+          "enabled": "!modal"
         }
       ],
       "works": [
@@ -544,7 +544,8 @@
       "inert": [
         "typing",
         "composer",
-        "sheet"
+        "sheet",
+        "settings"
       ],
       "effect": "title becomes Starred"
     },
@@ -559,8 +560,8 @@
       "definedIn": "src/lib/keys.ts:291",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:868",
-          "enabled": "always"
+          "at": "src/app/Shell.tsx:875",
+          "enabled": "!modal"
         }
       ],
       "works": [
@@ -570,7 +571,8 @@
       "inert": [
         "typing",
         "composer",
-        "sheet"
+        "sheet",
+        "settings"
       ],
       "effect": "title becomes Sent"
     },
@@ -585,8 +587,8 @@
       "definedIn": "src/lib/keys.ts:292",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:869",
-          "enabled": "always"
+          "at": "src/app/Shell.tsx:876",
+          "enabled": "!modal"
         }
       ],
       "works": [
@@ -596,7 +598,8 @@
       "inert": [
         "typing",
         "composer",
-        "sheet"
+        "sheet",
+        "settings"
       ],
       "effect": "title becomes Drafts"
     },
@@ -611,8 +614,8 @@
       "definedIn": "src/lib/keys.ts:293",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:870",
-          "enabled": "always"
+          "at": "src/app/Shell.tsx:877",
+          "enabled": "!modal"
         }
       ],
       "works": [
@@ -622,7 +625,8 @@
       "inert": [
         "typing",
         "composer",
-        "sheet"
+        "sheet",
+        "settings"
       ],
       "effect": "title becomes All mail (Done)"
     },
@@ -637,8 +641,8 @@
       "definedIn": "src/lib/keys.ts:294",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:871",
-          "enabled": "always"
+          "at": "src/app/Shell.tsx:878",
+          "enabled": "!modal"
         }
       ],
       "works": [
@@ -648,7 +652,8 @@
       "inert": [
         "typing",
         "composer",
-        "sheet"
+        "sheet",
+        "settings"
       ],
       "effect": "title becomes Trash"
     },
@@ -663,8 +668,8 @@
       "definedIn": "src/lib/keys.ts:295",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:872",
-          "enabled": "always"
+          "at": "src/app/Shell.tsx:879",
+          "enabled": "!modal"
         }
       ],
       "works": [
@@ -674,7 +679,8 @@
       "inert": [
         "typing",
         "composer",
-        "sheet"
+        "sheet",
+        "settings"
       ],
       "effect": "title becomes Spam"
     },
@@ -689,7 +695,7 @@
       "definedIn": "src/lib/keys.ts:296",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:883",
+          "at": "src/app/Shell.tsx:892",
           "enabled": "always"
         }
       ],
@@ -700,18 +706,18 @@
         "selection",
         "snoozed",
         "scheduled",
-        "sheet"
+        "settings"
       ],
       "inert": [
         "typing",
         "composer",
-        "settings"
+        "sheet"
       ],
       "effect": {
         "list": "the command palette opens with focus in its input",
-        "sheet": "code: the sheet's capture listener eats every key, so ⌘K over the sheet is inert; the Shell handler would close the sheet first if it got it"
+        "settings": "Settings closes and the palette opens in its place (never two dialogs stacked)"
       },
-      "notes": "⌘K. In the composer ⌘K is 'insert link' (composer-local)."
+      "notes": "⌘K. In the composer ⌘K is 'insert link' (composer-local). Over the sheet it is inert by design: the sheet owns the keyboard (ShortcutSheet's capture listener); Esc first."
     },
     {
       "id": "triage.archive",
@@ -724,7 +730,7 @@
       "definedIn": "src/lib/keys.ts:301",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1041",
+          "at": "src/app/Shell.tsx:1053",
           "enabled": "listKeys"
         }
       ],
@@ -750,9 +756,9 @@
         "scheduled"
       ],
       "effect": {
-        "list": "the cursor row leaves the list, cursor lands on the next row, toast with Z to undo",
+        "list": "the cursor row leaves the list, cursor lands on the next row; no toast (P4: the row leaving is the feedback), Z undoes",
         "thread": "the conversation is marked done and the next one opens (NAV-2)",
-        "search": "the result is marked done (stays or leaves per the query), undo toast",
+        "search": "the result is marked done (stays or leaves per the query); when it stays listed, a 'Marked done · Z' toast says so",
         "selection": "every checked row leaves; selection clears",
         "select-all": "every row of the view is marked done (Rust lists the rest); undo toast",
         "split": "the row leaves the split"
@@ -770,7 +776,7 @@
       "definedIn": "src/lib/keys.ts:302",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1042",
+          "at": "src/app/Shell.tsx:1054",
           "enabled": "listKeys"
         }
       ],
@@ -807,7 +813,7 @@
       "definedIn": "src/lib/keys.ts:303",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1043",
+          "at": "src/app/Shell.tsx:1055",
           "enabled": "listKeys"
         }
       ],
@@ -830,8 +836,8 @@
         "snoozed",
         "scheduled"
       ],
-      "effect": "unread toggles (row--unread class); in a conversation it marks it unread and closes back to the list?",
-      "notes": "U. code: actOn() only; whether the open conversation closes is for the test to pin down."
+      "effect": "unread toggles (row--unread class); in a conversation it marks it unread and the conversation stays open",
+      "notes": "U"
     },
     {
       "id": "triage.star",
@@ -844,7 +850,7 @@
       "definedIn": "src/lib/keys.ts:304",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1044",
+          "at": "src/app/Shell.tsx:1056",
           "enabled": "listKeys"
         }
       ],
@@ -882,7 +888,7 @@
       "definedIn": "src/lib/keys.ts:305",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1045",
+          "at": "src/app/Shell.tsx:1057",
           "enabled": "listKeys"
         }
       ],
@@ -918,7 +924,7 @@
       "definedIn": "src/lib/keys.ts:306",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1046",
+          "at": "src/app/Shell.tsx:1058",
           "enabled": "listKeys"
         }
       ],
@@ -955,7 +961,7 @@
       "definedIn": "src/lib/keys.ts:307",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1055",
+          "at": "src/app/Shell.tsx:1067",
           "enabled": "listKeys"
         }
       ],
@@ -991,7 +997,7 @@
       "definedIn": "src/lib/keys.ts:308",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1104",
+          "at": "src/app/Shell.tsx:1116",
           "enabled": "listKeys && !openId"
         }
       ],
@@ -1028,7 +1034,7 @@
       "definedIn": "src/lib/keys.ts:309",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1108",
+          "at": "src/app/Shell.tsx:1120",
           "enabled": "listKeys && !openId"
         }
       ],
@@ -1064,7 +1070,7 @@
       "definedIn": "src/lib/keys.ts:310",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1109",
+          "at": "src/app/Shell.tsx:1121",
           "enabled": "listKeys && !openId"
         }
       ],
@@ -1099,7 +1105,7 @@
       "definedIn": "src/lib/keys.ts:311",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1110",
+          "at": "src/app/Shell.tsx:1122",
           "enabled": "listKeys && !openId"
         }
       ],
@@ -1134,15 +1140,17 @@
       "definedIn": "src/lib/keys.ts:312",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1113",
-          "enabled": "listKeys"
+          "at": "src/app/Shell.tsx:1126",
+          "enabled": "!modal"
         }
       ],
       "works": [
         "list",
         "thread",
         "search",
-        "selection"
+        "selection",
+        "snoozed",
+        "scheduled"
       ],
       "inert": [
         "typing",
@@ -1169,7 +1177,7 @@
       "definedIn": "src/lib/keys.ts:313",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1114",
+          "at": "src/app/Shell.tsx:1127",
           "enabled": "listKeys"
         }
       ],
@@ -1203,7 +1211,7 @@
       "definedIn": "src/lib/keys.ts:314",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1118",
+          "at": "src/app/Shell.tsx:1131",
           "enabled": "listKeys"
         }
       ],
@@ -1236,7 +1244,7 @@
       "definedIn": "src/lib/keys.ts:315",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1119",
+          "at": "src/app/Shell.tsx:1132",
           "enabled": "listKeys"
         }
       ],
@@ -1343,11 +1351,11 @@
       "definedIn": "src/lib/keys.ts:323",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:905",
+          "at": "src/app/Shell.tsx:915",
           "enabled": "always"
         },
         {
-          "at": "src/features/ai/AiHost.tsx:20",
+          "at": "src/features/ai/AiHost.tsx:21",
           "enabled": "always"
         }
       ],
@@ -1398,13 +1406,13 @@
       "definedIn": "src/lib/keys.ts:325",
       "handlers": [
         {
-          "at": "src/features/ai/AiHost.tsx:26",
-          "enabled": "!!status?.configured",
+          "at": "src/features/ai/AiHost.tsx:27",
+          "enabled": "!!status?.configured && keysActive",
           "fallback": true
         },
         {
-          "at": "src/features/ai/AiSummary.tsx:131",
-          "enabled": "usable"
+          "at": "src/features/ai/AiSummary.tsx:133",
+          "enabled": "usable && keysActive"
         }
       ],
       "works": [
@@ -1438,7 +1446,7 @@
       "definedIn": "src/lib/keys.ts:326",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:927",
+          "at": "src/app/Shell.tsx:937",
           "enabled": "!modal"
         }
       ],
@@ -1478,7 +1486,7 @@
       "definedIn": "src/lib/keys.ts:331",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:966",
+          "at": "src/app/Shell.tsx:976",
           "enabled": "listKeys"
         },
         {
@@ -1551,8 +1559,8 @@
       "definedIn": "src/lib/keys.ts:333",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:976",
-          "enabled": "always"
+          "at": "src/app/Shell.tsx:986",
+          "enabled": "!modal"
         }
       ],
       "works": [
@@ -1563,7 +1571,8 @@
       "inert": [
         "typing",
         "composer",
-        "sheet"
+        "sheet",
+        "settings"
       ],
       "effect": "Snoozed view: the snoozed list (or 'Nothing snoozed.')"
     },
@@ -1578,8 +1587,8 @@
       "definedIn": "src/lib/keys.ts:334",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:977",
-          "enabled": "always"
+          "at": "src/app/Shell.tsx:993",
+          "enabled": "!modal"
         }
       ],
       "works": [
@@ -1590,7 +1599,8 @@
       "inert": [
         "typing",
         "composer",
-        "sheet"
+        "sheet",
+        "settings"
       ],
       "effect": "Scheduled panel replaces the list; any open conversation and selection close"
     },
@@ -1617,7 +1627,7 @@
         "snoozed",
         "typing"
       ],
-      "effect": "the cursor send is cancelled: it leaves Scheduled and opens as a draft",
+      "effect": "the cursor send is cancelled: it leaves Scheduled, toast 'Send cancelled — it's in Drafts' with an Open action (no composer opens)",
       "notes": "⌫ in Scheduled"
     },
     {
@@ -1706,7 +1716,7 @@
       "definedIn": "src/lib/keys.ts:339",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:992",
+          "at": "src/app/Shell.tsx:1004",
           "enabled": "splitKeys"
         }
       ],
@@ -1740,7 +1750,7 @@
       "definedIn": "src/lib/keys.ts:340",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:993",
+          "at": "src/app/Shell.tsx:1005",
           "enabled": "splitKeys"
         }
       ],
@@ -1771,7 +1781,7 @@
       "definedIn": "src/lib/keys.ts:341",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:994",
+          "at": "src/app/Shell.tsx:1006",
           "enabled": "always"
         }
       ],
@@ -1790,7 +1800,7 @@
       "definedIn": "src/lib/keys.ts:342",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:998",
+          "at": "src/app/Shell.tsx:1010",
           "enabled": "always"
         }
       ],
@@ -1811,7 +1821,7 @@
       "definedIn": "src/lib/keys.ts:347",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:925",
+          "at": "src/app/Shell.tsx:935",
           "enabled": "!modal"
         }
       ],
@@ -1849,7 +1859,7 @@
       "definedIn": "src/lib/keys.ts:352",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:899",
+          "at": "src/app/Shell.tsx:909",
           "enabled": "always"
         },
         {
@@ -1871,7 +1881,7 @@
       "effect": {
         "list": "Settings opens on Accounts",
         "settings": "⌘, again closes Settings",
-        "sheet": "code: inert, the sheet eats the key"
+        "sheet": "the sheet closes and Settings opens on Shortcuts (the sheet's footer advertises ⌘,; the sheet handles the key itself)"
       },
       "notes": "⌘,"
     },
@@ -1886,7 +1896,7 @@
       "definedIn": "src/lib/keys.ts:353",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:888",
+          "at": "src/app/Shell.tsx:898",
           "enabled": "!modal"
         }
       ],
@@ -1922,7 +1932,7 @@
       "definedIn": "src/lib/keys.ts:354",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:900",
+          "at": "src/app/Shell.tsx:910",
           "enabled": "always"
         }
       ],
@@ -1942,7 +1952,7 @@
       "definedIn": "src/lib/keys.ts:355",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:901",
+          "at": "src/app/Shell.tsx:911",
           "enabled": "always"
         }
       ],
@@ -1961,7 +1971,7 @@
       "definedIn": "src/lib/keys.ts:356",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:902",
+          "at": "src/app/Shell.tsx:912",
           "enabled": "always"
         }
       ],
@@ -1980,7 +1990,7 @@
       "definedIn": "src/lib/keys.ts:357",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:903",
+          "at": "src/app/Shell.tsx:913",
           "enabled": "always"
         }
       ],
@@ -2458,7 +2468,7 @@
         "right"
       ],
       "effect": "moves through / accepts suggestions (operators, contacts, mailboxes, dates)",
-      "source": "src/features/search/SearchBar.tsx:145",
+      "source": "src/features/search/SearchBar.tsx:146",
       "works": [
         "typing"
       ],
@@ -2473,7 +2483,7 @@
         "mod+enter"
       ],
       "effect": "Enter runs the search (focus goes to the results); ⌘↵ also searches the server",
-      "source": "src/features/search/SearchBar.tsx:171",
+      "source": "src/features/search/SearchBar.tsx:173",
       "works": [
         "typing"
       ],
@@ -2487,7 +2497,7 @@
         "escape"
       ],
       "effect": "first Esc dismisses suggestions, the next leaves search",
-      "source": "src/features/search/SearchBar.tsx:179",
+      "source": "src/features/search/SearchBar.tsx:181",
       "works": [
         "typing"
       ],
@@ -2508,7 +2518,7 @@
         "backspace"
       ],
       "effect": "Esc / ? close; arrows / pages scroll; letters type into the filter; every other key is swallowed",
-      "source": "src/features/shortcuts/sheet.ts:153",
+      "source": "src/features/shortcuts/sheet.ts:163",
       "works": [
         "sheet"
       ],
@@ -2531,7 +2541,7 @@
         "mod+0"
       ],
       "effect": "⌘1…⌘9, ⌘0 jump to Accounts, Identities, Sending, Reading, Notifications, Appearance, Shortcuts, Splits, AI, General",
-      "source": "src/features/settings/SettingsPanel.tsx:81",
+      "source": "src/features/settings/SettingsPanel.tsx:83",
       "works": [
         "settings"
       ],
@@ -2548,7 +2558,7 @@
         "up"
       ],
       "effect": "with focus in the section list, J / K / arrows move between sections",
-      "source": "src/features/settings/SettingsPanel.tsx:107",
+      "source": "src/features/settings/SettingsPanel.tsx:111",
       "works": [
         "settings"
       ],

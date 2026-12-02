@@ -12,7 +12,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { api, type AccountSummary, type Mailbox, type Participant } from "../../lib/api";
 import { plural } from "../../lib/format";
 import { RoleIcon } from "../../app/icons";
-import { addRecentSearch, loadRecentSearches, recentSearches } from "./recent";
+import { addRecentSearch, loadRecentSearches, onRecentSearches, recentSearches } from "./recent";
 import { serverLine } from "./serverStatus";
 import {
   applySuggestion,
@@ -50,6 +50,7 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
 
   useEffect(() => {
     void loadRecentSearches().then(setRecent);
+    return onRecentSearches(setRecent);
   }, []);
 
   // `/` again (or the palette) focuses the input and selects the query.
@@ -143,12 +144,13 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
     const n = items.length;
     switch (e.key) {
       case "ArrowDown":
+        if (e.shiftKey) return; // ⇧↓ extends the text selection, as in any field
         e.preventDefault();
         if (open) setActive((a) => Math.min(n - 1, a + 1));
         else submit();
         return;
       case "ArrowUp":
-        if (open) {
+        if (open && !e.shiftKey) {
           e.preventDefault();
           setActive((a) => Math.max(-1, a - 1));
         }

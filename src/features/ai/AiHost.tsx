@@ -11,7 +11,8 @@ import { onOpenAiSettings, useAiStatus, type SettingsFocus } from "./store";
 // P8: the AI settings panel is its own chunk, preloaded at idle (src/lib/lazy.tsx).
 const AiSettings = lazyPreload(() => import("./AiSettings").then((m) => m.AiSettings));
 
-export function AiHost() {
+/** `keysActive` false while a shell modal owns the screen: ⇧S says nothing behind it. */
+export function AiHost({ keysActive = true }: { keysActive?: boolean } = {}) {
   const { accounts } = useAppData();
   const status = useAiStatus();
   const [open, setOpen] = useState<{ focus?: SettingsFocus; accountId?: string } | null>(null);
@@ -29,7 +30,7 @@ export function AiHost() {
       showToast({ key: "ai-sum", text: "Open a conversation to summarise it", ttl: 2000 });
       return true;
     },
-    !!status?.configured,
+    !!status?.configured && keysActive,
     { fallback: true },
   );
 

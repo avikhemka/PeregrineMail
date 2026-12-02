@@ -27,7 +27,7 @@ import { useOutboxAttention } from "../features/scheduled/attention";
 import { latestHeldSend, sendDraft, undoSend } from "../features/composer/sendController";
 import type { ComposeKind, DraftState } from "../features/composer/api-compose";
 import { dismissToastKey, showToast, ToastHost } from "./toasts";
-import { quietAction } from "./toastPolicy";
+import { quietAction, quietUndo } from "./toastPolicy";
 import { cancelUnsubscribe, latestPendingUnsubscribe } from "../features/thread/unsubscribeUndo";
 import { installHoverIntent } from "../lib/hoverIntent";
 import { Palette } from "../features/palette/Palette";
@@ -125,6 +125,8 @@ const SEARCH_WARM_QUIET_MS = 100;
 
 /** The action the live "· Z to undo" toast is about (so a failure can retract it). */
 let undoToastAction: Action | null = null;
+/** Actions that went by without a toast (P4): their undo is quiet too when the row is back on screen. */
+const quietActions = new WeakSet<Action>();
 
 function noticeToast(n: Notice) {
   const what = shortLabel(n.action.label);
@@ -590,7 +592,9 @@ export function Shell() {
         setOpenId(idx >= 0 ? next.cursor : null);
       }
     }
-    if (quietAction(action, opts)) {
+    // E is quiet only when the row left the list (search, All mail, Starred keep it: say so).
+    if (quietAction(action, { text: opts.text, removed: removed.size })) {
+      quietActions.add(action);
       // P4: routine E/S/U say nothing; an older action's undo toast would now be wrong (Z
       // undoes this one), so it goes.
       undoToastAction = null;
@@ -669,13 +673,14 @@ export function Shell() {
     }
     const unmuted = takeMuteOf(r.undone);
     if (unmuted) void setMuted(unmuted, false).catch(unmuteFailed);
-    // P4: undoing a routine E/S/U is as quiet as doing it (the row comes back under the cursor).
-    if (!unmuted && quietAction(r.undone)) dismissToastKey("undo");
-    else showToast({ key: "undo", text: unmuted ? "Undone: unmuted and put back" : `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
     // Put the cursor back on the first conversation that came back.
     const after = new ProjectedRows(cache, triage.overlay, view);
     const first = r.undone.targets[0]?.threadId;
     const idx = first ? after.indexOf(first) : -1;
+    // P4: undoing a routine E/S/U is as quiet as doing it, when the row is back on screen.
+    const restoredShown = idx >= 0 || (openId != null && r.undone.targets.some((t) => t.threadId === openId));
+    if (!unmuted && quietUndo({ wasQuiet: quietActions.has(r.undone), restoredShown })) dismissToastKey("undo");
+    else showToast({ key: "undo", text: unmuted ? "Undone: unmuted and put back" : `Undone: ${shortLabel(r.undone.label)}`, ttl: 2500 });
     if (idx >= 0 && !openId) setSel({ index: idx, id: first! });
     return true;
   };
@@ -863,13 +868,15 @@ export function Shell() {
     return false;
   });
   const go = (role: Role) => () => setView({ kind: "role", role });
-  useCommand("go.inbox", go("inbox"));
-  useCommand("go.starred", go("starred"));
-  useCommand("go.sent", go("sent"));
-  useCommand("go.drafts", go("drafts"));
-  useCommand("go.all", go("all"));
-  useCommand("go.trash", go("trash"));
-  useCommand("go.spam", go("spam"));
+  // G-sequences switch the view: never underneath a modal (Settings keeps focus on a button, so
+  // the keys reach the keymap). The palette's "Go to …" runs after the palette has closed.
+  useCommand("go.inbox", go("inbox"), !modal);
+  useCommand("go.starred", go("starred"), !modal);
+  useCommand("go.sent", go("sent"), !modal);
+  useCommand("go.drafts", go("drafts"), !modal);
+  useCommand("go.all", go("all"), !modal);
+  useCommand("go.trash", go("trash"), !modal);
+  useCommand("go.spam", go("spam"), !modal);
   // ACC-5: re-auth started away from the account's own row (title bar, palette). The sidebar
   // and Settings show a failure inline; here it is also a toast, since neither may be on screen.
   const reauthAccount = (a: AccountLive) => {
@@ -880,8 +887,11 @@ export function Shell() {
         showToast({ key: `reauth:${a.id}`, tone: "danger", text: `Could not sign in to ${a.email}`, detail: s.message });
     });
   };
+  // ⌘K takes over from Settings (the palette holds the Settings commands). The shortcut sheet owns
+  // the keyboard, so ⌘K never reaches here while it is open; closing it covers other routes.
   useCommand("palette.open", () => {
     setSheet(null);
+    setSettings(false);
     setPalette(true);
   });
   // "?": snapshot which commands do something here before the sheet (a modal) turns list keys off.
@@ -973,15 +983,17 @@ export function Shell() {
     }
     return withTargets((t) => t.length && setSnoozePick(t));
   }, listKeys);
-  useCommand("go.snoozed", go("snoozed"));
-  useCommand("go.scheduled", () => {
+  useCommand("go.snoozed", go("snoozed"), !modal);
+  const goScheduled = () => {
     setOpenId(null);
     setChecked(new Map());
     setPanel("scheduled");
     return true;
-  });
-  // Failed / unknown / late-held sends: Scheduled badge + a persistent notice.
-  const needsYouCount = useOutboxAttention(() => keymap.run("go.scheduled"));
+  };
+  useCommand("go.scheduled", goScheduled, !modal);
+  // Failed / unknown / late-held sends: Scheduled badge + a persistent notice. A click works
+  // whatever is open (it is not a key), so it calls the handler, not the gated command.
+  const needsYouCount = useOutboxAttention(goScheduled);
   const splitKeys = !modal && !ownList && !openId && view.kind === "split" && splitsEnabled(splits);
   const switchSplit = (dir: 1 | -1) => {
     const id = splitsEnabled(splits) ? stepSplit(splits, view.kind === "split" ? view.id : null, dir) : null;
@@ -1110,7 +1122,8 @@ export function Shell() {
   useCommand("select.all", selectAll, listKeys && !openId);
 
   // Compose (CMP-1)
-  useCommand("compose.new", () => openComposer("new"), listKeys);
+  // C needs no row: it works in Snoozed and Scheduled too (their own list keys are J/K/Enter/H/⌫).
+  useCommand("compose.new", () => openComposer("new"), !modal);
   useCommand("compose.reply", () => {
     const id = replyTarget();
     return id ? openComposer("reply", id) : false;
@@ -1193,7 +1206,7 @@ export function Shell() {
       <Sidebar
         view={baseView}
         onView={setView}
-        extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: panel === "scheduled", count: needsYouCount, onClick: () => keymap.run("go.scheduled") }]}
+        extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: panel === "scheduled", count: needsYouCount, onClick: goScheduled }]}
         accounts={accountsArr}
         mailboxes={sidebarMailboxes}
         onAddAccount={() => setAdding(true)}
@@ -1258,7 +1271,7 @@ export function Shell() {
               accounts={accounts}
               mine={myEmails}
               now={now}
-              active={!modal && !openId}
+              active={!modal && !openId && !composer}
               onOpen={(id) => {
                 prefetchThread(id);
                 setOpenId(id);
@@ -1309,6 +1322,7 @@ export function Shell() {
             rowStarred={openRow?.starred}
             rowUnread={openRow?.unread}
             onShown={onThreadShown}
+            keysActive={!modal}
           />
         )}
 
@@ -1367,7 +1381,7 @@ export function Shell() {
       <ToastHost top={!!composer} />
       <SyncIndicator accounts={accountsArr} />
       {asking && <AiAsk accounts={accountsArr} onClose={() => setAsking(false)} onOpenThread={openFromAsk} />}
-      <AiHost />
+      <AiHost keysActive={!modal} />
       {palette && (
         <Palette
           mailboxes={mailboxes}

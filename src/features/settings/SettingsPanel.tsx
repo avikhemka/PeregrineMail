@@ -78,7 +78,9 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
   // ⌘1…⌘9, ⌘0 jump to a section.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey && !e.altKey && !e.ctrlKey && /^Digit[0-9]$/.test(e.code)) {
+      // The Shortcuts recorder owns every key while it records (⌘1 must be bindable).
+      if (sheet.current?.querySelector(".set-key-row.is-recording")) return;
+      if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && /^Digit[0-9]$/.test(e.code)) {
         const d = Number(e.code.slice(5));
         const i = d === 0 ? 9 : d - 1;
         const s = SECTIONS[i];
@@ -103,6 +105,8 @@ export function SettingsPanel({ section, onClose, onAddAccount }: { section?: Se
           <h2 className="set-title">Settings</h2>
           <ul
             onKeyDown={(e) => {
+              // ⌘K / ⌘J are not K / J: chords go on to the keymap.
+              if (e.metaKey || e.ctrlKey || e.altKey) return;
               const i = SECTIONS.findIndex((s) => s.id === cur);
               const step = e.key === "ArrowDown" || e.key === "j" ? 1 : e.key === "ArrowUp" || e.key === "k" ? -1 : 0;
               if (!step) return;
