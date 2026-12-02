@@ -1,0 +1,447 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Background body backlog in batches, yielding to the
+ foreground
+
+A long body window ("Keep message bodies for: All mail") left the background draining the
+offline backlog at about one body a second for hours: each pass reserved 30 bodies and fetched
+them one UID FETCH round trip each. And because the pass set the folder's `busy` for body
+work too, a client reading `busy` as "syncing" showed a fully listed account as syncing, at
+100%, for the whole backlog.
+
+- The background (syncMessageBodies with includeBacklog) reserves up to 150 messages per folder
+  per pass and fetches them with fetchBodiesInBatches: one RFC822.SIZE FETCH for the batch,
+  then 10 bodies per UID FETCH (BODY.PEEK[]), a chunk holding at most 2 MB unless a single
+  message is larger. A pass stops after 32 MB or 90 s and releases the rest; syncNow already
+  reruns at once while a folder did work, so there is no wait between passes and the other
+  folders' headers are still checked between them.
+- Before each chunk the background waits while the foreground worker is busy (a task, a
+  need-bodies, new mail in its idle folder), up to 5 s, so the user's work has the bandwidth
+  and the database first. DeltaStream tracks the foreground's last worker state for this,
+  whether or not WORKER_STATE_EVENTS is on.
+- A message the batch could not get (no copy in this folder, left out of the response, a
+  chunk refused with NO/BAD) is fetched alone by syncMessageBody, which tries its other
+  copies. A connection or parse error releases the chunk and everything after it, then throws,
+  as the per-message loop does. The backlog walk's marks advance only when the whole batch was
+  fetched.
+- localStatus.busy is header work only (the walk down to UID 1, an unfinished deep scan); body
+  prefetch with work left is the new localStatus.peregrineBodiesBusy. markFolderStatusSynced
+  clears both.
+- The foreground's batches are unchanged (30, interruptible by queued work, patch 0011).
+
+Harness: test/scenarios/background-body-backlog-batches.yaml. body-fetch-connection-dropped
+drops the connection on any body UID FETCH, single or batched (it matched single-UID FETCHes
+only, which the background no longer sends).
+---
+ MailSync/DeltaStream.cpp                      |   3 +
+ MailSync/DeltaStream.hpp                      |   9 +
+ MailSync/SyncWorker.cpp                       | 217 +++++++++++++++++-
+ MailSync/SyncWorker.hpp                       |   2 +
+ .../background-body-backlog-batches.yaml      |  30 +++
+ .../body-fetch-connection-dropped.yaml        |   3 +-
+ 6 files changed, 260 insertions(+), 4 deletions(-)
+ create mode 100644 test/scenarios/background-body-backlog-batches.yaml
+
+diff --git a/MailSync/DeltaStream.cpp b/MailSync/DeltaStream.cpp
+index ceccd1a..0705dab 100644
+--- a/MailSync/DeltaStream.cpp
++++ b/MailSync/DeltaStream.cpp
+@@ -245,6 +245,9 @@ void DeltaStream::endConnectionError(string accountId) {
+  worker did before it. The client never sets the variable.
+ */
+ void DeltaStream::emitWorkerState(string worker, json state) {
++    if (worker == "foreground" && state.count("state") && state["state"].is_string()) {
++        foregroundBusyFlag = state["state"].get<string>() == "busy";
++    }
+     static const bool enabled = [] {
+         const char * value = getenv("WORKER_STATE_EVENTS");
+         return value != nullptr && string(value) == "1";
+diff --git a/MailSync/DeltaStream.hpp b/MailSync/DeltaStream.hpp
+index f6f3fe0..eb6a229 100644
+--- a/MailSync/DeltaStream.hpp
++++ b/MailSync/DeltaStream.hpp
+@@ -21,6 +21,7 @@
+ #include <stdio.h>
+ #include <mutex>
+ #include <condition_variable>
++#include <atomic>
+ #include "MailModel.hpp"
+ #include "Account.hpp"
+ #include "json.hpp"
+@@ -61,6 +62,9 @@ class DeltaStream  {
+ 
+     void _flushBufferLocked();
+ 
++    // Peregrine (patches/engine/0016): the foreground's last worker state was "busy".
++    std::atomic<bool> foregroundBusyFlag{false};
++
+ public:
+     DeltaStream();
+     ~DeltaStream();
+@@ -83,6 +87,11 @@ public:
+     void endConnectionError(string accountId);
+ 
+     void emitWorkerState(string worker, json state);
++
++    // Peregrine (patches/engine/0016): whether the foreground worker is working (a task, a
++    // need-bodies, new mail in its idle folder) rather than idling. The background's body
++    // backlog yields to it. Tracked whether or not WORKER_STATE_EVENTS is on.
++    bool foregroundBusy() const { return foregroundBusyFlag.load(); }
+ };
+ 
+ 
+diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
+index f83417b..fe69b3c 100644
+--- a/MailSync/SyncWorker.cpp
++++ b/MailSync/SyncWorker.cpp
+@@ -11,6 +11,8 @@
+ #include <algorithm>
+ #include <map>
+ #include <set>
++#include <chrono> // Peregrine (patches/engine/0016)
++#include <thread> // Peregrine (patches/engine/0016)
+ 
+ #include "SyncWorker.hpp"
+ #include "MailUtils.hpp"
+@@ -61,6 +63,9 @@
+ using namespace mailcore;
+ using namespace std;
+ 
++// Peregrine (patches/engine/0016): a folder's body prefetch still has work (see syncNow).
++static const char * const LS_BODIES_BUSY = "peregrineBodiesBusy";
++
+ static time_t orphanSweepMaxWait() {
+     static const time_t wait = [] {
+         long long seconds = atoll(MailUtils::getEnvUTF8("ORPHAN_SWEEP_MAX_WAIT").c_str());
+@@ -446,6 +451,7 @@ void SyncWorker::markFolderStatusSynced(json & localStatus, IMAPFolderStatus & r
+     // Note: markAllFoldersBusy sets `busy` on every folder at launch and on wake-workers; a
+     // folder that never reaches the end-of-pass bookkeeping has to clear it here.
+     localStatus[LS_BUSY] = false;
++    localStatus[LS_BODIES_BUSY] = false; // Peregrine (patches/engine/0016)
+ }
+ 
+ bool SyncWorker::hasIdleFolder()
+@@ -826,6 +832,7 @@ bool SyncWorker::syncNow(std::vector<std::shared_ptr<Folder>> * listed)
+         localStatus[LS_RECENT_COUNT] = remoteStatus.recentCount();
+         
+         bool moreToDo = false;
++        bool bodiesToDo = false; // Peregrine (patches/engine/0016)
+ 
+         // Peregrine (patches/engine/0013): headers run ahead of bodies. While this folder's
+         // initial walk down to UID 1 is unfinished, the background prefetches none of its
+@@ -837,6 +844,7 @@ bool SyncWorker::syncNow(std::vector<std::shared_ptr<Folder>> * listed)
+             logger->info("- {}: headers first; body prefetch waits for the walk (at UID {})", folder->path(), syncedMinUID);
+         } else if (syncMessageBodies(*folder, remoteStatus, true)) { // Peregrine: includeBacklog
+             moreToDo = true;
++            bodiesToDo = true;
+         }
+         if (syncedMinUID > 1) {
+             moreToDo = true;
+@@ -860,7 +868,13 @@ bool SyncWorker::syncNow(std::vector<std::shared_ptr<Folder>> * listed)
+ 
+         // Save a general flag that indicates whether we're still doing stuff
+         // like syncing message bodies. Set to true below.
+-        localStatus[LS_BUSY] = moreToDo;
++        // Peregrine (patches/engine/0016): `busy` is header work only (the walk down to UID 1,
++        // an unfinished deep scan); body prefetch is `peregrineBodiesBusy`. With a long body
++        // window the backlog keeps a folder working for hours after its headers are current,
++        // and a client showing `busy` as "syncing" never said "up to date". The loop below
++        // still reruns at once for either.
++        localStatus[LS_BUSY] = (syncedMinUID > 1) || deepScanIncomplete;
++        localStatus[LS_BODIES_BUSY] = bodiesToDo;
+         syncAgainImmediately = syncAgainImmediately || moreToDo;
+ 
+         // Save the folder - note that helper methods above mutated localStatus.
+@@ -1914,6 +1928,192 @@ long long SyncWorker::countBodiesNeeded(Folder & folder) {
+     return total;
+ }
+ 
++/*
++ Peregrine (patches/engine/0016): the background's body backlog, faster without costing
++ interactivity. Upstream fetched 30 bodies per pass, one UID FETCH round trip each, so a long
++ window ("all") drained at about one body a second for hours. The background now:
++ - takes up to BACKGROUND_BODY_BATCH (150) messages per folder per pass,
++ - asks for their sizes in one FETCH (RFC822.SIZE), then fetches them BODY_FETCH_CHUNK (10) per
++   UID FETCH, a chunk holding at most BODY_FETCH_CHUNK_BYTES unless one message is larger,
++ - stops a pass after BACKGROUND_PASS_BYTES or BACKGROUND_PASS_SECONDS and releases the rest
++   (syncNow reruns at once while there is work, so the other folders' headers are still
++   checked between passes),
++ - before each chunk, waits while the foreground is busy (a task, a need-bodies, new mail),
++   up to BACKGROUND_YIELD_MAX_MS, so the user's work has the bandwidth and the database.
++ The foreground's batches (patch 0011: interruptible by queued work) are unchanged.
++ */
++static const size_t BACKGROUND_BODY_BATCH = 150;
++static const size_t BODY_FETCH_CHUNK = 10;
++static const uint64_t BODY_FETCH_CHUNK_BYTES = 2 * 1024 * 1024;
++static const uint64_t BACKGROUND_PASS_BYTES = 32 * 1024 * 1024;
++static const long long BACKGROUND_PASS_SECONDS = 90;
++static const long long BACKGROUND_YIELD_MAX_MS = 5000;
++
++/*
++ Peregrine (patches/engine/0016): fetches the bodies of `results` (reserved by syncMessageBodies)
++ from their copies in `folder`, several per UID FETCH. A message without a copy here, left out
++ of the response (expunged since the last scan) or in a chunk the server refused (NO/BAD) is
++ fetched alone by syncMessageBody, which tries its other copies. A connection or parse error
++ releases the chunk and everything after it, then throws. Returns how many were attempted;
++ the reservations after them are released for a later pass.
++ */
++size_t SyncWorker::fetchBodiesInBatches(Folder & folder, vector<shared_ptr<Message>> & results) {
++    if (results.empty()) {
++        return 0;
++    }
++    AutoreleasePool pool;
++    // Newest first, as the candidates were chosen: a pass cut short leaves the oldest behind.
++    std::stable_sort(results.begin(), results.end(), [](const shared_ptr<Message> & a, const shared_ptr<Message> & b) {
++        return a->date() > b->date();
++    });
++    auto started = std::chrono::steady_clock::now();
++    auto elapsedMs = [&started]() -> long long {
++        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
++    };
++    auto release = [&](size_t from) -> size_t {
++        size_t remaining = results.size() - from;
++        if (remaining > 0) {
++            SQLite::Statement rel(store->db(), "DELETE FROM MessageBody WHERE value IS NULL AND id IN (" + MailUtils::qmarks(remaining) + ")");
++            int jj = 1;
++            for (size_t kk = from; kk < results.size(); kk++) {
++                rel.bind(jj++, results[kk]->id());
++            }
++            rel.exec();
++        }
++        return remaining;
++    };
++
++    // The copy of each message in this folder.
++    map<string, uint32_t> uidOf;
++    {
++        SQLite::Statement copies(store->db(), "SELECT messageId, remoteUID FROM MessageFolder WHERE accountId = ? AND folderId = ? AND remoteUID > 0 AND messageId IN (" + MailUtils::qmarks(results.size()) + ")");
++        int col = 1;
++        copies.bind(col++, folder.accountId());
++        copies.bind(col++, folder.id());
++        for (auto & r : results) {
++            copies.bind(col++, r->id());
++        }
++        while (copies.executeStep()) {
++            uidOf[copies.getColumn(0).getString()] = (uint32_t)copies.getColumn(1).getInt64();
++        }
++    }
++
++    String path(AS_MCSTR(folder.path()));
++    map<uint32_t, uint64_t> sizes;
++    if (!uidOf.empty()) {
++        IndexSet * all = IndexSet::indexSet();
++        for (auto & kv : uidOf) {
++            all->addIndex(kv.second);
++        }
++        ErrorCode err = ErrorCode::ErrorNone;
++        Array * sized = session.fetchMessagesByUID(&path, IMAPMessagesRequestKindSize, all, nullptr, &err);
++        if (err == ErrorCode::ErrorConnection || err == ErrorCode::ErrorParse) {
++            logger->info("- Released {} body fetches after an error.", release(0));
++            throw SyncException(err, "fetchBodiesInBatches - sizes");
++        }
++        if (err == ErrorCode::ErrorNone && sized != nullptr) {
++            for (unsigned int i = 0; i < sized->count(); i++) {
++                IMAPMessage * m = (IMAPMessage *)sized->objectAtIndex(i);
++                sizes[m->uid()] = m->size();
++            }
++        }
++        // Another error: sizes unknown, chunks are bounded by count only.
++    }
++
++    json & ls = folder.localStatus();
++    SQLite::Statement markAttempted(store->db(), "UPDATE MessageBody SET fetchedAt = datetime('now') WHERE id = ? AND value IS NULL");
++    uint64_t passBytes = 0;
++    long long yieldedMs = 0;
++    size_t chunks = 0;
++    size_t ii = 0;
++    while (ii < results.size()) {
++        if (ii > 0 && (passBytes >= BACKGROUND_PASS_BYTES || elapsedMs() >= BACKGROUND_PASS_SECONDS * 1000)) {
++            break;
++        }
++        // Yield to the foreground: the user's task or opened message goes first.
++        long long waitStart = elapsedMs();
++        while (SharedDeltaStream()->foregroundBusy() && elapsedMs() - waitStart < BACKGROUND_YIELD_MAX_MS) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(50));
++        }
++        yieldedMs += elapsedMs() - waitStart;
++
++        AutoreleasePool chunkPool;
++        vector<size_t> chunk;
++        uint64_t chunkBytes = 0;
++        IndexSet * uids = IndexSet::indexSet();
++        size_t jj = ii;
++        while (jj < results.size() && chunk.size() < BODY_FETCH_CHUNK) {
++            auto it = uidOf.find(results[jj]->id());
++            uint64_t size = (it != uidOf.end() && sizes.count(it->second)) ? sizes[it->second] : 0;
++            if (!chunk.empty() && chunkBytes + size > BODY_FETCH_CHUNK_BYTES) {
++                break;
++            }
++            chunk.push_back(jj);
++            chunkBytes += size;
++            if (it != uidOf.end()) {
++                uids->addIndex(it->second);
++            }
++            jj++;
++        }
++        for (size_t idx : chunk) {
++            // As in syncMessageBodies: counted per attempt; the stamp keeps the reservation.
++            ls[LS_BODIES_PRESENT] = ls[LS_BODIES_PRESENT].get<long long>() + 1;
++            markAttempted.bind(1, results[idx]->id());
++            markAttempted.exec();
++            markAttempted.reset();
++        }
++
++        HashMap * raw = nullptr;
++        ErrorCode err = ErrorCode::ErrorNone;
++        if (uids->count() > 0) {
++            raw = session.fetchMessagesRawByUID(&path, uids, nullptr, &err);
++            chunks++;
++        }
++        if (err == ErrorCode::ErrorConnection || err == ErrorCode::ErrorParse) {
++            // Nothing of this chunk was stored: it is released with the rest and fetched again.
++            logger->info("- Released {} body fetches after an error.", release(ii));
++            throw SyncException(err, "fetchBodiesInBatches - fetchMessagesRawByUID");
++        }
++        if (err != ErrorCode::ErrorNone) {
++            logger->warn("- Fetching {} bodies from {} at once failed ({}); fetching them one at a time.", uids->count(), folder.path(), ErrorCodeToTypeMap[err]);
++            raw = nullptr;
++        }
++        for (size_t idx : chunk) {
++            Message * message = results[idx].get();
++            auto it = uidOf.find(message->id());
++            Data * data = (raw != nullptr && it != uidOf.end()) ? (Data *)raw->objectForKey(Value::valueWithUnsignedIntValue(it->second)) : nullptr;
++            try {
++                if (data != nullptr) {
++                    passBytes += data->length();
++                    MessageParser * parser = MessageParser::messageParserWithData(data);
++                    if (parser == nullptr) {
++                        // Left attempted (fetchedAt set, no value): failed for good, as upstream.
++                        logger->error("MessageParser::messageParserWithData returned null for message \"{}\" ({} UID {})", message->subject(), folder.path(), it->second);
++                        continue;
++                    }
++                    processor->retrievedMessageBody(message, parser);
++                } else {
++                    // No copy here, left out of the response or refused: alone, from any copy.
++                    syncMessageBody(message, &folder);
++                }
++            } catch (...) {
++                // As in syncMessageBodies: the rest of the batch is released for a later pass.
++                size_t remaining = release(idx + 1);
++                if (remaining > 0) {
++                    logger->info("- Released {} body fetches after an error.", remaining);
++                }
++                throw;
++            }
++        }
++        ii = jj;
++    }
++    size_t released = release(ii);
++    logger->info("Fetched {} bodies from {} in {} FETCHes, {} ms ({} KB{}{})", ii, folder.path(), chunks, elapsedMs(), passBytes / 1024,
++                 yieldedMs > 0 ? ", yielded " + to_string(yieldedMs) + " ms to the foreground" : string(""),
++                 released > 0 ? ", released " + to_string(released) + " for the next pass" : string(""));
++    return ii;
++}
++
+ /*
+  Syncs the top N missing message bodies. Returns true if it did work, false if it did nothing.
+  */
+@@ -1927,7 +2127,9 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+ 
+     // Newest first, stopping at the limit: each index is walked from now downwards and
+     // each message checked for a copy here and a missing body.
+-    const size_t limit = 30;
++    // Peregrine (patches/engine/0016): the background (includeBacklog) takes a larger batch
++    // and fetches it with fetchBodiesInBatches; the foreground keeps upstream's 30.
++    const size_t limit = includeBacklog ? BACKGROUND_BODY_BATCH : 30;
+     const string tail = HAS_SERVER_COPY_IN_FOLDER +
+         " AND NOT EXISTS (SELECT 1 FROM MessageBody WHERE MessageBody.id = Message.id)"
+         " ORDER BY Message.date DESC LIMIT ?";
+@@ -2013,6 +2215,15 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+         }
+         return remaining;
+     };
++    // Peregrine (patches/engine/0016): the background fetches its batch several bodies per
++    // UID FETCH, bounded by bytes and time; what it leaves is released for the next pass.
++    const bool didWork = results.size() > 0;
++    if (includeBacklog) {
++        if (fetchBodiesInBatches(folder, results) < results.size()) {
++            backlogState = json(); // the backlog marks must not pass bodies it did not fetch
++        }
++        results.clear(); // the per-message loop below has nothing left to do
++    }
+     for (size_t ii = 0; ii < results.size(); ii++) {
+         // Peregrine (patches/engine/0011): on the foreground, a stdin command (a task, a
+         // need-bodies) interrupts the batch, so the user's action is not queued behind up to 30
+@@ -2056,7 +2267,7 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+         ls[LS_BODIES_PRESENT] = ls[LS_BODIES_WANTED];
+     }
+     
+-    return results.size() > 0;
++    return didWork;
+ }
+ 
+ /*
+diff --git a/MailSync/SyncWorker.hpp b/MailSync/SyncWorker.hpp
+index 7530fcd..a9bb1d4 100644
+--- a/MailSync/SyncWorker.hpp
++++ b/MailSync/SyncWorker.hpp
+@@ -150,6 +150,8 @@ private:
+     // window longer than 90 days (BODY_SYNC_MAX_AGE_DAYS); see selectBacklogBodies.
+     bool syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteStatus, bool includeBacklog = false);
+     void syncMessageBody(Message * message, Folder * preferredFolder);
++    // Peregrine (patches/engine/0016): the background's batched body fetch; see the .cpp.
++    size_t fetchBodiesInBatches(Folder & folder, vector<shared_ptr<Message>> & results);
+ };
+ 
+ 
+diff --git a/test/scenarios/background-body-backlog-batches.yaml b/test/scenarios/background-body-backlog-batches.yaml
+new file mode 100644
+index 0000000..72fc888
+--- /dev/null
++++ b/test/scenarios/background-body-backlog-batches.yaml
+@@ -0,0 +1,30 @@
++name: background-body-backlog-batches
++description: >
++  Peregrine patch 0016: with BODY_SYNC_MAX_AGE_DAYS=all, 120 messages older than 90 days make a
++  body backlog. The background fetches it several bodies per UID FETCH (ten at a time, after
++  one RFC822.SIZE FETCH for the batch), not one round trip per message, and every body
++  arrives. Once the backlog is drained the folder's `busy` (header work) and
++  `peregrineBodiesBusy` (body work) are both false.
++source: "Peregrine patches/engine/0016-background-body-batches.patch; SyncWorker::fetchBodiesInBatches"
++servers:
++  - {fake: dovecot}
++env:
++  BODY_SYNC_MAX_AGE_DAYS: all
++mailboxes:
++  # Older than upstream's 90 days: all of them come through the backlog walk.
++  INBOX: {messages: {count: 120, age_days: 200}}
++steps:
++  - wait: {quiescent: true, timeout: 180}
++expect:
++  log_present:
++    - "Body backlog in INBOX: \\d+ queued"
++    - "Fetched \\d+ bodies from INBOX in \\d+ FETCHes"
++  log_count:
++    # Ten bodies per FETCH: at least the twelve chunks, no per-message FETCH for the backlog.
++    'sent \d+ UID FETCH \d+[:,][0-9:,]+ BODY\.PEEK\[\]': {min: 12}
++    'sent \d+ UID FETCH \d+ BODY\.PEEK\[\]': {max: 0}
++  unfetched_bodies: {max: 0}
++  counts: {INBOX: 120}
++  folder_status: {INBOX: {syncedMinUID: 1, busy: false, peregrineBodiesBusy: false}}
++  db_matches_server: {}
++  running: true
+diff --git a/test/scenarios/body-fetch-connection-dropped.yaml b/test/scenarios/body-fetch-connection-dropped.yaml
+index 9214600..ede6cd7 100644
+--- a/test/scenarios/body-fetch-connection-dropped.yaml
++++ b/test/scenarios/body-fetch-connection-dropped.yaml
+@@ -10,7 +10,8 @@ servers:
+ mailboxes:
+   INBOX: {messages: 40}
+ setup:
+-  - server.drop_connections: {at: {hook: before_command, command: "UID FETCH \\d+ BODY\\.PEEK\\[\\]"}}
++  # Peregrine (patch 0016): the background fetches several bodies per UID FETCH.
++  - server.drop_connections: {at: {hook: before_command, command: "UID FETCH [\\d:,]+ BODY\\.PEEK\\[\\]"}}
+ steps:
+   # The worker that failed retries after its 120 s sleep.
+   - wait: {quiescent: true, timeout: 200}

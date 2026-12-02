@@ -440,3 +440,25 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   With the screen locked every run is `no_frame` and the gate now reports a breach instead
   of a DOM time; idle CPU is then 0.0-0.1 %, consistent with the idle-CPU cost being a
   running CSS animation.
+
+## Sync status: header sync apart from the offline body download (wave 3, sync-status)
+
+- Owner report: Settings → Accounts showed Gmail "Syncing · 100%" for hours. Headers were
+  current; the engine was draining the "Keep message bodies for: All mail" backlog at ~1 body/s
+  and set the folders' `busy` for it, and the background's "running" kept
+  `engine:sync-state` syncing.
+- Status: `account:state` reads `idle` ("Up to date") once every folder's headers are current;
+  the download is a separate `bodies {have, want, fraction}` counted read-only from the mail DB
+  (`engine::bodies::progress`, ≤ every 30 s, blocking thread, only while the engine reports a
+  backlog). `engine:sync-state` treats a running background as idle once headers are current.
+  The UI shows "Downloading for offline · 55%" as a quiet line in Settings → Accounts, the
+  sidebar account tooltip and as an info row in the sync popover; no spinner
+  (`src/lib/syncStatus.ts`). Contract: engine-protocol §4.4.
+- Engine patch 0016 (docs/engine-build.md): background backlog batches of 150, 10 bodies per
+  UID FETCH (≤ 2 MB a chunk, ≤ 32 MB / 90 s a pass), no wait between passes, yields up to 5 s
+  per chunk while the foreground is busy; `busy` is header work only, body work is
+  `peregrineBodiesBusy`. Fake server: 120 bodies in 12 FETCHes, ~0.4 s.
+- Not checked against the real accounts: the running app still has the old engine until it is
+  rebuilt (`scripts/build-app.sh`); throughput on Gmail is expected to be many times the old
+  ~1 body/s but was not measured.
+
