@@ -156,8 +156,16 @@ pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate
             }
             _ => {}
         });
-    if let Some(icon) = app.default_window_icon().cloned() {
-        b = b.icon(icon);
+    // The Peregrine mark as a macOS template image: monochrome, so the menu bar tints it for
+    // light, dark and the selected state. 44 px tall for Retina (shown at 22 pt).
+    match tauri::image::Image::from_bytes(include_bytes!("../../icons/tray-template@2x.png")) {
+        Ok(icon) => b = b.icon(icon).icon_as_template(true),
+        Err(e) => {
+            log::warn!("tray: template icon: {e}");
+            if let Some(icon) = app.default_window_icon().cloned() {
+                b = b.icon(icon);
+            }
+        }
     }
     b.build(app)?;
 

@@ -476,3 +476,7 @@ email very frequently." Contract: docs/m1-design.md "Reading" → "People you kn
   message. Images still only go through the `remote_image` proxy.
 - Not done: the counts are not persisted (rebuilt each launch, ~0.3 s in the background);
   deleted sent mail is only subtracted at the next full build; not tried against real accounts.
+
+## Brand (logo kit)
+
+- The Peregrine logo kit is in `assets/brand/` (SVG masters, README, preview). App icon: `src-tauri/icons/` from the kit's `tauri-light` set (black falcon on white). Menu-bar tray: a monochrome template image (`icons/tray-template@2x.png`) that macOS tints for light, dark and selected. In the UI, `Mark` (src/app/icons.tsx) draws the falcon in the text colour (sidebar, launch splash, onboarding). Dev favicons in `public/`.

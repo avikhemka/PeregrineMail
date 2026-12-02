@@ -1,6 +1,7 @@
 // First-run onboarding and the reusable "add account" panel. Owner: W2.
 // Welcome → OAuth client setup → sign in (Google / Microsoft) → done.
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Mark } from "../../app/icons";
 import { api, inTauri, type AccountSummary, type OAuthConfig, type Provider, type ServerSecurity } from "../../lib/api";
 import {
   cleartextWarning,
@@ -638,6 +639,7 @@ export default function Onboarding({ onDone }: { onDone: () => void }) {
               setStep(anyConfigured ? "accounts" : "clients");
             }}
           >
+            <div className="ob-mark"><Mark size={48} /></div>
             <h1 id="ob-title" className="ob-title">Peregrine</h1>
             <p className="ob-lede">
               A fast, keyboard-first client for your Google Workspace and Microsoft 365 mail. Mail syncs to

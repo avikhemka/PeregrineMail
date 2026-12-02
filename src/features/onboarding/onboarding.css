@@ -36,6 +36,10 @@
   font-weight: var(--weight-semibold);
 }
 
+.ob-mark {
+  margin-bottom: var(--s-4);
+}
+
 .ob-title {
   margin: 0 0 var(--s-3);
   font-family: var(--font-display);

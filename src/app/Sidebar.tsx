@@ -40,7 +40,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
     <nav className="sb" aria-label="Mailboxes">
       <div className="sb-top" data-tauri-drag-region>
         <span className="sb-brand" data-tauri-drag-region title="Peregrine">
-          <Mark />
+          <Mark size={20} />
         </span>
       </div>
 
