@@ -46,11 +46,12 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
    delegated `IMAP.AccessAsUser.All`, `SMTP.Send`, `offline_access`, Graph `Mail.Send`,
    `Mail.ReadWrite`, admin consent; tenant IMAP enabled. `SMTP.Send` is required even
    when sending via Graph.
-3. Run the app:
+3. Build and open the app (release build with the engine inside):
    ```bash
-   scripts/build-engine.sh
-   pnpm install && pnpm tauri dev
+   scripts/build-app.sh --open
    ```
+   It writes `build/app/Peregrine.app`; for development use `scripts/build-engine.sh` and
+   `pnpm tauri dev` instead.
    `build-engine.sh` re-fetches and re-patches the engine first when the pin or a patch
    changed, so after the `e735c44` bump it replaces the older `beea1db` build in `build/engine`.
    Paste the client ids in onboarding and sign in to both mailboxes. (Or run the M0

@@ -41,15 +41,21 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    administrator may need to **grant admin consent**. Copy the Application (client) ID
    and, for a single-tenant app, the Directory (tenant) ID.
 
-3. **OpenRouter** (optional). Create a key at openrouter.ai and paste it into
-   Settings → AI. It is stored in the macOS Keychain. Without it, the AI features stay off.
+3. **AI** (optional). In Settings → AI choose **OpenRouter** (key from openrouter.ai) or
+   the **Claude API** (key `sk-ant-…` from platform.claude.com → API keys), and paste the
+   key. It is stored in the macOS Keychain. Without a key, the AI features stay hidden.
 
-4. **Run.** Build from source:
+4. **Run.** Build the app (engine included) and open it:
 
    ```bash
-   scripts/fetch-engine.sh          # engine at the pinned SHA + patches/engine
+   scripts/build-app.sh --open      # -> build/app/Peregrine.app (release, engine inside)
+   ```
+
+   Drag `build/app/Peregrine.app` to /Applications if you like. For development instead:
+
+   ```bash
    scripts/build-engine.sh          # -> build/engine/mailsync (arm64)
-   pnpm install && pnpm tauri dev   # the app
+   pnpm install && pnpm tauri dev   # the app, using build/engine
    ```
 
    Onboarding opens on first launch: paste the Google client ID and secret and the
