@@ -34,7 +34,11 @@ export function startSelectAll(key: string, total: number, load: () => Promise<T
   const settle = () => {
     all.settled = true;
   };
-  refs.then(settle, settle); // a failure is reported when an action uses it
+  // `total` may be the list's estimate (B1, a view's first visit): the refs are the real count.
+  refs.then((r) => {
+    all.total = r.length;
+    settle();
+  }, settle); // a failure is reported when an action uses it
   return all;
 }
 

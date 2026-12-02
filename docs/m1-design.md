@@ -86,7 +86,7 @@ Commands:
 | `imap_account_add` | `input: ImapAccountInput` `{email, displayName, server: ServerConfig, password}` | `AccountSummary` (also starts its engine) after `--mode test` passed; `invalid` / `imap-test-failed` carry `field`. ACC-9, see "IMAP/SMTP accounts" | W2 |
 | `imap_password_update` | `accountId, password` | `AccountSummary`; checks the password with `--mode test`, then replaces the Keychain item and restarts sync (ACC-9 re-auth) | W2 |
 | `mailboxes_list` | – | `Mailbox[]` (all accounts) | W3 |
-| `threads_page` | `view: View, offset, limit` | `ThreadPage {total, rows}` | W3 |
+| `threads_pages` | `view: View, offsets: u32[] (1..=16), limit, since: string \| null` | `ThreadPages {version, total, totalExact, pages: ThreadPage[] \| null}`: one page per offset, all from one snapshot; `pages: null` = unchanged since `since`. Replaced `threads_page` (removed). See "Thread list paging" | core |
 | `thread_refs` | `view: View` | `ThreadPage {total, offset: 0, rows}`: every row of the view, in list order, from one snapshot, as light rows (`id, accountId, unread, starred, hasAttachments, lastMessageAt, categoryIds`; `subject`, `snippet`, `participants` empty). ACT-4 select all; never cached in the list. | triage |
 | `thread_get` | `threadId` | `ThreadDetail` | W3 |
 | `bodies_request` | `messageIds` | – (supervisor sends `need-bodies`, re-sends until bodies arrive) | W1 |
@@ -101,6 +101,8 @@ Events (Rust → UI):
 - `task:update` `{ id, aid, accountId, __cls, status, error: TaskError|null, undoPlacements?, deleted? }`,
   one event per Task model in every engine Task delta (persist and unpersist), emitted as the
   line is read (not coalesced; every status transition arrives). Superset of overlay `TaskUpdate`.
+- `search:base` (no payload, B9): a search keystroke was answered from the previous search base
+  and the current one is now built; the open search session re-runs its query.
 
 **Tasks note (`tasks_queue` / `task:update`, `src-tauri/src/engine/tasks.rs`).**
 - Validation is a strict allowlist: `__cls` ∈ ChangeUnread/Starred/Folder/LabelsTask, and since M2
@@ -178,8 +180,8 @@ App commands go through Tauri's ACL, deny by default:
 
 - Unified inbox by default; account colour dot per row (ACC-3).
 - Virtualised list, fixed row height, only visible rows + overscan in the DOM;
-  page through `threads_page` in 100-row pages, at most 4 held (PRD §7.3.3, see
-  "Behaviour" below); requery the loaded pages on `mail:changed` (no polling).
+  page through `threads_pages` in 100-row pages, at most 4 held (PRD §7.3.3, see
+  "Behaviour" below); requery the loaded pages on `mail:changed` in one call (no polling).
 - Keys in M1: J/K, Enter, Esc, G then I/S/T/D/A (inbox, starred, sent,
   drafts, all). Full keymap and palette are M3.
 - Thread view: messages collapsed except the last unread / last one; quoted
@@ -711,7 +713,7 @@ src/features/thread/            ThreadView, MailFrame (sandboxed body), threadCa
   `transform`, inside a `contain: strict` scroller; window = visible + 8
   overscan each side (≈28 rows in the DOM at any list size). State only
   changes when the window's first/last index changes. Pages of 100 rows via
-  `threads_page` (`useThreadPages.ts` `PAGE_SIZE`), at most 4 kept (`MAX_PAGES`): the webview
+  `threads_pages` (`useThreadPages.ts` `PAGE_SIZE`), at most 4 kept (`MAX_PAGES`): the webview
   never holds more than 400 rows (PRD §7.3.3; `pageCache.test.ts` scrolls 10k rows and checks
   `heldRows() ≤ 400`). `ensure` also loads (and protects) a 50-row `LOOKAHEAD` above and below
   the window, so J/K and scrolling reach loaded rows; over the cap, the pages furthest from the
@@ -880,8 +882,9 @@ connection whose query errored is dropped, not pooled. One extra *watcher* conne
   drafts, all, archive, important, spam, trash, then no role), then path, then account. Gmail
   shows an always-empty `[Gmail]/Starred` label (role `starred`) and the `Peregrine` container;
   the UI may hide both.
-- `threads_page(view, offset, limit)`: `limit` is clamped to 1..=1000. `total` is exact.
-  Role views: `inbox`/`sent`/`snoozed`/`spam`/`trash` (and any other role string, e.g.
+- `threads_pages(view, offsets, limit, since)` (the UI's only list read; `Db::threads_page`
+  remains for Rust callers): `limit` is clamped to 1..=1000. `total` is exact when `totalExact`;
+  during the B1 fast path it is provisional (see "Thread list paging"). Role views: `inbox`/`sent`/`snoozed`/`spam`/`trash` (and any other role string, e.g.
   `archive`, `important`) = ThreadCategory rows of every Folder/Label with that role
   (Gmail inbox is a Label, O365 a Folder), `inAllMail = 1` except spam/trash; `sent` is ordered
   by `lastMessageSentTimestamp`; `all` = every thread with `inAllMail = 1`; `starred` =
@@ -899,6 +902,76 @@ connection whose query errored is dropped, not pooled. One extra *watcher* conne
   flags/snippet/files from `Message.data`; `bodyHtml` is `None` when the `MessageBody` row is
   missing **or** `value IS NULL` → UI calls `bodies_request`. Unknown thread → error code
   `not-found`.
+
+### Thread list paging (B1, B3, Q1; `db/queries.rs`, `db/warm.rs`, `useThreadPages.ts`, `pageCache.ts`)
+
+- **`threads_pages(view, offsets, limit, since)` → `ThreadPages`** (B3). Every page of one
+  call is a slice of one snapshot, so a refresh never mixes versions (no torn pages: a moved
+  thread can't be duplicated or lost at a page boundary) and the UI makes one IPC per refresh.
+  `version` is opaque: `data_version` (pins folded in), plus a hash of the split configuration
+  (rules, identities, AI labels) for split views. With `since` equal to the current version and
+  the view's snapshot built, the reply is `pages: null` with the exact `total`.
+- **First-page fast path** (B1). When the view has no snapshot at the current version (its
+  first visit, or the first request after an engine commit) and every requested page ends
+  within `FAST_MAX` = 600 rows, the rows come from the snapshot's own statement read only up to
+  the rows needed (`build_prefix`): same index, same tie order, dedupe decided row by row, so it
+  is exactly the snapshot's head. Inbox pins: `pins` more rows are read, pinned threads further
+  down are looked up by id (`pinned_members`) and the stable sort of `with_pins` runs on prefix +
+  those (`Snapshot::with_pins_and`); injected pins are added as in the snapshot. `total` is then
+  provisional (`totalExact: false`) unless the read reached the end of the view (then the
+  prefix *is* the snapshot and is cached): the exact count of the view's previous snapshot when
+  there is one (off by the commits since), else an estimate (ThreadCounts for categories, max
+  rowid for All, which counts spam/trash threads too; starred is counted exactly). The command builds the full snapshot on a background thread
+  (`Db::build_in_background`, one per view, skipped when the DB moved on). Drafts have no fast
+  path (the query groups every draft anyway). Equivalence tests: `db/prefix_tests.rs` (every
+  view and prefix length, with and without pins incl. inject) and in `db::tests::timing_100k`
+  on the 100k fixture.
+- **Splits** (B1). `SplitSource::split_head` classifies only the head of the inbox (at least
+  1000 threads or 8 × the rows needed, growing ×4 to 4000) with the shared feature store (no
+  compaction) and serves the split's first rows if the head holds enough of them. With an earlier
+  membership (same configuration) the split's density decides: a split too sparse for the
+  largest head goes straight to full membership without head reads, otherwise the head starts
+  at the predicted size, and the provisional total is that membership's exact count (without
+  one, the head's share extrapolated). A full membership computation already running also falls
+  back. `splits::tests::split_head_equals_full_membership_prefix`,
+  `split_head_uses_the_last_membership_density`. Gates: `splits.first_page` (head-path samples)
+  and `splits.first_page_any` (every split end to end, fallbacks included).
+- **Single flight.** One build lock per view (`Db::build_gate`): concurrent first requests share
+  one snapshot build. A late build of an older version never replaces a newer snapshot; this
+  needs versions that only grow, and `PRAGMA data_version` restarts low on a new connection, so
+  a reopened watcher continues above the last version handed out (`Db::data_version`). A
+  foreground caller never waits behind a background (utility QoS) build of the same view or
+  search base: it builds at its own priority instead (`db::build_lock`; parking_lot does not
+  donate priority).
+- **UI** (`fetcherFor` in `useThreadPages.ts`, `PageCache`). Every read goes through
+  `threads_pages`; a page load sends one offset, a refresh every loaded/protected page with
+  `since` = the version they share (omitted when they differ). "Unchanged" keeps the rows (and
+  their overlay `asOf`) and does not re-render. While `totalExact` is false the cache refreshes
+  again after 120 ms, backing off, at most 8 times; once the snapshot exists that costs an
+  "unchanged" reply. A provisional total never replaces an exact count the cache already holds
+  for the view (`PageCache.total` keeps the last exact one; `totalExact` is false only on a
+  view's first visit before its snapshot), so the header count and scroll height don't flip
+  after each commit. ⌘A select-all takes its count from the `thread_refs` result once loaded. Search fetchers have no batch and keep the per-page path.
+- **Launch warm-up** (Q1, `db/warm.rs`). The end of `setup` (after the pin source is set, before
+  the engines start) spawns a thread that reads the mailbox list, the inbox's first page (fast
+  path, warms SQLite and the OS cache), the inbox snapshot, split membership (`splits.list`) and
+  the first split's first page, logging `warm: N ms (...)`. It never blocks the window; the UI's
+  first request finds the snapshot built, or is served by the fast path meanwhile.
+- **Background threads** (snapshot builds, the search base of B9) run at utility QoS
+  (`db::background_priority`), so they yield the performance cores to keystrokes.
+- **Measured** (100k fixture, M-series, load average 4-8, `scripts/bench.sh`; before → after):
+  a view's first page with no snapshot (`db.threads_page.cold`, p50 of the worst view)
+  29 → 6-9 ms (trash, a small-category sort; inbox 15 → 2.8-3.1 ms; the "before" was measured
+  at 200 rows, the "after" at the UI's 100: the like-for-like pre-B1 path at 100 rows is
+  reported as `db.threads_page.cold_pre_b1`: inbox 13.4 → 2.7 ms, all 18.9 → 3.3 ms, sent
+  13.9 → 3.1 ms, trash 5.5 → 5.0 ms, at load ~4); the full snapshot (15-20 ms for all/inbox/sent) moved off
+  the keypress path; a 4-page refresh in one call p50 5-10 ms, "unchanged" 0.03 ms; a split's
+  first page after a commit before membership 0.9-1.6 ms (membership recompute: 33-35 ms);
+  launch warm-up ~60 ms, after which the first inbox / split page is 2.6-2.9 ms; search
+  keystroke right after an indexing commit p50 / p95 13-16 / 42-60 ms (inline rebuild 58-68 /
+  86-117 ms). `first_touch` (worst first sample, 53-124 ms, 1.2 s once under load 15) is the
+  first hydrate's disk reads after other processes evicted the fixture from the OS cache
+  (7 ms with a warm cache), so it stays report-only; in the app the warm-up pays it.
 
 **Thread-list strategy and numbers.** OFFSET over the engine's indexes costs O(offset) and an
 exact `COUNT` over a 30k-thread inbox costs ~15-20 ms (the only usable index for a category
@@ -1559,8 +1632,9 @@ over 25 MB never leaves the webview (error chip). Drop uses Tauri's drag-drop pa
 
 Ordered inbox tabs. Splits live in appdb `splits` (position order, `rules_json`); "Other"
 (id `other`) is implicit and always last. A thread lands in the **first** split it matches
-(SPL-3); Other takes the rest. Pages come from `threads_page({kind:"split", id})` — the
-same snapshot/hydrate path as every other view.
+(SPL-3); Other takes the rest. Pages come from `threads_pages({kind:"split", id}, …)` — the
+same snapshot/hydrate path as every other view. Before membership is computed at the current
+version, a split's first page is served from the classified inbox head (B1, "Thread list paging").
 
 **Rule model** (`rules.rs`, serde, externally tagged):
 `{"all":[…]}` `{"any":[…]}` `{"not":{…}}` (combinators; empty all = true, empty any = false),
@@ -1876,6 +1950,23 @@ per hit), mapped through an FTS-rowid → thread map that is rebuilt only when
 `ThreadCategory` query. Result positions are cached per (query, data_version), so paging and the
 live refresh are slice + hydrate. Tests compare it with the SQL reference on every fixture query
 plus 3,000 fuzzed queries.
+
+**Search during sync (B9).** Base builds are single-flight (`Bases::get`). A *keystroke* (a first
+page whose text differs from the query on screen) at a new `data_version` is answered from the
+previous base while the new one is built on a background thread (`set_background_db`, set in
+`lib.rs`), but only when that base was the current one less than `STALE_WINDOW` (5 s) ago, i.e.
+search is in use while mail syncs. An older base (search last used a while ago, or the first
+query of a session opened with text) is never served: the keystroke waits for the current base.
+Results are cached by the base's own version. The query answered that way is pinned to that
+base: its other pages and refreshes read the same base, so pages agree, until the background
+base lands; then the pin is dropped and the app emits `search:base`, on which the session
+re-runs the query on screen (`SearchSession.onBase`). AI retrieval and the warm-up call always
+use the current base. So membership lags by at most one background build (plus at most 5 s of
+base age) and is then corrected without user input; rows are always hydrated from the live DB. Without a background DB (tests,
+tools) every call builds inline as before. Gate: `search.keystroke_after_commit` p95 ≤ 60 ms
+(keystroke right after an indexing commit, 100k fixture); the inline number is reported as
+`search.keystroke_after_commit_inline`, the first keystroke of a fresh service as
+`search.first_keystroke`.
 
 `cargo test --release --lib search::eval_tests::timing_100k -- --ignored --nocapture` (100k,
 200-row first page incl. hydrate, M-series under parallel-build load): every keystroke of 13
@@ -2418,7 +2509,7 @@ scripts/bench-launch.sh --build   # rebuild the .app first
 - *App* (`scripts/bench-launch.sh` → `bench/launch.py`): runs the release bundle's binary with
   `PEREGRINE_HOME=build/dev-home PEREGRINE_NO_ENGINE=1` (the fixture, two accounts, no engines).
   Launch = exec → the `bench: first threads_page served` log line (one `log::info!`, once per
-  process, in `db/commands.rs::threads_page`); RSS of the app + the WebKit XPC processes that
+  process, in `db/commands.rs::threads_pages`); RSS of the app + the WebKit XPC processes that
   appeared with it, 10 s after launch; physical footprint via `vmmap --summary`; idle CPU =
   CPU time of the same processes over 30 s with no input. Warm disk cache (no `purge`); the
   first launch after a build also pays Gatekeeper's first-run check. The app window opens.

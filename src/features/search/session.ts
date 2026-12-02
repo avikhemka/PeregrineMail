@@ -20,6 +20,9 @@
 //   - typing anything else cancels it (and the backend cancels the engine's search);
 //   - each `search:remote` event for the query on screen refreshes the list, whose fetcher
 //     then returns the server-only threads after the local hits (`server: true`).
+//
+// B9: during sync the backend may answer a keystroke from the previous search base while it
+// builds the current one; `search:base` (`onBase`) then refreshes the list once.
 
 import type { RemoteStatus, ThreadPage, ThreadRow } from "../../lib/api";
 import type { PageFetcher, PageResult } from "../../lib/pageCache";
@@ -264,6 +267,13 @@ export class SearchSession {
     // The list's fetcher re-reads the query; the backend appends the server rows.
     if (rows && this.applied !== null && this.applied.trim() === st.query) void this.deps.cache.refresh();
     this.changed();
+  }
+
+  /** B9 `search:base`: the list may show results from the previous search base; re-read the
+   *  query on screen (the backend now has the current base). */
+  onBase(): void {
+    if (this.closed || this.applied === null) return;
+    void this.deps.cache.refresh();
   }
 
   /** A server search was asked for the text on screen. */

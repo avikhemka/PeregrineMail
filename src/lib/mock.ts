@@ -37,6 +37,7 @@ import type {
   SyncState,
   ThreadDetail,
   ThreadPage,
+  ThreadPages,
   ThreadRow,
   View,
 } from "./api";
@@ -776,18 +777,20 @@ registerMockCommand("mailboxes_list", async () => {
   await latency(1, 4);
   return mailboxes.map((m) => ({ ...m }));
 });
-registerMockCommand("threads_page", async (args) => {
+// B3: pages of one view in one call. The mock has no snapshot versions: every reply is
+// fresh (never "unchanged") with an exact total.
+registerMockCommand("threads_pages", async (args) => {
   const view = args.view as View;
-  const offset = Number(args.offset ?? 0);
-  const limit = Number(args.limit ?? 200);
+  const offsets = (args.offsets as number[] | undefined) ?? [0];
+  const limit = Number(args.limit ?? 100);
   await latency(2, 8);
   const list = threadsFor(view);
-  const page: ThreadPage = {
+  const pages: ThreadPage[] = offsets.map((offset) => ({
     total: list.length,
     offset,
     rows: list.slice(offset, offset + limit).map(rowOf),
-  };
-  return page;
+  }));
+  return { version: "mock", total: list.length, totalExact: true, pages } satisfies ThreadPages;
 });
 // ACT-4 select all: every row of the view, light (no subject, senders or snippet).
 registerMockCommand("thread_refs", async (args) => {

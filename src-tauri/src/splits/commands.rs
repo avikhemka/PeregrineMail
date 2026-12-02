@@ -1,4 +1,4 @@
-//! Tauri commands for split inboxes. Thread pages use `threads_page({kind:"split", id})`.
+//! Tauri commands for split inboxes. Thread pages use `threads_pages({kind:"split", id}, …)`.
 
 use std::sync::Arc;
 

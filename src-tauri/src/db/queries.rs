@@ -18,7 +18,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use rusqlite::types::{Value, ValueRef};
 use rusqlite::{Connection, Row, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::Db;
 use super::sanitize;
@@ -338,6 +338,15 @@ impl Snapshot {
     /// Inbox order with pins applied: a pinned thread sorts at `max(own, pin)` (stable for
     /// everything else); with `inject`, pins flagged `inject` that are absent are added.
     pub fn with_pins(self, pins: &HashMap<String, super::InboxPin>, inject: bool) -> Snapshot {
+        self.with_pins_and(pins, inject, &[])
+    }
+
+    /// `with_pins` for a prefix of the view (the first-page fast path): `outside` are the
+    /// pinned threads that are in the view but past the prefix, with their own sort time,
+    /// newest first. They sit after every prefix row in the full order, so appending them
+    /// before the stable sort reproduces the full snapshot's order for the first
+    /// `prefix len - pins` rows.
+    pub fn with_pins_and(self, pins: &HashMap<String, super::InboxPin>, inject: bool, outside: &[(String, i64)]) -> Snapshot {
         if !self.rowids.is_empty() {
             return self;
         }
@@ -355,6 +364,13 @@ impl Snapshot {
                 (ts, id)
             })
             .collect();
+        for (id, own) in outside {
+            if let Some(p) = pins.get(id)
+                && seen.insert(id.as_str())
+            {
+                rows.push((p.sort_ts.max(*own), id.as_str()));
+            }
+        }
         if seen.is_empty() && !(inject && pins.values().any(|p| p.inject)) {
             return self;
         }
@@ -374,43 +390,190 @@ impl Snapshot {
         }
         out
     }
+
+    /// Keep the first `n` rows.
+    pub fn truncate(&mut self, n: usize) {
+        if n >= self.len() {
+            return;
+        }
+        if self.rowids.is_empty() {
+            let end = if n == 0 { 0 } else { self.ends[n - 1] as usize };
+            self.arena.truncate(end);
+            self.ends.truncate(n);
+        } else {
+            self.rowids.truncate(n);
+        }
+        self.ts.truncate(n);
+    }
+
+    /// Ids of every row (id-mode snapshots).
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        (0..self.ends.len()).map(|i| self.id(i))
+    }
 }
 
-fn read_ids(stmt: &mut rusqlite::CachedStatement<'_>, params: impl rusqlite::Params, dedupe: bool) -> Result<Snapshot> {
+/// Rows of an order query, deduped like the snapshot, stopping after `max` rows. Every
+/// keep/drop decision depends only on earlier rows, so a capped read is an exact prefix of
+/// the uncapped one. Returns whether the query ran to its end.
+fn read_ids(stmt: &mut rusqlite::CachedStatement<'_>, params: impl rusqlite::Params, dedupe: bool, max: usize) -> Result<(Snapshot, bool)> {
     let mut snap = Snapshot::default();
     let mut rows = stmt.query(params)?;
     while let Some(r) = rows.next()? {
+        if snap.len() >= max {
+            return Ok((snap, false));
+        }
         let ValueRef::Text(id) = r.get_ref(0)? else { continue };
         let id = std::str::from_utf8(id)?;
         snap.push_id(id, ts(r, 1)?, dedupe);
     }
-    Ok(snap)
+    Ok((snap, true))
 }
 
 pub fn build_snapshot(conn: &Connection, plan: &Plan) -> Result<Snapshot> {
+    Ok(build_prefix(conn, plan, usize::MAX)?.0)
+}
+
+/// The first `max` rows of `plan`'s order snapshot (exactly the snapshot's first rows: the
+/// same statement, read stops early) and whether that is the whole view.
+pub fn build_prefix(conn: &Connection, plan: &Plan, max: usize) -> Result<(Snapshot, bool)> {
     Ok(match plan {
-        Plan::Empty => Snapshot::default(),
+        Plan::Empty => (Snapshot::default(), true),
         Plan::Categories { ids, in_all_mail, dedupe, .. } => {
             let size = category_size(conn, ids)?;
             let rows_total: i64 =
                 conn.prepare_cached("SELECT IFNULL(MAX(rowid), 0) FROM ThreadCategory")?.query_row([], |r| r.get(0))?;
             let small = size * SMALL_CATEGORY_DIVISOR < rows_total;
             let mut stmt = conn.prepare_cached(snapshot_sql(plan, small))?;
-            read_ids(&mut stmt, params![rarray(ids), *in_all_mail as i64], *dedupe)?
+            read_ids(&mut stmt, params![rarray(ids), *in_all_mail as i64], *dedupe, max)?
         }
-        Plan::All => read_ids(&mut conn.prepare_cached(snapshot_sql(plan, false))?, [], true)?,
-        Plan::Drafts => read_ids(&mut conn.prepare_cached(snapshot_sql(plan, false))?, [], false)?,
+        Plan::All => read_ids(&mut conn.prepare_cached(snapshot_sql(plan, false))?, [], true, max)?,
+        Plan::Drafts => read_ids(&mut conn.prepare_cached(snapshot_sql(plan, false))?, [], false, max)?,
         Plan::Starred => {
             let mut snap = Snapshot::default();
             let mut stmt = conn.prepare_cached(snapshot_sql(plan, false))?;
             let mut rows = stmt.query([])?;
+            let mut done = true;
             while let Some(r) = rows.next()? {
+                if snap.len() >= max {
+                    done = false;
+                    break;
+                }
                 snap.rowids.push(r.get(0)?);
                 snap.ts.push(ts(r, 1)?);
             }
-            snap
+            (snap, done)
         }
     })
+}
+
+/// A cheap estimate of a plan's row count, for the fast path's `total` until the snapshot
+/// lands and replaces it with the exact count. Exact for starred.
+pub fn estimate_total(conn: &Connection, plan: &Plan) -> Result<(u32, bool)> {
+    Ok(match plan {
+        Plan::Empty => (0, true),
+        // ThreadCounts also counts threads that are only in spam/trash (inAllMail = 0).
+        Plan::Categories { ids, .. } => (category_size(conn, ids)?.max(0) as u32, false),
+        Plan::All => {
+            let n: i64 = conn.prepare_cached("SELECT IFNULL(MAX(rowid), 0) FROM Thread")?.query_row([], |r| r.get(0))?;
+            (n.max(0) as u32, false)
+        }
+        Plan::Starred => {
+            let n: i64 = conn
+                .prepare_cached(
+                    "SELECT COUNT(*) FROM Thread INDEXED BY ThreadUnifiedStarredIndex WHERE starred = 1 AND inAllMail = 1",
+                )?
+                .query_row([], |r| r.get(0))?;
+            (n.max(0) as u32, true)
+        }
+        Plan::Drafts => (0, false),
+    })
+}
+
+/// Pinned threads (`ids`) that belong to the view of `plan`, with their own sort time,
+/// newest first (ties by id). Only category plans carry pins (inbox views).
+fn pinned_members(conn: &Connection, plan: &Plan, ids: &[String]) -> Result<Vec<(String, i64)>> {
+    let Plan::Categories { ids: cats, sent_order, in_all_mail, .. } = plan else { return Ok(Vec::new()) };
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = if *sent_order {
+        "SELECT id, lastMessageSentTimestamp FROM ThreadCategory WHERE id IN rarray(?1) AND value IN rarray(?2) AND inAllMail >= ?3"
+    } else {
+        "SELECT id, lastMessageReceivedTimestamp FROM ThreadCategory WHERE id IN rarray(?1) AND value IN rarray(?2) AND inAllMail >= ?3"
+    };
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut rows = stmt.query(params![rarray(ids), rarray(cats), *in_all_mail as i64])?;
+    let mut out: Vec<(String, i64)> = Vec::new();
+    let mut seen = HashSet::new();
+    while let Some(r) = rows.next()? {
+        let id: String = r.get(0)?;
+        let t = ts(r, 1)?;
+        if seen.insert(id.clone()) {
+            out.push((id, t));
+        }
+    }
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    Ok(out)
+}
+
+/// The first rows of a view, read without building its whole order snapshot (B1).
+pub struct Prefix {
+    /// Exactly the first `len` rows of the view's order snapshot (pins and dedupe applied).
+    pub snap: Snapshot,
+    /// `snap` is the whole view (it can serve as the snapshot).
+    pub complete: bool,
+    /// Row count of the view: exact when `total_exact`, else an estimate.
+    pub total: u32,
+    pub total_exact: bool,
+}
+
+/// The first `need` rows of `view` (the B1 first-page fast path). `None` for views without
+/// one (drafts: the query groups every draft anyway; splits: `SplitSource::split_head`).
+pub fn view_prefix(
+    conn: &Connection,
+    view: &View,
+    need: usize,
+    pins: Option<&HashMap<String, super::InboxPin>>,
+) -> Result<Option<Prefix>> {
+    if matches!(view, View::Split { .. }) {
+        return Ok(None);
+    }
+    let plan = plan_for(conn, view)?;
+    if matches!(plan, Plan::Drafts) {
+        return Ok(None);
+    }
+    let kind = match pins {
+        Some(_) => inbox_view_kind(conn, view)?,
+        None => None,
+    };
+    let (Some(pins), Some(unified)) = (pins, kind) else {
+        let (snap, complete) = build_prefix(conn, &plan, need)?;
+        let (total, total_exact) = if complete { (snap.len() as u32, true) } else { estimate_total(conn, &plan)? };
+        return Ok(Some(Prefix { snap, complete, total, total_exact }));
+    };
+    // Each pin can lift one row from past the prefix above an unpinned prefix row, so read
+    // `pins` more rows; pinned threads further down are looked up by id.
+    let (snap, complete) = build_prefix(conn, &plan, need.saturating_add(pins.len()))?;
+    let outside = if complete {
+        Vec::new()
+    } else {
+        let in_prefix: HashSet<&str> = snap.ids().collect();
+        let rest: Vec<String> = pins.keys().filter(|id| !in_prefix.contains(id.as_str())).cloned().collect();
+        pinned_members(conn, &plan, &rest)?
+    };
+    let grown = snap.len() + outside.len();
+    let mut out = snap.with_pins_and(pins, unified, &outside);
+    let injected = out.len().saturating_sub(grown) as u32;
+    let (total, total_exact) = if complete {
+        (out.len() as u32, true)
+    } else {
+        let (t, e) = estimate_total(conn, &plan)?;
+        (t + injected, e)
+    };
+    if !complete {
+        out.truncate(need);
+    }
+    Ok(Some(Prefix { snap: out, complete, total, total_exact }))
 }
 
 #[derive(Deserialize, Default)]
@@ -627,22 +790,180 @@ fn hydrate_rest(conn: &Connection, ordered: Vec<Option<ThreadRow>>, sort_ts: &[i
     Ok(out)
 }
 
+/// Requests whose last row is within this many rows of the top are served from a direct
+/// prefix read (B1) when the view has no snapshot at the current version yet; the full
+/// snapshot is then built off the keypress path.
+pub const FAST_MAX: usize = 600;
+
+/// `threads_pages` reply (B3): several pages of one view read from one snapshot.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadPages {
+    /// Identity of the data the pages were read from (data_version; for splits also the
+    /// split configuration). Opaque: compare for equality only.
+    pub version: String,
+    pub total: u32,
+    /// False while `total` is an estimate (first-page fast path before the snapshot lands).
+    pub total_exact: bool,
+    /// One page per requested offset, in request order. `None`: unchanged since `since`.
+    pub pages: Option<Vec<ThreadPage>>,
+    /// Set when the view's snapshot should be built in the background (data_version).
+    #[serde(skip)]
+    pub build_at: Option<i64>,
+}
+
 impl Db {
-    /// One page of a view. Returns an empty page while the DB isn't ready.
+    /// One page of a view, always from the full order snapshot (exact `total`). Returns an
+    /// empty page while the DB isn't ready. The UI uses `threads_pages`.
     pub fn threads_page(&self, view: &View, offset: u32, limit: u32, me: &[String]) -> Result<ThreadPage> {
         let limit = limit.clamp(1, MAX_PAGE) as usize;
         let empty = ThreadPage { total: 0, offset, rows: Vec::new(), server_total: 0 };
         let Some(version) = self.data_version()? else { return Ok(empty) };
         let Some(snap) = self.snapshot_for(view, version)? else { return Ok(empty) };
-        let start = (offset as usize).min(snap.len());
-        let end = (start + limit).min(snap.len());
-        let rows = self
-            .with_conn(|c| {
-                let (keys, ts) = snap.page(start, end);
-                hydrate(c, keys, ts, me)
-            })?
-            .unwrap_or_default();
-        Ok(ThreadPage { total: snap.len() as u32, offset, rows, server_total: 0 })
+        Ok(self.pages_of(&snap, &[offset], limit, snap.len() as u32, me)?.pop().unwrap_or(empty))
+    }
+
+    /// B3: pages at `offsets` (each `limit` rows) of `view`, all read from one snapshot, so a
+    /// refresh never mixes versions. With `since` equal to the current version the reply is
+    /// "unchanged" (`pages: None`). B1: when the view has no snapshot yet and every page ends
+    /// within `FAST_MAX` rows, the rows come from a prefix read and `build_at` asks the caller
+    /// to build the snapshot in the background (`build_in_background`).
+    pub fn threads_pages(&self, view: &View, offsets: &[u32], limit: u32, me: &[String], since: Option<&str>) -> Result<ThreadPages> {
+        let limit = limit.clamp(1, MAX_PAGE) as usize;
+        let empty = |version: String| ThreadPages {
+            version,
+            total: 0,
+            total_exact: true,
+            pages: Some(offsets.iter().map(|&o| ThreadPage { total: 0, offset: o, rows: Vec::new(), server_total: 0 }).collect()),
+            build_at: None,
+        };
+        let Some(version) = self.data_version()? else { return Ok(empty("0".into())) };
+        let key = ViewKey::from(view);
+        let (ver, cached) = match view {
+            View::Split { id } => {
+                let src = self.split_source.lock().clone();
+                match src {
+                    Some(src) => {
+                        let (stamp, cached) = src.split_state(id, version)?;
+                        (format!("{version}.{stamp}"), cached)
+                    }
+                    None => return Ok(empty(version.to_string())),
+                }
+            }
+            _ => (version.to_string(), self.snapshot_get(&key, version)),
+        };
+        if let (Some(since), Some(s)) = (since, &cached)
+            && since == ver
+        {
+            return Ok(ThreadPages { version: ver, total: s.len() as u32, total_exact: true, pages: None, build_at: None });
+        }
+        let need = offsets.iter().map(|&o| o as usize + limit).max().unwrap_or(0);
+        let mut build_at = None;
+        let (snap, total, total_exact) = match cached {
+            Some(s) => {
+                let n = s.len() as u32;
+                (s, n, true)
+            }
+            None => {
+                let fast = if need <= FAST_MAX { self.fast_prefix(view, version, need)? } else { None };
+                match fast {
+                    Some(p) => {
+                        let mut s = p.snap;
+                        s.version = version;
+                        let s = Arc::new(s);
+                        // An earlier version's exact count is a better provisional total than
+                        // the estimate (it is off by this commit's delta, not by spam/trash or
+                        // an extrapolation); still reported inexact.
+                        let total = match (p.total_exact, self.snapshot_len_any(&key)) {
+                            (false, Some(n)) => n.max(s.len() as u32),
+                            _ => p.total,
+                        };
+                        if p.complete && !matches!(view, View::Split { .. }) {
+                            self.snapshot_put(key, s.clone());
+                        } else {
+                            build_at = Some(version);
+                        }
+                        (s, total, p.total_exact)
+                    }
+                    None => match self.snapshot_for(view, version)? {
+                        Some(s) => {
+                            let n = s.len() as u32;
+                            (s, n, true)
+                        }
+                        None => return Ok(empty(ver)),
+                    },
+                }
+            }
+        };
+        let pages = self.pages_of(&snap, offsets, limit, total, me)?;
+        Ok(ThreadPages { version: ver, total, total_exact, pages: Some(pages), build_at })
+    }
+
+    /// Hydrated pages of `snap` (one pooled connection for all of them).
+    fn pages_of(&self, snap: &Snapshot, offsets: &[u32], limit: usize, total: u32, me: &[String]) -> Result<Vec<ThreadPage>> {
+        let pages = self.with_conn(|c| {
+            offsets
+                .iter()
+                .map(|&offset| {
+                    let start = (offset as usize).min(snap.len());
+                    let end = (start + limit).min(snap.len());
+                    let (keys, ts) = snap.page(start, end);
+                    Ok(ThreadPage { total, offset, rows: hydrate(c, keys, ts, me)?, server_total: 0 })
+                })
+                .collect::<Result<Vec<_>>>()
+        })?;
+        Ok(pages.unwrap_or_else(|| {
+            offsets.iter().map(|&o| ThreadPage { total, offset: o, rows: Vec::new(), server_total: 0 }).collect()
+        }))
+    }
+
+    /// The first `need` rows of `view` at `version` without building its snapshot (B1).
+    /// `None` when the view has no fast path or the DB isn't ready.
+    pub fn fast_prefix(&self, view: &View, version: i64, need: usize) -> Result<Option<Prefix>> {
+        if let View::Split { id } = view {
+            let src = self.split_source.lock().clone();
+            return match src {
+                Some(src) => src.split_head(self, id, version, need),
+                None => Ok(None),
+            };
+        }
+        let pins = self.inbox_pins();
+        let p = self.with_conn(|c| view_prefix(c, view, need, pins.as_ref()))?.flatten();
+        Ok(p.map(|mut p| {
+            p.snap.version = version;
+            p
+        }))
+    }
+
+    /// Build `view`'s snapshot at `version` on a background thread, unless one is already
+    /// being built for it or the DB has moved on (a newer request builds its own).
+    pub fn build_in_background(self: &Arc<Self>, view: View, version: i64) {
+        let key = ViewKey::from(&view);
+        if !self.pending.lock().insert(key.clone()) {
+            return;
+        }
+        let db = self.clone();
+        let key2 = key.clone();
+        let spawned = std::thread::Builder::new().name("snapshot".into()).spawn(move || {
+            super::background_priority();
+            let current = matches!(db.data_version(), Ok(Some(v)) if v == version);
+            if current && let Err(e) = db.snapshot_for(&view, version) {
+                log::warn!("background snapshot {key:?}: {e:#}");
+            }
+            db.pending.lock().remove(&key);
+        });
+        if let Err(e) = spawned {
+            log::warn!("background snapshot: spawn: {e}");
+            self.pending.lock().remove(&key2);
+        }
+    }
+
+    /// Wait until no background snapshot build is running (tests and benchmarks).
+    #[cfg(test)]
+    pub fn wait_background(&self) {
+        while !self.pending.lock().is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     /// ACT-4 select all: every thread of `view`, in list order, as light rows (`hydrate_refs`),
@@ -669,6 +990,7 @@ impl Db {
 
     /// The order snapshot of `view` at `version` (built and cached on first use). Split
     /// views are delegated to the registered split source. `None` while the DB isn't ready.
+    /// Single-flight per view: a second caller waits for the build in progress and reuses it.
     pub fn snapshot_for(&self, view: &View, version: i64) -> Result<Option<Arc<Snapshot>>> {
         if let View::Split { id } = view {
             let src = self.split_source.lock().clone();
@@ -678,6 +1000,12 @@ impl Db {
             };
         }
         let key = ViewKey::from(view);
+        if let Some(s) = self.snapshot_get(&key, version) {
+            return Ok(Some(s));
+        }
+        let gate = self.build_gate(&key);
+        let background = self.pending.lock().contains(&key);
+        let _building = super::build_lock(&gate, background);
         if let Some(s) = self.snapshot_get(&key, version) {
             return Ok(Some(s));
         }

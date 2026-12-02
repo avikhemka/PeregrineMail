@@ -98,6 +98,24 @@ export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf
     };
   }, [session]);
 
+  // B9: the backend answered from the previous search base while it rebuilt; it is built now.
+  useEffect(() => {
+    if (!session) return;
+    let un: (() => void) | null = null;
+    let dead = false;
+    void api
+      .onSearchBase(() => session.onBase())
+      .then((u) => {
+        if (dead) u();
+        else un = u;
+      })
+      .catch(() => {});
+    return () => {
+      dead = true;
+      un?.();
+    };
+  }, [session]);
+
   // Unmount: leave nothing running.
   const sref = useRef(session);
   sref.current = session;

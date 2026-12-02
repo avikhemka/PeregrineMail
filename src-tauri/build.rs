@@ -21,7 +21,7 @@ const COMMANDS: &[&str] = &[
     "oauth_sign_in",
     "oauth_cancel",
     "mailboxes_list",
-    "threads_page",
+    "threads_pages",
     "thread_refs",
     "thread_get",
     "search_threads",

@@ -150,7 +150,7 @@ export type Role =
 
 export type View = { kind: "role"; role: Role } | { kind: "mailbox"; id: string } | SplitView;
 
-/** One inbox split (SPL-1); `id` is a split id or "other" (`threads_page`). Part of `View` since the M4 UI. */
+/** One inbox split (SPL-1); `id` is a split id or "other" (`threads_pages`). Part of `View` since the M4 UI. */
 export type SplitView = { kind: "split"; id: string };
 
 // ---- Split inbox (M4, src-tauri/src/splits). Commands: splits_list, split_create {name, rules},
@@ -238,6 +238,20 @@ export interface ThreadPage {
   rows: ThreadRow[];
   /** Search only (SRC-4): how many of `total` are server results (they come last). */
   serverTotal?: number;
+}
+
+/**
+ * `threads_pages` reply (B3): pages of one view read from one backend snapshot, in the
+ * order of the requested offsets. Contract: docs/m1-design.md "Thread list paging".
+ */
+export interface ThreadPages {
+  /** Identity of the data read (opaque; compare for equality, pass back as `since`). */
+  version: string;
+  total: number;
+  /** False while `total` is an estimate (B1: first pages served before the view's snapshot exists). */
+  totalExact: boolean;
+  /** One page per requested offset; null = unchanged since `since`. */
+  pages: ThreadPage[] | null;
 }
 
 export interface FileRef {
@@ -794,8 +808,10 @@ export const api = {
   imapPasswordUpdate: (accountId: string, password: string) =>
     call<AccountSummary>("imap_password_update", { accountId, password }),
   mailboxesList: () => call<Mailbox[]>("mailboxes_list"),
-  threadsPage: (view: View, offset: number, limit: number) =>
-    call<ThreadPage>("threads_page", { view, offset, limit }),
+  /** Pages at `offsets` (each `limit` rows, at most 16 offsets) from one snapshot; with
+   *  `since` = the version the caller holds, an unchanged view answers `pages: null`. */
+  threadsPages: (view: View, offsets: number[], limit: number, since?: string) =>
+    call<ThreadPages>("threads_pages", { view, offsets, limit, since: since ?? null }),
   /** ACT-4 select all: every row of `view`, light (no subject, senders or snippet). */
   threadRefs: (view: View) => call<ThreadPage>("thread_refs", { view }),
   threadGet: (threadId: string, options?: ThreadGetOptions) =>
@@ -882,7 +898,7 @@ export const api = {
   contactsSearch: (query: string, limit = 8) =>
     call<Participant[]>("contacts_search", { query, limit }),
 
-  // Search (M3, SRC-1..5). Rows are shaped like threads_page rows, newest first. A call whose
+  // Search (M3, SRC-1..5). Rows are shaped like threads_pages rows, newest first. A call whose
   // query text differs from the previous call's supersedes it: the older one rejects with
   // code "superseded".
   searchThreads: (query: string, offset: number, limit: number) =>
@@ -899,6 +915,9 @@ export const api = {
   searchRemoteStatus: () => call<RemoteStatus | null>("search_remote_status"),
   onSearchRemote: async (cb: (e: RemoteStatus) => void) =>
     (await backend()).listen<RemoteStatus>("search:remote", cb),
+  /** B9: a keystroke was answered from the previous search base and the current one is now
+   *  built: re-run the query on screen. */
+  onSearchBase: async (cb: () => void) => (await backend()).listen<null>("search:base", () => cb()),
 
   onMailChanged: async (cb: (e: MailChangedEvent) => void) =>
     (await backend()).listen<MailChangedEvent>("mail:changed", cb),

@@ -28,7 +28,7 @@ permissions = [
   "allow-oauth-sign-in",
   "allow-oauth-cancel",
   "allow-mailboxes-list",
-  "allow-threads-page",
+  "allow-threads-pages",
   "allow-thread-refs",
   "allow-thread-get",
   "allow-search-threads",
