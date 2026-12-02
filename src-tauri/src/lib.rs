@@ -194,6 +194,7 @@ pub fn run() {
             accounts::imap::imap_password_update,
             engine::commands::bodies_request,
             engine::commands::engine_wake,
+            engine::commands::engine_sync_states,
             engine::commands::tasks_queue,
             oauth::commands::oauth_config_get,
             oauth::commands::oauth_config_set,

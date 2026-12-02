@@ -23,10 +23,10 @@ Harness: test/scenarios/foreground-starts-before-folder-list.yaml.
  create mode 100644 test/scenarios/foreground-starts-before-folder-list.yaml
 
 diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
-index a73227e..4dd6be4 100644
+index 447bf24..ee0e9f8 100644
 --- a/MailSync/SyncWorker.cpp
 +++ b/MailSync/SyncWorker.cpp
-@@ -411,7 +411,17 @@ void SyncWorker::markFolderStatusSynced(json & localStatus, IMAPFolderStatus & r
+@@ -448,7 +448,17 @@ void SyncWorker::markFolderStatusSynced(json & localStatus, IMAPFolderStatus & r
      localStatus[LS_BUSY] = false;
  }
  
@@ -45,7 +45,7 @@ index a73227e..4dd6be4 100644
  {
      AutoreleasePool pool;
      bool syncAgainImmediately = false;
-@@ -452,7 +462,7 @@ bool SyncWorker::syncNow()
+@@ -489,7 +499,7 @@ bool SyncWorker::syncNow()
          sweepBefore = min(sweepBefore, max(coveredAt, waitLimit));
      };
  

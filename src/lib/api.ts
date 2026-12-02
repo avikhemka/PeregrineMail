@@ -63,6 +63,16 @@ export interface AccountStateEvent {
   progress: SyncProgress | null;
 }
 
+/** `engine:sync-state` (engine-protocol §4.4): what an account's engine is doing now. Read
+ * `engineSyncStates()` once, then listen: events are sent only on change. */
+export interface EngineSyncStateEvent {
+  accountId: string;
+  state: "idle" | "syncing" | "offline" | "error";
+  detail: string | null;
+  /** unix ms of the change */
+  at: number;
+}
+
 export interface MailChangedEvent {
   accountId: string;
   classes: string[];
@@ -764,6 +774,8 @@ export const api = {
     call<ThreadDetail>("thread_get", options ? { threadId, options } : { threadId }),
   bodiesRequest: (messageIds: string[]) => call<void>("bodies_request", { messageIds }),
   engineWake: () => call<void>("engine_wake"),
+  /** The last `engine:sync-state` per account (read before listening). */
+  engineSyncStates: () => call<EngineSyncStateEvent[]>("engine_sync_states"),
   // Validates each task (engine-protocol §3.3-3.5 allowlist) and queues it on its account's
   // engine; invalid tasks are rejected, never written.
   tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),

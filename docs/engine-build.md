@@ -16,7 +16,7 @@ account-wide scan (§4), and the fixtures replay the real stdin handshake (§7).
 |---|---|
 | Engine | [Foundry376/Mailspring-Sync](https://github.com/Foundry376/Mailspring-Sync), C++17, GPLv3 |
 | Pinned SHA | `e735c44bc1e92325aed8d54f77a86f0274460048` (upstream master, 26 Nov 2026; bumped from `beea1db` on 2 Dec 2026, §1) |
-| Patches | `patches/engine/0001..0007` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `929c024988c9`) |
+| Patches | `patches/engine/0001..0015` (committed inside the checkout by `scripts/fetch-engine.sh`; HEAD `1782e5208ad7`) |
 | Output | `build/engine/mailsync` (arm64, ad-hoc signed) + `build/engine/icu-tzdata/` + `BUILD-INFO.txt` |
 | Binary size | 10,403,568 bytes (9.9 MiB) at `e735c44` + 0001..0007 (HEAD `929c024`), arm64 only (the size and sha256 vary slightly with the checkout's path, which the binary embeds: 10,387,408 from a deeper path). Links only system libraries and frameworks |
 | Idle RSS | ~11–15 MB once synced and idle; ~19–22 MB peak during a sync pass (14-message account) |
@@ -198,7 +198,7 @@ The build produces about 150 warnings (deprecated `sprintf`/SASL/`SecTrustEvalua
 
 ## 4. Patches (`patches/engine/`)
 
-All fourteen are `git format-patch` files against the pin `e735c44` (fixed author/date, zero `From`
+All fifteen are `git format-patch` files against the pin `e735c44` (fixed author/date, zero `From`
 hash, no `[PATCH n/m]` numbering), applied in order, one concern each. They are regenerated
 from commits in a scratch clone (`git format-patch -N --zero-commit --no-signature
 e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside the patch
@@ -214,12 +214,13 @@ e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside t
 | `0006-x-mailer.patch` | `8b750506ef50a0a626a85c971d4fce0034d0793271f1ec01635d0de5e5ed4be2` |
 | `0007-search-remote-ingest-unsynced.patch` | `777d7d9b11d3a8cda94579ee518a3566c9ac6e99725aa4eab8cce0657f6208ac` |
 | `0008-foreground-stream-delay.patch` | `6cc9dd46969c367f76c3427cbdbc0f097194afce9579fc17a522955422aeae44` |
-| `0009-need-bodies-dedupe.patch` | `99379ed91ff648597c7da918f305a54cf27501755b71de4f1c6dae0c26d58907` |
-| `0010-no-start-delay.patch` | `2783a2c80dd58aff23af720d24421eb7276225cb11cad7c9d43ba9e414639c93` |
-| `0011-interruptible-foreground-bodies.patch` | `82027e3202a72158ea432824d50c8da9d5aceb9d35234fbf9b1fe9358f85f1d0` |
-| `0012-foreground-first.patch` | `c9d0e32cb14e61585f7810755518a3c5fbcae2ff02d3a10b7a27137f760469a1` |
-| `0013-headers-before-bodies.patch` | `b1e7fb1be4b6af4a308ee4267e2d3b64043def687d5f4ae5e786c56bcd5b74b4` |
+| `0009-need-bodies-dedupe.patch` | `bf1d84b24caf2cc03373dbe44925942620e52cb5d6065e9f91e082357c2ad97a` |
+| `0010-no-start-delay.patch` | `fe1447cffc146b96af189be86f211bc13d4857f299d02932f9e30ff7ac7af926` |
+| `0011-interruptible-foreground-bodies.patch` | `8898152bcad21c57353ecde53865a360d1084c07b055d8410217f02bab427157` |
+| `0012-foreground-first.patch` | `ed93d5a5f3119faea96ca1d00457ef1815e60a4e5de517f053fd401c5ba55ff3` |
+| `0013-headers-before-bodies.patch` | `c19740261b23672fb7bbbeba750a0dcee91d9cde68167065bfef76fd6995ee25` |
 | `0014-calendar-contacts-env.patch` | `fad0f7d30c93cfba11ce7e938d17108be717a1cbb9a3c2369461a1446354d308` |
+| `0015-login-retry-worker-state.patch` | `ceff29d88b35e46c476ddc8173fee5e2391abe09944051d9e511766e32738a19` |
 
 ### 0001-optional-identity-server.patch: no Mailspring server traffic
 
@@ -575,8 +576,12 @@ dovecot:qresync).
 **0009-need-bodies-dedupe.patch** (Q6). The foreground fetched every `need-bodies` id it was
 sent, repeats and already-stored bodies included (a real session: 18 fetches for 3 messages).
 Now `idleQueueBodiesToSync` moves an already-queued id to the back (fetched first) instead of
-queueing it twice, and the fetch loop skips a message whose `MessageBody.value` is set (log
-`- Body for message ID <id> is already stored`). `runForegroundSyncWorker` also emits a
+queueing it twice, and the fetch loop skips a message whose `MessageBody.value` is set and
+whose attachment files are all on disk (log `- Body for message ID <id> is already stored`).
+A stored body with a missing or empty file is fetched again (log `... is stored but a file of
+it is missing; fetching again`): `need-bodies` is the only path that rewrites an attachment
+file, which Peregrine's on-demand attachment download (m1-design READ-4) relies on. Scenario
+`need-bodies-missing-file` (fake:dovecot, dovecot:qresync; harness step `files.remove`). `runForegroundSyncWorker` also emits a
 foreground `worker-state` `busy` event when it starts, so the client knows when
 `need-bodies` stops being discarded. Scenario `need-bodies-repeated` (fake:dovecot,
 dovecot:qresync): three overlapping requests and one after the body is stored give exactly
@@ -630,6 +635,18 @@ upstream's behaviour; `sync-calendar` and event/contact tasks are unaffected. **
 leaves it on** (the owner uses those APIs); the core passes `CALENDAR_CONTACTS_SYNC=0` only
 when its own environment has `PEREGRINE_CALENDAR_CONTACTS_SYNC=0` (tests and benches, no
 setting). Scenario `calendar-contacts-sync-off` (fake:dovecot).
+
+**0015-login-retry-worker-state.patch** (review of the sync-state contract). After a
+rejected login both workers wait 30 s, then 120 s, before retrying (`sleepBeforeRetryingLogin`)
+and emitted no worker-state around it, so `engine:sync-state` kept showing the last
+`running`/`busy` as syncing. Each worker now emits `{"state":"sleeping","error":true,
+"reason":"login-rejected"}` before the wait (the foreground `busy` after it; the background's
+next pass `running`), which the core reports as `error` / "login rejected; retrying".
+Scenario `login-rejected-worker-state` (fake:dovecot; harness expectation `worker_states`).
+
+`build-engine.sh`'s smoke test also checks that the schema version the built engine's
+migrate leaves (`PRAGMA user_version`) equals `ENGINE_SCHEMA_VERSION` in
+`src-tauri/src/engine/mod.rs`, which decides when the core skips migrate (Q7).
 
 **Harness results (2 Dec 2026, Docker Dovecot up).** The 7 new scenarios on their 9 server
 kinds: **9 passed** with the patched build (`build/harness-new.log`), and **9 failed** with

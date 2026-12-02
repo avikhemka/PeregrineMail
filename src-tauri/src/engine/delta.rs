@@ -59,6 +59,8 @@ pub enum EngineLine {
         worker: String,
         state: Option<String>,
         error: bool,
+        /// Why a worker sleeps with `error`, when the engine says (patch 0015: "login-rejected").
+        reason: Option<String>,
     },
     /// `ProcessAccountSecretsUpdated`: the rotated refresh token, if any. The rest of the
     /// account JSON is dropped here so it can't be logged by accident.
@@ -81,8 +83,8 @@ impl std::fmt::Debug for EngineLine {
             EngineLine::Blank => write!(f, "Blank"),
             EngineLine::Text(_) => write!(f, "Text(..)"),
             EngineLine::Ignored => write!(f, "Ignored"),
-            EngineLine::WorkerState { worker, state, error } => {
-                write!(f, "WorkerState({worker} {state:?} error={error})")
+            EngineLine::WorkerState { worker, state, error, reason } => {
+                write!(f, "WorkerState({worker} {state:?} error={error} reason={reason:?})")
             }
             EngineLine::SecretsUpdated { refresh_token } => {
                 write!(
@@ -128,6 +130,7 @@ pub fn parse_line(line: &str) -> EngineLine {
                 worker: obj.get("worker").and_then(Value::as_str).unwrap_or("").to_string(),
                 state: obj.get("state").and_then(Value::as_str).map(str::to_string),
                 error: obj.get("error").and_then(Value::as_bool).unwrap_or(false),
+                reason: obj.get("reason").and_then(Value::as_str).map(str::to_string),
             };
         }
         return EngineLine::Ignored;
@@ -290,14 +293,22 @@ pub(crate) mod tests {
         ));
         assert!(matches!(parse_line("{not json"), EngineLine::Text(_)));
         match parse_line(r#"{"type":"worker-state","worker":"background","state":"sleeping","wake":3,"error":true}"#) {
-            EngineLine::WorkerState { worker, state, error } => {
-                assert_eq!((worker.as_str(), state.as_deref(), error), ("background", Some("sleeping"), true))
+            EngineLine::WorkerState { worker, state, error, reason } => {
+                assert_eq!((worker.as_str(), state.as_deref(), error), ("background", Some("sleeping"), true));
+                assert_eq!(reason, None);
             }
             other => panic!("{other:?}"),
         }
         match parse_line(r#"{"type":"worker-state","worker":"main","handled":"need-bodies","count":1,"interrupted":true}"#) {
-            EngineLine::WorkerState { worker, state, error } => {
+            EngineLine::WorkerState { worker, state, error, .. } => {
                 assert_eq!((worker.as_str(), state, error), ("main", None, false))
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse_line(r#"{"type":"worker-state","worker":"foreground","state":"sleeping","error":true,"reason":"login-rejected"}"#) {
+            EngineLine::WorkerState { worker, state, error, reason } => {
+                assert_eq!((worker.as_str(), state.as_deref(), error), ("foreground", Some("sleeping"), true));
+                assert_eq!(reason.as_deref(), Some("login-rejected"));
             }
             other => panic!("{other:?}"),
         }

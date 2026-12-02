@@ -18,7 +18,9 @@ const ACCT: &str = "acct-fake";
 /// `CLOSE_STDIN=1` it closes stdin at once (the handshake write fails). `search-remote` and
 /// `search-remote-cancel` lines are appended to `search-packets`; a search is answered with
 /// one finished `ProcessSearchResult` (thread `t:1`) unless its line contains `noanswer`.
-/// Every stdin line is appended to `stdin-log`. At start it prints `startup-lines` (if the
+/// Every stdin line is appended to `stdin-log`; after a line containing `stall-now` it stops
+/// reading stdin and ignores SIGTERM (an engine slow to die: it is killed after TERM_GRACE),
+/// after one containing `exit-now` it exits 3 (a crash: restarted after a backoff). At start it prints `startup-lines` (if the
 /// file exists) and, with `FG_UP_AFTER=<s>`, a foreground worker-state line that many seconds
 /// later. `migrate-slow` makes migrate take 1.5 s, `migrate-sleep` the seconds it holds; `WORKER_STATE_EVENTS` is written to
 /// `worker-state-env`.
@@ -44,6 +46,8 @@ sync)
     echo "$line" >> "$d/stdin-log"
     case "$line" in
     *wake-workers*) echo "$SECRETS_LINE";;
+    *stall-now*) trap '' TERM; exec sleep 30;;
+    *exit-now*) exit 3;;
     *search-remote-cancel*) echo "$line" >> "$d/search-packets";;
     *noanswer*) echo "$line" >> "$d/search-packets";;
     *search-remote*)
@@ -680,4 +684,146 @@ async fn timing_engine() {
     bench_line("engine.tasks_queue_held", v);
     until("all written", 10, || stdin_lines(&h, "queue-task").len() == 200).await;
     h.sup.stop_account_wait(ACCT).await;
+}
+
+fn queued_ids(h: &Harness) -> Vec<String> {
+    stdin_lines(h, "queue-task")
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["task"]["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn restarting(h: &Harness) -> usize {
+    h.sup.restarting.lock().get(ACCT).copied().unwrap_or(0)
+}
+
+/// B8: during `restart_account` a task is held for the new process, never written to the one
+/// being stopped (which reads no more of its stdin, like an engine being killed), and the
+/// undo stays behind what it undoes.
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_queued_during_a_restart_go_to_the_new_process() {
+    let h = harness(vec![], 0);
+    h.sup.start_account(ACCT);
+    stdin_open(&h).await;
+    assert!(h.sup.queue_tasks(vec![star_task("stall-now", false)])[0].accepted);
+    until("stall written", 5, || queued_ids(&h) == ["stall-now"]).await;
+    let sup = h.sup.clone();
+    let restart = tokio::spawn(async move { sup.restart_account(ACCT).await });
+    until("restart begun", 5, || restarting(&h) == 1).await;
+    let res = h.sup.queue_tasks(vec![star_task("t-1", false), star_task("t-1-undo", true)]);
+    assert!(res.iter().all(|r| r.accepted), "{:?}", res.iter().map(|r| &r.error).collect::<Vec<_>>());
+    restart.await.unwrap();
+    until("held tasks written to the new process", 10, || queued_ids(&h).len() == 3).await;
+    assert_eq!(queued_ids(&h), ["stall-now", "t-1", "t-1-undo"]);
+    assert!(h.rec.tasks.lock().is_empty(), "no failure events");
+    assert_eq!(h.sup.held_tasks(ACCT), 0);
+    assert_eq!(restarting(&h), 0);
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// B8: two overlapping restarts (a body window change and a re-sign-in): the first to finish
+/// does not end the restart for the second, so tasks queued meanwhile are not failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapping_restarts_keep_held_tasks() {
+    let h = harness(vec![], 0);
+    h.sup.start_account(ACCT);
+    stdin_open(&h).await;
+    assert!(h.sup.queue_tasks(vec![star_task("stall-now", false)])[0].accepted);
+    until("stall written", 5, || queued_ids(&h) == ["stall-now"]).await;
+    let (a, b) = (h.sup.clone(), h.sup.clone());
+    let ra = tokio::spawn(async move { a.restart_account(ACCT).await });
+    let rb = tokio::spawn(async move { b.restart_account(ACCT).await });
+    until("both restarts begun", 5, || restarting(&h) == 2).await;
+    assert!(h.sup.queue_tasks(vec![star_task("t-1", false)])[0].accepted);
+    ra.await.unwrap();
+    assert!(h.sup.queue_tasks(vec![star_task("t-2", false)])[0].accepted);
+    rb.await.unwrap();
+    until("tasks written", 10, || queued_ids(&h).len() == 3).await;
+    assert_eq!(queued_ids(&h), ["stall-now", "t-1", "t-2"]);
+    assert!(h.rec.tasks.lock().is_empty(), "no failure events");
+    assert_eq!(restarting(&h), 0);
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// B8: while the engine waits to restart after a crash, tasks are held and written to the
+/// next process.
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_queued_during_crash_backoff_are_held() {
+    let h = harness(vec![], 0);
+    h.sup.start_account(ACCT);
+    stdin_open(&h).await;
+    let first_pid = pid_of(&h.sup);
+    assert!(h.sup.queue_tasks(vec![star_task("exit-now", false)])[0].accepted);
+    until("process gone", 5, || pid_of(&h.sup) != first_pid).await;
+    let res = h.sup.queue_tasks(vec![star_task("t-1", false), star_task("t-1-undo", true)]);
+    assert!(res.iter().all(|r| r.accepted));
+    until("written to the next process", 15, || queued_ids(&h).len() == 3).await;
+    assert_eq!(queued_ids(&h), ["exit-now", "t-1", "t-1-undo"]);
+    assert!(h.rec.tasks.lock().is_empty());
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// B8: a task queued while the run ends for good is either rejected, or accepted and then
+/// failed with a `task:update`; none is left held with no run to write or fail it.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_task_is_stranded_when_the_run_ends() {
+    let h = harness(vec![], 0);
+    std::fs::write(h.config_dir.join("migrate-fail"), "").unwrap();
+    let accepted = Arc::new(Mutex::new(Vec::<String>::new()));
+    for round in 0..30 {
+        h.sup.start_account(ACCT);
+        let (sup, acc) = (h.sup.clone(), accepted.clone());
+        let queuer = std::thread::spawn(move || {
+            let mut i = 0;
+            let mut after_end = 0;
+            while after_end < 20 {
+                if !sup.is_running(ACCT) {
+                    after_end += 1;
+                }
+                let id = format!("r{round}-{i}");
+                if sup.queue_tasks(vec![star_task(&id, false)])[0].accepted {
+                    acc.lock().push(id);
+                }
+                i += 1;
+            }
+        });
+        tokio::task::spawn_blocking(move || queuer.join().unwrap()).await.unwrap();
+        assert!(!h.sup.is_running(ACCT));
+        assert_eq!(h.sup.held_tasks(ACCT), 0, "round {round}: tasks stranded in held");
+    }
+    let failed: HashSet<String> = h.rec.tasks.lock().iter().map(|t| t.id.clone()).collect();
+    let accepted = accepted.lock();
+    assert!(!accepted.is_empty());
+    for id in accepted.iter() {
+        assert!(failed.contains(id), "{id} accepted but never failed");
+    }
+}
+
+/// `engine:sync-state`: worker activity shows as syncing only once it has lasted
+/// `SYNCING_SHOWN_AFTER` (a quick foreground busy/idle shows nothing), and `sync_states`
+/// returns the last state for a UI that starts listening late.
+#[tokio::test(flavor = "multi_thread")]
+async fn short_worker_activity_does_not_flash_syncing() {
+    let h = harness(vec![("FG_UP_AFTER".into(), "1".into())], 0);
+    let lines = [
+        r#"{"type":"worker-state","worker":"background","state":"sleeping","wake":0,"error":false}"#,
+        r#"{"type":"worker-state","worker":"foreground","state":"busy"}"#,
+        r#"{"type":"worker-state","worker":"foreground","state":"idle"}"#,
+    ];
+    std::fs::write(h.config_dir.join("startup-lines"), lines.join("\n") + "\n").unwrap();
+    assert!(h.sup.sync_states().is_empty());
+    h.sup.start_account(ACCT);
+    // FG_UP_AFTER: a foreground busy 1 s after start that stays busy.
+    until("syncing after the long busy", 10, || h.rec.sync.lock().len() == 3).await;
+    let got: Vec<(WireSyncState, i64)> = h.rec.sync.lock().iter().map(|e| (e.state, e.at)).collect();
+    use WireSyncState::*;
+    assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [Syncing, Idle, Syncing], "the quick busy/idle shows nothing");
+    assert!(got[2].1 - got[1].1 >= 1900, "shown only after it lasted: {got:?}");
+    let snap = h.sup.sync_states();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(&snap[0], h.rec.sync.lock().last().unwrap());
+    h.sup.stop_account_wait(ACCT).await;
+    until("stopped", 5, || h.sup.sync_states()[0].detail.as_deref() == Some("stopped")).await;
+    h.sup.forget(ACCT);
+    assert!(h.sup.sync_states().is_empty());
 }

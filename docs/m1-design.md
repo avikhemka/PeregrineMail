@@ -56,7 +56,7 @@ concurrently).
   `X_MAILER` is deliberately not set: engine patch 0006 then writes `X-Mailer: Peregrine` on
   sent mail, uploaded drafts and RSVP replies (`""` would omit the header).
   Account settings: `container_folder: "Peregrine"`.
-- Engine pin: upstream `e735c44` + `patches/engine/0001-0007` (engine-protocol §0). Same CLI,
+- Engine pin: upstream `e735c44` + `patches/engine/0001-0015` (engine-protocol §0). Same CLI,
   env, stdin/stdout protocol and schema (v17) as the M0 pin `beea1db`.
 - stdout: parse every line; `ProcessAccountSecretsUpdated` → Keychain first,
   never logged; `ProcessState` → account state; model deltas → coalesced
@@ -2003,7 +2003,8 @@ from Rust only, so no capability entries.
 
 The engine has no per-file download: `MailProcessor` writes every attachment when it fetches the
 message body. `file_ensure` therefore sends `need-bodies` for the file's message straight to the
-engine (it refetches even when a body is stored; re-sent every 20 s because it is dropped before
+engine (patch 0009 skips a stored body only when all of the message's files are on disk, so a
+missing file makes it refetch the body and rewrite the files; re-sent every 20 s because it is dropped before
 the foreground worker exists), polls for `files/<id[0:2]>/<id[2:4]>/<id>/<name>` (90 s
 timeout) and emits `file:progress`. Paths are built from the File row (`localFilename` or the
 engine's `filenameOnDisk` replacement), with `.`/`..`/separators neutralised. Open = default app

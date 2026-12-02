@@ -21,6 +21,7 @@ permissions = [
   "allow-imap-password-update",
   "allow-bodies-request",
   "allow-engine-wake",
+  "allow-engine-sync-states",
   "allow-tasks-queue",
   "allow-oauth-config-get",
   "allow-oauth-config-set",

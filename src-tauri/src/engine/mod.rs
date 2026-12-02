@@ -111,6 +111,8 @@ pub const ENGINE_SCHEMA_VERSION: i64 = 17;
 /// run (not skipped) from a day before that.
 const VACUUM_DUE_AFTER_SECS: i64 = 29 * 24 * 3600;
 const TERM_GRACE: Duration = Duration::from_secs(5);
+/// `engine:sync-state`: how long worker activity must last before it shows as syncing.
+const SYNCING_SHOWN_AFTER: Duration = Duration::from_millis(1000);
 const STDERR_TAIL_LINES: usize = 200;
 const MIGRATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const RESET_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -234,11 +236,16 @@ pub struct Supervisor {
     removing: Mutex<HashSet<String>>,
     runs: Mutex<HashMap<String, Arc<AccountRun>>>,
     /// B8: validated task lines (with what a failure event needs) waiting for the account's
-    /// next handshake, in queue order. Lock order: `held` before a run's `stdin`.
+    /// next handshake, in queue order. It also serialises the decisions about where a task
+    /// goes: `queue_task`, the handshake flush, a run's end (`runs.remove` + failing what is
+    /// held) and `restart_account`'s start/end all happen under it, so a task is written to
+    /// a live run's stdin, held for the next handshake, or failed, never lost between them.
+    /// Lock order: `held`, then `runs`, then `restarting`, then a run's `stdin`.
     held: Mutex<HashMap<String, VecDeque<HeldTask>>>,
-    /// Accounts inside `restart_account`: their tasks are held, not rejected, between the
-    /// old run's end and the new run's start, and the old run's end fails none of them.
-    restarting: Mutex<HashSet<String>>,
+    /// `restart_account` calls in progress per account (they can overlap: body window change
+    /// plus a re-sign-in): their tasks are held, not rejected, between the old run's end and
+    /// the new run's start, and no run's end fails them until the last restart is done.
+    restarting: Mutex<HashMap<String, usize>>,
     states: Arc<StateStore>,
     /// Receives `ProcessSearchResult`s (SRC-4, `search::remote`). When an engine exits, it also
     /// gets a result with an empty `id`, `done` and `error: "engine-exited"` for that account.
@@ -276,12 +283,13 @@ impl Supervisor {
             removing: Mutex::new(HashSet::new()),
             runs: Mutex::new(HashMap::new()),
             held: Mutex::new(HashMap::new()),
-            restarting: Mutex::new(HashSet::new()),
+            restarting: Mutex::new(HashMap::new()),
             search_listener: RwLock::new(None),
             states: Arc::new(StateStore {
                 sink,
                 map: Mutex::new(HashMap::new()),
                 sync: Mutex::new(HashMap::new()),
+                sync_gen: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -337,16 +345,25 @@ impl Supervisor {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             me.clone().account_task(run.clone()).await;
-            {
-                let mut runs = me.runs.lock();
-                if runs.get(&run.id).is_some_and(|r| Arc::ptr_eq(r, &run)) {
-                    runs.remove(&run.id);
+            // Under `held`: a task queued from now on sees no run (rejected) or a restart
+            // (held for the next run); one queued before is in `held` and fails here.
+            let failed = {
+                let mut held = me.held.lock();
+                let still_registered = {
+                    let mut runs = me.runs.lock();
+                    if runs.get(&run.id).is_some_and(|r| Arc::ptr_eq(r, &run)) {
+                        runs.remove(&run.id);
+                    }
+                    runs.contains_key(&run.id)
+                };
+                // A restart picks the held tasks up in its new run; any other end is final.
+                if still_registered || me.restarting.lock().contains_key(&run.id) {
+                    None
+                } else {
+                    held.remove(&run.id)
                 }
-            }
-            // A restart picks the held tasks up in its new run; any other end is final.
-            if !me.restarting.lock().contains(&run.id) {
-                me.fail_held(&run.id);
-            }
+            };
+            me.fail_tasks(&run.id, failed);
             // Signal after removal so `restart_account` can start a fresh run at once.
             let _ = run.done_tx.send(true);
         });
@@ -386,7 +403,16 @@ impl Supervisor {
     pub async fn restart_account(self: &Arc<Self>, account_id: &str) {
         self.hold_for_remote_tasks(account_id, RESTART_HOLD_SEND, RESTART_HOLD_OTHER)
             .await;
-        self.restarting.lock().insert(account_id.to_string());
+        {
+            // Under `held`: from here a task is held for the new run, never written to the
+            // process being stopped (its unread stdin is lost with it).
+            let _held = self.held.lock();
+            let old = self.runs.lock().get(account_id).cloned();
+            *self.restarting.lock().entry(account_id.to_string()).or_insert(0) += 1;
+            if let Some(old) = old {
+                let _ = old.stop_tx.send(true);
+            }
+        }
         self.stop_account_wait(account_id).await;
         // The hold can last minutes: the account may have been removed meanwhile.
         let gone = !self.source.account_ids().iter().any(|i| i == account_id);
@@ -395,10 +421,24 @@ impl Supervisor {
         } else {
             self.start_account(account_id);
         }
-        self.restarting.lock().remove(account_id);
-        if gone || !self.is_running(account_id) {
-            self.fail_held(account_id);
-        }
+        let failed = {
+            let mut held = self.held.lock();
+            let running = self.runs.lock().contains_key(account_id);
+            let last = {
+                let mut restarting = self.restarting.lock();
+                let n = restarting.get_mut(account_id).map(|n| {
+                    *n = n.saturating_sub(1);
+                    *n
+                });
+                if n == Some(0) {
+                    restarting.remove(account_id);
+                }
+                n.unwrap_or(0) == 0
+            };
+            // Another restart still in progress delivers or fails them when it is done.
+            if last && (gone || !running) { held.remove(account_id) } else { None }
+        };
+        self.fail_tasks(account_id, failed);
     }
 
     /// ACC-7: the offline body window (`BODY_SYNC_MAX_AGE_DAYS`) for sync processes started
@@ -521,18 +561,30 @@ impl Supervisor {
             .to_line(&aid)
             .map_err(|e| QueueError::Invalid(format!("{e:#}")))?;
         let held_task = HeldTask::new(&packet, line);
-        let run = self.runs.lock().get(&aid).cloned();
+        // The run is looked up under `held`, so it cannot end (and fail or flush what is held)
+        // between the lookup and the decision below.
         let mut held = self.held.lock();
-        let waiting = held.get(&aid).map_or(0, VecDeque::len);
-        if waiting == 0 {
-            if let Some(run) = &run {
-                if run.send_line(held_task.line.clone()) {
-                    *run.last_sent.lock() = Some(held_task.last_sent());
-                    return Ok(());
+        let run = self.runs.lock().get(&aid).cloned();
+        if let Some(run) = &run {
+            // A stopping run's process is being killed: what it has not read is lost.
+            if !run.stopping() {
+                let stdin = run.stdin.lock();
+                if let Some(tx) = stdin.as_ref() {
+                    // Normally empty here (the handshake flushed it); written first if not,
+                    // so the order holds.
+                    if let Some(queue) = held.remove(&aid) {
+                        for t in queue {
+                            let _ = tx.send(t.line);
+                        }
+                    }
+                    if tx.send(held_task.line.clone()).is_ok() {
+                        *run.last_sent.lock() = Some(held_task.last_sent());
+                        return Ok(());
+                    }
                 }
             }
         }
-        if run.is_none() && !self.restarting.lock().contains(&aid) {
+        if run.is_none() && !self.restarting.lock().contains_key(&aid) {
             return Err(QueueError::NotRunning("engine not running".into()));
         }
         let queue = held.entry(aid.clone()).or_default();
@@ -551,9 +603,15 @@ impl Supervisor {
 
     /// B8: called once the new process's stdin is the packet channel. Sets it and writes the
     /// held tasks to it, under the `held` lock, so a task queued meanwhile waits behind them.
+    /// A run already told to stop keeps them held: its process is about to be killed, and a
+    /// restart's new run (or the final end's failure) takes them.
     fn open_stdin_and_flush(&self, run: &AccountRun, tx: mpsc::UnboundedSender<String>) {
         let mut held = self.held.lock();
-        let queue = held.remove(&run.id).unwrap_or_default();
+        let queue = if run.stopping() {
+            VecDeque::new()
+        } else {
+            held.remove(&run.id).unwrap_or_default()
+        };
         let n = queue.len();
         for t in queue {
             *run.last_sent.lock() = Some(t.last_sent());
@@ -567,8 +625,10 @@ impl Supervisor {
 
     /// B8: the account's engine stopped for good (needs sign-in, config error, stopped,
     /// removed): its held tasks fail, so the UI rolls their optimistic changes back.
-    fn fail_held(&self, account_id: &str) {
-        let Some(queue) = self.held.lock().remove(account_id) else { return };
+    /// Emits a failed `task:update` for each task in `queue`, which the caller took out of
+    /// `held` under its lock (the events go out after the lock is released).
+    fn fail_tasks(&self, account_id: &str, queue: Option<VecDeque<HeldTask>>) {
+        let Some(queue) = queue else { return };
         if queue.is_empty() {
             return;
         }
@@ -602,7 +662,7 @@ impl Supervisor {
     /// Drops all state for a removed account.
     pub fn forget(&self, account_id: &str) {
         self.states.map.lock().remove(account_id);
-        self.states.sync.lock().remove(account_id);
+        self.states.forget_sync(account_id);
         self.held.lock().remove(account_id);
         self.cred_gen.lock().remove(account_id);
         self.removing.lock().remove(account_id);
@@ -656,6 +716,14 @@ impl Supervisor {
 
     fn cred_generation(&self, account_id: &str) -> u64 {
         self.cred_gen.lock().get(account_id).copied().unwrap_or(0)
+    }
+
+    /// The last `engine:sync-state` of every account that has one: the UI reads this once,
+    /// then listens, since events from before its listener (app launch, a reload) are gone.
+    pub fn sync_states(&self) -> Vec<SyncStateEvent> {
+        let mut v: Vec<SyncStateEvent> = self.states.sync.lock().values().cloned().collect();
+        v.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+        v
     }
 
     pub fn state_of(&self, account_id: &str) -> (SyncState, Option<String>) {
@@ -1162,12 +1230,12 @@ impl Supervisor {
                             self.update_sync_state(&id, connection_error, seen_delta, &tracker);
                             workers.connection_error(ce);
                             let (st, detail) = workers.state();
-                            self.states.set_sync(&id, st, detail);
+                            StateStore::set_sync_from_workers(&self.states, &id, st, detail);
                         }
-                        EngineLine::WorkerState { worker, state, error } => {
-                            let first_fg = workers.worker(&worker, state.as_deref(), error);
+                        EngineLine::WorkerState { worker, state, error, reason } => {
+                            let first_fg = workers.worker(&worker, state.as_deref(), error, reason.as_deref());
                             let (st, detail) = workers.state();
-                            self.states.set_sync(&id, st, detail);
+                            StateStore::set_sync_from_workers(&self.states, &id, st, detail);
                             if first_fg {
                                 // need-bodies is kept from now on (patch 0009): send what waits.
                                 run.fg_up.store(true, Ordering::SeqCst);
@@ -1325,26 +1393,59 @@ impl Supervisor {
 struct StateStore {
     sink: Arc<dyn EventSink>,
     map: Mutex<HashMap<String, StateEntry>>,
-    /// Last `engine:sync-state` per account (emitted only on change).
-    sync: Mutex<HashMap<String, (WireSyncState, Option<String>)>>,
+    /// Last `engine:sync-state` per account (emitted only on change), for `sync_states`.
+    sync: Mutex<HashMap<String, SyncStateEvent>>,
+    /// Per account, bumped by every `set_sync`: a delayed "syncing" (`set_sync_from_workers`)
+    /// is emitted only if nothing was set since it was scheduled.
+    sync_gen: Mutex<HashMap<String, u64>>,
 }
 
 impl StateStore {
     fn set_sync(&self, id: &str, state: WireSyncState, detail: Option<String>) {
-        {
+        *self.sync_gen.lock().entry(id.to_string()).or_insert(0) += 1;
+        let ev = {
             let mut map = self.sync.lock();
-            let entry = (state, detail.clone());
-            if map.get(id) == Some(&entry) {
+            if map.get(id).is_some_and(|e| e.state == state && e.detail == detail) {
                 return;
             }
-            map.insert(id.to_string(), entry);
+            let ev = SyncStateEvent { account_id: id.to_string(), state, detail, at: now_ms() };
+            map.insert(id.to_string(), ev.clone());
+            ev
+        };
+        self.sink.sync_state(ev);
+    }
+
+    /// A state folded from worker-state lines. Going from idle (or error/offline) to syncing
+    /// waits `SYNCING_SHOWN_AFTER` and is dropped if anything else is set meanwhile: the
+    /// foreground leaves IDLE for every task, need-bodies and pushed message, and the
+    /// background's 120 s pass is often quick, so an indicator would otherwise flash on every
+    /// keypress. Everything else (and the process lifecycle, `set_sync`) is immediate.
+    fn set_sync_from_workers(me: &Arc<Self>, id: &str, state: WireSyncState, detail: Option<String>) {
+        let shown = me.sync.lock().get(id).map(|e| e.state);
+        if state != WireSyncState::Syncing || shown == Some(WireSyncState::Syncing) {
+            me.set_sync(id, state, detail);
+            return;
         }
-        self.sink.sync_state(SyncStateEvent {
-            account_id: id.to_string(),
-            state,
-            detail,
-            at: now_ms(),
+        let generation = {
+            let mut g = me.sync_gen.lock();
+            let n = g.entry(id.to_string()).or_insert(0);
+            *n += 1;
+            *n
+        };
+        let me = me.clone();
+        let id = id.to_string();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(SYNCING_SHOWN_AFTER).await;
+            if me.sync_gen.lock().get(&id) == Some(&generation) {
+                me.set_sync(&id, state, detail);
+            }
         });
+    }
+
+    /// Cancels a delayed "syncing" and forgets the account.
+    fn forget_sync(&self, id: &str) {
+        self.sync.lock().remove(id);
+        *self.sync_gen.lock().entry(id.to_string()).or_insert(0) += 1;
     }
 
     fn set(

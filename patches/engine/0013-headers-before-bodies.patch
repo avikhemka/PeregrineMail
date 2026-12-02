@@ -18,10 +18,10 @@ Harness: test/scenarios/headers-before-bodies-initial-sync.yaml.
  create mode 100644 test/scenarios/headers-before-bodies-initial-sync.yaml
 
 diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
-index 4dd6be4..35fa951 100644
+index ee0e9f8..f83417b 100644
 --- a/MailSync/SyncWorker.cpp
 +++ b/MailSync/SyncWorker.cpp
-@@ -790,9 +790,15 @@ bool SyncWorker::syncNow(std::vector<std::shared_ptr<Folder>> * listed)
+@@ -827,9 +827,15 @@ bool SyncWorker::syncNow(std::vector<std::shared_ptr<Folder>> * listed)
          
          bool moreToDo = false;
  

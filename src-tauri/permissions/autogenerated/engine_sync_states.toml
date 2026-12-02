@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-engine-sync-states"
+description = "Enables the engine_sync_states command without any pre-configured scope."
+commands.allow = ["engine_sync_states"]
+
+[[permission]]
+identifier = "deny-engine-sync-states"
+description = "Denies the engine_sync_states command without any pre-configured scope."
+commands.deny = ["engine_sync_states"]

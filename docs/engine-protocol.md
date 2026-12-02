@@ -11,7 +11,7 @@ the engine pin changes.
 ## 0. Pinned engine, sources and citations
 
 **Pinned engine: Mailspring-Sync `e735c44bc1e92325aed8d54f77a86f0274460048` (upstream master,
-2026-11-26)**, plus `patches/engine/0001-0014`. It is 15 bug-fix commits past `beea1db`, the
+2026-11-26)**, plus `patches/engine/0001-0015`. It is 15 bug-fix commits past `beea1db`, the
 commit the Mailspring 2.0.0 app records as its `mailsync` submodule (the M0 pin; the bump and
 what it changes are below). `scripts/fetch-engine.sh` checks it out and commits the patches on
 top in `third_party/Mailspring-Sync-build`. Build and runtime evidence: `docs/engine-build.md`.
@@ -79,12 +79,13 @@ to this document:
 | 0006-x-mailer | Mail the engine builds (sent drafts, uploaded drafts, RSVP replies) carries `X-Mailer: Peregrine` instead of `Mailspring`; the RSVP MIME boundary prefix is `----=_Peregrine_`. | **new** `X_MAILER`: unset means `Peregrine`; any other value replaces it (control characters become spaces); `""` omits the header. Peregrine leaves it unset. |
 | 0007-search-remote-ingest-unsynced | `search-remote` accepts an optional `ingestLimit` (non-negative integer; absent or 0 keeps upstream behaviour). Up to N matched UIDs with no local row, newest first and counted across the whole search, get their headers fetched the way the header scan fetches them, stored through `MailProcessor::insertFallbackToUpdateMessage`, and returned like any other match (§3). Any other value fails the search with `search ingestLimit must be a non-negative integer`; a failed header fetch is a folder error in `errors`. | — |
 | 0008-foreground-stream-delay | The foreground worker's deltas reach stdout within 25 ms (background stays 500 ms, main 5 ms) (§1.6). | — |
-| 0009-need-bodies-dedupe | `need-bodies`: a queued id is not queued twice (it moves to the front) and a stored body is not fetched again; the foreground emits a `worker-state` `busy` as it starts (§3.2, §4.4). | — |
+| 0009-need-bodies-dedupe | `need-bodies`: a queued id is not queued twice (it moves to the front) and a stored body is not fetched again unless one of the message's attachment files is missing on disk; the foreground emits a `worker-state` `busy` as it starts (§3.2, §4.4). | — |
 | 0010-no-start-delay | `Account::startDelay()` is 0: no 1-4 s wait before the first pass (§1.6). | — |
 | 0011-interruptible-foreground-bodies | A stdin command interrupts the foreground's body prefetch batch at the next message; the rest is released for later (§1.6). | — |
 | 0012-foreground-first | With an inbox/all folder in the DB, the foreground starts before the first folder list; the first pass lists once (§1.6). | — |
 | 0013-headers-before-bodies | No background body prefetch for a folder whose initial walk to UID 1 is unfinished (§1.6). | — |
 | 0014-calendar-contacts-env | `CALENDAR_CONTACTS_SYNC=0` leaves out the calendar/contacts worker (§1.6). | **new** `CALENDAR_CONTACTS_SYNC`; Peregrine leaves it unset. |
+| 0015-login-retry-worker-state | A worker waiting to retry a rejected login emits a `worker-state` sleeping with `error` and `reason: "login-rejected"` (§4.4). | — |
 
 The patch descriptions above are the intended behaviour of the current patch set; see
 `docs/engine-build.md` for what each patch file does at a given revision.
@@ -588,7 +589,7 @@ After each handled command except `queue-task`, the engine emits a `worker-state
 | `queue-task` | `{"type":"queue-task","task":{<Task>}}` | Sets `task.v=0`, saves the task, runs the local phase synchronously on the main thread, then interrupts the foreground IDLE 300 ms later so the remote phase runs. Peregrine (B8): while the account's engine is starting, migrating, in restart backoff or restarting, `tasks_queue` accepts tasks and holds them in memory, in order, writing them right after the next handshake and before anything queued later (so an undo stays behind its original); held tasks get a failed `task:update` (`error.key: "engine-not-running"`) if the run ends for good. An account with no run at all (stopped, needs sign-in) is still rejected with `engine-not-running`. Not persisted across app quit. | `main.cpp:1021-1042`; `src-tauri/src/engine/mod.rs` `queue_task` |
 | `cancel-task` | `{"type":"cancel-task","taskId":"<id>"}` | Sets `should_cancel=true` on the stored task. Has no effect if the remote phase already ran. A long `GetManyRFC2822Task` checks it mid-run. | `main.cpp:1044-1048`, `TaskProcessor.cpp:1030-1039` |
 | `wake-workers` | `{"type":"wake-workers"}` | Marks every folder `busy`, wakes the 120 s sleepers and interrupts IDLE. Mailspring sends it on "Sync now", on resume from sleep and on coming online. | `main.cpp:1050-1064`; `A:src/flux/mailsync-bridge.ts:265-270` |
-| `need-bodies` | `{"type":"need-bodies","ids":["<messageId>",...]}` | **Fire-and-forget.** If the foreground worker exists, queues the ids in its memory and interrupts IDLE. Each fetched body arrives as a `Message` persist delta with `body` included, plus a `MessageBody` row. Works for messages of any age. **[patch 0009]** An id already queued moves to the front instead of being queued twice, and a message whose body is already stored is skipped (log `- Body for message ID <id> is already stored`). **Before the foreground worker exists** the ids are **discarded**: `if (fgWorker) ...`, nothing is stored or retried, and the `worker-state` ack reports `handled:"need-bodies", interrupted:false`. With patch 0009 the foreground announces itself with a `worker-state` `{"worker":"foreground","state":"busy"}` as it starts; Peregrine holds requests until that event, sends them once then, sends new ones at once afterwards, and re-sends what is still missing every 60 s (§7 item 8). The in-memory queue is lost if the process dies. | `main.cpp` `need-bodies`; `SyncWorker::idleQueueBodiesToSync`, `idleCycleIteration`; patch 0009 |
+| `need-bodies` | `{"type":"need-bodies","ids":["<messageId>",...]}` | **Fire-and-forget.** If the foreground worker exists, queues the ids in its memory and interrupts IDLE. Each fetched body arrives as a `Message` persist delta with `body` included, plus a `MessageBody` row. Works for messages of any age. **[patch 0009]** An id already queued moves to the front instead of being queued twice, and a message whose body is already stored is skipped (log `- Body for message ID <id> is already stored`), **unless one of its attachment files is missing or empty on disk**: then the body is fetched again, which writes the files (log `... is stored but a file of it is missing; fetching again`). This is how Peregrine downloads an attachment on demand (m1-design READ-4). **Before the foreground worker exists** the ids are **discarded**: `if (fgWorker) ...`, nothing is stored or retried, and the `worker-state` ack reports `handled:"need-bodies", interrupted:false`. With patch 0009 the foreground announces itself with a `worker-state` `{"worker":"foreground","state":"busy"}` as it starts; Peregrine holds requests until that event, sends them once then, sends new ones at once afterwards, and re-sends what is still missing every 60 s (§7 item 8). The in-memory queue is lost if the process dies. | `main.cpp` `need-bodies`; `SyncWorker::idleQueueBodiesToSync`, `idleCycleIteration`; patch 0009 |
 | `sync-calendar` | `{"type":"sync-calendar"}` | Runs one calendar pass now (no contacts). | `main.cpp:1076-1103` |
 | `search-remote` | `{"type":"search-remote","searchId":"s1","criteria":[...],"folderIds"?:[...],"limit"?:N,"fetchLimit"?:N,"gmailRaw"?:"...","ingestLimit"?:N}` | Server-side IMAP SEARCH on a separate connection. A newer request supersedes the one in flight. Results come back as `ProcessSearchResult` (§4.3). Matches with no local row are dropped unless `ingestLimit` > 0 **[patch 0007]**: then up to N of them (newest first) get their headers stored like a header scan and are returned too. | `main.cpp:1105-1114`; `SearchWorker.cpp:274-401`; patch 0007 |
 | `search-remote-cancel` | `{"type":"search-remote-cancel","searchId":"s1"}` | | `main.cpp:1116-1118` |
@@ -991,6 +992,9 @@ When `WORKER_STATE_EVENTS=1` (Peregrine always sets it), the engine writes
   `{"state":"sleeping","wake":n,"error":bool}` when it sleeps (error: after a failure);
 - foreground: `busy` (as it starts, patch 0009, and after each IDLE), `idle` (entering IDLE),
   `{"state":"sleeping","error":true}` after a failure;
+- either worker, while it waits 30-120 s to retry a rejected login **[patch 0015]**:
+  `{"state":"sleeping","error":true,"reason":"login-rejected"}` (then foreground `busy` /
+  background `running` when it tries again);
 - main: `{"handled":"<type>","count":n,"interrupted":bool,"wake":n}` per stdin command.
 
 The core parses them (`EngineLine::WorkerState`) and emits the Tauri event
@@ -1000,12 +1004,23 @@ The core parses them (`EngineLine::WorkerState`) and emits the Tauri event
 {accountId: string, state: "idle" | "syncing" | "offline" | "error", detail: string | null, at: number /* unix ms */}
 ```
 
-Emitted only when `state` or `detail` changes (`src-tauri/src/engine/sync_state.rs`):
+Emitted only when `state` or `detail` changes (`src-tauri/src/engine/sync_state.rs`).
+**The UI reads the snapshot first, then listens**: command `engine_sync_states` returns the
+last event of every account (`[{accountId, state, detail, at}]`), since events emitted before
+the webview's listener exists (app launch, where spawn is ~3 ms after setup; a reload) are
+lost and an account that needs sign-in emits its `error` only once.
 - process spawned → `syncing`; before the background's first event it counts as syncing;
 - `offline` while `ProcessState.connectionError` is true;
+- `error` (`detail: "login rejected; retrying"`) while a worker waits after a rejected login
+  (patch 0015);
 - `error` (`detail: "sync failed; retrying"`) while the last background or foreground event
   is a sleep with `error: true`;
-- `syncing` while the background is running or the foreground is busy, else `idle`;
+- `syncing` while the background is running or the foreground is busy, else `idle`. A change
+  to `syncing` that comes from worker-state lines is emitted only after it has lasted 1 s
+  (`SYNCING_SHOWN_AFTER`), and dropped if anything else is set first: the foreground leaves
+  IDLE for every task, `need-bodies` and pushed message, and most 120 s background passes are
+  quick, so without it the indicator would flash on every keypress. Spawn's `syncing` and
+  every other change are immediate; the UI needs no debounce of its own;
 - process exit: stopped → `idle` with `detail: "stopped"`; a network exit → `offline`; any
   other exit (restart backoff), a failed migrate or launch, or a needed sign-in → `error` with
   the reason.

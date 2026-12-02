@@ -1,0 +1,145 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Report a worker waiting to retry a rejected login as sleeping
+
+After a rejected login (ErrorAuthentication) both workers wait 30 s, then 120 s, before they
+try again (sleepBeforeRetryingLogin), and emitted no worker-state event around the wait. A
+client folding worker states into a sync indicator kept the last one it saw, background
+"running" or foreground "busy", and showed the account as syncing for the whole wait while
+it was failing to log in.
+- Before the wait each worker emits {"state":"sleeping","error":true,"reason":"login-rejected"}
+  (the background with its wake generation).
+- After it the foreground emits "busy"; the background's next pass emits "running" as usual.
+
+Harness: test/scenarios/login-rejected-worker-state.yaml, with a worker_states expectation
+(mailsync.py now keeps every background/foreground worker-state line).
+---
+ MailSync/main.cpp                             |  7 +++++
+ test/README.md                                |  4 ++-
+ test/harness/mailsync.py                      |  2 ++
+ test/harness/scenario.py                      | 11 +++++++
+ .../login-rejected-worker-state.yaml          | 31 +++++++++++++++++++
+ 5 files changed, 54 insertions(+), 1 deletion(-)
+ create mode 100644 test/scenarios/login-rejected-worker-state.yaml
+
+diff --git a/MailSync/main.cpp b/MailSync/main.cpp
+index f5f5d35..2d56813 100644
+--- a/MailSync/main.cpp
++++ b/MailSync/main.cpp
+@@ -235,7 +235,11 @@ void runForegroundSyncWorker() {
+             exceptions::logCurrentExceptionWithStackTrace();
+             int retryDelay = retryDelayAfterLoginRejected(ex, *fgWorker, loginRejections);
+             if (retryDelay >= 0) {
++                // Peregrine (patches/engine/0015): say the worker waits after a rejected login,
++                // so a client does not show it as working for the whole wait.
++                SharedDeltaStream()->emitWorkerState("foreground", {{"state", "sleeping"}, {"error", true}, {"reason", "login-rejected"}});
+                 sleepBeforeRetryingLogin(retryDelay);
++                SharedDeltaStream()->emitWorkerState("foreground", {{"state", "busy"}});
+                 continue;
+             }
+             if (!ex.isRetryable()) {
+@@ -329,6 +333,9 @@ void runBackgroundSyncWorker() {
+             exceptions::logCurrentExceptionWithStackTrace();
+             int retryDelay = retryDelayAfterLoginRejected(ex, *bgWorker, loginRejections);
+             if (retryDelay >= 0) {
++                // Peregrine (patches/engine/0015): as in the foreground; the loop's next pass
++                // reports "running" again.
++                SharedDeltaStream()->emitWorkerState("background", {{"state", "sleeping"}, {"wake", wake}, {"error", true}, {"reason", "login-rejected"}});
+                 sleepBeforeRetryingLogin(retryDelay);
+                 continue;
+             }
+diff --git a/test/README.md b/test/README.md
+index cce2039..623d67b 100644
+--- a/test/README.md
++++ b/test/README.md
+@@ -148,7 +148,9 @@ last `--mode migrate` stdout), `test_auth: {error, error_service, log: [regex],
+ graph_calendar_token_requests, distinct_tokens, requests: {regex: n}, max_request_bytes,
+ event_writes: [[method, route regex, [field names]]], created_subjects, responses_sent}` (what the fake Graph server sent and still holds; `event_writes` every event POST, PATCH, DELETE and answer in order, `created_subjects` the subject each new event was POSTed with, `responses_sent` the answers that told the organizer), `local_search: {FTS5 query:
+ [thread subjects]}` (the threads a local search finds in `ThreadSearch`),
+-`unfetched_bodies: {max: n}` (empty `MessageBody` rows reserving a fetch), `unchanged_since:
++`unfetched_bodies: {max: n}` (empty `MessageBody` rows reserving a fetch), `worker_states:
++[{worker, state, error, reason}]` (each matched by some worker-state line of the current
++process; Peregrine patch 0015), `unchanged_since:
+ snapshot`, `running`, `exit`. Any
+ expectation may carry `xfail: reason` for a known engine bug: it is recorded, not failed,
+ and reported as XPASS once it starts passing.
+diff --git a/test/harness/mailsync.py b/test/harness/mailsync.py
+index bab9329..907d562 100644
+--- a/test/harness/mailsync.py
++++ b/test/harness/mailsync.py
+@@ -175,6 +175,7 @@ class ProcessState:
+     wake: int = 0                                      # latest wake generation the engine reported
+     worker_seq: int = 0
+     worker_event_at: float = 0.0                       # time.time() of the latest worker-state line
++    worker_events: list = field(default_factory=list)  # every background/foreground worker-state line
+ 
+ 
+ class MailsyncProcess:
+@@ -395,6 +396,7 @@ class MailsyncProcess:
+                     st.handled_seq = st.worker_seq
+             else:
+                 st.workers[d["worker"]] = WorkerState(st.worker_seq, d["state"], bool(d.get("error")), int(d.get("wake", 0)))
++                st.worker_events.append(d)
+ 
+     @property
+     def signalled(self) -> bool:
+diff --git a/test/harness/scenario.py b/test/harness/scenario.py
+index f573d02..2f3feb3 100644
+--- a/test/harness/scenario.py
++++ b/test/harness/scenario.py
+@@ -1587,6 +1587,17 @@ class ScenarioRun:
+         return [f"search {label} reported done: {self._search_result(self.labels[label])}"
+                 for label in labels if self._search_result(self.labels[label]) is not None]
+ 
++    def expect_worker_states(self, wanted: list) -> list:
++        """[{worker, state, error?, reason?}]: each was reported in some worker-state line
++        (WORKER_STATE_EVENTS=1) of the current process. Peregrine patch 0015."""
++        with self.ms._lock:
++            seen = list(self.ms.state.worker_events)
++        out = []
++        for w in wanted:
++            if not any(all(e.get(k) == v for k, v in w.items()) for e in seen):
++                out.append(f"no worker-state line matching {w}; saw {[{k: e.get(k) for k in w} for e in seen][-10:]}")
++        return out
++
+     def expect_deltas(self, arg: dict) -> list:
+         out = []
+         for cls, wants in arg.items():
+diff --git a/test/scenarios/login-rejected-worker-state.yaml b/test/scenarios/login-rejected-worker-state.yaml
+new file mode 100644
+index 0000000..e29b719
+--- /dev/null
++++ b/test/scenarios/login-rejected-worker-state.yaml
+@@ -0,0 +1,31 @@
++name: login-rejected-worker-state
++description: >
++  Peregrine patch 0015: while a worker waits to retry after a rejected login it says so with
++  a worker-state "sleeping" event carrying error and reason "login-rejected", and reports
++  itself working again when the wait ends. Without it the last event a client saw was
++  "busy" / "running", so a sync indicator showed the account syncing for the whole 30-120 s
++  wait. As in login-rejected-transiently, the engine keeps running and logs in again.
++source: "Peregrine patches/engine/0015-login-retry-worker-state.patch (engine:sync-state)"
++servers:
++  - {fake: dovecot}
++mailboxes:
++  INBOX: {messages: 5}
++steps:
++  - wait: quiescent
++  - server.reject: {at: {hook: before_command, command: "^LOGIN"}, text: "AUTHENTICATE failed."}
++  - server.drop_connections: {}
++  - client.wake: {}
++  - wait: {log: "^-X Login rejected: AUTHENTICATE failed"}
++  - wait: {log: "^--sleeping 30s before retrying login"}
++  - server.drop_connections: {}
++  - server.append: {mailbox: INBOX, messages: 1}
++  - client.wake: {}
++  - wait: {quiescent: true, timeout: 90}
++  - sync: pass
++expect:
++  running: true
++  worker_states:
++    - {state: sleeping, error: true, reason: login-rejected}
++  log_count: {"^-X Login rejected": {min: 1, max: 1}}
++  counts: {INBOX: 6}
++  db_matches_server: {}

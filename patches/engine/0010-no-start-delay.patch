@@ -36,10 +36,10 @@ index 2cfaaed..0eec98e 100644
  }
  
 diff --git a/test/harness/scenario.py b/test/harness/scenario.py
-index 7996704..3e05ca3 100644
+index 2173d8d..f573d02 100644
 --- a/test/harness/scenario.py
 +++ b/test/harness/scenario.py
-@@ -976,6 +976,18 @@ class ScenarioRun:
+@@ -995,6 +995,18 @@ class ScenarioRun:
                  out.append(f"log matches /{pattern}/ {n}x, expected {want}")
          return out
  

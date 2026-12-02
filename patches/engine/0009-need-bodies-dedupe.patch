@@ -10,28 +10,37 @@ looking at a message paid a full FETCH per repeat (18 fetches for 3 messages in 
 session), and those fetches hold up the task queue behind them.
 - idleQueueBodiesToSync moves an id that is already queued to the back (fetched first)
   instead of queueing it again.
-- Before fetching, the foreground skips a message whose MessageBody already has a value.
+- Before fetching, the foreground skips a message whose MessageBody already has a value
+  and whose attachment files are all on disk (non-empty unless the File says 0 bytes).
+  need-bodies is the only path that writes a missing attachment file again (a client asks
+  for the body when the user opens an attachment that is not on disk), so a stored body
+  with a missing file is still fetched.
 - runForegroundSyncWorker emits a foreground worker-state 'busy' event when it starts.
   need-bodies is discarded until fgWorker exists, so with WORKER_STATE_EVENTS=1 a client
   can hold its requests until this event instead of re-sending them on a timer.
 
-Harness: test/scenarios/need-bodies-repeated.yaml. search-index-body-fetched-again and
+Harness: test/scenarios/need-bodies-repeated.yaml, need-bodies-missing-file.yaml (with a
+files.remove step). search-index-body-fetched-again and
 search-index-legacy-length relied on need-bodies re-fetching a stored body: the first now
 also accepts the skip, the second clears the stored body to an attempted row first.
 ---
- MailSync/SyncWorker.cpp                       | 14 +++++++++
- MailSync/main.cpp                             |  3 ++
- test/scenarios/need-bodies-repeated.yaml      | 29 +++++++++++++++++++
- .../search-index-body-fetched-again.yaml      |  5 ++--
- .../scenarios/search-index-legacy-length.yaml |  5 +++-
- 5 files changed, 53 insertions(+), 3 deletions(-)
+ MailSync/SyncWorker.cpp                       | 55 ++++++++++++++++++-
+ MailSync/main.cpp                             |  3 +
+ test/README.md                                |  1 +
+ test/harness/scenario.py                      | 19 +++++++
+ test/scenarios/need-bodies-missing-file.yaml  | 34 ++++++++++++
+ test/scenarios/need-bodies-repeated.yaml      | 29 ++++++++++
+ .../search-index-body-fetched-again.yaml      |  5 +-
+ .../scenarios/search-index-legacy-length.yaml |  5 +-
+ 8 files changed, 146 insertions(+), 5 deletions(-)
+ create mode 100644 test/scenarios/need-bodies-missing-file.yaml
  create mode 100644 test/scenarios/need-bodies-repeated.yaml
 
 diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
-index 18bdb35..f01d247 100644
+index 18bdb35..a2b3ddd 100644
 --- a/MailSync/SyncWorker.cpp
 +++ b/MailSync/SyncWorker.cpp
-@@ -119,8 +119,12 @@ void SyncWorker::idleInterrupt(const std::function<void()> & whileLocked)
+@@ -119,12 +119,47 @@ void SyncWorker::idleInterrupt(const std::function<void()> & whileLocked)
  
  void SyncWorker::idleQueueBodiesToSync(vector<string> & ids) {
      // called on main thread
@@ -44,7 +53,42 @@ index 18bdb35..f01d247 100644
          idleFetchBodyIDs.push_back(id);
      }
  }
-@@ -133,6 +137,9 @@ void SyncWorker::idleCycleIteration()
+ 
++// Peregrine (patches/engine/0009): every file of the message is on disk (a zero-length file
++// only where the File says 0 bytes), which the stored-body skip below requires.
++static bool messageFilesOnDisk(Message * msg) {
++    json files = msg->files();
++    if (!files.is_array()) {
++        return true;
++    }
++    const string root = MailUtils::filesRootPath();
++    for (const auto & fj : files) {
++        if (!fj.is_object() || !fj.count("id") || !fj["id"].is_string() || !fj.count("filename") || !fj["filename"].is_string()) {
++            continue;
++        }
++        File f(fj);
++        std::error_code ec;
++        // u8path: the config path is UTF-8 (see cleanMessageCache).
++        auto path = std::filesystem::u8path(MailUtils::pathForFile(root, &f, false));
++        if (!std::filesystem::is_regular_file(path, ec)) {
++            return false;
++        }
++        auto size = std::filesystem::file_size(path, ec);
++        if (ec) {
++            return false;
++        }
++        bool expectsData = fj.count("size") && fj["size"].is_number() && fj["size"].get<double>() > 0;
++        if (size == 0 && expectsData) {
++            return false;
++        }
++    }
++    return true;
++}
++
+ void SyncWorker::idleCycleIteration()
+ {
+     // allocated mailcore objects freed when `pool` is removed from the stack
+@@ -133,6 +168,9 @@ void SyncWorker::idleCycleIteration()
      // Run body requests from the client. The inbox is the folder this worker keeps
      // selected, so a copy there is fetched without a SELECT.
      shared_ptr<Folder> preferredFolder = nullptr;
@@ -54,13 +98,21 @@ index 18bdb35..f01d247 100644
      while (true) {
          string id;
          {
-@@ -143,6 +150,13 @@ void SyncWorker::idleCycleIteration()
+@@ -143,11 +181,24 @@ void SyncWorker::idleCycleIteration()
              id = idleFetchBodyIDs.back();
              idleFetchBodyIDs.pop_back();
          }
++        Query byId = Query().equal("id", id);
++        auto msg = store->find<Message>(byId);
 +        bodyStored.bind(1, id);
 +        bool stored = bodyStored.executeStep();
 +        bodyStored.reset();
++        if (stored && msg.get() != nullptr && !messageFilesOnDisk(msg.get())) {
++            // need-bodies is the only thing that writes a missing attachment file again (the
++            // client asks for one when the user opens it), so a missing file means fetch.
++            logger->info("- Body for message ID {} is stored but a file of it is missing; fetching again", id);
++            stored = false;
++        }
 +        if (stored) {
 +            logger->info("- Body for message ID {} is already stored", id);
 +            continue;
@@ -68,6 +120,11 @@ index 18bdb35..f01d247 100644
          if (preferredFolder == nullptr) {
              preferredFolder = store->find<Folder>(Query().equal("accountId", account->id()).equal("role", "inbox"));
          }
+-        Query byId = Query().equal("id", id);
+-        auto msg = store->find<Message>(byId);
+         if (msg.get() != nullptr) {
+             logger->info("Fetching body for message ID {}", msg->id());
+ 
 diff --git a/MailSync/main.cpp b/MailSync/main.cpp
 index 3c960b3..c184d15 100644
 --- a/MailSync/main.cpp
@@ -82,6 +139,95 @@ index 3c960b3..c184d15 100644
      while(true) {
          uint64_t wake = MailUtils::workerWakeGeneration();
          try {
+diff --git a/test/README.md b/test/README.md
+index 0f40bfa..cce2039 100644
+--- a/test/README.md
++++ b/test/README.md
+@@ -105,6 +105,7 @@ Steps:
+ | `server.graph_events_delay: {seconds: n}` | answer each events listing n seconds late, with the events as they stood when it was asked, so a write lands mid-pass (`graph-calendar-event-create-during-pass`) |
+ | `server.graph_contacts_page_delay: {seconds: n}` | answer each contact delta page after the first n seconds late, so a write lands mid-read (`graph-contacts-create-during-full-read`) |
+ | `force_scans: {}` | backdate `lastDeep`/`lastShallow` in the DB and wake (see Stopgaps) |
++| `files.remove: {mailbox, uids}` | delete those messages' attachment files from disk, keeping their bodies (Peregrine patch 0009) |
+ | `db.sql: [statements]` | write the stopped engine's database (only under `restart: {before: [...]}`), to reproduce a stored state whose producing path is unknown; every derived layer must be written consistently |
+ | `restart: {binary: path, before: [steps]}` | stop and relaunch on the same database, optionally with another build; `before:` runs steps while the engine is stopped (server state it did not watch happen) |
+ | `snapshot: name`, `assert: {...}` | mid-scenario checkpoints |
+diff --git a/test/harness/scenario.py b/test/harness/scenario.py
+index 7996704..2173d8d 100644
+--- a/test/harness/scenario.py
++++ b/test/harness/scenario.py
+@@ -339,6 +339,8 @@ class ScenarioRun:
+             result = self._force_scans(arg or {})
+         elif verb == "db.sql":
+             result = self._db_sql(arg)
++        elif verb == "files.remove":
++            result = self._files_remove(arg)
+         elif verb == "assert":
+             self.check_expectations(arg)
+         elif verb.startswith("server."):
+@@ -353,6 +355,23 @@ class ScenarioRun:
+             self.labels[label] = result
+         return result
+ 
++    def _files_remove(self, arg: dict):
++        """{mailbox, uids}: delete the attachment files of those messages from disk, keeping their
++        bodies (a failed write, a cleaned files/ directory). Peregrine patch 0009."""
++        removed = 0
++        for mid in self._resolve_messages(arg):
++            with self.ms.db() as c:
++                files = json.loads(c.execute("SELECT data FROM Message WHERE id = ?", (mid,)).fetchone()["data"]).get("files") or []
++            for f in files:
++                fid = f["id"].lower()   # pathForFile lowercases the id
++                folder = self.ms.config_dir / "files" / fid[0:2] / fid[2:4] / fid
++                if folder.is_dir():
++                    shutil.rmtree(folder)
++                    removed += 1
++        if not removed:
++            raise ScenarioFailure(f"files.remove {arg}: no attachment files on disk to remove")
++        return removed
++
+     def _wait(self, arg):
+         if arg == "quiescent" or arg is None:
+             self.ms.wait_quiescent(timeout=180, ignore_busy=self.ignore_busy)
+diff --git a/test/scenarios/need-bodies-missing-file.yaml b/test/scenarios/need-bodies-missing-file.yaml
+new file mode 100644
+index 0000000..b7c035b
+--- /dev/null
++++ b/test/scenarios/need-bodies-missing-file.yaml
+@@ -0,0 +1,34 @@
++name: need-bodies-missing-file
++description: >
++  Peregrine patch 0009: need-bodies skips a message whose body is already stored, unless a
++  file of that message is missing on disk. need-bodies is the only thing that writes an
++  attachment file again (the client asks for the message's body when the user opens an
++  attachment that is not on disk), so with a file missing the body is fetched again and the
++  file comes back. A message whose files are all there is still skipped.
++source: "Peregrine patches/engine/0009-need-bodies-dedupe.patch; Peregrine READ-4 attachments"
++servers:
++  - {fake: dovecot}
++  - {dovecot: qresync}
++mailboxes:
++  # Older than the 90-day window: only need-bodies fetches these bodies.
++  INBOX:
++    messages: {count: 2, attachment: [report.bin, "0123456789abcdef0123456789abcdef"], age_days: 120}
++steps:
++  - wait: quiescent
++  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1, 2]}}
++  - wait: {log: "Fetching body for message ID", count: 2, timeout: 30}
++  - wait: {quiescent: true}
++  - assert: {files: {INBOX: {1: true, 2: true}}}
++  - files.remove: {mailbox: INBOX, uids: [1]}
++  - assert: {files: {INBOX: {1: false, 2: true}}}
++  - client.need_bodies: {messages: {mailbox: INBOX, uids: [1, 2]}}
++  - wait: {log: "Fetching body for message ID", count: 3, timeout: 30}
++  - wait: {quiescent: true}
++expect:
++  files: {INBOX: {1: true, 2: true}}
++  log_count:
++    "Fetching body for message ID": 3
++    "is stored but a file of it is missing; fetching again": 1
++    "- Body for message ID \\S+ is already stored": 1
++  db_matches_server: {}
++  running: true
 diff --git a/test/scenarios/need-bodies-repeated.yaml b/test/scenarios/need-bodies-repeated.yaml
 new file mode 100644
 index 0000000..ff3e214

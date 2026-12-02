@@ -20,10 +20,10 @@ Harness: test/scenarios/foreground-body-batch-yields-to-task.yaml.
  create mode 100644 test/scenarios/foreground-body-batch-yields-to-task.yaml
 
 diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
-index f01d247..a73227e 100644
+index a2b3ddd..447bf24 100644
 --- a/MailSync/SyncWorker.cpp
 +++ b/MailSync/SyncWorker.cpp
-@@ -1947,7 +1947,29 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+@@ -1984,7 +1984,29 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
      }
      
      SQLite::Statement markAttempted(store->db(), "UPDATE MessageBody SET fetchedAt = datetime('now') WHERE id = ? AND value IS NULL");
@@ -53,7 +53,7 @@ index f01d247..a73227e 100644
          // increment local sync state - it's fine if this sometimes fails to save,
          // we recompute the value via COUNT(*) during cleanup
          ls[LS_BODIES_PRESENT] = ls[LS_BODIES_PRESENT].get<long long>() + 1;
-@@ -1963,14 +1985,8 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+@@ -2000,14 +2022,8 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
          } catch (...) {
              // An error (typically the connection dropping) ends the batch. The reservations
              // not yet attempted are released so a later pass fetches them.
