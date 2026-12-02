@@ -3,7 +3,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dismissToast, showToast, TOAST_TTL_MS, DANGER_TTL_MS, updateToast, useToasts } from "./toasts";
-import { quietAction } from "./toastPolicy";
+import { quietAction, quietUndo } from "./toastPolicy";
+import { dropUndoKeys } from "./toasts";
 
 // The store is module state; read it through a tiny subscribe shim.
 let current: readonly { id: number; text: string; key?: string; action?: { label: string; run: () => void } }[] = [];
@@ -55,6 +56,37 @@ describe("P4 toasts", () => {
     expect(quietAction({ kind: "archive" }, { text: "Muted · later replies skip the inbox" })).toBe(false);
     // Select all reaches rows that are not on screen.
     expect(quietAction({ kind: "archive", bulk: {} as never })).toBe(false);
+  });
+
+  it("E is quiet only when the row left the list (Starred, All Mail, search keep it)", () => {
+    expect(quietAction({ kind: "archive" }, { removed: 1 })).toBe(true);
+    expect(quietAction({ kind: "archive" }, { removed: 0 })).toBe(false);
+    // S / U change the row in place: quiet either way.
+    expect(quietAction({ kind: "star" }, { removed: 0 })).toBe(true);
+  });
+
+  it("undo is quiet only for a quiet action whose row is back on screen", () => {
+    expect(quietUndo({ wasQuiet: true, restoredShown: true })).toBe(true);
+    expect(quietUndo({ wasQuiet: true, restoredShown: false })).toBe(false); // other view / thread
+    expect(quietUndo({ wasQuiet: false, restoredShown: true })).toBe(false); // e.g. "Sent and marked done"
+  });
+
+  it("only the newest toast shows the Z chip (Z undoes the newest action)", () => {
+    const unsub = showToast({ key: "unsub:m", text: "Unsubscribing from X", keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => {} } });
+    const trash = showToast({ key: "undo", text: "Trashed", keys: ["Z"], action: { label: "Undo", run: () => {} } });
+    const keysOf = (id: number) => (list() as readonly { id: number; keys?: string[]; action?: unknown }[]).find((t) => t.id === id);
+    expect(keysOf(unsub)?.keys).toBeUndefined();
+    expect(keysOf(unsub)?.action).toBeDefined(); // its Undo button still works
+    expect(keysOf(trash)?.keys).toEqual(["Z"]);
+    // A quiet E: nothing on screen advertises Z any more.
+    dropUndoKeys();
+    expect(keysOf(trash)?.keys).toBeUndefined();
+    // Z arriving later through updateToast (the "Sent" toast) wins too.
+    const other = showToast({ text: "Snoozed", keys: ["Z"] });
+    const sent = showToast({ text: "Sent" });
+    updateToast(sent, { keys: ["Z"] });
+    expect(keysOf(other)?.keys).toBeUndefined();
+    expect(keysOf(sent)?.keys).toEqual(["Z"]);
   });
 });
 
@@ -126,6 +158,69 @@ describe("P4 undo send: \"Sent · Undo\", no countdown", () => {
   });
 });
 
+describe("P4 send: failures are never silent; no-undo sends keep their Sent", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => {
+    for (const t of list()) dismissToast(t.id);
+    vi.useRealTimers();
+    vi.doUnmock("../features/composer/api-compose");
+  });
+
+  it("a draftSend failure after the optimistic Sent was dismissed raises a new toast", async () => {
+    let reject!: (e: unknown) => void;
+    vi.doMock("../features/composer/api-compose", async (orig) => ({
+      ...(await orig<typeof import("../features/composer/api-compose")>()),
+      composeApi: {
+        draftSend: () => new Promise((_r, rj) => (reject = rj)),
+        sendUndo: vi.fn(),
+        onOutboxUpdate: () => Promise.resolve(() => {}),
+      },
+    }));
+    vi.resetModules();
+    const toasts = await import("./toasts");
+    const { sendDraft, _resetForTests } = await import("../features/composer/sendController");
+    _resetForTests();
+    const reopen = vi.fn();
+    const p = sendDraft({ prepare: async () => ({ draftId: "d", subject: "Hi" }) as never, markDone: false, threadId: null } as never, { reopen });
+    const sent = toasts.useToasts()[0];
+    expect(sent.text).toBe("Sent");
+    toasts.dismissToast(sent.id); // the user closed it
+    await vi.advanceTimersByTimeAsync(0);
+    reject({ message: "no such draft" });
+    await p;
+    const t = toasts.useToasts();
+    expect(t.map((x) => [x.tone, x.text, x.detail])).toEqual([["danger", "Couldn’t send your message", "no such draft"]]);
+    t[0].action!.run();
+    expect(reopen).toHaveBeenCalled();
+    expect(toasts.useToasts()).toEqual([]);
+  });
+
+  it("undo window 0: Sent stays its 2 s instead of flashing away on queued", async () => {
+    let onUpdate: ((e: { outboxId: string; state: string }) => void) | null = null;
+    vi.doMock("../features/composer/api-compose", async (orig) => ({
+      ...(await orig<typeof import("../features/composer/api-compose")>()),
+      composeApi: {
+        draftSend: async () => ({ outboxId: "o0", releaseAt: Date.now() / 1000, archiveThreadId: null }),
+        sendUndo: vi.fn(),
+        onOutboxUpdate: (cb: typeof onUpdate) => {
+          onUpdate = cb;
+          return Promise.resolve(() => {});
+        },
+      },
+    }));
+    vi.resetModules();
+    const toasts = await import("./toasts");
+    const { sendDraft, _resetForTests } = await import("../features/composer/sendController");
+    _resetForTests();
+    await sendDraft({ prepare: async () => ({ draftId: "d", subject: "Hi" }) as never, markDone: false, threadId: null } as never, { reopen: () => {} }, 0);
+    onUpdate!({ outboxId: "o0", state: "queued" });
+    onUpdate!({ outboxId: "o0", state: "sending" });
+    expect(toasts.useToasts().map((t) => t.text)).toEqual(["Sent"]);
+    vi.advanceTimersByTime(2001);
+    expect(toasts.useToasts()).toEqual([]);
+  });
+});
+
 describe("P5 one-click unsubscribe: undo, not confirm", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
@@ -138,7 +233,7 @@ describe("P5 one-click unsubscribe: undo, not confirm", () => {
     const post = vi.fn(async () => 200);
     u.scheduleUnsubscribe("m1", "Acme", post);
     const t = toasts.useToasts()[0];
-    expect(t.text).toBe("Unsubscribed from Acme");
+    expect(t.text).toBe("Unsubscribing from Acme");
     expect(t.action?.label).toBe("Undo");
     expect(u.latestPendingUnsubscribe()?.messageId).toBe("m1");
     vi.advanceTimersByTime(u.UNSUB_UNDO_MS - 100);

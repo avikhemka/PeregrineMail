@@ -188,8 +188,8 @@ await page.keyboard.press("g");
 await page.keyboard.press("i");
 await sleep(300);
 
-// Search: '/', type queries char by char (latest wins; the 25 ms debounce is part of the
-// number). The mock's search_threads is a linear JS scan + sort of every thread per
+// Search: '/', type queries char by char, one key every 180 ms (Q2: no debounce, so each
+// key is sent at once with nothing in flight; latest wins). The mock's search_threads is a linear JS scan + sort of every thread per
 // keystroke (~60-90 ms at 100k), so at 100k this measures the mock, not Peregrine: the
 // 100k number is report-only and the gated one runs against a 12k-thread mock (scan
 // ~8 ms, about the Rust engine's p50). The core 100k search cost is gated by
@@ -213,7 +213,35 @@ async function searchRun(pg) {
   }
   return out;
 }
+// Burst: a fast typist (one key every BURST_KEY_MS) types a whole query, so keys arrive while
+// a query is in flight and Q2's trailing coalescing runs. One sample per query: last key ->
+// results for the final text painted (the newest timing; it is measured from the newest key).
+const BURST_KEY_MS = 30;
+async function searchBurst(pg, rounds = 3) {
+  const out = [];
+  for (let r = 0; r < rounds; r++) {
+    for (const q of ["budget", "from:ana", "kickoff notes", "is:unread", "invoice"]) {
+      await pg.keyboard.press("/");
+      await sleep(250);
+      const before = await pg.evaluate(() => (window.__pgSearchTimings ?? []).length);
+      for (const ch of q) {
+        await pg.keyboard.type(ch);
+        await sleep(BURST_KEY_MS);
+      }
+      await sleep(700);
+      const got = await pg.evaluate((b) => (window.__pgSearchTimings ?? []).slice(b), before);
+      if (got.length) out.push(got[got.length - 1]);
+      await pg.keyboard.press("Escape");
+      await sleep(100);
+      await pg.keyboard.press("Escape");
+      await sleep(250);
+      await pg.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
+    }
+  }
+  return out;
+}
 record("ui.search_keystroke_mock100k", await searchRun(page), null);
+record("ui.search_burst_mock100k", await searchBurst(page, 1), null);
 
 // Scroll: drive the list's scrollTop from rAF (main-thread scroll, the worst case) and
 // count frames that missed the 16.7 ms vsync.
@@ -354,6 +382,7 @@ async function selectFirst(n) {
   await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
   await sleep(500);
   record("ui.search_keystroke", await searchRun(p2), 60);
+  record("ui.search_burst", await searchBurst(p2), 60);
   await p2.close();
 }
 

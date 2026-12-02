@@ -1582,10 +1582,16 @@ inside a thread a removing action moves to the next conversation. `Z` undoes the
 action, send still in its window}. `L` = fuzzy move/label picker (Enter moves; ⇧Enter on a Gmail
 label only adds it). Row hover shows Mark done / Star / Unread / Trash; the dot toggles selection.
 Toasts: `src/app/toasts.tsx`. P4 toast diet: compact, bottom-left of the mail column (the sync
-indicator is bottom-right), 3 s (danger 8 s), at most three. Routine E / S / U show nothing
-(`app/toastPolicy.ts`; Z still undoes them, failures still toast and are listed by the sync
-indicator with Undo/Retry); Trash, Spam, Move, Mute and select-all actions keep "… · Z / Undo".
-No "Draft saved". Undo send shows "Sent · Z / Undo" for exactly the undo window, no countdown.
+indicator is bottom-right; top-right under the main bar while the composer is open), 3 s
+(danger 8 s), at most three. Routine E / S / U show nothing when the screen shows the change
+(`app/toastPolicy.ts`: E only when the row left the list, so E in All Mail / Starred / Sent /
+search keeps "Marked done · Z"; Z still undoes them, failures still toast and are listed by the
+sync indicator with Undo/Retry); their undo is quiet only when the restored row is on screen
+again (otherwise "Undone: …"). Only the newest toast shows the Z chip (`dropUndoKeys`; a quiet
+action drops every chip). Trash, Spam, Move, Mute and select-all actions keep "… · Z / Undo".
+No "Draft saved". Undo send shows "Sent · Z / Undo" for exactly the undo window, no countdown
+(with an undo window of 0, "Sent" for 2 s); a send that fails before the backend accepts it
+raises a new danger toast if "Sent" has already gone.
 
 **Composer (CMP-1..10, SND-1).** Opens on the keypress with recipients/subject from the cached
 thread (`provisionalFields`), while `draftCreate` runs; the backend's draft is merged without
@@ -2029,7 +2035,8 @@ bar opens), not on a keystroke.
 
 **UI.** `/` (`search.open`) swaps the main-bar title for `SearchBar`; `SearchSession` (Q2: no
 debounce: a keystroke with nothing in flight is sent at once; keystrokes during a query coalesce
-into one trailing query for the newest text; latest wins; the search base is warmed at idle 1.5 s
+into one trailing query for the newest text; latest wins, but the in-flight answer is still
+shown when the newest text extends it; clearing the box restores the base view at once; the search base is warmed at idle 1.5 s
 after launch, and again when the bar opens) installs results with `PageCache.replace(fetcher, firstPage)` (atomic, no
 empty frame) on the shell's one cache, so ThreadList, J/K/Enter, selection, triage and the overlay
 work unchanged; projections/actions use `SEARCH_VIEW` = role `all` (Mark done keeps a result,
@@ -2234,10 +2241,12 @@ mail DB, not taken from the UI; public hosts only; no cookies); else mailto → 
 new, to/subject/body from the URI) and the shell opens the composer on it (`pg:open-draft` window
 event) so nothing is sent without the user; else https/http link → opened in the browser. Mailto
 and web go through a confirmation dialog (↵ confirms, Esc cancels). One-click has no dialog (P5,
-`features/thread/unsubscribeUndo.ts`): the toast "Unsubscribed from X · Z / Undo" shows at once and
+`features/thread/unsubscribeUndo.ts`): the toast "Unsubscribing from X · Z / Undo" shows at once and
 the POST is held for `UNSUB_UNDO_MS` (5 s), like undo-send; Undo or Z (while it is the newest
-undoable action) drops it before anything leaves the machine; a window closed mid-hold sends it
-(`pagehide`); a failed POST raises a danger toast.
+undoable action) drops it before anything leaves the machine; closing the window only hides it
+(the hold runs on), but quitting the app inside the hold drops the request (hence
+"Unsubscribing", not "Unsubscribed"; a page reload tries it on `pagehide`); a failed POST raises
+a danger toast.
 
 ### READ-7 calendar invitations (read-only)
 

@@ -630,6 +630,27 @@ button.sync-summary:hover {
   display: inline;
 }
 
+/* The selection dot's hover halo too: back to the plain account dot (a checked row keeps its
+   filled dot). */
+:root[data-kbd-nav] .row:not(.row--checked):hover .row-dot {
+  box-shadow: inset 0 0 0 1.5px var(--acc, var(--rule-strong));
+}
+
+:root[data-kbd-nav] .row--unread:not(.row--checked):hover .row-dot {
+  box-shadow: none;
+}
+
+/* Snoozed / Scheduled: the due time and state stay; the hover actions don't swap in. */
+:root[data-kbd-nav] .snz-row:hover .snz-due,
+:root[data-kbd-nav] .sch-row:hover .sch-state {
+  display: inline-flex;
+}
+
+:root[data-kbd-nav] .snz-row:hover .snz-acts,
+:root[data-kbd-nav] .sch-row:hover .sch-acts {
+  display: none;
+}
+
 /* P3: opacity only. A moving or scaling entrance reads as latency; a 40 ms fade does not. */
 @keyframes pg-rise {
   from {
@@ -715,10 +736,15 @@ button.sync-summary:hover {
   }
 }
 
+/* Composer open: top-right, under the main bar's ⌘K hint, clear of the list rows' sender and
+   subject (top-left would cover the cursor row). */
 .toasts--top {
   top: 52px;
   bottom: auto;
+  left: auto;
+  right: var(--s-3);
   flex-direction: column;
+  align-items: flex-end;
 }
 
 .toast {

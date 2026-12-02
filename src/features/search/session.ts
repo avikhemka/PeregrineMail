@@ -7,7 +7,9 @@
 //     and only the latest text is sent when it lands (trailing, latest wins), so a fast typist
 //     never queues a query per letter;
 //   - latest wins: a response for anything but the newest query is dropped (and the backend
-//     interrupts the stale query, answering `superseded`);
+//     interrupts the stale query, answering `superseded`); the one exception is the query in
+//     flight while the user keeps typing the same word: its answer is shown until the newest
+//     text's lands. Clearing the box puts the base view back at once;
 //   - the newest response is installed with `cache.replace(fetcher, firstPage)`: one atomic
 //     swap, so the list never shows an empty frame between keystrokes; later pages and the
 //     live refresh on `mail:changed` go through the same query's fetcher;
@@ -117,9 +119,19 @@ export class SearchSession {
     this.typedAt = this.now();
     this.clearServerTimer();
     if (this.remoteQuery !== null && this.remoteQuery !== text.trim()) this.dropRemote();
+    if (this.inflight && !text.trim()) {
+      // Cleared: the base view comes back now; the running query's answer is stale (run bumps
+      // seq), so it can't flash results for an empty box or reset the cursor.
+      this.queued = null;
+      void this.run(text);
+      return;
+    }
     if (this.inflight) {
-      // Trailing: the newest text goes out as soon as the running query lands.
+      // Trailing: the newest text goes out as soon as the running query lands. Its answer is
+      // still shown meanwhile when the new text only extends it ("inv" → "invo": a progressive
+      // narrowing); otherwise (Backspace, a different word) it is stale and dropped.
       this.queued = text;
+      if (!text.startsWith(this.inflight.q)) this.seq++;
       this.changed();
       return;
     }

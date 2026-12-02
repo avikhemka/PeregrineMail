@@ -1,10 +1,12 @@
 // P5: one-click unsubscribe (READ-6, RFC 8058) with undo instead of a confirm dialog.
 //
-// Shift+U (or the Unsubscribe button) says "Unsubscribed from X · Z / Undo" at once and holds
+// Shift+U (or the Unsubscribe button) says "Unsubscribing from X · Z / Undo" at once and holds
 // the POST for the undo window, the way undo-send holds a message. Undo (the button, or Z
 // while it is the newest action) drops it before anything leaves the machine. When the
-// window ends the POST goes out; a failure raises a danger toast. If the window is closed
-// mid-window the held request is sent then (best effort): the user asked for it.
+// window ends the POST goes out; a failure raises a danger toast. The toast says
+// "Unsubscribing", not "Unsubscribed": closing the window only hides it (the timer keeps
+// running), but quitting the app inside the hold drops the request (a page reload sends it
+// on `pagehide`, best effort; a quitting process does not finish the POST).
 //
 // Plain TS (no React) so it is unit-tested.
 
@@ -42,7 +44,8 @@ async function send(p: Pending): Promise<void> {
 function installFlush() {
   if (flushInstalled || typeof window === "undefined") return;
   flushInstalled = true;
-  // Quitting inside the window: the user asked to unsubscribe, so send it now.
+  // Page going away (a reload) inside the window: the user asked to unsubscribe, so try now.
+  // On a real quit the process exits before the POST completes; the toast never claims it.
   window.addEventListener("pagehide", () => flushPendingUnsubscribes());
 }
 
@@ -64,7 +67,7 @@ export function scheduleUnsubscribe(messageId: string, senderName: string, post:
   };
   p.toast = showToast({
     key: `unsub:${messageId}`,
-    text: `Unsubscribed from ${senderName}`,
+    text: `Unsubscribing from ${senderName}`,
     keys: ["Z"],
     keysLabel: "to undo",
     action: { label: "Undo", run: () => void cancelUnsubscribe(messageId) },
@@ -97,7 +100,7 @@ export function latestPendingUnsubscribe(): { messageId: string; at: number } | 
   return p ? { messageId: p.messageId, at: p.at } : null;
 }
 
-/** Send every held request now (window closing). */
+/** Send every held request now (page going away; best effort). */
 export function flushPendingUnsubscribes(): void {
   for (const p of [...pending.values()]) void send(p);
 }

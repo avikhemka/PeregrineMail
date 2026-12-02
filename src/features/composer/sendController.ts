@@ -28,6 +28,9 @@ interface Live {
   at: number;
   /** End of the undo window (ms); null for a scheduled send (never undone by Z). */
   undoUntil: number | null;
+  /** The toast is the undo-window "Sent · Undo" one (it goes on release). False with an undo
+   *  window of 0: then "Sent" keeps its own short ttl instead of flashing away on `queued`. */
+  undoToast: boolean;
 }
 
 const live = new Map<string, Live>();
@@ -62,11 +65,11 @@ function apply(l: Live, e: OutboxUpdateEvent) {
     case "confirm-pending":
       // Out of the undo window: the "Sent" toast has said all there is (failures still speak).
       release(l);
-      dismissToast(l.toast);
+      if (l.undoToast) dismissToast(l.toast);
       return;
     case "sent":
       release(l);
-      dismissToast(l.toast);
+      if (l.undoToast) dismissToast(l.toast);
       live.delete(l.outboxId);
       return;
     case "failed":
@@ -132,7 +135,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
       ...(req.followUpDays ? { followUpDays: req.followUpDays } : {}),
     });
     const deadline = releaseAtMs(res.releaseAt);
-    const l: Live = { outboxId: res.outboxId, draft, toast, state: "held", released: false, archiveThreadId: res.archiveThreadId, hooks, at: Date.now(), undoUntil: req.sendAt ? null : deadline };
+    const l: Live = { outboxId: res.outboxId, draft, toast, state: "held", released: false, archiveThreadId: res.archiveThreadId, hooks, at: Date.now(), undoUntil: req.sendAt ? null : deadline, undoToast: false };
     live.set(res.outboxId, l);
     if (req.sendAt) {
       updateToast(toast, {
@@ -145,6 +148,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
         ttl: 5000,
       });
     } else if (deadline > Date.now() + 200) {
+      l.undoToast = true;
       updateToast(toast, {
         text: "Sent",
         keys: ["Z"],
@@ -164,13 +168,19 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
   } catch (e) {
     // Reopen with what was on screen (the backend may not have the last edits).
     const local = draft ? withPatch(draft, req.patch) : null;
-    updateToast(toast, {
-      tone: "danger",
+    let shownId = toast;
+    const spec = {
+      tone: "danger" as const,
       text: "Couldn’t send your message",
       detail: errText(e),
-      action: local ? { label: "Open draft", run: () => { dismissToast(toast); hooks.reopen(local); } } : undefined,
+      keys: undefined,
+      keysLabel: undefined,
+      action: local ? { label: "Open draft", run: () => { dismissToast(shownId); hooks.reopen(local); } } : undefined,
       ttl: null,
-    });
+    };
+    // The optimistic "Sent" may already be gone (dismissed, or pushed out by newer toasts): a
+    // failure must never be silent, so raise a new toast then.
+    if (updateToast(toast, spec) === false) shownId = showToast(spec);
   }
 }
 

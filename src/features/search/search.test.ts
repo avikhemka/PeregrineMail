@@ -191,6 +191,35 @@ describe("SearchSession", () => {
     expect(s.pending).toBe(false);
   });
 
+  it("Q2: clearing the box while a query is in flight puts the base back at once; the stale answer never shows", async () => {
+    const { s, cache, results } = setup(() => 80);
+    await cache.ensure(0, 1);
+    s.input("a");
+    await vi.advanceTimersByTimeAsync(20);
+    s.input("");
+    await vi.advanceTimersByTimeAsync(200);
+    expect(results).toEqual([]); // no results (and no cursor reset) for a cleared box
+    expect(s.applied).toBeNull();
+    expect(s.pending).toBe(false);
+    expect(cache.get(0)!.id).toBe("base-1");
+  });
+
+  it("Q2: an in-flight answer is shown only while the newest text extends it", async () => {
+    const { s, calls, results } = setup(() => 20);
+    s.input("inv");
+    s.input("invo"); // extends "inv": its answer is a fine interim view
+    await vi.advanceTimersByTimeAsync(20);
+    expect(results).toEqual(["inv"]);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(results).toEqual(["inv", "invo"]);
+    s.input("invoX");
+    s.input("rec"); // a different word: "invoX" is stale and dropped
+    await vi.advanceTimersByTimeAsync(20);
+    expect(calls).toEqual(["inv", "invo", "invoX", "rec"]);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(results).toEqual(["inv", "invo", "rec"]);
+  });
+
   it("latest wins: a slow older response never replaces a newer one", async () => {
     const { s, cache, results } = setup((q) => (q === "a" ? 80 : 5));
     s.input("a");

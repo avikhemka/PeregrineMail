@@ -46,11 +46,16 @@ export function useSplits(): { splits: SplitSummary[] | null; reload: () => Prom
   useEffect(() => {
     listeners.add(setSplits);
     if (!cached) void refreshSplits();
-    // P6: nextFrame keeps split counts current while the window is hidden.
-    let cancel = () => {};
+    // P6: nextFrame keeps split counts current while the window is hidden. The first pending
+    // frame wins (no re-arm per event): hidden, nextFrame is a 250 ms timer, and re-arming it on
+    // every delta of a sync burst would starve the refresh until the stream paused.
+    let cancel: (() => void) | null = null;
     const soon = () => {
-      cancel();
-      cancel = nextFrame(() => void refreshSplits());
+      if (cancel) return;
+      cancel = nextFrame(() => {
+        cancel = null;
+        void refreshSplits();
+      });
     };
     const un = api.onMailChanged(soon);
     // SPL-6: new AI categories move threads between splits.
@@ -59,7 +64,7 @@ export function useSplits(): { splits: SplitSummary[] | null; reload: () => Prom
     });
     return () => {
       listeners.delete(setSplits);
-      cancel();
+      cancel?.();
       void un.then((f) => f());
       void unAi.then((f) => f());
     };

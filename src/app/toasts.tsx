@@ -60,7 +60,30 @@ function arm(t: Toast) {
   if (ttl !== null) timers.set(t.id, setTimeout(() => dismissToast(t.id), ttl));
 }
 
+const advertisesZ = (keys?: string[]) => !!keys?.includes("Z");
+
+/** Only the newest toast may show the Z chip: Z undoes the newest action, so an older toast's
+ *  chip would promise an undo Z no longer does (its Undo button still works). */
+export function dropUndoKeys(except?: number): void {
+  let hit = false;
+  const next = toasts.map((t) => {
+    if (t.id === except || !advertisesZ(t.keys)) return t;
+    hit = true;
+    const keys = t.keys!.filter((k) => k !== "Z");
+    return { ...t, keys: keys.length ? keys : undefined, keysLabel: keys.length ? t.keysLabel : undefined };
+  });
+  if (!hit) return;
+  toasts = next;
+  emit();
+}
+
 export function showToast(spec: ToastSpec): number {
+  const id = showToastInner(spec);
+  if (advertisesZ(spec.keys)) dropUndoKeys(id);
+  return id;
+}
+
+function showToastInner(spec: ToastSpec): number {
   if (spec.key) {
     const cur = toasts.find((t) => t.key === spec.key);
     if (cur) {
@@ -88,6 +111,7 @@ export function updateToast(id: number, patch: Partial<ToastSpec>): boolean {
   toasts = toasts.map((t) => (t.id === id ? next : t));
   if ("ttl" in patch) arm(next);
   emit();
+  if (advertisesZ(patch.keys)) dropUndoKeys(id);
   return true;
 }
 
