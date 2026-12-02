@@ -211,6 +211,15 @@ fn alias_rules() {
 }
 
 #[test]
+fn style_profiles_validate() {
+    let t = open_with(None);
+    assert_eq!(t.s.set("ai.styleProfiles", &json!({"a": "  Warm.  ", "b": " "})).unwrap(), json!({"a": "Warm."}));
+    assert!(t.s.set("ai.styleProfiles", &json!({"a": "x".repeat(2001)})).is_err());
+    assert!(t.s.set("ai.styleProfiles", &json!({"a": 3})).is_err());
+    assert!(t.s.set("ai.styleProfiles", &json!(["a"])).is_err());
+}
+
+#[test]
 fn every_default_validates() {
     for k in registry::KEYS {
         assert_eq!((k.validate)(&(k.default)()).unwrap(), (k.default)(), "{}", k.key);
@@ -282,11 +291,13 @@ fn removed_account_entries_are_dropped() {
     let g = t.db.identity_list(Some("acc-g")).unwrap().remove(0);
     t.s.set("compose.defaultIdentityId", &json!(g.id)).unwrap();
     t.s.set("ai.accountEnabled", &json!({"acc-g": false, "acc-m": false})).unwrap();
+    t.s.set("ai.styleProfiles", &json!({"acc-g": "- You write briefly.", "acc-m": "- Formal."})).unwrap();
     t.db.delete_account("acc-g").unwrap();
     t.s.account_removed("acc-g");
     let v = t.s.snapshot().unwrap().values;
     assert_eq!(v["compose.defaultIdentityId"], Value::Null);
     assert_eq!(v["ai.accountEnabled"], json!({"acc-m": false}));
+    assert_eq!(v["ai.styleProfiles"], json!({"acc-m": "- Formal."}));
     let f = file_json(&t);
     assert!(f["identities"].as_array().unwrap().iter().all(|i| i["accountId"] != "acc-g"));
 }

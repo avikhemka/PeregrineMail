@@ -11,9 +11,9 @@ import { onOpenAiSettings, useAiStatus, type SettingsFocus } from "./store";
 export function AiHost() {
   const { accounts } = useAppData();
   const status = useAiStatus();
-  const [open, setOpen] = useState<{ focus?: SettingsFocus } | null>(null);
+  const [open, setOpen] = useState<{ focus?: SettingsFocus; accountId?: string } | null>(null);
 
-  useEffect(() => onOpenAiSettings((focus) => setOpen({ focus })), []);
+  useEffect(() => onOpenAiSettings((focus, accountId) => setOpen({ focus, accountId })), []);
   useCommand("ai.settings", () => {
     setOpen({});
     return true;
@@ -29,5 +29,5 @@ export function AiHost() {
   );
 
   if (!open) return null;
-  return <AiSettings accounts={accounts ?? []} focus={open.focus} onClose={() => setOpen(null)} />;
+  return <AiSettings accounts={accounts ?? []} focus={open.focus} focusAccount={open.accountId} onClose={() => setOpen(null)} />;
 }

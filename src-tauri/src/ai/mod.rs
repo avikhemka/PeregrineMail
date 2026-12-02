@@ -17,6 +17,7 @@ pub mod context;
 pub mod prompts;
 pub mod provider;
 pub mod sse;
+pub mod voice;
 #[cfg(test)]
 mod tests;
 
@@ -42,8 +43,14 @@ const MODELS_TTL_SECS: i64 = 86_400;
 const DEFAULT_CONTEXT: usize = 16_384;
 /// Cap on thread context regardless of model size (cost control).
 const MAX_THREAD_TOKENS: usize = 24_000;
-const VOICE_SAMPLES: usize = 4;
-const VOICE_SAMPLE_CHARS: usize = 700;
+/// AI-6: `{accountId: text}` writing-style profiles (registered setting, user-editable).
+pub const S_STYLE_PROFILES: &str = "ai.styleProfiles";
+/// Longest style profile kept (chars).
+pub const STYLE_MAX_CHARS: usize = 2000;
+/// Reply budget for a generated style profile.
+const STYLE_MAX_TOKENS: u32 = 900;
+/// Fewest sent emails a style profile is generated from.
+const STYLE_MIN_SAMPLES: usize = 3;
 /// Reply budget for an answer from the inbox (AI-7).
 const ASK_MAX_TOKENS: u32 = 800;
 /// `ai_cache.kind` of a thread summary.
@@ -87,7 +94,10 @@ pub trait MailSource: Send + Sync {
     fn account_active(&self, account_id: &str) -> bool {
         self.account(account_id).is_some()
     }
-    fn voice_samples(&self, account_id: &str, email: &str, n: usize, max_chars: usize) -> anyhow::Result<Vec<String>>;
+    /// AI-6: the user's own sent mail as style examples (`voice::select`).
+    fn voice_samples(&self, _q: &voice::VoiceQuery) -> anyhow::Result<Vec<voice::VoiceSample>> {
+        Ok(Vec::new())
+    }
     /// Local search (AI-7): total matches for `query` and the newest `limit` (thread id, date).
     fn search(&self, _query: &str, _limit: usize) -> anyhow::Result<ask::Hits> {
         Ok((0, Vec::new()))
@@ -119,11 +129,8 @@ impl MailSource for AppMail {
     fn account_active(&self, account_id: &str) -> bool {
         self.accounts.active().iter().any(|a| a.id == account_id)
     }
-    fn voice_samples(&self, account_id: &str, email: &str, n: usize, max_chars: usize) -> anyhow::Result<Vec<String>> {
-        Ok(self
-            .db
-            .with_conn(|c| context::voice_samples(c, account_id, email, n, max_chars))?
-            .unwrap_or_default())
+    fn voice_samples(&self, q: &voice::VoiceQuery) -> anyhow::Result<Vec<voice::VoiceSample>> {
+        Ok(self.db.with_conn(|c| voice::select(c, q))?.unwrap_or_default())
     }
     fn search(&self, query: &str, limit: usize) -> anyhow::Result<ask::Hits> {
         let Some(s) = &self.search else { return Ok((0, Vec::new())) };
@@ -411,7 +418,42 @@ impl AiService {
                 .collect(),
             provider: active,
             providers,
+            style_profiles: self.style_profiles()?.into_keys().map(|k| (k, true)).collect(),
         })
+    }
+
+    // ---------------------------------------------------------------- AI-6 writing style
+
+    /// Every saved writing-style profile, by account id (blank ones left out).
+    pub fn style_profiles(&self) -> CmdResult<BTreeMap<String, String>> {
+        let m: BTreeMap<String, String> = self.setting(S_STYLE_PROFILES)?.unwrap_or_default();
+        Ok(m.into_iter().filter(|(_, v)| !v.trim().is_empty()).collect())
+    }
+
+    /// The account's writing-style profile ("" when none).
+    pub fn style_get(&self, account_id: &str) -> CmdResult<String> {
+        Ok(self.style_profiles()?.remove(account_id).unwrap_or_default())
+    }
+
+    /// Save (trimmed) or, when blank, delete the account's profile. At most
+    /// [`STYLE_MAX_CHARS`] characters (`too-long`). Returns what was stored.
+    pub fn style_set(&self, account_id: &str, text: &str) -> CmdResult<String> {
+        let t = text.trim().replace("\r\n", "\n");
+        if t.chars().count() > STYLE_MAX_CHARS {
+            return Err(err("too-long", format!("Keep the writing style under {STYLE_MAX_CHARS} characters.")));
+        }
+        let mut m = self.style_profiles()?;
+        if t.is_empty() {
+            m.remove(account_id);
+        } else {
+            m.insert(account_id.to_string(), t.clone());
+        }
+        if m.is_empty() {
+            self.appdb()?.setting_delete(S_STYLE_PROFILES).map_err(|e| err("internal", e.to_string()))?;
+        } else {
+            self.set_setting(S_STYLE_PROFILES, &m)?;
+        }
+        Ok(t)
     }
 
     pub fn settings_set(&self, input: AiSettingsInput) -> CmdResult<()> {
@@ -536,6 +578,8 @@ impl AiService {
         if let AiRequest::Ask(a) = req {
             return self.prepare_ask(p, a, mail);
         }
+        // (style profile included, recipient-matched samples): AI-6 drafts only.
+        let mut style = (false, 0usize);
         let (model, messages, max_tokens, temperature, effort, fit, voice, cache) = match req {
             AiRequest::Draft(a) => {
                 if a.instruction.trim().is_empty() {
@@ -552,26 +596,44 @@ impl AiService {
                     .filter(|s| !s.trim().is_empty())
                     .or_else(|| Some(display).filter(|s| !s.trim().is_empty()))
                     .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string());
-                let samples = if a.use_voice_samples {
-                    mail.voice_samples(&a.account_id, &email, VOICE_SAMPLES, VOICE_SAMPLE_CHARS)
-                        .unwrap_or_else(|e| {
-                            log::warn!("ai: voice samples unavailable: {e:#}");
-                            Vec::new()
-                        })
-                } else {
-                    Vec::new()
-                };
-                let system = prompts::draft_system(&from_name, &samples);
-                let max_tokens = 1000;
-                let mut fit = None;
-                let thread_text = match &a.thread_id {
+                let thread = match &a.thread_id {
                     Some(tid) => {
                         let t = mail.thread(tid).map_err(CmdError::from)?.ok_or_else(|| err("not-found", format!("thread {tid}")))?;
                         if t.account_id != a.account_id && !t.account_id.is_empty() {
                             self.require_enabled(&t.account_id)?;
                         }
+                        Some(t)
+                    }
+                    None => None,
+                };
+                // AI-6 "Use my writing style": the profile and examples of the user's own mail,
+                // preferring mail to this draft's recipients (To/Cc, plus a reply's participants).
+                let (profile, samples) = if a.use_voice_samples {
+                    let participants = thread.iter().flat_map(|t| {
+                        t.messages.iter().filter(|m| !m.draft).flat_map(|m| m.from.iter().chain(&m.to).chain(&m.cc))
+                    });
+                    let recipients = voice::normalize_recipients(
+                        a.recipients.iter().map(String::as_str).chain(participants.map(|p| p.email.as_str())),
+                        &email,
+                        10,
+                    );
+                    let q = voice::VoiceQuery::draft(&a.account_id, &email, recipients, a.thread_id.is_some(), a.thread_id.clone());
+                    let samples = mail.voice_samples(&q).unwrap_or_else(|e| {
+                        log::warn!("ai: voice samples unavailable: {e:#}");
+                        Vec::new()
+                    });
+                    (Some(self.style_get(&a.account_id)?).filter(|p| !p.is_empty()), samples)
+                } else {
+                    (None, Vec::new())
+                };
+                let system = prompts::draft_system(&from_name, profile.as_deref(), &samples);
+                style = (profile.is_some(), samples.iter().filter(|s| s.to.is_some()).count());
+                let max_tokens = 1000;
+                let mut fit = None;
+                let thread_text = match &thread {
+                    Some(t) => {
                         let fixed = format!("{system}{}", a.instruction);
-                        let f = context::fit_thread(&t, Self::thread_budget(self.context_length(p, &model), max_tokens, &fixed));
+                        let f = context::fit_thread(t, Self::thread_budget(self.context_length(p, &model), max_tokens, &fixed));
                         let text = f.text.clone();
                         fit = Some(f);
                         Some(text)
@@ -612,6 +674,26 @@ impl AiService {
                 let cache = CacheTarget { thread_id: a.thread_id.clone(), version_key, message_count };
                 (model, prompts::messages(system, user), max_tokens, 0.2, provider::EFFORT_SUMMARY, Some(f), 0, Some(cache))
             }
+            AiRequest::Style(a) => {
+                self.require_enabled(&a.account_id)?;
+                let model = self.model_for(p, a.model.as_ref())?;
+                let (email, display) = mail
+                    .account(&a.account_id)
+                    .ok_or_else(|| err("not-found", format!("account {}", a.account_id)))?;
+                let name = Some(display)
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string());
+                let samples = mail.voice_samples(&voice::VoiceQuery::style(&a.account_id, &email)).map_err(CmdError::from)?;
+                if samples.len() < STYLE_MIN_SAMPLES {
+                    return Err(err(
+                        "no-samples",
+                        "Not enough sent mail in this account to learn your style from yet. Write the notes yourself, or try again once more of your sent mail has synced.",
+                    ));
+                }
+                let system = prompts::style_system(&name);
+                let user = prompts::style_user(&samples);
+                (model, prompts::messages(system, user), STYLE_MAX_TOKENS, 0.3, provider::EFFORT_STYLE, None, samples.len(), None)
+            }
             AiRequest::Ask(_) => unreachable!("handled above"),
         };
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
@@ -629,10 +711,12 @@ impl AiService {
                 sources: Vec::new(),
                 search_queries: Vec::new(),
                 sources_left_out: 0,
+                style_profile: style.0,
+                voice_matched: style.1 as u32,
             },
             temperature,
             effort,
-            cache_system: voice > 0,
+            cache_system: voice > 0 || style.0,
             cache,
             json_schema: None,
         })
@@ -718,6 +802,8 @@ impl AiService {
                 sources,
                 search_queries: queries,
                 sources_left_out: left_out,
+                style_profile: false,
+                voice_matched: 0,
             },
             temperature: 0.2,
             effort: provider::EFFORT_ASK,

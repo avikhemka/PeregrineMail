@@ -152,6 +152,23 @@ fn account_flags(v: &Value) -> Result<Value, String> {
     }
 }
 
+/// AI-6 `{accountId: text}`: each ≤ 2,000 characters, trimmed; blank entries dropped.
+fn style_profiles(v: &Value) -> Result<Value, String> {
+    const WHY: &str = "must be an object of account id → text";
+    let obj = v.as_object().ok_or(WHY)?;
+    let mut out = serde_json::Map::new();
+    for (k, t) in obj {
+        let t = t.as_str().ok_or(WHY)?.trim();
+        if t.chars().count() > crate::ai::STYLE_MAX_CHARS {
+            return Err(format!("for {k} must be at most {} characters", crate::ai::STYLE_MAX_CHARS));
+        }
+        if !t.is_empty() {
+            out.insert(k.clone(), json!(t));
+        }
+    }
+    Ok(Value::Object(out))
+}
+
 fn opt_string(v: &Value, max: usize) -> Result<Value, String> {
     match v {
         Value::Null => Ok(Value::Null),
@@ -275,6 +292,13 @@ pub static KEYS: &[KeyDef] = &[
         doc: "{accountId: false} turns AI off for an account (AI-5). Missing = on.",
         default: || json!({}),
         validate: account_flags,
+    },
+    KeyDef {
+        key: crate::ai::S_STYLE_PROFILES,
+        doc: "AI-6 {accountId: text}: your writing style per account (≤ 2,000 characters), sent with an AI draft \
+              when \u{201c}Use my writing style\u{201d} is on. Edit it in Settings → AI.",
+        default: || json!({}),
+        validate: style_profiles,
     },
     // Automatic AI (AI-5, AI-8, SPL-6): off by default; when on, mail content of the newest
     // inbox conversations is sent to the active provider in the background.

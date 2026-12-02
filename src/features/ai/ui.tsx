@@ -97,13 +97,21 @@ export function contextParts({
   messages,
   thread,
   selectionWords,
+  kind,
 }: {
   preview: AiPreview | null;
   messages?: number | null;
   thread?: boolean;
   selectionWords?: number;
+  /** "style": generating a writing-style profile (AI-6) from sent mail. */
+  kind?: "style";
 }): ContextPart[] {
   const parts: ContextPart[] = [];
+  if (kind === "style") {
+    const n = preview?.voiceSamples ?? 0;
+    parts.push({ text: `${n} of your sent ${n === 1 ? "email" : "emails"}`, title: "Your most recent sent emails from this account, as plain text with quoted history and signatures removed; who they went to is not sent, but names inside the emails are" });
+    return parts;
+  }
   // AI-7 ask: the numbered conversations found by local search.
   if (preview?.sources?.length) {
     const n = preview.sources.length;
@@ -126,7 +134,14 @@ export function contextParts({
   } else if (selectionWords === undefined && (preview || !thread))
     parts.push({ text: "your instruction only", title: "No conversation: only the instruction is sent" });
   else if (selectionWords === undefined) parts.push({ text: "this thread", title: "The conversation as plain text, quoted history removed" });
-  if (preview?.voiceSamples) parts.push({ text: `${preview.voiceSamples} of your sent emails as style samples`, title: "AI-6: a few of your recent sent messages, quotes removed" });
+  if (preview?.styleProfile) parts.push({ text: "your writing style notes", title: "AI-6: the notes from Settings → AI → Your writing style" });
+  if (preview?.voiceSamples) {
+    const m = preview.voiceMatched ?? 0;
+    parts.push({
+      text: `${preview.voiceSamples} of your sent emails as style samples${m ? ` (${m} to these recipients)` : ""}`,
+      title: "AI-6: your own sent emails, quoted text and signatures removed; ones to the same people first, then the same kind (reply or new), then the newest",
+    });
+  }
   return parts;
 }
 
@@ -141,8 +156,10 @@ export function ContextSent({
   thread,
   selectionWords,
   sent,
+  kind,
 }: {
   preview: AiPreview | null;
+  kind?: "style";
   loading?: boolean;
   messages?: number | null;
   /** A thread is attached to the request (shown until the preview says how much of it). */
@@ -151,7 +168,7 @@ export function ContextSent({
   sent?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const parts = contextParts({ preview, messages, thread, selectionWords });
+  const parts = contextParts({ preview, messages, thread, selectionWords, kind });
   return (
     <div className={`ai-ctx${open ? " is-open" : ""}`}>
       <button

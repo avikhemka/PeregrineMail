@@ -51,9 +51,6 @@ impl MailSource for Mail {
     fn account_active(&self, id: &str) -> bool {
         !self.removed.lock().contains(id)
     }
-    fn voice_samples(&self, _: &str, _: &str, _: usize, _: usize) -> anyhow::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
     fn inbox_recent(&self, limit: usize) -> anyhow::Result<Vec<Recent>> {
         Ok(self
             .threads

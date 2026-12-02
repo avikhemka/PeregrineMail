@@ -1,10 +1,9 @@
 //! Mail context for prompts: sanitised body HTML → plain text without quoted history,
-//! thread formatting, token estimates and budget-fitting, voice samples (AI-6).
+//! thread formatting, token estimates and budget-fitting. Voice samples (AI-6): `voice.rs`.
 
 use html5ever::tendril::TendrilSink;
 use html5ever::{local_name, ns, parse_fragment, QualName};
 use markup5ever_rcdom::{Handle, NodeData, RcDom};
-use rusqlite::Connection;
 
 use crate::db::sanitize;
 use crate::types::{Participant, ThreadDetail};
@@ -220,48 +219,6 @@ pub fn fit_thread(detail: &ThreadDetail, budget_tokens: usize) -> FittedThread {
     FittedThread { text, truncated: truncated || omitted > 0, omitted, included }
 }
 
-/// Up to `n` recent sent messages of `account_id` written by `email` (AI-6), as text with
-/// quotes removed, each 40..=`max_chars` chars (longer ones cut). Uses the
-/// `(accountId, date DESC)` index and scans at most 300 rows.
-pub fn voice_samples(conn: &Connection, account_id: &str, email: &str, n: usize, max_chars: usize) -> anyhow::Result<Vec<String>> {
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct C {
-        email: Option<String>,
-    }
-    #[derive(serde::Deserialize, Default)]
-    #[serde(default)]
-    struct M {
-        from: Vec<C>,
-        plaintext: bool,
-    }
-    let mut stmt = conn.prepare_cached(
-        "SELECT M.data, B.value FROM Message AS M JOIN MessageBody AS B ON B.id = M.id
-          WHERE M.accountId = ?1 AND IFNULL(M.draft, 0) = 0 AND B.value IS NOT NULL
-          ORDER BY M.date DESC LIMIT 300",
-    )?;
-    let mut rows = stmt.query([account_id])?;
-    let mut out = Vec::new();
-    while let Some(r) = rows.next()? {
-        let data: Option<String> = r.get(0)?;
-        let m: M = data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
-        let mine = m.from.first().and_then(|c| c.email.as_deref()).is_some_and(|e| e.eq_ignore_ascii_case(email));
-        if !mine {
-            continue;
-        }
-        let body: String = r.get(1)?;
-        let text = html_to_text(&sanitize::render_body(&body, m.plaintext).html);
-        if text.chars().count() < 40 {
-            continue;
-        }
-        out.push(truncate_chars(&text, max_chars).0);
-        if out.len() >= n {
-            break;
-        }
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,34 +317,5 @@ mod tests {
         assert!(f.text.contains("(no subject)"));
         assert!(f.text.contains("snip"));
         assert!(!f.text.contains("Ann"));
-    }
-
-    #[test]
-    fn voice_samples_filters_to_own_mail() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE Message (id, accountId, data, date, draft, threadId);
-             CREATE TABLE MessageBody (id, value, fetchedAt);",
-        )
-        .unwrap();
-        let long = "Thanks for the update, I will review it tomorrow and get back to you.";
-        let rows = [
-            ("m1", "a", "me@x.com", 10, 0, long),
-            ("m2", "a", "other@x.com", 20, 0, long),
-            ("m3", "a", "ME@x.com", 30, 1, long),
-            ("m4", "a", "me@x.com", 40, 0, "too short"),
-            ("m5", "b", "me@x.com", 50, 0, long),
-            ("m6", "a", "me@x.com", 60, 0, "<p>Sure, Friday works for me. See you at the office around ten.</p>"),
-        ];
-        for (id, acct, from, date, draft, body) in rows {
-            let data = serde_json::json!({"from":[{"email":from}], "plaintext": !body.starts_with('<')}).to_string();
-            conn.execute("INSERT INTO Message VALUES (?1,?2,?3,?4,?5,'t')", rusqlite::params![id, acct, data, date, draft]).unwrap();
-            conn.execute("INSERT INTO MessageBody VALUES (?1,?2,0)", rusqlite::params![id, body]).unwrap();
-        }
-        let s = voice_samples(&conn, "a", "me@x.com", 5, 600).unwrap();
-        assert_eq!(s.len(), 2);
-        assert!(s[0].starts_with("Sure, Friday"));
-        assert_eq!(s[1], long);
-        assert_eq!(voice_samples(&conn, "a", "me@x.com", 1, 600).unwrap().len(), 1);
     }
 }
