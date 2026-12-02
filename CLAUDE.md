@@ -46,6 +46,7 @@ Status of M0 is in `docs/m0-findings.md`.
 ```bash
 scripts/fetch-engine.sh          # clone engine at pinned SHA, apply patches
 scripts/build-engine.sh          # build build/engine/mailsync (arm64)
+scripts/build-app.sh [--open]    # release Peregrine.app with the engine inside (build/app)
 /usr/bin/python3 -m unittest discover tools/m0
 pnpm install && pnpm tauri dev   # run the app
 pnpm typecheck && pnpm test      # UI tests

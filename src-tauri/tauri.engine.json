@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "../build/engine/mailsync": "engine/mailsync",
+      "../build/engine/icu-tzdata/": "engine/icu-tzdata/",
+      "../build/engine/BUILD-INFO.txt": "engine/BUILD-INFO.txt"
+    }
+  }
+}
