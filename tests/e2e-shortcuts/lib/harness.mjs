@@ -102,6 +102,12 @@ function probe() {
   const rows = listVisible ? rowEls.map(row) : [];
   const article = q("article.tv[data-thread-id]");
   const thread = article && visible(article) ? { id: article.getAttribute("data-thread-id"), subject: article.getAttribute("aria-label") } : null;
+  // The open conversation's flags: its (hidden) list row's unread / star / mute, and the star in
+  // the conversation header. A key that stars or marks unread behind a modal changes these.
+  const openRow = thread && rowEls.find((e) => e.getAttribute("data-thread-id") === thread.id);
+  const openFlags = thread
+    ? { unread: openRow ? openRow.classList.contains("row--unread") : null, starred: openRow ? !!q(".row-glyph--star", openRow) : null, muted: openRow ? !!q(".row-glyph--muted", openRow) : null, headerStar: !!q("article.tv .tv-starred") }
+    : null;
   const composerEl = q("section.composer");
   const aiBar = q(".ai-bar");
   const sum = q("section.ai-sum");
@@ -121,6 +127,7 @@ function probe() {
     rows,
     cursor: rows.find((r) => r.selected) ?? null,
     thread,
+    openFlags,
     dialogs: qa("[role=dialog]").filter(visible).map((d) => d.getAttribute("aria-label")).filter((l) => l !== "Settings sections" && l !== "Sync status"),
     composer: composerEl ? { title: composerEl.getAttribute("aria-label"), focused: composerEl.contains(act) } : null,
     aiBar: aiBar ? (/ai-bar--(\w+) ai-bar--(\w+)/.exec(aiBar.className) ?? []).slice(1).join(":") : null,

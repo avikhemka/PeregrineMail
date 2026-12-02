@@ -1,6 +1,7 @@
 // Esc between a composer and a conversation's summary card, which can both be open. The rule
 // does not depend on which handler registered last (effects re-register as state changes):
-//   - focus inside the composer: Esc is the composer's (it closes, the card stays);
+//   - focus inside the composer (or nowhere, after a click in it): Esc is the composer's (it
+//     closes, the card stays);
 //   - otherwise the card closes first (it sits above the messages), then the composer.
 
 let cards = 0;
@@ -20,8 +21,26 @@ export function summaryCardShown(): boolean {
   return cards > 0;
 }
 
-export function focusInComposer(active: Element | null = typeof document === "undefined" ? null : document.activeElement): boolean {
-  return !!active?.closest?.(".composer");
+// The last element pressed with the pointer. A click on something in the composer that does not
+// take focus (its title, blank space, and in WKWebView every button and checkbox: Attach, Send
+// later, From, "Mark done after sending") leaves focus on <body>, yet the owner is working in
+// the composer: Esc must still be the composer's.
+let lastPointer: Element | null = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("pointerdown", (e) => {
+    lastPointer = e.target instanceof Element ? e.target : null;
+  }, true);
+}
+
+/** Inside the composer: focus is in it, or focus is nowhere (<body>) and the last pointer press
+ *  was in a composer that is still on screen. */
+export function focusInComposer(
+  active: Element | null = typeof document === "undefined" ? null : document.activeElement,
+  pointer: Element | null = lastPointer,
+): boolean {
+  if (active?.closest?.(".composer")) return true;
+  const nowhere = !active || active.tagName === "BODY" || active.tagName === "HTML";
+  return nowhere && !!pointer?.isConnected && !!pointer.closest?.(".composer");
 }
 
 /** Who Esc closes: the composer or the summary card (both open). */

@@ -611,16 +611,29 @@ test("AI bar error with no default model: ↵ opens Settings → AI (one dialog,
   assert.ok(s.composer, "the composer is still open");
 });
 
+/** After Settings → AI closed over a conversation `opened` from the cursor row (`row`, taken
+ *  before it opened): Esc to the list and check the row was not starred / marked unread behind
+ *  Settings (the hidden list shows no flags while the conversation is open). */
+async function rowUntouched(app, row) {
+  await app.press("escape");
+  const s = await app.until((x) => !x.thread && x.cursor?.id === row.id, "back on the row in the list");
+  assert.equal(s.cursor.unread, false, "U did not mark it unread behind Settings");
+  assert.equal(s.cursor.starred, row.starred, "S did not star it behind Settings");
+  assert.equal(s.cursor.muted, row.muted, "M did not mute it behind Settings");
+}
+
 /** Settings → AI opened from a card, with focus taken off its field: list keys must do nothing. */
 async function listKeysInertOverAiSettings(app, threadId) {
   await app.blur();
-  const pick = (x) => ({ thread: x.thread?.id ?? null, dialogs: x.dialogs, section: x.settingsSection, rows: x.rows.map((r) => r.id).slice(0, 6), composer: x.composer?.title ?? null });
+  // openFlags: the open conversation's unread / star / mute, so S or U acting on it shows.
+  const pick = (x) => ({ thread: x.thread?.id ?? null, flags: x.openFlags, dialogs: x.dialogs, section: x.settingsSection, rows: x.rows.map((r) => r.id).slice(0, 6), composer: x.composer?.title ?? null });
   for (const k of ["j", "k", "e", "#", "s", "u", "c", "r"]) await app.unchanged(() => app.press(k), pick, `${k} behind Settings → AI`, 200);
   const s = await app.state();
   assert.equal(s.thread?.id ?? null, threadId);
 }
 
-test("Summary card 'Choose a model': Settings → AI with the cursor in the model search; J/E/#/S do nothing behind it; Esc goes back to the conversation", { covers: ["ai.settings@ai-card"], query: { ai: "key" } }, async (app) => {
+test("Summary card 'Choose a model': Settings → AI with the cursor in the model search; J/E/#/S do nothing behind it; Esc goes back to the conversation", { covers: ["ai.settings@ai-card"], query: { ai: "key", reject: "0" } }, async (app) => {
+  const row = (await app.state()).cursor;
   const t = await app.openThread();
   await app.press("shift+s");
   await app.until((x) => x.summary === "error", "no-model card");
@@ -631,9 +644,12 @@ test("Summary card 'Choose a model': Settings → AI with the cursor in the mode
   await app.press("escape");
   const s = await app.until((x) => !x.dialogs.length, "Esc closes Settings");
   assert.equal(s.thread?.id, t.thread.id, "back to the same conversation");
+  if ((await app.state()).summary) await app.press("escape");
+  await rowUntouched(app, row);
 });
 
-test("Summary card 'AI settings' (key refused): Settings → AI with the cursor on Replace… (↵ opens the key field); list keys do nothing behind it", { covers: ["ai.settings@ai-card"], query: { aierror: "invalid-key" } }, async (app) => {
+test("Summary card 'AI settings' (key refused): Settings → AI with the cursor on Replace… (↵ opens the key field); list keys do nothing behind it", { covers: ["ai.settings@ai-card"], query: { aierror: "invalid-key", reject: "0" } }, async (app) => {
+  const row = (await app.state()).cursor;
   const t = await app.openThread();
   await app.press("shift+s");
   await app.until((x) => x.summary === "error", "key-refused card", 10_000);
@@ -647,6 +663,8 @@ test("Summary card 'AI settings' (key refused): Settings → AI with the cursor 
   await listKeysInertOverAiSettings(app, t.thread.id);
   await app.press("escape");
   await app.until((x) => !x.dialogs.length, "Esc closes Settings");
+  if ((await app.state()).summary) await app.press("escape");
+  await rowUntouched(app, row);
 });
 
 test("⇧A toast 'AI settings' clicked over Settings: Settings switches to AI (never a second panel under it); Esc closes", { covers: ["ai.settings@ai-card"], query: { ai: null } }, async (app) => {
@@ -1306,4 +1324,70 @@ test("Rebind ⌘K → ⌘⇧P: the palette follows; ⌘K does nothing", { covers
   await inert(app, "mod+k", "the list (⌘K unbound)");
   await app.press("mod+shift+p");
   await app.until((s) => has(s, PAL), "⌘⇧P opens the palette");
+});
+
+// ── Settings → AI opened from a card: the cursor request is one-shot ─────
+
+test("Settings → AI from a card, then ⌘1 and J down the section list: reaching AI keeps the cursor in the list (the card's field focus is spent)", { covers: ["ai.settings@ai-card", "settings.navKeys@settings", "settings.sectionKeys@settings"], query: { ai: "key" } }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "error", "no-model card");
+  await app.click("section.ai-sum [data-ai-next]");
+  await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI" && /^Search .* models$/.test(x.focus?.label ?? ""), "Settings → AI, cursor in the model search");
+  await app.press("mod+1");
+  await app.until((x) => x.settingsSection === "Accounts", "⌘1: Accounts");
+  const navFocused = () => app.eval(() => !!document.activeElement?.classList.contains("set-nav-item"));
+  for (let i = 0; i < 8; i++) await app.press("j");
+  let s = await app.until((x) => x.settingsSection === "AI", "J ×8: AI");
+  await app.settle(100);
+  assert.ok(await navFocused(), `focus stays on the section list (focus: ${JSON.stringify(s.focus)})`);
+  await app.press("j");
+  s = await app.until((x) => x.settingsSection === "General", "one more J: General");
+  // The mouse: clicking AI in the list does not pull the cursor into a field either.
+  await app.page.click(".set-nav-item:has-text('AI')");
+  await app.until((x) => x.settingsSection === "AI", "AI clicked");
+  await app.settle(100);
+  assert.ok(!(await app.state()).focus?.editable, "no field took the cursor");
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "Esc closes Settings");
+});
+
+// ── Over the Add-account modal: one dialog at a time ─────────────────────
+
+async function addAccountOpen(app) {
+  await app.click(".sb-add");
+  return app.until((x) => only(x, "Add account"), "Add account open");
+}
+
+test("⌘K over Add account: the modal closes and the palette opens in its place (one dialog), in the list and over a conversation", { covers: ["palette.open@add-account"] }, async (app) => {
+  for (const inThread of [false, true]) {
+    const t = inThread ? await app.openThread() : null;
+    await addAccountOpen(app);
+    await app.press("mod+k");
+    let s = await app.until((x) => only(x, PAL) && x.focus?.editable, "only the palette, cursor in its input");
+    // What is typed goes into the visible palette.
+    await app.type("inbox");
+    assert.equal(await app.eval(() => document.querySelector("[role=dialog] input.pal-input")?.value), "inbox");
+    await app.press("escape");
+    s = await app.until((x) => !x.dialogs.length, "one Esc closes it: nothing left");
+    assert.equal(s.thread?.id ?? null, t?.thread.id ?? null, "the conversation (if any) stays");
+  }
+});
+
+test("⌘, over Add account: the modal closes and Settings opens on Accounts in its place (one dialog)", { covers: ["settings.open@add-account"] }, async (app) => {
+  const t = await app.openThread();
+  await addAccountOpen(app);
+  await app.press("mod+,");
+  let s = await app.until((x) => only(x, SETTINGS) && x.settingsSection === "Accounts", "only Settings, on Accounts");
+  await app.press("escape");
+  s = await app.until((x) => !x.dialogs.length, "one Esc closes it: nothing left");
+  assert.equal(s.thread?.id, t.thread.id, "the conversation stays");
+});
+
+test("Over Add account: ? / ⇧A / slash do nothing (no sheet, no Ask, no search under it)", { covers: ["help.shortcuts@add-account", "ai.ask@add-account", "search.open@add-account"] }, async (app) => {
+  await addAccountOpen(app);
+  const pick = (x) => ({ dialogs: x.dialogs, search: x.search, title: x.title, toasts: x.toasts });
+  for (const k of ["?", "shift+a", "/"]) await app.unchanged(() => app.press(k), pick, `${k} behind Add account`, 250);
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "closed");
 });

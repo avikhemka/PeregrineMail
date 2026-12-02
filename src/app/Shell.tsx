@@ -51,6 +51,7 @@ import { SplitTabs } from "../features/splits/SplitTabs";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsAsOf, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
+import { nextSnoozed } from "../features/snooze/model";
 import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import type { AiFocus, SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
@@ -538,6 +539,8 @@ export function Shell() {
     allRows(all).then(use, (e) => showToast({ tone: "danger", text: "Couldn’t load the whole selection", detail: errMsg(e) }));
     return true;
   };
+  /** Snoozed's order (soonest first), reported by SnoozedView while it is the view. */
+  const snoozedOrder = useRef<string[]>([]);
   const actRef = useRef<(make: Make, targets: ThreadRow[], opts?: ActOpts, bulk?: BulkSelection) => Action | null>(() => null);
   /** act() on the current targets (every row of the view when all are selected). */
   const actOn = (make: Make) => {
@@ -589,7 +592,10 @@ export function Shell() {
         return m;
       });
       if (openId && removed.has(openId)) {
-        setOpenId(idx >= 0 ? next.cursor : null);
+        // Opened from Snoozed: the next conversation is the next snoozed one (the order J / K
+        // step through), not the next row of the role view behind it. None left: back to Snoozed.
+        if (view.kind === "role" && view.role === "snoozed") setOpenId(nextSnoozed(snoozedOrder.current, openId, removed));
+        else setOpenId(idx >= 0 ? next.cursor : null);
       }
     }
     // E is quiet only when the row left the list (search, All mail, Starred keep it: say so).
@@ -899,6 +905,7 @@ export function Shell() {
   useCommand("palette.open", () => {
     setSheet(null);
     setSettings(false);
+    setAdding(false); // never a palette under (or over) Add account: one dialog at a time
     setPalette(true);
   });
   // "?": snapshot which commands do something here before the sheet (a modal) turns list keys off.
@@ -910,6 +917,7 @@ export function Shell() {
   const openSettings = (s: SectionId) => () => {
     setPalette(false);
     setSheet(null);
+    setAdding(false);
     setAiFocus(null);
     setSettings(s);
     return true;
@@ -924,6 +932,7 @@ export function Shell() {
       onOpenAiSettings((focus, accountId) => {
         setPalette(false);
         setSheet(null);
+        setAdding(false);
         setAiFocus({ focus, accountId, n: ++aiFocusSeq.current });
         setSettings("ai");
       }),
@@ -1296,6 +1305,9 @@ export function Shell() {
               active={!modal && !openId && !composer}
               openId={openId}
               following={snoozedFollow}
+              onOrder={(ids) => {
+                snoozedOrder.current = ids;
+              }}
               onOpen={(id) => {
                 prefetchThread(id);
                 setOpenId(id);

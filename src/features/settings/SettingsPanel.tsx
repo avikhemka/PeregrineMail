@@ -49,7 +49,20 @@ export interface AiFocus {
 }
 
 export function SettingsPanel({ section, aiFocus, onClose, onAddAccount }: { section?: SectionId; aiFocus?: AiFocus | null; onClose: () => void; onAddAccount: () => void }) {
-  const [cur, setCur] = useState<SectionId>(section ?? "accounts");
+  const [cur, setCurRaw] = useState<SectionId>(section ?? "accounts");
+  // An AI card's focus request is one-shot: it applies to the AI section it opened, and is spent
+  // as soon as the owner picks a section themselves (nav click, ⌘digit, J/K). Otherwise walking
+  // back onto AI would remount it and pull the cursor out of the section list into a field.
+  const [spent, setSpent] = useState<number | null>(null);
+  const focusReq = aiFocus && aiFocus.n !== spent ? aiFocus : null;
+  const focusRef = useRef(focusReq);
+  focusRef.current = focusReq;
+  const setCur = (id: SectionId) => {
+    if (focusRef.current) setSpent(focusRef.current.n);
+    setCurRaw(id);
+  };
+  const setCurRef = useRef(setCur);
+  setCurRef.current = setCur;
   const { accounts } = useAppData();
   const { path, warnings, loaded } = useSettings();
   const sheet = useRef<HTMLDivElement>(null);
@@ -57,14 +70,15 @@ export function SettingsPanel({ section, aiFocus, onClose, onAddAccount }: { sec
   const navRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   useEffect(() => {
-    if (section) setCur(section);
-  }, [section]);
+    if (section) setCurRaw(section);
+    // A new AI-card request re-opens AI even when `section` was already "ai".
+  }, [section, aiFocus?.n]);
   useEffect(() => {
     body.current?.scrollTo({ top: 0 });
   }, [cur]);
   useEffect(() => {
     // An AI card's "AI settings" / "Choose a model": the section focused its field already.
-    if (aiFocus?.focus && cur === "ai") return;
+    if (focusReq?.focus && cur === "ai") return;
     navRefs.current[SECTIONS.findIndex((s) => s.id === cur)]?.focus({ preventScroll: true });
     // Only on open.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -97,7 +111,7 @@ export function SettingsPanel({ section, aiFocus, onClose, onAddAccount }: { sec
         if (s) {
           e.preventDefault();
           e.stopPropagation();
-          setCur(s.id);
+          setCurRef.current(s.id);
           navRefs.current[i]?.focus({ preventScroll: true });
         }
       }
@@ -194,7 +208,7 @@ export function SettingsPanel({ section, aiFocus, onClose, onAddAccount }: { sec
                 <span />
               </div>
             ) : (
-              <Section id={cur} accounts={accounts ?? []} aiFocus={section === "ai" ? aiFocus : null} onAddAccount={onAddAccount} onClose={onClose} />
+              <Section id={cur} accounts={accounts ?? []} aiFocus={section === "ai" ? focusReq : null} onAddAccount={onAddAccount} onClose={onClose} />
             )}
           </div>
         </div>

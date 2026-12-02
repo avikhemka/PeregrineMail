@@ -1049,3 +1049,66 @@ test("Reply and summary card both open, reply first: same order (registration or
   s = await app.until((x) => !x.summary, "then the card");
   assert.equal(s.thread?.id, t.thread.id, "the conversation stays");
 });
+
+test("Reply and summary card both open: a click on a non-focusable part of the reply (its title) keeps Esc the reply's", { covers: ["nav.back@composer-summary"], timeout: 30_000 }, async (app) => {
+  const t = await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "summary card", 10_000);
+  await app.press("r");
+  await app.until((x) => x.composer?.focused, "reply open");
+  await app.type("hello");
+  // The title takes no focus (like every button in WKWebView): focus falls to <body>.
+  await app.page.click("section.composer .cmp-title");
+  await app.settle(50);
+  assert.equal(await app.eval(() => document.activeElement?.tagName), "BODY", "focus left the composer");
+  await app.press("escape");
+  let s = await app.until((x) => !x.composer, "Esc closes the reply the owner was working in");
+  assert.ok(s.summary, "the card stays");
+  await app.press("escape");
+  s = await app.until((x) => !x.summary, "then the card");
+  assert.equal(s.thread?.id, t.thread.id, "the conversation stays");
+  // A click outside the reply afterwards gives Esc back to the card.
+  await app.press("r");
+  await app.until((x) => x.composer?.focused, "reply again");
+  await app.blur();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "card again", 10_000);
+  await app.page.click("article.tv[data-thread-id]", { position: { x: 5, y: 5 } });
+  await app.press("escape");
+  s = await app.until((x) => !x.summary, "after a click outside: the card first");
+  assert.ok(s.composer, "the reply stays");
+});
+
+test("Add account over split tabs: Tab / ⇧Tab do not switch splits behind it", { covers: ["split.next@add-account", "split.prev@add-account"], query: { splits: null } }, async (app) => {
+  const s0 = await app.until((x) => x.split, "split tabs");
+  await openAddAccount(app);
+  await app.unchanged(() => app.press("tab", "tab", "shift+tab"), (x) => ({ split: x.split, dialogs: x.dialogs }), "the active split behind Add account");
+  await app.press("escape");
+  const s = await app.until((x) => !x.dialogs.length, "closed");
+  assert.equal(s.split, s0.split);
+  await app.blur();
+  await app.press("tab");
+  await app.until((x) => x.split && x.split !== s0.split, "Tab switches splits again once it is closed");
+});
+
+test("E and # in a conversation opened from Snoozed open the next snoozed conversation (Snoozed's order), like J", { covers: ["triage.archive@snoozed-thread", "triage.trash@snoozed-thread"], query: { reject: "0" }, timeout: 40_000 }, async (app) => {
+  const snoozed = await snoozeTop(app, 4, ["3", "1", "2", "1"]);
+  await app.press("g h");
+  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  const l = await waitFor(app, async () => {
+    const v = await ownList(app, "snoozed");
+    return v.count === 4 && v.subjects.every((x) => x && x !== "Loading…") ? v : null;
+  }, "4 snoozed rows");
+  // Snoozed's order differs from the Inbox's (which snoozeTop took top-down).
+  assert.notDeepEqual(l.subjects, snoozed.map((r) => r.subject), "Snoozed is not in Inbox order");
+  await app.press("enter");
+  await app.until((x) => x.thread?.subject === l.subjects[0], "row 0 opens");
+  await app.press("e");
+  await app.until((x) => x.thread?.subject === l.subjects[1], `E opens Snoozed row 1 (${l.subjects[1]})`);
+  await app.press("#");
+  await app.until((x) => x.thread?.subject === l.subjects[2], `# opens Snoozed row 2 (${l.subjects[2]})`);
+  await app.press("escape");
+  await app.until((x) => !x.thread && x.title === "Snoozed", "Esc: back to Snoozed");
+  const after = await ownList(app, "snoozed");
+  assert.equal(after.subjects[after.active], l.subjects[2], "the Snoozed cursor is on the conversation last open");
+});

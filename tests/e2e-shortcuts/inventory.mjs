@@ -8,6 +8,10 @@
 //
 // Fails when a command in the code has no annotation, an annotation names a command or
 // context that does not exist, or a local key's source text is gone.
+//
+// Sites are recorded by file only, never by line: --check is a CI gate, and a line number
+// would make any edit above a handler (an import, a comment) fail it, and make every parallel
+// branch conflict on this generated file. Grep the file for the command id to find the site.
 
 import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from "node:fs";
 import { join, dirname, relative } from "node:path";
@@ -27,7 +31,6 @@ const files = [];
   }
 })(join(repo, "src"));
 const rel = (p) => relative(repo, p);
-const lineOf = (src, i) => src.slice(0, i).split("\n").length;
 
 /** The text of a call's arguments, from just after "(" to its matching ")". */
 function callArgs(src, open) {
@@ -80,7 +83,7 @@ for (const f of files) {
   if (!/CommandDef\[\]/.test(src)) continue;
   for (const m of src.matchAll(DEF)) {
     const keys = m[3] ? [...m[3].matchAll(/"([^"]*)"/g)].map((x) => x[1]) : [];
-    defs.set(m[1], { id: m[1], title: m[2], keys, group: m[4] ?? null, definedIn: `${rel(f)}:${lineOf(src, m.index)}` });
+    defs.set(m[1], { id: m[1], title: m[2], keys, group: m[4] ?? null, definedIn: rel(f) });
   }
 }
 // Dynamic definitions (keymap.define with a computed id), e.g. snippets.
@@ -90,7 +93,7 @@ for (const f of files) {
   for (const m of src.matchAll(/keymap\.define\(\{\s*id(?:,|:\s*([^,]+),)/g)) {
     if (m[1] && /^"/.test(m[1].trim())) continue;
     const prefix = /`snippet\./.test(src) ? "snippet.*" : null;
-    if (prefix) dynamic.push({ id: prefix, definedIn: `${rel(f)}:${lineOf(src, m.index)}` });
+    if (prefix) dynamic.push({ id: prefix, definedIn: rel(f) });
   }
 }
 
@@ -104,7 +107,7 @@ for (const f of files) {
     const idm = /^"([\w.]+)"$/.exec(args[0] ?? "");
     const id = idm ? idm[1] : /`snippet\./.test(src) ? "snippet.*" : null; // computed ids: the file's dynamic family
     if (!id) continue;
-    const site = { at: `${rel(f)}:${lineOf(src, m.index)}` };
+    const site = { at: rel(f) };
     if (m[1] === "useCommand") {
       site.enabled = args[2] ? squash(args[2]) : "always";
       if (args[3] && /fallback:\s*true/.test(args[3])) site.fallback = true;
@@ -138,9 +141,7 @@ const localKeys = LOCAL_KEYS.map((l) => {
   if (!existsSync(p)) problems.push(`${l.id}: ${l.source} is gone`);
   else {
     const src = readFileSync(p, "utf8");
-    const i = src.indexOf(l.match);
-    if (i < 0) problems.push(`${l.id}: "${l.match}" no longer in ${l.source} (the key handling moved or changed)`);
-    else l = { ...l, source: `${l.source}:${lineOf(src, i)}` };
+    if (!src.includes(l.match)) problems.push(`${l.id}: "${l.match}" no longer in ${l.source} (the key handling moved or changed)`);
   }
   if (!GROUPS.includes(l.testGroup)) problems.push(`${l.id}: unknown test group ${l.testGroup}`);
   ctxOk([...l.works, ...l.inert], l.id);

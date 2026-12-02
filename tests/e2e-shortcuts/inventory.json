@@ -41,29 +41,29 @@
       "commands": 15,
       "localKeys": 0,
       "works": 66,
-      "inert": 78,
-      "cells": 144
+      "inert": 80,
+      "cells": 146
     },
     "triage": {
       "commands": 15,
       "localKeys": 2,
-      "works": 56,
-      "inert": 138,
-      "cells": 194
+      "works": 58,
+      "inert": 147,
+      "cells": 205
     },
     "compose": {
       "commands": 11,
       "localKeys": 15,
       "works": 34,
-      "inert": 55,
-      "cells": 89
+      "inert": 57,
+      "cells": 91
     },
     "ai-search-palette": {
       "commands": 12,
       "localKeys": 20,
-      "works": 62,
-      "inert": 39,
-      "cells": 101
+      "works": 64,
+      "inert": 42,
+      "cells": 106
     },
     "reading-and-misc": {
       "commands": 8,
@@ -75,7 +75,7 @@
     "total": {
       "commands": 61,
       "localKeys": 40,
-      "cells": 555
+      "cells": 575
     }
   },
   "commands": [
@@ -87,10 +87,10 @@
       ],
       "paletteGroup": "Conversation",
       "testGroup": "reading-and-misc",
-      "definedIn": "src/features/thread/readingCommands.ts:6",
+      "definedIn": "src/features/thread/readingCommands.ts",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:256",
+          "at": "src/features/thread/ThreadView.tsx",
           "enabled": "!!detail && !unsub && keysActive"
         }
       ],
@@ -113,10 +113,10 @@
       "keys": [],
       "paletteGroup": "Conversation",
       "testGroup": "reading-and-misc",
-      "definedIn": "src/features/thread/readingCommands.ts:7",
+      "definedIn": "src/features/thread/readingCommands.ts",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:246",
+          "at": "src/features/thread/ThreadView.tsx",
           "enabled": "!!otherSender && !unsub && keysActive"
         }
       ],
@@ -132,10 +132,10 @@
       "keys": [],
       "paletteGroup": "Conversation",
       "testGroup": "reading-and-misc",
-      "definedIn": "src/features/thread/readingCommands.ts:8",
+      "definedIn": "src/features/thread/readingCommands.ts",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:251",
+          "at": "src/features/thread/ThreadView.tsx",
           "enabled": "!!otherSender && !unsub && keysActive"
         }
       ],
@@ -153,10 +153,10 @@
       ],
       "paletteGroup": "Conversation",
       "testGroup": "reading-and-misc",
-      "definedIn": "src/features/thread/readingCommands.ts:9",
+      "definedIn": "src/features/thread/readingCommands.ts",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:273",
+          "at": "src/features/thread/ThreadView.tsx",
           "enabled": "!!detail && !unsub && keysActive"
         }
       ],
@@ -181,10 +181,10 @@
       ],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/features/thread/readingCommands.ts:10",
+      "definedIn": "src/features/thread/readingCommands.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1129",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -204,6 +204,7 @@
         "when-picker",
         "ai-ask",
         "split-editor",
+        "add-account",
         "snoozed",
         "scheduled"
       ],
@@ -216,10 +217,10 @@
       "keys": [],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/features/thread/readingCommands.ts:11",
+      "definedIn": "src/features/thread/readingCommands.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1130",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -237,10 +238,10 @@
       ],
       "paletteGroup": "Conversation",
       "testGroup": "reading-and-misc",
-      "definedIn": "src/features/thread/readingCommands.ts:12",
+      "definedIn": "src/features/thread/readingCommands.ts",
       "handlers": [
         {
-          "at": "src/features/thread/ThreadView.tsx:286",
+          "at": "src/features/thread/ThreadView.tsx",
           "enabled": "!!detail && !unsub && keysActive"
         }
       ],
@@ -265,22 +266,22 @@
       ],
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:285",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:858",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys && !snoozedFollow"
         },
         {
-          "at": "src/features/scheduled/ScheduledView.tsx:105",
+          "at": "src/features/scheduled/ScheduledView.tsx",
           "enabled": "keys"
         },
         {
-          "at": "src/features/snooze/SnoozedView.tsx:115",
+          "at": "src/features/snooze/SnoozedView.tsx",
           "enabled": "keys"
         },
         {
-          "at": "src/features/snooze/SnoozedView.tsx:127",
+          "at": "src/features/snooze/SnoozedView.tsx",
           "enabled": "following && !editing"
         }
       ],
@@ -324,22 +325,22 @@
       ],
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:286",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:859",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys && !snoozedFollow"
         },
         {
-          "at": "src/features/scheduled/ScheduledView.tsx:106",
+          "at": "src/features/scheduled/ScheduledView.tsx",
           "enabled": "keys"
         },
         {
-          "at": "src/features/snooze/SnoozedView.tsx:116",
+          "at": "src/features/snooze/SnoozedView.tsx",
           "enabled": "keys"
         },
         {
-          "at": "src/features/snooze/SnoozedView.tsx:128",
+          "at": "src/features/snooze/SnoozedView.tsx",
           "enabled": "following && !editing"
         }
       ],
@@ -372,18 +373,18 @@
       ],
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:287",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:860",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         },
         {
-          "at": "src/features/scheduled/ScheduledView.tsx:107",
+          "at": "src/features/scheduled/ScheduledView.tsx",
           "enabled": "keys"
         },
         {
-          "at": "src/features/snooze/SnoozedView.tsx:129",
+          "at": "src/features/snooze/SnoozedView.tsx",
           "enabled": "keys"
         }
       ],
@@ -418,50 +419,50 @@
       ],
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:288",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:865",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         },
         {
-          "at": "src/app/Shell.tsx:873",
+          "at": "src/app/Shell.tsx",
           "enabled": "adding"
         },
         {
-          "at": "src/features/ai/AiAsk.tsx:116",
+          "at": "src/features/ai/AiAsk.tsx",
           "enabled": "always"
         },
         {
-          "at": "src/features/ai/AiSummary.tsx:147",
+          "at": "src/features/ai/AiSummary.tsx",
           "enabled": "shown"
         },
         {
-          "at": "src/features/composer/Composer.tsx:382",
+          "at": "src/features/composer/Composer.tsx",
           "enabled": "always"
         },
         {
-          "at": "src/features/palette/Palette.tsx:66",
+          "at": "src/features/palette/Palette.tsx",
           "enabled": "always"
         },
         {
-          "at": "src/features/scheduled/LatePrompt.tsx:71",
+          "at": "src/features/scheduled/LatePrompt.tsx",
           "enabled": "!!head"
         },
         {
-          "at": "src/features/settings/SettingsPanel.tsx:74",
+          "at": "src/features/settings/SettingsPanel.tsx",
           "enabled": "always"
         },
         {
-          "at": "src/features/snooze/WhenPicker.tsx:41",
+          "at": "src/features/snooze/WhenPicker.tsx",
           "enabled": "always"
         },
         {
-          "at": "src/features/splits/SplitEditor.tsx:229",
+          "at": "src/features/splits/SplitEditor.tsx",
           "enabled": "always"
         },
         {
-          "at": "src/features/triage/MovePicker.tsx:53",
+          "at": "src/features/triage/MovePicker.tsx",
           "enabled": "always"
         }
       ],
@@ -518,10 +519,10 @@
       ],
       "paletteGroup": "Go to",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:289",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:880",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -552,10 +553,10 @@
       ],
       "paletteGroup": "Go to",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:290",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:881",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -579,10 +580,10 @@
       ],
       "paletteGroup": "Go to",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:291",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:882",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -606,10 +607,10 @@
       ],
       "paletteGroup": "Go to",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:292",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:883",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -633,10 +634,10 @@
       ],
       "paletteGroup": "Go to",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:293",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:884",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -660,10 +661,10 @@
       ],
       "paletteGroup": "Go to",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:294",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:885",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -687,10 +688,10 @@
       ],
       "paletteGroup": "Go to",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:295",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:886",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -714,10 +715,10 @@
       ],
       "paletteGroup": "General",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:296",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:899",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         }
       ],
@@ -728,7 +729,8 @@
         "selection",
         "snoozed",
         "scheduled",
-        "settings"
+        "settings",
+        "add-account"
       ],
       "inert": [
         "typing",
@@ -737,7 +739,8 @@
       ],
       "effect": {
         "list": "the command palette opens with focus in its input",
-        "settings": "Settings closes and the palette opens in its place (never two dialogs stacked)"
+        "settings": "Settings closes and the palette opens in its place (never two dialogs stacked)",
+        "add-account": "Add account closes and the palette opens in its place (never two dialogs stacked)"
       },
       "notes": "⌘K. In the composer ⌘K is 'insert link' (composer-local). Over the sheet it is inert by design: the sheet owns the keyboard (ShortcutSheet's capture listener); Esc first."
     },
@@ -749,10 +752,10 @@
       ],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:301",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1075",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -762,7 +765,8 @@
         "search",
         "selection",
         "select-all",
-        "split"
+        "split",
+        "snoozed-thread"
       ],
       "inert": [
         "typing",
@@ -784,7 +788,8 @@
         "search": "the result is marked done (stays or leaves per the query); when it stays listed, a 'Marked done · Z' toast says so",
         "selection": "every checked row leaves; selection clears",
         "select-all": "every row of the view is marked done (Rust lists the rest); undo toast",
-        "split": "the row leaves the split"
+        "split": "the row leaves the split",
+        "snoozed-thread": "the next conversation in Snoozed's order opens (the one J would open), not the role view's next row; none left: back to Snoozed"
       },
       "notes": "E"
     },
@@ -796,10 +801,55 @@
       ],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:302",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1076",
+          "at": "src/app/Shell.tsx",
+          "enabled": "listKeys"
+        }
+      ],
+      "works": [
+        "list",
+        "thread",
+        "selection",
+        "select-all",
+        "snoozed-thread"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "palette",
+        "sheet",
+        "settings",
+        "move-picker",
+        "when-picker",
+        "ai-ask",
+        "split-editor",
+        "add-account",
+        "snoozed",
+        "scheduled"
+      ],
+      "effect": {
+        "list": "rows go to Trash, leave the view, undo toast",
+        "thread": "the open conversation goes to Trash and the next one opens; undo toast",
+        "selection": "the checked rows go to Trash and leave the view; undo toast",
+        "select-all": "every row of the view goes to Trash; undo toast",
+        "snoozed-thread": "the conversation goes to Trash and the next one in Snoozed's order opens"
+      },
+      "notes": "#"
+    },
+    {
+      "id": "triage.unread",
+      "title": "Toggle unread",
+      "keys": [
+        "u"
+      ],
+      "paletteGroup": "Triage",
+      "testGroup": "triage",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -823,43 +873,6 @@
         "snoozed",
         "scheduled"
       ],
-      "effect": "rows / the open conversation go to Trash, leave the view, undo toast",
-      "notes": "#"
-    },
-    {
-      "id": "triage.unread",
-      "title": "Toggle unread",
-      "keys": [
-        "u"
-      ],
-      "paletteGroup": "Triage",
-      "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:303",
-      "handlers": [
-        {
-          "at": "src/app/Shell.tsx:1077",
-          "enabled": "listKeys"
-        }
-      ],
-      "works": [
-        "list",
-        "thread",
-        "selection",
-        "select-all"
-      ],
-      "inert": [
-        "typing",
-        "composer",
-        "palette",
-        "sheet",
-        "settings",
-        "move-picker",
-        "when-picker",
-        "ai-ask",
-        "split-editor",
-        "snoozed",
-        "scheduled"
-      ],
       "effect": "unread toggles (row--unread class); in a conversation it marks it unread and the conversation stays open",
       "notes": "U"
     },
@@ -871,10 +884,10 @@
       ],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:304",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1078",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -910,10 +923,10 @@
       ],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:305",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1079",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -932,6 +945,7 @@
         "when-picker",
         "ai-ask",
         "split-editor",
+        "add-account",
         "snoozed",
         "scheduled"
       ],
@@ -946,10 +960,10 @@
       ],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:306",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1080",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -969,6 +983,7 @@
         "when-picker",
         "ai-ask",
         "split-editor",
+        "add-account",
         "snoozed",
         "scheduled"
       ],
@@ -983,10 +998,10 @@
       ],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:307",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1089",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -1005,6 +1020,7 @@
         "when-picker",
         "ai-ask",
         "split-editor",
+        "add-account",
         "snoozed",
         "scheduled"
       ],
@@ -1019,10 +1035,10 @@
       ],
       "paletteGroup": "Select",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:308",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1138",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys && !openId"
         }
       ],
@@ -1042,7 +1058,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": "the cursor row is checked / unchecked (row--checked; 'N selected' in the bar). After ⌘A it excludes the row.",
       "notes": "X"
@@ -1056,10 +1073,10 @@
       ],
       "paletteGroup": "Select",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:309",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1142",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys && !openId"
         }
       ],
@@ -1078,7 +1095,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": "the cursor row and the next are checked; cursor moves down",
       "notes": "⇧J, ⇧↓"
@@ -1092,10 +1110,10 @@
       ],
       "paletteGroup": "Select",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:310",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1143",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys && !openId"
         }
       ],
@@ -1114,7 +1132,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": "the cursor row and the previous are checked; cursor moves up",
       "notes": "⇧K, ⇧↑"
@@ -1127,10 +1146,10 @@
       ],
       "paletteGroup": "Select",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:311",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1144",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys && !openId"
         }
       ],
@@ -1149,7 +1168,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": "every row is checked; the bar shows the view's total 'N selected' (beyond the loaded page)",
       "notes": "⌘A. In a text field ⌘A selects the text instead."
@@ -1162,10 +1182,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:312",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1148",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -1200,10 +1220,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:313",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1149",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -1235,10 +1255,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:314",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1153",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -1255,7 +1275,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": "composer 'Reply all' opens on the open conversation",
       "notes": "Enter inside a conversation (in the list Enter opens instead)"
@@ -1268,10 +1289,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:315",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1154",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -1288,7 +1309,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": "composer 'Forward' opens",
       "notes": "F"
@@ -1301,10 +1323,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:316",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/composer/Composer.tsx:367",
+          "at": "src/features/composer/Composer.tsx",
           "enabled": "always"
         }
       ],
@@ -1327,10 +1349,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:317",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/composer/Composer.tsx:376",
+          "at": "src/features/composer/Composer.tsx",
           "enabled": "always"
         }
       ],
@@ -1352,10 +1374,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:318",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/composer/Composer.tsx:380",
+          "at": "src/features/composer/Composer.tsx",
           "enabled": "always"
         }
       ],
@@ -1375,10 +1397,10 @@
       "keys": [],
       "paletteGroup": "AI",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:323",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:937",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         }
       ],
@@ -1401,10 +1423,10 @@
       ],
       "paletteGroup": "AI",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:324",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/ai/AiComposer.tsx:268",
+          "at": "src/features/ai/AiComposer.tsx",
           "enabled": "usable"
         }
       ],
@@ -1431,15 +1453,15 @@
       ],
       "paletteGroup": "AI",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:325",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/ai/AiHost.tsx:13",
+          "at": "src/features/ai/AiHost.tsx",
           "enabled": "!!status?.configured && keysActive",
           "fallback": true
         },
         {
-          "at": "src/features/ai/AiSummary.tsx:134",
+          "at": "src/features/ai/AiSummary.tsx",
           "enabled": "usable && keysActive"
         }
       ],
@@ -1471,10 +1493,10 @@
       ],
       "paletteGroup": "AI",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:326",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:959",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -1493,7 +1515,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": {
         "list": "the Ask your inbox dialog opens with focus in the question",
@@ -1511,18 +1534,18 @@
       ],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:331",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:998",
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         },
         {
-          "at": "src/features/scheduled/ScheduledView.tsx:108",
+          "at": "src/features/scheduled/ScheduledView.tsx",
           "enabled": "keys"
         },
         {
-          "at": "src/features/snooze/SnoozedView.tsx:130",
+          "at": "src/features/snooze/SnoozedView.tsx",
           "enabled": "keys"
         }
       ],
@@ -1558,10 +1581,10 @@
       ],
       "paletteGroup": "Triage",
       "testGroup": "triage",
-      "definedIn": "src/lib/keys.ts:332",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/snooze/SnoozedView.tsx:137",
+          "at": "src/features/snooze/SnoozedView.tsx",
           "enabled": "keys"
         }
       ],
@@ -1584,10 +1607,10 @@
       ],
       "paletteGroup": "Go to",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:333",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1008",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -1612,10 +1635,10 @@
       ],
       "paletteGroup": "Go to",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:334",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1015",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -1640,10 +1663,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:335",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/scheduled/ScheduledView.tsx:109",
+          "at": "src/features/scheduled/ScheduledView.tsx",
           "enabled": "keys"
         }
       ],
@@ -1666,10 +1689,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:336",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/scheduled/ScheduledView.tsx:110",
+          "at": "src/features/scheduled/ScheduledView.tsx",
           "enabled": "keys"
         }
       ],
@@ -1691,10 +1714,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:337",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/composer/Composer.tsx:368",
+          "at": "src/features/composer/Composer.tsx",
           "enabled": "always"
         }
       ],
@@ -1716,10 +1739,10 @@
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
-      "definedIn": "src/lib/keys.ts:338",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/features/composer/Composer.tsx:372",
+          "at": "src/features/composer/Composer.tsx",
           "enabled": "always"
         }
       ],
@@ -1741,10 +1764,10 @@
       ],
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:339",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1026",
+          "at": "src/app/Shell.tsx",
           "enabled": "splitKeys"
         }
       ],
@@ -1762,7 +1785,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": "the next split tab becomes active (wraps); its rows show",
       "notes": "Tab. Inert means: the keymap declines (no splits / a conversation open) and Tab does browser focus traversal instead."
@@ -1775,10 +1799,10 @@
       ],
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
-      "definedIn": "src/lib/keys.ts:340",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1027",
+          "at": "src/app/Shell.tsx",
           "enabled": "splitKeys"
         }
       ],
@@ -1796,7 +1820,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": "the previous split tab becomes active (wraps)"
     },
@@ -1806,10 +1831,10 @@
       "keys": [],
       "paletteGroup": "Splits",
       "testGroup": "reading-and-misc",
-      "definedIn": "src/lib/keys.ts:341",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1028",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         }
       ],
@@ -1825,10 +1850,10 @@
       "keys": [],
       "paletteGroup": "Splits",
       "testGroup": "reading-and-misc",
-      "definedIn": "src/lib/keys.ts:342",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:1032",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         }
       ],
@@ -1846,10 +1871,10 @@
       ],
       "paletteGroup": "Search",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:347",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:957",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -1871,7 +1896,8 @@
         "move-picker",
         "when-picker",
         "ai-ask",
-        "split-editor"
+        "split-editor",
+        "add-account"
       ],
       "effect": "the search field shows in the bar with focus; an open conversation closes; the selection clears",
       "notes": "/"
@@ -1884,14 +1910,14 @@
       ],
       "paletteGroup": "General",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:352",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:932",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         },
         {
-          "at": "src/features/settings/SettingsPanel.tsx:83",
+          "at": "src/features/settings/SettingsPanel.tsx",
           "enabled": "always"
         }
       ],
@@ -1900,7 +1926,8 @@
         "thread",
         "search",
         "settings",
-        "sheet"
+        "sheet",
+        "add-account"
       ],
       "inert": [
         "typing",
@@ -1909,6 +1936,7 @@
       "effect": {
         "list": "Settings opens on Accounts",
         "settings": "⌘, again closes Settings",
+        "add-account": "Add account closes and Settings opens on Accounts in its place (one dialog)",
         "sheet": "the sheet closes and Settings opens on Shortcuts (the sheet's footer advertises ⌘,; the sheet handles the key itself)"
       },
       "notes": "⌘,"
@@ -1921,10 +1949,10 @@
       ],
       "paletteGroup": "General",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:353",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:905",
+          "at": "src/app/Shell.tsx",
           "enabled": "!modal"
         }
       ],
@@ -1943,7 +1971,8 @@
         "settings",
         "move-picker",
         "when-picker",
-        "ai-ask"
+        "ai-ask",
+        "add-account"
       ],
       "effect": {
         "list": "the shortcut sheet opens; commands with no live handler here are dimmed",
@@ -1957,10 +1986,10 @@
       "keys": [],
       "paletteGroup": "Settings",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:354",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:933",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         }
       ],
@@ -1977,10 +2006,10 @@
       "keys": [],
       "paletteGroup": "Settings",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:355",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:934",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         }
       ],
@@ -1996,10 +2025,10 @@
       "keys": [],
       "paletteGroup": "Settings",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:356",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:935",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         }
       ],
@@ -2015,10 +2044,10 @@
       "keys": [],
       "paletteGroup": "Settings",
       "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts:357",
+      "definedIn": "src/lib/keys.ts",
       "handlers": [
         {
-          "at": "src/app/Shell.tsx:936",
+          "at": "src/app/Shell.tsx",
           "enabled": "always"
         }
       ],
@@ -2034,11 +2063,11 @@
       "keys": [],
       "paletteGroup": "Snippets",
       "testGroup": "reading-and-misc",
-      "definedIn": "src/features/thread/snippets.ts:69",
+      "definedIn": "src/features/thread/snippets.ts",
       "dynamic": true,
       "handlers": [
         {
-          "at": "src/features/thread/snippets.ts:71",
+          "at": "src/features/thread/snippets.ts",
           "enabled": "always (keymap.on)"
         }
       ],
@@ -2061,7 +2090,7 @@
         "mod+b"
       ],
       "effect": "bold in the body (document.execCommand)",
-      "source": "src/features/composer/Editor.tsx:216",
+      "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"
       ],
@@ -2075,7 +2104,7 @@
         "mod+i"
       ],
       "effect": "italic",
-      "source": "src/features/composer/Editor.tsx:217",
+      "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"
       ],
@@ -2089,7 +2118,7 @@
         "mod+u"
       ],
       "effect": "underline",
-      "source": "src/features/composer/Editor.tsx:218",
+      "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"
       ],
@@ -2103,7 +2132,7 @@
         "mod+k"
       ],
       "effect": "the link field opens (Enter applies, Esc cancels back to the body); ⌘K never opens the palette from the body",
-      "source": "src/features/composer/Editor.tsx:219",
+      "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"
       ],
@@ -2117,7 +2146,7 @@
         "mod+shift+8"
       ],
       "effect": "bulleted list",
-      "source": "src/features/composer/Editor.tsx:171",
+      "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"
       ],
@@ -2131,7 +2160,7 @@
         "mod+shift+7"
       ],
       "effect": "numbered list",
-      "source": "src/features/composer/Editor.tsx:172",
+      "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"
       ],
@@ -2145,7 +2174,7 @@
         "mod+shift+9"
       ],
       "effect": "quote block",
-      "source": "src/features/composer/Editor.tsx:222",
+      "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"
       ],
@@ -2159,7 +2188,7 @@
         "enter"
       ],
       "effect": "Enter in Subject moves focus to the body",
-      "source": "src/features/composer/Composer.tsx:607",
+      "source": "src/features/composer/Composer.tsx",
       "works": [
         "composer"
       ],
@@ -2179,7 +2208,7 @@
         "?"
       ],
       "effect": "typed into the composer; no list shortcut fires (the composer stops propagation)",
-      "source": "src/features/composer/Composer.tsx:508",
+      "source": "src/features/composer/Composer.tsx",
       "works": [
         "composer"
       ],
@@ -2196,7 +2225,7 @@
         "tab"
       ],
       "effect": "To autocomplete: arrows move the suggestion, Enter / Tab accept it as a chip",
-      "source": "src/features/composer/RecipientField.tsx:236",
+      "source": "src/features/composer/RecipientField.tsx",
       "works": [
         "composer"
       ],
@@ -2211,7 +2240,7 @@
         "tab"
       ],
       "effect": "a typed address becomes a chip",
-      "source": "src/features/composer/RecipientField.tsx:249",
+      "source": "src/features/composer/RecipientField.tsx",
       "works": [
         "composer"
       ],
@@ -2225,7 +2254,7 @@
         "backspace"
       ],
       "effect": "in an empty field, removes the last chip",
-      "source": "src/features/composer/RecipientField.tsx:251",
+      "source": "src/features/composer/RecipientField.tsx",
       "works": [
         "composer"
       ],
@@ -2239,7 +2268,7 @@
         "escape"
       ],
       "effect": "closes suggestions / clears the typed text first; the next Esc closes the composer",
-      "source": "src/features/composer/RecipientField.tsx:254",
+      "source": "src/features/composer/RecipientField.tsx",
       "works": [
         "composer"
       ],
@@ -2258,7 +2287,7 @@
         "escape"
       ],
       "effect": "From switcher: move, pick, close",
-      "source": "src/features/composer/FromSwitcher.tsx:78",
+      "source": "src/features/composer/FromSwitcher.tsx",
       "works": [
         "composer"
       ],
@@ -2273,7 +2302,7 @@
         "tab"
       ],
       "effect": "after ;trigger in the body, the snippet replaces the trigger",
-      "source": "src/features/thread/snippets.ts:79",
+      "source": "src/features/thread/snippets.ts",
       "works": [
         "composer"
       ],
@@ -2287,7 +2316,7 @@
         "escape"
       ],
       "effect": "streaming: cancel; tone list: back; else close the bar",
-      "source": "src/features/ai/AiComposer.tsx:405",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
       ],
@@ -2301,7 +2330,7 @@
         "mod+j"
       ],
       "effect": "closes the bar (not while streaming)",
-      "source": "src/features/ai/AiComposer.tsx:412",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
       ],
@@ -2315,7 +2344,7 @@
         "enter"
       ],
       "effect": "draft mode: starts the draft from the instructions",
-      "source": "src/features/ai/AiComposer.tsx:454",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
       ],
@@ -2332,7 +2361,7 @@
         "4"
       ],
       "effect": "edit mode: 1 Shorten, 2 Lengthen, 3 Fix grammar, 4 Change tone…",
-      "source": "src/features/ai/AiComposer.tsx:480",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
       ],
@@ -2352,7 +2381,7 @@
         "enter"
       ],
       "effect": "edit mode: move between the ops, Enter picks",
-      "source": "src/features/ai/AiComposer.tsx:483",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
       ],
@@ -2372,7 +2401,7 @@
         "enter"
       ],
       "effect": "tone list: 1-6 pick Friendly…Apologetic; Enter uses the typed tone",
-      "source": "src/features/ai/AiComposer.tsx:467",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
       ],
@@ -2387,7 +2416,7 @@
         "r"
       ],
       "effect": "review: Enter accepts the edit, R retries",
-      "source": "src/features/ai/AiComposer.tsx:439",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
       ],
@@ -2403,7 +2432,7 @@
         "enter"
       ],
       "effect": "after insertion: Z / ⌘Z undo it as one step, Enter closes",
-      "source": "src/features/ai/AiComposer.tsx:426",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
       ],
@@ -2417,7 +2446,7 @@
         "enter"
       ],
       "effect": "error: Enter runs the card's next step (retry / settings)",
-      "source": "src/features/ai/AiComposer.tsx:446",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
       ],
@@ -2431,7 +2460,7 @@
         "mod+z"
       ],
       "effect": "in the body right after an insertion, ⌘Z removes the whole insertion",
-      "source": "src/features/ai/AiComposer.tsx:189",
+      "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "composer"
       ],
@@ -2446,7 +2475,7 @@
         "shift+enter"
       ],
       "effect": "Enter asks; ⇧Enter is a new line",
-      "source": "src/features/ai/AiAsk.tsx:128",
+      "source": "src/features/ai/AiAsk.tsx",
       "works": [
         "ai-ask"
       ],
@@ -2465,7 +2494,7 @@
         "pageup"
       ],
       "effect": "moves the active item (wraps for arrows)",
-      "source": "src/features/palette/Palette.tsx:139",
+      "source": "src/features/palette/Palette.tsx",
       "works": [
         "palette"
       ],
@@ -2479,7 +2508,7 @@
         "enter"
       ],
       "effect": "runs the active command (or opens the mailbox / split / contact / search) and closes",
-      "source": "src/features/palette/Palette.tsx:149",
+      "source": "src/features/palette/Palette.tsx",
       "works": [
         "palette"
       ],
@@ -2496,7 +2525,7 @@
         "right"
       ],
       "effect": "moves through / accepts suggestions (operators, contacts, mailboxes, dates)",
-      "source": "src/features/search/SearchBar.tsx:146",
+      "source": "src/features/search/SearchBar.tsx",
       "works": [
         "typing"
       ],
@@ -2511,7 +2540,7 @@
         "mod+enter"
       ],
       "effect": "Enter runs the search (focus goes to the results); ⌘↵ also searches the server",
-      "source": "src/features/search/SearchBar.tsx:173",
+      "source": "src/features/search/SearchBar.tsx",
       "works": [
         "typing"
       ],
@@ -2525,7 +2554,7 @@
         "escape"
       ],
       "effect": "first Esc dismisses suggestions, the next leaves search",
-      "source": "src/features/search/SearchBar.tsx:181",
+      "source": "src/features/search/SearchBar.tsx",
       "works": [
         "typing"
       ],
@@ -2546,7 +2575,7 @@
         "backspace"
       ],
       "effect": "Esc / ? close; arrows / pages scroll; letters type into the filter; every other key is swallowed",
-      "source": "src/features/shortcuts/sheet.ts:163",
+      "source": "src/features/shortcuts/sheet.ts",
       "works": [
         "sheet"
       ],
@@ -2569,7 +2598,7 @@
         "mod+0"
       ],
       "effect": "⌘1…⌘9, ⌘0 jump to Accounts, Identities, Sending, Reading, Notifications, Appearance, Shortcuts, Splits, AI, General",
-      "source": "src/features/settings/SettingsPanel.tsx:93",
+      "source": "src/features/settings/SettingsPanel.tsx",
       "works": [
         "settings"
       ],
@@ -2586,7 +2615,7 @@
         "up"
       ],
       "effect": "with focus in the section list, J / K / arrows move between sections",
-      "source": "src/features/settings/SettingsPanel.tsx:121",
+      "source": "src/features/settings/SettingsPanel.tsx",
       "works": [
         "settings"
       ],
@@ -2601,7 +2630,7 @@
         "any"
       ],
       "effect": "recording a binding: every key is captured (a sequence after 900 ms); Esc with nothing typed cancels",
-      "source": "src/features/settings/Shortcuts.tsx:68",
+      "source": "src/features/settings/Shortcuts.tsx",
       "works": [
         "settings"
       ],
@@ -2620,7 +2649,7 @@
         "shift+enter"
       ],
       "effect": "move the active mailbox; Enter moves there; ⇧Enter adds the Gmail label only",
-      "source": "src/features/triage/MovePicker.tsx:100",
+      "source": "src/features/triage/MovePicker.tsx",
       "works": [
         "move-picker"
       ],
@@ -2639,7 +2668,7 @@
         "escape"
       ],
       "effect": "move the active time; Enter snoozes / schedules; Esc closes",
-      "source": "src/features/snooze/WhenPicker.tsx:53",
+      "source": "src/features/snooze/WhenPicker.tsx",
       "works": [
         "when-picker"
       ],
@@ -2656,7 +2685,7 @@
         "alt+down"
       ],
       "effect": "⌘↵ saves, Esc closes, ⌥↑/⌥↓ reorder the split",
-      "source": "src/features/splits/SplitEditor.tsx:252",
+      "source": "src/features/splits/SplitEditor.tsx",
       "works": [
         "split-editor"
       ],
@@ -2671,7 +2700,7 @@
         "escape"
       ],
       "effect": "Enter confirms (sends the unsubscribe), Esc cancels; every other key is swallowed",
-      "source": "src/features/thread/ReadingParts.tsx:232",
+      "source": "src/features/thread/ReadingParts.tsx",
       "works": [
         "confirm-dialog"
       ],
@@ -2687,7 +2716,7 @@
         "escape"
       ],
       "effect": "Enter sends now, E edits it, Esc keeps it scheduled",
-      "source": "src/features/scheduled/LatePrompt.tsx:84",
+      "source": "src/features/scheduled/LatePrompt.tsx",
       "works": [
         "late-prompt"
       ],

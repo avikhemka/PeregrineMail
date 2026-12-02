@@ -18,8 +18,9 @@ screenshot and a JSON state dump in `build/e2e-shortcuts/`.
 
 ## Files
 
-- `inventory.json` — generated: each command (id, title, default keys, definition and handler
-  sites with their enable conditions), where it must work, where it must do nothing, the
+- `inventory.json` — generated: each command (id, title, default keys, the files that define
+  and handle it with the handlers' enable conditions; files only, no line numbers, so an edit
+  above a handler never makes `--check` fail or parallel branches conflict), where it must work, where it must do nothing, the
   effect to observe, and its test group; plus component-local keys and rebinding.
 - `annotations.mjs` — the hand-written half (contexts, effects, groups). The generator fails
   when a command has no entry, an entry is stale, or a local key's source text moved.
@@ -47,9 +48,14 @@ test("S stars the cursor row; S again unstars", { covers: ["triage.star@list"] }
   AI key, `latesend: "1"`, `aistatusdelay: "1500"`, … see the top of `src/lib/mock.ts` and the
   `install*Mock` files). `opts.init` runs in the page before load (seed `localStorage`).
   `opts.load: { ready: "<selector>" }` waits for something other than list rows.
+- The page clock starts at Wednesday 2 Dec 2026, 10:00 UTC, in the UTC time zone, and runs
+  from there, so When-picker presets and due buckets are the same on every run (a weekend
+  evening, a UTC CI runner). `opts.clock: "<ISO time>"` starts elsewhere; `clock: null` uses
+  the real clock.
 - `app.press("g i", "shift+s", "mod+k", "#")` — keymap syntax; `mod` is ⌘.
 - `app.state()` — `title`, `rows[]` (`id`, `subject`, `unread`, `starred`, `muted`,
-  `checked`, `selected`), `cursor`, `thread` (`id`, `subject`), `dialogs[]` (aria-labels:
+  `checked`, `selected`), `cursor`, `thread` (`id`, `subject`), `openFlags` (the open conversation's `headerStar`,
+  plus its row's `unread` / `starred` / `muted` when the row is rendered, else null), `dialogs[]` (aria-labels:
   "Command palette", "Keyboard shortcuts", "Settings", "Move or label", "Ask your inbox", …),
   `composer` (`title`, `focused`), `aiBar` ("phase:mode"), `summary` (card state), `search`
   (`value`, `focused`), `toasts[]`, `chordHint`, `split`, `settingsSection`, `selectedCount`,

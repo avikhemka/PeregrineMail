@@ -1058,7 +1058,7 @@ for (const ctx of MODALS) {
 
 // Add account is a shell modal opened with the mouse (sidebar). Before the fix its Esc lived in
 // the Shell's oldest nav.back, so this also proves the keys stay dead while it is up.
-T("Add account open (add-account): E / # / S do nothing to the list or the conversation underneath; Esc closes it", { covers: inertCovers("add-account") }, async (app) => {
+T("Add account open (add-account): E # U S ! L Z M X ⇧J ⇧K ⌘A do nothing to the list or the conversation underneath; Esc closes it", { covers: inertCovers("add-account") }, async (app) => {
   await app.press("j");
   const base = fp(await app.until((x) => x.cursor.index === 1, "cursor on row 1"));
   await app.click(".sb-add");
@@ -1068,14 +1068,26 @@ T("Add account open (add-account): E / # / S do nothing to the list or the conve
   await app.until((x) => !x.dialogs.length, "Esc closes Add account");
   await app.blur();
   assert.deepEqual(fp(await app.state()), base, "nothing in the Inbox changed");
-  // Over a conversation.
+  // Over a conversation: its id and header star while the modal is up; its row's unread / star /
+  // mute once it is closed (U or S acting on it change those, not the id). Opened once first, so
+  // opening it again does not change unread itself.
+  await app.openThread();
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  const listBase = fp(await app.state());
   const t = await app.openThread();
+  const flags0 = (await app.state()).openFlags;
   await app.click(".sb-add");
   await app.until((x) => x.dialogs.includes("Add account"), "Add account open over a conversation");
-  await pressInert(app, "add-account", (s) => s.dialogs.includes("Add account") && s.thread?.id === t.thread.id);
+  await pressInert(app, "add-account", (s) => s.dialogs.includes("Add account") && s.thread?.id === t.thread.id && JSON.stringify(s.openFlags) === JSON.stringify(flags0));
   await app.press("escape");
   const s = await app.until((x) => !x.dialogs.length, "Esc closes Add account");
   assert.equal(s.thread?.id, t.thread.id, "the conversation is still open (Esc closed only the modal)");
+  assert.deepEqual(s.openFlags, flags0, "the conversation's unread / star / mute unchanged");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.blur();
+  assert.deepEqual(fp(await app.state()), listBase, "nothing in the Inbox changed");
 });
 
 T("Typing in the search field: ⌫ edits the text and does not cancel a snooze", { covers: ["snooze.cancel@typing"] }, async (app) => {

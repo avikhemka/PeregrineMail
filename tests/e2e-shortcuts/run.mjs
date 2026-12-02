@@ -58,10 +58,35 @@ const { chromium } = createRequire(join(repo, "bench/ui/package.json"))("playwri
 const browser = await chromium.launch({ headless: !flag("--headed") });
 mkdirSync(OUT, { recursive: true });
 
+// Every test starts at the same wall-clock moment, in the same time zone: the When picker's
+// presets, due buckets and "Later today" all depend on it, and a case written on a weekday
+// morning must not fail on a Sunday evening (or on a UTC CI runner). Time still flows from
+// there. A test can pick another start with `clock: "<ISO time>"`, or the real clock with
+// `clock: null`.
+const CLOCK = "2026-12-02T10:00:00Z"; // a Wednesday, 10:00
+const TZ = "UTC";
+function startClockAt(startMs) {
+  const Real = Date;
+  const offset = startMs - Real.now();
+  class Shifted extends Real {
+    constructor(...a) {
+      if (a.length) super(...a);
+      else super(Real.now() + offset);
+    }
+    static now() {
+      return Real.now() + offset;
+    }
+  }
+  // Date() called without new returns a string.
+  globalThis.Date = new Proxy(Shifted, { apply: () => new Shifted().toString() });
+}
+
 async function runOne(t) {
   if (t.opts.skip) return { status: "skip", ms: 0, error: t.opts.skip };
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", timezoneId: TZ });
   const page = await context.newPage();
+  const clock = t.opts.clock === undefined ? CLOCK : t.opts.clock;
+  if (clock) await page.addInitScript(startClockAt, Date.parse(clock));
   const app = new App(page, server.base, { ...DEFAULT_QUERY, ...(t.opts.query ?? {}) });
   page.on("pageerror", (e) => app.errors.push(String(e)));
   if (t.opts.init) await page.addInitScript(t.opts.init, t.opts.initArg);

@@ -248,7 +248,7 @@ async function inertHere(app, key, what) {
 
 // ── compose.new (C) ─────────────────────────────────────────────────────
 
-test("C in the list opens 'New message' with focus in To; a second C (focus outside) refocuses the same composer", { covers: ["compose.new@list"] }, async (app) => {
+test("C in the list opens 'New message' with focus in To; a second C (focus outside) refocuses the same composer; C inside it types a c", { covers: ["compose.new@list", "compose.new@composer"] }, async (app) => {
   let c = await compose(app);
   assert.equal(c.count, 1);
   assert.deepEqual(c.to.chips, []);
@@ -269,7 +269,7 @@ test("C in the list opens 'New message' with focus in To; a second C (focus outs
   assert.equal(c.to.text, "anac", "C inside the composer types a c");
 });
 
-test("C in a conversation, in search results and with rows selected opens 'New message'", { covers: ["compose.new@thread", "compose.new@search", "compose.new@selection", "compose.new@composer"] }, async (app) => {
+test("C in a conversation, in search results and with rows selected opens 'New message'", { covers: ["compose.new@thread", "compose.new@search", "compose.new@selection"] }, async (app) => {
   // thread
   let s = await app.openThread();
   const tid = s.thread.id;
@@ -975,12 +975,13 @@ test("Repeated compose: R, Esc, F, Esc, C, Esc, then R again opens a fresh reply
   }
 });
 
-test("C and R do nothing behind the Add-account modal (list and conversation); Esc closes only the modal", { covers: ["compose.new@add-account", "compose.reply@add-account"] }, async (app) => {
+test("C, R, F and Enter do nothing behind the Add-account modal (list and conversation); Esc closes only the modal", { covers: ["compose.new@add-account", "compose.reply@add-account", "compose.forward@add-account", "compose.replyAll@add-account"] }, async (app) => {
   for (const inThread of [false, true]) {
     const t = inThread ? await app.openThread() : await app.state();
     await app.click(".sb-add");
     await app.until((x) => x.dialogs.includes("Add account"), "Add account open");
-    for (const k of ["c", "r"]) {
+    // Enter (Reply all) only in the conversation: in the list it opens, which a modal also blocks.
+    for (const k of inThread ? ["c", "r", "f", "enter"] : ["c", "r", "f"]) {
       await app.unchanged(() => app.press(k), (x) => ({ composer: x.composer, dialogs: x.dialogs, thread: x.thread?.id ?? null }), `${k} behind Add account`);
     }
     await app.press("escape");
