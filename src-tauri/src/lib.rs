@@ -205,6 +205,7 @@ pub fn run() {
             db::bulk::bulk_select,
             db::bulk::bulk_queue,
             db::bulk::bulk_rows,
+            db::bulk::bulk_drop,
             db::commands::thread_get,
             search::commands::search_threads,
             search::commands::search_recent,

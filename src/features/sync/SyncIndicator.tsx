@@ -1,10 +1,12 @@
 // Background sync indicator, bottom right (store.ts has the rules). A fixed 28 px button:
 // a slow spinner while changes are on their way, a hollow dot offline, red on failure. Hover
 // or focus opens a small popover with one row per change and account; on failure it offers
-// Retry and Undo. Esc closes it. Hidden (and out of the tab order) when there is nothing to say.
+// Retry (and Undo while the failed action is the one Z would undo). A click pins it open (a
+// second click, Esc or a click elsewhere closes it). Hidden (and out of the tab order) when
+// there is nothing to say.
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, type Provider } from "../../lib/api";
+import { api, type Provider, type SyncState } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import { syncStore, type SyncTone } from "./store";
 import "./sync.css";
@@ -15,6 +17,8 @@ export interface SyncIndicatorAccount {
   provider: Provider;
   color: string;
   progress?: { fraction: number } | null;
+  state?: SyncState;
+  detail?: string | null;
 }
 
 /** Subscribe the store to the bridge (engine states, outbox) once. */
@@ -65,9 +69,15 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
   const v = useSyncExternalStore(syncStore.subscribe, syncStore.snapshot);
   useFeeds();
   useEffect(() => {
-    syncStore.setAccounts(accounts.map((a) => ({ id: a.id, email: a.email, provider: a.provider, color: a.color, progress: a.progress?.fraction ?? null })));
+    syncStore.setAccounts(
+      accounts.map((a) => ({ id: a.id, email: a.email, provider: a.provider, color: a.color, progress: a.progress?.fraction ?? null, state: a.state, detail: a.detail })),
+    );
   }, [accounts]);
   const [open, setOpen] = useState(false);
+  /** Opened by a click: hover-out and blur leave it open. */
+  const [pinned, setPinned] = useState(false);
+  const pinnedRef = useRef(false);
+  pinnedRef.current = pinned;
   const root = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const show = () => {
@@ -76,13 +86,27 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
   };
   const hideSoon = () => {
     if (closeTimer.current) clearTimeout(closeTimer.current);
-    closeTimer.current = setTimeout(() => setOpen(false), 160);
+    if (pinnedRef.current) return;
+    closeTimer.current = setTimeout(() => !pinnedRef.current && setOpen(false), 160);
+  };
+  const close = () => {
+    setPinned(false);
+    setOpen(false);
   };
   useEffect(() => () => void (closeTimer.current && clearTimeout(closeTimer.current)), []);
   // Nothing to show any more: close (the popover never outlives the indicator).
   useEffect(() => {
-    if (!v.visible) setOpen(false);
+    if (!v.visible) close();
   }, [v.visible]);
+  // Pinned: a click anywhere else closes it.
+  useEffect(() => {
+    if (!pinned) return;
+    const down = (e: MouseEvent) => {
+      if (!root.current?.contains(e.target as Node | null)) close();
+    };
+    document.addEventListener("mousedown", down, true);
+    return () => document.removeEventListener("mousedown", down, true);
+  }, [pinned]);
 
   const color = (id: string | null) => accountColor(accounts.find((a) => a.id === id)?.color);
   const hasFailures = v.failures.length > 0;
@@ -99,7 +123,7 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
       onKeyDown={(e) => {
         if (e.key === "Escape" && open) {
           e.stopPropagation();
-          setOpen(false);
+          close();
           (document.activeElement as HTMLElement | null)?.blur();
         }
       }}
@@ -141,9 +165,11 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
               <button className="sync-pop-btn is-primary" onClick={() => syncStore.retryAll()}>
                 Retry
               </button>
-              <button className="sync-pop-btn" onClick={() => syncStore.undo()} title="Undo the last change (Z)">
-                Undo <kbd>Z</kbd>
-              </button>
+              {v.canUndo && (
+                <button className="sync-pop-btn" onClick={() => syncStore.undo()} title="Undo the last change (Z)">
+                  Undo <kbd>Z</kbd>
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -157,7 +183,15 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
         aria-controls={open ? "sync-pop" : undefined}
         aria-haspopup="dialog"
         title={open ? undefined : v.headline}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => {
+          // Hover already opened it: a click pins it (so Retry can be reached); a click on a
+          // pinned popover closes it.
+          if (pinned) close();
+          else {
+            setPinned(true);
+            show();
+          }
+        }}
       >
         <Glyph tone={v.tone} />
       </button>

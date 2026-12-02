@@ -710,9 +710,11 @@ export interface BulkSummary {
   handle: string;
   total: number;
   accounts: BulkAccount[];
+  /** Newest lastMessageAt in the selection (0 when empty): rows newer than it are not in it. */
+  newest: number;
 }
 
-/** `bulk_queue` result per template: the engine tasks (`id`, `id.1`, …) it became. */
+/** `bulk_queue` result per template: the engine tasks (`id.0`, `id.1`, …) it became. */
 export interface BulkQueued {
   id: string;
   parts: number;
@@ -786,7 +788,11 @@ export const api = {
   threadRefs: (view: View) => call<ThreadPage>("thread_refs", { view }),
   /** ACT-4 select all, kept in Rust: per-account counts and a handle (no ids cross the bridge).
    *  `skip`: ids left out; `skipHandles`: earlier selections whose acted-on threads to leave out. */
-  bulkSelect: (view: View, skip: string[], skipHandles: string[]) => call<BulkSummary>("bulk_select", { view, skip, skipHandles }),
+  /** `cutoff`: leave out threads newer than this (the top of the list on screen); null: none. */
+  bulkSelect: (view: View, skip: string[], skipHandles: string[], cutoff: number | null = null) =>
+    call<BulkSummary>("bulk_select", { view, skip, skipHandles, cutoff }),
+  /** Forget a selection that was never acted on. */
+  bulkDrop: (handle: string) => call<boolean>("bulk_drop", { handle }),
   /** Expand task templates over a selection and queue them on the engines. */
   bulkQueue: (handle: string, skip: string[], templates: { task: TaskPayload; filter: BulkFilter }[]) =>
     call<BulkQueued[]>("bulk_queue", { handle, skip, templates }),

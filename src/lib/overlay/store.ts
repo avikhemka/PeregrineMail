@@ -77,15 +77,20 @@ interface UndoRecord {
   seen: Set<string>;
   /** Bulk templates: template id → engine tasks it became. */
   parts: Map<string, number>;
+  /** Bulk entries removed after a failed part: later parts are still tracked (compensation). */
+  removedBulk?: Map<string, Entry>;
 }
 
-/** A bulk entry's parts (engine tasks `id`, `id.1`, …). */
+/** A bulk entry's parts (engine tasks `id.0`, `id.1`, …). */
 interface BulkParts {
   /** null until bulk_queue answered. */
   parts: number | null;
   acked: Set<string>;
   done: Set<string>;
   failed: Set<string>;
+  /** Failed flag parts whose local flags were put back (or are waiting for `parts`). */
+  compensated: Set<string>;
+  toCompensate: Set<string>;
 }
 
 /** One pending change, for the sync indicator. */
@@ -140,6 +145,8 @@ export class Overlay {
   /** Undos waiting for their original's undoPlacements. */
   private deferred: UndoRecord[] = [];
   private ready: { action: Action; planned: PlannedTask[] }[] = [];
+  /** Compensation tasks for failed bulk flag parts (no notice of their own). */
+  private comp: PlannedTask[][] = [];
   private listeners = new Set<() => void>();
   private _version = 0;
 
@@ -171,6 +178,10 @@ export class Overlay {
   }
   get canUndo(): boolean {
     return this.undoStack.length > 0;
+  }
+  /** The action Z would undo now (null: none). */
+  get newestAction(): Action | null {
+    return this.undoStack[this.undoStack.length - 1]?.action ?? null;
   }
   /** Labels of the undo history, newest last. */
   get history(): string[] {
@@ -205,7 +216,7 @@ export class Overlay {
         warned: false,
         record,
         planned: p,
-        bulk: p.bulk ? { parts: null, acked: new Set(), done: new Set(), failed: new Set() } : undefined,
+        bulk: p.bulk ? { parts: null, acked: new Set(), done: new Set(), failed: new Set(), compensated: new Set(), toCompensate: new Set() } : undefined,
       });
       this.records.set(p.task.id, record);
     }
@@ -264,9 +275,17 @@ export class Overlay {
   setParts(id: string, parts: number, rejected: { id: string; error?: TaskError | null }[] = []): Notice[] {
     const record = this.records.get(id);
     record?.parts.set(id, parts);
-    const e = this.entries.get(id);
     const notices: Notice[] = [];
     this._version++;
+    const gone = record?.removedBulk?.get(id);
+    if (gone?.bulk && !this.entries.has(id)) {
+      // A part failed before bulk_queue answered: the patch is gone; settle the bookkeeping.
+      gone.bulk.parts = parts;
+      for (const r of rejected) this.partFailed(gone, r.id, notices, r.error ?? { what: "the mail engine refused it" }, { ran: false });
+      if (parts > 0 && chunkIds(id, parts).every((c) => gone.bulk!.failed.has(c))) gone.record.failed.add(id);
+      this.compensate(gone);
+    }
+    const e = this.entries.get(id);
     if (e?.bulk) {
       e.bulk.parts = parts;
       if (parts === 0) {
@@ -274,7 +293,7 @@ export class Overlay {
         e.settled = true;
         record?.seen.add(id);
       } else {
-        for (const r of rejected) this.partFailed(e, r.id, notices, r.error ?? { what: "the mail engine refused it" });
+        for (const r of rejected) this.partFailed(e, r.id, notices, r.error ?? { what: "the mail engine refused it" }, { ran: false });
         if (this.entries.has(id)) this.bulkProgress(e);
       }
     }
@@ -322,14 +341,25 @@ export class Overlay {
     return out;
   }
 
-  /** Every folder move of the record has reported (or failed): its undoPlacements are known. */
+  /** Compensation tasks for failed bulk flag parts that became ready (send them). */
+  takeCompensation(): PlannedTask[][] {
+    const out = this.comp;
+    this.comp = [];
+    return out;
+  }
+
+  /** The inverse can be built: every bulk template knows its parts (bulk_queue answered) and
+   *  every folder move has reported (or failed), so its undoPlacements are known. */
   private undoReady(record: UndoRecord): boolean {
     const reported = (id: string) => record.failed.has(id) || record.placements.has(id) || record.seen.has(id);
     return record.planned.every((p) => {
-      if (p.task.__cls !== "ChangeFolderTask" || record.failed.has(p.task.id)) return true;
-      if (!p.bulk) return reported(p.task.id);
-      const parts = record.parts.get(p.task.id);
-      return parts !== undefined && chunkIds(p.task.id, parts).every(reported);
+      if (record.failed.has(p.task.id)) return true;
+      if (p.bulk) {
+        const parts = record.parts.get(p.task.id);
+        if (parts === undefined) return false; // bulk_queue has not answered: liveChunks would see 0
+        return p.task.__cls !== "ChangeFolderTask" || chunkIds(p.task.id, parts).every(reported);
+      }
+      return p.task.__cls !== "ChangeFolderTask" || reported(p.task.id);
     });
   }
 
@@ -514,7 +544,8 @@ export class Overlay {
     const handles = new Set<string>();
     for (const e of this.scoped) {
       const scope = e.action.bulk!;
-      if (e.hold || handles.has(scope.handle)) continue;
+      // An undone removal no longer hides its rows (fold() skips it too).
+      if (e.hold || e.undone || handles.has(scope.handle)) continue;
       if (e.action.applyScoped?.(stubRow("", e.accountId), rv) === null) handles.add(scope.handle);
     }
     return { ids, handles: [...handles] };
@@ -556,6 +587,13 @@ export class Overlay {
       this.onBulkTask(e, u, notices);
       return;
     }
+    if (!e && record?.removedBulk && (u.status === "cancelled" || (u.status === "complete" && u.error))) {
+      const gone = record.removedBulk.get(baseTaskId(u.id));
+      if (gone && baseTaskId(u.id) !== u.id) {
+        this.partFailed(gone, u.id, notices, u.error ?? null, { cancelled: u.status === "cancelled" });
+        return;
+      }
+    }
     if (!e) {
       // Patch already dropped (hard timeout) but the engine got to it after all: it did
       // happen, so undo may include it.
@@ -588,7 +626,7 @@ export class Overlay {
     const b = e.bulk!;
     if (u.status === "local") return;
     if (u.status === "cancelled" || (u.status === "complete" && u.error)) {
-      this.partFailed(e, u.id, notices, u.status === "cancelled" ? null : (u.error ?? null), u.status === "cancelled");
+      this.partFailed(e, u.id, notices, u.status === "cancelled" ? null : (u.error ?? null), { cancelled: u.status === "cancelled" });
       return;
     }
     b.acked.add(u.id);
@@ -607,7 +645,10 @@ export class Overlay {
 
   /** One part of a bulk entry failed: the whole patch goes (the list shows the DB, where the
    *  other parts may have landed); one notice. */
-  private partFailed(e: Entry, chunk: string, notices: Notice[], error: TaskError | null, cancelled = false): void {
+  /** `cancelled`: dropped quietly (never ran, no notice). `ran: false`: refused before the
+   *  engine had it (a notice, but no local flags to put back). */
+  private partFailed(e: Entry, chunk: string, notices: Notice[], error: TaskError | null, opts: { cancelled?: boolean; ran?: boolean } = {}): void {
+    const cancelled = opts.cancelled ?? false;
     const b = e.bulk!;
     b.failed.add(chunk);
     e.record.failed.add(chunk);
@@ -616,21 +657,34 @@ export class Overlay {
       const i = this.undoStack.indexOf(e.record);
       if (i >= 0) this.undoStack.splice(i, 1);
     }
-    if (!this.entries.has(e.taskId)) return;
-    this.remove(e);
-    if (e.undone || cancelled) return;
-    const notice: Notice = { kind: "failed", taskId: chunk, threadIds: e.threadIds, action: e.action, error, message: failureMessage(e.action, error) };
-    if ((e.action.kind === "unread" || e.action.kind === "star") && b.parts !== null) {
-      // Put the engine's local flags back for the failed part only.
-      const others = new Set(chunkIds(e.taskId, b.parts).filter((c) => c !== chunk));
-      try {
-        const back = e.action.inverse({ planned: [e.planned], placements: new Map(), failed: others, parts: new Map([[e.taskId, b.parts]]) });
-        notice.compensation = this.dispatch(back, { undoable: false });
-      } catch {
-        /* nothing to put back */
-      }
+    // A cancelled part never ran: nothing to put back. A failed flag part ran locally.
+    if (!cancelled && opts.ran !== false) b.toCompensate.add(chunk);
+    const first = this.entries.get(e.taskId) === e;
+    if (first) {
+      this.remove(e);
+      (e.record.removedBulk ??= new Map()).set(e.taskId, e); // keep tracking later parts
     }
-    notices.push(notice);
+    this.compensate(e);
+    if (!first || e.undone || cancelled) return;
+    notices.push({ kind: "failed", taskId: chunk, threadIds: e.threadIds, action: e.action, error, message: failureMessage(e.action, error) });
+  }
+
+  /** Put the engine's local flags back for every failed part of a bulk flag change (the
+   *  engine leaves flags until its next scan). Needs `parts`; waits for setParts otherwise. */
+  private compensate(e: Entry): void {
+    const b = e.bulk!;
+    if (e.undone || b.parts === null || (e.action.kind !== "unread" && e.action.kind !== "star")) return;
+    const due = [...b.toCompensate].filter((c) => !b.compensated.has(c));
+    if (due.length === 0) return;
+    for (const c of due) b.compensated.add(c);
+    const live = new Set(due);
+    const others = new Set(chunkIds(e.taskId, b.parts).filter((c) => !live.has(c)));
+    try {
+      const back = e.action.inverse({ planned: [e.planned], placements: new Map(), failed: others, parts: new Map([[e.taskId, b.parts]]) });
+      this.comp.push(this.dispatch(back, { undoable: false }));
+    } catch {
+      /* nothing to put back */
+    }
   }
 
   private fail(e: Entry, notices: Notice[], kind: "failed", error: TaskError | null): void {

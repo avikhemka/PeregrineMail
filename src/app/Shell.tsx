@@ -320,6 +320,14 @@ export function Shell() {
   useEffect(() => {
     if (allSel && (!checked.size || allSel.key !== selKey)) setAllSel(null);
   }, [checked, allSel, selKey]);
+  // A Rust selection that ends unused (Esc, another view, a new ⌘A) is dropped there.
+  const prevAll = useRef<AllSelection | null>(null);
+  useEffect(() => {
+    const prev = prevAll.current;
+    prevAll.current = allSel;
+    if (!prev?.summary || prev.used || prev.summary === allSel?.summary) return;
+    prev.summary.then((s) => api.bulkDrop(s.handle), () => {}).catch(() => {});
+  }, [allSel]);
   useEffect(() => {
     if (!allSel || openId) return;
     const missing = rows.loadedRows().filter((r) => !checked.has(r.id) && !allSel.excluded.has(r.id));
@@ -388,6 +396,7 @@ export function Shell() {
   };
   /** The selection is used up (the action, picker or snooze holds what it needs). */
   const endAll = () => {
+    if (allRef.current) allRef.current.used = true;
     allRef.current = null;
     setAllSel(null);
     setChecked(new Map());
@@ -655,8 +664,11 @@ export function Shell() {
     // Rust keeps the selection; leave out what a pending change or a snooze already took out.
     const hidden = triage.overlay.hiddenIn(v);
     const skip = [...hidden.ids, ...snoozeStore.hiddenIds()];
-    const cutoff = loaded.length ? loaded.reduce((m, r) => Math.max(m, r.lastMessageAt), 0) : Infinity;
-    const all = startBulkSelectAll(selKey, overlayViewKey(v), total, cutoff, () => api.bulkSelect(v, skip, hidden.handles), triage.overlay.version);
+    // Mail newer than the top of the list on screen is not selected (Rust leaves it out). The
+    // cache may hold only later pages: then the top is unknown and Rust takes the whole view.
+    const top = rows.get(0) ? loaded.reduce((m, r) => Math.max(m, r.lastMessageAt), 0) : null;
+    const cutoff = top ?? Infinity;
+    const all = startBulkSelectAll(selKey, overlayViewKey(v), total, cutoff, () => api.bulkSelect(v, skip, hidden.handles, top), triage.overlay.version);
     // The count in the bar becomes Rust's once it is in.
     all.summary!.then(() => setAllSel((cur) => (cur && cur.summary === all.summary ? { ...cur, total: all.total, resolved: all.resolved } : cur)), () => {});
     setAllSel(all);

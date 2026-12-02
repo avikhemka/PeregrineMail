@@ -243,6 +243,9 @@ if (scroll) {
 //  ui.bulk_done_100    E on 100 checked rows of the inbox (Z puts them back between samples)
 //  ui.bulk_done_1000   S on 1,000 checked rows of All Mail (S again toggles back)
 //  ui.select_all_done  ⌘A in All Mail (~90k threads; the selection stays in Rust), then S
+//  ui.select_all_key   the ⌘A keypress itself (rows checked, bar updated)
+//  ui.select_all_resolve  ⌘A → Rust's count in the bar (report only; the mock answers in 2-6 ms)
+//  ui.select_all_hold  S pressed right after ⌘A, before the selection is in (overlay hold)
 /** Wait until the page is quiet (the mock engine has worked through the last bulk action: at
  *  ~90k threads that is seconds of in-page JS that would otherwise land in the next sample). */
 async function quiet(maxMs = 20_000) {
@@ -293,20 +296,40 @@ async function selectFirst(n) {
 
   const all = [];
   const resolve = [];
+  const cmdA = [];
   for (let i = 0; i < 8; i++) {
     await page.keyboard.press("Escape");
     await sleep(300);
-    const t = Date.now();
+    await quiet();
+    const before = await page.evaluate(() => (window.__pgKeyTimings ?? []).length);
+    const t = await page.evaluate(() => performance.now());
     await page.keyboard.press("Meta+a");
     // The Rust (mock) selection answers while the user reaches for the next key.
     await page.waitForFunction(() => /selected/.test(document.querySelector(".main-selected")?.textContent ?? ""), null, { timeout: 10_000 });
-    resolve.push(Date.now() - t);
+    resolve.push((await page.evaluate(() => performance.now())) - t);
     await sleep(400);
+    cmdA.push(...(await page.evaluate((b) => (window.__pgKeyTimings ?? []).slice(b, b + 1), before)));
     await quiet();
     all.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("s"), 300)));
     await quiet(); // the mock engine works through the tasks
   }
   record("ui.select_all_done", all, 50);
+  record("ui.select_all_key", cmdA, 50);
+  results.metrics["ui.select_all_resolve"] = { ...stats(resolve), note: "Cmd+A -> Rust (mock) count in the bar, incl. polling; report only" };
+  console.error(`${"ui.select_all_resolve".padEnd(30)} p50 ${String(stats(resolve).p50).padStart(6)}  p95 ${String(stats(resolve).p95).padStart(6)} ms`);
+
+  // S right after ⌘A: shown at once on the loaded rows (hold) while the selection resolves.
+  const hold = [];
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Escape");
+    await sleep(300);
+    await quiet();
+    await page.keyboard.press("Meta+a");
+    const got = await hook("__pgKeyTimings", () => page.keyboard.press("s"), 300);
+    hold.push(...got.slice(-1));
+    await quiet();
+  }
+  record("ui.select_all_hold", hold, 50);
   results.metrics["ui.select_all_total"] = { value: await page.evaluate(() => window.__peregrineMock?.threadCount?.() ?? null), note: "threads in the mock; select all runs in All Mail" };
   await page.keyboard.press("Escape");
   await page.keyboard.press("g");

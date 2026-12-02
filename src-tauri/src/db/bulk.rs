@@ -17,7 +17,8 @@
 //!   tasks (snooze, mute).
 //!
 //! Selections live in a small LRU (undo needs a selection for as long as the action is in the
-//! undo history, which is 20 actions deep).
+//! undo history, which is 20 actions deep), bounded by count and by total rows; selections
+//! never acted on go first, and the UI drops an unused one (`bulk_drop`) when it ends.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
@@ -41,6 +42,9 @@ use crate::types::{CmdError, CmdResult, TaskQueueResult, ThreadRow, View};
 pub const MAX_TASK_TARGETS: usize = 500;
 /// Selections kept (LRU). Undo history is 20 deep; a few more for selections never used.
 const KEEP: usize = 32;
+/// Rows kept over all selections (~100–125 B each: about 50–60 MB at most). Past it the oldest
+/// selections go, the ones never acted on first; the newest always stays.
+const KEEP_ROWS: usize = 500_000;
 
 /// One thread of a selection, as it was when the selection was made.
 struct Prior {
@@ -48,6 +52,8 @@ struct Prior {
     account: u16,
     unread: bool,
     starred: bool,
+    /// Sort timestamp in the view (the row's lastMessageAt in the list).
+    ts: i64,
     /// Indexes into `Selection::cats`.
     cats: Vec<u32>,
 }
@@ -85,6 +91,9 @@ pub struct BulkSummary {
     pub handle: String,
     pub total: u32,
     pub accounts: Vec<AccountCount>,
+    /// Newest sort timestamp in the selection (0 when empty): rows newer than this arrived
+    /// after ⌘A and are not in it.
+    pub newest: i64,
 }
 
 /// Which threads of the selection a template applies to. Every condition must hold.
@@ -142,9 +151,10 @@ impl Selection {
         Selection { accounts: Vec::new(), cats: Vec::new(), rows: Vec::new(), tasks: HashMap::new(), cats_loaded: true, db: None }
     }
 
-    /// Every thread of `view` (in list order) minus `skip`: account and flags now, folder /
-    /// label ids on first use (`ensure_cats`).
-    pub fn build(db: &Arc<Db>, view: &View, skip: &HashSet<String>) -> Result<Selection> {
+    /// Every thread of `view` (in list order) minus `skip` and minus threads newer than
+    /// `cutoff` (the top of the list on screen: mail that arrived after it is not selected):
+    /// account and flags now, folder / label ids on first use (`ensure_cats`).
+    pub fn build(db: &Arc<Db>, view: &View, skip: &HashSet<String>, cutoff: Option<i64>) -> Result<Selection> {
         let mut sel = Selection::empty();
         sel.cats_loaded = false;
         sel.db = Some(db.clone());
@@ -156,9 +166,9 @@ impl Selection {
             let mut start = 0;
             while start < snap.len() {
                 let end = (start + BATCH).min(snap.len());
-                let (keys, _) = snap.page(start, end);
-                for (id, account, unread, starred) in threads_in_order(c, keys)? {
-                    if skip.contains(&id) {
+                let (keys, ts) = snap.page(start, end);
+                for (id, account, unread, starred, ts) in threads_in_order(c, keys, ts)? {
+                    if skip.contains(&id) || cutoff.is_some_and(|c| ts > c) {
                         continue;
                     }
                     let n = acc_ix.len() as u16;
@@ -166,7 +176,7 @@ impl Selection {
                         sel.accounts.push(a.clone());
                         n
                     });
-                    sel.rows.push(Prior { id, account, unread, starred, cats: Vec::new() });
+                    sel.rows.push(Prior { id, account, unread, starred, ts, cats: Vec::new() });
                 }
                 start = end;
             }
@@ -175,18 +185,20 @@ impl Selection {
         Ok(sel)
     }
 
-    /// Read every row's folder / label ids (once).
+    /// Read every row's folder / label ids (once; a failed read is retried on the next use).
     pub fn ensure_cats(&mut self) -> Result<()> {
         if self.cats_loaded {
             return Ok(());
         }
-        self.cats_loaded = true;
-        let Some(db) = self.db.take() else { return Ok(()) };
+        let Some(db) = self.db.clone() else {
+            self.cats_loaded = true;
+            return Ok(());
+        };
         let pos: HashMap<&str, usize> = self.rows.iter().enumerate().map(|(i, r)| (r.id.as_str(), i)).collect();
         let mut cat_ix: HashMap<String, u32> = HashMap::new();
         let mut found: Vec<(usize, u32)> = Vec::new();
-        let cats = &mut self.cats;
-        db.with_conn(|c| {
+        let mut cats: Vec<String> = Vec::new();
+        let read = db.with_conn(|c| {
             let mut stmt = c.prepare_cached(CATS_BY_ID)?;
             for chunk in self.rows.chunks(BATCH) {
                 let arr = Rc::new(chunk.iter().map(|r| Sql::Text(r.id.clone())).collect::<Vec<_>>());
@@ -204,9 +216,19 @@ impl Selection {
             }
             Ok(())
         })?;
+        if read.is_none() {
+            anyhow::bail!("the mail database is not ready");
+        }
+        // Only now: a read that failed above left the selection as it was.
+        self.cats = cats;
+        for r in &mut self.rows {
+            r.cats.clear();
+        }
         for (i, ix) in found {
             self.rows[i].cats.push(ix);
         }
+        self.cats_loaded = true;
+        self.db = None;
         Ok(())
     }
 
@@ -222,7 +244,8 @@ impl Selection {
             a.unread += r.unread as u32;
             a.starred += r.starred as u32;
         }
-        BulkSummary { handle, total: self.rows.len() as u32, accounts }
+        let newest = self.rows.iter().map(|r| r.ts).max().unwrap_or(0);
+        BulkSummary { handle, total: self.rows.len() as u32, accounts, newest }
     }
 
     fn cat(&self, id: &str) -> Option<u32> {
@@ -321,7 +344,7 @@ impl Selection {
                 unread: r.unread,
                 starred: r.starred,
                 has_attachments: false,
-                last_message_at: 0,
+                last_message_at: r.ts,
                 category_ids: r.cats.iter().map(|&c| self.cats[c as usize].clone()).collect(),
                 server: false,
             })
@@ -335,33 +358,37 @@ impl Selection {
     }
 }
 
-/// (id, account, unread, starred) of `keys`, in key order (threads that have gone are skipped).
-fn threads_in_order(c: &Connection, keys: PageKeys<'_>) -> Result<Vec<(String, String, bool, bool)>> {
+type Light = (String, String, bool, bool, i64);
+
+/// (id, account, unread, starred, sort ts) of `keys`, in key order (threads that have gone are
+/// skipped). `ts[i]` is the sort timestamp of `keys[i]`.
+fn threads_in_order(c: &Connection, keys: PageKeys<'_>, ts: &[i64]) -> Result<Vec<Light>> {
     let flag = |v: Option<f64>| v.unwrap_or(0.0) > 0.0;
+    let at = |i: usize| ts.get(i).copied().unwrap_or(0);
     match keys {
         PageKeys::Ids(ids) => {
             let pos: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-            let mut out: Vec<Option<(String, String, bool, bool)>> = vec![None; ids.len()];
+            let mut out: Vec<Option<Light>> = vec![None; ids.len()];
             let arr = Rc::new(ids.iter().map(|s| Sql::Text(s.to_string())).collect::<Vec<_>>());
             let mut stmt = c.prepare_cached(THREADS_BY_ID)?;
             let mut rs = stmt.query([arr])?;
             while let Some(r) = rs.next()? {
                 let id: String = r.get(0)?;
                 if let Some(&i) = pos.get(id.as_str()) {
-                    out[i] = Some((id, r.get::<_, Option<String>>(1)?.unwrap_or_default(), flag(r.get(2)?), flag(r.get(3)?)));
+                    out[i] = Some((id, r.get::<_, Option<String>>(1)?.unwrap_or_default(), flag(r.get(2)?), flag(r.get(3)?), at(i)));
                 }
             }
             Ok(out.into_iter().flatten().collect())
         }
         PageKeys::Rowids(rowids) => {
             let pos: HashMap<i64, usize> = rowids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
-            let mut out: Vec<Option<(String, String, bool, bool)>> = vec![None; rowids.len()];
+            let mut out: Vec<Option<Light>> = vec![None; rowids.len()];
             let arr = Rc::new(rowids.iter().map(|r| Sql::Integer(*r)).collect::<Vec<_>>());
             let mut stmt = c.prepare_cached(THREADS_BY_ROWID)?;
             let mut rs = stmt.query([arr])?;
             while let Some(r) = rs.next()? {
                 if let Some(&i) = pos.get(&r.get::<_, i64>(0)?) {
-                    out[i] = Some((r.get(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), flag(r.get(3)?), flag(r.get(4)?)));
+                    out[i] = Some((r.get(1)?, r.get::<_, Option<String>>(2)?.unwrap_or_default(), flag(r.get(3)?), flag(r.get(4)?), at(i)));
                 }
             }
             Ok(out.into_iter().flatten().collect())
@@ -381,10 +408,27 @@ impl BulkStore {
         g.0 += 1;
         let handle = format!("b{}", g.0);
         g.1.push_back((handle.clone(), Arc::new(Mutex::new(sel))));
-        while g.1.len() > KEEP {
-            g.1.pop_front();
+        // Over budget: drop the oldest selection never acted on, else the oldest; never the new one.
+        let size = |q: &VecDeque<(String, Arc<Mutex<Selection>>)>| q.iter().map(|(_, s)| s.lock().rows.len()).sum::<usize>();
+        while g.1.len() > 1 && (g.1.len() > KEEP || size(&g.1) > KEEP_ROWS) {
+            let last = g.1.len() - 1;
+            let i = g.1.iter().take(last).position(|(_, s)| s.lock().tasks.is_empty()).unwrap_or(0);
+            g.1.remove(i);
         }
         handle
+    }
+
+    /// Forget a selection (⌘A ended without an action).
+    pub fn drop_handle(&self, handle: &str) -> bool {
+        let mut g = self.inner.lock();
+        let Some(i) = g.1.iter().position(|(h, _)| h == handle) else { return false };
+        g.1.remove(i);
+        true
+    }
+
+    #[cfg(test)]
+    fn handles(&self) -> Vec<String> {
+        self.inner.lock().1.iter().map(|(h, _)| h.clone()).collect()
     }
 
     pub fn get(&self, handle: &str) -> Option<Arc<Mutex<Selection>>> {
@@ -446,11 +490,12 @@ pub async fn bulk_select(
     view: View,
     skip: Vec<String>,
     skip_handles: Option<Vec<String>>,
+    cutoff: Option<i64>,
 ) -> CmdResult<BulkSummary> {
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let skip = store().skip_set(skip, &skip_handles.unwrap_or_default());
-        let sel = Selection::build(&db, &view, &skip)?;
+        let sel = Selection::build(&db, &view, &skip, cutoff)?;
         let total = sel.rows.len();
         let handle = store().insert(sel);
         let s = store().get(&handle).map(|s| s.lock().summary(handle.clone()));
@@ -479,6 +524,12 @@ pub async fn bulk_queue(
     })
     .await
     .map_err(|e| CmdError::new("internal", e.to_string()))?
+}
+
+/// Forget a selection that was never acted on (⌘A then Esc, or the view changed).
+#[tauri::command]
+pub fn bulk_drop(handle: String) -> CmdResult<bool> {
+    Ok(store().drop_handle(&handle))
 }
 
 /// Light rows of the selection (snooze / mute of everything).
@@ -543,7 +594,7 @@ mod tests {
         let (_d, db) = small();
         for r in ["inbox", "all", "starred", "trash"] {
             let refs = db.thread_refs(&role(r)).unwrap();
-            let mut sel = Selection::build(&db, &role(r), &HashSet::new()).unwrap();
+            let mut sel = Selection::build(&db, &role(r), &HashSet::new(), None).unwrap();
             let s = sel.summary("h".into());
             assert_eq!(s.total, refs.total, "{r}");
             let rows = sel.rows(&HashSet::new()).unwrap();
@@ -559,9 +610,9 @@ mod tests {
             }
         }
         // Skipped ids are left out.
-        let all = Selection::build(&db, &role("inbox"), &HashSet::new()).unwrap();
+        let all = Selection::build(&db, &role("inbox"), &HashSet::new(), None).unwrap();
         let first = all.rows[0].id.clone();
-        let less = Selection::build(&db, &role("inbox"), &HashSet::from([first.clone()])).unwrap();
+        let less = Selection::build(&db, &role("inbox"), &HashSet::from([first.clone()]), None).unwrap();
         assert_eq!(less.rows.len() + 1, all.rows.len());
         assert!(less.rows.iter().all(|r| r.id != first));
     }
@@ -569,7 +620,7 @@ mod tests {
     #[test]
     fn expand_chunks_per_account_and_filters_by_prior_state() {
         let (_d, db) = small();
-        let mut sel = Selection::build(&db, &role("all"), &HashSet::new()).unwrap();
+        let mut sel = Selection::build(&db, &role("all"), &HashSet::new(), None).unwrap();
         let s = sel.summary("h".into());
         let acc = s.accounts.iter().max_by_key(|a| a.count).unwrap().clone();
         let skip: HashSet<String> = HashSet::from([sel.rows.iter().find(|r| sel.accounts[r.account as usize] == acc.account_id).unwrap().id.clone()]);
@@ -611,7 +662,7 @@ mod tests {
     #[test]
     fn has_and_lacks_filter_on_categories() {
         let (_d, db) = small();
-        let mut sel = Selection::build(&db, &role("all"), &HashSet::new()).unwrap();
+        let mut sel = Selection::build(&db, &role("all"), &HashSet::new(), None).unwrap();
         let rows = sel.rows(&HashSet::new()).unwrap();
         let r0 = &rows[0];
         let cat = r0.category_ids[0].clone();
@@ -637,7 +688,7 @@ mod tests {
     fn store_skips_threads_of_pending_selections_and_expires() {
         let (_d, db) = small();
         let st = BulkStore::default();
-        let mut sel = Selection::build(&db, &role("inbox"), &HashSet::new()).unwrap();
+        let mut sel = Selection::build(&db, &role("inbox"), &HashSet::new(), None).unwrap();
         let n = sel.rows.len();
         let aid = sel.accounts[0].clone();
         let (tasks, _) = sel.expand(&[tpl("T", &aid, json!({}), BulkFilter::default())], &HashSet::new()).unwrap();
@@ -645,12 +696,72 @@ mod tests {
         let h = st.insert(sel);
         let skip = st.skip_set(vec![], std::slice::from_ref(&h));
         assert_eq!(skip, acted);
-        let again = Selection::build(&db, &role("inbox"), &skip).unwrap();
+        let again = Selection::build(&db, &role("inbox"), &skip, None).unwrap();
         assert_eq!(again.rows.len(), n - acted.len());
+        // Selections never acted on go first: h survives a run of unused ones...
         for _ in 0..KEEP {
             st.insert(Selection::empty());
         }
+        assert!(st.get(&h).is_some(), "acted-on selection kept while unused ones can go");
+        assert_eq!(st.handles().len(), KEEP);
+        // ...and expires once KEEP newer selections were acted on.
+        for _ in 0..KEEP {
+            let mut s = Selection::empty();
+            s.tasks.insert("x".into(), Vec::new());
+            st.insert(s);
+        }
         assert!(st.get(&h).is_none(), "oldest selection expired");
+        assert_eq!(st.handles().len(), KEEP);
+    }
+
+    #[test]
+    fn store_is_bounded_by_rows_and_drops_unused_selections() {
+        let st = BulkStore::default();
+        let big = |acted: bool| {
+            let mut s = Selection::empty();
+            s.rows = (0..KEEP_ROWS / 2).map(|i| Prior { id: i.to_string(), account: 0, unread: false, starred: false, ts: 0, cats: Vec::new() }).collect();
+            if acted {
+                s.tasks.insert("t".into(), Vec::new());
+            }
+            s
+        };
+        let used = st.insert(big(true));
+        let unused = st.insert(big(false));
+        let newest = st.insert(big(false)); // over budget: the unused one goes, not the acted-on one
+        assert_eq!(st.handles(), vec![used.clone(), newest.clone()]);
+        assert!(st.drop_handle(&newest));
+        assert!(!st.drop_handle(&unused));
+        assert_eq!(st.handles(), vec![used]);
+    }
+
+    #[test]
+    fn cutoff_leaves_out_newer_threads_and_rows_carry_timestamps() {
+        let (_d, db) = small();
+        let refs = db.thread_refs(&role("all")).unwrap();
+        let mut sel = Selection::build(&db, &role("all"), &HashSet::new(), None).unwrap();
+        let rows = sel.rows(&HashSet::new()).unwrap();
+        assert_eq!(rows.iter().map(|r| r.last_message_at).collect::<Vec<_>>(), refs.rows.iter().map(|r| r.last_message_at).collect::<Vec<_>>());
+        let newest = refs.rows.iter().map(|r| r.last_message_at).max().unwrap();
+        assert_eq!(sel.summary("h".into()).newest, newest);
+        let mut ts: Vec<i64> = refs.rows.iter().map(|r| r.last_message_at).collect();
+        ts.sort_unstable();
+        let cut = ts[ts.len() / 2];
+        let older = Selection::build(&db, &role("all"), &HashSet::new(), Some(cut)).unwrap();
+        assert_eq!(older.rows.len(), ts.iter().filter(|&&t| t <= cut).count());
+        assert!(older.summary("h".into()).newest <= cut);
+    }
+
+    #[test]
+    fn a_failed_category_read_is_retried() {
+        let (dir, db) = small();
+        let mut sel = Selection::build(&db, &role("inbox"), &HashSet::new(), None).unwrap();
+        sel.db = Some(Arc::new(Db::new(dir.0.join("missing/edgehill.db"))));
+        assert!(sel.ensure_cats().is_err());
+        assert!(!sel.cats_loaded);
+        sel.db = Some(db.clone());
+        sel.ensure_cats().unwrap();
+        assert!(sel.cats_loaded && sel.db.is_none());
+        assert!(sel.rows.iter().any(|r| !r.cats.is_empty()));
     }
 
     #[test]
@@ -684,7 +795,7 @@ mod tests {
             let mut rows = 0;
             for i in 0..7 {
                 let s = Instant::now();
-                let mut sel = Selection::build(&db, &role(name), &HashSet::new()).unwrap();
+                let mut sel = Selection::build(&db, &role(name), &HashSet::new(), None).unwrap();
                 let st = BulkStore::default();
                 rows = sel.rows.len();
                 let summary = sel.summary(format!("b{i}"));

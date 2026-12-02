@@ -87,7 +87,11 @@ Commands:
 | `imap_password_update` | `accountId, password` | `AccountSummary`; checks the password with `--mode test`, then replaces the Keychain item and restarts sync (ACC-9 re-auth) | W2 |
 | `mailboxes_list` | – | `Mailbox[]` (all accounts) | W3 |
 | `threads_page` | `view: View, offset, limit` | `ThreadPage {total, rows}` | W3 |
-| `thread_refs` | `view: View` | `ThreadPage {total, offset: 0, rows}`: every row of the view, in list order, from one snapshot, as light rows (`id, accountId, unread, starred, hasAttachments, lastMessageAt, categoryIds`; `subject`, `snippet`, `participants` empty). ACT-4 select all; never cached in the list. | triage |
+| `thread_refs` | `view: View` | `ThreadPage {total, offset: 0, rows}`: every row of the view, in list order, from one snapshot, as light rows (`id, accountId, unread, starred, hasAttachments, lastMessageAt, categoryIds`; `subject`, `snippet`, `participants` empty). No longer called by the UI (select all uses `bulk_select`); kept for tests and tools. | triage |
+| `bulk_select` | `view: View, skip: string[], skipHandles?: string[], cutoff?: number \| null` | `BulkSummary {handle, total, accounts: [{accountId, count, unread, starred}], newest}`. ACT-4 ⌘A: Rust keeps every thread of the view (list order) minus `skip`, minus every thread the selections `skipHandles` acted on (a pending bulk removal), minus threads with a sort timestamp above `cutoff` (the top of the list on screen; null when page 0 is not loaded). `newest` = newest timestamp in the selection (the overlay's predicate cutoff). See "Select all and bulk actions". | bulk |
+| `bulk_queue` | `handle, skip: string[], templates: {task, filter: BulkFilter}[]` | `BulkQueued[] {id, parts, count, rejected: {id, error}[]}` per template. Each template (a task payload with `id` (no dots), `aid`, no target key) is expanded over the selection's threads of `aid` that pass `filter` and are not in `skip`, in chunks of ≤ 500 threads with task ids `id.0`, `id.1`, … (`parts` of them; 0 = nothing matched), then queued on the engine. `not-found` when the selection expired. | bulk |
+| `bulk_rows` | `handle, skip: string[]` | `ThreadRow[]`, light (id, account, flags, `lastMessageAt` = sort timestamp, `categoryIds`): snooze and mute of a whole selection. | bulk |
+| `bulk_drop` | `handle` | `bool`: forget a selection that ended unused (Esc, view change, a new ⌘A). | bulk |
 | `thread_get` | `threadId` | `ThreadDetail` | W3 |
 | `bodies_request` | `messageIds` | – (supervisor sends `need-bodies`, re-sends until bodies arrive) | W1 |
 | `engine_wake` | – | – | W1 |
@@ -98,6 +102,10 @@ Events (Rust → UI):
 - `mail:changed` `{ accountId, classes: string[], threadIds: string[], messageIds: string[] }`
 - `account:state` `{ accountId, state, detail?, progress? }` where state is
   `starting | syncing | idle | offline | needs-auth | error`.
+- `engine:sync-state` `{ accountId, state: "idle" | "syncing" | "offline" | "error", detail: string | null, at: number /* unix ms */ }`:
+  what one account's engine is doing (from its worker-state deltas and process up/down/offline;
+  emitted by the engine supervisor). Consumed by the sync indicator (`src/features/sync`), which
+  falls back to `account:state` for an account until its first `engine:sync-state`.
 - `task:update` `{ id, aid, accountId, __cls, status, error: TaskError|null, undoPlacements?, deleted? }`,
   one event per Task model in every engine Task delta (persist and unpersist), emitted as the
   line is read (not coalesced; every status transition arrives). Superset of overlay `TaskUpdate`.
@@ -1455,7 +1463,31 @@ middle-click. Long-lived objects (PageCache, TriageController, the composer's dr
 autosave) are `useState` initialisers, not memos, so Fast Refresh doesn't rebuild them.
 
 
-### Select all and bulk actions (ACT-4, `src/features/triage/selectAll.ts`)
+### Select all and bulk actions (ACT-4, `src/features/triage/selectAll.ts`, `src-tauri/src/db/bulk.rs`)
+
+Current design (wave 2). ⌘A checks the loaded rows at once and calls `bulk_select`: the
+selection stays in Rust (per thread: id, account, unread, starred, sort timestamp; folder /
+label ids read on the first `bulk_queue`, retried if that read fails) and only a handle and
+per-account counts cross the bridge. An action on the selection runs at once on the loaded rows
+and, by predicate, on rows of the origin view loaded later (`BulkScope {handle, viewKey, skip,
+cutoff, accounts, whole}`: not newer than `cutoff` = the summary's `newest`, not unchecked with
+X, same account). Its engine work is a list of templates, one per account and kind, sent with
+`bulk_queue`; Rust expands them into tasks `id.0`, `id.1`, … of ≤ 500 threads, and Task deltas
+map back to the template by the `.k` suffix (`Overlay.setParts`). `BulkFilter {tasks?,
+exceptTasks, unread?, starred?, has, lacks}` picks threads by their state at ⌘A: `tasks` /
+`exceptTasks` name template or chunk ids of earlier tasks of the same selection (a template id
+means all its threads, a chunk id that chunk's), `unread` / `starred` the prior flag, `has` /
+`lacks` folder or label ids the thread had / lacked. Undo builds templates from these (Gmail
+labels: one per had/lacked combination; folder moves: one per chunk with its undoPlacements;
+flags: one per prior value) and waits until `bulk_queue` has answered (parts known). A failed
+part reverts the patch with one notice; every failed flag part is put back locally
+(`Overlay.takeCompensation`). Tasks made after a select-all action are held until its
+`bulk_queue` has written its tasks, so the engine sees actions in order. E pressed before
+`bulk_select` answers is shown at once (overlay hold) and runs when the selection is in; Z
+cancels it. Selections live in an LRU (32 selections, 500k rows, unused ones evicted first);
+the UI calls `bulk_drop` when a selection ends unused. Search has no order snapshot in Rust and
+still pages light rows (`fetchRows`). The rest of this section describes the earlier
+`thread_refs` design, kept for history.
 
 ⌘A checks the loaded rows at once. When the view has more rows than the list holds, it also
 starts `thread_refs(view)` (in search: `PageCache.fetchRows`, paging the query's own fetcher by

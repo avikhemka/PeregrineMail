@@ -131,4 +131,34 @@ describe("bulk templates (select all) in the triage controller", () => {
     expect(h.c.overlay.project([row("a")], INBOX, 0).map((r) => r.id)).toEqual(["a"]);
     expect(h.c.canUndo).toBe(false); // nothing happened: nothing to undo
   });
+
+  it("tasks made after a select-all action wait until bulk_queue has written it (engine order = action order)", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const order: string[] = [];
+    const c = new TriageController(
+      {
+        send: async (tasks) => (order.push(`tasks:${tasks.length}`), tasks.map((x) => ({ id: x.id, accountId: x.aid, accepted: true, error: null }))),
+        bulkQueue: async (_h, _s, templates) => {
+          await gate;
+          order.push("bulk");
+          return templates.map((x) => ({ id: x.task.id, parts: 1, count: 700, rejected: [] }));
+        },
+        onTaskUpdate: async () => () => {},
+        onMailChanged: async () => () => {},
+        onNotice: () => {},
+      },
+      [{ id: "g", provider: "google" }],
+      MAILBOXES,
+    );
+    c.run(c.actions.archive([row("before")], INBOX)); // windowMs 0: sent at once
+    c.run(c.actions.setStarred({ bulk: scope, loaded: [] }, INBOX, true));
+    c.run(c.actions.setStarred([row("a")], INBOX, false));
+    await flush();
+    expect(order).toEqual(["tasks:1"]); // the single unstar waits for the star-all
+    release();
+    await flush();
+    await flush();
+    expect(order).toEqual(["tasks:1", "bulk", "tasks:1"]);
+  });
 });

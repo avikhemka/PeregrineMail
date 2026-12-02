@@ -25,6 +25,7 @@ const COMMANDS: &[&str] = &[
     "bulk_select",
     "bulk_queue",
     "bulk_rows",
+    "bulk_drop",
     "thread_get",
     "search_threads",
     "search_recent",

@@ -6,16 +6,21 @@
 //                  need nothing: pending() marks entries past the ack timeout
 //   outbox         sends queued / sending / confirming (scheduled ones are listed, not "work")
 //   work           other calls in flight (snooze), via track()
-//   engine         `engine:sync-state` per account (syncing / offline / error)
+//   engine         `engine:sync-state` per account (syncing / offline / error); until an
+//                  account has one, its `account:state` (setAccounts) stands in, so the state
+//                  at startup and a build without the emitter still show sync and offline
 //
 // Quiet by design: hidden when idle; shown only after SHOW_AFTER_MS of continuous work (a fast
 // ack never flickers it), at once for a failure or an engine error, and when offline with
-// changes waiting. Pure TypeScript with injectable clock and timers (tests drive it).
+// changes waiting. Once shown for work it stays at least MIN_VISIBLE_MS (no blink when the work
+// ends just after it appeared). Pure TypeScript with injectable clock and timers (tests drive it).
 
-import type { EngineSyncState, OutboxItem, OutboxState, Provider } from "../../lib/api";
+import type { EngineSyncState, OutboxItem, OutboxState, Provider, SyncState } from "../../lib/api";
 import type { Action, Notice, Overlay, PendingInfo } from "../../lib/overlay";
 
 export const SHOW_AFTER_MS = 1000;
+/** Once shown for work, the indicator stays at least this long. */
+export const MIN_VISIBLE_MS = 700;
 /** A failure stays listed (and the indicator red) this long unless dismissed or retried. */
 export const FAILURE_TTL_MS = 30_000;
 
@@ -26,6 +31,9 @@ export interface SyncAccount {
   color?: string;
   /** Initial-sync progress (0..1) while syncing, when the engine reports it. */
   progress?: number | null;
+  /** `account:state`: stands in for `engine:sync-state` until the account has one. */
+  state?: SyncState;
+  detail?: string | null;
 }
 
 export interface Failure {
@@ -57,6 +65,9 @@ export interface SyncView {
   failures: Failure[];
   /** Changes waiting (overlay + outbox + other work). */
   waiting: number;
+  /** Z would undo a failed action that is still in the undo history (a partial failure).
+   *  A failure that was put back entirely left the history, and Z would undo something else. */
+  canUndo: boolean;
 }
 
 export interface SyncHandlers {
@@ -103,6 +114,8 @@ export class SyncStore {
   private failSeq = 0;
   private listeners = new Set<() => void>();
   private busySince: number | null = null;
+  /** Shown for work that has ended: stays until then (MIN_VISIBLE_MS). */
+  private lingerUntil: number | null = null;
   private timer: unknown = null;
   private cached: SyncView | null = null;
   handlers: SyncHandlers | null = null;
@@ -217,16 +230,26 @@ export class SyncStore {
     for (const l of this.listeners) l();
   }
 
-  /** Wake up when the 1 s threshold passes or the oldest failure expires. */
+  /** Wake up when the 1 s threshold passes, the minimum visible time ends or the oldest
+   *  failure expires. */
   private rearm(): void {
     if (this.timer !== null) this.clearTimer(this.timer);
     this.timer = null;
     const now = this.now();
     const busy = this.isBusy();
-    if (busy && this.busySince === null) this.busySince = now;
-    if (!busy) this.busySince = null;
+    if (this.lingerUntil !== null && now >= this.lingerUntil) this.lingerUntil = null;
+    if (busy) {
+      // New work while still showing for the last: continuous, stay up.
+      if (this.busySince === null) this.busySince = this.lingerUntil !== null ? now - SHOW_AFTER_MS : now;
+      this.lingerUntil = null;
+    } else if (this.busySince !== null) {
+      const shownAt = this.busySince + SHOW_AFTER_MS;
+      if (now >= shownAt && shownAt + MIN_VISIBLE_MS > now) this.lingerUntil = shownAt + MIN_VISIBLE_MS;
+      this.busySince = null;
+    }
     const at: number[] = [];
     if (this.busySince !== null && now - this.busySince < SHOW_AFTER_MS) at.push(this.busySince + SHOW_AFTER_MS);
+    if (this.lingerUntil !== null) at.push(this.lingerUntil);
     if (this.failures.length) at.push(Math.min(...this.failures.map((f) => f.at)) + FAILURE_TTL_MS);
     if (!at.length) return;
     this.timer = this.setTimer(() => {
@@ -241,10 +264,25 @@ export class SyncStore {
     return this.overlay?.pending() ?? [];
   }
 
+  /** Engine state per account: `engine:sync-state` once the account has one, else its
+   *  `account:state`. */
+  private engines(): Map<string, Pick<EngineSyncState, "state" | "detail">> {
+    const out = new Map<string, Pick<EngineSyncState, "state" | "detail">>();
+    for (const a of this.accounts) {
+      const s = a.state;
+      if (!s) continue;
+      const state: EngineSyncState["state"] | null =
+        s === "syncing" || s === "starting" ? "syncing" : s === "offline" ? "offline" : s === "error" ? "error" : s === "idle" ? "idle" : null;
+      if (state) out.set(a.id, { state, detail: state === "error" ? (a.detail ?? null) : null });
+    }
+    for (const [id, e] of this.engine) out.set(id, e);
+    return out;
+  }
+
   private isBusy(): boolean {
     if (this.work.size) return true;
     for (const o of this.outbox.values()) if (PENDING_OUTBOX.has(o.state)) return true;
-    for (const e of this.engine.values()) if (e.state === "syncing") return true;
+    for (const e of this.engines().values()) if (e.state === "syncing") return true;
     return this.pending().length > 0;
   }
 
@@ -260,7 +298,8 @@ export class SyncStore {
   private compute(): SyncView {
     const now = this.now();
     const rows: SyncRow[] = [];
-    const offline = (aid: string | null) => !!aid && this.engine.get(aid)?.state === "offline";
+    const engines = this.engines();
+    const offline = (aid: string | null) => !!aid && engines.get(aid)?.state === "offline";
     const where = (aid: string | null) => {
       const n = this.accountName(aid);
       return n ? ` in ${n}` : "";
@@ -310,7 +349,7 @@ export class SyncStore {
     // Engines.
     let anyError = false;
     let anyOffline = false;
-    for (const [aid, e] of this.engine) {
+    for (const [aid, e] of engines) {
       const name = this.accountName(aid) || "Mail";
       if (e.state === "error") {
         anyError = true;
@@ -333,7 +372,7 @@ export class SyncStore {
 
     const failures = this.failures.filter((f) => now - f.at < FAILURE_TTL_MS);
     const busy = this.isBusy();
-    const shownForBusy = busy && this.busySince !== null && now - this.busySince >= SHOW_AFTER_MS;
+    const shownForBusy = (busy && this.busySince !== null && now - this.busySince >= SHOW_AFTER_MS) || (this.lingerUntil !== null && now < this.lingerUntil);
     const visible = failures.length > 0 || anyError || (anyOffline && waiting > 0) || shownForBusy;
     const tone: SyncTone = failures.length || anyError ? "error" : anyOffline && waiting > 0 ? "offline" : "busy";
 
@@ -345,7 +384,9 @@ export class SyncStore {
     else if (waiting > 1) headline = `${plural(waiting, "change")} waiting`;
     else headline = rows.find((r) => r.key.startsWith("e:"))?.text ?? "Up to date";
 
-    return { visible, tone, headline, rows, failures, waiting };
+    const newest = this.overlay?.newestAction ?? null;
+    const canUndo = newest !== null && failures.some((f) => f.action === newest);
+    return { visible, tone, headline, rows, failures, waiting, canUndo };
   }
 }
 

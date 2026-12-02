@@ -1,9 +1,10 @@
 // Browser mock of the bulk selection commands (src-tauri/src/db/bulk.rs) and of the
 // `engine:sync-state` event, installed by src/lib/mock.ts.
 //
-//   bulk_select / bulk_queue / bulk_rows   same contract as Rust: the selection stays here,
+//   bulk_select / bulk_queue / bulk_rows / bulk_drop
+//                                          same contract as Rust: the selection stays here,
 //                                          bulk_queue expands templates into tasks of at most
-//                                          MAX_TASK_TARGETS threads (`id`, `id.1`…) and hands
+//                                          MAX_TASK_TARGETS threads (`id.0`, `id.1`…) and hands
 //                                          them to the mock's tasks_queue
 //   engine:sync-state                      follows the mock's account:state; console:
 //                                          __peregrineMock.syncState("acc", "offline")
@@ -34,6 +35,7 @@ interface Prior {
   accountId: string;
   unread: boolean;
   starred: boolean;
+  ts: number;
   cats: string[] | null;
 }
 
@@ -56,8 +58,9 @@ export function installSyncMock<T extends MockThreadLike>(deps: SyncMockDeps<T>)
       const s = sels.get(h);
       if (s) for (const idx of s.tasks.values()) for (const i of idx) skip.add(s.priors[i].id);
     }
-    const threads = deps.threadsFor(args.view as View).filter((t) => !skip.has(t.row.id));
-    const priors: Prior[] = threads.map((t) => ({ id: t.row.id, accountId: t.row.accountId, unread: t.row.unread, starred: t.row.starred, cats: null }));
+    const cutoff = typeof args.cutoff === "number" ? args.cutoff : null;
+    const threads = deps.threadsFor(args.view as View).filter((t) => !skip.has(t.row.id) && (cutoff === null || t.row.lastMessageAt <= cutoff));
+    const priors: Prior[] = threads.map((t) => ({ id: t.row.id, accountId: t.row.accountId, unread: t.row.unread, starred: t.row.starred, ts: t.row.lastMessageAt, cats: null }));
     const handle = `m${++seq}`;
     sels.set(handle, { threads, priors, tasks: new Map() });
     while (sels.size > KEEP) sels.delete(sels.keys().next().value!);
@@ -69,8 +72,11 @@ export function installSyncMock<T extends MockThreadLike>(deps: SyncMockDeps<T>)
       a.unread += p.unread ? 1 : 0;
       a.starred += p.starred ? 1 : 0;
     }
-    return { handle, total: priors.length, accounts: [...by.values()] } satisfies BulkSummary;
+    const newest = priors.reduce((m, p) => Math.max(m, p.ts), 0);
+    return { handle, total: priors.length, accounts: [...by.values()], newest } satisfies BulkSummary;
   });
+
+  deps.register("bulk_drop", async (args) => sels.delete(String(args.handle)));
 
   const cats = (s: Sel<T>) => {
     // Read on first use, before any task of the selection runs (as Rust does).
@@ -137,7 +143,7 @@ export function installSyncMock<T extends MockThreadLike>(deps: SyncMockDeps<T>)
     const skip = new Set((args.skip as string[] | undefined) ?? []);
     return s.priors
       .filter((p) => !skip.has(p.id))
-      .map((p): ThreadRow => ({ id: p.id, accountId: p.accountId, subject: "", snippet: "", participants: [], messageCount: 0, unread: p.unread, starred: p.starred, hasAttachments: false, lastMessageAt: 0, categoryIds: p.cats ?? [] }));
+      .map((p): ThreadRow => ({ id: p.id, accountId: p.accountId, subject: "", snippet: "", participants: [], messageCount: 0, unread: p.unread, starred: p.starred, hasAttachments: false, lastMessageAt: p.ts, categoryIds: p.cats ?? [] }));
   });
 
   // engine:sync-state follows the mock's account states (contract: idle/syncing/offline/error).

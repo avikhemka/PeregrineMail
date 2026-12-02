@@ -48,6 +48,10 @@ export class TriageController {
   readonly overlay: Overlay;
   actions: Actions;
   private readonly batcher: TaskBatcher;
+  /** Select-all queues in flight: later sends wait for them, so the engine sees tasks in the
+   *  order the actions were made (bulk_queue expands on a worker before it writes). */
+  private bulkInFlight = 0;
+  private bulkTail: Promise<void> = Promise.resolve();
   private timer: unknown = null;
   private timerAt: number | null = null;
   private readonly now: () => number;
@@ -76,7 +80,7 @@ export class TriageController {
 
   /** Send batched tasks now (window closing, app quitting). */
   flush(): void {
-    this.batcher.flush();
+    void this.batcher.flush();
   }
 
   /** Show `action` with no task behind it until the returned release is called. */
@@ -171,7 +175,8 @@ export class TriageController {
       }
       this.handle(notices);
     };
-    this.batcher.add(tasks).then(
+    const sent = this.bulkInFlight > 0 ? this.bulkTail.then(() => this.batcher.add(tasks)) : this.batcher.add(tasks);
+    sent.then(
       (results) => {
         const bad = results.map((r, i) => (r.accepted ? null : { id: tasks[i].id, r })).filter((x) => x !== null);
         const what = bad[0]?.r.error?.message ?? bad[0]?.r.error?.code ?? "the mail engine refused it";
@@ -186,7 +191,6 @@ export class TriageController {
 
   /** Bulk templates (one action: one selection). Earlier batched tasks go out first. */
   private queueBulk(planned: PlannedTask[], action: Action | null): void {
-    this.batcher.flush();
     const { handle, skip } = planned[0].bulk!;
     const fail = (what: string) => {
       for (const p of planned) this.overlay.reconcile({ kind: "task", task: { id: p.task.id, status: "cancelled" } });
@@ -207,12 +211,22 @@ export class TriageController {
       fail("select all is not available");
       return;
     }
-    this.deps
-      .bulkQueue(
+    const bulkQueue = this.deps.bulkQueue.bind(this.deps);
+    // Earlier tasks (batched, or a select-all still expanding) reach the engine first.
+    const before = Promise.all([this.batcher.flush(), this.bulkTail]);
+    const run = before.then(() =>
+      bulkQueue(
         handle,
         skip,
         planned.map((p) => ({ task: p.task, filter: p.bulk!.filter })),
-      )
+      ),
+    );
+    this.bulkInFlight++;
+    this.bulkTail = run.then(
+      () => void this.bulkInFlight--,
+      () => void this.bulkInFlight--,
+    );
+    run
       .then(
         (results) => {
           const notices: Notice[] = [];
@@ -227,6 +241,7 @@ export class TriageController {
 
   private handle(notices: Notice[]): void {
     for (const r of this.overlay.takeReady()) this.queue(r.planned, r.action);
+    for (const c of this.overlay.takeCompensation()) this.queue(c, null);
     for (const n of notices) {
       if (n.compensation?.length) this.queue(n.compensation, null);
       this.deps.onNotice(n);

@@ -23,8 +23,11 @@ export interface AllSelection {
   total: number;
   /** Rows the user unchecked afterwards (X). */
   excluded: Set<string>;
-  /** lastMessageAt of the newest loaded row at ⌘A (rows newer than that are not in it). */
+  /** lastMessageAt of the top of the list at ⌘A (Infinity when page 0 was not loaded); once
+   *  Rust answered, the newest thread of the selection (rows newer than that are not in it). */
   cutoff: number;
+  /** An action, picker or snooze took the selection (its Rust handle must stay). */
+  used?: boolean;
   /** The Rust-side selection (null: a search, see `refs`). */
   summary: Promise<BulkSummary> | null;
   /** `summary` once it settled. */
@@ -68,6 +71,7 @@ export function startBulkSelectAll(key: string, viewKey: string, total: number, 
     (s) => {
       all.resolved = s;
       all.total = s.total;
+      all.cutoff = s.newest;
       all.settled = true;
     },
     () => {
@@ -83,7 +87,9 @@ export function bulkScope(all: AllSelection, s: BulkSummary, accountId?: string)
     handle: s.handle,
     viewKey: all.viewKey,
     skip: all.excluded,
-    cutoff: all.cutoff,
+    // Rust's newest thread of the selection: rows of any page (page 0 evicted or not) that are
+    // in it get the patch; mail that came in after ⌘A does not.
+    cutoff: s.newest ?? all.cutoff,
     accounts: accountId ? s.accounts.filter((a) => a.accountId === accountId) : s.accounts,
     whole: !accountId,
   };
@@ -93,7 +99,7 @@ export function bulkScope(all: AllSelection, s: BulkSummary, accountId?: string)
 export function bulkSelection(all: AllSelection, s: BulkSummary, loaded: readonly ThreadRow[], accountId?: string): BulkSelection {
   const scope = bulkScope(all, s, accountId);
   const accounts = new Set(scope.accounts.map((a) => a.accountId));
-  return { bulk: scope, loaded: loaded.filter((r) => !all.excluded.has(r.id) && accounts.has(r.accountId) && r.lastMessageAt <= all.cutoff) };
+  return { bulk: scope, loaded: loaded.filter((r) => !all.excluded.has(r.id) && accounts.has(r.accountId) && r.lastMessageAt <= scope.cutoff) };
 }
 
 /**

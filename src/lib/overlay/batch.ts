@@ -45,7 +45,16 @@ export function mergeKey(t: TaskPayload): string | null {
   if (!("threadIds" in t) || !Array.isArray(t.threadIds) || "messageIds" in t) return null;
   if (t.__cls === "ChangeFolderTask" && t.restorePlacements) return null; // undo of a move: own placements
   const { id: _id, threadIds: _t, ...rest } = t as TaskPayload & { threadIds: string[] };
-  return JSON.stringify(rest, Object.keys(rest).sort());
+  return stableStringify(rest);
+}
+
+/** JSON with object keys sorted at every level (nested folder / label ids included). */
+function stableStringify(v: unknown): string {
+  if (v === null || typeof v !== "object") return JSON.stringify(v) ?? "null";
+  if (Array.isArray(v)) return `[${v.map(stableStringify).join(",")}]`;
+  const o = v as Record<string, unknown>;
+  const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(o[k])}`).join(",")}}`;
 }
 
 const MEMBERS_KEPT = 4000;
@@ -91,15 +100,16 @@ export class TaskBatcher {
     return this.fan.get(id) ?? [id];
   }
 
-  /** Send now. */
-  flush(): void {
+  /** Send now. Resolves (never rejects) once what was waiting has been handed to `send`'s
+   *  promise and it settled, so a caller can order later sends after it. */
+  flush(): Promise<void> {
     if (this.timer !== null) this.clearTimer(this.timer);
     this.timer = null;
     const wires = this.wires;
     const pending = this.pending;
     this.wires = [];
     this.pending = [];
-    if (wires.length === 0) return;
+    if (wires.length === 0) return Promise.resolve();
     const byMember = new Map<string, number>();
     wires.forEach((w, i) => {
       for (const m of w.members) byMember.set(m, i);
@@ -112,9 +122,9 @@ export class TaskBatcher {
       sent = this.opts.send(wires.map((w) => w.task));
     } catch (e) {
       fail(e);
-      return;
+      return Promise.resolve();
     }
-    sent.then((results) => {
+    const done = sent.then((results) => {
       for (const p of pending) {
         p.resolve(
           p.ids.map((id) => {
@@ -124,6 +134,10 @@ export class TaskBatcher {
         );
       }
     }, fail);
+    return done.then(
+      () => undefined,
+      () => undefined,
+    );
   }
 
   private push(t: TaskPayload): void {

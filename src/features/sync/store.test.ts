@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Mailbox, ThreadRow, View } from "../../lib/api";
 import { createActionContext, createActions, createOverlay, type Notice } from "../../lib/overlay";
-import { FAILURE_TTL_MS, SHOW_AFTER_MS, SyncStore, progressive } from "./store";
+import { FAILURE_TTL_MS, MIN_VISIBLE_MS, SHOW_AFTER_MS, SyncStore, progressive } from "./store";
 
 const mb = (id: string, accountId: string, kind: Mailbox["kind"], role: string | null): Mailbox => ({
   id, accountId, name: id, path: id, role, kind, unread: 0, total: 0,
@@ -106,6 +106,8 @@ describe("sync indicator state", () => {
     h.advance(SHOW_AFTER_MS);
     expect(h.s.snapshot()).toMatchObject({ visible: true, tone: "busy", headline: "Syncing Microsoft 365…" });
     h.s.engineState({ accountId: "m", state: "idle", detail: null, at: 1 });
+    expect(h.s.snapshot().visible).toBe(true); // just appeared: stays a moment
+    h.advance(MIN_VISIBLE_MS);
     expect(h.s.snapshot().visible).toBe(false);
     h.s.engineState({ accountId: "g", state: "error", detail: "IMAP login failed", at: 2 });
     expect(h.s.snapshot()).toMatchObject({ visible: true, tone: "error", headline: "Gmail: IMAP login failed" });
@@ -122,6 +124,7 @@ describe("sync indicator state", () => {
     let v = h.s.snapshot();
     expect(v).toMatchObject({ visible: true, tone: "error", headline: "Archived didn’t go through — put back" });
     expect(v.failures[0]).toMatchObject({ detail: "Mailbox is read-only", action, accountId: "g" });
+    expect(v.canUndo).toBe(false); // put back entirely: not in the undo history
     h.s.undo();
     expect(undone).toBe(1);
     h.s.retryAll();
@@ -145,6 +148,7 @@ describe("sync indicator state", () => {
     let v = h.s.snapshot();
     expect(v.rows.map((r) => r.text)).toEqual(["Sending “Q3 plan” in Gmail…", "1 scheduled send"]);
     h.s.outboxUpdate({ outboxId: "o1", accountId: "g", state: "sent", error: null });
+    h.advance(MIN_VISIBLE_MS);
     expect(h.s.snapshot().visible).toBe(false);
     let done!: () => void;
     const p = new Promise<void>((r) => (done = r));
@@ -155,9 +159,59 @@ describe("sync indicator state", () => {
     done();
     await p;
     await Promise.resolve();
+    h.advance(MIN_VISIBLE_MS);
     expect(h.s.snapshot().visible).toBe(false);
     h.s.outboxUpdate({ outboxId: "o3", accountId: "m", state: "failed", error: "550 rejected" });
     expect(h.s.snapshot().failures[0]).toMatchObject({ outboxId: "o3", detail: "550 rejected" });
+  });
+
+  it("work that ends just after the indicator appeared keeps it up for a moment (no blink)", () => {
+    const h = harness();
+    const [p] = h.overlay.dispatch(A.archive([row("a")], INBOX));
+    h.advance(1100);
+    expect(h.s.snapshot().visible).toBe(true);
+    h.overlay.reconcile({ kind: "task", task: { id: p.task.id, status: "complete" } });
+    h.overlay.project([], INBOX, h.overlay.version); // gc
+    expect(h.s.snapshot().visible).toBe(true);
+    h.advance(MIN_VISIBLE_MS - 100 - 1);
+    expect(h.s.snapshot().visible).toBe(true);
+    // New work meanwhile: it stays up (continuous), no hide-then-show.
+    const [q] = h.overlay.dispatch(A.archive([row("b")], INBOX));
+    h.advance(50);
+    expect(h.s.snapshot().visible).toBe(true);
+    h.overlay.reconcile({ kind: "task", task: { id: q.task.id, status: "complete" } });
+    h.overlay.project([], INBOX, h.overlay.version);
+    h.advance(MIN_VISIBLE_MS);
+    expect(h.s.snapshot().visible).toBe(false);
+    expect(h.timers).toHaveLength(0);
+  });
+
+  it("offers Undo only while the failed action is the one Z would undo", () => {
+    const h = harness();
+    const action = A.archive([row("a")], INBOX);
+    h.overlay.dispatch(action);
+    h.s.notice({ kind: "failed", taskId: "t", threadIds: ["a"], action, error: null, message: "" });
+    expect(h.s.snapshot().canUndo).toBe(true); // e.g. one part of a bulk action failed
+    h.overlay.dispatch(A.archive([row("b")], INBOX));
+    expect(h.s.snapshot().canUndo).toBe(false);
+  });
+
+  it("account states stand in until engine:sync-state arrives (startup, no emitter)", () => {
+    const h = harness();
+    h.s.setAccounts([
+      { id: "g", email: "sam@northwind.dev", provider: "google", state: "offline" },
+      { id: "m", email: "s.rivera@larkhill.co", provider: "microsoft", state: "syncing", progress: 0.4 },
+    ]);
+    h.advance(SHOW_AFTER_MS);
+    let v = h.s.snapshot();
+    expect(v.visible).toBe(true);
+    expect(v.rows.map((r) => r.text)).toEqual(["Gmail is offline", "Syncing Microsoft 365 · 40%…"]);
+    h.overlay.dispatch(A.archive([row("a")], INBOX));
+    expect(h.s.snapshot().headline).toBe("Offline — 1 change will sync when you reconnect");
+    // The engine's own state wins once it has one.
+    h.s.engineState({ accountId: "g", state: "idle", detail: null, at: 1 });
+    v = h.s.snapshot();
+    expect(v.rows.some((r) => r.text.includes("offline"))).toBe(false);
   });
 
   it("progressive wording", () => {

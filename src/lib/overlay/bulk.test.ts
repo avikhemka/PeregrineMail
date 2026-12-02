@@ -162,8 +162,9 @@ describe("bulk actions (select all, selection kept in Rust)", () => {
     const o = createOverlay({ ctx, newId: ids });
     const [g] = o.dispatch(A.setStarred(sel([], scope({ accounts: [{ accountId: "g", count: 900, unread: 0, starred: 0 }] })), INBOX, true));
     o.setParts(g.task.id, 2);
-    const [notice] = o.reconcile({ kind: "task", task: { id: `${g.task.id}.1`, status: "complete", error: { what: "nope" } } });
-    const comp = notice.compensation!;
+    const notices = o.reconcile({ kind: "task", task: { id: `${g.task.id}.1`, status: "complete", error: { what: "nope" } } });
+    expect(notices).toHaveLength(1);
+    const [comp] = o.takeCompensation();
     expect(comp.map((p) => [p.task as ChangeStarredTask, p.bulk!.filter])).toEqual([
       [expect.objectContaining({ starred: true, isUndo: true }), { tasks: [g.task.id], exceptTasks: [`${g.task.id}.0`], starred: true }],
       [expect.objectContaining({ starred: false, isUndo: true }), { tasks: [g.task.id], exceptTasks: [`${g.task.id}.0`], starred: false }],
@@ -227,5 +228,70 @@ describe("bulk actions (select all, selection kept in Rust)", () => {
     o.dispatch(A.archive(sel([], scope({ handle: "b9" })), INBOX));
     expect(o.hiddenIn(INBOX)).toEqual({ ids: ["a"], handles: ["b9"] });
     expect(o.hiddenIn(ALL)).toEqual({ ids: [], handles: [] });
+  });
+
+  it("every failed part of a bulk flag change is put back, also parts that fail before bulk_queue answers", () => {
+    const o = createOverlay({ ctx, newId: ids });
+    const [g] = o.dispatch(A.setStarred(sel([], scope({ accounts: [{ accountId: "g", count: 1400, unread: 0, starred: 0 }] })), INBOX, true));
+    const id = g.task.id;
+    const fail = (k: number) => o.reconcile({ kind: "task", task: { id: `${id}.${k}`, status: "complete", error: { what: "nope" } } });
+    expect(fail(0)).toHaveLength(1); // one notice for the action
+    expect(o.takeCompensation()).toEqual([]); // parts unknown yet
+    o.setParts(id, 3);
+    const first = o.takeCompensation();
+    expect(first.map((c) => c.map((p) => p.bulk!.filter.exceptTasks))).toEqual([[[`${id}.1`, `${id}.2`], [`${id}.1`, `${id}.2`]]]);
+    expect(fail(2)).toEqual([]); // no second notice...
+    const second = o.takeCompensation(); // ...but its flags go back too
+    expect(second.map((c) => c.map((p) => p.bulk!.filter.exceptTasks))).toEqual([[[`${id}.0`, `${id}.1`], [`${id}.0`, `${id}.1`]]]);
+    fail(2); // a repeated delta does nothing
+    expect(o.takeCompensation()).toEqual([]);
+  });
+
+  it("refused parts (never reached the engine) need no compensation", () => {
+    const o = createOverlay({ ctx, newId: ids });
+    const [g] = o.dispatch(A.setStarred(sel([], scope({ accounts: [{ accountId: "g", count: 900, unread: 0, starred: 0 }] })), INBOX, true));
+    expect(o.setParts(g.task.id, 2, [{ id: `${g.task.id}.1` }])).toHaveLength(1);
+    expect(o.takeCompensation()).toEqual([]);
+  });
+
+  it("Z before bulk_queue answers waits for the parts (labels and flags), then sends the inverse", () => {
+    const o = createOverlay({ ctx, newId: ids });
+    const s = scope({ accounts: [{ accountId: "g", count: 700, unread: 0, starred: 0 }] });
+    const [g] = o.dispatch(A.archive(sel([row("a")], s), INBOX));
+    const r = o.undo()!;
+    expect(r.action).toBeNull();
+    expect(o.undoPending).toBe(true);
+    expect(o.project([row("a")], INBOX, 0).map((x) => x.id)).toEqual(["a"]); // shown undone at once
+    o.setParts(g.task.id, 2);
+    const [ready] = o.takeReady();
+    expect(ready.action.kind).toBe("restore");
+    expect(ready.planned.map((p) => (p.task as ChangeLabelsTask).labelsToAdd.map((l) => l.id))).toEqual([["g-inbox"]]);
+    expect(ready.planned[0].bulk!.filter).toEqual({ tasks: [g.task.id], exceptTasks: [], has: ["g-inbox"], lacks: [] });
+
+    const o2 = createOverlay({ ctx, newId: ids });
+    const [st] = o2.dispatch(A.setStarred(sel([], s), INBOX, true));
+    expect(() => o2.undo()).not.toThrow();
+    expect(o2.takeReady()).toEqual([]);
+    o2.setParts(st.task.id, 2);
+    const [flags] = o2.takeReady();
+    expect(flags.planned.map((p) => (p.task as ChangeStarredTask).starred)).toEqual([true, false]);
+  });
+
+  it("Z before bulk_queue answers, then bulk_queue fails: the held undo is dropped", () => {
+    const o = createOverlay({ ctx, newId: ids });
+    const [g] = o.dispatch(A.archive(sel([row("a")], scope({ accounts: [{ accountId: "g", count: 700, unread: 0, starred: 0 }] })), INBOX));
+    o.undo();
+    o.reconcile({ kind: "task", task: { id: g.task.id, status: "cancelled" } });
+    expect(o.undoPending).toBe(false);
+    expect(o.takeReady()).toEqual([]);
+  });
+
+  it("an undone bulk removal no longer hides its selection from a new select all", () => {
+    const o = createOverlay({ ctx, newId: ids });
+    const [g] = o.dispatch(A.archive(sel([], scope({ handle: "b1", accounts: [{ accountId: "g", count: 700, unread: 0, starred: 0 }] })), INBOX));
+    o.setParts(g.task.id, 2);
+    expect(o.hiddenIn(INBOX).handles).toEqual(["b1"]);
+    o.undo();
+    expect(o.hiddenIn(INBOX)).toEqual({ ids: [], handles: [] });
   });
 });

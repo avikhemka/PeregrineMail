@@ -206,10 +206,10 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
 - Triage gaps closed on `w1/triage` (CMP-6, ACT-4, SND-3, §7.3.3), with these limits:
   - The list now holds at most 400 rows (100-row pages, 4 kept, 50-row lookahead). Fast J/K
     across a page boundary is covered by the lookahead; not yet felt in the real WKWebView.
-  - ⌘A on a huge view loads every row as light refs (`thread_refs`) outside the list cache;
-    on the 100k fixture: inbox 31k rows 85 ms / 9.6 MB, All Mail 91k rows 243 ms / 27 MB of JSON. An action pressed before the refs arrive waits for them (no optimistic paint until
-    then). A select-all archive is sent as 500-thread engine tasks; not yet run against a real
-    engine at that size. Search select-all pages the query 1,000 rows at a time.
+  - ⌘A keeps the selection in Rust (`bulk_select`, wave 2; it used to load every row as light
+    refs, `thread_refs`, 9.6–27 MB of JSON). A select-all archive is sent as 500-thread engine
+    tasks; not yet run against a real engine at that size. Search select-all pages the query
+    1,000 rows at a time.
   - Paste-to-attach sends bytes over the raw IPC body (no JSON array); paperclip uses the
     native Open dialog from Rust. Neither is exercised by a DOM/UI test (the repo has no DOM
     test environment); the logic is unit-tested in `composer/attachments.test.ts`.

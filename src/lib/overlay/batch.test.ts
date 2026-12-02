@@ -124,4 +124,24 @@ describe("TaskBatcher (micro-batching E E E)", () => {
     expect((await p1)[0]).toMatchObject({ id: "A", accepted: false });
     expect((await p2)[0]).toMatchObject({ id: "B", accepted: false, error: { code: "engine-not-running" } });
   });
+
+  it("never merges changes to different folders or labels (nested ids are part of the key)", async () => {
+    const folder = (id: string, path: string, role: string) => ({ __cls: "Folder" as const, id, aid: "g", path, role });
+    const move = (id: string, threadIds: string[], f: ReturnType<typeof folder>): TaskPayload =>
+      ({ __cls: "ChangeFolderTask", ...env(id), threadIds, folder: f }) as TaskPayload;
+    const l1 = { ...inbox, id: "g-l1", path: "L1", role: "" };
+    const l2 = { ...inbox, id: "g-l2", path: "L2", role: "" };
+    const label = (id: string, threadIds: string[], add: (typeof l1)[], remove: (typeof l1)[]): ChangeLabelsTask => ({ __cls: "ChangeLabelsTask", ...env(id), threadIds, labelsToAdd: add, labelsToRemove: remove });
+    expect(mergeKey(move("a", ["t1"], folder("trash", "[Gmail]/Trash", "trash")))).not.toBe(mergeKey(move("b", ["t2"], folder("spam", "[Gmail]/Spam", "spam"))));
+    expect(mergeKey(label("a", ["t1"], [l1], []))).not.toBe(mergeKey(label("b", ["t2"], [l2], [])));
+    expect(mergeKey(label("a", ["t1"], [], [l1]))).not.toBe(mergeKey(label("b", ["t2"], [], [l2])));
+    expect(mergeKey(label("a", ["t1"], [l1], []))).toBe(mergeKey(label("b", ["t2"], [l1], [])));
+    const h = harness();
+    void h.b.add([move("A", ["t1"], folder("trash", "[Gmail]/Trash", "trash"))]);
+    void h.b.add([move("B", ["t2"], folder("spam", "[Gmail]/Spam", "spam"))]);
+    void h.b.add([label("C", ["t3"], [inbox], [l1])]);
+    void h.b.add([label("D", ["t4"], [inbox], [l2])]);
+    h.b.flush();
+    expect(h.sent[0].map(ids)).toEqual([["t1"], ["t2"], ["t3"], ["t4"]]);
+  });
 });
