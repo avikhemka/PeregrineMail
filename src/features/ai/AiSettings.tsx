@@ -14,6 +14,7 @@ import { refreshAiStatus, useAiStatus, type SettingsFocus } from "./store";
 import { describeAiError } from "./errors";
 import { IconQuill, IconRefresh } from "./ui";
 import { AutoAiSettings } from "./AutoAiSettings";
+import { StyleSettings } from "./style";
 import "./ai.css";
 
 /** `embedded`: rendered inside Settings (M6) — no modal chrome, Esc belongs to the host. */
@@ -42,6 +43,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
 
   useEffect(() => {
     if (embedded && !focus) return;
+    if (focus === "style" && configured) return; // the style section focuses itself
     if (focus === "model" && configured) modelSearch.current?.focus();
     else if (!configured || focus === "key") keyRef.current?.focus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -273,6 +275,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
                 </ul>
               )}
             </section>
+            <StyleSettings accounts={accounts} status={status} provider={prov} autoFocus={focus === "style"} />
             <AutoAiSettings provider={prov} />
           </>
         )}

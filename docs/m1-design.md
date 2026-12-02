@@ -978,7 +978,7 @@ streaming loop dispatching on the provider, `ApiKey`, OpenRouter request buildin
 mapping and models), `anthropic` (Claude API request body and headers, SSE event interpretation,
 error/refusal mapping, paginated models, built-in model list), `sse` (incremental SSE parser
 keeping `event:` names + OpenRouter chunk interpretation), `context` (sanitised HTML → text
-without `.pg-quoted` history, thread fitting, voice samples), `prompts`, `commands`, `mod`
+without `.pg-quoted` history, thread fitting), `voice` (AI-6 sample selection), `prompts`, `commands`, `mod`
 (`AiService`, managed as `Arc<AiService>`; seams `KeyStore`, `MailSource`, `AiSink` for tests).
 
 **Two providers (owner request, 2 Dec 2026).** OpenRouter and the Claude API (Anthropic) sit
@@ -1045,11 +1045,14 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | Command | Args | Returns |
 |---|---|---|
 | `ai_key_set` | `key: string \| null` (null/blank deletes), `provider?: "openrouter" \| "anthropic"` (default: active) | `AiKeySaved {verified, message}`; a rejected Claude API key fails with `invalid-key` |
-| `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}, provider, providers: {openrouter, anthropic: {configured, defaultModel}}}`; `configured` / `defaultModel` are the active provider's |
+| `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}, provider, providers: {openrouter, anthropic: {configured, defaultModel}}, styleProfiles: {accountId: true}}`; `configured` / `defaultModel` are the active provider's; `styleProfiles` lists accounts with a saved AI-6 profile |
 | `ai_settings_set` | `settings: {provider?, defaultModel?, modelProvider?, accountEnabled?: {id: bool}}` (flags merge; `""` clears the model of `modelProvider`, default the active provider) | – |
 | `ai_models` | `refresh?: bool`, `provider?` (default: active) | `AiModel[] {id, name, contextLength, pricing {prompt, completion}, maxOutputTokens?, supportsEffort?}`, cached 1 day per provider (stale list returned if a refresh fails) |
-| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize"\|"ask", ...args}` | `AiPreview {provider, model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples}`; sends nothing |
-| `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, model?}` | `AiStarted {requestId, preview}` |
+| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize"\|"ask"\|"style", ...args}` | `AiPreview {provider, model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples, styleProfile, voiceMatched}`; sends nothing |
+| `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, recipients?: string[], model?}` | `AiStarted {requestId, preview}` |
+| `ai_style_get` | `accountId` | `string` (the AI-6 writing-style profile, `""` when none); local |
+| `ai_style_set` | `accountId, text` | `string` stored (trimmed; blank deletes; > 2,000 chars → `too-long`); rewrites `settings.json`; local |
+| `ai_style_generate` | `accountId` | `AiStarted`; streams a style profile written from ~36 recent sent emails (`ai_preview {action: "style", accountId}` shows the request). Nothing is stored. Errors as drafts, plus `no-samples` (fewer than 3 usable sent emails) |
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
 | `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt} \| null` (local only; see "AI cache") |
@@ -1074,6 +1077,7 @@ ended with no text / without `message_stop`), `cancelled`. Messages are user-fac
 
 Settings (app DB `settings`): `ai.provider`, `ai.defaultModel` (OpenRouter),
 `ai.anthropic.defaultModel`, `ai.accountEnabled` (`{accountId: bool}`; missing = on, AI-5),
+`ai.styleProfiles` (`{accountId: text}`, AI-6 writing style, ≤ 2,000 chars each),
 `ai.modelsCache`, `ai.anthropic.modelsCache`. `AiService` uses the `AppDb` opened in `lib.rs`
 setup (handed in via `AiService::new_default(appdb)`).
 
@@ -1104,10 +1108,33 @@ local part), reply to the latest message in the thread's language, no invented f
 (placeholders like `[time]`), temperature 0.7, max 1000 tokens. Edit: per-op instruction, keep
 voice/language/facts, the selection is the user message verbatim, temperature 0.3, max tokens
 `clamp(2 × est + 200, 256, 4000)`. Summary: one overview sentence + up to five `- ` lines
-(decisions, open questions, owners), temperature 0.2, max 500. AI-6 (`useVoiceSamples`): up to 4
-of the account's latest non-draft messages sent from the account address (scan of the 300
-newest via `MessageListDateIndex`), quotes removed, 40..700 chars each, added to the system
-prompt as `<example n>` style references. Temperatures and these `max_tokens` are what OpenRouter
+(decisions, open questions, owners), temperature 0.2, max 500.
+
+AI-6 "write in my voice" (`useVoiceSamples`, the ⌘J "Use my writing style" switch; off sends
+neither part). (1) The account's **style profile** (`ai.styleProfiles[accountId]`, user text
+≤ 2,000 chars) as "How <name> writes" in `<style>…</style>`, framed as style notes, not
+instructions. (2) Up to **12 examples** of the user's own sent mail (`ai/voice.rs`), each
+≤ 800 chars, ≤ 9,000 in all, as `<example n to="<name>" kind="reply|new">` blocks framed as
+quoted data. Candidates: messages of the 200 newest threads in the account's Sent folder / Gmail
+Sent label (`ThreadCategory` by `lastMessageSentTimestamp`), plus threads an FTS lookup of each
+of the first 4 recipients finds in `ThreadSearch` (`{to_ from_}`), so older mail to the same
+person is found; a message counts as the user's when it has Gmail `\Sent`, a copy in the Sent
+folder, or the account address as sender (no Sent mailbox: the newest 2,400 messages, by
+address). Recipients = the UI's To/Cc plus, for a reply, the thread's participants, minus the
+user. Ranking: (a) sent to one of the recipients (labelled `to=`, at most 8 of the 12), (b)
+same kind (reply vs new), (c) newest. Bodies are read one at a time (at most 40): sanitised
+text without `.pg-quoted` blocks, then cut at a `-- ` signature, mobile footers, `On … wrote:`,
+`-----Original Message-----` or an Outlook `From:/Sent:` block, `>` lines dropped. Skipped:
+< 40 chars, list mail (`hListId`/`hListUnsub`/`hPrec`), calendar responses, auto-replies,
+near-duplicates (same first 12 words, or ≥ 80 % shared words), the thread being replied to.
+The preview's `styleProfile` / `voiceSamples` / `voiceMatched` drive the "Context sent" line.
+Timing on the 100k fixture (`ai::voice::tests::timing_100k`, budget `ai.voice_samples` p95 ≤ 20 ms): p50 7.5 ms, p95 14 ms, first call in a fresh process ~50 ms; generating a profile reads 36 samples in ~75 ms.
+"Generate from my sent mail" (`ai_style_generate`): the 600 newest sent threads, up to 36
+samples ≤ 700 chars (≤ 22,000 in all, no recipient names) as `<email n kind>` data, asking for a
+≤ 230-word second-person style guide (greetings/sign-offs, length, formality, sentence style,
+punctuation/emoji, recurring phrases, languages, register by kind of recipient); temperature
+0.3 (OpenRouter), effort medium (Claude API), max 900. The result fills the Settings box for
+the user to edit and Save. Temperatures and these `max_tokens` are what OpenRouter
 gets; the Claude API gets no temperature, 64k `max_tokens` and the per-feature effort instead
 (the reply budgets above still size the thread context).
 
@@ -2166,6 +2193,7 @@ registered: it is never in the file and `settings_set` refuses it.
 | `ai.defaultModel` | string \| null | null | ai | OpenRouter default model |
 | `ai.anthropic.defaultModel` | string \| null | null (= `claude-opus-5-5`) | ai | Claude API default model |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
+| `ai.styleProfiles` | `{accountId: text}` (each ≤ 2,000 chars, trimmed; blank dropped) | `{}` | ai (`ai_style_get` / `ai_style_set`) | AI-6 writing-style notes; sent with a draft only while "Use my writing style" is on; dropped when the account is removed |
 | `ai.auto.summaries` | bool | `false` | ai `auto` | AI-8 automatic one-line summaries (sends mail to the provider in the background) |
 | `ai.auto.categorize` | bool | `false` | ai `auto` | SPL-6 automatic AI categories (same) |
 | `ai.auto.maxRequestsPerDay` | int 1..5000 | `200` | ai `auto` | daily request cap (local day) |

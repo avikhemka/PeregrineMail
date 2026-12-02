@@ -56,6 +56,8 @@ export function describeAiError(code: string, message = "", provider?: AiProvide
       return { title: "That’s too long for this model", detail: "Select less text, or pick a model with a larger context.", next: "model", nextLabel: "Choose a model" };
     case "empty":
       return { title: "Nothing to work with", detail: message || "Type an instruction first.", next: null };
+    case "no-samples":
+      return { title: "Not enough sent mail yet", detail: message || "Write your style notes yourself, or try again once more of your sent mail has synced.", next: null };
     case "no-results":
       return { title: "No mail matched", detail: message || "Try other words, a name or a subject.", next: null };
     case "not-found":

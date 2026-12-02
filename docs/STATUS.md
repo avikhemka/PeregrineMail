@@ -28,6 +28,19 @@ categories (an "AI category is X" split condition). One background queue with da
 token caps, at most 2 requests at once, back-off on 429/5xx/offline and a low-battery pause;
 results in the app-DB AI cache. Settings → AI → Automatic AI; docs/m1-design.md "Automatic AI".
 
+**Write in my voice v2 (AI-6, branch `feat-voice-v2`).** The ⌘J "Use my writing style" switch
+now sends (a) a per-account **writing-style profile** (Settings → AI → Your writing style:
+plain text ≤ 2,000 chars in the app DB `ai.styleProfiles`, editable, mirrored to
+`settings.json`, dropped with the account; "Generate from my sent mail" streams one from ~36
+recent sent emails via `ai_style_generate`, user-triggered, nothing saved until Save) and
+(b) up to 12 examples (≤ 800 chars each, ≤ 9,000 in all) of the user's own **sent** mail
+(`ai/voice.rs`: Sent folder / Gmail Sent label threads plus an FTS lookup of each recipient,
+ranked: to the draft's recipients (labelled `to="<name>"`, at most 8), then same kind
+(reply/new), then newest; quotes, signatures, auto-generated, short and near-duplicate mail
+skipped; the thread being replied to excluded). Off sends neither. The "Context sent" line
+and preview show the notes and how many samples went to these recipients. Not yet tried with
+real sent mail or a real key; selection timing on the 100k fixture in docs/m1-design.md "AI".
+
 ## Performance (100k-thread fixture, under load)
 
 All gated budgets pass (`scripts/bench.sh`, `--ui`, `--app`). Highlights:

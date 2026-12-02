@@ -11,7 +11,7 @@ use crate::search::SearchService;
 use crate::state::AppState;
 use crate::types::{
     AiAskArgs, AiAutoStatus, AiAutoSummary, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiPreview, AiProvider, AiRequest,
-    AiSettingsInput, AiStarted, AiStatus, AiSummarizeArgs, CmdError, CmdResult,
+    AiSettingsInput, AiStarted, AiStatus, AiStyleArgs, AiSummarizeArgs, CmdError, CmdResult,
 };
 
 type Ai<'a> = State<'a, Arc<AiService>>;
@@ -145,6 +145,42 @@ pub async fn ai_summarize(ai: Ai<'_>, state: State<'_, AppState>, app: AppHandle
 #[tauri::command]
 pub async fn ai_ask(ai: Ai<'_>, state: State<'_, AppState>, search: Search<'_>, app: AppHandle, args: AiAskArgs) -> CmdResult<AiStarted> {
     run(ai.inner(), mail(&state, Some(&search)), app, AiRequest::Ask(args)).await
+}
+
+/// AI-6: the account's writing-style profile ("" when none). Local only.
+#[tauri::command]
+pub async fn ai_style_get(ai: Ai<'_>, account_id: String) -> CmdResult<String> {
+    let ai = ai.inner().clone();
+    blocking(move || ai.style_get(&account_id)).await
+}
+
+/// AI-6: save the account's writing-style profile (≤ 2,000 chars; blank deletes). Returns what
+/// was stored. `settings.json` is rewritten so the file mirrors it (SET-5). Local only.
+#[tauri::command]
+pub async fn ai_style_set(
+    ai: Ai<'_>,
+    settings: State<'_, Arc<crate::settings::Settings>>,
+    account_id: String,
+    text: String,
+) -> CmdResult<String> {
+    let ai = ai.inner().clone();
+    let settings = settings.inner().clone();
+    blocking(move || {
+        let out = ai.style_set(&account_id, &text)?;
+        if let Err(e) = settings.export() {
+            log::warn!("ai: settings.json not rewritten after a style change: {e}");
+        }
+        Ok(out)
+    })
+    .await
+}
+
+/// AI-6 "Generate from my sent mail": sends ~36 of the account's recent sent emails (quotes
+/// and signatures removed, recipients left out) to the active provider and streams back a
+/// style guide. User-triggered only; `ai_preview {action: "style"}` shows the request first.
+#[tauri::command]
+pub async fn ai_style_generate(ai: Ai<'_>, state: State<'_, AppState>, app: AppHandle, account_id: String) -> CmdResult<AiStarted> {
+    run(ai.inner(), mail(&state, None), app, AiRequest::Style(AiStyleArgs { account_id, model: None })).await
 }
 
 /// Returns false when the request had already finished.

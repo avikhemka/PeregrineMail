@@ -21,6 +21,7 @@ import { accountEnabled, activeProvider, providerLabel } from "./settingsForm";
 import { aiBus, useAiStatus } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard, ContextSent, IconQuill, usageLabel } from "./ui";
+import { hasStyleProfile, StyleSwitch } from "./style";
 import "./ai.css";
 
 interface Props {
@@ -29,6 +30,8 @@ interface Props {
   fromName: string | undefined;
   threadId: string | undefined;
   draftId: () => string | undefined;
+  /** AI-6: the draft's To/Cc addresses (examples sent to them are preferred). */
+  recipients?: () => string[];
   detail: ThreadDetail | undefined;
   isReply: boolean;
   /** The body changed (autosave). */
@@ -112,8 +115,9 @@ function snapshotWithMarkers(root: HTMLElement): { html: string; selected: strin
   return { html, selected, collapsed };
 }
 
-export function AiComposer({ editor, accountId, fromName, threadId, draftId, detail, isReply, onBodyChange, guard }: Props) {
+export function AiComposer({ editor, accountId, fromName, threadId, draftId, recipients, detail, isReply, onBodyChange, guard }: Props) {
   const status = useAiStatus();
+  const hasProfile = hasStyleProfile(status, accountId);
   const usable = accountEnabled(status, accountId);
   const [phase, setPhase] = useState<Phase>("closed");
   const [mode, setMode] = useState<Mode>("draft");
@@ -278,7 +282,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, det
     setPreviewLoading(true);
     const t = setTimeout(() => {
       api
-        .aiPreview({ action: "draft", accountId, instruction: instruction.trim() || "(your instruction)", threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, useVoiceSamples: voice })
+        .aiPreview({ action: "draft", accountId, instruction: instruction.trim() || "(your instruction)", threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, useVoiceSamples: voice, recipients: recipients?.() ?? [] })
         .then(
           (p) => {
             if (!live) return;
@@ -302,7 +306,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, det
       clearTimeout(t);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, mode, instruction, voice, accountId, threadId]);
+  }, [phase, mode, instruction, voice, accountId, threadId, hasProfile]);
 
   const paint = (html: string) => {
     cancelAnimationFrame(raf.current);
@@ -350,7 +354,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, det
       /* ignore */
     }
     run.current = aiBus.run(
-      () => api.aiDraft({ accountId, instruction: ins, threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, useVoiceSamples: voice }),
+      () => api.aiDraft({ accountId, instruction: ins, threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, useVoiceSamples: voice, recipients: recipients?.() ?? [] }),
       {
         onPreview: setPreview,
         onChunk: (t) => {
@@ -578,11 +582,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, det
               onChange={(e) => setInstruction(e.target.value)}
               spellCheck
             />
-            <label className="ai-switch" title="AI-6: include a few of your recent sent emails as style samples">
-              <input type="checkbox" checked={voice} onChange={(e) => setVoice(e.target.checked)} />
-              <span className="ai-switch-track" aria-hidden="true" />
-              Use my writing style
-            </label>
+            <StyleSwitch checked={voice} onChange={setVoice} hasProfile={hasProfile} />
             <button className="ai-btn ai-btn--go" onClick={startDraft} disabled={!instruction.trim()} title="Write it (↵)">
               Write <kbd>↵</kbd>
             </button>

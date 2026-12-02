@@ -671,6 +671,9 @@ pub struct AiStatus {
     /// Each provider's own key state and default model, by provider id.
     #[serde(default)]
     pub providers: std::collections::BTreeMap<String, AiProviderStatus>,
+    /// AI-6: accounts with a saved writing-style profile (`ai.styleProfiles`), by account id.
+    #[serde(default)]
+    pub style_profiles: std::collections::BTreeMap<String, bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -820,9 +823,14 @@ pub struct AiDraftArgs {
     pub draft_id: Option<String>,
     /// Display name of the chosen From identity; defaults to the account's name.
     pub from_name: Option<String>,
-    /// AI-6: include 3-5 short recent sent messages as style examples.
+    /// AI-6 "Use my writing style": include the account's style profile and examples of the
+    /// user's own sent mail.
     #[serde(default)]
     pub use_voice_samples: bool,
+    /// AI-6: the draft's To/Cc addresses; examples sent to them are preferred (a reply also
+    /// adds the thread's participants on the core side).
+    #[serde(default)]
+    pub recipients: Vec<String>,
     /// Overrides the default model for this request.
     pub model: Option<String>,
 }
@@ -846,6 +854,15 @@ pub struct AiSummarizeArgs {
     pub model: Option<String>,
 }
 
+/// AI-6: write a writing-style profile for an account from its recent sent mail.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStyleArgs {
+    pub account_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
 /// AI-7 "ask your inbox": a question answered from mail found by local search.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -866,6 +883,8 @@ pub enum AiRequest {
     Edit(AiEditArgs),
     Summarize(AiSummarizeArgs),
     Ask(AiAskArgs),
+    /// AI-6: generate a writing-style profile (`ai_style_generate`).
+    Style(AiStyleArgs),
 }
 
 /// One thread an `ask` request carries, numbered as the model cites it (`[n]`).
@@ -935,6 +954,12 @@ pub struct AiPreview {
     /// account with AI turned off).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub sources_left_out: u32,
+    /// AI-6: the account's writing-style profile is included ("How <name> writes").
+    #[serde(default)]
+    pub style_profile: bool,
+    /// AI-6: voice samples that went to one of the draft's recipients (labelled "to <name>").
+    #[serde(default)]
+    pub voice_matched: u32,
 }
 
 

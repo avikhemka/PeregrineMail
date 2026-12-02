@@ -836,6 +836,8 @@ impl AutoAi {
                 sources: Vec::new(),
                 search_queries: Vec::new(),
                 sources_left_out: 0,
+                style_profile: false,
+                voice_matched: 0,
             },
             temperature: 0.2,
             effort: EFFORT_AUTO,

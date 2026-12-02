@@ -55,7 +55,7 @@ export const aiBus = new AiBus({
 });
 
 // ── "open AI settings" from anywhere (error cards, composer) ──
-export type SettingsFocus = "key" | "model" | "accounts";
+export type SettingsFocus = "key" | "model" | "accounts" | "style";
 const openers = new Set<(focus?: SettingsFocus) => void>();
 export function openAiSettings(focus?: SettingsFocus): void {
   for (const o of openers) o(focus);

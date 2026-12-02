@@ -491,15 +491,17 @@ pub fn clean_signature(html: &str) -> String {
 }
 
 /// ACC-6: after the account's identities are deleted, drop the settings that name it (its
-/// `ai.accountEnabled` entry; `compose.defaultIdentityId` when that identity is gone) and
+/// `ai.accountEnabled` and `ai.styleProfiles` entries; `compose.defaultIdentityId` when that identity is gone) and
 /// rewrite `settings.json` so it no longer lists its identities.
 impl crate::accounts::purge::AccountDataOwner for Settings {
     fn account_removed(&self, account_id: &str) {
         let r = (|| -> Result<()> {
-            if let Some(mut m) = self.appdb.setting_get::<Map<String, Value>>("ai.accountEnabled")?
-                && m.remove(account_id).is_some()
-            {
-                self.appdb.setting_set("ai.accountEnabled", &m)?;
+            for key in ["ai.accountEnabled", crate::ai::S_STYLE_PROFILES] {
+                if let Some(mut m) = self.appdb.setting_get::<Map<String, Value>>(key)?
+                    && m.remove(account_id).is_some()
+                {
+                    self.appdb.setting_set(key, &m)?;
+                }
             }
             if let Some(id) = self.appdb.setting_get::<String>("compose.defaultIdentityId")?
                 && self.appdb.identity_get(&id).is_err()

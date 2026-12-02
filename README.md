@@ -44,6 +44,11 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
 3. **AI** (optional). In Settings → AI choose **OpenRouter** (key from openrouter.ai) or
    the **Claude API** (key `sk-ant-…` from platform.claude.com → API keys), and paste the
    key. It is stored in the macOS Keychain. Without a key, the AI features stay hidden.
+   Then set up **Your writing style** (same screen, per account): write a few notes on how
+   you write, or press **Generate from my sent mail** (sends about 36 of your recent sent
+   emails, quotes, signatures and recipients removed, to the provider you chose), review the
+   result and **Save**. With **Use my writing style** on in the ⌘J bar, drafts get these notes
+   plus up to 12 of your own sent emails, ones to the same people first.
 
 4. **Run.** Build the app (engine included) and open it:
 
