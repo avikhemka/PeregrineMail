@@ -63,6 +63,15 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    Peregrine's settings; the Google secret and all tokens go only to the Keychain.
    Signed downloads come later.
 
+   **Debugging.** To run with detailed logs (core, engine and UI errors in one file):
+
+   ```bash
+   scripts/debug-app.sh             # logs to ~/Library/Logs/Peregrine/latest.log
+   ```
+
+   `--dev` runs the development build instead, which also has the web inspector
+   (Cmd+Opt+I). Tokens are scrubbed from the log; it may contain addresses and subjects.
+
 ## Development
 
 ```bash

@@ -102,4 +102,5 @@ permissions = [
   "allow-from-rules-list",
   "allow-from-rule-set",
   "allow-from-rule-remove",
+  "allow-ui-log",
 ]

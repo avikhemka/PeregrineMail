@@ -21,6 +21,7 @@ mod splits;
 mod state;
 mod tray;
 mod types;
+mod uilog;
 mod wake;
 
 use std::sync::Arc;
@@ -277,6 +278,7 @@ pub fn run() {
             settings::commands::from_rules_list,
             settings::commands::from_rule_set,
             settings::commands::from_rule_remove,
+            uilog::ui_log,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
