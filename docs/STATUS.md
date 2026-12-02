@@ -65,6 +65,21 @@ view 29 → 6-9 ms; the 29 was at 200 rows, the like-for-like pre-B1 number is r
 keystrokes during sync use the previous base while it is recent, then `search:base` re-runs the
 query (p95 ~105 → ~55 ms). docs/m1-design.md "Thread list paging".
 
+**Bulk actions and the sync indicator (wave 2).** ⌘A keeps the selection in Rust
+(`src-tauri/src/db/bulk.rs`: `bulk_select` / `bulk_queue` / `bulk_rows`): the bridge
+carries a handle and per-account counts (~740 B at 91k threads; `thread_refs` sent 10 MB
+for the 31k inbox, 28 MB for All Mail). An action applies at once to the loaded rows and, by
+predicate, to rows loaded later (`BulkScope` in the overlay); Rust expands task templates into
+engine tasks `id.0`, `id.1`… of ≤ 500 threads, and undo templates filter by each thread's state
+at ⌘A (prior flags, labels it had or lacked). E pressed before Rust answers is shown at once
+(overlay hold) and runs when the selection is in; Z cancels it. Rapid E E E within 150 ms is
+one engine task per kind and account (`TaskBatcher`); Task deltas fan out to each action, so
+Z still undoes one at a time. The bottom-right sync indicator (`src/features/sync`) shows
+unconfirmed changes, sends, snoozes and `engine:sync-state` after 1 s of continuous work (at
+once when offline with changes waiting or on failure: red, with Retry / Undo); the "still
+working" toast is gone. Budgets: `ui.bulk_done_100`, `ui.bulk_done_1000`, `ui.select_all_done`
+(p95 ≤ 50), `ipc.select_all_bytes` (≤ 1 MB), `db.bulk_select.inbox` (p50 ≤ 100).
+
 ## Your steps (only you can do these)
 
 The same steps, written up per PRD §10, are in `README.md` → Setup (onboarding links there).
@@ -241,10 +256,10 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
 - Triage gaps closed on `w1/triage` (CMP-6, ACT-4, SND-3, §7.3.3), with these limits:
   - The list now holds at most 400 rows (100-row pages, 4 kept, 50-row lookahead). Fast J/K
     across a page boundary is covered by the lookahead; not yet felt in the real WKWebView.
-  - ⌘A on a huge view loads every row as light refs (`thread_refs`) outside the list cache;
-    on the 100k fixture: inbox 31k rows 85 ms / 9.6 MB, All Mail 91k rows 243 ms / 27 MB of JSON. An action pressed before the refs arrive waits for them (no optimistic paint until
-    then). A select-all archive is sent as 500-thread engine tasks; not yet run against a real
-    engine at that size. Search select-all pages the query 1,000 rows at a time.
+  - ⌘A keeps the selection in Rust (`bulk_select`, wave 2; it used to load every row as light
+    refs, `thread_refs`, 9.6–27 MB of JSON). A select-all archive is sent as 500-thread engine
+    tasks; not yet run against a real engine at that size. Search select-all pages the query
+    1,000 rows at a time.
   - Paste-to-attach sends bytes over the raw IPC body (no JSON array); paperclip uses the
     native Open dialog from Rust. Neither is exercised by a DOM/UI test (the repo has no DOM
     test environment); the logic is unit-tested in `composer/attachments.test.ts`.

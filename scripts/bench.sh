@@ -80,6 +80,7 @@ if [[ $RUST == 1 ]]; then
     ai::voice::tests::timing_100k \
     appdb::ai_usage::tests::spend_timing \
     engine::sup_tests::timing_engine \
+    db::bulk::tests::timing_100k \
     > "$LOGS/rust.log" 2>&1
   rc=$?
   set -e

@@ -99,8 +99,10 @@ modal. Under 860 px the sidebar becomes a 78 px icon rail (labels hidden,
 counts become a dot, tooltips carry the names).
 
 **Main bar**: serif view title, conversation count, account chip for mailbox
-views, a sync summary that only appears when something is happening
-("Syncing · 64%", "x needs attention", "Offline"), and a quiet ⌘K affordance.
+views, a sync summary that only appears when something needs the user ("x needs
+attention", "Offline"), and a quiet ⌘K affordance. Sync progress ("Syncing
+Gmail · 64%") and changes on their way live in the background sync indicator,
+bottom right (`src/features/sync`).
 
 **Thread view**: serif subject, account chip, message count. Messages
 collapse to one line (sender · snippet · date) except unread ones and the last;

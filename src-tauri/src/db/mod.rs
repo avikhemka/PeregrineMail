@@ -11,6 +11,7 @@
 //!   `threads_pages` reads several pages from one snapshot (B3).
 //! * `warm` builds the start view's data on a background thread at launch (Q1).
 
+pub mod bulk;
 pub mod commands;
 mod css;
 pub mod queries;
