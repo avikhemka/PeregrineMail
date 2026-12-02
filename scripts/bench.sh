@@ -77,6 +77,7 @@ if [[ $RUST == 1 ]]; then
     --ignored --nocapture --test-threads=1 --exact \
     db::tests::timing_100k search::eval_tests::timing_100k splits::tests::timing_100k \
     compose::tests::contacts_search_timing compose::tests::draft_create_timing \
+    engine::sup_tests::timing_engine \
     > "$LOGS/rust.log" 2>&1
   rc=$?
   set -e

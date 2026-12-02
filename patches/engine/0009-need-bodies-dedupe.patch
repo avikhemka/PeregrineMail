@@ -1,0 +1,165 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] need-bodies: fetch each body once, and say when the
+ foreground worker exists
+
+The foreground worker queued every need-bodies id it was sent and fetched each copy, even
+when the body had been stored since: a client that repeats a request while the user keeps
+looking at a message paid a full FETCH per repeat (18 fetches for 3 messages in one
+session), and those fetches hold up the task queue behind them.
+- idleQueueBodiesToSync moves an id that is already queued to the back (fetched first)
+  instead of queueing it again.
+- Before fetching, the foreground skips a message whose MessageBody already has a value.
+- runForegroundSyncWorker emits a foreground worker-state 'busy' event when it starts.
+  need-bodies is discarded until fgWorker exists, so with WORKER_STATE_EVENTS=1 a client
+  can hold its requests until this event instead of re-sending them on a timer.
+
+Harness: test/scenarios/need-bodies-repeated.yaml. search-index-body-fetched-again and
+search-index-legacy-length relied on need-bodies re-fetching a stored body: the first now
+also accepts the skip, the second clears the stored body to an attempted row first.
+---
+ MailSync/SyncWorker.cpp                       | 14 +++++++++
+ MailSync/main.cpp                             |  3 ++
+ test/scenarios/need-bodies-repeated.yaml      | 29 +++++++++++++++++++
+ .../search-index-body-fetched-again.yaml      |  5 ++--
+ .../scenarios/search-index-legacy-length.yaml |  5 +++-
+ 5 files changed, 53 insertions(+), 3 deletions(-)
+ create mode 100644 test/scenarios/need-bodies-repeated.yaml
+
+diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
+index 18bdb35..f01d247 100644
+--- a/MailSync/SyncWorker.cpp
++++ b/MailSync/SyncWorker.cpp
+@@ -119,8 +119,12 @@ void SyncWorker::idleInterrupt(const std::function<void()> & whileLocked)
+ 
+ void SyncWorker::idleQueueBodiesToSync(vector<string> & ids) {
+     // called on main thread
++    // Peregrine (patches/engine/0009): an id already queued moves to the back, which is
++    // fetched first, instead of being queued twice. Clients repeat a request while the user
++    // keeps looking at a message, and each copy used to cost a full fetch.
+     std::unique_lock<std::mutex> lck(idleMtx);
+     for (string & id : ids) {
++        idleFetchBodyIDs.erase(std::remove(idleFetchBodyIDs.begin(), idleFetchBodyIDs.end(), id), idleFetchBodyIDs.end());
+         idleFetchBodyIDs.push_back(id);
+     }
+ }
+@@ -133,6 +137,9 @@ void SyncWorker::idleCycleIteration()
+     // Run body requests from the client. The inbox is the folder this worker keeps
+     // selected, so a copy there is fetched without a SELECT.
+     shared_ptr<Folder> preferredFolder = nullptr;
++    // Peregrine (patches/engine/0009): a body stored since it was asked for (by an earlier
++    // copy of the request, or by the background's prefetch) is not fetched again.
++    SQLite::Statement bodyStored(store->db(), "SELECT 1 FROM MessageBody WHERE id = ? AND value IS NOT NULL");
+     while (true) {
+         string id;
+         {
+@@ -143,6 +150,13 @@ void SyncWorker::idleCycleIteration()
+             id = idleFetchBodyIDs.back();
+             idleFetchBodyIDs.pop_back();
+         }
++        bodyStored.bind(1, id);
++        bool stored = bodyStored.executeStep();
++        bodyStored.reset();
++        if (stored) {
++            logger->info("- Body for message ID {} is already stored", id);
++            continue;
++        }
+         if (preferredFolder == nullptr) {
+             preferredFolder = store->find<Folder>(Query().equal("accountId", account->id()).equal("role", "inbox"));
+         }
+diff --git a/MailSync/main.cpp b/MailSync/main.cpp
+index 3c960b3..c184d15 100644
+--- a/MailSync/main.cpp
++++ b/MailSync/main.cpp
+@@ -222,6 +222,9 @@ static void sleepBeforeRetryingLogin(int delay) {
+ 
+ void runForegroundSyncWorker() {
+     LoginRejections loginRejections;
++    // Peregrine (patches/engine/0009): need-bodies is dropped until fgWorker exists, so this
++    // first event tells the client when a request sent from now on is kept.
++    SharedDeltaStream()->emitWorkerState("foreground", {{"state", "busy"}});
+     while(true) {
+         uint64_t wake = MailUtils::workerWakeGeneration();
+         try {
+diff --git a/test/scenarios/need-bodies-repeated.yaml b/test/scenarios/need-bodies-repeated.yaml
+new file mode 100644
+index 0000000..ff3e214
+--- /dev/null
++++ b/test/scenarios/need-bodies-repeated.yaml
+@@ -0,0 +1,29 @@
++name: need-bodies-repeated
++description: >
++  Peregrine patch 0009: the client repeats need-bodies for a message while the user looks at
++  it, and again after its body is stored. The body is fetched once: a repeat already queued
++  is not queued twice, and a body already stored is not fetched again. Another message asked
++  for alongside is still fetched. The foreground worker reports itself with a worker-state
++  event as soon as it exists, before its first IDLE.
++source: "Peregrine patches/engine/0009-need-bodies-dedupe.patch (speed plan Q6)"
++servers:
++  - {fake: dovecot}
++  - {dovecot: qresync}
++mailboxes:
++  # Older than the 90-day window: only need-bodies fetches these bodies.
++  INBOX: {messages: {count: 3, age_days: 120}}
++steps:
++  - wait: quiescent
++  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2]}}
++  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2]}}
++  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2, 3]}}
++  - wait: {quiescent: true}
++  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2]}}
++  - wait: {quiescent: true}
++expect:
++  log_count:
++    "Fetching body for message ID": 2
++    "- Body for message ID \\S+ is already stored": {min: 1}
++  unfetched_bodies: {max: 0}
++  db_matches_server: {}
++  running: true
+diff --git a/test/scenarios/search-index-body-fetched-again.yaml b/test/scenarios/search-index-body-fetched-again.yaml
+index 7e9f33e..c213b42 100644
+--- a/test/scenarios/search-index-body-fetched-again.yaml
++++ b/test/scenarios/search-index-body-fetched-again.yaml
+@@ -3,7 +3,8 @@ description: >
+   The client asks again for bodies the engine has already stored, and another client moves a
+   message whose body is stored into INBOX, where the new-mail path fetches bodies. Each
+   message's text must be in its thread's ThreadSearch row once (the thread_search invariant),
+-  however many times its body is fetched.
++  however many times its body is fetched. With Peregrine patch 0009 the repeated need-bodies
++  is skipped for a stored body (logged), so only the move can fetch it again.
+ source: MailProcessor::appendToThreadSearchContent; duplicated ThreadSearch.body text in a dev database
+ servers:
+   - {fake: dovecot}
+@@ -15,7 +16,7 @@ mailboxes:
+ steps:
+   - wait: quiescent
+   - client.need_bodies: {messages: {mailbox: INBOX, uids: [1, 2]}}
+-  - wait: {log: "Fetching body for message", timeout: 30}
++  - wait: {log: "Fetching body for message|- Body for message ID \\S+ is already stored", timeout: 30}
+   - wait: {quiescent: true}
+   - server.move: {mailbox: Archive, uids: [1], to: INBOX}
+   - wait: {quiescent: true}
+diff --git a/test/scenarios/search-index-legacy-length.yaml b/test/scenarios/search-index-legacy-length.yaml
+index c0f135b..61fa14f 100644
+--- a/test/scenarios/search-index-legacy-length.yaml
++++ b/test/scenarios/search-index-legacy-length.yaml
+@@ -2,7 +2,9 @@ name: search-index-legacy-length
+ description: >
+   A database whose index holds a long message's text cut at 5,000 characters, as engines
+   with that limit wrote it. When the body is fetched again the entry is extended to
+-  SEARCH_BODY_MAX_LENGTH in place, not added a second time.
++  SEARCH_BODY_MAX_LENGTH in place, not added a second time. The stored body is cleared to a
++  failed fetch's row (value NULL, attempted): with Peregrine patch 0009 need-bodies does not
++  fetch a body that is already stored, and the prefetch leaves an attempted row alone.
+ source: constants.h SEARCH_BODY_LEGACY_LENGTH
+ servers:
+   - {fake: dovecot}
+@@ -14,6 +16,7 @@ steps:
+       before:
+         - db.sql:
+             - UPDATE ThreadSearch SET body = ' ' || substr((SELECT value FROM MessageBody WHERE value IS NOT NULL), 1, 5000)
++            - UPDATE MessageBody SET value = NULL, fetchedAt = datetime('now')
+   - wait: quiescent
+   - assert:
+       local_search: {pad00700: []}

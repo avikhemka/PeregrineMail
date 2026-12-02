@@ -198,7 +198,7 @@ The build produces about 150 warnings (deprecated `sprintf`/SASL/`SecTrustEvalua
 
 ## 4. Patches (`patches/engine/`)
 
-All seven are `git format-patch` files against the pin `e735c44` (fixed author/date, zero `From`
+All fourteen are `git format-patch` files against the pin `e735c44` (fixed author/date, zero `From`
 hash, no `[PATCH n/m]` numbering), applied in order, one concern each. They are regenerated
 from commits in a scratch clone (`git format-patch -N --zero-commit --no-signature
 e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside the patch
@@ -213,6 +213,13 @@ e735c44..HEAD`), never hand-edited. Harness scenarios a patch adds live inside t
 | `0005-list-headers.patch` | `15b8654ce5b81bf0086853af9bd81dc773148231dd2981411a18fa8d2bba5052` |
 | `0006-x-mailer.patch` | `8b750506ef50a0a626a85c971d4fce0034d0793271f1ec01635d0de5e5ed4be2` |
 | `0007-search-remote-ingest-unsynced.patch` | `777d7d9b11d3a8cda94579ee518a3566c9ac6e99725aa4eab8cce0657f6208ac` |
+| `0008-foreground-stream-delay.patch` | `6cc9dd46969c367f76c3427cbdbc0f097194afce9579fc17a522955422aeae44` |
+| `0009-need-bodies-dedupe.patch` | `99379ed91ff648597c7da918f305a54cf27501755b71de4f1c6dae0c26d58907` |
+| `0010-no-start-delay.patch` | `2783a2c80dd58aff23af720d24421eb7276225cb11cad7c9d43ba9e414639c93` |
+| `0011-interruptible-foreground-bodies.patch` | `82027e3202a72158ea432824d50c8da9d5aceb9d35234fbf9b1fe9358f85f1d0` |
+| `0012-foreground-first.patch` | `c9d0e32cb14e61585f7810755518a3c5fbcae2ff02d3a10b7a27137f760469a1` |
+| `0013-headers-before-bodies.patch` | `b1e7fb1be4b6af4a308ee4267e2d3b64043def687d5f4ae5e786c56bcd5b74b4` |
+| `0014-calendar-contacts-env.patch` | `fad0f7d30c93cfba11ce7e938d17108be717a1cbb9a3c2369461a1446354d308` |
 
 ### 0001-optional-identity-server.patch: no Mailspring server traffic
 
@@ -548,6 +555,95 @@ Results (2 Dec 2026, `--servers fake`, `-k search`): **42 passed, 1 failed, 16 s
 one failure, `search-remote-noop-refused[fake:dovecot]`, fails the same way with the unpatched
 pin + 0001..0005 binary (pre-existing; not caused by 0007). The Docker Dovecot kinds were not
 run for this patch.
+
+### 0008..0014: the speed round (speed plan Q5, Q6, Q7, B7)
+
+Seven small patches, one concern each, all aimed at what the user waits on: pushed mail,
+opened bodies, queued actions and the first sync after launch. Each adds a harness scenario
+(in the patch, copies in `patches/engine/tests/`). The Rust side that goes with them is in
+`src-tauri/src/engine/mod.rs` (engine-protocol §1.2, §1.6, §3.2, §4.4).
+
+**0008-foreground-stream-delay.patch** (Q5). Every `SyncWorker` store batches deltas for up to
+500 ms (`SyncWorker.cpp:80`). The foreground worker's store now flushes within 25 ms
+(`SyncWorker::setStreamDelay`, `FOREGROUND_STREAM_DELAY_MS` in `main.cpp`); the background
+keeps 500 ms, the main thread 5 ms. `DeltaStream::flushWithin` flushes at the earliest
+deadline queued, so a foreground delta also carries out older background deltas. About
+250 ms average (475 ms worst) off every pushed mail, on-demand body and task result. Log:
+`- Foreground deltas flush within 25 ms`. Scenario `foreground-stream-delay` (fake:dovecot,
+dovecot:qresync).
+
+**0009-need-bodies-dedupe.patch** (Q6). The foreground fetched every `need-bodies` id it was
+sent, repeats and already-stored bodies included (a real session: 18 fetches for 3 messages).
+Now `idleQueueBodiesToSync` moves an already-queued id to the back (fetched first) instead of
+queueing it twice, and the fetch loop skips a message whose `MessageBody.value` is set (log
+`- Body for message ID <id> is already stored`). `runForegroundSyncWorker` also emits a
+foreground `worker-state` `busy` event when it starts, so the client knows when
+`need-bodies` stops being discarded. Scenario `need-bodies-repeated` (fake:dovecot,
+dovecot:qresync): three overlapping requests and one after the body is stored give exactly
+two fetches for two messages (the previous engine: 5). Two upstream scenarios relied on need-bodies re-fetching a
+stored body and are adjusted in the patch: `search-index-body-fetched-again` also accepts
+the skip, and `search-index-legacy-length` first clears the stored body to an attempted row
+(value NULL, `fetchedAt` set), which neither the prefetch nor the skip touches.
+
+**0010-no-start-delay.patch** (Q7). `Account::startDelay()` returns 0. Upstream waits 1-4 s
+keyed on the account id's first character before the background's first pass (and 15 s plus
+that before the calendar/contacts pass) to spread many accounts' SQLite opens; Peregrine runs
+two. The patch also adds a harness expectation, `log_within: {regex: seconds}` (first match
+within N s of the process start). Scenario `no-start-delay` (fake:dovecot, account id
+`9eadbeef-harness`): the first `Marking all folders as busy` within 2.5 s (previous engine:
+4.1 s).
+
+**0011-interruptible-foreground-bodies.patch** (B7a). After new mail the foreground prefetches
+up to 30 bodies of its idle folder in one `syncMessageBodies` batch, and a task the user
+queued meanwhile waited for all of them (72 s to reach the server in a real session). The
+batch now checks `idleShouldReloop` before each message; when set, it releases the
+reservations not yet attempted (as after an error; log `- Released N body fetches for work
+the client queued.`), keeps the flag so `idleCycleIteration` reloops into the task, and does
+not advance the 0002 backlog marks. Only the foreground's flag is ever set, so the
+background's batches are unchanged. Scenario `foreground-body-batch-yields-to-task`
+(fake:dovecot, body FETCHes held 0.5 s each): the star completes within 8 s (previous engine:
+times out behind the batch) and every released body is fetched afterwards.
+
+**0012-foreground-first.patch** (B7b). The foreground started only after the background's
+first `syncFoldersAndLabels`, and the first `syncNow` listed the folders again. Now, when the
+database already has a folder to idle on (`SyncWorker::hasIdleFolder`: inbox, else all), the
+foreground starts before any network work (log `- Starting the foreground worker before the
+first folder list`). A new account still lists first (without that folder
+`idleCycleIteration` throws the non-retryable `no-inbox`) and its first `syncNow(listed)`
+reuses that list. Scenario `foreground-starts-before-folder-list` (fake:dovecot): on a
+relaunch with the LIST held 4 s, the foreground idles and a star completes before the first
+pass ends.
+
+**0013-headers-before-bodies.patch** (B7c). Each background pass over a folder still walking
+down to UID 1 fetched a header chunk and then up to 30 bodies; the bodies dominated, so a 30k
+mailbox took tens of minutes to be listed. While a folder's walk is unfinished
+(`syncedMinUID > 1`) the background now skips its body prefetch (log `- <path>: headers first;
+body prefetch waits for the walk (at UID n)`); prefetch resumes in the pass that finishes the
+walk. The foreground still fetches the newest bodies of its idle folder and `need-bodies`
+fetches any body at once. Scenario `headers-before-bodies-initial-sync` (fake:dovecot, 3000
+messages: a multi-pass walk, then the 40 recent bodies).
+
+**0014-calendar-contacts-env.patch** (B7d). `CALENDAR_CONTACTS_SYNC=0` leaves out the
+CalContacts thread (CalDAV/CardDAV, Google People, Graph calendars and contacts) and logs
+`- Calendar and contact sync: off (CALENDAR_CONTACTS_SYNC=0)`. Unset or any other value is
+upstream's behaviour; `sync-calendar` and event/contact tasks are unaffected. **Peregrine
+leaves it on** (the owner uses those APIs); the core passes `CALENDAR_CONTACTS_SYNC=0` only
+when its own environment has `PEREGRINE_CALENDAR_CONTACTS_SYNC=0` (tests and benches, no
+setting). Scenario `calendar-contacts-sync-off` (fake:dovecot).
+
+**Harness results (2 Dec 2026, Docker Dovecot up).** The 7 new scenarios on their 9 server
+kinds: **9 passed** with the patched build (`build/harness-new.log`), and **9 failed** with
+the previous build (pin + 0001..0007), so each one tests its patch
+(`build/harness-new-oldengine.log`: need-bodies 5 fetches instead of 2, the first pass at
+4.1 s, the task stuck behind the body batch, and the missing log lines).
+
+**Full suite with 0001..0014 (2 Dec 2026),** `pytest test --servers fake,dovecot -n 6`
+(`build/harness-full.log`, load average about 20 from parallel builds): **291 passed, 5
+failed, 61 skipped** in 8 min 15 s. Four failures were the two search-index scenarios above
+(fake:dovecot, fake:plain, dovecot:qresync; legacy-length on fake:dovecot), which waited for
+a re-fetch 0009 now skips; with the adjusted scenarios all 5 search-index cases pass. The
+fifth, `search-remote-noop-refused[fake:dovecot]`, is upstream's and fails the same way on
+the unpatched pin (above).
 
 
 ## 5. Integration harness

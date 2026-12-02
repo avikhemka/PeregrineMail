@@ -1,0 +1,20 @@
+name: calendar-contacts-sync-off
+description: >
+  Peregrine patch 0014: with CALENDAR_CONTACTS_SYNC=0 the periodic calendar and contact
+  worker never starts (its first pass would begin 15 s after launch), while mail sync runs as
+  usual.
+source: "Peregrine patches/engine/0014-calendar-contacts-env.patch (speed plan B7d); main.cpp runCalContactsSyncWorker"
+servers:
+  - {fake: dovecot}
+env:
+  CALENDAR_CONTACTS_SYNC: "0"
+mailboxes:
+  INBOX: {messages: 3}
+steps:
+  - wait: quiescent
+  - wait: {seconds: 18}
+expect:
+  log_present: ["- Calendar and contact sync: off \\(CALENDAR_CONTACTS_SYNC=0\\)"]
+  log_absent: ["Calendar sync pass"]
+  counts: {INBOX: 3}
+  running: true

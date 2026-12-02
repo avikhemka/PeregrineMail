@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Start the foreground worker before the first folder list, and
+ list once
+
+The foreground worker (IDLE, tasks, need-bodies) started only after the background's
+first syncFoldersAndLabels, and the first syncNow then listed the folders again. On a slow
+link or a large account that kept pushed mail, the user's actions and on-demand bodies
+waiting for one or two LISTs after every launch, and need-bodies sent meanwhile was dropped.
+- When the database already has a folder the foreground can idle on (inbox, else all), the
+  foreground starts before any network work. A new account still lists first: without that
+  folder idleCycleIteration throws the non-retryable 'no-inbox'.
+- The new account's first syncNow reuses that list (syncNow(listed)) instead of listing again.
+
+Harness: test/scenarios/foreground-starts-before-folder-list.yaml.
+---
+ MailSync/SyncWorker.cpp                       | 14 +++++-
+ MailSync/SyncWorker.hpp                       |  6 ++-
+ MailSync/main.cpp                             | 48 +++++++++++++------
+ .../foreground-starts-before-folder-list.yaml | 32 +++++++++++++
+ 4 files changed, 82 insertions(+), 18 deletions(-)
+ create mode 100644 test/scenarios/foreground-starts-before-folder-list.yaml
+
+diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
+index a73227e..4dd6be4 100644
+--- a/MailSync/SyncWorker.cpp
++++ b/MailSync/SyncWorker.cpp
+@@ -411,7 +411,17 @@ void SyncWorker::markFolderStatusSynced(json & localStatus, IMAPFolderStatus & r
+     localStatus[LS_BUSY] = false;
+ }
+ 
+-bool SyncWorker::syncNow()
++bool SyncWorker::hasIdleFolder()
++{
++    for (const char * role : {"inbox", "all"}) {
++        if (store->find<Folder>(Query().equal("accountId", account->id()).equal("role", role)) != nullptr) {
++            return true;
++        }
++    }
++    return false;
++}
++
++bool SyncWorker::syncNow(std::vector<std::shared_ptr<Folder>> * listed)
+ {
+     AutoreleasePool pool;
+     bool syncAgainImmediately = false;
+@@ -452,7 +462,7 @@ bool SyncWorker::syncNow()
+         sweepBefore = min(sweepBefore, max(coveredAt, waitLimit));
+     };
+ 
+-    vector<shared_ptr<Folder>> folders = syncFoldersAndLabels();
++    vector<shared_ptr<Folder>> folders = listed ? *listed : syncFoldersAndLabels();
+     bool hasCondstore = session.storedCapabilities()->containsIndex(IMAPCapabilityCondstore);
+     bool hasQResync = session.storedCapabilities()->containsIndex(IMAPCapabilityQResync);
+     bool isGmail = session.storedCapabilities()->containsIndex(IMAPCapabilityGmail);
+diff --git a/MailSync/SyncWorker.hpp b/MailSync/SyncWorker.hpp
+index 9939934..7530fcd 100644
+--- a/MailSync/SyncWorker.hpp
++++ b/MailSync/SyncWorker.hpp
+@@ -83,7 +83,11 @@ public:
+ 
+ public:
+     
+-    bool syncNow();
++    // Peregrine (patches/engine/0012): `listed`, when given, is the result of a
++    // syncFoldersAndLabels() call made just before, used instead of listing again.
++    bool syncNow(std::vector<std::shared_ptr<Folder>> * listed = nullptr);
++    // Peregrine (patches/engine/0012): the database has a folder the foreground can idle on.
++    bool hasIdleFolder();
+ 
+     void markAllFoldersBusy();
+     void releaseUnattemptedBodyFetches();
+diff --git a/MailSync/main.cpp b/MailSync/main.cpp
+index c184d15..e4ccec3 100644
+--- a/MailSync/main.cpp
++++ b/MailSync/main.cpp
+@@ -277,23 +277,40 @@ void runBackgroundSyncWorker() {
+                 bgWorkerShouldMarkAll = false;
+             }
+ 
++            auto startForeground = [&]() {
++                if (fgThread) {
++                    return;
++                }
++                fgThread = new std::thread([]() {
++                    SetThreadName("foreground");
++                    fgWorker = make_shared<SyncWorker>(bgWorker->account);
++                    fgWorker->setStreamDelay(FOREGROUND_STREAM_DELAY_MS);
++                    spdlog::get("logger")->info("- Foreground deltas flush within {} ms", FOREGROUND_STREAM_DELAY_MS);
++                    runForegroundSyncWorker();
++                });
++            };
++
++            // Peregrine (patches/engine/0012): the folder list the first pass starts from.
++            std::vector<std::shared_ptr<Folder>> listed;
++            bool haveListed = false;
+             if (!started) {
+                 // Before the foreground worker, which also fetches bodies, starts below.
+                 bgWorker->releaseUnattemptedBodyFetches();
+-                bgWorker->syncFoldersAndLabels();
+-                SharedDeltaStream()->endConnectionError(bgWorker->account->id());
+-
+-                // start the "foreground" idle worker after we've completed a single
+-                // pass through all the folders. This ensures we have the folder list
+-                // and the uidnext / highestmodseq etc are populated.
+-                if (!fgThread) {
+-                    fgThread = new std::thread([&]() {
+-                        SetThreadName("foreground");
+-                        fgWorker = make_shared<SyncWorker>(bgWorker->account);
+-                        fgWorker->setStreamDelay(FOREGROUND_STREAM_DELAY_MS);
+-                        spdlog::get("logger")->info("- Foreground deltas flush within {} ms", FOREGROUND_STREAM_DELAY_MS);
+-                        runForegroundSyncWorker();
+-                    });
++
++                // Peregrine (patches/engine/0012): the foreground needs a folder to idle on
++                // (inbox, else all) and throws a non-retryable "no-inbox" without one. When the
++                // database already has it, the foreground starts now, so pushed mail, tasks and
++                // need-bodies are served while the first folder list and pass run; only a new
++                // account waits for the list. The first pass reuses that list instead of
++                // listing again.
++                if (bgWorker->hasIdleFolder()) {
++                    spdlog::get("logger")->info("- Starting the foreground worker before the first folder list");
++                    startForeground();
++                } else {
++                    listed = bgWorker->syncFoldersAndLabels();
++                    haveListed = true;
++                    SharedDeltaStream()->endConnectionError(bgWorker->account->id());
++                    startForeground();
+                 }
+ 
+                 started = true;
+@@ -303,7 +320,8 @@ void runBackgroundSyncWorker() {
+             // because we're idling in another thread.
+             bool moreToSync = true;
+             while(moreToSync) {
+-                moreToSync = bgWorker->syncNow();
++                moreToSync = bgWorker->syncNow(haveListed ? &listed : nullptr);
++                haveListed = false;
+             }
+             SharedDeltaStream()->endConnectionError(bgWorker->account->id());
+ 
+diff --git a/test/scenarios/foreground-starts-before-folder-list.yaml b/test/scenarios/foreground-starts-before-folder-list.yaml
+new file mode 100644
+index 0000000..af85c2e
+--- /dev/null
++++ b/test/scenarios/foreground-starts-before-folder-list.yaml
+@@ -0,0 +1,32 @@
++name: foreground-starts-before-folder-list
++description: >
++  Peregrine patch 0012: on a launch where the database already has the inbox, the foreground
++  worker starts at once instead of after the background's first folder list. With that LIST
++  held 4 s by the server, the foreground idles on the inbox before the background's first
++  pass ends, and a task queued meanwhile reaches the server. The first pass lists the
++  folders once. A new account (the first launch here) still lists before the foreground starts.
++source: "Peregrine patches/engine/0012-foreground-first.patch (speed plan B7b); main.cpp runBackgroundSyncWorker"
++servers:
++  - {fake: dovecot}
++mailboxes:
++  INBOX: {messages: 4}
++  Archive: {messages: 1}
++steps:
++  - wait: quiescent
++  - restart:
++      wait: false
++      before:
++        - server.pause: {at: {hook: before_command, command: "^LIST ", delay: 4}}
++  - wait: {log: "Idling on folder", timeout: 30}
++  - client.task: {__cls: ChangeStarredTask, messages: {mailbox: INBOX, uids: [2]}, starred: true}
++    as: star
++  - wait: {task: star, timeout: 30}
++  - wait: {quiescent: true}
++expect:
++  log_order:
++    - "- Starting the foreground worker before the first folder list"
++    - "Idling on folder"
++    - "Sync loop complete\\."
++  task_error: {star: null}
++  db_matches_server: {}
++  running: true

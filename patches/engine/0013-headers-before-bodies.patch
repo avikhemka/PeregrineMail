@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Initial sync: headers run ahead of body prefetch
+
+Every background pass over a folder still walking down to UID 1 fetched one header chunk
+and then up to 30 bodies. Body FETCHes cost far more than a 1024-message header chunk, so a
+30k-message mailbox took tens of minutes to be listed at all. While a folder's initial walk
+is unfinished the background now skips its body prefetch; prefetch resumes in the pass that
+finishes the walk. The foreground keeps fetching the newest bodies of the folder it idles on,
+and need-bodies still fetches any body at once.
+
+Harness: test/scenarios/headers-before-bodies-initial-sync.yaml.
+---
+ MailSync/SyncWorker.cpp                       | 12 ++++++---
+ .../headers-before-bodies-initial-sync.yaml   | 27 +++++++++++++++++++
+ 2 files changed, 36 insertions(+), 3 deletions(-)
+ create mode 100644 test/scenarios/headers-before-bodies-initial-sync.yaml
+
+diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
+index 4dd6be4..35fa951 100644
+--- a/MailSync/SyncWorker.cpp
++++ b/MailSync/SyncWorker.cpp
+@@ -790,9 +790,15 @@ bool SyncWorker::syncNow(std::vector<std::shared_ptr<Folder>> * listed)
+         
+         bool moreToDo = false;
+ 
+-        // Retrieve some message bodies. We do this concurrently with the full header
+-        // scan so the user sees snippets on some messages quickly.
+-        if (syncMessageBodies(*folder, remoteStatus, true)) { // Peregrine: includeBacklog
++        // Peregrine (patches/engine/0013): headers run ahead of bodies. While this folder's
++        // initial walk down to UID 1 is unfinished, the background prefetches none of its
++        // bodies: a pass then costs one header chunk instead of a chunk plus 30 body FETCHes,
++        // so the whole mailbox is listed in minutes. The foreground still fetches the newest
++        // bodies of its idle folder, need-bodies still fetches any body, and prefetch resumes
++        // in the pass that finishes the walk.
++        if (syncedMinUID > 1) {
++            logger->info("- {}: headers first; body prefetch waits for the walk (at UID {})", folder->path(), syncedMinUID);
++        } else if (syncMessageBodies(*folder, remoteStatus, true)) { // Peregrine: includeBacklog
+             moreToDo = true;
+         }
+         if (syncedMinUID > 1) {
+diff --git a/test/scenarios/headers-before-bodies-initial-sync.yaml b/test/scenarios/headers-before-bodies-initial-sync.yaml
+new file mode 100644
+index 0000000..68df5bf
+--- /dev/null
++++ b/test/scenarios/headers-before-bodies-initial-sync.yaml
+@@ -0,0 +1,27 @@
++name: headers-before-bodies-initial-sync
++description: >
++  Peregrine patch 0013: a 3000-message INBOX takes several passes to walk (1024 full headers
++  per pass). While the walk is unfinished the background prefetches no INBOX bodies, so each
++  pass is one header chunk; once the walk reaches UID 1 the recent bodies are prefetched as
++  before and every message is synced.
++source: "Peregrine patches/engine/0013-headers-before-bodies.patch (speed plan B7c); SyncWorker::syncNow"
++servers:
++  - {fake: dovecot}
++mailboxes:
++  INBOX: {messages: {count: 2960, age_days: 200}}
++setup:
++  # Inside the 90-day body window: these bodies are prefetched once the walk is done.
++  - server.append: {mailbox: INBOX, messages: {count: 40}}
++steps:
++  - wait: {quiescent: true, timeout: 600}
++expect:
++  log_count:
++    "- INBOX: headers first; body prefetch waits for the walk": {min: 1}
++  log_order:
++    - "- INBOX: headers first; body prefetch waits for the walk"
++    - "Sync loop complete\\."
++  unfetched_bodies: {max: 0}
++  counts: {INBOX: 3000}
++  folder_status: {INBOX: {syncedMinUID: 1, busy: false}}
++  db_matches_server: {}
++  running: true

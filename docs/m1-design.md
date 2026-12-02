@@ -112,7 +112,9 @@ Events (Rust → UI):
   optional (written as `""`); folder/label `aid` must equal the task's; `sourceFolderIds` must
   not contain the destination; `restorePlacements` is `{msgId: [{folderId, bits 0..7}]}`. The
   task is rebuilt from typed structs (`protocol::Task`) and routed by `aid` to that account's
-  stdin. Error codes: `invalid-task`, `engine-not-running`, `engines-disabled`. Nothing invalid
+  stdin; while that engine is starting or restarting the task is held in memory and written,
+  in order, after the handshake (engine-protocol §3.2). Error codes: `invalid-task`,
+  `engine-not-running` (no run for the account), `engines-disabled`. Nothing invalid
   is ever written. The browser mock implements `tasks_queue` (local → remote → complete, ~5% rejected; `?reject=0..1`, `__peregrineMock.rejectNext(n)`).
 - `task:update` copies only id/class/status/error/undoPlacements (draft bodies and other task
   payload never cross); error strings pass through the account's scrubber. `unpersist` sets
@@ -430,8 +432,10 @@ Append-only. Decisions taken while implementing `keychain.rs`, `accounts/`, `eng
 - **bodies_request**: callers pass only message ids; the supervisor looks up
   `Message.accountId` (and whether `MessageBody.value` is already set) with a short read-only
   query on edgehill.db, groups by account, adds to the per-account pending set and sends
-  `need-bodies` immediately. Pending ids are re-sent after each spawn and every 15 s (pruned
-  through the same query) until a Message persist delta with `body` arrives. Requests for an
+  `need-bodies` immediately once the engine's foreground worker is up (its first
+  `worker-state` event, engine patch 0009); before that the ids only wait, and are sent once
+  when it comes up. Pending ids are re-sent every 60 s (pruned through the same query) until a
+  Message persist delta with `body` arrives. Requests for an
   account whose engine isn't running are dropped (the UI re-requests on display).
 - **account_remove**: stop (after a bounded wait for a send in flight; wait ≤ 10 s) → `--mode reset` (account JSON from the record, with
   placeholders if the token or client id is gone; reset never hits the network) → app data and

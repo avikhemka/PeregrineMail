@@ -50,8 +50,16 @@ pub enum EngineLine {
     Blank,
     /// Not JSON (prompts, progress text). Scrub before logging.
     Text(String),
-    /// `worker-state` (test-only output) or a JSON line with no modelClass.
+    /// A JSON line with no modelClass that is not a worker-state event.
     Ignored,
+    /// `{"type":"worker-state","worker":...}` (WORKER_STATE_EVENTS=1, engine-protocol §4.4):
+    /// `worker` is background / foreground / main; `state` is running / sleeping (background),
+    /// busy / idle / sleeping (foreground), absent for main's handled-command acks.
+    WorkerState {
+        worker: String,
+        state: Option<String>,
+        error: bool,
+    },
     /// `ProcessAccountSecretsUpdated`: the rotated refresh token, if any. The rest of the
     /// account JSON is dropped here so it can't be logged by accident.
     SecretsUpdated {
@@ -73,6 +81,9 @@ impl std::fmt::Debug for EngineLine {
             EngineLine::Blank => write!(f, "Blank"),
             EngineLine::Text(_) => write!(f, "Text(..)"),
             EngineLine::Ignored => write!(f, "Ignored"),
+            EngineLine::WorkerState { worker, state, error } => {
+                write!(f, "WorkerState({worker} {state:?} error={error})")
+            }
             EngineLine::SecretsUpdated { refresh_token } => {
                 write!(
                     f,
@@ -112,6 +123,13 @@ pub fn parse_line(line: &str) -> EngineLine {
         .and_then(Value::as_str)
         .map(str::to_string)
     else {
+        if obj.get("type").and_then(Value::as_str) == Some("worker-state") {
+            return EngineLine::WorkerState {
+                worker: obj.get("worker").and_then(Value::as_str).unwrap_or("").to_string(),
+                state: obj.get("state").and_then(Value::as_str).map(str::to_string),
+                error: obj.get("error").and_then(Value::as_bool).unwrap_or(false),
+            };
+        }
         return EngineLine::Ignored;
     };
     let models = match obj.remove("modelJSONs") {
@@ -242,7 +260,11 @@ pub(crate) mod tests {
                         }
                     }
                 }
-                EngineLine::Ignored => ignored += 1,
+                EngineLine::WorkerState { worker, .. } => {
+                    assert!(["background", "foreground", "main"].contains(&worker.as_str()), "{worker}");
+                    ignored += 1
+                }
+                EngineLine::Ignored => {}
                 // Handshake prompts and progress text.
                 EngineLine::Text(t) => assert!(
                     t.starts_with("Waiting for") || t.starts_with("Running"),
@@ -251,7 +273,7 @@ pub(crate) mod tests {
                 other => panic!("unexpected {other:?}"),
             }
         }
-        assert!(ignored > 0, "worker-state lines are ignored");
+        assert!(ignored > 0, "worker-state lines are parsed");
         for c in ["Folder", "Message", "Thread", "Task", "File"] {
             assert!(classes.contains_key(c), "{c} missing: {classes:?}");
         }
@@ -267,6 +289,19 @@ pub(crate) mod tests {
             EngineLine::Text(_)
         ));
         assert!(matches!(parse_line("{not json"), EngineLine::Text(_)));
+        match parse_line(r#"{"type":"worker-state","worker":"background","state":"sleeping","wake":3,"error":true}"#) {
+            EngineLine::WorkerState { worker, state, error } => {
+                assert_eq!((worker.as_str(), state.as_deref(), error), ("background", Some("sleeping"), true))
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse_line(r#"{"type":"worker-state","worker":"main","handled":"need-bodies","count":1,"interrupted":true}"#) {
+            EngineLine::WorkerState { worker, state, error } => {
+                assert_eq!((worker.as_str(), state, error), ("main", None, false))
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(parse_line(r#"{"type":"other"}"#), EngineLine::Ignored));
         assert!(matches!(
             parse_line(
                 r#"{"type":"persist","modelClass":"ProcessState","modelJSONs":[{"id":"a","accountId":"a","connectionError":true}]}"#

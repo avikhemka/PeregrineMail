@@ -1,0 +1,29 @@
+name: foreground-body-batch-yields-to-task
+description: >
+  Peregrine patch 0011: forty messages arrive during IDLE and the foreground starts
+  prefetching their bodies (a batch of up to 30, each FETCH held 0.5 s by the server). The
+  user stars a message meanwhile. The batch stops at the next message, releases the bodies it
+  had reserved and not fetched, and the star reaches the server in seconds rather than after
+  the whole batch (about 15 s). The released bodies are fetched afterwards.
+source: "Peregrine patches/engine/0011-interruptible-foreground-bodies.patch (speed plan B7a); SyncWorker::syncMessageBodies"
+servers:
+  - {fake: dovecot}
+mailboxes:
+  # Older than the body window, so the initial sync fetches no bodies.
+  INBOX: {messages: {count: 5, age_days: 120}}
+steps:
+  - wait: quiescent
+  - server.pause: {at: {hook: before_command, session: foreground, command: "UID FETCH \\d+ BODY\\.PEEK\\[\\]", every: true, delay: 0.5}}
+  - server.append: {mailbox: INBOX, messages: {count: 40}}
+  - wait: {log: "UID FETCH \\d+ BODY\\.PEEK\\[\\]", timeout: 60}
+  - client.task: {__cls: ChangeStarredTask, messages: {mailbox: INBOX, uids: [1]}, starred: true}
+    as: star
+  - wait: {task: star, timeout: 8}
+  - wait: {quiescent: true, timeout: 180}
+expect:
+  task_error: {star: null}
+  log_present: ["- Released \\d+ body fetches for work the client queued"]
+  unfetched_bodies: {max: 0}
+  counts: {INBOX: 45}
+  db_matches_server: {}
+  running: true

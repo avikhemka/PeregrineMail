@@ -9,7 +9,7 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 
 | Milestone | State | Notes |
 |---|---|---|
-| M0 Spike | Done, except real-mailbox sync | Engine built from source (arm64), pinned to upstream `e735c44` (bumped from Mailspring 2.0.0's `beea1db` on 2 Dec) + 7 patches. Runs with no Mailspring account. `docs/engine-protocol.md`, `docs/m0-findings.md`. |
+| M0 Spike | Done, except real-mailbox sync | Engine built from source (arm64), pinned to upstream `e735c44` (bumped from Mailspring 2.0.0's `beea1db` on 2 Dec) + 14 patches. Runs with no Mailspring account. `docs/engine-protocol.md`, `docs/m0-findings.md`. |
 | M1 Read-only client | Done | Supervisor, OAuth onboarding, unified list, thread view, live updates, design tokens. |
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
 | M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`, the binding gate, run locally); CI runs tests and reports bench numbers (report-only on shared runners). |
@@ -215,3 +215,17 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
     not watched in the real app.
   - After a select-all action, a cancelled move / snooze picker does not give the selection
     back (⌘A again).
+
+## Engine and supervisor speed round (wave 2, engine)
+
+- Engine patches 0008-0014 (docs/engine-build.md §4): foreground deltas within 25 ms;
+  need-bodies fetched once per message; no 1-4 s start delay; a queued task interrupts the
+  foreground's body batch; the foreground starts before the first folder list (existing
+  accounts) and the first pass lists once; initial sync lists headers before prefetching
+  bodies; `CALENDAR_CONTACTS_SYNC=0` (left on in the app). The engine is now pin + 14 patches.
+- Core: `WORKER_STATE_EVENTS=1` and the `engine:sync-state` event (engine-protocol §4.4);
+  need-bodies sent when the foreground comes up, 60 s safety net instead of 15 s; tasks queued
+  while an engine starts or restarts are held in memory and flushed in order after the
+  handshake (failed `task:update` if the run ends for good); `--mode migrate` skipped when the
+  DB is at schema 17 and VACUUM is not due (~360 ms per launch).
+- Not checked against a real account yet; harness and fake-engine tests only.
