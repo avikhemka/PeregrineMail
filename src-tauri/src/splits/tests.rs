@@ -331,33 +331,50 @@ fn timing_100k() {
     let (tot, re, ev) = warm[warm.len() / 2];
     println!("warm (new data_version, incl. inbox snapshot rebuild): median {tot:.1} ms (refresh {re:.1}, evaluate {ev:.1}); max {:.1}", warm.last().unwrap().0);
 
-    // B1: a split's first page (100 rows) right after an engine commit, before membership:
-    // only the head of the inbox is read and classified. Every split; sparse ones may need
-    // the full computation (reported with the time it took to give up).
+    // B1: a split's first page (100 rows) right after an engine commit, end to end as
+    // `threads_pages` serves it: the inbox head path, or, when it gives up (sparse splits;
+    // decided from the last membership's density), full membership. Every split, every sample.
     {
         use crate::db::SplitSource;
         let mut head = Vec::new();
+        let mut any = Vec::new();
         let mut fallback: Vec<f64> = Vec::new();
         for (i, s) in e.engine.list(&e.db).unwrap().iter().enumerate() {
             for k in 0..5 {
                 e.db.clear_snapshots();
+                let ver = v + 100 + (i * 10 + k) as i64;
                 let t = Instant::now();
-                let p = e.engine.split_head(&e.db, &s.id, v + 100 + (i * 10 + k) as i64, 100).unwrap();
-                let dt = t.elapsed().as_secs_f64() * 1e3;
-                match p {
-                    Some(_) => head.push(dt),
-                    None => fallback.push(dt),
+                let p = e.engine.split_head(&e.db, &s.id, ver, 100).unwrap();
+                let hit = p.is_some();
+                if !hit {
+                    e.engine.split_snapshot(&e.db, &s.id, ver).unwrap().unwrap();
                 }
+                let dt = t.elapsed().as_secs_f64() * 1e3;
+                any.push(dt);
+                if hit { head.push(dt) } else { fallback.push(dt) }
             }
         }
-        head.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p = |v: &mut Vec<f64>, q: f64| -> f64 {
+            if v.is_empty() {
+                return 0.0;
+            }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[((v.len() - 1) as f64 * q).round() as usize]
+        };
         println!(
-            "split first page from the inbox head: median {:.1} ms; max {:.1} ({} samples; {} gave up for full membership after max {:.1} ms)",
-            head[head.len() / 2],
-            head.last().unwrap(),
-            head.len(),
+            "split first page from the inbox head: median {:.1} ms; max {:.1} ({} samples)",
+            p(&mut head, 0.5),
+            p(&mut head, 1.0),
+            head.len()
+        );
+        println!(
+            "split first page end to end: median {:.1} ms; p95 {:.1} ms; max {:.1} ({} samples, {} via full membership: median {:.1} ms)",
+            p(&mut any, 0.5),
+            p(&mut any, 0.95),
+            p(&mut any, 1.0),
+            any.len(),
             fallback.len(),
-            fallback.iter().cloned().fold(0.0, f64::max)
+            p(&mut fallback, 0.5)
         );
     }
 
@@ -590,4 +607,42 @@ fn split_head_equals_full_membership_prefix() {
     let r2 = db.threads_pages(&split(first), &[0], 2, &[], Some(&r.version)).unwrap();
     assert_ne!(r2.version, r.version);
     assert!(r2.pages.is_some());
+}
+
+/// B1: with a membership computed earlier, the head path decides from the split's density:
+/// a split too sparse for the largest head goes straight to full membership (no wasted head
+/// reads), and a partial head reports the last exact count as its provisional total.
+#[test]
+fn split_head_uses_the_last_membership_density() {
+    use crate::db::SplitSource;
+    let base = small();
+    let path = base.db.path().to_path_buf();
+    let appdb = base.engine.appdb.clone();
+    let engine = Arc::new(SplitEngine::new(appdb, Box::new(|| ME.iter().map(|s| s.to_string()).collect())).with_head(4, 16));
+    let db = Arc::new(Db::new(path));
+    db.set_split_source(engine.clone());
+    let v = db.data_version().unwrap().unwrap();
+    let m = engine.membership(&db, v).unwrap().unwrap();
+    let inbox = m.inbox.len();
+    assert!(inbox > 16, "fixture inbox larger than the largest head");
+    let mut skipped = 0;
+    let mut partial = 0;
+    for s in engine.list(&db).unwrap() {
+        let k = SplitEngine::split_of(&m, &s.id).len();
+        let need = 2;
+        let predicted = if k == 0 { usize::MAX } else { (need * inbox / k) * 5 / 4 };
+        // A later version (an engine commit): no membership at it yet.
+        let p = engine.split_head(&db, &s.id, v + 1, need).unwrap();
+        if predicted > 16 {
+            assert!(p.is_none(), "{}: sparse ({k} of {inbox}) goes straight to membership", s.name);
+            skipped += 1;
+        } else if let Some(p) = p
+            && !p.complete
+        {
+            assert!(!p.total_exact);
+            assert_eq!(p.total as usize, k.max(p.snap.len()), "{}: provisional total = last exact count", s.name);
+            partial += 1;
+        }
+    }
+    assert!(skipped > 0 && partial > 0, "skipped {skipped}, partial {partial}");
 }

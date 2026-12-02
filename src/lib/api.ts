@@ -866,6 +866,9 @@ export const api = {
   searchRemoteStatus: () => call<RemoteStatus | null>("search_remote_status"),
   onSearchRemote: async (cb: (e: RemoteStatus) => void) =>
     (await backend()).listen<RemoteStatus>("search:remote", cb),
+  /** B9: a keystroke was answered from the previous search base and the current one is now
+   *  built: re-run the query on screen. */
+  onSearchBase: async (cb: () => void) => (await backend()).listen<null>("search:base", () => cb()),
 
   onMailChanged: async (cb: (e: MailChangedEvent) => void) =>
     (await backend()).listen<MailChangedEvent>("mail:changed", cb),

@@ -40,7 +40,12 @@ const SNAPSHOT_MAX: usize = 12;
 pub struct Db {
     path: PathBuf,
     pool: Mutex<Vec<Connection>>,
-    watcher: Mutex<Option<Connection>>,
+    /// The data_version watcher connection and the offset added to its counter.
+    watcher: Mutex<Option<(Connection, i64)>>,
+    /// The last version (before `pin_gen`) `data_version` returned. `PRAGMA data_version` is
+    /// per connection and restarts low on a new one, so a reopened watcher continues above
+    /// this: versions only grow, which the caches' "older never replaces newer" checks need.
+    last_version: std::sync::atomic::AtomicI64,
     snapshots: Mutex<HashMap<ViewKey, Arc<queries::Snapshot>>>,
     /// One build lock per view: concurrent first requests share one snapshot build.
     building: Mutex<HashMap<ViewKey, Arc<Mutex<()>>>>,
@@ -64,10 +69,10 @@ pub struct InboxPin {
     pub inject: bool,
 }
 
-/// Source of inbox pins (SNZ-3 "returns to the top", SNZ-5 resurfacing).
 /// Run the calling thread at utility QoS: background rebuilds (snapshots, the search base)
 /// yield the performance cores to the keystroke path.
 pub(crate) fn background_priority() {
+    BACKGROUND.with(|b| b.set(true));
     #[cfg(target_os = "macos")]
     // SAFETY: sets the calling thread's own QoS class; no pointers involved.
     unsafe {
@@ -75,6 +80,30 @@ pub(crate) fn background_priority() {
     }
 }
 
+thread_local! {
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The calling thread runs at background priority (`background_priority`).
+pub(crate) fn is_background() -> bool {
+    BACKGROUND.with(|b| b.get())
+}
+
+/// Take a build lock that a background (utility QoS) builder may hold. A foreground caller
+/// never waits behind it: parking_lot does not donate priority, so on a busy machine the
+/// background build could take far longer than building inline. `None`: build without the
+/// lock (a duplicate build at the caller's own priority; the caches keep either result).
+pub(crate) fn build_lock<'a>(m: &'a Mutex<()>, background_running: bool) -> Option<parking_lot::MutexGuard<'a, ()>> {
+    if let Some(g) = m.try_lock() {
+        return Some(g);
+    }
+    if background_running && !is_background() {
+        return None;
+    }
+    Some(m.lock())
+}
+
+/// Source of inbox pins (SNZ-3 "returns to the top", SNZ-5 resurfacing).
 pub trait PinSource: Send + Sync {
     fn inbox_pins(&self) -> HashMap<String, InboxPin>;
 }
@@ -105,6 +134,7 @@ impl Db {
             path,
             pool: Mutex::new(Vec::new()),
             watcher: Mutex::new(None),
+            last_version: std::sync::atomic::AtomicI64::new(0),
             snapshots: Mutex::new(HashMap::new()),
             building: Mutex::new(HashMap::new()),
             pending: Mutex::new(std::collections::HashSet::new()),
@@ -184,19 +214,39 @@ impl Db {
 
     /// `PRAGMA data_version` on the watcher connection: changes whenever another connection
     /// (the engine) commits. `None` when the DB isn't ready.
+    /// Monotonic across watcher reopens (see `last_version`); folds in `pin_gen`.
     pub fn data_version(&self) -> Result<Option<i64>> {
+        use std::sync::atomic::Ordering::SeqCst;
         let mut w = self.watcher.lock();
-        if w.is_none() {
-            *w = self.open()?;
+        let fresh = w.is_none();
+        if fresh {
+            let Some(conn) = self.open()? else { return Ok(None) };
+            *w = Some((conn, 0));
         }
-        let Some(conn) = w.as_ref() else { return Ok(None) };
+        let Some((conn, offset)) = w.as_mut() else { return Ok(None) };
         match conn.query_row::<i64, _, _>("PRAGMA data_version", [], |r| r.get(0)) {
-            Ok(v) => Ok(Some(v + (self.pin_gen.load(std::sync::atomic::Ordering::SeqCst) << 40))),
+            Ok(raw) => {
+                let last = self.last_version.load(SeqCst);
+                if fresh && last > 0 {
+                    // A new connection: continue above every version handed out so far (one
+                    // step up, as commits may have happened while no watcher was open).
+                    *offset = last + 1 - raw;
+                }
+                let v = raw + *offset;
+                self.last_version.fetch_max(v, SeqCst);
+                Ok(Some(v + (self.pin_gen.load(SeqCst) << 40)))
+            }
             Err(e) => {
                 *w = None; // file replaced (account reset / rebuild): reopen next time
                 Err(e.into())
             }
         }
+    }
+
+    /// Drop the watcher connection as a failed query does (tests).
+    #[cfg(test)]
+    pub fn reopen_watcher_for_test(&self) {
+        *self.watcher.lock() = None;
     }
 
     /// Drop every cached thread-order snapshot (tests / benchmarks).
@@ -207,6 +257,11 @@ impl Db {
 
     fn snapshot_get(&self, key: &ViewKey, version: i64) -> Option<Arc<queries::Snapshot>> {
         self.snapshots.lock().get(key).filter(|s| s.version == version).cloned()
+    }
+
+    /// Row count of the view's cached snapshot at any version (a provisional total).
+    fn snapshot_len_any(&self, key: &ViewKey) -> Option<u32> {
+        self.snapshots.lock().get(key).map(|s| s.len() as u32)
     }
 
     fn build_gate(&self, key: &ViewKey) -> Arc<Mutex<()>> {

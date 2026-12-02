@@ -420,9 +420,18 @@ fn timing_100k() {
             db.snapshot_for(view, v).unwrap();
             build.push(s.elapsed().as_secs_f64() * 1e3);
         }
+        // Like for like, the path before B1 at the same 100 rows: full snapshot + hydrate.
+        let mut full = Vec::new();
+        for _ in 0..5 {
+            db.clear_snapshots();
+            let s = Instant::now();
+            db.threads_page(view, 0, 100, &me).unwrap();
+            full.push(s.elapsed().as_secs_f64() * 1e3);
+        }
         let total = db.threads_page(view, 0, 1, &me).unwrap().total;
         report(&format!("threads_page {name} off=0 (cold: no snapshot) [{total}]"), cold);
         report(&format!("snapshot_build {name}"), build);
+        report(&format!("snapshot_build {name} + page 100 (pre-B1 cold path)"), full);
         // B3: a list refresh = the loaded pages in one call (4 × 100 rows), and the reply when
         // nothing changed since the version the list holds.
         let mut refresh = Vec::new();

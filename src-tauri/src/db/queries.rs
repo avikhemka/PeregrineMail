@@ -871,12 +871,19 @@ impl Db {
                         let mut s = p.snap;
                         s.version = version;
                         let s = Arc::new(s);
+                        // An earlier version's exact count is a better provisional total than
+                        // the estimate (it is off by this commit's delta, not by spam/trash or
+                        // an extrapolation); still reported inexact.
+                        let total = match (p.total_exact, self.snapshot_len_any(&key)) {
+                            (false, Some(n)) => n.max(s.len() as u32),
+                            _ => p.total,
+                        };
                         if p.complete && !matches!(view, View::Split { .. }) {
                             self.snapshot_put(key, s.clone());
                         } else {
                             build_at = Some(version);
                         }
-                        (s, p.total, p.total_exact)
+                        (s, total, p.total_exact)
                     }
                     None => match self.snapshot_for(view, version)? {
                         Some(s) => {
@@ -997,7 +1004,8 @@ impl Db {
             return Ok(Some(s));
         }
         let gate = self.build_gate(&key);
-        let _building = gate.lock();
+        let background = self.pending.lock().contains(&key);
+        let _building = super::build_lock(&gate, background);
         if let Some(s) = self.snapshot_get(&key, version) {
             return Ok(Some(s));
         }

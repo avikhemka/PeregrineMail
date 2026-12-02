@@ -313,6 +313,52 @@ fn keystroke_after_commit_uses_previous_base_until_rebuilt() {
     assert_eq!(inline.page(&db, "zebraco", 0, 10, &[], &now()).unwrap().total, 2);
 }
 
+/// B9: pages and refreshes of a query answered from the previous base read that base too
+/// (pages agree) until the background base lands; then `on_base_ready` fires once and the
+/// same query sees the commit.
+#[test]
+fn stale_answer_pins_its_pages_and_announces_the_new_base() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (t, db) = small_db();
+    let db = Arc::new(db);
+    let svc = SearchService::new(None);
+    svc.set_background_db(db.clone());
+    let ready = Arc::new(AtomicUsize::new(0));
+    let r2 = ready.clone();
+    svc.set_on_base_ready(Arc::new(move || {
+        r2.fetch_add(1, Ordering::SeqCst);
+    }));
+    svc.page(&db, "zebra", 0, 10, &[], &now()).unwrap();
+    let rw = Connection::open(t.0.join("edgehill.db")).unwrap();
+    // Hold the base build lock so the background build can't finish while we page.
+    let gate = svc.hold_build_for_test();
+    index_thread(&rw, "t:zebra", "zebracorn sighting");
+    assert_eq!(svc.page(&db, "zebrac", 0, 1, &[], &now()).unwrap().total, 0);
+    // Page 1 and a same-query refresh read the same (pinned) base: no blocking, same total.
+    assert_eq!(svc.page(&db, "zebrac", 1, 1, &[], &now()).unwrap().total, 0);
+    assert_eq!(svc.page(&db, "zebrac", 0, 1, &[], &now()).unwrap().total, 0);
+    assert_eq!(ready.load(Ordering::SeqCst), 0);
+    drop(gate);
+    svc.wait_background();
+    assert_eq!(ready.load(Ordering::SeqCst), 1, "the UI is told to re-run the query");
+    assert_eq!(svc.page(&db, "zebrac", 0, 10, &[], &now()).unwrap().total, 1);
+}
+
+/// B9: a base that was last current long ago (search not used for a while) is never used
+/// for a keystroke: the first query after that waits for the current base.
+#[test]
+fn old_base_is_not_served_to_a_keystroke() {
+    let (t, db) = small_db();
+    let db = Arc::new(db);
+    let svc = SearchService::new(None);
+    svc.set_background_db(db.clone());
+    svc.page(&db, "zebra", 0, 10, &[], &now()).unwrap();
+    let rw = Connection::open(t.0.join("edgehill.db")).unwrap();
+    index_thread(&rw, "t:zebra", "zebracorn sighting");
+    svc.age_base_for_test();
+    assert_eq!(svc.page(&db, "zebrac", 0, 10, &[], &now()).unwrap().total, 1);
+}
+
 fn index_thread(rw: &Connection, id: &str, subject: &str) {
     rw.execute(
         "INSERT INTO Thread (id, accountId, version, data, subject, unread, starred, lastMessageReceivedTimestamp, inAllMail, hasAttachments)

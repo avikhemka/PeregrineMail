@@ -66,6 +66,15 @@ pub fn run() {
             let search_svc = Arc::new(search::SearchService::new(Some(appdb.clone())));
             // B9: keystrokes during sync are served from the previous base while it rebuilds.
             search_svc.set_background_db(db.clone());
+            {
+                let handle = app.handle().clone();
+                search_svc.set_on_base_ready(Arc::new(move || {
+                    use tauri::Emitter;
+                    if let Err(e) = handle.emit(search::commands::EVENT_SEARCH_BASE, ()) {
+                        log::warn!("emit search:base: {e}");
+                    }
+                }));
+            }
             // Server search (SRC-4): engine results update it and reach the UI as `search:remote`.
             {
                 let svc = search_svc.clone();

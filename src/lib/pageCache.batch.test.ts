@@ -87,6 +87,30 @@ describe("PageCache with a batch fetcher", () => {
     expect(be.calls.length).toBe(n); // no more follow-ups once exact
   });
 
+  it("an estimate after a commit never replaces the exact count on screen", async () => {
+    const be = batchBackend(rows(120));
+    const c = new PageCache(be.fetcher, { pageSize: 100 });
+    await c.ensure(0, 10);
+    expect(c.total).toBe(120);
+    expect(c.totalExact).toBe(true);
+    const seen: (number | null)[] = [];
+    c.subscribe(() => seen.push(c.total));
+    be.commit(rows(121));
+    be.inexactFor(1); // the commit's refresh takes the fast path (estimate 171)
+    await c.refresh();
+    expect(c.total).toBe(120); // still the last exact count, not 171
+    expect(c.totalExact).toBe(true);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(c.total).toBe(121);
+    expect(seen).not.toContain(171);
+    // A new view starts without an exact count: its estimate is shown, marked inexact.
+    be.inexactFor(1);
+    c.reset(be.fetcher);
+    await c.ensure(0, 10);
+    expect(c.total).toBe(171);
+    expect(c.totalExact).toBe(false);
+  });
+
   it("without `since` when the held pages come from different versions", async () => {
     const be = batchBackend(rows(300));
     const c = new PageCache(be.fetcher, { pageSize: 100 });

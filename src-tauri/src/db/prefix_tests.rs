@@ -8,7 +8,7 @@ use std::sync::Arc;
 use rusqlite::Connection;
 
 use super::queries::{PageKeys, Snapshot};
-use super::{Db, InboxPin, PinSource};
+use super::{Db, InboxPin, PinSource, ViewKey};
 use crate::types::View;
 
 fn repo() -> PathBuf {
@@ -218,4 +218,48 @@ fn concurrent_first_requests_share_one_snapshot_build() {
         .map(|h| h.join().unwrap())
         .collect();
     assert!(snaps.iter().all(|s| Arc::ptr_eq(s, &snaps[0])), "one build, shared");
+}
+
+/// `PRAGMA data_version` restarts low on a new connection. A reopened watcher (after a failed
+/// query) must still hand out a higher version, or the "an older build never replaces a newer
+/// snapshot" guard would refuse every new snapshot until restart.
+#[test]
+fn versions_keep_growing_across_a_watcher_reopen() {
+    let (_d, path) = small_db();
+    let db = Db::new(path.clone());
+    let w = Connection::open(&path).unwrap();
+    let v0 = db.data_version().unwrap().unwrap();
+    for i in 0..20 {
+        w.execute("UPDATE Thread SET unread = ?1 WHERE rowid = 1", [i % 2]).unwrap();
+        db.data_version().unwrap();
+    }
+    let high = db.data_version().unwrap().unwrap();
+    assert!(high > v0);
+    db.threads_page(&role("inbox"), 0, 5, &[]).unwrap(); // snapshot at `high`
+    db.reopen_watcher_for_test();
+    let after = db.data_version().unwrap().unwrap();
+    assert!(after > high, "version went back from {high} to {after}");
+    assert_eq!(db.data_version().unwrap().unwrap(), after, "stable without commits");
+    // The new version's snapshot is cached (served as exact, "unchanged" on the next ask).
+    let r = db.threads_pages(&role("inbox"), &[0], 1000, &[], None).unwrap();
+    assert!(r.total_exact);
+    assert!(db.snapshot_get(&ViewKey::from(&role("inbox")), after).is_some());
+    let same = db.threads_pages(&role("inbox"), &[0], 1000, &[], Some(&r.version)).unwrap();
+    assert!(same.pages.is_none());
+    w.execute("UPDATE Thread SET unread = 1 WHERE rowid = 1", []).unwrap();
+    assert!(db.data_version().unwrap().unwrap() > after);
+}
+
+/// B1: while a view's snapshot is rebuilt after a commit, the provisional total is the last
+/// snapshot's exact count rather than the plan's estimate.
+#[test]
+fn provisional_total_is_the_previous_exact_count() {
+    let (_d, path) = small_db();
+    let db = Db::new(path.clone());
+    let exact = db.threads_page(&role("all"), 0, 1, &[]).unwrap().total;
+    let w = Connection::open(&path).unwrap();
+    w.execute("UPDATE Thread SET unread = 1 - unread WHERE rowid = 1", []).unwrap();
+    let r = db.threads_pages(&role("all"), &[0], 3, &[], None).unwrap();
+    assert!(!r.total_exact && r.build_at.is_some(), "fast path after the commit");
+    assert_eq!(r.total, exact);
 }

@@ -54,6 +54,9 @@ pub async fn search_recent_add(search: State<'_, Arc<SearchService>>, query: Str
 
 /// Event carrying a [`RemoteStatus`] whenever the current server search changes.
 pub const EVENT_SEARCH_REMOTE: &str = "search:remote";
+/// B9: a keystroke was answered from the previous search base and the current one is now
+/// built; the UI re-runs the query on screen (no payload).
+pub const EVENT_SEARCH_BASE: &str = "search:base";
 
 /// Starts a server search for `query` on every account (SRC-4), replacing any other; the same
 /// text again returns the one already running. Returns at once: results arrive as

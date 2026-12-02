@@ -6,7 +6,7 @@
 //!   the unified inbox order snapshot from `db` is walked, each thread's cached feature row
 //!   ([`features::Store`]) is tested against the splits in order and lands in the first match
 //!   (SPL-3). Each split becomes an ordinary `db` order snapshot, so
-//!   `threads_page(View::Split{id})` pages exactly like any other view.
+//!   `threads_pages(View::Split{id}, …)` pages exactly like any other view.
 //! * The engine is registered with `Db::set_split_source`; it caches one [`Membership`].
 
 pub mod commands;
@@ -504,6 +504,26 @@ impl SplitSource for SplitEngine {
         let ai = self.ai_labels();
         let (head_min, head_max) = self.head;
         let mut head = need.saturating_mul(8).max(head_min);
+        // The last full membership with this configuration (any version) tells how dense the
+        // split is: when even the largest head would not hold `need` of its threads, go
+        // straight to full membership instead of paying for head reads that will give up,
+        // and otherwise start at the head size it predicts. Its count is also the
+        // provisional total (off by the commits since, not by an extrapolation).
+        let prev = self
+            .cached
+            .lock()
+            .as_ref()
+            .filter(|m| m.config == config)
+            .map(|m| (Self::split_of(m, split_id).len(), m.inbox.len()));
+        if let Some((k, n)) = prev
+            && n > head_max
+        {
+            let predicted = if k == 0 { usize::MAX } else { (need * n / k).saturating_mul(5) / 4 };
+            if predicted > head_max {
+                return Ok(None);
+            }
+            head = head.max(predicted).min(head_max);
+        }
         loop {
             let Some(prefix) = db.fast_prefix(&inbox_view(), version, head)? else { return Ok(None) };
             let Some(order) = db.with_conn(|c| store.refresh_head(c, &prefix.snap, &config.me))? else { return Ok(None) };
@@ -520,8 +540,12 @@ impl SplitSource for SplitEngine {
                 return Ok(Some(queries::Prefix { snap, complete: true, total: n, total_exact: true }));
             }
             if snap.len() >= need {
-                // Extrapolate the split's share of the head to the whole inbox.
-                let est = (snap.len() as u64 * prefix.total as u64 / inbox_len.max(1) as u64) as u32;
+                // The last exact count, else the split's share of the head extrapolated to
+                // the whole inbox.
+                let est = match prev {
+                    Some((k, _)) => k as u32,
+                    None => (snap.len() as u64 * prefix.total as u64 / inbox_len.max(1) as u64) as u32,
+                };
                 let total = est.max(snap.len() as u32);
                 return Ok(Some(queries::Prefix { snap, complete: false, total, total_exact: false }));
             }

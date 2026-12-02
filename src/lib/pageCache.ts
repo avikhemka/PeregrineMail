@@ -12,7 +12,9 @@
 // reads every page from one backend snapshot, passing the version the list holds: an
 // "unchanged" reply keeps the rows as they are. While the backend reports `totalExact:
 // false` (B1: a view's first pages served before its snapshot exists) the cache asks
-// again shortly, which costs an "unchanged" reply once the exact count is known.
+// again shortly, which costs an "unchanged" reply once the exact count is known. An
+// estimate never replaces an exact count the cache already has for the view (`total` keeps
+// it; `totalExact` is false only while no exact count is known).
 
 import { pagesForRange } from "./virtual";
 
@@ -69,8 +71,14 @@ export class PageCache<R> {
   readonly pageSize: number;
   readonly maxPages: number;
   readonly lookahead: number;
-  /** Row count of the view, or null before the first response. */
+  /** Row count of the view, or null before the first response. While the backend only has an
+   *  estimate (B1 fast path) the last exact count for this view is kept instead, so the count
+   *  never flips exact -> estimate -> exact on a refresh after an engine commit. */
   total: number | null = null;
+  /** False while `total` is the backend's estimate (no exact count known for this view yet). */
+  totalExact = true;
+  /** The last exact `total` for the current fetcher. */
+  private exactTotal: number | null = null;
   error: unknown = null;
 
   private pages = new Map<number, Page<R>>();
@@ -183,7 +191,7 @@ export class PageCache<R> {
         if (cur && cur.epoch > epoch) return;
         this.pages.delete(p);
         this.pages.set(p, { rows: res.rows, epoch, asOf: res.asOf ?? 0, version: typeof res.version === "string" ? res.version : undefined });
-        this.total = res.total;
+        this.setTotal(res.total, res.totalExact);
         this.error = null;
         this.noteExact(res.totalExact);
         this.evict();
@@ -267,7 +275,7 @@ export class PageCache<R> {
       this.pages.delete(p);
       if (results[i].rows.length > 0 || p === 0) this.pages.set(p, { rows: results[i].rows, epoch, asOf: results[i].asOf ?? 0 });
     });
-    this.total = total;
+    this.setTotal(total, results.length ? results[results.length - 1].totalExact : true);
     this.error = null;
     const lastPage = Math.max(0, Math.ceil(total / this.pageSize) - 1);
     for (const p of [...this.pages.keys()]) if (p > lastPage) this.pages.delete(p);
@@ -295,7 +303,7 @@ export class PageCache<R> {
       return;
     }
     if (epoch < this.floor) return;
-    const changed = res.pages !== null || res.total !== this.total;
+    const before = this.total;
     if (res.pages !== null) {
       pages.forEach((p, i) => {
         const cur = this.pages.get(p);
@@ -305,13 +313,26 @@ export class PageCache<R> {
         if (rows.length > 0 || p === 0) this.pages.set(p, { rows, epoch, asOf: res.asOf ?? 0, version: res.version });
       });
     }
-    this.total = res.total;
+    this.setTotal(res.total, res.totalExact);
+    const changed = res.pages !== null || this.total !== before;
     this.error = null;
     this.noteExact(res.totalExact);
-    const lastPage = Math.max(0, Math.ceil(res.total / this.pageSize) - 1);
+    const lastPage = Math.max(0, Math.ceil((this.total ?? 0) / this.pageSize) - 1);
     for (const p of [...this.pages.keys()]) if (p > lastPage) this.pages.delete(p);
     this.evict();
     if (changed) this.notify();
+  }
+
+  /** Apply a reply's total: an estimate never replaces a known exact count. */
+  private setTotal(total: number, exact: boolean | undefined) {
+    if (exact === false) {
+      this.totalExact = this.exactTotal !== null;
+      this.total = this.exactTotal ?? total;
+      return;
+    }
+    this.exactTotal = total;
+    this.totalExact = true;
+    this.total = total;
   }
 
   private inexactTimer: ReturnType<typeof setTimeout> | null = null;
@@ -351,6 +372,8 @@ export class PageCache<R> {
     this.inflight.clear();
     this.protectedPages.clear();
     this.total = null;
+    this.exactTotal = null;
+    this.totalExact = true;
     this.error = null;
     this.notify();
   }
@@ -377,7 +400,8 @@ export class PageCache<R> {
       asOf: first.asOf ?? 0,
       version: typeof first.version === "string" ? first.version : undefined,
     });
-    this.total = first.total;
+    this.exactTotal = null;
+    this.setTotal(first.total, first.totalExact);
     this.error = null;
     this.noteExact(first.totalExact);
     this.notify();

@@ -39,7 +39,7 @@ def parse_rust(text):
     m = {}
     warm_p95, cold_p95, warm_p50, cold_p50 = [], [], [], []
     first_touch = []
-    batch = {"refresh": [], "unchanged": [], "build": []}
+    batch = {"refresh": [], "unchanged": [], "build": [], "full": []}
     for line in text.splitlines():
         line = re.sub(r"^test \S+ \.\.\. ", "", line.rstrip())  # --nocapture puts the first line after the test name
         # db B1/B3: "snapshot_build inbox  p50 ..", "pages_batch inbox refresh 4x100  p50 ..",
@@ -47,7 +47,9 @@ def parse_rust(text):
         g = re.match(r"^(snapshot_build|pages_batch) (.*?)\s+p50\s+" + NUM + r" ms\s+p95\s+" + NUM + r" ms", line)
         if g:
             kind, rest, p50, p95 = g.group(1), g.group(2).strip(), float(g.group(3)), float(g.group(4))
-            if kind == "snapshot_build":
+            if kind == "snapshot_build" and rest.endswith("(pre-B1 cold path)"):
+                batch["full"].append((p50, p95))
+            elif kind == "snapshot_build":
                 m[f"db.snapshot_build.{slug(rest)}"] = {"p50": p50, "p95": p95}
                 batch["build"].append((p50, p95))
             else:
@@ -109,6 +111,10 @@ def parse_rust(text):
         if g:
             m["splits.first_page"] = {"p50": float(g.group(1)), "max": float(g.group(2))}
             continue
+        g = re.match(r"^split first page end to end: median " + NUM + r" ms; p95 " + NUM + r" ms; max " + NUM + r" \((\d+) samples, (\d+) via full", line)
+        if g:
+            m["splits.first_page_any"] = {"p50": float(g.group(1)), "p95": float(g.group(2)), "max": float(g.group(3)), "samples": int(g.group(4)), "fallback": int(g.group(5))}
+            continue
         g = re.match(r"^rule edit recompute: median " + NUM + " ms", line)
         if g:
             m["splits.rule_edit"] = {"p50": float(g.group(1))}
@@ -148,7 +154,7 @@ def parse_rust(text):
         # + OS page cache), which belongs to launch / first visit of a view.
         m["db.threads_page.cold"] = {"p50": max(cold_p50), "p95": max(cold_p95), "note": "worst view, snapshot rebuilt (after an engine commit)"}
         m["db.threads_page.first_touch"] = {"max": max(first_touch or cold_p95), "note": "worst cold sample (incl. the process's first page)"}
-    for what, key in (("refresh", "db.threads_pages.refresh"), ("unchanged", "db.threads_pages.unchanged"), ("build", "db.snapshot_build")):
+    for what, key in (("refresh", "db.threads_pages.refresh"), ("unchanged", "db.threads_pages.unchanged"), ("build", "db.snapshot_build"), ("full", "db.threads_page.cold_pre_b1")):
         if batch[what]:
             m[key] = {"p50": max(x[0] for x in batch[what]), "p95": max(x[1] for x in batch[what]), "note": "worst view"}
     tr = re.search(r"test result: (\w+)\. (\d+) passed; (\d+) failed", text)
