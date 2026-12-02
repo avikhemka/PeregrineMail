@@ -84,6 +84,17 @@ export class ProjectedRows implements RowSource {
     this.total = at;
   }
 
+  /** `rows` (snapshots of rows that may sit on pages not loaded now) with every pending patch on
+   *  them, by id; a row the view would no longer show is absent. Collects nothing (no gc). */
+  static current(rows: readonly ThreadRow[], overlay: Overlay, view: View): Map<string, ThreadRow> {
+    const hideSnoozed = snoozeStore.hiddenCount() > 0 && !(view.kind === "role" && view.role === "snoozed");
+    const out = new Map<string, ThreadRow>();
+    for (const r of overlay.project(rows, view, -1, { gcAsOf: -1 })) {
+      if (!hideSnoozed || !snoozeStore.isHidden(r.id)) out.set(r.id, r);
+    }
+    return out;
+  }
+
   private push(start: number, len: number, rows: readonly ThreadRow[] | null, page?: number) {
     const last = this.segs[this.segs.length - 1];
     // Merge runs of unloaded pages so lookups stay short on huge views.

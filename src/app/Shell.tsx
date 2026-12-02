@@ -430,10 +430,12 @@ export function Shell() {
    *  A selection only counts while the list it was made in is on screen. */
   const targetRows = (): ThreadRow[] => {
     if (checked.size && !openId) {
-      return [...checked.values()].map((r) => {
-        const i = rows.findIndex((x) => x.id === r.id);
-        return i >= 0 ? rows.get(i)! : r;
-      });
+      const loaded = new Map(rows.loadedRows().map((r) => [r.id, r] as const));
+      // Rows checked on pages since evicted: their snapshot with the pending patches on it, or a
+      // second S would see them unstarred and star again instead of toggling back.
+      const gone = [...checked.values()].filter((r) => !loaded.has(r.id));
+      const now = gone.length ? ProjectedRows.current(gone, triage.overlay, view) : null;
+      return [...checked.values()].map((r) => loaded.get(r.id) ?? now?.get(r.id) ?? r);
     }
     const id = openId ?? rows.get(sel.index)?.id;
     if (!id) return [];
@@ -561,7 +563,13 @@ export function Shell() {
     const after = new ProjectedRows(cache, triage.overlay, view);
     // One pass over the loaded rows (a select-all target list can be the whole view).
     const stillShown = new Set(after.loadedRows().map((r) => r.id));
-    const removed = new Set(targets.map((t) => t.id).filter((id) => !stillShown.has(id)));
+    // A target on a page that isn't loaded (a selection made while scrolling, pages since
+    // evicted) is not "removed" for being absent: S on 1,000 checked rows must keep all 1,000
+    // checked. Those rows are judged by the overlay instead.
+    const loadedBefore = new Set(before);
+    const unloaded = targets.filter((t) => !stillShown.has(t.id) && !loadedBefore.has(t.id));
+    const kept = unloaded.length ? ProjectedRows.current(unloaded, triage.overlay, view) : null;
+    const removed = new Set(targets.map((t) => t.id).filter((id) => !stillShown.has(id) && !kept?.has(id)));
     if (bulk) for (const id of before) if (!stillShown.has(id)) removed.add(id);
     if (removed.size) {
       const cursor = openId ?? rows.get(sel.index)?.id ?? null;
