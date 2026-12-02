@@ -1,0 +1,17 @@
+name: no-start-delay
+description: >
+  Peregrine patch 0010: Account::startDelay() is 0, so the background worker starts its
+  first pass at launch. Upstream waits 1-4 s keyed on the account id's first character; this
+  account's id starts with 9, which upstream delays by 4 s.
+source: "Peregrine patches/engine/0010-no-start-delay.patch (speed plan Q7); Models/Account.cpp startDelay"
+servers:
+  - {fake: dovecot}
+account: {account_id: "9eadbeef-harness"}
+mailboxes:
+  INBOX: {messages: 2}
+steps:
+  - wait: quiescent
+expect:
+  log_within: {"Marking all folders as `busy`": 2.5}
+  counts: {INBOX: 2}
+  running: true

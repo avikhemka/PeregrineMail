@@ -74,6 +74,11 @@ def parse_rust(text):
             if key:
                 m[key] = {"p50": p50, "p95": p95, **({"max": mx} if mx is not None else {})}
             continue
+        # generic: "BENCH <metric> p50 x ms p95 y ms max z ms" (engine supervisor timings)
+        g = re.match(r"^BENCH (\S+) p50 " + NUM + r" ms p95 " + NUM + r" ms max " + NUM + r" ms", line)
+        if g:
+            m[g.group(1)] = {"p50": float(g.group(2)), "p95": float(g.group(3)), "max": float(g.group(4))}
+            continue
         # splits
         g = re.match(r"^cold: " + NUM + r" ms total \(refresh " + NUM + r", evaluate " + NUM + r"\) for (\d+) inbox", line)
         if g:

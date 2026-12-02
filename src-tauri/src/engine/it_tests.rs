@@ -21,6 +21,7 @@ struct Recorder {
     states: Mutex<Vec<AccountStateEvent>>,
     changes: Mutex<Vec<MailChangedEvent>>,
     tasks: Mutex<Vec<TaskUpdateEvent>>,
+    sync: Mutex<Vec<sync_state::SyncStateEvent>>,
 }
 
 impl EventSink for Recorder {
@@ -37,6 +38,10 @@ impl EventSink for Recorder {
             ev.cls, ev.id, ev.status, ev.error
         );
         self.tasks.lock().push(ev);
+    }
+    fn sync_state(&self, ev: sync_state::SyncStateEvent) {
+        eprintln!("sync-state: {:?} {:?}", ev.state, ev.detail);
+        self.sync.lock().push(ev);
     }
 }
 
@@ -121,6 +126,10 @@ async fn real_engine_migrate_spawn_shutdown() {
 
     sup.start_all();
     wait_for(&rec, "starting", |e| e.state == SyncState::Starting, 5).await;
+    // B8: queued while the engine migrates and starts: held, then written after the handshake.
+    let held = sup.queue_tasks(vec![json!({"__cls":"ChangeStarredTask","id":"it-held-1","aid":ACCT,
+        "status":"local","v":0,"metadata":[],"source":"peregrine","messageIds":["no-such-message"],"starred":true})]);
+    assert!(held[0].accepted, "{:?}", held[0].error);
     // Migration ran and created the DB.
     tokio::time::timeout(Duration::from_secs(120), async {
         while sup
@@ -147,6 +156,18 @@ async fn real_engine_migrate_spawn_shutdown() {
         .pid
         .load(Ordering::SeqCst);
     assert_ne!(pid, 0, "still running while offline");
+    // CONTRACT: engine:sync-state went syncing (spawn) then offline.
+    {
+        let sync = rec.sync.lock();
+        assert_eq!(sync.first().map(|e| e.state), Some(sync_state::WireSyncState::Syncing));
+        assert!(sync.iter().any(|e| e.state == sync_state::WireSyncState::Offline), "{sync:?}");
+    }
+    // The held task reached the engine (its local phase reports a Task delta).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !rec.tasks.lock().iter().any(|t| t.id == "it-held-1") {
+        assert!(Instant::now() < deadline, "no task:update for the held task");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     // Packets reach a live engine; bodies for unknown ids are harmless.
     sup.wake_all();
@@ -203,7 +224,8 @@ async fn real_engine_migrate_spawn_shutdown() {
     // Offline: the local phase ran; the remote phase waits for a connection.
     if last_status == TaskStatus::Remote {
         let run = sup.runs.lock().get(ACCT).cloned().unwrap();
-        assert_eq!(run.remote_tasks.lock().len(), 1);
+        // it-star-1 and the held it-held-1.
+        assert_eq!(run.remote_tasks.lock().len(), 2);
         // A restart decision holds while it is remote (short limits for the test).
         let quiet = sup
             .hold_for_remote_tasks(ACCT, Duration::from_millis(300), Duration::from_millis(300))
@@ -227,6 +249,10 @@ async fn real_engine_migrate_spawn_shutdown() {
         .await
         .unwrap();
     wait_for(&rec, "stopped", |e| e.state == SyncState::Stopped, 10).await;
+    assert_eq!(
+        rec.sync.lock().last().map(|e| (e.state, e.detail.clone())),
+        Some((sync_state::WireSyncState::Idle, Some("stopped".into())))
+    );
     assert!(unsafe { libc::kill(pid as i32, 0) } != 0, "process gone");
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(sup.runs.lock().get(ACCT).is_none());

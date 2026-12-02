@@ -56,7 +56,7 @@ concurrently).
   `X_MAILER` is deliberately not set: engine patch 0006 then writes `X-Mailer: Peregrine` on
   sent mail, uploaded drafts and RSVP replies (`""` would omit the header).
   Account settings: `container_folder: "Peregrine"`.
-- Engine pin: upstream `e735c44` + `patches/engine/0001-0007` (engine-protocol §0). Same CLI,
+- Engine pin: upstream `e735c44` + `patches/engine/0001-0015` (engine-protocol §0). Same CLI,
   env, stdin/stdout protocol and schema (v17) as the M0 pin `beea1db`.
 - stdout: parse every line; `ProcessAccountSecretsUpdated` → Keychain first,
   never logged; `ProcessState` → account state; model deltas → coalesced
@@ -112,7 +112,9 @@ Events (Rust → UI):
   optional (written as `""`); folder/label `aid` must equal the task's; `sourceFolderIds` must
   not contain the destination; `restorePlacements` is `{msgId: [{folderId, bits 0..7}]}`. The
   task is rebuilt from typed structs (`protocol::Task`) and routed by `aid` to that account's
-  stdin. Error codes: `invalid-task`, `engine-not-running`, `engines-disabled`. Nothing invalid
+  stdin; while that engine is starting or restarting the task is held in memory and written,
+  in order, after the handshake (engine-protocol §3.2). Error codes: `invalid-task`,
+  `engine-not-running` (no run for the account), `engines-disabled`. Nothing invalid
   is ever written. The browser mock implements `tasks_queue` (local → remote → complete, ~5% rejected; `?reject=0..1`, `__peregrineMock.rejectNext(n)`).
 - `task:update` copies only id/class/status/error/undoPlacements (draft bodies and other task
   payload never cross); error strings pass through the account's scrubber. `unpersist` sets
@@ -430,8 +432,10 @@ Append-only. Decisions taken while implementing `keychain.rs`, `accounts/`, `eng
 - **bodies_request**: callers pass only message ids; the supervisor looks up
   `Message.accountId` (and whether `MessageBody.value` is already set) with a short read-only
   query on edgehill.db, groups by account, adds to the per-account pending set and sends
-  `need-bodies` immediately. Pending ids are re-sent after each spawn and every 15 s (pruned
-  through the same query) until a Message persist delta with `body` arrives. Requests for an
+  `need-bodies` immediately once the engine's foreground worker is up (its first
+  `worker-state` event, engine patch 0009); before that the ids only wait, and are sent once
+  when it comes up. Pending ids are re-sent every 60 s (pruned through the same query) until a
+  Message persist delta with `body` arrives. Requests for an
   account whose engine isn't running are dropped (the UI re-requests on display).
 - **account_remove**: stop (after a bounded wait for a send in flight; wait ≤ 10 s) → `--mode reset` (account JSON from the record, with
   placeholders if the token or client id is gone; reset never hits the network) → app data and
@@ -2062,7 +2066,8 @@ from Rust only, so no capability entries.
 
 The engine has no per-file download: `MailProcessor` writes every attachment when it fetches the
 message body. `file_ensure` therefore sends `need-bodies` for the file's message straight to the
-engine (it refetches even when a body is stored; re-sent every 20 s because it is dropped before
+engine (patch 0009 skips a stored body only when all of the message's files are on disk, so a
+missing file makes it refetch the body and rewrite the files; re-sent every 20 s because it is dropped before
 the foreground worker exists), polls for `files/<id[0:2]>/<id[2:4]>/<id>/<name>` (90 s
 timeout) and emits `file:progress`. Paths are built from the File row (`localFilename` or the
 engine's `filenameOnDisk` replacement), with `.`/`..`/separators neutralised. Open = default app

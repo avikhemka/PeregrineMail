@@ -66,7 +66,15 @@ impl EngineConfig {
                 "ICU_TIMEZONE_FILES_DIR".to_string(),
                 self.tzdata_dir.display().to_string(),
             ),
+            // worker-state lines: the sync indicator (`engine:sync-state`) and the moment the
+            // foreground keeps need-bodies (engine-protocol §4.4).
+            ("WORKER_STATE_EVENTS".to_string(), "1".to_string()),
         ];
+        // Patch 0014: calendar and contact sync stay on; tests and benches that want the
+        // engine's mail sync alone set PEREGRINE_CALENDAR_CONTACTS_SYNC=0 (no setting).
+        if std::env::var("PEREGRINE_CALENDAR_CONTACTS_SYNC").as_deref() == Ok("0") {
+            env.push(("CALENDAR_CONTACTS_SYNC".to_string(), "0".to_string()));
+        }
         for k in ["HOME", "TMPDIR", "LANG", "USER"] {
             if let Ok(v) = std::env::var(k) {
                 env.push((k.to_string(), v));
@@ -277,6 +285,11 @@ mod tests {
         assert_eq!(get("BODY_SYNC_MAX_AGE_DAYS"), Some("all"));
         assert_eq!(get("CONFIG_DIR_PATH"), Some("/tmp/peregrine-test-config"));
         assert_eq!(get("X_MAILER"), None);
+        assert_eq!(get("WORKER_STATE_EVENTS"), Some("1"));
+        // Calendar and contact sync stay on unless the test-only switch is set.
+        if std::env::var("PEREGRINE_CALENDAR_CONTACTS_SYNC").is_err() {
+            assert_eq!(get("CALENDAR_CONTACTS_SYNC"), None);
+        }
         for (k, _) in &env {
             assert!(
                 [
@@ -284,6 +297,8 @@ mod tests {
                     "IDENTITY_SERVER",
                     "BODY_SYNC_MAX_AGE_DAYS",
                     "ICU_TIMEZONE_FILES_DIR",
+                    "WORKER_STATE_EVENTS",
+                    "CALENDAR_CONTACTS_SYNC",
                     "HOME",
                     "TMPDIR",
                     "LANG",

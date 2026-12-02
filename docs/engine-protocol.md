@@ -11,7 +11,7 @@ the engine pin changes.
 ## 0. Pinned engine, sources and citations
 
 **Pinned engine: Mailspring-Sync `e735c44bc1e92325aed8d54f77a86f0274460048` (upstream master,
-2026-11-26)**, plus `patches/engine/0001-0007`. It is 15 bug-fix commits past `beea1db`, the
+2026-11-26)**, plus `patches/engine/0001-0015`. It is 15 bug-fix commits past `beea1db`, the
 commit the Mailspring 2.0.0 app records as its `mailsync` submodule (the M0 pin; the bump and
 what it changes are below). `scripts/fetch-engine.sh` checks it out and commits the patches on
 top in `third_party/Mailspring-Sync-build`. Build and runtime evidence: `docs/engine-build.md`.
@@ -78,6 +78,14 @@ to this document:
 | 0005-list-headers | Header sync also fetches `List-Unsubscribe(-Post)`, `List-Id`, `Precedence` into `Message.data` (§5). | — |
 | 0006-x-mailer | Mail the engine builds (sent drafts, uploaded drafts, RSVP replies) carries `X-Mailer: Peregrine` instead of `Mailspring`; the RSVP MIME boundary prefix is `----=_Peregrine_`. | **new** `X_MAILER`: unset means `Peregrine`; any other value replaces it (control characters become spaces); `""` omits the header. Peregrine leaves it unset. |
 | 0007-search-remote-ingest-unsynced | `search-remote` accepts an optional `ingestLimit` (non-negative integer; absent or 0 keeps upstream behaviour). Up to N matched UIDs with no local row, newest first and counted across the whole search, get their headers fetched the way the header scan fetches them, stored through `MailProcessor::insertFallbackToUpdateMessage`, and returned like any other match (§3). Any other value fails the search with `search ingestLimit must be a non-negative integer`; a failed header fetch is a folder error in `errors`. | — |
+| 0008-foreground-stream-delay | The foreground worker's deltas reach stdout within 25 ms (background stays 500 ms, main 5 ms) (§1.6). | — |
+| 0009-need-bodies-dedupe | `need-bodies`: a queued id is not queued twice (it moves to the front) and a stored body is not fetched again unless one of the message's attachment files is missing on disk; the foreground emits a `worker-state` `busy` as it starts (§3.2, §4.4). | — |
+| 0010-no-start-delay | `Account::startDelay()` is 0: no 1-4 s wait before the first pass (§1.6). | — |
+| 0011-interruptible-foreground-bodies | A stdin command interrupts the foreground's body prefetch batch at the next message; the rest is released for later (§1.6). | — |
+| 0012-foreground-first | With an inbox/all folder in the DB, the foreground starts before the first folder list; the first pass lists once (§1.6). | — |
+| 0013-headers-before-bodies | No background body prefetch for a folder whose initial walk to UID 1 is unfinished (§1.6). | — |
+| 0014-calendar-contacts-env | `CALENDAR_CONTACTS_SYNC=0` leaves out the calendar/contacts worker (§1.6). | **new** `CALENDAR_CONTACTS_SYNC`; Peregrine leaves it unset. |
+| 0015-login-retry-worker-state | A worker waiting to retry a rejected login emits a `worker-state` sleeping with `error` and `reason: "login-rejected"` (§4.4). | — |
 
 The patch descriptions above are the intended behaviour of the current patch set; see
 `docs/engine-build.md` for what each patch file does at a given revision.
@@ -138,7 +146,8 @@ The upstream test harness gets around it with a symlink named `mailspring-bin/ma
 | `BODY_SYNC_MAX_AGE_DAYS` | optional, **[patch 0002]** | `SyncWorker.cpp:1585-1587` (patched function) | `N` days, or `all`. Unset means 90 days. `all` prefetches every body outside Spam and Trash (those are only fetched on demand, `SyncWorker.cpp:1589-1595`) and purges none. Peregrine always sets it, from the setting `sync.bodyWindowDays` (default `all`, ACC-7; m1-design "Body window"); a change restarts the sync processes, since the engine reads it once at launch. |
 | `X_MAILER` | optional, **[patch 0006]** | `TaskProcessor.cpp` `_setXMailer` (patched) | The `X-Mailer` header value on mail the engine builds. Unset means `Peregrine`; `""` omits the header; CR/LF and other control characters become spaces. Upstream hard-codes `Mailspring` (`TaskProcessor.cpp:2706`, `3726`). |
 | `ORPHAN_SWEEP_MAX_WAIT` | optional | `SyncWorker.cpp:66` | Seconds before an orphaned message is swept even while a folder is uncovered. Default 24 h. |
-| `WORKER_STATE_EVENTS` | optional | `DeltaStream.cpp:247-263` | `1` makes the engine emit `{"type":"worker-state",...}` lines (§4.4). Test-only. The client never sets it. |
+| `WORKER_STATE_EVENTS` | optional | `DeltaStream.cpp:247-263` | `1` makes the engine emit `{"type":"worker-state",...}` lines (§4.4). Upstream's client never sets it; **Peregrine always sets `1`**: the lines drive `engine:sync-state` and tell the core when `need-bodies` is kept (§3.2, §4.4). Each one also flushes the buffered deltas first. |
+| `CALENDAR_CONTACTS_SYNC` | optional, **[patch 0014]** | `main.cpp` (sync mode, CalContacts thread) | `0` leaves out the periodic calendar/contact worker (CalDAV/CardDAV, Google People, Graph). Anything else, or unset, keeps it. Peregrine leaves it unset (calendar and contacts on); the core sets it only when its own environment has `PEREGRINE_CALENDAR_CONTACTS_SYNC=0` (tests, benches). |
 | `CALENDAR_SYNC_NOW` | test-only | `Models/Event.cpp:52` | Pins "now" for calendar tests. |
 | `SASL_PATH` | Windows/Linux | `main.cpp:581` | Location of the SASL plugins. Not needed on macOS. |
 | `ICU_TIMEZONE_FILES_DIR` | optional | `main.cpp:1172-1186` | Without it, ICU zone files are read from `icu-tzdata/` in the directory of `argv[0]`. If the engine is spawned by bare name or a relative path, that lookup fails and ICU silently falls back to macOS's own zone data. **Always spawn with an absolute path**, or set this variable. |
@@ -153,7 +162,7 @@ Never put a refresh token in env or argv.
 
 ```
 env -i HOME=$HOME CONFIG_DIR_PATH=<data dir> IDENTITY_SERVER=disabled BODY_SYNC_MAX_AGE_DAYS=all \
-    GMAIL_CLIENT_ID=<id> GMAIL_CLIENT_SECRET=<secret> \
+    WORKER_STATE_EVENTS=1 GMAIL_CLIENT_ID=<id> GMAIL_CLIENT_SECRET=<secret> \
     MS_OAUTH_TOKEN_URL=https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token \
     /absolute/path/to/<bundle>/mailsync --mode sync --info <email>
 stdin line 1: <account JSON>
@@ -203,6 +212,11 @@ process, and never on a per-account restart.**
   Wait for exit 0 and a final `{"error":null}`. A failure blocks sync startup; Mailspring then
   offers "Rebuild", which deletes `edgehill.db`, `-wal` and `-shm`
   (`A:src/browser/application.ts:123-124`, `388-390`).
+- **Peregrine skips it when there is nothing to do** (speed plan Q7, ~360 ms per launch):
+  `engine::migrate_needed` opens the DB read-only and skips only when `PRAGMA user_version`
+  equals `ENGINE_SCHEMA_VERSION` (17, update with the pin) and `_State.VACUUM_TIME` is under
+  29 days old (migrate VACUUMs after 30). A missing DB, another version, a due or missing
+  VACUUM time, or any error runs it as before.
 - It is idempotent, but every 30 days it runs FTS `optimize` and `VACUUM` (§5.5). The engine
   has no lock against running sync processes beyond SQLite's 60 s busy timeout, so running it
   while other accounts sync (for example when the supervisor restarts one crashed account) can
@@ -272,21 +286,27 @@ launch (§3.4).
 ### 1.6 Threads inside one process (for reasoning about timing)
 
 - **main**: the stdin loop (`main.cpp:976-1134`).
-- **background**: waits 0-4 s (`Account::startDelay`, from the first character of the
-  account id; `E:MailSync/Models/Account.cpp:33-40`). It then lists folders and starts the
-  foreground thread. It runs `syncNow()` passes back to back, then sleeps 120 s or until
-  woken (`main.cpp:250-322`). A shallow scan runs every 2 min and a deep scan every
+- **background**: upstream waits 0-4 s (`Account::startDelay`, from the first character of
+  the account id); **[patch 0010]** it starts at once. When the DB already has a folder to
+  idle on it starts the foreground thread first **[patch 0012]**; otherwise (a new account) it
+  lists folders, then starts the foreground. It runs `syncNow()` passes back to back (the
+  first one reusing that list), then sleeps 120 s or until woken (`main.cpp:250-322`). While
+  a folder's initial walk to UID 1 is unfinished, its pass fetches headers only, no bodies
+  **[patch 0013]**. A shallow scan runs every 2 min and a deep scan every
   10 min (`SyncWorker.cpp:30-36`).
 - **foreground**: IDLEs on Inbox (Gmail: All Mail if there is no Inbox folder). It runs
   tasks' remote phases, `need-bodies` and Inbox body fetches (`SyncWorker.cpp:131-363`).
-  It is created only after the background worker's first full folder/label pass
-  (`main.cpp:272-288`), on every launch and restart; on a large Gmail account that pass can
-  take a long time. **Tasks queued before then stay in `remote` state until it starts, and
-  `need-bodies` sent before then is discarded** (§3.2).
+  Upstream creates it only after the background worker's first folder list, on every launch
+  and restart; with **[patch 0012]** that holds only for a new account (no inbox/all folder
+  yet). **Tasks queued before then stay in `remote` state until it starts, and `need-bodies`
+  sent before then is discarded** (§3.2); its first `worker-state` event (patch 0009) marks
+  the moment. Its deltas reach stdout within 25 ms instead of 500 ms **[patch 0008]**. Its
+  body prefetch batch (up to 30) stops at the next message when a stdin command interrupts
+  it, releasing the rest **[patch 0011]**.
 - **calContacts**: waits 15 s, then runs calendar passes every 15 min and contact passes
   every 75 min. Gmail uses CalDAV (`apidata.googleusercontent.com`) and the People API.
-  Microsoft uses Graph (`main.cpp:341-434`, `1369-1382`). It cannot be disabled by
-  configuration (see m0-findings f).
+  Microsoft uses Graph (`main.cpp:341-434`, `1369-1382`). `CALENDAR_CONTACTS_SYNC=0` leaves
+  it out **[patch 0014]**; Peregrine keeps it on.
 - **metadata**: exits immediately when the identity is null (`MetadataWorker.cpp:47-50`).
 - **metadataExpiration**: always runs. It emits `metadata-expiration` deltas for local
   metadata whose `expiration` has passed (§4.2), using `MetadataExpirationWorker.cpp:55-139`.
@@ -566,10 +586,10 @@ After each handled command except `queue-task`, the engine emits a `worker-state
 
 | `type` | Shape | Effect | Line |
 |---|---|---|---|
-| `queue-task` | `{"type":"queue-task","task":{<Task>}}` | Sets `task.v=0`, saves the task, runs the local phase synchronously on the main thread, then interrupts the foreground IDLE 300 ms later so the remote phase runs. | `main.cpp:1021-1042` |
+| `queue-task` | `{"type":"queue-task","task":{<Task>}}` | Sets `task.v=0`, saves the task, runs the local phase synchronously on the main thread, then interrupts the foreground IDLE 300 ms later so the remote phase runs. Peregrine (B8): while the account's engine is starting, migrating, in restart backoff or restarting, `tasks_queue` accepts tasks and holds them in memory, in order, writing them right after the next handshake and before anything queued later (so an undo stays behind its original); held tasks get a failed `task:update` (`error.key: "engine-not-running"`) if the run ends for good. An account with no run at all (stopped, needs sign-in) is still rejected with `engine-not-running`. Not persisted across app quit. | `main.cpp:1021-1042`; `src-tauri/src/engine/mod.rs` `queue_task` |
 | `cancel-task` | `{"type":"cancel-task","taskId":"<id>"}` | Sets `should_cancel=true` on the stored task. Has no effect if the remote phase already ran. A long `GetManyRFC2822Task` checks it mid-run. | `main.cpp:1044-1048`, `TaskProcessor.cpp:1030-1039` |
 | `wake-workers` | `{"type":"wake-workers"}` | Marks every folder `busy`, wakes the 120 s sleepers and interrupts IDLE. Mailspring sends it on "Sync now", on resume from sleep and on coming online. | `main.cpp:1050-1064`; `A:src/flux/mailsync-bridge.ts:265-270` |
-| `need-bodies` | `{"type":"need-bodies","ids":["<messageId>",...]}` | **Fire-and-forget.** If the foreground worker exists, queues the ids in its memory and interrupts IDLE. Each fetched body arrives as a `Message` persist delta with `body` included, plus a `MessageBody` row. Works for messages of any age. **Before the foreground worker exists** (after every launch, until the first folder pass ends, §1.6) the ids are **discarded**: `if (fgWorker) ...` (`main.cpp:1072`), nothing is stored or retried, and the debug `worker-state` reports `handled:"need-bodies", interrupted:false`. The in-memory queue is also lost if the process dies. See §7 item 8 for the required pending set. | `main.cpp:1066-1074`; `SyncWorker.cpp:115-175`; `A:.../mailsync-bridge.ts:581-590` |
+| `need-bodies` | `{"type":"need-bodies","ids":["<messageId>",...]}` | **Fire-and-forget.** If the foreground worker exists, queues the ids in its memory and interrupts IDLE. Each fetched body arrives as a `Message` persist delta with `body` included, plus a `MessageBody` row. Works for messages of any age. **[patch 0009]** An id already queued moves to the front instead of being queued twice, and a message whose body is already stored is skipped (log `- Body for message ID <id> is already stored`), **unless one of its attachment files is missing or empty on disk**: then the body is fetched again, which writes the files (log `... is stored but a file of it is missing; fetching again`). This is how Peregrine downloads an attachment on demand (m1-design READ-4). **Before the foreground worker exists** the ids are **discarded**: `if (fgWorker) ...`, nothing is stored or retried, and the `worker-state` ack reports `handled:"need-bodies", interrupted:false`. With patch 0009 the foreground announces itself with a `worker-state` `{"worker":"foreground","state":"busy"}` as it starts; Peregrine holds requests until that event, sends them once then, sends new ones at once afterwards, and re-sends what is still missing every 60 s (§7 item 8). The in-memory queue is lost if the process dies. | `main.cpp` `need-bodies`; `SyncWorker::idleQueueBodiesToSync`, `idleCycleIteration`; patch 0009 |
 | `sync-calendar` | `{"type":"sync-calendar"}` | Runs one calendar pass now (no contacts). | `main.cpp:1076-1103` |
 | `search-remote` | `{"type":"search-remote","searchId":"s1","criteria":[...],"folderIds"?:[...],"limit"?:N,"fetchLimit"?:N,"gmailRaw"?:"...","ingestLimit"?:N}` | Server-side IMAP SEARCH on a separate connection. A newer request supersedes the one in flight. Results come back as `ProcessSearchResult` (§4.3). Matches with no local row are dropped unless `ingestLimit` > 0 **[patch 0007]**: then up to N of them (newest first) get their headers stored like a header scan and are returned too. | `main.cpp:1105-1114`; `SearchWorker.cpp:274-401`; patch 0007 |
 | `search-remote-cancel` | `{"type":"search-remote-cancel","searchId":"s1"}` | | `main.cpp:1116-1118` |
@@ -963,12 +983,47 @@ These use the same envelope with `type:"persist"`. Mailspring's handling is in
 | `ProcessIdentityRefreshNeeded` | `[]` | Identity server push. Never emitted with a null identity. | `DeltaStream.cpp:216-218`; `MetadataWorker.cpp:187-196` |
 | `ProcessSearchResult` | `{"id":searchId,"accountId","done":bool,"phase":"searching"\|"fetching"\|"done","threadIds":[...],"errors":[...],"candidates","fetched","skipped"}`, or `{"id","accountId","done":true,"error":"..."}` | Result of `search-remote`. `threadIds` are local thread ids, so query the DB for the rows. | `SearchWorker.cpp:719-735`, `798-807` |
 
-### 4.4 Test-only output
+### 4.4 Worker-state lines and `engine:sync-state`
 
-When `WORKER_STATE_EVENTS=1`, the engine writes `{"type":"worker-state","worker":"background"|"foreground"|"main","state":...}`.
-These lines have no `modelClass`, so production parsers should ignore them
-(`DeltaStream.cpp:240-263`). They are useful for contract tests that need to know when
-the engine has gone quiet.
+When `WORKER_STATE_EVENTS=1` (Peregrine always sets it), the engine writes
+`{"type":"worker-state","worker":"background"|"foreground"|"main",...}` lines
+(`DeltaStream.cpp:240-263`), flushing the buffered deltas first:
+- background: `{"state":"running","wake":n}` at the start of each pass,
+  `{"state":"sleeping","wake":n,"error":bool}` when it sleeps (error: after a failure);
+- foreground: `busy` (as it starts, patch 0009, and after each IDLE), `idle` (entering IDLE),
+  `{"state":"sleeping","error":true}` after a failure;
+- either worker, while it waits 30-120 s to retry a rejected login **[patch 0015]**:
+  `{"state":"sleeping","error":true,"reason":"login-rejected"}` (then foreground `busy` /
+  background `running` when it tries again);
+- main: `{"handled":"<type>","count":n,"interrupted":bool,"wake":n}` per stdin command.
+
+The core parses them (`EngineLine::WorkerState`) and emits the Tauri event
+**`engine:sync-state`**, the contract with the UI's sync indicator:
+
+```
+{accountId: string, state: "idle" | "syncing" | "offline" | "error", detail: string | null, at: number /* unix ms */}
+```
+
+Emitted only when `state` or `detail` changes (`src-tauri/src/engine/sync_state.rs`).
+**The UI reads the snapshot first, then listens**: command `engine_sync_states` returns the
+last event of every account (`[{accountId, state, detail, at}]`), since events emitted before
+the webview's listener exists (app launch, where spawn is ~3 ms after setup; a reload) are
+lost and an account that needs sign-in emits its `error` only once.
+- process spawned → `syncing`; before the background's first event it counts as syncing;
+- `offline` while `ProcessState.connectionError` is true;
+- `error` (`detail: "login rejected; retrying"`) while a worker waits after a rejected login
+  (patch 0015);
+- `error` (`detail: "sync failed; retrying"`) while the last background or foreground event
+  is a sleep with `error: true`;
+- `syncing` while the background is running or the foreground is busy, else `idle`. A change
+  to `syncing` that comes from worker-state lines is emitted only after it has lasted 1 s
+  (`SYNCING_SHOWN_AFTER`), and dropped if anything else is set first: the foreground leaves
+  IDLE for every task, `need-bodies` and pushed message, and most 120 s background passes are
+  quick, so without it the indicator would flash on every keypress. Spawn's `syncing` and
+  every other change are immediate; the UI needs no debounce of its own;
+- process exit: stopped → `idle` with `detail: "stopped"`; a network exit → `offline`; any
+  other exit (restart backoff), a failed migrate or launch, or a needed sign-in → `error` with
+  the reason.
 
 ---
 
@@ -1308,8 +1363,9 @@ Creation errors are only logged (at error level, as is success) and sync continu
    (`mailsync-bridge.ts:581-590`); Peregrine must do better, because the engine drops the
    request before its foreground worker exists (§3.2). Keep a **pending-bodies set per
    account**. Remove an id only when a `Message` persist delta with `body` arrives or
-   `MessageBody.value` is non-NULL. Re-send the outstanding ids every 10-30 s and after every
-   engine (re)start. Spam/Trash messages, and older ones without `all`, always need this.
+   `MessageBody.value` is non-NULL. Peregrine sends them once the engine's foreground is up
+   (its first `worker-state` event), at once afterwards, and re-sends what is still missing
+   every 60 s; the engine dedupes repeats (patch 0009). Spam/Trash messages, and older ones without `all`, always need this.
 9. **Snooze, follow-up and send-later state** (SNZ, SND). Mailspring keeps these as plugin
    metadata with `expiration` and acts on `metadata-expiration` deltas; it uses the identity
    server only for multi-machine sync (`A:internal_packages/thread-snooze/lib/snooze-store.ts`,
@@ -1386,8 +1442,8 @@ Every must-do above, in one place.
 - [ ] Scrub `refresh_token`, `access_token`, `imap_password`, `smtp_password` from all logs.
 
 **Bodies**
-- [ ] Per-account pending-bodies set; re-send every 10-30 s and after each (re)start until a
-      body arrives (§3.2, §7 item 8).
+- [x] Per-account pending-bodies set; sent when the foreground comes up, re-sent every 60 s
+      until a body arrives (§3.2, §7 item 8).
 
 **Sending (§3.5)**
 - [ ] App-side outbox keyed by task `id` + `headerMessageId`, recorded before queueing.

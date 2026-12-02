@@ -14,6 +14,7 @@ const COMMANDS: &[&str] = &[
     "imap_password_update",
     "bodies_request",
     "engine_wake",
+    "engine_sync_states",
     "tasks_queue",
     "oauth_config_get",
     "oauth_config_set",

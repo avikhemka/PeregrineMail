@@ -1,0 +1,32 @@
+name: foreground-starts-before-folder-list
+description: >
+  Peregrine patch 0012: on a launch where the database already has the inbox, the foreground
+  worker starts at once instead of after the background's first folder list. With that LIST
+  held 4 s by the server, the foreground idles on the inbox before the background's first
+  pass ends, and a task queued meanwhile reaches the server. The first pass lists the
+  folders once. A new account (the first launch here) still lists before the foreground starts.
+source: "Peregrine patches/engine/0012-foreground-first.patch (speed plan B7b); main.cpp runBackgroundSyncWorker"
+servers:
+  - {fake: dovecot}
+mailboxes:
+  INBOX: {messages: 4}
+  Archive: {messages: 1}
+steps:
+  - wait: quiescent
+  - restart:
+      wait: false
+      before:
+        - server.pause: {at: {hook: before_command, command: "^LIST ", delay: 4}}
+  - wait: {log: "Idling on folder", timeout: 30}
+  - client.task: {__cls: ChangeStarredTask, messages: {mailbox: INBOX, uids: [2]}, starred: true}
+    as: star
+  - wait: {task: star, timeout: 30}
+  - wait: {quiescent: true}
+expect:
+  log_order:
+    - "- Starting the foreground worker before the first folder list"
+    - "Idling on folder"
+    - "Sync loop complete\\."
+  task_error: {star: null}
+  db_matches_server: {}
+  running: true

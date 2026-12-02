@@ -818,6 +818,8 @@ registerMockCommand("bodies_request", async ({ messageIds }) => {
   }
 });
 registerMockCommand("engine_wake", async () => {});
+// engine:sync-state snapshot (engine-protocol §4.4); a sync-indicator mock may override it.
+registerMockCommand("engine_sync_states", async () => []);
 // Minimal onboarding defaults; W2 may override with registerMockCommand.
 registerMockCommand("oauth_config_get", async () => ({
   googleClientId: null,

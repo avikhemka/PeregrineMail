@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Flush the foreground worker's deltas within 25 ms
+
+Every SyncWorker store batches its deltas for up to 500 ms before they reach stdout. That
+suits the background's bulk sync, but the foreground's deltas are what the user waits on:
+mail pushed during IDLE, a body the client asked for with need-bodies, a task's remote
+result. The foreground worker's store now flushes within 25 ms (the main thread's stays at
+5 ms, the background's at 500 ms). DeltaStream flushes at the earliest deadline any queued
+delta asked for, so a foreground delta also carries out background deltas queued before it.
+
+Harness: test/scenarios/foreground-stream-delay.yaml.
+---
+ MailSync/SyncWorker.cpp                     |  5 ++++
+ MailSync/SyncWorker.hpp                     |  2 ++
+ MailSync/main.cpp                           |  7 ++++++
+ test/scenarios/foreground-stream-delay.yaml | 27 +++++++++++++++++++++
+ 4 files changed, 41 insertions(+)
+ create mode 100644 test/scenarios/foreground-stream-delay.yaml
+
+diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
+index 02c5cb0..18bdb35 100644
+--- a/MailSync/SyncWorker.cpp
++++ b/MailSync/SyncWorker.cpp
+@@ -80,6 +80,11 @@ SyncWorker::SyncWorker(shared_ptr<Account> account) :
+     store->setStreamDelay(500);
+ }
+ 
++void SyncWorker::setStreamDelay(int ms)
++{
++    store->setStreamDelay(ms);
++}
++
+ void SyncWorker::configure()
+ {
+     // For accounts connecting with XOAuth2, this function may
+diff --git a/MailSync/SyncWorker.hpp b/MailSync/SyncWorker.hpp
+index 1abf279..9939934 100644
+--- a/MailSync/SyncWorker.hpp
++++ b/MailSync/SyncWorker.hpp
+@@ -64,6 +64,8 @@ public:
+ 
+     SyncWorker(shared_ptr<Account> account);
+     void configure();
++    // Peregrine (patches/engine/0008): the longest this worker's deltas wait for stdout.
++    void setStreamDelay(int ms);
+     string lastLoginResponse();
+     void disconnect();
+ 
+diff --git a/MailSync/main.cpp b/MailSync/main.cpp
+index e67d800..3c960b3 100644
+--- a/MailSync/main.cpp
++++ b/MailSync/main.cpp
+@@ -89,6 +89,11 @@ static string zoneDataDescription() {
+ 
+ std::thread * fgThread = nullptr;
+ std::thread * bgThread = nullptr;
++
++// Peregrine (patches/engine/0008): the foreground's deltas (pushed mail, bodies the client
++// asked for, task results) are what the user is waiting on, so they reach stdout within
++// 25 ms; the background keeps its 500 ms batching.
++static const int FOREGROUND_STREAM_DELAY_MS = 25;
+ std::thread * calContactsThread = nullptr;
+ std::thread * metadataThread = nullptr;
+ std::thread * metadataExpirationThread = nullptr;
+@@ -282,6 +287,8 @@ void runBackgroundSyncWorker() {
+                     fgThread = new std::thread([&]() {
+                         SetThreadName("foreground");
+                         fgWorker = make_shared<SyncWorker>(bgWorker->account);
++                        fgWorker->setStreamDelay(FOREGROUND_STREAM_DELAY_MS);
++                        spdlog::get("logger")->info("- Foreground deltas flush within {} ms", FOREGROUND_STREAM_DELAY_MS);
+                         runForegroundSyncWorker();
+                     });
+                 }
+diff --git a/test/scenarios/foreground-stream-delay.yaml b/test/scenarios/foreground-stream-delay.yaml
+new file mode 100644
+index 0000000..cff9b3c
+--- /dev/null
++++ b/test/scenarios/foreground-stream-delay.yaml
+@@ -0,0 +1,27 @@
++name: foreground-stream-delay
++description: >
++  Peregrine patch 0008: the foreground worker's store flushes its deltas within 25 ms (the
++  background keeps 500 ms). A body the client asks for with need-bodies, fetched by the
++  foreground, still arrives as a Message persist with its body, and new mail pushed during
++  IDLE is still ingested.
++source: "Peregrine patches/engine/0008-foreground-stream-delay.patch (speed plan Q5)"
++servers:
++  - {fake: dovecot}
++  - {dovecot: qresync}
++mailboxes:
++  INBOX: {messages: {count: 3, age_days: 120}}
++steps:
++  - wait: quiescent
++  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2]}}
++  - wait: {quiescent: true}
++  - server.append: {mailbox: INBOX, messages: {count: 1}}
++  - wait: {seconds: 2}
++  - sync: pass
++  - wait: quiescent
++expect:
++  log_present: ["- Foreground deltas flush within 25 ms"]
++  log_count: {"Fetching body for message ID": {min: 1}}
++  unfetched_bodies: {max: 0}
++  counts: {INBOX: 4}
++  db_matches_server: {}
++  running: true

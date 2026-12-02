@@ -2,7 +2,8 @@
 //! `files/<id[0:2]>/<id[2:4]>/<id>/<name>` when it fetches that message's body
 //! (engine-protocol §1.3, `MailProcessor.cpp` "write them to disk"); there is no per-file
 //! download command. So "download on demand" = send `need-bodies` for the file's message
-//! (the engine refetches the body even when one is stored, `SyncWorker::idleCycleIteration`)
+//! (the engine refetches a stored body when a file of the message is missing on disk, patch
+//! 0009 in `SyncWorker::idleCycleIteration`; with all files present it skips the fetch)
 //! and wait for the file to appear, reporting `file:progress`.
 
 use std::path::{Path, PathBuf};
