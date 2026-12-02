@@ -145,6 +145,24 @@ describe("TriageController", () => {
     expect(h.c.overlay.project([row("a", 1)], INBOX, h.c.overlay.version)[0].starred).toBe(false);
   });
 
+  it("a quiet action (P1 mark read on open) is put back on refusal or failure with no notice", async () => {
+    const h = harness((tasks) => tasks.map((t) => ({ id: t.id, accountId: t.aid, accepted: false, error: { code: "engine-not-running", message: "engine down" } })));
+    h.c.run(h.c.actions.setUnread([row("a", 1, { unread: true })], INBOX, false), { undoable: false, quiet: true });
+    expect(h.c.overlay.project([row("a", 1, { unread: true })], INBOX, 0)[0].unread).toBe(false);
+    await flush();
+    expect(h.notices).toEqual([]);
+    expect(h.c.overlay.project([row("a", 1, { unread: true })], INBOX, h.c.overlay.version)[0].unread).toBe(true);
+    expect(h.c.canUndo).toBe(false);
+    // Accepted, then failed by the server: compensated, still no notice.
+    const ok = harness();
+    const [p] = ok.c.run(ok.c.actions.setUnread([row("b", 1, { unread: true })], INBOX, false), { undoable: false, quiet: true });
+    await flush();
+    ok.task({ id: p.task.id, status: "complete", error: { what: "nope" } });
+    await flush();
+    expect(ok.notices).toEqual([]);
+    expect(ok.sent.length).toBe(2);
+  });
+
   it("a rejected flag change sends compensation once (never loops)", async () => {
     let n = 0;
     const h = harness((tasks) => tasks.map((t) => ({ id: t.id, accountId: t.aid, accepted: n++ === 0, error: n > 1 ? { code: "engine-not-running", message: "down" } : null })));

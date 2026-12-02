@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::db::Db;
-use crate::db::queries::ThreadPages;
+use crate::db::queries::{BodySelect, ThreadPages};
 use crate::state::AppState;
 use crate::types::{CmdError, CmdResult, Mailbox, ThreadDetail, ThreadGetOptions, View};
 
@@ -63,11 +63,14 @@ pub async fn thread_get(
     options: Option<ThreadGetOptions>,
 ) -> CmdResult<ThreadDetail> {
     let id = thread_id.clone();
+    let options = options.unwrap_or_default();
     // READ-3: settings (global policy, sender allowlist) + this call's "Load images" ids.
-    let policy = reading.remote_policy(options.unwrap_or_default().load_remote);
+    let policy = reading.remote_policy(options.load_remote);
+    // B5: only the bodies the view shows expanded.
+    let select = BodySelect { expanded_only: options.expanded_only, expand: options.expand.into_iter().collect() };
     let r = reading.inner().clone();
     blocking(&state.db, move |db| {
-        let mut d = db.thread_get_with(&id, &policy)?;
+        let mut d = db.thread_get_with(&id, &policy, &select)?;
         // READ-7: invitations of downloaded messages (local file read, cached per file).
         if let Some(d) = d.as_mut() {
             r.attach_invites(d);

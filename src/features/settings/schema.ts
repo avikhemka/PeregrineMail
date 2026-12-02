@@ -39,6 +39,8 @@ export interface SettingsValues {
   internalDomains: string[];
   "reading.remoteImages": ImagePolicy;
   "reading.imageAllowSenders": string[];
+  /** P1: opening a conversation marks it read (default on). */
+  "reading.markReadOnOpen": boolean;
   "notify.enabled": boolean;
   "notify.splits": string[];
   "compose.snippets": Snippet[];
@@ -71,6 +73,7 @@ export const DEFAULTS: SettingsValues = {
   internalDomains: ["msinp.com", "msi.com.np"],
   "reading.remoteImages": "block",
   "reading.imageAllowSenders": [],
+  "reading.markReadOnOpen": true,
   "notify.enabled": true,
   "notify.splits": ["important"],
   "compose.snippets": [],
@@ -157,6 +160,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "sendLateThresholdMinutes":
       return intRange(v, 1, 10080, "minutes");
     case "compose.sendAndMarkDone":
+    case "reading.markReadOnOpen":
     case "notify.enabled":
     case "app.launchAtLogin":
     case "ai.auto.summaries":

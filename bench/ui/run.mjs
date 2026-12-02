@@ -133,8 +133,37 @@ await sleep(300);
 const inThread = await keys("j", 30, { settle: 250 });
 record("ui.open_cached_thread_j", inThread, 50);
 results.metrics["ui.open_first_thread_enter"] = { value: enter[0] ?? null, note: "first Enter (thread_get round trip through the mock, not cached)" };
+
+// B6: J inside a thread → every open body's iframe loaded at its final height, painted
+// (window.__pgThreadStable, src/features/thread/openTimings.ts).
+const stable = [];
+for (let i = 0; i < 30; i++) stable.push(...(await hook("__pgThreadStable", () => page.keyboard.press("j"), 300)));
+record("ui.thread_open_to_stable", stable, 100);
 await page.keyboard.press("Escape");
 await sleep(300);
+await focusList();
+
+// Q4: J J then Enter 30 ms later from the list: the thread must paint from the prefetch cache,
+// never the skeleton (window.__pgThreadSkeletons counts skeleton mounts).
+{
+  const skel = () => page.evaluate(() => window.__pgThreadSkeletons ?? 0);
+  const before = await skel();
+  const opens = [];
+  for (let i = 0; i < 20; i++) {
+    // Fast J: two rows on (past the neighbour the open thread warmed), Enter 30 ms later.
+    await page.keyboard.press("j");
+    await sleep(10);
+    await page.keyboard.press("j");
+    await sleep(30);
+    opens.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("Enter"), 200)));
+    await page.keyboard.press("Escape");
+    await sleep(150);
+    await focusList();
+  }
+  const n = (await skel()) - before;
+  results.metrics["ui.open_thread_fast_j"] = { value: n, budget_max: 0, enter: stats(opens), note: "skeleton mounts over 20 × (J, 10 ms, J, 30 ms, Enter) from the list" };
+  console.error(`${"ui.open_thread_fast_j".padEnd(30)} ${n} skeletons in 20 opens; Enter p95 ${stats(opens).p95} ms`);
+}
 await focusList();
 
 // Palette (⌘K) open; Escape closes.

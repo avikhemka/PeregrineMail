@@ -536,3 +536,120 @@ fn thread_refs_cover_the_whole_view() {
     }
     assert!(db.thread_refs(&View::Mailbox { id: "nope".into() }).unwrap().rows.is_empty());
 }
+
+/// B5: `expanded_only` renders the bodies the view opens expanded (unread ones, the last one,
+/// and `expand`); the others are flagged `body_deferred` and carry no HTML. Renders come
+/// from the body cache and equal the sanitiser's output.
+#[test]
+fn thread_get_expanded_only_defers_collapsed_bodies() {
+    use super::queries::BodySelect;
+    let (_d, path) = small_db();
+    let db = Db::new(path.clone());
+    let raw = Connection::open(&path).unwrap();
+    let tid: String = raw
+        .query_row(
+            "SELECT M.threadId FROM Message M JOIN MessageBody B ON B.id = M.id AND B.value IS NOT NULL
+              WHERE M.unread = 0 AND M.id NOT LIKE 'deleted-%' GROUP BY M.threadId HAVING count(*) >= 3 LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let full = db.thread_get(&tid).unwrap().unwrap();
+    let policy = sanitize::RemotePolicy::default();
+    let sel = BodySelect { expanded_only: true, ..Default::default() };
+    let lean = db.thread_get_with(&tid, &policy, &sel).unwrap().unwrap();
+    assert_eq!(full.messages.len(), lean.messages.len());
+    let last = lean.messages.len() - 1;
+    let mut deferred = Vec::new();
+    for (i, (a, b)) in full.messages.iter().zip(&lean.messages).enumerate() {
+        let shown = a.unread || i == last;
+        if shown || a.body_html.is_none() {
+            assert_eq!(a.body_html, b.body_html, "{}", a.id);
+            assert!(!b.reading.body_deferred);
+        } else {
+            assert!(b.body_html.is_none() && b.reading.body_deferred, "{}", a.id);
+            deferred.push(a.id.clone());
+        }
+        assert!(!a.reading.body_deferred, "the default renders every body");
+    }
+    assert!(!deferred.is_empty(), "a read message before the last one is deferred");
+    // Expanding one brings exactly its body.
+    let sel = BodySelect { expanded_only: true, expand: [deferred[0].clone()].into_iter().collect() };
+    let more = db.thread_get_with(&tid, &policy, &sel).unwrap().unwrap();
+    let m = more.messages.iter().find(|m| m.id == deferred[0]).unwrap();
+    let f = full.messages.iter().find(|m| m.id == deferred[0]).unwrap();
+    assert_eq!(m.body_html, f.body_html);
+    assert!(!m.reading.body_deferred);
+    // Cached renders equal fresh ones, also with remote images on for one message.
+    db.clear_body_cache();
+    let loaded = sanitize::RemotePolicy { messages: full.messages.iter().map(|m| m.id.clone()).collect(), ..Default::default() };
+    let with_images = db.thread_get_with(&tid, &loaded, &BodySelect::default()).unwrap().unwrap();
+    let blocked_again = db.thread_get(&tid).unwrap().unwrap();
+    for (a, b) in full.messages.iter().zip(&blocked_again.messages) {
+        assert_eq!(a.body_html, b.body_html, "blocked render is not the remote one");
+    }
+    assert_eq!(with_images.messages.len(), full.messages.len());
+}
+
+/// B5 timing on the heavy fixture threads (10 messages × ~100 KB HTML; gen_mailbox.py).
+/// Printed as `BENCH db.thread_get.heavy*` lines for bench/gate.py.
+#[test]
+#[ignore]
+fn timing_thread_get_heavy() {
+    use super::queries::BodySelect;
+    let path = std::env::var_os("PEREGRINE_FIXTURE_DB")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| repo().join("build/fixtures/edgehill.db"));
+    assert!(path.exists(), "generate {} first", path.display());
+    let db = Db::new(path);
+    let ids: Vec<String> = db
+        .with_conn(|c| {
+            let mut s = c.prepare(
+                "SELECT M.threadId FROM Message M JOIN MessageBody B ON B.id = M.id
+                  WHERE length(B.value) BETWEEN 95000 AND 110000
+                  GROUP BY M.threadId HAVING count(*) = 10 LIMIT 20",
+            )?;
+            let v = s.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(v)
+        })
+        .unwrap()
+        .unwrap();
+    assert!(ids.len() >= 5, "heavy threads missing from the fixture ({}): regenerate it", ids.len());
+    let policy = sanitize::RemotePolicy::default();
+    let all = BodySelect::default();
+    let lean = BodySelect { expanded_only: true, ..Default::default() };
+    let ms = |s: Instant| s.elapsed().as_secs_f64() * 1e3;
+    let bench = |name: &str, v: Vec<f64>| {
+        println!("BENCH {name} p50 {:.3} ms p95 {:.3} ms max {:.3} ms", pct(v.clone(), 0.5), pct(v.clone(), 0.95), pct(v, 1.0));
+    };
+    let (mut cold_all, mut cold_lean, mut warm_all, mut warm_lean) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut bytes = 0;
+    for _ in 0..3 {
+        for id in &ids {
+            // Before B5: every body through the sanitiser on every call.
+            db.clear_body_cache();
+            let s = Instant::now();
+            let d = db.thread_get_with(id, &policy, &all).unwrap().unwrap();
+            cold_all.push(ms(s));
+            bytes = d.messages.iter().map(|m| m.body_html.as_ref().map_or(0, |h| h.len())).sum::<usize>().max(bytes);
+            // First open with B5: only the expanded bodies are rendered.
+            db.clear_body_cache();
+            let s = Instant::now();
+            db.thread_get_with(id, &policy, &lean).unwrap().unwrap();
+            cold_lean.push(ms(s));
+            // Re-open / refetch after mail:changed, every body expanded: from the cache.
+            db.thread_get_with(id, &policy, &all).unwrap().unwrap();
+            let s = Instant::now();
+            db.thread_get_with(id, &policy, &all).unwrap().unwrap();
+            warm_all.push(ms(s));
+            let s = Instant::now();
+            db.thread_get_with(id, &policy, &lean).unwrap().unwrap();
+            warm_lean.push(ms(s));
+        }
+    }
+    println!("heavy threads: {} (10 messages each, {} KB of sanitised HTML in the largest)", ids.len(), bytes / 1024);
+    bench("db.thread_get.heavy", warm_all);
+    bench("db.thread_get.heavy_expanded", warm_lean);
+    bench("db.thread_get.heavy_first_open", cold_lean);
+    bench("db.thread_get.heavy_uncached", cold_all);
+}
