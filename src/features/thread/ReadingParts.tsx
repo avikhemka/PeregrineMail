@@ -32,12 +32,13 @@ const REASON_TEXT: Record<string, string> = {
 };
 
 /** Loaded because you know the sender ("people you know"): no note, only the header mark. */
-export const isTrustReason = (r: string | null | undefined): r is "org" | "frequent" => r === "org" || r === "frequent";
+export const isTrustReason = (r: string | null | undefined): r is "org" | "frequent" | "self" => r === "org" || r === "frequent" || r === "self";
 
 /** Tooltip of the header mark for images loaded by trust. */
 export function trustTooltip(m: MessageView, sender: string | null): string {
   const who = sender ?? "this sender";
-  const why = m.remoteReason === "org" ? `${who} is in your organisation` : `you often email ${who}`;
+  const why =
+    m.remoteReason === "self" ? "this is mail you sent" : m.remoteReason === "org" ? `${who} is in your organisation` : `you often email ${who}`;
   const trackers = m.trackersBlocked ?? 0;
   const t = trackers ? ` ${trackers === 1 ? "1 tracker" : `${trackers} trackers`} blocked.` : " Tracking pixels stay blocked.";
   return `Images loaded because ${why}.${t}`;

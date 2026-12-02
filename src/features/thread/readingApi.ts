@@ -60,8 +60,10 @@ export const readingApi = {
   /** READ-3 "Never load images from <sender>" (block=false removes; also clears an allow). Returns the block list. */
   imageBlockSender: (email: string, block: boolean) => call<string[]>("image_block_sender", { email, block }),
   imageTrustInfo: () => call<ImageTrustInfo>("image_trust_info"),
-  /** The "people you know" set changed (first build after launch): re-render conversations. */
-  onImageTrust: async (cb: () => void) => (await backend()).listen<null>("reading:image-trust", () => cb()),
+  /** The "people you know" set or your organisation changed: re-render conversations.
+   *  `narrowed`: someone stopped being trusted (drop renders that loaded images). */
+  onImageTrust: async (cb: (e: { narrowed?: boolean } | null) => void) =>
+    (await backend()).listen<{ narrowed?: boolean } | null>("reading:image-trust", (e) => cb(e)),
   /** One remote image through the Rust proxy, as a data: URL. */
   remoteImage: (url: string) => call<string>("remote_image", { url }),
   /** READ-4. Local path (downloads through the engine first if needed). */

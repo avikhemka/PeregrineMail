@@ -42,7 +42,7 @@ fn defaults_and_file_written_at_start() {
     assert_eq!(snap.values["undoSendSeconds"], json!(10));
     assert_eq!(snap.values["appearance.theme"], json!("system"));
     let f = file_json(&t);
-    assert_eq!(f["version"], json!(1));
+    assert_eq!(f["version"], json!(super::FILE_VERSION));
     assert_eq!(f["settings"]["sendLateThresholdMinutes"], json!(60));
     assert_eq!(f["identities"].as_array().unwrap().len(), 2);
     assert!(f["$keys"]["undoSendSeconds"].is_string());
@@ -193,7 +193,7 @@ fn broken_file_imports_nothing_and_is_rewritten() {
     let w = t.s.snapshot().unwrap().warnings;
     assert_eq!(w.len(), 1);
     assert!(w[0].contains("not valid JSON"));
-    assert_eq!(file_json(&t)["version"], json!(1));
+    assert_eq!(file_json(&t)["version"], json!(super::FILE_VERSION));
 }
 
 #[test]
@@ -358,6 +358,23 @@ fn remote_images_default_is_trusted_and_the_old_default_does_not_pin() {
     // An explicit "allow" in the file is a real choice.
     let t = open_with(Some(r#"{"version":1,"settings":{"reading.remoteImages":"allow"}}"#));
     assert_eq!(t.db.setting_get::<String>("reading.remoteImages").unwrap().as_deref(), Some("allow"));
-    assert_eq!(registry::former_default("reading.remoteImages"), Some(json!("block")));
+    assert_eq!(registry::former_default("reading.remoteImages"), Some((2, json!("block"))));
     assert_eq!(registry::former_default("undoSendSeconds"), None);
+}
+
+#[test]
+fn remote_images_migration_is_one_shot() {
+    // Launch after the upgrade: the version-1 mirror's "block" is skipped and the file is
+    // rewritten at the current version, saying "trusted".
+    let t = open_with(Some(r#"{"version":1,"settings":{"reading.remoteImages":"block"}}"#));
+    assert_eq!(t.db.setting_get::<String>("reading.remoteImages").unwrap(), None);
+    assert_eq!(file_json(&t)["version"], json!(super::FILE_VERSION));
+    assert_eq!(file_json(&t)["settings"]["reading.remoteImages"], json!("trusted"));
+    // The owner then edits the (current-version) file to "block": a real choice, imported.
+    let edited = json!({"version": super::FILE_VERSION, "settings": {"reading.remoteImages": "block"}});
+    assert!(t.s.import_value(&edited).is_empty());
+    assert_eq!(t.db.setting_get::<String>("reading.remoteImages").unwrap().as_deref(), Some("block"));
+    // A hand-written file without a version is a choice too.
+    let t = open_with(Some(r#"{"settings":{"reading.remoteImages":"block"}}"#));
+    assert_eq!(t.db.setting_get::<String>("reading.remoteImages").unwrap().as_deref(), Some("block"));
 }

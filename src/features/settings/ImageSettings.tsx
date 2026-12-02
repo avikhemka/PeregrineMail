@@ -15,7 +15,8 @@ export const IMAGE_POLICY_OPTIONS: { v: ImagePolicy; title: string; help: string
 ];
 
 /** One short line on what the organisation rule can't check (no auth results in the mail DB). */
-export const SPOOF_NOTE = "Peregrine can’t see sender authentication, so a forged sender in your domain would still load images.";
+export const SPOOF_NOTE =
+  "Peregrine can’t see sender authentication, so a forged sender in your domain or posing as someone you email often could still load images (not in Spam, and not with a Reply-To elsewhere).";
 
 /** What “people you know” covers right now (the detected domains, the frequent count). */
 export function trustSummary(info: ImageTrustInfo | null, min: number): { org: string; frequent: string } {

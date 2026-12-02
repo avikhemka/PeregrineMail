@@ -559,7 +559,7 @@ fn thread_get_trusted_policy_and_body_cache_follow_the_decision() {
     };
     let org = |d: &str| sanitize::RemotePolicy {
         trusted: true,
-        trust: Trust { org: [d.to_string()].into_iter().collect(), frequent: None },
+        trust: Trust { org: std::sync::Arc::new([d.to_string()].into_iter().collect()), ..Default::default() },
         ..Default::default()
     };
     // Sender's domain is a subdomain of an organisation domain: loaded, reason "org".
@@ -573,13 +573,70 @@ fn thread_get_trusted_policy_and_body_cache_follow_the_decision() {
     assert!(!other.body_html.as_deref().unwrap().contains("cdn.news.weekly.test"));
     // The block list overrides the organisation rule and is reported for the banner.
     let mut blocked = org("weekly.test");
-    blocked.block.insert("digest@news.weekly.test".into());
+    std::sync::Arc::make_mut(&mut blocked.block).insert("digest@news.weekly.test".into());
     let b = get(&blocked);
     assert!(!b.reading.remote_loaded && b.reading.remote_sender_blocked);
     assert_eq!(b.body_html, other.body_html);
     // Back to trusted: same render as the first time (from the cache).
     assert_eq!(get(&org("weekly.test")).body_html, trusted.body_html);
     assert!(!get(&org("weekly.test")).reading.remote_sender_blocked);
+}
+
+/// READ-3 guards in `thread_get_policy`: a copy in Spam / Trash is never trusted by the
+/// people-you-know rules, your own address as From needs Sent evidence, and every Reply-To is
+/// checked (both rules).
+#[test]
+fn thread_get_trust_guards_spam_self_and_reply_to() {
+    use crate::reading::trust::{Trust, TrustSet};
+    use std::sync::Arc;
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE Thread (id, accountId, subject);
+         CREATE TABLE Message (id PRIMARY KEY, accountId, data, date, threadId);
+         CREATE TABLE MessageBody (id PRIMARY KEY, value);
+         CREATE TABLE Folder (id, accountId, path, role);
+         INSERT INTO Folder VALUES ('inbox','a','INBOX','inbox'), ('junk','a','Junk Email','spam'), ('bin','a','Deleted Items','trash'), ('sent','a','Sent Items','sent');
+         INSERT INTO Thread VALUES ('t','a','Hi');",
+    )
+    .unwrap();
+    let body = r#"<p>hi</p><img src="https://cdn.example.test/logo.png" width="120" height="40">"#;
+    let put = |id: &str, date: i64, data: serde_json::Value| {
+        c.execute("INSERT INTO Message VALUES (?1, 'a', ?2, ?3, 't')", rusqlite::params![id, data.to_string(), date]).unwrap();
+        c.execute("INSERT INTO MessageBody VALUES (?1, ?2)", rusqlite::params![id, body]).unwrap();
+    };
+    put("org-inbox", 1, serde_json::json!({"from":[{"email":"ram@msinp.com"}],"folders":{"inbox":0},"unread":true}));
+    put("org-junk", 2, serde_json::json!({"from":[{"email":"ceo@msinp.com"}],"folders":{"junk":0},"unread":true}));
+    put("org-bin", 3, serde_json::json!({"from":[{"email":"ram@msinp.com"}],"folders":{"bin":0},"unread":true}));
+    put("me-inbox", 4, serde_json::json!({"from":[{"email":"avi@msinp.com"}],"folders":{"inbox":0},"unread":true}));
+    put("me-sent", 5, serde_json::json!({"from":[{"email":"avi@msinp.com"}],"folders":{"sent":0},"unread":true}));
+    put("pal-fwd", 6, serde_json::json!({"from":[{"email":"pal@vendor.test"}],"replyTo":[{"email":"pay@evil.test"}],"folders":{"inbox":0},"unread":true}));
+    put("pal", 7, serde_json::json!({"from":[{"email":"pal@vendor.test"}],"folders":{"inbox":0},"unread":true}));
+    let mut ts = TrustSet { built: true, ..Default::default() };
+    ts.sent_to.insert("pal@vendor.test".into(), 3);
+    let policy = sanitize::RemotePolicy {
+        trusted: true,
+        trust: Trust {
+            org: Arc::new(["msinp.com".to_string()].into_iter().collect()),
+            me: Arc::new(["avi@msinp.com".to_string()].into_iter().collect()),
+            frequent: Some((Arc::new(ts), 2)),
+        },
+        ..Default::default()
+    };
+    let d = queries::thread_get_policy(&c, "t", &policy, &Default::default(), None).unwrap().unwrap();
+    let why: Vec<(String, Option<String>)> = d.messages.iter().map(|m| (m.id.clone(), m.reading.remote_reason.clone())).collect();
+    let want = |id: &str, r: Option<&str>| (id.to_string(), r.map(str::to_string));
+    assert_eq!(
+        why,
+        vec![
+            want("org-inbox", Some("org")),
+            want("org-junk", None),
+            want("org-bin", None),
+            want("me-inbox", None),
+            want("me-sent", Some("self")),
+            want("pal-fwd", None),
+            want("pal", Some("frequent")),
+        ]
+    );
 }
 
 /// B5: `expanded_only` renders the bodies the view opens expanded (unread ones, the last one,

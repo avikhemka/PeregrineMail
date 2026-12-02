@@ -448,25 +448,31 @@ email very frequently." Contract: docs/m1-design.md "Reading" → "People you kn
 
 - New default `reading.remoteImages = "trusted"` ("Load for people you know (recommended)";
   also "Block all" / "Load all"). Installs that never chose (no app-DB row) move to it; the
-  `settings.json` mirror's old `"block"` is not imported as a choice (`registry::former_default`).
+  `settings.json` mirror's old `"block"` is not imported as a choice, once: files older than
+  version 2 (`registry::former_default`); a later hand edit to `"block"` imports.
   Anyone who picked Block or Load automatically in the app keeps it.
 - People you know = organisation (your account / alias domains + `internalDomains`, subdomains
   match, public mail providers excluded; the domains found are shown in Settings), frequent
   correspondents (sent to ≥ N times across accounts, N = 2, 1-10), the allow list; a new
   "Never load images from" list overrides all of them. Each rule has a toggle.
-- The sent-recipient counts are built in the background after the launch warm-up and updated
-  incrementally on `mail:changed`; the per-message decision is hash lookups (no SQL on open).
+- The sent-recipient counts (positive Sent evidence only, each send once by Message-ID) are
+  built in the background after the launch warm-up (retried on the next change if the mail DB
+  was not there yet) and updated incrementally on `mail:changed`; the per-message decision is
+  hash lookups (no mail-DB SQL beyond one small Folder-role read per thread; policy inputs are
+  cached until a setting / identity / account change).
   100k fixture: build 341 ms p50 (`reading.trust_build`, report only; 50.7k sent messages,
   9.4k addresses), decision p95 0.00018 ms (`reading.image_decision`, gate 0.05 ms).
-- The body-cache key holds the decision's outcome; prefetch / hidden pre-layout use the same
-  `thread_get`, so strangers' images are never fetched ahead.
+- The body-cache key holds the decision's outcome; prefetch / hidden pre-layout only cache HTML
+  (images are fetched only when shown). A change that can stop images loading drops cached
+  renders that loaded them; the `reading:image-trust` listener is installed at app start.
 - Thread view: blocked → banner with Load images (⇧I), "Always for <sender>" and a ⋯ menu with
   "Never for <sender>"; never-listed → a one-line note (Load once / Undo); loaded by trust → no
   note, only a faint image mark by the date (tooltip says why; its menu offers Never). Palette:
   "Always / Never load images from this sender".
 - Limitation: the engine stores no Authentication-Results / DMARC, so a forged From in your
-  domain is trusted (Settings says so in one line). Partial guard: a Reply-To outside your
-  organisation turns the organisation rule off for that message. Images still only go through
-  the `remote_image` proxy.
+  domain or of someone you email often is trusted (Settings says so in one line). Guards: never
+  for Spam / Trash copies, "from yourself" only with Sent evidence, and a Reply-To that is not
+  the sender / your organisation / a frequent correspondent turns both rules off for that
+  message. Images still only go through the `remote_image` proxy.
 - Not done: the counts are not persisted (rebuilt each launch, ~0.3 s in the background);
   deleted sent mail is only subtracted at the next full build; not tried against real accounts.

@@ -10,7 +10,8 @@ import { useThreadPages } from "../features/threads/useThreadPages";
 import { noteViewChange, prefetchTargets } from "../features/threads/viewPages";
 import { adjustMailboxes, adjustSplits, PatchCarry, setCountsClock } from "../features/threads/optimisticCounts";
 import { ThreadView } from "../features/thread/ThreadView";
-import { onThreadChanges, peekThread, prefetchThread, warmAround } from "../features/thread/threadCache";
+import { installImageTrustRefresh, onThreadChanges, peekThread, prefetchThread, warmAround } from "../features/thread/threadCache";
+import { readingApi } from "../features/thread/readingApi";
 import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
@@ -311,6 +312,9 @@ export function Shell() {
 
   // Thread-detail cache invalidation runs app-wide.
   useEffect(() => onThreadChanges(() => {}), []);
+  // READ-3: re-render cached conversations when "people you know" changes. Installed at app
+  // start (the launch build's event usually comes before any conversation is open).
+  useEffect(() => installImageTrustRefresh(readingApi.onImageTrust, () => readingApi.imageTrustInfo().then((i) => i.ready)), []);
   // Warm the From list so the composer's From is right on first paint.
   useEffect(() => void loadIdentities().catch(() => {}), []);
   useIdentitiesFollowAccounts(accountsArr.map((a) => a.id));

@@ -274,7 +274,7 @@ export interface MessageView {
   // Reading (READ-3/6; src-tauri types.rs MessageReading, flattened). Optional: older mocks omit them.
   /** Remote images kept as img[data-pg-remote] for the Rust image proxy. */
   remoteLoaded?: boolean;
-  /** Why images load: "message" (load once) | "sender" | "global" | "org" (your organisation) | "frequent" (you often email them). */
+  /** Why images load: "message" (load once) | "sender" | "global" | "org" (your organisation) | "frequent" (you often email them) | "self" (your own sent mail). */
   remoteReason?: string | null;
   /** The sender is on the "Never load images from" list. */
   remoteSenderBlocked?: boolean;

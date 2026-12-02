@@ -5,8 +5,16 @@
 export const PUBLIC_PROVIDERS = [
   "gmail.com", "googlemail.com", "outlook.com", "msn.com", "icloud.com", "me.com", "mac.com", "aol.com",
   "proton.me", "protonmail.com", "pm.me", "zoho.com", "mail.com", "fastmail.com", "hey.com", "qq.com", "163.com",
+  "web.de", "t-online.de", "freenet.de", "posteo.de", "mailbox.org", "mail.ru", "inbox.ru", "bk.ru", "list.ru", "rambler.ru",
+  "ukr.net", "naver.com", "daum.net", "hanmail.net", "rediffmail.com", "comcast.net", "verizon.net", "att.net", "sbcglobal.net", "bellsouth.net",
+  "charter.net", "cox.net", "earthlink.net", "btinternet.com", "sky.com", "virginmedia.com", "ntlworld.com", "talktalk.net", "orange.fr", "wanadoo.fr",
+  "free.fr", "laposte.net", "sfr.fr", "libero.it", "virgilio.it", "tiscali.it", "alice.it", "seznam.cz", "wp.pl", "o2.pl",
+  "interia.pl", "onet.pl", "tutanota.com", "tutanota.de", "tuta.io", "tuta.com", "126.com", "yeah.net", "sina.com", "sohu.com",
+  "foxmail.com", "aliyun.com", "bigpond.com", "optusnet.com.au", "shaw.ca", "rogers.com", "sympatico.ca", "uol.com.br", "bol.com.br", "terra.com.br",
+  "duck.com", "zohomail.com", "email.com", "usa.com", "post.com", "inbox.com", "yopmail.com", "mailinator.com", "guerrillamail.com",
+  "wlink.com.np", "ntc.net.np", "mos.com.np",
 ];
-export const PROVIDER_FAMILIES = ["hotmail", "live", "yahoo", "gmx", "yandex", "outlook", "ymail", "rocketmail"];
+export const PROVIDER_FAMILIES = ["hotmail", "live", "yahoo", "gmx", "yandex", "outlook", "ymail", "rocketmail", "aol", "zoho", "rediffmail", "protonmail"];
 
 export function isPublicProvider(domain: string): boolean {
   const d = domain.toLowerCase().replace(/\.+$/, "");

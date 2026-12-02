@@ -178,15 +178,18 @@ fn opt_string(v: &Value, max: usize) -> Result<Value, String> {
     }
 }
 
-/// A key's earlier default, when a release changed it. The settings.json mirror writes every
-/// effective value, defaults included, so after an upgrade the file still says the old
-/// default; importing that for a key the user never set (no app-DB row) would pin them to the
-/// old default. `import_value` treats it as "unchanged" instead. A user who chose the old
-/// value in the app has a row and keeps it.
-pub fn former_default(key: &str) -> Option<Value> {
+/// A key's earlier default, when a release changed it: (the settings.json `version` that
+/// introduced the new default, the old default). The mirror writes every effective value,
+/// defaults included, so a file written before the change still says the old default;
+/// importing that for a key the user never set (no app-DB row) would pin them to it.
+/// `import_value` treats it as "unchanged" only for files older than that version (a one-shot
+/// migration: the export at that launch rewrites the file at the current version, and from
+/// then on a hand edit to the old value imports normally). A user who chose the old value in
+/// the app has a row and keeps it.
+pub fn former_default(key: &str) -> Option<(u32, Value)> {
     match key {
-        // wave 3: "block" → "trusted" (load images for people you know).
-        "reading.remoteImages" => Some(json!("block")),
+        // wave 3, file version 2: "block" → "trusted" (load images for people you know).
+        "reading.remoteImages" => Some((2, json!("block"))),
         _ => None,
     }
 }

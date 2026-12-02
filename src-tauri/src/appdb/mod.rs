@@ -80,6 +80,9 @@ pub struct AppDb {
     /// Called with the key after every committed `setting_set` / `setting_delete`
     /// (M6: the settings module mirrors user settings to `settings.json`).
     setting_hook: parking_lot::RwLock<Option<SettingHook>>,
+    /// Bumped after every committed setting or identity write (`config_gen`): lets readers
+    /// cache values derived from settings / addresses (READ-3 image policy inputs).
+    config_gen: std::sync::atomic::AtomicU64,
 }
 
 pub type SettingHook = std::sync::Arc<dyn Fn(&str) + Send + Sync>;
@@ -96,6 +99,15 @@ pub fn now_unix() -> i64 {
 }
 
 impl AppDb {
+    /// Generation of settings + identities: changes after every committed write of either.
+    pub fn config_gen(&self) -> u64 {
+        self.config_gen.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn bump_config_gen(&self) {
+        self.config_gen.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
     /// Open `<support>/peregrine.db` and run startup recovery (see [`AppDb::open`]).
     pub fn open_default() -> Result<Self> {
         Self::open(&default_path())
@@ -139,6 +151,7 @@ impl AppDb {
             writer: Mutex::new(writer),
             reader: Mutex::new(reader),
             setting_hook: parking_lot::RwLock::new(None),
+            config_gen: std::sync::atomic::AtomicU64::new(0),
         })
     }
 

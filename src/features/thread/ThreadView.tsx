@@ -10,7 +10,7 @@ import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import { keymap } from "../../lib/keys";
 import { cachedFrameHeight, MailFrame } from "./MailFrame";
-import { installImageTrustRefresh, isFresh, loadImagesOnce, loadThread, missingBodies, onThreadChanges, peekThread, refreshImagePolicy, requestBodies, wantBodies } from "./threadCache";
+import { isFresh, loadImagesOnce, loadThread, missingBodies, onThreadChanges, peekThread, refreshImagePolicy, requestBodies, wantBodies } from "./threadCache";
 import { loadSettings } from "../settings/store";
 import { withThreadFlags } from "./threadFlags";
 import { noteThreadSkeleton, StableTracker } from "./openTimings";
@@ -206,18 +206,19 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     },
     [tid, reload],
   );
-  useEffect(() => installImageTrustRefresh(readingApi.onImageTrust), []);
-  // "Always / Never for <sender>": every cached render may follow the old lists. Mark them
-  // stale (they keep painting), re-render this thread, and refresh Settings' copy of the lists.
-  const afterImageList = useCallback(async () => {
-    refreshImagePolicy();
+  // "Always / Never for <sender>": every cached render may follow the old lists. A change
+  // that can stop images loading drops cached renders that loaded them (`narrowed`); one that
+  // only adds keeps them painting while refetched. Then re-render this thread and refresh
+  // Settings' copy of the lists.
+  const afterImageList = useCallback(async (narrowed: boolean) => {
+    refreshImagePolicy({ narrowed });
     reload(await loadThread(tid));
     void loadSettings();
   }, [tid, reload]);
   const allowSender = useCallback(
     async (email: string, allow: boolean) => {
       await readingApi.imageAllowSender(email, allow);
-      await afterImageList();
+      await afterImageList(!allow);
       toast(allow ? `Images from ${email} will always load` : `Images from ${email} are blocked again`);
     },
     [afterImageList],
@@ -225,7 +226,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   const blockSender = useCallback(
     async (email: string, block: boolean) => {
       await readingApi.imageBlockSender(email, block);
-      await afterImageList();
+      await afterImageList(block);
       toast(block ? `Images from ${email} will never load` : `Images from ${email} follow your settings again`);
     },
     [afterImageList],

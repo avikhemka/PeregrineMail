@@ -2223,14 +2223,16 @@ The settings UI can write these keys directly; commands below also write the fir
 ### Commands (types in `types.rs` "Reading"; UI wrappers in `src/features/thread/readingApi.ts`)
 
 `thread_get(threadId, options?: {loadRemote: messageId[]})` — `MessageView` gains (flattened)
-`remoteLoaded`, `remoteReason` ("message" | "sender" | "global" | "org" | "frequent"),
+`remoteLoaded`, `remoteReason` ("message" | "sender" | "global" | "org" | "frequent" | "self"),
 `remoteSenderBlocked` (sender on the never list), `trackersBlocked`, `unsubscribe`
 (`{method: "one-click"|"mailto"|"url", target, subject?, body?}`) and `invite` (READ-7,
 `InviteView | null`, below). `image_allow_sender(email, allow) → string[]` (allow list),
 `image_block_sender(email, block) → string[]` (block list), `image_trust_info() → {domains,
 frequentCount, ready}` (Settings: organisation domains found, people at the current threshold,
-whether the background count finished); event `reading:image-trust` (the set changed: the UI
-marks cached conversations stale and re-renders, `threadCache.refreshImagePolicy`),
+whether the background count finished); event `reading:image-trust` `{narrowed}` (the trust set
+or your organisation changed; `narrowed`: someone stopped being trusted. The UI, listening from
+app start in Shell and asking `image_trust_info().ready` once to catch a build that finished
+first, runs `threadCache.refreshImagePolicy`),
 `remote_image(url) → data: URL`, `file_ensure(fileId) → path`, `file_open(fileId)`,
 `file_save(fileId, path?) → path | null` (no path = system Save dialog, Downloads first; null =
 cancelled), `file_quicklook(fileId) → bool` (toggle), `file_data_url(fileId) → data: URL`,
@@ -2287,45 +2289,65 @@ from Rust only, so no capability entries.
   header of a message whose images loaded by trust (no note or banner then; the mark's tooltip
   says why). A never-listed sender gets a one-line note ("Load once" / "Undo") instead of the
   banner. Palette: "Always / Never load images from this sender" (newest other sender).
-  Any image-setting change marks every cached conversation stale (`refreshImagePolicy`).
+  Any image-setting, identity or internal-domain change runs `refreshImagePolicy`: when it can
+  stop images loading (`narrowed`, the default) cached renders that loaded images are dropped,
+  so none is painted (or its images fetched) under the looser policy; the rest are marked stale
+  and keep painting while refetched.
 
 #### People you know (default policy `trusted`; `reading/trust.rs`)
 
 Decision per message (`RemotePolicy::reason`, in this order): "Load images" for the message →
-block list (none) → allow list ("sender") → `allow` ("global") → with `trusted`: organisation
-("org") → frequent correspondent ("frequent") → none.
+block list (none) → allow list ("sender") → `allow` ("global") → with `trusted`
+(`trust::Trust::reason`): a copy in Spam / Junk or Trash (none: the provider's spam verdict is
+the one authentication signal the engine keeps) → your own address as From ("self" with Sent
+evidence, else none: "from yourself" forgeries) → every Reply-To must be the sender, in your
+organisation or a frequent correspondent (else none) → organisation ("org") → frequent
+correspondent ("frequent") → none.
 
 - **Organisation**: the From domain equals or is a subdomain of a domain of your accounts,
   identities / aliases or `internalDomains`, minus public mail providers
   (`trust::PUBLIC_PROVIDERS` + `PROVIDER_FAMILIES` such as `hotmail.*`, `yahoo.*`, `gmx.*`; the
   one maintained list, mirrored for the browser mock in `src/features/thread/imageTrust.ts`).
-  Domains are re-read at most every 10 s. **Spoofing:** the engine stores no
-  Authentication-Results / ARC / DMARC data (`Message.data` keeps only the envelope, References
-  and the List-* headers of patch 0005), so a forged From in your domain is trusted like a real
-  one. Guard: a message whose Reply-To domain is outside your organisation is not trusted by this
-  rule. Images still only come through the `remote_image` proxy (no cookies, no Referer, public
-  hosts only, trackers dropped), so the leak is "opened" plus your IP. Settings says so in one line.
+  `internalDomains` unset reads its registry default, as in Settings and the Team split. The
+  policy inputs (mode, toggles, threshold, allow / block sets, organisation domains, your
+  addresses) are cached in `Reading` and rebuilt only when `AppDb::config_gen` (bumped by every
+  setting or identity write) or the account list changes; a change of the organisation emits
+  `reading:image-trust`. **Spoofing:** the engine stores no Authentication-Results / ARC / DMARC
+  data (`Message.data` keeps only the envelope, References and the List-* headers of patch
+  0005), so a forged From in your domain, or of someone you email often, or on your allow list,
+  is trusted like a real one. Guards: Spam / Trash copies, "from yourself" without Sent
+  evidence, and a Reply-To that is neither the sender, your organisation nor a frequent
+  correspondent all turn the people-you-know rules off for that message. Images still only come
+  through the `remote_image` proxy (no cookies, no Referer, public hosts only, trackers
+  dropped), so the leak is "opened" plus your IP. Settings says so in one line.
 - **Frequent correspondents**: recipients (To / Cc / Bcc, each once per message, never yourself)
-  of messages you sent — the AI-6 voice test: Gmail `\Sent` label, a copy in a Sent mailbox,
-  or one of your addresses as From; drafts never — counted over all accounts into an in-memory
-  `TrustSet` (address → count). Full build on a background thread after the launch warm-up
-  (`bootstrap::start` `after`), reading the messages of threads in Sent mailboxes (no Sent
-  mailbox yet: messages from your addresses); then incremental per `mail:changed` (PK lookups of
-  the changed ids not yet counted, coalesced on one worker; a backlog over 400 ids, such as an
-  initial sync, becomes a full build at most every 2 min). Removals are only settled by the
-  next full build. Not persisted (rebuilt at each launch). The set is swapped whole behind an
+  of messages you sent, with positive Sent evidence only (Gmail `\Sent` label or a copy in a
+  Sent mailbox; a From of yours is not enough, since an inbound forgery "from you" would make its
+  recipients trusted; drafts never), each send once by row id and RFC Message-ID (the same send
+  in both mailboxes, or Exchange's duplicate Sent copy) — counted over all accounts into an
+  in-memory `TrustSet` (address → count). Full build on a background thread after the launch
+  warm-up (`bootstrap::start` `after`), reading the messages of threads in Sent mailboxes (no
+  Sent mailbox yet: empty); then incremental per `mail:changed` (PK lookups of the changed ids
+  not yet counted, coalesced on one worker; a backlog over 400 ids, such as an initial sync,
+  becomes a full build at most every 2 min). If the launch build found no mail DB, the next
+  change schedules it again; ids that arrive while a full build reads are applied incrementally
+  after it. A full build that changes who is frequent, or an increment that makes someone
+  frequent, emits `reading:image-trust`. Removals are only settled by the next full build. Not persisted (rebuilt at each launch). The set is swapped whole behind an
   `Arc`, so a `thread_get` takes a pointer and each decision is hash lookups (budget
   `reading.image_decision`, p95 ≤ 0.05 ms; build `reading.trust_build`, report only).
 - **Body cache**: the sanitised-body LRU (`db/bodies.rs`) keys on the decision's outcome
   (`RenderOpts::load_remote`), so trusting or untrusting a sender never serves the other render
   (test `thread_get_trusted_policy_and_body_cache_follow_the_decision`).
-- **Prefetch / hidden pre-layout** (Q4 warm, B6 `Prerender`) call the same `thread_get`, so a
-  stranger's images are never fetched ahead of time and a trusted sender's are, like on open.
-- **Migration**: installs that never touched the setting have no app-DB row and read the new
-  default. The `settings.json` mirror of an older build says `"block"` for them; the import
-  treats a key's former default (`registry::former_default`) as "unchanged" when there is no row,
-  so it does not pin them to `block`. Anyone who picked Block or Load automatically in the app
-  has a row and keeps it.
+- **Prefetch / hidden pre-layout** (Q4 warm, B6 `Prerender`) call the same `thread_get` and only
+  cache HTML (`Prerender` uses `MailFrame measureOnly`, which resolves no images): remote images
+  are only ever fetched when the message is shown, and then only per the current decision.
+- **Migration** (one-shot): installs that never touched the setting have no app-DB row and read
+  the new default. The `settings.json` mirror of an older build (file `version` 1) says
+  `"block"` for them; the import treats a key's former default (`registry::former_default`,
+  with the file version that changed it, 2) as "unchanged" when there is no row and the file is
+  older, so it does not pin them to `block`. That launch rewrites the file at version 2; from
+  then on a hand edit to `"block"` imports like any other value. Anyone who picked Block or Load
+  automatically in the app has a row and keeps it.
 
 ### READ-4 attachments
 
@@ -2565,7 +2587,7 @@ committed `setting_set`/`setting_delete`, so e.g. `ai_settings_set` is mirrored 
 ```json
 {
   "$comment": "…edits are applied at the next launch… no secrets…",
-  "version": 1,
+  "version": 2,
   "settings": { "undoSendSeconds": 10, "...": "every registered key, effective value" },
   "identities": [{ "accountId": "…", "email": "…", "name": "…", "signatureHtml": "…" }],
   "fromRules": [{ "domain": "msinp.com", "identity": "me@msinp.com" }],

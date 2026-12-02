@@ -29,6 +29,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use markup5ever_rcdom::{Handle, NodeData, RcDom, SerializableHandle};
 use html5ever::serialize::{SerializeOpts, serialize};
@@ -65,11 +66,11 @@ pub struct RemotePolicy {
     pub all: bool,
     /// `reading.remoteImages = "trusted"` (the default): load for people you know (`trust`).
     pub trusted: bool,
-    /// `reading.imageAllowSenders` (lower-case addresses).
-    pub senders: HashSet<String>,
+    /// `reading.imageAllowSenders` (lower-case addresses; shared, built once per settings change).
+    pub senders: Arc<HashSet<String>>,
     /// `reading.imageBlockSenders` (lower-case addresses): never, whatever else says so, except
     /// an explicit "Load images" for the message.
-    pub block: HashSet<String>,
+    pub block: Arc<HashSet<String>>,
     /// The organisation / frequent-correspondent rules (used when `trusted`).
     pub trust: crate::reading::trust::Trust,
     /// "Load images" for this render (message ids).
@@ -78,9 +79,10 @@ pub struct RemotePolicy {
 
 impl RemotePolicy {
     /// Why this message loads remote images: "message" | "sender" | "global" | "org" |
-    /// "frequent"; None = blocked. `reply_to` is the first Reply-To address (organisation rule
-    /// guard). Hash lookups only, no I/O: this is the per-message cost on thread open.
-    pub fn reason(&self, message_id: &str, from: Option<&str>, reply_to: Option<&str>) -> Option<&'static str> {
+    /// "frequent" | "self"; None = blocked. `placement`: Reply-To, Spam / Trash, Sent evidence
+    /// (the people-you-know guards, `reading::trust::Trust::reason`). Hash lookups only, no
+    /// I/O: this is the per-message cost on thread open.
+    pub fn reason(&self, message_id: &str, from: Option<&str>, placement: &crate::reading::trust::Placement) -> Option<&'static str> {
         if self.messages.contains(message_id) {
             return Some("message");
         }
@@ -93,7 +95,7 @@ impl RemotePolicy {
         } else if self.all {
             Some("global")
         } else if self.trusted {
-            from.and_then(|f| self.trust.reason(f, reply_to))
+            from.and_then(|f| self.trust.reason(f, placement))
         } else {
             None
         }
