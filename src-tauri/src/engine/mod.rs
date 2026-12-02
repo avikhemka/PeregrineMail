@@ -247,7 +247,11 @@ pub struct Supervisor {
     /// goes: `queue_task`, the handshake flush, a run's end (`runs.remove` + failing what is
     /// held) and `restart_account`'s start/end all happen under it, so a task is written to
     /// a live run's stdin, held for the next handshake, or failed, never lost between them.
-    /// Lock order: `held`, then `runs`, then `restarting`, then a run's `stdin`.
+    /// Failing is one step under it too: the tasks come out of `held` and their failed
+    /// `task:update`s go out before it is released, so once a later task sees no run (and is
+    /// rejected), every task accepted before it has failed.
+    /// Lock order: `held`, then `runs`, then `restarting`, then a run's `stdin`; the event sink
+    /// is called under `held` and must never call back into the supervisor.
     held: Mutex<HashMap<String, VecDeque<HeldTask>>>,
     /// `restart_account` calls in progress per account (they can overlap: body window change
     /// plus a re-sign-in): their tasks are held, not rejected, between the old run's end and
@@ -353,8 +357,9 @@ impl Supervisor {
         tauri::async_runtime::spawn(async move {
             me.clone().account_task(run.clone()).await;
             // Under `held`: a task queued from now on sees no run (rejected) or a restart
-            // (held for the next run); one queued before is in `held` and fails here.
-            let failed = {
+            // (held for the next run); one queued before is in `held` and fails here, before
+            // the lock is released.
+            {
                 let mut held = me.held.lock();
                 let still_registered = {
                     let mut runs = me.runs.lock();
@@ -364,13 +369,10 @@ impl Supervisor {
                     runs.contains_key(&run.id)
                 };
                 // A restart picks the held tasks up in its new run; any other end is final.
-                if still_registered || me.restarting.lock().contains_key(&run.id) {
-                    None
-                } else {
-                    held.remove(&run.id)
+                if !still_registered && !me.restarting.lock().contains_key(&run.id) {
+                    me.fail_tasks(&run.id, held.remove(&run.id));
                 }
-            };
-            me.fail_tasks(&run.id, failed);
+            }
             // Signal after removal so `restart_account` can start a fresh run at once.
             let _ = run.done_tx.send(true);
         });
@@ -428,7 +430,7 @@ impl Supervisor {
         } else {
             self.start_account(account_id);
         }
-        let failed = {
+        {
             let mut held = self.held.lock();
             let running = self.runs.lock().contains_key(account_id);
             let last = {
@@ -443,9 +445,10 @@ impl Supervisor {
                 n.unwrap_or(0) == 0
             };
             // Another restart still in progress delivers or fails them when it is done.
-            if last && (gone || !running) { held.remove(account_id) } else { None }
-        };
-        self.fail_tasks(account_id, failed);
+            if last && (gone || !running) {
+                self.fail_tasks(account_id, held.remove(account_id));
+            }
+        }
     }
 
     /// ACC-7: the offline body window (`BODY_SYNC_MAX_AGE_DAYS`) for sync processes started
@@ -580,13 +583,21 @@ impl Supervisor {
                 let stdin = run.stdin.lock();
                 if let Some(tx) = stdin.as_ref() {
                     // Normally empty here (the handshake flushed it); written first if not,
-                    // so the order holds.
-                    if let Some(queue) = held.remove(&aid) {
-                        for t in queue {
-                            let _ = tx.send(t.line);
+                    // so the order holds. A closed channel (the process just exited) takes
+                    // nothing: what it refused stays held, in order, with this task behind it.
+                    let mut sent = true;
+                    if let Some(mut queue) = held.remove(&aid) {
+                        while let Some(t) = queue.pop_front() {
+                            if tx.send(t.line.clone()).is_err() {
+                                queue.push_front(t);
+                                held.insert(aid.clone(), queue);
+                                sent = false;
+                                break;
+                            }
+                            *run.last_sent.lock() = Some(t.last_sent());
                         }
                     }
-                    if tx.send(held_task.line.clone()).is_ok() {
+                    if sent && tx.send(held_task.line.clone()).is_ok() {
                         *run.last_sent.lock() = Some(held_task.last_sent());
                         return Ok(false);
                     }
@@ -634,8 +645,8 @@ impl Supervisor {
 
     /// B8: the account's engine stopped for good (needs sign-in, config error, stopped,
     /// removed): its held tasks fail, so the UI rolls their optimistic changes back.
-    /// Emits a failed `task:update` for each task in `queue`, which the caller took out of
-    /// `held` under its lock (the events go out after the lock is released).
+    /// Emits a failed `task:update` for each task in `queue`. The caller took `queue` out of
+    /// `held` and still holds that lock, so taking a task out and failing it is one step.
     fn fail_tasks(&self, account_id: &str, queue: Option<VecDeque<HeldTask>>) {
         let Some(queue) = queue else { return };
         if queue.is_empty() {
@@ -672,7 +683,11 @@ impl Supervisor {
     pub fn forget(&self, account_id: &str) {
         self.states.map.lock().remove(account_id);
         self.states.forget_sync(account_id);
-        self.held.lock().remove(account_id);
+        {
+            // Normally empty (the run's end failed them); never dropped without a failure.
+            let mut held = self.held.lock();
+            self.fail_tasks(account_id, held.remove(account_id));
+        }
         self.cred_gen.lock().remove(account_id);
         self.removing.lock().remove(account_id);
     }

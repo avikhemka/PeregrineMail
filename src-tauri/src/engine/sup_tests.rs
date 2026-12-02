@@ -67,6 +67,8 @@ struct Recorder {
     changes: Mutex<Vec<MailChangedEvent>>,
     tasks: Mutex<Vec<TaskUpdateEvent>>,
     sync: Mutex<Vec<SyncStateEvent>>,
+    /// Runs before a `task:update` is recorded (a test pausing the emitter mid-way).
+    on_task: Mutex<Option<Arc<dyn Fn(&TaskUpdateEvent) + Send + Sync>>>,
 }
 
 impl EventSink for Recorder {
@@ -77,6 +79,10 @@ impl EventSink for Recorder {
         self.changes.lock().push(ev);
     }
     fn task_update(&self, ev: TaskUpdateEvent) {
+        let hook = self.on_task.lock().clone();
+        if let Some(hook) = hook {
+            hook(&ev);
+        }
         self.tasks.lock().push(ev);
     }
     fn sync_state(&self, ev: SyncStateEvent) {
@@ -817,7 +823,8 @@ async fn tasks_queued_during_crash_backoff_are_held() {
 }
 
 /// B8: a task queued while the run ends for good is either rejected, or accepted and then
-/// failed with a `task:update`; none is left held with no run to write or fail it.
+/// failed with a `task:update`, exactly once; none is left held with no run to write or fail
+/// it. Once the run is gone and a task is rejected, every task accepted before has failed.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_task_is_stranded_when_the_run_ends() {
     let h = harness(vec![], 0);
@@ -844,12 +851,59 @@ async fn no_task_is_stranded_when_the_run_ends() {
         assert!(!h.sup.is_running(ACCT));
         assert_eq!(h.sup.held_tasks(ACCT), 0, "round {round}: tasks stranded in held");
     }
-    let failed: HashSet<String> = h.rec.tasks.lock().iter().map(|t| t.id.clone()).collect();
+    let mut failed: HashMap<String, usize> = HashMap::new();
+    for t in h.rec.tasks.lock().iter() {
+        assert_eq!(t.error.as_ref().and_then(|e| e.key.as_deref()), Some("engine-not-running"), "{}", t.id);
+        *failed.entry(t.id.clone()).or_default() += 1;
+    }
     let accepted = accepted.lock();
     assert!(!accepted.is_empty());
     for id in accepted.iter() {
-        assert!(failed.contains(id), "{id} accepted but never failed");
+        assert_eq!(failed.get(id), Some(&1), "{id} accepted: failed exactly once");
     }
+    assert_eq!(failed.len(), accepted.len(), "only accepted tasks fail");
+}
+
+/// B8: the run's end takes the held tasks out and fails them as one step under `held`. A
+/// task queued meanwhile waits for that step, so by the time it is rejected (no run) the
+/// failures of the tasks accepted before it are out. The sink pauses on the first failure
+/// (up to 500 ms) while the probe queues: with the failures sent after `held` was released,
+/// the probe got in first and saw none of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_failures_are_out_before_the_next_task_is_rejected() {
+    use std::sync::mpsc;
+    let h = harness(vec![], 0);
+    std::fs::write(h.config_dir.join("migrate-fail"), "").unwrap();
+    std::fs::write(h.config_dir.join("migrate-sleep"), "1").unwrap();
+    let (emitting_tx, emitting_rx) = mpsc::channel::<()>();
+    let (observed_tx, observed_rx) = mpsc::channel::<()>();
+    let (emitting_tx, observed_rx) = (Mutex::new(Some(emitting_tx)), Mutex::new(observed_rx));
+    *h.rec.on_task.lock() = Some(Arc::new(move |_| {
+        if let Some(tx) = emitting_tx.lock().take() {
+            let _ = tx.send(());
+            let _ = observed_rx.lock().recv_timeout(Duration::from_millis(500));
+        }
+    }));
+    h.sup.start_account(ACCT);
+    let ids: Vec<String> = (0..5).map(|i| format!("h-{i}")).collect();
+    for id in &ids {
+        let r = &h.sup.queue_tasks(vec![star_task(id, false)])[0];
+        assert!(r.accepted && r.held, "{id}: {:?}", r.error);
+    }
+    let (sup, rec) = (h.sup.clone(), h.rec.clone());
+    let seen = tokio::task::spawn_blocking(move || {
+        emitting_rx.recv_timeout(Duration::from_secs(15)).expect("the run ended");
+        let r = &sup.queue_tasks(vec![star_task("late", false)])[0];
+        assert!(!r.accepted, "no run, no restart: rejected");
+        assert_eq!(sup.held_tasks(ACCT), 0);
+        let seen: Vec<String> = rec.tasks.lock().iter().map(|t| t.id.clone()).collect();
+        let _ = observed_tx.send(());
+        seen
+    })
+    .await
+    .unwrap();
+    assert_eq!(seen, ids, "failures out before the late task was rejected");
+    assert!(!h.sup.is_running(ACCT));
 }
 
 /// `engine:sync-state`: worker activity shows as syncing only once it has lasted
@@ -906,4 +960,40 @@ fn stale_body_count_is_dropped_after_the_backlog_ends() {
     assert_eq!(states.map.lock()[ACCT].bodies, None);
     assert_eq!(h.rec.states.lock().len(), events);
     assert_eq!(h.rec.states.lock().last().unwrap().bodies, None);
+}
+
+/// B8: a task queued while the run's stdin channel is already closed (its process just
+/// exited) while earlier tasks are still held: none is dropped. The held ones stay held, in
+/// order, with the new one behind them, for the next process or the run's final failure.
+#[test]
+fn a_closed_stdin_keeps_the_held_tasks() {
+    let h = harness(vec![], 0);
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
+    drop(rx);
+    let run = Arc::new(AccountRun {
+        id: ACCT.into(),
+        stop_tx: watch::channel(false).0,
+        done_tx: watch::channel(false).0,
+        pid: AtomicU32::new(0),
+        stdin: Mutex::new(Some(tx)),
+        pending_bodies: Mutex::new(HashSet::new()),
+        fg_up: AtomicBool::new(false),
+        last_sent: Mutex::new(None),
+        remote_tasks: Mutex::new(RemoteTasks::default()),
+    });
+    h.sup.runs.lock().insert(ACCT.into(), run);
+    for id in ["c-0", "c-1"] {
+        let task = task_from_json(&star_task(id, false)).unwrap();
+        let packet = OutPacket::QueueTask { task };
+        let line = packet.to_line(ACCT).unwrap();
+        h.sup.held.lock().entry(ACCT.into()).or_default().push_back(HeldTask::new(&packet, line));
+    }
+    let r = &h.sup.queue_tasks(vec![star_task("c-2", false)])[0];
+    assert!(r.accepted && r.held, "{:?}", r.error);
+    let ids: Vec<String> = h.sup.held.lock()[ACCT].iter().map(|t| t.id.clone()).collect();
+    assert_eq!(ids, ["c-0", "c-1", "c-2"]);
+    h.sup.runs.lock().clear();
+    h.sup.forget(ACCT);
+    let failed: Vec<String> = h.rec.tasks.lock().iter().map(|t| t.id.clone()).collect();
+    assert_eq!(failed, ids, "forget fails what is still held");
 }
