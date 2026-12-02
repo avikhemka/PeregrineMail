@@ -554,6 +554,11 @@ a second removal is `busy`; a failed reset deletes nothing and sync resumes; an 
   - `crate::wake`: IOKit `IORegisterForSystemPower` (HasPoweredOn) + `SCNetworkReachability`
     on 0.0.0.0 (reachable change) on one CFRunLoop thread, raw FFI (no new crates), trailing
     3 s debounce → `engine.wake_all()`. Nothing new exposed to the UI.
+  - P6 `wake::on_focus` (main window `Focused(true)`): `wake_all()` when some running,
+    non-syncing account's last `engine:sync-state` change and the last focus wake are both
+    over `FOCUS_STALE_MS` (60 s) old, so new mail is checked the moment you come back. The UI's
+    live refreshes (`useFrameCoalesced`, split counts) use `lib/frame.ts` `nextFrame`: a 250 ms
+    timer while `document.hidden` (rAF never fires then), so the list is current behind the window.
   - Tests: `engine::sup_tests` (fake `/bin/sh` mailsync), `wake::tests`,
     `keychain::tests`, `accounts::tests`.
 
@@ -1576,7 +1581,11 @@ to the selection, else the open thread, else the cursor row; NAV-2 via `selectio
 inside a thread a removing action moves to the next conversation. `Z` undoes the newest of {triage
 action, send still in its window}. `L` = fuzzy move/label picker (Enter moves; ⇧Enter on a Gmail
 label only adds it). Row hover shows Mark done / Star / Unread / Trash; the dot toggles selection.
-Toasts: `src/app/toasts.tsx` ("Archived · Z to undo", failures with the engine's reason).
+Toasts: `src/app/toasts.tsx`. P4 toast diet: compact, bottom-left of the mail column (the sync
+indicator is bottom-right), 3 s (danger 8 s), at most three. Routine E / S / U show nothing
+(`app/toastPolicy.ts`; Z still undoes them, failures still toast and are listed by the sync
+indicator with Undo/Retry); Trash, Spam, Move, Mute and select-all actions keep "… · Z / Undo".
+No "Draft saved". Undo send shows "Sent · Z / Undo" for exactly the undo window, no countdown.
 
 **Composer (CMP-1..10, SND-1).** Opens on the keypress with recipients/subject from the cached
 thread (`provisionalFields`), while `draftCreate` runs; the backend's draft is merged without
@@ -1587,8 +1596,9 @@ retried with the next). From: `⌘⇧F` switcher (default first, 1-9 quick pick)
 signature locally (`applySignature`, TS twin of the Rust one) and sends `fromIdentityId`; the CMP-10
 warning shows inline and the first `⌘↵` asks for a second one. Recipient field: per-keystroke
 `contactsSearch` (latest wins, one in flight), paste of lists, Enter on a partial name before
-results resolves it to the best match. Send: `draftSend(…, {archiveThread})` → toast countdown from
-`releaseAt` → `outbox:update`; on release (queued/sending) the returned `archiveThreadId` is
+results resolves it to the best match. Send: `draftSend(…, {archiveThread})` → toast "Sent · Undo"
+on the keypress, live until `releaseAt` (no countdown; P4) → `outbox:update` (released and sent say
+nothing more; failed/unknown raise a danger toast); on release (queued/sending) the returned `archiveThreadId` is
 archived through the overlay ("Sent and marked done · Z"). `Z`/Undo → `sendUndo` → the composer
 reopens with the returned draft; a failed send's "Open draft" also goes through `sendUndo`.
 Attachments: `draftAttach(paths)` — Tauri drag-drop delivers paths (`onDragDropEvent`); the file
@@ -2014,10 +2024,13 @@ tools) every call builds inline as before. Gate: `search.keystroke_after_commit`
 200-row first page incl. hydrate, M-series under parallel-build load): every keystroke of 13
 typed queries p50 7.5 ms / p95 30 ms / max 89 ms (`a` = 91k hits: 38 ms); base rebuild after an
 engine commit 36 ms (so a keystroke right after a commit ≈ 45-75 ms); first search after launch
-(FTS map + base) ~110-140 ms, paid when the bar opens (warm-up call), not on a keystroke.
+(FTS map + base) ~110-140 ms, paid at idle 1.5 s after launch (Q2 warm-up call; again when the
+bar opens), not on a keystroke.
 
-**UI.** `/` (`search.open`) swaps the main-bar title for `SearchBar`; `SearchSession` (25 ms
-debounce, latest wins) installs results with `PageCache.replace(fetcher, firstPage)` (atomic, no
+**UI.** `/` (`search.open`) swaps the main-bar title for `SearchBar`; `SearchSession` (Q2: no
+debounce: a keystroke with nothing in flight is sent at once; keystrokes during a query coalesce
+into one trailing query for the newest text; latest wins; the search base is warmed at idle 1.5 s
+after launch, and again when the bar opens) installs results with `PageCache.replace(fetcher, firstPage)` (atomic, no
 empty frame) on the shell's one cache, so ThreadList, J/K/Enter, selection, triage and the overlay
 work unchanged; projections/actions use `SEARCH_VIEW` = role `all` (Mark done keeps a result,
 Trash/Spam remove it; M365 moves use every source folder). Esc: completions → thread → leave
@@ -2219,8 +2232,12 @@ downloading, red chip + retry on error, toast on save.
 URI) → `unsubscribe_one_click` POSTs `List-Unsubscribe=One-Click` from Rust (URL re-read from the
 mail DB, not taken from the UI; public hosts only; no cookies); else mailto → `draft_create` (kind
 new, to/subject/body from the URI) and the shell opens the composer on it (`pg:open-draft` window
-event) so nothing is sent without the user; else https/http link → opened in the browser. Every
-method goes through a confirmation dialog (↵ confirms, Esc cancels).
+event) so nothing is sent without the user; else https/http link → opened in the browser. Mailto
+and web go through a confirmation dialog (↵ confirms, Esc cancels). One-click has no dialog (P5,
+`features/thread/unsubscribeUndo.ts`): the toast "Unsubscribed from X · Z / Undo" shows at once and
+the POST is held for `UNSUB_UNDO_MS` (5 s), like undo-send; Undo or Z (while it is the newest
+undoable action) drops it before anything leaves the machine; a window closed mid-hold sends it
+(`pagehide`); a failed POST raises a danger toast.
 
 ### READ-7 calendar invitations (read-only)
 

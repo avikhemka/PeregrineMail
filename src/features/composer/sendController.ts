@@ -1,9 +1,11 @@
 // SND-1 undo send + CMP-8 send-and-mark-done, driven by `outbox:update`.
 //
-//   send(req)   → draftSend → toast "Sending in 10s · Z to undo" (countdown)
-//   Z / Undo    → sendUndo → the draft reopens in the composer
-//   held → queued/sending   (released) → onReleased (mark done) runs once
-//   sent        → "Sent" · failed → reason + "Open draft"
+//   send(req)   → draftSend → toast "Sent · Z / Undo" at once (P4: no countdown, no
+//                 "Sending…"; it stays exactly as long as the undo window, then goes)
+//   Z / Undo    → sendUndo → the draft reopens in the composer (that is the confirmation)
+//   held → queued/sending   (released) → onReleased (mark done) runs once, quietly
+//   sent        → nothing more to say · failed → reason + "Open draft" (a new toast if the
+//                 "Sent" one has gone)
 
 import { dismissToast, showToast, updateToast } from "../../app/toasts";
 import { composeApi, errText, releaseAtMs, type DraftState, type OutboxUpdateEvent } from "./api-compose";
@@ -43,6 +45,12 @@ function ensureListening() {
   });
 }
 
+/** Update the send's toast, or raise a new one when it has gone (it lives only for the undo
+ *  window, but a failure can come later). */
+function say(l: Live, spec: Parameters<typeof updateToast>[1]) {
+  if (updateToast(l.toast, spec) === false) l.toast = showToast({ text: "", ...spec });
+}
+
 function apply(l: Live, e: OutboxUpdateEvent) {
   l.state = e.state;
   switch (e.state) {
@@ -52,21 +60,21 @@ function apply(l: Live, e: OutboxUpdateEvent) {
     case "queued":
     case "sending":
     case "confirm-pending":
+      // Out of the undo window: the "Sent" toast has said all there is (failures still speak).
       release(l);
-      updateToast(l.toast, { text: "Sending…", deadline: undefined, keys: undefined, keysLabel: undefined, action: undefined, tone: "progress", ttl: null });
+      dismissToast(l.toast);
       return;
     case "sent":
       release(l);
-      updateToast(l.toast, { text: l.draft.subject ? `Sent “${trim(l.draft.subject)}”` : "Sent", tone: "ok", deadline: undefined, keys: undefined, keysLabel: undefined, action: undefined, ttl: 2500 });
+      dismissToast(l.toast);
       live.delete(l.outboxId);
       return;
     case "failed":
     case "unknown":
-      updateToast(l.toast, {
+      say(l, {
         tone: "danger",
         text: e.state === "failed" ? "Couldn’t send your message" : "Not sure your message was sent",
         detail: e.error ?? (e.state === "unknown" ? "It didn’t show up in Sent. Check before sending again." : undefined),
-        deadline: undefined,
         keys: undefined,
         keysLabel: undefined,
         // send_undo also takes a failed/unknown row back to an editable draft.
@@ -104,12 +112,12 @@ function release(l: Live) {
   l.hooks.onReleased?.(l.archiveThreadId);
 }
 
-const trim = (s: string) => (s.length > 48 ? `${s.slice(0, 46)}…` : s);
-
 /** `undoWindowSec` undefined = the backend's undoSendSeconds setting (default 10). */
 export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSec?: number): Promise<void> {
   ensureListening();
-  const toast = showToast({ tone: "progress", text: "Sending…", ttl: null });
+  // P4: "Sent" on the keypress (the undo window is local; failures raise their own toast).
+  // The Undo button arrives with the outbox id a few ms later; Z works from then on too.
+  const toast = showToast({ text: req.sendAt ? "Scheduling…" : "Sent", ttl: null });
   let draft: DraftState | null = null;
   try {
     draft = await req.prepare();
@@ -134,18 +142,19 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
         // No Z here: Z only takes back sends inside the undo window. A scheduled send is
         // cancelled with this button or from Scheduled.
         action: { label: "Undo", run: () => void undoSend(res.outboxId) },
-        ttl: 6000,
+        ttl: 5000,
       });
     } else if (deadline > Date.now() + 200) {
       updateToast(toast, {
-        tone: "progress",
-        text: "Sending in",
-        deadline,
+        text: "Sent",
         keys: ["Z"],
         keysLabel: "to undo",
         action: { label: "Undo", run: () => void undoSend(res.outboxId) },
-        ttl: null,
+        // Exactly the undo window: once Undo can't work any more there is nothing to show.
+        ttl: deadline - Date.now(),
       });
+    } else {
+      updateToast(toast, { ttl: 2000 });
     }
     const pending = early.get(res.outboxId);
     if (pending) {
@@ -204,7 +213,7 @@ export async function undoSend(outboxId: string): Promise<boolean> {
     const d = await composeApi.sendUndo(outboxId);
     live.delete(outboxId);
     dismissToast(l.toast);
-    showToast({ text: "Sending cancelled — draft reopened", ttl: 2500 });
+    // No toast: the draft reopening in the composer is the confirmation.
     l.hooks.reopen(d ?? l.draft);
     return true;
   } catch (e) {

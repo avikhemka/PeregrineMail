@@ -18,6 +18,7 @@ import { describeUnsubscribe, readingApi } from "./readingApi";
 import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, UnsubscribeButton } from "./ReadingParts";
 import { InviteCard } from "./InviteCard";
 import { muteStore } from "./mute";
+import { scheduleUnsubscribe } from "./unsubscribeUndo";
 
 const toast = (text: string, detail?: string, danger?: boolean) =>
   showToast({ text, detail, tone: danger ? "danger" : "neutral" });
@@ -30,11 +31,11 @@ async function openExternal(url: string) {
   } else window.open(url, "_blank", "noopener,noreferrer");
 }
 
-/** READ-6: do the confirmed unsubscribe. */
+/** READ-6: do the unsubscribe (one-click: held for the undo window, P5; the others after
+ *  their confirm dialog). */
 export async function runUnsubscribe(m: MessageView, u: Unsubscribe, senderName: string): Promise<void> {
   if (u.method === "one-click") {
-    await readingApi.unsubscribeOneClick(m.id);
-    toast(`Unsubscribed from ${senderName}`, "The sender confirmed the request. It can take a few days to stop.");
+    scheduleUnsubscribe(m.id, senderName, (id) => readingApi.unsubscribeOneClick(id));
   } else if (u.method === "mailto") {
     const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     const draft = await api.draftCreate({
@@ -166,7 +167,11 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   const latestUnsub = detail ? [...detail.messages].reverse().find((m) => m.unsubscribe) : undefined;
   const askUnsub = (m: MessageView) => {
     const from = m.from[0];
-    setUnsub({ m, u: m.unsubscribe!, name: from ? displayName(from) : "this sender" });
+    const name = from ? displayName(from) : "this sender";
+    // P5: one-click needs no dialog: it is held for the undo window (Z / Undo drops it).
+    // Email and web unsubscribes keep theirs (they open a composer or the browser).
+    if (m.unsubscribe!.method === "one-click") void runUnsubscribe(m, m.unsubscribe!, name);
+    else setUnsub({ m, u: m.unsubscribe!, name });
   };
   useCommand("thread.unsubscribe", () => {
     if (!latestUnsub) {

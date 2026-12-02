@@ -302,3 +302,23 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   "syncing" shows only after 1 s; build-engine.sh checks the engine's schema version against
   `ENGINE_SCHEMA_VERSION`.
 - Not checked against a real account yet; harness and fake-engine tests only.
+
+## Perceived-speed polish (wave 3, polish: speed plan Q2, P3-P6)
+
+- Q2 search: no 25 ms debounce. A keystroke with nothing in flight goes out at once;
+  keystrokes during a query coalesce into one trailing query for the newest text. The search
+  base is warmed at idle 1.5 s after launch (and again when `/` opens). Budget
+  `ui.search_keystroke` tightened to p95 ≤ 60 ms.
+- P3: overlays (palette, modals, sheets, toasts) enter opacity-only in 40 ms (`--dur-3`; 0 with
+  reduced motion). After a keydown the row under a resting pointer is not highlighted until the
+  mouse really moves (`lib/hoverIntent.ts`; also stops the palette's hover-select on WebKit's
+  synthetic mousemoves). Not done: the snooze WhenPicker's hover-select still follows synthetic
+  mousemoves.
+- P4 toast diet: compact, bottom-left, 3 s, at most three. No toast for routine E / S / U or
+  their undo; no "Draft saved"; "Sent · Z / Undo" for the undo window instead of a countdown,
+  nothing on release or delivery. Errors and non-obvious undos (Trash, Spam, Move, Mute, bulk)
+  keep theirs.
+- P5: one-click unsubscribe has no confirm dialog; the POST is held 5 s with Undo / Z.
+- P6: window focus after a quiet minute sends `wake-workers`; live list and split refreshes
+  run on a timer while the window is hidden.
+- Not checked in the real app with real accounts; unit tests and the UI bench only.

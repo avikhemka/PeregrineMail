@@ -614,10 +614,26 @@ button.sync-summary:hover {
   }
 }
 
+/* P3: while the keyboard drives the cursor (lib/hoverIntent.ts), the row under a resting
+   pointer stays unlit: one highlighted row, the one J/K/↑/↓ moved to. */
+:root[data-kbd-nav] .row:not(.row--selected):not(.row--checked):hover,
+:root[data-kbd-nav] .snz-row:not(.is-active):hover,
+:root[data-kbd-nav] .sch-row:not(.is-active):hover {
+  background: transparent;
+}
+
+:root[data-kbd-nav] .row:hover .row-actions {
+  display: none;
+}
+
+:root[data-kbd-nav] .row:hover .row-time {
+  display: inline;
+}
+
+/* P3: opacity only. A moving or scaling entrance reads as latency; a 40 ms fade does not. */
 @keyframes pg-rise {
   from {
     opacity: 0;
-    transform: translateY(-6px) scale(0.99);
   }
 }
 
@@ -679,17 +695,24 @@ button.sync-summary:hover {
   gap: 6px;
 }
 
+/* P4: compact, bottom-left of the mail column (the sync indicator owns bottom-right), so
+   they never sit over the rows you are working through in the middle of the list. */
 .toasts {
   position: fixed;
-  left: 50%;
-  bottom: var(--s-5);
-  transform: translateX(-50%);
+  left: calc(var(--sidebar-w) + var(--s-3));
+  bottom: var(--s-3);
   z-index: 40;
   display: flex;
   flex-direction: column-reverse;
-  align-items: center;
-  gap: var(--s-2);
+  align-items: flex-start;
+  gap: 6px;
   pointer-events: none;
+}
+
+@media (max-width: 860px) {
+  .toasts {
+    left: calc(var(--sidebar-rail-w) + var(--s-3));
+  }
 }
 
 .toasts--top {
@@ -702,10 +725,9 @@ button.sync-summary:hover {
   position: relative;
   display: flex;
   align-items: center;
-  gap: var(--s-3);
-  min-width: 260px;
-  max-width: min(560px, calc(100vw - 32px));
-  padding: 9px 8px 9px 16px;
+  gap: var(--s-2);
+  max-width: min(440px, calc(100vw - var(--sidebar-w) - 80px));
+  padding: 6px 6px 6px 12px;
   border-radius: var(--r-3);
   background: var(--ink);
   color: var(--surface);
@@ -719,7 +741,6 @@ button.sync-summary:hover {
 @keyframes pg-toast {
   from {
     opacity: 0;
-    transform: translateY(6px);
   }
 }
 
@@ -733,11 +754,6 @@ button.sync-summary:hover {
 
 .toast-text {
   font-weight: var(--weight-medium);
-}
-
-.toast-count {
-  font-variant-numeric: tabular-nums;
-  color: var(--accent);
 }
 
 .toast-detail {
@@ -816,28 +832,6 @@ button.sync-summary:hover {
 .toast--ok .toast-text::before {
   content: "✓ ";
   color: var(--state-ok);
-}
-
-.toast-bar {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  height: 2px;
-  width: 100%;
-  background: var(--accent);
-  transform-origin: left;
-  animation-name: pg-drain;
-  animation-timing-function: linear;
-  animation-fill-mode: forwards;
-}
-
-@keyframes pg-drain {
-  from {
-    transform: scaleX(var(--from, 1));
-  }
-  to {
-    transform: scaleX(0);
-  }
 }
 
 :root[data-theme="dark"] .toast {

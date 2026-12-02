@@ -353,7 +353,7 @@ async function selectFirst(n) {
   await p2.goto(`${base}/?threads=12000&newmail=0`);
   await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
   await sleep(500);
-  record("ui.search_keystroke", await searchRun(p2), 100);
+  record("ui.search_keystroke", await searchRun(p2), 60);
   await p2.close();
 }
 

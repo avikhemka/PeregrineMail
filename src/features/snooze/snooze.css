@@ -12,7 +12,7 @@
 }
 
 .when-input.is-shake {
-  animation: when-shake var(--dur-3) var(--ease-out);
+  animation: when-shake var(--dur-shake) var(--ease-out);
 }
 
 @keyframes when-shake {

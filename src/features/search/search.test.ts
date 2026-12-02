@@ -161,17 +161,12 @@ describe("SearchSession", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it("debounces keystrokes (≤ 50 ms) and installs results atomically", async () => {
+  it("Q2: the first keystroke goes out at once (no debounce); results install atomically", async () => {
     const { s, cache, calls, results, notified } = setup();
     await cache.ensure(0, 1);
-    s.input("i");
-    s.input("in");
     s.input("inv");
-    await vi.advanceTimersByTimeAsync(24);
-    expect(calls).toEqual([]);
-    await vi.advanceTimersByTimeAsync(2);
-    expect(calls).toEqual(["inv"]);
-    await vi.advanceTimersByTimeAsync(10);
+    expect(calls).toEqual(["inv"]); // synchronously, no timer
+    await vi.advanceTimersByTimeAsync(6);
     expect(results).toEqual(["inv"]);
     expect(cache.total).toBe(3);
     expect(cache.get(0)!.id).toBe("inv-1");
@@ -181,11 +176,27 @@ describe("SearchSession", () => {
     expect(s.applied).toBe("inv");
   });
 
+  it("Q2: keystrokes while a query is in flight coalesce into one trailing query (latest text)", async () => {
+    const { s, calls, results, cache } = setup(() => 10);
+    s.input("i");
+    s.input("in");
+    s.input("inv");
+    expect(calls).toEqual(["i"]);
+    expect(s.pending).toBe(true);
+    await vi.advanceTimersByTimeAsync(10); // "i" lands, "inv" goes out
+    expect(calls).toEqual(["i", "inv"]);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(results).toEqual(["i", "inv"]);
+    expect(cache.get(0)!.id).toBe("inv-1");
+    expect(s.pending).toBe(false);
+  });
+
   it("latest wins: a slow older response never replaces a newer one", async () => {
     const { s, cache, results } = setup((q) => (q === "a" ? 80 : 5));
     s.input("a");
     await vi.advanceTimersByTimeAsync(30); // "a" in flight (slow)
     s.input("ab");
+    void s.flush(); // Enter: don't wait for "a"
     await vi.advanceTimersByTimeAsync(40); // "ab" done
     expect(cache.get(0)!.id).toBe("ab-1");
     await vi.advanceTimersByTimeAsync(100); // "a" lands late
@@ -282,7 +293,7 @@ describe("SearchSession", () => {
   it("Enter (flush) runs the pending query at once; later pages use the same query", async () => {
     const { s, cache, calls } = setup();
     s.input("abc");
-    void s.flush();
+    void s.flush(); // nothing queued: the keystroke already went out
     expect(calls).toEqual(["abc"]);
     await vi.advanceTimersByTimeAsync(10);
     const p = cache.refresh(); // mail:changed → same query

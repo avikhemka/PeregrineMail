@@ -3,6 +3,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type AccountStateEvent, type AccountSummary, type Mailbox, type SyncProgress } from "../lib/api";
+import { nextFrame } from "../lib/frame";
 
 export interface AccountLive extends AccountSummary {
   progress: SyncProgress | null;
@@ -24,7 +25,8 @@ export function useAppData(): AppData {
   return v;
 }
 
-/** Run `fn` at most once per animation frame (coalesces event bursts). */
+/** Run `fn` at most once per animation frame (coalesces event bursts). P6: a timer while the
+ *  window is hidden, so lists stay current behind it (lib/frame.ts). */
 export function useFrameCoalesced(fn: () => void): () => void {
   const ref = useRef(fn);
   ref.current = fn;
@@ -32,7 +34,7 @@ export function useFrameCoalesced(fn: () => void): () => void {
   return useCallback(() => {
     if (pending.current) return;
     pending.current = true;
-    requestAnimationFrame(() => {
+    nextFrame(() => {
       pending.current = false;
       ref.current();
     });

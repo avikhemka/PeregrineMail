@@ -2,7 +2,10 @@
 //
 // The thread list keeps reading the one PageCache it always reads; search only swaps that
 // cache's fetcher:
-//   - each input change is debounced (25 ms) and sent as `search_threads(q, 0, SEARCH_PAGE)`;
+//   - Q2: no fixed debounce. A keystroke with nothing in flight is sent at once as
+//     `search_threads(q, 0, SEARCH_PAGE)`; keystrokes while a query is in flight are coalesced
+//     and only the latest text is sent when it lands (trailing, latest wins), so a fast typist
+//     never queues a query per letter;
 //   - latest wins: a response for anything but the newest query is dropped (and the backend
 //     interrupts the stale query, answering `superseded`);
 //   - the newest response is installed with `cache.replace(fetcher, firstPage)`: one atomic
@@ -27,7 +30,6 @@
 import type { RemoteStatus, ThreadPage, ThreadRow } from "../../lib/api";
 import type { PageFetcher, PageResult } from "../../lib/pageCache";
 
-export const SEARCH_DEBOUNCE_MS = 25;
 /** One list page (src/features/threads/useThreadPages.ts PAGE_SIZE). */
 export const SEARCH_PAGE = 100;
 /** Ask the server by itself only when the local index found fewer threads than this. */
@@ -55,7 +57,6 @@ export interface SessionDeps {
   /** New results are on screen for `query` (the shell resets the cursor). */
   onResults?: (query: string) => void;
   onChange?: () => void;
-  debounceMs?: number;
   now?: () => number;
   /** SRC-4 server search; without these the session is local-only. */
   remoteStart?: (query: string) => Promise<RemoteStatus | null>;
@@ -92,7 +93,8 @@ export class SearchSession {
   private seq = 0;
   /** The newest query being fetched (old fetchers wait for it). */
   private inflight: { q: string; done: Promise<void> } | null = null;
-  private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Text typed while a query was in flight: sent when it lands (latest wins). */
+  private queued: string | null = null;
   private closed = false;
   /** Query text (trimmed) the server was asked for. */
   private remoteQuery: string | null = null;
@@ -115,25 +117,26 @@ export class SearchSession {
     this.typedAt = this.now();
     this.clearServerTimer();
     if (this.remoteQuery !== null && this.remoteQuery !== text.trim()) this.dropRemote();
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      this.timer = null;
-      void this.run(text);
-    }, this.deps.debounceMs ?? SEARCH_DEBOUNCE_MS);
-    this.changed();
+    if (this.inflight) {
+      // Trailing: the newest text goes out as soon as the running query lands.
+      this.queued = text;
+      this.changed();
+      return;
+    }
+    void this.run(text);
   }
 
-  /** Run the pending query now (Enter). */
+  /** Run the queued query now (Enter, ⌘↵) instead of waiting for the one in flight. */
   flush(): Promise<void> {
-    if (!this.timer) return Promise.resolve();
-    clearTimeout(this.timer);
-    this.timer = null;
-    return this.run(this.text);
+    if (this.queued === null) return Promise.resolve();
+    const q = this.queued;
+    this.queued = null;
+    return this.run(q);
   }
 
   /** True when the input has a query that is not yet on screen. */
   get pending(): boolean {
-    return this.timer !== null || this.status === "loading";
+    return this.queued !== null || this.status === "loading";
   }
 
   private fetcher(q: string): PageFetcher<ThreadRow> {
@@ -166,7 +169,13 @@ export class SearchSession {
     try {
       await this.runQuery(q, seq, t0);
     } finally {
-      if (this.inflight === flight) this.inflight = null;
+      if (this.inflight === flight) {
+        this.inflight = null;
+        // Keystrokes that arrived meanwhile: send only the newest text.
+        const next = this.queued;
+        this.queued = null;
+        if (next !== null && !this.closed) void this.run(next);
+      }
       release();
     }
   }
@@ -318,8 +327,7 @@ export class SearchSession {
 
   /** Leave search: drop in-flight work and put the base view back. */
   close(): void {
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    this.queued = null;
     this.clearServerTimer();
     if (this.remoteQuery !== null) this.dropRemote();
     this.seq++;
