@@ -185,7 +185,7 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   looked at in the running app.
 - The Dock badge follows `notify.splits` and is hidden while notifications are off; it is a
   count of unread conversations (not messages) and, for "inbox", of every account's inbox.
-- Not built: nothing from the PRD's P0/P1 lists is left unbuilt; everything remaining is
+- Not built: nothing from the PRD (P0, P1 or P2) is left unbuilt (audit of 2 Dec 2026); everything remaining is
   real-account verification and daily use.
 - Triage gaps closed on `w1/triage` (CMP-6, ACT-4, SND-3, §7.3.3), with these limits:
   - The list now holds at most 400 rows (100-row pages, 4 kept, 50-row lookahead). Fast J/K
