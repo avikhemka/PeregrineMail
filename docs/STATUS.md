@@ -192,6 +192,14 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   looked at in the running app.
 - The Dock badge follows `notify.splits` and is hidden while notifications are off; it is a
   count of unread conversations (not messages) and, for "inbox", of every account's inbox.
+- Shortcut sheet (`feat-shortcut-sheet`): `?` outside a text field opens every command with its
+  effective keys (remaps included), grouped, filterable, with a composer section (formatting,
+  ⌘J AI bar and its 1–4 edit menu) and the search operators; commands that do nothing in the
+  current view are dimmed (a snapshot of live keymap handlers when it opens). `help.shortcuts`
+  is a normal keymap command (palette, rebindable; the close key and hints follow the binding).
+  While open the sheet owns the keyboard (window capture listener), so nothing fires behind it.
+  A one-letter filter matches keys only. AI composer rows dim without an AI key.
+  Bench `ui.shortcuts_open`, 50 ms budget.
 - Not built: nothing from the PRD (P0, P1 or P2) is left unbuilt (audit of 2 Dec 2026); everything remaining is
   real-account verification and daily use.
 - Triage gaps closed on `w1/triage` (CMP-6, ACT-4, SND-3, §7.3.3), with these limits:
