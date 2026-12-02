@@ -12,6 +12,9 @@
 //        ?aierror=<code>  every request fails with that ai:error code (e.g. refused)
 //        ?aifail=0        never fail randomly
 //        ?aispend=demo    Settings → AI → Spend starts with a month of made-up history
+//        ?aistatusdelay=ms  the first ai_status answers this late (a slow Keychain read at
+//                         launch; tests/e2e-shortcuts uses it to load the status under an
+//                         open conversation)
 // Console: __peregrineMock.aiFailNext("invalid-key")
 // OpenRouter: a key containing "bad" is accepted by ai_key_set but rejected on use
 // (invalid-key). Claude API: the key must start with "sk-ant-"; one containing "bad" is
@@ -582,8 +585,10 @@ export function installAiMock(d: Deps): void {
     if (k.includes("offline")) return { verified: false, message: "Could not reach the Claude API." };
     return { verified: true, message: null };
   });
+  let statusDelay = Number(params.get("aistatusdelay") ?? 0) || 0;
   register("ai_status", async () => {
-    await wait(2, 8);
+    await wait(2 + statusDelay, 8 + statusDelay);
+    statusDelay = 0;
     const per: Record<string, boolean> = {};
     for (const a of d.accounts()) per[a.id] = st.accountEnabled[a.id] !== false;
     const providers = {

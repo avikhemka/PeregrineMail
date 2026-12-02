@@ -1,0 +1,60 @@
+# Shortcut end-to-end suite
+
+Every shortcut, in every context, pressed as real key events against the production UI
+build running on the in-browser mock (`src/lib/mock.ts`), in headless Chromium.
+
+```bash
+pnpm e2e:shortcuts                                   # inventory check + all cases
+node tests/e2e-shortcuts/run.mjs --grep triage       # some cases ("file › name" substring)
+node tests/e2e-shortcuts/run.mjs --coverage          # + inventory cells covered per group
+node tests/e2e-shortcuts/run.mjs --headed --jobs 1   # watch it
+node tests/e2e-shortcuts/inventory.mjs               # regenerate inventory.json
+```
+
+Needs `bench/ui`'s playwright-core and Chromium (`cd bench/ui && pnpm install --ignore-workspace
+&& node node_modules/playwright-core/cli.js install chromium-headless-shell`). The UI is
+rebuilt into `build/e2e-dist` when `src/` is newer (`--build` forces it). Failures leave a
+screenshot and a JSON state dump in `build/e2e-shortcuts/`.
+
+## Files
+
+- `inventory.json` — generated: each command (id, title, default keys, definition and handler
+  sites with their enable conditions), where it must work, where it must do nothing, the
+  effect to observe, and its test group; plus component-local keys and rebinding.
+- `annotations.mjs` — the hand-written half (contexts, effects, groups). The generator fails
+  when a command has no entry, an entry is stale, or a local key's source text moved.
+- `lib/harness.mjs` — `test()`, the `App` driver and the state probe.
+- `cases/*.mjs` — the tests. One file per group: `navigation`, `triage`, `compose`,
+  `ai-search-palette`, `reading-and-misc`.
+
+## Writing a case
+
+```js
+import { test, assert } from "../lib/harness.mjs";
+
+test("S stars the cursor row; S again unstars", { covers: ["triage.star@list"] }, async (app) => {
+  await app.press("s");
+  await app.until((s) => s.rows[0].starred, "row 0 starred");
+  await app.press("s");
+  await app.until((s) => !s.rows[0].starred, "row 0 unstarred");
+});
+```
+
+- Each test gets a fresh browser context and page, loaded at
+  `?threads=300&newmail=0&splits=0&ai=configured&aifail=0` with the list focused.
+  `opts.query` overrides knobs (`{ splits: null }` turns splits back on, `{ ai: null }` = no
+  AI key, `latesend: "1"`, `aistatusdelay: "1500"`, … see the top of `src/lib/mock.ts` and the
+  `install*Mock` files). `opts.init` runs in the page before load (seed `localStorage`).
+  `opts.load: { ready: "<selector>" }` waits for something other than list rows.
+- `app.press("g i", "shift+s", "mod+k", "#")` — keymap syntax; `mod` is ⌘.
+- `app.state()` — `title`, `rows[]` (`id`, `subject`, `unread`, `starred`, `muted`,
+  `checked`, `selected`), `cursor`, `thread` (`id`, `subject`), `dialogs[]` (aria-labels:
+  "Command palette", "Keyboard shortcuts", "Settings", "Move or label", "Ask your inbox", …),
+  `composer` (`title`, `focused`), `aiBar` ("phase:mode"), `summary` (card state), `search`
+  (`value`, `focused`), `toasts[]`, `chordHint`, `split`, `settingsSection`, `selectedCount`,
+  `focus`.
+- `app.until(pred, what)` polls until true; `app.unchanged(act, pick, what)` proves a key
+  did nothing. Prefer observable state over timing.
+- `covers: ["<id>@<context>"]` ties the test to inventory cells (`--coverage`).
+- Rows carry `data-thread-id` (`.tl [role=option][data-thread-id]`); the open conversation is
+  `article.tv[data-thread-id]`.
