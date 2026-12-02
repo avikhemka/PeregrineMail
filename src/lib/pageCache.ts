@@ -23,6 +23,8 @@ export interface PageResult<R> {
   rows: R[];
   /** Caller-defined data version the query was issued at (the overlay's no-flicker `asOf`). */
   asOf?: number;
+  /** Caller-defined change counter read when the query was issued (B2 staleness), kept with the page. */
+  stamp?: number;
   /** Backend snapshot/data version the page was read from, when the backend reports one. */
   version?: number | string;
   /** False while `total` is an estimate (the backend has not counted the view yet). */
@@ -35,6 +37,7 @@ export interface BatchResult<R> {
   totalExact?: boolean;
   version?: string;
   asOf?: number;
+  stamp?: number;
   pages: R[][] | null;
 }
 
@@ -48,6 +51,7 @@ export type PageFetcher<R> = ((offset: number, limit: number) => Promise<PageRes
 interface Page<R> {
   rows: R[];
   asOf: number;
+  stamp?: number;
   /** Epoch the data was requested in; newer epochs win. */
   epoch: number;
   /** Backend version the rows were read at (batch fetchers). */
@@ -60,13 +64,17 @@ const INEXACT_RETRIES = 8;
 /** Most offsets one batch call may carry (threads_pages' MAX_OFFSETS in db/commands.rs). */
 export const MAX_BATCH_PAGES = 16;
 
-export interface PageCacheOptions {
+export interface PageCacheOptions<R = unknown> {
   pageSize?: number;
   /** Max pages kept in memory; the protected (on-screen) pages are never evicted. */
   maxPages?: number;
   /** Rows above and below the requested range that `ensure` also loads (and protects), so
    *  the next page is there before J/K or scrolling reaches it. */
   lookahead?: number;
+  /** Q3: rows equal to a held row (same `idOf`, `same` true) keep the held object, and a page
+   *  whose rows all match keeps its array, so memoised row views skip a no-op refresh. */
+  idOf?: (row: R) => string;
+  same?: (a: R, b: R) => boolean;
 }
 
 export class PageCache<R> {
@@ -90,14 +98,57 @@ export class PageCache<R> {
   private floor = 0;
   private protectedPages = new Set<number>();
   private listeners = new Set<() => void>();
+  private idOf?: (row: R) => string;
+  private same?: (a: R, b: R) => boolean;
 
   constructor(
     private fetcher: PageFetcher<R>,
-    opts: PageCacheOptions = {},
+    opts: PageCacheOptions<R> = {},
   ) {
     this.pageSize = opts.pageSize ?? 200;
     this.maxPages = Math.max(1, opts.maxPages ?? 10);
     this.lookahead = Math.max(0, opts.lookahead ?? 0);
+    this.idOf = opts.idOf;
+    this.same = opts.same;
+  }
+
+  /** The fetcher the cache reads through now (a view's, or a search's). */
+  get currentFetcher(): PageFetcher<R> {
+    return this.fetcher;
+  }
+
+  /** Page 0 with the view's total (B2: what a per-view cache keeps), if loaded. */
+  firstPage(): { rows: R[]; total: number; totalExact: boolean; version?: string; asOf: number; stamp?: number } | undefined {
+    const p = this.pages.get(0);
+    if (!p || this.total === null) return undefined;
+    return { rows: p.rows, total: this.total, totalExact: this.totalExact, version: p.version, asOf: p.asOf, stamp: p.stamp };
+  }
+
+  /** Reuse held row objects (and whole page arrays) the new rows equal; see `same`. */
+  private reuse(p: number, rows: R[]): R[] {
+    const idOf = this.idOf;
+    const same = this.same;
+    if (!idOf || !same || this.pages.size === 0) return rows;
+    const old = this.pages.get(p)?.rows;
+    let held: Map<string, R> | null = null;
+    let changed = !old || old.length !== rows.length;
+    const out = new Array<R>(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const id = idOf(r);
+      let prev: R | undefined = old && old[i] && idOf(old[i]) === id ? old[i] : undefined;
+      if (!prev) {
+        if (!held) {
+          held = new Map();
+          for (const pg of this.pages.values()) for (const h of pg.rows) held.set(idOf(h), h);
+        }
+        prev = held.get(id);
+      }
+      if (prev && same(prev, r)) out[i] = prev;
+      else out[i] = r;
+      if (!old || old[i] !== out[i]) changed = true;
+    }
+    return changed ? out : old!;
   }
 
   /** Rows currently held (all loaded pages). */
@@ -193,8 +244,9 @@ export class PageCache<R> {
         if (epoch < this.floor) return;
         const cur = this.pages.get(p);
         if (cur && cur.epoch > epoch) return;
+        const rows = this.reuse(p, res.rows);
         this.pages.delete(p);
-        this.pages.set(p, { rows: res.rows, epoch, asOf: res.asOf ?? 0, version: typeof res.version === "string" ? res.version : undefined });
+        this.pages.set(p, { rows, epoch, asOf: res.asOf ?? 0, stamp: res.stamp, version: typeof res.version === "string" ? res.version : undefined });
         this.setTotal(res.total, res.totalExact);
         this.error = null;
         this.noteExact(res.totalExact);
@@ -276,8 +328,9 @@ export class PageCache<R> {
     pages.forEach((p, i) => {
       const cur = this.pages.get(p);
       if (cur && cur.epoch > epoch) return;
+      const rows = this.reuse(p, results[i].rows);
       this.pages.delete(p);
-      if (results[i].rows.length > 0 || p === 0) this.pages.set(p, { rows: results[i].rows, epoch, asOf: results[i].asOf ?? 0 });
+      if (rows.length > 0 || p === 0) this.pages.set(p, { rows, epoch, asOf: results[i].asOf ?? 0, stamp: results[i].stamp });
     });
     this.setTotal(total, results.length ? results[results.length - 1].totalExact : true);
     this.error = null;
@@ -321,9 +374,9 @@ export class PageCache<R> {
       pages.forEach((p, i) => {
         const cur = this.pages.get(p);
         if (cur && cur.epoch > epoch) return;
+        const rows = this.reuse(p, res.pages![i] ?? []);
         this.pages.delete(p);
-        const rows = res.pages![i] ?? [];
-        if (rows.length > 0 || p === 0) this.pages.set(p, { rows, epoch, asOf: res.asOf ?? 0, version: res.version });
+        if (rows.length > 0 || p === 0) this.pages.set(p, { rows, epoch, asOf: res.asOf ?? 0, stamp: res.stamp, version: res.version });
       });
     }
     // "Unchanged": the held rows equal the DB as of the request, so they are current as of
@@ -334,6 +387,7 @@ export class PageCache<R> {
         const cur = this.pages.get(p);
         if (!cur || cur.epoch > epoch || cur.asOf >= res.asOf) continue;
         cur.asOf = res.asOf;
+        if (res.stamp !== undefined) cur.stamp = res.stamp;
         restamped = true;
       }
     }
@@ -422,6 +476,7 @@ export class PageCache<R> {
       rows: first.rows.slice(0, this.pageSize),
       epoch: this.epoch,
       asOf: first.asOf ?? 0,
+      stamp: first.stamp,
       version: typeof first.version === "string" ? first.version : undefined,
     });
     this.exactTotal = null;

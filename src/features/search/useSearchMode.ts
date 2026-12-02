@@ -46,7 +46,16 @@ function whenIdle(fn: () => void, timeout = 1000): () => void {
   return () => clearTimeout(t);
 }
 
-export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf: () => number; onResults: () => void }): SearchMode {
+export function useSearchMode(o: {
+  cache: PageCache<ThreadRow>;
+  view: View;
+  asOf: () => number;
+  onResults: () => void;
+  /** B2: put the base view's cached first page back at once (false: nothing usable). */
+  restoreBase?: () => boolean;
+  /** Reset to the base view's own fetcher (so the live list keeps feeding the view cache). */
+  resetBase?: () => void;
+}): SearchMode {
   const live = useRef(o);
   live.current = o;
   const [session, setSession] = useState<SearchSession | null>(null);
@@ -77,7 +86,19 @@ export function useSearchMode(o: { cache: PageCache<ThreadRow>; view: View; asOf
           search: (q, off, lim) => api.searchThreads(q, off, lim),
           remoteStart: (q) => api.searchRemoteStart(q),
           remoteCancel: (q) => api.searchRemoteCancel(q),
-          cache: live.current.cache,
+          // Leaving search (or clearing the query) shows the base view's cached first page
+          // when there is one, instead of an empty list while it is read again (B2).
+          cache: {
+            replace: (f, first) => live.current.cache.replace(f, first),
+            reset: (f) => {
+              const o = live.current;
+              if (o.restoreBase?.()) return;
+              if (o.resetBase) o.resetBase();
+              else o.cache.reset(f);
+            },
+            ensure: (a, b) => live.current.cache.ensure(a, b),
+            refresh: () => live.current.cache.refresh(),
+          },
           baseFetcher: () => fetcherFor(live.current.view, live.current.asOf),
           asOf: () => live.current.asOf(),
           onChange: () => setTick((t) => t + 1),

@@ -1,4 +1,4 @@
-import { memo, useSyncExternalStore } from "react";
+import { memo, useEffect, useRef, useSyncExternalStore } from "react";
 import type { ThreadRow as Row } from "../../lib/api";
 import { accountColor, participantsLabel } from "../../lib/format";
 import { formatFull, formatRelative } from "../../lib/time";
@@ -7,9 +7,13 @@ import { snoozeStore } from "../snooze/store";
 import { muteStore } from "../thread/mute";
 import { IconMute } from "../thread/ReadingParts";
 import { autoSummaryStore } from "../ai/autoSummary";
+import { prefetchThread } from "../thread/threadCache";
 import "../snooze/snooze.css";
 
 export type RowAction = "archive" | "trash" | "star" | "unread";
+
+/** P7: a pointer resting this long on a row loads its thread (a pass over the list doesn't). */
+export const HOVER_INTENT_MS = 65;
 
 interface Props {
   row: Row | undefined;
@@ -50,6 +54,17 @@ export const ThreadRowView = memo(function ThreadRowView({
   const muted = useSyncExternalStore(muteStore.subscribe, () => (row ? muteStore.isMuted(row.accountId, row.id) : false));
   // AI-8: the automatic one-line summary replaces the snippet (same line, same height).
   const aiLine = useSyncExternalStore(autoSummaryStore.subscribe, () => (row ? autoSummaryStore.get(row.id, row.messageCount) : null));
+  const hover = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unhover = () => {
+    if (hover.current) clearTimeout(hover.current);
+    hover.current = null;
+  };
+  useEffect(
+    () => () => {
+      if (hover.current) clearTimeout(hover.current);
+    },
+    [],
+  );
   if (!row) {
     return (
       <div className="row row--skeleton" style={style} aria-hidden="true">
@@ -76,6 +91,19 @@ export const ThreadRowView = memo(function ThreadRowView({
       aria-selected={selected}
       id={`row-${index}`}
       onClick={() => onOpen(index)}
+      onMouseEnter={
+        row.server
+          ? undefined
+          : () => {
+              unhover();
+              const id = row.id;
+              hover.current = setTimeout(() => {
+                hover.current = null;
+                prefetchThread(id);
+              }, HOVER_INTENT_MS);
+            }
+      }
+      onMouseLeave={unhover}
     >
       <span
         className="row-dot"

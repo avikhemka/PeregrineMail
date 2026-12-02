@@ -2689,3 +2689,73 @@ serialisation of the bodies (about 1 MB of JSON for the all-bodies call); `ui.th
 `ui.open_thread_fast_j` (0 skeleton mounts over 20 × J, 10 ms, J, 30 ms, Enter; `__pgThreadSkeletons`).
 The 100k fixture now has 50 heavy conversations (`gen_mailbox.py`, one in 2,000 threads; half
 with bodies of exactly ~100 KB for the bench, half 30-300 KB); the small fixture is unchanged.
+
+## Lists: view switching, sync scoping, optimistic counts (wave 3)
+
+Files: `src/features/threads/{viewPages,changeScope,optimisticCounts}.ts`, `useThreadPages.ts`,
+`ThreadList.tsx`, `ThreadRow.tsx`; `Overlay.countPatches` in `src/lib/overlay/store.ts`.
+
+- **B2 per-view first pages** (`viewPages.ts`). An LRU of 8 `{viewKey → page 0, total,
+  totalExact, version, asOf, seq}`. The live list writes its own first page there on every
+  change; an idle pass (`prefetchViews`, `requestIdleCallback` or a 30 ms timer in WKWebView)
+  reads the views a key is likely to open (`prefetchTargets`: the splits next to the current
+  one, the first split or Inbox, Starred, Sent, Drafts, the other splits, All mail), one view
+  per idle slot, passing the held version so an unchanged view costs no rows. On a view switch
+  `useThreadPages` swaps the cached page in **during the render that switches**
+  (`PageCache.replace`, then `refresh()` behind it), so the first commit already shows the new
+  view's rows and the cursor (NAV-2) lands on its first row; with nothing usable it resets
+  (`reset`), and `ThreadList` draws nothing for 150 ms (`SKELETON_DELAY_MS`) before skeleton
+  rows. Esc from search uses the same path (`restoreBase` through `useSearchMode`).
+- **Staleness rule.** Every list-relevant `mail:changed` is logged with a sequence number
+  (`changeSeq`) and its thread ids; every read stores the sequence number current when it was
+  issued (`PageResult.stamp`). A cached page is *fresh* (no change since), *usable* (changes
+  named only threads it doesn't hold, or only delivered a body for one of its rows: it may lack
+  new mail, which the refresh adds) or *stale* (a change named one of its rows, named no
+  threads, or fell off the 512-entry log): stale pages are never shown. This is what keeps the
+  overlay's `asOf` rule sound across views: the overlay may drop a confirmed patch as soon as
+  any list reads past its ack, but the confirming event names the thread, so a cached page that
+  still holds the pre-action row is stale and the view is read instead. Rows are projected with
+  the page's own `asOf`, so pending (unconfirmed) actions apply to cached pages as to fresh ones.
+  While an account syncs the idle pass runs at most every 2 s and re-reads only stale pages.
+  After a change the pass waits until input has been idle for 1 s (`INPUT_IDLE_MS`) and then
+  re-reads only stale pages of the 3 likeliest targets (`CHANGE_TARGETS`); fast triage costs no
+  background reads. Changes to list membership that have no `mail:changed` (split edits, snooze
+  undo) call `noteViewChange(null, …)` so cached pages are stale. Esc from search falls back to
+  `resetBase()` (the view's own fetcher), so the live list keeps feeding the cache.
+- **Overlay gc across pages.** Pages of one list can be read at different overlay versions.
+  `ProjectedRows` passes the oldest loaded page's `asOf` as `gcAsOf`, so projecting a newer page
+  never collects a settled patch an older page still relies on.
+- **Q3 scoped `mail:changed`** (`changeScope.ts`). `Thread` or any unknown class (or no
+  classes) refreshes everything. `Message`/`MessageBody`/`File` alone (a body arrived) refreshes
+  only a list holding one of the event's threads (the snippet comes from the newest message);
+  splits and the sidebar skip it. `Task`, contacts, calendars and `Process*` refresh nothing.
+  `Folder` alone (sync progress, or a rename) refetches the sidebar at most every 2 s; `Label`
+  refetches it at once. `useSplits` takes the list's 200 ms throttle while an account syncs. A
+  hidden list (a panel, Scheduled, Snoozed; not an open thread, which E / J advance through)
+  only notes that it is behind and refreshes when shown. Refreshes keep equal rows' objects (and a page's array when nothing changed:
+  `PageCache` `idOf`/`same`, `sameRow`), `onOpen` is stable and `now` changes once a minute, so
+  memoised rows skip a no-op refresh; `myEmails` is keyed on the addresses, not the accounts
+  (sync progress replaced it many times a second).
+- **Q8** the selected row's highlight has no transition (in or out); hover still fades in.
+- **P2 optimistic counts** (`optimisticCounts.ts`). Count reads (`mailboxes_list`,
+  `splits_list`) are stamped with the overlay version captured before them.
+  `Overlay.countPatches(asOf)` lists threads whose non-bulk patches that read doesn't show
+  (`ackVersion` null or later): the row before them and the row after them in any view. A
+  mailbox counts a thread if the row's `categoryIds` hold it (else the inbox for inbox/split
+  actions, or the mailbox it was acted in); a split if the action was taken in it, or the split
+  whose cached first page holds the thread. `unread` and `total` move by after - before. A
+  patch the overlay drops after it completed is carried (`PatchCarry`) until a count read at or
+  after its ack lands, so a badge never steps back for a frame; a failed or cancelled one is
+  dropped at once. Row patches are idempotent, count deltas are not: a read may run after the
+  engine committed a task but before the UI saw the confirming event, so a count read that lands
+  while any count patch is unconfirmed as of its `asOf` is held (`CountGate`; the badge keeps the
+  last trusted read plus the patches) and retried; a run of held reads ends after 1 s
+  (`COUNT_HOLD_MAX_MS`), which can still double-count briefly. Not covered: moves *into* a folder (the destination's count follows the
+  engine), select-all actions, snooze.
+- **P7 hover prefetch.** A pointer resting 65 ms on a row calls `prefetchThread` (server-search
+  rows excluded); leaving the row cancels it.
+- **Benches** (`bench/ui/run.mjs`): `ui.view_switch_to_rows` (keydown → first paint with the
+  new view's real rows, `__pgViewRows`; Tab, ⇧Tab, g s/i/t/d), `ui.view_switch_to_rows_cold`
+  (cache emptied before each key, `__pgViewCacheClear`, report only), `ui.key_j_during_sync`
+  (J while `__peregrineMock.syncStorm(5)` emits 5 events/s), `ui.sync_storm_reads_per_s`
+  (backend reads per second during the storm, report only).

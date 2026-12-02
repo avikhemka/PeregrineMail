@@ -24,6 +24,7 @@ export function dispatchKey(e: KeyboardEvent): void {
     e.preventDefault();
     e.stopPropagation();
     if (recordTimings) {
+      if (typeof window !== "undefined") window.__pgLastKeyAt = t0;
       // rAF runs before the next paint; the message posted from it runs right
       // after that paint, which is the "visible result" moment.
       requestAnimationFrame(() => {

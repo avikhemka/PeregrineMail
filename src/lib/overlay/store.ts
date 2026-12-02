@@ -66,6 +66,10 @@ export interface ProjectWindow {
   offset?: number;
   /** `rows` reaches the end of the list. Default true. */
   atEnd?: boolean;
+  /** Collect settled entries only up to this version (default `asOf`). A caller projecting
+   *  several pages read at different versions passes the oldest, so projecting a newer page
+   *  never drops an entry an older page still needs. */
+  gcAsOf?: number;
 }
 
 interface UndoRecord {
@@ -91,6 +95,23 @@ interface BulkParts {
   /** Failed flag parts whose local flags were put back (or are waiting for `parts`). */
   compensated: Set<string>;
   toCompensate: Set<string>;
+}
+
+/** P2: a thread whose pending patches a count read at some version does not show yet. */
+export interface CountPatch {
+  threadId: string;
+  accountId: string;
+  /** The view the first of its patches was made in. */
+  origin: View;
+  /** The row before its pending patches (as the count read it). */
+  before: ThreadRow;
+  /** The row in `view` with the pending patches applied; null = it left `view`. */
+  after(view: View): ThreadRow | null;
+  /** When the engine committed the last of them (null: not yet). Counts read at or after it
+   *  already show the change. Live: follows the engine after the patch was taken. */
+  readonly ackVersion: number | null;
+  /** Every one of them completed without error (live). */
+  readonly settled: boolean;
 }
 
 /** One pending change, for the sync indicator. */
@@ -469,7 +490,7 @@ export class Overlay {
   /** Pending patches on top of `rows` (a query result for `view`, issued at version `asOf`).
    *  O(rows + pending threads). Returns `rows` itself when nothing changes. */
   project(rows: readonly ThreadRow[], view: View, asOf: number, win: ProjectWindow = {}): readonly ThreadRow[] {
-    this.gc(asOf);
+    this.gc(Math.min(asOf, win.gcAsOf ?? asOf));
     if (this.entries.size === 0) return rows;
     if (this.dirty) this.reindex();
     const rv = this.ctx.resolveView(view);
@@ -553,6 +574,41 @@ export class Overlay {
       if (e.action.applyScoped?.(stubRow("", e.accountId), rv) === null) handles.add(scope.handle);
     }
     return { ids, handles: [...handles] };
+  }
+
+  /**
+   * P2 optimistic counts: threads with patches a count read at `asOf` (overlay version captured
+   * before the read) does not reflect yet. Bulk selections and holds are left out (their counts
+   * follow the engine).
+   */
+  countPatches(asOf: number): CountPatch[] {
+    if (this.entries.size === 0) return [];
+    if (this.dirty) this.reindex();
+    const out: CountPatch[] = [];
+    for (const [id, list] of this.byThread) {
+      const live = list.filter((e) => !e.hold && !e.bulk && !e.action.bulk && !(e.ackVersion !== null && e.ackVersion <= asOf));
+      if (!live.length) continue;
+      const first = live[0];
+      const before = first.action.snapshots.get(id);
+      if (!before) continue;
+      const ctx = this.ctx;
+      out.push({
+        threadId: id,
+        accountId: before.accountId,
+        origin: first.action.origin,
+        before,
+        after: (view) => this.fold(before, id, live, ctx.resolveView(view), asOf),
+        get ackVersion() {
+          let ack: number | null = 0;
+          for (const e of live) ack = ack === null || e.ackVersion === null ? null : Math.max(ack, e.ackVersion);
+          return ack;
+        },
+        get settled() {
+          return live.every((e) => e.settled && !e.undone);
+        },
+      });
+    }
+    return out;
   }
 
   // --- internals ---

@@ -27,16 +27,20 @@
   padding: 0 var(--s-4) 0 18px;
   border-radius: var(--r-3);
   contain: layout style paint;
-  transition: background-color var(--dur-1) var(--ease-out);
 }
 
+/* Q8: only hover fades in. The selection highlight is never animated, in or out: the cursor is
+   fully drawn in the keypress frame and the old one is gone in it (a transition on .row would
+   fade the row J just left). */
 .row:hover {
   background: var(--hover);
+  transition: background-color var(--dur-1) var(--ease-out);
 }
 
 .row--selected,
 .row--selected:hover {
   background: var(--accent-wash);
+  transition: none;
 }
 
 .row--selected::before {

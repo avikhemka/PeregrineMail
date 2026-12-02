@@ -4,6 +4,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type AccountStateEvent, type AccountSummary, type Mailbox, type SyncProgress } from "../lib/api";
 import { nextFrame } from "../lib/frame";
+import { changeScope } from "../features/threads/changeScope";
+import { COUNT_RETRY_MS, CountGate, countsClock } from "../features/threads/optimisticCounts";
+
+/** Q3: a folder-status-only change (sync progress) refetches the sidebar at most this often. */
+const LAZY_MAILBOXES_MS = 2000;
 
 export interface AccountLive extends AccountSummary {
   progress: SyncProgress | null;
@@ -13,6 +18,8 @@ interface AppData {
   accounts: AccountLive[] | null; // null while loading
   accountsError: string | null;
   mailboxes: Mailbox[];
+  /** Overlay version captured before `mailboxes` was read (P2 optimistic counts). */
+  mailboxesAsOf: number;
   myEmails: Set<string>;
   reloadAccounts: () => Promise<void>;
 }
@@ -49,7 +56,8 @@ function errText(e: unknown): string {
 export function AppDataProvider({ children }: { children: ReactNode }) {
   const [accounts, setAccounts] = useState<AccountLive[] | null>(null);
   const [accountsError, setAccountsError] = useState<string | null>(null);
-  const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
+  const [mb, setMb] = useState<{ list: Mailbox[]; asOf: number }>({ list: [], asOf: 0 });
+  const mailboxes = mb.list;
 
   // account:state events that arrive before the list (or for an account the
   // list doesn't have yet) are kept, latest per account, and applied on load.
@@ -73,14 +81,39 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const gate = useRef<CountGate>(null);
+  const mbLoaded = useRef(false);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reloadMailboxes = useCallback(async () => {
     try {
-      setMailboxes(await api.mailboxesList());
+      const asOf = countsClock();
+      const list = await api.mailboxesList();
+      // P2: a read that may already include an unconfirmed action is not shown (no double count).
+      // The first read is always shown (there is nothing older to keep).
+      if ((gate.current ??= new CountGate()).accept(asOf) || !mbLoaded.current) {
+        mbLoaded.current = true;
+        setMb({ list, asOf });
+      }
+      else if (!retry.current)
+        retry.current = setTimeout(() => {
+          retry.current = null;
+          reloadMailboxesRef.current();
+        }, COUNT_RETRY_MS);
     } catch {
       /* sidebar keeps the last good list */
     }
   }, []);
   const reloadMailboxesSoon = useFrameCoalesced(reloadMailboxes);
+  const reloadMailboxesRef = useRef(reloadMailboxesSoon);
+  reloadMailboxesRef.current = reloadMailboxesSoon;
+  const lazyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reloadMailboxesLazy = useCallback(() => {
+    if (lazyTimer.current) return;
+    lazyTimer.current = setTimeout(() => {
+      lazyTimer.current = null;
+      reloadMailboxesSoon();
+    }, LAZY_MAILBOXES_MS);
+  }, [reloadMailboxesSoon]);
 
   useEffect(() => {
     let un1: (() => void) | undefined;
@@ -110,22 +143,30 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
         () => void reloadAccounts(),
       );
     void reloadMailboxes();
-    void api.onMailChanged(() => reloadMailboxesSoon()).then((u) => (dead ? u() : (un2 = u)));
+    void api
+      .onMailChanged((e) => {
+        const m = changeScope(e).mailboxes;
+        if (m === "now") reloadMailboxesSoon();
+        else if (m === "lazy") reloadMailboxesLazy();
+      })
+      .then((u) => (dead ? u() : (un2 = u)));
     return () => {
       dead = true;
+      if (lazyTimer.current) clearTimeout(lazyTimer.current);
+      lazyTimer.current = null;
       un1?.();
       un2?.();
     };
-  }, [reloadAccounts, reloadMailboxes, reloadMailboxesSoon]);
+  }, [reloadAccounts, reloadMailboxes, reloadMailboxesSoon, reloadMailboxesLazy]);
 
-  const myEmails = useMemo(
-    () => new Set((accounts ?? []).map((a) => a.email.toLowerCase())),
-    [accounts],
-  );
+  // Keyed on the addresses, not the account objects: sync progress replaces those many times a
+  // second, and a new set would re-render every list row (Q3).
+  const emailsKey = (accounts ?? []).map((a) => a.email.toLowerCase()).join("\n");
+  const myEmails = useMemo(() => new Set(emailsKey ? emailsKey.split("\n") : []), [emailsKey]);
 
   const value = useMemo<AppData>(
-    () => ({ accounts, accountsError, mailboxes, myEmails, reloadAccounts }),
-    [accounts, accountsError, mailboxes, myEmails, reloadAccounts],
+    () => ({ accounts, accountsError, mailboxes, mailboxesAsOf: mb.asOf, myEmails, reloadAccounts }),
+    [accounts, accountsError, mailboxes, mb.asOf, myEmails, reloadAccounts],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

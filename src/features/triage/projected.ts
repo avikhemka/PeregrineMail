@@ -55,6 +55,13 @@ export class ProjectedRows implements RowSource {
     const pages = Math.max(1, Math.ceil(rawTotal / size));
     // ACT-4: a pending select-all removal empties the view, pages not loaded included.
     const cleared = (this.cleared = overlay.clearsView(view));
+    // Pages can be read at different overlay versions; settled entries are collected only up
+    // to the oldest, or a newer page would drop the patches an older page still relies on.
+    let gcAsOf = Infinity;
+    for (let p = 0; p < pages; p++) {
+      const raw = cache.page(p);
+      if (raw && raw.asOf < gcAsOf) gcAsOf = raw.asOf;
+    }
     let at = 0;
     for (let p = 0; p < pages; p++) {
       const raw = cache.page(p);
@@ -67,7 +74,7 @@ export class ProjectedRows implements RowSource {
         at += rawLen;
         continue;
       }
-      let rows = overlay.project(raw.rows, view, raw.asOf, { offset: p * size, atEnd: p === pages - 1 });
+      let rows = overlay.project(raw.rows, view, raw.asOf, { offset: p * size, atEnd: p === pages - 1, gcAsOf });
       // M4: conversations snoozed from this window leave every list but Snoozed at once (SNZ-1).
       if (hideSnoozed) rows = rows.filter((r) => !snoozeStore.isHidden(r.id));
       this.push(at, rows.length, rows, p);
