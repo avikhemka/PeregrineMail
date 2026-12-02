@@ -159,6 +159,17 @@ struct RawUsage {
     #[serde(default)]
     total_tokens: u64,
     cost: Option<f64>,
+    prompt_tokens_details: Option<RawPromptDetails>,
+}
+
+/// `usage.prompt_tokens_details`: the part of the prompt served from (or written to) the
+/// provider's prompt cache.
+#[derive(Deserialize, Default)]
+struct RawPromptDetails {
+    #[serde(default)]
+    cached_tokens: u64,
+    #[serde(default)]
+    cache_write_tokens: u64,
 }
 
 #[derive(Deserialize)]
@@ -208,11 +219,16 @@ pub fn interpret(data: &str) -> ChunkInfo {
     if !delta.is_empty() {
         info.delta = Some(delta);
     }
-    info.usage = raw.usage.map(|u| AiUsage {
-        prompt_tokens: u.prompt_tokens,
-        completion_tokens: u.completion_tokens,
-        total_tokens: if u.total_tokens > 0 { u.total_tokens } else { u.prompt_tokens + u.completion_tokens },
-        cost: u.cost,
+    info.usage = raw.usage.map(|u| {
+        let d = u.prompt_tokens_details.unwrap_or_default();
+        AiUsage {
+            prompt_tokens: u.prompt_tokens,
+            completion_tokens: u.completion_tokens,
+            total_tokens: if u.total_tokens > 0 { u.total_tokens } else { u.prompt_tokens + u.completion_tokens },
+            cost: u.cost,
+            cache_read_tokens: d.cached_tokens.min(u.prompt_tokens),
+            cache_write_tokens: d.cache_write_tokens.min(u.prompt_tokens),
+        }
     });
     info
 }
@@ -291,6 +307,10 @@ mod tests {
         let u = i.usage.unwrap();
         assert_eq!((u.prompt_tokens, u.completion_tokens, u.total_tokens), (10, 5, 15));
         assert_eq!(u.cost, Some(0.0001));
+        assert_eq!(u.cache_read_tokens, 0);
+        let i = interpret(r#"{"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":5,"cost":0.002,"prompt_tokens_details":{"cached_tokens":60}}}"#);
+        let u = i.usage.unwrap();
+        assert_eq!((u.total_tokens, u.cache_read_tokens, u.cache_write_tokens), (105, 60, 0));
     }
 
     #[test]

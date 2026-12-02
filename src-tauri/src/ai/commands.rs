@@ -10,8 +10,8 @@ use super::{AiService, AiSink, AppMail, TauriSink};
 use crate::search::SearchService;
 use crate::state::AppState;
 use crate::types::{
-    AiAskArgs, AiAutoStatus, AiAutoSummary, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiPreview, AiProvider, AiRequest,
-    AiSettingsInput, AiStarted, AiStatus, AiStyleArgs, AiSummarizeArgs, CmdError, CmdResult,
+    AiAskArgs, AiAutoStatus, AiAutoSummary, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiOpenRouterUsage, AiProvider,
+    AiRequest, AiSettingsInput, AiSpend, AiStarted, AiStatus, AiStyleArgs, AiSummarizeArgs, CmdError, CmdResult,
 };
 
 type Ai<'a> = State<'a, Arc<AiService>>;
@@ -112,17 +112,11 @@ async fn prepare(ai: &Arc<AiService>, m: AppMail, req: AiRequest) -> CmdResult<s
     blocking(move || ai.prepare(&req, &m)).await
 }
 
-/// Exactly what an action would send (PRD §7.5). Sends nothing.
-#[tauri::command]
-pub async fn ai_preview(ai: Ai<'_>, state: State<'_, AppState>, search: Search<'_>, request: AiRequest) -> CmdResult<AiPreview> {
-    Ok(prepare(ai.inner(), mail(&state, Some(&search)), request).await?.preview)
-}
-
 async fn run(ai: &Arc<AiService>, m: AppMail, app: AppHandle, req: AiRequest) -> CmdResult<AiStarted> {
     let p = prepare(ai, m, req).await?;
     let sink: Arc<dyn AiSink> = Arc::new(TauriSink(app));
     let request_id = ai.start(&p, sink)?;
-    Ok(AiStarted { request_id, preview: p.preview })
+    Ok(AiService::started(request_id, p))
 }
 
 #[tauri::command]
@@ -140,8 +134,8 @@ pub async fn ai_summarize(ai: Ai<'_>, state: State<'_, AppState>, app: AppHandle
     run(ai.inner(), mail(&state, None), app, AiRequest::Summarize(args)).await
 }
 
-/// AI-7: answer a question from mail found by local search. Pass the `threadIds` of the
-/// preview the user saw, so exactly those sources are sent.
+/// AI-7: answer a question from mail found by local search (or from `threadIds`). The
+/// reply names the sources sent, numbered as the answer cites them.
 #[tauri::command]
 pub async fn ai_ask(ai: Ai<'_>, state: State<'_, AppState>, search: Search<'_>, app: AppHandle, args: AiAskArgs) -> CmdResult<AiStarted> {
     run(ai.inner(), mail(&state, Some(&search)), app, AiRequest::Ask(args)).await
@@ -177,10 +171,31 @@ pub async fn ai_style_set(
 
 /// AI-6 "Generate from my sent mail": sends ~36 of the account's recent sent emails (quotes
 /// and signatures removed; no `to=` labels, but names inside the text stay) to the active
-/// provider and streams back a style guide. User-triggered only; `ai_preview {action: "style"}` shows the request first.
+/// provider and streams back a style guide. User-triggered only.
 #[tauri::command]
 pub async fn ai_style_generate(ai: Ai<'_>, state: State<'_, AppState>, app: AppHandle, account_id: String) -> CmdResult<AiStarted> {
     run(ai.inner(), mail(&state, None), app, AiRequest::Style(AiStyleArgs { account_id, model: None })).await
+}
+
+/// AI spend from the local log: today (since `dayStart`), this month (since `monthStart`;
+/// both unix seconds of the user's local midnight), all time, and 30-day breakdowns.
+#[tauri::command]
+pub async fn ai_spend(ai: Ai<'_>, day_start: i64, month_start: i64) -> CmdResult<AiSpend> {
+    let ai = ai.inner().clone();
+    blocking(move || ai.spend(day_start, month_start)).await
+}
+
+/// Forget the AI spend log.
+#[tauri::command]
+pub async fn ai_spend_clear(ai: Ai<'_>) -> CmdResult<u32> {
+    let ai = ai.inner().clone();
+    blocking(move || ai.spend_clear()).await
+}
+
+/// OpenRouter's own total for the saved key (cached ten minutes). Null without a key.
+#[tauri::command]
+pub async fn ai_openrouter_usage(ai: Ai<'_>, refresh: Option<bool>) -> CmdResult<Option<AiOpenRouterUsage>> {
+    ai.openrouter_usage(refresh.unwrap_or(false)).await
 }
 
 /// Returns false when the request had already finished.

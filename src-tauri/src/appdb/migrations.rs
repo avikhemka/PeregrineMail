@@ -121,6 +121,40 @@ CREATE TABLE ai_cache (
 );
 CREATE INDEX ai_cache_created ON ai_cache(created_at);
 "#,
+    // 4: AI spend log (owned by src-tauri/src/ai): one row per AI request that reached the
+    // provider. `input_tokens` excludes cache reads/writes; `cost_usd` is NULL when unpriced.
+    r#"
+CREATE TABLE ai_usage (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    at                 INTEGER NOT NULL,
+    account_id         TEXT,
+    kind               TEXT NOT NULL,
+    provider           TEXT NOT NULL,
+    model              TEXT NOT NULL,
+    input_tokens       INTEGER NOT NULL DEFAULT 0,
+    output_tokens      INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd           REAL,
+    cost_source        TEXT NOT NULL CHECK (cost_source IN ('provider','estimated','unknown')),
+    outcome            TEXT NOT NULL DEFAULT 'ok'
+);
+-- Covering: the Spend windows (a month at most) are answered from the index alone.
+CREATE INDEX ai_usage_at ON ai_usage(at, kind, provider, model, cost_source, cost_usd, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens);
+-- All-time totals, kept in step with ai_usage on every insert (Settings stays O(1) in history).
+CREATE TABLE ai_usage_rollup (
+    kind        TEXT NOT NULL,
+    provider    TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    cost_source TEXT NOT NULL,
+    requests    INTEGER NOT NULL,
+    tokens      INTEGER NOT NULL,
+    cost_usd    REAL NOT NULL,
+    unpriced    INTEGER NOT NULL,
+    first_at    INTEGER NOT NULL,
+    PRIMARY KEY (kind, provider, model, cost_source)
+);
+"#,
 ];
 
 pub(crate) fn latest() -> i64 {
@@ -166,7 +200,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             tables,
-            ["ai_cache", "drafts", "follow_ups", "from_rules", "identities", "outbox", "settings", "snoozes", "splits", "undo_history"]
+            ["ai_cache", "ai_usage", "ai_usage_rollup", "drafts", "follow_ups", "from_rules", "identities", "outbox", "settings", "snoozes", "splits", "undo_history"]
         );
         let mode: String = t
             .db

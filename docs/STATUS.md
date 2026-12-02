@@ -14,7 +14,7 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
 | M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`, the binding gate, run locally); CI runs tests and reports bench numbers (report-only on shared runners). |
 | M4 Workflow | Done | Split inbox, snooze, follow-up, send later, undo send, late-send hold, menu-bar helper, Dock badge. |
-| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J draft/edit, ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7), context preview. |
+| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J draft/edit, ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7). AI surfaces show no model, provider or token details; Settings → AI → Spend logs every request's tokens and cost locally (Claude API estimated at list price). |
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |
 
 Also built (P1): remote-image load once / always for sender, attachments with
@@ -43,8 +43,8 @@ recent sent emails via `ai_style_generate`, user-triggered, nothing saved until 
 (`ai/voice.rs`: Sent folder / Gmail Sent label threads plus an FTS lookup of each recipient,
 ranked: to the draft's recipients (labelled `to="<name>"`, at most 8), then same kind
 (reply/new), then newest; quotes, signatures, auto-generated, short and near-duplicate mail
-skipped; the thread being replied to excluded). Off sends neither. The "Context sent" line
-and preview show the notes and how many samples went to these recipients. Not yet tried with
+skipped; the thread being replied to excluded). Off sends neither. (The "Context sent" line that showed this was removed with
+the AI declutter; the request is internal only.) Not yet tried with
 real sent mail or a real key; selection timing on the 100k fixture in docs/m1-design.md "AI".
 Review fixes: ⌘↵ no longer saves mid-generate; the composer's setup link focuses that
 account's box; the recipient lookup only takes this account's sent threads, newest first; an
@@ -132,7 +132,9 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   429/529/5xx, model-list pagination, key check, no sampling params). Not yet tried with a
   real key. Limits: the request shape is pinned to API version `2026-10-21` and the
   `server-side-fallback-2026-07-01` beta; prices in the model picker come from a built-in list
-  (new models show "—"); usage shows tokens but no cost; a 429 shows the `retry-after` wait
+  (new models show "—"); Claude API spend is estimated from token usage at list price (the
+  price table in `ai/anthropic.rs` must be updated by hand when Anthropic changes prices); a
+  429 shows the `retry-after` wait
   but does not retry by itself; a reply cut off at `max_tokens` is shown as it is, without a
   warning; older Claude models from the live list are sent without `output_config.effort` only
   when the list marks effort unsupported, and are otherwise untested; prompt caching only marks the AI-6 voice-sample system prompt
@@ -143,6 +145,12 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   make. Suggested wording: "…except provider mail traffic and user-triggered requests to the
   chosen AI provider (OpenRouter or the Claude API)." The Tauri CSP needs no change (AI
   requests go from Rust; `connect-src` stays `'self' ipc: http://ipc.localhost`).
+- AI spend (Settings → AI → Spend): every request that reached the provider is logged in the
+  app DB (`ai_usage`), including failed and cancelled streams; tokens a cut-off stream had not
+  reported yet are estimated (~4 characters a token), and an OpenRouter request cut off before
+  its last chunk is priced from the model list. Requests from before this change are not in
+  the log. "OpenRouter says" is OpenRouter's own total for the key (all apps using it), fetched
+  in the background when Settings → AI opens. Tested against fake providers only.
 - Automatic AI (AI-8, SPL-6) is tested against a fake provider only: real-model summary quality,
   classification accuracy and real token use per request are unmeasured, and it has not run in
   the bundled app. Choices: "long" = 4+ messages or 6,000+ characters of text; the queue looks

@@ -5,8 +5,6 @@ import { cleanBody, composeBody, markerHtml, planDraft, planEdit, tailStart, tex
 import { accountEnabled, checkKey, filterModels, formatContext, perMillion, priceLabel } from "./settingsForm";
 import { AiBus, type AiBusBackend } from "./stream";
 import { parseSummary } from "./AiSummary";
-import { contextParts } from "./ui";
-import type { AiPreview } from "../../lib/api";
 
 const SIG = `<div data-peregrine-signature="me@x.io"><p>— Sam</p></div>`;
 const QUOTE = `<div data-peregrine-quote=""><p>On Tue, Ana wrote:</p><blockquote type="cite">old &amp; quoted</blockquote></div>`;
@@ -114,7 +112,7 @@ function fakeBackend() {
   };
   return { backend, cbs, cancel };
 }
-const started = (id: string): AiStarted => ({ requestId: id, preview: { model: "m", messages: [], maxTokens: 1, estimatedPromptTokens: 1, truncated: false, omittedMessages: 0, voiceSamples: 0 } });
+const started = (id: string): AiStarted => ({ requestId: id, model: "m", provider: "openrouter" });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 describe("AiBus", () => {
@@ -250,30 +248,5 @@ describe("errors and summary", () => {
 
   it("parses overview + points", () => {
     expect(parseSummary("Ana wants a date.\n- Decision: yes\n- Open: who\n  continues")).toEqual({ lead: "Ana wants a date.", points: ["Decision: yes", "Open: who continues"] });
-  });
-});
-
-describe("Context sent line (PRD §7.5)", () => {
-  const pv = (over: Partial<AiPreview> = {}): AiPreview => ({ model: "m", messages: [], maxTokens: 1, estimatedPromptTokens: 1, truncated: false, omittedMessages: 0, voiceSamples: 0, ...over });
-  const texts = (p: Parameters<typeof contextParts>[0]) => contextParts(p).map((x) => x.text);
-
-  it("follows the preview, not the client's thread cache", () => {
-    // reply from the list: no cached detail (messages null), but the request carries the thread
-    expect(texts({ preview: pv({ threadMessages: 4 }), messages: null, thread: true })).toEqual(["4 messages from this thread"]);
-    // a stale cache count never wins over the preview
-    expect(texts({ preview: pv({ threadMessages: 2, omittedMessages: 3, truncated: true }), messages: 9, thread: true })).toEqual([
-      "2 messages from this thread",
-      "3 older left out",
-    ]);
-    expect(texts({ preview: pv({ threadMessages: 0 }), messages: null })).toEqual(["your instruction only"]);
-  });
-
-  it("never claims 'instruction only' for a thread request before the preview arrives", () => {
-    expect(texts({ preview: null, messages: null, thread: true })).toEqual(["this thread"]);
-    expect(texts({ preview: null, messages: null, thread: false })).toEqual(["your instruction only"]);
-  });
-
-  it("selection and voice samples", () => {
-    expect(texts({ preview: pv({ voiceSamples: 2 }), selectionWords: 3 })).toEqual(["selected text only · 3 words", "2 of your sent emails as style samples"]);
   });
 });

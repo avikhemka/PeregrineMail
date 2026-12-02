@@ -15,6 +15,7 @@ import { describeAiError } from "./errors";
 import { IconQuill, IconRefresh } from "./ui";
 import { AutoAiSettings } from "./AutoAiSettings";
 import { StyleSettings } from "./style";
+import { SpendSettings } from "./SpendSettings";
 import "./ai.css";
 
 /** `embedded`: rendered inside Settings (M6) — no modal chrome, Esc belongs to the host. */
@@ -140,8 +141,8 @@ export function AiSettings({
     <>
         <p className="ai-set-lede">
           Peregrine talks to the AI provider you choose with your own key. Nothing is sent unless you ask — a draft, an
-          edit, a summary or a question — and Peregrine shows what goes out first. The automatic features below are the
-          only exception, and only once you switch them on.
+          edit, a summary or a question. The automatic features below are the only exception, and only once you switch
+          them on. What it costs is counted under Spend.
         </p>
 
         <section className="ai-set-sec" aria-labelledby="ai-prov-h">
@@ -291,6 +292,9 @@ export function AiSettings({
             <StyleSettings accounts={accounts} status={status} provider={prov} autoFocus={focus === "style"} focusAccount={focusAccount} />
             <AutoAiSettings provider={prov} />
           </>
+        )}
+        {(configured || providerStatus(status, "openrouter").configured || providerStatus(status, "anthropic").configured) && (
+          <SpendSettings openrouterKey={providerStatus(status, "openrouter").configured} />
         )}
     </>
   );

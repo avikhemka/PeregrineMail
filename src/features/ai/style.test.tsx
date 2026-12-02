@@ -1,9 +1,8 @@
 // AI-6 "write in my voice" in the UI: the Settings → AI "Your writing style" section, the
-// composer bar's switch + "Set up your writing style" link, the "Context sent" line, and the
-// browser mock's commands.
+// composer bar's switch + "Set up your writing style" link, and the browser mock's commands.
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { AiPreview, AiStatus } from "../../lib/api";
+import type { AiStarted, AiStatus } from "../../lib/api";
 import type { AccountLive } from "../../app/data";
 
 const opened: (string | undefined)[] = [];
@@ -20,7 +19,6 @@ vi.mock("./store", async (orig) => {
 });
 
 const { STYLE_MAX, StyleAccount, StyleSettings, StyleSwitch, canSaveStyle, hasStyleProfile, styleBoxId, styleLength, styleSwitchTitle } = await import("./style");
-const { contextParts } = await import("./ui");
 const { describeAiError } = await import("./errors");
 const { DEFAULTS, validateSetting } = await import("../settings/schema");
 
@@ -141,27 +139,8 @@ describe("Your writing style (Settings → AI)", () => {
   });
 });
 
-describe("Context sent (PRD §7.5) for AI-6", () => {
-  const base: AiPreview = { model: "m", messages: [], maxTokens: 1, estimatedPromptTokens: 1, truncated: false, omittedMessages: 0, threadMessages: 2, voiceSamples: 0 };
-
-  it("draft: names the style notes and recipient-matched samples", () => {
-    const t = contextParts({ preview: { ...base, styleProfile: true, voiceSamples: 9, voiceMatched: 3 }, thread: true }).map((p) => p.text);
-    expect(t).toContain("your writing style notes");
-    expect(t).toContain("9 of your sent emails as style samples (3 to these recipients)");
-    const off = contextParts({ preview: base, thread: true }).map((p) => p.text);
-    expect(off.join(" ")).not.toMatch(/style/);
-  });
-
-  it("style generation: only the sent emails", () => {
-    const t = contextParts({ preview: { ...base, threadMessages: 0, voiceSamples: 36 }, kind: "style" });
-    expect(t.map((p) => p.text)).toEqual(["36 of your sent emails"]);
-    expect(t[0].title).toContain("names inside the emails are");
-    expect(t[0].title).not.toContain("recipients are not sent");
-  });
-});
-
 describe("browser mock (pnpm dev)", () => {
-  it("stores profiles, reports them in ai_status, and previews the style request", async () => {
+  it("stores profiles, reports them in ai_status, and starts the style request", async () => {
     const handlers = new Map<string, (a: Record<string, unknown>) => Promise<unknown>>();
     const { installAiMock } = await import("./mockAi");
     installAiMock({
@@ -176,15 +155,10 @@ describe("browser mock (pnpm dev)", () => {
     expect(await call("ai_style_set", { accountId: "a1", text: "  Short and warm.  " })).toBe("Short and warm.");
     await expect(call("ai_style_set", { accountId: "a1", text: "x".repeat(2001) })).rejects.toMatchObject({ code: "too-long" });
     expect(((await call("ai_status")) as AiStatus).styleProfiles).toEqual({ a1: true });
-    const p = (await call("ai_preview", { request: { action: "style", accountId: "a1" } })) as AiPreview;
-    expect(p.voiceSamples).toBeGreaterThan(3);
-    expect(p.messages[1].content).toContain("<email n=\"1\"");
-    const d = (await call("ai_preview", { request: { action: "draft", accountId: "a1", instruction: "hi", useVoiceSamples: true, recipients: ["bob@x.test"] } })) as AiPreview;
-    expect(d.styleProfile).toBe(true);
-    expect(d.voiceMatched).toBe(1);
-    expect(d.messages[0].content).toContain("<style>\nShort and warm.\n</style>");
-    const off = (await call("ai_preview", { request: { action: "draft", accountId: "a1", instruction: "hi", useVoiceSamples: false } })) as AiPreview;
-    expect(off.styleProfile).toBe(false);
-    expect(off.messages[0].content).not.toContain("<style>");
+    // Generating streams like any request; only the request id, model and provider come back.
+    const started = (await call("ai_style_generate", { accountId: "a1" })) as AiStarted;
+    expect(started.requestId).toMatch(/^ai-/);
+    expect(Object.keys(started).sort()).toEqual(["model", "provider", "requestId"]);
+    expect(handlers.has("ai_preview")).toBe(false);
   });
 });

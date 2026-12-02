@@ -1,25 +1,22 @@
 // AI-7: ask your inbox (⇧A, or the palette). A question is answered from mail
 // found by local search, with links to the source threads.
 //
-//   type      → local search only: the matching conversations and the exact
-//               request are shown as you type (nothing leaves the machine)
-//   ↵         → sends that request to the AI provider (if the preview is out of
-//               date, ↵ first refreshes it; a second ↵ sends)
-//   × on a source drops it from the request before sending
+//   ↵         → searches this Mac's mail and sends the best matches with the
+//               question; the answer streams in with its sources below
 //   [n] / ⌘1–9 open a source conversation; Esc stops a running answer, then closes
 //
 // The last question and answer stay for the session, so ⇧A brings them back.
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, type AccountSummary, type AiPreview, type AiSource, type AiUsage } from "../../lib/api";
+import { api, type AccountSummary, type AiSource } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import { formatRelative } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
-import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, previewKey, rememberAsk, withoutSource } from "./ask";
+import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, rememberAsk } from "./ask";
 import type { AiErrorView } from "./errors";
 import { aiBus } from "./store";
 import type { AiRun } from "./stream";
-import { AiErrorCard, ContextSent, IconCopy, IconQuill, shortModel, usageLabel, useProviderLabel } from "./ui";
+import { AiErrorCard, IconCopy, IconQuill } from "./ui";
 import "./ai.css";
 
 type Phase = "prompt" | "streaming" | "done" | "error";
@@ -32,29 +29,18 @@ interface Props {
 }
 
 export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
-  const svc = useProviderLabel();
   const saved = useRef(lastAsk()).current;
   const [question, setQuestion] = useState(saved?.question ?? "");
-  const [pinned, setPinned] = useState<string[] | null>(saved?.pinned ?? null);
-  const [preview, setPreview] = useState<AiPreview | null>(null);
-  const [previewFor, setPreviewFor] = useState<string | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
-  const [previewErr, setPreviewErr] = useState<AiErrorView | null>(null);
   const [phase, setPhase] = useState<Phase>(saved?.answer ? "done" : "prompt");
-  const [sent, setSent] = useState<AiPreview | null>(saved?.sent ?? null);
+  const [sources, setSources] = useState<AiSource[]>(saved?.sources ?? []);
   const [answer, setAnswer] = useState(saved?.answer ?? "");
-  const [usage, setUsage] = useState<AiUsage | null>(saved?.usage ?? null);
   const [stopped, setStopped] = useState(saved?.stopped ?? false);
   const [err, setErr] = useState<AiErrorView | null>(null);
   const [copied, setCopied] = useState(false);
   const run = useRef<AiRun | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const fetchNow = useRef<() => void>(() => {});
-  const live = useRef({ question, pinned, sent, answer, usage, stopped, phase });
-  live.current = { question, pinned, sent, answer, usage, stopped, phase };
-
-  const key = previewKey(question, pinned);
-  const current = !!preview && previewFor === key;
+  const live = useRef({ question, sources, answer, stopped, phase });
+  live.current = { question, sources, answer, stopped, phase };
 
   useLayoutEffect(() => {
     inputRef.current?.focus();
@@ -70,71 +56,26 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
         run.current = null;
       }
       const hasAnswer = (l.phase === "done" || l.phase === "streaming") && !!l.answer;
-      rememberAsk({ question: l.question, pinned: l.pinned, sent: hasAnswer ? l.sent : null, answer: hasAnswer ? l.answer : "", usage: l.usage, stopped: l.stopped || l.phase === "streaming" });
+      rememberAsk({ question: l.question, sources: hasAnswer ? l.sources : [], answer: hasAnswer ? l.answer : "", stopped: l.stopped || l.phase === "streaming" });
     },
     [],
   );
 
-  // Local search + the exact request, refreshed as the question changes (PRD §7.5).
-  useEffect(() => {
-    if (phase !== "prompt") return;
-    const q = question.trim();
-    if (!q) {
-      setPreview(null);
-      setPreviewErr(null);
-      setPreviewLoading(false);
-      return;
-    }
-    let alive = true;
-    const k = previewKey(question, pinned);
-    const go = () => {
-      clearTimeout(t);
-      setPreviewLoading(true);
-      api.aiPreview({ action: "ask", question: q, threadIds: pinned }).then(
-        (p) => {
-          if (!alive) return;
-          setPreview(p);
-          setPreviewFor(k);
-          setPreviewErr(null);
-          setPreviewLoading(false);
-        },
-        (e) => {
-          if (!alive) return;
-          setPreview(null);
-          setPreviewFor(null);
-          setPreviewLoading(false);
-          setPreviewErr(askError(String(e?.code ?? ""), String(e?.message ?? "")));
-        },
-      );
-    };
-    const t = setTimeout(go, 280);
-    fetchNow.current = go;
-    return () => {
-      alive = false;
-      clearTimeout(t);
-      fetchNow.current = () => {};
-    };
-  }, [phase, question, pinned]);
-
   const send = () => {
-    if (!preview || !current || !preview.sources?.length) return;
-    const ids = preview.sources.map((s) => s.threadId);
+    const q = question.trim();
+    if (!q) return;
     run.current?.cancel();
     setAnswer("");
-    setUsage(null);
+    setSources([]);
     setStopped(false);
     setErr(null);
-    setSent(preview);
     setPhase("streaming");
-    // The previewed model too: what is sent is exactly what was shown (PRD §7.5).
-    const model = preview.model;
-    run.current = aiBus.run(() => api.aiAsk({ question: question.trim(), threadIds: ids, model }), {
-      onPreview: setSent,
+    run.current = aiBus.run(() => api.aiAsk({ question: q }), {
+      onStarted: (s) => setSources(s.sources ?? []),
       onChunk: (text) => setAnswer(text),
-      onDone: (text, u) => {
+      onDone: (text) => {
         run.current = null;
         setAnswer(text);
-        setUsage(u);
         setPhase("done");
       },
       onError: (e) => {
@@ -156,32 +97,18 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
 
   const edit = (text: string) => {
     setQuestion(text);
-    if (phase !== "prompt" && phase !== "streaming") {
+    if (phase === "error") {
       setPhase("prompt");
-      setAnswer("");
       setErr(null);
     }
-    setPinned(null);
   };
 
-  // Sources on screen: the sent request's once there is an answer, else the preview's.
   const showingAnswer = phase === "streaming" || phase === "done" || (phase === "error" && !!answer);
-  const sources: AiSource[] = (showingAnswer ? sent?.sources : preview?.sources) ?? [];
   const cited = showingAnswer ? citedSources(answer, sources.length) : [];
 
   const open = (n: number) => {
     const s = sources.find((x) => x.n === n);
     if (s) onOpenThread(s.threadId);
-  };
-
-  const remove = (threadId: string) => {
-    const ids = withoutSource(preview, pinned, threadId);
-    setPinned(ids);
-    if (!ids.length) {
-      setPreview(null);
-      setPreviewErr({ title: "No conversations left", detail: "Edit the question to search again.", next: null });
-    }
-    inputRef.current?.focus();
   };
 
   useCommand("nav.back", () => {
@@ -199,15 +126,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
     if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
     e.preventDefault();
     if (phase === "streaming" || !question.trim()) return;
-    if (phase === "error" && err?.next === "retry") return void (current ? send() : setPhase("prompt"));
-    if (phase !== "prompt") {
-      // Asking the same question again: back to the preview first.
-      setPhase("prompt");
-      setAnswer("");
-      return;
-    }
-    if (current) send();
-    else fetchNow.current();
+    send();
   };
 
   const copy = () => {
@@ -220,7 +139,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
   const color = (id: string) => accountColor(accounts.find((a) => a.id === id)?.color);
   const now = new Date();
   const blocks = parseAnswer(answer, sources.length);
-  const canSend = phase === "prompt" && current && !!preview?.sources?.length;
+  const asked = phase !== "prompt";
 
   return (
     <div className="modal-scrim palette-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -244,13 +163,8 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
               Stop <kbd>Esc</kbd>
             </button>
           ) : (
-            <button
-              className="ai-btn ai-btn--go"
-              disabled={phase === "prompt" ? !canSend : !question.trim()}
-              onClick={() => (phase === "prompt" ? send() : edit(question))}
-              title={phase === "prompt" ? `Send the question and the conversations below to ${svc}` : "Ask again"}
-            >
-              {phase === "prompt" ? "Ask" : "Ask again"} <kbd>↵</kbd>
+            <button className="ai-btn ai-btn--go" disabled={!question.trim()} onClick={send} title={asked ? "Ask again (↵)" : "Ask (↵)"}>
+              {asked ? "Ask again" : "Ask"} <kbd>↵</kbd>
             </button>
           )}
         </div>
@@ -291,9 +205,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
             )}
             {phase !== "streaming" && answer && (
               <div className="ai-ask-meta">
-                {stopped && <span className="ai-ctx-part--warn">Stopped</span>}
-                {sent && <span>{shortModel(sent.model)}</span>}
-                {usage && <span title={`Tokens reported by ${svc}`}>{usageLabel(usage)}</span>}
+                {stopped && <span className="ai-warn">Stopped</span>}
                 <span className="ai-spacer" />
                 <button className="ai-icon" onClick={copy} title={copied ? "Copied" : "Copy the answer with its sources"} aria-label="Copy answer">
                   {copied ? <span className="ai-copied">Copied</span> : <IconCopy />}
@@ -303,29 +215,24 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
           </section>
         )}
 
-        {phase === "error" && err && <AiErrorCard err={err} onRetry={current ? send : undefined} compact />}
-
-        {phase === "prompt" && previewErr && !previewLoading &&
-          (previewErr.next ? (
-            <AiErrorCard err={previewErr} onRetry={() => fetchNow.current()} compact />
+        {phase === "error" && err &&
+          (err.next ? (
+            <AiErrorCard err={err} onRetry={send} compact />
           ) : (
             <div className="ai-ask-empty" role="status">
-              <strong>{previewErr.title}</strong>
-              <span>{previewErr.detail}</span>
+              <strong>{err.title}</strong>
+              <span>{err.detail}</span>
             </div>
           ))}
 
         {phase === "prompt" && !question.trim() && (
-          <div className="ai-ask-hint">
-            Peregrine searches your mail on this Mac, shows you which conversations it found, and sends them with your
-            question to {svc} only when you press <kbd>↵</kbd>.
-          </div>
+          <div className="ai-ask-hint">Peregrine finds the conversations on this Mac that answer your question, and cites them.</div>
         )}
 
-        {sources.length > 0 && !(phase === "prompt" && previewErr) && (
-          <ol className={`ai-ask-sources${phase === "prompt" && !current ? " is-stale" : ""}`} aria-label="Sources">
+        {showingAnswer && sources.length > 0 && (
+          <ol className="ai-ask-sources" aria-label="Sources">
             {sources.map((s) => (
-              <li key={s.threadId} className={`ai-src${showingAnswer && answer && !cited.includes(s.n) ? " is-uncited" : ""}`}>
+              <li key={s.threadId} className={`ai-src${answer && !cited.includes(s.n) ? " is-uncited" : ""}`}>
                 <button className="ai-src-open" onClick={() => open(s.n)} title={`Open this conversation (⌘${s.n})`} tabIndex={-1}>
                   <span className="ai-src-n">{s.n}</span>
                   <span className="ai-src-dot" style={{ background: color(s.accountId) }} aria-hidden="true" />
@@ -334,34 +241,24 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
                     {s.from}
                     {s.date > 0 && ` · ${formatRelative(s.date, now)}`}
                     {s.messages > 1 && ` · ${s.messages} messages`}
-                    {s.truncated && <span className="ai-ctx-part--warn"> · trimmed</span>}
                   </span>
                 </button>
-                {phase === "prompt" && (
-                  <button className="ai-src-x" onClick={() => remove(s.threadId)} title="Don’t send this conversation" aria-label={`Remove ${s.subject}`} tabIndex={-1}>
-                    ×
-                  </button>
-                )}
               </li>
             ))}
           </ol>
         )}
 
-        {phase === "prompt" && preview?.searchQueries?.length && current ? (
-          <div className="ai-ask-searched" title="Local searches run on this Mac (nothing is sent)">
-            Searched {preview.searchQueries.map((q) => `“${q}”`).join(", ")}
-          </div>
-        ) : null}
-
-        {(phase === "prompt" ? question.trim() && !previewErr : !!sent) && (
-          <ContextSent preview={phase === "prompt" ? (current ? preview : null) : sent} loading={phase === "prompt" && (previewLoading || !current)} sent={phase !== "prompt"} />
-        )}
-
         <div className="ai-ask-foot">
-          {phase === "prompt" && (canSend ? <><kbd>↵</kbd> send to {svc}</> : <><kbd>↵</kbd> find mail</>)}
-          {phase === "streaming" && <><kbd>Esc</kbd> stop</>}
-          {(phase === "done" || phase === "error") && <><kbd>↵</kbd> ask again</>}
-          {sources.length > 0 && (
+          {phase === "streaming" ? (
+            <>
+              <kbd>Esc</kbd> stop
+            </>
+          ) : (
+            <>
+              <kbd>↵</kbd> {asked ? "ask again" : "ask"}
+            </>
+          )}
+          {showingAnswer && sources.length > 0 && (
             <>
               {" · "}
               <kbd>⌘</kbd>

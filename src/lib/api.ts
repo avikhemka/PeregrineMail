@@ -482,7 +482,7 @@ export interface AiSummarizeArgs {
 /** AI-7: ask your inbox. */
 export interface AiAskArgs {
   question: string;
-  /** Send exactly these threads (the preview's sources, minus any removed) instead of searching. */
+  /** Answer from exactly these threads instead of searching. */
   threadIds?: string[] | null;
   model?: string | null;
 }
@@ -492,13 +492,6 @@ export interface AiStyleArgs {
   accountId: string;
   model?: string | null;
 }
-
-export type AiRequest =
-  | ({ action: "style" } & AiStyleArgs)
-  | ({ action: "draft" } & AiDraftArgs)
-  | ({ action: "edit" } & AiEditArgs)
-  | ({ action: "summarize" } & AiSummarizeArgs)
-  | ({ action: "ask" } & AiAskArgs);
 
 /** One thread an ask request carries; the model cites it as `[n]`. */
 export interface AiSource {
@@ -516,39 +509,14 @@ export interface AiSource {
   truncated: boolean;
 }
 
-export interface AiMessage {
-  role: "system" | "user";
-  content: string;
-}
-
-/** Exactly what is sent (PRD §7.5). Claude API: system messages go in `system`. */
-export interface AiPreview {
-  /** Where it goes (absent from an older backend = OpenRouter). */
-  provider?: AiProvider;
-  model: string;
-  messages: AiMessage[];
-  maxTokens: number;
-  estimatedPromptTokens: number;
-  truncated: boolean;
-  omittedMessages: number;
-  /** Thread messages included (0 = no conversation). "Context sent" is built from this (PRD §7.5). */
-  threadMessages?: number;
-  voiceSamples: number;
-  /** ask only: the threads sent, numbered as cited. */
-  sources?: AiSource[];
-  /** ask only: the local searches that found them (absent when threadIds were given). */
-  searchQueries?: string[];
-  /** ask only: matching threads not sent (cap, budget, or AI off for their account). */
-  sourcesLeftOut?: number;
-  /** AI-6: the account's writing-style profile is included. */
-  styleProfile?: boolean;
-  /** AI-6: voice samples that went to one of the draft's recipients. */
-  voiceMatched?: number;
-}
-
+/** A started AI request. */
 export interface AiStarted {
   requestId: string;
-  preview: AiPreview;
+  /** The model it went to (the summary cache is keyed by it). */
+  model: string;
+  provider: AiProvider;
+  /** ask only: the threads sent, numbered as the answer cites them. */
+  sources?: AiSource[];
 }
 
 export interface AiUsage {
@@ -556,6 +524,48 @@ export interface AiUsage {
   completionTokens: number;
   totalTokens: number;
   cost: number | null;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
+/** One window of AI spend (`ai_spend`). */
+export interface AiSpendTotal {
+  costUsd: number;
+  /** The part of costUsd estimated from token usage at list price (Claude API). */
+  estimatedUsd: number;
+  requests: number;
+  tokens: number;
+  /** Requests whose price is unknown (counted, not costed). */
+  unpriced: number;
+}
+
+export interface AiSpendRow {
+  /** Feature kind (draft, edit, summarize, ask, auto-summary, auto-category) or model id. */
+  key: string;
+  /** by model only. */
+  provider?: AiProvider;
+  costUsd: number;
+  estimatedUsd: number;
+  requests: number;
+  tokens: number;
+}
+
+/** `ai_spend`: from the local log of every AI request. */
+export interface AiSpend {
+  today: AiSpendTotal;
+  month: AiSpendTotal;
+  allTime: AiSpendTotal;
+  /** Last 30 days, most expensive first. */
+  byFeature: AiSpendRow[];
+  byModel: AiSpendRow[];
+  /** Oldest entry, unix seconds (null = nothing logged). */
+  since: number | null;
+}
+
+/** `ai_openrouter_usage`: OpenRouter's own total for the saved key. */
+export interface AiOpenRouterUsage {
+  usageUsd: number;
+  fetchedAt: number;
 }
 
 export interface AiChunkEvent {
@@ -794,8 +804,11 @@ export const api = {
   aiModels: (refresh = false, provider?: AiProvider) => call<AiModel[]>("ai_models", { refresh, provider: provider ?? null }),
   /** PRD §7.4: the stored summary for the active provider and model, if still current. Local. */
   aiCachedSummary: (threadId: string) => call<AiCachedSummary | null>("ai_cached_summary", { threadId }),
-  /** Builds the exact request an action would send; sends nothing. */
-  aiPreview: (request: AiRequest) => call<AiPreview>("ai_preview", { request }),
+  /** Spend from the local log; dayStart / monthStart = local midnight, unix seconds. */
+  aiSpend: (dayStart: number, monthStart: number) => call<AiSpend>("ai_spend", { dayStart, monthStart }),
+  aiSpendClear: () => call<number>("ai_spend_clear"),
+  /** OpenRouter's total for the saved key (network, cached ten minutes); null without a key. */
+  aiOpenrouterUsage: (refresh = false) => call<AiOpenRouterUsage | null>("ai_openrouter_usage", { refresh }),
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
   aiEdit: (args: AiEditArgs) => call<AiStarted>("ai_edit", { args }),
   aiSummarize: (args: AiSummarizeArgs) => call<AiStarted>("ai_summarize", { args }),
@@ -803,7 +816,7 @@ export const api = {
   aiAutoStatus: () => call<AiAutoStatus>("ai_auto_status"),
   /** AI-8: cached one-line summaries of these threads (missing = none). Local. */
   aiAutoSummaries: (threadIds: string[]) => call<Record<string, AiAutoSummary>>("ai_auto_summaries", { threadIds }),
-  /** AI-7. Pass the previewed sources' threadIds so what was shown is what is sent. */
+  /** AI-7: searches locally, then sends the best matches with the question. */
   aiAsk: (args: AiAskArgs) => call<AiStarted>("ai_ask", { args }),
   /** AI-6: the account's writing-style profile ("" when none). Local. */
   aiStyleGet: (accountId: string) => call<string>("ai_style_get", { accountId }),

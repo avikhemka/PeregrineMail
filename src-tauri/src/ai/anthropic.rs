@@ -43,24 +43,87 @@ struct Known {
     name: &'static str,
     max_input: u64,
     max_output: u64,
-    /// USD per token (list price), as OpenRouter-style decimal strings.
-    price_in: &'static str,
-    price_out: &'static str,
 }
 
 /// Current models: the offline list (shown before a key is verified or when the list can't
-/// be fetched) and list prices for the picker (`GET /v1/models` carries no prices).
+/// be fetched). `GET /v1/models` carries no prices; those are in [`PRICES`].
 const KNOWN: [Known; 4] = [
-    Known { id: "claude-opus-5-5", name: "Claude Opus 5.5", max_input: 1_000_000, max_output: 128_000, price_in: "0.000004", price_out: "0.00002" },
-    Known { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", max_input: 1_000_000, max_output: 128_000, price_in: "0.000002", price_out: "0.00001" },
-    Known { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", max_input: 1_000_000, max_output: 128_000, price_in: "0.0000001", price_out: "0.0000005" },
-    Known { id: "claude-fable-5-2", name: "Claude Fable 5.2", max_input: 1_000_000, max_output: 128_000, price_in: "0.000008", price_out: "0.00004" },
+    Known { id: "claude-opus-5-5", name: "Claude Opus 5.5", max_input: 1_000_000, max_output: 128_000 },
+    Known { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5", max_input: 1_000_000, max_output: 128_000 },
+    Known { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", max_input: 1_000_000, max_output: 128_000 },
+    Known { id: "claude-fable-5-2", name: "Claude Fable 5.2", max_input: 1_000_000, max_output: 128_000 },
 ];
+
+/// List price in USD per million tokens. Cache writes are at the 5-minute TTL rate
+/// (1.25 × input; the only TTL Peregrine uses); the cache-read rate differs per model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Price {
+    pub input: f64,
+    pub output: f64,
+    pub cache_read: f64,
+    pub cache_write: f64,
+}
+
+const fn price(input: f64, output: f64, cache_read: f64) -> Price {
+    Price { input, output, cache_read, cache_write: input * 1.25 }
+}
+
+/// Anthropic first-party list prices, checked against the claude-api model reference
+/// (cached 2026-11-03). Where the reference gives no cache-read price, it is the general
+/// 0.1 × input. Claude Haiku 5.5 has a second tier above [`HAIKU_TIER_TOKENS`].
+const PRICES: &[(&str, Price)] = &[
+    ("claude-fable-5-2", price(8.0, 40.0, 0.20)),
+    ("claude-mythos-5-2", price(8.0, 40.0, 0.20)),
+    ("claude-fable-5-1", price(10.0, 50.0, 0.25)),
+    ("claude-mythos-5-1", price(10.0, 50.0, 0.25)),
+    ("claude-fable-5", price(10.0, 50.0, 1.0)),
+    ("claude-opus-5-5", price(4.0, 20.0, 0.20)),
+    ("claude-opus-5", price(5.0, 25.0, 0.50)),
+    ("claude-opus-4-8", price(5.0, 25.0, 0.50)),
+    ("claude-opus-4-7", price(5.0, 25.0, 0.50)),
+    ("claude-opus-4-6", price(5.0, 25.0, 0.50)),
+    ("claude-sonnet-5-5", price(2.0, 10.0, 0.10)),
+    ("claude-sonnet-5", price(2.0, 10.0, 0.20)),
+    ("claude-sonnet-4-6", price(3.0, 15.0, 0.30)),
+    ("claude-haiku-5-5", price(0.10, 0.50, 0.01)),
+    ("claude-haiku-4-5", price(1.0, 5.0, 0.10)),
+];
+const HAIKU_5_5_LONG: Price = price(0.50, 2.50, 0.05);
+/// Claude Haiku 5.5 bills a request at the higher tier when its prompt is above this.
+pub const HAIKU_TIER_TOKENS: u64 = 100_000;
+
+/// List price of `model` for a request whose whole prompt is `prompt_tokens` (None = unknown).
+pub fn list_price(model: &str, prompt_tokens: u64) -> Option<Price> {
+    if model == "claude-haiku-5-5" && prompt_tokens > HAIKU_TIER_TOKENS {
+        return Some(HAIKU_5_5_LONG);
+    }
+    PRICES.iter().find(|(id, _)| *id == model).map(|(_, p)| *p)
+}
+
+/// USD for one request at list price: uncached input, cache writes, cache reads and output
+/// each at their own rate. None when the model's price is unknown.
+pub fn cost_usd(model: &str, u: &AiUsage) -> Option<f64> {
+    let p = list_price(model, u.prompt_tokens)?;
+    let input = u.prompt_tokens.saturating_sub(u.cache_read_tokens + u.cache_write_tokens);
+    Some(
+        (input as f64 * p.input
+            + u.cache_write_tokens as f64 * p.cache_write
+            + u.cache_read_tokens as f64 * p.cache_read
+            + u.completion_tokens as f64 * p.output)
+            / 1_000_000.0,
+    )
+}
+
+/// USD per token as a decimal string, the way OpenRouter lists prices (the picker's format).
+fn per_token(per_mtok: f64) -> String {
+    let s = format!("{:.10}", per_mtok / 1_000_000.0);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
 
 /// Unknown price = empty strings (the picker shows "—").
 fn pricing(id: &str) -> AiPricing {
-    match KNOWN.iter().find(|k| k.id == id) {
-        Some(k) => AiPricing { prompt: k.price_in.into(), completion: k.price_out.into() },
+    match list_price(id, 0) {
+        Some(p) => AiPricing { prompt: per_token(p.input), completion: per_token(p.output) },
         None => AiPricing { prompt: String::new(), completion: String::new() },
     }
 }
@@ -277,7 +340,7 @@ pub fn status_error(status: u16, ty: Option<&str>, msg: Option<&str>, retry_afte
         500..=599 => ("provider-error".into(), with("The Claude API had a server error. Try again", msg)),
         _ => type_error(ty.unwrap_or(""), msg),
     };
-    StreamError { code, message, retry_after: if status == 429 { retry_after } else { None } }
+    StreamError { code, message, retry_after: if status == 429 { retry_after } else { None }, usage: None }
 }
 
 fn category_label(c: &str) -> String {
@@ -334,9 +397,17 @@ impl StreamState {
         }
     }
 
-    fn usage(&self) -> AiUsage {
+    /// Totals so far (`prompt_tokens` includes cache reads and writes).
+    pub(crate) fn usage(&self) -> AiUsage {
         let prompt = self.input + self.cache_write + self.cache_read;
-        AiUsage { prompt_tokens: prompt, completion_tokens: self.output, total_tokens: prompt + self.output, cost: None }
+        AiUsage {
+            prompt_tokens: prompt,
+            completion_tokens: self.output,
+            total_tokens: prompt + self.output,
+            cost: None,
+            cache_read_tokens: self.cache_read,
+            cache_write_tokens: self.cache_write,
+        }
     }
 }
 
@@ -422,6 +493,32 @@ mod tests {
         // A model without effort control: the field is left out entirely.
         let r = build_request("https://x", &key, "m", &msgs, 100, None, false);
         assert!(r.body.get("output_config").is_none());
+    }
+
+    #[test]
+    fn list_prices_and_cost() {
+        let p = list_price("claude-opus-5-5", 10).unwrap();
+        assert_eq!((p.input, p.output, p.cache_read, p.cache_write), (4.0, 20.0, 0.20, 5.0));
+        assert_eq!(list_price("claude-sonnet-5-5", 0).unwrap().cache_read, 0.10);
+        assert_eq!(list_price("claude-fable-5-2", 0).unwrap().cache_write, 10.0);
+        assert_eq!(list_price("claude-haiku-5-5", 100_000).unwrap().input, 0.10);
+        assert_eq!(list_price("claude-haiku-5-5", 100_001).unwrap().input, 0.50);
+        assert!(list_price("claude-unknown-9", 0).is_none());
+        // 1M uncached in + 1M cache write + 1M cache read + 1M out on Opus 5.5:
+        // 4 + 5 + 0.20 + 20 = 29.20 USD.
+        let u = AiUsage {
+            prompt_tokens: 3_000_000,
+            completion_tokens: 1_000_000,
+            total_tokens: 4_000_000,
+            cost: None,
+            cache_read_tokens: 1_000_000,
+            cache_write_tokens: 1_000_000,
+        };
+        assert!((cost_usd("claude-opus-5-5", &u).unwrap() - 29.20).abs() < 1e-9);
+        assert!(cost_usd("nope", &u).is_none());
+        // The picker's per-token strings.
+        assert_eq!(pricing("claude-haiku-5-5").prompt, "0.0000001");
+        assert_eq!(pricing("claude-sonnet-5-5").completion, "0.00001");
     }
 
     #[test]

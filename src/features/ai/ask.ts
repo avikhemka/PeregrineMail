@@ -2,7 +2,7 @@
 // citations ([1], [2][3], [1, 4]) become links to the source threads; the last
 // question and answer are kept for the session so ⇧A brings them back at once.
 
-import type { AiPreview, AiSource, AiUsage } from "../../lib/api";
+import type { AiSource } from "../../lib/api";
 import { describeAiError, type AiErrorView } from "./errors";
 
 export type AnswerPart = { t: "text"; s: string } | { t: "cite"; n: number };
@@ -68,26 +68,13 @@ export function askError(code: string, message = ""): AiErrorView | null {
   return v;
 }
 
-/** Identity of a preview request: same question and same pinned threads. */
-export function previewKey(question: string, pinned: string[] | null): string {
-  return JSON.stringify([question.trim(), pinned]);
-}
-
-/** Thread ids after removing one source (from the pinned list, else the preview's). */
-export function withoutSource(preview: AiPreview | null, pinned: string[] | null, threadId: string): string[] {
-  const ids = pinned ?? preview?.sources?.map((s) => s.threadId) ?? [];
-  return ids.filter((id) => id !== threadId);
-}
-
 // ── session memory (not persisted) ──
 
 export interface AskSession {
   question: string;
-  pinned: string[] | null;
-  /** The request that was sent (sources as numbered for the answer). */
-  sent: AiPreview | null;
+  /** The threads the answer was written from, numbered as it cites them. */
+  sources: AiSource[];
   answer: string;
-  usage: AiUsage | null;
   /** Stopped with Esc before the end. */
   stopped: boolean;
 }
