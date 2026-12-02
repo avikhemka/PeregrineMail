@@ -51,8 +51,8 @@ import { SplitTabs } from "../features/splits/SplitTabs";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsAsOf, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
 import { AiHost } from "../features/ai/AiHost";
-import { openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
-import type { SectionId } from "../features/settings/SettingsPanel";
+import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
+import type { AiFocus, SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
@@ -853,20 +853,27 @@ export function Shell() {
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   const listKeys = !modal && !ownList;
-  useCommand("nav.down", () => move(1), listKeys);
-  useCommand("nav.up", () => move(-1), listKeys);
+  // A conversation opened from Snoozed: SnoozedView steps J/K through its own list.
+  const snoozedFollow = !modal && snoozedView && !!openId;
+  useCommand("nav.down", () => move(1), listKeys && !snoozedFollow);
+  useCommand("nav.up", () => move(-1), listKeys && !snoozedFollow);
   useCommand("thread.open", () => {
     if (openId) return false;
     openAt(sel.index);
     return true;
   }, listKeys);
   useCommand("nav.back", () => {
-    if (adding) return setAdding(false);
     if (checked.size) return setChecked(new Map());
     if (openId) return setOpenId(null);
     if (search.active) return closeSearch();
     return false;
   });
+  // The Add-account modal's own Esc: registered when it opens, so it is the newest handler and
+  // closes the modal before anything under it (a reply composer, a summary card) sees Esc.
+  useCommand("nav.back", () => {
+    setAdding(false);
+    return true;
+  }, adding);
   const go = (role: Role) => () => setView({ kind: "role", role });
   // G-sequences switch the view: never underneath a modal (Settings keeps focus on a button, so
   // the keys reach the keymap). The palette's "Go to …" runs after the palette has closed.
@@ -903,15 +910,30 @@ export function Shell() {
   const openSettings = (s: SectionId) => () => {
     setPalette(false);
     setSheet(null);
+    setAiFocus(null);
     setSettings(s);
     return true;
   };
+  // AI cards ("AI settings", "Choose a model"), the ⇧A toast and the composer's writing-style
+  // link: Settings → AI with the cursor on that part. Settings is a shell modal, so list keys
+  // and Esc behave as they do over ⌘, (no second, standalone AI panel).
+  const aiFocusSeq = useRef(0);
+  const [aiFocus, setAiFocus] = useState<AiFocus | null>(null);
+  useEffect(
+    () =>
+      onOpenAiSettings((focus, accountId) => {
+        setPalette(false);
+        setSheet(null);
+        setAiFocus({ focus, accountId, n: ++aiFocusSeq.current });
+        setSettings("ai");
+      }),
+    [],
+  );
   useCommand("settings.open", openSettings("accounts"));
   useCommand("settings.shortcuts", openSettings("shortcuts"));
   useCommand("settings.appearance", openSettings("appearance"));
   useCommand("settings.identities", openSettings("identities"));
   useCommand("settings.accounts", openSettings("accounts"));
-  // Shell's effects run after AiHost's, so this wins: AI settings live in the Settings sheet.
   useCommand("ai.settings", openSettings("ai"));
 
   // ── M3: search (SRC-1..3, SRC-5) ──
@@ -1272,6 +1294,8 @@ export function Shell() {
               mine={myEmails}
               now={now}
               active={!modal && !openId && !composer}
+              openId={openId}
+              following={snoozedFollow}
               onOpen={(id) => {
                 prefetchThread(id);
                 setOpenId(id);
@@ -1370,9 +1394,14 @@ export function Shell() {
       {settings !== false && (
         <SettingsPanel
           section={settings}
-          onClose={() => setSettings(false)}
+          aiFocus={aiFocus}
+          onClose={() => {
+            setSettings(false);
+            setAiFocus(null);
+          }}
           onAddAccount={() => {
             setSettings(false);
+            setAiFocus(null);
             setAdding(true);
           }}
         />

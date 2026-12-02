@@ -25,6 +25,7 @@ import { isValidEmail } from "./recipients";
 import "./composer.css";
 import { AiComposer, type AiComposerGuard } from "../ai/AiComposer";
 import { cleanBody } from "../ai/insert";
+import { composerTakesEsc } from "../ai/escOrder";
 import { WhenPicker } from "../snooze/WhenPicker";
 import { FollowUpControl } from "../snooze/FollowUp";
 import { nextFollowUp } from "../snooze/model";
@@ -377,7 +378,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     return true;
   });
   useCommand("composer.discard", discard);
-  useCommand("nav.back", close);
+  // Esc: with a summary card showing and focus outside the composer, the card closes first.
+  useCommand("nav.back", () => (composerTakesEsc() ? close() : false));
 
   // ── attachments (CMP-6) ──
   // Drops and the file picker give paths (draft_attach copies them into the engine's files

@@ -17,6 +17,7 @@ export const CONTEXTS = {
   split: "Split inbox on (?splits default), a split tab active, nothing open",
   drafts: "Drafts view (G D)",
   snoozed: "Snoozed view (G H) with at least one snoozed conversation",
+  "snoozed-thread": "A conversation opened from Snoozed (Enter on a snoozed row)",
   scheduled: "Scheduled panel (G O) with at least one scheduled send",
   composer: "Composer open (C / R / F), focus inside it",
   "ai-bar": "AI bar open in the composer (⌘J)",
@@ -29,6 +30,9 @@ export const CONTEXTS = {
   "when-picker": "Snooze / send-later time picker open (H, ⌘⇧L)",
   "ai-ask": "Ask your inbox open (⇧A)",
   "split-editor": "Edit splits open (palette: Edit splits…)",
+  "add-account": "The Add-account modal open (sidebar + Add account, or Settings → Accounts → Add account)",
+  "ai-card": "An AI error card's or toast's 'AI settings' / 'Choose a model' (summary card, AI bar, ⇧A without a key)",
+  "composer-summary": "A reply composer and a summary card both open in a conversation",
   "confirm-dialog": "A confirm dialog in a conversation (unsubscribe by email / web)",
   "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
   "no-ai-key": "AI not configured (?ai= absent)",
@@ -46,16 +50,17 @@ const c = (testGroup, works, inert, effect, notes) => ({ testGroup, works, inert
 
 export const COMMANDS = {
   // ── navigation ────────────────────────────────────────────────────────
-  "nav.down": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "scheduled"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker"], {
+  "nav.down": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "snoozed-thread", "scheduled"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker", "add-account"], {
     list: "cursor moves to the next row (aria-selected), list scrolls to keep it visible",
     thread: "the next conversation opens in place (READ-5, from the prefetch cache)",
     search: "cursor moves to the next result",
     split: "cursor moves within the split",
     selection: "cursor moves; the checked rows stay checked",
     snoozed: "cursor moves to the next snoozed row (SnoozedView's own handler)",
+    "snoozed-thread": "the next snoozed conversation opens in place (Snoozed's order, not the role view's rows); Esc returns to Snoozed on it",
     scheduled: "cursor moves to the next scheduled send (ScheduledView's own handler)",
   }, "J and ↓. In the palette / pickers ↓ is their own list key (see localKeys)."),
-  "nav.up": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "scheduled"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker"], "mirror of nav.down: previous row / previous conversation; stops at the first row"),
+  "nav.up": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "snoozed-thread", "scheduled"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker", "add-account"], "mirror of nav.down: previous row / previous conversation; stops at the first row"),
   "thread.open": c("navigation", ["list", "search", "split", "drafts", "snoozed", "scheduled"], ["typing", "sheet", "settings"], {
     list: "the cursor row's conversation opens (article.tv[data-thread-id] = row id), list hidden",
     search: "the result opens; the query is saved to recent searches",
@@ -64,19 +69,21 @@ export const COMMANDS = {
     snoozed: "the snoozed conversation opens",
     scheduled: "the scheduled message opens in the composer for editing (no longer scheduled until re-sent)",
   }, "Enter. In an open conversation thread.open declines and Enter becomes compose.replyAll."),
-  "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog"], ["list"], {
+  "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "add-account", "late-prompt", "confirm-dialog"], ["list"], {
     thread: "the conversation closes; the list shows with the cursor on that row",
     search: "search closes; the view and cursor it was opened from come back",
     selection: "the selection clears (rows unchecked), nothing else",
     composer: "the composer closes and keeps the draft (no toast)",
     "ai-summary": "the summary card closes first; the conversation stays open",
+    "composer-summary": "focus in the composer: the composer closes, the card stays; focus elsewhere: the card closes first, then the composer (whichever opened first)",
+    "add-account": "the Add-account modal closes first; a reply composer, a summary card and the conversation under it stay",
     "ai-bar": "the AI bar closes (or cancels a streaming run); the composer stays",
     typing: "search field: first Esc dismisses suggestions, next leaves search; settings field: blurs the field first",
     palette: "palette closes", sheet: "sheet closes", settings: "settings closes", "move-picker": "picker closes, nothing moved",
     "when-picker": "picker closes, nothing snoozed", "ai-ask": "Ask closes", "split-editor": "editor closes, nothing saved",
     "late-prompt": "keeps the late send scheduled", "confirm-dialog": "dialog closes, nothing sent",
   }, "Escape is the one key that passes through text fields (dispatchKey). Handlers stack: the newest open layer closes first."),
-  "go.inbox": c("navigation", ["list", "thread", "search", "selection", "snoozed", "scheduled"], ["typing", "composer", "sheet", "palette", "settings"], "title becomes Inbox (G then I within 1.2 s; the chord hint shows G while pending)", "go.* are gated on the shell's modal flag: over Settings (focus on a nav button) they must not switch the view underneath."),
+  "go.inbox": c("navigation", ["list", "thread", "search", "selection", "snoozed", "scheduled"], ["typing", "composer", "sheet", "palette", "settings", "add-account"], "title becomes Inbox (G then I within 1.2 s; the chord hint shows G while pending)", "go.* are gated on the shell's modal flag: over Settings (focus on a nav button) they must not switch the view underneath."),
   "go.starred": c("navigation", ["list", "thread"], ["typing", "composer", "sheet", "settings"], "title becomes Starred"),
   "go.sent": c("navigation", ["list", "thread"], ["typing", "composer", "sheet", "settings"], "title becomes Sent"),
   "go.drafts": c("navigation", ["list", "thread"], ["typing", "composer", "sheet", "settings"], "title becomes Drafts"),
@@ -89,7 +96,7 @@ export const COMMANDS = {
   "split.prev": c("navigation", ["split"], ["thread", "list", "typing", "composer", ...MODALS], "the previous split tab becomes active (wraps)"),
 
   // ── triage ────────────────────────────────────────────────────────────
-  "triage.archive": c("triage", ["list", "thread", "search", "selection", "select-all", "split"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], {
+  "triage.archive": c("triage", ["list", "thread", "search", "selection", "select-all", "split"], ["typing", "composer", ...MODALS, "add-account", "snoozed", "scheduled"], {
     list: "the cursor row leaves the list, cursor lands on the next row; no toast (P4: the row leaving is the feedback), Z undoes",
     thread: "the conversation is marked done and the next one opens (NAV-2)",
     search: "the result is marked done (stays or leaves per the query); when it stays listed, a 'Marked done · Z' toast says so",
@@ -97,9 +104,9 @@ export const COMMANDS = {
     "select-all": "every row of the view is marked done (Rust lists the rest); undo toast",
     split: "the row leaves the split",
   }, "E"),
-  "triage.trash": c("triage", ["list", "thread", "selection", "select-all"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "rows / the open conversation go to Trash, leave the view, undo toast", "#"),
+  "triage.trash": c("triage", ["list", "thread", "selection", "select-all"], ["typing", "composer", ...MODALS, "add-account", "snoozed", "scheduled"], "rows / the open conversation go to Trash, leave the view, undo toast", "#"),
   "triage.unread": c("triage", ["list", "thread", "selection", "select-all"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "unread toggles (row--unread class); in a conversation it marks it unread and the conversation stays open", "U"),
-  "triage.star": c("triage", ["list", "thread", "selection", "select-all", "search"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "star toggles (row-glyph--star); a second S unstars", "S"),
+  "triage.star": c("triage", ["list", "thread", "selection", "select-all", "search"], ["typing", "composer", ...MODALS, "add-account", "snoozed", "scheduled"], "star toggles (row-glyph--star); a second S unstars", "S"),
   "triage.spam": c("triage", ["list", "thread", "selection"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "rows go to Spam and leave the view; undo toast", "!"),
   "triage.move": c("triage", ["list", "thread", "selection", "select-all"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "the Move or label picker opens for the targets", "L"),
   "triage.undo": c("triage", ["list", "thread", "search"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "the last triage / snooze / mute / one-click unsubscribe is undone: rows come back with their prior labels, toast 'Undone'", "Z"),
@@ -120,8 +127,8 @@ export const COMMANDS = {
   "select.all": c("triage", ["list", "search", "split"], ["thread", "typing", "composer", ...MODALS], "every row is checked; the bar shows the view's total 'N selected' (beyond the loaded page)", "⌘A. In a text field ⌘A selects the text instead."),
 
   // ── compose ───────────────────────────────────────────────────────────
-  "compose.new": c("compose", ["list", "thread", "search", "selection", "snoozed", "scheduled"], ["typing", "composer", ...MODALS], "composer 'New message' opens with focus in To; a second C refocuses the open one", "C"),
-  "compose.reply": c("compose", ["list", "thread", "search"], ["typing", "composer", ...MODALS], "composer 'Reply' opens on the cursor row's / open conversation, focus in the body", "R"),
+  "compose.new": c("compose", ["list", "thread", "search", "selection", "snoozed", "scheduled"], ["typing", "composer", ...MODALS, "add-account"], "composer 'New message' opens with focus in To; a second C refocuses the open one", "C"),
+  "compose.reply": c("compose", ["list", "thread", "search"], ["typing", "composer", ...MODALS, "add-account"], "composer 'Reply' opens on the cursor row's / open conversation, focus in the body", "R"),
   "compose.replyAll": c("compose", ["thread"], ["list", "typing", "composer", ...MODALS], "composer 'Reply all' opens on the open conversation", "Enter inside a conversation (in the list Enter opens instead)"),
   "compose.forward": c("compose", ["list", "thread"], ["typing", "composer", ...MODALS], "composer 'Forward' opens", "F"),
   "composer.send": c("compose", ["composer"], ["list", "thread", "typing"], "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays", "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS)."),
@@ -148,7 +155,10 @@ export const COMMANDS = {
     search: "Ask opens over the results",
     "no-ai-key": "toast 'Add an OpenRouter key to ask your inbox' with an AI settings action",
   }, "⇧A"),
-  "ai.settings": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on the AI section"),
+  "ai.settings": c("ai-search-palette", ["palette", "ai-card"], [], {
+    palette: "Settings opens on the AI section",
+    "ai-card": "Settings opens on the AI section with the cursor in the key / model field (one dialog, even over Settings); list keys stay inert behind it, Esc closes it",
+  }, "ai-card runs openAiSettings (src/features/ai/store.ts), which the Shell routes to Settings → AI"),
   "search.open": c("ai-search-palette", ["list", "thread", "selection", "split", "snoozed", "scheduled", "search"], ["typing", "composer", ...MODALS], "the search field shows in the bar with focus; an open conversation closes; the selection clears", "/"),
   "palette.open": c("ai-search-palette", ["list", "thread", "search", "selection", "snoozed", "scheduled", "settings"], ["typing", "composer", "sheet"], {
     list: "the command palette opens with focus in its input",

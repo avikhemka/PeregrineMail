@@ -597,14 +597,69 @@ test("AI bar error: ↵ runs the card's next step (retry succeeds)", { covers: [
   await app.until((s) => s.aiBar === "inserted:draft", "inserted after retry", 10000);
 });
 
-test("AI bar error with no default model: ↵ opens Settings → AI", { covers: ["aiBar.errorEnter@ai-bar"], query: { ai: "key" } }, async (app) => {
+test("AI bar error with no default model: ↵ opens Settings → AI (one dialog, cursor in the model search); Esc twice closes it, the composer stays", { covers: ["aiBar.errorEnter@ai-bar", "ai.settings@ai-card"], query: { ai: "key" } }, async (app) => {
   await CTX.composer(app);
   await app.press("mod+j");
   await app.until((s) => s.aiBar === "error:draft", "no-model error at once");
   await app.press("enter");
-  await app.until((s) => s.dialogs.length > 0, "↵ opened something");
+  let s = await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI", "Settings → AI, no other dialog");
+  s = await app.until((x) => /^Search .* models$/.test(x.focus?.label ?? ""), "cursor in the model search");
+  await app.press("escape");
+  await app.until((x) => only(x, SETTINGS) && !x.focus?.editable, "first Esc leaves the field");
+  await app.press("escape");
+  s = await app.until((x) => !x.dialogs.length, "second Esc closes Settings");
+  assert.ok(s.composer, "the composer is still open");
+});
+
+/** Settings → AI opened from a card, with focus taken off its field: list keys must do nothing. */
+async function listKeysInertOverAiSettings(app, threadId) {
+  await app.blur();
+  const pick = (x) => ({ thread: x.thread?.id ?? null, dialogs: x.dialogs, section: x.settingsSection, rows: x.rows.map((r) => r.id).slice(0, 6), composer: x.composer?.title ?? null });
+  for (const k of ["j", "k", "e", "#", "s", "u", "c", "r"]) await app.unchanged(() => app.press(k), pick, `${k} behind Settings → AI`, 200);
   const s = await app.state();
-  assert.ok(has(s, SETTINGS) ? s.settingsSection === "AI" : s.dialogs.some((d) => /AI/.test(d ?? "")), `AI settings opened (dialogs: ${JSON.stringify(s.dialogs)}, section ${s.settingsSection})`);
+  assert.equal(s.thread?.id ?? null, threadId);
+}
+
+test("Summary card 'Choose a model': Settings → AI with the cursor in the model search; J/E/#/S do nothing behind it; Esc goes back to the conversation", { covers: ["ai.settings@ai-card"], query: { ai: "key" } }, async (app) => {
+  const t = await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "error", "no-model card");
+  await app.click("section.ai-sum [data-ai-next]");
+  await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI", "Settings → AI, no standalone AI panel");
+  await app.until((x) => /^Search .* models$/.test(x.focus?.label ?? ""), "cursor in the model search");
+  await listKeysInertOverAiSettings(app, t.thread.id);
+  await app.press("escape");
+  const s = await app.until((x) => !x.dialogs.length, "Esc closes Settings");
+  assert.equal(s.thread?.id, t.thread.id, "back to the same conversation");
+});
+
+test("Summary card 'AI settings' (key refused): Settings → AI with the cursor on Replace… (↵ opens the key field); list keys do nothing behind it", { covers: ["ai.settings@ai-card"], query: { aierror: "invalid-key" } }, async (app) => {
+  const t = await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "error", "key-refused card", 10_000);
+  await app.click("section.ai-sum [data-ai-next]");
+  await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI", "Settings → AI");
+  await app.settle(100);
+  assert.match(await app.eval(() => document.activeElement?.textContent ?? ""), /Replace/, "cursor on Replace…");
+  await app.press("enter");
+  await app.settle(100);
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("type")), "password", "↵ opens the key field with the cursor in it");
+  await listKeysInertOverAiSettings(app, t.thread.id);
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "Esc closes Settings");
+});
+
+test("⇧A toast 'AI settings' clicked over Settings: Settings switches to AI (never a second panel under it); Esc closes", { covers: ["ai.settings@ai-card"], query: { ai: null } }, async (app) => {
+  await app.press("shift+a");
+  await app.until((x) => x.toasts.some((t) => /ask your inbox/i.test(t)), "toast with an AI settings action");
+  await app.press("mod+,");
+  await app.until((x) => only(x, SETTINGS) && x.settingsSection === "Accounts", "Settings on Accounts");
+  await app.click(".toasts .toast-action");
+  let s = await app.until((x) => only(x, SETTINGS) && x.settingsSection === "AI", "Settings → AI in place");
+  await app.until((x) => x.focus?.editable, "cursor in the key field");
+  await app.press("escape", "escape");
+  s = await app.until((x) => !x.dialogs.length, "closed");
+  assert.equal(s.title, "Inbox");
 });
 
 // ════════════════════════════════════════════════════════════════════════

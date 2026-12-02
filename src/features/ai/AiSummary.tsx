@@ -10,6 +10,7 @@ import { useCommand } from "../../app/keyboard";
 import { displayKeys, keymap } from "../../lib/keys";
 import { describeAiError, type AiErrorView } from "./errors";
 import { accountEnabled, activeProvider } from "./settingsForm";
+import { markSummaryCard, summaryTakesEsc } from "./escOrder";
 import { aiBus, summaryCache, summaryKey, useAiStatus, type CachedSummary } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard, IconCopy, IconQuill, IconRefresh } from "./ui";
@@ -133,16 +134,17 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
   useCommand("ai.summarize", summon, usable && keysActive);
 
   const dismiss = () => {
-    // Esc inside the composer belongs to the composer.
-    if (document.activeElement?.closest(".composer")) return false;
     lookup.current++;
     run.current?.cancel();
     run.current = null;
     setSt({ k: "hidden" });
     return true;
   };
-  // Esc closes the card before it closes the thread.
-  useCommand("nav.back", dismiss, st.k !== "hidden");
+  // Esc closes the card before it closes the thread, and before a composer unless focus is in
+  // it (src/features/ai/escOrder.ts: the rule holds whichever handler registered last).
+  const shown = usable && st.k !== "hidden"; // what renders (below)
+  useEffect(() => (shown ? markSummaryCard() : undefined), [shown]);
+  useCommand("nav.back", () => (summaryTakesEsc() ? dismiss() : false), shown);
 
   if (!usable || st.k === "hidden") return null;
 

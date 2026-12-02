@@ -50,14 +50,14 @@ const selectedCount = (app) => app.eval(() => Number((/(\d[\d,]*) conversations?
 const cursorAt = (app, index, what) => app.until((x) => x.cursor?.index === index && !x.thread, what ?? `cursor on row ${index}`);
 
 /** Snooze `n` conversations from the top of the Inbox with H then 1 (the first preset). */
-async function snoozeTop(app, n) {
+async function snoozeTop(app, n, presets = []) {
   const snoozed = [];
   for (let i = 0; i < n; i++) {
     const s = await app.state();
     const row = s.cursor;
     await app.press("h");
     await waitFor(app, async () => (await alerts(app)).when, "snooze picker open");
-    await app.press("1");
+    await app.press(presets[i] ?? "1");
     await app.until((x) => !x.dialogs.some((d) => /Snooze/.test(d ?? "")) && x.rows.length && !x.rows.some((r) => r.id === row.id), `row ${row.id} snoozed away`);
     snoozed.push(row);
   }
@@ -791,6 +791,34 @@ test("Snoozed: J/K move its own cursor, Enter opens the snoozed conversation, G 
   await cursorAt(app, 1, "J in the Inbox after Snoozed");
 });
 
+test("A conversation opened from Snoozed: J/K step through the Snoozed list (not the Inbox rows), Esc goes back to Snoozed on that row", { covers: ["nav.down@snoozed-thread", "nav.up@snoozed-thread"], timeout: 30_000 }, async (app) => {
+  // Different times, so Snoozed's order (soonest first) is not the Inbox's (newest first).
+  const snoozed = await snoozeTop(app, 3, ["3", "1", "2"]);
+  await app.press("g h");
+  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  const l = await waitFor(app, async () => {
+    const v = await ownList(app, "snoozed");
+    return v.count === 3 && v.subjects.every((x) => x && x !== "Loading…") ? v : null;
+  }, "3 snoozed rows");
+  assert.deepEqual(l.subjects, [snoozed[1].subject, snoozed[2].subject, snoozed[0].subject], "Snoozed is soonest first");
+  await app.press("enter");
+  let s = await app.until((x) => x.thread?.subject === l.subjects[0], "row 0 opens");
+  await app.press("j");
+  s = await app.until((x) => x.thread?.subject === l.subjects[1], `J opens Snoozed row 1 (${l.subjects[1]})`);
+  await app.press("down");
+  s = await app.until((x) => x.thread?.subject === l.subjects[2], `↓ opens Snoozed row 2 (${l.subjects[2]})`);
+  await app.press("j");
+  await sleep(200);
+  assert.equal((await app.state()).thread?.subject, l.subjects[2], "J on the last snoozed row stays");
+  await app.press("k");
+  s = await app.until((x) => x.thread?.subject === l.subjects[1], "K back to Snoozed row 1");
+  await app.press("escape");
+  await app.until((x) => !x.thread && x.title === "Snoozed", "Esc: back to Snoozed");
+  assert.equal((await ownList(app, "snoozed")).active, 1, "the Snoozed cursor is on the row last open");
+  await app.press("k");
+  await waitFor(app, async () => (await ownList(app, "snoozed")).active === 0, "K in Snoozed after the conversation");
+});
+
 test("Scheduled: J/K move its own cursor, Enter opens the send in the composer, G H / G I leave it", { covers: ["nav.down@scheduled", "nav.up@scheduled", "thread.open@scheduled", "go.snoozed@scheduled", "go.inbox@scheduled", "go.scheduled@list"] }, async (app) => {
   await twoScheduled(app);
   await app.press("g o");
@@ -921,4 +949,103 @@ test("Tab/⇧Tab without splits do nothing to the view; with splits, typing in s
   for (let i = 0; i < 3 && (await app.state()).search; i++) await app.press("escape");
   s = await app.until((x) => !x.search, "search closed");
   assert.equal(s.split, split, "Tab while typing in search did not switch splits");
+});
+
+// ── Add account (a shell modal opened from the sidebar) ─────────────────
+
+async function openAddAccount(app) {
+  await app.click(".sb-add");
+  return app.until((x) => x.dialogs.includes("Add account"), "Add account open");
+}
+
+test("Add account over a reply and a summary card: Esc closes the modal first; then the card, the reply, the conversation", { covers: ["nav.back@add-account", "nav.back@composer-summary"], timeout: 30_000 }, async (app) => {
+  const t = await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "summary card", 10_000);
+  await app.press("r");
+  await app.until((x) => x.composer?.focused, "reply open, focus in it");
+  await openAddAccount(app);
+  await app.press("escape");
+  let s = await app.until((x) => !x.dialogs.includes("Add account"), "Esc closes Add account");
+  assert.ok(s.composer, "the reply stays (it did not take Esc from the modal)");
+  assert.ok(s.summary, "the summary card stays");
+  assert.equal(s.thread?.id, t.thread.id, "the conversation stays");
+  // Focus is outside the composer now: the card closes first, then the reply.
+  await app.blur();
+  await app.press("escape");
+  s = await app.until((x) => !x.summary, "Esc closes the card");
+  assert.ok(s.composer, "the reply stays");
+  await app.press("escape");
+  s = await app.until((x) => !x.composer, "Esc closes the reply");
+  assert.equal(s.thread?.id, t.thread.id, "the conversation stays");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "Esc closes the conversation");
+});
+
+test("Add account over the list or a conversation: J / K / G I do nothing behind it; Esc closes it and J works again", { covers: ["nav.down@add-account", "nav.up@add-account", "go.inbox@add-account"] }, async (app) => {
+  await app.press("g t");
+  await app.until((x) => x.title === "Sent" && x.rows.length, "Sent");
+  await app.press("j");
+  await cursorAt(app, 1);
+  await openAddAccount(app);
+  const pick = (x) => ({ title: x.title, cursor: x.cursor?.id ?? null, thread: x.thread?.id ?? null, dialogs: x.dialogs });
+  for (const k of ["j", "k", "down", "up", "g i"]) await app.unchanged(() => app.press(k), pick, `${k} behind Add account`, 250);
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "closed");
+  await app.press("j");
+  await cursorAt(app, 2, "J after Add account closed");
+  const t = await app.openThread();
+  await openAddAccount(app);
+  for (const k of ["j", "k", "g i"]) await app.unchanged(() => app.press(k), pick, `${k} behind Add account over a conversation`, 250);
+  await app.press("escape");
+  const s = await app.until((x) => !x.dialogs.length, "closed");
+  assert.equal(s.thread?.id, t.thread.id, "same conversation");
+  await app.press("escape");
+  await app.until((x) => !x.thread && x.title === "Sent", "still in Sent (G I did nothing)");
+});
+
+// ── Esc with a reply composer and a summary card both open ───────────────
+
+test("Reply and summary card both open, card first: Esc in the reply closes the reply; Esc elsewhere closes the card before the reply", { covers: ["nav.back@composer-summary"], timeout: 30_000 }, async (app) => {
+  const t = await app.openThread();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "summary card", 10_000);
+  await app.press("r");
+  await app.until((x) => x.composer?.focused, "reply open, focus in it");
+  await app.press("escape");
+  let s = await app.until((x) => !x.composer, "Esc in the reply closes the reply");
+  assert.ok(s.summary, "the card stays");
+  await app.press("r");
+  await app.until((x) => x.composer?.focused, "reply again");
+  await app.blur();
+  await app.press("escape");
+  s = await app.until((x) => !x.summary, "Esc with focus outside: the card closes");
+  assert.ok(s.composer, "the reply stays");
+  await app.press("escape");
+  s = await app.until((x) => !x.composer, "next Esc: the reply closes");
+  assert.equal(s.thread?.id, t.thread.id, "the conversation stays");
+});
+
+test("Reply and summary card both open, reply first: same order (registration order does not decide)", { covers: ["nav.back@composer-summary"], timeout: 30_000 }, async (app) => {
+  const t = await app.openThread();
+  await app.press("r");
+  await app.until((x) => x.composer?.focused, "reply open");
+  await app.blur();
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "summary card after the reply", 10_000);
+  // Focus outside the reply: the card first.
+  await app.press("escape");
+  let s = await app.until((x) => !x.summary, "Esc closes the card");
+  assert.ok(s.composer, "the reply stays");
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "card again", 10_000);
+  // Focus in the reply: the reply.
+  await app.page.click("section.composer .ed-body");
+  await app.until((x) => x.composer?.focused, "focus in the reply");
+  await app.press("escape");
+  s = await app.until((x) => !x.composer, "Esc in the reply closes the reply");
+  assert.ok(s.summary, "the card stays");
+  await app.press("escape");
+  s = await app.until((x) => !x.summary, "then the card");
+  assert.equal(s.thread?.id, t.thread.id, "the conversation stays");
 });

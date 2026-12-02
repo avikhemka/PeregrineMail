@@ -1056,6 +1056,28 @@ for (const ctx of MODALS) {
   });
 }
 
+// Add account is a shell modal opened with the mouse (sidebar). Before the fix its Esc lived in
+// the Shell's oldest nav.back, so this also proves the keys stay dead while it is up.
+T("Add account open (add-account): E / # / S do nothing to the list or the conversation underneath; Esc closes it", { covers: inertCovers("add-account") }, async (app) => {
+  await app.press("j");
+  const base = fp(await app.until((x) => x.cursor.index === 1, "cursor on row 1"));
+  await app.click(".sb-add");
+  await app.until((x) => x.dialogs.includes("Add account"), "Add account open");
+  await pressInert(app, "add-account", (s) => s.dialogs.includes("Add account") && fp(s).rows.join() === base.rows.join());
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "Esc closes Add account");
+  await app.blur();
+  assert.deepEqual(fp(await app.state()), base, "nothing in the Inbox changed");
+  // Over a conversation.
+  const t = await app.openThread();
+  await app.click(".sb-add");
+  await app.until((x) => x.dialogs.includes("Add account"), "Add account open over a conversation");
+  await pressInert(app, "add-account", (s) => s.dialogs.includes("Add account") && s.thread?.id === t.thread.id);
+  await app.press("escape");
+  const s = await app.until((x) => !x.dialogs.length, "Esc closes Add account");
+  assert.equal(s.thread?.id, t.thread.id, "the conversation is still open (Esc closed only the modal)");
+});
+
 T("Typing in the search field: ⌫ edits the text and does not cancel a snooze", { covers: ["snooze.cancel@typing"] }, async (app) => {
   await snoozeCursor(app);
   await app.press("/");

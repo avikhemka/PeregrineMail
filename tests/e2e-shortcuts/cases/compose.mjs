@@ -974,3 +974,18 @@ test("Repeated compose: R, Esc, F, Esc, C, Esc, then R again opens a fresh reply
     assert.ok(!st.toasts.some((t) => /discarded/i.test(t)), "closing an empty composer is silent");
   }
 });
+
+test("C and R do nothing behind the Add-account modal (list and conversation); Esc closes only the modal", { covers: ["compose.new@add-account", "compose.reply@add-account"] }, async (app) => {
+  for (const inThread of [false, true]) {
+    const t = inThread ? await app.openThread() : await app.state();
+    await app.click(".sb-add");
+    await app.until((x) => x.dialogs.includes("Add account"), "Add account open");
+    for (const k of ["c", "r"]) {
+      await app.unchanged(() => app.press(k), (x) => ({ composer: x.composer, dialogs: x.dialogs, thread: x.thread?.id ?? null }), `${k} behind Add account`);
+    }
+    await app.press("escape");
+    const s = await app.until((x) => !x.dialogs.length, "Esc closes Add account");
+    assert.equal(s.composer, null, "no composer opened");
+    assert.equal(s.thread?.id ?? null, inThread ? t.thread.id : null, "the conversation (if any) stays");
+  }
+});

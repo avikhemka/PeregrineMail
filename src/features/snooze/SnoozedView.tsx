@@ -23,6 +23,10 @@ interface Props {
   now: Date;
   /** Keys are live (no thread open, no modal). */
   active: boolean;
+  /** The conversation open over this view (opened from it), if any. */
+  openId?: string | null;
+  /** J/K step through Snoozed's own order while a conversation opened from it is shown (no modal). */
+  following?: boolean;
   onOpen: (threadId: string) => void;
 }
 
@@ -39,7 +43,7 @@ function withDetail(s: SnoozeItem): Display {
   };
 }
 
-export function SnoozedView({ accounts, mine, now, active, onOpen }: Props) {
+export function SnoozedView({ accounts, mine, now, active, openId = null, following = false, onOpen }: Props) {
   const [items, setItems] = useState<SnoozeItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
@@ -96,6 +100,12 @@ export function SnoozedView({ accounts, mine, now, active, onOpen }: Props) {
     listRef.current?.querySelector(".snz-row.is-active")?.scrollIntoView({ block: "nearest" });
   }, [cursor]);
 
+  // The open conversation keeps the cursor on its row, so Esc comes back to it.
+  const openIndex = openId ? shown.findIndex((s) => s.threadId === openId) : -1;
+  useEffect(() => {
+    if (openIndex >= 0) setCursor(openIndex);
+  }, [openIndex]);
+
   const keys = active && !editing;
   const step = (d: number) => {
     if (!shown.length) return true;
@@ -104,6 +114,18 @@ export function SnoozedView({ accounts, mine, now, active, onOpen }: Props) {
   };
   useCommand("nav.down", () => step(1), keys);
   useCommand("nav.up", () => step(-1), keys);
+  // In a conversation opened from here, J/K open the next / previous snoozed one in place
+  // (Snoozed's order, soonest first), like J/K in a conversation opened from a list.
+  const follow = (d: number) => {
+    const from = openIndex >= 0 ? openIndex : Math.min(cursor, shown.length - 1);
+    const to = Math.max(0, Math.min(shown.length - 1, from + d));
+    if (from < 0 || to === from) return true;
+    setCursor(to);
+    onOpen(shown[to].threadId);
+    return true;
+  };
+  useCommand("nav.down", () => follow(1), following && !editing);
+  useCommand("nav.up", () => follow(-1), following && !editing);
   useCommand("thread.open", () => (cur ? (onOpen(cur.threadId), true) : false), keys);
   useCommand("snooze.open", () => (cur ? (setEditing(cur), true) : false), keys);
   const unsnooze = (s: SnoozeItem | undefined) => {
