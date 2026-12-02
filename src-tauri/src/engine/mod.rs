@@ -22,8 +22,10 @@
 //!   coalesced) and updates the run's set of `remote` tasks.
 //! - B8: while an account's engine is starting, migrating, in restart backoff or being
 //!   restarted, its tasks are held in memory, in order, and written right after the next
-//!   handshake (before anything queued later, so an undo stays behind what it undoes). Tasks
-//!   still held when the run ends for good get a failed `task:update` (`engine-not-running`).
+//!   handshake (before anything queued later, so an undo stays behind what it undoes). A task
+//!   written to a process that exits before its first Task delta is held again (unless the
+//!   mail DB shows the engine saved it). Tasks still held when the run ends for good get a
+//!   failed `task:update` (`engine-not-running`).
 //! - `engine:sync-state` (`sync_state.rs`) folds worker-state lines, `ProcessState` and the
 //!   process lifecycle into idle / syncing / offline / error per account.
 //! - `--mode migrate` is skipped when the mail DB is already at the engine's schema version
@@ -190,6 +192,10 @@ struct AccountRun {
     last_sent: Mutex<Option<String>>,
     /// Tasks currently `remote` in this process (from Task deltas).
     remote_tasks: Mutex<RemoteTasks>,
+    /// B8: tasks written to the current process's stdin channel whose first Task delta has
+    /// not been seen yet, in write order. When the process exits they go back to the front
+    /// of `held` (or fail), so one it never read is not lost with its stdin.
+    unacked: Mutex<VecDeque<HeldTask>>,
 }
 
 impl AccountRun {
@@ -250,8 +256,11 @@ pub struct Supervisor {
     /// Failing is one step under it too: the tasks come out of `held` and their failed
     /// `task:update`s go out before it is released, so once a later task sees no run (and is
     /// rejected), every task accepted before it has failed.
-    /// Lock order: `held`, then `runs`, then `restarting`, then a run's `stdin`; the event sink
-    /// is called under `held` and must never call back into the supervisor.
+    /// A task written to a process that exits without taking it (no Task delta) comes back
+    /// here from the run's `unacked` (`requeue_unacked`), ahead of anything held since.
+    /// Lock order: `held`, then `runs`, then `restarting`, then a run's `stdin`, then its
+    /// `unacked`; the event sink is called under `held` and must never call back into the
+    /// supervisor.
     held: Mutex<HashMap<String, VecDeque<HeldTask>>>,
     /// `restart_account` calls in progress per account (they can overlap: body window change
     /// plus a re-sign-in): their tasks are held, not rejected, between the old run's end and
@@ -348,6 +357,7 @@ impl Supervisor {
                 fg_up: AtomicBool::new(false),
                 last_sent: Mutex::new(None),
                 remote_tasks: Mutex::new(RemoteTasks::default()),
+                unacked: Mutex::new(VecDeque::new()),
             });
             runs.insert(account_id.to_string(), run.clone());
             run
@@ -414,7 +424,8 @@ impl Supervisor {
             .await;
         {
             // Under `held`: from here a task is held for the new run, never written to the
-            // process being stopped (its unread stdin is lost with it).
+            // process being stopped (what it was sent and did not take comes back to `held`
+            // when it exits).
             let _held = self.held.lock();
             let old = self.runs.lock().get(account_id).cloned();
             *self.restarting.lock().entry(account_id.to_string()).or_insert(0) += 1;
@@ -585,7 +596,10 @@ impl Supervisor {
                     // Normally empty here (the handshake flushed it); written first if not,
                     // so the order holds. A closed channel (the process just exited) takes
                     // nothing: what it refused stays held, in order, with this task behind it.
+                    // `unacked` is locked across each send, so the task's Task delta cannot
+                    // be looked for there before it is in it.
                     let mut sent = true;
+                    let mut unacked = run.unacked.lock();
                     if let Some(mut queue) = held.remove(&aid) {
                         while let Some(t) = queue.pop_front() {
                             if tx.send(t.line.clone()).is_err() {
@@ -595,10 +609,12 @@ impl Supervisor {
                                 break;
                             }
                             *run.last_sent.lock() = Some(t.last_sent());
+                            unacked.push_back(t);
                         }
                     }
                     if sent && tx.send(held_task.line.clone()).is_ok() {
                         *run.last_sent.lock() = Some(held_task.last_sent());
+                        unacked.push_back(held_task);
                         return Ok(false);
                     }
                 }
@@ -633,13 +649,74 @@ impl Supervisor {
             held.remove(&run.id).unwrap_or_default()
         };
         let n = queue.len();
+        // `run_once` holds the receiver, so these sends succeed; what the process then never
+        // takes is in `unacked` (locked across the sends, like `queue_task`) and goes back to
+        // `held` when it exits.
+        let mut unacked = run.unacked.lock();
         for t in queue {
             *run.last_sent.lock() = Some(t.last_sent());
-            let _ = tx.send(t.line);
+            let _ = tx.send(t.line.clone());
+            unacked.push_back(t);
         }
+        drop(unacked);
         *run.stdin.lock() = Some(tx);
         if n > 0 {
             log::info!("engine {}: wrote {n} held task(s) after the handshake", run.id);
+        }
+    }
+
+    /// B8: the process is gone. The tasks written to its stdin that it never acknowledged (no
+    /// Task delta) go back to the front of `held`, in order, ahead of anything held since, so
+    /// the next process gets them first (or the run's final end fails them). One already in the
+    /// mail DB's `Task` table is the engine's (it re-runs it on its next start) and is not
+    /// re-sent: a second `queue-task` with that id would fail the engine's INSERT. After a
+    /// bad-packet abort nothing is re-sent (the packet that aborted it may be among them): the
+    /// ones not in the DB fail instead.
+    async fn requeue_unacked(&self, run: &AccountRun, bad_packet: bool) {
+        // `run_once` clears it on a normal exit; an error return after the handshake may not
+        // have. Under `held`, so from here no task is written to the dead channel.
+        {
+            let _held = self.held.lock();
+            *run.stdin.lock() = None;
+        }
+        let ids: Vec<String> = run.unacked.lock().iter().map(|t| t.id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let db = self.db_path.clone();
+        let in_db = tokio::task::spawn_blocking(move || tasks_in_mail_db(&db, &ids))
+            .await
+            .unwrap_or_default();
+        let mut held = self.held.lock();
+        let unacked = std::mem::take(&mut *run.unacked.lock());
+        let (taken, again): (VecDeque<HeldTask>, VecDeque<HeldTask>) =
+            unacked.into_iter().partition(|t| in_db.contains(&t.id));
+        if !taken.is_empty() {
+            log::info!(
+                "engine {}: {} unacknowledged task(s) are in the mail DB; the engine re-runs them",
+                run.id,
+                taken.len()
+            );
+        }
+        if again.is_empty() {
+            return;
+        }
+        if bad_packet {
+            self.fail_tasks_with(
+                &run.id,
+                Some(again),
+                "the engine stopped on a stdin packet before taking this task; it was not re-sent",
+            );
+            return;
+        }
+        log::info!(
+            "engine {}: {} task(s) written but not taken; holding them for the next process",
+            run.id,
+            again.len()
+        );
+        let queue = held.entry(run.id.clone()).or_default();
+        for t in again.into_iter().rev() {
+            queue.push_front(t);
         }
     }
 
@@ -648,11 +725,15 @@ impl Supervisor {
     /// Emits a failed `task:update` for each task in `queue`. The caller took `queue` out of
     /// `held` and still holds that lock, so taking a task out and failing it is one step.
     fn fail_tasks(&self, account_id: &str, queue: Option<VecDeque<HeldTask>>) {
+        self.fail_tasks_with(account_id, queue, "the engine stopped before this task reached it");
+    }
+
+    fn fail_tasks_with(&self, account_id: &str, queue: Option<VecDeque<HeldTask>>, what: &str) {
         let Some(queue) = queue else { return };
         if queue.is_empty() {
             return;
         }
-        log::warn!("engine {account_id}: {} held task(s) failed: the engine is not running", queue.len());
+        log::warn!("engine {account_id}: {} task(s) failed: {what}", queue.len());
         for t in queue {
             self.states.sink.task_update(TaskUpdateEvent {
                 id: t.id,
@@ -661,7 +742,7 @@ impl Supervisor {
                 cls: t.cls,
                 status: TaskStatus::Complete,
                 error: Some(TaskError {
-                    what: Some("the engine stopped before this task reached it".into()),
+                    what: Some(what.into()),
                     key: Some("engine-not-running".into()),
                     debuginfo: None,
                     retryable: Some(false),
@@ -1047,6 +1128,7 @@ impl Supervisor {
                     ExitClass::Fatal(format!("could not start the engine: {e:#}"))
                 }
             };
+            self.requeue_unacked(&run, class == ExitClass::BadPacket).await;
             if class == ExitClass::Stopped || run.stopping() {
                 self.states.set_sync(&id, WireSyncState::Idle, Some("stopped".into()));
                 self.set_state(&id, SyncState::Stopped, None, None);
@@ -1282,6 +1364,12 @@ impl Supervisor {
                             }
                             if d.class == "Task" {
                                 for u in task_updates(&d, &id, &scrubber.read()) {
+                                    {
+                                        let mut unacked = run.unacked.lock();
+                                        if let Some(i) = unacked.iter().position(|t| t.id == u.id) {
+                                            unacked.remove(i);
+                                        }
+                                    }
                                     run.remote_tasks.lock().apply(&u);
                                     self.states.sink.task_update(u);
                                 }
@@ -1687,6 +1775,34 @@ impl HeldTask {
     fn last_sent(&self) -> String {
         format!("{} {}", self.kind, Scrubber::default().scrub(&self.line))
     }
+}
+
+/// B8: which of `ids` have a row in the mail DB's `Task` table (opened read-only). Empty when
+/// the DB or the table is missing or unreadable: those tasks are re-sent, and a duplicate the
+/// engine refuses aborts it as a bad packet, after which nothing is re-sent.
+fn tasks_in_mail_db(db: &std::path::Path, ids: &[String]) -> HashSet<String> {
+    fn check(db: &std::path::Path, ids: &[String]) -> rusqlite::Result<HashSet<String>> {
+        use rusqlite::{Connection, OpenFlags, OptionalExtension};
+        let c = Connection::open_with_flags(
+            db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let mut q = c.prepare("SELECT 1 FROM Task WHERE id = ?1")?;
+        let mut found = HashSet::new();
+        for id in ids {
+            if q.query_row([id], |_| Ok(())).optional()?.is_some() {
+                found.insert(id.clone());
+            }
+        }
+        Ok(found)
+    }
+    if !db.exists() {
+        return HashSet::new();
+    }
+    check(db, ids).unwrap_or_else(|e| {
+        log::warn!("engine: could not read the Task table: {e}");
+        HashSet::new()
+    })
 }
 
 /// Q7: whether `--mode migrate` has work to do on this mail DB. False only when the DB opens

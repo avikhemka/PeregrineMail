@@ -23,7 +23,10 @@ const ACCT: &str = "acct-fake";
 /// after one containing `exit-now` it exits 3 (a crash: restarted after a backoff). At start it prints `startup-lines` (if the
 /// file exists) and, with `FG_UP_AFTER=<s>`, a foreground worker-state line that many seconds
 /// later. `migrate-slow` makes migrate take 1.5 s, `migrate-sleep` the seconds it holds; `WORKER_STATE_EVENTS` is written to
-/// `worker-state-env`.
+/// `worker-state-env`. Each `queue-task` line it reads is acknowledged at once with a `local`
+/// Task delta, unless the line contains `noack`. If `die-at-start` exists, the next sync
+/// process removes it and exits 3 before reading stdin; while `deaf-at-start` exists, sync
+/// processes never read stdin (they sleep until killed).
 const SCRIPT: &str = r#"#!/bin/sh
 d="$CONFIG_DIR_PATH"
 case "$2" in
@@ -42,11 +45,22 @@ sync)
   if [ -f "$d/startup-lines" ]; then cat "$d/startup-lines"; fi
   if [ -n "$FG_UP_AFTER" ]; then (sleep "$FG_UP_AFTER"; echo '{"type":"worker-state","worker":"foreground","state":"busy"}') & fi
   if [ "$CLOSE_STDIN" = "1" ]; then exec 0<&-; exec sleep 30; fi
+  if [ -f "$d/die-at-start" ]; then rm -f "$d/die-at-start"; exit 3; fi
+  if [ -f "$d/deaf-at-start" ]; then exec sleep 30; fi
   while IFS= read -r line; do
+    # Acknowledged (and SIGTERM ignored, for stall-now) before the line is logged: a test that
+    # sees it in stdin-log sees an engine that already took it.
+    case "$line" in *stall-now*) trap '' TERM;; esac
+    case "$line" in
+    *noack*) ;;
+    *queue-task*)
+      tid=$(echo "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
+      echo '{"type":"persist","modelClass":"Task","modelJSONs":[{"__cls":"ChangeStarredTask","id":"'"$tid"'","aid":"acct-fake","status":"local"}]}';;
+    esac
     echo "$line" >> "$d/stdin-log"
     case "$line" in
     *wake-workers*) echo "$SECRETS_LINE";;
-    *stall-now*) trap '' TERM; exec sleep 30;;
+    *stall-now*) exec sleep 30;;
     *exit-now*) exit 3;;
     *search-remote-cancel*) echo "$line" >> "$d/search-packets";;
     *noanswer*) echo "$line" >> "$d/search-packets";;
@@ -95,11 +109,13 @@ struct FakeSource {
     /// Size of padding in the account JSON (large → the handshake fills the pipe).
     pad: usize,
     saved: Mutex<Vec<String>>,
+    /// The account was removed: `account_ids` no longer lists it.
+    gone: AtomicBool,
 }
 
 impl AccountSource for FakeSource {
     fn account_ids(&self) -> Vec<String> {
-        vec![ACCT.into()]
+        if self.gone.load(Ordering::SeqCst) { vec![] } else { vec![ACCT.into()] }
     }
     fn launch_spec(&self, _id: &str) -> Result<LaunchSpec, LaunchError> {
         Ok(LaunchSpec {
@@ -142,6 +158,7 @@ fn harness(env: Vec<(String, String)>, pad: usize) -> Harness {
         env,
         pad,
         saved: Mutex::new(vec![]),
+        gone: AtomicBool::new(false),
     });
     let sup = Arc::new(Supervisor::with_parts(
         rec.clone(),
@@ -432,6 +449,16 @@ fn stdin_lines(h: &Harness, needle: &str) -> Vec<String> {
         .collect()
 }
 
+/// Ids of the failed `task:update`s so far (the fake engine's acknowledgements are not).
+fn failures(h: &Harness) -> Vec<String> {
+    h.rec.tasks.lock().iter().filter(|t| t.error.is_some()).map(|t| t.id.clone()).collect()
+}
+
+/// Ids of the acknowledging (`local`, no error) `task:update`s so far.
+fn acks(h: &Harness) -> Vec<String> {
+    h.rec.tasks.lock().iter().filter(|t| t.error.is_none()).map(|t| t.id.clone()).collect()
+}
+
 fn star_task(id: &str, is_undo: bool) -> serde_json::Value {
     let mut t = json!({"__cls":"ChangeStarredTask","id":id,"aid":ACCT,"status":"local","v":0,
                        "metadata":[],"source":"peregrine","messageIds":["m1"],"starred":!is_undo});
@@ -473,7 +500,7 @@ async fn tasks_queued_while_starting_are_held_and_flushed_in_order() {
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["task"]["id"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(order, ["t-1", "t-1-undo", "t-2", "t-3"]);
-    assert!(h.rec.tasks.lock().is_empty(), "no failure events");
+    assert!(failures(&h).is_empty(), "no failure events");
     h.sup.stop_account_wait(ACCT).await;
 }
 
@@ -774,7 +801,7 @@ async fn tasks_queued_during_a_restart_go_to_the_new_process() {
     restart.await.unwrap();
     until("held tasks written to the new process", 10, || queued_ids(&h).len() == 3).await;
     assert_eq!(queued_ids(&h), ["stall-now", "t-1", "t-1-undo"]);
-    assert!(h.rec.tasks.lock().is_empty(), "no failure events");
+    assert!(failures(&h).is_empty(), "no failure events");
     assert_eq!(h.sup.held_tasks(ACCT), 0);
     assert_eq!(restarting(&h), 0);
     h.sup.stop_account_wait(ACCT).await;
@@ -799,7 +826,7 @@ async fn overlapping_restarts_keep_held_tasks() {
     rb.await.unwrap();
     until("tasks written", 10, || queued_ids(&h).len() == 3).await;
     assert_eq!(queued_ids(&h), ["stall-now", "t-1", "t-2"]);
-    assert!(h.rec.tasks.lock().is_empty(), "no failure events");
+    assert!(failures(&h).is_empty(), "no failure events");
     assert_eq!(restarting(&h), 0);
     h.sup.stop_account_wait(ACCT).await;
 }
@@ -818,7 +845,7 @@ async fn tasks_queued_during_crash_backoff_are_held() {
     assert!(res.iter().all(|r| r.accepted));
     until("written to the next process", 15, || queued_ids(&h).len() == 3).await;
     assert_eq!(queued_ids(&h), ["exit-now", "t-1", "t-1-undo"]);
-    assert!(h.rec.tasks.lock().is_empty());
+    assert!(failures(&h).is_empty());
     h.sup.stop_account_wait(ACCT).await;
 }
 
@@ -980,6 +1007,7 @@ fn a_closed_stdin_keeps_the_held_tasks() {
         fg_up: AtomicBool::new(false),
         last_sent: Mutex::new(None),
         remote_tasks: Mutex::new(RemoteTasks::default()),
+        unacked: Mutex::new(VecDeque::new()),
     });
     h.sup.runs.lock().insert(ACCT.into(), run);
     for id in ["c-0", "c-1"] {
@@ -996,4 +1024,148 @@ fn a_closed_stdin_keeps_the_held_tasks() {
     h.sup.forget(ACCT);
     let failed: Vec<String> = h.rec.tasks.lock().iter().map(|t| t.id.clone()).collect();
     assert_eq!(failed, ids, "forget fails what is still held");
+}
+
+/// Pauses the recorder on the first failure event (up to 500 ms, until the returned sender
+/// says the probe has looked) and signals the returned receiver when it starts.
+fn pause_on_first_failure(h: &Harness) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    use std::sync::mpsc;
+    let (emitting_tx, emitting_rx) = mpsc::channel::<()>();
+    let (observed_tx, observed_rx) = mpsc::channel::<()>();
+    let (emitting_tx, observed_rx) = (Mutex::new(Some(emitting_tx)), Mutex::new(observed_rx));
+    *h.rec.on_task.lock() = Some(Arc::new(move |ev: &TaskUpdateEvent| {
+        if ev.error.is_none() {
+            return;
+        }
+        if let Some(tx) = emitting_tx.lock().take() {
+            let _ = tx.send(());
+            let _ = observed_rx.lock().recv_timeout(Duration::from_millis(500));
+        }
+    }));
+    (emitting_rx, observed_tx)
+}
+
+/// B8: the same ordering when the run ends through `restart_account` (the account was removed
+/// while it waited for the old process): the restart's end fails the held tasks under `held`,
+/// so a task queued meanwhile is rejected only after all of their failures are out.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_failures_at_a_restarts_end_are_out_before_the_next_task_is_rejected() {
+    let h = harness(vec![], 0);
+    let (emitting_rx, observed_tx) = pause_on_first_failure(&h);
+    h.sup.start_account(ACCT);
+    stdin_open(&h).await;
+    // The old process stops reading and ignores SIGTERM: the restart waits TERM_GRACE for it.
+    assert!(h.sup.queue_tasks(vec![star_task("stall-now", false)])[0].accepted);
+    until("stall written", 5, || queued_ids(&h) == ["stall-now"]).await;
+    h.src.gone.store(true, Ordering::SeqCst);
+    let sup = h.sup.clone();
+    let restart = tokio::spawn(async move { sup.restart_account(ACCT).await });
+    until("restart begun", 5, || restarting(&h) == 1).await;
+    let ids: Vec<String> = (0..5).map(|i| format!("r-{i}")).collect();
+    for id in &ids {
+        let r = &h.sup.queue_tasks(vec![star_task(id, false)])[0];
+        assert!(r.accepted && r.held, "{id}: {:?}", r.error);
+    }
+    let (sup, rec) = (h.sup.clone(), h.rec.clone());
+    let seen = tokio::task::spawn_blocking(move || {
+        emitting_rx.recv_timeout(Duration::from_secs(20)).expect("the restart ended");
+        let r = &sup.queue_tasks(vec![star_task("late", false)])[0];
+        assert!(!r.accepted, "no run, no restart: rejected");
+        assert_eq!(sup.held_tasks(ACCT), 0);
+        let seen: Vec<String> = rec.tasks.lock().iter().filter(|t| t.error.is_some()).map(|t| t.id.clone()).collect();
+        let _ = observed_tx.send(());
+        seen
+    })
+    .await
+    .unwrap();
+    restart.await.unwrap();
+    assert_eq!(seen, ids, "failures out before the late task was rejected");
+    assert_eq!(failures(&h), ids, "each failed once");
+    assert!(!h.sup.is_running(ACCT));
+    assert_eq!(restarting(&h), 0);
+}
+
+/// B8: held tasks written to a process that exits before reading them (it crashed at start)
+/// are not lost with its stdin: they are held again, ahead of anything queued since, and
+/// written to the next process, in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_tasks_written_to_a_process_that_dies_unread_go_to_the_next() {
+    let h = harness(vec![], 0);
+    h.sup.start_account(ACCT);
+    stdin_open(&h).await;
+    let first_pid = pid_of(&h.sup);
+    // The next process dies before it reads stdin.
+    std::fs::write(h.config_dir.join("die-at-start"), "").unwrap();
+    assert!(h.sup.queue_tasks(vec![star_task("exit-now", false)])[0].accepted);
+    until("process gone", 5, || pid_of(&h.sup) != first_pid).await;
+    let res = h.sup.queue_tasks(vec![star_task("t-1", false), star_task("t-1-undo", true)]);
+    assert!(res.iter().all(|r| r.accepted && r.held), "{:?}", res.iter().map(|r| &r.error).collect::<Vec<_>>());
+    until("the second process ran", 10, || !h.config_dir.join("die-at-start").exists()).await;
+    until("written to the third process", 20, || queued_ids(&h).len() == 3).await;
+    assert_eq!(queued_ids(&h), ["exit-now", "t-1", "t-1-undo"]);
+    until("acknowledged", 5, || acks(&h).len() == 3).await;
+    assert_eq!(acks(&h), ["exit-now", "t-1", "t-1-undo"], "each taken once");
+    assert!(failures(&h).is_empty());
+    assert_eq!(h.sup.held_tasks(ACCT), 0);
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// B8: tasks written to a process that never takes them fail when the run then ends for good
+/// (here: stopped), exactly once; one the mail DB shows the engine saved is the engine's and
+/// does not fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn unread_tasks_fail_when_the_run_ends_unless_the_engine_saved_them() {
+    let h = harness(vec![], 0);
+    {
+        let c = rusqlite::Connection::open(h.config_dir.join("edgehill.db")).unwrap();
+        c.execute_batch(
+            "CREATE TABLE Task (id VARCHAR(40) PRIMARY KEY, version INTEGER, data BLOB, accountId VARCHAR(8), status VARCHAR(255));
+             INSERT INTO Task (id, version, data, accountId, status) VALUES ('u-saved', 1, '{}', 'acct-fake', 'local');",
+        )
+        .unwrap();
+    }
+    std::fs::write(h.config_dir.join("migrate-slow"), "").unwrap();
+    std::fs::write(h.config_dir.join("deaf-at-start"), "").unwrap();
+    h.sup.start_account(ACCT);
+    let res = h.sup.queue_tasks(vec![star_task("u-1", false), star_task("u-saved", false), star_task("u-2", false)]);
+    assert!(res.iter().all(|r| r.accepted && r.held), "{:?}", res.iter().map(|r| &r.error).collect::<Vec<_>>());
+    stdin_open(&h).await;
+    assert_eq!(h.sup.held_tasks(ACCT), 0, "flushed to the process");
+    h.sup.stop_account_wait(ACCT).await;
+    until("failures", 5, || failures(&h).len() == 2).await;
+    assert_eq!(failures(&h), ["u-1", "u-2"]);
+    for t in h.rec.tasks.lock().iter() {
+        assert_eq!(t.error.as_ref().unwrap().key.as_deref(), Some("engine-not-running"));
+    }
+    assert_eq!(h.sup.held_tasks(ACCT), 0);
+    assert!(!h.sup.is_running(ACCT));
+}
+
+/// B8: after a bad-packet abort nothing unacknowledged is re-sent (the packet that aborted
+/// the engine may be among them); those not in the mail DB fail.
+#[tokio::test(flavor = "multi_thread")]
+async fn unread_tasks_are_not_resent_after_a_bad_packet_abort() {
+    let h = harness(vec![], 0);
+    let run = Arc::new(AccountRun {
+        id: ACCT.into(),
+        stop_tx: watch::channel(false).0,
+        done_tx: watch::channel(false).0,
+        pid: AtomicU32::new(0),
+        stdin: Mutex::new(None),
+        pending_bodies: Mutex::new(HashSet::new()),
+        fg_up: AtomicBool::new(false),
+        last_sent: Mutex::new(None),
+        remote_tasks: Mutex::new(RemoteTasks::default()),
+        unacked: Mutex::new(VecDeque::new()),
+    });
+    for id in ["b-0", "b-1"] {
+        let task = task_from_json(&star_task(id, false)).unwrap();
+        let packet = OutPacket::QueueTask { task };
+        let line = packet.to_line(ACCT).unwrap();
+        run.unacked.lock().push_back(HeldTask::new(&packet, line));
+    }
+    h.sup.requeue_unacked(&run, true).await;
+    assert_eq!(h.sup.held_tasks(ACCT), 0, "not re-sent");
+    assert_eq!(failures(&h), ["b-0", "b-1"]);
+    assert!(run.unacked.lock().is_empty());
 }
