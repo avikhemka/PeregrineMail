@@ -138,7 +138,7 @@ impl Fake {
 }
 
 fn usage(t: u64) -> Option<AiUsage> {
-    Some(AiUsage { prompt_tokens: t - 10, completion_tokens: 10, total_tokens: t, cost: None })
+    Some(AiUsage { prompt_tokens: t - 10, completion_tokens: 10, total_tokens: t, ..Default::default() })
 }
 
 /// Summaries get a line naming the thread; classification answers "none".
@@ -342,7 +342,7 @@ async fn token_cap_never_starts_a_request_that_would_cross_it() {
 async fn backs_off_on_429_and_5xx_and_pauses_on_key_errors() {
     let e = env();
     e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
-    e.fake.set(|_| Err(StreamError { code: "rate-limited".into(), message: "slow down".into(), retry_after: Some(7) }));
+    e.fake.set(|_| Err(StreamError { code: "rate-limited".into(), message: "slow down".into(), retry_after: Some(7), usage: None }));
     assert_eq!(e.run(NOW).await, Outcome::Backoff(NOW + 7));
     assert_eq!(e.fake.count(), 2);
     assert_eq!(e.run(NOW + 3).await, Outcome::Backoff(NOW + 7));

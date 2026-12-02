@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Let a queued task interrupt the foreground's body prefetch
+
+After new mail, the foreground worker prefetches up to 30 bodies of its idle folder in one
+syncMessageBodies batch and only then looks at the stdin work that interrupted it. A task the
+user queued meanwhile (archive, star, send) waited for the whole batch: tens of seconds on a
+slow link. The batch now checks idleShouldReloop before each message; when it is set, the
+reservations not yet attempted are released (as after an error) and the batch ends, and
+idleCycleIteration reloops to run the task. The flag is only ever set on the foreground
+worker, so the background's batches are unchanged. The body backlog marks do not advance
+past an interrupted batch.
+
+Harness: test/scenarios/foreground-body-batch-yields-to-task.yaml.
+---
+ MailSync/SyncWorker.cpp                       | 30 ++++++++++++++-----
+ .../foreground-body-batch-yields-to-task.yaml | 29 ++++++++++++++++++
+ 2 files changed, 52 insertions(+), 7 deletions(-)
+ create mode 100644 test/scenarios/foreground-body-batch-yields-to-task.yaml
+
+diff --git a/MailSync/SyncWorker.cpp b/MailSync/SyncWorker.cpp
+index a2b3ddd..447bf24 100644
+--- a/MailSync/SyncWorker.cpp
++++ b/MailSync/SyncWorker.cpp
+@@ -1984,7 +1984,29 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+     }
+     
+     SQLite::Statement markAttempted(store->db(), "UPDATE MessageBody SET fetchedAt = datetime('now') WHERE id = ? AND value IS NULL");
++    // Reservations from `from` on, not yet attempted, are released so a later pass fetches them.
++    auto releaseFrom = [&](size_t from) -> size_t {
++        size_t remaining = results.size() - from;
++        if (remaining > 0) {
++            SQLite::Statement release(store->db(), "DELETE FROM MessageBody WHERE value IS NULL AND id IN (" + MailUtils::qmarks(remaining) + ")");
++            int jj = 1;
++            for (size_t kk = from; kk < results.size(); kk++) {
++                release.bind(jj++, results[kk]->id());
++            }
++            release.exec();
++        }
++        return remaining;
++    };
+     for (size_t ii = 0; ii < results.size(); ii++) {
++        // Peregrine (patches/engine/0011): on the foreground, a stdin command (a task, a
++        // need-bodies) interrupts the batch, so the user's action is not queued behind up to 30
++        // prefetches. idleShouldReloop stays set: idleCycleIteration returns on it and reloops.
++        // The background worker is never interrupted this way.
++        if (idleShouldReloop) {
++            logger->info("- Released {} body fetches for work the client queued.", releaseFrom(ii));
++            backlogState = json(); // the backlog marks must not pass bodies it did not fetch
++            break;
++        }
+         // increment local sync state - it's fine if this sometimes fails to save,
+         // we recompute the value via COUNT(*) during cleanup
+         ls[LS_BODIES_PRESENT] = ls[LS_BODIES_PRESENT].get<long long>() + 1;
+@@ -2000,14 +2022,8 @@ bool SyncWorker::syncMessageBodies(Folder & folder, IMAPFolderStatus & remoteSta
+         } catch (...) {
+             // An error (typically the connection dropping) ends the batch. The reservations
+             // not yet attempted are released so a later pass fetches them.
+-            size_t remaining = results.size() - ii - 1;
++            size_t remaining = releaseFrom(ii + 1);
+             if (remaining > 0) {
+-                SQLite::Statement release(store->db(), "DELETE FROM MessageBody WHERE value IS NULL AND id IN (" + MailUtils::qmarks(remaining) + ")");
+-                int jj = 1;
+-                for (size_t kk = ii + 1; kk < results.size(); kk++) {
+-                    release.bind(jj++, results[kk]->id());
+-                }
+-                release.exec();
+                 logger->info("- Released {} body fetches after an error.", remaining);
+             }
+             throw;
+diff --git a/test/scenarios/foreground-body-batch-yields-to-task.yaml b/test/scenarios/foreground-body-batch-yields-to-task.yaml
+new file mode 100644
+index 0000000..8363565
+--- /dev/null
++++ b/test/scenarios/foreground-body-batch-yields-to-task.yaml
+@@ -0,0 +1,29 @@
++name: foreground-body-batch-yields-to-task
++description: >
++  Peregrine patch 0011: forty messages arrive during IDLE and the foreground starts
++  prefetching their bodies (a batch of up to 30, each FETCH held 0.5 s by the server). The
++  user stars a message meanwhile. The batch stops at the next message, releases the bodies it
++  had reserved and not fetched, and the star reaches the server in seconds rather than after
++  the whole batch (about 15 s). The released bodies are fetched afterwards.
++source: "Peregrine patches/engine/0011-interruptible-foreground-bodies.patch (speed plan B7a); SyncWorker::syncMessageBodies"
++servers:
++  - {fake: dovecot}
++mailboxes:
++  # Older than the body window, so the initial sync fetches no bodies.
++  INBOX: {messages: {count: 5, age_days: 120}}
++steps:
++  - wait: quiescent
++  - server.pause: {at: {hook: before_command, session: foreground, command: "UID FETCH \\d+ BODY\\.PEEK\\[\\]", every: true, delay: 0.5}}
++  - server.append: {mailbox: INBOX, messages: {count: 40}}
++  - wait: {log: "UID FETCH \\d+ BODY\\.PEEK\\[\\]", timeout: 60}
++  - client.task: {__cls: ChangeStarredTask, messages: {mailbox: INBOX, uids: [1]}, starred: true}
++    as: star
++  - wait: {task: star, timeout: 8}
++  - wait: {quiescent: true, timeout: 180}
++expect:
++  task_error: {star: null}
++  log_present: ["- Released \\d+ body fetches for work the client queued"]
++  unfetched_bodies: {max: 0}
++  counts: {INBOX: 45}
++  db_matches_server: {}
++  running: true

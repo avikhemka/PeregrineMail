@@ -50,7 +50,7 @@ use sha2::{Digest, Sha256};
 
 use super::client::{self, ChatRequest, StreamError};
 use super::provider::{Effort, Provider};
-use super::{AiService, MailSource, Prepared, context, prompts};
+use super::{AiService, MailSource, Prepared, context, prompts, spend};
 use crate::appdb::{AiCacheEntry, AppDb};
 use crate::settings::registry as reg;
 use crate::types::{AiAutoEvent, AiAutoStatus, AiAutoSummary, AiAutoUsage, AiCategory, AiPreview, AiUsage, ThreadDetail};
@@ -557,6 +557,19 @@ impl AutoAi {
         let mut failure: Option<StreamError> = None;
         let mut rejected: Option<StreamError> = None;
         for (job, res) in jobs.into_iter().zip(results) {
+            // Spend log: what the provider billed, finished or not.
+            let rec = self.ai.recorder(&job.prepared);
+            match &res {
+                Ok((_, u)) => {
+                    let est = || AiUsage { prompt_tokens: job.est_tokens, total_tokens: job.est_tokens, ..Default::default() };
+                    rec.record(&u.clone().unwrap_or_else(est), spend::OUTCOME_OK);
+                }
+                Err(e) => {
+                    if let Some(u) = &e.usage {
+                        rec.record(u, spend::OUTCOME_ERROR);
+                    }
+                }
+            }
             match res {
                 Ok((text, u)) => {
                     self.state.lock().rejects = 0;
@@ -844,6 +857,8 @@ impl AutoAi {
             cache_system: false,
             cache: None,
             json_schema: schema,
+            kind: spend::KIND_AUTO_SUMMARY,
+            account_id: None,
         }
     }
 
@@ -855,14 +870,20 @@ impl AutoAi {
         let system = prompts::line_summary_system();
         let fit = context::fit_thread(t, self.budget(p, model, LINE_MAX_TOKENS, &system, LINE_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
-        self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None)
+        let mut pr = self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None);
+        pr.kind = spend::KIND_AUTO_SUMMARY;
+        pr.account_id = Some(t.account_id.clone());
+        pr
     }
 
     fn prepare_category(&self, p: Provider, model: &str, t: &ThreadDetail, cats: &[AiCategory]) -> Prepared {
         let system = prompts::categorize_system(cats);
         let fit = context::fit_thread(t, self.budget(p, model, CATEGORY_MAX_TOKENS, &system, CATEGORY_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
-        self.prepared(p, model, system, user, &fit, CATEGORY_MAX_TOKENS, Some(category_schema(cats)))
+        let mut pr = self.prepared(p, model, system, user, &fit, CATEGORY_MAX_TOKENS, Some(category_schema(cats)));
+        pr.kind = spend::KIND_AUTO_CATEGORY;
+        pr.account_id = Some(t.account_id.clone());
+        pr
     }
 
     // ---------------------------------------------------------------- reads for the UI

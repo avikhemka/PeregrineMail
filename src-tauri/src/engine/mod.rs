@@ -12,12 +12,22 @@
 //!   scrubbed, logged at debug; its raw tail is kept in memory for exit classification.
 //! - Exit → `exit::classify_exit`; restart with backoff 1,2,5,10,30,60 s unless stopped,
 //!   needs-auth or a config error. A run of ≥ 5 min resets the backoff.
-//! - Body requests keep a per-account pending set, re-sent every 15 s and after each spawn
-//!   until a Message delta with `body` arrives (the engine drops `need-bodies` before its
-//!   foreground worker exists).
+//! - Body requests keep a per-account pending set until a Message delta with `body` arrives.
+//!   The engine drops `need-bodies` until its foreground worker exists, which it announces
+//!   with a foreground `worker-state` event (patch 0009, `WORKER_STATE_EVENTS=1`): requests
+//!   wait for that event, are sent once when it comes, and a 60 s safety net re-sends what is
+//!   still missing. The engine dedupes repeats (patch 0009).
 //! - Tasks: `queue_tasks` parses each UI task strictly (`tasks::task_from_json`) and writes
 //!   it to its account's stdin; every Task delta becomes a `task:update` event at once (not
 //!   coalesced) and updates the run's set of `remote` tasks.
+//! - B8: while an account's engine is starting, migrating, in restart backoff or being
+//!   restarted, its tasks are held in memory, in order, and written right after the next
+//!   handshake (before anything queued later, so an undo stays behind what it undoes). Tasks
+//!   still held when the run ends for good get a failed `task:update` (`engine-not-running`).
+//! - `engine:sync-state` (`sync_state.rs`) folds worker-state lines, `ProcessState` and the
+//!   process lifecycle into idle / syncing / offline / error per account.
+//! - `--mode migrate` is skipped when the mail DB is already at the engine's schema version
+//!   and its 30-day VACUUM is not due (`migrate_needed`); any doubt runs it.
 //! - `restart_account` holds the SIGTERM while the account has `remote` tasks: up to
 //!   `RESTART_HOLD_SEND` when one is a SendDraftTask (its remote phase runs at most once; a kill
 //!   mid-send reports false success, §3.5), else up to `RESTART_HOLD_OTHER` (other remote
@@ -42,6 +52,7 @@ pub mod exit;
 pub mod process;
 pub mod protocol;
 pub mod scrub;
+pub mod sync_state;
 pub mod tasks;
 pub mod test_mode;
 
@@ -68,11 +79,12 @@ use self::exit::{ExitClass, backoff, classify_exit};
 use self::process::{EngineConfig, LaunchSpec, OneShotPids, run_oneshot};
 use self::protocol::OutPacket;
 use self::scrub::Scrubber;
+use self::sync_state::{EVENT_SYNC_STATE, SyncStateEvent, WireSyncState, WorkerTracker, now_ms};
 use self::tasks::{RemoteTasks, task_from_json, task_updates};
 use crate::accounts::AccountStore;
 use crate::types::{
-    AccountStateEvent, CmdError, MailChangedEvent, SyncProgress, SyncState, TaskQueueResult,
-    TaskUpdateEvent,
+    AccountStateEvent, CmdError, MailChangedEvent, SyncProgress, SyncState, TaskError,
+    TaskQueueResult, TaskStatus, TaskUpdateEvent,
 };
 
 pub const EVENT_ACCOUNT_STATE: &str = "account:state";
@@ -87,8 +99,20 @@ const RESTART_HOLD_OTHER: Duration = Duration::from_secs(30);
 const REMOVAL_HOLD_SEND: Duration = Duration::from_secs(60);
 const REMOVAL_HOLD_OTHER: Duration = Duration::from_secs(5);
 
-const BODY_RESEND_EVERY: Duration = Duration::from_secs(15);
+/// Q6: safety net only. Requests are sent at once when the foreground is up, and once when it
+/// comes up; this re-sends what is still missing (a fetch that failed, a dropped packet).
+const BODY_RESEND_EVERY: Duration = Duration::from_secs(60);
+/// B8: most tasks held for one account while its engine is down.
+const HELD_TASKS_MAX: usize = 10_000;
+/// Q7: the schema version (`PRAGMA user_version`) `--mode migrate` of the pinned engine
+/// leaves (`MailStore.cpp` CURRENT_VERSION, engine-protocol §5.5). Update with the pin.
+pub const ENGINE_SCHEMA_VERSION: i64 = 17;
+/// Q7: `migrate()` VACUUMs when its `_State.VACUUM_TIME` is older than 30 days; migrate is
+/// run (not skipped) from a day before that.
+const VACUUM_DUE_AFTER_SECS: i64 = 29 * 24 * 3600;
 const TERM_GRACE: Duration = Duration::from_secs(5);
+/// `engine:sync-state`: how long worker activity must last before it shows as syncing.
+const SYNCING_SHOWN_AFTER: Duration = Duration::from_millis(1000);
 const STDERR_TAIL_LINES: usize = 200;
 const MIGRATE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const RESET_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -100,6 +124,8 @@ pub trait EventSink: Send + Sync {
     fn account_state(&self, ev: AccountStateEvent);
     fn mail_changed(&self, ev: MailChangedEvent);
     fn task_update(&self, ev: TaskUpdateEvent);
+    /// `engine:sync-state` (sync_state.rs).
+    fn sync_state(&self, _ev: SyncStateEvent) {}
 }
 
 struct TauriSink(AppHandle);
@@ -118,6 +144,11 @@ impl EventSink for TauriSink {
     fn task_update(&self, ev: TaskUpdateEvent) {
         if let Err(e) = self.0.emit(EVENT_TASK_UPDATE, ev) {
             log::warn!("emit {EVENT_TASK_UPDATE}: {e}");
+        }
+    }
+    fn sync_state(&self, ev: SyncStateEvent) {
+        if let Err(e) = self.0.emit(EVENT_SYNC_STATE, ev) {
+            log::warn!("emit {EVENT_SYNC_STATE}: {e}");
         }
     }
 }
@@ -147,6 +178,9 @@ struct AccountRun {
     pid: AtomicU32,
     stdin: Mutex<Option<mpsc::UnboundedSender<String>>>,
     pending_bodies: Mutex<HashSet<String>>,
+    /// The current process's foreground worker exists (its first worker-state event), so a
+    /// `need-bodies` written now is kept. Cleared on every spawn.
+    fg_up: AtomicBool,
     /// Kind + scrubbed text of the last packet written (for bad-packet diagnosis).
     last_sent: Mutex<Option<String>>,
     /// Tasks currently `remote` in this process (from Task deltas).
@@ -201,6 +235,17 @@ pub struct Supervisor {
     /// cannot spawn a sync process while `--mode reset` runs. Cleared by `forget`.
     removing: Mutex<HashSet<String>>,
     runs: Mutex<HashMap<String, Arc<AccountRun>>>,
+    /// B8: validated task lines (with what a failure event needs) waiting for the account's
+    /// next handshake, in queue order. It also serialises the decisions about where a task
+    /// goes: `queue_task`, the handshake flush, a run's end (`runs.remove` + failing what is
+    /// held) and `restart_account`'s start/end all happen under it, so a task is written to
+    /// a live run's stdin, held for the next handshake, or failed, never lost between them.
+    /// Lock order: `held`, then `runs`, then `restarting`, then a run's `stdin`.
+    held: Mutex<HashMap<String, VecDeque<HeldTask>>>,
+    /// `restart_account` calls in progress per account (they can overlap: body window change
+    /// plus a re-sign-in): their tasks are held, not rejected, between the old run's end and
+    /// the new run's start, and no run's end fails them until the last restart is done.
+    restarting: Mutex<HashMap<String, usize>>,
     states: Arc<StateStore>,
     /// Receives `ProcessSearchResult`s (SRC-4, `search::remote`). When an engine exits, it also
     /// gets a result with an empty `id`, `done` and `error: "engine-exited"` for that account.
@@ -237,10 +282,14 @@ impl Supervisor {
             cred_gen: Mutex::new(HashMap::new()),
             removing: Mutex::new(HashSet::new()),
             runs: Mutex::new(HashMap::new()),
+            held: Mutex::new(HashMap::new()),
+            restarting: Mutex::new(HashMap::new()),
             search_listener: RwLock::new(None),
             states: Arc::new(StateStore {
                 sink,
                 map: Mutex::new(HashMap::new()),
+                sync: Mutex::new(HashMap::new()),
+                sync_gen: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -285,6 +334,7 @@ impl Supervisor {
                 pid: AtomicU32::new(0),
                 stdin: Mutex::new(None),
                 pending_bodies: Mutex::new(HashSet::new()),
+                fg_up: AtomicBool::new(false),
                 last_sent: Mutex::new(None),
                 remote_tasks: Mutex::new(RemoteTasks::default()),
             });
@@ -295,12 +345,25 @@ impl Supervisor {
         let me = self.clone();
         tauri::async_runtime::spawn(async move {
             me.clone().account_task(run.clone()).await;
-            {
-                let mut runs = me.runs.lock();
-                if runs.get(&run.id).is_some_and(|r| Arc::ptr_eq(r, &run)) {
-                    runs.remove(&run.id);
+            // Under `held`: a task queued from now on sees no run (rejected) or a restart
+            // (held for the next run); one queued before is in `held` and fails here.
+            let failed = {
+                let mut held = me.held.lock();
+                let still_registered = {
+                    let mut runs = me.runs.lock();
+                    if runs.get(&run.id).is_some_and(|r| Arc::ptr_eq(r, &run)) {
+                        runs.remove(&run.id);
+                    }
+                    runs.contains_key(&run.id)
+                };
+                // A restart picks the held tasks up in its new run; any other end is final.
+                if still_registered || me.restarting.lock().contains_key(&run.id) {
+                    None
+                } else {
+                    held.remove(&run.id)
                 }
-            }
+            };
+            me.fail_tasks(&run.id, failed);
             // Signal after removal so `restart_account` can start a fresh run at once.
             let _ = run.done_tx.send(true);
         });
@@ -340,13 +403,42 @@ impl Supervisor {
     pub async fn restart_account(self: &Arc<Self>, account_id: &str) {
         self.hold_for_remote_tasks(account_id, RESTART_HOLD_SEND, RESTART_HOLD_OTHER)
             .await;
+        {
+            // Under `held`: from here a task is held for the new run, never written to the
+            // process being stopped (its unread stdin is lost with it).
+            let _held = self.held.lock();
+            let old = self.runs.lock().get(account_id).cloned();
+            *self.restarting.lock().entry(account_id.to_string()).or_insert(0) += 1;
+            if let Some(old) = old {
+                let _ = old.stop_tx.send(true);
+            }
+        }
         self.stop_account_wait(account_id).await;
         // The hold can last minutes: the account may have been removed meanwhile.
-        if !self.source.account_ids().iter().any(|i| i == account_id) {
+        let gone = !self.source.account_ids().iter().any(|i| i == account_id);
+        if gone {
             log::info!("engine {account_id}: not restarting (the account is gone)");
-            return;
+        } else {
+            self.start_account(account_id);
         }
-        self.start_account(account_id);
+        let failed = {
+            let mut held = self.held.lock();
+            let running = self.runs.lock().contains_key(account_id);
+            let last = {
+                let mut restarting = self.restarting.lock();
+                let n = restarting.get_mut(account_id).map(|n| {
+                    *n = n.saturating_sub(1);
+                    *n
+                });
+                if n == Some(0) {
+                    restarting.remove(account_id);
+                }
+                n.unwrap_or(0) == 0
+            };
+            // Another restart still in progress delivers or fails them when it is done.
+            if last && (gone || !running) { held.remove(account_id) } else { None }
+        };
+        self.fail_tasks(account_id, failed);
     }
 
     /// ACC-7: the offline body window (`BODY_SYNC_MAX_AGE_DAYS`) for sync processes started
@@ -428,6 +520,7 @@ impl Supervisor {
                     account_id: account_id.clone(),
                     accepted: false,
                     error: Some(CmdError::new(code, msg)),
+                    held: false,
                 };
                 if crate::paths::engines_disabled() {
                     return reject("engines-disabled", "engines are disabled".into());
@@ -440,22 +533,139 @@ impl Supervisor {
                     }
                 };
                 let aid = task.aid.clone();
-                match self.send(&aid, &OutPacket::QueueTask { task }) {
-                    Ok(()) => TaskQueueResult {
+                match self.queue_task(task) {
+                    Ok(held) => TaskQueueResult {
                         id: id.clone(),
                         account_id: account_id.clone(),
                         accepted: true,
                         error: None,
+                        held,
                     },
-                    Err(e) => reject("engine-not-running", format!("account {aid}: {e:#}")),
+                    Err(QueueError::Invalid(e)) => {
+                        log::warn!("tasks_queue: rejected task: {e}");
+                        reject("invalid-task", e)
+                    }
+                    Err(QueueError::NotRunning(e)) => {
+                        reject("engine-not-running", format!("account {aid}: {e}"))
+                    }
                 }
             })
             .collect()
     }
 
+    /// B8: writes the task to the account's engine, or holds it (in order) while the engine is
+    /// starting, restarting or in backoff. Held tasks are written right after the handshake,
+    /// before any task queued later. `Ok(true)`: held (not written yet).
+    fn queue_task(&self, task: protocol::Task) -> Result<bool, QueueError> {
+        let aid = task.aid.clone();
+        let packet = OutPacket::QueueTask { task };
+        let line = packet
+            .to_line(&aid)
+            .map_err(|e| QueueError::Invalid(format!("{e:#}")))?;
+        let held_task = HeldTask::new(&packet, line);
+        // The run is looked up under `held`, so it cannot end (and fail or flush what is held)
+        // between the lookup and the decision below.
+        let mut held = self.held.lock();
+        let run = self.runs.lock().get(&aid).cloned();
+        if let Some(run) = &run {
+            // A stopping run's process is being killed: what it has not read is lost.
+            if !run.stopping() {
+                let stdin = run.stdin.lock();
+                if let Some(tx) = stdin.as_ref() {
+                    // Normally empty here (the handshake flushed it); written first if not,
+                    // so the order holds.
+                    if let Some(queue) = held.remove(&aid) {
+                        for t in queue {
+                            let _ = tx.send(t.line);
+                        }
+                    }
+                    if tx.send(held_task.line.clone()).is_ok() {
+                        *run.last_sent.lock() = Some(held_task.last_sent());
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        if run.is_none() && !self.restarting.lock().contains_key(&aid) {
+            return Err(QueueError::NotRunning("engine not running".into()));
+        }
+        let queue = held.entry(aid.clone()).or_default();
+        if queue.len() >= HELD_TASKS_MAX {
+            return Err(QueueError::NotRunning(format!(
+                "{} tasks already wait for the engine",
+                queue.len()
+            )));
+        }
+        if queue.is_empty() {
+            log::info!("engine {aid}: not running yet; holding tasks until it starts");
+        }
+        queue.push_back(held_task);
+        Ok(true)
+    }
+
+    /// B8: called once the new process's stdin is the packet channel. Sets it and writes the
+    /// held tasks to it, under the `held` lock, so a task queued meanwhile waits behind them.
+    /// A run already told to stop keeps them held: its process is about to be killed, and a
+    /// restart's new run (or the final end's failure) takes them.
+    fn open_stdin_and_flush(&self, run: &AccountRun, tx: mpsc::UnboundedSender<String>) {
+        let mut held = self.held.lock();
+        let queue = if run.stopping() {
+            VecDeque::new()
+        } else {
+            held.remove(&run.id).unwrap_or_default()
+        };
+        let n = queue.len();
+        for t in queue {
+            *run.last_sent.lock() = Some(t.last_sent());
+            let _ = tx.send(t.line);
+        }
+        *run.stdin.lock() = Some(tx);
+        if n > 0 {
+            log::info!("engine {}: wrote {n} held task(s) after the handshake", run.id);
+        }
+    }
+
+    /// B8: the account's engine stopped for good (needs sign-in, config error, stopped,
+    /// removed): its held tasks fail, so the UI rolls their optimistic changes back.
+    /// Emits a failed `task:update` for each task in `queue`, which the caller took out of
+    /// `held` under its lock (the events go out after the lock is released).
+    fn fail_tasks(&self, account_id: &str, queue: Option<VecDeque<HeldTask>>) {
+        let Some(queue) = queue else { return };
+        if queue.is_empty() {
+            return;
+        }
+        log::warn!("engine {account_id}: {} held task(s) failed: the engine is not running", queue.len());
+        for t in queue {
+            self.states.sink.task_update(TaskUpdateEvent {
+                id: t.id,
+                aid: account_id.to_string(),
+                account_id: account_id.to_string(),
+                cls: t.cls,
+                status: TaskStatus::Complete,
+                error: Some(TaskError {
+                    what: Some("the engine stopped before this task reached it".into()),
+                    key: Some("engine-not-running".into()),
+                    debuginfo: None,
+                    retryable: Some(false),
+                    offline: None,
+                }),
+                undo_placements: None,
+                deleted: false,
+            });
+        }
+    }
+
+    /// Number of tasks held for the account.
+    #[cfg(test)]
+    pub fn held_tasks(&self, account_id: &str) -> usize {
+        self.held.lock().get(account_id).map_or(0, VecDeque::len)
+    }
+
     /// Drops all state for a removed account.
     pub fn forget(&self, account_id: &str) {
         self.states.map.lock().remove(account_id);
+        self.states.forget_sync(account_id);
+        self.held.lock().remove(account_id);
         self.cred_gen.lock().remove(account_id);
         self.removing.lock().remove(account_id);
     }
@@ -510,6 +720,14 @@ impl Supervisor {
         self.cred_gen.lock().get(account_id).copied().unwrap_or(0)
     }
 
+    /// The last `engine:sync-state` of every account that has one: the UI reads this once,
+    /// then listens, since events from before its listener (app launch, a reload) are gone.
+    pub fn sync_states(&self) -> Vec<SyncStateEvent> {
+        let mut v: Vec<SyncStateEvent> = self.states.sync.lock().values().cloned().collect();
+        v.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+        v
+    }
+
     pub fn state_of(&self, account_id: &str) -> (SyncState, Option<String>) {
         self.states
             .map
@@ -560,8 +778,10 @@ impl Supervisor {
     }
 
     /// Adds messages of one account to its pending-bodies set and sends `need-bodies` for
-    /// them now (also ids already pending: a repeat request means the user is looking at it).
-    /// If the engine isn't accepting packets yet, the periodic re-send delivers them.
+    /// them now (also ids already pending: a repeat request means the user is looking at it,
+    /// and the engine moves it to the front without fetching it twice, patch 0009). Before
+    /// the engine's foreground worker is up they only wait in the set: it would drop them,
+    /// and they are sent when it comes up.
     pub fn request_bodies(&self, account_id: &str, message_ids: Vec<String>) {
         let run = self.runs.lock().get(account_id).cloned();
         let Some(run) = run else {
@@ -574,7 +794,7 @@ impl Supervisor {
             .filter(|id| !id.is_empty() && seen.insert(id.clone()))
             .collect();
         run.pending_bodies.lock().extend(ids.iter().cloned());
-        if !ids.is_empty() {
+        if !ids.is_empty() && run.fg_up.load(Ordering::SeqCst) {
             let _ = self.send(account_id, &OutPacket::NeedBodies { ids });
         }
     }
@@ -708,6 +928,17 @@ impl Supervisor {
                 return Err(e.clone());
             }
         }
+        // Q7: nothing for migrate to do (schema current, VACUUM not due): skip its ~360 ms.
+        let db = self.db_path.clone();
+        if !tokio::task::spawn_blocking(move || migrate_needed(&db))
+            .await
+            .unwrap_or(true)
+        {
+            log::info!("engine: mail DB is at schema {ENGINE_SCHEMA_VERSION}; skipping --mode migrate");
+            st.done = true;
+            st.last_err = None;
+            return Ok(());
+        }
         log::info!("engine: running --mode migrate");
         let started = Instant::now();
         let res = run_oneshot(
@@ -749,12 +980,9 @@ impl Supervisor {
         let id = run.id.clone();
         if let Err(e) = self.ensure_migrated().await {
             log::error!("engine: migrate failed: {e}");
-            self.set_state(
-                &id,
-                SyncState::Error,
-                Some(format!("database migration failed: {e}")),
-                None,
-            );
+            let detail = format!("database migration failed: {e}");
+            self.states.set_sync(&id, WireSyncState::Error, Some(detail.clone()));
+            self.set_state(&id, SyncState::Error, Some(detail), None);
             return;
         }
         let mut attempt = 0usize;
@@ -771,20 +999,19 @@ impl Supervisor {
             let spec = match tokio::task::spawn_blocking(move || source.launch_spec(&sid)).await {
                 Ok(Ok(spec)) => spec,
                 Ok(Err(LaunchError::NeedsAuth(d))) => {
+                    self.states.set_sync(&id, WireSyncState::Error, Some(d.clone()));
                     self.set_state(&id, SyncState::NeedsAuth, Some(d), None);
                     break;
                 }
                 Ok(Err(LaunchError::Config(d))) => {
+                    self.states.set_sync(&id, WireSyncState::Error, Some(d.clone()));
                     self.set_state(&id, SyncState::Error, Some(d), None);
                     break;
                 }
                 Err(e) => {
-                    self.set_state(
-                        &id,
-                        SyncState::Error,
-                        Some(format!("launch failed: {e}")),
-                        None,
-                    );
+                    let d = format!("launch failed: {e}");
+                    self.states.set_sync(&id, WireSyncState::Error, Some(d.clone()));
+                    self.set_state(&id, SyncState::Error, Some(d), None);
                     break;
                 }
             };
@@ -798,9 +1025,15 @@ impl Supervisor {
                 }
             };
             if class == ExitClass::Stopped || run.stopping() {
+                self.states.set_sync(&id, WireSyncState::Idle, Some("stopped".into()));
                 self.set_state(&id, SyncState::Stopped, None, None);
                 break;
             }
+            self.states.set_sync(
+                &id,
+                if class.state() == SyncState::Offline { WireSyncState::Offline } else { WireSyncState::Error },
+                class.detail(),
+            );
             if class == ExitClass::BadPacket {
                 log::error!(
                     "engine {id} aborted on a stdin packet; last sent: {:?}",
@@ -820,6 +1053,7 @@ impl Supervisor {
             tokio::select! {
                 _ = tokio::time::sleep(delay) => {}
                 _ = async { let _ = stop_rx.wait_for(|s| *s).await; } => {
+                    self.states.set_sync(&id, WireSyncState::Idle, Some("stopped".into()));
                     self.set_state(&id, SyncState::Stopped, None, None);
                     break;
                 }
@@ -846,6 +1080,8 @@ impl Supervisor {
             .spawn()
             .with_context(|| format!("spawning {}", self.cfg.binary.display()))?;
         run.pid.store(child.id().unwrap_or(0), Ordering::SeqCst);
+        run.fg_up.store(false, Ordering::SeqCst);
+        self.states.set_sync(&id, WireSyncState::Syncing, None);
         // Declared after `child`, so on an early `?` return it clears the pid before the
         // child is dropped (killed and reaped; its pid may then be reused).
         let _pid_guard = PidGuard(&run.pid);
@@ -862,7 +1098,7 @@ impl Supervisor {
         stdin.flush().await?;
         drop(handshake);
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-        *run.stdin.lock() = Some(tx);
+        self.open_stdin_and_flush(run, tx);
         let writer_id = id.clone();
         let writer = tauri::async_runtime::spawn(async move {
             while let Some(line) = rx.recv().await {
@@ -943,6 +1179,7 @@ impl Supervisor {
         let mut lines = BufReader::new(stdout).lines();
         let mut coalescer = Coalescer::new(&id);
         let mut tracker = FolderTracker::default();
+        let mut workers = WorkerTracker::default();
         let mut connection_error = false;
         let mut seen_delta = false;
         let mut stop_rx = run.stop_tx.subscribe();
@@ -956,9 +1193,7 @@ impl Supervisor {
             BODY_RESEND_EVERY,
         );
         resend.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        // Re-send outstanding body requests from before a restart (likely dropped by the
-        // engine until its foreground worker exists; the timer keeps retrying).
-        self.resend_bodies(run, false).await;
+        // Body requests from before this process are sent when its foreground comes up.
 
         loop {
             let flush_at = coalescer.deadline().map(tokio::time::Instant::from_std);
@@ -995,6 +1230,19 @@ impl Supervisor {
                         EngineLine::ProcessState { connection_error: ce } => {
                             connection_error = ce;
                             self.update_sync_state(&id, connection_error, seen_delta, &tracker);
+                            workers.connection_error(ce);
+                            let (st, detail) = workers.state();
+                            StateStore::set_sync_from_workers(&self.states, &id, st, detail);
+                        }
+                        EngineLine::WorkerState { worker, state, error, reason } => {
+                            let first_fg = workers.worker(&worker, state.as_deref(), error, reason.as_deref());
+                            let (st, detail) = workers.state();
+                            StateStore::set_sync_from_workers(&self.states, &id, st, detail);
+                            if first_fg {
+                                // need-bodies is kept from now on (patch 0009): send what waits.
+                                run.fg_up.store(true, Ordering::SeqCst);
+                                self.resend_bodies(run, false).await;
+                            }
                         }
                         EngineLine::Delta(d) => {
                             seen_delta = true;
@@ -1038,6 +1286,7 @@ impl Supervisor {
             self.states.sink.mail_changed(ev);
         }
         *run.stdin.lock() = None;
+        run.fg_up.store(false, Ordering::SeqCst);
         // A search in flight died with the process.
         self.search_result(
             &id,
@@ -1146,9 +1395,61 @@ impl Supervisor {
 struct StateStore {
     sink: Arc<dyn EventSink>,
     map: Mutex<HashMap<String, StateEntry>>,
+    /// Last `engine:sync-state` per account (emitted only on change), for `sync_states`.
+    sync: Mutex<HashMap<String, SyncStateEvent>>,
+    /// Per account, bumped by every `set_sync`: a delayed "syncing" (`set_sync_from_workers`)
+    /// is emitted only if nothing was set since it was scheduled.
+    sync_gen: Mutex<HashMap<String, u64>>,
 }
 
 impl StateStore {
+    fn set_sync(&self, id: &str, state: WireSyncState, detail: Option<String>) {
+        *self.sync_gen.lock().entry(id.to_string()).or_insert(0) += 1;
+        let ev = {
+            let mut map = self.sync.lock();
+            if map.get(id).is_some_and(|e| e.state == state && e.detail == detail) {
+                return;
+            }
+            let ev = SyncStateEvent { account_id: id.to_string(), state, detail, at: now_ms() };
+            map.insert(id.to_string(), ev.clone());
+            ev
+        };
+        self.sink.sync_state(ev);
+    }
+
+    /// A state folded from worker-state lines. Going from idle (or error/offline) to syncing
+    /// waits `SYNCING_SHOWN_AFTER` and is dropped if anything else is set meanwhile: the
+    /// foreground leaves IDLE for every task, need-bodies and pushed message, and the
+    /// background's 120 s pass is often quick, so an indicator would otherwise flash on every
+    /// keypress. Everything else (and the process lifecycle, `set_sync`) is immediate.
+    fn set_sync_from_workers(me: &Arc<Self>, id: &str, state: WireSyncState, detail: Option<String>) {
+        let shown = me.sync.lock().get(id).map(|e| e.state);
+        if state != WireSyncState::Syncing || shown == Some(WireSyncState::Syncing) {
+            me.set_sync(id, state, detail);
+            return;
+        }
+        let generation = {
+            let mut g = me.sync_gen.lock();
+            let n = g.entry(id.to_string()).or_insert(0);
+            *n += 1;
+            *n
+        };
+        let me = me.clone();
+        let id = id.to_string();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(SYNCING_SHOWN_AFTER).await;
+            if me.sync_gen.lock().get(&id) == Some(&generation) {
+                me.set_sync(&id, state, detail);
+            }
+        });
+    }
+
+    /// Cancels a delayed "syncing" and forgets the account.
+    fn forget_sync(&self, id: &str) {
+        self.sync.lock().remove(id);
+        *self.sync_gen.lock().entry(id.to_string()).or_insert(0) += 1;
+    }
+
     fn set(
         &self,
         id: &str,
@@ -1207,4 +1508,67 @@ fn secret_strings(account_json: &serde_json::Value) -> Vec<String> {
         .iter()
         .filter_map(|k| s.get(*k)?.as_str().map(str::to_string))
         .collect()
+}
+
+/// Why `queue_task` did not take a task.
+enum QueueError {
+    Invalid(String),
+    NotRunning(String),
+}
+
+/// B8: a validated `queue-task` line waiting for the engine, with what a failure event needs.
+struct HeldTask {
+    line: String,
+    id: String,
+    cls: String,
+    kind: &'static str,
+}
+
+impl HeldTask {
+    fn new(packet: &OutPacket, line: String) -> Self {
+        let (id, cls) = match packet {
+            OutPacket::QueueTask { task } => (
+                task.id.clone(),
+                serde_json::to_value(task)
+                    .ok()
+                    .and_then(|v| v.get("__cls")?.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        Self { line, id, cls, kind: packet.kind() }
+    }
+
+    fn last_sent(&self) -> String {
+        format!("{} {}", self.kind, Scrubber::default().scrub(&self.line))
+    }
+}
+
+/// Q7: whether `--mode migrate` has work to do on this mail DB. False only when the DB opens
+/// read-only, is at `ENGINE_SCHEMA_VERSION` and its last VACUUM is recent; a missing DB, an
+/// older or newer schema, a due VACUUM or any error means it runs.
+pub fn migrate_needed(db: &std::path::Path) -> bool {
+    fn check(db: &std::path::Path) -> rusqlite::Result<bool> {
+        use rusqlite::{Connection, OpenFlags, OptionalExtension};
+        let c = Connection::open_with_flags(
+            db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version != ENGINE_SCHEMA_VERSION {
+            return Ok(true);
+        }
+        let vacuum: Option<String> = c
+            .query_row("SELECT value FROM _State WHERE id = 'VACUUM_TIME'", [], |r| r.get(0))
+            .optional()?;
+        let Some(at) = vacuum.and_then(|v| v.trim().parse::<i64>().ok()) else {
+            return Ok(true);
+        };
+        let now = now_ms() / 1000;
+        Ok(now - at > VACUUM_DUE_AFTER_SECS)
+    }
+    if !db.exists() {
+        return true;
+    }
+    check(db).unwrap_or(true)
 }

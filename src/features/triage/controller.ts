@@ -7,15 +7,21 @@
 //                nothing is reverted while the engine may still run the task)
 //   failures     Notice → onNotice (toast) + compensation tasks queued
 //   held undo    an undo issued before the original's undoPlacements is sent when they arrive
+//   batching     tasks go through a TaskBatcher (`batchMs`, 150 in the app): E E E within the
+//                window is one engine task per kind and account; Task deltas fan out to members
+//   bulk         templates of a select-all action (PlannedTask.bulk) go to `bulkQueue` (Rust
+//                expands them over the selection); the result tells the overlay their parts
 //
 // No React and no polling; injectable `send`/`listen` for tests.
 
-import type { MailChangedEvent, TaskQueueResult, TaskUpdateEvent } from "../../lib/api";
+import type { BulkQueued, MailChangedEvent, TaskQueueResult, TaskUpdateEvent, View } from "../../lib/api";
 import {
+  TaskBatcher,
   createActionContext,
   createActions,
   createOverlay,
   type Action,
+  type BulkFilter,
   type Actions,
   type Notice,
   type Overlay,
@@ -26,6 +32,10 @@ import type { AccountSummary, Mailbox } from "../../lib/api";
 
 export interface TriageDeps {
   send(tasks: TaskPayload[]): Promise<TaskQueueResult[]>;
+  /** Select-all templates (bulk_queue). Without it, bulk actions are refused. */
+  bulkQueue?(handle: string, skip: string[], templates: { task: TaskPayload; filter: BulkFilter }[]): Promise<BulkQueued[]>;
+  /** Micro-batch window in ms (0 / unset: send at once). */
+  batchMs?: number;
   onTaskUpdate(cb: (e: TaskUpdateEvent) => void): Promise<() => void>;
   onMailChanged(cb: (e: MailChangedEvent) => void): Promise<() => void>;
   onNotice(n: Notice): void;
@@ -37,6 +47,11 @@ export interface TriageDeps {
 export class TriageController {
   readonly overlay: Overlay;
   actions: Actions;
+  private readonly batcher: TaskBatcher;
+  /** Select-all queues in flight: later sends wait for them, so the engine sees tasks in the
+   *  order the actions were made (bulk_queue expands on a worker before it writes). */
+  private bulkInFlight = 0;
+  private bulkTail: Promise<void> = Promise.resolve();
   private timer: unknown = null;
   private timerAt: number | null = null;
   private readonly now: () => number;
@@ -54,6 +69,23 @@ export class TriageController {
     this.clearTimer = deps.clearTimer ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
     this.overlay = createOverlay({ ctx, now: this.now });
     this.actions = createActions(ctx);
+    this.batcher = new TaskBatcher({
+      send: (tasks) => deps.send(tasks),
+      windowMs: deps.batchMs ?? 0,
+      now: this.now,
+      setTimer: this.setTimer,
+      clearTimer: this.clearTimer,
+    });
+  }
+
+  /** Send batched tasks now (window closing, app quitting). */
+  flush(): void {
+    void this.batcher.flush();
+  }
+
+  /** Show `action` with no task behind it until the returned release is called. */
+  hold(action: Action, opts: { view?: View } = {}): () => void {
+    return this.overlay.hold(action, opts);
   }
 
   setContext(accounts: readonly Pick<AccountSummary, "id" | "provider">[], mailboxes: readonly Mailbox[]): void {
@@ -68,14 +100,19 @@ export class TriageController {
     const uns: (() => void)[] = [];
     const keep = (p: Promise<() => void>) => void p.then((u) => (dead ? u() : uns.push(u)));
     keep(
-      this.deps.onTaskUpdate((e) =>
-        this.handle(
-          this.overlay.reconcile({
-            kind: "task",
-            task: { id: e.id, aid: e.aid, status: e.status, error: e.error, undoPlacements: e.undoPlacements },
-          }),
-        ),
-      ),
+      this.deps.onTaskUpdate((e) => {
+        // A merged task reports for every action in it.
+        const notices: Notice[] = [];
+        for (const id of this.batcher.members(e.id)) {
+          notices.push(
+            ...this.overlay.reconcile({
+              kind: "task",
+              task: { id, aid: e.aid, status: e.status, error: e.error, undoPlacements: e.undoPlacements },
+            }),
+          );
+        }
+        this.handle(notices);
+      }),
     );
     keep(this.deps.onMailChanged((e) => this.handle(this.overlay.reconcile({ kind: "mail", event: e }))));
     return () => {
@@ -113,8 +150,12 @@ export class TriageController {
    * for user actions, one notice explains why. Compensation tasks (action null)
    * that are refused just drop: retrying them could loop forever.
    */
-  private queue(planned: PlannedTask[], action: Action | null): void {
+  private queue(all: PlannedTask[], action: Action | null): void {
     this.arm();
+    if (all.length === 0) return;
+    const bulk = all.filter((p) => p.bulk);
+    const planned = bulk.length ? all.filter((p) => !p.bulk) : all;
+    if (bulk.length) this.queueBulk(bulk, action);
     if (planned.length === 0) return;
     const tasks = planned.map((p) => p.task);
     const refuse = (ids: string[], what: string) => {
@@ -134,8 +175,11 @@ export class TriageController {
       }
       this.handle(notices);
     };
-    this.deps.send(tasks).then(
+    const sent = this.bulkInFlight > 0 ? this.bulkTail.then(() => this.batcher.add(tasks)) : this.batcher.add(tasks);
+    sent.then(
       (results) => {
+        const held = results.flatMap((r, i) => (r.accepted && r.held ? [tasks[i].id] : []));
+        if (held.length) this.overlay.markHeld(held);
         const bad = results.map((r, i) => (r.accepted ? null : { id: tasks[i].id, r })).filter((x) => x !== null);
         const what = bad[0]?.r.error?.message ?? bad[0]?.r.error?.code ?? "the mail engine refused it";
         refuse(bad.map((b) => b.id), what);
@@ -147,8 +191,61 @@ export class TriageController {
     );
   }
 
+  /** Bulk templates (one action: one selection). Earlier batched tasks go out first. */
+  private queueBulk(planned: PlannedTask[], action: Action | null): void {
+    const { handle, skip } = planned[0].bulk!;
+    const fail = (what: string) => {
+      for (const p of planned) this.overlay.reconcile({ kind: "task", task: { id: p.task.id, status: "cancelled" } });
+      const notices: Notice[] = [];
+      if (action) {
+        notices.push({
+          kind: "failed",
+          taskId: planned[0].task.id,
+          threadIds: planned.flatMap((p) => p.threadIds),
+          action,
+          error: { what },
+          message: `${action.label}: failed (${what}), so it was undone.`,
+        });
+      }
+      this.handle(notices);
+    };
+    if (!this.deps.bulkQueue) {
+      fail("select all is not available");
+      return;
+    }
+    const bulkQueue = this.deps.bulkQueue.bind(this.deps);
+    // Earlier tasks (batched, or a select-all still expanding) reach the engine first.
+    const before = Promise.all([this.batcher.flush(), this.bulkTail]);
+    const run = before.then(() =>
+      bulkQueue(
+        handle,
+        skip,
+        planned.map((p) => ({ task: p.task, filter: p.bulk!.filter })),
+      ),
+    );
+    this.bulkInFlight++;
+    this.bulkTail = run.then(
+      () => void this.bulkInFlight--,
+      () => void this.bulkInFlight--,
+    );
+    run
+      .then(
+        (results) => {
+          const notices: Notice[] = [];
+          const held = results.filter((r) => r.held).map((r) => r.id);
+          if (held.length) this.overlay.markHeld(held);
+          for (const r of results) {
+            notices.push(...this.overlay.setParts(r.id, r.parts, r.rejected.map((x) => ({ id: x.id, error: { what: x.error?.message ?? x.error?.code } }))));
+          }
+          this.handle(notices);
+        },
+        (err: unknown) => fail(err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err)),
+      );
+  }
+
   private handle(notices: Notice[]): void {
     for (const r of this.overlay.takeReady()) this.queue(r.planned, r.action);
+    for (const c of this.overlay.takeCompensation()) this.queue(c, null);
     for (const n of notices) {
       if (n.compensation?.length) this.queue(n.compensation, null);
       this.deps.onNotice(n);

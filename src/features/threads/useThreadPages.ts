@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, type ThreadRow, type View } from "../../lib/api";
-import { PageCache, type PageFetcher } from "../../lib/pageCache";
+import { PageCache, type BatchFetcher, type PageFetcher } from "../../lib/pageCache";
 import { useFrameCoalesced } from "../../app/data";
 
 // PRD §7.3.3: the webview holds a few hundred rows at most. 100-row pages, at most 4 kept
@@ -11,13 +11,28 @@ export const PAGE_SIZE = 100;
 export const MAX_PAGES = 4;
 export const LOOKAHEAD = 50;
 
-/** `asOf` is captured before the query (the overlay's no-flicker rule). */
+/**
+ * `asOf` is captured before the query (the overlay's no-flicker rule). Every read goes
+ * through `threads_pages` (B3): a refresh is one call from one snapshot, and passes the
+ * version the list holds so an unchanged view costs no rows.
+ */
 export function fetcherFor(view: View, asOf: () => number): PageFetcher<ThreadRow> {
-  return async (offset, limit) => {
+  const batch: BatchFetcher<ThreadRow> = async (offsets, limit, since) => {
     const v = asOf();
-    const page = await api.threadsPage(view, offset, limit);
-    return { total: page.total, rows: page.rows, asOf: v };
+    const r = await api.threadsPages(view, offsets, limit, since);
+    return {
+      total: r.total,
+      totalExact: r.totalExact,
+      version: r.version,
+      asOf: v,
+      pages: r.pages ? r.pages.map((p) => p.rows) : null,
+    };
   };
+  const one = async (offset: number, limit: number) => {
+    const r = await batch([offset], limit);
+    return { total: r.total, rows: r.pages?.[0] ?? [], asOf: r.asOf, version: r.version, totalExact: r.totalExact };
+  };
+  return Object.assign(one, { batch });
 }
 
 export interface ThreadPages {

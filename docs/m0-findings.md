@@ -9,7 +9,7 @@ claims each checked by two independent verifiers, `build/m0-review.json`).
 
 Pinned engine (M0): **`beea1dba87d8a8cf82e1d34e06e4f19a75df0b50`** + `patches/engine/0001-0003`.
 Current pin (bumped 2 Dec 2026, Decision 1): **`e735c44bc1e92325aed8d54f77a86f0274460048`** +
-`patches/engine/0001-0007`. The `E:` citations in this file are still `beea1db` line numbers;
+`patches/engine/0001-0015`. The `E:` citations in this file are still `beea1db` line numbers;
 `docs/engine-protocol.md` carries the `e735c44` ones.
 
 The full contract is in `docs/engine-protocol.md`. Citation tags are the same:
@@ -543,7 +543,7 @@ field of the summaries).
     of stdout that starts with `{` (`A:src/mailsync-process.ts:93-115`).
 17. **Startup delays.**
     - Background sync starts 0-4 s after launch, depending on the first character of the
-      account id (`Models/Account.cpp:33-40`).
+      account id (`Models/Account.cpp:33-40`). Peregrine's patch 0010 makes it 0 (no delay).
     - Calendar and contacts start after 15 s, metadata expiration after 15 s.
 
     Expect "New mail appears within seconds" (M1) only once the initial folder pass is done.

@@ -37,6 +37,7 @@ import type {
   SyncState,
   ThreadDetail,
   ThreadPage,
+  ThreadPages,
   ThreadRow,
   View,
 } from "./api";
@@ -45,6 +46,7 @@ import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
+import { installSyncMock } from "../features/sync/mock";
 import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
 
 // ── knobs ──────────────────────────────────────────────────────────────
@@ -776,25 +778,20 @@ registerMockCommand("mailboxes_list", async () => {
   await latency(1, 4);
   return mailboxes.map((m) => ({ ...m }));
 });
-registerMockCommand("threads_page", async (args) => {
+// B3: pages of one view in one call. The mock has no snapshot versions: every reply is
+// fresh (never "unchanged") with an exact total.
+registerMockCommand("threads_pages", async (args) => {
   const view = args.view as View;
-  const offset = Number(args.offset ?? 0);
-  const limit = Number(args.limit ?? 200);
+  const offsets = (args.offsets as number[] | undefined) ?? [0];
+  const limit = Number(args.limit ?? 100);
   await latency(2, 8);
   const list = threadsFor(view);
-  const page: ThreadPage = {
+  const pages: ThreadPage[] = offsets.map((offset) => ({
     total: list.length,
     offset,
     rows: list.slice(offset, offset + limit).map(rowOf),
-  };
-  return page;
-});
-// ACT-4 select all: every row of the view, light (no subject, senders or snippet).
-registerMockCommand("thread_refs", async (args) => {
-  const list = threadsFor(args.view as View);
-  await latency(5, 20);
-  const rows = list.map((t) => ({ ...rowOf(t), subject: "", snippet: "", participants: [] }));
-  return { total: list.length, offset: 0, rows } satisfies ThreadPage;
+  }));
+  return { version: "mock", total: list.length, totalExact: true, pages } satisfies ThreadPages;
 });
 // CMP-6 paperclip: there is no native Open dialog in a browser (the composer uses its file input).
 registerMockCommand("attach_pick_files", async () => []);
@@ -818,6 +815,8 @@ registerMockCommand("bodies_request", async ({ messageIds }) => {
   }
 });
 registerMockCommand("engine_wake", async () => {});
+// engine:sync-state snapshot (engine-protocol §4.4); a sync-indicator mock may override it.
+registerMockCommand("engine_sync_states", async () => []);
 // Minimal onboarding defaults; W2 may override with registerMockCommand.
 registerMockCommand("oauth_config_get", async () => ({
   googleClientId: null,
@@ -1677,3 +1676,20 @@ registerMockCommand("follow_up_cancel", async () => null);
 
 // ── Reading (src/features/thread/mockReading.ts): READ-3/4/6, ACT-6, CMP-11 ──
 installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency });
+
+// ── Bulk selection (ACT-4 select all) + engine:sync-state (src/features/sync/mock.ts) ──
+installSyncMock({
+  register: registerMockCommand,
+  emit: emitMock,
+  invoke: (cmd, args) => mockBackend.invoke(cmd, args),
+  // Listen without starting the simulation (that starts with the app's first subscription).
+  listen: async (event, cb) => {
+    const set = listeners.get(event) ?? new Set<Listener>();
+    set.add(cb);
+    listeners.set(event, set);
+    return () => void set.delete(cb);
+  },
+  threadsFor,
+  rowOf,
+  latency,
+});

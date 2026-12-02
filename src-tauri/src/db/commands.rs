@@ -3,8 +3,9 @@ use std::sync::Arc;
 use tauri::State;
 
 use crate::db::Db;
+use crate::db::queries::ThreadPages;
 use crate::state::AppState;
-use crate::types::{CmdError, CmdResult, Mailbox, ThreadDetail, ThreadGetOptions, ThreadPage, View};
+use crate::types::{CmdError, CmdResult, Mailbox, ThreadDetail, ThreadGetOptions, View};
 
 /// Run a blocking DB closure off the async runtime.
 async fn blocking<R: Send + 'static>(
@@ -23,21 +24,36 @@ pub async fn mailboxes_list(state: State<'_, AppState>) -> CmdResult<Vec<Mailbox
     blocking(&state.db, |db| db.mailboxes_list()).await
 }
 
+/// Most pages one `threads_pages` call may ask for (the list holds at most 4).
+const MAX_OFFSETS: usize = 16;
+
+/// B3: pages at `offsets` of `view` (each `limit` rows) from one snapshot, in one call. With
+/// `since` equal to the current version the reply is "unchanged" (`pages: null`). B1: a
+/// view's first pages are served before its snapshot exists; it is then built here in the
+/// background and `totalExact` is false until it is.
 #[tauri::command]
-pub async fn threads_page(state: State<'_, AppState>, view: View, offset: u32, limit: u32) -> CmdResult<ThreadPage> {
+pub async fn threads_pages(
+    state: State<'_, AppState>,
+    view: View,
+    offsets: Vec<u32>,
+    limit: u32,
+    since: Option<String>,
+) -> CmdResult<ThreadPages> {
+    if offsets.is_empty() || offsets.len() > MAX_OFFSETS {
+        return Err(CmdError::new("invalid", format!("expected 1..={MAX_OFFSETS} offsets")));
+    }
     let me: Vec<String> = state.accounts.list().into_iter().map(|a| a.email).collect();
-    let page = blocking(&state.db, move |db| db.threads_page(&view, offset, limit, &me)).await;
+    let v = view.clone();
+    let out = blocking(&state.db, move |db| db.threads_pages(&v, &offsets, limit, &me, since.as_deref())).await?;
+    if let Some(at) = out.build_at {
+        state.db.build_in_background(view, at);
+    }
     // Cold-launch marker for scripts/bench-launch.sh (process start → first page served).
     static FIRST_PAGE: std::sync::Once = std::sync::Once::new();
     FIRST_PAGE.call_once(|| log::info!("bench: first threads_page served"));
-    page
+    Ok(out)
 }
 
-/// ACT-4: every thread of `view` as light rows (select all in a view of any size).
-#[tauri::command]
-pub async fn thread_refs(state: State<'_, AppState>, view: View) -> CmdResult<ThreadPage> {
-    blocking(&state.db, move |db| db.thread_refs(&view)).await
-}
 
 #[tauri::command]
 pub async fn thread_get(

@@ -1,0 +1,29 @@
+name: need-bodies-repeated
+description: >
+  Peregrine patch 0009: the client repeats need-bodies for a message while the user looks at
+  it, and again after its body is stored. The body is fetched once: a repeat already queued
+  is not queued twice, and a body already stored is not fetched again. Another message asked
+  for alongside is still fetched. The foreground worker reports itself with a worker-state
+  event as soon as it exists, before its first IDLE.
+source: "Peregrine patches/engine/0009-need-bodies-dedupe.patch (speed plan Q6)"
+servers:
+  - {fake: dovecot}
+  - {dovecot: qresync}
+mailboxes:
+  # Older than the 90-day window: only need-bodies fetches these bodies.
+  INBOX: {messages: {count: 3, age_days: 120}}
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2]}}
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2]}}
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2, 3]}}
+  - wait: {quiescent: true}
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2]}}
+  - wait: {quiescent: true}
+expect:
+  log_count:
+    "Fetching body for message ID": 2
+    "- Body for message ID \\S+ is already stored": {min: 1}
+  unfetched_bodies: {max: 0}
+  db_matches_server: {}
+  running: true

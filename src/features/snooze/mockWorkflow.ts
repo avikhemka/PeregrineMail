@@ -1,7 +1,7 @@
 // Browser mock for the M4 workflow commands (installed from src/lib/mock.ts):
 // snooze_set / snooze_cancel / snoozes_list / snooze_edit / snooze_returned_clear,
 // follow_up_set, snooze:returned, and the split inbox (splits_list, split_create /
-// update / delete / reorder, split_preview, threads_page({kind:"split"})).
+// update / delete / reorder, split_preview, threads_pages({kind:"split"})).
 //
 // Knobs: ?snoozefast=1 makes every snooze return after 8 s; ?splits=0 starts
 // with no splits. Console: __peregrineMock.wakeSnoozes() returns everything now.

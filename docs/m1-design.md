@@ -56,7 +56,7 @@ concurrently).
   `X_MAILER` is deliberately not set: engine patch 0006 then writes `X-Mailer: Peregrine` on
   sent mail, uploaded drafts and RSVP replies (`""` would omit the header).
   Account settings: `container_folder: "Peregrine"`.
-- Engine pin: upstream `e735c44` + `patches/engine/0001-0007` (engine-protocol §0). Same CLI,
+- Engine pin: upstream `e735c44` + `patches/engine/0001-0015` (engine-protocol §0). Same CLI,
   env, stdin/stdout protocol and schema (v17) as the M0 pin `beea1db`.
 - stdout: parse every line; `ProcessAccountSecretsUpdated` → Keychain first,
   never logged; `ProcessState` → account state; model deltas → coalesced
@@ -86,21 +86,30 @@ Commands:
 | `imap_account_add` | `input: ImapAccountInput` `{email, displayName, server: ServerConfig, password}` | `AccountSummary` (also starts its engine) after `--mode test` passed; `invalid` / `imap-test-failed` carry `field`. ACC-9, see "IMAP/SMTP accounts" | W2 |
 | `imap_password_update` | `accountId, password` | `AccountSummary`; checks the password with `--mode test`, then replaces the Keychain item and restarts sync (ACC-9 re-auth) | W2 |
 | `mailboxes_list` | – | `Mailbox[]` (all accounts) | W3 |
-| `threads_page` | `view: View, offset, limit` | `ThreadPage {total, rows}` | W3 |
-| `thread_refs` | `view: View` | `ThreadPage {total, offset: 0, rows}`: every row of the view, in list order, from one snapshot, as light rows (`id, accountId, unread, starred, hasAttachments, lastMessageAt, categoryIds`; `subject`, `snippet`, `participants` empty). ACT-4 select all; never cached in the list. | triage |
+| `threads_pages` | `view: View, offsets: u32[] (1..=16), limit, since: string \| null` | `ThreadPages {version, total, totalExact, pages: ThreadPage[] \| null}`: one page per offset, all from one snapshot; `pages: null` = unchanged since `since`. Replaced `threads_page` (removed). See "Thread list paging" | core |
+| `bulk_select` | `view: View, skip: string[], skipHandles?: string[], cutoff?: number \| null` | `BulkSummary {handle, total, accounts: [{accountId, count, unread, starred}], newest}`. ACT-4 ⌘A: Rust keeps every thread of the view (list order) minus `skip`, minus every thread the selections `skipHandles` acted on (a pending bulk removal), minus threads with a sort timestamp above `cutoff` (the top of the list on screen; null when page 0 is not loaded). `newest` = newest timestamp in the selection (the overlay's predicate cutoff). See "Select all and bulk actions". | bulk |
+| `bulk_queue` | `handle, skip: string[], templates: {task, filter: BulkFilter}[]` | `BulkQueued[] {id, parts, count, rejected: {id, error}[], held}` per template (`held`: some parts wait for the engine, B8). Each template (a task payload with `id` (no dots), `aid`, no target key) is expanded over the selection's threads of `aid` that pass `filter` and are not in `skip`, in chunks of ≤ 500 threads with task ids `id.0`, `id.1`, … (`parts` of them; 0 = nothing matched), then queued on the engine. `not-found` when the selection expired. | bulk |
+| `bulk_rows` | `handle, skip: string[]` | `ThreadRow[]`, light (id, account, flags, `lastMessageAt` = sort timestamp, `categoryIds`): snooze and mute of a whole selection. | bulk |
+| `bulk_drop` | `handle` | `bool`: forget a selection that ended unused (Esc, view change, a new ⌘A). | bulk |
 | `thread_get` | `threadId` | `ThreadDetail` | W3 |
 | `bodies_request` | `messageIds` | – (supervisor sends `need-bodies`, re-sends until bodies arrive) | W1 |
 | `engine_wake` | – | – | W1 |
-| `tasks_queue` | `tasks: TaskPayload[]` | `TaskQueueResult[]` `{id, accountId, accepted, error: CmdError \| null}` in input order (see note) | Tasks |
+| `tasks_queue` | `tasks: TaskPayload[]` | `TaskQueueResult[]` `{id, accountId, accepted, error: CmdError \| null, held}` in input order (see note; `held`: accepted but waiting for the engine, B8) | Tasks |
 
 Events (Rust → UI):
 
 - `mail:changed` `{ accountId, classes: string[], threadIds: string[], messageIds: string[] }`
 - `account:state` `{ accountId, state, detail?, progress? }` where state is
   `starting | syncing | idle | offline | needs-auth | error`.
+- `engine:sync-state` `{ accountId, state: "idle" | "syncing" | "offline" | "error", detail: string | null, at: number /* unix ms */ }`:
+  what one account's engine is doing (from its worker-state deltas and process up/down/offline;
+  emitted by the engine supervisor). Consumed by the sync indicator (`src/features/sync`), which
+  falls back to `account:state` for an account until its first `engine:sync-state`.
 - `task:update` `{ id, aid, accountId, __cls, status, error: TaskError|null, undoPlacements?, deleted? }`,
   one event per Task model in every engine Task delta (persist and unpersist), emitted as the
   line is read (not coalesced; every status transition arrives). Superset of overlay `TaskUpdate`.
+- `search:base` (no payload, B9): a search keystroke was answered from the previous search base
+  and the current one is now built; the open search session re-runs its query.
 
 **Tasks note (`tasks_queue` / `task:update`, `src-tauri/src/engine/tasks.rs`).**
 - Validation is a strict allowlist: `__cls` ∈ ChangeUnread/Starred/Folder/LabelsTask, and since M2
@@ -112,7 +121,13 @@ Events (Rust → UI):
   optional (written as `""`); folder/label `aid` must equal the task's; `sourceFolderIds` must
   not contain the destination; `restorePlacements` is `{msgId: [{folderId, bits 0..7}]}`. The
   task is rebuilt from typed structs (`protocol::Task`) and routed by `aid` to that account's
-  stdin. Error codes: `invalid-task`, `engine-not-running`, `engines-disabled`. Nothing invalid
+  stdin; while that engine is starting or restarting the task is held in memory and written,
+  in order, after the handshake (engine-protocol §3.2), and its result says `held: true`.
+  The overlay then keeps the change past its 120 s hard timeout (`Overlay.markHeld`): it is
+  waiting, not lost, and stays in the sync indicator; its first Task delta restarts the clock,
+  and a held task that fails later (the run ended for good) raises the usual failure notice,
+  even when its patch had already timed out. Error codes: `invalid-task`,
+  `engine-not-running` (no run for the account), `engines-disabled`. Nothing invalid
   is ever written. The browser mock implements `tasks_queue` (local → remote → complete, ~5% rejected; `?reject=0..1`, `__peregrineMock.rejectNext(n)`).
 - `task:update` copies only id/class/status/error/undoPlacements (draft bodies and other task
   payload never cross); error strings pass through the account's scrubber. `unpersist` sets
@@ -176,8 +191,8 @@ App commands go through Tauri's ACL, deny by default:
 
 - Unified inbox by default; account colour dot per row (ACC-3).
 - Virtualised list, fixed row height, only visible rows + overscan in the DOM;
-  page through `threads_page` in 100-row pages, at most 4 held (PRD §7.3.3, see
-  "Behaviour" below); requery the loaded pages on `mail:changed` (no polling).
+  page through `threads_pages` in 100-row pages, at most 4 held (PRD §7.3.3, see
+  "Behaviour" below); requery the loaded pages on `mail:changed` in one call (no polling).
 - Keys in M1: J/K, Enter, Esc, G then I/S/T/D/A (inbox, starred, sent,
   drafts, all). Full keymap and palette are M3.
 - Thread view: messages collapsed except the last unread / last one; quoted
@@ -430,8 +445,10 @@ Append-only. Decisions taken while implementing `keychain.rs`, `accounts/`, `eng
 - **bodies_request**: callers pass only message ids; the supervisor looks up
   `Message.accountId` (and whether `MessageBody.value` is already set) with a short read-only
   query on edgehill.db, groups by account, adds to the per-account pending set and sends
-  `need-bodies` immediately. Pending ids are re-sent after each spawn and every 15 s (pruned
-  through the same query) until a Message persist delta with `body` arrives. Requests for an
+  `need-bodies` immediately once the engine's foreground worker is up (its first
+  `worker-state` event, engine patch 0009); before that the ids only wait, and are sent once
+  when it comes up. Pending ids are re-sent every 60 s (pruned through the same query) until a
+  Message persist delta with `body` arrives. Requests for an
   account whose engine isn't running are dropped (the UI re-requests on display).
 - **account_remove**: stop (after a bounded wait for a send in flight; wait ≤ 10 s) → `--mode reset` (account JSON from the record, with
   placeholders if the token or client id is gone; reset never hits the network) → app data and
@@ -707,7 +724,7 @@ src/features/thread/            ThreadView, MailFrame (sandboxed body), threadCa
   `transform`, inside a `contain: strict` scroller; window = visible + 8
   overscan each side (≈28 rows in the DOM at any list size). State only
   changes when the window's first/last index changes. Pages of 100 rows via
-  `threads_page` (`useThreadPages.ts` `PAGE_SIZE`), at most 4 kept (`MAX_PAGES`): the webview
+  `threads_pages` (`useThreadPages.ts` `PAGE_SIZE`), at most 4 kept (`MAX_PAGES`): the webview
   never holds more than 400 rows (PRD §7.3.3; `pageCache.test.ts` scrolls 10k rows and checks
   `heldRows() ≤ 400`). `ensure` also loads (and protects) a 50-row `LOOKAHEAD` above and below
   the window, so J/K and scrolling reach loaded rows; over the cap, the pages furthest from the
@@ -876,8 +893,9 @@ connection whose query errored is dropped, not pooled. One extra *watcher* conne
   drafts, all, archive, important, spam, trash, then no role), then path, then account. Gmail
   shows an always-empty `[Gmail]/Starred` label (role `starred`) and the `Peregrine` container;
   the UI may hide both.
-- `threads_page(view, offset, limit)`: `limit` is clamped to 1..=1000. `total` is exact.
-  Role views: `inbox`/`sent`/`snoozed`/`spam`/`trash` (and any other role string, e.g.
+- `threads_pages(view, offsets, limit, since)` (the UI's only list read; `Db::threads_page`
+  remains for Rust callers): `limit` is clamped to 1..=1000. `total` is exact when `totalExact`;
+  during the B1 fast path it is provisional (see "Thread list paging"). Role views: `inbox`/`sent`/`snoozed`/`spam`/`trash` (and any other role string, e.g.
   `archive`, `important`) = ThreadCategory rows of every Folder/Label with that role
   (Gmail inbox is a Label, O365 a Folder), `inAllMail = 1` except spam/trash; `sent` is ordered
   by `lastMessageSentTimestamp`; `all` = every thread with `inAllMail = 1`; `starred` =
@@ -895,6 +913,83 @@ connection whose query errored is dropped, not pooled. One extra *watcher* conne
   flags/snippet/files from `Message.data`; `bodyHtml` is `None` when the `MessageBody` row is
   missing **or** `value IS NULL` → UI calls `bodies_request`. Unknown thread → error code
   `not-found`.
+
+### Thread list paging (B1, B3, Q1; `db/queries.rs`, `db/warm.rs`, `useThreadPages.ts`, `pageCache.ts`)
+
+- **`threads_pages(view, offsets, limit, since)` → `ThreadPages`** (B3). Every page of one
+  call is a slice of one snapshot, so a refresh never mixes versions (no torn pages: a moved
+  thread can't be duplicated or lost at a page boundary) and the UI makes one IPC per refresh.
+  `version` is opaque: `data_version` (pins folded in), plus a hash of the split configuration
+  (rules, identities, AI labels) for split views. With `since` equal to the current version and
+  the view's snapshot built, the reply is `pages: null` with the exact `total`.
+- **First-page fast path** (B1). When the view has no snapshot at the current version (its
+  first visit, or the first request after an engine commit) and every requested page ends
+  within `FAST_MAX` = 600 rows, the rows come from the snapshot's own statement read only up to
+  the rows needed (`build_prefix`): same index, same tie order, dedupe decided row by row, so it
+  is exactly the snapshot's head. Inbox pins: `pins` more rows are read, pinned threads further
+  down are looked up by id (`pinned_members`) and the stable sort of `with_pins` runs on prefix +
+  those (`Snapshot::with_pins_and`); injected pins are added as in the snapshot. `total` is then
+  provisional (`totalExact: false`) unless the read reached the end of the view (then the
+  prefix *is* the snapshot and is cached): the exact count of the view's previous snapshot when
+  there is one (off by the commits since), else an estimate (ThreadCounts for categories, max
+  rowid for All, which counts spam/trash threads too; starred is counted exactly). The command builds the full snapshot on a background thread
+  (`Db::build_in_background`, one per view, skipped when the DB moved on). Drafts have no fast
+  path (the query groups every draft anyway). Equivalence tests: `db/prefix_tests.rs` (every
+  view and prefix length, with and without pins incl. inject) and in `db::tests::timing_100k`
+  on the 100k fixture.
+- **Splits** (B1). `SplitSource::split_head` classifies only the head of the inbox (at least
+  1000 threads or 8 × the rows needed, growing ×4 to 4000) with the shared feature store (no
+  compaction) and serves the split's first rows if the head holds enough of them. With an earlier
+  membership (same configuration) the split's density decides: a split too sparse for the
+  largest head goes straight to full membership without head reads, otherwise the head starts
+  at the predicted size, and the provisional total is that membership's exact count (without
+  one, the head's share extrapolated). A full membership computation already running also falls
+  back. `splits::tests::split_head_equals_full_membership_prefix`,
+  `split_head_uses_the_last_membership_density`. Gates: `splits.first_page` (head-path samples)
+  and `splits.first_page_any` (every split end to end, fallbacks included).
+- **Single flight.** One build lock per view (`Db::build_gate`): concurrent first requests share
+  one snapshot build. A late build of an older version never replaces a newer snapshot; this
+  needs versions that only grow, and `PRAGMA data_version` restarts low on a new connection, so
+  a reopened watcher continues above the last version handed out (`Db::data_version`). A
+  foreground caller never waits behind a background (utility QoS) build of the same view or
+  search base: it builds at its own priority instead (`db::build_lock`; parking_lot does not
+  donate priority).
+- **UI** (`fetcherFor` in `useThreadPages.ts`, `PageCache`). Every read goes through
+  `threads_pages`; a page load sends one offset, a refresh every loaded/protected page with
+  `since` = the version they share (omitted when they differ), never more than 16 offsets
+  (`MAX_OFFSETS`; the cache keeps the pages nearest the screen and drops the rest, and `ensure`
+  never pins more than `maxPages`). "Unchanged" keeps the rows and re-stamps their overlay
+  `asOf` with the request's (they equal the DB as of then), re-rendering only when that moved,
+  so an overlay entry acked meanwhile settles. While `totalExact` is false the cache refreshes
+  again after 120 ms, backing off, at most 8 times; once the snapshot exists that costs an
+  "unchanged" reply. A provisional total never replaces an exact count the cache already holds
+  for the view (`PageCache.total` keeps the last exact one; `totalExact` is false only on a
+  view's first visit before its snapshot), so the header count and scroll height don't flip
+  after each commit. ⌘A select-all takes its count from `bulk_select`'s `BulkSummary.total` (in a search, from
+  the refs `PageCache.fetchRows` pages through). While a whole-view select-all removal is
+  pending (`Overlay.clearsView`), `ProjectedRows` skips the unloaded pages and its `ensure`
+  asks only for the loaded pages holding the requested rows, never the rest of the view.
+  Search fetchers have no batch and keep the per-page path.
+- **Launch warm-up** (Q1, `db/warm.rs`). The end of `setup` (after the pin source is set, before
+  the engines start) spawns a thread that reads the mailbox list, the inbox's first page (fast
+  path, warms SQLite and the OS cache), the inbox snapshot, split membership (`splits.list`) and
+  the first split's first page, logging `warm: N ms (...)`. It never blocks the window; the UI's
+  first request finds the snapshot built, or is served by the fast path meanwhile.
+- **Background threads** (snapshot builds, the search base of B9) run at utility QoS
+  (`db::background_priority`), so they yield the performance cores to keystrokes.
+- **Measured** (100k fixture, M-series, load average 4-8, `scripts/bench.sh`; before → after):
+  a view's first page with no snapshot (`db.threads_page.cold`, p50 of the worst view)
+  29 → 6-9 ms (trash, a small-category sort; inbox 15 → 2.8-3.1 ms; the "before" was measured
+  at 200 rows, the "after" at the UI's 100: the like-for-like pre-B1 path at 100 rows is
+  reported as `db.threads_page.cold_pre_b1`: inbox 13.4 → 2.7 ms, all 18.9 → 3.3 ms, sent
+  13.9 → 3.1 ms, trash 5.5 → 5.0 ms, at load ~4); the full snapshot (15-20 ms for all/inbox/sent) moved off
+  the keypress path; a 4-page refresh in one call p50 5-10 ms, "unchanged" 0.03 ms; a split's
+  first page after a commit before membership 0.9-1.6 ms (membership recompute: 33-35 ms);
+  launch warm-up ~60 ms, after which the first inbox / split page is 2.6-2.9 ms; search
+  keystroke right after an indexing commit p50 / p95 13-16 / 42-60 ms (inline rebuild 58-68 /
+  86-117 ms). `first_touch` (worst first sample, 53-124 ms, 1.2 s once under load 15) is the
+  first hydrate's disk reads after other processes evicted the fixture from the OS cache
+  (7 ms with a warm cache), so it stays report-only; in the app the warm-up pays it.
 
 **Thread-list strategy and numbers.** OFFSET over the engine's indexes costs O(offset) and an
 exact `COUNT` over a 30k-thread inbox costs ~15-20 ms (the only usable index for a category
@@ -989,11 +1084,17 @@ unchanged). Each provider has its own Keychain item (`openrouter:key`, `anthropi
 default model (`ai.defaultModel`, `ai.anthropic.defaultModel`, which falls back to
 `claude-opus-5-5`) and its own cached model list (`ai.modelsCache`, `ai.anthropic.modelsCache`).
 With no key for the active provider, AI features are hidden (AI-1), whatever the other
-provider has. Per-account on/off (AI-5) and the context preview (§7.5) are shared. Settings ›
-AI shows a provider switch (OpenRouter | Claude API, a radio group; ←/→ move it, a dot marks
-which has a key); switching makes that provider active at once, and the key field and model
-picker below it are that provider's. Every "Sends to …" line, error and tooltip names the
-provider the request goes to (`AiPreview.provider`).
+provider has. Per-account on/off (AI-5) is shared. Settings › AI shows a provider switch
+(OpenRouter | Claude API, a radio group; ←/→ move it, a dot marks which has a key); switching
+makes that provider active at once, and the key field and model picker below it are that
+provider's. Errors name the provider when the fix is there (a key, credits).
+
+Decluttered (owner request, Dec 2026): the AI surfaces (composer bar, thread summary, ask
+your inbox) show only what the action needs: the input, progress, the result, errors and
+stop / retry / undo. No model badges, provider names, token or cost chips, and no "what will
+be sent" line or exact-request panel; `ai_preview` is gone. Model and provider choice and
+costs live only in Settings › AI. (This replaces the earlier PRD §7.5 "context sent" UI; the
+privacy guarantees below are unchanged.)
 
 Privacy (§7.5): requests go only to the active provider — `https://openrouter.ai/api/v1` or
 `https://api.anthropic.com` — with the user's key for it, only from `ai_draft` / `ai_edit` /
@@ -1002,9 +1103,35 @@ key; the Claude API's `GET /v1/models`, which needs the key, also used to check 
 saved). Requests go from Rust, so the Tauri CSP (`connect-src 'self' ipc: http://ipc.localhost`)
 is unchanged. The AI HTTP client follows no redirects, so a key header never reaches another host.
 Keys are held in memory only as `ApiKey` (redacted `Debug`, no `Display`) and scrubbed from any
-error text; request bodies are never logged. Every action builds an `AiPreview` first; the
-streaming command sends exactly `preview.messages` (tested for both providers) and also returns
-the preview, so the UI can show it.
+error text; request bodies are never logged. Every action builds an `AiPreview` first (internal);
+the streaming command sends exactly `preview.messages` (tested for both providers) and returns
+only `AiStarted {requestId, model, provider, sources?}`.
+
+Spend (`ai/spend.rs`, `appdb/ai_usage.rs`, app-DB migration 4). Every request that reached the
+provider is logged in `ai_usage` {at, account_id, kind (`draft` `edit` `summarize` `ask`
+`style` `auto-summary` `auto-category`), provider, model, input / output / cache-read / cache-write
+tokens, cost_usd, cost_source (`provider` | `estimated` | `unknown`), outcome (`ok` | `error` |
+`cancelled`)}; `input_tokens` excludes the cached part. Failed and cancelled streams count once
+the provider accepted the request (2xx): the stream's `Meter` keeps what was reported
+(Claude API `message_start`, the final usage) and estimates the rest (prompt from the preview,
+output ~4 characters a token). Requests refused before they start (4xx, offline) are not
+logged. OpenRouter cost is its per-request `usage.cost` (`provider`); without it, the model's
+listed per-token prices (`estimated`). Claude API cost is computed at list price
+(`anthropic::cost_usd`): uncached input, 5-minute cache writes (1.25 × input), cache reads (per
+model) and output, each at its own rate; Haiku 5.5 bills prompts over 100k tokens at its
+higher tier; a dated snapshot id (`claude-haiku-4-5-20251001`, Vertex `…@20251101`) prices as its
+alias; an unknown model is `unknown` (counted, not costed; the UI shows "—" or "N unpriced",
+never $0). The row is written after the
+last event, off the async workers, so it never delays `ai:done`. Removing an account clears its
+id from the log and keeps the money. Settings › AI › Spend reads `ai_spend` (one read snapshot for all its queries): all time from
+`ai_usage_rollup` (per kind / provider / model / cost source, updated in the insert's
+transaction), today, this month and the 30-day breakdowns as range scans of a covering `at`
+index, so it does not slow down as history grows (bench `ai.spend`, 100k rows: p95 ≈ 11–17 ms
+under load, budget 40); and, while OpenRouter is the chosen provider and has a key,
+`ai_openrouter_usage` in the background (`GET /api/v1/key` → `data.usage`, cached ten minutes in
+memory per key generation: saving or removing the key drops the value and any fetch still in
+flight for the old key) shown as "OpenRouter says: $X total for this key". "Clear history" is a
+two-step button that disarms itself after 4 s, on Esc or on a click elsewhere.
 
 OpenRouter wire: `POST /chat/completions`, headers `Authorization: Bearer`, `X-Title: Peregrine
 Mail` (no `HTTP-Referer`). Body: `{model, messages, stream: true, max_tokens, temperature, usage:
@@ -1048,20 +1175,22 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_status` | – | `AiStatus {configured, defaultModel, perAccountEnabled: {accountId: bool}, provider, providers: {openrouter, anthropic: {configured, defaultModel}}, styleProfiles: {accountId: true}}`; `configured` / `defaultModel` are the active provider's; `styleProfiles` lists accounts with a saved AI-6 profile |
 | `ai_settings_set` | `settings: {provider?, defaultModel?, modelProvider?, accountEnabled?: {id: bool}}` (flags merge; `""` clears the model of `modelProvider`, default the active provider) | – |
 | `ai_models` | `refresh?: bool`, `provider?` (default: active) | `AiModel[] {id, name, contextLength, pricing {prompt, completion}, maxOutputTokens?, supportsEffort?}`, cached 1 day per provider (stale list returned if a refresh fails) |
-| `ai_preview` | `request: {action: "draft"\|"edit"\|"summarize"\|"ask"\|"style", ...args}` | `AiPreview {provider, model, messages, maxTokens, estimatedPromptTokens, truncated, omittedMessages, voiceSamples, styleProfile, voiceMatched}`; sends nothing |
-| `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, recipients?: string[], model?}` | `AiStarted {requestId, preview}` |
+| `ai_draft` | `args: {accountId, instruction, threadId?, draftId?, fromName?, useVoiceSamples?, recipients?: string[], model?}` | `AiStarted {requestId, model, provider}` |
 | `ai_style_get` | `accountId` | `string` (the AI-6 writing-style profile, `""` when none); local |
 | `ai_style_set` | `accountId, text` | `string` stored (trimmed; blank deletes; > 2,000 chars → `too-long`); rewrites `settings.json`; local |
-| `ai_style_generate` | `accountId` | `AiStarted`; streams a style profile written from ~36 recent sent emails (`ai_preview {action: "style", accountId}` shows the request). Nothing is stored. Errors as drafts, plus `no-samples` (fewer than 3 usable sent emails) |
+| `ai_style_generate` | `accountId` | `AiStarted`; streams a style profile written from ~36 recent sent emails (logged in the spend log as kind `style`). Nothing is stored. Errors as drafts, plus `no-samples` (fewer than 3 usable sent emails) |
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
 | `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt} \| null` (local only; see "AI cache") |
-| `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}` |
+| `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}`; what the request had used is still logged |
+| `ai_spend` | `dayStart`, `monthStart` (unix s, local midnight) | `AiSpend {today, month, allTime: {costUsd, estimatedUsd, requests, tokens, unpriced}, byFeature, byModel: [{key, provider?, costUsd, estimatedUsd, requests, tokens, unpriced}] (last 30 days, top 8), since}`; local only |
+| `ai_spend_clear` | – | rows deleted |
+| `ai_openrouter_usage` | `refresh?` | `{usageUsd, fetchedAt} \| null` (null unless OpenRouter is the chosen provider and has a key; last known value for this key when offline) |
 
 Events: `ai:chunk {requestId, delta}` (zero or more), then exactly one of
-`ai:done {requestId, text, usage: {promptTokens, completionTokens, totalTokens, cost?} | null}` or
+`ai:done {requestId, text, usage: {promptTokens, completionTokens, totalTokens, cost?, cacheReadTokens, cacheWriteTokens} | null}` or
 `ai:error {requestId, code, message, retryAfter?}`. A chunk may race a cancel; ignore chunks
-for ids you cancelled. Requests go to the provider the preview names (`AiPreview.provider`).
+for ids you cancelled. The UI does not show `usage`; spend is in Settings › AI.
 
 Errors (both providers use the same codes). Returned by the command (nothing sent): `no-key`
 (names the active provider), `no-model` (OpenRouter with no default and no `model` override;
@@ -1131,7 +1260,7 @@ text without `.pg-quoted` blocks, then cut at a `-- ` signature, mobile footers,
 line left dangling at the end, is dropped too) or an Outlook `From:/Sent:` block, `>` lines dropped. Skipped:
 < 40 chars, list mail (`hListId`/`hListUnsub`/`hPrec`), calendar responses, auto-replies,
 near-duplicates (same first 12 words, or ≥ 80 % shared words), the thread being replied to.
-The preview's `styleProfile` / `voiceSamples` / `voiceMatched` drive the "Context sent" line.
+The internal preview records `styleProfile` / `voiceSamples` / `voiceMatched` (tests only; no UI since the declutter).
 Timing on the 100k fixture (`ai::voice::tests::timing_100k`, budget `ai.voice_samples` p95 ≤ 20 ms): p50 6.5 ms, p95 13 ms, first call in a fresh process ~50 ms; the sent-thread
 step for an account with few or no sent threads (`ai.voice_samples_few_sent`, p95 ≤ 5 ms)
 p95 1.5 ms (the index walk alone took 20–33 ms there); generating a profile reads 36 samples in ~75 ms.
@@ -1153,17 +1282,13 @@ unverified, `?aierror=refused` exercises a refusal).
 
 | Command | Args | Returns |
 |---|---|---|
-| `ai_preview` | `request: {action: "ask", question, threadIds?, model?}` | `AiPreview` plus `sources: AiSource[] {n, threadId, accountId, subject, from, date, messages, truncated}`, `searchQueries: string[]`, `sourcesLeftOut: number`; local only, sends nothing |
-| `ai_ask` | `args: {question, threadIds?, model?}` | `AiStarted`; events as above |
+| `ai_ask` | `args: {question, threadIds?, model?}` | `AiStarted` with `sources: AiSource[] {n, threadId, accountId, subject, from, date, messages, truncated}`; events as above |
 
-Flow. ⇧A (`ai.ask`, palette "Ask your inbox…", remappable) opens a panel. As the question is
-typed (280 ms debounce) the UI calls `ai_preview` with `action: "ask"`: the backend runs local
-searches and shows the numbered sources and the "Sends to <provider>" line (§7.5). ↵ sends
-only when that preview is current for the question (otherwise ↵ refreshes it); `ai_ask` gets
-the preview's `threadIds` and `model`, so the same threads, in the same order, go to the same
-model (tested: sent messages equal the preview's). The question is read-only while an answer
-streams. × on a source drops it (the preview is rebuilt pinned to the
-remaining ids). Answers stream; Esc stops (`ai_cancel`), then closes. `[n]` citations and the
+Flow. ⇧A (`ai.ask`, palette "Ask your inbox…", remappable) opens a panel. ↵ calls `ai_ask`:
+the backend runs the local searches, picks the sources and sends them with the question in one
+step (no preview round trip); the numbered sources come back with `AiStarted` and are listed
+under the answer. The question is read-only while an answer streams. Answers stream; Esc stops
+(`ai_cancel`), then closes. `[n]` citations and the
 source rows open the thread in the app (⌘1–9 too); the panel closes and ⇧A brings back the last
 question and answer (session memory only). With no key, ⇧A shows a toast pointing to AI
 settings and the palette hides the command (AI-1).
@@ -1488,7 +1613,31 @@ middle-click. Long-lived objects (PageCache, TriageController, the composer's dr
 autosave) are `useState` initialisers, not memos, so Fast Refresh doesn't rebuild them.
 
 
-### Select all and bulk actions (ACT-4, `src/features/triage/selectAll.ts`)
+### Select all and bulk actions (ACT-4, `src/features/triage/selectAll.ts`, `src-tauri/src/db/bulk.rs`)
+
+Current design (wave 2). ⌘A checks the loaded rows at once and calls `bulk_select`: the
+selection stays in Rust (per thread: id, account, unread, starred, sort timestamp; folder /
+label ids read on the first `bulk_queue`, retried if that read fails) and only a handle and
+per-account counts cross the bridge. An action on the selection runs at once on the loaded rows
+and, by predicate, on rows of the origin view loaded later (`BulkScope {handle, viewKey, skip,
+cutoff, accounts, whole}`: not newer than `cutoff` = the summary's `newest`, not unchecked with
+X, same account). Its engine work is a list of templates, one per account and kind, sent with
+`bulk_queue`; Rust expands them into tasks `id.0`, `id.1`, … of ≤ 500 threads, and Task deltas
+map back to the template by the `.k` suffix (`Overlay.setParts`). `BulkFilter {tasks?,
+exceptTasks, unread?, starred?, has, lacks}` picks threads by their state at ⌘A: `tasks` /
+`exceptTasks` name template or chunk ids of earlier tasks of the same selection (a template id
+means all its threads, a chunk id that chunk's), `unread` / `starred` the prior flag, `has` /
+`lacks` folder or label ids the thread had / lacked. Undo builds templates from these (Gmail
+labels: one per had/lacked combination; folder moves: one per chunk with its undoPlacements;
+flags: one per prior value) and waits until `bulk_queue` has answered (parts known). A failed
+part reverts the patch with one notice; every failed flag part is put back locally
+(`Overlay.takeCompensation`). Tasks made after a select-all action are held until its
+`bulk_queue` has written its tasks, so the engine sees actions in order. E pressed before
+`bulk_select` answers is shown at once (overlay hold) and runs when the selection is in; Z
+cancels it. Selections live in an LRU (32 selections, 500k rows, unused ones evicted first);
+the UI calls `bulk_drop` when a selection ends unused. Search has no order snapshot in Rust and
+still pages light rows (`fetchRows`). The rest of this section describes the earlier
+`thread_refs` design, kept for history.
 
 ⌘A checks the loaded rows at once. When the view has more rows than the list holds, it also
 starts `thread_refs(view)` (in search: `PageCache.fetchRows`, paging the query's own fetcher by
@@ -1525,8 +1674,9 @@ over 25 MB never leaves the webview (error chip). Drop uses Tauri's drag-drop pa
 
 Ordered inbox tabs. Splits live in appdb `splits` (position order, `rules_json`); "Other"
 (id `other`) is implicit and always last. A thread lands in the **first** split it matches
-(SPL-3); Other takes the rest. Pages come from `threads_page({kind:"split", id})` — the
-same snapshot/hydrate path as every other view.
+(SPL-3); Other takes the rest. Pages come from `threads_pages({kind:"split", id}, …)` — the
+same snapshot/hydrate path as every other view. Before membership is computed at the current
+version, a split's first page is served from the classified inbox head (B1, "Thread list paging").
 
 **Rule model** (`rules.rs`, serde, externally tagged):
 `{"all":[…]}` `{"any":[…]}` `{"not":{…}}` (combinators; empty all = true, empty any = false),
@@ -1843,6 +1993,23 @@ per hit), mapped through an FTS-rowid → thread map that is rebuilt only when
 live refresh are slice + hydrate. Tests compare it with the SQL reference on every fixture query
 plus 3,000 fuzzed queries.
 
+**Search during sync (B9).** Base builds are single-flight (`Bases::get`). A *keystroke* (a first
+page whose text differs from the query on screen) at a new `data_version` is answered from the
+previous base while the new one is built on a background thread (`set_background_db`, set in
+`lib.rs`), but only when that base was the current one less than `STALE_WINDOW` (5 s) ago, i.e.
+search is in use while mail syncs. An older base (search last used a while ago, or the first
+query of a session opened with text) is never served: the keystroke waits for the current base.
+Results are cached by the base's own version. The query answered that way is pinned to that
+base: its other pages and refreshes read the same base, so pages agree, until the background
+base lands; then the pin is dropped and the app emits `search:base`, on which the session
+re-runs the query on screen (`SearchSession.onBase`). AI retrieval and the warm-up call always
+use the current base. So membership lags by at most one background build (plus at most 5 s of
+base age) and is then corrected without user input; rows are always hydrated from the live DB. Without a background DB (tests,
+tools) every call builds inline as before. Gate: `search.keystroke_after_commit` p95 ≤ 60 ms
+(keystroke right after an indexing commit, 100k fixture); the inline number is reported as
+`search.keystroke_after_commit_inline`, the first keystroke of a fresh service as
+`search.first_keystroke`.
+
 `cargo test --release --lib search::eval_tests::timing_100k -- --ignored --nocapture` (100k,
 200-row first page incl. hydrate, M-series under parallel-build load): every keystroke of 13
 typed queries p50 7.5 ms / p95 30 ms / max 89 ms (`a` = 91k hits: 38 ms); base rebuild after an
@@ -2032,7 +2199,8 @@ from Rust only, so no capability entries.
 
 The engine has no per-file download: `MailProcessor` writes every attachment when it fetches the
 message body. `file_ensure` therefore sends `need-bodies` for the file's message straight to the
-engine (it refetches even when a body is stored; re-sent every 20 s because it is dropped before
+engine (patch 0009 skips a stored body only when all of the message's files are on disk, so a
+missing file makes it refetch the body and rewrite the files; re-sent every 20 s because it is dropped before
 the foreground worker exists), polls for `files/<id[0:2]>/<id[2:4]>/<id>/<name>` (90 s
 timeout) and emits `file:progress`. Paths are built from the File row (`localFilename` or the
 engine's `filenameOnDisk` replacement), with `.`/`..`/separators neutralised. Open = default app
@@ -2383,7 +2551,7 @@ scripts/bench-launch.sh --build   # rebuild the .app first
 - *App* (`scripts/bench-launch.sh` → `bench/launch.py`): runs the release bundle's binary with
   `PEREGRINE_HOME=build/dev-home PEREGRINE_NO_ENGINE=1` (the fixture, two accounts, no engines).
   Launch = exec → the `bench: first threads_page served` log line (one `log::info!`, once per
-  process, in `db/commands.rs::threads_page`); RSS of the app + the WebKit XPC processes that
+  process, in `db/commands.rs::threads_pages`); RSS of the app + the WebKit XPC processes that
   appeared with it, 10 s after launch; physical footprint via `vmmap --summary`; idle CPU =
   CPU time of the same processes over 30 s with no input. Warm disk cache (no `purge`); the
   first launch after a build also pays Gatekeeper's first-run check. The app window opens.

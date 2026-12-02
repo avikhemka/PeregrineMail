@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bulk-drop"
+description = "Enables the bulk_drop command without any pre-configured scope."
+commands.allow = ["bulk_drop"]
+
+[[permission]]
+identifier = "deny-bulk-drop"
+description = "Denies the bulk_drop command without any pre-configured scope."
+commands.deny = ["bulk_drop"]

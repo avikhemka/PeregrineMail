@@ -79,10 +79,70 @@ export interface TaskUpdate {
   undoPlacements?: UndoPlacements;
 }
 
+/** ACT-4 select all: which threads of a Rust-side selection a task template applies to
+ *  (src-tauri/src/db/bulk.rs `BulkFilter`). Every condition must hold. */
+export interface BulkFilter {
+  /** Only threads earlier tasks of the selection targeted (template or chunk ids). */
+  tasks?: string[];
+  /** Minus the threads of these tasks (chunks that failed). */
+  exceptTasks?: string[];
+  /** State at selection time. */
+  unread?: boolean;
+  starred?: boolean;
+  /** Folder / label ids the thread had (all) / lacked (all) at selection time. */
+  has?: string[];
+  lacks?: string[];
+}
+
+/** Per-account counts of a selection (`bulk_select`). */
+export interface BulkAccount {
+  accountId: string;
+  count: number;
+  unread: number;
+  starred: number;
+}
+
+/**
+ * ⌘A over a view larger than the loaded rows: the selection lives in Rust (`handle`). The
+ * overlay patches the rows of the origin view by predicate (not excluded, not newer than
+ * `cutoff`), so pages loaded later are patched too, without the ids ever reaching the UI.
+ */
+export interface BulkScope {
+  handle: string;
+  /** viewKey() of the view the selection was made in. */
+  viewKey: string;
+  /** Rows unchecked after ⌘A (X). */
+  skip: ReadonlySet<string>;
+  /** lastMessageAt of the newest row at ⌘A: newer rows arrived later and are not in it. */
+  cutoff: number;
+  accounts: readonly BulkAccount[];
+  /** Every account of the selection (not narrowed to one, as a move is): a removal then
+   *  empties the whole origin view, rows not loaded included. */
+  whole?: boolean;
+}
+
 /** A task plus the thread rows it affects (for message-scoped tasks: the owning thread). */
 export interface PlannedTask {
   task: TaskPayload;
   threadIds: string[];
+  /** A bulk template: Rust fills in `threadIds` from the selection (and splits it into tasks
+   *  `id.0`, `id.1`… of at most MAX_TASK_TARGETS threads). `threadIds` above are the
+   *  loaded rows it covers (for the overlay index only). In filters a template id means all
+   *  of its threads, a chunk id (`id.k`) that chunk's. */
+  bulk?: { handle: string; filter: BulkFilter; skip: string[] };
+}
+
+/** Task id `id.k` (chunk k of a bulk template) → `id`. */
+export function baseTaskId(id: string): string {
+  const i = id.lastIndexOf(".");
+  return i > 0 && /^\d+$/.test(id.slice(i + 1)) ? id.slice(0, i) : id;
+}
+
+/** Ids of the `parts` tasks a bulk template became (`id.0`, `id.1`, …). */
+export function chunkIds(id: string, parts: number): string[] {
+  const out: string[] = [];
+  for (let k = 0; k < parts; k++) out.push(`${id}.${k}`);
+  return out;
 }
 
 /** A view resolved to what removal/insert rules compare against. */

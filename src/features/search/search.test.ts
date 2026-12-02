@@ -291,6 +291,22 @@ describe("SearchSession", () => {
     expect(calls).toEqual(["abc", "abc"]);
   });
 
+  it("search:base (B9) re-reads the query on screen once; ignored with no results shown", async () => {
+    const { s, calls } = setup();
+    s.onBase(); // nothing applied yet
+    expect(calls).toEqual([]);
+    s.input("abc");
+    void s.flush();
+    await vi.advanceTimersByTimeAsync(10);
+    s.onBase();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(calls).toEqual(["abc", "abc"]);
+    s.close();
+    s.onBase();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(calls).toEqual(["abc", "abc"]);
+  });
+
   it("closing drops an in-flight response", async () => {
     const { s, cache } = setup(() => 50);
     s.input("slow");

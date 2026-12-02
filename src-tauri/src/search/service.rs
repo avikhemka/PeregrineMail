@@ -9,6 +9,15 @@
 //!   through older results must not cancel the query being typed.
 //! * Rows come from `db::queries::hydrate`, so they are identical to `threads_page` rows
 //!   (`lastMessageAt` = the thread's last received date).
+//! * Search during sync (B9): a keystroke (a first page with new query text) after an engine
+//!   commit is served from the previous search base while the new one is built on a
+//!   background thread (`set_background_db`), but only while that base is recent: it was
+//!   the current one less than `STALE_WINDOW` ago (search in use during sync). Otherwise the
+//!   keystroke waits for the current base, like the first query of a session after a while.
+//!   Paging and refreshes of a query answered that way use the same base, so pages agree;
+//!   when the background base lands the `on_base_ready` callback fires (the app emits
+//!   `search:base`) and the UI re-runs the query on screen. Everything else (AI retrieval,
+//!   the warm-up call) waits for the current base. Base builds are single-flight.
 //! * Recent searches live in the app DB settings (`search.recent`, newest first, ≤ 20).
 //! * Server search (SRC-4, `remote.rs`): while a server search for the same query text has
 //!   results, the threads it matched that the local query does not are appended after the
@@ -16,7 +25,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use anyhow::Result;
 use parking_lot::Mutex;
@@ -32,6 +41,9 @@ use crate::db::queries::{PageKeys, hydrate, MAX_PAGE};
 use crate::types::ThreadPage;
 
 const RESULT_CACHE: usize = 8;
+/// B9: a keystroke may be answered from the previous base only when that base was the
+/// current one this recently (typing during sync); an older base waits for the rebuild.
+const STALE_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 pub const RECENT_KEY: &str = "search.recent";
 pub const RECENT_MAX: usize = 20;
 /// Longer queries are not worth remembering (and the parser caps input at 1024 anyway).
@@ -55,10 +67,126 @@ struct Cached {
     hits: Arc<Vec<u32>>,
 }
 
-pub struct SearchService {
-    appdb: Option<Arc<AppDb>>,
+/// The search base and FTS map, shared with the background builder.
+#[derive(Default)]
+struct Bases {
     base: Mutex<Option<Arc<Base>>>,
     fts: Mutex<Option<Arc<FtsMap>>>,
+    /// Held while a base is built (single-flight).
+    build: Mutex<()>,
+    /// A background build is queued or running.
+    background: AtomicBool,
+    /// The base version last known to be current, and when.
+    fresh: Mutex<Option<(i64, std::time::Instant)>>,
+    /// A keystroke was answered from an older base since the last background build finished.
+    stale_served: AtomicBool,
+    /// The query answered from an older base and that base: its pages and refreshes read it
+    /// too until the background base lands.
+    pinned: Mutex<Option<(String, Arc<Base>)>>,
+    /// Called after a background build when a stale answer is on screen (the app emits
+    /// `search:base` so the UI re-runs the query).
+    on_ready: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Bases {
+    /// The base at `version`, when it is the cached one (`version` is the DB's current
+    /// version: the base is noted as fresh).
+    fn current(&self, version: i64) -> Option<Arc<Base>> {
+        let b = self.base.lock().as_ref().filter(|b| b.version == version).cloned();
+        if b.is_some() {
+            *self.fresh.lock() = Some((version, std::time::Instant::now()));
+        }
+        b
+    }
+
+    /// The cached base, when it was current less than `STALE_WINDOW` ago.
+    fn recent(&self) -> Option<Arc<Base>> {
+        let prev = self.base.lock().clone()?;
+        let fresh = *self.fresh.lock();
+        match fresh {
+            Some((v, at)) if v == prev.version && at.elapsed() < STALE_WINDOW => Some(prev),
+            _ => None,
+        }
+    }
+
+    /// The base at `version`, building it (once, however many callers) when needed.
+    fn get(&self, db: &Db, version: i64) -> Result<Option<Arc<Base>>> {
+        if let Some(b) = self.current(version) {
+            return Ok(Some(b));
+        }
+        let _building = crate::db::build_lock(&self.build, self.background.load(Ordering::SeqCst));
+        if let Some(b) = self.current(version) {
+            return Ok(Some(b));
+        }
+        let Some(b) = db.with_conn(|c| {
+            // The FTS rowid map survives engine commits that don't touch the index, and is
+            // updated incrementally (new rows appended, deleted ones dropped) when they do.
+            let cached = self.fts.lock().clone();
+            let fts = match cached {
+                Some(m) => m.refreshed(c)?,
+                None => Arc::new(FtsMap::build(c)?),
+            };
+            *self.fts.lock() = Some(fts.clone());
+            Ok(Base::build(c, version, &fts)?)
+        })?
+        else {
+            return Ok(None);
+        };
+        let b = Arc::new(b);
+        let mut cur = self.base.lock();
+        if cur.as_ref().is_none_or(|c| c.version <= version) {
+            *cur = Some(b.clone());
+            *self.fresh.lock() = Some((version, std::time::Instant::now()));
+        }
+        Ok(Some(b))
+    }
+
+    /// Build the base for the DB's current version on a background thread (one at a time).
+    fn build_in_background(self: &Arc<Self>, db: Arc<Db>) {
+        if self.background.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = self.clone();
+        let spawned = std::thread::Builder::new().name("search-base".into()).spawn(move || {
+            crate::db::background_priority();
+            loop {
+                match db.data_version() {
+                    Ok(Some(v)) => {
+                        if let Err(e) = me.get(&db, v) {
+                            log::warn!("search: background base build: {e:#}");
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => log::warn!("search: background base build: {e:#}"),
+                }
+                // A stale answer is on screen: release its pin and have the UI ask again.
+                if me.stale_served.swap(false, Ordering::SeqCst) {
+                    *me.pinned.lock() = None;
+                    let cb = me.on_ready.lock().clone();
+                    if let Some(cb) = cb {
+                        cb();
+                    }
+                }
+                me.background.store(false, Ordering::SeqCst);
+                // A stale answer that came in after the swap saw this build running and did
+                // not start one: run again for it (unless another caller just did).
+                if !me.stale_served.load(Ordering::SeqCst) || me.background.swap(true, Ordering::SeqCst) {
+                    break;
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("search: background base build: spawn: {e}");
+            self.background.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+pub struct SearchService {
+    appdb: Option<Arc<AppDb>>,
+    bases: Arc<Bases>,
+    /// The mail DB for background base builds (B9). Unset: every build is inline.
+    background_db: Mutex<Option<Arc<Db>>>,
     results: Mutex<VecDeque<Cached>>,
     generation: AtomicU64,
     /// Query text of the newest generation.
@@ -75,8 +203,8 @@ impl SearchService {
     pub fn new(appdb: Option<Arc<AppDb>>) -> Self {
         Self {
             appdb,
-            base: Mutex::new(None),
-            fts: Mutex::new(None),
+            bases: Arc::new(Bases::default()),
+            background_db: Mutex::new(None),
             results: Mutex::new(VecDeque::new()),
             generation: AtomicU64::new(0),
             latest: Mutex::new(String::new()),
@@ -132,35 +260,72 @@ impl SearchService {
         self.results.lock().iter().find(|c| c.version == version && c.query == query).map(|c| c.hits.clone())
     }
 
-    fn base_for(&self, db: &Db, version: i64) -> Result<Option<Arc<Base>>> {
-        if let Some(b) = self.base.lock().as_ref().filter(|b| b.version == version) {
-            return Ok(Some(b.clone()));
+    /// B9: let keystrokes after an engine commit be served from the previous base while
+    /// `db` builds the new one in the background.
+    pub fn set_background_db(&self, db: Arc<Db>) {
+        *self.background_db.lock() = Some(db);
+    }
+
+    /// B9: called when a base built in the background replaces one a keystroke was answered
+    /// from; the app emits `search:base` so the UI re-runs the query on screen.
+    pub fn set_on_base_ready(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *self.bases.on_ready.lock() = Some(f);
+    }
+
+    /// The base for `query` at `version`:
+    /// * `keystroke`: when the current base isn't built yet and the cached one is recent
+    ///   (`Bases::recent`), that one at once, pinned for this query, and the new base is built
+    ///   in the background;
+    /// * otherwise a query answered from a pinned base keeps reading it (paging, refreshes)
+    ///   until the background base lands, so its pages agree;
+    /// * else the current base (waiting for a build in progress, or building it).
+    fn base_for(&self, db: &Db, version: i64, query: Option<&str>, keystroke: bool) -> Result<Option<Arc<Base>>> {
+        if let Some(b) = self.bases.current(version) {
+            if keystroke {
+                *self.bases.pinned.lock() = None;
+            }
+            return Ok(Some(b));
         }
-        let Some(b) = db.with_conn(|c| {
-            // The FTS rowid map survives engine commits that don't touch the index, and is
-            // updated incrementally (new rows appended, deleted ones dropped) when they do.
-            let cached = self.fts.lock().clone();
-            let fts = match cached {
-                Some(m) => m.refreshed(c)?,
-                None => Arc::new(FtsMap::build(c)?),
-            };
-            *self.fts.lock() = Some(fts.clone());
-            Ok(Base::build(c, version, &fts)?)
-        })?
-        else {
-            return Ok(None);
-        };
-        let b = Arc::new(b);
-        *self.base.lock() = Some(b.clone());
-        Ok(Some(b))
+        if keystroke
+            && let Some(q) = query
+            && let Some(bg) = self.background_db.lock().clone()
+            && let Some(prev) = self.bases.recent()
+        {
+            *self.bases.pinned.lock() = Some((q.to_string(), prev.clone()));
+            self.bases.stale_served.store(true, Ordering::SeqCst);
+            self.bases.build_in_background(bg);
+            return Ok(Some(prev));
+        }
+        if !keystroke
+            && let Some(q) = query
+            && let Some((pq, b)) = self.bases.pinned.lock().clone()
+            && pq == q
+        {
+            return Ok(Some(b));
+        }
+        let b = self.bases.get(db, version)?;
+        if keystroke {
+            *self.bases.pinned.lock() = None;
+        }
+        Ok(b)
+    }
+
+    /// Wait for a background base build to finish (tests and benchmarks).
+    #[cfg(test)]
+    pub fn wait_background(&self) {
+        while self.bases.background.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     /// Matching thread positions for `query` at the DB's current version. Only `interactive`
     /// calls (a first page) start a new generation; others run in the current one, so a newer
     /// keystroke still interrupts them.
     fn hits(&self, db: &Db, query: &str, ctx: &Ctx, interactive: bool) -> Result<Option<(Arc<Base>, Arc<Vec<u32>>)>, SearchError> {
+        // A keystroke: a first page whose text differs from the query on screen.
+        let keystroke = interactive && *self.latest.lock() != query;
         let generation = if interactive { self.generation_for(query) } else { self.generation.load(Ordering::SeqCst) };
-        self.hits_at(db, query, ctx, generation)
+        self.hits_at(db, query, ctx, generation, keystroke)
     }
 
     fn hits_at(
@@ -169,9 +334,12 @@ impl SearchService {
         query: &str,
         ctx: &Ctx,
         generation: u64,
+        keystroke: bool,
     ) -> Result<Option<(Arc<Base>, Arc<Vec<u32>>)>, SearchError> {
         let Some(version) = db.data_version()? else { return Ok(None) };
-        let Some(base) = self.base_for(db, version)? else { return Ok(None) };
+        let Some(base) = self.base_for(db, version, Some(query), keystroke)? else { return Ok(None) };
+        // Results are cached per base: a stale base's hits are keyed by its own version.
+        let version = base.version;
         if let Some(h) = self.cached(query, version) {
             return Ok(Some((base, h)));
         }
@@ -216,7 +384,7 @@ impl SearchService {
         let empty = ThreadPage { total: 0, offset, rows: Vec::new(), server_total: 0 };
         if query.trim().is_empty() {
             if let Some(version) = db.data_version()? {
-                self.base_for(db, version)?;
+                self.base_for(db, version, None, false)?;
             }
             return Ok(empty);
         }
@@ -252,7 +420,7 @@ impl SearchService {
     /// touch the result cache. `None` while the mail DB isn't ready.
     pub fn thread_ids(&self, db: &Db, query: &str, limit: usize, ctx: &Ctx) -> Result<Option<(usize, Vec<(String, i64)>)>> {
         let Some(version) = db.data_version()? else { return Ok(None) };
-        let Some(base) = self.base_for(db, version)? else { return Ok(None) };
+        let Some(base) = self.base_for(db, version, None, false)? else { return Ok(None) };
         let parsed = parse(query);
         let never = || false;
         let out = db.with_conn(|c| Ok(eval::evaluate(c, &base, &parsed, ctx, &never)))?;
@@ -265,6 +433,18 @@ impl SearchService {
         Ok(Some((hits.len(), ids)))
     }
 
+    /// Hold the base build lock (tests: keeps a background build from finishing).
+    #[cfg(test)]
+    pub fn hold_build_for_test(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.bases.build.lock()
+    }
+
+    /// Forget when the cached base was last current (as if search was last used long ago).
+    #[cfg(test)]
+    pub fn age_base_for_test(&self) {
+        *self.bases.fresh.lock() = None;
+    }
+
     #[cfg(test)]
     pub fn generation_for_test(&self, query: &str) -> u64 {
         self.generation_for(query)
@@ -273,7 +453,7 @@ impl SearchService {
     #[cfg(test)]
     pub fn page_at_generation_for_test(&self, db: &Db, query: &str, generation: u64) -> Result<(), SearchError> {
         self.results.lock().clear();
-        self.hits_at(db, query, &Ctx::local_now(), generation).map(|_| ())
+        self.hits_at(db, query, &Ctx::local_now(), generation, false).map(|_| ())
     }
 
     #[cfg(test)]

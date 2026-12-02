@@ -1,7 +1,7 @@
 // Typed bridge to the Rust core. Mirrors src-tauri/src/types.rs (keep in sync).
 // Outside Tauri (plain browser dev) every call goes to ./mock.ts instead.
 
-import type { TaskPayload } from "./overlay/types";
+import type { BulkAccount, BulkFilter, TaskPayload } from "./overlay/types";
 
 export type Provider = "google" | "microsoft" | "imap";
 
@@ -101,6 +101,8 @@ export interface TaskQueueResult {
   accepted: boolean;
   /** code: "invalid-task" | "engine-not-running" | "engines-disabled" */
   error: CmdError | null;
+  /** B8: accepted but held until the account's engine is up; no Task delta until then. */
+  held?: boolean;
 }
 
 export interface OAuthConfig {
@@ -140,7 +142,7 @@ export type Role =
 
 export type View = { kind: "role"; role: Role } | { kind: "mailbox"; id: string } | SplitView;
 
-/** One inbox split (SPL-1); `id` is a split id or "other" (`threads_page`). Part of `View` since the M4 UI. */
+/** One inbox split (SPL-1); `id` is a split id or "other" (`threads_pages`). Part of `View` since the M4 UI. */
 export type SplitView = { kind: "split"; id: string };
 
 // ---- Split inbox (M4, src-tauri/src/splits). Commands: splits_list, split_create {name, rules},
@@ -228,6 +230,20 @@ export interface ThreadPage {
   rows: ThreadRow[];
   /** Search only (SRC-4): how many of `total` are server results (they come last). */
   serverTotal?: number;
+}
+
+/**
+ * `threads_pages` reply (B3): pages of one view read from one backend snapshot, in the
+ * order of the requested offsets. Contract: docs/m1-design.md "Thread list paging".
+ */
+export interface ThreadPages {
+  /** Identity of the data read (opaque; compare for equality, pass back as `since`). */
+  version: string;
+  total: number;
+  /** False while `total` is an estimate (B1: first pages served before the view's snapshot exists). */
+  totalExact: boolean;
+  /** One page per requested offset; null = unchanged since `since`. */
+  pages: ThreadPage[] | null;
 }
 
 export interface FileRef {
@@ -482,7 +498,7 @@ export interface AiSummarizeArgs {
 /** AI-7: ask your inbox. */
 export interface AiAskArgs {
   question: string;
-  /** Send exactly these threads (the preview's sources, minus any removed) instead of searching. */
+  /** Answer from exactly these threads instead of searching. */
   threadIds?: string[] | null;
   model?: string | null;
 }
@@ -492,13 +508,6 @@ export interface AiStyleArgs {
   accountId: string;
   model?: string | null;
 }
-
-export type AiRequest =
-  | ({ action: "style" } & AiStyleArgs)
-  | ({ action: "draft" } & AiDraftArgs)
-  | ({ action: "edit" } & AiEditArgs)
-  | ({ action: "summarize" } & AiSummarizeArgs)
-  | ({ action: "ask" } & AiAskArgs);
 
 /** One thread an ask request carries; the model cites it as `[n]`. */
 export interface AiSource {
@@ -516,39 +525,14 @@ export interface AiSource {
   truncated: boolean;
 }
 
-export interface AiMessage {
-  role: "system" | "user";
-  content: string;
-}
-
-/** Exactly what is sent (PRD §7.5). Claude API: system messages go in `system`. */
-export interface AiPreview {
-  /** Where it goes (absent from an older backend = OpenRouter). */
-  provider?: AiProvider;
-  model: string;
-  messages: AiMessage[];
-  maxTokens: number;
-  estimatedPromptTokens: number;
-  truncated: boolean;
-  omittedMessages: number;
-  /** Thread messages included (0 = no conversation). "Context sent" is built from this (PRD §7.5). */
-  threadMessages?: number;
-  voiceSamples: number;
-  /** ask only: the threads sent, numbered as cited. */
-  sources?: AiSource[];
-  /** ask only: the local searches that found them (absent when threadIds were given). */
-  searchQueries?: string[];
-  /** ask only: matching threads not sent (cap, budget, or AI off for their account). */
-  sourcesLeftOut?: number;
-  /** AI-6: the account's writing-style profile is included. */
-  styleProfile?: boolean;
-  /** AI-6: voice samples that went to one of the draft's recipients. */
-  voiceMatched?: number;
-}
-
+/** A started AI request. */
 export interface AiStarted {
   requestId: string;
-  preview: AiPreview;
+  /** The model it went to (the summary cache is keyed by it). */
+  model: string;
+  provider: AiProvider;
+  /** ask only: the threads sent, numbered as the answer cites them. */
+  sources?: AiSource[];
 }
 
 export interface AiUsage {
@@ -556,6 +540,50 @@ export interface AiUsage {
   completionTokens: number;
   totalTokens: number;
   cost: number | null;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
+/** One window of AI spend (`ai_spend`). */
+export interface AiSpendTotal {
+  costUsd: number;
+  /** The part of costUsd estimated from token usage at list price (Claude API). */
+  estimatedUsd: number;
+  requests: number;
+  tokens: number;
+  /** Requests whose price is unknown (counted, not costed). */
+  unpriced: number;
+}
+
+export interface AiSpendRow {
+  /** Feature kind (draft, edit, summarize, ask, style, auto-summary, auto-category) or model id. */
+  key: string;
+  /** by model only. */
+  provider?: AiProvider;
+  costUsd: number;
+  estimatedUsd: number;
+  requests: number;
+  tokens: number;
+  /** Requests with no known price (counted as $0). Absent from an older backend. */
+  unpriced?: number;
+}
+
+/** `ai_spend`: from the local log of every AI request. */
+export interface AiSpend {
+  today: AiSpendTotal;
+  month: AiSpendTotal;
+  allTime: AiSpendTotal;
+  /** Last 30 days, most expensive first. */
+  byFeature: AiSpendRow[];
+  byModel: AiSpendRow[];
+  /** Oldest entry, unix seconds (null = nothing logged). */
+  since: number | null;
+}
+
+/** `ai_openrouter_usage`: OpenRouter's own total for the saved key. */
+export interface AiOpenRouterUsage {
+  usageUsd: number;
+  fetchedAt: number;
 }
 
 export interface AiChunkEvent {
@@ -721,6 +749,35 @@ export interface OutboxUpdateEvent {
   error: string | null;
 }
 
+/** ACT-4 `bulk_select`: a Rust-side selection of every row of a view (src-tauri/src/db/bulk.rs). */
+export interface BulkSummary {
+  handle: string;
+  total: number;
+  accounts: BulkAccount[];
+  /** Newest lastMessageAt in the selection (0 when empty): rows newer than it are not in it. */
+  newest: number;
+}
+
+/** `bulk_queue` result per template: the engine tasks (`id.0`, `id.1`, …) it became. */
+export interface BulkQueued {
+  id: string;
+  parts: number;
+  count: number;
+  rejected: { id: string; error: CmdError }[];
+  /** B8: some of its tasks are held until the engine is up. */
+  held?: boolean;
+}
+
+/** `engine:sync-state` (engine-protocol §4.4, core → UI): what one account's engine is doing.
+ * Listen, then read `engineSyncStates()` once: events are sent only on change. */
+export interface EngineSyncState {
+  accountId: string;
+  state: "idle" | "syncing" | "offline" | "error";
+  detail: string | null;
+  /** Unix ms. */
+  at: number;
+}
+
 type Unlisten = () => void;
 
 export interface Backend {
@@ -772,14 +829,28 @@ export const api = {
   imapPasswordUpdate: (accountId: string, password: string) =>
     call<AccountSummary>("imap_password_update", { accountId, password }),
   mailboxesList: () => call<Mailbox[]>("mailboxes_list"),
-  threadsPage: (view: View, offset: number, limit: number) =>
-    call<ThreadPage>("threads_page", { view, offset, limit }),
-  /** ACT-4 select all: every row of `view`, light (no subject, senders or snippet). */
-  threadRefs: (view: View) => call<ThreadPage>("thread_refs", { view }),
+  /** Pages at `offsets` (each `limit` rows, at most 16 offsets) from one snapshot; with
+   *  `since` = the version the caller holds, an unchanged view answers `pages: null`. */
+  threadsPages: (view: View, offsets: number[], limit: number, since?: string) =>
+    call<ThreadPages>("threads_pages", { view, offsets, limit, since: since ?? null }),
+  /** ACT-4 select all, kept in Rust: per-account counts and a handle (no ids cross the bridge).
+   *  `skip`: ids left out; `skipHandles`: earlier selections whose acted-on threads to leave out. */
+  /** `cutoff`: leave out threads newer than this (the top of the list on screen); null: none. */
+  bulkSelect: (view: View, skip: string[], skipHandles: string[], cutoff: number | null = null) =>
+    call<BulkSummary>("bulk_select", { view, skip, skipHandles, cutoff }),
+  /** Forget a selection that was never acted on. */
+  bulkDrop: (handle: string) => call<boolean>("bulk_drop", { handle }),
+  /** Expand task templates over a selection and queue them on the engines. */
+  bulkQueue: (handle: string, skip: string[], templates: { task: TaskPayload; filter: BulkFilter }[]) =>
+    call<BulkQueued[]>("bulk_queue", { handle, skip, templates }),
+  /** Light rows of a selection (snooze / mute of everything). */
+  bulkRows: (handle: string, skip: string[]) => call<ThreadRow[]>("bulk_rows", { handle, skip }),
   threadGet: (threadId: string, options?: ThreadGetOptions) =>
     call<ThreadDetail>("thread_get", options ? { threadId, options } : { threadId }),
   bodiesRequest: (messageIds: string[]) => call<void>("bodies_request", { messageIds }),
   engineWake: () => call<void>("engine_wake"),
+  /** The last `engine:sync-state` per account (read once the listener is attached). */
+  engineSyncStates: () => call<EngineSyncState[]>("engine_sync_states"),
   // Validates each task (engine-protocol §3.3-3.5 allowlist) and queues it on its account's
   // engine; invalid tasks are rejected, never written.
   tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),
@@ -794,8 +865,11 @@ export const api = {
   aiModels: (refresh = false, provider?: AiProvider) => call<AiModel[]>("ai_models", { refresh, provider: provider ?? null }),
   /** PRD §7.4: the stored summary for the active provider and model, if still current. Local. */
   aiCachedSummary: (threadId: string) => call<AiCachedSummary | null>("ai_cached_summary", { threadId }),
-  /** Builds the exact request an action would send; sends nothing. */
-  aiPreview: (request: AiRequest) => call<AiPreview>("ai_preview", { request }),
+  /** Spend from the local log; dayStart / monthStart = local midnight, unix seconds. */
+  aiSpend: (dayStart: number, monthStart: number) => call<AiSpend>("ai_spend", { dayStart, monthStart }),
+  aiSpendClear: () => call<number>("ai_spend_clear"),
+  /** OpenRouter's total for the saved key (network, cached ten minutes); null without a key. */
+  aiOpenrouterUsage: (refresh = false) => call<AiOpenRouterUsage | null>("ai_openrouter_usage", { refresh }),
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
   aiEdit: (args: AiEditArgs) => call<AiStarted>("ai_edit", { args }),
   aiSummarize: (args: AiSummarizeArgs) => call<AiStarted>("ai_summarize", { args }),
@@ -803,7 +877,7 @@ export const api = {
   aiAutoStatus: () => call<AiAutoStatus>("ai_auto_status"),
   /** AI-8: cached one-line summaries of these threads (missing = none). Local. */
   aiAutoSummaries: (threadIds: string[]) => call<Record<string, AiAutoSummary>>("ai_auto_summaries", { threadIds }),
-  /** AI-7. Pass the previewed sources' threadIds so what was shown is what is sent. */
+  /** AI-7: searches locally, then sends the best matches with the question. */
   aiAsk: (args: AiAskArgs) => call<AiStarted>("ai_ask", { args }),
   /** AI-6: the account's writing-style profile ("" when none). Local. */
   aiStyleGet: (accountId: string) => call<string>("ai_style_get", { accountId }),
@@ -855,7 +929,7 @@ export const api = {
   contactsSearch: (query: string, limit = 8) =>
     call<Participant[]>("contacts_search", { query, limit }),
 
-  // Search (M3, SRC-1..5). Rows are shaped like threads_page rows, newest first. A call whose
+  // Search (M3, SRC-1..5). Rows are shaped like threads_pages rows, newest first. A call whose
   // query text differs from the previous call's supersedes it: the older one rejects with
   // code "superseded".
   searchThreads: (query: string, offset: number, limit: number) =>
@@ -872,6 +946,9 @@ export const api = {
   searchRemoteStatus: () => call<RemoteStatus | null>("search_remote_status"),
   onSearchRemote: async (cb: (e: RemoteStatus) => void) =>
     (await backend()).listen<RemoteStatus>("search:remote", cb),
+  /** B9: a keystroke was answered from the previous search base and the current one is now
+   *  built: re-run the query on screen. */
+  onSearchBase: async (cb: () => void) => (await backend()).listen<null>("search:base", () => cb()),
 
   onMailChanged: async (cb: (e: MailChangedEvent) => void) =>
     (await backend()).listen<MailChangedEvent>("mail:changed", cb),
@@ -881,6 +958,8 @@ export const api = {
     (await backend()).listen<TaskUpdateEvent>("task:update", cb),
   onOutboxUpdate: async (cb: (e: OutboxUpdateEvent) => void) =>
     (await backend()).listen<OutboxUpdateEvent>("outbox:update", cb),
+  onEngineSyncState: async (cb: (e: EngineSyncState) => void) =>
+    (await backend()).listen<EngineSyncState>("engine:sync-state", cb),
   onAiChunk: async (cb: (e: AiChunkEvent) => void) =>
     (await backend()).listen<AiChunkEvent>("ai:chunk", cb),
   onAiDone: async (cb: (e: AiDoneEvent) => void) =>

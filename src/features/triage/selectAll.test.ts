@@ -56,7 +56,7 @@ describe("ACT-4 select all", () => {
     await cache.ensure(0, 40);
     expect(cache.heldRows()).toBeLessThanOrEqual(PAGE_SIZE * MAX_PAGES);
 
-    // ⌘A: refs for the whole view load aside (thread_refs), not into the cache.
+    // ⌘A in a search: refs for the whole view load aside (fetchRows), not into the cache.
     const refsCall = vi.fn(async () => data.map((r) => ({ ...r, subject: "" })));
     const all = startSelectAll("inbox", total, refsCall);
     const listed = new ProjectedRows(cache, c.overlay, INBOX);

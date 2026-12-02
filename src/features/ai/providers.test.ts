@@ -2,13 +2,12 @@
 // persisted summary cache (PRD §7.4) and the browser mock.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AiCachedSummary, AiModel, AiPreview, AiStatus, ThreadDetail } from "../../lib/api";
+import type { AiCachedSummary, AiModel, AiSpend, AiStarted, AiStatus, ThreadDetail } from "../../lib/api";
 import { findCachedSummary } from "./AiSummary";
 import { describeAiError } from "./errors";
 import { CLAUDE_MODELS, installAiMock } from "./mockAi";
 import { activeProvider, checkKey, filterModels, isFree, perMillion, priceLabel, providerLabel, providerStatus } from "./settingsForm";
 import { summaryKey, type CachedSummary } from "./store";
-import { contextParts, sendsTo } from "./ui";
 
 const status = (over: Partial<AiStatus> = {}): AiStatus => ({
   configured: true,
@@ -80,13 +79,6 @@ describe("errors name the active provider", () => {
     expect(refused?.title).toBe("Claude declined this request");
     expect(refused?.detail).toContain("cybersecurity");
     expect(refused?.next).toBe("model");
-  });
-
-  it("the context line says where it is sent", () => {
-    const pv: AiPreview = { provider: "anthropic", model: "claude-opus-5-5", messages: [], maxTokens: 64000, estimatedPromptTokens: 10, truncated: false, omittedMessages: 0, voiceSamples: 0, threadMessages: 2 };
-    expect(sendsTo(pv)).toBe("Claude API");
-    expect(sendsTo({ ...pv, provider: "openrouter" })).toBe("OpenRouter");
-    expect(contextParts({ preview: pv, thread: true }).map((p) => p.text)).toEqual(["2 messages from this thread"]);
   });
 });
 
@@ -198,10 +190,27 @@ describe("AI mock: two providers", () => {
     expect(s.defaultModel).toBe("claude-haiku-5-5");
     expect(s.providers?.openrouter?.defaultModel).toBe("anthropic/claude-haiku-4.5");
 
-    const pv = await call<AiPreview>("ai_preview", { request: { action: "summarize", threadId: "t1" } });
-    expect(pv.provider).toBe("anthropic");
-    expect(pv.model).toBe("claude-haiku-5-5");
-    expect(pv.maxTokens).toBe(64000);
+    const st = await call<AiStarted>("ai_summarize", { args: { threadId: "t1" } });
+    expect(st).toMatchObject({ provider: "anthropic", model: "claude-haiku-5-5" });
+    expect(st).not.toHaveProperty("preview"); // no request details reach the UI
+  });
+
+  it("logs spend per feature and model; Claude estimated, OpenRouter as reported", async () => {
+    vi.useFakeTimers();
+    const { call } = mockAi("ai=claude&aifail=0");
+    const empty = await call<AiSpend>("ai_spend", { dayStart: 0, monthStart: 0 });
+    expect(empty.allTime.requests).toBe(0);
+    await call("ai_summarize", { args: { threadId: "t1" } });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const s = await call<AiSpend>("ai_spend", { dayStart: 0, monthStart: 0 });
+    expect(s.allTime.requests).toBe(1);
+    expect(s.allTime.costUsd).toBeGreaterThan(0);
+    expect(s.allTime.estimatedUsd).toBe(s.allTime.costUsd);
+    expect(s.byFeature[0].key).toBe("summarize");
+    expect(s.byModel[0]).toMatchObject({ key: "claude-opus-5-5", provider: "anthropic" });
+    expect(await call("ai_openrouter_usage", {})).toBeNull(); // no OpenRouter key
+    expect(await call("ai_spend_clear", {})).toBe(1);
+    expect((await call<AiSpend>("ai_spend", { dayStart: 0, monthStart: 0 })).allTime.requests).toBe(0);
   });
 
   it("keeps finished summaries per provider + model until a new message arrives", async () => {

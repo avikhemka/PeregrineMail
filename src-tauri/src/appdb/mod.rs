@@ -9,6 +9,7 @@
 #![allow(dead_code)] // wired into commands/scheduler by later milestones
 
 mod ai_cache;
+mod ai_usage;
 mod drafts;
 mod followups;
 mod identities;
@@ -27,6 +28,7 @@ use parking_lot::Mutex;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 pub use ai_cache::AiCacheEntry;
+pub use ai_usage::{AiUsageRow, COST_ESTIMATED, COST_PROVIDER, COST_UNKNOWN};
 #[allow(unused_imports)]
 pub use drafts::DraftRow;
 #[allow(unused_imports)]

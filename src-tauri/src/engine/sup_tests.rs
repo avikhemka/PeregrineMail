@@ -18,22 +18,36 @@ const ACCT: &str = "acct-fake";
 /// `CLOSE_STDIN=1` it closes stdin at once (the handshake write fails). `search-remote` and
 /// `search-remote-cancel` lines are appended to `search-packets`; a search is answered with
 /// one finished `ProcessSearchResult` (thread `t:1`) unless its line contains `noanswer`.
+/// Every stdin line is appended to `stdin-log`; after a line containing `stall-now` it stops
+/// reading stdin and ignores SIGTERM (an engine slow to die: it is killed after TERM_GRACE),
+/// after one containing `exit-now` it exits 3 (a crash: restarted after a backoff). At start it prints `startup-lines` (if the
+/// file exists) and, with `FG_UP_AFTER=<s>`, a foreground worker-state line that many seconds
+/// later. `migrate-slow` makes migrate take 1.5 s, `migrate-sleep` the seconds it holds; `WORKER_STATE_EVENTS` is written to
+/// `worker-state-env`.
 const SCRIPT: &str = r#"#!/bin/sh
 d="$CONFIG_DIR_PATH"
 case "$2" in
 migrate)
   echo x >> "$d/migrate-count"
   if [ -f "$d/migrate-hang" ]; then echo $$ > "$d/migrate-pid"; exec sleep 30; fi
+  if [ -f "$d/migrate-slow" ]; then sleep 1.5; fi
+  if [ -f "$d/migrate-sleep" ]; then sleep "$(cat "$d/migrate-sleep")"; fi
   if [ -f "$d/migrate-fail" ]; then echo '{"error":"database is locked"}'; exit 1; fi
   echo '{"error":null}'; exit 0;;
 reset)
   cat > /dev/null; echo '{"error":null}'; exit 0;;
 sync)
   echo "$BODY_SYNC_MAX_AGE_DAYS" >> "$d/body-window"
+  echo "$WORKER_STATE_EVENTS" > "$d/worker-state-env"
+  if [ -f "$d/startup-lines" ]; then cat "$d/startup-lines"; fi
+  if [ -n "$FG_UP_AFTER" ]; then (sleep "$FG_UP_AFTER"; echo '{"type":"worker-state","worker":"foreground","state":"busy"}') & fi
   if [ "$CLOSE_STDIN" = "1" ]; then exec 0<&-; exec sleep 30; fi
   while IFS= read -r line; do
+    echo "$line" >> "$d/stdin-log"
     case "$line" in
     *wake-workers*) echo "$SECRETS_LINE";;
+    *stall-now*) trap '' TERM; exec sleep 30;;
+    *exit-now*) exit 3;;
     *search-remote-cancel*) echo "$line" >> "$d/search-packets";;
     *noanswer*) echo "$line" >> "$d/search-packets";;
     *search-remote*)
@@ -51,6 +65,8 @@ exit 2
 struct Recorder {
     states: Mutex<Vec<AccountStateEvent>>,
     changes: Mutex<Vec<MailChangedEvent>>,
+    tasks: Mutex<Vec<TaskUpdateEvent>>,
+    sync: Mutex<Vec<SyncStateEvent>>,
 }
 
 impl EventSink for Recorder {
@@ -60,7 +76,12 @@ impl EventSink for Recorder {
     fn mail_changed(&self, ev: MailChangedEvent) {
         self.changes.lock().push(ev);
     }
-    fn task_update(&self, _ev: TaskUpdateEvent) {}
+    fn task_update(&self, ev: TaskUpdateEvent) {
+        self.tasks.lock().push(ev);
+    }
+    fn sync_state(&self, ev: SyncStateEvent) {
+        self.sync.lock().push(ev);
+    }
 }
 
 struct FakeSource {
@@ -394,4 +415,417 @@ async fn server_search_round_trip_for_both_providers() {
     assert!(last.done);
     assert_eq!(last.accounts[0].state, RemoteState::Failed);
     assert_eq!(last.query, "noanswer two");
+}
+
+fn stdin_lines(h: &Harness, needle: &str) -> Vec<String> {
+    std::fs::read_to_string(h.config_dir.join("stdin-log"))
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains(needle))
+        .map(String::from)
+        .collect()
+}
+
+fn star_task(id: &str, is_undo: bool) -> serde_json::Value {
+    let mut t = json!({"__cls":"ChangeStarredTask","id":id,"aid":ACCT,"status":"local","v":0,
+                       "metadata":[],"source":"peregrine","messageIds":["m1"],"starred":!is_undo});
+    if is_undo {
+        t["isUndo"] = json!(true);
+    }
+    t
+}
+
+async fn stdin_open(h: &Harness) {
+    until("stdin open", 10, || h.sup.runs.lock().get(ACCT).is_some_and(|r| r.stdin.lock().is_some())).await;
+}
+
+/// B8: tasks queued while the engine is still starting (here: a slow migrate) are accepted,
+/// held in order and written right after the handshake; a task queued later goes after them,
+/// so an undo stays behind what it undoes.
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_queued_while_starting_are_held_and_flushed_in_order() {
+    let h = harness(vec![], 0);
+    std::fs::write(h.config_dir.join("migrate-slow"), "").unwrap();
+    h.sup.start_account(ACCT);
+    let res = h.sup.queue_tasks(vec![star_task("t-1", false), star_task("t-1-undo", true), star_task("t-2", false)]);
+    assert!(res.iter().all(|r| r.accepted && r.error.is_none()), "{:?}", res.iter().map(|r| &r.error).collect::<Vec<_>>());
+    assert!(res.iter().all(|r| r.held), "a held task says so (the UI must not time it out)");
+    assert_eq!(h.sup.held_tasks(ACCT), 3);
+    // A task with no running engine for its account is still rejected at once.
+    let other = h.sup.queue_tasks(vec![json!({"__cls":"ChangeStarredTask","id":"x","aid":"other-acct",
+        "status":"local","v":0,"metadata":[],"source":"peregrine","messageIds":["m"],"starred":true})]);
+    assert_eq!(other[0].error.as_ref().unwrap().code, "engine-not-running");
+
+    until("held tasks written", 10, || stdin_lines(&h, "queue-task").len() == 3).await;
+    assert_eq!(h.sup.held_tasks(ACCT), 0);
+    let res = h.sup.queue_tasks(vec![star_task("t-3", false)]);
+    assert!(res[0].accepted);
+    assert!(!res[0].held, "written at once once the engine is up");
+    until("later task written", 5, || stdin_lines(&h, "queue-task").len() == 4).await;
+    let order: Vec<String> = stdin_lines(&h, "queue-task")
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["task"]["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(order, ["t-1", "t-1-undo", "t-2", "t-3"]);
+    assert!(h.rec.tasks.lock().is_empty(), "no failure events");
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// B8: tasks still held when the run ends for good (here a failed migrate) fail with `engine-not-running`, so the UI
+/// rolls their optimistic changes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn held_tasks_fail_when_the_engine_stops_for_good() {
+    let h = harness(vec![], 0);
+    // Migrate takes 1.5 s and then fails: the run ends without ever starting the engine.
+    std::fs::write(h.config_dir.join("migrate-slow"), "").unwrap();
+    std::fs::write(h.config_dir.join("migrate-fail"), "").unwrap();
+    h.sup.start_account(ACCT);
+    let res = h.sup.queue_tasks(vec![star_task("held-1", false), star_task("held-2", false)]);
+    assert!(res.iter().all(|r| r.accepted));
+    until("failure events", 10, || h.rec.tasks.lock().len() == 2).await;
+    let tasks = h.rec.tasks.lock();
+    assert_eq!(tasks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["held-1", "held-2"]);
+    for t in tasks.iter() {
+        assert_eq!((t.cls.as_str(), t.status, t.aid.as_str()), ("ChangeStarredTask", crate::types::TaskStatus::Complete, ACCT));
+        assert_eq!(t.error.as_ref().unwrap().key.as_deref(), Some("engine-not-running"));
+    }
+    assert_eq!(h.sup.held_tasks(ACCT), 0);
+}
+
+/// Q6: body requests wait for the engine's foreground worker (its first worker-state event),
+/// are sent once when it comes up, and go out at once afterwards; nothing is re-sent on a
+/// short timer.
+#[tokio::test(flavor = "multi_thread")]
+async fn need_bodies_wait_for_the_foreground_then_go_at_once() {
+    let h = harness(vec![("FG_UP_AFTER".into(), "1".into())], 0);
+    h.sup.start_account(ACCT);
+    stdin_open(&h).await;
+    h.sup.request_bodies(ACCT, vec!["m1".into(), "m1".into()]);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(stdin_lines(&h, "need-bodies").is_empty(), "sent before the foreground was up");
+    until("sent when the foreground came up", 10, || stdin_lines(&h, "need-bodies").len() == 1).await;
+    let first: serde_json::Value = serde_json::from_str(&stdin_lines(&h, "need-bodies")[0]).unwrap();
+    assert_eq!(first["ids"], json!(["m1"]));
+    h.sup.request_bodies(ACCT, vec!["m2".into()]);
+    until("sent at once", 5, || stdin_lines(&h, "need-bodies").len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(stdin_lines(&h, "need-bodies").len(), 2, "no early re-send");
+    assert_eq!(std::fs::read_to_string(h.config_dir.join("worker-state-env")).unwrap().trim(), "1");
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// CONTRACT: `engine:sync-state` follows the process and its worker-state lines, emitted
+/// only on change, with `at` in unix ms.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_state_events_follow_the_engine() {
+    let h = harness(vec![], 0);
+    let lines = [
+        r#"{"type":"worker-state","worker":"background","state":"running","wake":0}"#,
+        r#"{"type":"worker-state","worker":"foreground","state":"busy"}"#,
+        r#"{"type":"worker-state","worker":"foreground","state":"idle"}"#,
+        r#"{"type":"worker-state","worker":"main","handled":"wake-workers","count":1,"interrupted":true,"wake":0}"#,
+        r#"{"type":"worker-state","worker":"background","state":"sleeping","wake":0,"error":false}"#,
+        r#"{"type":"persist","modelClass":"ProcessState","modelJSONs":[{"id":"acct-fake","accountId":"acct-fake","connectionError":true}]}"#,
+        r#"{"type":"persist","modelClass":"ProcessState","modelJSONs":[{"id":"acct-fake","accountId":"acct-fake","connectionError":false}]}"#,
+        r#"{"type":"worker-state","worker":"background","state":"sleeping","wake":1,"error":true}"#,
+    ];
+    std::fs::write(h.config_dir.join("startup-lines"), lines.join("\n") + "\n").unwrap();
+    let before = sync_state::now_ms();
+    h.sup.start_account(ACCT);
+    until("error state", 10, || h.rec.sync.lock().iter().any(|e| e.state == WireSyncState::Error)).await;
+    h.sup.stop_account_wait(ACCT).await;
+    until("stopped", 5, || h.rec.sync.lock().last().is_some_and(|e| e.detail.as_deref() == Some("stopped"))).await;
+    let got: Vec<(WireSyncState, Option<String>)> =
+        h.rec.sync.lock().iter().map(|e| (e.state, e.detail.clone())).collect();
+    use WireSyncState::*;
+    assert_eq!(
+        got,
+        vec![
+            (Syncing, None),
+            (Idle, None),
+            (Offline, None),
+            (Idle, None),
+            (Error, Some(sync_state::DETAIL_WORKER_ERROR.into())),
+            (Idle, Some("stopped".into())),
+        ]
+    );
+    let sync = h.rec.sync.lock();
+    assert!(sync.iter().all(|e| e.account_id == ACCT && e.at >= before));
+    assert!(sync.windows(2).all(|w| w[0].at <= w[1].at));
+}
+
+/// CONTRACT: an engine that exits unexpectedly reports `error` with the exit's detail while
+/// it waits to restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn sync_state_reports_an_unexpected_exit_as_error() {
+    let h = harness(vec![("CLOSE_STDIN".into(), "1".into())], 1 << 20);
+    h.sup.start_account(ACCT);
+    until("error", 10, || {
+        h.rec.sync.lock().iter().any(|e| e.state == WireSyncState::Error && e.detail.as_deref().is_some_and(|d| d.contains("could not start")))
+    })
+    .await;
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+fn mail_db(h: &Harness, version: i64, vacuum_age_days: Option<i64>) {
+    let db = h.config_dir.join("edgehill.db");
+    let _ = std::fs::remove_file(&db);
+    let c = rusqlite::Connection::open(&db).unwrap();
+    c.execute_batch(&format!("PRAGMA user_version = {version}; CREATE TABLE _State (id TEXT PRIMARY KEY, value TEXT);")).unwrap();
+    if let Some(days) = vacuum_age_days {
+        let at = sync_state::now_ms() / 1000 - days * 86_400;
+        c.execute("INSERT INTO _State (id, value) VALUES ('VACUUM_TIME', ?1)", [at.to_string()]).unwrap();
+    }
+}
+
+/// Q7: `--mode migrate` is skipped when the DB is at the engine's schema and its VACUUM is
+/// not due; anything else runs it.
+#[tokio::test(flavor = "multi_thread")]
+async fn migrate_is_skipped_only_when_there_is_nothing_to_do() {
+    let h = harness(vec![], 0);
+    let db = h.config_dir.join("edgehill.db");
+    assert!(migrate_needed(&db), "no DB");
+    mail_db(&h, ENGINE_SCHEMA_VERSION, Some(1));
+    assert!(!migrate_needed(&db), "current schema, recent vacuum");
+    mail_db(&h, ENGINE_SCHEMA_VERSION - 1, Some(1));
+    assert!(migrate_needed(&db), "older schema");
+    mail_db(&h, ENGINE_SCHEMA_VERSION + 1, Some(1));
+    assert!(migrate_needed(&db), "newer schema");
+    mail_db(&h, ENGINE_SCHEMA_VERSION, Some(40));
+    assert!(migrate_needed(&db), "vacuum due");
+    mail_db(&h, ENGINE_SCHEMA_VERSION, None);
+    assert!(migrate_needed(&db), "no vacuum time");
+    std::fs::write(&db, b"not a database").unwrap();
+    assert!(migrate_needed(&db), "unreadable");
+
+    mail_db(&h, ENGINE_SCHEMA_VERSION, Some(1));
+    h.sup.ensure_migrated().await.unwrap();
+    assert_eq!(migrate_count(&h), 0, "skipped");
+    h.sup.start_account(ACCT);
+    until("engine running", 10, || pid_of(&h.sup) != 0).await;
+    h.sup.stop_account_wait(ACCT).await;
+    assert_eq!(migrate_count(&h), 0);
+
+    let h = harness(vec![], 0);
+    mail_db(&h, ENGINE_SCHEMA_VERSION - 1, Some(1));
+    h.sup.ensure_migrated().await.unwrap();
+    assert_eq!(migrate_count(&h), 1, "ran");
+}
+
+fn percentile(v: &mut [f64], p: f64) -> f64 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    v[((v.len() as f64 - 1.0) * p).round() as usize]
+}
+
+fn bench_line(name: &str, mut v: Vec<f64>) {
+    let (p50, p95, max) = (percentile(&mut v, 0.5), percentile(&mut v, 0.95), percentile(&mut v, 1.0));
+    println!("BENCH {name} p50 {p50:.3} ms p95 {p95:.3} ms max {max:.3} ms (n={})", v.len());
+}
+
+/// Engine supervisor timings for `scripts/bench.sh` (bench/budgets.json `engine.*`):
+/// - `engine.launch_to_spawn`: `start_account` to the sync process spawned, with the mail DB
+///   at the engine's schema (Q7: migrate skipped). `engine.launch_to_spawn_with_migrate` is
+///   the same with a migrate that takes 360 ms (the measured real cost), for comparison.
+/// - `engine.migrate_check`: `migrate_needed` on the 100k fixture DB (PEREGRINE_BENCH_DB) or
+///   a small DB.
+/// - `engine.tasks_queue_held`: one `queue_tasks` call while the engine starts (B8 hold).
+///
+/// `cargo test --release --lib engine::sup_tests::timing_engine -- --ignored --nocapture`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "timing; run by scripts/bench.sh"]
+async fn timing_engine() {
+    // Q7: launch to spawn, migrate skipped vs run.
+    for (name, skip) in [("engine.launch_to_spawn", true), ("engine.launch_to_spawn_with_migrate", false)] {
+        let mut v = vec![];
+        for _ in 0..5 {
+            let h = harness(vec![], 0);
+            std::fs::write(h.config_dir.join("migrate-sleep"), "0.36").unwrap();
+            if skip {
+                mail_db(&h, ENGINE_SCHEMA_VERSION, Some(1));
+            }
+            let t = Instant::now();
+            h.sup.start_account(ACCT);
+            while pid_of(&h.sup) == 0 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            v.push(t.elapsed().as_secs_f64() * 1000.0);
+            h.sup.stop_account_wait(ACCT).await;
+        }
+        bench_line(name, v);
+    }
+
+    // Q7: the check that replaces migrate.
+    let small = tempfile::tempdir().unwrap();
+    let db = std::env::var("PEREGRINE_BENCH_DB").map(PathBuf::from).unwrap_or_else(|_| {
+        let p = small.path().join("edgehill.db");
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch("PRAGMA user_version = 17; CREATE TABLE _State (id TEXT PRIMARY KEY, value TEXT);").unwrap();
+        p
+    });
+    let mut v = vec![];
+    for _ in 0..50 {
+        let t = Instant::now();
+        let _ = migrate_needed(&db);
+        v.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    bench_line("engine.migrate_check", v);
+
+    // B8: queue while starting (held), then the flush after the handshake.
+    let h = harness(vec![], 0);
+    std::fs::write(h.config_dir.join("migrate-sleep"), "0.5").unwrap();
+    h.sup.start_account(ACCT);
+    let mut v = vec![];
+    for i in 0..200 {
+        let task = star_task(&format!("bench-{i}"), i % 2 == 1);
+        let t = Instant::now();
+        let r = h.sup.queue_tasks(vec![task]);
+        v.push(t.elapsed().as_secs_f64() * 1000.0);
+        assert!(r[0].accepted);
+    }
+    assert_eq!(h.sup.held_tasks(ACCT), 200, "all held while migrating");
+    bench_line("engine.tasks_queue_held", v);
+    until("all written", 10, || stdin_lines(&h, "queue-task").len() == 200).await;
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+fn queued_ids(h: &Harness) -> Vec<String> {
+    stdin_lines(h, "queue-task")
+        .iter()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["task"]["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn restarting(h: &Harness) -> usize {
+    h.sup.restarting.lock().get(ACCT).copied().unwrap_or(0)
+}
+
+/// B8: during `restart_account` a task is held for the new process, never written to the one
+/// being stopped (which reads no more of its stdin, like an engine being killed), and the
+/// undo stays behind what it undoes.
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_queued_during_a_restart_go_to_the_new_process() {
+    let h = harness(vec![], 0);
+    h.sup.start_account(ACCT);
+    stdin_open(&h).await;
+    assert!(h.sup.queue_tasks(vec![star_task("stall-now", false)])[0].accepted);
+    until("stall written", 5, || queued_ids(&h) == ["stall-now"]).await;
+    let sup = h.sup.clone();
+    let restart = tokio::spawn(async move { sup.restart_account(ACCT).await });
+    until("restart begun", 5, || restarting(&h) == 1).await;
+    let res = h.sup.queue_tasks(vec![star_task("t-1", false), star_task("t-1-undo", true)]);
+    assert!(res.iter().all(|r| r.accepted), "{:?}", res.iter().map(|r| &r.error).collect::<Vec<_>>());
+    restart.await.unwrap();
+    until("held tasks written to the new process", 10, || queued_ids(&h).len() == 3).await;
+    assert_eq!(queued_ids(&h), ["stall-now", "t-1", "t-1-undo"]);
+    assert!(h.rec.tasks.lock().is_empty(), "no failure events");
+    assert_eq!(h.sup.held_tasks(ACCT), 0);
+    assert_eq!(restarting(&h), 0);
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// B8: two overlapping restarts (a body window change and a re-sign-in): the first to finish
+/// does not end the restart for the second, so tasks queued meanwhile are not failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn overlapping_restarts_keep_held_tasks() {
+    let h = harness(vec![], 0);
+    h.sup.start_account(ACCT);
+    stdin_open(&h).await;
+    assert!(h.sup.queue_tasks(vec![star_task("stall-now", false)])[0].accepted);
+    until("stall written", 5, || queued_ids(&h) == ["stall-now"]).await;
+    let (a, b) = (h.sup.clone(), h.sup.clone());
+    let ra = tokio::spawn(async move { a.restart_account(ACCT).await });
+    let rb = tokio::spawn(async move { b.restart_account(ACCT).await });
+    until("both restarts begun", 5, || restarting(&h) == 2).await;
+    assert!(h.sup.queue_tasks(vec![star_task("t-1", false)])[0].accepted);
+    ra.await.unwrap();
+    assert!(h.sup.queue_tasks(vec![star_task("t-2", false)])[0].accepted);
+    rb.await.unwrap();
+    until("tasks written", 10, || queued_ids(&h).len() == 3).await;
+    assert_eq!(queued_ids(&h), ["stall-now", "t-1", "t-2"]);
+    assert!(h.rec.tasks.lock().is_empty(), "no failure events");
+    assert_eq!(restarting(&h), 0);
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// B8: while the engine waits to restart after a crash, tasks are held and written to the
+/// next process.
+#[tokio::test(flavor = "multi_thread")]
+async fn tasks_queued_during_crash_backoff_are_held() {
+    let h = harness(vec![], 0);
+    h.sup.start_account(ACCT);
+    stdin_open(&h).await;
+    let first_pid = pid_of(&h.sup);
+    assert!(h.sup.queue_tasks(vec![star_task("exit-now", false)])[0].accepted);
+    until("process gone", 5, || pid_of(&h.sup) != first_pid).await;
+    let res = h.sup.queue_tasks(vec![star_task("t-1", false), star_task("t-1-undo", true)]);
+    assert!(res.iter().all(|r| r.accepted));
+    until("written to the next process", 15, || queued_ids(&h).len() == 3).await;
+    assert_eq!(queued_ids(&h), ["exit-now", "t-1", "t-1-undo"]);
+    assert!(h.rec.tasks.lock().is_empty());
+    h.sup.stop_account_wait(ACCT).await;
+}
+
+/// B8: a task queued while the run ends for good is either rejected, or accepted and then
+/// failed with a `task:update`; none is left held with no run to write or fail it.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_task_is_stranded_when_the_run_ends() {
+    let h = harness(vec![], 0);
+    std::fs::write(h.config_dir.join("migrate-fail"), "").unwrap();
+    let accepted = Arc::new(Mutex::new(Vec::<String>::new()));
+    for round in 0..30 {
+        h.sup.start_account(ACCT);
+        let (sup, acc) = (h.sup.clone(), accepted.clone());
+        let queuer = std::thread::spawn(move || {
+            let mut i = 0;
+            let mut after_end = 0;
+            while after_end < 20 {
+                if !sup.is_running(ACCT) {
+                    after_end += 1;
+                }
+                let id = format!("r{round}-{i}");
+                if sup.queue_tasks(vec![star_task(&id, false)])[0].accepted {
+                    acc.lock().push(id);
+                }
+                i += 1;
+            }
+        });
+        tokio::task::spawn_blocking(move || queuer.join().unwrap()).await.unwrap();
+        assert!(!h.sup.is_running(ACCT));
+        assert_eq!(h.sup.held_tasks(ACCT), 0, "round {round}: tasks stranded in held");
+    }
+    let failed: HashSet<String> = h.rec.tasks.lock().iter().map(|t| t.id.clone()).collect();
+    let accepted = accepted.lock();
+    assert!(!accepted.is_empty());
+    for id in accepted.iter() {
+        assert!(failed.contains(id), "{id} accepted but never failed");
+    }
+}
+
+/// `engine:sync-state`: worker activity shows as syncing only once it has lasted
+/// `SYNCING_SHOWN_AFTER` (a quick foreground busy/idle shows nothing), and `sync_states`
+/// returns the last state for a UI that starts listening late.
+#[tokio::test(flavor = "multi_thread")]
+async fn short_worker_activity_does_not_flash_syncing() {
+    let h = harness(vec![("FG_UP_AFTER".into(), "1".into())], 0);
+    let lines = [
+        r#"{"type":"worker-state","worker":"background","state":"sleeping","wake":0,"error":false}"#,
+        r#"{"type":"worker-state","worker":"foreground","state":"busy"}"#,
+        r#"{"type":"worker-state","worker":"foreground","state":"idle"}"#,
+    ];
+    std::fs::write(h.config_dir.join("startup-lines"), lines.join("\n") + "\n").unwrap();
+    assert!(h.sup.sync_states().is_empty());
+    h.sup.start_account(ACCT);
+    // FG_UP_AFTER: a foreground busy 1 s after start that stays busy.
+    until("syncing after the long busy", 10, || h.rec.sync.lock().len() == 3).await;
+    let got: Vec<(WireSyncState, i64)> = h.rec.sync.lock().iter().map(|e| (e.state, e.at)).collect();
+    use WireSyncState::*;
+    assert_eq!(got.iter().map(|g| g.0).collect::<Vec<_>>(), [Syncing, Idle, Syncing], "the quick busy/idle shows nothing");
+    assert!(got[2].1 - got[1].1 >= 1900, "shown only after it lasted: {got:?}");
+    let snap = h.sup.sync_states();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(&snap[0], h.rec.sync.lock().last().unwrap());
+    h.sup.stop_account_wait(ACCT).await;
+    until("stopped", 5, || h.sup.sync_states()[0].detail.as_deref() == Some("stopped")).await;
+    h.sup.forget(ACCT);
+    assert!(h.sup.sync_states().is_empty());
 }

@@ -6,21 +6,22 @@
 //   selection    → Edit: shorten / lengthen / fix grammar / change tone; the
 //                  replacement streams into a preview; ↵ replaces, Esc keeps.
 //
-// Before anything is sent the bar shows what will be sent (PRD §7.5). Esc
+// The bar shows only what the action needs: the input, progress, the result,
+// errors and stop / retry / undo (model and spend live in Settings → AI). Esc
 // cancels a running request (ai_cancel). Z in the bar, or ⌘Z in the body,
 // undoes an insertion as one step.
 
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
-import { api, type AiEditOp, type AiPreview, type AiUsage, type ThreadDetail } from "../../lib/api";
+import { api, type AiEditOp } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import type { EditorHandle } from "../composer/Editor";
 import { describeAiError, type AiErrorView } from "./errors";
 import { cleanBody, composeBody, markerHtml, planDraft, planEdit, wordCount, type Split } from "./insert";
-import { accountEnabled, activeProvider, providerLabel } from "./settingsForm";
+import { accountEnabled } from "./settingsForm";
 import { aiBus, useAiStatus } from "./store";
 import type { AiRun } from "./stream";
-import { AiErrorCard, ContextSent, IconQuill, usageLabel } from "./ui";
+import { AiErrorCard, IconQuill } from "./ui";
 import { hasStyleProfile, StyleSwitch } from "./style";
 import "./ai.css";
 
@@ -32,7 +33,6 @@ interface Props {
   draftId: () => string | undefined;
   /** AI-6: the draft's To/Cc addresses (examples sent to them are preferred). */
   recipients?: () => string[];
-  detail: ThreadDetail | undefined;
   isReply: boolean;
   /** The body changed (autosave). */
   onBodyChange: (html: string) => void;
@@ -115,7 +115,7 @@ function snapshotWithMarkers(root: HTMLElement): { html: string; selected: strin
   return { html, selected, collapsed };
 }
 
-export function AiComposer({ editor, accountId, fromName, threadId, draftId, recipients, detail, isReply, onBodyChange, guard }: Props) {
+export function AiComposer({ editor, accountId, fromName, threadId, draftId, recipients, isReply, onBodyChange, guard }: Props) {
   const status = useAiStatus();
   const hasProfile = hasStyleProfile(status, accountId);
   const usable = accountEnabled(status, accountId);
@@ -123,11 +123,8 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   const [mode, setMode] = useState<Mode>("draft");
   const [instruction, setInstruction] = useState("");
   const [voice, setVoice] = useState(readVoice);
-  const [preview, setPreview] = useState<AiPreview | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
   const [err, setErr] = useState<AiErrorView | null>(null);
   const [text, setText] = useState("");
-  const [usage, setUsage] = useState<AiUsage | null>(null);
   const [opIdx, setOpIdx] = useState(0);
   const [tonePick, setTonePick] = useState(false);
   const [tone, setTone] = useState("");
@@ -144,7 +141,6 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   const retryRef = useRef<() => void>(() => {});
 
   const ed = () => editor.current;
-  const threadMessages = detail ? detail.messages.filter((m) => !m.draft).length : null;
 
   // The composer asks before sending / closing (see Props.guard).
   const phaseRef = useRef(phase);
@@ -245,9 +241,13 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     snapshot.current = cleanBody(root.innerHTML);
     setErr(null);
     setText("");
-    setUsage(null);
-    setPreview(null);
-    setPreviewLoading(false);
+    // Setup problems show at once, from the local status (nothing is asked of the backend).
+    if (!status?.defaultModel) {
+      setMode(snap.collapsed ? "draft" : "edit");
+      setErr(describeAiError("no-model", ""));
+      setPhase("error");
+      return true;
+    }
     if (!snap.collapsed) {
       const sp = planEdit(snap.html);
       if (sp) {
@@ -274,39 +274,6 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     else if (phase === "prompt" && tonePick) inputRef.current?.focus();
     else barRef.current?.focus();
   }, [phase, mode, tonePick]);
-
-  // §7.5: show the context before sending (draft; refetched as the instruction changes).
-  useEffect(() => {
-    if (phase !== "prompt" || mode !== "draft" || !accountId) return;
-    let live = true;
-    setPreviewLoading(true);
-    const t = setTimeout(() => {
-      api
-        .aiPreview({ action: "draft", accountId, instruction: instruction.trim() || "(your instruction)", threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, useVoiceSamples: voice, recipients: recipients?.() ?? [] })
-        .then(
-          (p) => {
-            if (!live) return;
-            setPreview(p);
-            setPreviewLoading(false);
-          },
-          (e) => {
-            if (!live) return;
-            setPreviewLoading(false);
-            const v = describeAiError(String(e?.code ?? ""), String(e?.message ?? ""));
-            // Setup problems belong in the bar right away; others surface on send.
-            if (v && (e?.code === "no-model" || e?.code === "no-key" || e?.code === "ai-disabled")) {
-              setErr(v);
-              setPhase("error");
-            }
-          },
-        );
-    }, preview ? 220 : 0);
-    return () => {
-      live = false;
-      clearTimeout(t);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, mode, instruction, voice, accountId, threadId, hasProfile]);
 
   const paint = (html: string) => {
     cancelAnimationFrame(raf.current);
@@ -345,7 +312,6 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     retryRef.current = startDraft;
     setErr(null);
     setText("");
-    setUsage(null);
     phaseRef.current = "streaming";
     setPhase("streaming");
     try {
@@ -356,12 +322,11 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     run.current = aiBus.run(
       () => api.aiDraft({ accountId, instruction: ins, threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, useVoiceSamples: voice, recipients: recipients?.() ?? [] }),
       {
-        onPreview: setPreview,
         onChunk: (t) => {
           setText(t);
           paint(composeBody(sp, t, { live: true }));
         },
-        onDone: (t, u) => {
+        onDone: (t) => {
           cancelAnimationFrame(raf.current);
           run.current = null;
           const html = composeBody(sp, t.replace(/\s+$/, ""), { endMarker: true });
@@ -369,7 +334,6 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
           undoRef.current = { before: snapshot.current, after: cleanBody(html) };
           onBodyChange(cleanBody(html));
           setText(t);
-          setUsage(u);
           setPhase("inserted");
         },
         onError: (er) => fail(er, true),
@@ -386,15 +350,12 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     setTonePick(false);
     setErr(null);
     setText("");
-    setUsage(null);
     setPhase("streaming");
     run.current = aiBus.run(() => api.aiEdit({ text: selText, op, tone: toneArg ?? null, accountId: accountId ?? null }), {
-      onPreview: setPreview,
       onChunk: (t) => setText(t),
-      onDone: (t, u) => {
+      onDone: (t) => {
         run.current = null;
         setText(t.trim());
-        setUsage(u);
         setPhase("review");
       },
       onError: (er) => fail(er, false),
@@ -553,7 +514,6 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
 
   if (!usable || phase === "closed") return null;
 
-  const selWords = wordCount(selText);
   const kindLabel = mode === "draft" ? (isReply ? "Draft a reply" : "Draft") : tonePick ? "Change tone" : "Edit selection";
 
   return (
@@ -567,7 +527,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       onBlur={onBlur}
     >
       <div className="ai-bar-row">
-        <span className="ai-badge" title={`AI · ${status?.defaultModel ?? "no model chosen"}`}>
+        <span className="ai-badge" aria-hidden="true">
           <IconQuill size={14} />
         </span>
 
@@ -638,14 +598,12 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
         {phase === "inserted" && (
           <span className="ai-status" role="status">
             Inserted {wordCount(text)} words — read it through before sending.
-            {usage && <span className="ai-usage" title={`Tokens reported by ${providerLabel(activeProvider(status))}`}>{usageLabel(usage)}</span>}
           </span>
         )}
 
         {phase === "review" && (
           <span className="ai-status" role="status">
             {lastOp?.op === "tone" ? `New ${lastOp.tone} version` : OPS.find((o) => o.op === lastOp?.op)?.label ?? "Edited"} · {wordCount(selText)} → {wordCount(text)} words
-            {usage && <span className="ai-usage" title={`Tokens reported by ${providerLabel(activeProvider(status))}`}>{usageLabel(usage)}</span>}
           </span>
         )}
 
@@ -674,17 +632,6 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       )}
 
       {phase === "error" && err && <AiErrorCard err={err} onRetry={() => retryRef.current()} compact />}
-
-      {(phase === "prompt" || phase === "streaming" || phase === "inserted" || phase === "review") && (
-        <ContextSent
-          preview={preview}
-          loading={mode === "draft" && previewLoading}
-          messages={mode === "draft" ? (threadId ? threadMessages : null) : undefined}
-          thread={mode === "draft" && !!threadId}
-          selectionWords={mode === "edit" ? selWords : undefined}
-          sent={phase !== "prompt"}
-        />
-      )}
     </div>
   );
 }

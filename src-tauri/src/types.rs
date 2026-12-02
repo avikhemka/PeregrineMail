@@ -182,6 +182,11 @@ pub struct TaskQueueResult {
     pub accepted: bool,
     /// Why it was rejected (`invalid-task`, `engine-not-running`, `engines-disabled`).
     pub error: Option<CmdError>,
+    /// B8: accepted but held until the account's engine is up (starting, restarting, backoff,
+    /// migrating). No Task delta comes until then, however long that takes; the UI must not
+    /// time the change out meanwhile.
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -875,7 +880,7 @@ pub struct AiAskArgs {
     pub model: Option<String>,
 }
 
-/// `ai_preview` argument: the action whose exact request should be shown (PRD §7.5).
+/// An AI action to prepare and send (internal; the commands each take their own args).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 pub enum AiRequest {
@@ -967,17 +972,84 @@ pub struct AiPreview {
 #[serde(rename_all = "camelCase")]
 pub struct AiStarted {
     pub request_id: String,
-    pub preview: AiPreview,
+    /// The model the request went to (the summary cache is keyed by it).
+    pub model: String,
+    pub provider: AiProvider,
+    /// `ask` only: the threads sent, numbered as the answer cites them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<AiSource>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AiUsage {
+    /// Whole prompt, cache reads and writes included.
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
     /// USD, when OpenRouter reports it.
     pub cost: Option<f64>,
+    /// Prompt tokens read from the provider's prompt cache.
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    /// Prompt tokens written to the prompt cache (Claude API).
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+}
+
+/// `ai_spend`: money spent on AI, from the local `ai_usage` log. Claude API costs are
+/// computed from token usage at list price; OpenRouter's are what it reported.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSpend {
+    pub today: AiSpendTotal,
+    pub month: AiSpendTotal,
+    pub all_time: AiSpendTotal,
+    /// Last 30 days, by feature (`draft`, `edit`, `summarize`, `ask`, `auto-summary`,
+    /// `auto-category`), most expensive first.
+    pub by_feature: Vec<AiSpendRow>,
+    /// Last 30 days, by provider and model, most expensive first.
+    pub by_model: Vec<AiSpendRow>,
+    /// Oldest entry (unix seconds); None when the log is empty.
+    pub since: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSpendTotal {
+    pub cost_usd: f64,
+    /// The part of `cost_usd` estimated from token usage at list price.
+    pub estimated_usd: f64,
+    pub requests: u64,
+    pub tokens: u64,
+    /// Requests whose price is not known (counted, not costed).
+    pub unpriced: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSpendRow {
+    /// Feature kind, or model id.
+    pub key: String,
+    /// `by_model` only: the provider id.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub provider: String,
+    pub cost_usd: f64,
+    pub estimated_usd: f64,
+    pub requests: u64,
+    pub tokens: u64,
+    /// Requests with no known price (counted as $0 in `cost_usd`).
+    #[serde(default)]
+    pub unpriced: u64,
+}
+
+/// `ai_openrouter_usage`: what OpenRouter reports as this key's total spend.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiOpenRouterUsage {
+    pub usage_usd: f64,
+    /// Unix seconds when it was fetched.
+    pub fetched_at: i64,
 }
 
 /// `ai:chunk`

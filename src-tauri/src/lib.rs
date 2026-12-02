@@ -78,6 +78,17 @@ pub fn run() {
             app.manage(settings);
             // Local search (M3, SRC-1..5): result cache + recent searches in the app DB.
             let search_svc = Arc::new(search::SearchService::new(Some(appdb.clone())));
+            // B9: keystrokes during sync are served from the previous base while it rebuilds.
+            search_svc.set_background_db(db.clone());
+            {
+                let handle = app.handle().clone();
+                search_svc.set_on_base_ready(Arc::new(move || {
+                    use tauri::Emitter;
+                    if let Err(e) = handle.emit(search::commands::EVENT_SEARCH_BASE, ()) {
+                        log::warn!("emit search:base: {e}");
+                    }
+                }));
+            }
             // Server search (SRC-4): engine results update it and reach the UI as `search:remote`.
             {
                 let svc = search_svc.clone();
@@ -184,6 +195,13 @@ pub fn run() {
             app.manage(workflow);
             let kick = compose.clone();
             app.manage(compose);
+            // Q1: build the start view's data off the main thread (after the pin source is
+            // set: pins are part of the inbox order), so the first list request is served warm.
+            db::warm::start(
+                db.clone(),
+                app.state::<Arc<splits::SplitEngine>>().inner().clone(),
+                accounts.list().into_iter().map(|a| a.email).collect(),
+            );
             app.manage(AppState { accounts, engine: engine.clone(), db });
             if !paths::engines_disabled() {
                 engine.start_all();
@@ -208,14 +226,18 @@ pub fn run() {
             accounts::imap::imap_password_update,
             engine::commands::bodies_request,
             engine::commands::engine_wake,
+            engine::commands::engine_sync_states,
             engine::commands::tasks_queue,
             oauth::commands::oauth_config_get,
             oauth::commands::oauth_config_set,
             oauth::commands::oauth_sign_in,
             oauth::commands::oauth_cancel,
             db::commands::mailboxes_list,
-            db::commands::threads_page,
-            db::commands::thread_refs,
+            db::commands::threads_pages,
+            db::bulk::bulk_select,
+            db::bulk::bulk_queue,
+            db::bulk::bulk_rows,
+            db::bulk::bulk_drop,
             db::commands::thread_get,
             search::commands::search_threads,
             search::commands::search_recent,
@@ -261,7 +283,9 @@ pub fn run() {
             ai::commands::ai_status,
             ai::commands::ai_settings_set,
             ai::commands::ai_models,
-            ai::commands::ai_preview,
+            ai::commands::ai_spend,
+            ai::commands::ai_spend_clear,
+            ai::commands::ai_openrouter_usage,
             ai::commands::ai_draft,
             ai::commands::ai_edit,
             ai::commands::ai_summarize,

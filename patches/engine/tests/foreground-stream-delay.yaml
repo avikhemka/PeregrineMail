@@ -1,0 +1,27 @@
+name: foreground-stream-delay
+description: >
+  Peregrine patch 0008: the foreground worker's store flushes its deltas within 25 ms (the
+  background keeps 500 ms). A body the client asks for with need-bodies, fetched by the
+  foreground, still arrives as a Message persist with its body, and new mail pushed during
+  IDLE is still ingested.
+source: "Peregrine patches/engine/0008-foreground-stream-delay.patch (speed plan Q5)"
+servers:
+  - {fake: dovecot}
+  - {dovecot: qresync}
+mailboxes:
+  INBOX: {messages: {count: 3, age_days: 120}}
+steps:
+  - wait: quiescent
+  - client.need_bodies: {messages: {mailbox: INBOX, uids: [2]}}
+  - wait: {quiescent: true}
+  - server.append: {mailbox: INBOX, messages: {count: 1}}
+  - wait: {seconds: 2}
+  - sync: pass
+  - wait: quiescent
+expect:
+  log_present: ["- Foreground deltas flush within 25 ms"]
+  log_count: {"Fetching body for message ID": {min: 1}}
+  unfetched_bodies: {max: 0}
+  counts: {INBOX: 4}
+  db_matches_server: {}
+  running: true

@@ -6,12 +6,19 @@
 //! * While the DB is missing or not yet migrated (`user_version != 17`) every query returns
 //!   empty results instead of an error.
 //! * Thread lists are served from per-view "order snapshots" (see `queries.rs`), validated
-//!   against `PRAGMA data_version` read on a dedicated watcher connection.
+//!   against `PRAGMA data_version` read on a dedicated watcher connection. A view's first
+//!   pages are served from a direct prefix read until its snapshot is built (B1), and
+//!   `threads_pages` reads several pages from one snapshot (B3).
+//! * `warm` builds the start view's data on a background thread at launch (Q1).
 
+pub mod bulk;
 pub mod commands;
 mod css;
 pub mod queries;
 pub mod sanitize;
+#[cfg(test)]
+mod prefix_tests;
+pub mod warm;
 #[cfg(test)]
 mod tests;
 
@@ -34,8 +41,17 @@ const SNAPSHOT_MAX: usize = 12;
 pub struct Db {
     path: PathBuf,
     pool: Mutex<Vec<Connection>>,
-    watcher: Mutex<Option<Connection>>,
+    /// The data_version watcher connection and the offset added to its counter.
+    watcher: Mutex<Option<(Connection, i64)>>,
+    /// The last version (before `pin_gen`) `data_version` returned. `PRAGMA data_version` is
+    /// per connection and restarts low on a new one, so a reopened watcher continues above
+    /// this: versions only grow, which the caches' "older never replaces newer" checks need.
+    last_version: std::sync::atomic::AtomicI64,
     snapshots: Mutex<HashMap<ViewKey, Arc<queries::Snapshot>>>,
+    /// One build lock per view: concurrent first requests share one snapshot build.
+    building: Mutex<HashMap<ViewKey, Arc<Mutex<()>>>>,
+    /// Views with a background snapshot build queued or running (`build_in_background`).
+    pending: Mutex<std::collections::HashSet<ViewKey>>,
     /// Serves `View::Split` snapshots (the `splits` module). Unset: split views are empty.
     split_source: Mutex<Option<Arc<dyn SplitSource>>>,
     /// Inbox pins (threads returned by snooze / follow-up, the `snooze` module). Unset: none.
@@ -54,6 +70,40 @@ pub struct InboxPin {
     pub inject: bool,
 }
 
+/// Run the calling thread at utility QoS: background rebuilds (snapshots, the search base)
+/// yield the performance cores to the keystroke path.
+pub(crate) fn background_priority() {
+    BACKGROUND.with(|b| b.set(true));
+    #[cfg(target_os = "macos")]
+    // SAFETY: sets the calling thread's own QoS class; no pointers involved.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+thread_local! {
+    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The calling thread runs at background priority (`background_priority`).
+pub(crate) fn is_background() -> bool {
+    BACKGROUND.with(|b| b.get())
+}
+
+/// Take a build lock that a background (utility QoS) builder may hold. A foreground caller
+/// never waits behind it: parking_lot does not donate priority, so on a busy machine the
+/// background build could take far longer than building inline. `None`: build without the
+/// lock (a duplicate build at the caller's own priority; the caches keep either result).
+pub(crate) fn build_lock<'a>(m: &'a Mutex<()>, background_running: bool) -> Option<parking_lot::MutexGuard<'a, ()>> {
+    if let Some(g) = m.try_lock() {
+        return Some(g);
+    }
+    if background_running && !is_background() {
+        return None;
+    }
+    Some(m.lock())
+}
+
 /// Source of inbox pins (SNZ-3 "returns to the top", SNZ-5 resurfacing).
 pub trait PinSource: Send + Sync {
     fn inbox_pins(&self) -> HashMap<String, InboxPin>;
@@ -63,6 +113,19 @@ pub trait PinSource: Send + Sync {
 /// Implementations cache per version and may call back into `Db` (e.g. `snapshot_for`).
 pub trait SplitSource: Send + Sync {
     fn split_snapshot(&self, db: &Db, split_id: &str, version: i64) -> Result<Option<Arc<queries::Snapshot>>>;
+
+    /// A stamp of everything besides `version` that membership depends on (rules, the
+    /// user's addresses, AI labels), and the split's snapshot if membership at `version`
+    /// with that configuration is already computed.
+    fn split_state(&self, _split_id: &str, _version: i64) -> Result<(u64, Option<Arc<queries::Snapshot>>)> {
+        Ok((0, None))
+    }
+
+    /// B1 for splits: the split's first `need` rows from classifying only the head of the
+    /// inbox. `None` when that can't answer (the caller computes full membership).
+    fn split_head(&self, _db: &Db, _split_id: &str, _version: i64, _need: usize) -> Result<Option<queries::Prefix>> {
+        Ok(None)
+    }
 }
 
 impl Db {
@@ -72,7 +135,10 @@ impl Db {
             path,
             pool: Mutex::new(Vec::new()),
             watcher: Mutex::new(None),
+            last_version: std::sync::atomic::AtomicI64::new(0),
             snapshots: Mutex::new(HashMap::new()),
+            building: Mutex::new(HashMap::new()),
+            pending: Mutex::new(std::collections::HashSet::new()),
             split_source: Mutex::new(None),
             pin_source: Mutex::new(None),
             pin_gen: std::sync::atomic::AtomicI64::new(0),
@@ -149,19 +215,39 @@ impl Db {
 
     /// `PRAGMA data_version` on the watcher connection: changes whenever another connection
     /// (the engine) commits. `None` when the DB isn't ready.
+    /// Monotonic across watcher reopens (see `last_version`); folds in `pin_gen`.
     pub fn data_version(&self) -> Result<Option<i64>> {
+        use std::sync::atomic::Ordering::SeqCst;
         let mut w = self.watcher.lock();
-        if w.is_none() {
-            *w = self.open()?;
+        let fresh = w.is_none();
+        if fresh {
+            let Some(conn) = self.open()? else { return Ok(None) };
+            *w = Some((conn, 0));
         }
-        let Some(conn) = w.as_ref() else { return Ok(None) };
+        let Some((conn, offset)) = w.as_mut() else { return Ok(None) };
         match conn.query_row::<i64, _, _>("PRAGMA data_version", [], |r| r.get(0)) {
-            Ok(v) => Ok(Some(v + (self.pin_gen.load(std::sync::atomic::Ordering::SeqCst) << 40))),
+            Ok(raw) => {
+                let last = self.last_version.load(SeqCst);
+                if fresh && last > 0 {
+                    // A new connection: continue above every version handed out so far (one
+                    // step up, as commits may have happened while no watcher was open).
+                    *offset = last + 1 - raw;
+                }
+                let v = raw + *offset;
+                self.last_version.fetch_max(v, SeqCst);
+                Ok(Some(v + (self.pin_gen.load(SeqCst) << 40)))
+            }
             Err(e) => {
                 *w = None; // file replaced (account reset / rebuild): reopen next time
                 Err(e.into())
             }
         }
+    }
+
+    /// Drop the watcher connection as a failed query does (tests).
+    #[cfg(test)]
+    pub fn reopen_watcher_for_test(&self) {
+        *self.watcher.lock() = None;
     }
 
     /// Drop every cached thread-order snapshot (tests / benchmarks).
@@ -174,8 +260,21 @@ impl Db {
         self.snapshots.lock().get(key).filter(|s| s.version == version).cloned()
     }
 
+    /// Row count of the view's cached snapshot at any version (a provisional total).
+    fn snapshot_len_any(&self, key: &ViewKey) -> Option<u32> {
+        self.snapshots.lock().get(key).map(|s| s.len() as u32)
+    }
+
+    fn build_gate(&self, key: &ViewKey) -> Arc<Mutex<()>> {
+        self.building.lock().entry(key.clone()).or_default().clone()
+    }
+
     fn snapshot_put(&self, key: ViewKey, snap: Arc<queries::Snapshot>) {
         let mut m = self.snapshots.lock();
+        // A late build of an older version never replaces a newer snapshot.
+        if m.get(&key).is_some_and(|s| s.version > snap.version) {
+            return;
+        }
         if m.len() >= SNAPSHOT_MAX && !m.contains_key(&key) {
             // Evict the stalest (lowest version, then arbitrary).
             if let Some(k) = m.iter().min_by_key(|(_, s)| s.version).map(|(k, _)| k.clone()) {

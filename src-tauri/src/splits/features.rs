@@ -299,6 +299,16 @@ impl Store {
     /// Bring features up to date for every thread in `inbox`. Returns, per inbox position,
     /// the slab slot of its features (`NONE` if the Thread row is missing).
     pub fn refresh(&mut self, c: &Connection, inbox: &Snapshot, me: &[String]) -> Result<Vec<u32>> {
+        self.refresh_with(c, inbox, me, true)
+    }
+
+    /// `refresh` for the head of the inbox only (B1 split first page): never compacts, so
+    /// the features of the rest of the inbox stay cached.
+    pub fn refresh_head(&mut self, c: &Connection, head: &Snapshot, me: &[String]) -> Result<Vec<u32>> {
+        self.refresh_with(c, head, me, false)
+    }
+
+    fn refresh_with(&mut self, c: &Connection, inbox: &Snapshot, me: &[String], compact: bool) -> Result<Vec<u32>> {
         let mut me: Vec<String> = me.iter().map(|m| m.trim().to_lowercase()).collect();
         me.sort();
         me.dedup();
@@ -306,7 +316,7 @@ impl Store {
             *self = Store { me, ..Default::default() };
         }
         let n = inbox.len();
-        if self.slab.len() > 2 * n + 4096 {
+        if compact && self.slab.len() > 2 * n + 4096 {
             // Compact: drop threads that left the inbox long ago.
             let me = std::mem::take(&mut self.me);
             *self = Store { me, ..Default::default() };

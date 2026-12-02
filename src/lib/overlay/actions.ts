@@ -18,6 +18,9 @@ import type { Mailbox, ThreadRow, View } from "../api";
 import { folderJSON, labelJSON, type ActionContext } from "./context";
 import {
   OverlayError,
+  chunkIds,
+  type BulkFilter,
+  type BulkScope,
   type ChangeFolderTask,
   type ChangeLabelsTask,
   type FolderJSON,
@@ -45,15 +48,33 @@ export interface MessageSelection {
   messageIds: string[];
 }
 
-export type Selection = readonly ThreadRow[] | readonly MessageSelection[];
+/** ACT-4 ⌘A over a view larger than the loaded rows: every row of the Rust-side selection
+ *  (`bulk`), of which `loaded` are the ones the list holds (shown, snapshotted for undo). */
+export interface BulkSelection {
+  readonly bulk: BulkScope;
+  readonly loaded: readonly ThreadRow[];
+}
+
+export type Selection = readonly ThreadRow[] | readonly MessageSelection[] | BulkSelection;
+
+export function isBulk(sel: Selection): sel is BulkSelection {
+  return !Array.isArray(sel);
+}
+
+/** Conversations in a bulk selection (the Rust count, minus rows unchecked after ⌘A). */
+export function bulkCount(scope: BulkScope): number {
+  return Math.max(0, scope.accounts.reduce((n, a) => n + a.count, 0) - scope.skip.size);
+}
 
 /** What dispatch actually sent, plus what the engine reported back. */
 export interface SentRecord {
   planned: readonly PlannedTask[];
   /** taskId → undoPlacements from the first Task delta (ChangeFolderTask only). */
   placements: ReadonlyMap<string, UndoPlacements>;
-  /** Tasks that failed; their effects are not undone. */
+  /** Tasks that failed; their effects are not undone. Bulk templates: chunk ids. */
   failed: ReadonlySet<string>;
+  /** Bulk templates: template id → number of engine tasks it became (bulk_queue). */
+  parts?: ReadonlyMap<string, number>;
 }
 
 export interface Action {
@@ -64,7 +85,14 @@ export interface Action {
   readonly targets: readonly Target[];
   /** Rows as they were when the action was created (used for undo re-insertion and priors). */
   readonly snapshots: ReadonlyMap<string, ThreadRow>;
+  /** Conversations it applies to (a bulk action: the whole selection). */
+  readonly count: number;
+  /** Set on an action over a Rust-side selection (ACT-4 select all). */
+  readonly bulk?: BulkScope;
   apply(row: ThreadRow | null, threadId: string, view: ResolvedView): ThreadRow | null;
+  /** Bulk actions: the patch for a row of the selection that is not one of `targets` (a row
+   *  of the origin view loaded after the action; the overlay checks it is in the selection). */
+  applyScoped?(row: ThreadRow, view: ResolvedView): ThreadRow | null;
   toTasks(newId: () => string): PlannedTask[];
   inverse(sent: SentRecord): Action;
 }
@@ -73,11 +101,22 @@ export interface Action {
 const STAYS_IN = new Set(["all", "archive", "starred", "sent", "drafts"]);
 
 function isMessageSel(sel: Selection): sel is readonly MessageSelection[] {
-  return sel.length > 0 && "messageIds" in sel[0];
+  return Array.isArray(sel) && sel.length > 0 && "messageIds" in sel[0];
 }
 
-function normalize(sel: Selection): { targets: Target[]; snapshots: Map<string, ThreadRow> } {
+function normalize(sel: Selection): { targets: Target[]; snapshots: Map<string, ThreadRow>; bulk?: BulkScope; count: number } {
   const snapshots = new Map<string, ThreadRow>();
+  if (isBulk(sel)) {
+    const n = bulkCount(sel.bulk);
+    if (n === 0) throw new OverlayError("empty", "Nothing selected.");
+    const targets: Target[] = [];
+    for (const r of sel.loaded) {
+      if (snapshots.has(r.id) || sel.bulk.skip.has(r.id)) continue;
+      snapshots.set(r.id, r);
+      targets.push({ accountId: r.accountId, threadId: r.id });
+    }
+    return { targets, snapshots, bulk: sel.bulk, count: n };
+  }
   if (sel.length === 0) throw new OverlayError("empty", "Nothing selected.");
   if (isMessageSel(sel)) {
     const byThread = new Map<string, Target>();
@@ -86,7 +125,7 @@ function normalize(sel: Selection): { targets: Target[]; snapshots: Map<string, 
       if (t) t.messageIds!.push(...m.messageIds);
       else byThread.set(m.threadId, { accountId: m.accountId, threadId: m.threadId, messageIds: [...m.messageIds] });
     }
-    return { targets: [...byThread.values()], snapshots };
+    return { targets: [...byThread.values()], snapshots, count: byThread.size };
   }
   const targets: Target[] = [];
   for (const r of sel as readonly ThreadRow[]) {
@@ -94,7 +133,34 @@ function normalize(sel: Selection): { targets: Target[]; snapshots: Map<string, 
     snapshots.set(r.id, r);
     targets.push({ accountId: r.accountId, threadId: r.id });
   }
-  return { targets, snapshots };
+  return { targets, snapshots, count: targets.length };
+}
+
+/** One template per account of a bulk selection that has rows; `plan` gets a stand-in group
+ *  (the account, no thread) and its tasks become templates Rust fills in. */
+function bulkTemplates(
+  scope: BulkScope,
+  targets: readonly Target[],
+  accounts: readonly string[],
+  plan: (group: Target[]) => PlannedTask | PlannedTask[],
+  filter: (aid: string) => BulkFilter = () => ({}),
+): PlannedTask[] {
+  const out: PlannedTask[] = [];
+  const skip = [...scope.skip];
+  for (const aid of accounts) {
+    const loaded = targets.filter((t) => t.accountId === aid).map((t) => t.threadId);
+    const ps = plan([{ accountId: aid, threadId: "" }]);
+    for (const p of Array.isArray(ps) ? ps : [ps]) {
+      (p.task as { threadIds?: string[] }).threadIds = [];
+      out.push({ task: p.task, threadIds: loaded, bulk: { handle: scope.handle, filter: filter(aid), skip } });
+    }
+  }
+  return out;
+}
+
+/** Accounts of a bulk selection with rows in it. */
+function bulkAccounts(scope: BulkScope): string[] {
+  return scope.accounts.filter((a) => a.count > 0).map((a) => a.accountId);
 }
 
 function envelope(newId: () => string, aid: string, isUndo: boolean): TaskEnvelope {
@@ -140,13 +206,13 @@ export interface Actions {
   /** Sets unread on every target. */
   setUnread(sel: Selection, origin: View, unread: boolean): Action;
   /** ACT-1 `U`: all unread → mark read, otherwise mark unread. */
-  toggleUnread(rows: readonly ThreadRow[], origin: View): Action;
+  toggleUnread(rows: readonly ThreadRow[] | BulkSelection, origin: View): Action;
   setStarred(sel: Selection, origin: View, starred: boolean): Action;
   /** ACT-1 `S`: all starred → unstar, otherwise star. */
-  toggleStar(rows: readonly ThreadRow[], origin: View): Action;
+  toggleStar(rows: readonly ThreadRow[] | BulkSelection, origin: View): Action;
   moveTo(sel: Selection, origin: View, dest: Mailbox): Action;
   /** Gmail only. */
-  changeLabels(rows: readonly ThreadRow[], origin: View, add: readonly Mailbox[], remove: readonly Mailbox[]): Action;
+  changeLabels(rows: readonly ThreadRow[] | BulkSelection, origin: View, add: readonly Mailbox[], remove: readonly Mailbox[]): Action;
 }
 
 export function createActions(ctx: ActionContext): Actions {
@@ -218,26 +284,31 @@ export function createActions(ctx: ActionContext): Actions {
   }
 
   function moveAction(sel: Selection, originView: View, spec: MoveSpec): Action {
-    const { targets, snapshots } = normalize(sel);
+    const { targets, snapshots, bulk, count } = normalize(sel);
     const byThread = new Map(targets.map((t) => [t.threadId, t] as const));
     const origin = ctx.resolveView(originView);
+    const scoped = (row: ThreadRow, view: ResolvedView) => (spec.insert?.(view) ? row : spec.remove(view, origin) ? null : row);
     const action: Action = {
       kind: spec.kind,
       label: spec.label,
       origin: originView,
       targets,
       snapshots,
+      count,
+      bulk,
       apply(row, threadId, view) {
         const t = byThread.get(threadId);
         if (!t || t.messageIds) return row; // message-scoped moves don't change the thread row
         if (row === null) return spec.insert?.(view) ? (snapshots.get(threadId) ?? null) : null;
-        if (spec.insert?.(view)) return row;
-        return spec.remove(view, origin) ? null : row;
+        return scoped(row, view);
       },
+      applyScoped: bulk ? scoped : undefined,
       toTasks: (newId) =>
-        groupTargets(targets, (t) => gmailBin(origin, t, snapshots.get(t.threadId))?.id ?? "").flatMap((g) =>
-          spec.plan(g, newId, origin, snapshots.get(g[0].threadId)),
-        ),
+        bulk
+          ? bulkTemplates(bulk, targets, bulkAccounts(bulk), (g) => spec.plan(g, newId, origin))
+          : groupTargets(targets, (t) => gmailBin(origin, t, snapshots.get(t.threadId))?.id ?? "").flatMap((g) =>
+              spec.plan(g, newId, origin, snapshots.get(g[0].threadId)),
+            ),
       inverse: (sent) => restoreAction(action, sent),
     };
     return action;
@@ -276,6 +347,12 @@ export function createActions(ctx: ActionContext): Actions {
     return labelsTask(newId, g, [], remove);
   }
 
+  function flagTask(flag: "unread" | "starred", newId: () => string, aid: string, isUndo: boolean, target: MailTarget, v: boolean): TaskPayload {
+    const env = envelope(newId, aid, isUndo);
+    const cls = flag === "unread" ? "ChangeUnreadTask" : "ChangeStarredTask";
+    return (flag === "unread" ? { __cls: cls, ...env, ...target, unread: v } : { __cls: cls, ...env, ...target, starred: v }) as TaskPayload;
+  }
+
   function flagAction(
     flag: "unread" | "starred",
     sel: Selection,
@@ -284,15 +361,24 @@ export function createActions(ctx: ActionContext): Actions {
     label: string,
     isUndo = false,
   ): Action {
-    const { targets, snapshots } = normalize(sel);
+    const { targets, snapshots, bulk, count } = normalize(sel);
     const byThread = new Map(targets.map((t) => [t.threadId, { t, v: values(t) }] as const));
-    const cls = flag === "unread" ? "ChangeUnreadTask" : "ChangeStarredTask";
+    // A bulk action sets one value on every thread (set / toggle over the selection).
+    const bulkValue = bulk ? values({ accountId: "", threadId: "" }) : false;
     const action: Action = {
       kind: flag === "unread" ? "unread" : "star",
       label,
       origin: originView,
       targets,
       snapshots,
+      count,
+      bulk,
+      applyScoped: bulk
+        ? (row, view) => {
+            if (flag === "starred" && view.role === "starred" && !bulkValue) return null;
+            return row[flag] === bulkValue ? row : { ...row, [flag]: bulkValue };
+          }
+        : undefined,
       apply(row, threadId, view) {
         const e = byThread.get(threadId);
         if (!e) return row;
@@ -309,24 +395,25 @@ export function createActions(ctx: ActionContext): Actions {
         return row[flag] === e.v ? row : { ...row, [flag]: e.v };
       },
       toTasks(newId) {
+        if (bulk) {
+          return bulkTemplates(bulk, targets, bulkAccounts(bulk), (g) => ({
+            task: flagTask(flag, newId, g[0].accountId, isUndo, { threadIds: [] }, bulkValue),
+            threadIds: [],
+          }));
+        }
         return groupTargets(targets, (t) => String(byThread.get(t.threadId)!.v)).map((g) => {
           const v = byThread.get(g[0].threadId)!.v;
-          const env = envelope(newId, g[0].accountId, isUndo);
-          const task = (
-            flag === "unread"
-              ? { __cls: cls, ...env, ...mailTarget(g), unread: v }
-              : { __cls: cls, ...env, ...mailTarget(g), starred: v }
-          ) as TaskPayload;
-          return { task, threadIds: g.map((t) => t.threadId) };
+          return { task: flagTask(flag, newId, g[0].accountId, isUndo, mailTarget(g), v), threadIds: g.map((t) => t.threadId) };
         });
       },
       inverse(sent) {
+        if (bulk) return bulkFlagRestore(action, flag, sent);
         // Back to each thread's prior value (mixed selections restore per thread), only for
         // threads whose task did not fail.
         const live = new Set(sent.planned.filter((p) => !sent.failed.has(p.task.id)).flatMap((p) => p.threadIds));
         const kept = (isMessageSel(sel)
           ? sel.filter((m) => live.has(m.threadId))
-          : (sel as readonly ThreadRow[]).filter((r) => live.has(r.id))) as Selection;
+          : (sel as readonly ThreadRow[]).filter((r) => live.has(r.id))) as readonly ThreadRow[];
         const prior = (t: Target) => {
           const snap = snapshots.get(t.threadId);
           return snap && !t.messageIds ? snap[flag] : !byThread.get(t.threadId)!.v;
@@ -349,6 +436,7 @@ export function createActions(ctx: ActionContext): Actions {
    *                     inbox view, so undo never puts mail in the Inbox it was never in.
    */
   function restoreAction(original: Action, sent: SentRecord): Action {
+    if (original.bulk) return bulkRestore(original, original.bulk, sent);
     const live = sent.planned.filter((p) => !sent.failed.has(p.task.id));
     const insertIds = new Set<string>();
     const insertRoles = new Set<string>();
@@ -429,6 +517,7 @@ export function createActions(ctx: ActionContext): Actions {
       origin: original.origin,
       targets,
       snapshots,
+      count: targets.length,
       apply(row, threadId, view) {
         const t = byThread.get(threadId);
         if (!t || t.messageIds) return row;
@@ -463,8 +552,173 @@ export function createActions(ctx: ActionContext): Actions {
     return action;
   }
 
+  /** The bulk chunks of template `p` that went through: null when none did. */
+  function liveChunks(p: PlannedTask, sent: SentRecord): { chunks: string[]; failed: string[] } | null {
+    const id = p.task.id;
+    const parts = sent.parts?.get(id) ?? 0;
+    if (sent.failed.has(id) || parts === 0) return null; // refused as a whole, or nothing matched
+    const chunks = chunkIds(id, parts);
+    const failed = chunks.filter((c) => sent.failed.has(c));
+    return failed.length === parts ? null : { chunks, failed };
+  }
+
+  const noRedo = (): Action => {
+    throw new OverlayError("unsupported", "An undo can't be undone.");
+  };
+
+  /**
+   * Undo of a bulk move (select all). The selection's per-thread state stays in Rust, so the
+   * inverse is a set of templates whose filters pick threads by what they had at ⌘A:
+   *   ChangeLabelsTask  one template per combination of (removed labels the thread had,
+   *                     added labels it lacked), filtered with has/lacks.
+   *   ChangeFolderTask  one template per chunk with that chunk's undoPlacements.
+   */
+  function bulkRestore(original: Action, scope: BulkScope, sent: SentRecord): Action {
+    const origin = ctx.resolveView(original.origin);
+    const insertIds = new Set<string>();
+    const insertRoles = new Set<string>();
+    const removeIds = new Set<string>();
+    const removeRoles = new Set<string>();
+    const addMb = (ids: Set<string>, roles: Set<string>, id: string, role?: string | null) => {
+      ids.add(id);
+      if (role) roles.add(role);
+    };
+    type Tpl = { aid: string; loaded: string[]; make: (newId: () => string) => TaskPayload; filter: BulkFilter };
+    const groups: Tpl[][] = [];
+    for (const p of sent.planned) {
+      if (!p.bulk) continue;
+      const live = liveChunks(p, sent);
+      if (!live) continue;
+      const list: Tpl[] = [];
+      groups.push(list);
+      const { task } = p;
+      const aid = task.aid;
+      const loaded = p.threadIds;
+      if (task.__cls === "ChangeLabelsTask") {
+        const all = [...task.labelsToRemove.map((l) => ({ l, removed: true })), ...task.labelsToAdd.map((l) => ({ l, removed: false }))];
+        if (all.length > 8) continue; // never built by the UI; 2^n templates
+        for (let mask = 1; mask < 1 << all.length; mask++) {
+          const add: LabelJSON[] = [];
+          const remove: LabelJSON[] = [];
+          const has: string[] = [];
+          const lacks: string[] = [];
+          all.forEach(({ l, removed }, i) => {
+            const on = (mask >> i) & 1;
+            // removed label: on = the thread had it (re-add); added label: on = it lacked it (take off)
+            if (removed) (on ? (add.push(l), has) : lacks).push(l.id);
+            else (on ? (remove.push(l), lacks) : has).push(l.id);
+          });
+          add.forEach((l) => addMb(insertIds, insertRoles, l.id, l.role));
+          remove.forEach((l) => addMb(removeIds, removeRoles, l.id, l.role));
+          list.push({
+            aid,
+            loaded,
+            filter: { tasks: [task.id], exceptTasks: live.failed, has, lacks },
+            make: (newId) => ({ __cls: "ChangeLabelsTask", ...envelope(newId, aid, true), threadIds: [], labelsToAdd: add, labelsToRemove: remove }) as ChangeLabelsTask,
+          });
+        }
+      } else if (task.__cls === "ChangeFolderTask") {
+        for (const c of live.chunks) {
+          if (live.failed.includes(c)) continue;
+          const placements = sent.placements.get(c);
+          const firstFolder = placements && Object.values(placements).find((x) => x.length > 0)?.[0]?.folderId;
+          if (!placements || !firstFolder) continue; // nothing moved
+          addMb(removeIds, removeRoles, task.folder.id, task.folder.role);
+          for (const copies of Object.values(placements)) {
+            for (const x of copies) addMb(insertIds, insertRoles, x.folderId, ctx.byId(x.folderId)?.role);
+          }
+          const m = ctx.byId(firstFolder);
+          const folder: FolderJSON = m ? folderJSON(m) : { __cls: "Folder", id: firstFolder, aid, path: "" };
+          list.push({
+            aid,
+            loaded,
+            filter: { tasks: [c] },
+            make: (newId) =>
+              ({
+                __cls: "ChangeFolderTask",
+                ...envelope(newId, aid, true),
+                threadIds: [],
+                folder,
+                sourceFolderIds: [task.folder.id],
+                restorePlacements: placements,
+              }) as ChangeFolderTask,
+          });
+        }
+      }
+    }
+    const tpls = groups.reverse().flat();
+    const inserts = (v: ResolvedView) =>
+      v.key === origin.key ||
+      (v.mailboxId !== null && insertIds.has(v.mailboxId)) ||
+      (v.unified && v.role !== null && insertRoles.has(v.role));
+    const removes = (v: ResolvedView) =>
+      (v.mailboxId !== null && removeIds.has(v.mailboxId)) || (v.unified && v.role !== null && removeRoles.has(v.role));
+    const targets = original.targets;
+    const byThread = new Set(targets.map((t) => t.threadId));
+    const snapshots = original.snapshots;
+    const skip = [...scope.skip];
+    return {
+      kind: "restore",
+      label: `Undo: ${original.label}`,
+      origin: original.origin,
+      targets,
+      snapshots,
+      count: original.count,
+      bulk: scope,
+      apply(row, threadId, view) {
+        if (!byThread.has(threadId)) return row;
+        if (row === null) return inserts(view) ? (snapshots.get(threadId) ?? null) : null;
+        return removes(view) && !inserts(view) ? null : row;
+      },
+      applyScoped: (row, view) => (removes(view) && !inserts(view) ? null : row),
+      toTasks: (newId) => tpls.map((t) => ({ task: t.make(newId), threadIds: t.loaded, bulk: { handle: scope.handle, filter: t.filter, skip } })),
+      inverse: noRedo,
+    };
+  }
+
+  /** Undo of a bulk flag change: every thread back to its value at ⌘A (Rust filters by it). */
+  function bulkFlagRestore(original: Action, flag: "unread" | "starred", sent: SentRecord): Action {
+    const scope = original.bulk!;
+    const tpls: { aid: string; loaded: string[]; v: boolean; filter: BulkFilter }[] = [];
+    for (const p of sent.planned) {
+      if (!p.bulk) continue;
+      const live = liveChunks(p, sent);
+      if (!live) continue;
+      for (const v of [true, false]) {
+        tpls.push({ aid: p.task.aid, loaded: p.threadIds, v, filter: { tasks: [p.task.id], exceptTasks: live.failed, [flag]: v } });
+      }
+    }
+    if (tpls.length === 0) throw new OverlayError("empty", "Nothing to undo.");
+    const targets = original.targets;
+    const byThread = new Set(targets.map((t) => t.threadId));
+    const snapshots = original.snapshots;
+    const skip = [...scope.skip];
+    return {
+      kind: original.kind,
+      label: `Undo: ${original.label}`,
+      origin: original.origin,
+      targets,
+      snapshots,
+      count: original.count,
+      bulk: scope,
+      apply(row, threadId, view) {
+        const snap = snapshots.get(threadId);
+        if (!byThread.has(threadId) || !snap) return row;
+        const v = snap[flag];
+        const starredView = flag === "starred" && view.role === "starred";
+        if (row === null) return starredView && v ? { ...snap, starred: true } : null;
+        if (starredView && !v) return null;
+        return row[flag] === v ? row : { ...row, [flag]: v };
+      },
+      // Rows loaded later: each thread's prior value is only known in Rust; show the DB.
+      toTasks: (newId) =>
+        tpls.map((t) => ({ task: flagTask(flag, newId, t.aid, true, { threadIds: [] }, t.v), threadIds: t.loaded, bulk: { handle: scope.handle, filter: t.filter, skip } })),
+      inverse: noRedo,
+    };
+  }
+
   const trashLike = (role: "trash" | "spam", code: OverlayError["code"]) => (sel: Selection, origin: View) => {
-    const n = normalize(sel).targets.length;
+    const n = normalize(sel).count;
     return moveAction(sel, origin, {
       kind: role,
       label: role === "trash" ? `Trashed ${plural(n)}` : `Marked ${plural(n)} as spam`,
@@ -475,7 +729,7 @@ export function createActions(ctx: ActionContext): Actions {
 
   const actions: Actions = {
     archive(sel, origin) {
-      const n = normalize(sel).targets.length;
+      const n = normalize(sel).count;
       return moveAction(sel, origin, {
         kind: "archive",
         label: `Archived ${plural(n)}`,
@@ -494,23 +748,25 @@ export function createActions(ctx: ActionContext): Actions {
     trash: trashLike("trash", "no-trash-folder"),
     spam: trashLike("spam", "no-spam-folder"),
     setUnread(sel, origin, unread) {
-      const n = normalize(sel).targets.length;
+      const n = normalize(sel).count;
       return flagAction("unread", sel, origin, () => unread, `Marked ${plural(n)} ${unread ? "unread" : "read"}`);
     },
     toggleUnread(rows, origin) {
-      return actions.setUnread(rows, origin, !rows.every((r) => r.unread));
+      const all = isBulk(rows) ? rows.bulk.accounts.every((a) => a.unread === a.count) : rows.every((r) => r.unread);
+      return actions.setUnread(rows, origin, !all);
     },
     setStarred(sel, origin, starred) {
-      const n = normalize(sel).targets.length;
+      const n = normalize(sel).count;
       return flagAction("starred", sel, origin, () => starred, `${starred ? "Starred" : "Unstarred"} ${plural(n)}`);
     },
     toggleStar(rows, origin) {
-      return actions.setStarred(rows, origin, !rows.every((r) => r.starred));
+      const all = isBulk(rows) ? rows.bulk.accounts.every((a) => a.starred === a.count) : rows.every((r) => r.starred);
+      return actions.setStarred(rows, origin, !all);
     },
     moveTo(sel, origin, dest) {
       if (dest.role === "trash") return actions.trash(sel, origin);
       if (dest.role === "spam") return actions.spam(sel, origin);
-      const n = normalize(sel).targets.length;
+      const n = normalize(sel).count;
       return moveAction(sel, origin, {
         kind: "move",
         label: `Moved ${plural(n)} to ${dest.name}`,
@@ -552,7 +808,7 @@ export function createActions(ctx: ActionContext): Actions {
       const removeRoles = new Set(remove.map((m) => m.role).filter((r): r is string => !!r));
       return moveAction(rows, origin, {
         kind: "labels",
-        label: `Changed labels on ${plural(rows.length)}`,
+        label: `Changed labels on ${plural(normalize(rows).count)}`,
         plan(g, newId) {
           const aid = g[0].accountId;
           if (provider(aid) !== "google") {

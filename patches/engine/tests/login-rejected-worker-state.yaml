@@ -1,0 +1,31 @@
+name: login-rejected-worker-state
+description: >
+  Peregrine patch 0015: while a worker waits to retry after a rejected login it says so with
+  a worker-state "sleeping" event carrying error and reason "login-rejected", and reports
+  itself working again when the wait ends. Without it the last event a client saw was
+  "busy" / "running", so a sync indicator showed the account syncing for the whole 30-120 s
+  wait. As in login-rejected-transiently, the engine keeps running and logs in again.
+source: "Peregrine patches/engine/0015-login-retry-worker-state.patch (engine:sync-state)"
+servers:
+  - {fake: dovecot}
+mailboxes:
+  INBOX: {messages: 5}
+steps:
+  - wait: quiescent
+  - server.reject: {at: {hook: before_command, command: "^LOGIN"}, text: "AUTHENTICATE failed."}
+  - server.drop_connections: {}
+  - client.wake: {}
+  - wait: {log: "^-X Login rejected: AUTHENTICATE failed"}
+  - wait: {log: "^--sleeping 30s before retrying login"}
+  - server.drop_connections: {}
+  - server.append: {mailbox: INBOX, messages: 1}
+  - client.wake: {}
+  - wait: {quiescent: true, timeout: 90}
+  - sync: pass
+expect:
+  running: true
+  worker_states:
+    - {state: sleeping, error: true, reason: login-rejected}
+  log_count: {"^-X Login rejected": {min: 1, max: 1}}
+  counts: {INBOX: 6}
+  db_matches_server: {}

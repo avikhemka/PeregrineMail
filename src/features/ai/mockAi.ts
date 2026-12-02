@@ -11,13 +11,50 @@
 //        ?ai=claude       start on the Claude API with a key (default model claude-opus-5-5)
 //        ?aierror=<code>  every request fails with that ai:error code (e.g. refused)
 //        ?aifail=0        never fail randomly
+//        ?aispend=demo    Settings → AI → Spend starts with a month of made-up history
 // Console: __peregrineMock.aiFailNext("invalid-key")
 // OpenRouter: a key containing "bad" is accepted by ai_key_set but rejected on use
 // (invalid-key). Claude API: the key must start with "sk-ant-"; one containing "bad" is
 // rejected when saved (the backend checks it with GET /v1/models), one containing
 // "offline" is saved unverified.
 
-import type { AccountSummary, AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiMessage, AiModel, AiPreview, AiProvider, AiRequest, AiSource, AiStyleArgs, AiSummarizeArgs, ThreadDetail, ThreadRow } from "../../lib/api";
+import type { AccountSummary, AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiProvider, AiSource, AiSpend, AiSpendRow, AiSpendTotal, AiStarted, AiStyleArgs, AiSummarizeArgs, ThreadDetail, ThreadRow } from "../../lib/api";
+
+// The request a command builds (the backend keeps the same internally; the UI never sees it).
+interface AiMessage {
+  role: "system" | "user";
+  content: string;
+}
+interface AiPreview {
+  provider: AiProvider;
+  model: string;
+  messages: AiMessage[];
+  maxTokens: number;
+  estimatedPromptTokens: number;
+  truncated: boolean;
+  omittedMessages: number;
+  threadMessages: number;
+  voiceSamples: number;
+  sources?: AiSource[];
+  searchQueries?: string[];
+  sourcesLeftOut?: number;
+  styleProfile?: boolean;
+  voiceMatched?: number;
+}
+type AiRequest = ({ action: "style" } & AiStyleArgs) | ({ action: "draft" } & AiDraftArgs) | ({ action: "edit" } & AiEditArgs) | ({ action: "summarize" } & AiSummarizeArgs) | ({ action: "ask" } & AiAskArgs);
+
+/** One logged request (the backend's ai_usage table). */
+interface SpendEntry {
+  at: number;
+  kind: string;
+  provider: AiProvider;
+  model: string;
+  tokens: number;
+  cost: number;
+  estimated: boolean;
+  /** No known price (counted, cost 0). */
+  unpriced?: boolean;
+}
 
 interface Deps {
   register: (cmd: string, h: (args: Record<string, unknown>) => unknown) => void;
@@ -95,9 +132,28 @@ export function installAiMock(d: Deps): void {
   const randomFail = params.get("aifail") !== "0";
   let failNext: string | null = null;
   let seq = 0;
-  const running = new Map<string, { timers: ReturnType<typeof setTimeout>[]; done: boolean }>();
+  const running = new Map<string, { timers: ReturnType<typeof setTimeout>[]; done: boolean; usage?: () => void }>();
   /** PRD §7.4 AI cache: provider|model|thread → summary (valid while the message count holds). */
   const summaries = new Map<string, AiCachedSummary>();
+  /** The spend log; ?aispend=demo starts with a month of plausible history. */
+  const spendLog: SpendEntry[] = [];
+  if (params.get("aispend") === "demo") {
+    const now = Date.now() / 1000;
+    const kinds = ["draft", "summarize", "edit", "ask", "auto-summary", "auto-category", "style"];
+    for (let i = 0; i < 160; i++) {
+      const claudeRow = i % 3 === 0;
+      const tokens = 800 + ((i * 7919) % 6000);
+      spendLog.push({
+        at: now - ((i * 4271) % (40 * 86400)),
+        kind: kinds[i % kinds.length],
+        provider: claudeRow ? "anthropic" : "openrouter",
+        model: claudeRow ? "claude-opus-5-5" : "anthropic/claude-haiku-4.5",
+        tokens,
+        cost: claudeRow ? tokens * 0.000005 : tokens * 0.0000012,
+        estimated: claudeRow,
+      });
+    }
+  }
 
   const wait = (lo: number, hi: number) => new Promise<void>((r) => setTimeout(r, lo + Math.random() * (hi - lo)));
   const err = (code: string, message: string) => ({ code, message });
@@ -377,8 +433,46 @@ export function installAiMock(d: Deps): void {
     return lines.filter(Boolean).join("\n");
   }
 
-  function stream(requestId: string, text: string, prompt: number, onDone?: (text: string) => void) {
-    const run = { timers: [] as ReturnType<typeof setTimeout>[], done: false };
+  /** Log a request's usage the way the backend does (Claude: list price; OpenRouter: its cost). */
+  function logSpend(kind: string, provider: AiProvider, model: string, prompt: number, completion: number, cost: number | null) {
+    const m = CLAUDE_MODELS.find((x) => x.id === model);
+    const listed = m?.pricing.prompt ? prompt * Number(m.pricing.prompt) + completion * Number(m.pricing.completion) : null;
+    const usd = cost ?? listed;
+    spendLog.push({ at: Date.now() / 1000, kind, provider, model, tokens: prompt + completion, cost: usd ?? 0, estimated: cost == null && listed != null, unpriced: usd == null });
+  }
+
+  function spendSummary(dayStart: number, monthStart: number): AiSpend {
+    const total = (rows: SpendEntry[]): AiSpendTotal => ({
+      costUsd: rows.reduce((a, r) => a + r.cost, 0),
+      estimatedUsd: rows.reduce((a, r) => a + (r.estimated ? r.cost : 0), 0),
+      requests: rows.length,
+      tokens: rows.reduce((a, r) => a + r.tokens, 0),
+      unpriced: rows.filter((r) => r.unpriced).length,
+    });
+    const recent = spendLog.filter((r) => r.at >= Date.now() / 1000 - 30 * 86400);
+    const group = (key: (r: SpendEntry) => string, provider: boolean): AiSpendRow[] => {
+      const m = new Map<string, SpendEntry[]>();
+      for (const r of recent) m.set(key(r), [...(m.get(key(r)) ?? []), r]);
+      return [...m.entries()]
+        .map(([k, rows]) => {
+          const t = total(rows);
+          return { key: provider ? rows[0].model : k, ...(provider ? { provider: rows[0].provider } : {}), costUsd: t.costUsd, estimatedUsd: t.estimatedUsd, requests: t.requests, tokens: t.tokens, unpriced: t.unpriced };
+        })
+        .sort((a, b) => b.costUsd - a.costUsd || b.requests - a.requests)
+        .slice(0, 8);
+    };
+    return {
+      today: total(spendLog.filter((r) => r.at >= dayStart)),
+      month: total(spendLog.filter((r) => r.at >= monthStart)),
+      allTime: total(spendLog),
+      byFeature: group((r) => r.kind, false),
+      byModel: group((r) => `${r.provider}|${r.model}`, true),
+      since: spendLog.length ? Math.floor(Math.min(...spendLog.map((r) => r.at))) : null,
+    };
+  }
+
+  function stream(requestId: string, text: string, prompt: number, onDone?: (text: string) => void, onUsage?: (prompt: number, completion: number, cost: number | null) => void) {
+    const run: { timers: ReturnType<typeof setTimeout>[]; done: boolean; usage?: () => void } = { timers: [], done: false };
     running.set(requestId, run);
     const failCode = forced ?? failNext ?? (st.keys[st.provider]?.includes("bad") ? "invalid-key" : randomFail && Math.random() < 1 / 12 ? (Math.random() < 0.5 ? "rate-limited" : "provider-error") : null);
     failNext = null;
@@ -416,10 +510,13 @@ export function installAiMock(d: Deps): void {
     let i = 0;
     while (i < tokens.length) {
       if (cutAt >= 0 && i >= cutAt) {
-        // provider-error mid-stream; a Claude refusal also arrives after some text.
+        // provider-error mid-stream; a Claude refusal also arrives after some text. The
+        // tokens used so far are still billed.
         const code = failCode ?? "provider-error";
+        const sofar = est(tokens.slice(0, i).join(""));
         at(t, () => {
           run.done = true;
+          onUsage?.(prompt, sofar, null);
           emit("ai:error", { requestId, code, message: MSG[code] ?? code });
         });
         return;
@@ -437,6 +534,7 @@ export function installAiMock(d: Deps): void {
       // The Claude API reports no cost (usage tokens only).
       const cost = claude() ? null : +(prompt * 0.000001 + completion * 0.000005).toFixed(6);
       onDone?.(text);
+      onUsage?.(prompt, completion, cost);
       emit("ai:done", { requestId, text, usage: { promptTokens: prompt, completionTokens: completion, totalTokens: prompt + completion, cost } });
     });
   }
@@ -453,8 +551,15 @@ export function installAiMock(d: Deps): void {
             summaries.set(`${p.provider}|${p.model}|${threadId}`, { text, provider: p.provider ?? "openrouter", model: p.model, messageCount: nonDraft(threadId), createdAt: Math.floor(Date.now() / 1000) });
           }
         : undefined;
-    stream(requestId, gen(), p.estimatedPromptTokens, onDone);
-    return { requestId, preview: p };
+    const kind = req.action;
+    const text = gen();
+    stream(requestId, text, p.estimatedPromptTokens, onDone, (pr, co, cost) => logSpend(kind, p.provider, p.model, pr, co, cost));
+    const prov = p.provider;
+    const model = p.model;
+    const r = running.get(requestId);
+    if (r) r.usage = () => logSpend(kind, prov, model, p.estimatedPromptTokens, 0, null);
+    const started: AiStarted = { requestId, model: p.model, provider: p.provider, ...(p.sources ? { sources: p.sources } : {}) };
+    return started;
   };
 
   register("ai_key_set", async ({ key, provider }): Promise<AiKeySaved> => {
@@ -510,9 +615,20 @@ export function installAiMock(d: Deps): void {
     const c = summaries.get(`${st.provider}|${model}|${id}`);
     return c && c.messageCount === nonDraft(id) ? c : null;
   });
-  register("ai_preview", async ({ request }) => {
-    await wait(4, 15);
-    return preview(request as AiRequest);
+  register("ai_spend", async ({ dayStart, monthStart }) => {
+    await wait(1, 4);
+    return spendSummary(Number(dayStart), Number(monthStart));
+  });
+  register("ai_spend_clear", async () => {
+    await wait(2, 6);
+    const n = spendLog.length;
+    spendLog.length = 0;
+    return n;
+  });
+  register("ai_openrouter_usage", async () => {
+    if (st.provider !== "openrouter" || !st.keys.openrouter) return null; // only the chosen provider
+    await wait(250, 700); // GET /api/v1/key
+    return { usageUsd: 4.12 + spendLog.filter((r) => r.provider === "openrouter").reduce((a, r) => a + r.cost, 0), fetchedAt: Math.floor(Date.now() / 1000) };
   });
   register("ai_draft", async ({ args }) => start({ action: "draft", ...(args as AiDraftArgs) }, () => draftText(args as AiDraftArgs)));
   register("ai_edit", async ({ args }) => start({ action: "edit", ...(args as AiEditArgs) }, () => editText(args as AiEditArgs)));
@@ -538,6 +654,7 @@ export function installAiMock(d: Deps): void {
     if (!run || run.done) return false;
     run.done = true;
     run.timers.forEach(clearTimeout);
+    run.usage?.(); // a cancelled request is still billed for its prompt
     setTimeout(() => emit("ai:error", { requestId: id, code: "cancelled", message: "Cancelled." }), 5);
     return true;
   });

@@ -3,10 +3,11 @@
 //! Two providers behind one event stream (`provider.rs`): OpenRouter and the Claude API
 //! (owner request, 2 Dec 2026). Requests go only to the active provider, with the user's own
 //! key for it (Keychain `openrouter:key` / `anthropic:key`), and only when the user triggers
-//! an action. Every action first builds an [`AiPreview`] (the exact messages sent); the
-//! streaming commands send that same preview. Settings live in the app DB (`ai.provider`,
-//! `ai.defaultModel`, `ai.anthropic.defaultModel`, `ai.accountEnabled`, the model caches);
-//! finished summaries in the `ai_cache` table.
+//! an action. Every action first builds an [`AiPreview`] (the exact messages sent, kept
+//! internal: the UI shows no request details); the streaming commands send that preview.
+//! Settings live in the app DB (`ai.provider`, `ai.defaultModel`, `ai.anthropic.defaultModel`,
+//! `ai.accountEnabled`, the model caches); finished summaries in the `ai_cache` table; every
+//! request's tokens and cost in `ai_usage` (`spend.rs`, shown in Settings → AI).
 
 pub mod anthropic;
 pub mod ask;
@@ -16,6 +17,7 @@ pub mod commands;
 pub mod context;
 pub mod prompts;
 pub mod provider;
+pub mod spend;
 pub mod sse;
 pub mod voice;
 #[cfg(test)]
@@ -30,15 +32,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::appdb::{AiCacheEntry, AppDb};
 use crate::types::{
-    AiAskArgs, AiCachedSummary, AiChunkEvent, AiDoneEvent, AiErrorEvent, AiKeySaved, AiModel, AiPreview,
-    AiProviderStatus, AiRequest, AiSettingsInput, AiSource, AiStatus, CmdError, CmdResult, ThreadDetail,
+    AiAskArgs, AiCachedSummary, AiChunkEvent, AiDoneEvent, AiErrorEvent, AiKeySaved, AiModel, AiOpenRouterUsage,
+    AiPreview, AiProviderStatus, AiRequest, AiSettingsInput, AiSource, AiSpend, AiStarted, AiStatus, CmdError,
+    CmdResult, ThreadDetail,
 };
-use client::{ApiKey, ChatRequest};
+use client::{ApiKey, ChatRequest, Meter};
+use spend::Recorder;
 use provider::{Effort, Provider};
 
 const S_PROVIDER: &str = "ai.provider";
 const S_ACCOUNT_ENABLED: &str = "ai.accountEnabled";
 const MODELS_TTL_SECS: i64 = 86_400;
+/// How long OpenRouter's key total is reused before Settings fetches it again.
+const KEY_USAGE_TTL_SECS: i64 = 600;
 /// Context length assumed when the model is not in the cached list.
 const DEFAULT_CONTEXT: usize = 16_384;
 /// Cap on thread context regardless of model size (cost control).
@@ -195,7 +201,19 @@ pub struct AiService {
     keys: Box<dyn KeyStore>,
     /// Cached key lookups per provider (absent = not read yet).
     key_cache: Mutex<HashMap<Provider, Option<ApiKey>>>,
-    inflight: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
+    inflight: Arc<Mutex<HashMap<String, Inflight>>>,
+    /// OpenRouter's total (`ai_openrouter_usage`), in memory only, with the key generation
+    /// it was fetched for: a total is only ever served for the key it belongs to.
+    key_usage: Mutex<Option<(u64, AiOpenRouterUsage)>>,
+    /// Bumped whenever the OpenRouter key is saved or removed.
+    key_gen: std::sync::atomic::AtomicU64,
+}
+
+/// A running request: how to stop it, and how to log what it consumed if it is stopped.
+struct Inflight {
+    abort: tokio::task::AbortHandle,
+    meter: Arc<Meter>,
+    rec: Recorder,
 }
 
 /// Where a finished summary is cached (PRD §7.4).
@@ -221,6 +239,10 @@ pub struct Prepared {
     /// Structured output: the reply must be JSON matching this schema (SPL-6 categories).
     /// OpenRouter `response_format: json_schema`, Claude API `output_config.format`.
     pub json_schema: Option<serde_json::Value>,
+    /// `ai_usage.kind` (`spend::KIND_*`).
+    pub kind: &'static str,
+    /// The account whose mail (or composer) the request is for, when there is exactly one.
+    pub account_id: Option<String>,
 }
 
 fn err(code: &str, msg: impl Into<String>) -> CmdError {
@@ -254,6 +276,8 @@ impl AiService {
             keys,
             key_cache: Mutex::new(HashMap::new()),
             inflight: Arc::new(Mutex::new(HashMap::new())),
+            key_usage: Mutex::new(None),
+            key_gen: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -304,6 +328,11 @@ impl AiService {
 
     /// Store (or, with `None`/blank, delete) `p`'s key without checking it.
     pub fn set_key(&self, p: Provider, key: Option<String>) -> CmdResult<()> {
+        if p == Provider::Openrouter {
+            // Another key, another total; a fetch still running for the old key is dropped.
+            self.key_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.key_usage.lock() = None;
+        }
         match key.and_then(ApiKey::new) {
             Some(k) => {
                 self.keys.set(p, k.expose()).map_err(CmdError::from)?;
@@ -580,7 +609,7 @@ impl AiService {
         }
         // (style profile included, recipient-matched samples): AI-6 drafts only.
         let mut style = (false, 0usize);
-        let (model, messages, max_tokens, temperature, effort, fit, voice, cache) = match req {
+        let (model, messages, max_tokens, temperature, effort, fit, voice, cache, kind, account) = match req {
             AiRequest::Draft(a) => {
                 if a.instruction.trim().is_empty() {
                     return Err(err("empty", "Write a short instruction first."));
@@ -641,7 +670,8 @@ impl AiService {
                     None => None,
                 };
                 let user = prompts::draft_user(&a.instruction, thread_text.as_deref());
-                (model, prompts::messages(system, user), max_tokens, 0.7, provider::EFFORT_DRAFT, fit, samples.len(), None)
+                let acct = Some(a.account_id.clone());
+                (model, prompts::messages(system, user), max_tokens, 0.7, provider::EFFORT_DRAFT, fit, samples.len(), None, spend::KIND_DRAFT, acct)
             }
             AiRequest::Edit(a) => {
                 if a.text.trim().is_empty() {
@@ -657,7 +687,8 @@ impl AiService {
                 if est + context::estimate_tokens(&system) + max_tokens as usize + 256 > self.context_length(p, &model) {
                     return Err(err("too-long", "The selected text is too long for this model."));
                 }
-                (model, prompts::messages(system, a.text.clone()), max_tokens, 0.3, provider::EFFORT_EDIT, None, 0, None)
+                let acct = a.account_id.clone();
+                (model, prompts::messages(system, a.text.clone()), max_tokens, 0.3, provider::EFFORT_EDIT, None, 0, None, spend::KIND_EDIT, acct)
             }
             AiRequest::Summarize(a) => {
                 let model = self.model_for(p, a.model.as_ref())?;
@@ -672,7 +703,8 @@ impl AiService {
                 let user = prompts::summarize_user(&f.text);
                 let (version_key, message_count) = summary_version(&t);
                 let cache = CacheTarget { thread_id: a.thread_id.clone(), version_key, message_count };
-                (model, prompts::messages(system, user), max_tokens, 0.2, provider::EFFORT_SUMMARY, Some(f), 0, Some(cache))
+                let acct = Some(t.account_id.clone());
+                (model, prompts::messages(system, user), max_tokens, 0.2, provider::EFFORT_SUMMARY, Some(f), 0, Some(cache), spend::KIND_SUMMARIZE, acct)
             }
             AiRequest::Style(a) => {
                 self.require_enabled(&a.account_id)?;
@@ -692,7 +724,8 @@ impl AiService {
                 }
                 let system = prompts::style_system(&name);
                 let user = prompts::style_user(&samples);
-                (model, prompts::messages(system, user), STYLE_MAX_TOKENS, 0.3, provider::EFFORT_STYLE, None, samples.len(), None)
+                let acct = Some(a.account_id.clone());
+                (model, prompts::messages(system, user), STYLE_MAX_TOKENS, 0.3, provider::EFFORT_STYLE, None, samples.len(), None, spend::KIND_STYLE, acct)
             }
             AiRequest::Ask(_) => unreachable!("handled above"),
         };
@@ -719,6 +752,8 @@ impl AiService {
             cache_system: voice > 0 || style.0,
             cache,
             json_schema: None,
+            kind,
+            account_id: account,
         })
     }
 
@@ -788,6 +823,7 @@ impl AiService {
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
         let matched = candidates.len().max(threads.len() + disabled);
         let left_out = matched.saturating_sub(sources.len()) as u32;
+        let account = sources.first().map(|s| s.account_id.clone()).filter(|a| sources.iter().all(|s| &s.account_id == a));
         Ok(Prepared {
             preview: AiPreview {
                 provider: p,
@@ -810,6 +846,8 @@ impl AiService {
             cache_system: false,
             cache: None,
             json_schema: None,
+            kind: spend::KIND_ASK,
+            account_id: account,
         })
     }
 
@@ -886,8 +924,30 @@ impl AiService {
         }
     }
 
+    /// How to log `p`'s usage once it has run.
+    pub(crate) fn recorder(&self, p: &Prepared) -> Recorder {
+        let pv = &p.preview;
+        Recorder {
+            db: self.appdb().ok(),
+            kind: p.kind,
+            account_id: p.account_id.clone(),
+            provider: pv.provider,
+            model: pv.model.clone(),
+            info: match pv.provider {
+                Provider::Openrouter => self.model_info(pv.provider, &pv.model),
+                Provider::Anthropic => None,
+            },
+        }
+    }
+
+    /// The command's reply for a started request.
+    pub fn started(request_id: String, p: Prepared) -> AiStarted {
+        AiStarted { request_id, model: p.preview.model, provider: p.preview.provider, sources: p.preview.sources }
+    }
+
     /// Start streaming `p` to the provider it was prepared for. Returns the request id at
-    /// once; events follow on `sink`.
+    /// once; events follow on `sink`. Its usage is logged (`ai_usage`) after the last event,
+    /// also when it fails or is cancelled once the provider had accepted it.
     pub fn start(&self, p: &Prepared, sink: Arc<dyn AiSink>) -> CmdResult<String> {
         let prov = p.preview.provider;
         let key = self.key(prov)?.ok_or_else(|| {
@@ -919,21 +979,29 @@ impl AiService {
         let id = uuid::Uuid::new_v4().to_string();
         let http = self.http.clone();
         let inflight = self.inflight.clone();
+        let meter = Arc::new(Meter::new(p.preview.estimated_prompt_tokens as u64));
+        let rec = self.recorder(p);
         let mut map = self.inflight.lock();
         let rid = id.clone();
+        let (meter2, rec2) = (meter.clone(), rec.clone());
         let task = tokio::spawn(async move {
             let s2 = sink.clone();
             let rid2 = rid.clone();
-            let result = client::stream_chat(&http, &req, move |d| {
-                s2.chunk(AiChunkEvent { request_id: rid2.clone(), delta: d.to_string() })
-            })
+            let result = client::stream_chat_metered(
+                &http,
+                &req,
+                move |d| s2.chunk(AiChunkEvent { request_id: rid2.clone(), delta: d.to_string() }),
+                &meter2,
+            )
             .await;
-            // Cancelled meanwhile: ai_cancel already sent the terminal event.
+            // Cancelled meanwhile: ai_cancel already sent the terminal event and logged usage.
             if inflight.lock().remove(&rid).is_none() {
                 return;
             }
             match result {
                 Ok((text, usage)) => {
+                    // A finished stream without a usage report still cost something.
+                    let billed = usage.clone().or_else(|| meter2.partial());
                     if let Some((db, mut e)) = cache {
                         if !text.trim().is_empty() {
                             e.text = text.clone();
@@ -943,23 +1011,27 @@ impl AiService {
                             }
                         }
                     }
-                    sink.done(AiDoneEvent { request_id: rid, text, usage })
+                    sink.done(AiDoneEvent { request_id: rid, text, usage });
+                    rec2.record_later(billed, spend::OUTCOME_OK);
                 }
                 Err(e) => {
                     log::info!("ai: request failed: {}", e.code);
+                    let billed = e.usage.clone();
                     sink.error(AiErrorEvent { request_id: rid, code: e.code, message: e.message, retry_after: e.retry_after });
+                    rec2.record_later(billed, spend::OUTCOME_ERROR);
                 }
             }
         });
-        map.insert(id.clone(), task.abort_handle());
+        map.insert(id.clone(), Inflight { abort: task.abort_handle(), meter, rec });
         Ok(id)
     }
 
     /// Abort a running request (drops the HTTP stream) and emit `ai:error {code:"cancelled"}`.
-    /// Returns false when it had already finished.
+    /// What it had consumed is still logged. Returns false when it had already finished.
     pub fn cancel(&self, request_id: &str, sink: &dyn AiSink) -> bool {
-        let Some(h) = self.inflight.lock().remove(request_id) else { return false };
-        h.abort();
+        let Some(f) = self.inflight.lock().remove(request_id) else { return false };
+        f.abort.abort();
+        f.rec.record_later(f.meter.partial(), spend::OUTCOME_CANCELLED);
         sink.error(AiErrorEvent {
             request_id: request_id.into(),
             code: "cancelled".into(),
@@ -967,6 +1039,55 @@ impl AiService {
             retry_after: None,
         });
         true
+    }
+
+    // ---------------------------------------------------------------- spend
+
+    /// `ai_spend`: totals and breakdowns from the local log (SQL aggregates, no network).
+    pub fn spend(&self, day_start: i64, month_start: i64) -> CmdResult<AiSpend> {
+        self.appdb()?
+            .ai_spend(day_start, month_start, crate::appdb::now_unix())
+            .map_err(|e| err("internal", format!("ai spend: {e}")))
+    }
+
+    /// `ai_spend_clear`: forget the spend log. Returns how many entries went.
+    pub fn spend_clear(&self) -> CmdResult<u32> {
+        self.appdb()?.ai_usage_clear().map(|n| n as u32).map_err(|e| err("internal", format!("ai spend: {e}")))
+    }
+
+    /// `ai_openrouter_usage`: OpenRouter's own total for the saved key, reused for ten
+    /// minutes (`refresh` forces a fetch). None unless OpenRouter is the chosen provider and
+    /// has a key (nothing is sent to a provider the user is not using), and when OpenRouter
+    /// can't be reached (the last known value for this key then, if any).
+    pub async fn openrouter_usage(&self, refresh: bool) -> CmdResult<Option<AiOpenRouterUsage>> {
+        use std::sync::atomic::Ordering;
+        if self.provider()? != Provider::Openrouter {
+            return Ok(None);
+        }
+        let key_gen = self.key_gen.load(Ordering::SeqCst);
+        let Some(key) = self.key(Provider::Openrouter)? else { return Ok(None) };
+        let now = crate::appdb::now_unix();
+        let cached = self.key_usage.lock().clone().filter(|(g, _)| *g == key_gen).map(|(_, u)| u);
+        if let Some(c) = &cached {
+            if !refresh && now - c.fetched_at < KEY_USAGE_TTL_SECS {
+                return Ok(cached);
+            }
+        }
+        match client::fetch_key_usage(&self.http, &self.openrouter_base, &key).await {
+            Ok(usd) => {
+                let u = AiOpenRouterUsage { usage_usd: usd, fetched_at: now };
+                let mut slot = self.key_usage.lock();
+                if self.key_gen.load(Ordering::SeqCst) != key_gen {
+                    return Ok(None); // the key changed while this was in flight
+                }
+                *slot = Some((key_gen, u.clone()));
+                Ok(Some(u))
+            }
+            Err(e) => {
+                log::info!("ai: OpenRouter key total unavailable: {}", e.code);
+                Ok(cached)
+            }
+        }
     }
 
     #[cfg(test)]

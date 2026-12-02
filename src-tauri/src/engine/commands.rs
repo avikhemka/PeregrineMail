@@ -14,6 +14,16 @@ pub async fn bodies_request(state: State<'_, AppState>, message_ids: Vec<String>
     Ok(())
 }
 
+/// The last `engine:sync-state` of each account (`{accountId, state, detail, at}`). Events
+/// are emitted only on change, and those from before the UI's listener (launch, reload) are
+/// gone: read this once, then listen (engine-protocol §4.4).
+#[tauri::command]
+pub async fn engine_sync_states(
+    state: State<'_, AppState>,
+) -> CmdResult<Vec<crate::engine::sync_state::SyncStateEvent>> {
+    Ok(state.engine.sync_states())
+}
+
 #[tauri::command]
 pub async fn engine_wake(state: State<'_, AppState>) -> CmdResult<()> {
     state.engine.wake_all();

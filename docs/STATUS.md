@@ -9,12 +9,12 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 
 | Milestone | State | Notes |
 |---|---|---|
-| M0 Spike | Done, except real-mailbox sync | Engine built from source (arm64), pinned to upstream `e735c44` (bumped from Mailspring 2.0.0's `beea1db` on 2 Dec) + 7 patches. Runs with no Mailspring account. `docs/engine-protocol.md`, `docs/m0-findings.md`. |
+| M0 Spike | Done, except real-mailbox sync | Engine built from source (arm64), pinned to upstream `e735c44` (bumped from Mailspring 2.0.0's `beea1db` on 2 Dec) + 15 patches. Runs with no Mailspring account. `docs/engine-protocol.md`, `docs/m0-findings.md`. |
 | M1 Read-only client | Done | Supervisor, OAuth onboarding, unified list, thread view, live updates, design tokens. |
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
 | M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`, the binding gate, run locally); CI runs tests and reports bench numbers (report-only on shared runners). |
 | M4 Workflow | Done | Split inbox, snooze, follow-up, send later, undo send, late-send hold, menu-bar helper, Dock badge. |
-| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J draft/edit, ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7), context preview. |
+| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J draft/edit, ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7). AI surfaces show no model, provider or token details; Settings → AI → Spend logs every request's tokens and cost locally (Claude API estimated at list price). |
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |
 
 Also built (P1): remote-image load once / always for sender, attachments with
@@ -43,8 +43,8 @@ recent sent emails via `ai_style_generate`, user-triggered, nothing saved until 
 (`ai/voice.rs`: Sent folder / Gmail Sent label threads plus an FTS lookup of each recipient,
 ranked: to the draft's recipients (labelled `to="<name>"`, at most 8), then same kind
 (reply/new), then newest; quotes, signatures, auto-generated, short and near-duplicate mail
-skipped; the thread being replied to excluded). Off sends neither. The "Context sent" line
-and preview show the notes and how many samples went to these recipients. Not yet tried with
+skipped; the thread being replied to excluded). Off sends neither. (The "Context sent" line that showed this was removed with
+the AI declutter; the request is internal only.) Not yet tried with
 real sent mail or a real key; selection timing on the 100k fixture in docs/m1-design.md "AI".
 Review fixes: ⌘↵ no longer saves mid-generate; the composer's setup link focuses that
 account's box; the recipient lookup only takes this account's sent threads, newest first; an
@@ -58,6 +58,28 @@ All gated budgets pass (`scripts/bench.sh`, `--ui`, `--app`). Highlights:
 keypress → paint p95 16–22 ms, palette 23 ms, composer 4 ms, autocomplete 5 ms,
 search keystroke p95 26 ms (core), 0/600 dropped scroll frames, launch 0.5–1.0 s,
 idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
+Core data path (wave 2): a view's first page is served before its snapshot exists (worst
+view 29 → 6-9 ms; the 29 was at 200 rows, the like-for-like pre-B1 number is reported as
+`db.threads_page.cold_pre_b1`), refreshes are one `threads_pages` call (no torn pages,
+"unchanged" in 0.03 ms), a launch warm-up builds the start view off the window path, and search
+keystrokes during sync use the previous base while it is recent, then `search:base` re-runs the
+query (p95 ~105 → ~55 ms). docs/m1-design.md "Thread list paging".
+
+**Bulk actions and the sync indicator (wave 2).** ⌘A keeps the selection in Rust
+(`src-tauri/src/db/bulk.rs`: `bulk_select` / `bulk_queue` / `bulk_rows`): the bridge
+carries a handle and per-account counts (~740 B at 91k threads; `thread_refs` sent 10 MB
+for the 31k inbox, 28 MB for All Mail). An action applies at once to the loaded rows and, by
+predicate, to rows loaded later (`BulkScope` in the overlay); Rust expands task templates into
+engine tasks `id.0`, `id.1`… of ≤ 500 threads, and undo templates filter by each thread's state
+at ⌘A (prior flags, labels it had or lacked). E pressed before Rust answers is shown at once
+(overlay hold) and runs when the selection is in; Z cancels it. Rapid E E E within 150 ms is
+one engine task per kind and account (`TaskBatcher`); Task deltas fan out to each action, so
+Z still undoes one at a time. The bottom-right sync indicator (`src/features/sync`) shows
+unconfirmed changes, sends and snoozes after 1 s of continuous work, and engine syncing as
+soon as `engine:sync-state` reports it (the core already waited 1 s; at once when offline with
+changes waiting or on failure: red, with Retry / Undo); the "still
+working" toast is gone. Budgets: `ui.bulk_done_100`, `ui.bulk_done_1000`, `ui.select_all_done`
+(p95 ≤ 50), `ipc.select_all_bytes` (≤ 1 MB), `db.bulk_select.inbox` (p50 ≤ 100).
 
 ## Your steps (only you can do these)
 
@@ -132,7 +154,9 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   429/529/5xx, model-list pagination, key check, no sampling params). Not yet tried with a
   real key. Limits: the request shape is pinned to API version `2026-10-21` and the
   `server-side-fallback-2026-07-01` beta; prices in the model picker come from a built-in list
-  (new models show "—"); usage shows tokens but no cost; a 429 shows the `retry-after` wait
+  (new models show "—"); Claude API spend is estimated from token usage at list price (the
+  price table in `ai/anthropic.rs` must be updated by hand when Anthropic changes prices); a
+  429 shows the `retry-after` wait
   but does not retry by itself; a reply cut off at `max_tokens` is shown as it is, without a
   warning; older Claude models from the live list are sent without `output_config.effort` only
   when the list marks effort unsupported, and are otherwise untested; prompt caching only marks the AI-6 voice-sample system prompt
@@ -143,6 +167,16 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   make. Suggested wording: "…except provider mail traffic and user-triggered requests to the
   chosen AI provider (OpenRouter or the Claude API)." The Tauri CSP needs no change (AI
   requests go from Rust; `connect-src` stays `'self' ipc: http://ipc.localhost`).
+- AI spend (Settings → AI → Spend): every request that reached the provider is logged in the
+  app DB (`ai_usage`), including failed and cancelled streams; tokens a cut-off stream had not
+  reported yet are estimated (~4 characters a token), and an OpenRouter request cut off before
+  its last chunk is priced from the model list. Requests from before this change are not in
+  the log. "OpenRouter says" is OpenRouter's own total for the key (all apps using it), fetched
+  in the background when Settings → AI opens, only while OpenRouter is the chosen provider, and
+  never shown for a key that has since been replaced. Claude prices are a hand-kept table keyed
+  by alias (a dated snapshot id such as `claude-haiku-4-5-20251001` prices as `claude-haiku-4-5`);
+  a model with no known price shows as "—" / "N unpriced", never as $0. Tested against fake
+  providers only.
 - Automatic AI (AI-8, SPL-6) is tested against a fake provider only: real-model summary quality,
   classification accuracy and real token use per request are unmeasured, and it has not run in
   the bundled app. Choices: "long" = 4+ messages or 6,000+ characters of text; the queue looks
@@ -223,10 +257,10 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
 - Triage gaps closed on `w1/triage` (CMP-6, ACT-4, SND-3, §7.3.3), with these limits:
   - The list now holds at most 400 rows (100-row pages, 4 kept, 50-row lookahead). Fast J/K
     across a page boundary is covered by the lookahead; not yet felt in the real WKWebView.
-  - ⌘A on a huge view loads every row as light refs (`thread_refs`) outside the list cache;
-    on the 100k fixture: inbox 31k rows 85 ms / 9.6 MB, All Mail 91k rows 243 ms / 27 MB of JSON. An action pressed before the refs arrive waits for them (no optimistic paint until
-    then). A select-all archive is sent as 500-thread engine tasks; not yet run against a real
-    engine at that size. Search select-all pages the query 1,000 rows at a time.
+  - ⌘A keeps the selection in Rust (`bulk_select`, wave 2; it used to load every row as light
+    refs, `thread_refs`, 9.6–27 MB of JSON). A select-all archive is sent as 500-thread engine
+    tasks; not yet run against a real engine at that size. Search select-all pages the query
+    1,000 rows at a time.
   - Paste-to-attach sends bytes over the raw IPC body (no JSON array); paperclip uses the
     native Open dialog from Rust. Neither is exercised by a DOM/UI test (the repo has no DOM
     test environment); the logic is unit-tested in `composer/attachments.test.ts`.
@@ -247,3 +281,24 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
     not watched in the real app.
   - After a select-all action, a cancelled move / snooze picker does not give the selection
     back (⌘A again).
+
+## Engine and supervisor speed round (wave 2, engine)
+
+- Engine patches 0008-0014 (docs/engine-build.md §4): foreground deltas within 25 ms;
+  need-bodies fetched once per message; no 1-4 s start delay; a queued task interrupts the
+  foreground's body batch; the foreground starts before the first folder list (existing
+  accounts) and the first pass lists once; initial sync lists headers before prefetching
+  bodies; `CALENDAR_CONTACTS_SYNC=0` (left on in the app); 0015: a worker waiting to retry a
+  rejected login reports it. The engine is now pin + 15 patches. need-bodies still refetches
+  a stored body when an attachment file of it is missing (on-demand attachment download).
+- Core: `WORKER_STATE_EVENTS=1` and the `engine:sync-state` event (engine-protocol §4.4);
+  need-bodies sent when the foreground comes up, 60 s safety net instead of 15 s; tasks queued
+  while an engine starts or restarts are held in memory and flushed in order after the
+  handshake (failed `task:update` if the run ends for good); `--mode migrate` skipped when the
+  DB is at schema 17 and VACUUM is not due (~360 ms per launch).
+- Review fixes: held tasks are decided under one lock (no task stranded or written to a
+  dying process during a restart; overlapping restarts counted); `engine_sync_states` command
+  returns the last `engine:sync-state` per account (the indicator listens, then reads it); worker-driven
+  "syncing" shows only after 1 s; build-engine.sh checks the engine's schema version against
+  `ENGINE_SCHEMA_VERSION`.
+- Not checked against a real account yet; harness and fake-engine tests only.

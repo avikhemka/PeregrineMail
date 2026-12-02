@@ -95,7 +95,9 @@ fi
 # - `--mode migrate` creating a fresh database proves the binary starts, that patch 0001 made
 #   IDENTITY_SERVER optional (unpatched: usage + exit 1) and that patch 0003 removed the argv[0]
 #   check (unpatched Release: exit 2, no output);
-# - the patches' strings must be in the binary (0001, 0002, 0006, 0007).
+# - the patches' strings must be in the binary (0001, 0002, 0006, 0007, 0008, 0009, 0011-0015);
+# - the schema version migrate leaves (PRAGMA user_version) must be the core's
+#   ENGINE_SCHEMA_VERSION, which decides when the core skips migrate (engine-protocol §5.5).
 SMOKE="$(mktemp -d "${TMPDIR:-/tmp}/peregrine-engine-smoke.XXXXXX")"
 trap 'rm -rf "$SMOKE"' EXIT
 mkdir -p "$SMOKE/peregrine-smoke" "$SMOKE/config"
@@ -119,8 +121,15 @@ case $smoke in
 esac
 grep -q '"error":null' "$SMOKE/out.txt" || smoke_fail "migrate did not print {\"error\":null}"
 [[ -s "$SMOKE/config/edgehill.db" ]] || smoke_fail "migrate created no edgehill.db"
-for marker in "Identity server: disabled" "BODY_SYNC_MAX_AGE_DAYS" "peregrineBodyBacklog" "X_MAILER" "----=_Peregrine_" "search ingestLimit must be a non-negative integer"; do
-  LC_ALL=C grep -aq -- "$marker" "$OUT/mailsync" || smoke_fail "binary lacks '$marker' (patch 0001/0002/0006/0007 not compiled in?)"
+core_schema=$(sed -nE 's/^pub const ENGINE_SCHEMA_VERSION: i64 = ([0-9]+);.*/\1/p' "$ROOT/src-tauri/src/engine/mod.rs")
+engine_schema=$(/usr/bin/sqlite3 "$SMOKE/config/edgehill.db" "PRAGMA user_version" 2>/dev/null)
+[[ -n "$core_schema" && "$engine_schema" == "$core_schema" ]] ||
+  smoke_fail "migrate left schema version '$engine_schema' but src-tauri/src/engine/mod.rs ENGINE_SCHEMA_VERSION is '$core_schema'; update the constant with the pin"
+for marker in "Identity server: disabled" "BODY_SYNC_MAX_AGE_DAYS" "peregrineBodyBacklog" "X_MAILER" "----=_Peregrine_" "search ingestLimit must be a non-negative integer" \
+    "Foreground deltas flush within" "is already stored" "body fetches for work the client queued" \
+    "before the first folder list" "headers first; body prefetch waits" "CALENDAR_CONTACTS_SYNC" \
+    "a file of it is missing" "login-rejected"; do
+  LC_ALL=C grep -aq -- "$marker" "$OUT/mailsync" || smoke_fail "binary lacks '$marker' (a patch in patches/engine not compiled in?)"
 done
 log "smoke test passed (clean env, path without 'mailspring', patch strings present)"
 

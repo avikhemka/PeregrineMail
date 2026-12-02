@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] Start syncing at launch: Account::startDelay() is 0
+
+Upstream staggers each account's background worker by 1-4 s (and its calendar/contacts
+worker by 15 s plus that) keyed on the first character of the account id, so that many
+accounts' processes do not open SQLite at once. Peregrine runs two accounts; the delay only
+postponed the first new-mail check after every launch.
+
+Harness: test/scenarios/no-start-delay.yaml, with a log_within expectation (the first line
+matching a pattern appears within N seconds of the process start).
+---
+ MailSync/Models/Account.cpp        |  7 ++-----
+ test/harness/scenario.py           | 12 ++++++++++++
+ test/scenarios/no-start-delay.yaml | 17 +++++++++++++++++
+ 3 files changed, 31 insertions(+), 5 deletions(-)
+ create mode 100644 test/scenarios/no-start-delay.yaml
+
+diff --git a/MailSync/Models/Account.cpp b/MailSync/Models/Account.cpp
+index 2cfaaed..0eec98e 100644
+--- a/MailSync/Models/Account.cpp
++++ b/MailSync/Models/Account.cpp
+@@ -31,11 +31,8 @@ Account::Account(SQLite::Statement & query) :
+ }
+ 
+ int Account::startDelay() {
+-    string s = id().substr(0, 1);
+-    if (s == "0" || s == "1" || s == "2") return 1;
+-    if (s == "3" || s == "4" || s == "5") return 2;
+-    if (s == "6" || s == "7" || s == "8") return 3;
+-    if (s == "9" || s == "a" || s == "b") return 4;
++    // Peregrine (patches/engine/0010): no stagger. It spread many accounts' first SQLite
++    // opens over 1-4 s; Peregrine runs two, and the delay only postponed the first sync.
+     return 0;
+ }
+ 
+diff --git a/test/harness/scenario.py b/test/harness/scenario.py
+index 2173d8d..f573d02 100644
+--- a/test/harness/scenario.py
++++ b/test/harness/scenario.py
+@@ -995,6 +995,18 @@ class ScenarioRun:
+                 out.append(f"log matches /{pattern}/ {n}x, expected {want}")
+         return out
+ 
++    def expect_log_within(self, arg: dict) -> list:
++        """{regex: seconds}: the first line matching appears within that many seconds of the
++        process start (our clock), which bounds a delay the engine puts before a step."""
++        out = []
++        for pattern, secs in arg.items():
++            hits = self.ms.grep(pattern)
++            if not hits:
++                out.append(f"log does not contain /{pattern}/")
++            elif hits[0].t > float(secs):
++                out.append(f"first /{pattern}/ at {hits[0].t:.2f}s, expected within {secs}s")
++        return out
++
+     def expect_running(self, arg) -> list:
+         return [] if self.ms.running else [f"mailsync is not running ({describe_exit(self.ms.exit_code)})"]
+ 
+diff --git a/test/scenarios/no-start-delay.yaml b/test/scenarios/no-start-delay.yaml
+new file mode 100644
+index 0000000..15a00cd
+--- /dev/null
++++ b/test/scenarios/no-start-delay.yaml
+@@ -0,0 +1,17 @@
++name: no-start-delay
++description: >
++  Peregrine patch 0010: Account::startDelay() is 0, so the background worker starts its
++  first pass at launch. Upstream waits 1-4 s keyed on the account id's first character; this
++  account's id starts with 9, which upstream delays by 4 s.
++source: "Peregrine patches/engine/0010-no-start-delay.patch (speed plan Q7); Models/Account.cpp startDelay"
++servers:
++  - {fake: dovecot}
++account: {account_id: "9eadbeef-harness"}
++mailboxes:
++  INBOX: {messages: 2}
++steps:
++  - wait: quiescent
++expect:
++  log_within: {"Marking all folders as `busy`": 2.5}
++  counts: {INBOX: 2}
++  running: true

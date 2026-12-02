@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Peregrine <dev@peregrine.invalid>
+Date: Wed, 2 Dec 2026 00:00:00 +0000
+Subject: [PATCH] CALENDAR_CONTACTS_SYNC=0 turns off the periodic calendar and
+ contact worker
+
+The CalContacts thread (CalDAV/CardDAV, Google People, Microsoft Graph calendars and
+contacts) runs every 15/75 minutes from 15 s after launch, with its own connections and API
+quota. CALENDAR_CONTACTS_SYNC=0 leaves the thread out. Unset or any other value keeps
+upstream's behaviour. The sync-calendar command and event/contact tasks are unaffected.
+
+Harness: test/scenarios/calendar-contacts-sync-off.yaml.
+---
+ MailSync/main.cpp                             |  8 +++++++-
+ .../scenarios/calendar-contacts-sync-off.yaml | 20 +++++++++++++++++++
+ 2 files changed, 27 insertions(+), 1 deletion(-)
+ create mode 100644 test/scenarios/calendar-contacts-sync-off.yaml
+
+diff --git a/MailSync/main.cpp b/MailSync/main.cpp
+index e4ccec3..f5f5d35 100644
+--- a/MailSync/main.cpp
++++ b/MailSync/main.cpp
+@@ -1415,7 +1415,13 @@ string exectuablePath = argv[0];
+             bgWorker = make_shared<SyncWorker>(account);
+             runBackgroundSyncWorker();
+         });
+-        calContactsThread = new std::thread([&]() {
++        // Peregrine (patches/engine/0014): CALENDAR_CONTACTS_SYNC=0 leaves out the periodic
++        // calendar and contact worker (CalDAV/CardDAV, Google People, Microsoft Graph), its
++        // connections and its API quota. sync-calendar and event/contact tasks still work.
++        const char * calContactsEnv = getenv("CALENDAR_CONTACTS_SYNC");
++        if (calContactsEnv != nullptr && string(calContactsEnv) == "0") {
++            spdlog::get("logger")->info("- Calendar and contact sync: off (CALENDAR_CONTACTS_SYNC=0)");
++        } else calContactsThread = new std::thread([&]() {
+             SetThreadName("calContacts");
+             if (account->provider() == "gmail") {
+                 contactsWorker = make_shared<GoogleContactsWorker>(account);
+diff --git a/test/scenarios/calendar-contacts-sync-off.yaml b/test/scenarios/calendar-contacts-sync-off.yaml
+new file mode 100644
+index 0000000..ca13b7c
+--- /dev/null
++++ b/test/scenarios/calendar-contacts-sync-off.yaml
+@@ -0,0 +1,20 @@
++name: calendar-contacts-sync-off
++description: >
++  Peregrine patch 0014: with CALENDAR_CONTACTS_SYNC=0 the periodic calendar and contact
++  worker never starts (its first pass would begin 15 s after launch), while mail sync runs as
++  usual.
++source: "Peregrine patches/engine/0014-calendar-contacts-env.patch (speed plan B7d); main.cpp runCalContactsSyncWorker"
++servers:
++  - {fake: dovecot}
++env:
++  CALENDAR_CONTACTS_SYNC: "0"
++mailboxes:
++  INBOX: {messages: 3}
++steps:
++  - wait: quiescent
++  - wait: {seconds: 18}
++expect:
++  log_present: ["- Calendar and contact sync: off \\(CALENDAR_CONTACTS_SYNC=0\\)"]
++  log_absent: ["Calendar sync pass"]
++  counts: {INBOX: 3}
++  running: true
