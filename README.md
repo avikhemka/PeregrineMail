@@ -64,7 +64,8 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    Signed downloads come later.
 
    **Shortcuts.** Press `?` for all shortcuts (anywhere outside a text field): every
-   command with the keys that work now, filterable by name or key. `⌘K` is the command
+   command with the keys that work now, filterable by name or key (one letter, like `e`,
+   finds what that key does). `⌘K` is the command
    palette; change any shortcut in Settings → Keyboard shortcuts (`⌘,`).
 
    **Debugging.** To run with detailed logs (core, engine and UI errors in one file):

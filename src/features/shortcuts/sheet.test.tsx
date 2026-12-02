@@ -13,8 +13,8 @@ const { keymap, chordFromEvent, displayKeys } = await import("../../lib/keys");
 await import("../thread/readingCommands");
 const { dispatchKey } = await import("../../app/keyboard");
 const { setSetting } = await import("../settings/store");
-const { ShortcutSheet, attachSheetKeys } = await import("./ShortcutSheet");
-const { COMPOSER_GROUP, filterKeyCloses, filterRows, groupRows, sheetRows } = await import("./sheet");
+const { ShortcutSheet, ShortcutsHint, sheetKeyListener } = await import("./ShortcutSheet");
+const { COMPOSER_GROUP, filterRows, groupRows, sheetKeyAction, sheetKeys, sheetRows } = await import("./sheet");
 
 beforeAll(() => {
   // keyboard.ts records dev-only timings through rAF (and window); node has neither, and the
@@ -75,28 +75,86 @@ describe("shortcut sheet: keys", () => {
     off();
   });
 
-  it("closes on Esc and on ? while open, and takes no keys once closed", () => {
-    const outer = vi.fn(() => true);
-    const offOuter = keymap.on("nav.back", outer);
-    const close = vi.fn();
-    const detach = attachSheetKeys(keymap, close);
-    // Esc from the filter box (an input) still reaches the keymap.
-    dispatchKey(keydown("Escape", { tagName: "INPUT" }));
-    expect(close).toHaveBeenCalledTimes(1);
-    dispatchKey(keydown("?"));
-    expect(close).toHaveBeenCalledTimes(2);
-    expect(outer).not.toHaveBeenCalled();
-    detach();
-    dispatchKey(keydown("Escape"));
-    expect(close).toHaveBeenCalledTimes(2);
-    expect(outer).toHaveBeenCalledTimes(1);
-    offOuter();
+  it("closes on Esc and on its own key; ? in a non-empty filter types instead", () => {
+    const keys = ["?"];
+    const act = (key: string, inFilter: boolean, filter = "", extra: Record<string, unknown> = {}) =>
+      sheetKeyAction({ key, shiftKey: key === "?", ...extra }, { inFilter, filter, closeKeys: keys }).kind;
+    expect(act("Escape", true, "abc")).toBe("close");
+    expect(act("Escape", false)).toBe("close");
+    expect(act("?", false)).toBe("close");
+    expect(act("?", false, "abc")).toBe("close");
+    expect(act("?", true, "")).toBe("close");
+    expect(act("?", true, "g")).toBe("native");
+    expect(act("a", true, "")).toBe("native");
+    expect(act("ArrowDown", true)).toBe("scroll");
+    expect(act("PageUp", false)).toBe("scroll");
+    // Focus off the box (a click in the sheet): typing still filters.
+    expect(sheetKeyAction({ key: "g" }, { inFilter: false, filter: "", closeKeys: keys })).toEqual({ kind: "type", text: "g" });
+    expect(act("Backspace", false, "ab")).toBe("erase");
+    // ⌘K / ⌘, are not run from the sheet (the browser may still have them, the keymap does not).
+    expect(act("k", false, "", { metaKey: true, code: "KeyK" })).toBe("native");
   });
 
-  it("? typed in an empty filter closes; otherwise it filters", () => {
-    expect(filterKeyCloses("?", "")).toBe(true);
-    expect(filterKeyCloses("?", "g")).toBe(false);
-    expect(filterKeyCloses("a", "")).toBe(false);
+  it("follows a rebound sheet key, and an unbound one", () => {
+    const keys = sheetKeys(keymap.definitions(), { "help.shortcuts": ["mod+/"] });
+    expect(keys).toEqual(["mod+/"]);
+    const act = (e: Parameters<typeof sheetKeyAction>[0], inFilter: boolean, filter = "") => sheetKeyAction(e, { inFilter, filter, closeKeys: keys }).kind;
+    // "?" no longer closes from the empty box: it filters.
+    expect(act({ key: "?", shiftKey: true }, true)).toBe("native");
+    expect(act({ key: "?", shiftKey: true }, false)).toBe("type");
+    // The new key closes, even with text in the box.
+    expect(act({ key: "/", metaKey: true, code: "Slash" }, true, "abc")).toBe("close");
+    expect(sheetKeys(keymap.definitions(), { "help.shortcuts": [] })).toEqual([]);
+    expect(sheetKeys(keymap.definitions(), {})).toEqual(["?"]);
+  });
+
+  it("owns the keyboard while open: no key reaches the keymap behind it, wherever focus is", () => {
+    const fired = vi.fn(() => true);
+    const offs = ["go.starred", "palette.open", "settings.open", "composer.send", "nav.back", "help.shortcuts", "triage.archive"].map((id) => keymap.on(id, fired));
+    const close = vi.fn();
+    let q = "";
+    const focus = vi.fn();
+    const input = { focus };
+    const listener = sheetKeyListener(() => ({ q, closeKeys: ["?"], onClose: close, input, list: null, setQ: (f) => (q = f(q)) }));
+    /** The window: capture listener first, then the keymap's bubble listener unless stopped. */
+    const press = (key: string, target: unknown = { tagName: "BODY" }, extra: Record<string, unknown> = {}) => {
+      let stopped = false;
+      const e = keydown(key, target, { ...extra, stopPropagation: () => (stopped = true) });
+      listener(e);
+      if (!stopped) dispatchKey(e);
+      return e;
+    };
+    // Focus on <body> after a click in the sheet: "g s", ⌘K, ⌘,, ⌘↵, e all stay out of the keymap.
+    press("g");
+    press("s");
+    press("k", undefined, { metaKey: true, code: "KeyK" });
+    press(",", undefined, { metaKey: true, code: "Comma" });
+    press("Enter", undefined, { metaKey: true });
+    expect(fired).not.toHaveBeenCalled();
+    // ...and the letters went to the filter box, which got focus back.
+    expect(q).toBe("gs");
+    expect(focus).toHaveBeenCalled();
+    // In the box with text, "?" types; Esc closes the sheet only (not Back behind it).
+    const e = press("?", input);
+    expect(e.defaultPrevented).toBe(false);
+    expect(close).not.toHaveBeenCalled();
+    press("Escape", input);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(fired).not.toHaveBeenCalled();
+    offs.forEach((off) => off());
+  });
+
+  it("hints follow the binding and disappear when it is unbound", async () => {
+    expect(renderToStaticMarkup(<ShortcutsHint className="h" />)).toBe('<p class="h"><kbd>?</kbd> for shortcuts</p>');
+    await setSetting("keys.bindings", { "help.shortcuts": ["mod+/"] });
+    expect(renderToStaticMarkup(<ShortcutsHint />)).toContain("<kbd>⌘/</kbd>");
+    const html = renderToStaticMarkup(<ShortcutSheet live={null} onClose={() => {}} onOpenSettings={() => {}} />);
+    expect(html).toContain("Close (Esc or ⌘/)");
+    expect(html).not.toContain("<kbd>?</kbd>");
+    await setSetting("keys.bindings", { "help.shortcuts": [] });
+    expect(renderToStaticMarkup(<ShortcutsHint />)).toBe("");
+    expect(renderToStaticMarkup(<ShortcutSheet live={null} onClose={() => {}} onOpenSettings={() => {}} />)).toContain("Close (Esc)");
+    await setSetting("keys.bindings", {});
   });
 });
 
@@ -163,6 +221,17 @@ describe("shortcut sheet: contents", () => {
     expect(ids("?")).toContain("help.shortcuts");
     expect(ids("from:")).toContain("op:from:");
     expect(ids("zzzz-nothing")).toEqual([]);
+    // One letter is a key: "e" finds what E does, not every title or id with an "e".
+    const boundTo = (k: string) => rows.filter((r) => r.keys.some((s) => s.split(" ").includes(k))).map((r) => r.id);
+    expect(ids("e")).toEqual(boundTo("e"));
+    expect(ids("e")).toContain("triage.archive");
+    expect(ids("e")).not.toContain("nav.down");
+    expect(ids("E")).toEqual(ids("e"));
+    expect(ids("#")).toContain("triage.trash");
+    expect(ids("#")).toContain("go.trash");
+    // "g" finds the g-sequences.
+    expect(ids("g")).toContain("go.inbox");
+    expect(ids("g")).not.toContain("triage.archive");
     expect(filterRows(rows, "  ")).toHaveLength(rows.length);
     expect(displayKeys("?")).toEqual(["?"]);
   });
@@ -172,7 +241,15 @@ describe("shortcut sheet: contents", () => {
     const html = renderToStaticMarkup(<ShortcutSheet live={live} onClose={() => {}} onOpenSettings={() => {}} />);
     expect(html).toMatch(/class="sks-row" [^>]*data-cmd="nav.down"/);
     expect(html).toMatch(/class="sks-row is-dim" [^>]*data-cmd="triage.archive"/);
-    // Composer-only rows are never dimmed (they describe the composer, not this view).
+    // Composer-only rows are not dimmed by the view (they describe the composer).
     expect(html).toMatch(/class="sks-row" [^>]*data-cmd="composer:ai-shorten"/);
+  });
+
+  it("dims the composer's AI rows when no AI provider is set up", () => {
+    const rows = sheetRows(keymap.definitions(), {}, allLive, false).filter((r) => r.group === COMPOSER_GROUP);
+    for (const id of ["composer:ai", "composer:ai-shorten", "composer:ai-tone", "composer:ai-retry", "composer:ai-undo"]) expect(rows.find((r) => r.id === id)?.live, id).toBe(false);
+    expect(rows.find((r) => r.id === "composer:send")?.live).toBe(true);
+    expect(rows.find((r) => r.id === "composer:bold")?.live).toBe(true);
+    expect(sheetRows(keymap.definitions(), {}, allLive).find((r) => r.id === "composer:ai")?.live).toBe(true);
   });
 });

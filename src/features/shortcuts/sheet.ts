@@ -3,7 +3,7 @@
 // live outside the keymap (composer formatting, the ⌘J AI bar's own menu) and the search
 // operators. ShortcutSheet.tsx renders it.
 
-import { displayKeys, type CommandInfo } from "../../lib/keys";
+import { chordFromEvent, displayKeys, normalizeSequence, type CommandInfo, type KeyLike } from "../../lib/keys";
 import { effectiveKeys, knownOverrides, type Overrides } from "../settings/keymapEdit";
 import { OPERATORS } from "../search/operators";
 
@@ -46,9 +46,10 @@ export function commandRows(defs: readonly CommandInfo[], overridesIn: Overrides
  * AiComposer.tsx, RecipientField.tsx, snippets.ts). `keyOf` gives the effective keys of the
  * composer's keymap commands, so a rebound ⌘J or ⌘↵ shows here as rebound.
  */
-export function composerRows(keyOf: (id: string) => string[]): SheetRow[] {
+export function composerRows(keyOf: (id: string) => string[], aiOn = true): SheetRow[] {
   const g = COMPOSER_GROUP;
-  const row = (id: string, title: string, keys: string[], note?: string): SheetRow => ({ id: `composer:${id}`, title, keys, group: g, live: true, note });
+  // The AI bar and its menu only exist once a provider key is set (AI-1); dim them otherwise.
+  const row = (id: string, title: string, keys: string[], note?: string): SheetRow => ({ id: `composer:${id}`, title, keys, group: g, live: id === "ai" || id.startsWith("ai-") ? aiOn : true, note });
   return [
     row("send", "Send", keyOf("composer.send")),
     row("ai", "Open the AI bar (draft or edit)", keyOf("ai.compose")),
@@ -84,10 +85,24 @@ function haystack(r: SheetRow): string {
   return [r.title, r.note ?? "", r.id, r.group, ...keys].join("\n").toLowerCase();
 }
 
-/** Filter by title or key. A one-character query also matches a key exactly ("e", "#", "?"). */
+/** True when one of the row's shortcuts is, or contains as a step, exactly this chord. */
+function hasChord(r: SheetRow, chord: string): boolean {
+  return r.keys.some((k) => normalizeSequence(k).split(" ").includes(chord));
+}
+
+/**
+ * Filter by title or key. A one-character query is a key: "e" finds what E does, not every
+ * title with an "e" in it ("g" finds the g-sequences). Only when no shortcut uses that key does
+ * it fall back to titles and notes. Longer queries match title, note, id, group or keys.
+ */
 export function filterRows(rows: readonly SheetRow[], query: string): SheetRow[] {
   const q = query.trim().toLowerCase();
   if (!q) return [...rows];
+  if ([...q].length === 1) {
+    const byKey = rows.filter((r) => hasChord(r, q));
+    if (byKey.length) return byKey;
+    return rows.filter((r) => `${r.title}\n${r.note ?? ""}`.toLowerCase().includes(q));
+  }
   return rows.filter((r) => haystack(r).includes(q));
 }
 
@@ -104,14 +119,49 @@ export function groupRows(rows: readonly SheetRow[]): SheetGroup[] {
   return [...by.keys()].sort((a, b) => rank(a) - rank(b)).map((name) => ({ name, rows: by.get(name)! }));
 }
 
-/** Everything the sheet shows, before filtering. */
-export function sheetRows(defs: readonly CommandInfo[], overrides: Overrides, isLive: (id: string) => boolean): SheetRow[] {
+/** Everything the sheet shows, before filtering. `aiOn`: an AI provider is set up (AI-1). */
+export function sheetRows(defs: readonly CommandInfo[], overrides: Overrides, isLive: (id: string) => boolean, aiOn = true): SheetRow[] {
   const cmds = commandRows(defs, overrides, isLive);
   const keyOf = (id: string) => cmds.find((r) => r.id === id)?.keys ?? [];
-  return [...cmds, ...composerRows(keyOf), ...operatorRows()];
+  return [...cmds, ...composerRows(keyOf, aiOn), ...operatorRows()];
 }
 
-/** In the filter box: "?" on an empty filter closes the sheet (as it does outside the box). */
-export function filterKeyCloses(key: string, filter: string): boolean {
-  return key === "?" && filter === "";
+export const SHEET_COMMAND = "help.shortcuts";
+
+/** The sheet's own effective keys (Settings may rebind or unbind "Keyboard shortcuts"). */
+export function sheetKeys(defs: readonly CommandInfo[], overridesIn: Overrides): string[] {
+  const def = defs.find((d) => d.id === SHEET_COMMAND);
+  if (!def) return [];
+  return effectiveKeys(def, knownOverrides([...defs], overridesIn)).map(normalizeSequence);
+}
+
+/** What a keydown does while the sheet is open. The sheet owns the keyboard: nothing reaches the keymap. */
+export type SheetKeyAction =
+  | { kind: "close" }
+  | { kind: "scroll"; by: "line" | "page"; dir: 1 | -1 }
+  | { kind: "type"; text: string }
+  | { kind: "erase" }
+  /** Leave the key to the browser (caret moves, ⌘C / ⌘V / ⌘A in the box), but not to the keymap. */
+  | { kind: "native" };
+
+/**
+ * `inFilter`: focus is in the filter box. `closeKeys`: the sheet's effective keys; single
+ * chords close it. A plain character only closes from an empty box (so the box can still be
+ * filtered by "?" after typing something); a chord with ⌘/⌃/⌥ always closes.
+ */
+export function sheetKeyAction(e: KeyLike, o: { inFilter: boolean; filter: string; closeKeys: readonly string[] }): SheetKeyAction {
+  if (e.key === "Escape") return { kind: "close" };
+  const chord = chordFromEvent(e);
+  if (!chord) return { kind: "native" };
+  if (o.closeKeys.includes(chord)) {
+    const modified = !!(e.metaKey || e.ctrlKey || e.altKey);
+    if (modified || !o.inFilter || o.filter === "") return { kind: "close" };
+  }
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") return { kind: "scroll", by: "line", dir: e.key === "ArrowDown" ? 1 : -1 };
+  if (e.key === "PageDown" || e.key === "PageUp") return { kind: "scroll", by: "page", dir: e.key === "PageDown" ? 1 : -1 };
+  if (!o.inFilter && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (e.key.length === 1) return { kind: "type", text: e.key };
+    if (e.key === "Backspace") return { kind: "erase" };
+  }
+  return { kind: "native" };
 }

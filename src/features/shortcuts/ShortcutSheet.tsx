@@ -1,28 +1,16 @@
 // "?" anywhere outside a text field: every shortcut on one sheet, with the keys that work now
 // (the user's remaps from Settings → Keyboard shortcuts included). Type to filter by name or
-// key; Esc or ? closes. Commands that do nothing in the view it was opened from are dimmed.
-// Everything it shows is in memory (keymap + settings store), so the first frame is complete.
+// key; Esc or the sheet's own key closes. Commands that do nothing in the view it was opened
+// from are dimmed. Everything it shows is in memory (keymap + settings store), so the first
+// frame is complete. While open the sheet owns the keyboard: no shortcut reaches the views
+// behind it, wherever focus is inside the sheet.
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { displayKeys, keymap, type Keymap } from "../../lib/keys";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { displayKeys, keymap } from "../../lib/keys";
 import { useSettings } from "../settings/store";
 import { Kbd } from "../settings/ui";
-import { COMPOSER_GROUP, filterKeyCloses, filterRows, groupRows, sheetRows, type SheetRow } from "./sheet";
+import { COMPOSER_GROUP, filterRows, groupRows, sheetKeyAction, sheetKeys, sheetRows, type SheetRow } from "./sheet";
 import "./sheet.css";
-
-/** The close keys while the sheet is open (Esc and the sheet's own key), as keymap handlers. */
-export function attachSheetKeys(map: Keymap, onClose: () => void): () => void {
-  const close = () => {
-    onClose();
-    return true;
-  };
-  const a = map.on("nav.back", close);
-  const b = map.on("help.shortcuts", close);
-  return () => {
-    a();
-    b();
-  };
-}
 
 interface Props {
   /** Command ids that had a live handler when the sheet was opened (others are dimmed). */
@@ -31,36 +19,81 @@ interface Props {
   onOpenSettings: () => void;
 }
 
+export interface SheetKeyState {
+  q: string;
+  closeKeys: readonly string[];
+  onClose: () => void;
+  input: Pick<HTMLInputElement, "focus"> | null;
+  list: Pick<HTMLElement, "scrollBy" | "clientHeight"> | null;
+  setQ: (f: (cur: string) => string) => void;
+}
+
+/** The sheet's window keydown listener (capture phase): it takes every key while the sheet is up. */
+export function sheetKeyListener(get: () => SheetKeyState): (e: KeyboardEvent) => void {
+  return (e) => {
+    e.stopPropagation();
+    if (e.isComposing) return;
+    const { q, closeKeys, onClose, input, list, setQ } = get();
+    const a = sheetKeyAction(e, { inFilter: !!input && (e.target as unknown) === input, filter: q, closeKeys });
+    if (a.kind === "native") return;
+    e.preventDefault();
+    if (a.kind === "close") onClose();
+    else if (a.kind === "scroll") list?.scrollBy({ top: a.dir * (a.by === "line" ? 48 : list.clientHeight - 40) });
+    else {
+      // Typing with focus elsewhere in the sheet goes to the filter box.
+      setQ((cur) => (a.kind === "type" ? cur + a.text : cur.slice(0, -1)));
+      input?.focus();
+    }
+  };
+}
+
+/** The sheet's key as shown ("?"), or null when "Keyboard shortcuts" is unbound. */
+export function useSheetKey(): string | null {
+  const { values } = useSettings();
+  const k = sheetKeys(keymap.definitions(), values["keys.bindings"])[0];
+  return k ? displayKeys(k).join(k.includes(" ") ? " " : "") : null;
+}
+
+/** "? for shortcuts", following the user's binding; nothing when the command is unbound. */
+export function ShortcutsHint({ className }: { className?: string }) {
+  const key = useSheetKey();
+  if (!key) return null;
+  return (
+    <p className={className}>
+      <kbd>{key}</kbd> for shortcuts
+    </p>
+  );
+}
+
 export function ShortcutSheet({ live, onClose, onOpenSettings }: Props) {
   const { values } = useSettings();
   const [q, setQ] = useState("");
   const listRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
-  // Registered after Shell's handlers, so these run first; Shell's "?" is off while the sheet is up.
-  useEffect(() => attachSheetKeys(keymap, () => closeRef.current()), []);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const overrides = values["keys.bindings"];
+  const closeKeys = useMemo(() => sheetKeys(keymap.definitions(), overrides).filter((k) => !k.includes(" ")), [overrides]);
+  const sheetKey = useSheetKey();
 
+  // Latest state for the window listener, which is installed once.
+  const state = useRef<SheetKeyState>({ q, closeKeys, onClose, input: null, list: null, setQ });
+  state.current = { q, closeKeys, onClose, input: inputRef.current, list: listRef.current, setQ };
+  useEffect(() => {
+    // Capture phase on window runs before the keymap's listener (and the composer's scope), so
+    // stopping the event here keeps every shortcut away from the views behind the sheet, even
+    // after a click in the sheet has moved focus off the filter box.
+    const onKeyDown = sheetKeyListener(() => ({ ...state.current, input: inputRef.current, list: listRef.current }));
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  const aiOn = keymap.isAvailable("ai.compose");
   const rows = useMemo(
-    () => sheetRows(keymap.definitions(), values["keys.bindings"], (id) => (live ? live.has(id) : true)),
-    [values, live],
+    () => sheetRows(keymap.definitions(), overrides, (id) => (live ? live.has(id) : true), aiOn),
+    [overrides, live, aiOn],
   );
   const groups = useMemo(() => groupRows(filterRows(rows, q)), [rows, q]);
   const settingsKey = rows.find((r) => r.id === "settings.open")?.keys[0];
-
-  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (filterKeyCloses(e.key, q)) {
-      e.preventDefault();
-      onClose();
-      return;
-    }
-    const el = listRef.current;
-    if (!el) return;
-    const step = e.key === "ArrowDown" ? 48 : e.key === "ArrowUp" ? -48 : e.key === "PageDown" ? el.clientHeight - 40 : e.key === "PageUp" ? -(el.clientHeight - 40) : 0;
-    if (step) {
-      e.preventDefault();
-      el.scrollBy({ top: step });
-    }
-  };
+  const closeLabel = sheetKey ? `Esc or ${sheetKey}` : "Esc";
 
   return (
     <div className="modal-scrim sks-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -75,10 +108,10 @@ export function ShortcutSheet({ live, onClose, onOpenSettings }: Props) {
             placeholder="Filter by name or key"
             aria-label="Filter shortcuts by name or key"
             value={q}
+            ref={inputRef}
             onChange={(e) => setQ(e.target.value)}
-            onKeyDown={onKey}
           />
-          <button className="sks-close" onClick={onClose} title="Close (Esc or ?)">
+          <button className="sks-close" onClick={onClose} title={`Close (${closeLabel})`}>
             <kbd>Esc</kbd>
           </button>
         </div>
@@ -116,7 +149,13 @@ export function ShortcutSheet({ live, onClose, onOpenSettings }: Props) {
             Change shortcuts in Settings{settingsKey ? ` (${displayKeys(settingsKey).join("")})` : ""}
           </button>
           <span className="sks-foot-hint">
-            Dimmed: not available here · <kbd>Esc</kbd> or <kbd>?</kbd> close
+            Dimmed: not available here · <kbd>Esc</kbd>
+            {sheetKey && (
+              <>
+                {" "}or <kbd>{sheetKey}</kbd>
+              </>
+            )}{" "}
+            close
           </span>
         </div>
       </div>

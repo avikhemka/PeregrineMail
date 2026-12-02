@@ -23,7 +23,7 @@ import { latestHeldSend, sendDraft, undoSend } from "../features/composer/sendCo
 import type { ComposeKind, DraftState } from "../features/composer/api-compose";
 import { dismissToastKey, showToast, ToastHost } from "./toasts";
 import { Palette } from "../features/palette/Palette";
-import { ShortcutSheet } from "../features/shortcuts/ShortcutSheet";
+import { ShortcutSheet, ShortcutsHint } from "../features/shortcuts/ShortcutSheet";
 import { SearchBar } from "../features/search/SearchBar";
 import { SearchEmpty } from "../features/search/SearchEmpty";
 import { SEARCH_VIEW, useSearchMode } from "../features/search/useSearchMode";
@@ -647,7 +647,10 @@ export function Shell() {
         showToast({ key: `reauth:${a.id}`, tone: "danger", text: `Could not sign in to ${a.email}`, detail: s.message });
     });
   };
-  useCommand("palette.open", () => setPalette(true));
+  useCommand("palette.open", () => {
+    setSheet(null);
+    setPalette(true);
+  });
   // "?": snapshot which commands do something here before the sheet (a modal) turns list keys off.
   useCommand("help.shortcuts", () => {
     setSheet(new Set(keymap.definitions().map((d) => d.id).filter((id) => keymap.isLive(id))));
@@ -656,6 +659,7 @@ export function Shell() {
   // ── M6: settings. The panel's own handlers (registered later) close it again. ──
   const openSettings = (s: SectionId) => () => {
     setPalette(false);
+    setSheet(null);
     setSettings(s);
     return true;
   };
@@ -1173,9 +1177,7 @@ function EmptyView({ view, syncing }: { view: View; syncing: boolean }) {
     <div className={`empty${view.kind === "role" && view.role === "inbox" ? " empty--zero" : ""}`}>
       <p className="empty-title">{t}</p>
       {syncing ? <p className="empty-body">Still syncing — mail will appear as it arrives.</p> : b && <p className="empty-body">{b}</p>}
-      <p className="empty-hint">
-        <kbd>?</kbd> for shortcuts
-      </p>
+      <ShortcutsHint className="empty-hint" />
     </div>
   );
 }

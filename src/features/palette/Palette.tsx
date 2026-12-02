@@ -211,9 +211,6 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
           <span>
             <kbd>/</kbd> search mail
           </span>
-          <span title="Outside a text field">
-            <kbd>?</kbd> for shortcuts
-          </span>
           <span className="pal-foot-count">{q.trim() ? `${count} ${count === 1 ? "match" : "matches"}` : ""}</span>
         </div>
       </div>
