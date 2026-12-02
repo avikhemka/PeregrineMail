@@ -94,7 +94,9 @@ await sleep(500);
 
 /** Read new entries of a window array hook after running `act`. */
 async function hook(name, act, settle = 150) {
-  const before = await page.evaluate((n) => (window[n] ?? []).length, name);
+  // Start the hook array afresh: the app caps each at 500 entries (shift() past that), so a
+  // length taken from a full array never grows and slice(before) would come back empty.
+  const before = await page.evaluate((n) => (window[n] = []).length, name);
   await act();
   await sleep(settle);
   return page.evaluate(([n, b]) => (window[n] ?? []).slice(b), [name, before]);
@@ -227,7 +229,7 @@ async function viewSwitches(rounds, { cold = false } = {}) {
   for (let r = 0; r < rounds; r++) {
     for (const seq of SWITCHES) {
       if (cold) await page.evaluate(() => window.__pgViewCacheClear?.());
-      const before = await page.evaluate(() => (window.__pgViewRows ?? []).length);
+      const before = await page.evaluate(() => (window.__pgViewRows = []).length);
       for (const k of seq) await page.keyboard.press(k);
       await sleep(cold ? 250 : 400);
       out.push(...(await page.evaluate((b) => (window.__pgViewRows ?? []).slice(b), before)));
@@ -277,7 +279,7 @@ async function searchRun(pg) {
     await pg.keyboard.press("/");
     await sleep(250);
     for (const ch of q) {
-      const before = await pg.evaluate(() => (window.__pgSearchTimings ?? []).length);
+      const before = await pg.evaluate(() => (window.__pgSearchTimings = []).length);
       await pg.keyboard.type(ch);
       await sleep(180);
       out.push(...(await pg.evaluate((b) => (window.__pgSearchTimings ?? []).slice(b), before)));
@@ -300,7 +302,7 @@ async function searchBurst(pg, rounds = 3) {
     for (const q of ["budget", "from:ana", "kickoff notes", "is:unread", "invoice"]) {
       await pg.keyboard.press("/");
       await sleep(250);
-      const before = await pg.evaluate(() => (window.__pgSearchTimings ?? []).length);
+      const before = await pg.evaluate(() => (window.__pgSearchTimings = []).length);
       for (const ch of q) {
         await pg.keyboard.type(ch);
         await sleep(BURST_KEY_MS);
@@ -416,7 +418,7 @@ async function selectFirst(n) {
     await page.keyboard.press("Escape");
     await sleep(300);
     await quiet();
-    const before = await page.evaluate(() => (window.__pgKeyTimings ?? []).length);
+    const before = await page.evaluate(() => (window.__pgKeyTimings = []).length); // fresh: see hook()
     const t = await page.evaluate(() => performance.now());
     await page.keyboard.press("Meta+a");
     // The Rust (mock) selection answers while the user reaches for the next key.
