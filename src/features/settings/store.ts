@@ -90,7 +90,7 @@ const subscribe = (f: () => void) => {
 };
 
 export function useSettings(): State {
-  return useSyncExternalStore(subscribe, () => state);
+  return useSyncExternalStore(subscribe, () => state, () => state);
 }
 
 /** Tests only. */

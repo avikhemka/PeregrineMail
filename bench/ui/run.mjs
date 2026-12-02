@@ -3,7 +3,10 @@
 // numbers rank regressions, they are not the shipped app's absolute latency
 // (see docs/m1-design.md, "Performance").
 //
-//   node bench/ui/run.mjs [--out file.json] [--threads 100000] [--headed] [--no-build]
+//   node bench/ui/run.mjs [--out file.json] [--threads 100000] [--headed] [--no-build] [--auto-ai]
+//
+// --auto-ai: run with the automatic AI features on (AI-8 one-line summaries in the rows,
+// SPL-6 categories), to check they don't cost the list its budgets.
 //
 // Exits 0 always; the budget gate is bench/check.py (scripts/bench.sh --ui).
 
@@ -25,6 +28,7 @@ const opt = (k, d) => {
 const flag = (k) => args.includes(k);
 const OUT = opt("--out", join(repo, "bench/results/ui-latest.json"));
 const THREADS = Number(opt("--threads", "100000"));
+const AUTO_AI = flag("--auto-ai");
 const DIST = join(repo, "build/bench-dist");
 process.env.BENCH_DIST = DIST;
 
@@ -71,6 +75,16 @@ page.on("pageerror", (e) => errors.push(String(e)));
 
 const results = { env: { browser: `chromium ${browser.version()}`, threads: THREADS, viewport: "1440x900", mockLatency: "default (list 2-8 ms, thread 8-25 ms, search 2-6 ms)" }, metrics: {}, notes: [] };
 
+if (AUTO_AI) {
+  results.env.autoAi = "on (ai.auto.summaries, ai.auto.categorize, 2 categories)";
+  await page.addInitScript(() => {
+    const cats = [
+      { id: "receipts", name: "Receipts", description: "invoice order receipt payment" },
+      { id: "recruiting", name: "Recruiting", description: "candidate interview hiring offer" },
+    ];
+    localStorage.setItem("pg.mock.settings", JSON.stringify({ values: { "ai.auto.summaries": true, "ai.auto.categorize": true, "ai.categories": cats } }));
+  });
+}
 const t0 = Date.now();
 await page.goto(`${base}/?threads=${THREADS}&newmail=0`);
 await page.waitForSelector(".tl [role=option], .tl .row, .tl-spacer", { timeout: 60_000 });

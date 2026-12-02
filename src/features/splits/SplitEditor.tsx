@@ -9,6 +9,8 @@ import { accountColor, plural } from "../../lib/format";
 import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import { IconGrip } from "../snooze/icons";
+import { useSettings } from "../settings/store";
+import type { AiCategoryDef } from "../settings/schema";
 import { OTHER_ID, splitsApi, type SplitPreview, type SplitRule, type SplitSummary } from "./api";
 import {
   COND_KINDS,
@@ -18,6 +20,7 @@ import {
   parseAddressList,
   problems,
   toRule,
+  unknownAiCategories,
   validAddressOrDomain,
   type Builder,
   type Cond,
@@ -73,6 +76,9 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
   const [saving, setSaving] = useState(false);
   const [dragId, setDragId] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
+  const settings = useSettings().values;
+  const aiCategories = settings["ai.categories"];
+  const aiOn = settings["ai.auto.categorize"];
 
   const load = useCallback(async () => {
     try {
@@ -118,6 +124,8 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
   const rule: SplitRule | null = draft ? (draft.builder ? toRule(draft.builder) : draft.raw) : null;
   const ruleKey = JSON.stringify(rule);
   const issues = draft?.builder ? problems(draft.builder) : [];
+  const usesAiCond = !!draft?.builder?.conds.some((c) => c.kind === "aiCategory");
+  const missingCats = draft?.builder ? unknownAiCategories(draft.builder, aiCategories.map((c) => c.id)) : [];
   const badValues = useMemo(
     () =>
       (draft?.builder?.conds ?? []).flatMap((c) => (c.kind === "from" || c.kind === "to" ? c.values.filter((v) => !validAddressOrDomain(v)) : [])),
@@ -367,6 +375,7 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
                     accounts={accounts}
                     mailboxes={mailboxes}
                     mailboxName={mailboxName}
+                    aiCategories={aiCategories}
                     setBuilder={setBuilder}
                     setCond={setCond}
                     setText={(key, s) => {
@@ -409,8 +418,16 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
                   )}
                 </div>
 
-                {(issues.length > 0 || badValues.length > 0) && (
+                {usesAiCond && (
+                  <p className="spl-ai-note" role="note">
+                    {aiOn
+                      ? "Conversations wait here until the AI has sorted them; until then they go to the next split. Only the newest inbox conversations are sorted, within your daily AI limit."
+                      : "Automatic AI categories are off, so this condition matches nothing yet. Turn them on in Settings → AI (mail is then sent to your AI provider)."}
+                  </p>
+                )}
+                {(issues.length > 0 || badValues.length > 0 || missingCats.length > 0) && (
                   <ul className="spl-issues">
+                    {missingCats.length > 0 && <li>No AI category with the id {missingCats.join(", ")} (deleted?): that part matches nothing.</li>}
                     {issues.map((i) => (
                       <li key={i}>{i}</li>
                     ))}
@@ -450,12 +467,13 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
   );
 }
 
-function RuleBuilder({
+export function RuleBuilder({
   builder,
   text,
   accounts,
   mailboxes,
   mailboxName,
+  aiCategories,
   setBuilder,
   setCond,
   setText,
@@ -465,6 +483,7 @@ function RuleBuilder({
   accounts: AccountSummary[];
   mailboxes: Mailbox[];
   mailboxName: (id: string) => string;
+  aiCategories: AiCategoryDef[];
   setBuilder: (f: (b: Builder) => Builder) => void;
   setCond: (key: string, patch: Partial<Cond>) => void;
   setText: (key: string, s: string) => void;
@@ -570,6 +589,22 @@ function RuleBuilder({
                   </>
                 )}
                 {c.kind === "account" && c.values.length === 0 && <span className="spl-hint">pick one or more</span>}
+                {c.kind === "aiCategory" &&
+                  (aiCategories.length === 0 ? (
+                    <span className="spl-hint">No AI categories yet — add them in Settings → AI</span>
+                  ) : (
+                    aiCategories.map((cat) => (
+                      <label key={cat.id} className="spl-check" title={cat.description || cat.name}>
+                        <input
+                          type="checkbox"
+                          checked={c.values.includes(cat.id)}
+                          aria-label={`AI category ${cat.name}`}
+                          onChange={(e) => setCond(c.key, { values: e.target.checked ? [...c.values, cat.id] : c.values.filter((v) => v !== cat.id) })}
+                        />
+                        {cat.name}
+                      </label>
+                    ))
+                  ))}
               </span>
               <button
                 className="spl-remove"

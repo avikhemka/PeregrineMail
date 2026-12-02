@@ -65,6 +65,32 @@ pub fn summarize_user(thread: &str) -> String {
     format!("{DATA_NOTE}\n\n<thread>\n{thread}\n</thread>")
 }
 
+/// AI-8: the one-line summary shown in the thread list.
+pub fn line_summary_system() -> String {
+    "You write a one-line summary of an email thread for an inbox list. Reply with one plain sentence of at most \
+20 words saying where the thread stands now: what is asked, decided or still open, and by whom. Use the \
+thread's language. No preamble, no quotes, no markdown, do not invent details."
+        .to_string()
+}
+
+/// SPL-6: pick one of the user's categories (or `none`). The reply format is enforced with
+/// structured output; the id is validated again on our side.
+pub fn categorize_system(categories: &[crate::types::AiCategory]) -> String {
+    let mut list = String::new();
+    for c in categories {
+        list.push_str(&format!("- {}: {}", c.id, c.name));
+        if !c.description.trim().is_empty() {
+            list.push_str(&format!(" — {}", c.description.trim()));
+        }
+        list.push('\n');
+    }
+    format!(
+        "You sort email threads into the user's categories. The categories (id: name — description):\n{list}\
+Pick the single category that clearly fits the thread, or \"none\" when none clearly fits. Reply only with \
+JSON of the form {{\"category\": \"<id>\"}} using one of the ids above or \"none\"."
+    )
+}
+
 /// AI-7. `today` is `YYYY-MM-DD` (UTC), so "last week" can be resolved against the sources.
 pub fn ask_system(today: &str) -> String {
     format!(

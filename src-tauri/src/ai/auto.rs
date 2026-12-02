@@ -1,0 +1,874 @@
+//! Automatic AI (PRD AI-5, AI-8, SPL-6): one opt-in background queue for AI work nobody
+//! asked for thread by thread. Design: docs/m1-design.md "Automatic AI".
+//!
+//! * Two features share it: one-line summaries of long inbox threads (AI-8, `ai_cache` kind
+//!   `line`) and AI categories for split rules (SPL-6, kind `category`). Each has its own
+//!   setting, **off by default**; the per-account AI switch (AI-5) still applies, and nothing
+//!   is sent without a key for the active provider.
+//! * Limits: a daily request cap and a daily token cap (local day, user-visible and editable),
+//!   at most [`CONCURRENCY`] requests at once, exponential back-off on 429 / 5xx / network
+//!   errors (honouring `retry-after`), a long pause on key or billing errors, and a pause while
+//!   the Mac runs on battery at 20 % or less (`pmset`, checked at most every two minutes).
+//!   Being offline shows up as network errors, so it backs off too.
+//! * Order: the newest [`WINDOW`] unified-inbox threads, newest first; per thread the
+//!   category first (it moves the thread between splits), then the summary.
+//! * The queue runs on its own thread with its own single-threaded runtime: it never blocks a
+//!   command or the UI. Results reach the UI as `ai:auto` events; classifications are pushed
+//!   to the split engine (`splits::SplitEngine::set_ai_labels`), which re-evaluates
+//!   membership without touching the mail DB.
+//!
+//! Cache keys (`ai_cache`: thread, kind, provider, model, `version_key`):
+//! * `line`: `l1:<newest non-draft message id>:<non-draft count>`; new mail makes it stale and
+//!   the thread is summarised again.
+//! * `category`: the answer is the category id (or `none`). Its `version_key` fingerprints the
+//!   definition it was made against: `c1:<id>:<hash of id, name, description>` for a category,
+//!   `c1:none:<hash of every category>` for `none`. Editing a category's name or description
+//!   invalidates the threads classified into it; any change to the list invalidates the
+//!   `none` answers (the new definition might fit them). Categories are sticky per thread
+//!   otherwise (new replies do not re-classify).
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use super::client::{self, ChatRequest, StreamError};
+use super::provider::{Effort, Provider};
+use super::{AiService, MailSource, Prepared, context, prompts};
+use crate::appdb::{AiCacheEntry, AppDb};
+use crate::settings::registry as reg;
+use crate::types::{AiAutoEvent, AiAutoStatus, AiAutoSummary, AiAutoUsage, AiCategory, AiPreview, AiUsage, ThreadDetail};
+
+pub const KIND_LINE: &str = "line";
+pub const KIND_CATEGORY: &str = "category";
+/// The classifier's answer when no category fits.
+pub const NONE: &str = "none";
+/// AI-8 "long": at least this many non-draft messages …
+pub const LONG_MIN_MESSAGES: usize = 4;
+/// … or at least this much message text (characters, HTML stripped; about 1 500 tokens).
+pub const LONG_MIN_CHARS: usize = 6_000;
+/// Newest unified-inbox threads considered on each pass.
+pub const WINDOW: usize = 300;
+/// Requests in flight at once.
+pub const CONCURRENCY: usize = 2;
+pub const EFFORT_AUTO: Effort = Effort::Low;
+const LINE_MAX_TOKENS: u32 = 120;
+const CATEGORY_MAX_TOKENS: u32 = 60;
+const LINE_THREAD_TOKENS: usize = 6_000;
+const CATEGORY_THREAD_TOKENS: usize = 1_500;
+const LINE_PROMPT: &str = "l1";
+const CATEGORY_PROMPT: &str = "c1";
+/// Internal app-DB key (not a user setting): today's usage.
+const S_USAGE: &str = "ai.auto.usage";
+const BACKOFF_BASE_SECS: i64 = 30;
+const BACKOFF_MAX_SECS: i64 = 3_600;
+/// Key, billing or model errors: wait this long (or until the settings change).
+const BLOCKED_SECS: i64 = 6 * 3_600;
+const LINE_MAX_CHARS: usize = 160;
+
+pub const EV_AUTO: &str = "ai:auto";
+
+#[cfg(test)]
+mod tests;
+
+/// One unified-inbox thread as the queue sees it (from the list row: no body read).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recent {
+    pub id: String,
+    pub account_id: String,
+    pub message_count: u32,
+    pub last_message_at: i64,
+}
+
+// ------------------------------------------------------------------ settings
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AutoConfig {
+    pub summaries: bool,
+    pub categorize: bool,
+    pub max_requests: u32,
+    pub max_tokens: u64,
+    pub pause_on_low_battery: bool,
+    pub categories: Vec<AiCategory>,
+}
+
+impl AutoConfig {
+    pub fn load(db: &AppDb) -> Self {
+        let get = |k: &str| -> Option<Value> {
+            let v = db.setting_get::<Value>(k).ok().flatten()?;
+            // Same rule as the settings snapshot: a value that no longer validates is the default.
+            (reg::get(k)?.validate)(&v).ok()
+        };
+        let def = |k: &str| reg::get(k).map(|d| (d.default)()).unwrap_or(Value::Null);
+        let val = |k: &str| get(k).unwrap_or_else(|| def(k));
+        Self {
+            summaries: val(reg::AUTO_SUMMARIES_KEY).as_bool().unwrap_or(false),
+            categorize: val(reg::AUTO_CATEGORIZE_KEY).as_bool().unwrap_or(false),
+            max_requests: val(reg::AUTO_MAX_REQUESTS_KEY).as_u64().unwrap_or(200) as u32,
+            max_tokens: val(reg::AUTO_MAX_TOKENS_KEY).as_u64().unwrap_or(300_000),
+            pause_on_low_battery: val(reg::AUTO_PAUSE_BATTERY_KEY).as_bool().unwrap_or(true),
+            categories: serde_json::from_value(val(reg::AI_CATEGORIES_KEY)).unwrap_or_default(),
+        }
+    }
+
+    fn classify(&self) -> bool {
+        self.categorize && !self.categories.is_empty()
+    }
+
+    fn any(&self) -> bool {
+        self.summaries || self.classify()
+    }
+}
+
+// ------------------------------------------------------------------ keys and parsing
+
+fn short_hash(s: &str) -> String {
+    Sha256::digest(s.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+fn category_fp(c: &AiCategory) -> String {
+    short_hash(&format!("{}\n{}\n{}", c.id, c.name.trim(), c.description.trim()))
+}
+
+/// `version_key` of a thread classified into `c`.
+pub fn category_key(c: &AiCategory) -> String {
+    format!("{CATEGORY_PROMPT}:{}:{}", c.id, category_fp(c))
+}
+
+/// `version_key` of a `none` answer: depends on every category.
+pub fn none_key(cats: &[AiCategory]) -> String {
+    let mut fps: Vec<String> = cats.iter().map(|c| format!("{}={}", c.id, category_fp(c))).collect();
+    fps.sort();
+    format!("{CATEGORY_PROMPT}:{NONE}:{}", short_hash(&fps.join(",")))
+}
+
+/// The category a cached answer still stands for, or None when the definitions moved on.
+pub fn valid_label(e: &AiCacheEntry, cats: &[AiCategory]) -> Option<String> {
+    if e.text == NONE {
+        return (e.version_key == none_key(cats)).then(|| NONE.to_string());
+    }
+    let c = cats.iter().find(|c| c.id == e.text)?;
+    (e.version_key == category_key(c)).then(|| c.id.clone())
+}
+
+fn key_for_answer(answer: &str, cats: &[AiCategory]) -> String {
+    match cats.iter().find(|c| c.id == answer) {
+        Some(c) => category_key(c),
+        None => none_key(cats),
+    }
+}
+
+/// The structured-output schema: `{"category": <one of the ids or "none">}`.
+pub fn category_schema(cats: &[AiCategory]) -> Value {
+    let mut ids: Vec<&str> = cats.iter().map(|c| c.id.as_str()).collect();
+    ids.push(NONE);
+    json!({
+        "type": "object",
+        "properties": { "category": { "type": "string", "enum": ids } },
+        "required": ["category"],
+        "additionalProperties": false,
+    })
+}
+
+/// The classifier's reply → a known category id, else `none` (invalid JSON, unknown id, …).
+pub fn parse_category(text: &str, cats: &[AiCategory]) -> String {
+    let t = text.trim();
+    let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).unwrap_or(t);
+    let t = t.strip_suffix("```").unwrap_or(t).trim();
+    let id = serde_json::from_str::<Value>(t)
+        .ok()
+        .and_then(|v| v.get("category").and_then(Value::as_str).map(|s| s.trim().to_ascii_lowercase()));
+    match id {
+        Some(id) if cats.iter().any(|c| c.id == id) => id,
+        _ => NONE.to_string(),
+    }
+}
+
+/// The model's reply → one short line (first non-empty line, quotes and labels stripped).
+pub fn clean_line(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut s = line.trim_start_matches(['-', '*', '•']).trim().to_string();
+    for p in ["Summary:", "summary:", "SUMMARY:"] {
+        if let Some(r) = s.strip_prefix(p) {
+            s = r.trim().to_string();
+        }
+    }
+    let s = s.trim_matches(|c| c == '"' || c == '“' || c == '”' || c == '\'').trim();
+    let s: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if s.is_empty() {
+        return None;
+    }
+    Some(if s.chars().count() > LINE_MAX_CHARS {
+        format!("{}…", s.chars().take(LINE_MAX_CHARS - 1).collect::<String>().trim_end())
+    } else {
+        s
+    })
+}
+
+/// AI-8: whether `t` is long enough to get an automatic summary.
+pub fn is_long(t: &ThreadDetail) -> bool {
+    let msgs: Vec<_> = t.messages.iter().filter(|m| !m.draft).collect();
+    if msgs.len() >= LONG_MIN_MESSAGES {
+        return true;
+    }
+    let mut chars = 0usize;
+    for m in msgs {
+        chars += m.body_html.as_deref().map(|h| context::html_to_text(h).chars().count()).unwrap_or(m.snippet.len());
+        if chars >= LONG_MIN_CHARS {
+            return true;
+        }
+    }
+    false
+}
+
+/// `version_key` of the one-line summary of `t` as it is now.
+pub fn line_key(t: &ThreadDetail) -> String {
+    format!("{LINE_PROMPT}:{}", super::summary_version(t).0)
+}
+
+// ------------------------------------------------------------------ seams
+
+pub type SendFuture = Pin<Box<dyn Future<Output = Result<(String, Option<AiUsage>), StreamError>> + Send>>;
+/// Sends one built request and returns the whole reply (tests: a fake provider).
+pub type Transport = Arc<dyn Fn(ChatRequest) -> SendFuture + Send + Sync>;
+/// True while the queue should pause for the battery.
+pub type PowerFn = Arc<dyn Fn() -> bool + Send + Sync>;
+
+pub fn http_transport(http: reqwest::Client) -> Transport {
+    Arc::new(move |req: ChatRequest| {
+        let http = http.clone();
+        Box::pin(async move { client::stream_chat(&http, &req, |_| {}).await })
+    })
+}
+
+/// Where results go: `ai:auto` events for the UI, labels for the split engine.
+pub trait AutoSink: Send + Sync {
+    /// New one-line summaries for these threads.
+    fn summaries(&self, thread_ids: Vec<String>);
+    /// The full, current classification map (thread id → category id or `none`).
+    fn labels(&self, by_thread: HashMap<String, String>);
+}
+
+pub struct TauriAutoSink {
+    pub app: tauri::AppHandle,
+    pub splits: Arc<crate::splits::SplitEngine>,
+}
+
+impl AutoSink for TauriAutoSink {
+    fn summaries(&self, thread_ids: Vec<String>) {
+        use tauri::Emitter;
+        let _ = self.app.emit(EV_AUTO, AiAutoEvent { kind: "summary".into(), thread_ids });
+    }
+    fn labels(&self, by_thread: HashMap<String, String>) {
+        use tauri::Emitter;
+        if self.splits.set_ai_labels(by_thread) {
+            let _ = self.app.emit(EV_AUTO, AiAutoEvent { kind: "category".into(), thread_ids: Vec::new() });
+            let _ = self.app.emit(crate::tray::EVENT_SPLITS_CHANGED, ());
+        }
+    }
+}
+
+/// On battery power at 20 % or less (`pmset -g batt`), cached for two minutes. A Mac without a
+/// battery, or a failed `pmset`, never pauses.
+pub fn pmset_low_battery() -> bool {
+    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut g = CACHE.lock();
+    if let Some((at, v)) = *g
+        && at.elapsed() < Duration::from_secs(120)
+    {
+        return v;
+    }
+    let v = std::process::Command::new("/usr/bin/pmset")
+        .args(["-g", "batt"])
+        .output()
+        .ok()
+        .map(|o| parse_pmset(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or(false);
+    *g = Some((Instant::now(), v));
+    v
+}
+
+pub fn parse_pmset(out: &str) -> bool {
+    if !out.contains("'Battery Power'") {
+        return false;
+    }
+    let pct = out
+        .split(|c: char| c.is_whitespace() || c == ';' || c == '\t')
+        .find_map(|w| w.strip_suffix('%').and_then(|n| n.parse::<u32>().ok()));
+    pct.is_some_and(|p| p <= 20)
+}
+
+// ------------------------------------------------------------------ the queue
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Off,
+    NoKey,
+    NoModel,
+    PausedBattery,
+    Backoff(i64),
+    CapReached,
+    Idle,
+    /// Requests sent this pass.
+    Worked(usize),
+}
+
+impl Outcome {
+    fn state(&self) -> &'static str {
+        match self {
+            Outcome::Off => "off",
+            Outcome::NoKey => "no-key",
+            Outcome::NoModel => "no-model",
+            Outcome::PausedBattery => "paused-battery",
+            Outcome::Backoff(_) => "backoff",
+            Outcome::CapReached => "cap-reached",
+            Outcome::Idle => "idle",
+            Outcome::Worked(_) => "working",
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    backoff_until: i64,
+    failures: u32,
+    last_error: Option<String>,
+    /// Threads with nothing to do for the summary, at this (message count, last message) hint.
+    seen_line: HashMap<String, (u32, i64)>,
+    /// Threads the classifier answered or can't classify (drafts only, a refused request).
+    seen_cat: HashSet<String>,
+    /// Current valid classifications, and what they were loaded for.
+    labels: HashMap<String, String>,
+    labels_for: Option<String>,
+    last: Option<Outcome>,
+}
+
+enum JobKind {
+    Line { version_key: String, message_count: u32, hint: (u32, i64) },
+    Category,
+}
+
+struct Job {
+    thread_id: String,
+    kind: JobKind,
+    prepared: Prepared,
+    est_tokens: u64,
+}
+
+pub struct AutoAi {
+    ai: Arc<AiService>,
+    send: Transport,
+    power: PowerFn,
+    sink: Arc<dyn AutoSink>,
+    state: Mutex<State>,
+    wake: tokio::sync::Notify,
+}
+
+fn local_day(now: i64) -> String {
+    let (y, m, d) = crate::search::dates::date_of(now, crate::search::dates::Tz::Local);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+impl AutoAi {
+    pub fn new(ai: Arc<AiService>, send: Transport, power: PowerFn, sink: Arc<dyn AutoSink>) -> Arc<Self> {
+        Arc::new(Self { ai, send, power, sink, state: Mutex::new(State::default()), wake: tokio::sync::Notify::new() })
+    }
+
+    /// Settings, key or mail changed: run a pass soon. `reset` also ends a back-off (a new key
+    /// or provider may fix what failed).
+    pub fn nudge(&self, reset: bool) {
+        if reset {
+            let mut s = self.state.lock();
+            s.backoff_until = 0;
+            s.failures = 0;
+            s.last_error = None;
+        }
+        self.wake.notify_one();
+    }
+
+    fn appdb(&self) -> Option<Arc<AppDb>> {
+        self.ai.appdb().map_err(|e| log::warn!("ai auto: app db: {}", e.message)).ok()
+    }
+
+    pub fn usage(&self, db: &AppDb, now: i64) -> AiAutoUsage {
+        let day = local_day(now);
+        match db.setting_get::<AiAutoUsage>(S_USAGE).ok().flatten() {
+            Some(u) if u.day == day => u,
+            _ => AiAutoUsage { day, requests: 0, tokens: 0 },
+        }
+    }
+
+    /// Reload the classifications when categories, provider or model changed, and push them.
+    fn refresh_labels(&self, db: &AppDb, cfg: &AutoConfig, p: Provider, model: Option<&str>) {
+        let want = match (cfg.classify(), model) {
+            (true, Some(m)) => Some(format!("{}|{m}|{}", p.id(), none_key(&cfg.categories))),
+            _ => None,
+        };
+        if self.state.lock().labels_for == want && want.is_some() {
+            return;
+        }
+        let map: HashMap<String, String> = match (&want, model) {
+            (Some(_), Some(m)) => db
+                .ai_cache_list(KIND_CATEGORY, p.id(), m)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|e| valid_label(&e, &cfg.categories).map(|c| (e.thread_id, c)))
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let changed = {
+            let mut s = self.state.lock();
+            let changed = s.labels != map || s.labels_for != want;
+            if s.labels_for != want {
+                s.seen_cat.clear();
+            }
+            s.labels = map.clone();
+            s.labels_for = want;
+            changed
+        };
+        if changed {
+            self.sink.labels(map);
+        }
+    }
+
+    /// Load the cached classifications and push them to the splits. Sends nothing.
+    pub fn prime(&self) {
+        let Some(db) = self.appdb() else { return };
+        let cfg = AutoConfig::load(&db);
+        let p = self.ai.provider().unwrap_or_default();
+        let model = self.ai.default_model(p).ok().flatten();
+        self.refresh_labels(&db, &cfg, p, model.as_deref());
+    }
+
+    fn finish(&self, o: Outcome) -> Outcome {
+        self.state.lock().last = Some(o.clone());
+        o
+    }
+
+    /// One pass: pick up to [`CONCURRENCY`] jobs (newest first), send them, store results.
+    pub async fn run_once(&self, mail: &dyn MailSource, now: i64) -> Outcome {
+        let Some(db) = self.appdb() else { return self.finish(Outcome::Off) };
+        let cfg = AutoConfig::load(&db);
+        let p = self.ai.provider().unwrap_or_default();
+        let model = self.ai.default_model(p).ok().flatten();
+        self.refresh_labels(&db, &cfg, p, model.as_deref());
+        if !cfg.any() {
+            return self.finish(Outcome::Off);
+        }
+        let Some(key) = self.ai.key(p).ok().flatten() else { return self.finish(Outcome::NoKey) };
+        let Some(model) = model else { return self.finish(Outcome::NoModel) };
+        let until = self.state.lock().backoff_until;
+        if now < until {
+            return self.finish(Outcome::Backoff(until));
+        }
+        if cfg.pause_on_low_battery && (self.power)() {
+            return self.finish(Outcome::PausedBattery);
+        }
+        let mut usage = self.usage(&db, now);
+        if usage.requests >= cfg.max_requests || usage.tokens >= cfg.max_tokens {
+            return self.finish(Outcome::CapReached);
+        }
+        let slots = CONCURRENCY.min((cfg.max_requests - usage.requests) as usize);
+        let mut jobs = self.collect(mail, &db, &cfg, p, &model, slots);
+        if jobs.is_empty() {
+            return self.finish(Outcome::Idle);
+        }
+        // Token cap: never start a request whose estimate would cross it.
+        let mut budget = cfg.max_tokens.saturating_sub(usage.tokens);
+        jobs.retain(|j| {
+            let fits = j.est_tokens <= budget;
+            if fits {
+                budget -= j.est_tokens;
+            }
+            fits
+        });
+        if jobs.is_empty() {
+            return self.finish(Outcome::CapReached);
+        }
+
+        let handles: Vec<_> = jobs.iter().map(|j| tokio::spawn((self.send)(self.ai.build(&j.prepared, &key)))).collect();
+        let mut results = Vec::with_capacity(handles.len());
+        for h in handles {
+            results.push(h.await.unwrap_or_else(|e| Err(StreamError::new("internal", e.to_string()))));
+        }
+
+        let sent = jobs.len();
+        let mut new_lines = Vec::new();
+        let mut labels_changed = false;
+        let mut failure: Option<StreamError> = None;
+        for (job, res) in jobs.into_iter().zip(results) {
+            match res {
+                Ok((text, u)) => {
+                    usage.requests += 1;
+                    usage.tokens += u.map(|u| u.total_tokens).filter(|&t| t > 0).unwrap_or(job.est_tokens);
+                    match job.kind {
+                        JobKind::Line { version_key, message_count, hint } => {
+                            if let Some(line) = clean_line(&text) {
+                                let e = AiCacheEntry {
+                                    thread_id: job.thread_id.clone(),
+                                    kind: KIND_LINE.into(),
+                                    provider: p.id().into(),
+                                    model: model.clone(),
+                                    version_key,
+                                    text: line,
+                                    message_count,
+                                    created_at: now,
+                                };
+                                if let Err(er) = db.ai_cache_put(&e) {
+                                    log::warn!("ai auto: summary not cached: {er}");
+                                }
+                                new_lines.push(job.thread_id.clone());
+                            }
+                            self.state.lock().seen_line.insert(job.thread_id, hint);
+                        }
+                        JobKind::Category => {
+                            let answer = parse_category(&text, &cfg.categories);
+                            let e = AiCacheEntry {
+                                thread_id: job.thread_id.clone(),
+                                kind: KIND_CATEGORY.into(),
+                                provider: p.id().into(),
+                                model: model.clone(),
+                                version_key: key_for_answer(&answer, &cfg.categories),
+                                text: answer.clone(),
+                                message_count: 0,
+                                created_at: now,
+                            };
+                            if let Err(er) = db.ai_cache_put(&e) {
+                                log::warn!("ai auto: category not cached: {er}");
+                            }
+                            let mut s = self.state.lock();
+                            s.seen_cat.insert(job.thread_id.clone());
+                            s.labels.insert(job.thread_id, answer);
+                            labels_changed = true;
+                        }
+                    }
+                }
+                Err(e) => {
+                    // The request reached the provider (or tried to): it counts against the cap.
+                    usage.requests += 1;
+                    if is_retryable(&e.code) || is_blocking(&e.code) {
+                        if failure.is_none() {
+                            failure = Some(e);
+                        }
+                    } else {
+                        // This thread's request can't succeed as is (refusal, too long, bad
+                        // request): don't retry it until the thread changes.
+                        log::info!("ai auto: {} skipped: {}", job.thread_id, e.code);
+                        let mut s = self.state.lock();
+                        match job.kind {
+                            JobKind::Line { hint, .. } => {
+                                s.seen_line.insert(job.thread_id, hint);
+                            }
+                            JobKind::Category => {
+                                s.seen_cat.insert(job.thread_id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Err(e) = db.setting_set(S_USAGE, &usage) {
+            log::warn!("ai auto: usage not saved: {e}");
+        }
+        {
+            let mut s = self.state.lock();
+            match &failure {
+                Some(e) if is_blocking(&e.code) => {
+                    s.backoff_until = now + BLOCKED_SECS;
+                    s.last_error = Some(e.message.clone());
+                }
+                Some(e) => {
+                    s.failures += 1;
+                    let exp = BACKOFF_BASE_SECS.saturating_mul(1i64 << (s.failures - 1).min(10));
+                    let wait = e.retry_after.map(|r| r as i64).unwrap_or(exp).clamp(1, BACKOFF_MAX_SECS);
+                    s.backoff_until = now + wait;
+                    s.last_error = Some(e.message.clone());
+                }
+                None => {
+                    s.failures = 0;
+                    s.last_error = None;
+                }
+            }
+        }
+        if !new_lines.is_empty() {
+            self.sink.summaries(new_lines);
+        }
+        if labels_changed {
+            let map = self.state.lock().labels.clone();
+            self.sink.labels(map);
+        }
+        let until = self.state.lock().backoff_until;
+        match failure {
+            Some(_) => self.finish(Outcome::Backoff(until)),
+            None => self.finish(Outcome::Worked(sent)),
+        }
+    }
+
+    /// The next jobs, newest thread first.
+    fn collect(&self, mail: &dyn MailSource, db: &AppDb, cfg: &AutoConfig, p: Provider, model: &str, slots: usize) -> Vec<Job> {
+        let recents = match mail.inbox_recent(WINDOW) {
+            Ok(r) => r,
+            Err(e) => {
+                log::warn!("ai auto: inbox: {e:#}");
+                return Vec::new();
+            }
+        };
+        let in_window: HashSet<String> = recents.iter().map(|r| r.id.clone()).collect();
+        let (labelled, seen_cat, seen_line) = {
+            let s = self.state.lock();
+            (s.labels.keys().cloned().collect::<HashSet<_>>(), s.seen_cat.clone(), s.seen_line.clone())
+        };
+        let mut enabled: HashMap<String, bool> = HashMap::new();
+        let mut jobs = Vec::new();
+        let mut new_seen_line = Vec::new();
+        let mut new_seen_cat = Vec::new();
+        for r in recents {
+            if jobs.len() >= slots {
+                break;
+            }
+            let on = *enabled.entry(r.account_id.clone()).or_insert_with(|| self.ai.account_enabled(&r.account_id).unwrap_or(false));
+            if !on {
+                continue;
+            }
+            let hint = (r.message_count, r.last_message_at);
+            let want_cat = cfg.classify() && !labelled.contains(&r.id) && !seen_cat.contains(&r.id);
+            let want_line = cfg.summaries && seen_line.get(&r.id) != Some(&hint);
+            if !want_cat && !want_line {
+                continue;
+            }
+            let t = match mail.thread(&r.id) {
+                Ok(Some(t)) => t,
+                Ok(None) => continue,
+                Err(e) => {
+                    log::warn!("ai auto: thread {}: {e:#}", r.id);
+                    continue;
+                }
+            };
+            // The thread's own account decides too (AI-5).
+            if t.account_id != r.account_id && !t.account_id.is_empty() && !self.ai.account_enabled(&t.account_id).unwrap_or(false) {
+                continue;
+            }
+            let has_mail = t.messages.iter().any(|m| !m.draft);
+            if want_cat {
+                if has_mail {
+                    let prepared = self.prepare_category(p, model, &t, &cfg.categories);
+                    jobs.push(job(&r.id, JobKind::Category, prepared, CATEGORY_MAX_TOKENS));
+                } else {
+                    new_seen_cat.push(r.id.clone());
+                }
+            }
+            if want_line && jobs.len() < slots {
+                if !has_mail || !is_long(&t) {
+                    new_seen_line.push((r.id.clone(), hint));
+                } else {
+                    let vk = line_key(&t);
+                    let cached = db.ai_cache_get(&r.id, KIND_LINE, p.id(), model).ok().flatten();
+                    if cached.is_some_and(|c| c.version_key == vk) {
+                        new_seen_line.push((r.id.clone(), hint));
+                    } else {
+                        let prepared = self.prepare_line(p, model, &t);
+                        let kind = JobKind::Line { version_key: vk, message_count: t.messages.len() as u32, hint };
+                        jobs.push(job(&r.id, kind, prepared, LINE_MAX_TOKENS));
+                    }
+                }
+            }
+        }
+        let mut s = self.state.lock();
+        s.seen_line.extend(new_seen_line);
+        s.seen_cat.extend(new_seen_cat);
+        // Forget threads that left the window (bounded memory).
+        if s.seen_line.len() > 2 * WINDOW {
+            s.seen_line.retain(|id, _| in_window.contains(id));
+        }
+        if s.seen_cat.len() > 2 * WINDOW {
+            s.seen_cat.retain(|id| in_window.contains(id));
+        }
+        jobs
+    }
+
+    fn prepared(&self, p: Provider, model: &str, system: String, user: String, fit: &context::FittedThread, max_tokens: u32, schema: Option<Value>) -> Prepared {
+        let messages = prompts::messages(system, user);
+        let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
+        Prepared {
+            preview: AiPreview {
+                provider: p,
+                max_tokens: self.ai.sent_max_tokens(p, model, max_tokens),
+                model: model.to_string(),
+                messages,
+                estimated_prompt_tokens: est as u32,
+                truncated: fit.truncated,
+                omitted_messages: fit.omitted as u32,
+                thread_messages: fit.included as u32,
+                voice_samples: 0,
+                sources: Vec::new(),
+                search_queries: Vec::new(),
+                sources_left_out: 0,
+            },
+            temperature: 0.2,
+            effort: EFFORT_AUTO,
+            cache_system: false,
+            cache: None,
+            json_schema: schema,
+        }
+    }
+
+    fn budget(&self, p: Provider, model: &str, max_tokens: u32, system: &str, cap: usize) -> usize {
+        AiService::thread_budget(self.ai.context_length(p, model), max_tokens, system).min(cap)
+    }
+
+    fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail) -> Prepared {
+        let system = prompts::line_summary_system();
+        let fit = context::fit_thread(t, self.budget(p, model, LINE_MAX_TOKENS, &system, LINE_THREAD_TOKENS));
+        let user = prompts::summarize_user(&fit.text);
+        self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None)
+    }
+
+    fn prepare_category(&self, p: Provider, model: &str, t: &ThreadDetail, cats: &[AiCategory]) -> Prepared {
+        let system = prompts::categorize_system(cats);
+        let fit = context::fit_thread(t, self.budget(p, model, CATEGORY_MAX_TOKENS, &system, CATEGORY_THREAD_TOKENS));
+        let user = prompts::summarize_user(&fit.text);
+        self.prepared(p, model, system, user, &fit, CATEGORY_MAX_TOKENS, Some(category_schema(cats)))
+    }
+
+    // ---------------------------------------------------------------- reads for the UI
+
+    /// `ai_auto_status`.
+    pub fn status(&self, now: i64) -> AiAutoStatus {
+        let db = self.appdb();
+        let cfg = db.as_deref().map(AutoConfig::load);
+        let p = self.ai.provider().unwrap_or_default();
+        let model = self.ai.default_model(p).ok().flatten();
+        let usage = db.as_deref().map(|d| self.usage(d, now)).unwrap_or_default();
+        let s = self.state.lock();
+        let cfg = cfg.unwrap_or(AutoConfig {
+            summaries: false,
+            categorize: false,
+            max_requests: 200,
+            max_tokens: 300_000,
+            pause_on_low_battery: true,
+            categories: Vec::new(),
+        });
+        // Settings may have changed since the last pass; the obvious states are known at once.
+        let state = if !cfg.any() {
+            Outcome::Off
+        } else if self.ai.key(p).ok().flatten().is_none() {
+            Outcome::NoKey
+        } else if model.is_none() {
+            Outcome::NoModel
+        } else if usage.requests >= cfg.max_requests || usage.tokens >= cfg.max_tokens {
+            Outcome::CapReached
+        } else if now < s.backoff_until {
+            Outcome::Backoff(s.backoff_until)
+        } else {
+            match &s.last {
+                Some(o @ (Outcome::PausedBattery | Outcome::Worked(_) | Outcome::Idle)) => o.clone(),
+                _ => Outcome::Idle,
+            }
+        };
+        AiAutoStatus {
+            summaries: cfg.summaries,
+            categorize: cfg.categorize,
+            state: state.state().into(),
+            detail: if matches!(state, Outcome::Backoff(_)) { s.last_error.clone() } else { None },
+            usage,
+            max_requests: cfg.max_requests,
+            max_tokens: cfg.max_tokens,
+            resume_at: match state {
+                Outcome::Backoff(t) => Some(t),
+                _ => None,
+            },
+            provider: p,
+            model,
+        }
+    }
+
+    /// `ai_auto_summaries`: cached one-line summaries of these threads for the active provider
+    /// and model. Local only; empty while the feature is off.
+    pub fn summaries_for(&self, thread_ids: &[String]) -> HashMap<String, AiAutoSummary> {
+        let Some(db) = self.appdb() else { return HashMap::new() };
+        if !AutoConfig::load(&db).summaries {
+            return HashMap::new();
+        }
+        let p = self.ai.provider().unwrap_or_default();
+        let Some(model) = self.ai.default_model(p).ok().flatten() else { return HashMap::new() };
+        let ids: Vec<String> = thread_ids.iter().take(500).cloned().collect();
+        db.ai_cache_get_many(&ids, KIND_LINE, p.id(), &model)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| (e.thread_id, AiAutoSummary { text: e.text, message_count: e.message_count, created_at: e.created_at }))
+            .collect()
+    }
+
+    /// The current classifications.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn labels(&self) -> HashMap<String, String> {
+        self.state.lock().labels.clone()
+    }
+
+    // ---------------------------------------------------------------- the background loop
+
+    fn wait_after(o: &Outcome, now: i64) -> Duration {
+        Duration::from_secs(match o {
+            Outcome::Worked(_) => 1,
+            Outcome::Idle => 120,
+            Outcome::Backoff(t) => (*t - now).clamp(1, BLOCKED_SECS) as u64,
+            Outcome::CapReached => 900,
+            Outcome::Off | Outcome::NoKey | Outcome::NoModel | Outcome::PausedBattery => 300,
+        })
+    }
+
+    /// Run the queue on its own thread (single-threaded runtime) until the app exits.
+    pub fn start(self: &Arc<Self>, mail: Arc<dyn MailSource>) {
+        let me = self.clone();
+        let spawned = std::thread::Builder::new().name("ai-auto".into()).spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+                Ok(rt) => rt,
+                Err(e) => {
+                    log::warn!("ai auto: no runtime: {e}");
+                    return;
+                }
+            };
+            // Classified threads go to their splits from the first frame (local only).
+            me.prime();
+            rt.block_on(async move {
+                // Let launch and the first sync settle.
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(20)) => {}
+                    _ = me.wake.notified() => {}
+                }
+                loop {
+                    let now = crate::appdb::now_unix();
+                    let out = me.run_once(mail.as_ref(), now).await;
+                    let wait = Self::wait_after(&out, now);
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        // Coalesce bursts (a sync emits many mail:changed events).
+                        _ = me.wake.notified() => tokio::time::sleep(Duration::from_secs(2)).await,
+                    }
+                }
+            });
+        });
+        if let Err(e) = spawned {
+            log::warn!("ai auto: thread not started: {e}");
+        }
+    }
+}
+
+fn job(id: &str, kind: JobKind, prepared: Prepared, reply: u32) -> Job {
+    let est_tokens = prepared.preview.estimated_prompt_tokens as u64 + reply as u64;
+    Job { thread_id: id.to_string(), kind, prepared, est_tokens }
+}
+
+fn is_retryable(code: &str) -> bool {
+    matches!(code, "rate-limited" | "provider-error" | "timeout" | "network" | "internal")
+}
+
+/// Errors no other thread would avoid: wait long (or until the user changes the settings).
+fn is_blocking(code: &str) -> bool {
+    matches!(code, "invalid-key" | "insufficient-credits" | "forbidden" | "no-key" | "model-unavailable")
+}

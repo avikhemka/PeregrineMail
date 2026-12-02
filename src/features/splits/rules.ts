@@ -7,13 +7,13 @@
 
 import type { SplitRule } from "./api";
 
-export type CondKind = "addressedToMe" | "from" | "to" | "internal" | "mailingList" | "hasAttachment" | "mailbox" | "account";
+export type CondKind = "addressedToMe" | "from" | "to" | "internal" | "mailingList" | "hasAttachment" | "mailbox" | "account" | "aiCategory";
 
 export interface Cond {
   key: string;
   kind: CondKind;
   negate: boolean;
-  /** Addresses/domains (from, to), mailbox ids, account ids. */
+  /** Addresses/domains (from, to), mailbox ids, account ids, AI category ids. */
   values: string[];
   /** internal only. */
   scope: "sender" | "any";
@@ -33,6 +33,13 @@ export const COND_KINDS: { kind: CondKind; label: string; neg: string; hint: str
   { kind: "hasAttachment", label: "Has attachments", neg: "No attachments", hint: "Some message in the conversation has a file attached", list: false },
   { kind: "mailbox", label: "In label or folder", neg: "Not in label or folder", hint: "The conversation carries one of these labels or sits in one of these folders", list: true },
   { kind: "account", label: "In account", neg: "Not in account", hint: "The conversation belongs to one of these accounts", list: true },
+  {
+    kind: "aiCategory",
+    label: "AI category is",
+    neg: "AI category is not",
+    hint: "The background AI classifier put the conversation in one of these categories (Settings → AI). Until a conversation is classified, this split skips it and it goes to the next split.",
+    list: true,
+  },
 ];
 
 export const kindInfo = (k: CondKind) => COND_KINDS.find((c) => c.kind === k)!;
@@ -51,6 +58,7 @@ function leafToCond(r: SplitRule, negate: boolean): Cond | null {
   if ("mailbox" in r) return { ...c, kind: "mailbox", values: [...r.mailbox] };
   if ("account" in r) return { ...c, kind: "account", values: [...r.account] };
   if ("internal" in r) return { ...c, kind: "internal", scope: r.internal };
+  if ("aiCategory" in r) return { ...c, kind: "aiCategory", values: [...r.aiCategory] };
   return null;
 }
 
@@ -98,6 +106,9 @@ function condToRule(c: Cond): SplitRule {
     case "internal":
       r = { internal: c.scope };
       break;
+    case "aiCategory":
+      r = { aiCategory: vals };
+      break;
   }
   return c.negate ? { not: r } : r;
 }
@@ -119,6 +130,20 @@ export function problems(b: Builder): string[] {
   return out;
 }
 
+/** Whether a rule uses an AI category anywhere (such a split waits for classification, SPL-6). */
+export function usesAi(rule: SplitRule | null | undefined): boolean {
+  if (!rule) return false;
+  if ("all" in rule) return rule.all.some(usesAi);
+  if ("any" in rule) return rule.any.some(usesAi);
+  if ("not" in rule) return usesAi(rule.not);
+  return "aiCategory" in rule;
+}
+
+/** AI category ids the rule names that are not defined (any more). */
+export function unknownAiCategories(b: Builder, known: string[]): string[] {
+  return [...new Set(b.conds.filter((c) => c.kind === "aiCategory").flatMap((c) => c.values.filter((v) => !known.includes(v))))];
+}
+
 /** Split "a@b.com, c.com; d.org" typed into an address field into clean entries. */
 export function parseAddressList(s: string): string[] {
   return [...new Set(s.split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean))];
@@ -130,7 +155,10 @@ export function validAddressOrDomain(s: string): boolean {
 }
 
 /** One-line plain description of a rule (tab tooltip). */
-export function describeRule(rule: SplitRule | null, names: { mailbox?: (id: string) => string; account?: (id: string) => string } = {}): string {
+export function describeRule(
+  rule: SplitRule | null,
+  names: { mailbox?: (id: string) => string; account?: (id: string) => string; aiCategory?: (id: string) => string } = {},
+): string {
   if (!rule) return "Everything the other splits don’t take";
   const b = fromRule(rule);
   if (!b) return "Custom rule";
@@ -140,7 +168,7 @@ export function describeRule(rule: SplitRule | null, names: { mailbox?: (id: str
     const label = c.negate ? info.neg : info.label;
     if (c.kind === "internal") return `${label}${c.scope === "any" ? " (anyone on it)" : ""}`;
     if (!info.list) return label;
-    const map = c.kind === "mailbox" ? names.mailbox : c.kind === "account" ? names.account : undefined;
+    const map = c.kind === "mailbox" ? names.mailbox : c.kind === "account" ? names.account : c.kind === "aiCategory" ? names.aiCategory : undefined;
     const vals = c.values.map((v) => (map ? map(v) : v));
     return `${label} ${vals.length > 3 ? `${vals.slice(0, 3).join(", ")} +${vals.length - 3}` : vals.join(", ")}`;
   });

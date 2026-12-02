@@ -15,6 +15,15 @@ export const BODY_WINDOW_CHOICES: [BodyWindow, string][] = [
   [30, "30 days"],
 ];
 
+/** SPL-6 AI category (mirrors `AiCategory` in lib/api). */
+export interface AiCategoryDef {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export const MAX_AI_CATEGORIES = 20;
+
 export interface Snippet {
   id: string;
   name: string;
@@ -41,6 +50,13 @@ export interface SettingsValues {
   "ai.defaultModel": string | null;
   "ai.anthropic.defaultModel": string | null;
   "ai.accountEnabled": Record<string, boolean>;
+  /** AI-8 / SPL-6 automatic AI: off by default (AI-5). */
+  "ai.auto.summaries": boolean;
+  "ai.auto.categorize": boolean;
+  "ai.auto.maxRequestsPerDay": number;
+  "ai.auto.maxTokensPerDay": number;
+  "ai.auto.pauseOnLowBattery": boolean;
+  "ai.categories": AiCategoryDef[];
 }
 
 export type SettingKey = keyof SettingsValues;
@@ -64,6 +80,12 @@ export const DEFAULTS: SettingsValues = {
   "ai.defaultModel": null,
   "ai.anthropic.defaultModel": null,
   "ai.accountEnabled": {},
+  "ai.auto.summaries": false,
+  "ai.auto.categorize": false,
+  "ai.auto.maxRequestsPerDay": 200,
+  "ai.auto.maxTokensPerDay": 300000,
+  "ai.auto.pauseOnLowBattery": true,
+  "ai.categories": [],
 };
 
 /** `settings_get_all` result. */
@@ -134,6 +156,9 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "compose.sendAndMarkDone":
     case "notify.enabled":
     case "app.launchAtLogin":
+    case "ai.auto.summaries":
+    case "ai.auto.categorize":
+    case "ai.auto.pauseOnLowBattery":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "compose.defaultIdentityId":
     case "ai.defaultModel":
@@ -168,6 +193,12 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       }
       return ok(out);
     }
+    case "ai.auto.maxRequestsPerDay":
+      return intRange(v, 1, 5000, "requests");
+    case "ai.auto.maxTokensPerDay":
+      return intRange(v, 1000, 10_000_000, "tokens");
+    case "ai.categories":
+      return validateCategories(v);
     case "ai.accountEnabled":
       if (!v || typeof v !== "object" || Array.isArray(v) || Object.values(v).some((x) => typeof x !== "boolean"))
         return bad("An object of account → on/off.");
@@ -181,6 +212,48 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return ok(v);
   }
   return bad(`Unknown setting “${key as string}”.`);
+}
+
+/** "Receipts & invoices" → "receipts-invoices" (same rule as registry.rs `category_slug`). */
+export function categorySlug(name: string): string {
+  let s = "";
+  for (const c of name.trim().toLowerCase()) {
+    if (/[a-z0-9]/.test(c)) s += c;
+    else if (s && !s.endsWith("-")) s += "-";
+  }
+  s = s.replace(/-+$/, "").slice(0, 40).replace(/-+$/, "");
+  return !s || s === "none" ? `cat-${name.length}` : s;
+}
+
+/** A free id for a new category named `name`, unique among `taken`. */
+export function newCategoryId(name: string, taken: string[]): string {
+  const base = categorySlug(name || "category");
+  if (!taken.includes(base)) return base;
+  for (let i = 2; ; i++) {
+    const id = `${base.slice(0, 36)}-${i}`;
+    if (!taken.includes(id)) return id;
+  }
+}
+
+/** Mirrors registry.rs `ai_categories`. */
+export function validateCategories(v: unknown): Check<AiCategoryDef[]> {
+  if (!Array.isArray(v)) return bad("A list of categories.");
+  if (v.length > MAX_AI_CATEGORIES) return bad(`At most ${MAX_AI_CATEGORIES} categories.`);
+  const out: AiCategoryDef[] = [];
+  for (const [i, c] of v.entries()) {
+    if (!c || typeof c !== "object") return bad(`Category ${i + 1} isn’t valid.`);
+    const o = c as Record<string, unknown>;
+    const name = typeof o.name === "string" ? o.name.trim() : "";
+    if (!name || [...name].length > 40) return bad(`Category ${i + 1} needs a name of 1–40 characters.`);
+    const description = typeof o.description === "string" ? o.description.trim() : "";
+    if ([...description].length > 300) return bad(`“${name}”: keep the description under 300 characters.`);
+    const id = typeof o.id === "string" && o.id.trim() ? o.id.trim() : categorySlug(name);
+    if (!/^[a-z0-9-]{1,40}$/.test(id)) return bad(`“${name}”: id “${id}” must be 1–40 of a–z, 0–9 and -.`);
+    if (id === "none") return bad("“none” is reserved.");
+    if (out.some((x) => x.id === id)) return bad(`Two categories share the id “${id}”.`);
+    out.push({ id, name, description });
+  }
+  return ok(out);
 }
 
 /** Parse a "one per line or comma-separated" text box into entries. */

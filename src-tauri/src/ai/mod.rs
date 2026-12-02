@@ -10,6 +10,7 @@
 
 pub mod anthropic;
 pub mod ask;
+pub mod auto;
 pub mod client;
 pub mod commands;
 pub mod context;
@@ -86,6 +87,10 @@ pub trait MailSource: Send + Sync {
     fn search(&self, _query: &str, _limit: usize) -> anyhow::Result<ask::Hits> {
         Ok((0, Vec::new()))
     }
+    /// Automatic AI (AI-8, SPL-6): the newest `limit` unified-inbox threads, newest first.
+    fn inbox_recent(&self, _limit: usize) -> anyhow::Result<Vec<auto::Recent>> {
+        Ok(Vec::new())
+    }
 }
 
 /// Real mail source: the engine's mail DB (read-only) + the account store.
@@ -115,6 +120,20 @@ impl MailSource for AppMail {
     fn search(&self, query: &str, limit: usize) -> anyhow::Result<ask::Hits> {
         let Some(s) = &self.search else { return Ok((0, Vec::new())) };
         Ok(s.thread_ids(&self.db, query, limit, &crate::search::Ctx::local_now())?.unwrap_or_default())
+    }
+    fn inbox_recent(&self, limit: usize) -> anyhow::Result<Vec<auto::Recent>> {
+        let view = crate::types::View::Role { role: "inbox".into() };
+        let page = self.db.threads_page(&view, 0, limit as u32, &[])?;
+        Ok(page
+            .rows
+            .into_iter()
+            .map(|r| auto::Recent {
+                id: r.id,
+                account_id: r.account_id,
+                message_count: r.message_count,
+                last_message_at: r.last_message_at,
+            })
+            .collect())
     }
 }
 
@@ -184,6 +203,9 @@ pub struct Prepared {
     pub cache_system: bool,
     /// Summaries: store the finished text in `ai_cache`.
     pub cache: Option<CacheTarget>,
+    /// Structured output: the reply must be JSON matching this schema (SPL-6 categories).
+    /// OpenRouter `response_format: json_schema`, Claude API `output_config.format`.
+    pub json_schema: Option<serde_json::Value>,
 }
 
 fn err(code: &str, msg: impl Into<String>) -> CmdError {
@@ -585,6 +607,7 @@ impl AiService {
             effort,
             cache_system: voice > 0,
             cache,
+            json_schema: None,
         })
     }
 
@@ -673,6 +696,7 @@ impl AiService {
             effort: provider::EFFORT_ASK,
             cache_system: false,
             cache: None,
+            json_schema: None,
         })
     }
 
@@ -707,6 +731,27 @@ impl AiService {
     // ---------------------------------------------------------------- streaming
 
     fn build(&self, p: &Prepared, key: &ApiKey) -> ChatRequest {
+        let mut req = self.build_plain(p, key);
+        if let Some(schema) = &p.json_schema {
+            match req.provider {
+                Provider::Openrouter => {
+                    req.body["response_format"] = serde_json::json!({
+                        "type": "json_schema",
+                        "json_schema": { "name": "answer", "strict": true, "schema": schema },
+                    });
+                }
+                Provider::Anthropic => {
+                    if !req.body["output_config"].is_object() {
+                        req.body["output_config"] = serde_json::json!({});
+                    }
+                    req.body["output_config"]["format"] = serde_json::json!({ "type": "json_schema", "schema": schema });
+                }
+            }
+        }
+        req
+    }
+
+    fn build_plain(&self, p: &Prepared, key: &ApiKey) -> ChatRequest {
         let pv = &p.preview;
         match pv.provider {
             Provider::Openrouter => {

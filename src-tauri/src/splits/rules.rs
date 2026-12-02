@@ -6,15 +6,19 @@
 //! {"all": [{"addressedToMe": true}, {"not": {"mailingList": true}}]}
 //! {"any": [{"from": ["boss@acme.com", "acme.com"]}, {"mailbox": ["<label or folder id>"]}]}
 //! {"internal": "sender"}
+//! {"aiCategory": ["receipts"]}        // SPL-6: set by the automatic AI queue (ai::auto)
 //! ```
 //!
 //! Address lists take full addresses (`a@b.com`) or domains (`b.com` / `@b.com`); a domain also
 //! matches its subdomains. Matching is case-insensitive. `{"all": []}` is true, `{"any": []}`
 //! false.
 
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasherDefault;
+
 use serde::{Deserialize, Serialize};
 
-use super::features::{Feat, Store};
+use super::features::{Feat, Fx, Store};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -38,6 +42,10 @@ pub enum Rule {
     MailingList(bool),
     /// Sender (or, with `any`, sender or recipient) domain is a configured internal domain.
     Internal(InternalScope),
+    /// SPL-6: the background classifier put the thread in one of these AI categories (ids from
+    /// the `ai.categories` setting). A split whose rule uses this anywhere never takes a
+    /// thread that is not classified yet (see [`Rule::uses_ai`]).
+    AiCategory(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +58,34 @@ pub enum InternalScope {
 impl Rule {
     pub fn from_json(v: &serde_json::Value) -> Result<Rule, serde_json::Error> {
         Rule::deserialize(v)
+    }
+
+    /// Whether an `aiCategory` condition appears anywhere (also under `not`).
+    pub fn uses_ai(&self) -> bool {
+        match self {
+            Rule::All(v) | Rule::Any(v) => v.iter().any(Rule::uses_ai),
+            Rule::Not(r) => r.uses_ai(),
+            Rule::AiCategory(_) => true,
+            _ => false,
+        }
+    }
+}
+
+type RowSet = HashSet<i64, BuildHasherDefault<Fx>>;
+
+/// SPL-6: the AI category of each classified thread (`"none"` when no category fit), pushed by
+/// the automatic AI queue (`ai::auto`). `gen` changes with every update, so split membership
+/// re-evaluates (no mail-DB work) when classifications arrive.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct AiLabels {
+    pub generation: u64,
+    pub by_thread: HashMap<String, String>,
+}
+
+impl AiLabels {
+    /// Rowids of every classified thread the store knows.
+    pub(crate) fn classified(&self, store: &Store) -> RowSet {
+        self.by_thread.keys().filter_map(|t| store.rowid_of(t)).collect()
     }
 }
 
@@ -95,6 +131,8 @@ pub enum Compiled {
     Mailbox(Vec<bool>),
     Attachment,
     MailingList,
+    /// Rowids of the threads classified into one of the condition's categories.
+    AiCategory(RowSet),
 }
 
 fn bits_for_addrs(store: &Store, pats: &[AddrPat]) -> Vec<bool> {
@@ -111,6 +149,8 @@ fn bits_for_addrs(store: &Store, pats: &[AddrPat]) -> Vec<bool> {
 
 pub struct Ctx<'a> {
     pub internal_domains: &'a [String],
+    /// SPL-6 classifications (None: nothing classified).
+    pub ai: Option<&'a AiLabels>,
 }
 
 pub fn compile(rule: &Rule, store: &Store, ctx: &Ctx) -> Compiled {
@@ -135,6 +175,15 @@ pub fn compile(rule: &Rule, store: &Store, ctx: &Ctx) -> Compiled {
                 InternalScope::Any => Compiled::SendersOrRecipients(bits),
             }
         }
+        Rule::AiCategory(ids) => Compiled::AiCategory(match ctx.ai {
+            Some(l) => l
+                .by_thread
+                .iter()
+                .filter(|(_, cat)| ids.iter().any(|i| i == *cat))
+                .filter_map(|(t, _)| store.rowid_of(t))
+                .collect(),
+            None => RowSet::default(),
+        }),
     }
 }
 
@@ -158,6 +207,7 @@ impl Compiled {
             Compiled::Mailbox(bits) => any_in(&f.cats, bits),
             Compiled::Attachment => f.attach,
             Compiled::MailingList => f.list_header || f.list_name || f.senders.iter().any(|&a| store.addr_is_bulk(a)),
+            Compiled::AiCategory(rows) => rows.contains(&f.rowid),
         }
     }
 }

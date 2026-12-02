@@ -130,7 +130,10 @@ export type SplitRule =
   | { mailbox: string[] }
   | { hasAttachment: boolean }
   | { mailingList: boolean }
-  | { internal: "sender" | "any" };
+  | { internal: "sender" | "any" }
+  /** SPL-6: the background classifier put the thread in one of these AI categories (ids from
+   *  the `ai.categories` setting). A split using it never takes an unclassified thread. */
+  | { aiCategory: string[] };
 
 export interface SplitSummary {
   id: string;
@@ -366,6 +369,51 @@ export interface AiCachedSummary {
   model: string;
   messageCount: number;
   createdAt: number;
+}
+
+/** SPL-6: one user-defined AI category (setting `ai.categories`). */
+export interface AiCategory {
+  id: string;
+  name: string;
+  description: string;
+}
+
+/** AI-8: the automatic one-line summary of a long thread (`ai_auto_summaries`). Show it only
+ *  while the row's messageCount still equals `messageCount`. */
+export interface AiAutoSummary {
+  text: string;
+  messageCount: number;
+  createdAt: number;
+}
+
+export interface AiAutoUsage {
+  /** Local day, YYYY-MM-DD. */
+  day: string;
+  requests: number;
+  tokens: number;
+}
+
+export type AiAutoState = "off" | "no-key" | "no-model" | "idle" | "working" | "paused-battery" | "backoff" | "cap-reached";
+
+/** `ai_auto_status`: the background queue (AI-5, AI-8, SPL-6). */
+export interface AiAutoStatus {
+  summaries: boolean;
+  categorize: boolean;
+  state: AiAutoState;
+  detail: string | null;
+  usage: AiAutoUsage;
+  maxRequests: number;
+  maxTokens: number;
+  /** Unix seconds, while backing off. */
+  resumeAt: number | null;
+  provider: AiProvider;
+  model: string | null;
+}
+
+/** `ai:auto`: new automatic results (summaries for these threads, or new categories). */
+export interface AiAutoEvent {
+  kind: "summary" | "category";
+  threadIds: string[];
 }
 
 export type AiEditOp = "shorten" | "lengthen" | "fix-grammar" | "tone";
@@ -698,6 +746,10 @@ export const api = {
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
   aiEdit: (args: AiEditArgs) => call<AiStarted>("ai_edit", { args }),
   aiSummarize: (args: AiSummarizeArgs) => call<AiStarted>("ai_summarize", { args }),
+  /** Automatic AI (AI-5/AI-8/SPL-6): queue state, today's usage and caps. Local. */
+  aiAutoStatus: () => call<AiAutoStatus>("ai_auto_status"),
+  /** AI-8: cached one-line summaries of these threads (missing = none). Local. */
+  aiAutoSummaries: (threadIds: string[]) => call<Record<string, AiAutoSummary>>("ai_auto_summaries", { threadIds }),
   /** AI-7. Pass the previewed sources' threadIds so what was shown is what is sent. */
   aiAsk: (args: AiAskArgs) => call<AiStarted>("ai_ask", { args }),
   /** Emits ai:error {code:"cancelled"}; false if the request had already finished. */
@@ -776,4 +828,6 @@ export const api = {
     (await backend()).listen<AiDoneEvent>("ai:done", cb),
   onAiError: async (cb: (e: AiErrorEvent) => void) =>
     (await backend()).listen<AiErrorEvent>("ai:error", cb),
+  onAiAuto: async (cb: (e: AiAutoEvent) => void) =>
+    (await backend()).listen<AiAutoEvent>("ai:auto", cb),
 };

@@ -77,7 +77,8 @@ pub fn run() {
                 }));
             }
             app.manage(search_svc);
-            app.manage(ai::AiService::new_default(appdb.clone()));
+            let ai_svc = ai::AiService::new_default(appdb.clone());
+            app.manage(ai_svc.clone());
             // Split inbox (M4): serves View::Split pages through the db snapshot cache.
             let split_engine = Arc::new(splits::SplitEngine::new(
                 appdb.clone(),
@@ -85,6 +86,27 @@ pub fn run() {
             )
             .with_cache_path(paths::support_dir().join("splits-features.json")));
             db.set_split_source(split_engine.clone());
+            // Automatic AI (AI-5, AI-8, SPL-6): off until switched on in Settings; its own
+            // thread. Classifications go to the split engine.
+            {
+                let auto = ai::auto::AutoAi::new(
+                    ai_svc.clone(),
+                    ai::auto::http_transport(ai::client::http_client()),
+                    Arc::new(ai::auto::pmset_low_battery),
+                    Arc::new(ai::auto::TauriAutoSink { app: app.handle().clone(), splits: split_engine.clone() }),
+                );
+                use tauri::Listener;
+                let a = auto.clone();
+                app.listen_any(crate::tray::EVENT_SETTINGS_CHANGED, move |e| {
+                    if e.payload().contains("ai.") {
+                        a.nudge(true);
+                    }
+                });
+                let a = auto.clone();
+                app.listen_any(crate::engine::EVENT_MAIL_CHANGED, move |_| a.nudge(false));
+                auto.start(Arc::new(ai::AppMail { db: db.clone(), accounts: accounts.clone(), search: None }));
+                app.manage(auto);
+            }
             app.manage(split_engine);
             let compose = compose::Compose::new(
                 appdb.clone(),
@@ -229,6 +251,8 @@ pub fn run() {
             ai::commands::ai_ask,
             ai::commands::ai_cancel,
             ai::commands::ai_cached_summary,
+            ai::commands::ai_auto_status,
+            ai::commands::ai_auto_summaries,
             reading::commands::image_allow_sender,
             reading::commands::remote_image,
             reading::commands::file_ensure,
