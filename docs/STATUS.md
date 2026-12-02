@@ -440,3 +440,7 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   With the screen locked every run is `no_frame` and the gate now reports a breach instead
   of a DOM time; idle CPU is then 0.0-0.1 %, consistent with the idle-CPU cost being a
   running CSS animation.
+
+## Brand (logo kit)
+
+- The Peregrine logo kit is in `assets/brand/` (SVG masters, README, preview). App icon: `src-tauri/icons/` from the kit's `tauri-light` set (black falcon on white). Menu-bar tray: a monochrome template image (`icons/tray-template@2x.png`) that macOS tints for light, dark and selected. In the UI, `Mark` (src/app/icons.tsx) draws the falcon in the text colour (sidebar, launch splash, onboarding). Dev favicons in `public/`.
