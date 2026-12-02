@@ -229,7 +229,8 @@ export function installSettingsMock(d: {
       lastImportedAt: st.lastImportedAt,
       lastAttemptAt: st.lastImportedAt,
       error: st.error,
-      editedLocally: own.filter((i) => edited(i, st.imported[i.id])).map((i) => i.email),
+      // Only identities Gmail has (an import record), like the Rust side.
+      editedLocally: own.filter((i) => st.imported[i.id] !== undefined && edited(i, st.imported[i.id])).map((i) => i.email),
       gmailDiffers: own.filter((i) => st.differs.includes(i.id)).map((i) => i.email),
       updated: st.updated,
       created: 0,
@@ -268,7 +269,10 @@ export function installSettingsMock(d: {
         else p.edits[own.id] = { name: own.name, signatureHtml: gmail };
         imported[own.id] = gmail;
         updated = 1;
-      } else differs.push(own.id);
+      } else {
+        differs.push(own.id);
+        imported[own.id] ??= "";
+      }
     }
     p.gmail![acc.id] = { lastImportedAt: Math.floor(Date.now() / 1000), error: null, imported, differs, updated };
     save();

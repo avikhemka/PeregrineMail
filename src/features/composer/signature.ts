@@ -25,6 +25,19 @@ export function signatureBlock(identity: Pick<Identity, "email" | "signatureHtml
   return `<div data-peregrine-signature="${escapeAttr(identity.email)}">${identity.signatureHtml}</div>`;
 }
 
+/** [start, end) of every balanced signature block (`<div data-peregrine-signature>`). */
+export function signatureRanges(html: string): [number, number][] {
+  const out: [number, number][] = [];
+  const re = new RegExp(OPEN_SIG.source, "gi");
+  for (let m = re.exec(html); m; m = re.exec(html)) {
+    const end = matchDiv(html, m.index);
+    if (end < 0) continue;
+    out.push([m.index, end]);
+    re.lastIndex = end;
+  }
+  return out;
+}
+
 /** End index (exclusive) of the <div> opened at `start`, or -1 if unbalanced. */
 function matchDiv(html: string, start: number): number {
   const re = /<(\/?)div\b[^>]*>/gi;

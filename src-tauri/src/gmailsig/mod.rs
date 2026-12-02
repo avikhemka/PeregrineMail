@@ -370,7 +370,7 @@ fn save_state(appdb: &AppDb, account_id: &str, st: &StoredState) {
 }
 
 /// Local signature differs from what was last imported (an empty one never imported counts
-/// as untouched).
+/// as untouched). Used by `apply` for every Gmail entry.
 fn edited_locally(local: &str, last: Option<&IdentityImport>) -> bool {
     match last {
         Some(l) => sig_hash(local) != l.hash,
@@ -436,6 +436,9 @@ pub fn apply(
                     report.kept_local.push(cur.email.clone());
                 }
             }
+            // Imported before and removed here since: the user doesn't want it in the From
+            // switcher. The import record stays as a tombstone; adding it by hand brings it back.
+            None if st.identities.contains_key(&key) => report.skipped.push(e.email.clone()),
             None if e.verified => {
                 let name = if e.display_name.is_empty() { account.display_name.as_str() } else { e.display_name.as_str() };
                 match settings.identity_save(None, &account.id, &e.email, name, &gmail) {
@@ -468,6 +471,9 @@ pub struct SigImport {
     events: Arc<dyn ImportEvents>,
     tokens: TokenCache,
     running: Mutex<HashSet<String>>,
+    /// Held while an import writes identities / state, and by `account_removed`: a removal
+    /// either waits for those writes and deletes them, or the import sees the account gone.
+    writes: Mutex<()>,
 }
 
 impl SigImport {
@@ -478,16 +484,22 @@ impl SigImport {
         http: Arc<dyn Http>,
         events: Arc<dyn ImportEvents>,
     ) -> Arc<Self> {
-        Arc::new(Self { appdb, settings, accounts, http, events, tokens: TokenCache::default(), running: Mutex::new(HashSet::new()) })
+        Arc::new(Self { appdb, settings, accounts, http, events, tokens: TokenCache::default(), running: Mutex::new(HashSet::new()), writes: Mutex::new(()) })
     }
 
     /// Status of one account (local reads only).
     pub fn status(&self, account_id: &str) -> ImportStatus {
         let st = load_state(&self.appdb, account_id);
         let idents = self.appdb.identity_list(Some(account_id)).unwrap_or_default();
+        // Only identities Gmail knows (an import record exists): a local-only alias is never
+        // touched by a refresh, so it isn't "edited here" in this sense.
         let edited = idents
             .iter()
-            .filter(|i| edited_locally(&i.signature_html, st.identities.get(&i.email.to_ascii_lowercase())))
+            .filter(|i| {
+                st.identities
+                    .get(&i.email.to_ascii_lowercase())
+                    .is_some_and(|l| edited_locally(&i.signature_html, Some(l)))
+            })
             .map(|i| i.email.clone())
             .collect();
         let differs = idents
@@ -517,6 +529,10 @@ impl SigImport {
         }
     }
 
+    fn is_active(&self, account_id: &str) -> bool {
+        self.accounts.google_accounts().iter().any(|a| a.id == account_id)
+    }
+
     /// Every Google account's status.
     pub fn statuses(&self) -> Vec<ImportStatus> {
         self.accounts.google_accounts().iter().map(|a| self.status(&a.id)).collect()
@@ -534,6 +550,10 @@ impl SigImport {
         let id = account_id.to_string();
         let res = result.clone();
         let status = blocking(move || {
+            let _w = me.writes.lock();
+            if !me.is_active(&id) {
+                return me.status(&id); // removed meanwhile: write nothing back for it
+            }
             let mut st = load_state(&me.appdb, &id);
             st.last_attempt_at = Some(now_unix());
             match &res {
@@ -565,6 +585,11 @@ impl SigImport {
         let me = self.clone();
         let id = account_id.to_string();
         let report = blocking(move || {
+            let _w = me.writes.lock();
+            // The account may have been removed while Gmail answered.
+            if !me.is_active(&id) {
+                return Err(ImportError::new("not-found", "The account was removed."));
+            }
             let mut st = load_state(&me.appdb, &id);
             let r = apply(&me.appdb, &me.settings, &account, &entries, overwrite, &mut st)?;
             st.last_imported_at = Some(now_unix());
@@ -643,6 +668,24 @@ impl SigImport {
                 me.auto(&id).await;
             }
         });
+    }
+}
+
+/// ACC-6: the account is gone (its identities were deleted, `active()` no longer lists it).
+/// Drops its cached access token; waits for an import that is writing for it and deletes
+/// whatever that import wrote after the purge (identities, its state row).
+impl crate::accounts::purge::AccountDataOwner for SigImport {
+    fn account_removed(&self, account_id: &str) {
+        self.tokens.invalidate(account_id);
+        let _w = self.writes.lock();
+        for i in self.appdb.identity_list(Some(account_id)).unwrap_or_default() {
+            if let Err(e) = self.appdb.identity_delete(&i.id) {
+                log::warn!("gmail signatures: identity of removed account {account_id} not deleted: {e}");
+            }
+        }
+        if let Err(e) = self.appdb.setting_delete(&state_key(account_id)) {
+            log::warn!("gmail signatures: import state of removed account {account_id} not deleted: {e}");
+        }
     }
 }
 

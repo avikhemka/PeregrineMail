@@ -35,6 +35,7 @@ pub async fn account_remove(
     compose: State<'_, Arc<Compose>>,
     workflow: State<'_, Arc<Workflow>>,
     settings: State<'_, Arc<Settings>>,
+    sigimport: State<'_, Arc<crate::gmailsig::SigImport>>,
     account_id: String,
 ) -> CmdResult<()> {
     if state.accounts.get(&account_id).is_none() {
@@ -42,7 +43,9 @@ pub async fn account_remove(
     }
     let json = crate::accounts::launch::reset_account_json(&state.accounts, &account_id)?;
     let engine_dir = crate::paths::engine_config_dir();
-    let owners: [&dyn AccountDataOwner; 2] = [workflow.inner().as_ref(), settings.inner().as_ref()];
+    // Signature import before settings: settings.json is rewritten last.
+    let owners: [&dyn AccountDataOwner; 3] =
+        [workflow.inner().as_ref(), sigimport.inner().as_ref(), settings.inner().as_ref()];
     // Holds thread ids and correspondents of every account; rebuilt on the next inbox read.
     let cache_files = [crate::paths::support_dir().join("splits-features.json")];
     let removal = Removal {

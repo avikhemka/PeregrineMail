@@ -480,10 +480,12 @@ thread_local! {
             .attribute_filter(|element, attribute, value| {
                 // data: URLs only as embedded raster images (CMP-6: they become cid: inline
                 // parts when the signature lands in a draft); never in links or elsewhere.
-                if value.trim_start().get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:"))
-                    && !(element == "img" && attribute == "src" && is_inline_image(value))
-                {
-                    return None;
+                // Decided on the value as a URL parser reads it (leading controls/space
+                // dropped, tab/CR/LF removed anywhere), so `da&#9;ta:` or `&#1;data:` can't
+                // slip a non-image data: URL past the check.
+                let n = url_normalised(value);
+                if n.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("data:")) {
+                    return if element == "img" && attribute == "src" { inline_image(&n).map(Into::into) } else { None };
                 }
                 Some(value.into())
             })
@@ -492,12 +494,29 @@ thread_local! {
     };
 }
 
-/// `data:image/(png|jpeg|gif|webp);base64,…`
-fn is_inline_image(v: &str) -> bool {
-    let v = v.trim_start().to_ascii_lowercase();
-    ["png", "jpeg", "jpg", "gif", "webp"]
-        .iter()
-        .any(|t| v.starts_with(&format!("data:image/{t};base64,")))
+/// An attribute URL as the WHATWG URL parser sees it: leading C0 controls and spaces
+/// stripped, ASCII tab / LF / CR removed anywhere.
+fn url_normalised(v: &str) -> String {
+    v.trim_start_matches(|c: char| c <= ' ').chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect()
+}
+
+/// `data:image/(png|jpeg|gif|webp);base64,…` (already `url_normalised`) → the same image in
+/// the canonical form `compose::inline::extract` turns into a cid: part
+/// (`data:image/<type>;base64,<payload without whitespace>`); anything else → None.
+fn inline_image(v: &str) -> Option<String> {
+    let comma = v.find(',')?;
+    let (head, payload) = (v[..comma].to_ascii_lowercase(), &v[comma + 1..]);
+    let ty = head.strip_prefix("data:image/")?.strip_suffix(";base64")?;
+    let ty = match ty {
+        "png" | "jpeg" | "gif" | "webp" => ty,
+        "jpg" => "jpeg",
+        _ => return None,
+    };
+    let payload: String = payload.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if payload.is_empty() || !payload.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=')) {
+        return None;
+    }
+    Some(format!("data:image/{ty};base64,{payload}"))
 }
 
 /// Signatures go out in mail: scripts, handlers, frames and `javascript:` URLs are removed;

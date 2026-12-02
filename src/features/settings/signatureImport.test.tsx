@@ -2,7 +2,7 @@
 // signature size warning, the Outlook hint, and the browser mock of the commands.
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { GmailImportView } from "./Identities";
+import { GmailImportView, refreshFromGmail } from "./Identities";
 import {
   ago,
   formatKB,
@@ -57,7 +57,7 @@ describe("import status line", () => {
 });
 
 describe("GmailImportView", () => {
-  const view = (s: SignatureImportStatus | undefined, confirming = false) =>
+  const view = (s: SignatureImportStatus | undefined, confirming: string[] | null = null) =>
     renderToStaticMarkup(<GmailImportView status={s} confirming={confirming} onRefresh={() => {}} onConfirm={() => {}} onCancel={() => {}} nowMs={NOW} />);
 
   it("offers Refresh from Gmail with the last import time", () => {
@@ -75,11 +75,31 @@ describe("GmailImportView", () => {
   });
 
   it("confirms before replacing a signature edited here, and notes a kept one", () => {
-    const html = view({ ...base, state: "ok", lastImportedAt: 1, editedLocally: ["me@example.com"] }, true);
+    const html = view({ ...base, state: "ok", lastImportedAt: 1 }, ["me@example.com"]);
     expect(html).toContain("You edited the signature of me@example.com here. Replace it with Gmail’s?");
     expect(html).toContain("Keep mine");
     const kept = view({ ...base, state: "ok", lastImportedAt: 1, gmailDiffers: ["me@example.com"] });
     expect(kept).toContain("Gmail has a different signature for me@example.com; yours was kept.");
+  });
+
+  it("Refresh imports without overwriting first and asks only when Gmail's differs", async () => {
+    const calls: boolean[] = [];
+    const asked: string[][] = [];
+    // The cached status says nothing was edited, but the core kept a just-edited signature.
+    const refresh = async (overwrite: boolean) => {
+      calls.push(overwrite);
+      return { ...base, state: "ok" as const, gmailDiffers: overwrite ? [] : ["me@example.com"] };
+    };
+    await refreshFromGmail(refresh, (d) => asked.push(d));
+    expect(calls).toEqual([false]);
+    expect(asked).toEqual([["me@example.com"]]);
+    // Nothing differs: no question, no overwrite.
+    asked.length = 0;
+    await refreshFromGmail(async () => ({ ...base, state: "ok" }), (d) => asked.push(d));
+    expect(asked).toEqual([]);
+    // A failed import (status undefined) asks nothing either.
+    await refreshFromGmail(async () => undefined, (d) => asked.push(d));
+    expect(asked).toEqual([]);
   });
 
   it("has the Outlook hint text for Microsoft 365 and IMAP accounts", () => {

@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use serde_json::json;
@@ -26,6 +27,8 @@ enum Req {
 struct FakeHttp {
     answers: Mutex<VecDeque<Result<(u16, String), NetError>>>,
     seen: Mutex<Vec<Req>>,
+    /// Runs when the sendAs request is made (e.g. the account is removed meanwhile).
+    on_get: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl FakeHttp {
@@ -56,14 +59,23 @@ impl Http for FakeHttp {
     fn get_bearer(&self, url: &str, bearer: &str) -> HttpFuture {
         assert_eq!(url, SEND_AS_URL);
         self.seen.lock().push(Req::Get(bearer.to_string()));
+        if let Some(f) = self.on_get.lock().as_ref() {
+            f();
+        }
         self.next()
     }
 }
 
-struct FakeAccounts;
+#[derive(Default)]
+struct FakeAccounts {
+    removed: AtomicBool,
+}
 
 impl AccountSource for FakeAccounts {
     fn google_accounts(&self) -> Vec<GoogleAccount> {
+        if self.removed.load(Ordering::SeqCst) {
+            return vec![];
+        }
         vec![GoogleAccount { id: ACC.into(), email: ME.into(), display_name: "Me Myself".into() }]
     }
     fn credentials(&self, _: &str) -> Result<GoogleCreds, ImportError> {
@@ -86,6 +98,7 @@ struct T {
     settings: Arc<Settings>,
     http: Arc<FakeHttp>,
     events: Arc<Events>,
+    accounts: Arc<FakeAccounts>,
     svc: Arc<SigImport>,
 }
 
@@ -95,12 +108,13 @@ fn env() -> T {
     let settings = Settings::start(db.clone(), dir.path());
     let http = Arc::new(FakeHttp::default());
     let events = Arc::new(Events::default());
-    let svc = SigImport::new(db.clone(), settings.clone(), Arc::new(FakeAccounts), http.clone(), events.clone());
-    T { _dir: dir, db, settings, http, events, svc }
+    let accounts = Arc::new(FakeAccounts::default());
+    let svc = SigImport::new(db.clone(), settings.clone(), accounts.clone(), http.clone(), events.clone());
+    T { _dir: dir, db, settings, http, events, accounts, svc }
 }
 
 fn account() -> GoogleAccount {
-    FakeAccounts.google_accounts().remove(0)
+    FakeAccounts::default().google_accounts().remove(0)
 }
 
 fn entry(email: &str, sig: &str, primary: bool, status: &str) -> serde_json::Value {
@@ -212,7 +226,82 @@ fn signature_typed_before_any_import_is_kept_by_automatic_import() {
     let r = apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
     assert_eq!(r.kept_local, vec![ME.to_string()]);
     assert_eq!(sig_of(&t, ME), "<p>typed</p>");
+    save_state(&t.db, ACC, &st);
+    let s = t.svc.status(ACC);
+    assert_eq!(s.edited_locally, vec![ME.to_string()]);
+    assert_eq!(s.gmail_differs, vec![ME.to_string()]);
+}
+
+#[test]
+fn local_only_alias_is_not_reported_as_edited() {
+    let t = env();
+    let mut st = StoredState::default();
+    let e = vec![SendAs { email: ME.into(), signature: "<p>gmail</p>".into(), is_primary: true, verified: true, ..Default::default() }];
+    apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
+    save_state(&t.db, ACC, &st);
+    // Added by hand here, not a Gmail send-as: a refresh never touches it.
+    t.settings.identity_save(None, ACC, "sales@example.com", "Sales", "<p>sales sig</p>").unwrap();
+    let s = t.svc.status(ACC);
+    assert!(s.edited_locally.is_empty(), "{:?}", s.edited_locally);
+    assert!(s.gmail_differs.is_empty());
+    // Editing the imported one is reported.
+    set_sig(&t, ME, "<p>mine</p>");
     assert_eq!(t.svc.status(ACC).edited_locally, vec![ME.to_string()]);
+}
+
+#[test]
+fn alias_removed_here_is_not_recreated_by_a_refresh() {
+    let t = env();
+    let mut st = StoredState::default();
+    let e = vec![
+        SendAs { email: ME.into(), signature: "<p>me</p>".into(), is_primary: true, verified: true, ..Default::default() },
+        SendAs { email: "old-brand@example.com".into(), signature: "<p>old</p>".into(), verified: true, ..Default::default() },
+    ];
+    let r = apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
+    assert_eq!(r.created, vec!["old-brand@example.com".to_string()]);
+    let alias = t.db.identity_list(Some(ACC)).unwrap().into_iter().find(|i| i.email == "old-brand@example.com").unwrap();
+    t.settings.identity_delete(&alias.id, &[ME.to_string()]).unwrap();
+    for overwrite in [false, true] {
+        let r = apply(&t.db, &t.settings, &account(), &e, overwrite, &mut st).unwrap();
+        assert!(r.created.is_empty(), "{r:?}");
+        assert_eq!(r.skipped, vec!["old-brand@example.com".to_string()]);
+    }
+    assert_eq!(t.db.identity_list(Some(ACC)).unwrap().len(), 1);
+    // Added back by hand: a (manual) refresh fills its signature again.
+    t.settings.identity_save(None, ACC, "old-brand@example.com", "Old", "").unwrap();
+    let r = apply(&t.db, &t.settings, &account(), &e, true, &mut st).unwrap();
+    assert_eq!(r.updated, vec!["old-brand@example.com".to_string()]);
+    assert_eq!(sig_of(&t, "old-brand@example.com"), "<p>old</p>");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_removed_during_the_fetch_gets_nothing_written_back() {
+    let t = env();
+    t.http.token("ya29.a", 3600);
+    t.http.push(200, json!({"sendAs": [entry(ME, "<p>Hi</p>", true, ""), entry("alias@example.com", "", false, "accepted")]}));
+    // The purge runs while Gmail answers: the account leaves `active()` first.
+    let (accounts, db) = (t.accounts.clone(), t.db.clone());
+    *t.http.on_get.lock() = Some(Box::new(move || {
+        accounts.removed.store(true, Ordering::SeqCst);
+        db.setting_delete(&state_key(ACC)).unwrap();
+    }));
+    let e = t.svc.import(ACC, false).await.unwrap_err();
+    assert_eq!(e.code, "not-found");
+    assert!(t.db.identity_list(Some(ACC)).unwrap().is_empty(), "no identity re-created");
+    assert_eq!(t.db.setting_get::<StoredState>(&state_key(ACC)).unwrap(), None, "no state row re-created");
+}
+
+#[test]
+fn account_removed_deletes_what_a_finished_import_wrote() {
+    use crate::accounts::purge::AccountDataOwner;
+    let t = env();
+    let mut st = StoredState::default();
+    let e = vec![SendAs { email: ME.into(), signature: "<p>me</p>".into(), is_primary: true, verified: true, ..Default::default() }];
+    apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
+    save_state(&t.db, ACC, &st);
+    t.svc.account_removed(ACC);
+    assert!(t.db.identity_list(Some(ACC)).unwrap().is_empty());
+    assert_eq!(t.db.setting_get::<StoredState>(&state_key(ACC)).unwrap(), None);
 }
 
 #[tokio::test]
@@ -316,7 +405,7 @@ async fn offline_and_refused_token_errors() {
 
 #[test]
 fn token_debug_hides_secrets() {
-    let c = FakeAccounts.credentials(ACC).unwrap();
+    let c = FakeAccounts::default().credentials(ACC).unwrap();
     let d = format!("{c:?}");
     assert!(!d.contains(RT) && !d.contains(SECRET), "{d}");
 }

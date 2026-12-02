@@ -1,11 +1,12 @@
 // SET-1: identities (name, signature, default, aliases), From rules (recipient domain →
 // identity, CMP-4) and internal domains (Team split, "from my organisation").
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { providerLabel, type Identity } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import type { AccountLive } from "../../app/data";
 import { invalidateIdentities, useIdentities } from "../composer/FromSwitcher";
+import { resolveHosted, toDisplay, toStored } from "../composer/hostedImages";
 import { errorText, settingsApi, type FromRule } from "./api";
 import { normalizeAddress, normalizeDomain } from "./schema";
 import { importStatusLine, OUTLOOK_SIGNATURE_HINT, signatureSizeWarning, type SignatureImportStatus } from "./signatureImport";
@@ -39,14 +40,18 @@ function useSignatureImports(onFinished: () => Promise<void>) {
       off?.();
     };
   }, []);
-  const refresh = async (accountId: string) => {
+  /** Import now. Returns the new status (undefined on failure: the error is in the status). */
+  const refresh = async (accountId: string, overwrite: boolean): Promise<SignatureImportStatus | undefined> => {
+    let s: SignatureImportStatus | undefined;
     try {
-      put(await settingsApi.signaturesImport(accountId, true));
+      s = await settingsApi.signaturesImport(accountId, overwrite);
+      put(s);
     } catch {
       // The status (with its message) arrives as an event too; read it in case it was missed.
       await reloadStatus();
     }
     await finished.current();
+    return s;
   };
   return { byAccount, refresh };
 }
@@ -94,7 +99,7 @@ export function Identities({ accounts }: { accounts: AccountLive[] }) {
           account={a}
           identities={list.filter((i) => i.accountId === a.id)}
           onChanged={reload}
-          gmail={a.provider === "google" ? { status: imports.byAccount[a.id], refresh: () => imports.refresh(a.id) } : undefined}
+          gmail={a.provider === "google" ? { status: imports.byAccount[a.id], refresh: (overwrite) => imports.refresh(a.id, overwrite) } : undefined}
         />
       ))}
       <FromRules identities={list} rules={rules} error={rulesErr} reload={loadRules} />
@@ -112,7 +117,8 @@ export function GmailImportView({
   nowMs,
 }: {
   status: SignatureImportStatus | undefined;
-  confirming: boolean;
+  /** Addresses whose local signature Gmail's would replace (asking), or null. */
+  confirming: string[] | null;
   onRefresh: () => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -120,14 +126,13 @@ export function GmailImportView({
 }) {
   const running = status?.state === "running";
   const line = importStatusLine(status, nowMs);
-  const edited = status?.editedLocally ?? [];
   const differs = status?.gmailDiffers ?? [];
   return (
     <div className="set-gmail">
       <div className="set-gmail-row">
         <button
           className="set-btn set-btn--tiny"
-          disabled={running || confirming}
+          disabled={running || !!confirming}
           onClick={onRefresh}
           title="Fetch the signatures (and verified “Send mail as” addresses) set in Gmail"
         >
@@ -139,7 +144,7 @@ export function GmailImportView({
       </div>
       {confirming && (
         <p className="set-confirm-inline set-gmail-confirm">
-          You edited the signature of {edited.join(", ")} here. Replace it with Gmail’s?
+          You edited the signature of {confirming.join(", ")} here. Replace it with Gmail’s?
           <button className="set-btn set-btn--danger set-btn--tiny" onClick={onConfirm}>
             Replace
           </button>
@@ -157,18 +162,28 @@ export function GmailImportView({
   );
 }
 
-function GmailImport({ status, refresh }: { status: SignatureImportStatus | undefined; refresh: () => Promise<void> }) {
-  const [confirming, setConfirming] = useState(false);
+type Refresh = (overwrite: boolean) => Promise<SignatureImportStatus | undefined>;
+
+/** Refresh never decides from cached UI state: it imports without overwriting (the core
+ *  keeps every signature edited here and reports where Gmail's differs), and only then asks
+ *  whether to replace those, re-running with overwrite on "Replace". */
+export async function refreshFromGmail(refresh: Refresh, ask: (differs: string[]) => void): Promise<void> {
+  const s = await refresh(false);
+  if (s && s.gmailDiffers.length > 0) ask(s.gmailDiffers);
+}
+
+function GmailImport({ status, refresh }: { status: SignatureImportStatus | undefined; refresh: Refresh }) {
+  const [confirming, setConfirming] = useState<string[] | null>(null);
   return (
     <GmailImportView
       status={status}
       confirming={confirming}
-      onRefresh={() => ((status?.editedLocally.length ?? 0) > 0 ? setConfirming(true) : void refresh())}
+      onRefresh={() => void refreshFromGmail(refresh, setConfirming)}
       onConfirm={() => {
-        setConfirming(false);
-        void refresh();
+        setConfirming(null);
+        void refresh(true);
       }}
-      onCancel={() => setConfirming(false)}
+      onCancel={() => setConfirming(null)}
     />
   );
 }
@@ -182,7 +197,7 @@ function AccountIdentities({
   account: AccountLive;
   identities: Identity[];
   onChanged: () => Promise<void>;
-  gmail?: { status: SignatureImportStatus | undefined; refresh: () => Promise<void> };
+  gmail?: { status: SignatureImportStatus | undefined; refresh: Refresh };
 }) {
   const [adding, setAdding] = useState(false);
   return (
@@ -230,6 +245,10 @@ function IdentityCard({ ident, own, onChanged }: { ident: Identity; own: boolean
     setSigHtml(ident.signatureHtml);
   }, [ident.signatureHtml]);
   const sizeWarning = signatureSizeWarning(sigHtml);
+  // Hosted images (e.g. a Gmail logo) are shown through the image proxy; the stored HTML
+  // keeps their URL (hostedImages.ts).
+  const displayHtml = useMemo(() => toDisplay(ident.signatureHtml), [ident.signatureHtml]);
+  useEffect(() => resolveHosted(sigRef.current), [displayHtml]);
 
   const save = (patch: { name?: string; signatureHtml?: string }) =>
     saver.run(async () => {
@@ -239,7 +258,7 @@ function IdentityCard({ ident, own, onChanged }: { ident: Identity; own: boolean
     });
 
   const saveSig = () => {
-    const html = sigRef.current?.innerHTML ?? "";
+    const html = toStored(sigRef.current?.innerHTML ?? "");
     const clean = html === "<br>" ? "" : html;
     if (clean !== lastSig.current) void save({ signatureHtml: clean });
   };
@@ -331,9 +350,9 @@ function IdentityCard({ ident, own, onChanged }: { ident: Identity; own: boolean
             aria-multiline="true"
             aria-labelledby={`sig-${ident.id}`}
             data-placeholder="No signature"
-            dangerouslySetInnerHTML={{ __html: ident.signatureHtml }}
+            dangerouslySetInnerHTML={{ __html: displayHtml }}
             onBlur={saveSig}
-            onInput={(e) => setSigHtml((e.target as HTMLDivElement).innerHTML)}
+            onInput={(e) => setSigHtml(toStored((e.target as HTMLDivElement).innerHTML))}
             onKeyDown={(e) => {
               if (e.metaKey && ["b", "i", "u"].includes(e.key.toLowerCase())) {
                 e.preventDefault();
