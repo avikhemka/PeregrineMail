@@ -4,7 +4,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type AccountStateEvent, type AccountSummary, type Mailbox, type SyncProgress } from "../lib/api";
 import { changeScope } from "../features/threads/changeScope";
-import { countsClock } from "../features/threads/optimisticCounts";
+import { COUNT_RETRY_MS, CountGate, countsClock } from "../features/threads/optimisticCounts";
 
 /** Q3: a folder-status-only change (sync progress) refetches the sidebar at most this often. */
 const LAZY_MAILBOXES_MS = 2000;
@@ -79,16 +79,31 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const gate = useRef<CountGate>(null);
+  const mbLoaded = useRef(false);
+  const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reloadMailboxes = useCallback(async () => {
     try {
       const asOf = countsClock();
       const list = await api.mailboxesList();
-      setMb({ list, asOf });
+      // P2: a read that may already include an unconfirmed action is not shown (no double count).
+      // The first read is always shown (there is nothing older to keep).
+      if ((gate.current ??= new CountGate()).accept(asOf) || !mbLoaded.current) {
+        mbLoaded.current = true;
+        setMb({ list, asOf });
+      }
+      else if (!retry.current)
+        retry.current = setTimeout(() => {
+          retry.current = null;
+          reloadMailboxesRef.current();
+        }, COUNT_RETRY_MS);
     } catch {
       /* sidebar keeps the last good list */
     }
   }, []);
   const reloadMailboxesSoon = useFrameCoalesced(reloadMailboxes);
+  const reloadMailboxesRef = useRef(reloadMailboxesSoon);
+  reloadMailboxesRef.current = reloadMailboxesSoon;
   const lazyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reloadMailboxesLazy = useCallback(() => {
     if (lazyTimer.current) return;

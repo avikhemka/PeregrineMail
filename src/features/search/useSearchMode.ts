@@ -35,6 +35,8 @@ export function useSearchMode(o: {
   onResults: () => void;
   /** B2: put the base view's cached first page back at once (false: nothing usable). */
   restoreBase?: () => boolean;
+  /** Reset to the base view's own fetcher (so the live list keeps feeding the view cache). */
+  resetBase?: () => void;
 }): SearchMode {
   const live = useRef(o);
   live.current = o;
@@ -55,7 +57,10 @@ export function useSearchMode(o: {
           cache: {
             replace: (f, first) => live.current.cache.replace(f, first),
             reset: (f) => {
-              if (!live.current.restoreBase?.()) live.current.cache.reset(f);
+              const o = live.current;
+              if (o.restoreBase?.()) return;
+              if (o.resetBase) o.resetBase();
+              else o.cache.reset(f);
             },
             ensure: (a, b) => live.current.cache.ensure(a, b),
             refresh: () => live.current.cache.refresh(),

@@ -311,9 +311,18 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   m1-design "Lists"). Skeleton rows only after 150 ms with nothing to show.
 - Q3: `mail:changed` scoped by class (bodies, tasks, folder status no longer refresh every
   list, split and the sidebar); splits throttled to 200 ms while syncing; a hidden list waits
-  until shown; equal rows keep their objects (memoised rows skip no-op refreshes).
+  until shown (a panel or Snoozed; an open thread keeps its list current, E / J advance
+  through it); equal rows keep their objects (memoised rows skip no-op refreshes).
 - Q8 selection highlight not animated; P2 sidebar and split badges move with the keypress
-  (pending patches, no double count when the engine confirms); P7 hover prefetch (65 ms).
-- Mock UI bench (headless Chromium, load 7-30): view switch → rows p50/p95 31/40 ms before,
-  15/24 ms after (rows in the keypress frame); backend reads during a 5 Hz sync storm
-  15.2/s before, 6.6/s after. Not checked in the real app or against a real account.
+  (pending patches; a count read that may already include an unconfirmed action is held, at
+  most 1 s, so it is not counted twice); P7 hover prefetch (65 ms).
+- Review fixes: an open thread no longer pauses its list's refreshes (E past row 100 closed the
+  reading view); the overlay collects settled patches only up to the oldest loaded page's
+  `asOf`; split edits and snooze undo mark cached pages stale; Esc from search after a miss
+  keeps feeding the view cache; after a change the prefetch waits for 1 s without input and
+  re-reads only the 3 likeliest stale views.
+- Mock UI bench (headless Chromium, load 7-51): view switch → rows p50/p95 30.7/39.6 ms before,
+  16.1/27.1 ms after (rows in the keypress frame); a cold switch (cache emptied) is still two
+  frames, 32.6/36.2 → 30.4/36.6 ms. Backend reads during a 5 Hz sync storm 15.2/s before,
+  7.05/s after (threads 3.5, splits 1.76, mailboxes 1.76). Not checked in the real app or
+  against a real account.

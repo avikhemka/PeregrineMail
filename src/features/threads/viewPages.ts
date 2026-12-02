@@ -16,6 +16,8 @@
 //
 // The cache is filled by the live list itself (its first page, kept current by refresh), and at
 // idle by `prefetchViews` for the views a key is likely to open next (adjacent splits, g targets).
+// After changes only the stale pages of the three likeliest targets are re-read, and only once
+// input has been idle for a second, so fast triage costs no background reads.
 
 import type { ThreadRow, View } from "../../lib/api";
 import { LRU } from "../../lib/lru";
@@ -93,6 +95,8 @@ export function dropFirstPage(key: string): void {
 /** For tests. */
 export function clearViewPages(): void {
   pages.clear();
+  pf.lastPassAt = -Infinity;
+  lastInputAt = -Infinity;
   log = [];
   logFloor = -Infinity;
 }
@@ -155,9 +159,34 @@ interface PrefetchState {
   lastPassAt: number;
   /** Passes run at most this often (2 s while an account syncs). */
   minGapMs: number;
+  /** "full": every target (a new view or target list); "change": only re-reads after changes. */
+  mode: "full" | "change";
+  /** schedule() was called during a pass: run again after it (delay). */
+  again: number | null;
 }
 
-const pf: PrefetchState = { targets: [], current: "", fetch: null, timer: null, running: false, lastPassAt: -Infinity, minGapMs: 0 };
+const pf: PrefetchState = { targets: [], current: "", fetch: null, timer: null, running: false, lastPassAt: -Infinity, minGapMs: 0, mode: "full", again: null };
+
+/** After a change, re-reads wait for this long without a key or click (fast triage costs no reads). */
+export const INPUT_IDLE_MS = 1000;
+/** After a change, only the most likely next views are re-read; the rest are read when opened. */
+export const CHANGE_TARGETS = 3;
+
+let lastInputAt = -Infinity;
+let inputHooked = false;
+function hookInput() {
+  if (inputHooked || typeof window === "undefined") return;
+  inputHooked = true;
+  const note = () => {
+    lastInputAt = Date.now();
+  };
+  window.addEventListener("keydown", note, { capture: true, passive: true });
+  window.addEventListener("pointerdown", note, { capture: true, passive: true });
+}
+/** For tests: pretend a key was pressed now. */
+export function noteInput(at = Date.now()): void {
+  lastInputAt = at;
+}
 
 const idle = (fn: () => void) => {
   const ric = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
@@ -167,30 +196,40 @@ const idle = (fn: () => void) => {
 
 /**
  * Keep the first pages of `targets` warm (excluding `current`, which the live list keeps):
- * one read per idle slot, and again after changes made a target stale. `syncing` spaces the
- * passes out (a sync commits every few ms).
+ * one read per idle slot. After changes, only stale pages of the first CHANGE_TARGETS targets
+ * are re-read, once input has been idle for INPUT_IDLE_MS. `syncing` spaces the passes out
+ * (a sync commits every few ms).
  */
 export function prefetchViews(o: { targets: View[]; current: string; fetch: FirstPageFetch; syncing: boolean; delayMs?: number }): void {
+  hookInput();
   pf.targets = o.targets.slice(0, VIEW_CACHE_SIZE - 1);
   pf.current = o.current;
   pf.fetch = o.fetch;
   pf.minGapMs = o.syncing ? 2000 : 250;
+  pf.mode = "full";
+  if (pf.timer) clearTimeout(pf.timer);
+  pf.timer = null;
   schedule(o.delayMs ?? 150);
 }
 
 export function stopPrefetch(): void {
   if (pf.timer) clearTimeout(pf.timer);
   pf.timer = null;
+  pf.again = null;
   pf.targets = [];
   pf.fetch = null;
 }
 
 onViewChange(() => {
-  if (pf.fetch && pf.targets.length) schedule(300);
+  if (pf.fetch && pf.targets.length) schedule(INPUT_IDLE_MS);
 });
 
 function schedule(delayMs: number) {
-  if (pf.timer || pf.running) return;
+  if (pf.running) {
+    pf.again = Math.min(pf.again ?? delayMs, delayMs);
+    return;
+  }
+  if (pf.timer) return;
   const wait = Math.max(delayMs, pf.lastPassAt + pf.minGapMs - Date.now());
   pf.timer = setTimeout(() => {
     pf.timer = null;
@@ -200,16 +239,32 @@ function schedule(delayMs: number) {
 
 async function pass() {
   if (pf.running || !pf.fetch) return;
+  const full = pf.mode === "full";
+  if (!full) {
+    const quiet = Date.now() - lastInputAt;
+    if (quiet < INPUT_IDLE_MS) {
+      schedule(INPUT_IDLE_MS - quiet);
+      return;
+    }
+  }
+  pf.mode = "change";
   pf.running = true;
   pf.lastPassAt = Date.now();
   try {
-    for (const v of pf.targets) {
+    const targets = full ? pf.targets : pf.targets.slice(0, CHANGE_TARGETS);
+    for (const v of targets) {
       const key = viewKey(v);
       if (key === pf.current || !pf.fetch) continue;
       const have = pages.peek(key);
-      // While syncing, a page that only lacks new rows ("usable") waits for a quieter pass.
+      // A page that only lacks new rows ("usable") is still shown at once and refreshed when
+      // opened; it is re-read here only on a full pass outside a sync.
       const st = have ? pageState(key, have) : "stale";
-      if (st === "fresh" || (st === "usable" && pf.minGapMs > 1000)) continue;
+      if (st === "fresh" || (st === "usable" && (!full || pf.minGapMs > 1000))) continue;
+      // A change re-read stops for input (the key's own reads come first).
+      if (!full && Date.now() - lastInputAt < INPUT_IDLE_MS) {
+        pf.again = INPUT_IDLE_MS;
+        return;
+      }
       try {
         const r = await pf.fetch(v, have?.version);
         if ("page" in r) putFirstPage(key, r.page);
@@ -226,6 +281,9 @@ async function pass() {
     }
   } finally {
     pf.running = false;
+    const again = pf.again;
+    pf.again = null;
+    if (again !== null && (pf.fetch as FirstPageFetch | null) !== null && pf.targets.length) schedule(again);
   }
 }
 

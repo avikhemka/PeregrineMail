@@ -7,7 +7,7 @@ import { msUntilMidnight } from "../lib/time";
 import { AddAccount } from "../features/onboarding";
 import { ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
-import { prefetchTargets } from "../features/threads/viewPages";
+import { noteViewChange, prefetchTargets } from "../features/threads/viewPages";
 import { adjustMailboxes, adjustSplits, PatchCarry, setCountsClock } from "../features/threads/optimisticCounts";
 import { ThreadView } from "../features/thread/ThreadView";
 import { onThreadChanges, peekThread, prefetchThread } from "../features/thread/threadCache";
@@ -187,7 +187,7 @@ export function Shell() {
   useEffect(() => triage.overlay.subscribe(() => setOv((v) => v + 1)), [triage]);
   const asOf = useCallback(() => triage.overlay.version, [triage]);
   // P2: count reads are stamped with the overlay version (see optimisticCounts.ts).
-  useState(() => setCountsClock(() => triage.overlay.version));
+  useState(() => setCountsClock(() => triage.overlay.version, (v) => triage.overlay.countPatches(v)));
 
   const [chosenView, setViewState] = useState<View>({ kind: "role", role: "inbox" });
   // M4 (SPL-1): with splits, the inbox is shown one split at a time.
@@ -209,11 +209,13 @@ export function Shell() {
   useEffect(() => void muteStore.load(), []);
   const vkey = viewKey(baseView);
   const [openId, setOpenId] = useState<string | null>(null);
-  // B2: warm the views Tab and g are likely to open next. Q3: a hidden list refreshes when shown.
+  // B2: warm the views Tab and g are likely to open next. Q3: a list behind a panel (or the
+  // Snoozed view) refreshes when shown. An open thread does not count as hidden: the list is the
+  // reading view's navigation source (E / J advance through it), so it must stay current.
   const splitIds = useMemo(() => (splitsEnabled(splits) ? splits.map((s) => s.id) : null), [splits]);
   const warm = useMemo(() => prefetchTargets(baseView, splitIds), [baseView, splitIds]);
-  const listVisible = !openId && panel === null && !(baseView.kind === "role" && baseView.role === "snoozed");
-  const { cache, version, restoreBase } = useThreadPages(baseView, vkey, asOf, syncing, { visible: listVisible, prefetch: warm });
+  const listVisible = panel === null && !(baseView.kind === "role" && baseView.role === "snoozed");
+  const { cache, version, restoreBase, resetBase } = useThreadPages(baseView, vkey, asOf, syncing, { visible: listVisible, prefetch: warm });
   // M3 search (SRC-1..3): results replace the list through the same cache; triage, J/K and
   // Enter act on them as in any view. `view` is what actions and projections see.
   const search = useSearchMode({
@@ -221,6 +223,7 @@ export function Shell() {
     view: baseView,
     asOf,
     restoreBase,
+    resetBase,
     onResults: () => {
       setSel({ index: 0, id: null });
       setChecked(new Map());
@@ -574,7 +577,10 @@ export function Shell() {
     }
     if (snoozedAt && snoozedAt > lastTriageAt.current && snoozedAt > (latestHeldSend()?.at ?? 0)) {
       // The rows come back with the requery (the cancel moves them back on the server).
-      void undoLastSnooze().then(() => cache.refresh());
+      void undoLastSnooze().then(() => {
+        noteViewChange(null);
+        return cache.refresh();
+      });
       return true;
     }
     const held = latestHeldSend();
@@ -1256,7 +1262,11 @@ export function Shell() {
           mailboxes={mailboxes}
           initial={splitEditor}
           onClose={() => setSplitEditor(false)}
-          onChanged={() => void reloadSplits().then(() => cache.refresh())}
+          onChanged={() => {
+            // Split membership changed without a mail:changed: cached split pages are stale.
+            noteViewChange(null, true);
+            void reloadSplits().then(() => cache.refresh());
+          }}
         />
       )}
       {settings !== false && (

@@ -66,6 +66,10 @@ export interface ProjectWindow {
   offset?: number;
   /** `rows` reaches the end of the list. Default true. */
   atEnd?: boolean;
+  /** Collect settled entries only up to this version (default `asOf`). A caller projecting
+   *  several pages read at different versions passes the oldest, so projecting a newer page
+   *  never drops an entry an older page still needs. */
+  gcAsOf?: number;
 }
 
 interface UndoRecord {
@@ -486,7 +490,7 @@ export class Overlay {
   /** Pending patches on top of `rows` (a query result for `view`, issued at version `asOf`).
    *  O(rows + pending threads). Returns `rows` itself when nothing changes. */
   project(rows: readonly ThreadRow[], view: View, asOf: number, win: ProjectWindow = {}): readonly ThreadRow[] {
-    this.gc(asOf);
+    this.gc(Math.min(asOf, win.gcAsOf ?? asOf));
     if (this.entries.size === 0) return rows;
     if (this.dirty) this.reindex();
     const rv = this.ctx.resolveView(view);

@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type View } from "../../lib/api";
 import { changeScope } from "../threads/changeScope";
-import { countsClock } from "../threads/optimisticCounts";
+import { COUNT_RETRY_MS, CountGate, countsClock } from "../threads/optimisticCounts";
 import { splitsApi, type SplitSummary } from "./api";
 
 /** While an account syncs, deltas arrive every few ms: recompute splits at most ~5×/s (as the list). */
@@ -17,6 +17,8 @@ type Listener = (s: SplitSummary[]) => void;
 let cached: SplitSummary[] | null = null;
 /** Overlay version captured before `cached` was read (P2 optimistic counts). */
 let cachedAsOf = 0;
+/** P2: holds a count read that may double-count an unconfirmed action. */
+const gate = new CountGate();
 const listeners = new Set<Listener>();
 let inflight: Promise<void> | null = null;
 let again = false;
@@ -53,7 +55,13 @@ export function refreshSplits(): Promise<void> {
   inflight = (async () => {
     try {
       const asOf = countsClock();
-      cached = await splitsApi.list();
+      const list = await splitsApi.list();
+      // P2: a read that may already include an unconfirmed action is not shown (no double count).
+      if (cached && !gate.accept(asOf)) {
+        setTimeout(() => refreshSplitsSoon(), COUNT_RETRY_MS);
+        return;
+      }
+      cached = list;
       cachedAsOf = asOf;
     } catch {
       cached ??= [];

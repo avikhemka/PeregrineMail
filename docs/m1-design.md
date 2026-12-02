@@ -2623,14 +2623,22 @@ Files: `src/features/threads/{viewPages,changeScope,optimisticCounts}.ts`, `useT
   still holds the pre-action row is stale and the view is read instead. Rows are projected with
   the page's own `asOf`, so pending (unconfirmed) actions apply to cached pages as to fresh ones.
   While an account syncs the idle pass runs at most every 2 s and re-reads only stale pages.
+  After a change the pass waits until input has been idle for 1 s (`INPUT_IDLE_MS`) and then
+  re-reads only stale pages of the 3 likeliest targets (`CHANGE_TARGETS`); fast triage costs no
+  background reads. Changes to list membership that have no `mail:changed` (split edits, snooze
+  undo) call `noteViewChange(null, …)` so cached pages are stale. Esc from search falls back to
+  `resetBase()` (the view's own fetcher), so the live list keeps feeding the cache.
+- **Overlay gc across pages.** Pages of one list can be read at different overlay versions.
+  `ProjectedRows` passes the oldest loaded page's `asOf` as `gcAsOf`, so projecting a newer page
+  never collects a settled patch an older page still relies on.
 - **Q3 scoped `mail:changed`** (`changeScope.ts`). `Thread` or any unknown class (or no
   classes) refreshes everything. `Message`/`MessageBody`/`File` alone (a body arrived) refreshes
   only a list holding one of the event's threads (the snippet comes from the newest message);
   splits and the sidebar skip it. `Task`, contacts, calendars and `Process*` refresh nothing.
   `Folder` alone (sync progress, or a rename) refetches the sidebar at most every 2 s; `Label`
   refetches it at once. `useSplits` takes the list's 200 ms throttle while an account syncs. A
-  hidden list (thread open, Scheduled, Snoozed) only notes that it is behind and refreshes when
-  shown. Refreshes keep equal rows' objects (and a page's array when nothing changed:
+  hidden list (a panel, Scheduled, Snoozed; not an open thread, which E / J advance through)
+  only notes that it is behind and refreshes when shown. Refreshes keep equal rows' objects (and a page's array when nothing changed:
   `PageCache` `idOf`/`same`, `sameRow`), `onOpen` is stable and `now` changes once a minute, so
   memoised rows skip a no-op refresh; `myEmails` is keyed on the addresses, not the accounts
   (sync progress replaced it many times a second).
@@ -2644,7 +2652,11 @@ Files: `src/features/threads/{viewPages,changeScope,optimisticCounts}.ts`, `useT
   whose cached first page holds the thread. `unread` and `total` move by after - before. A
   patch the overlay drops after it completed is carried (`PatchCarry`) until a count read at or
   after its ack lands, so a badge never steps back for a frame; a failed or cancelled one is
-  dropped at once. Not covered: moves *into* a folder (the destination's count follows the
+  dropped at once. Row patches are idempotent, count deltas are not: a read may run after the
+  engine committed a task but before the UI saw the confirming event, so a count read that lands
+  while any count patch is unconfirmed as of its `asOf` is held (`CountGate`; the badge keeps the
+  last trusted read plus the patches) and retried; a run of held reads ends after 1 s
+  (`COUNT_HOLD_MAX_MS`), which can still double-count briefly. Not covered: moves *into* a folder (the destination's count follows the
   engine), select-all actions, snooze.
 - **P7 hover prefetch.** A pointer resting 65 ms on a row calls `prefetchThread` (server-search
   rows excluded); leaving the row cancels it.

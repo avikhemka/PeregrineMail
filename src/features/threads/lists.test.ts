@@ -6,12 +6,14 @@ import { createActionContext, createActions, createOverlay } from "../../lib/ove
 import { PageCache, type PageFetcher } from "../../lib/pageCache";
 import type { SplitSummary } from "../splits/api";
 import { changeScope } from "./changeScope";
-import { adjustMailboxes, adjustSplits, PatchCarry } from "./optimisticCounts";
+import { adjustMailboxes, adjustSplits, COUNT_HOLD_MAX_MS, CountGate, PatchCarry, setCountsClock } from "./optimisticCounts";
+import { ProjectedRows } from "../triage/projected";
 import { sameRow } from "./useThreadPages";
 import {
   changeSeq,
   clearViewPages,
   firstPageFor,
+  noteInput,
   noteViewChange,
   pageState,
   peekFirstPage,
@@ -179,9 +181,9 @@ describe("B2 idle prefetch", () => {
     asOf = 20;
     noteViewChange(["sent-1"]);
     await vi.runAllTimersAsync();
-    // sent held the changed thread (stale); starred only lacks possible new rows (usable):
-    // both are re-read with their version (unchanged costs no rows).
-    expect(calls).toEqual(["starred:-", "sent:-", "starred:v1", "sent:v1"]);
+    // sent held the changed thread (stale) and is re-read with its version (unchanged costs no
+    // rows); starred only lacks possible new rows (usable): shown as is, refreshed when opened.
+    expect(calls).toEqual(["starred:-", "sent:-", "sent:v1"]);
     expect(peekFirstPage("role:sent")!.asOf).toBe(20);
     expect(firstPageFor("role:sent")).toBeDefined();
   });
@@ -199,6 +201,57 @@ describe("B2 idle prefetch", () => {
     prefetchViews({ targets: [{ kind: "role", role: "starred" }, { kind: "role", role: "sent" }], current: "role:inbox", fetch, syncing: true, delayMs: 0 });
     await vi.runAllTimersAsync();
     expect(calls).toEqual(["sent:v1"]);
+  });
+});
+
+describe("B2 prefetch after changes (reads per action)", () => {
+  beforeEach(() => {
+    clearViewPages();
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    stopPrefetch();
+    vi.useRealTimers();
+  });
+  const name = (v: View) => (v.kind === "role" ? v.role : v.id);
+
+  it("waits for input to be idle, then re-reads only the likeliest stale targets", async () => {
+    const calls: string[] = [];
+    const fetch = vi.fn(async (v: View) => {
+      calls.push(name(v));
+      return { page: page(["x"], 1) };
+    });
+    const targets: View[] = ["a", "b", "c", "d", "e"].map((id) => ({ kind: "split", id }));
+    prefetchViews({ targets, current: "role:inbox", fetch, syncing: false, delayMs: 0 });
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(["a", "b", "c", "d", "e"]);
+    calls.length = 0;
+    // Fast triage: a key every 200 ms, each confirmed by an event naming no threads.
+    for (let i = 0; i < 10; i++) {
+      noteInput();
+      noteViewChange(null);
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    expect(calls).toEqual([]); // nothing read while keys keep coming
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(["a", "b", "c"]); // then one re-read of the three likeliest
+  });
+
+  it("a full pass asked for during a pass is not lost", async () => {
+    const calls: string[] = [];
+    let release: (() => void) | null = null;
+    const fetch = vi.fn(async (v: View) => {
+      calls.push(name(v));
+      if (!release) await new Promise<void>((r) => (release = r));
+      return { page: page([name(v)], 1) };
+    });
+    prefetchViews({ targets: [{ kind: "role", role: "starred" }], current: "role:inbox", fetch, syncing: false, delayMs: 0 });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toEqual(["starred"]);
+    prefetchViews({ targets: [{ kind: "role", role: "starred" }, { kind: "role", role: "sent" }], current: "role:inbox", fetch, syncing: false, delayMs: 0 });
+    release!();
+    await vi.runAllTimersAsync();
+    expect(calls).toEqual(["starred", "sent"]);
   });
 });
 
@@ -296,6 +349,49 @@ describe("P2 optimistic counts", () => {
     const id = fresh.pending()[0].taskId;
     fresh.reconcile({ kind: "task", task: { id, status: "complete", error: { what: "nope" } } });
     expect(inbox(adjustMailboxes(MBS, c2.take(fresh, at))).unread).toBe(5);
+  });
+
+  it("a count read that may already include an unconfirmed action is held, then used", () => {
+    const ov = setup();
+    setCountsClock(() => ov.version, (v) => ov.countPatches(v));
+    const gate = new CountGate();
+    expect(gate.accept(ov.version, 0)).toBe(true); // nothing pending
+    const r = row("a", { unread: true, categoryIds: ["g-inbox"] });
+    const issued = ov.version;
+    ov.dispatch(A.archive([r], INBOX));
+    // The read ran after the engine's commit, before the confirming event: it may show 4 or 5.
+    expect(gate.accept(issued, 10)).toBe(false);
+    ov.reconcile(commit("a"));
+    expect(gate.accept(issued, 20)).toBe(false); // confirmed after the read was issued
+    expect(gate.accept(ov.version, 30)).toBe(true); // a read issued after the confirmation
+    // A long run of doubtful reads ends after COUNT_HOLD_MAX_MS.
+    ov.dispatch(A.archive([row("b", { categoryIds: ["g-inbox"] })], INBOX));
+    expect(gate.accept(ov.version, 100)).toBe(false);
+    expect(gate.accept(ov.version, 100 + COUNT_HOLD_MAX_MS)).toBe(true);
+    setCountsClock(() => 0, () => []);
+  });
+
+  it("projecting a newer page never drops patches an older page still needs", async () => {
+    const ov = setup();
+    const ids = Array.from({ length: 6 }, (_, i) => `r${i}`);
+    // The backend still holds every row (page 0 is not re-read: the reviewer's hidden list).
+    const fetcher: PageFetcher<ThreadRow> = async (offset, limit) => ({ total: 6, rows: ids.slice(offset, offset + limit).map((i) => row(i)), asOf: ov.version });
+    const cache = new PageCache<ThreadRow>(fetcher, { pageSize: 3, maxPages: 4, lookahead: 0 });
+    await cache.ensure(0, 1);
+    // Archive r0 and r1 from the open thread; the engine confirms and completes both.
+    for (const id of ["r0", "r1"]) {
+      const [planned] = ov.dispatch(A.archive([row(id)], INBOX));
+      ov.reconcile(commit(id));
+      ov.reconcile({ kind: "task", task: { id: planned.task.id, status: "complete" } });
+    }
+    await cache.ensure(3, 4); // page 1, read at a newer version
+    // Project twice (every render does): the second pass must not lose what the first collected.
+    for (let pass = 0; pass < 2; pass++) {
+      const rows = new ProjectedRows(cache, ov, INBOX);
+      const shown: string[] = [];
+      for (let i = 0; i < (rows.total ?? 0); i++) shown.push(rows.get(i)!.id);
+      expect(shown).toEqual(["r2", "r3", "r4", "r5"]);
+    }
   });
 
   it("split counts follow the split the thread was acted on in", () => {

@@ -4,7 +4,8 @@
 // (viewPages.ts), so the first frame after Tab / g i / Esc already shows its rows; the page is
 // then refreshed behind it. Without a usable cached page the list resets and reads the view.
 // Q3: `mail:changed` is scoped by class (changeScope.ts); a hidden list only notes that it is
-// behind and refreshes when it is shown again.
+// behind and refreshes when it is shown again (a panel or the Snoozed view; never an open thread,
+// whose E / J advance through the list).
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type ThreadRow, type View } from "../../lib/api";
@@ -99,6 +100,9 @@ export interface ThreadPages {
   version: number;
   /** Esc from search: put the view's cached first page back at once. False: nothing usable. */
   restoreBase: () => boolean;
+  /** Back to the view's own fetcher with nothing loaded (the live list keeps feeding the view
+   *  cache only while it reads through that fetcher). */
+  resetBase: () => void;
 }
 
 export interface ThreadPagesOptions {
@@ -230,5 +234,10 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
     return true;
   };
 
-  return { cache, version, restoreBase };
+  const resetBase = () => {
+    const f = (base.current ??= fetcherFor(view, asOf));
+    cache.reset(f);
+  };
+
+  return { cache, version, restoreBase, resetBase };
 }

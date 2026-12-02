@@ -2,11 +2,19 @@
 // (mailboxes_list: ThreadCounts; splits_list) and change only after the engine commits; until
 // then the pending overlay patches are folded into them here.
 //
-// No double count: each count list is stamped with the overlay version captured before it was
-// read (`asOf`). A patch counts only while the engine has not committed it as of that version
-// (`ackVersion` null or later), the same rule the list uses for rows. The overlay may drop a
-// confirmed patch before the next count read lands; such a patch is carried here until a read
-// at or after its `ackVersion` arrives, so a badge never steps back for a frame.
+// Each count list is stamped with the overlay version captured before it was read (`asOf`). A
+// patch counts only while the engine has not committed it as of that version (`ackVersion` null
+// or later), the same rule the list uses for rows. The overlay may drop a confirmed patch before
+// the next count read lands; such a patch is carried here until a read at or after its
+// `ackVersion` arrives, so a badge never steps back for a frame.
+//
+// Row patches are idempotent, count deltas are not: a read can run after the engine committed a
+// task but before the UI saw the confirming event (the core coalesces events for up to 30 ms),
+// and then it already shows the change while the patch still looks pending. So a read that
+// lands while any count patch is unconfirmed as of its `asOf` is not used (CountGate): the badge
+// keeps the last trusted read plus the patches, and the read is retried once the patch is
+// confirmed (the confirming event re-reads counts; a short retry covers task-only acks). A run of
+// held reads ends after COUNT_HOLD_MAX_MS so other mail still reaches the badge.
 
 import type { Mailbox, ThreadRow, View } from "../../lib/api";
 import type { CountPatch, Overlay } from "../../lib/overlay";
@@ -14,10 +22,36 @@ import type { SplitSummary } from "../splits/api";
 import { splitOfThread } from "./viewPages";
 
 let clock: () => number = () => 0;
+let pendingAt: (asOf: number) => readonly unknown[] = () => [];
 
-/** The overlay version, read before a count is fetched (set once by the shell). */
-export function setCountsClock(fn: () => number): void {
+/** The overlay version, read before a count is fetched, and the count patches pending as of a
+ *  version (set once by the shell). */
+export function setCountsClock(fn: () => number, pending?: (asOf: number) => readonly unknown[]): void {
   clock = fn;
+  if (pending) pendingAt = pending;
+}
+
+/** Longest run of held count reads before one is used anyway. */
+export const COUNT_HOLD_MAX_MS = 1000;
+/** A held read is retried this soon (the confirming event usually re-reads first). */
+export const COUNT_RETRY_MS = 120;
+
+/** Decides whether a count read that just landed may be shown (see the file comment). */
+export class CountGate {
+  private heldSince: number | null = null;
+
+  accept(asOf: number, now = Date.now()): boolean {
+    if (pendingAt(asOf).length === 0) {
+      this.heldSince = null;
+      return true;
+    }
+    if (this.heldSince === null) this.heldSince = now;
+    else if (now - this.heldSince >= COUNT_HOLD_MAX_MS) {
+      this.heldSince = null;
+      return true;
+    }
+    return false;
+  }
 }
 
 export function countsClock(): number {
