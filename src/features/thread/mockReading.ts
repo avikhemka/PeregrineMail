@@ -106,10 +106,17 @@ export function installReadingMock(d: Deps): void {
   d.register("thread_get", async (args) => {
     await d.latency(8, 25);
     const base = d.threadDetail(String(args.threadId));
-    const once = new Set(((args.options as { loadRemote?: string[] } | undefined)?.loadRemote) ?? []);
+    const opts = (args.options as { loadRemote?: string[]; expandedOnly?: boolean; expand?: string[] } | undefined) ?? {};
+    const once = new Set(opts.loadRemote ?? []);
+    const expand = new Set(opts.expand ?? []);
+    const last = base.messages.length - 1;
     return {
       ...base,
-      messages: base.messages.map((m) => {
+      messages: base.messages.map((m, i) => {
+        // B5: collapsed messages come back without their body (thread_get expandedOnly).
+        if (opts.expandedOnly && m.bodyHtml !== null && !(m.unread || i === last || expand.has(m.id))) {
+          return { ...m, bodyHtml: null, bodyDeferred: true, hasRemoteContent: false, unsubscribe: unsubscribeFor(m), invite: null };
+        }
         const from = m.from[0]?.email.toLowerCase() ?? "";
         const reason = once.has(m.id) ? "message" : allowSenders.has(from) ? "sender" : policy === "allow" ? "global" : null;
         const extra = { unsubscribe: unsubscribeFor(m), invite: mockInvite(base, m), remoteLoaded: false, remoteReason: null as string | null, trackersBlocked: 0 };

@@ -10,7 +10,9 @@
 //!   pages are served from a direct prefix read until its snapshot is built (B1), and
 //!   `threads_pages` reads several pages from one snapshot (B3).
 //! * `warm` builds the start view's data on a background thread at launch (Q1).
+//! * `bodies` caches sanitised bodies for `thread_get` (B5).
 
+pub mod bodies;
 pub mod bulk;
 pub mod commands;
 mod css;
@@ -59,6 +61,8 @@ pub struct Db {
     /// Bumped when the pins change; folded into `data_version` so every version-keyed cache
     /// (order snapshots, split membership) rebuilds.
     pin_gen: std::sync::atomic::AtomicI64,
+    /// B5: sanitised bodies by (message, body hash, remote-image mode) for `thread_get`.
+    pub(crate) bodies: bodies::BodyCache,
 }
 
 /// A thread lifted in the inbox order: it sorts at `max(its own time, sort_ts)`.
@@ -142,6 +146,7 @@ impl Db {
             split_source: Mutex::new(None),
             pin_source: Mutex::new(None),
             pin_gen: std::sync::atomic::AtomicI64::new(0),
+            bodies: bodies::BodyCache::default(),
         }
     }
 

@@ -331,6 +331,10 @@ pub struct MessageReading {
     /// .ics file), when the body is downloaded and it parses. Display only.
     #[serde(default)]
     pub invite: Option<InviteView>,
+    /// B5: the body is downloaded but was not rendered (a collapsed message; `thread_get`
+    /// with `expandedOnly`). Ask again with its id in `expand` to get it.
+    #[serde(default)]
+    pub body_deferred: bool,
 }
 
 /// READ-7 invitation summary (`reading::invite`). `kind`: "request" | "updated" (REQUEST with
@@ -405,6 +409,11 @@ pub struct Unsubscribe {
 pub struct ThreadGetOptions {
     /// READ-3 "Load images" for these message ids (this render only; not persisted).
     pub load_remote: Vec<String>,
+    /// B5: render only the bodies the view opens expanded (unread ones and the last one) plus
+    /// `expand`; the rest come back with `bodyDeferred`.
+    pub expanded_only: bool,
+    /// B5: message ids whose bodies are wanted too (the user expanded them).
+    pub expand: Vec<String>,
 }
 
 /// `file:progress` (READ-4): `phase` = "downloading" | "ready" | "error".

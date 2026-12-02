@@ -2595,3 +2595,54 @@ scripts/bench-launch.sh --build   # rebuild the .app first
   keystroke, which keeps the FTS map (~ base rebuild 36 ms + the keystroke).
 - A view's first page in a fresh process costs 60-145 ms (cold SQLite/OS cache); inbox's is
   inside the launch number.
+
+## Thread open: instant and stable (wave 3, speed plan Q4, B5, B6, P1)
+
+**Prefetch (Q4, `src/features/thread/threadCache.ts`).** The thread-detail LRU holds 64
+threads. The shell calls `warmAround([cursor, +1, +2, +3, -1])` on every cursor move, in
+the direction of travel (J/K set it), with no timers; at most 3 `thread_get` run at once
+and a newer call replaces the queue (latest wins). `mail:changed` marks the entries it
+touches stale instead of dropping them: `peekThread` keeps returning the old detail (no
+skeleton, no blank), the warm set is fetched again at once, and an open view revalidates in
+place. When a loaded detail's newest message has no body, `bodies_request` goes out for it
+once (prefetches included).
+
+**Bodies (B5, `src-tauri/src/db/bodies.rs`, `thread_get` options).** `thread_get` takes
+`{expandedOnly, expand}`: with `expandedOnly` only the bodies the view opens expanded are
+rendered (every unread message, the last one, and the ids in `expand`); the others come back
+with `bodyHtml: null, bodyDeferred: true`. The view sends what it has expanded
+(`wantBodies`), so a revalidation never loses a body it shows; expanding a deferred message
+refetches with it in `expand` (a few ms, shown as a held-height block, not a skeleton).
+`Db::thread_get` without options (AI context) renders every body. Sanitised bodies are
+cached in Rust in an LRU (48 MB of HTML / 4,096 entries) keyed by message id, a keyed
+SipHash and length of the raw body, the plaintext flag and the remote-image mode. The
+sanitiser stays the security boundary: only its output is cached, and a policy change
+(Load images, the sender allowlist, the global setting) or a rewritten body is a different
+key, so it can never be served HTML rendered under another policy.
+
+**No layout shift (B6).** The thread view is no longer remounted per J (`key={openId}` is
+gone): a cached next thread replaces the old one in the keypress render; an uncached one
+keeps the previous conversation on screen until it lands (the skeleton only on a first open
+with nothing to show). `MailFrame` keeps frame heights per (message id, 24 px width bucket)
+and starts a frame at its cached height. When the browser is idle after a conversation
+opens, the next one's expanded bodies (up to 200 KB of HTML) are laid out in hidden
+measure-only frames (`.tv-prerender`: no image resolution, so no remote image ever loads
+in a hidden frame; no listeners) to fill the height cache.
+
+**Mark read on open (P1).** Opening a conversation (Enter, J/K inside a thread, the next one
+after an action or snooze removes the open one) marks it read through the overlay, optimistic and without a toast.
+It is kept out of Z's history (`TriageController.run(action, {undoable: false})`) so Z after
+E in a thread still undoes the E; U marks it unread again. Prefetching never marks anything.
+Setting `reading.markReadOnOpen` (bool, default `true`; Settings → Reading → Opening mail).
+
+**Own actions patch the cache.** S and U update the cached detail of their threads at once
+(`patchThreadFlags`), so the open view's star and unread markers follow the key; the
+engine's delta then revalidates.
+
+**Budgets.** `db.thread_get.heavy` (p95 ≤ 15 ms: re-open of a 10 × ~100 KB HTML thread,
+every body, from the body cache), report-only `db.thread_get.heavy_expanded`,
+`heavy_first_open`, `heavy_uncached`; `ui.thread_open_to_stable` (p95 ≤ 100 ms: J in a thread
+→ every open body's iframe loaded at its final height, painted; `__pgThreadStable`);
+`ui.open_thread_fast_j` (0 skeleton mounts over 20 × J, 10 ms, J, 30 ms, Enter; `__pgThreadSkeletons`).
+The 100k fixture now has 50 heavy conversations (`gen_mailbox.py`, one in 2,000 threads; half
+with bodies of exactly ~100 KB for the bench, half 30-300 KB); the small fixture is unchanged.

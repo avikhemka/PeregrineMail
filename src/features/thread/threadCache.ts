@@ -1,6 +1,19 @@
-// READ-5: small LRU of thread details so opening the selected / next /
-// previous thread is instant. Entries are dropped when `mail:changed` names
-// the thread or one of its messages.
+// READ-5 / Q4 / B5: LRU of thread details, so opening the selected / next / previous thread
+// paints in the keypress frame.
+//
+// - `warmAround(ids)` prefetches the threads around the cursor, nearest first in the
+//   direction of travel, at once (no timers). At most MAX_INFLIGHT prefetches run; a newer
+//   call replaces the queue (latest wins), so fast J never piles up stale requests.
+// - `mail:changed` marks the entries it touches stale instead of dropping them: the old
+//   detail keeps painting instantly (stale-while-revalidate) and the warm set is fetched
+//   again right away (re-warm after invalidation).
+// - Bodies: `thread_get` renders only the bodies the view opens expanded (unread ones, the
+//   last one) plus `expand` (what the user expanded, `wantBodies`); the rest come back with
+//   `bodyDeferred`. Rust caches sanitised renders (src-tauri/src/db/bodies.rs).
+// - When the newest message's body isn't downloaded yet, `bodies_request` goes out as soon
+//   as the detail lands (also for prefetches), once per message.
+// - The user's own flag changes (S, U) patch the cached detail (`patchThreadFlags`) so the
+//   open view follows at once; the engine's delta then revalidates.
 
 import { api, type ThreadDetail } from "../../lib/api";
 import { LRU } from "../../lib/lru";
@@ -9,13 +22,24 @@ interface Entry {
   promise: Promise<ThreadDetail>;
   value?: ThreadDetail;
   messageIds?: Set<string>;
+  /** Touched by mail:changed since `value` was read: shown, but fetched again on use. */
+  stale?: boolean;
+  /** A fetch is running for this entry (first load or revalidation). */
+  loading?: boolean;
 }
 
-const cache = new LRU<string, Entry>(24);
+export const THREAD_CACHE_SIZE = 64;
+const MAX_INFLIGHT = 3;
+
+const cache = new LRU<string, Entry>(THREAD_CACHE_SIZE);
 
 // READ-3 "Load images" (once): message ids whose remote images load for the rest of this
 // session. Sent with every thread_get so refetches after mail:changed keep them.
 const loadOnce = new Set<string>();
+// B5: message ids per thread whose bodies the view wants besides the default expanded ones.
+const expandWanted = new Map<string, Set<string>>();
+// Bodies asked of the engine (once per message per session; mail:changed brings them).
+const bodiesAsked = new Set<string>();
 
 /** "Load images" for one message: re-renders its thread with remote images. */
 export function loadImagesOnce(threadId: string, messageId: string): Promise<ThreadDetail> {
@@ -26,52 +50,176 @@ export function loadImagesOnce(threadId: string, messageId: string): Promise<Thr
 
 /** After "Always load from <sender>" changes the allowlist: drop every cached render. */
 export function invalidateAllThreads(): void {
-  for (const key of [...cache.keys()]) cache.delete(key);
+  cache.clear();
 }
 
-export function loadThread(id: string): Promise<ThreadDetail> {
-  const hit = cache.get(id);
-  if (hit) return hit.promise;
-  const entry: Entry = {
-    promise: (loadOnce.size ? api.threadGet(id, { loadRemote: [...loadOnce] }) : api.threadGet(id)).then(
-      (d) => {
-        entry.value = d;
-        entry.messageIds = new Set(d.messages.map((m) => m.id));
-        return d;
-      },
-      (err) => {
-        if (cache.peek(id) === entry) cache.delete(id);
-        throw err;
-      },
-    ),
-  };
+/** B5: the view shows these messages expanded; their bodies are fetched with the thread. */
+export function wantBodies(threadId: string, ids: Iterable<string>): void {
+  const s = new Set(ids);
+  if (s.size) expandWanted.set(threadId, s);
+  else expandWanted.delete(threadId);
+  while (expandWanted.size > THREAD_CACHE_SIZE * 2) expandWanted.delete(expandWanted.keys().next().value as string);
+}
+
+/** Body ids the view wants that the cached detail doesn't carry (expanded after a lean load). */
+export function missingBodies(d: ThreadDetail, ids: Iterable<string>): string[] {
+  const want = new Set(ids);
+  return d.messages.filter((m) => want.has(m.id) && m.bodyHtml === null && m.bodyDeferred).map((m) => m.id);
+}
+
+function fetchDetail(id: string): Promise<ThreadDetail> {
+  const expand = expandWanted.get(id);
+  return api.threadGet(id, {
+    expandedOnly: true,
+    ...(expand?.size ? { expand: [...expand] } : {}),
+    ...(loadOnce.size ? { loadRemote: [...loadOnce] } : {}),
+  });
+}
+
+/** Ask the engine for the newest message's body when it isn't downloaded (Q4). */
+function askNewestBody(d: ThreadDetail): void {
+  const last = d.messages[d.messages.length - 1];
+  if (!last || last.bodyHtml !== null || last.bodyDeferred || bodiesAsked.has(last.id)) return;
+  bodiesAsked.add(last.id);
+  void api.bodiesRequest([last.id]).catch(() => bodiesAsked.delete(last.id));
+}
+
+/** Ask the engine for these bodies once each (the view's expanded messages). */
+export function requestBodies(ids: string[]): void {
+  const fresh = ids.filter((id) => !bodiesAsked.has(id));
+  if (!fresh.length) return;
+  fresh.forEach((id) => bodiesAsked.add(id));
+  void api.bodiesRequest(fresh).catch(() => fresh.forEach((id) => bodiesAsked.delete(id)));
+}
+
+function start(id: string, prev?: Entry): Entry {
+  const entry: Entry = { promise: undefined as unknown as Promise<ThreadDetail>, value: prev?.value, messageIds: prev?.messageIds, loading: true };
+  entry.promise = fetchDetail(id).then(
+    (d) => {
+      entry.value = d;
+      entry.messageIds = new Set(d.messages.map((m) => m.id));
+      entry.loading = false;
+      askNewestBody(d);
+      return d;
+    },
+    (err) => {
+      entry.loading = false;
+      if (cache.peek(id) === entry) {
+        // Keep showing the last good detail; the next use tries again.
+        if (entry.value) entry.stale = true;
+        else cache.delete(id);
+      }
+      throw err;
+    },
+  );
   cache.set(id, entry);
-  return entry.promise;
+  return entry;
 }
 
-/** Synchronous hit, if the thread is already loaded. */
+/** The thread, from the cache when fresh; a stale entry is fetched again (its old value
+ *  stays readable through `peekThread` meanwhile). `force`: fetch even when fresh (more
+ *  bodies wanted). */
+export function loadThread(id: string, opts: { force?: boolean } = {}): Promise<ThreadDetail> {
+  const hit = cache.get(id);
+  if (hit && (hit.loading || (!hit.stale && !opts.force))) return hit.promise;
+  return start(id, hit).promise;
+}
+
+/** Synchronous hit (possibly stale: it repaints when the revalidation lands). */
 export function peekThread(id: string): ThreadDetail | undefined {
   return cache.peek(id)?.value;
 }
 
-export function prefetchThread(id: string | undefined): void {
-  if (id && !cache.has(id)) loadThread(id).catch(() => {});
+/** The cached detail is current (not waiting on a revalidation after mail:changed). */
+export function isFresh(id: string): boolean {
+  const e = cache.peek(id);
+  return !!e?.value && !e.stale && !e.loading;
 }
 
-/** Drop entries touched by a change event; returns true if anything was dropped. */
+// ── prefetch (Q4) ─────────────────────────────────────────────────────
+
+let queue: string[] = [];
+let inflight = 0;
+/** The last warm set: fetched again after an invalidation touches it. */
+let warmSet: string[] = [];
+
+function pump(): void {
+  while (inflight < MAX_INFLIGHT && queue.length) {
+    const id = queue.shift()!;
+    const e = cache.peek(id);
+    if (e && (e.loading || !e.stale)) continue;
+    inflight++;
+    start(id, e).promise.then(
+      () => {
+        inflight--;
+        pump();
+      },
+      () => {
+        inflight--;
+        pump();
+      },
+    );
+  }
+}
+
+/** Warm `ids` (nearest first). Replaces the queue of the previous call; runs at once. */
+export function warmAround(ids: readonly (string | undefined)[]): void {
+  const want = [...new Set(ids.filter((x): x is string => !!x))];
+  warmSet = want;
+  queue = want.filter((id) => {
+    const e = cache.peek(id);
+    return !e || (e.stale && !e.loading);
+  });
+  // Keep the warm set at the recent end of the LRU.
+  for (const id of want) cache.get(id);
+  pump();
+}
+
+export function prefetchThread(id: string | undefined): void {
+  if (!id) return;
+  const e = cache.peek(id);
+  if (!e || (e.stale && !e.loading)) start(id, e).promise.catch(() => {});
+}
+
+// ── invalidation ──────────────────────────────────────────────────────
+
+/** Mark entries touched by a change event stale; returns true if any was. */
 export function invalidateThreads(threadIds: string[], messageIds: string[]): boolean {
-  let dropped = false;
-  for (const id of threadIds) dropped = cache.delete(id) || dropped;
+  let touched = false;
+  const mark = (e: Entry | undefined) => {
+    if (!e) return;
+    e.stale = true;
+    touched = true;
+  };
+  for (const id of threadIds) mark(cache.peek(id));
   if (messageIds.length) {
     for (const key of cache.keys()) {
       const e = cache.peek(key);
-      if (e?.messageIds && messageIds.some((m) => e.messageIds!.has(m))) {
-        cache.delete(key);
-        dropped = true;
-      }
+      if (e?.messageIds && messageIds.some((m) => e.messageIds!.has(m))) mark(e);
     }
   }
-  return dropped;
+  return touched;
+}
+
+/** P1/B5: the user's own S / U, shown in the cached detail at once (thread-level flags as
+ *  the list shows them). The engine's delta then revalidates it. */
+export function patchThreadFlags(id: string, flags: { unread?: boolean; starred?: boolean }): void {
+  const e = cache.peek(id);
+  const d = e?.value;
+  if (!e || !d || !d.messages.length) return;
+  let messages = d.messages;
+  const last = messages.length - 1;
+  if (flags.starred !== undefined && messages.some((m) => m.starred) !== flags.starred) {
+    messages = messages.map((m, i) => (flags.starred ? (i === last ? { ...m, starred: true } : m) : m.starred ? { ...m, starred: false } : m));
+  }
+  if (flags.unread !== undefined && messages.some((m) => m.unread) !== flags.unread) {
+    messages = messages.map((m, i) => (flags.unread ? (i === last ? { ...m, unread: true } : m) : m.unread ? { ...m, unread: false } : m));
+  }
+  if (messages === d.messages) return;
+  const next = { ...d, messages };
+  e.value = next;
+  if (!e.loading) e.promise = Promise.resolve(next);
+  for (const l of changeListeners) l([id], []);
 }
 
 type ChangeListener = (threadIds: string[], messageIds: string[]) => void;
@@ -79,16 +227,27 @@ const changeListeners = new Set<ChangeListener>();
 let installed: Promise<() => void> | null = null;
 
 /**
- * One app-wide mail:changed subscription: invalidate first, then tell open
- * thread views (so they refetch into a clean cache).
+ * One app-wide mail:changed subscription: mark stale first, re-warm the warm set, then tell
+ * open thread views (so they revalidate).
  */
 export function onThreadChanges(fn: ChangeListener): () => void {
   if (!installed) {
     installed = api.onMailChanged((e) => {
-      invalidateThreads(e.threadIds, e.messageIds);
+      if (invalidateThreads(e.threadIds, e.messageIds)) warmAround(warmSet);
       for (const l of changeListeners) l(e.threadIds, e.messageIds);
     });
   }
   changeListeners.add(fn);
   return () => changeListeners.delete(fn);
+}
+
+/** Tests only. */
+export function _resetThreadCache(): void {
+  cache.clear();
+  expandWanted.clear();
+  bodiesAsked.clear();
+  loadOnce.clear();
+  queue = [];
+  inflight = 0;
+  warmSet = [];
 }

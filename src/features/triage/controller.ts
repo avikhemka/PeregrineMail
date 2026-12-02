@@ -124,9 +124,10 @@ export class TriageController {
     };
   }
 
-  /** Apply on screen now (synchronously), then queue. Throws OverlayError if it can't be built. */
-  run(action: Action): PlannedTask[] {
-    const planned = this.overlay.dispatch(action);
+  /** Apply on screen now (synchronously), then queue. Throws OverlayError if it can't be built.
+   *  `undoable: false` keeps it out of Z's history (P1 mark read on open: U puts it back). */
+  run(action: Action, opts: { undoable?: boolean } = {}): PlannedTask[] {
+    const planned = this.overlay.dispatch(action, opts);
     this.queue(planned, action);
     return planned;
   }

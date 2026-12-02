@@ -226,6 +226,12 @@ pub static KEYS: &[KeyDef] = &[
         validate: |v| string_list(v, normalize_address, "email address", 5000),
     },
     KeyDef {
+        key: "reading.markReadOnOpen",
+        doc: "Mark a conversation read when it is opened (P1; U marks it unread again).",
+        default: || json!(true),
+        validate: boolean,
+    },
+    KeyDef {
         key: "notify.enabled",
         doc: "Show macOS notifications for new mail (NAV-7).",
         default: || json!(true),

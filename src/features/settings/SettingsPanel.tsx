@@ -538,12 +538,18 @@ function Reading() {
   const { values } = useSettings();
   const policy = useSettingWriter();
   const list = useSettingWriter();
+  const markRead = useSettingWriter();
   const opts: { v: ImagePolicy; title: string; help: string }[] = [
     { v: "block", title: "Block", help: "Recommended. Load them per message, or always for a sender, from the banner above the mail." },
     { v: "allow", title: "Load automatically", help: "Every message loads its images. Known tracking pixels are still removed." },
   ];
   return (
     <>
+      <Group title="Opening mail" id="set-open" aside={<SaveNote state={markRead.state} />}>
+        <Row title="Mark as read when opened" help="Opening a conversation marks it read. U marks it unread again.">
+          <Toggle label="Mark as read when opened" checked={values["reading.markReadOnOpen"]} onChange={(v) => void markRead.write("reading.markReadOnOpen", v)} />
+        </Row>
+      </Group>
       <Group title="Remote images" id="set-img" aside={<SaveNote state={policy.state} />}>
         <div className="set-choices" role="radiogroup" aria-label="Remote images">
           {opts.map((o) => (

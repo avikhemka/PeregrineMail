@@ -8,7 +8,7 @@ import { AddAccount } from "../features/onboarding";
 import { ThreadList } from "../features/threads/ThreadList";
 import { useThreadPages } from "../features/threads/useThreadPages";
 import { ThreadView } from "../features/thread/ThreadView";
-import { onThreadChanges, peekThread, prefetchThread } from "../features/thread/threadCache";
+import { onThreadChanges, patchThreadFlags, peekThread, prefetchThread, warmAround } from "../features/thread/threadCache";
 import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoPlan, rememberMute, setMuted, takeMuteOf, undoLastMute } from "../features/thread/mute";
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
@@ -337,6 +337,22 @@ export function Shell() {
     if (missing.length) setChecked((prev) => new Map([...prev, ...missing.map((r) => [r.id, r] as const)]));
   }, [rows, allSel, checked, openId]);
 
+  // Q4: the direction the cursor last moved (prefetch runs ahead of it).
+  const travel = useRef(1);
+  // P1: mark read on open (a setting, default on): optimistic through the overlay, no toast,
+  // kept out of Z's history (Z after E in a thread undoes the E); U marks it unread again.
+  // Prefetching never marks anything.
+  const markReadOnOpen = useSettings().values["reading.markReadOnOpen"] !== false;
+  const markOpenedRef = useRef((_row: ThreadRow | undefined) => {});
+  markOpenedRef.current = (row) => {
+    if (!markReadOnOpen || !row?.unread) return;
+    try {
+      triage.run(triage.actions.setUnread([row], live.current.view, false), { undoable: false });
+    } catch {
+      /* not possible here: leave it unread */
+    }
+  };
+
   const move = (delta: number) => {
     const total = rows.total;
     if (!total) return true;
@@ -347,8 +363,12 @@ export function Shell() {
       void rows.ensure(index, index + 1);
       return true;
     }
+    travel.current = delta < 0 ? -1 : 1;
     setSel({ index, id: row.id });
-    if (openId) setOpenId(row.id);
+    if (openId) {
+      setOpenId(row.id);
+      markOpenedRef.current(row);
+    }
     return true;
   };
 
@@ -367,6 +387,7 @@ export function Shell() {
       }
       setSel({ index, id: row.id });
       setOpenId(row.id);
+      markOpenedRef.current(row);
       // The list (and its checkboxes) is hidden now: keys act on the open thread only.
       setChecked((prev) => (prev.size ? new Map() : prev));
       clearReturnedBadge([row.id]);
@@ -507,6 +528,13 @@ export function Shell() {
     lastTriageAt.current = Date.now();
     clearReturnedBadge(targets.map((t) => t.id));
     const after = new ProjectedRows(cache, triage.overlay, view);
+    if (action.kind === "star" || action.kind === "unread") {
+      // B5: the open conversation shows the user's own change at once (no refetch).
+      for (const t of targets) {
+        const r = after.get(after.indexOf(t.id));
+        if (r) patchThreadFlags(t.id, { starred: r.starred, unread: r.unread });
+      }
+    }
     // One pass over the loaded rows (a select-all target list can be the whole view).
     const stillShown = new Set(after.loadedRows().map((r) => r.id));
     const removed = new Set(targets.map((t) => t.id).filter((id) => !stillShown.has(id)));
@@ -522,7 +550,10 @@ export function Shell() {
         for (const id of removed) m.delete(id);
         return m;
       });
-      if (openId && removed.has(openId)) setOpenId(idx >= 0 ? next.cursor : null);
+      if (openId && removed.has(openId)) {
+        setOpenId(idx >= 0 ? next.cursor : null);
+        if (idx >= 0) markOpenedRef.current(after.get(idx));
+      }
     }
     undoToastAction = action;
     showToast({
@@ -948,7 +979,10 @@ export function Shell() {
     const idx = next.cursor ? after.indexOf(next.cursor) : -1;
     setSel(idx >= 0 ? { index: idx, id: next.cursor } : { index: Math.max(0, Math.min(sel.index, (after.total ?? 1) - 1)), id: null });
     setChecked(new Map());
-    if (openId && removed.has(openId)) setOpenId(idx >= 0 ? next.cursor : null);
+    if (openId && removed.has(openId)) {
+      setOpenId(idx >= 0 ? next.cursor : null);
+      if (idx >= 0) markOpenedRef.current(after.get(idx));
+    }
   };
 
   // Triage (ACT-1, ACT-3, ACT-4)
@@ -1049,17 +1083,16 @@ export function Shell() {
     act((t, o) => (labelOnly ? a().changeLabels(t, o, [dest], []) : a().moveTo(t, o, dest)), targets);
   };
 
-  // Warm the selected thread so Enter is instant (READ-5).
-  useEffect(() => {
-    if (!sel.id || openId) return;
-    const t = setTimeout(() => prefetchThread(sel.id!), 60);
-    return () => clearTimeout(t);
-  }, [sel.id, openId]);
-
   const selectedCount = allSel ? Math.max(0, allSel.total - allSel.excluded.size) : checked.size;
-  const prevId = rows.get(sel.index - 1)?.id;
-  const nextId = rows.get(sel.index + 1)?.id;
-  const neighbours = useMemo(() => [nextId, prevId], [nextId, prevId]);
+  // Q4: warm the cursor's thread and the next ones in the direction of travel (and one
+  // behind), at once and on every move, so Enter and J paint from the cache (READ-5).
+  const ahead = (k: number) => rows.get(sel.index + k * travel.current)?.id;
+  const [ahead1, ahead2, ahead3, behind] = [ahead(1), ahead(2), ahead(3), ahead(-1)];
+  const cursorId = openId ?? sel.id ?? rows.get(sel.index)?.id;
+  useEffect(() => {
+    warmAround([cursorId, ahead1, ahead2, ahead3, behind]);
+  }, [cursorId, ahead1, ahead2, ahead3, behind]);
+  const neighbours = useMemo(() => [ahead1, behind], [ahead1, behind]);
 
   const title = panel === "scheduled" ? "Scheduled" : viewTitle(view, mailboxes);
   const aiCategories = useSettings().values["ai.categories"];
@@ -1184,7 +1217,6 @@ export function Shell() {
 
         {openId && (
           <ThreadView
-            key={openId}
             threadId={openId}
             backLabel={search.active ? "Search" : title}
             neighbours={neighbours}

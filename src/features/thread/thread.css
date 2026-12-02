@@ -834,3 +834,19 @@
     display: none;
   }
 }
+
+/* B6: hidden pre-render of the next conversation's bodies (height cache only). Same column
+   width as the real messages; never visible, never interactive. */
+.tv-prerender {
+  position: relative;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* B5: a collapsed body being fetched on expand (a few ms): holds its height, no skeleton. */
+.body-pending {
+  border-radius: var(--r-3);
+  background: var(--mail-paper);
+}

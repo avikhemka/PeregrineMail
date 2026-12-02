@@ -278,6 +278,8 @@ export interface MessageView {
   unsubscribe?: Unsubscribe | null;
   /** READ-7: calendar invitation in this message (display only). */
   invite?: InviteView | null;
+  /** B5: the body is downloaded but not rendered (collapsed; thread_get expandedOnly). */
+  bodyDeferred?: boolean;
 }
 
 /** READ-7 (types.rs InviteView). kind: "request" | "updated" | "cancelled" | "reply" | "counter" | "event". */
@@ -332,6 +334,9 @@ export interface Unsubscribe {
 /** thread_get options. loadRemote: message ids to render with images ("Load images", this call only). */
 export interface ThreadGetOptions {
   loadRemote?: string[];
+  /** B5: render only the bodies opened expanded (unread ones, the last one) and `expand`. */
+  expandedOnly?: boolean;
+  expand?: string[];
 }
 
 export interface ThreadDetail {

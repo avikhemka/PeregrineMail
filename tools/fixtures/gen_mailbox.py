@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sqlite3
 import sys
 import time
@@ -90,6 +91,7 @@ SUBJECT_TEMPLATES = [
     "Updated: {W} {w} plan", "Thoughts on {w}?", "Lunch {d}?", "{W} — {w} and {w}",
     "Ünïcödé subject ✓ {w} 🚀", "",  # empty subject happens
 ]
+HEAVY_EVERY = 2000  # B5 heavy conversations: 50 in the 100k fixture
 QUARTERS = ["Q1", "Q2", "Q3", "Q4", "H1", "H2", "FY27"]
 DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "next week", "tomorrow"]
 
@@ -231,6 +233,45 @@ def body_nasty(g: Gen, cid: str) -> str:
         '</div>')
 
 
+def body_heavy(r: random.Random, target: int, n: int) -> str:
+    """A long marketing-style HTML body of about `target` bytes (B5: real mail is often
+    30-300 KB of nested tables, inline styles, remote images and tracking links)."""
+    w = lambda k: " ".join(r.choice(WORDS) for _ in range(k))
+    head = (
+        '<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN"><html><head>'
+        '<meta http-equiv="Content-Type" content="text/html; charset=utf-8">'
+        '<style type="text/css">body{margin:0;padding:0;background:#eef1f5}'
+        '.outer{width:100%;background:#eef1f5}.inner{max-width:640px;margin:0 auto;background:#ffffff}'
+        '.btn{display:inline-block;padding:10px 18px;border-radius:4px;background:#0b5cff;color:#fff!important}'
+        '@media screen and (max-width:640px){.inner{width:100%!important}.col{display:block!important;width:100%!important}}'
+        '</style></head><body><center><table class="outer" role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%">'
+        '<tr><td align="center"><table class="inner" role="presentation" cellpadding="0" cellspacing="0" border="0" width="640">')
+    tail = (
+        '<tr><td style="padding:24px;font:12px/1.5 Arial,Helvetica,sans-serif;color:#8a8f98;text-align:center">'
+        f'<a href="https://links.heavy.test/u/{n}?e=1" style="color:#8a8f98">Unsubscribe</a> · '
+        f'<a href="https://links.heavy.test/p/{n}" style="color:#8a8f98">Preferences</a></td></tr>'
+        f'</table></td></tr></table></center><img src="https://t.heavy.test/o/{n}.gif" width="1" height="1" alt=""></body></html>')
+    parts, size, i = [head], len(head) + len(tail), 0
+    while size < target:
+        i += 1
+        block = (
+            '<tr><td style="padding:0 24px"><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>'
+            f'<td class="col" width="200" valign="top" style="padding:16px 12px 16px 0">'
+            f'<a href="https://links.heavy.test/c/{n}/{i}?utm_source=email&amp;utm_campaign={r.choice(WORDS)}">'
+            f'<img src="https://img.heavy.test/{n}/{i}.jpg" width="188" height="120" alt="{esc(w(3))}" '
+            'style="display:block;border:0;width:188px;height:auto"></a></td>'
+            '<td class="col" valign="top" style="padding:16px 0;font:15px/1.5 Helvetica,Arial,sans-serif;color:#1f2933">'
+            f'<h3 style="margin:0 0 6px;font-size:18px;color:#0b1f33">{esc(w(6)).capitalize()}</h3>'
+            f'<p style="margin:0 0 10px">{esc(w(40))}.</p>'
+            f'<p style="margin:0 0 12px"><span style="color:#52606d">{esc(w(18))}</span></p>'
+            f'<a class="btn" href="https://links.heavy.test/b/{n}/{i}" style="font-weight:600;text-decoration:none">{esc(w(2)).title()}</a>'
+            '</td></tr></table></td></tr>')
+        parts.append(block)
+        size += len(block)
+    parts.append(tail)
+    return "".join(parts)
+
+
 # ---------------------------------------------------------------- accounts
 
 def account_specs():
@@ -272,7 +313,11 @@ def build(out: Path, threads: int, seed: int, body_ratio: float, verbose: bool) 
     db = sqlite3.connect(str(out))
     db.execute("PRAGMA journal_mode=OFF")
     db.execute("PRAGMA synchronous=OFF")
-    db.executescript(SCHEMA.read_text())
+    # The FTS5 shadow tables in the dump are created by their virtual tables; newer SQLite
+    # (3.5x) refuses to create them by name ("reserved for internal use").
+    db.executescript("\n".join(
+        line for line in SCHEMA.read_text().splitlines()
+        if not re.match(r"CREATE TABLE IF NOT EXISTS '\w+_(data|idx|content|docsize|config)'", line)))
     db.execute("PRAGMA user_version=17")
 
     accounts = account_specs()
@@ -317,6 +362,11 @@ def build(out: Path, threads: int, seed: int, body_ratio: float, verbose: bool) 
 
     span = 5 * 365 * 86400
     started = time.time()
+    # B5: one in HEAVY_EVERY threads (large fixtures only, so small.db is unchanged) is a
+    # 10-message conversation of 30-300 KB HTML bodies; every other one of those has bodies
+    # of exactly ~100 KB (the db.thread_get.heavy bench). Own RNG: the rest stays as before.
+    heavy_every = HEAVY_EVERY if threads >= 20 * HEAVY_EVERY else 0
+    hr = random.Random(seed * 7919 + 17)
     for ti in range(threads):
         a = accounts[0] if g.r.random() < 0.6 else accounts[1]
         aid, me, gmail = a["id"], a["me"], a["provider"] == "gmail"
@@ -325,9 +375,12 @@ def build(out: Path, threads: int, seed: int, body_ratio: float, verbose: bool) 
         t0 = NOW - age - g.r.randint(0, 86400 * 3)
         kind = g.r.choices(["conv", "newsletter", "notify", "sent", "nasty"], [50, 22, 18, 9, 1])[0]
         force_draft = ti in (3, 8)  # small fixtures always get a couple of drafts
-        if force_draft:
+        heavy = bool(heavy_every) and ti % heavy_every == 11
+        if force_draft or heavy:
             kind = "conv"
         nmsg = 1 if kind in ("newsletter", "notify") else g.r.choices([1, 2, 3, 4, 5, 6, 8, 12], [30, 28, 18, 10, 6, 4, 3, 1])[0]
+        if heavy:
+            nmsg = 10
         subject = g.subject()
         if kind == "newsletter":
             sender = dict(zip(("name", "email"), g.r.choice(SENDERS_AUTOMATED[:2])))
@@ -353,7 +406,7 @@ def build(out: Path, threads: int, seed: int, body_ratio: float, verbose: bool) 
         thread_msgs = []
         prev_text, prev_from = g.paragraph(), sender
         t = t0
-        has_draft = kind == "conv" and (force_draft or g.r.random() < 0.01)
+        has_draft = kind == "conv" and (force_draft or g.r.random() < 0.01) and not heavy
         total = nmsg + (1 if has_draft else 0)
         for mi in range(total):
             is_draft = has_draft and mi == total - 1
@@ -402,6 +455,9 @@ def build(out: Path, threads: int, seed: int, body_ratio: float, verbose: bool) 
                     body, plaintext = body_apple_reply(g, prev_text, prev_from, date_str), False
                 else:
                     body, plaintext = body_plain_reply(g, prev_text, prev_from, date_str), True
+            if heavy:
+                exact = (ti // heavy_every) % 2 == 0
+                body, plaintext = body_heavy(hr, 100_000 if exact else hr.randint(30_000, 300_000), ti * 16 + mi), False
             snippet_src = prev_text if False else g.paragraph()
             prev_text, prev_from = snippet_src, frm
             snippet = snippet_src[:400]
@@ -485,7 +541,7 @@ def build(out: Path, threads: int, seed: int, body_ratio: float, verbose: bool) 
                 mf_rows.append((aid, mid, fid, uid, int(unread), int(starred), int(is_draft), dumps(labels)))
             # bodies: most fetched, some placeholders (NULL), some missing entirely
             rb = g.r.random()
-            if rb < body_ratio:
+            if rb < body_ratio or heavy:
                 body_rows.append((mid, body, "2026-11-29 10:00:00"))
             elif rb < body_ratio + (1 - body_ratio) / 3:
                 body_rows.append((mid, None, "2026-11-29 10:00:00"))
