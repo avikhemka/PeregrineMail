@@ -239,6 +239,81 @@ if (scroll) {
   console.error(`ui.scroll                      ${scroll.frames} frames, ${scroll.dropped} dropped, p95 frame ${scroll.p95_frame_ms.toFixed(1)} ms, max ${scroll.max_frame_ms.toFixed(1)} ms, ${scroll.rows_in_dom} rows in DOM`);
 }
 
+// Bulk actions (ACT-4): keydown → the list repainted, from local data.
+//  ui.bulk_done_100    E on 100 checked rows of the inbox (Z puts them back between samples)
+//  ui.bulk_done_1000   S on 1,000 checked rows of All Mail (S again toggles back)
+//  ui.select_all_done  ⌘A in All Mail (~90k threads; the selection stays in Rust), then S
+/** Wait until the page is quiet (the mock engine has worked through the last bulk action: at
+ *  ~90k threads that is seconds of in-page JS that would otherwise land in the next sample). */
+async function quiet(maxMs = 20_000) {
+  await page.evaluate(async (max) => {
+    const t0 = performance.now();
+    let calm = 0;
+    while (calm < 6 && performance.now() - t0 < max) {
+      const s = performance.now();
+      await new Promise((r) => setTimeout(r, 50));
+      calm = performance.now() - s < 60 ? calm + 1 : 0;
+    }
+  }, maxMs);
+}
+async function selectFirst(n) {
+  return page.evaluate((k) => window.__pgSelectFirst?.(k) ?? 0, n);
+}
+{
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await sleep(600);
+  await focusList();
+  const e100 = [];
+  for (let i = 0; i < 12; i++) {
+    const got = await selectFirst(100);
+    await sleep(150);
+    if (got < 100) results.notes.push(`bulk_done_100: only ${got} rows checked`);
+    e100.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("e"), 200)));
+    await page.keyboard.press("z");
+    await sleep(900);
+  }
+  record("ui.bulk_done_100", e100, 50);
+
+  await page.keyboard.press("g");
+  await page.keyboard.press("a");
+  await sleep(800);
+  await focusList();
+  const s1000 = [];
+  for (let i = 0; i < 10; i++) {
+    const got = await selectFirst(1000);
+    await sleep(200);
+    if (got < 1000) results.notes.push(`bulk_done_1000: only ${got} rows checked`);
+    s1000.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("s"), 250)));
+    await page.keyboard.press("Escape");
+    await sleep(1200);
+  }
+  record("ui.bulk_done_1000", s1000, 50);
+
+  const all = [];
+  const resolve = [];
+  for (let i = 0; i < 8; i++) {
+    await page.keyboard.press("Escape");
+    await sleep(300);
+    const t = Date.now();
+    await page.keyboard.press("Meta+a");
+    // The Rust (mock) selection answers while the user reaches for the next key.
+    await page.waitForFunction(() => /selected/.test(document.querySelector(".main-selected")?.textContent ?? ""), null, { timeout: 10_000 });
+    resolve.push(Date.now() - t);
+    await sleep(400);
+    await quiet();
+    all.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("s"), 300)));
+    await quiet(); // the mock engine works through the tasks
+  }
+  record("ui.select_all_done", all, 50);
+  results.metrics["ui.select_all_total"] = { value: await page.evaluate(() => window.__peregrineMock?.threadCount?.() ?? null), note: "threads in the mock; select all runs in All Mail" };
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("g");
+  await page.keyboard.press("i");
+  await sleep(300);
+}
+
 // Gated search run against a 12k-thread mock (see searchRun).
 {
   const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });

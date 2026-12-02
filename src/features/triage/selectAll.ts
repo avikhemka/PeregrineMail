@@ -2,35 +2,45 @@
 // (archive, trash, spam, unread, star, move / label, snooze, mute) applies to all of them.
 //
 // The list holds a few hundred rows (PRD §7.3.3), so "all" cannot be the loaded rows. ⌘A
-// starts loading the view's rows as light refs (`thread_refs`: id, account, flags, labels; no
-// subject or senders) and keeps them outside the PageCache, only until the selection is used
-// or dropped. The list shows the loaded rows checked; an action waits for the refs (usually
-// already there: they load while the user reaches for the key), then runs on all of them.
-// X on a row while everything is selected leaves that row out.
+// asks Rust to remember every row of the view (`bulk_select`, src-tauri/src/db/bulk.rs): only
+// a handle and per-account counts come back, never the ids (a 31k-thread inbox used to be
+// 10-28 MB of JSON). An action then runs at once on the loaded rows and, by predicate, on the
+// rows of the view loaded later (BulkScope); Rust expands its task templates over the whole
+// selection. X on a row while everything is selected leaves that row out.
 //
-// Mute (M) goes through the same path; the mute itself is features/thread/mute.ts (ACT-6).
+// A search has no order snapshot in Rust: there "all" still loads light rows (`refs`), as
+// before. Snooze and mute, which are not engine tasks, read the selection's rows (`bulk_rows`).
 
-import type { ThreadRow } from "../../lib/api";
+import type { BulkSummary, ThreadRow } from "../../lib/api";
+import type { BulkScope, BulkSelection } from "../../lib/overlay";
 
 export interface AllSelection {
   /** View (and search query) the selection was made in; it is void anywhere else. */
   key: string;
-  /** Row count of the view when ⌘A was pressed. */
+  /** viewKey() of the view (the overlay matches bulk patches on it). */
+  viewKey: string;
+  /** Row count of the view when ⌘A was pressed (the Rust count once it is in). */
   total: number;
   /** Rows the user unchecked afterwards (X). */
   excluded: Set<string>;
-  /** Every row of the view, light. */
+  /** lastMessageAt of the newest loaded row at ⌘A (rows newer than that are not in it). */
+  cutoff: number;
+  /** The Rust-side selection (null: a search, see `refs`). */
+  summary: Promise<BulkSummary> | null;
+  /** `summary` once it settled. */
+  resolved: BulkSummary | null;
+  /** Search only: every row of the results, light. */
   refs: Promise<ThreadRow[]>;
   /** Overlay version captured before the refs were queried (the `asOf` to project them with). */
   asOf: number;
-  /** True once `refs` has settled (an action pressed earlier has to wait, and says so). */
+  /** True once `summary` / `refs` has settled. */
   settled: boolean;
 }
 
-/** Start selecting all `total` rows of the view `key`; `load` fetches its refs once. */
+/** Start selecting all `total` rows of the view `key`; `load` fetches its refs once (search). */
 export function startSelectAll(key: string, total: number, load: () => Promise<ThreadRow[]>, asOf = 0): AllSelection {
   const refs = load();
-  const all: AllSelection = { key, total, excluded: new Set(), refs, asOf, settled: false };
+  const all: AllSelection = { key, viewKey: "", total, excluded: new Set(), cutoff: Infinity, summary: null, resolved: null, refs, asOf, settled: false };
   const settle = () => {
     all.settled = true;
   };
@@ -38,9 +48,57 @@ export function startSelectAll(key: string, total: number, load: () => Promise<T
   return all;
 }
 
+/** Start a Rust-side select all of `viewKey` (bulk_select is `select`). */
+export function startBulkSelectAll(key: string, viewKey: string, total: number, cutoff: number, select: () => Promise<BulkSummary>, asOf = 0): AllSelection {
+  const summary = select();
+  const all: AllSelection = {
+    key,
+    viewKey,
+    total,
+    excluded: new Set(),
+    cutoff,
+    summary,
+    resolved: null,
+    refs: Promise.reject(new Error("bulk selection")),
+    asOf,
+    settled: false,
+  };
+  all.refs.catch(() => {});
+  summary.then(
+    (s) => {
+      all.resolved = s;
+      all.total = s.total;
+      all.settled = true;
+    },
+    () => {
+      all.settled = true;
+    },
+  );
+  return all;
+}
+
+/** The overlay scope of a resolved bulk selection (`accountId`: one account only, for a move). */
+export function bulkScope(all: AllSelection, s: BulkSummary, accountId?: string): BulkScope {
+  return {
+    handle: s.handle,
+    viewKey: all.viewKey,
+    skip: all.excluded,
+    cutoff: all.cutoff,
+    accounts: accountId ? s.accounts.filter((a) => a.accountId === accountId) : s.accounts,
+    whole: !accountId,
+  };
+}
+
+/** `loaded`: the rows the list holds that are in the selection. */
+export function bulkSelection(all: AllSelection, s: BulkSummary, loaded: readonly ThreadRow[], accountId?: string): BulkSelection {
+  const scope = bulkScope(all, s, accountId);
+  const accounts = new Set(scope.accounts.map((a) => a.accountId));
+  return { bulk: scope, loaded: loaded.filter((r) => !all.excluded.has(r.id) && accounts.has(r.accountId) && r.lastMessageAt <= all.cutoff) };
+}
+
 /**
- * The rows an action on "all" applies to: every ref not unchecked, with the full loaded row
- * (subject, senders) where the list has one, so labels and snapshots read as usual.
+ * Search select all: the rows an action applies to: every ref not unchecked, with the full
+ * loaded row (subject, senders) where the list has one, so labels and snapshots read as usual.
  */
 export function allTargets(
   all: Pick<AllSelection, "excluded">,

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bulk-queue"
+description = "Enables the bulk_queue command without any pre-configured scope."
+commands.allow = ["bulk_queue"]
+
+[[permission]]
+identifier = "deny-bulk-queue"
+description = "Denies the bulk_queue command without any pre-configured scope."
+commands.deny = ["bulk_queue"]

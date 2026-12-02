@@ -15,7 +15,10 @@
     "compose.draft_create.replyall": { "stat": "p50", "max": 30, "why": "reply-all quoting a 100 KB body." },
     "splits.recompute": { "stat": "p50", "max": 50, "why": "split membership after an engine commit (new data_version), incl. inbox snapshot rebuild; Tab between splits reads the cached result." },
     "splits.rule_edit": { "stat": "p50", "max": 20, "why": "re-evaluate after a rule edit (live preview)." },
-    "splits.launch_cached": { "stat": "value", "max": 300, "gate": false, "why": "split membership at launch with the persisted feature cache; inside the 1.5 s cold launch." }
+    "splits.launch_cached": { "stat": "value", "max": 300, "gate": false, "why": "split membership at launch with the persisted feature cache; inside the 1.5 s cold launch." },
+    "ipc.select_all_bytes": { "stat": "value", "max": 1048576, "unit": "B", "why": "ACT-4 select all + archive over the bridge (bulk_select summary, templates, bulk_queue results) at 91k threads. thread_refs sent every row: 10 MB (inbox, 31k) / 28 MB (all)." },
+    "db.bulk_select.inbox": { "stat": "p50", "max": 100, "why": "Cmd+A in the 31k inbox: Rust reads the selection (ids, account, flags). An E pressed before it answers is shown at once on the loaded rows (overlay hold)." },
+    "db.bulk_select.all": { "stat": "p50", "max": 300, "gate": false, "why": "same for All Mail (91k); report only." }
   },
   "ui": {
     "ui.key_j_list": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms (keydown -> post-paint, __pgKeyTimings)." },
@@ -28,7 +31,10 @@
     "ui.key_tab_split": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
     "ui.search_keystroke": { "stat": "p95", "max": 100, "why": "PRD local search 100 ms (keystroke -> results painted, incl. 25 ms debounce; 12k-thread mock, see run.mjs)." },
     "ui.search_keystroke_mock100k": { "stat": "p95", "max": 100, "gate": false, "why": "same at 100k: dominated by the mock's linear JS scan, report only." },
-    "ui.scroll_dropped_frames_pct": { "stat": "value", "max": 1, "unit": "%", "why": "PRD 60 fps scrolling: <= 1 % of frames missed during a 600-frame fast scroll." }
+    "ui.scroll_dropped_frames_pct": { "stat": "value", "max": 1, "unit": "%", "why": "PRD 60 fps scrolling: <= 1 % of frames missed during a 600-frame fast scroll." },
+    "ui.bulk_done_100": { "stat": "p95", "max": 50, "why": "E on 100 checked rows -> list repainted (PRD keypress->result 50 ms); tasks are micro-batched, the paint never waits on them." },
+    "ui.bulk_done_1000": { "stat": "p95", "max": 50, "why": "S on 1,000 checked rows -> list repainted." },
+    "ui.select_all_done": { "stat": "p95", "max": 50, "why": "ACT-4: Cmd+A in All Mail (~90k mock threads) then S -> list repainted. The selection stays in Rust (bulk_select); the overlay patches by predicate, no per-row objects for unloaded rows." }
   },
   "app": {
     "app.launch_ms_median": { "stat": "value", "max": 1500, "why": "PRD cold launch 1.5 s (exec -> first threads_page served), median of the runs: single launches swing 0.5-2.3 s with other load on the machine." },

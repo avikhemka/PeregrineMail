@@ -1,7 +1,7 @@
 // Typed bridge to the Rust core. Mirrors src-tauri/src/types.rs (keep in sync).
 // Outside Tauri (plain browser dev) every call goes to ./mock.ts instead.
 
-import type { TaskPayload } from "./overlay/types";
+import type { BulkAccount, BulkFilter, TaskPayload } from "./overlay/types";
 
 export type Provider = "google" | "microsoft" | "imap";
 
@@ -705,6 +705,30 @@ export interface OutboxUpdateEvent {
   error: string | null;
 }
 
+/** ACT-4 `bulk_select`: a Rust-side selection of every row of a view (src-tauri/src/db/bulk.rs). */
+export interface BulkSummary {
+  handle: string;
+  total: number;
+  accounts: BulkAccount[];
+}
+
+/** `bulk_queue` result per template: the engine tasks (`id`, `id.1`, …) it became. */
+export interface BulkQueued {
+  id: string;
+  parts: number;
+  count: number;
+  rejected: { id: string; error: CmdError }[];
+}
+
+/** `engine:sync-state` (core → UI): what one account's engine is doing. */
+export interface EngineSyncState {
+  accountId: string;
+  state: "idle" | "syncing" | "offline" | "error";
+  detail: string | null;
+  /** Unix ms. */
+  at: number;
+}
+
 type Unlisten = () => void;
 
 export interface Backend {
@@ -760,6 +784,14 @@ export const api = {
     call<ThreadPage>("threads_page", { view, offset, limit }),
   /** ACT-4 select all: every row of `view`, light (no subject, senders or snippet). */
   threadRefs: (view: View) => call<ThreadPage>("thread_refs", { view }),
+  /** ACT-4 select all, kept in Rust: per-account counts and a handle (no ids cross the bridge).
+   *  `skip`: ids left out; `skipHandles`: earlier selections whose acted-on threads to leave out. */
+  bulkSelect: (view: View, skip: string[], skipHandles: string[]) => call<BulkSummary>("bulk_select", { view, skip, skipHandles }),
+  /** Expand task templates over a selection and queue them on the engines. */
+  bulkQueue: (handle: string, skip: string[], templates: { task: TaskPayload; filter: BulkFilter }[]) =>
+    call<BulkQueued[]>("bulk_queue", { handle, skip, templates }),
+  /** Light rows of a selection (snooze / mute of everything). */
+  bulkRows: (handle: string, skip: string[]) => call<ThreadRow[]>("bulk_rows", { handle, skip }),
   threadGet: (threadId: string, options?: ThreadGetOptions) =>
     call<ThreadDetail>("thread_get", options ? { threadId, options } : { threadId }),
   bodiesRequest: (messageIds: string[]) => call<void>("bodies_request", { messageIds }),
@@ -859,6 +891,8 @@ export const api = {
     (await backend()).listen<TaskUpdateEvent>("task:update", cb),
   onOutboxUpdate: async (cb: (e: OutboxUpdateEvent) => void) =>
     (await backend()).listen<OutboxUpdateEvent>("outbox:update", cb),
+  onEngineSyncState: async (cb: (e: EngineSyncState) => void) =>
+    (await backend()).listen<EngineSyncState>("engine:sync-state", cb),
   onAiChunk: async (cb: (e: AiChunkEvent) => void) =>
     (await backend()).listen<AiChunkEvent>("ai:chunk", cb),
   onAiDone: async (cb: (e: AiDoneEvent) => void) =>

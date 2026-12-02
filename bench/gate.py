@@ -55,6 +55,15 @@ def parse_rust(text):
                 key = f"db.{kind}"
             m[key] = {"p50": p50, "p95": p95}
             continue
+        # bulk (db/bulk.rs): "bulk_select inbox [31130 rows]  p50 x ms  p95 y ms", "ipc select_all bytes N"
+        g = re.match(r"^bulk_(select|expand) (\w+) \[(\d+) rows\]\s+p50 " + NUM + r" ms\s+p95 " + NUM + " ms", line)
+        if g:
+            m[f"db.bulk_{g.group(1)}.{g.group(2)}"] = {"p50": float(g.group(4)), "p95": float(g.group(5)), "rows": int(g.group(3))}
+            continue
+        g = re.match(r"^ipc select_all bytes (\d+)", line)
+        if g:
+            m["ipc.select_all_bytes"] = {"value": int(g.group(1))}
+            continue
         # search
         g = re.match(r"^(.*?)\s{2,}p50\s+" + NUM + r" ms\s+p95\s+" + NUM + r" ms(?:\s+max\s+" + NUM + r" ms)?", line)
         if g:

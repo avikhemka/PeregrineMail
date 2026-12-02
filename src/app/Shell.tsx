@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
-import { OverlayError, selectionAfterRemoval, type Action, type Notice } from "../lib/overlay";
+import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
 import { keymap } from "../lib/keys";
 import { msUntilMidnight } from "../lib/time";
@@ -13,7 +13,9 @@ import { allMuted, forgetMute, lastMute, muteAloneIsNewest, muteStore, muteUndoP
 import { TriageController, shortLabel } from "../features/triage/controller";
 import { ProjectedRows } from "../features/triage/projected";
 import { MovePicker } from "../features/triage/MovePicker";
-import { allTargets, startSelectAll, type AllSelection } from "../features/triage/selectAll";
+import { allTargets, bulkSelection, startBulkSelectAll, startSelectAll, type AllSelection } from "../features/triage/selectAll";
+import { SyncIndicator } from "../features/sync/SyncIndicator";
+import { syncStore } from "../features/sync/store";
 import type { RowAction } from "../features/threads/ThreadRow";
 import { Composer, type ComposeInit, type SendRequest } from "../features/composer/Composer";
 import { loadIdentities, useIdentitiesFollowAccounts } from "../features/composer/FromSwitcher";
@@ -51,8 +53,12 @@ import { autoSummaryStore } from "../features/ai/autoSummary";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
 import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
 
-/** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here". */
-type ActOpts = { text?: string; quiet?: boolean };
+/** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here";
+ *  `origin` is the view the action was taken in (default: the one on screen). */
+type ActOpts = { text?: string; quiet?: boolean; origin?: View };
+
+/** Builds an action from the rows it applies to, or (select all) a Rust-side selection. */
+type Make = (sel: readonly ThreadRow[] | BulkSelection, origin: View) => Action;
 
 interface Selection {
   index: number;
@@ -102,11 +108,10 @@ let undoToastAction: Action | null = null;
 
 function noticeToast(n: Notice) {
   const what = shortLabel(n.action.label);
-  if (n.kind === "slow") {
-    // Nothing was reverted: the task is still queued in the engine (Z still undoes it).
-    showToast({ key: `slow-${n.taskId}`, text: `${what}: still working…`, detail: "The mail engine hasn’t confirmed yet. It will finish when it catches up.", ttl: 4000 });
-    return;
-  }
+  // Slow and failed changes are listed by the sync indicator (bottom right). Slow ones get no
+  // toast: nothing was reverted and the task is still queued in the engine (Z still undoes it).
+  syncStore.notice(n);
+  if (n.kind === "slow") return;
   if (undoToastAction === n.action) {
     dismissToastKey("undo");
     undoToastAction = null;
@@ -132,6 +137,8 @@ export function Shell() {
     () =>
       new TriageController({
         send: (tasks) => api.tasksQueue(tasks),
+        bulkQueue: (handle, skip, templates) => api.bulkQueue(handle, skip, templates),
+        batchMs: 150,
         onTaskUpdate: (cb) => api.onTaskUpdate(cb),
         onMailChanged: (cb) => api.onMailChanged(cb),
         onNotice: noticeToast,
@@ -139,6 +146,33 @@ export function Shell() {
   );
   useMemo(() => triage.setContext(accountsArr, mailboxes), [triage, accountsArr, mailboxes]);
   useEffect(() => triage.start(), [triage]);
+  // Batched tasks must not wait out the window when the app goes away.
+  useEffect(() => {
+    const out = () => triage.flush();
+    window.addEventListener("pagehide", out);
+    return () => window.removeEventListener("pagehide", out);
+  }, [triage]);
+  useEffect(() => syncStore.attachOverlay(triage.overlay), [triage]);
+  // Sync indicator: Retry re-runs a failed change (or send) and wakes the engines; Undo is Z.
+  useEffect(() => {
+    syncStore.handlers = {
+      retry: (f) => {
+        if (f.outboxId) void api.outboxRetry(f.outboxId).catch((e) => showToast({ tone: "danger", text: "Couldn’t retry the send", detail: errMsg(e) }));
+        if (f.action) {
+          try {
+            triage.run(f.action);
+          } catch (e) {
+            showToast({ tone: "danger", text: "Can’t retry that", detail: errMsg(e) });
+          }
+        }
+        void api.engineWake().catch(() => {});
+      },
+      undo: () => void keymap.run("triage.undo"),
+    };
+    return () => {
+      syncStore.handlers = null;
+    };
+  }, [triage]);
   const [ov, setOv] = useState(0);
   useEffect(() => triage.overlay.subscribe(() => setOv((v) => v + 1)), [triage]);
   const asOf = useCallback(() => triage.overlay.version, [triage]);
@@ -149,6 +183,9 @@ export function Shell() {
   const baseView = useMemo(() => effectiveView(chosenView, splits), [chosenView, splits]);
   const [panel, setPanel] = useState<"scheduled" | null>(null);
   const [snoozePick, setSnoozePick] = useState<ThreadRow[] | null>(null);
+  /** ACT-4: the snooze / move picker is for everything selected (the rows in the pickers are
+   *  the loaded ones; the rest comes from Rust when the choice is made). */
+  const pickAll = useRef<AllSelection | null>(null);
   const [splitEditor, setSplitEditor] = useState<string | null | false>(false);
   // M6 settings (⌘, and palette); false = closed.
   const [settings, setSettings] = useState<SectionId | false>(false);
@@ -211,6 +248,33 @@ export function Shell() {
   // Latest values for callbacks that outlive a render (send-and-mark-done).
   const live = useRef({ rows, view, openId });
   live.current = { rows, view, openId };
+
+  // Bench hook (dev and bench builds only): check the first `n` rows of the list, loading
+  // pages as needed (bench/ui/run.mjs, ui.bulk_done_*). Returns how many were checked.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const w = window as unknown as { __pgSelectFirst?: (n: number) => Promise<number> };
+    w.__pgSelectFirst = async (n: number) => {
+      const got = new Map<string, ThreadRow>();
+      for (let i = 0; i < n && got.size < n; i += 100) {
+        const end = Math.min(n, i + 100);
+        void live.current.rows.ensure(i, end);
+        for (let t = 0; t < 50 && !(live.current.rows.isLoaded(i) && live.current.rows.isLoaded(end - 1)); t++) {
+          await new Promise((r) => setTimeout(r, 20));
+          void live.current.rows.ensure(i, end);
+        }
+        for (let k = i; k < end; k++) {
+          const r = live.current.rows.get(k);
+          if (r) got.set(r.id, r);
+        }
+      }
+      setChecked(got);
+      return got.size;
+    };
+    return () => {
+      delete w.__pgSelectFirst;
+    };
+  }, []);
 
   // Thread-detail cache invalidation runs app-wide.
   useEffect(() => onThreadChanges(() => {}), []);
@@ -317,58 +381,112 @@ export function Shell() {
     return r ? [r] : [];
   };
 
-  /**
-   * Run `use` on the rows an action applies to. With everything selected (ACT-4) that is every
-   * row of the view, once its refs are in (they started loading on ⌘A); otherwise targetRows().
-   */
-  const withTargets = (use: (targets: ThreadRow[]) => void): boolean => {
+  /** ACT-4: everything is selected in the list on screen (the selection), else null. */
+  const allActive = (): AllSelection | null => {
     const all = allRef.current;
-    if (!all || openId || !checked.size || all.key !== selKey) {
-      use(targetRows());
+    return all && !openId && checked.size && all.key === selKey ? all : null;
+  };
+  /** The selection is used up (the action, picker or snooze holds what it needs). */
+  const endAll = () => {
+    allRef.current = null;
+    setAllSel(null);
+    setChecked(new Map());
+  };
+  /** E pressed right after ⌘A, while Rust is still reading the selection (see actOnAll). */
+  const pendingAll = useRef<{ cancelled: boolean; release: (() => void) | null } | null>(null);
+
+  /**
+   * ACT-4: `make` on every row of the selection. At once on the rows the list holds; the rest
+   * by predicate (rows loaded later) and in Rust (bulk_queue). `accountId`: one account only.
+   */
+  const actOnAll = (all: AllSelection, make: Make, opts: ActOpts = {}, accountId?: string): boolean => {
+    const loaded = targetRows();
+    const origin = opts.origin ?? view;
+    if (all.resolved) {
+      endAll();
+      actRef.current(make, loaded, { ...opts, origin }, bulkSelection(all, all.resolved, loaded, accountId));
       return true;
     }
-    // Pressed before the refs are in (a very large view): say so rather than look dead.
-    if (!all.settled) showToast({ key: "undo", text: `Working on ${plural(Math.max(0, all.total - all.excluded.size), "conversation")}…`, ttl: 4000 });
-    all.refs.then(
-      (refs) => {
-        // Dropped meanwhile (Esc, another view), or already used by an earlier key press whose
-        // callback ran just before this one (E E while the refs load): do nothing.
-        if (allRef.current !== all) return;
-        allRef.current = null;
-        const loaded = new Map(live.current.rows.loadedRows().map((r) => [r.id, r]));
-        // The refs are DB rows: drop what a pending action or a snooze already took out of the
-        // view, exactly as the list does (ProjectedRows).
-        const hideSnoozed = snoozeStore.hiddenCount() > 0 && !(view.kind === "role" && view.role === "snoozed");
-        const visible = (rs: readonly ThreadRow[]) => {
-          const shown = triage.overlay.project(rs, view, all.asOf, { offset: 0, atEnd: true });
-          return hideSnoozed ? shown.filter((r) => !snoozeStore.isHidden(r.id)) : shown;
-        };
-        use(allTargets(all, refs, (id) => loaded.get(id), visible));
-        // The selection is used up (the action, picker or snooze holds its rows now).
-        setAllSel(null);
-        setChecked(new Map());
+    // Rust has not answered yet (tens of ms): show the action on the loaded rows now, run it
+    // on everything when the selection is in. Z meanwhile cancels it.
+    let release: (() => void) | null = null;
+    try {
+      const mine = accountId ? loaded.filter((r) => r.accountId === accountId) : loaded;
+      release = triage.hold(make(mine, origin), accountId ? {} : { view: origin });
+    } catch {
+      /* reported when it runs */
+    }
+    const job = { cancelled: false, release };
+    pendingAll.current = job;
+    endAll();
+    all.summary!.then(
+      (s) => {
+        release?.();
+        if (job.cancelled) return;
+        if (pendingAll.current === job) pendingAll.current = null;
+        actRef.current(make, loaded, { ...opts, origin }, bulkSelection(all, s, loaded, accountId));
       },
-      (e) => showToast({ tone: "danger", text: "Couldn’t load the whole selection", detail: errMsg(e) }),
+      (e) => {
+        release?.();
+        if (pendingAll.current === job) pendingAll.current = null;
+        if (!job.cancelled) showToast({ tone: "danger", text: "Couldn’t select every conversation", detail: errMsg(e) });
+      },
     );
     return true;
   };
-  const actRef = useRef<(make: (targets: ThreadRow[], origin: View) => Action, targets: ThreadRow[], opts?: ActOpts) => Action | null>(() => null);
+
+  /**
+   * Every row of the selection as rows, for what is not an engine task (snooze, mute) and for a
+   * search (no Rust selection): the rows a pending action or a snooze already took out of the
+   * view are left out, as the list does (ProjectedRows).
+   */
+  const allRows = (all: AllSelection): Promise<ThreadRow[]> => {
+    const loaded = new Map(live.current.rows.loadedRows().map((r) => [r.id, r]));
+    const hideSnoozed = snoozeStore.hiddenCount() > 0 && !(view.kind === "role" && view.role === "snoozed");
+    const v = view;
+    const visible = (rs: readonly ThreadRow[]) => {
+      const shown = triage.overlay.project(rs, v, all.asOf, { offset: 0, atEnd: true });
+      return hideSnoozed ? shown.filter((r) => !snoozeStore.isHidden(r.id)) : shown;
+    };
+    const refs = all.summary ? all.summary.then((s) => api.bulkRows(s.handle, [...all.excluded])) : all.refs;
+    return refs.then((rs) => allTargets(all, rs, (id) => loaded.get(id), visible));
+  };
+
+  /**
+   * Run `use` on the rows an action applies to. With everything selected (ACT-4) that is every
+   * row of the view, once they are in; otherwise targetRows().
+   */
+  const withTargets = (use: (targets: ThreadRow[]) => void): boolean => {
+    const all = allActive();
+    if (!all) {
+      use(targetRows());
+      return true;
+    }
+    endAll();
+    allRows(all).then(use, (e) => showToast({ tone: "danger", text: "Couldn’t load the whole selection", detail: errMsg(e) }));
+    return true;
+  };
+  const actRef = useRef<(make: Make, targets: ThreadRow[], opts?: ActOpts, bulk?: BulkSelection) => Action | null>(() => null);
   /** act() on the current targets (every row of the view when all are selected). */
-  const actOn = (make: (targets: ThreadRow[], origin: View) => Action) => withTargets((t) => void actRef.current(make, t));
+  const actOn = (make: Make) => {
+    const all = allActive();
+    if (all?.summary) return actOnAll(all, make);
+    return withTargets((t) => void actRef.current(make, t));
+  };
 
   /** Apply an action on screen now, queue it, and move the cursor past removed rows (NAV-2). */
-  const act = (make: (targets: ThreadRow[], origin: View) => Action, targets = targetRows()) => {
+  const act = (make: Make, targets = targetRows()) => {
     doAct(make, targets);
     return true;
   };
   /** act(), answering the action that ran (null: no targets, or it does not apply here;
    *  `quiet`: without the "Can’t do that here" toast). `text` replaces the undo toast's label. */
-  const doAct = (make: (targets: ThreadRow[], origin: View) => Action, targets: ThreadRow[], opts: ActOpts = {}): Action | null => {
-    if (!targets.length) return null;
+  const doAct = (make: Make, targets: ThreadRow[], opts: ActOpts = {}, bulk?: BulkSelection): Action | null => {
+    if (!targets.length && !bulk) return null;
     const before = rows.loadedRows().map((r) => r.id);
     let action: Action;
     try {
-      action = make(targets, view);
+      action = make(bulk ?? targets, opts.origin ?? view);
       triage.run(action);
     } catch (e) {
       if (!opts.quiet) showToast({ tone: "danger", text: "Can’t do that here", detail: errMsg(e) });
@@ -380,6 +498,7 @@ export function Shell() {
     // One pass over the loaded rows (a select-all target list can be the whole view).
     const stillShown = new Set(after.loadedRows().map((r) => r.id));
     const removed = new Set(targets.map((t) => t.id).filter((id) => !stillShown.has(id)));
+    if (bulk) for (const id of before) if (!stillShown.has(id)) removed.add(id);
     if (removed.size) {
       const cursor = openId ?? rows.get(sel.index)?.id ?? null;
       const next = selectionAfterRemoval(before, removed, { cursor, selected: new Set(checked.keys()) });
@@ -407,6 +526,15 @@ export function Shell() {
   actRef.current = doAct;
 
   const undo = () => {
+    // E right after ⌘A, not sent yet: cancel it.
+    const pending = pendingAll.current;
+    if (pending) {
+      pending.cancelled = true;
+      pending.release?.();
+      pendingAll.current = null;
+      showToast({ key: "undo", text: "Undone", ttl: 1500 });
+      return true;
+    }
     const snoozedAt = lastSnoozeAt();
     // ACT-6: a mute that archived nothing (so lastTriageAt did not move) and is newer than the
     // last snooze and held send goes first; otherwise Z would undo one of those older actions.
@@ -461,7 +589,7 @@ export function Shell() {
   onRowAction.current = (index, k) => {
     const row = rows.get(index);
     if (!row) return;
-    const make = (t: ThreadRow[], o: View): Action =>
+    const make: Make = (t, o) =>
       k === "archive" ? a().archive(t, o) : k === "trash" ? a().trash(t, o) : k === "star" ? a().toggleStar(t, o) : a().toggleUnread(t, o);
     if (checked.has(row.id)) {
       actOn(make);
@@ -519,10 +647,19 @@ export function Shell() {
       return true;
     }
     const v = view;
-    const load = search.active
-      ? () => cache.fetchRows(0, Infinity) // a search has no id-only query: page its results
-      : () => api.threadRefs(v).then((p) => p.rows);
-    setAllSel(startSelectAll(selKey, total, load, triage.overlay.version));
+    if (search.active) {
+      // A search has no order snapshot in Rust: page its results.
+      setAllSel(startSelectAll(selKey, total, () => cache.fetchRows(0, Infinity), triage.overlay.version));
+      return true;
+    }
+    // Rust keeps the selection; leave out what a pending change or a snooze already took out.
+    const hidden = triage.overlay.hiddenIn(v);
+    const skip = [...hidden.ids, ...snoozeStore.hiddenIds()];
+    const cutoff = loaded.length ? loaded.reduce((m, r) => Math.max(m, r.lastMessageAt), 0) : Infinity;
+    const all = startBulkSelectAll(selKey, overlayViewKey(v), total, cutoff, () => api.bulkSelect(v, skip, hidden.handles), triage.overlay.version);
+    // The count in the bar becomes Rust's once it is in.
+    all.summary!.then(() => setAllSel((cur) => (cur && cur.summary === all.summary ? { ...cur, total: all.total, resolved: all.resolved } : cur)), () => {});
+    setAllSel(all);
     return true;
   };
 
@@ -720,6 +857,12 @@ export function Shell() {
   // ── M4: snooze (SNZ-1), Snoozed / Scheduled views, splits (SPL-1/4) ──
   useCommand("snooze.open", () => {
     if (!allRef.current && !targetRows().length) return false;
+    const all = allActive();
+    pickAll.current = all;
+    if (all) {
+      setSnoozePick(targetRows());
+      return true;
+    }
     return withTargets((t) => t.length && setSnoozePick(t));
   }, listKeys);
   useCommand("go.snoozed", go("snoozed"));
@@ -752,6 +895,22 @@ export function Shell() {
   const applySnooze = (at: Date, label: string) => {
     const targets = snoozePick ?? [];
     setSnoozePick(null);
+    const all = pickAll.current;
+    pickAll.current = null;
+    if (all) {
+      // Everything selected: the loaded rows leave the list now; Rust lists the rest.
+      snoozeStore.hide(targets.map((t) => t.id));
+      lastTriageAt.current = 0;
+      endAll();
+      allRows(all).then(
+        (rs) => void snoozeThreads(rs, at, label),
+        (e) => {
+          snoozeStore.unhide(targets.map((t) => t.id));
+          showToast({ tone: "danger", text: "Couldn’t snooze — put back", detail: errMsg(e) });
+        },
+      );
+      return;
+    }
     if (!targets.length) return;
     // Move the cursor past the snoozed rows the way triage does (NAV-2).
     const before = rows.loadedRows().map((r) => r.id);
@@ -774,7 +933,15 @@ export function Shell() {
   useCommand("triage.unread", () => actOn((t, o) => a().toggleUnread(t, o)), listKeys);
   useCommand("triage.star", () => actOn((t, o) => a().toggleStar(t, o)), listKeys);
   useCommand("triage.spam", () => actOn((t, o) => a().spam(t, o)), listKeys);
-  useCommand("triage.move", () => withTargets((t) => t.length && setPicker(t)), listKeys);
+  useCommand("triage.move", () => {
+    const all = allActive();
+    pickAll.current = all;
+    if (all?.summary) {
+      setPicker(targetRows());
+      return true;
+    }
+    return withTargets((t) => t.length && setPicker(t));
+  }, listKeys);
   useCommand("triage.undo", undo, listKeys);
   // ACT-6 mute is one implementation (features/thread/mute.ts): optimistic marker, Z undo with
   // the archive, rollback on failure. These handlers only pick the rows.
@@ -845,6 +1012,14 @@ export function Shell() {
   }, listKeys);
 
   const pickMove = (dest: Mailbox, labelOnly: boolean) => {
+    const all = pickAll.current;
+    pickAll.current = null;
+    if (all?.summary && picker) {
+      setPicker(null);
+      // Everything selected: the destination's account only (a label belongs to one account).
+      actOnAll(all, (t, o) => (labelOnly ? a().changeLabels(t, o, [dest], []) : a().moveTo(t, o, dest)), {}, dest.accountId);
+      return;
+    }
     const targets = (picker ?? []).filter((r) => r.accountId === dest.accountId);
     setPicker(null);
     act((t, o) => (labelOnly ? a().changeLabels(t, o, [dest], []) : a().moveTo(t, o, dest)), targets);
@@ -1012,10 +1187,16 @@ export function Shell() {
       <ChordHint />
       {snoozePick && (
         <WhenPicker
-          title={snoozePick.length === 1 ? "Snooze until" : `Snooze ${snoozePick.length} conversations until`}
+          title={(() => {
+            const n = pickAll.current ? Math.max(0, pickAll.current.total - pickAll.current.excluded.size) : snoozePick.length;
+            return n === 1 ? "Snooze until" : `Snooze ${n.toLocaleString()} conversations until`;
+          })()}
           verb="Snooze"
           onPick={applySnooze}
-          onClose={() => setSnoozePick(null)}
+          onClose={() => {
+            pickAll.current = null;
+            setSnoozePick(null);
+          }}
         />
       )}
       {splitEditor !== false && (
@@ -1039,6 +1220,7 @@ export function Shell() {
       )}
       <LatePrompt onEdit={reopenDraft} />
       <ToastHost top={!!composer} />
+      <SyncIndicator accounts={accountsArr} />
       {asking && <AiAsk accounts={accountsArr} onClose={() => setAsking(false)} onOpenThread={openFromAsk} />}
       <AiHost />
       {palette && (
@@ -1061,11 +1243,18 @@ export function Shell() {
         <MovePicker
           mailboxes={mailboxes}
           accounts={accounts}
-          accountIds={[...new Set(picker.map((r) => r.accountId))]}
+          accountIds={
+            pickAll.current?.resolved
+              ? pickAll.current.resolved.accounts.filter((x) => x.count > 0).map((x) => x.accountId)
+              : [...new Set(picker.map((r) => r.accountId))]
+          }
           currentMailboxId={view.kind === "mailbox" ? view.id : null}
-          count={picker.length}
+          count={pickAll.current ? Math.max(0, pickAll.current.total - pickAll.current.excluded.size) : picker.length}
           onPick={pickMove}
-          onClose={() => setPicker(null)}
+          onClose={() => {
+            pickAll.current = null;
+            setPicker(null);
+          }}
         />
       )}
       {adding && (
@@ -1101,7 +1290,8 @@ function SyncSummary({
   // Settings › Accounts.
   const action = summaryAction(accounts);
   const reauth = useReauth(action?.kind === "reauth" ? action.account.id : "");
-  const busy = accounts.filter((a) => a.state === "syncing" || a.state === "starting");
+  // Syncing and pending changes are the sync indicator's (bottom right); this is for what needs
+  // the user: sign-in, errors, offline.
   const bad = accounts.filter((a) => a.state === "needs-auth" || a.state === "error");
   const offline = accounts.filter((a) => a.state === "offline");
   let text = "";
@@ -1112,10 +1302,6 @@ function SyncSummary({
   } else if (offline.length) {
     text = "Offline";
     cls = "is-muted";
-  } else if (busy.length) {
-    const fr = busy.map((a) => a.progress?.fraction).filter((f): f is number => f != null);
-    text = fr.length ? `Syncing · ${Math.round((fr.reduce((s, f) => s + f, 0) / fr.length) * 100)}%` : "Syncing";
-    cls = "is-busy";
   }
   if (!text) return null;
   const title = accounts.map((a) => `${a.email}: ${a.state}`).join("\n");

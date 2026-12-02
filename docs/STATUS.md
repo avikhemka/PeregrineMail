@@ -35,6 +35,21 @@ keypress → paint p95 16–22 ms, palette 23 ms, composer 4 ms, autocomplete 5 
 search keystroke p95 26 ms (core), 0/600 dropped scroll frames, launch 0.5–1.0 s,
 idle CPU < 0.2 %, RSS 350–420 MB without engines (mostly mmapped DB).
 
+**Bulk actions and the sync indicator (wave 2).** ⌘A keeps the selection in Rust
+(`src-tauri/src/db/bulk.rs`: `bulk_select` / `bulk_queue` / `bulk_rows`): the bridge
+carries a handle and per-account counts (~740 B at 91k threads; `thread_refs` sent 10 MB
+for the 31k inbox, 28 MB for All Mail). An action applies at once to the loaded rows and, by
+predicate, to rows loaded later (`BulkScope` in the overlay); Rust expands task templates into
+engine tasks `id.0`, `id.1`… of ≤ 500 threads, and undo templates filter by each thread's state
+at ⌘A (prior flags, labels it had or lacked). E pressed before Rust answers is shown at once
+(overlay hold) and runs when the selection is in; Z cancels it. Rapid E E E within 150 ms is
+one engine task per kind and account (`TaskBatcher`); Task deltas fan out to each action, so
+Z still undoes one at a time. The bottom-right sync indicator (`src/features/sync`) shows
+unconfirmed changes, sends, snoozes and `engine:sync-state` after 1 s of continuous work (at
+once when offline with changes waiting or on failure: red, with Retry / Undo); the "still
+working" toast is gone. Budgets: `ui.bulk_done_100`, `ui.bulk_done_1000`, `ui.select_all_done`
+(p95 ≤ 50), `ipc.select_all_bytes` (≤ 1 MB), `db.bulk_select.inbox` (p50 ≤ 100).
+
 ## Your steps (only you can do these)
 
 The same steps, written up per PRD §10, are in `README.md` → Setup (onboarding links there).

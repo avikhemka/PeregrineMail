@@ -1,0 +1,166 @@
+// Background sync indicator, bottom right (store.ts has the rules). A fixed 28 px button:
+// a slow spinner while changes are on their way, a hollow dot offline, red on failure. Hover
+// or focus opens a small popover with one row per change and account; on failure it offers
+// Retry and Undo. Esc closes it. Hidden (and out of the tab order) when there is nothing to say.
+
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { api, type Provider } from "../../lib/api";
+import { accountColor } from "../../lib/format";
+import { syncStore, type SyncTone } from "./store";
+import "./sync.css";
+
+export interface SyncIndicatorAccount {
+  id: string;
+  email: string;
+  provider: Provider;
+  color: string;
+  progress?: { fraction: number } | null;
+}
+
+/** Subscribe the store to the bridge (engine states, outbox) once. */
+function useFeeds(): void {
+  useEffect(() => {
+    let dead = false;
+    const uns: (() => void)[] = [];
+    const keep = (p: Promise<() => void>) => void p.then((u) => (dead ? u() : uns.push(u)), () => {});
+    keep(api.onEngineSyncState((e) => syncStore.engineState(e)));
+    keep(api.onOutboxUpdate((u) => syncStore.outboxUpdate(u)));
+    api.outboxList().then(
+      (items) => !dead && syncStore.outboxItems(items),
+      () => {},
+    );
+    return () => {
+      dead = true;
+      uns.forEach((u) => u());
+    };
+  }, []);
+}
+
+function Glyph({ tone }: { tone: SyncTone }) {
+  if (tone === "error") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        <path d="M8 4.6v4.2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+        <circle cx="8" cy="11.3" r="0.95" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (tone === "offline") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="8" cy="8" r="4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.2 2.2" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="sync-ind-spin" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" strokeOpacity="0.22" strokeWidth="1.6" />
+      <path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAccount[] }) {
+  const v = useSyncExternalStore(syncStore.subscribe, syncStore.snapshot);
+  useFeeds();
+  useEffect(() => {
+    syncStore.setAccounts(accounts.map((a) => ({ id: a.id, email: a.email, provider: a.provider, color: a.color, progress: a.progress?.fraction ?? null })));
+  }, [accounts]);
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const show = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    setOpen(true);
+  };
+  const hideSoon = () => {
+    if (closeTimer.current) clearTimeout(closeTimer.current);
+    closeTimer.current = setTimeout(() => setOpen(false), 160);
+  };
+  useEffect(() => () => void (closeTimer.current && clearTimeout(closeTimer.current)), []);
+  // Nothing to show any more: close (the popover never outlives the indicator).
+  useEffect(() => {
+    if (!v.visible) setOpen(false);
+  }, [v.visible]);
+
+  const color = (id: string | null) => accountColor(accounts.find((a) => a.id === id)?.color);
+  const hasFailures = v.failures.length > 0;
+  return (
+    <div
+      ref={root}
+      className={`sync-ind is-${v.tone}${v.visible ? " is-visible" : ""}`}
+      onMouseEnter={v.visible ? show : undefined}
+      onMouseLeave={hideSoon}
+      onFocus={show}
+      onBlur={(e) => {
+        if (!root.current?.contains(e.relatedTarget as Node | null)) hideSoon();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          e.stopPropagation();
+          setOpen(false);
+          (document.activeElement as HTMLElement | null)?.blur();
+        }
+      }}
+    >
+      <span className="visually-hidden" role="status" aria-live="polite">
+        {v.visible && v.tone === "error" ? v.headline : ""}
+      </span>
+      {open && v.visible && (
+        <div className="sync-pop" id="sync-pop" role="dialog" aria-label="Sync status">
+          <p className="sync-pop-head">{v.headline}</p>
+          {hasFailures && (
+            <ul className="sync-pop-list">
+              {v.failures.map((f) => (
+                <li key={f.id} className="sync-pop-row is-error">
+                  <span className="sync-pop-dot" style={{ ["--acc" as string]: color(f.accountId) }} />
+                  <span className="sync-pop-text">
+                    {f.text}
+                    {f.detail && <span className="sync-pop-detail">{f.detail}</span>}
+                  </span>
+                  <button className="sync-pop-x" onClick={() => syncStore.dismiss(f.id)} aria-label="Dismiss" title="Dismiss">
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {v.rows.length > 0 && (
+            <ul className="sync-pop-list">
+              {v.rows.map((r) => (
+                <li key={r.key} className={`sync-pop-row is-${r.tone}`}>
+                  <span className="sync-pop-dot" style={{ ["--acc" as string]: color(r.accountId) }} />
+                  <span className="sync-pop-text">{r.text}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {hasFailures && (
+            <div className="sync-pop-actions">
+              <button className="sync-pop-btn is-primary" onClick={() => syncStore.retryAll()}>
+                Retry
+              </button>
+              <button className="sync-pop-btn" onClick={() => syncStore.undo()} title="Undo the last change (Z)">
+                Undo <kbd>Z</kbd>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      <button
+        className="sync-ind-btn"
+        tabIndex={v.visible ? 0 : -1}
+        aria-hidden={!v.visible}
+        aria-label={v.headline}
+        aria-expanded={open && v.visible}
+        aria-controls={open ? "sync-pop" : undefined}
+        aria-haspopup="dialog"
+        title={open ? undefined : v.headline}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Glyph tone={v.tone} />
+      </button>
+    </div>
+  );
+}

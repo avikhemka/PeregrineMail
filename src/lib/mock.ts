@@ -45,6 +45,7 @@ import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
+import { installSyncMock } from "../features/sync/mock";
 import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
 
 // ── knobs ──────────────────────────────────────────────────────────────
@@ -1670,3 +1671,20 @@ registerMockCommand("follow_up_cancel", async () => null);
 
 // ── Reading (src/features/thread/mockReading.ts): READ-3/4/6, ACT-6, CMP-11 ──
 installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency });
+
+// ── Bulk selection (ACT-4 select all) + engine:sync-state (src/features/sync/mock.ts) ──
+installSyncMock({
+  register: registerMockCommand,
+  emit: emitMock,
+  invoke: (cmd, args) => mockBackend.invoke(cmd, args),
+  // Listen without starting the simulation (that starts with the app's first subscription).
+  listen: async (event, cb) => {
+    const set = listeners.get(event) ?? new Set<Listener>();
+    set.add(cb);
+    listeners.set(event, set);
+    return () => void set.delete(cb);
+  },
+  threadsFor,
+  rowOf,
+  latency,
+});

@@ -56,6 +56,11 @@ export class SnoozeStore {
     return this.hidden.size;
   }
 
+  /** Ids hidden from the lists (a select all leaves them out). */
+  hiddenIds(): string[] {
+    return [...this.hidden.keys()];
+  }
+
   hide(ids: string[], now = Date.now()) {
     for (const id of ids) {
       this.hidden.set(id, now);

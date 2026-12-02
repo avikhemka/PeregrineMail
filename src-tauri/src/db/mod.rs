@@ -8,6 +8,7 @@
 //! * Thread lists are served from per-view "order snapshots" (see `queries.rs`), validated
 //!   against `PRAGMA data_version` read on a dedicated watcher connection.
 
+pub mod bulk;
 pub mod commands;
 mod css;
 pub mod queries;

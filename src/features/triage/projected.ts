@@ -48,11 +48,17 @@ export class ProjectedRows implements RowSource {
     }
     const size = cache.pageSize;
     const pages = Math.max(1, Math.ceil(rawTotal / size));
+    // ACT-4: a pending select-all removal empties the view, pages not loaded included.
+    const cleared = overlay.clearsView(view);
     let at = 0;
     for (let p = 0; p < pages; p++) {
       const raw = cache.page(p);
       const rawLen = Math.max(0, Math.min(size, rawTotal - p * size));
       if (!raw) {
+        if (cleared) {
+          this.removed += rawLen;
+          continue;
+        }
         this.push(at, rawLen, null);
         at += rawLen;
         continue;

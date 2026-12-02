@@ -6,6 +6,7 @@ import { showToast } from "../../app/toasts";
 import { workflowApi, type SnoozeItem } from "./api";
 import { snoozedText, toUnix } from "./model";
 import { snoozeStore } from "./store";
+import { syncStore } from "../sync/store";
 
 const errText = (e: unknown) =>
   e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
@@ -25,7 +26,11 @@ export async function snoozeThreads(rows: Pick<ThreadRow, "id" | "accountId">[],
     action: { label: "Undo", run: () => void undoLastSnooze() },
   });
   try {
-    await workflowApi.snoozeSet(rows.map((r) => ({ accountId: r.accountId, threadId: r.id })), until);
+    await syncStore.track(
+      workflowApi.snoozeSet(rows.map((r) => ({ accountId: r.accountId, threadId: r.id })), until),
+      `Snoozing ${ids.length === 1 ? "1 conversation" : `${ids.length.toLocaleString("en-US")} conversations`}`,
+      [...new Set(rows.map((r) => r.accountId))],
+    );
     return true;
   } catch (e) {
     snoozeStore.unhide(ids);
