@@ -9,8 +9,8 @@ import { App, Onboarding } from "./app/App";
 import { applyCachedTheme } from "./features/settings/theme";
 import { loadSettings, seedSettings } from "./features/settings/store";
 import { refreshSplits, seedSplits } from "./features/splits/useSplits";
-import { bootReady, mark } from "./lib/boot";
-import { installLaunchMark, whenRowsPainted } from "./lib/launchMark";
+import { bootReady, mark, seedSafely } from "./lib/boot";
+import { firstRows, installLaunchMark } from "./lib/launchMark";
 import { preloadAllAtIdle } from "./lib/lazy";
 import { installLogForwarding } from "./lib/logForward";
 import { installTimings } from "./lib/timings";
@@ -19,32 +19,39 @@ import { installTimings } from "./lib/timings";
 // overrides) arrive with the boot reply and are applied before React mounts.
 installLogForwarding();
 applyCachedTheme();
-installLaunchMark();
 
-void bootReady().then(async (boot) => {
-  if (boot?.settings) seedSettings(boot.settings);
-  else void loadSettings();
-  if (boot?.splits) {
-    seedSplits(boot.splits);
-    // Catch up on changes between the boot read and the split list's live listener.
-    setTimeout(() => void refreshSplits(), 300);
-  }
-  if (boot?.debugTimings) installTimings();
-  // First run: the onboarding chunk is the first screen, so load it before mounting.
-  if (boot && boot.accounts.length === 0) await Onboarding.preload().catch(() => {});
-  mark("boot:mount");
-  ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
-    <React.StrictMode>
-      <App />
-    </React.StrictMode>,
-  );
-  // P8: the code-split panels load once the list is on screen (or soon, without a list).
-  let started = false;
-  const preload = () => {
-    if (started) return;
-    started = true;
-    preloadAllAtIdle();
-  };
-  whenRowsPainted(preload);
-  setTimeout(preload, 3000);
-});
+void bootReady()
+  .catch(() => null)
+  .then(async (boot) => {
+    if (boot?.settings) seedSafely("settings", () => seedSettings(boot.settings!), () => void loadSettings());
+    else void loadSettings();
+    if (boot?.splits) {
+      seedSafely("splits", () => seedSplits(boot.splits!));
+      // Catch up on changes between the boot read (and its counts) and the live listener.
+      setTimeout(() => void refreshSplits(), 300);
+    }
+    if (boot?.debugTimings) {
+      seedSafely("timings", installTimings);
+      seedSafely("launch mark", installLaunchMark);
+    }
+    const firstRun = !!boot && boot.accounts.length === 0;
+    // First run: the onboarding chunk is the first screen, so load it before mounting.
+    if (firstRun) await Onboarding.preload().catch(() => {});
+    mark("boot:mount");
+    ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+      <React.StrictMode>
+        <App />
+      </React.StrictMode>,
+    );
+    // P8: the code-split panels load once the list is on screen (rows or its empty state),
+    // at once on the onboarding screen, or after 3 s at the latest.
+    let started = false;
+    const preload = () => {
+      if (started) return;
+      started = true;
+      preloadAllAtIdle();
+    };
+    if (firstRun) preload();
+    else void firstRows().then(preload);
+    setTimeout(preload, 3000);
+  });

@@ -181,7 +181,11 @@ pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate
     // hundreds of ms on a large mailbox), and `setup` blocks the window's first load (B4).
     {
         let (handle, badge) = (app.clone(), badge.clone());
-        tauri::async_runtime::spawn_blocking(move || set_badge(&handle, &badge));
+        tauri::async_runtime::spawn_blocking(move || {
+            // After the launch read: building membership now would hold up page 0 (B4).
+            crate::bootstrap::wait_for_launch_read(std::time::Duration::from_secs(5));
+            set_badge(&handle, &badge);
+        });
     }
     let refresh = {
         let handle = app.clone();

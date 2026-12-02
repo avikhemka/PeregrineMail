@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, type ThreadRow, type View } from "../../lib/api";
 import { PageCache, type BatchFetcher, type PageFetcher } from "../../lib/pageCache";
 import { useFrameCoalesced } from "../../app/data";
-import { takeBootPage } from "../../lib/boot";
+import { onLateBootPage, takeBootPage } from "../../lib/boot";
 
 // PRD §7.3.3: the webview holds a few hundred rows at most. 100-row pages, at most 4 kept
 // (400 rows); the list's window plus a 50-row lookahead spans at most 3 of them.
@@ -59,11 +59,35 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
   });
   const [version, setVersion] = useState(0);
   // Catch up on anything that changed between the boot read and the live listener below.
+  const catchUp = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleCatchUp = () => {
+    if (catchUp.current) clearTimeout(catchUp.current);
+    catchUp.current = setTimeout(() => void cache.refresh(), 300);
+  };
   useEffect(() => {
-    if (!seeded.current) return;
-    const t = setTimeout(() => void cache.refresh(), 300);
-    return () => clearTimeout(t);
+    if (seeded.current) scheduleCatchUp();
+    return () => {
+      if (catchUp.current) clearTimeout(catchUp.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cache]);
+
+  // A boot reply that came after the mount stopped waiting: its page 0 replaces the list's
+  // own first fetch when that has not landed yet.
+  const current = useRef({ view, viewKey });
+  current.current = { view, viewKey };
+  useEffect(
+    () =>
+      onLateBootPage(() => {
+        if (cache.isLoaded(0)) return;
+        const boot = takeBootPage(current.current.viewKey);
+        if (!boot) return;
+        cache.replace(fetcherFor(current.current.view, asOf), { ...boot, asOf: 0 });
+        scheduleCatchUp();
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [cache],
+  );
 
   useEffect(() => cache.subscribe(() => setVersion((v) => v + 1)), [cache]);
 
@@ -71,7 +95,13 @@ export function useThreadPages(view: View, viewKey: string, asOf: () => number, 
   useEffect(() => {
     if (applied.current !== viewKey) {
       applied.current = viewKey;
-      cache.reset(fetcherFor(view, asOf));
+      // The fallback path shows the inbox until the split list arrives, then switches to the
+      // start split: a late boot reply's page 0 for it is still good.
+      const boot = takeBootPage(viewKey);
+      if (boot) {
+        cache.replace(fetcherFor(view, asOf), { ...boot, asOf: 0 });
+        scheduleCatchUp();
+      } else cache.reset(fetcherFor(view, asOf));
     }
     void cache.ensure(0, 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps

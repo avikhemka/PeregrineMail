@@ -59,7 +59,8 @@
   "app": {
     "app.launch_ms_median": { "stat": "value", "max": 1500, "why": "PRD cold launch 1.5 s (exec -> first threads_page served), median of the runs: single launches swing 0.5-2.3 s with other load on the machine." },
     "app.cold_launch_ms": { "stat": "value", "max": 1500, "gate": false, "why": "run 1 alone (the first launch after a build also pays Gatekeeper's first-run assessment); report only." },
-    "app.launch_to_rows_ms": { "stat": "value", "max": 800, "unit": "ms", "why": "B4: exec -> first frame with real list rows (src/lib/launchMark.ts), median of the runs: what launching feels like (one bootstrap call, no splash or skeleton)." },
+    "app.launch_to_rows_ms": { "stat": "value", "max": 800, "unit": "ms", "why": "B4: exec -> first frame painted with real list rows (src/lib/launchMark.ts), median of the runs that painted; None (a breach) unless more than half did: what launching feels like (one bootstrap call, no splash or skeleton)." },
+    "app.cold_launch_to_rows_ms": { "stat": "value", "max": 1500, "unit": "ms", "gate": false, "why": "B4: run 1 alone, exec -> rows painted (the coldest launch the bench can make without purge); report only, to keep the worst case visible." },
     "app.rss_mb": { "stat": "value", "max": 500, "unit": "MB", "gate": false, "why": "PRD 500 MB with two accounts; report only (B10): RSS counts the clean, reclaimable mmap of the mail DB, footprint is the gate." },
     "app.footprint_mb": { "stat": "value", "max": 300, "unit": "MB", "why": "B10: physical footprint (what Activity Monitor shows), app + its WebKit processes, two fixture accounts, no engines." },
     "app.idle_cpu_pct": { "stat": "value", "max": 1, "unit": "%", "why": "PRD idle CPU ~0: <= 1 % of one core averaged over 30 s idle." }

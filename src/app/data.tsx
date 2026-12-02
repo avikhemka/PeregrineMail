@@ -45,6 +45,20 @@ function errText(e: unknown): string {
   return String(e);
 }
 
+/** The listed accounts, with the newest state event seen for each (newer than the list, or
+ *  as new) on top, and the progress already held. */
+export function mergeAccounts(
+  list: AccountSummary[],
+  prev: AccountLive[] | null,
+  events: Map<string, AccountStateEvent>,
+): AccountLive[] {
+  return list.map((a) => {
+    const ev = events.get(a.id);
+    const progress = prev?.find((p) => p.id === a.id)?.progress ?? null;
+    return ev ? { ...a, state: ev.state, detail: ev.detail, progress: ev.progress } : { ...a, progress };
+  });
+}
+
 export function AppDataProvider({ children }: { children: ReactNode }) {
   // B4: the first render has what `bootstrap` read (src/lib/boot.ts); the effect below still
   // listens, then reloads, so nothing that changed since is missed.
@@ -55,24 +69,33 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
   const [mailboxes, setMailboxes] = useState<Mailbox[]>(() => bootData()?.mailboxes ?? []);
 
   // account:state events that arrive before the list (or for an account the
-  // list doesn't have yet) are kept, latest per account, and applied on load.
+  // list doesn't have yet), or while an accounts_list call is in flight, are kept, latest
+  // per account, and applied on top of the list: events and invoke replies travel on
+  // different channels, so the reply may carry an older state than an event already seen
+  // (B4 seeds the list at mount, so the launch reload is always such a race).
   const early = useRef(new Map<string, AccountStateEvent>());
+  const loading = useRef(0);
 
   const reloadAccounts = useCallback(async () => {
+    loading.current++;
     try {
       const list = await api.accountsList();
-      setAccounts((prev) =>
-        list.map((a) => {
-          const ev = early.current.get(a.id);
-          if (ev) early.current.delete(a.id);
-          const progress = prev?.find((p) => p.id === a.id)?.progress ?? null;
-          return ev ? { ...a, state: ev.state, detail: ev.detail, progress: ev.progress } : { ...a, progress };
-        }),
-      );
+      // Taken now, not inside the updater (React may run it later, or twice).
+      const events = new Map<string, AccountStateEvent>();
+      for (const a of list) {
+        const ev = early.current.get(a.id);
+        if (ev) {
+          events.set(a.id, ev);
+          early.current.delete(a.id);
+        }
+      }
+      setAccounts((prev) => mergeAccounts(list, prev, events));
       setAccountsError(null);
     } catch (e) {
       setAccountsError(errText(e));
       setAccounts((prev) => prev ?? []);
+    } finally {
+      loading.current--;
     }
   }, []);
 
@@ -92,6 +115,8 @@ export function AppDataProvider({ children }: { children: ReactNode }) {
     // Listen first, then load, so no transition falls between the two.
     void api
       .onAccountState((e) => {
+        // Kept while a reload is in flight (see `early`), and applied now as well.
+        if (loading.current > 0) early.current.set(e.accountId, e);
         setAccounts((prev) => {
           if (!prev || !prev.some((a) => a.id === e.accountId)) {
             early.current.set(e.accountId, e);

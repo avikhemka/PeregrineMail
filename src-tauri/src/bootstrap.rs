@@ -6,6 +6,11 @@
 //! thread (`start`, at the end of `setup`) while the webview loads; the first `bootstrap`
 //! call takes it (waiting for it if needed). Later calls, and a call that finds the
 //! prepared data already taken, read fresh. Contract: docs/m1-design.md "Launch (B4)".
+//!
+//! Page 0 never waits on split membership (the slow part, 100-600 ms on a big inbox): the
+//! start view comes from the split definitions (app DB only) and its page 0 from the B1 inbox
+//! head. The counted split list is read after it; the reply waits at most `COUNTS_WAIT` for
+//! it, else carries the definitions with zero counts (the UI's catch-up refresh fills them).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -32,11 +37,14 @@ fn since_start_ms() -> f64 {
 
 /// How long the first call waits for the warm thread before reading itself.
 const WAIT: Duration = Duration::from_secs(3);
+/// How long the first call waits for the split counts once page 0 is ready.
+const COUNTS_WAIT: Duration = Duration::from_millis(120);
 
 /// The mail-DB half of the reply.
 #[derive(Debug, Clone)]
 pub struct Prepared {
     pub mailboxes: Option<Vec<Mailbox>>,
+    /// The split definitions without counts (`SplitEngine::defs`).
     pub splits: Option<Vec<SplitSummary>>,
     pub start_view: View,
     pub page: Option<ThreadPages>,
@@ -64,31 +72,57 @@ pub struct Bootstrap {
     pub prepared_ms: f64,
 }
 
-enum Slot {
+enum Slot<T> {
     Pending,
-    Ready(Box<Prepared>),
+    Ready(T),
     Taken,
 }
 
-/// The prepared data, handed from the warm thread to the first `bootstrap` call.
+/// The prepared data, handed from the warm thread to the first `bootstrap` call: page 0
+/// first, then the counted split list.
 pub struct Boot {
-    slot: Mutex<Slot>,
+    slot: Mutex<(Slot<Box<Prepared>>, Slot<Option<Vec<SplitSummary>>>)>,
     cv: Condvar,
 }
 
 impl Default for Boot {
     fn default() -> Self {
-        Boot { slot: Mutex::new(Slot::Pending), cv: Condvar::new() }
+        Boot { slot: Mutex::new((Slot::Pending, Slot::Pending)), cv: Condvar::new() }
     }
 }
 
 impl Boot {
     pub fn put(&self, p: Prepared) {
         let mut s = self.slot.lock();
-        if matches!(*s, Slot::Pending) {
-            *s = Slot::Ready(Box::new(p));
+        if matches!(s.0, Slot::Pending) {
+            s.0 = Slot::Ready(Box::new(p));
         }
         self.cv.notify_all();
+    }
+
+    /// The counted split list (None when it could not be read).
+    pub fn put_counts(&self, list: Option<Vec<SplitSummary>>) {
+        let mut s = self.slot.lock();
+        if matches!(s.1, Slot::Pending) {
+            s.1 = Slot::Ready(list);
+        }
+        self.cv.notify_all();
+    }
+
+    /// The counted split list, once: waits up to `wait`. None when not ready in time (the
+    /// reply then carries the definitions), failed, or already taken.
+    pub fn take_counts(&self, wait: Duration) -> Option<Vec<SplitSummary>> {
+        let deadline = Instant::now() + wait;
+        let mut s = self.slot.lock();
+        while matches!(s.1, Slot::Pending) {
+            if self.cv.wait_until(&mut s, deadline).timed_out() {
+                break;
+            }
+        }
+        match std::mem::replace(&mut s.1, Slot::Taken) {
+            Slot::Ready(l) => l,
+            _ => None,
+        }
     }
 
     /// The prepared data, once: waits up to `wait` while it is being prepared. None when it
@@ -96,12 +130,12 @@ impl Boot {
     pub fn take(&self, wait: Duration) -> Option<Prepared> {
         let deadline = Instant::now() + wait;
         let mut s = self.slot.lock();
-        while matches!(*s, Slot::Pending) {
+        while matches!(s.0, Slot::Pending) {
             if self.cv.wait_until(&mut s, deadline).timed_out() {
                 break;
             }
         }
-        match std::mem::replace(&mut *s, Slot::Taken) {
+        match std::mem::replace(&mut s.0, Slot::Taken) {
             Slot::Ready(p) => Some(*p),
             Slot::Pending => {
                 // Too slow: let the warm thread's late result go unused.
@@ -121,15 +155,16 @@ pub fn start_view(splits: Option<&[SplitSummary]>) -> View {
     }
 }
 
-/// Read the mail-DB half. Every step is best effort: a failure leaves that part out and the
-/// UI fetches it the normal way.
+/// Read the mail-DB half that page 0 needs: mailboxes, split definitions (no membership),
+/// the start view and its page 0. Every step is best effort: a failure leaves that part out
+/// and the UI fetches it the normal way.
 pub fn prepare(db: &Arc<Db>, splits: &SplitEngine, me: &[String]) -> Prepared {
     let t0 = Instant::now();
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
     let mailboxes = db.mailboxes_list().map_err(|e| log::warn!("bootstrap: mailboxes: {e:#}")).ok();
     let t_mb = ms(t0);
     let t1 = Instant::now();
-    let split_list = splits.list(db).map_err(|e| log::warn!("bootstrap: splits: {e:#}")).ok();
+    let split_list = splits.defs().map_err(|e| log::warn!("bootstrap: splits: {e:#}")).ok();
     let t_sp = ms(t1);
     let start_view = start_view(split_list.as_deref());
     let t2 = Instant::now();
@@ -149,8 +184,37 @@ pub fn prepare(db: &Arc<Db>, splits: &SplitEngine, me: &[String]) -> Prepared {
             }
         }
     };
-    log::info!("bootstrap: read mailboxes {t_mb:.1} ms, splits {t_sp:.1} ms, page 0 {:.1} ms", ms(t2));
+    log::info!("bootstrap: read mailboxes {t_mb:.1} ms, split defs {t_sp:.1} ms, page 0 {:.1} ms", ms(t2));
     Prepared { mailboxes, splits: split_list, start_view, page, ms: ms(t0) }
+}
+
+/// Set once the launch read (page 0, then the split counts) is done.
+static LAUNCH_READ: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn launch_read_done() {
+    *LAUNCH_READ.0.lock() = true;
+    LAUNCH_READ.1.notify_all();
+}
+
+/// Blocks until the launch read is done (at most `max`). Other launch-time split work (the
+/// Dock badge count) waits for it: a full membership build running at the same time makes
+/// page 0's B1 head read give up and wait for that build instead.
+pub fn wait_for_launch_read(max: Duration) {
+    let deadline = Instant::now() + max;
+    let mut done = LAUNCH_READ.0.lock();
+    while !*done {
+        if LAUNCH_READ.1.wait_until(&mut done, deadline).timed_out() {
+            break;
+        }
+    }
+}
+
+/// The counted split list (builds membership: the slow part).
+pub fn counts(db: &Db, splits: &SplitEngine) -> Option<Vec<SplitSummary>> {
+    let t = Instant::now();
+    let list = splits.list(db).map_err(|e| log::warn!("bootstrap: split counts: {e:#}")).ok();
+    log::info!("bootstrap: split counts {:.1} ms, {:.0} ms after start", t.elapsed().as_secs_f64() * 1e3, since_start_ms());
+    list
 }
 
 /// Prepare on the warm thread, then run the rest of the warm (db::warm). Started at the end
@@ -160,12 +224,15 @@ pub fn start(boot: Arc<Boot>, db: Arc<Db>, splits: Arc<SplitEngine>, me: Vec<Str
         let p = prepare(&db, &splits, &me);
         log::info!("bootstrap: prepared in {:.1} ms, {:.0} ms after start", p.ms, since_start_ms());
         boot.put(p);
+        boot.put_counts(counts(&db, &splits));
+        launch_read_done();
         if let Err(e) = crate::db::warm::run(&db, &splits, &me) {
             log::warn!("warm: {e:#}");
         }
     });
     if let Err(e) = spawned {
         log::warn!("warm: spawn: {e}");
+        launch_read_done();
     }
 }
 
@@ -194,16 +261,28 @@ pub async fn bootstrap(
         (state.db.clone(), boot.inner().clone(), settings.inner().clone(), splits.inner().clone());
     let out = tauri::async_runtime::spawn_blocking(move || {
         let t = Instant::now();
-        let (prepared, warm) = match boot.take(WAIT) {
-            Some(p) => (p, true),
-            None => (prepare(&db, &splits, &me), false),
+        let (mut prepared, counted, warm) = match boot.take(WAIT) {
+            Some(p) => {
+                let c = boot.take_counts(COUNTS_WAIT);
+                (p, c, true)
+            }
+            None => {
+                let p = prepare(&db, &splits, &me);
+                let c = counts(&db, &splits);
+                (p, c, false)
+            }
         };
+        let counted_ok = counted.is_some();
+        if counted.is_some() {
+            prepared.splits = counted;
+        }
         log::info!(
-            "bootstrap: served in {:.1} ms, {:.0} ms after start ({}; read {:.1} ms)",
+            "bootstrap: served in {:.1} ms, {:.0} ms after start ({}; read {:.1} ms; split counts {})",
             t.elapsed().as_secs_f64() * 1e3,
             since_start_ms(),
             if warm { "prepared at launch" } else { "read now" },
-            prepared.ms
+            prepared.ms,
+            if counted_ok { "included" } else { "not ready, definitions only" }
         );
         let snapshot = settings.snapshot().map_err(|e| log::warn!("bootstrap: settings: {e}")).ok();
         // settings_get_all keeps settings.json current on load; do the same, off the reply path.
@@ -279,5 +358,59 @@ mod tests {
         assert!(t0.elapsed() >= Duration::from_millis(20));
         slow.put(prepared("too late"));
         assert!(slow.take(Duration::from_millis(1)).is_none(), "after a timeout the slot stays taken");
+    }
+
+    #[test]
+    fn split_counts_are_waited_for_briefly_then_left_out() {
+        let b = Boot::default();
+        let t0 = Instant::now();
+        assert!(b.take_counts(Duration::from_millis(20)).is_none(), "not ready: definitions only");
+        assert!(t0.elapsed() >= Duration::from_millis(20));
+        b.put_counts(Some(vec![split("late")]));
+        assert!(b.take_counts(Duration::from_millis(1)).is_none(), "a late list is not used");
+
+        let b = Arc::new(Boot::default());
+        let b2 = b.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            b2.put_counts(Some(vec![split("vip"), split("other")]));
+        });
+        assert_eq!(b.take_counts(Duration::from_secs(2)).map(|l| l.len()), Some(2));
+        t.join().unwrap();
+    }
+
+    const ME: [&str; 2] = ["alex@acme-workspace.test", "alex.rivera@contoso-corp.test"];
+
+    /// The prepared page 0 is what `threads_pages` serves for the same view; the split list
+    /// it decides the start view from is the definitions, without counts.
+    #[test]
+    fn prepare_reads_the_start_views_page_0_from_split_definitions() {
+        let repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let dir = tempfile::tempdir().unwrap();
+        let mail = dir.path().join("edgehill.db");
+        std::fs::copy(repo.join("tests/fixtures/db/small.db"), &mail).unwrap();
+        let appdb = Arc::new(crate::appdb::AppDb::open(&dir.path().join("peregrine.db")).unwrap());
+        let engine = Arc::new(SplitEngine::new(appdb, Box::new(|| ME.iter().map(|s| s.to_string()).collect())));
+        let db = Arc::new(Db::new(mail));
+        db.set_split_source(engine.clone());
+        let me: Vec<String> = ME.iter().map(|s| s.to_string()).collect();
+
+        let p = prepare(&db, &engine, &me);
+        let defs = p.splits.clone().expect("split definitions");
+        assert!(defs.iter().all(|s| s.unread == 0 && s.total == 0), "definitions carry no counts");
+        assert_eq!(defs.last().map(|s| s.id.as_str()), Some(crate::splits::OTHER_ID));
+        // Default splits are on, so the start view is the first split.
+        assert!(matches!(p.start_view, View::Split { ref id } if *id == defs[0].id));
+        let page = p.page.expect("page 0");
+        let rows = |pg: &ThreadPages| pg.pages.as_ref().unwrap()[0].rows.iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        assert!(!rows(&page).is_empty());
+
+        let counted = counts(&db, &engine).expect("counted list");
+        assert_eq!(counted.iter().map(|s| &s.id).collect::<Vec<_>>(), defs.iter().map(|s| &s.id).collect::<Vec<_>>());
+        let direct = db.threads_pages(&p.start_view, &[0], FIRST_PAGE, &me, None).unwrap();
+        assert_eq!(rows(&page), rows(&direct), "same rows as threads_pages");
+
+        // No accounts: no page.
+        assert!(prepare(&db, &engine, &[]).page.is_none());
     }
 }

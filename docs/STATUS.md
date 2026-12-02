@@ -310,12 +310,12 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   half is read on the startup warm thread while the webview loads. The UI sends it as the boot
   chunk's first statement (Tauri API imported statically) and mounts React once it is in, with
   everything seeded: no splash, no skeleton, no inbox-then-split double fetch. Contract:
-  docs/m1-design.md "Launch". Fallback: no reply in 1.5 s → the old per-command path.
+  docs/m1-design.md "Launch". Fallback: no reply in 1 s → the old per-command path (a late
+  reply's page 0 is still used).
 - Release app, fixture, no engines, 5 runs: exec → first real rows painted (median)
   628 → 518 ms (`app.launch_to_rows_ms`, gate 800); exec → first page served 548 → 463 ms.
   Time line of one launch: Tauri build ~80 ms, AppKit start to `setup` ~250 ms, webview
-  navigation ~350 ms, rows painted ~520 ms. The core's split membership read (100-580 ms
-  under load) is the one part that can still land on the critical path.
+  navigation ~350 ms, rows painted ~520 ms.
 - Last-session row snapshot: not done (mail content stored a second time, and a visible row
   swap after new mail, while the real page 0 is already ready by the time the UI asks).
 - P8: Settings, Onboarding / Add account, SplitEditor, AI ask and AI settings are separate
@@ -330,3 +330,23 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   at the same time; the app process shows active CVDisplayLink threads while idle, so some
   infinite CSS animation is running with engines disabled (the sync indicator spinner is the
   likely one, src/features/sync/sync.css). Not changed here.
+- Review fixes (launch): page 0 no longer waits on split membership. The start view comes
+  from the split definitions and page 0 from the B1 inbox head (56-71 ms on the 100k fixture,
+  was 114-148 ms behind a full membership build); the counted split list follows, and the
+  reply waits at most 120 ms for it. The launch Dock badge count now waits for that read
+  (`bootstrap::wait_for_launch_read`): building membership at the same time made the head
+  read give up. The UI waits at most 1 s for the reply (was 1.5 s), seeds each part under a
+  guard (a throwing seed falls back, the app still mounts), and still uses a late reply's
+  page 0. Account state events seen while `accounts_list` is in flight win over its reply.
+  The launch mark now waits for a real frame: before, rows reaching the DOM ahead of the
+  first frame (the normal fast launch) were logged as "painted", so the earlier 518 ms
+  median was mostly DOM time. Runs without a frame log a different line and do not count;
+  the median needs a real paint in more than half the runs; `app.cold_launch_to_rows_ms`
+  (run 1) is report only. The mark and its bench line are on only with
+  `PEREGRINE_DEBUG_TIMINGS=1` (bench/launch.py sets it); one shared watcher also stops on
+  the empty list and triggers the P8 preload. Real paints, 5 runs, load 4-5 (build before
+  the badge wait): exec → rows
+  painted median 549 ms (`app.launch_to_rows_ms`), exec → first page served 460 ms.
+  With the screen locked every run is `no_frame` and the gate now reports a breach instead
+  of a DOM time; idle CPU is then 0.0-0.1 %, consistent with the idle-CPU cost being a
+  running CSS animation.

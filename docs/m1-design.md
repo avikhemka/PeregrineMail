@@ -218,34 +218,54 @@ App commands go through Tauri's ACL, deny by default:
   split besides Other), else the inbox; `page` is that view's page 0 (100 rows) exactly as
   `threads_pages` returns it. The mail-DB part is read on the startup warm thread at the end of
   `setup` (`bootstrap::start`, then the Q1 warm), while the webview loads; the first call takes
-  it (waiting up to 3 s), any later call reads fresh. Logs `bootstrap: prepared in … ms` and
-  `bootstrap: served in … ms`, and the `bench: first threads_page served` marker.
+  it (waiting up to 3 s), any later call reads fresh. Page 0 never waits on split membership:
+  the start view comes from the split definitions (`SplitEngine::defs`, app DB only) and its
+  page 0 from the B1 inbox head; the counted list (`splits.list`, membership) is read after
+  it, and the reply waits at most 120 ms more for it, else `splits` carries the definitions
+  with zero counts (the UI's 300 ms `splits_list` catch-up fills them in). Logs
+  `bootstrap: prepared in … ms`, `bootstrap: split counts … ms` and `bootstrap: served in … ms
+  (…; split counts included | not ready, definitions only)`, and the
+  `bench: first threads_page served` marker.
 - **UI.** `main.tsx` imports `lib/bootStart` first, so the call leaves before the app's modules
   evaluate (the Tauri API is a static import in `api.ts`). React mounts once the reply is in
-  (at most 1.5 s, then the old per-command path) with everything seeded: AppDataProvider's
+  (at most 1 s, then the old per-command path) with everything seeded: AppDataProvider's
   accounts and mailboxes, the settings store (`seedSettings`: theme and shortcuts before the
   first paint), the split list (`seedSplits`: the first fetch is already the split, no
   inbox-then-split double fetch) and the list's page 0 (`useThreadPages` → `PageCache.replace`,
   handed over once, only to the start view). The first frame is real rows: no splash, no
   skeleton. 300 ms later one `threads_pages` refresh with `since` (normally "unchanged") and
   one `splits_list` catch up on anything that changed before the live listeners attached.
-  No accounts: the onboarding chunk is loaded before the mount.
+  No accounts: the onboarding chunk is loaded before the mount. Each seed step is guarded
+  (`seedSafely`): one that throws falls back to that consumer's own fetch and the app still
+  mounts. A reply that arrives after the 1 s wait still offers its page 0 for 3 s
+  (`onLateBootPage`): the list takes it when it has not loaded that view yet, including when
+  the fallback path switches from the inbox to the start split once the split list arrives.
+  AppDataProvider keeps every `account:state` event seen while an `accounts_list` call is in
+  flight and applies it over the reply (events and invoke replies are not ordered).
 - **No last-session snapshot.** Painting the previous session's rows from the app DB was left
   out: it stores mail content a second time on disk, and on any launch after new mail the
   stale rows would be swapped for the real ones a few frames later (a visible jump), while the
   real page 0 is already read during webview load.
 - **Code split (P8).** Settings, Onboarding / Add account, SplitEditor, AI ask and AI settings
   are `lazyPreload` components (`src/lib/lazy.tsx`): their chunks load one per idle slot
-  after the first rows are painted, and once loaded they render directly (no Suspense frame),
-  so opening them stays synchronous.
+  after the first rows are painted (or the list settles empty; at once on the onboarding
+  screen; 3 s at the latest), and once loaded they render directly (no Suspense frame), so
+  opening them stays synchronous.
 - **Real-app timings (B10).** With `PEREGRINE_DEBUG_TIMINGS=1` (set by `scripts/debug-app.sh`)
   the UI logs at debug, target `ui`, `timing: key=<key> paint_ms=…` (keydown → after the next
   paint; keys typed into fields are `(typing)`, never their text) and
   `timing: thread_open via=… head_ms=… body_ms=…` (input → the conversation header, then a
   message body frame, painted). Nothing about the mail is logged.
   `grep 'timing:' ~/Library/Logs/Peregrine/latest.log`.
-- **Bench.** `bench/launch.py` also times exec → `bench: first rows painted`
-  (`src/lib/launchMark.ts`, via `ui_log`) as `app.launch_to_rows_ms` (gate ≤ 800 ms median).
+- **Bench.** `src/lib/launchMark.ts` has one first-rows watcher per launch (`firstRows`):
+  `painted` after the first frame showing real rows (rows that reach the DOM before the first
+  frame are reported at that frame's paint), `empty` (the list's empty state), `noFrame` (rows
+  in the DOM and no frame within 500 ms: window not on screen) or `gaveUp` (10 s). It also
+  triggers the P8 preload. Only with the debug-timings flag does it log, and only `painted`
+  logs `bench: first rows painted`; the others log different text. `bench/launch.py` sets
+  the flag and times exec → that line as `app.launch_to_rows_ms` (gate ≤ 800 ms): the median
+  of the runs that painted, None (a breach) unless more than half of them did; run 1 alone
+  is `app.cold_launch_to_rows_ms` (report only).
   Memory is gated on `app.footprint_mb` ≤ 300 (physical footprint, app + WebKit processes);
   `app.rss_mb` is report-only (it counts the clean mmap of the mail DB).
 
