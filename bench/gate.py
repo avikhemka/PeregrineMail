@@ -67,6 +67,7 @@ def parse_rust(text):
                 "keystroke incl. base rebuild": "search.keystroke_after_commit",
                 "page of current query (cached hits)": "search.page_cached",
                 "voice samples (draft)": "ai.voice_samples",
+                "voice samples (few sent threads)": "ai.voice_samples_few_sent",
             }.get(label)
             if key is None and label.startswith("typing "):
                 key = "search.typing." + slug(label[7:])

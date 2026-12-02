@@ -109,7 +109,7 @@ export function contextParts({
   const parts: ContextPart[] = [];
   if (kind === "style") {
     const n = preview?.voiceSamples ?? 0;
-    parts.push({ text: `${n} of your sent ${n === 1 ? "email" : "emails"}`, title: "Your most recent sent emails from this account, as plain text with quoted history and signatures removed; recipients are not sent" });
+    parts.push({ text: `${n} of your sent ${n === 1 ? "email" : "emails"}`, title: "Your most recent sent emails from this account, as plain text with quoted history and signatures removed; who they went to is not sent, but names inside the emails are" });
     return parts;
   }
   // AI-7 ask: the numbered conversations found by local search.

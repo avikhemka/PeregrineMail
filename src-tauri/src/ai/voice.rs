@@ -5,8 +5,8 @@
 //! 1. **Candidates** (metadata only, no bodies): messages of the newest threads in the
 //!    account's Sent folder / Gmail Sent label (`ThreadCategory` ordered by
 //!    `lastMessageSentTimestamp`, the `ThreadListCategorySentIndex`), plus, when the draft has
-//!    recipients, threads found by an FTS lookup of each recipient's address in
-//!    `ThreadSearch` (`to_`/`from_`). Only messages the user sent count: Gmail `\Sent` label,
+//!    recipients, this account's sent threads found by an FTS lookup of each recipient's
+//!    address in `ThreadSearch` (`to_`/`from_`), newest first. Only messages the user sent count: Gmail `\Sent` label,
 //!    a copy in the Sent folder, or the account address as sender. Without a Sent mailbox the
 //!    newest messages of the account (`MessageListDateIndex`) are scanned for the address.
 //! 2. **Ranking**, then bodies one by one until enough samples fit: (a) sent to one of the
@@ -227,15 +227,26 @@ pub fn clean_sample(text: &str) -> String {
             || l.starts_with("sent via ");
         let original = (l.starts_with("-----") && l.contains("original message")) || l.starts_with("begin forwarded message")
             || (l.starts_with("---------- forwarded message"));
-        let wrote = (l.starts_with("on ") || l.starts_with("le ") || l.starts_with("am "))
-            && (l.ends_with("wrote:") || l.ends_with("a écrit :") || l.ends_with("schrieb:"))
-            || (l.ends_with("wrote:") && i + 1 < lines.len() && lines[i + 1].trim_start().starts_with('>'));
+        let ends_wrote = l.ends_with("wrote:") || l.ends_with("a écrit :") || l.ends_with("schrieb:");
+        // Nothing but a quote (or nothing) follows.
+        let then_quote = lines[i + 1..].iter().find(|n| !n.trim().is_empty()).is_none_or(|n| n.trim_start().starts_with('>'));
+        let wrote = ends_wrote && (opens_attribution(&l) || then_quote);
+        // A wrapped attribution: "On Mon, … <x@y>" with "wrote:" on the next line.
+        let wrapped = wrote
+            && !opens_attribution(&l)
+            && out.iter().rev().find(|x| !x.trim().is_empty()).is_some_and(|x| opens_attribution(&x.trim().to_lowercase()));
         let outlook = l.starts_with("from:")
             && lines.iter().skip(i + 1).take(4).any(|n| {
                 let n = n.trim().to_lowercase();
                 n.starts_with("sent:") || n.starts_with("date:") || n.starts_with("subject:")
             });
-        if sig || footer || original || wrote || outlook {
+        if wrapped {
+            while out.last().is_some_and(|x| x.trim().is_empty()) {
+                out.pop();
+            }
+            out.pop();
+        }
+        if sig || footer || original || wrote || wrapped || outlook {
             break;
         }
         if t.starts_with('>') {
@@ -243,15 +254,34 @@ pub fn clean_sample(text: &str) -> String {
         }
         out.push(line);
     }
-    let mut s = out.join("\n");
-    // A wrapped "On Mon, … <x@y>\nwrote:" the line check misses.
-    if let Some(p) = s.rfind("\nwrote:").or_else(|| s.rfind(" wrote:\n")) {
-        if s[..p].rfind("\nOn ").is_some_and(|q| p - q < 300) {
-            let q = s[..p].rfind("\nOn ").unwrap();
-            s.truncate(q);
-        }
+    // The opening half of an attribution whose "wrote:" line the sanitiser already removed.
+    while out.last().is_some_and(|x| x.trim().is_empty()) {
+        out.pop();
     }
-    s.trim().to_string()
+    if out.last().is_some_and(|x| dangling_attribution(x.trim())) {
+        out.pop();
+    }
+    out.join("\n").trim().to_string()
+}
+
+/// "On …", "Le …", "Am …": how a reply attribution starts (lower-cased line).
+fn opens_attribution(l: &str) -> bool {
+    l.starts_with("on ") || l.starts_with("le ") || l.starts_with("am ")
+}
+
+/// A last line that is an attribution cut before its "wrote:": "On Mon, Jan 1, 2026 at 10:00
+/// AM Bob Stone <bob@x.com>" (ends in an address) or "On Mon, 1 Jan 2026 10:00, Bob Stone"
+/// (a year and a time). Narrow on purpose: the user's own last line may start with "On".
+fn dangling_attribution(t: &str) -> bool {
+    if !opens_attribution(&t.to_lowercase()) {
+        return false;
+    }
+    let address = t.ends_with('>') && t.rfind('<').is_some_and(|p| t[p..].contains('@'));
+    let b = t.as_bytes();
+    let year = b.windows(4).any(|w| w.iter().all(u8::is_ascii_digit) && (w[..2] == *b"19" || w[..2] == *b"20"));
+    let time = b.windows(4).any(|w| w[0].is_ascii_digit() && w[1] == b':' && w[2].is_ascii_digit() && w[3].is_ascii_digit())
+        || b.windows(5).any(|w| w[0].is_ascii_digit() && w[1].is_ascii_digit() && w[2] == b':' && w[3].is_ascii_digit() && w[4].is_ascii_digit());
+    address || (year && time)
 }
 
 /// Lower-case alphanumeric words, for near-duplicate detection.
@@ -293,15 +323,55 @@ fn sent_ids(conn: &Connection, account_id: &str) -> rusqlite::Result<Vec<String>
     Ok(ids)
 }
 
-/// Threads where `addr` appears as a sender or recipient (FTS; empty when there is no index).
-fn threads_with(conn: &Connection, addr: &str, limit: usize) -> Vec<String> {
+/// FTS hits read per recipient before they are narrowed to the account's sent threads.
+const RECIPIENT_FTS_HITS: usize = 2_000;
+
+/// The account's newest sent threads where `addr` appears as a sender or recipient (FTS over
+/// `ThreadSearch`, which spans every account, narrowed to `sent` mailbox ids and ordered by
+/// `lastMessageSentTimestamp`; empty when there is no index). Plan: the FTS hits probe
+/// `ThreadCategory_val_id (value, id)`, then a sort of the few that remain.
+fn threads_with(conn: &Connection, sent: &[String], addr: &str, limit: usize) -> Vec<String> {
     let q = format!("{{to_ from_}} : {}", crate::search::compile::fts_phrase(addr, false));
     let run = || -> rusqlite::Result<Vec<String>> {
-        let mut st = conn.prepare_cached("SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH ?1 LIMIT ?2")?;
-        let v = st.query_map(rusqlite::params![q, limit as i64], |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+        let sql = format!(
+            "SELECT id FROM ThreadCategory WHERE value IN ({}) AND id IN \
+             (SELECT content_id FROM ThreadSearch WHERE ThreadSearch MATCH ?1 LIMIT ?2) \
+             ORDER BY lastMessageSentTimestamp DESC LIMIT ?3",
+            placeholders(sent.len(), 4)
+        );
+        let mut st = conn.prepare_cached(&sql)?;
+        let mut args: Vec<rusqlite::types::Value> = vec![q.clone().into(), (RECIPIENT_FTS_HITS as i64).into(), (limit as i64).into()];
+        args.extend(sent.iter().map(|s| s.clone().into()));
+        let v = st.query_map(params_from_iter(args), |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
         Ok(v)
     };
+    if sent.is_empty() {
+        return Vec::new();
+    }
     run().unwrap_or_default()
+}
+
+/// Below this many sent threads, sorting them all is cheaper than walking the date index.
+const SENT_SORT_MAX: usize = 2_000;
+
+/// The newest `limit` threads in the `sent` mailboxes. Two plans, picked by a cheap capped
+/// count over `ThreadCategory_val_id`: few sent threads → read them by `(value, id)` and sort
+/// (≤ 2,000 rows, ~3 ms on the 100k fixture); many → walk `ThreadListCategorySentIndex`
+/// newest first (`+value` stops SQLite using `val_id`) and stop at the limit. The walk alone
+/// scans every category row of every account when the account has fewer than `limit` sent
+/// threads (20–30 ms); the sort alone sorts ~20k rows on a busy Gmail account (~200 ms cold).
+fn newest_sent_threads(conn: &Connection, sent: &[String], limit: usize) -> rusqlite::Result<Vec<String>> {
+    let ph = placeholders(sent.len(), 2);
+    let count_sql = format!("SELECT count(*) FROM (SELECT 1 FROM ThreadCategory WHERE value IN ({ph}) LIMIT ?1)");
+    let mut args: Vec<rusqlite::types::Value> = vec![((SENT_SORT_MAX + 1) as i64).into()];
+    args.extend(sent.iter().map(|s| s.clone().into()));
+    let n: i64 = conn.prepare_cached(&count_sql)?.query_row(params_from_iter(args.iter()), |r| r.get(0))?;
+    let hint = if n as usize > SENT_SORT_MAX { "+" } else { "" };
+    let sql = format!("SELECT id FROM ThreadCategory WHERE {hint}value IN ({ph}) ORDER BY lastMessageSentTimestamp DESC LIMIT ?1");
+    args[0] = (limit as i64).into();
+    let mut st = conn.prepare_cached(&sql)?;
+    let v = st.query_map(params_from_iter(args), |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(v)
 }
 
 type Row = (String, String, i64, Option<String>);
@@ -343,20 +413,11 @@ fn candidates(conn: &Connection, q: &VoiceQuery) -> rusqlite::Result<Vec<Candida
             rows.push((x.get(0)?, x.get(1)?, x.get::<_, Option<f64>>(2)?.unwrap_or(0.0) as i64, x.get(3)?));
         }
     } else {
-        let sql = format!(
-            // `+value`: walk `ThreadListCategorySentIndex` newest first and stop at the limit,
-            // instead of sorting every sent thread.
-            "SELECT id FROM ThreadCategory WHERE +value IN ({}) ORDER BY lastMessageSentTimestamp DESC LIMIT ?1",
-            placeholders(sent.len(), 2)
-        );
-        let mut st = conn.prepare_cached(&sql)?;
-        let mut args: Vec<rusqlite::types::Value> = vec![(q.max_threads as i64).into()];
-        args.extend(sent.iter().map(|s| s.clone().into()));
-        let mut threads: Vec<String> = st.query_map(params_from_iter(args), |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
-        // Older conversations with the draft's recipients.
+        let mut threads = newest_sent_threads(conn, &sent, q.max_threads)?;
+        // Older conversations with the draft's recipients (this account's sent threads only).
         let mut have: HashSet<String> = threads.iter().cloned().collect();
         for addr in q.recipients.iter().take(4) {
-            for t in threads_with(conn, addr, 60) {
+            for t in threads_with(conn, &sent, addr, 60) {
                 if have.insert(t.clone()) {
                     threads.push(t);
                 }
@@ -561,6 +622,21 @@ mod tests {
         assert_eq!(clean_sample("Agreed.\n> quoted\nmore of mine"), "Agreed.\nmore of mine");
         assert_eq!(clean_sample("Will do.\n\nFrom: Bob\nSent: Monday\nTo: me\nSubject: x\n\nold"), "Will do.");
         assert_eq!(clean_sample("Noted.\n-----Original Message-----\nold"), "Noted.");
+        // Wrapped attributions (plain-text replies): the sanitiser may or may not have
+        // removed the "wrote:" line and the quote.
+        let attr = "On Mon, Jan 1, 2026 at 10:00 AM Bob Stone <bob@longcompany.com>";
+        assert_eq!(clean_sample(&format!("Fine by me.\n\n{attr}")), "Fine by me.");
+        assert_eq!(clean_sample(&format!("Fine by me.\n\n{attr}\n")), "Fine by me.");
+        assert_eq!(clean_sample(&format!("Fine by me.\n\n{attr}\nwrote:\n> hi")), "Fine by me.");
+        assert_eq!(clean_sample(&format!("Fine by me.\n\n{attr}\nwrote:")), "Fine by me.");
+        assert_eq!(clean_sample("Fine by me.\n\nOn Mon, Jan 1, 2026 at 10:00 AM Bob\nStone <bob@y.com> wrote:"), "Fine by me.");
+        assert_eq!(clean_sample("Fine by me.\n\nOn Mon, Jan 1, 2026 at 10:00 AM Bob\nStone <bob@y.com> wrote:\n\n> hi"), "Fine by me.");
+        assert_eq!(clean_sample("Fine by me.\nOn Mon, 1 Jan 2026 10:00, Bob Stone"), "Fine by me.");
+        // The user's own last line starting with "On" stays.
+        assert_eq!(clean_sample("Let's talk then.\nOn Friday I'm out."), "Let's talk then.\nOn Friday I'm out.");
+        assert_eq!(clean_sample("Plan below.\nOn 3 March 2026 we launch."), "Plan below.\nOn 3 March 2026 we launch.");
+        // A line of the user's that happens to end in "wrote:" mid-message stays.
+        assert_eq!(clean_sample("Here is what she wrote:\nthe plan is fine."), "Here is what she wrote:\nthe plan is fine.");
         // End to end: an HTML reply with a Gmail quote and a signature.
         let c = db();
         put(&c, mine(
@@ -654,6 +730,58 @@ mod tests {
     }
 
     #[test]
+    fn recipient_lookup_ignores_other_accounts_and_inbound_mail() {
+        let c = db();
+        // 80 threads with Bob first in FTS rowid order: inbound mail and the other mailbox.
+        for i in 0..80 {
+            let t = format!("noise{i}");
+            let cat = if i % 2 == 0 { "inbox" } else { "other-sent" };
+            c.execute("INSERT INTO ThreadCategory VALUES (?1, ?2, ?3)", rusqlite::params![t, cat, 2000 + i]).unwrap();
+            c.execute(
+                "INSERT INTO ThreadSearch (content_id, subject, to_, from_, categories, body) VALUES (?1,'x','me@x.com','bob@y.com','','')",
+                [&t],
+            )
+            .unwrap();
+        }
+        put(&c, mine("old-bob", 1, BOB, false, "Bob, the contract is signed; thanks for pushing it over the line."));
+        for i in 0..20 {
+            let body: String = (0..20).map(|w| format!("n{i}q{w} ")).collect();
+            let id: &'static str = Box::leak(format!("n{i}").into_boxed_str());
+            let body: &'static str = Box::leak(body.into_boxed_str());
+            put(&c, mine(id, 1000 - i as i64, ANN, false, body));
+        }
+        assert_eq!(threads_with(&c, &["sent".into()], "bob@y.com", 60), ["old-bob"]);
+        let mut qq = q(&["bob@y.com"], false);
+        qq.max_threads = 5;
+        let s = select(&c, &qq).unwrap();
+        assert_eq!(s[0].to.as_deref(), Some("Bob Stone"));
+        assert!(s[0].text.starts_with("Bob, the contract"));
+    }
+
+    #[test]
+    fn newest_sent_threads_same_answer_with_either_plan() {
+        let c = db();
+        let ins = |id: String, v: &str, d: i64| c.execute("INSERT INTO ThreadCategory VALUES (?1, ?2, ?3)", rusqlite::params![id, v, d]).unwrap();
+        for i in 0..3000 {
+            ins(format!("x{i}"), "inbox", i);
+        }
+        // Few sent threads: fewer than the limit, sort plan.
+        for i in 0..7 {
+            ins(format!("s{i}"), "sent", (i * 37) % 11);
+        }
+        let few = newest_sent_threads(&c, &["sent".into(), "nope".into()], 200).unwrap();
+        assert_eq!(few, ["s5", "s2", "s4", "s1", "s6", "s3", "s0"]);
+        // Many sent threads: index-walk plan.
+        for i in 0..(SENT_SORT_MAX as i64 + 50) {
+            ins(format!("m{i}"), "sent2", 10_000 + i);
+        }
+        let many = newest_sent_threads(&c, &["sent2".into()], 3).unwrap();
+        let top = SENT_SORT_MAX as i64 + 49;
+        assert_eq!(many, [format!("m{top}"), format!("m{}", top - 1), format!("m{}", top - 2)]);
+        assert!(newest_sent_threads(&c, &["none".into()], 200).unwrap().is_empty());
+    }
+
+    #[test]
     fn without_a_sent_mailbox_the_address_is_used() {
         let c = db();
         c.execute("DELETE FROM Label", []).unwrap();
@@ -716,6 +844,22 @@ mod tests {
         times.sort_by(|a, b| a.partial_cmp(b).unwrap());
         let p = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize];
         println!("voice samples (draft)  p50 {:.2} ms  p95 {:.2} ms  max {:.2} ms", p(0.5), p(0.95), times[times.len() - 1]);
+        // An account with few (or no) sent threads yet: the thread step must not walk the
+        // whole category index. A small real category, and one with no rows.
+        let small: String = c
+            .query_row("SELECT value FROM ThreadCategory GROUP BY value HAVING count(*) BETWEEN 20 AND 200 LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let mut times = Vec::new();
+        for i in 0..30 {
+            let sent = if i % 2 == 0 { vec![small.clone()] } else { vec!["no-such-mailbox".to_string()] };
+            let s = Instant::now();
+            newest_sent_threads(&c, &sent, 200).unwrap();
+            threads_with(&c, &sent, &to, 60);
+            times.push(s.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize];
+        println!("voice samples (few sent threads)  p50 {:.2} ms  p95 {:.2} ms  max {:.2} ms", p(0.5), p(0.95), times[times.len() - 1]);
         let s = Instant::now();
         let v = select(&c, &VoiceQuery::style("g7f3a9c1", me)).unwrap();
         println!("voice samples (style generation): {} samples in {:.2} ms", v.len(), s.elapsed().as_secs_f64() * 1e3);

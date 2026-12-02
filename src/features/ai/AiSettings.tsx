@@ -18,7 +18,20 @@ import { StyleSettings } from "./style";
 import "./ai.css";
 
 /** `embedded`: rendered inside Settings (M6) — no modal chrome, Esc belongs to the host. */
-export function AiSettings({ accounts, focus, onClose, embedded = false }: { accounts: AccountLive[]; focus?: SettingsFocus; onClose: () => void; embedded?: boolean }) {
+export function AiSettings({
+  accounts,
+  focus,
+  focusAccount,
+  onClose,
+  embedded = false,
+}: {
+  accounts: AccountLive[];
+  focus?: SettingsFocus;
+  /** With focus "style": the account whose writing-style box gets the cursor. */
+  focusAccount?: string;
+  onClose: () => void;
+  embedded?: boolean;
+}) {
   const status = useAiStatus();
   // The switch is optimistic: the chosen provider shows at once, the backend follows.
   const [picked, setPicked] = useState<AiProvider | null>(null);
@@ -275,7 +288,7 @@ export function AiSettings({ accounts, focus, onClose, embedded = false }: { acc
                 </ul>
               )}
             </section>
-            <StyleSettings accounts={accounts} status={status} provider={prov} autoFocus={focus === "style"} />
+            <StyleSettings accounts={accounts} status={status} provider={prov} autoFocus={focus === "style"} focusAccount={focusAccount} />
             <AutoAiSettings provider={prov} />
           </>
         )}

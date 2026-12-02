@@ -582,7 +582,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
               onChange={(e) => setInstruction(e.target.value)}
               spellCheck
             />
-            <StyleSwitch checked={voice} onChange={setVoice} hasProfile={hasProfile} />
+            <StyleSwitch checked={voice} onChange={setVoice} hasProfile={hasProfile} accountId={accountId} />
             <button className="ai-btn ai-btn--go" onClick={startDraft} disabled={!instruction.trim()} title="Write it (↵)">
               Write <kbd>↵</kbd>
             </button>

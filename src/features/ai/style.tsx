@@ -3,8 +3,9 @@
 //
 // The profile is plain text the user owns (≤ 2,000 chars, app DB `ai.styleProfiles`). It
 // is sent only with a draft while the switch is on. "Generate from my sent mail" is the one
-// request here: it sends recent sent mail (quotes, signatures and recipients removed) to the
-// active provider and streams a draft profile into the box; nothing is saved until Save.
+// request here: it sends recent sent mail (quotes and signatures removed; names in the text
+// stay) to the active provider and streams a draft profile into the box; nothing is saved
+// until Save.
 
 import { useEffect, useRef, useState } from "react";
 import { api, type AiPreview, type AiProvider, type AiStatus } from "../../lib/api";
@@ -15,6 +16,9 @@ import { providerLabel } from "./settingsForm";
 import { aiBus, openAiSettings, refreshAiStatus } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard, ContextSent } from "./ui";
+
+/** The writing-style box of an account (Settings focuses it from the composer link). */
+export const styleBoxId = (accountId: string) => `ai-style-${accountId}`;
 
 /** Longest profile the core keeps (characters). */
 export const STYLE_MAX = 2000;
@@ -35,7 +39,18 @@ export function styleSwitchTitle(hasProfile: boolean): string {
 }
 
 /** The composer bar's switch, with a link to set a profile up when there is none. */
-export function StyleSwitch({ checked, onChange, hasProfile }: { checked: boolean; onChange: (on: boolean) => void; hasProfile: boolean }) {
+export function StyleSwitch({
+  checked,
+  onChange,
+  hasProfile,
+  accountId,
+}: {
+  checked: boolean;
+  onChange: (on: boolean) => void;
+  hasProfile: boolean;
+  /** The composer's account: the setup link opens Settings on this account's box. */
+  accountId?: string;
+}) {
   return (
     <span className="ai-style-switch">
       <label className="ai-switch" title={styleSwitchTitle(hasProfile)}>
@@ -44,7 +59,7 @@ export function StyleSwitch({ checked, onChange, hasProfile }: { checked: boolea
         Use my writing style
       </label>
       {!hasProfile && (
-        <button type="button" className="ai-link" onClick={() => openAiSettings("style")} title="Describe how you write, or generate it from your sent mail">
+        <button type="button" className="ai-link" onClick={() => openAiSettings("style", accountId)} title="Describe how you write, or generate it from your sent mail">
           Set up your writing style
         </button>
       )}
@@ -58,31 +73,38 @@ export function StyleSettings({
   status,
   provider,
   autoFocus,
+  focusAccount,
   initial,
 }: {
   accounts: AccountLive[];
   status: AiStatus | null;
   provider: AiProvider;
   autoFocus?: boolean;
+  /** With autoFocus: the account whose box gets the cursor (else the first). */
+  focusAccount?: string;
   /** Tests: profiles already loaded (no `ai_style_get`). */
   initial?: Record<string, string>;
 }) {
   const ref = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!autoFocus) return;
-    ref.current?.scrollIntoView({ block: "start" });
-    // The first box, once its profile has loaded.
-    const t = setTimeout(() => ref.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus(), 60);
+    const box = () =>
+      (focusAccount ? ref.current?.querySelector<HTMLTextAreaElement>(`#${CSS.escape(styleBoxId(focusAccount))}`) : null) ??
+      ref.current?.querySelector<HTMLTextAreaElement>("textarea");
+    (box()?.closest("li") ?? ref.current)?.scrollIntoView({ block: "start" });
+    // That account's box (else the first), once its profile has loaded.
+    const t = setTimeout(() => box()?.focus(), 60);
     return () => clearTimeout(t);
-  }, [autoFocus]);
+  }, [autoFocus, focusAccount]);
   return (
     <section className="ai-set-sec" aria-labelledby="ai-style-h" ref={ref}>
       <h3 id="ai-style-h">Your writing style</h3>
       <p className="ai-help">
         Notes on how you write: greetings and sign-offs, length, tone, phrases you use. With “Use my writing style” on, an
         AI draft gets these notes plus up to 12 of your own sent emails (ones to the same people first). “Generate from my
-        sent mail” sends about 36 of your recent sent emails from that account, with quoted text, signatures and
-        recipients removed, to {providerLabel(provider)} to write the notes for you. Nothing is saved until you press Save.
+        sent mail” sends the text of about 36 of your recent sent emails from that account to {providerLabel(provider)} to
+        write the notes for you: quoted text and signatures are removed, but names inside the emails (greetings, people
+        you mention) are included. Nothing is saved until you press Save.
       </p>
       {accounts.length === 0 ? (
         <p className="ai-help ai-help--empty">No accounts yet.</p>
@@ -104,6 +126,13 @@ export function StyleSettings({
 }
 
 type Phase = "loading" | "idle" | "saving" | "generating";
+
+/** Save (button and ⌘↵): only when idle, changed and within the limit. Not while a generate
+ *  streams into the box (that would store a half-written profile and drop its Stop) or while
+ *  a save or the first load is in flight. */
+export function canSaveStyle(phase: Phase, over: boolean, dirty: boolean): boolean {
+  return phase === "idle" && !over && dirty;
+}
 
 export function StyleAccount({ account, enabled, provider, initial }: { account: AccountLive; enabled: boolean; provider: AiProvider; initial?: string }) {
   const [saved, setSaved] = useState<string>(initial ?? "");
@@ -141,7 +170,9 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
   const busy = phase !== "idle";
 
   const save = async () => {
-    if (over || !dirty) return;
+    // Also reached by ⌘↵ in the box, which keeps focus while read-only: never mid-generate or
+    // mid-save (the Save button is disabled then).
+    if (!canSaveStyle(phase, over, dirty)) return;
     setPhase("saving");
     setErr(null);
     try {
@@ -195,7 +226,7 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
     setPhase("idle");
   };
 
-  const boxId = `ai-style-${id}`;
+  const boxId = styleBoxId(id);
   return (
     <li className="ai-style">
       <label className="ai-style-head" htmlFor={boxId}>
@@ -232,7 +263,7 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
         }}
       />
       <div className="ai-style-actions">
-        <button className="ai-btn ai-btn--go" onClick={() => void save()} disabled={busy || over || !dirty} title="Save these notes (⌘↵)">
+        <button className="ai-btn ai-btn--go" onClick={() => void save()} disabled={!canSaveStyle(phase, over, dirty)} title="Save these notes (⌘↵)">
           {phase === "saving" ? "Saving…" : "Save"}
         </button>
         {dirty && !busy && (
@@ -258,7 +289,7 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
             disabled={!enabled || busy}
             title={
               enabled
-                ? `Sends about 36 of your recent sent emails from ${account.email} (quoted text, signatures and recipients removed) to ${providerLabel(provider)}`
+                ? `Sends about 36 of your recent sent emails from ${account.email} (quoted text and signatures removed; names in the text included) to ${providerLabel(provider)}`
                 : `AI is off for ${account.email}: turn it on under Accounts to generate`
             }
           >

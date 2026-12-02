@@ -7,12 +7,19 @@ import type { AiPreview, AiStatus } from "../../lib/api";
 import type { AccountLive } from "../../app/data";
 
 const opened: (string | undefined)[] = [];
+const openedAccounts: (string | undefined)[] = [];
 vi.mock("./store", async (orig) => {
   const real = await orig<typeof import("./store")>();
-  return { ...real, openAiSettings: (f?: string) => opened.push(f) };
+  return {
+    ...real,
+    openAiSettings: (f?: string, a?: string) => {
+      opened.push(f);
+      openedAccounts.push(a);
+    },
+  };
 });
 
-const { STYLE_MAX, StyleAccount, StyleSettings, StyleSwitch, hasStyleProfile, styleLength, styleSwitchTitle } = await import("./style");
+const { STYLE_MAX, StyleAccount, StyleSettings, StyleSwitch, canSaveStyle, hasStyleProfile, styleBoxId, styleLength, styleSwitchTitle } = await import("./style");
 const { contextParts } = await import("./ui");
 const { describeAiError } = await import("./errors");
 const { DEFAULTS, validateSetting } = await import("../settings/schema");
@@ -35,6 +42,23 @@ describe("writing style switch (composer bar)", () => {
     expect(html).not.toContain("Set up your writing style");
     expect(html).toContain("Sends your writing-style notes from Settings → AI and up to 12");
     expect(styleSwitchTitle(true)).toContain("ones to these recipients first");
+  });
+
+  it("the setup link opens Settings on the composer's account", () => {
+    // No DOM here: find the link's onClick in the element tree and call it.
+    type El = { props?: { onClick?: () => void; className?: string; children?: unknown } };
+    const find = (n: unknown): El | null => {
+      if (!n || typeof n !== "object") return null;
+      if (Array.isArray(n)) return n.map(find).find(Boolean) ?? null;
+      const e = n as El;
+      if (e.props?.className === "ai-link") return e;
+      return find(e.props?.children);
+    };
+    opened.length = 0;
+    find(StyleSwitch({ checked: true, onChange: () => {}, hasProfile: false, accountId: "a2" }))?.props?.onClick?.();
+    expect(opened).toEqual(["style"]);
+    expect(openedAccounts).toEqual(["a2"]);
+    expect(styleBoxId("a2")).toBe("ai-style-a2");
   });
 
   it("reads profiles from the status per account", () => {
@@ -72,6 +96,24 @@ describe("Your writing style (Settings → AI)", () => {
     const on = renderToStaticMarkup(<StyleAccount account={accounts[0]} enabled provider="openrouter" initial="" />);
     expect(on).not.toMatch(/disabled=""[^>]*>Generate/);
     expect(on).toContain("to OpenRouter");
+  });
+
+  it("Save (and ⌘↵) never fire mid-generate, mid-save or while loading", () => {
+    expect(canSaveStyle("idle", false, true)).toBe(true);
+    expect(canSaveStyle("generating", false, true)).toBe(false);
+    expect(canSaveStyle("saving", false, true)).toBe(false);
+    expect(canSaveStyle("loading", false, true)).toBe(false);
+    expect(canSaveStyle("idle", true, true)).toBe(false);
+    expect(canSaveStyle("idle", false, false)).toBe(false);
+  });
+
+  it("the disclosure says names inside the emails are sent", () => {
+    const html = renderToStaticMarkup(<StyleAccount account={accounts[0]} enabled provider="anthropic" initial="" />);
+    expect(html).toContain("names in the text included");
+    expect(html).not.toContain("recipients removed");
+    const sec = renderToStaticMarkup(<StyleSettings accounts={accounts} status={status()} provider="anthropic" initial={{}} />);
+    expect(sec).toContain("names inside the emails");
+    expect(sec).not.toContain("recipients removed");
   });
 
   it("Save is disabled until something changed; too long is flagged", () => {
@@ -113,7 +155,8 @@ describe("Context sent (PRD §7.5) for AI-6", () => {
   it("style generation: only the sent emails", () => {
     const t = contextParts({ preview: { ...base, threadMessages: 0, voiceSamples: 36 }, kind: "style" });
     expect(t.map((p) => p.text)).toEqual(["36 of your sent emails"]);
-    expect(t[0].title).toContain("recipients are not sent");
+    expect(t[0].title).toContain("names inside the emails are");
+    expect(t[0].title).not.toContain("recipients are not sent");
   });
 });
 

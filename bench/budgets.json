@@ -14,6 +14,7 @@
     "compose.draft_create.new": { "stat": "p50", "max": 20, "why": "composer opens before the draft exists, but the backend draft must land quickly (PRD composer 50 ms)." },
     "compose.draft_create.replyall": { "stat": "p50", "max": 30, "why": "reply-all quoting a 100 KB body." },
     "ai.voice_samples": { "stat": "p95", "max": 20, "why": "AI-6 example selection inside ai_preview / ai_draft (sent threads + recipient FTS + up to 40 bodies rendered); runs on every preview refresh while typing the ⌘J instruction." },
+    "ai.voice_samples_few_sent": { "stat": "p95", "max": 5, "why": "AI-6 sent-thread step for an account with few or no sent threads (new mailbox, Sent still syncing): must not walk every category row of every account (that plan took 20-33 ms)." },
     "splits.recompute": { "stat": "p50", "max": 50, "why": "split membership after an engine commit (new data_version), incl. inbox snapshot rebuild; Tab between splits reads the cached result." },
     "splits.rule_edit": { "stat": "p50", "max": 20, "why": "re-evaluate after a rule edit (live preview)." },
     "splits.launch_cached": { "stat": "value", "max": 300, "gate": false, "why": "split membership at launch with the persisted feature cache; inside the 1.5 s cold launch." }

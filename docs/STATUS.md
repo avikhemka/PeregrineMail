@@ -40,6 +40,11 @@ ranked: to the draft's recipients (labelled `to="<name>"`, at most 8), then same
 skipped; the thread being replied to excluded). Off sends neither. The "Context sent" line
 and preview show the notes and how many samples went to these recipients. Not yet tried with
 real sent mail or a real key; selection timing on the 100k fixture in docs/m1-design.md "AI".
+Review fixes: ⌘↵ no longer saves mid-generate; the composer's setup link focuses that
+account's box; the recipient lookup only takes this account's sent threads, newest first; an
+account with few sent threads no longer walks the whole category index (new gated budget
+`ai.voice_samples_few_sent`); wrapped `On … <x@y>` / `wrote:` attributions are cut; the
+disclosure now says names inside the emails are sent.
 
 ## Performance (100k-thread fixture, under load)
 

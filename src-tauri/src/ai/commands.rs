@@ -176,8 +176,8 @@ pub async fn ai_style_set(
 }
 
 /// AI-6 "Generate from my sent mail": sends ~36 of the account's recent sent emails (quotes
-/// and signatures removed, recipients left out) to the active provider and streams back a
-/// style guide. User-triggered only; `ai_preview {action: "style"}` shows the request first.
+/// and signatures removed; no `to=` labels, but names inside the text stay) to the active
+/// provider and streams back a style guide. User-triggered only; `ai_preview {action: "style"}` shows the request first.
 #[tauri::command]
 pub async fn ai_style_generate(ai: Ai<'_>, state: State<'_, AppState>, app: AppHandle, account_id: String) -> CmdResult<AiStarted> {
     run(ai.inner(), mail(&state, None), app, AiRequest::Style(AiStyleArgs { account_id, model: None })).await

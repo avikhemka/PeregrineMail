@@ -1116,21 +1116,27 @@ neither part). (1) The account's **style profile** (`ai.styleProfiles[accountId]
 instructions. (2) Up to **12 examples** of the user's own sent mail (`ai/voice.rs`), each
 ≤ 800 chars, ≤ 9,000 in all, as `<example n to="<name>" kind="reply|new">` blocks framed as
 quoted data. Candidates: messages of the 200 newest threads in the account's Sent folder / Gmail
-Sent label (`ThreadCategory` by `lastMessageSentTimestamp`), plus threads an FTS lookup of each
-of the first 4 recipients finds in `ThreadSearch` (`{to_ from_}`), so older mail to the same
-person is found; a message counts as the user's when it has Gmail `\Sent`, a copy in the Sent
-folder, or the account address as sender (no Sent mailbox: the newest 2,400 messages, by
-address). Recipients = the UI's To/Cc plus, for a reply, the thread's participants, minus the
+Sent label (`ThreadCategory` by `lastMessageSentTimestamp`; a capped count picks the plan:
+≤ 2,000 sent threads are read by `ThreadCategory_val_id` and sorted, more walk
+`ThreadListCategorySentIndex` via `+value` and stop at the limit), plus the 60 newest of this
+account's sent threads an FTS lookup of each of the first 4 recipients finds in `ThreadSearch`
+(`{to_ from_}`, ≤ 2,000 hits, narrowed by `(value, id)`), so older mail to the same person is
+found; a message counts as the user's when it has Gmail `\Sent`, a copy in the Sent
+folder, or the account address as sender (no Sent mailbox: the account's newest
+`max_threads × 8` messages, 1,600 for a draft and 4,800 for profile generation, by address). Recipients = the UI's To/Cc plus, for a reply, the thread's participants, minus the
 user. Ranking: (a) sent to one of the recipients (labelled `to=`, at most 8 of the 12), (b)
 same kind (reply vs new), (c) newest. Bodies are read one at a time (at most 40): sanitised
 text without `.pg-quoted` blocks, then cut at a `-- ` signature, mobile footers, `On … wrote:`,
-`-----Original Message-----` or an Outlook `From:/Sent:` block, `>` lines dropped. Skipped:
+`-----Original Message-----` (a wrapped `On … <x@y>` / `wrote:` attribution, or its first
+line left dangling at the end, is dropped too) or an Outlook `From:/Sent:` block, `>` lines dropped. Skipped:
 < 40 chars, list mail (`hListId`/`hListUnsub`/`hPrec`), calendar responses, auto-replies,
 near-duplicates (same first 12 words, or ≥ 80 % shared words), the thread being replied to.
 The preview's `styleProfile` / `voiceSamples` / `voiceMatched` drive the "Context sent" line.
-Timing on the 100k fixture (`ai::voice::tests::timing_100k`, budget `ai.voice_samples` p95 ≤ 20 ms): p50 7.5 ms, p95 14 ms, first call in a fresh process ~50 ms; generating a profile reads 36 samples in ~75 ms.
+Timing on the 100k fixture (`ai::voice::tests::timing_100k`, budget `ai.voice_samples` p95 ≤ 20 ms): p50 6.5 ms, p95 13 ms, first call in a fresh process ~50 ms; the sent-thread
+step for an account with few or no sent threads (`ai.voice_samples_few_sent`, p95 ≤ 5 ms)
+p95 1.5 ms (the index walk alone took 20–33 ms there); generating a profile reads 36 samples in ~75 ms.
 "Generate from my sent mail" (`ai_style_generate`): the 600 newest sent threads, up to 36
-samples ≤ 700 chars (≤ 22,000 in all, no recipient names) as `<email n kind>` data, asking for a
+samples ≤ 700 chars (≤ 22,000 in all; no `to=` labels, though names inside the text stay) as `<email n kind>` data, asking for a
 ≤ 230-word second-person style guide (greetings/sign-offs, length, formality, sentence style,
 punctuation/emoji, recurring phrases, languages, register by kind of recipient); temperature
 0.3 (OpenRouter), effort medium (Claude API), max 900. The result fills the Settings box for

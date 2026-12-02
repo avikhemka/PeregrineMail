@@ -56,11 +56,12 @@ export const aiBus = new AiBus({
 
 // ── "open AI settings" from anywhere (error cards, composer) ──
 export type SettingsFocus = "key" | "model" | "accounts" | "style";
-const openers = new Set<(focus?: SettingsFocus) => void>();
-export function openAiSettings(focus?: SettingsFocus): void {
-  for (const o of openers) o(focus);
+/** `accountId`: with focus "style", the account whose writing-style box gets the cursor. */
+const openers = new Set<(focus?: SettingsFocus, accountId?: string) => void>();
+export function openAiSettings(focus?: SettingsFocus, accountId?: string): void {
+  for (const o of openers) o(focus, accountId);
 }
-export function onOpenAiSettings(fn: (focus?: SettingsFocus) => void): () => void {
+export function onOpenAiSettings(fn: (focus?: SettingsFocus, accountId?: string) => void): () => void {
   openers.add(fn);
   return () => openers.delete(fn);
 }
