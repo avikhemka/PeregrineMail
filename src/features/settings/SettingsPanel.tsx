@@ -7,6 +7,7 @@ import { api, providerLabel, type AccountSummary } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import { keymap } from "../../lib/keys";
 import { useAppData, type AccountLive } from "../../app/data";
+import { headerStatus, offlineStatus } from "../../lib/syncStatus";
 import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import { AiSettings } from "../ai/AiSettings";
@@ -283,7 +284,9 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
       ) : (
         <ul className="set-accounts">
           {accounts.map((a) => {
-            const state = a.state === "syncing" && a.progress ? `Syncing · ${Math.round(a.progress.fraction * 100)}%` : STATE_TEXT[a.state] ?? a.state;
+            // Header sync is the state; the offline body download is a quiet line of its own.
+            const state = headerStatus(a.state, a.progress, STATE_TEXT);
+            const offline = offlineStatus(a.state, a.bodies);
             return (
               <li key={a.id} className={`set-account is-${a.state}`}>
                 <div className="set-account-line">
@@ -295,6 +298,14 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                     <span className="set-account-meta">
                       {a.displayName} · {providerLabel(a.provider)}
                     </span>
+                    {offline && a.bodies && (
+                      <span
+                        className="set-account-meta set-account-offline"
+                        title={`Keeping message bodies on this Mac for offline reading and search: ${a.bodies.have.toLocaleString("en-US")} of ${a.bodies.want.toLocaleString("en-US")}`}
+                      >
+                        {offline}
+                      </span>
+                    )}
                   </span>
                   <span className={`set-state set-state--${a.state}`} title={a.detail ?? state}>
                     <span className="set-state-dot" aria-hidden="true" />

@@ -554,6 +554,57 @@ async fn sync_state_events_follow_the_engine() {
     assert!(sync.windows(2).all(|w| w[0].at <= w[1].at));
 }
 
+/// CONTRACT (patch 0016): once every folder's headers are current, an engine that is only
+/// draining the offline body backlog reads idle on both `engine:sync-state` and
+/// `account:state`; `account:state.bodies` carries the download's progress counted from the
+/// mail DB, and goes back to null when the backlog ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn body_backlog_is_idle_with_a_bodies_figure() {
+    let done = r#"{"type":"persist","modelClass":"Folder","modelJSONs":[{"id":"f-all","accountId":"acct-fake","path":"[Gmail]/All Mail","role":"all","localStatus":{"uidnext":5,"syncedMinUID":1,"busy":false,"peregrineBodiesBusy":false}}]}"#;
+    let h = harness(vec![("SECRETS_LINE".into(), done.into())], 0);
+    let c = rusqlite::Connection::open(h.config_dir.join("edgehill.db")).unwrap();
+    c.execute_batch(&format!(
+        "PRAGMA user_version = {ENGINE_SCHEMA_VERSION};
+         CREATE TABLE _State (id TEXT PRIMARY KEY, value TEXT);
+         INSERT INTO _State VALUES ('VACUUM_TIME', '{}');
+         CREATE TABLE Folder (id VARCHAR(40) PRIMARY KEY, accountId VARCHAR(8), role VARCHAR(255));
+         CREATE TABLE Message (id VARCHAR(40) PRIMARY KEY, accountId VARCHAR(8), date DATETIME, draft TINYINT(1));
+         CREATE TABLE MessageBody (id VARCHAR(40) PRIMARY KEY, value TEXT, fetchedAt DATETIME);
+         CREATE TABLE MessageFolder (rowid INTEGER PRIMARY KEY, accountId VARCHAR(8), messageId VARCHAR(40), folderId VARCHAR(40), remoteUID INTEGER);
+         INSERT INTO Folder VALUES ('f-all','{ACCT}','all');
+         INSERT INTO Message VALUES ('m1','{ACCT}',1,0),('m2','{ACCT}',2,0),('m3','{ACCT}',3,0),('m4','{ACCT}',4,0);
+         INSERT INTO MessageFolder (accountId, messageId, folderId, remoteUID) VALUES
+           ('{ACCT}','m1','f-all',1),('{ACCT}','m2','f-all',2),('{ACCT}','m3','f-all',3),('{ACCT}','m4','f-all',4);
+         INSERT INTO MessageBody VALUES ('m4','<p>x</p>','2026-01-01');",
+        sync_state::now_ms() / 1000
+    ))
+    .unwrap();
+    drop(c);
+    let lines = [
+        r#"{"type":"worker-state","worker":"background","state":"running","wake":0}"#,
+        r#"{"type":"worker-state","worker":"foreground","state":"idle"}"#,
+        r#"{"type":"persist","modelClass":"Folder","modelJSONs":[{"id":"f-all","accountId":"acct-fake","path":"[Gmail]/All Mail","role":"all","localStatus":{"uidnext":5,"syncedMinUID":1,"busy":false,"peregrineBodiesBusy":true}}]}"#,
+    ];
+    std::fs::write(h.config_dir.join("startup-lines"), lines.join("\n") + "\n").unwrap();
+    h.sup.start_account(ACCT);
+    until("bodies", 10, || h.rec.states.lock().iter().any(|e| e.bodies.is_some())).await;
+    {
+        let states = h.rec.states.lock();
+        let ev = states.iter().find(|e| e.bodies.is_some()).unwrap();
+        assert_eq!(ev.state, SyncState::Idle, "headers current: up to date");
+        assert_eq!(ev.bodies, Some(BodyProgress::new(1, 4)));
+        assert_eq!(ev.bodies.as_ref().unwrap().fraction, 0.25);
+    }
+    until("idle sync state", 5, || h.rec.sync.lock().last().is_some_and(|e| e.state == WireSyncState::Idle)).await;
+    // The background keeps "running" for the backlog: no syncing after the idle.
+    tokio::time::sleep(SYNCING_SHOWN_AFTER + Duration::from_millis(300)).await;
+    assert_eq!(h.rec.sync.lock().last().unwrap().state, WireSyncState::Idle);
+    // The backlog drains (the fake prints SECRETS_LINE on wake-workers).
+    h.sup.wake_all();
+    until("bodies cleared", 5, || h.rec.states.lock().last().is_some_and(|e| e.bodies.is_none() && e.state == SyncState::Idle)).await;
+    h.sup.stop_account_wait(ACCT).await;
+}
+
 /// CONTRACT: an engine that exits unexpectedly reports `error` with the exit's detail while
 /// it waits to restart.
 #[tokio::test(flavor = "multi_thread")]
@@ -828,4 +879,31 @@ async fn short_worker_activity_does_not_flash_syncing() {
     until("stopped", 5, || h.sup.sync_states()[0].detail.as_deref() == Some("stopped")).await;
     h.sup.forget(ACCT);
     assert!(h.sup.sync_states().is_empty());
+}
+
+/// A body count that started before the backlog ended must not write its figure after the
+/// end cleared it: the generation check and the write happen under the state lock.
+#[test]
+fn stale_body_count_is_dropped_after_the_backlog_ends() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let h = harness(vec![], 0);
+    let states = h.sup.states.clone();
+    states.set(ACCT, SyncState::Idle, None, None);
+    let generation = AtomicU64::new(1);
+    let started_at = generation.load(Ordering::SeqCst);
+
+    // A count from this backlog lands while it lasts.
+    states.set_bodies_if(ACCT, Some(BodyProgress::new(1, 4)), || generation.load(Ordering::SeqCst) == started_at);
+    assert_eq!(states.map.lock()[ACCT].bodies, Some(BodyProgress::new(1, 4)));
+
+    // The backlog ends (BodyWatch::set_busy(false)): bump, then clear.
+    generation.fetch_add(1, Ordering::SeqCst);
+    states.set_bodies(ACCT, None);
+    let events = h.rec.states.lock().len();
+
+    // A count taken before the end finishes now: dropped, no event.
+    states.set_bodies_if(ACCT, Some(BodyProgress::new(3, 4)), || generation.load(Ordering::SeqCst) == started_at);
+    assert_eq!(states.map.lock()[ACCT].bodies, None);
+    assert_eq!(h.rec.states.lock().len(), events);
+    assert_eq!(h.rec.states.lock().last().unwrap().bodies, None);
 }

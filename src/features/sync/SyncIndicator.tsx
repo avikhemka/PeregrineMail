@@ -6,7 +6,8 @@
 // there is nothing to say.
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { api, type Provider, type SyncState } from "../../lib/api";
+import { api, type BodyProgress, type Provider, type SyncState } from "../../lib/api";
+import { offlineStatus } from "../../lib/syncStatus";
 import { accountColor } from "../../lib/format";
 import { syncStore, type SyncTone } from "./store";
 import "./sync.css";
@@ -17,6 +18,7 @@ export interface SyncIndicatorAccount {
   provider: Provider;
   color: string;
   progress?: { fraction: number } | null;
+  bodies?: BodyProgress | null;
   state?: SyncState;
   detail?: string | null;
 }
@@ -83,7 +85,16 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
   useFeeds();
   useEffect(() => {
     syncStore.setAccounts(
-      accounts.map((a) => ({ id: a.id, email: a.email, provider: a.provider, color: a.color, progress: a.progress?.fraction ?? null, state: a.state, detail: a.detail })),
+      accounts.map((a) => ({
+        id: a.id,
+        email: a.email,
+        provider: a.provider,
+        color: a.color,
+        progress: a.progress?.fraction ?? null,
+        bodies: a.state && offlineStatus(a.state, a.bodies) ? a.bodies!.fraction : null,
+        state: a.state,
+        detail: a.detail,
+      })),
     );
   }, [accounts]);
   const [open, setOpen] = useState(false);

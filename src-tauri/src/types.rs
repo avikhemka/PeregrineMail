@@ -101,6 +101,31 @@ pub struct SyncProgress {
     pub fraction: f32,
 }
 
+/// The offline body download (engine-protocol §4.4): messages in the body window whose body
+/// is stored (or failed for good) out of all of them, from the mail DB. Separate from header
+/// sync: an account whose headers are current is `idle` while this is still running.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyProgress {
+    pub have: u64,
+    pub want: u64,
+    /// have / want, floored to whole percent (0.0..=1.0).
+    pub fraction: f32,
+}
+
+impl BodyProgress {
+    pub fn new(have: u64, want: u64) -> Self {
+        let have = have.min(want);
+        // Floored: 99.6% still reads 99%, and 100% means every body is here.
+        let fraction = if want == 0 { 1.0 } else { ((have * 100 / want) as f32) / 100.0 };
+        Self { have, want, fraction }
+    }
+
+    pub fn complete(&self) -> bool {
+        self.have >= self.want
+    }
+}
+
 /// Payload of the `account:state` event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -108,7 +133,11 @@ pub struct AccountStateEvent {
     pub account_id: String,
     pub state: SyncState,
     pub detail: Option<String>,
+    /// Header sync progress while `state` is syncing.
     pub progress: Option<SyncProgress>,
+    /// The offline body download while the engine still has a backlog; None otherwise.
+    #[serde(default)]
+    pub bodies: Option<BodyProgress>,
 }
 
 /// Payload of the `mail:changed` event (coalesced engine deltas).

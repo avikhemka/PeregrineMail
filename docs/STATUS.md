@@ -480,3 +480,31 @@ email very frequently." Contract: docs/m1-design.md "Reading" → "People you kn
 ## Brand (logo kit)
 
 - The Peregrine logo kit is in `assets/brand/` (SVG masters, README, preview). App icon: `src-tauri/icons/` from the kit's `tauri-light` set (black falcon on white). Menu-bar tray: a monochrome template image (`icons/tray-template@2x.png`) that macOS tints for light, dark and selected. In the UI, `Mark` (src/app/icons.tsx) draws the falcon in the text colour (sidebar, launch splash, onboarding). Dev favicons in `public/`.
+
+## Sync status: header sync apart from the offline body download (wave 3, sync-status)
+
+- Owner report: Settings → Accounts showed Gmail "Syncing · 100%" for hours. Headers were
+  current; the engine was draining the "Keep message bodies for: All mail" backlog at ~1 body/s
+  and set the folders' `busy` for it, and the background's "running" kept
+  `engine:sync-state` syncing.
+- Status: `account:state` reads `idle` ("Up to date") once every folder's headers are current;
+  the download is a separate `bodies {have, want, fraction}` counted read-only from the mail DB
+  (`engine::bodies::progress`, ≤ every 30 s, blocking thread, only while the engine reports a
+  backlog). `engine:sync-state` treats a running background as idle once headers are current.
+  The UI shows "Downloading for offline · 55%" as a quiet line in Settings → Accounts, the
+  sidebar account tooltip and as an info row in the sync popover; no spinner
+  (`src/lib/syncStatus.ts`). Contract: engine-protocol §4.4.
+- Engine patch 0016 (docs/engine-build.md): background backlog batches of 150, 10 bodies per
+  UID FETCH (≤ 2 MB a chunk, ≤ 32 MB / 90 s a pass), no wait between passes, yields up to 5 s
+  per chunk while the foreground is busy; `busy` is header work only, body work is
+  `peregrineBodiesBusy`. Fake server: 120 bodies in 12 FETCHes, ~0.4 s. After review: a chunk
+  is stamped attempted only once its FETCH returns (a quit mid-FETCH no longer loses up to 10
+  bodies for good); the pass after markAllFoldersBusy checks all headers before any body
+  (launch/wake no longer shows "Syncing" for the sum of the folders' body passes) and reruns
+  at once only for folders that still had body work; a stale body
+  count can no longer outlive the backlog; a removed folder is dropped from the summary; the
+  mock's download simulation is off with `newmail=0` (UI bench) or `offline=0`.
+- Not checked against the real accounts: the running app still has the old engine until it is
+  rebuilt (`scripts/build-app.sh`); throughput on Gmail is expected to be many times the old
+  ~1 body/s but was not measured.
+

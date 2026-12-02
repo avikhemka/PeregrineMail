@@ -14,6 +14,8 @@
 //!   "login-rejected" while a rejected login waits to be retried, patch 0015). Going to
 //!   "syncing" from these waits 1 s (`SYNCING_SHOWN_AFTER` in mod.rs) so short foreground
 //!   work (a task, a body, a pushed message) and quick background passes don't flash it;
+//!   a running background whose folders' headers are all current is idle: it is only draining
+//!   the offline body backlog (patch 0016, reported apart as `account:state.bodies`);
 //! - `ProcessState` (connection error on/off);
 //! - the process itself: spawned → syncing; exited → idle (stopped), offline (network) or
 //!   error (anything else, including restart backoff and a failed launch).
@@ -58,6 +60,9 @@ pub struct WorkerTracker {
     foreground_error: bool,
     foreground_login_rejected: bool,
     offline: bool,
+    /// Every folder's headers are current (`FolderTracker` summary done). The background then
+    /// runs only for the offline body download (patch 0016), which is not "syncing".
+    headers_current: bool,
 }
 
 impl WorkerTracker {
@@ -85,6 +90,11 @@ impl WorkerTracker {
         }
     }
 
+    /// Returns whether it changed.
+    pub fn headers_current(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.headers_current, on) != on
+    }
+
     pub fn connection_error(&mut self, on: bool) {
         self.offline = on;
     }
@@ -101,7 +111,13 @@ impl WorkerTracker {
         if self.background_error || self.foreground_error {
             return (WireSyncState::Error, Some(DETAIL_WORKER_ERROR.into()));
         }
-        let bg_busy = self.background.as_deref() != Some("sleeping");
+        // Before its first event the process is starting (syncing). A running background with
+        // every folder's headers current is draining the body backlog: idle for the indicator.
+        let bg_busy = match self.background.as_deref() {
+            None => true,
+            Some("sleeping") => false,
+            Some(_) => !self.headers_current,
+        };
         let fg_busy = matches!(self.foreground.as_deref(), Some("busy"));
         if bg_busy || fg_busy {
             (WireSyncState::Syncing, None)
@@ -171,6 +187,29 @@ mod tests {
         t.worker("foreground", Some("idle"), false, None);
         t.worker("background", Some("sleeping"), false, None);
         assert_eq!(t.state(), (WireSyncState::Idle, None));
+    }
+
+    #[test]
+    fn body_backlog_alone_is_idle() {
+        let mut t = WorkerTracker::default();
+        t.worker("background", Some("running"), false, None);
+        t.worker("foreground", Some("idle"), false, None);
+        assert_eq!(t.state().0, WireSyncState::Syncing, "headers not known current yet");
+        assert!(t.headers_current(true));
+        assert!(!t.headers_current(true), "unchanged");
+        // Patch 0016: the background loops over the body backlog for hours.
+        assert_eq!(t.state(), (WireSyncState::Idle, None));
+        // The user's work on the foreground still shows.
+        t.worker("foreground", Some("busy"), false, None);
+        assert_eq!(t.state().0, WireSyncState::Syncing);
+        t.worker("foreground", Some("idle"), false, None);
+        // A wake marks every folder busy: header work again.
+        assert!(t.headers_current(false));
+        assert_eq!(t.state().0, WireSyncState::Syncing);
+        // Errors and offline still win.
+        t.headers_current(true);
+        t.worker("background", Some("sleeping"), true, None);
+        assert_eq!(t.state().0, WireSyncState::Error);
     }
 
     #[test]

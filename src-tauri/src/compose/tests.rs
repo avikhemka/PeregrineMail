@@ -719,12 +719,12 @@ fn outbox_crash_recovery_and_engine_exit() {
     c2.tick(now_unix());
     assert_eq!(c2.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending);
     c2.handle_inbound(
-        Inbound::AccountState(AccountStateEvent { account_id: M.into(), state: SyncState::Starting, detail: None, progress: None }),
+        Inbound::AccountState(AccountStateEvent { account_id: M.into(), state: SyncState::Starting, detail: None, progress: None, bodies: None }),
         now_unix(),
     );
     assert_eq!(c2.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending, "other account");
     c2.handle_inbound(
-        Inbound::AccountState(AccountStateEvent { account_id: G.into(), state: SyncState::Starting, detail: None, progress: None }),
+        Inbound::AccountState(AccountStateEvent { account_id: G.into(), state: SyncState::Starting, detail: None, progress: None, bodies: None }),
         now_unix(),
     );
     let item = c2.appdb.outbox_get(&r.outbox_id).unwrap();

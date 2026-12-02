@@ -51,6 +51,31 @@ function harness() {
 }
 
 describe("sync indicator state", () => {
+  it("lists the offline body download quietly: no spinner, not visible, headline Up to date", () => {
+    const h = harness();
+    h.s.setAccounts([
+      { id: "g", email: "sam@northwind.dev", provider: "google", state: "idle", bodies: 0.55 },
+      { id: "m", email: "s.rivera@larkhill.co", provider: "microsoft", state: "idle", bodies: null },
+    ]);
+    h.s.engineState({ accountId: "g", state: "idle", detail: null, at: 1 });
+    h.advance(5_000);
+    const v = h.s.snapshot();
+    expect(v.visible).toBe(false);
+    expect(v.headline).toBe("Up to date");
+    expect(v.rows).toEqual([{ key: "b:g", accountId: "g", text: "Downloading Gmail for offline · 55%", tone: "info" }]);
+    // Shown for other work, the popover keeps the download as an info row beside it.
+    h.s.track(new Promise(() => {}), "Snoozing");
+    h.advance(SHOW_AFTER_MS);
+    const w = h.s.snapshot();
+    expect(w.visible).toBe(true);
+    expect(w.headline).toBe("Snoozing…");
+    expect(w.rows.map((r) => r.key)).toContain("b:g");
+    // Offline: the account's own state says so; no download line.
+    h.s.engineState({ accountId: "g", state: "offline", detail: null, at: 2 });
+    expect(h.s.snapshot().rows.some((r) => r.key === "b:g")).toBe(false);
+  });
+
+
   it("is hidden when idle and stays hidden for work that is confirmed within a second (no flicker)", () => {
     const h = harness();
     expect(h.s.snapshot().visible).toBe(false);

@@ -7,6 +7,8 @@
 //   ?accounts=0       start with no accounts (shows onboarding)
 //   ?latency=40       extra per-call latency in ms (default: 2–8 ms list, 8–25 ms thread)
 //   ?newmail=10       seconds between simulated new-mail arrivals (default 30–60 s; 0 = off)
+//   ?offline=0        no simulated offline body download on the first account (default on;
+//                     off with newmail=0, which the UI bench uses to keep events out)
 //   ?needsauth=1      put the second account into needs-auth
 //   ?reauthwrong=1    re-auth of an account "picks another mailbox" (oauth-wrong-account)
 //   ?imap=1           add a third, IMAP/SMTP password account (ACC-9)
@@ -63,6 +65,7 @@ const THREAD_COUNT = Math.max(0, Math.floor(numParam("threads", 12000)));
 const START_EMPTY = params.get("accounts") === "0";
 const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
+const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
 
 // ── deterministic randomness ───────────────────────────────────────────
 
@@ -646,7 +649,13 @@ function emitChanged(e: MailChangedEvent) {
   emitMock("mail:changed", e);
 }
 
-function setAccountState(id: string, state: SyncState, detail: string | null = null, progress: number | null = null) {
+function setAccountState(
+  id: string,
+  state: SyncState,
+  detail: string | null = null,
+  progress: number | null = null,
+  bodies: { have: number; want: number } | null = null,
+) {
   const a = accounts.find((x) => x.id === id);
   if (!a) return;
   a.state = state;
@@ -656,6 +665,7 @@ function setAccountState(id: string, state: SyncState, detail: string | null = n
     state,
     detail,
     progress: progress === null ? null : { folder: "INBOX", fraction: progress },
+    bodies: bodies && { ...bodies, fraction: Math.floor((bodies.have / bodies.want) * 100) / 100 },
   };
   emitMock("account:state", ev);
 }
@@ -676,6 +686,14 @@ function startSimulation() {
       setTimeout(() => setAccountState(a.id, "syncing", null, f), 600 + i * 900 + k * 500),
     );
     setTimeout(() => setAccountState(a.id, "idle"), 900 + i * 900 + steps.length * 500);
+    // The first account then downloads bodies for offline (patch 0016): idle, with a quiet line.
+    if (i === 0 && SIM_OFFLINE_DOWNLOAD) {
+      const want = 30_824;
+      for (let k = 0; k <= 10; k++) {
+        const have = k === 10 ? want : Math.round(want * (0.42 + k * 0.05));
+        setTimeout(() => setAccountState(a.id, "idle", null, null, k === 10 ? null : { have, want }), 1200 + steps.length * 500 + k * 3000);
+      }
+    }
   });
   if (NEWMAIL_SEC !== 0) scheduleNewMail();
 }

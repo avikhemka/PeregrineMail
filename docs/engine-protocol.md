@@ -86,6 +86,7 @@ to this document:
 | 0013-headers-before-bodies | No background body prefetch for a folder whose initial walk to UID 1 is unfinished (§1.6). | — |
 | 0014-calendar-contacts-env | `CALENDAR_CONTACTS_SYNC=0` leaves out the calendar/contacts worker (§1.6). | **new** `CALENDAR_CONTACTS_SYNC`; Peregrine leaves it unset. |
 | 0015-login-retry-worker-state | A worker waiting to retry a rejected login emits a `worker-state` sleeping with `error` and `reason: "login-rejected"` (§4.4). | — |
+| 0016-background-body-batches | The background's body prefetch takes up to 150 messages per folder per pass and fetches them 10 per UID FETCH (one RFC822.SIZE FETCH first; ≤ 2 MB a chunk, ≤ 32 MB or 90 s a pass), waiting before each chunk (≤ 5 s) while the foreground is busy. Folder `localStatus.busy` is header work only; body work left is the new `localStatus.peregrineBodiesBusy` (§4.4, §5.1). | — |
 
 The patch descriptions above are the intended behaviour of the current patch set; see
 `docs/engine-build.md` for what each patch file does at a given revision.
@@ -1027,6 +1028,36 @@ lost and an account that needs sign-in emits its `error` only once.
 - process exit: stopped → `idle` with `detail: "stopped"`; a network exit → `offline`; any
   other exit (restart backoff), a failed migrate or launch, or a needed sign-in → `error` with
   the reason.
+- **[patch 0016]** once every folder's headers are current (the `account:state` header
+  summary below is done), a running background counts as idle: with a long body window it
+  loops over the offline body backlog for hours, and that is not "syncing". The foreground's
+  `busy` still is. A wake (`wake-workers`, launch, an error retry) marks every folder `busy`,
+  which makes the background's header work count again until each folder's pass clears it;
+  the pass after it checks every folder's headers before fetching any backlog body (rerunning
+  at once only for folders whose last pass had body work), so that takes one quick pass, not
+  the sum of the folders' body passes.
+
+**Header sync vs the offline body download (`account:state`, patch 0016).** The core folds
+the Folder deltas' `localStatus` (`src-tauri/src/engine/coalesce.rs`) into `account:state`
+`{accountId, state, detail, progress, bodies}`:
+- header sync: `syncing` with `progress` (mean folder progress, floored to 0.01) until every
+  folder has `syncedMinUID <= 1` and `busy: false`, then `idle` ("Up to date"). With patch
+  0016 `busy` is header work only (the walk to UID 1, an unfinished deep scan), so a body
+  backlog no longer keeps an account "Syncing · 100%".
+- the offline body download: while any folder's last pass reported
+  `peregrineBodiesBusy: true`, `bodies` is `{have, want, fraction}`: messages in the body
+  window (`BODY_SYNC_MAX_AGE_DAYS`, drafts of any age) with a server copy outside spam and
+  trash, and how many of them have a `MessageBody` row (stored, failed for good, or being
+  fetched). Counted read-only from the mail DB (`engine::bodies::progress`, an index probe per
+  message, ~0.3 s on 30k messages) on a blocking thread, at most every 30 s
+  (`BODY_PROGRESS_EVERY`), never awaited by the stdout loop. `null` when no backlog runs, the
+  process exits or the account stops; a count that finishes after the backlog ended is
+  dropped (generation checked and written under the state lock, which also orders the
+  `account:state` events). A Folder `unpersist` delta drops that folder from the summary, so a
+  folder deleted mid-backlog leaves no stale `busy` or `peregrineBodiesBusy`. It never makes the account `syncing` and never drives
+  `engine:sync-state`; the UI shows it as a quiet secondary line ("Downloading for offline ·
+  55%", `src/lib/syncStatus.ts`) in Settings → Accounts, the sidebar account tooltip and the
+  sync indicator's popover (an info row, which does not show the indicator).
 
 ---
 
@@ -1126,7 +1157,9 @@ The id is `base58(sha256(accountId + ":" + path))` (`MailUtils.cpp:639-644`). `r
 `inbox`, `sent`, `drafts`, `spam`, `trash`, `archive`, `all`, `important`, `starred`,
 `snoozed`, or `""` (`MailUtils.cpp:371-373`). `data.localStatus` holds sync progress: `busy`,
 `uidnext`, `syncedMinUID`, `bodiesPresent`, `bodiesWanted`, `messageCount` and so on
-(`constants.h:34-51`).
+(`constants.h:34-51`). With patch 0016 `busy` means header work only, and
+`peregrineBodiesBusy` (bool) says the folder's last background pass still fetched bodies
+(§4.4); it is cleared with `busy` when the folder's STATUS fails and the pass skips it.
 
 ```sql
 CREATE TABLE ThreadCategory (id VARCHAR(40) /*threadId*/, value VARCHAR(40) /*folderId or labelId*/,

@@ -59,11 +59,23 @@ export interface SyncProgress {
   fraction: number;
 }
 
+/** The offline body download (patch 0016): messages in the "Keep message bodies for" window
+ *  whose body is here (`have`) out of all of them (`want`); `fraction` is floored to whole
+ *  percent. Separate from header sync: an `idle` account can still be downloading. */
+export interface BodyProgress {
+  have: number;
+  want: number;
+  fraction: number;
+}
+
 export interface AccountStateEvent {
   accountId: string;
   state: SyncState;
   detail: string | null;
+  /** Header sync progress while `state` is syncing. */
   progress: SyncProgress | null;
+  /** The offline body download while it runs; null (or absent, older cores) otherwise. */
+  bodies?: BodyProgress | null;
 }
 
 export interface MailChangedEvent {

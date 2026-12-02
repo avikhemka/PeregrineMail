@@ -1,0 +1,35 @@
+name: background-bodies-after-headers-on-restart
+description: >
+  Peregrine patch 0016: markAllFoldersBusy (launch, wake, error retry) sets `busy` on every
+  folder. The pass after it checks every folder's headers, clearing `busy`, before the
+  background fetches any backlog body, so no folder reads as syncing while another folder's
+  body pass (up to 90 s) runs. Two folders with a body backlog; the engine is restarted in the
+  middle of the first one's backlog.
+source: "Peregrine patches/engine/0016-background-body-batches.patch; SyncWorker::syncNow headersOnlyPass"
+servers:
+  - {fake: dovecot}
+env:
+  BODY_SYNC_MAX_AGE_DAYS: all
+mailboxes:
+  INBOX: {messages: {count: 30, age_days: 200}}
+  Lists: {messages: {count: 30, age_days: 200}}
+setup:
+  - server.pause: {at: {hook: before_command, command: "UID FETCH \\d+[:,][0-9:,]+ BODY\\.PEEK\\[\\]", delay: 10}}
+steps:
+  - wait: {log: "sent \\d+ UID FETCH \\d+[:,][0-9:,]+ BODY\\.PEEK\\[\\]", timeout: 120}
+  - restart: {}
+  - wait: {quiescent: true, timeout: 180}
+expect:
+  log_order:
+    - "Released \\d+ body fetches left reserved by the previous run"
+    - "INBOX: headers first after marking all folders busy"
+    - "Lists: headers first after marking all folders busy"
+    - "Sync loop complete"
+    - "Fetched \\d+ bodies from"
+  unfetched_bodies: {max: 0}
+  counts: {INBOX: 30, Lists: 30}
+  folder_status:
+    INBOX: {syncedMinUID: 1, busy: false, peregrineBodiesBusy: false}
+    Lists: {syncedMinUID: 1, busy: false, peregrineBodiesBusy: false}
+  db_matches_server: {}
+  running: true
