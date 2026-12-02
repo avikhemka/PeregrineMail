@@ -202,8 +202,11 @@ pub struct AiService {
     /// Cached key lookups per provider (absent = not read yet).
     key_cache: Mutex<HashMap<Provider, Option<ApiKey>>>,
     inflight: Arc<Mutex<HashMap<String, Inflight>>>,
-    /// OpenRouter's total for the current key (`ai_openrouter_usage`), in memory only.
-    key_usage: Mutex<Option<AiOpenRouterUsage>>,
+    /// OpenRouter's total (`ai_openrouter_usage`), in memory only, with the key generation
+    /// it was fetched for: a total is only ever served for the key it belongs to.
+    key_usage: Mutex<Option<(u64, AiOpenRouterUsage)>>,
+    /// Bumped whenever the OpenRouter key is saved or removed.
+    key_gen: std::sync::atomic::AtomicU64,
 }
 
 /// A running request: how to stop it, and how to log what it consumed if it is stopped.
@@ -274,6 +277,7 @@ impl AiService {
             key_cache: Mutex::new(HashMap::new()),
             inflight: Arc::new(Mutex::new(HashMap::new())),
             key_usage: Mutex::new(None),
+            key_gen: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -325,7 +329,9 @@ impl AiService {
     /// Store (or, with `None`/blank, delete) `p`'s key without checking it.
     pub fn set_key(&self, p: Provider, key: Option<String>) -> CmdResult<()> {
         if p == Provider::Openrouter {
-            *self.key_usage.lock() = None; // another key, another total
+            // Another key, another total; a fetch still running for the old key is dropped.
+            self.key_gen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            *self.key_usage.lock() = None;
         }
         match key.and_then(ApiKey::new) {
             Some(k) => {
@@ -1050,12 +1056,18 @@ impl AiService {
     }
 
     /// `ai_openrouter_usage`: OpenRouter's own total for the saved key, reused for ten
-    /// minutes (`refresh` forces a fetch). None without an OpenRouter key or when OpenRouter
-    /// can't be reached (the last known value then, if any).
+    /// minutes (`refresh` forces a fetch). None unless OpenRouter is the chosen provider and
+    /// has a key (nothing is sent to a provider the user is not using), and when OpenRouter
+    /// can't be reached (the last known value for this key then, if any).
     pub async fn openrouter_usage(&self, refresh: bool) -> CmdResult<Option<AiOpenRouterUsage>> {
+        use std::sync::atomic::Ordering;
+        if self.provider()? != Provider::Openrouter {
+            return Ok(None);
+        }
+        let key_gen = self.key_gen.load(Ordering::SeqCst);
         let Some(key) = self.key(Provider::Openrouter)? else { return Ok(None) };
         let now = crate::appdb::now_unix();
-        let cached = self.key_usage.lock().clone();
+        let cached = self.key_usage.lock().clone().filter(|(g, _)| *g == key_gen).map(|(_, u)| u);
         if let Some(c) = &cached {
             if !refresh && now - c.fetched_at < KEY_USAGE_TTL_SECS {
                 return Ok(cached);
@@ -1064,7 +1076,11 @@ impl AiService {
         match client::fetch_key_usage(&self.http, &self.openrouter_base, &key).await {
             Ok(usd) => {
                 let u = AiOpenRouterUsage { usage_usd: usd, fetched_at: now };
-                *self.key_usage.lock() = Some(u.clone());
+                let mut slot = self.key_usage.lock();
+                if self.key_gen.load(Ordering::SeqCst) != key_gen {
+                    return Ok(None); // the key changed while this was in flight
+                }
+                *slot = Some((key_gen, u.clone()));
                 Ok(Some(u))
             }
             Err(e) => {

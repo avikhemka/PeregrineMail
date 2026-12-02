@@ -1024,15 +1024,19 @@ logged. OpenRouter cost is its per-request `usage.cost` (`provider`); without it
 listed per-token prices (`estimated`). Claude API cost is computed at list price
 (`anthropic::cost_usd`): uncached input, 5-minute cache writes (1.25 × input), cache reads (per
 model) and output, each at its own rate; Haiku 5.5 bills prompts over 100k tokens at its
-higher tier; an unknown model is `unknown` (counted, not costed). The row is written after the
+higher tier; a dated snapshot id (`claude-haiku-4-5-20251001`, Vertex `…@20251101`) prices as its
+alias; an unknown model is `unknown` (counted, not costed; the UI shows "—" or "N unpriced",
+never $0). The row is written after the
 last event, off the async workers, so it never delays `ai:done`. Removing an account clears its
-id from the log and keeps the money. Settings › AI › Spend reads `ai_spend`: all time from
+id from the log and keeps the money. Settings › AI › Spend reads `ai_spend` (one read snapshot for all its queries): all time from
 `ai_usage_rollup` (per kind / provider / model / cost source, updated in the insert's
 transaction), today, this month and the 30-day breakdowns as range scans of a covering `at`
 index, so it does not slow down as history grows (bench `ai.spend`, 100k rows: p95 ≈ 11–17 ms
-under load, budget 40); and, with an OpenRouter key, `ai_openrouter_usage` in the background
-(`GET /api/v1/key` → `data.usage`, cached ten minutes in memory) shown as "OpenRouter says: $X
-total for this key".
+under load, budget 40); and, while OpenRouter is the chosen provider and has a key,
+`ai_openrouter_usage` in the background (`GET /api/v1/key` → `data.usage`, cached ten minutes in
+memory per key generation: saving or removing the key drops the value and any fetch still in
+flight for the old key) shown as "OpenRouter says: $X total for this key". "Clear history" is a
+two-step button that disarms itself after 4 s, on Esc or on a click elsewhere.
 
 OpenRouter wire: `POST /chat/completions`, headers `Authorization: Bearer`, `X-Title: Peregrine
 Mail` (no `HTTP-Referer`). Body: `{model, messages, stream: true, max_tokens, temperature, usage:
@@ -1084,9 +1088,9 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
 | `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt} \| null` (local only; see "AI cache") |
 | `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}`; what the request had used is still logged |
-| `ai_spend` | `dayStart`, `monthStart` (unix s, local midnight) | `AiSpend {today, month, allTime: {costUsd, estimatedUsd, requests, tokens, unpriced}, byFeature, byModel: [{key, provider?, costUsd, estimatedUsd, requests, tokens}] (last 30 days, top 8), since}`; local only |
+| `ai_spend` | `dayStart`, `monthStart` (unix s, local midnight) | `AiSpend {today, month, allTime: {costUsd, estimatedUsd, requests, tokens, unpriced}, byFeature, byModel: [{key, provider?, costUsd, estimatedUsd, requests, tokens, unpriced}] (last 30 days, top 8), since}`; local only |
 | `ai_spend_clear` | – | rows deleted |
-| `ai_openrouter_usage` | `refresh?` | `{usageUsd, fetchedAt} \| null` (null without an OpenRouter key; last known value when offline) |
+| `ai_openrouter_usage` | `refresh?` | `{usageUsd, fetchedAt} \| null` (null unless OpenRouter is the chosen provider and has a key; last known value for this key when offline) |
 
 Events: `ai:chunk {requestId, delta}` (zero or more), then exactly one of
 `ai:done {requestId, text, usage: {promptTokens, completionTokens, totalTokens, cost?, cacheReadTokens, cacheWriteTokens} | null}` or

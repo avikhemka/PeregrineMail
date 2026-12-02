@@ -43,3 +43,67 @@ export function totalTitle(t: AiSpendTotal): string {
   if (t.unpriced > 0) parts.push(`${t.unpriced.toLocaleString("en-US")} with no known price`);
   return parts.join(" · ");
 }
+
+/** The dollar amount to show: "—" when no request in it has a known price (not "$0"). */
+export function amountLabel(t: { costUsd: number; requests: number; unpriced?: number }): string {
+  if (t.requests > 0 && (t.unpriced ?? 0) >= t.requests) return "—";
+  return usd(t.costUsd);
+}
+
+/** The line under a total: "12 requests", "12 requests · 3 unpriced". */
+export function subLabel(t: { requests: number; unpriced?: number }): string {
+  const n = t.unpriced ?? 0;
+  return n > 0 ? `${requestsLabel(t.requests)} · ${n.toLocaleString("en-US")} unpriced` : requestsLabel(t.requests);
+}
+
+/** Footer note: which amounts are estimates, and what has no price. "" when nothing to say. */
+export function spendNote(allTime: AiSpendTotal): string {
+  const parts: string[] = [];
+  if (allTime.estimatedUsd > 0) parts.push("≈ amounts are estimated from token usage at list price; the rest is what the provider reported.");
+  if (allTime.unpriced > 0)
+    parts.push(
+      `${requestsLabel(allTime.unpriced)} used a model with no known price: counted, but not in the dollar amounts.`,
+    );
+  return parts.join(" ");
+}
+
+/** How long a two-step "Clear history" stays armed without a second click. */
+export const CONFIRM_MS = 4000;
+
+/**
+ * A two-step confirm that disarms itself: after `ms`, or on `disarm()` (Escape, a click
+ * elsewhere). Never relies on blur, which a click does not reliably give a button in WKWebView.
+ */
+export function confirmGuard(set: (armed: boolean) => void, ms = CONFIRM_MS) {
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let armed = false;
+  const stop = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+  };
+  const disarm = () => {
+    stop();
+    if (armed) {
+      armed = false;
+      set(false);
+    }
+  };
+  return {
+    /** First click arms (returns false); a second click while armed confirms (returns true). */
+    press(): boolean {
+      if (armed) {
+        disarm();
+        return true;
+      }
+      armed = true;
+      set(true);
+      stop();
+      timer = setTimeout(disarm, ms);
+      return false;
+    },
+    disarm,
+    get armed() {
+      return armed;
+    },
+  };
+}

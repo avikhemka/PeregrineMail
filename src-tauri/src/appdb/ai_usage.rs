@@ -141,6 +141,7 @@ impl AppDb {
                         estimated_usd: t.estimated_usd,
                         requests: t.requests,
                         tokens: t.tokens,
+                        unpriced: t.unpriced,
                     })
                 })?;
                 Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

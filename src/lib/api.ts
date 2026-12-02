@@ -540,7 +540,7 @@ export interface AiSpendTotal {
 }
 
 export interface AiSpendRow {
-  /** Feature kind (draft, edit, summarize, ask, auto-summary, auto-category) or model id. */
+  /** Feature kind (draft, edit, summarize, ask, style, auto-summary, auto-category) or model id. */
   key: string;
   /** by model only. */
   provider?: AiProvider;
@@ -548,6 +548,8 @@ export interface AiSpendRow {
   estimatedUsd: number;
   requests: number;
   tokens: number;
+  /** Requests with no known price (counted as $0). Absent from an older backend. */
+  unpriced?: number;
 }
 
 /** `ai_spend`: from the local log of every AI request. */

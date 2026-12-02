@@ -77,6 +77,7 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-fable-5-1", price(10.0, 50.0, 0.25)),
     ("claude-mythos-5-1", price(10.0, 50.0, 0.25)),
     ("claude-fable-5", price(10.0, 50.0, 1.0)),
+    ("claude-mythos-5", price(10.0, 50.0, 1.0)),
     ("claude-opus-5-5", price(4.0, 20.0, 0.20)),
     ("claude-opus-5", price(5.0, 25.0, 0.50)),
     ("claude-opus-4-8", price(5.0, 25.0, 0.50)),
@@ -86,18 +87,36 @@ const PRICES: &[(&str, Price)] = &[
     ("claude-sonnet-5", price(2.0, 10.0, 0.20)),
     ("claude-sonnet-4-6", price(3.0, 15.0, 0.30)),
     ("claude-haiku-5-5", price(0.10, 0.50, 0.01)),
+    ("claude-sonnet-4-5", price(3.0, 15.0, 0.30)),
+    ("claude-opus-4-5", price(5.0, 25.0, 0.50)),
     ("claude-haiku-4-5", price(1.0, 5.0, 0.10)),
 ];
 const HAIKU_5_5_LONG: Price = price(0.50, 2.50, 0.05);
 /// Claude Haiku 5.5 bills a request at the higher tier when its prompt is above this.
 pub const HAIKU_TIER_TOKENS: u64 = 100_000;
 
+/// The alias of a dated snapshot id: `GET /v1/models` lists some models by their full id
+/// (`claude-haiku-4-5-20251001`, or `claude-opus-4-5@20251101` on Vertex), and the picker
+/// stores what it lists. Prices are kept per alias.
+pub fn price_id(model: &str) -> &str {
+    let m = model.trim();
+    for sep in ['-', '@'] {
+        if let Some((base, date)) = m.rsplit_once(sep) {
+            if date.len() == 8 && date.bytes().all(|b| b.is_ascii_digit()) && base.starts_with("claude-") {
+                return base;
+            }
+        }
+    }
+    m
+}
+
 /// List price of `model` for a request whose whole prompt is `prompt_tokens` (None = unknown).
 pub fn list_price(model: &str, prompt_tokens: u64) -> Option<Price> {
-    if model == "claude-haiku-5-5" && prompt_tokens > HAIKU_TIER_TOKENS {
+    let id = price_id(model);
+    if id == "claude-haiku-5-5" && prompt_tokens > HAIKU_TIER_TOKENS {
         return Some(HAIKU_5_5_LONG);
     }
-    PRICES.iter().find(|(id, _)| *id == model).map(|(_, p)| *p)
+    PRICES.iter().find(|(k, _)| *k == id).map(|(_, p)| *p)
 }
 
 /// USD for one request at list price: uncached input, cache writes, cache reads and output
@@ -519,6 +538,24 @@ mod tests {
         // The picker's per-token strings.
         assert_eq!(pricing("claude-haiku-5-5").prompt, "0.0000001");
         assert_eq!(pricing("claude-sonnet-5-5").completion, "0.00001");
+    }
+
+    #[test]
+    fn dated_snapshot_ids_price_as_their_alias() {
+        // What GET /v1/models lists for some models, and what the picker then stores.
+        assert_eq!(price_id("claude-haiku-4-5-20251001"), "claude-haiku-4-5");
+        assert_eq!(price_id("claude-opus-4-5@20251101"), "claude-opus-4-5");
+        assert_eq!(price_id("claude-opus-5-5"), "claude-opus-5-5");
+        assert_eq!(price_id("claude-opus-4-8"), "claude-opus-4-8", "a version number is not a date");
+        assert_eq!(price_id("claude-x-1234567"), "claude-x-1234567", "seven digits is not a date");
+        assert_eq!(list_price("claude-haiku-4-5-20251001", 0).unwrap().input, 1.0);
+        assert_eq!(list_price("claude-sonnet-4-5-20250929", 0).unwrap().output, 15.0);
+        assert_eq!(list_price("claude-opus-4-5-20251101", 0).unwrap().cache_read, 0.50);
+        assert_eq!(list_price("claude-haiku-5-5-20261001", 200_000).unwrap().input, 0.50, "long tier too");
+        let u = AiUsage { prompt_tokens: 1_000_000, completion_tokens: 0, total_tokens: 1_000_000, cost: None, cache_read_tokens: 0, cache_write_tokens: 0 };
+        assert_eq!(cost_usd("claude-haiku-4-5-20251001", &u), Some(1.0));
+        // The picker shows the same price for the dated id.
+        assert_eq!(pricing("claude-haiku-4-5-20251001").prompt, "0.000001");
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { Keymap, M1_COMMANDS, M2_COMMANDS, M3_COMMANDS, M4_COMMANDS, M5_COMMANDS
 import { allConflicts } from "../settings/keymapEdit";
 import { READING_COMMANDS } from "../thread/readingCommands";
 import { commandItems } from "../palette/items";
-import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, rememberAsk, splitCitations } from "./ask";
+import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, rememberAsk, sessionOnClose, splitCitations } from "./ask";
 import { describeAiError } from "./errors";
 
 const src = (n: number, over: Partial<AiSource> = {}): AiSource => ({
@@ -91,5 +91,18 @@ describe("ask: shortcut and palette", () => {
     const item = commandItems(k.commands()).find((i) => i.action.kind === "command" && i.action.id === "ai.ask");
     expect(item?.keys).toEqual(["shift+a"]);
     expect(k.definitions().find((d) => d.id === "ai.ask")?.keys).toEqual(["shift+a"]);
+  });
+
+  it("keeps an answer only with the question it answered", () => {
+    const base = { question: "When is the board meeting?", asked: "When is the board meeting?", phase: "done" as const, answer: "Tuesday [1]", sources: [src(1)], stopped: false };
+    expect(sessionOnClose(base)).toEqual({ question: "When is the board meeting?", sources: [src(1)], answer: "Tuesday [1]", stopped: false });
+    // Edited after the answer, closed without sending: the answer comes back under its own question.
+    const edited = sessionOnClose({ ...base, question: "What did Ravi say about pricing" });
+    expect(edited.question).toBe("When is the board meeting?");
+    expect(edited.answer).toBe("Tuesday [1]");
+    // No answer yet: the typed text is kept as a draft, with nothing under it.
+    expect(sessionOnClose({ ...base, phase: "prompt", answer: "", question: "draft" })).toEqual({ question: "draft", sources: [], answer: "", stopped: false });
+    // Closed mid-stream: kept as stopped.
+    expect(sessionOnClose({ ...base, phase: "streaming" }).stopped).toBe(true);
   });
 });

@@ -1033,6 +1033,9 @@ pub struct AiSpendRow {
     pub estimated_usd: f64,
     pub requests: u64,
     pub tokens: u64,
+    /// Requests with no known price (counted as $0 in `cost_usd`).
+    #[serde(default)]
+    pub unpriced: u64,
 }
 
 /// `ai_openrouter_usage`: what OpenRouter reports as this key's total spend.

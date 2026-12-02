@@ -150,7 +150,11 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   reported yet are estimated (~4 characters a token), and an OpenRouter request cut off before
   its last chunk is priced from the model list. Requests from before this change are not in
   the log. "OpenRouter says" is OpenRouter's own total for the key (all apps using it), fetched
-  in the background when Settings → AI opens. Tested against fake providers only.
+  in the background when Settings → AI opens, only while OpenRouter is the chosen provider, and
+  never shown for a key that has since been replaced. Claude prices are a hand-kept table keyed
+  by alias (a dated snapshot id such as `claude-haiku-4-5-20251001` prices as `claude-haiku-4-5`);
+  a model with no known price shows as "—" / "N unpriced", never as $0. Tested against fake
+  providers only.
 - Automatic AI (AI-8, SPL-6) is tested against a fake provider only: real-model summary quality,
   classification accuracy and real token use per request are unmeasured, and it has not run in
   the bundled app. Choices: "long" = 4+ messages or 6,000+ characters of text; the queue looks

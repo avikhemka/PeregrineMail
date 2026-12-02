@@ -46,6 +46,8 @@ export function AiSettings({
   const [keyErr, setKeyErr] = useState<string | null>(null);
   const [savingKey, setSavingKey] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  /** Bumped on every key save or removal: Spend refetches OpenRouter's total for the new key. */
+  const [keyGen, setKeyGen] = useState(0);
   const [note, setNote] = useState<string | null>(null);
   const keyRef = useRef<HTMLInputElement>(null);
   const modelSearch = useRef<HTMLInputElement>(null);
@@ -99,6 +101,7 @@ export function AiSettings({
     setKeyErr(null);
     try {
       const r = await api.aiKeySet(c.key, prov);
+      setKeyGen((g) => g + 1);
       setKey(""); // never kept, never echoed
       setReplacing(false);
       setNote(
@@ -127,6 +130,7 @@ export function AiSettings({
     setConfirmRemove(false);
     try {
       await api.aiKeySet(null, prov);
+      setKeyGen((g) => g + 1);
       setNote(`Key removed. AI features are hidden until ${info.label} has a key again.`);
       await refreshAiStatus();
     } catch (e) {
@@ -294,7 +298,7 @@ export function AiSettings({
           </>
         )}
         {(configured || providerStatus(status, "openrouter").configured || providerStatus(status, "anthropic").configured) && (
-          <SpendSettings openrouterKey={providerStatus(status, "openrouter").configured} />
+          <SpendSettings openrouter={activeProvider(status) === "openrouter" && providerStatus(status, "openrouter").configured} keyGen={keyGen} />
         )}
     </>
   );

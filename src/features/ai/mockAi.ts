@@ -52,6 +52,8 @@ interface SpendEntry {
   tokens: number;
   cost: number;
   estimated: boolean;
+  /** No known price (counted, cost 0). */
+  unpriced?: boolean;
 }
 
 interface Deps {
@@ -434,8 +436,9 @@ export function installAiMock(d: Deps): void {
   /** Log a request's usage the way the backend does (Claude: list price; OpenRouter: its cost). */
   function logSpend(kind: string, provider: AiProvider, model: string, prompt: number, completion: number, cost: number | null) {
     const m = CLAUDE_MODELS.find((x) => x.id === model);
-    const listed = m ? prompt * Number(m.pricing.prompt) + completion * Number(m.pricing.completion) : 0;
-    spendLog.push({ at: Date.now() / 1000, kind, provider, model, tokens: prompt + completion, cost: cost ?? listed, estimated: cost == null });
+    const listed = m?.pricing.prompt ? prompt * Number(m.pricing.prompt) + completion * Number(m.pricing.completion) : null;
+    const usd = cost ?? listed;
+    spendLog.push({ at: Date.now() / 1000, kind, provider, model, tokens: prompt + completion, cost: usd ?? 0, estimated: cost == null && listed != null, unpriced: usd == null });
   }
 
   function spendSummary(dayStart: number, monthStart: number): AiSpend {
@@ -444,7 +447,7 @@ export function installAiMock(d: Deps): void {
       estimatedUsd: rows.reduce((a, r) => a + (r.estimated ? r.cost : 0), 0),
       requests: rows.length,
       tokens: rows.reduce((a, r) => a + r.tokens, 0),
-      unpriced: 0,
+      unpriced: rows.filter((r) => r.unpriced).length,
     });
     const recent = spendLog.filter((r) => r.at >= Date.now() / 1000 - 30 * 86400);
     const group = (key: (r: SpendEntry) => string, provider: boolean): AiSpendRow[] => {
@@ -453,7 +456,7 @@ export function installAiMock(d: Deps): void {
       return [...m.entries()]
         .map(([k, rows]) => {
           const t = total(rows);
-          return { key: provider ? rows[0].model : k, ...(provider ? { provider: rows[0].provider } : {}), costUsd: t.costUsd, estimatedUsd: t.estimatedUsd, requests: t.requests, tokens: t.tokens };
+          return { key: provider ? rows[0].model : k, ...(provider ? { provider: rows[0].provider } : {}), costUsd: t.costUsd, estimatedUsd: t.estimatedUsd, requests: t.requests, tokens: t.tokens, unpriced: t.unpriced };
         })
         .sort((a, b) => b.costUsd - a.costUsd || b.requests - a.requests)
         .slice(0, 8);
@@ -623,7 +626,7 @@ export function installAiMock(d: Deps): void {
     return n;
   });
   register("ai_openrouter_usage", async () => {
-    if (!st.keys.openrouter) return null;
+    if (st.provider !== "openrouter" || !st.keys.openrouter) return null; // only the chosen provider
     await wait(250, 700); // GET /api/v1/key
     return { usageUsd: 4.12 + spendLog.filter((r) => r.provider === "openrouter").reduce((a, r) => a + r.cost, 0), fetchedAt: Math.floor(Date.now() / 1000) };
   });

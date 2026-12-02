@@ -1635,3 +1635,32 @@ async fn openrouter_key_total_is_fetched_and_cached() {
     s.ai.openrouter_usage(true).await.unwrap();
     assert_eq!(srv.seen.lock().len(), 2, "refresh fetches again");
 }
+
+#[tokio::test]
+async fn openrouter_key_total_only_for_the_chosen_provider_and_current_key() {
+    let srv = mock_by(Arc::new(|_: &str| {
+        let mut steps = vec![Step::Sleep(300)];
+        steps.extend(http_json("200 OK", "", r#"{"data":{"usage":7.25}}"#));
+        steps
+    }))
+    .await;
+    let s = svc(&srv.base);
+    s.ai.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
+    // A key saved for OpenRouter while the Claude API is the chosen provider: nothing is sent.
+    s.ai.settings_set(AiSettingsInput { provider: Some(Provider::Anthropic), ..Default::default() }).unwrap();
+    assert_eq!(s.ai.openrouter_usage(true).await.unwrap(), None);
+    assert!(srv.seen.lock().is_empty(), "no request to a provider not in use");
+    s.ai.settings_set(AiSettingsInput { provider: Some(Provider::Openrouter), ..Default::default() }).unwrap();
+
+    // The key is replaced while its total is being fetched: the old key's total is dropped.
+    let (old, _) = tokio::join!(s.ai.openrouter_usage(false), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        s.ai.set_key(Provider::Openrouter, Some("sk-or-v1-another-key-0000".into())).unwrap();
+    });
+    assert_eq!(old.unwrap(), None, "a total for the replaced key is never shown");
+    assert_eq!(srv.seen.lock().len(), 1);
+    // The new key gets its own fetch, not the stale value.
+    assert_eq!(s.ai.openrouter_usage(false).await.unwrap().unwrap().usage_usd, 7.25);
+    assert_eq!(srv.seen.lock().len(), 2);
+    assert!(srv.seen.lock()[1].head.contains("sk-or-v1-another-key-0000"));
+}

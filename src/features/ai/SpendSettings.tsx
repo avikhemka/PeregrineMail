@@ -1,16 +1,19 @@
 // Settings → AI → Spend: what AI has cost, from the local log of every request
 // (ai_spend, one SQL aggregate; local, a few ms). OpenRouter's own total for the
-// key is fetched in the background and appears when it arrives; nothing waits on it.
+// key is fetched in the background, only while OpenRouter is the chosen provider, and
+// appears when it arrives; nothing waits on it.
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AiOpenRouterUsage, type AiSpend, type AiSpendRow } from "../../lib/api";
-import { featureLabel, requestsLabel, spendWindows, totalTitle, usd } from "./spend";
+import { amountLabel, confirmGuard, featureLabel, requestsLabel, spendNote, spendWindows, subLabel, totalTitle, usd } from "./spend";
 
-export function SpendSettings({ openrouterKey }: { openrouterKey: boolean }) {
+export function SpendSettings({ openrouter, keyGen = 0 }: { /** OpenRouter is the chosen provider and has a key. */ openrouter: boolean; /** Changes whenever a key is saved or removed. */ keyGen?: number }) {
   const [spend, setSpend] = useState<AiSpend | null>(null);
   const [orUsage, setOrUsage] = useState<AiOpenRouterUsage | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const clearBtn = useRef<HTMLButtonElement>(null);
+  const guard = useMemo(() => confirmGuard(setConfirm), []);
 
   const load = () => {
     const w = spendWindows();
@@ -18,12 +21,13 @@ export function SpendSettings({ openrouterKey }: { openrouterKey: boolean }) {
   };
   useEffect(() => {
     void load();
+    return () => guard.disarm();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   useEffect(() => {
-    if (!openrouterKey) {
-      setOrUsage(null);
-      return;
-    }
+    // A new key, a removed key or another provider: the old total never stays on screen.
+    setOrUsage(null);
+    if (!openrouter) return;
     let live = true;
     api.aiOpenrouterUsage().then(
       (u) => live && setOrUsage(u),
@@ -32,14 +36,27 @@ export function SpendSettings({ openrouterKey }: { openrouterKey: boolean }) {
     return () => {
       live = false;
     };
-  }, [openrouterKey]);
+  }, [openrouter, keyGen]);
+
+  // While armed: Escape or a press anywhere else disarms (the guard also times out).
+  useEffect(() => {
+    if (!confirm) return;
+    const down = (e: PointerEvent) => {
+      if (!clearBtn.current?.contains(e.target as Node)) guard.disarm();
+    };
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") guard.disarm();
+    };
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("keydown", key, true);
+    return () => {
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("keydown", key, true);
+    };
+  }, [confirm, guard]);
 
   const clear = async () => {
-    if (!confirm) {
-      setConfirm(true);
-      return;
-    }
-    setConfirm(false);
+    if (!guard.press()) return;
     try {
       await api.aiSpendClear();
       await load();
@@ -49,7 +66,7 @@ export function SpendSettings({ openrouterKey }: { openrouterKey: boolean }) {
   };
 
   const empty = !!spend && spend.allTime.requests === 0;
-  const estimated = !!spend && spend.allTime.estimatedUsd > 0;
+  const note = spend ? spendNote(spend.allTime) : "";
 
   return (
     <section className="ai-set-sec" aria-labelledby="ai-spend-h">
@@ -71,8 +88,8 @@ export function SpendSettings({ openrouterKey }: { openrouterKey: boolean }) {
         ).map(([label, t]) => (
           <div key={label} className="ai-spend-total" title={t ? totalTitle(t) : undefined}>
             <span className="ai-spend-label">{label}</span>
-            <span className="ai-spend-usd">{t ? usd(t.costUsd) : "—"}</span>
-            <span className="ai-spend-sub">{t ? requestsLabel(t.requests) : " "}</span>
+            <span className="ai-spend-usd">{t ? amountLabel(t) : "—"}</span>
+            <span className="ai-spend-sub">{t ? subLabel(t) : " "}</span>
           </div>
         ))}
       </div>
@@ -83,18 +100,12 @@ export function SpendSettings({ openrouterKey }: { openrouterKey: boolean }) {
         </div>
       )}
       <div className="ai-spend-foot">
-        <p className="ai-help">
-          {empty
-            ? "Nothing spent yet. Every AI request is counted here, on this Mac."
-            : estimated
-              ? "Claude numbers are estimated from token usage at list price. OpenRouter numbers are what OpenRouter reported."
-              : "Counted on this Mac from what each request used."}
-        </p>
+        <p className="ai-help">{empty ? "Nothing spent yet. Every AI request is counted here, on this Mac." : note || "Counted on this Mac from what each request used."}</p>
         {!empty && spend && (
           <button
+            ref={clearBtn}
             className={`ai-btn ${confirm ? "ai-btn--danger" : "ai-btn--quiet"}`}
             onClick={() => void clear()}
-            onBlur={() => setConfirm(false)}
             title="Forget the spend history on this Mac (nothing at the provider changes)"
           >
             {confirm ? "Clear — sure?" : "Clear history"}
@@ -112,15 +123,23 @@ function Breakdown({ title, rows, label }: { title: string; rows: AiSpendRow[]; 
     <div className="ai-spend-col">
       <div className="ai-spend-col-h">{title}</div>
       <ul className="ai-spend-rows">
-        {rows.map((r) => (
-          <li key={`${r.provider ?? ""}|${r.key}`} title={`${requestsLabel(r.requests)} · ${r.tokens.toLocaleString("en-US")} tokens${r.estimatedUsd > 0 ? " · estimated at list price" : ""}`}>
-            <span className="ai-spend-key">{label(r)}</span>
-            <span className="ai-spend-val">
-              {r.estimatedUsd > 0 && <span className="ai-spend-est">≈</span>}
-              {usd(r.costUsd)}
-            </span>
-          </li>
-        ))}
+        {rows.map((r) => {
+          const unpriced = r.unpriced ?? 0;
+          const some = unpriced > 0 && unpriced < r.requests;
+          return (
+            <li
+              key={`${r.provider ?? ""}|${r.key}`}
+              title={`${requestsLabel(r.requests)} · ${r.tokens.toLocaleString("en-US")} tokens${r.estimatedUsd > 0 ? " · estimated at list price" : ""}${unpriced > 0 ? ` · ${unpriced.toLocaleString("en-US")} with no known price` : ""}`}
+            >
+              <span className="ai-spend-key">{label(r)}</span>
+              <span className="ai-spend-val">
+                {r.estimatedUsd > 0 && <span className="ai-spend-est">≈</span>}
+                {amountLabel(r)}
+                {some && <span className="ai-spend-est"> + unpriced</span>}
+              </span>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

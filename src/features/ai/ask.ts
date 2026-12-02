@@ -88,3 +88,22 @@ export function lastAsk(): AskSession | null {
 export function rememberAsk(s: AskSession | null): void {
   last = s;
 }
+
+/**
+ * What the panel keeps when it closes. An answer is kept only with the question it was
+ * written for: a question edited after the answer (and never sent) does not carry it.
+ */
+export function sessionOnClose(l: {
+  /** The input's text now. */
+  question: string;
+  /** The question the shown answer was written for. */
+  asked: string;
+  phase: "prompt" | "streaming" | "done" | "error";
+  answer: string;
+  sources: AiSource[];
+  stopped: boolean;
+}): AskSession {
+  const hasAnswer = (l.phase === "done" || l.phase === "streaming") && !!l.answer;
+  if (!hasAnswer) return { question: l.question, sources: [], answer: "", stopped: false };
+  return { question: l.asked, sources: l.sources, answer: l.answer, stopped: l.stopped || l.phase === "streaming" };
+}

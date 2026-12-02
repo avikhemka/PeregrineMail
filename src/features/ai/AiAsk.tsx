@@ -12,7 +12,7 @@ import { api, type AccountSummary, type AiSource } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import { formatRelative } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
-import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, rememberAsk } from "./ask";
+import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, rememberAsk, sessionOnClose } from "./ask";
 import type { AiErrorView } from "./errors";
 import { aiBus } from "./store";
 import type { AiRun } from "./stream";
@@ -31,6 +31,8 @@ interface Props {
 export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
   const saved = useRef(lastAsk()).current;
   const [question, setQuestion] = useState(saved?.question ?? "");
+  /** The question the shown answer was written for (the input can be edited after). */
+  const [askedQ, setAskedQ] = useState(saved?.answer ? saved.question : "");
   const [phase, setPhase] = useState<Phase>(saved?.answer ? "done" : "prompt");
   const [sources, setSources] = useState<AiSource[]>(saved?.sources ?? []);
   const [answer, setAnswer] = useState(saved?.answer ?? "");
@@ -39,8 +41,8 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
   const [copied, setCopied] = useState(false);
   const run = useRef<AiRun | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const live = useRef({ question, sources, answer, stopped, phase });
-  live.current = { question, sources, answer, stopped, phase };
+  const live = useRef({ question, asked: askedQ, sources, answer, stopped, phase });
+  live.current = { question, asked: askedQ, sources, answer, stopped, phase };
 
   useLayoutEffect(() => {
     inputRef.current?.focus();
@@ -55,8 +57,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
         run.current.cancel();
         run.current = null;
       }
-      const hasAnswer = (l.phase === "done" || l.phase === "streaming") && !!l.answer;
-      rememberAsk({ question: l.question, sources: hasAnswer ? l.sources : [], answer: hasAnswer ? l.answer : "", stopped: l.stopped || l.phase === "streaming" });
+      rememberAsk(sessionOnClose(l));
     },
     [],
   );
@@ -65,6 +66,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
     const q = question.trim();
     if (!q) return;
     run.current?.cancel();
+    setAskedQ(q);
     setAnswer("");
     setSources([]);
     setStopped(false);
