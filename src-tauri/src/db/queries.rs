@@ -1085,6 +1085,12 @@ struct MessageJson {
     from: Vec<ContactJson>,
     to: Vec<ContactJson>,
     cc: Vec<ContactJson>,
+    #[serde(rename = "replyTo")]
+    reply_to: Vec<ContactJson>,
+    /// Copies: folder id → bits (READ-3 Spam / Trash / Sent placement).
+    folders: HashMap<String, serde::de::IgnoredAny>,
+    /// Gmail X-GM-LABELS (`\Sent`).
+    labels: Vec<String>,
     date: Option<f64>,
     unread: bool,
     starred: bool,
@@ -1148,6 +1154,18 @@ pub fn thread_get_policy(
     }
     drop(rows);
     let last = heads.len().saturating_sub(1);
+    // READ-3 people-you-know guards: which folders are Spam / Trash / Sent (a small table; only
+    // read when the trusted policy is in force).
+    let mut junk_boxes: HashSet<String> = HashSet::new();
+    let mut sent_boxes: HashSet<String> = HashSet::new();
+    if policy.trusted {
+        let mut st = conn.prepare_cached("SELECT id, role FROM Folder WHERE role IN ('spam', 'trash', 'sent')")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let (id, role): (String, String) = (r.get(0)?, r.get(1)?);
+            if role == "sent" { sent_boxes.insert(id) } else { junk_boxes.insert(id) };
+        }
+    }
     let mut body_stmt = conn.prepare_cached("SELECT value FROM MessageBody WHERE id = ?1")?;
     let mut messages = Vec::with_capacity(heads.len());
     for (i, Head { mid, account_id: msg_account, m, date, has_body }) in heads.into_iter().enumerate() {
@@ -1158,7 +1176,17 @@ pub fn thread_get_policy(
         } else {
             None
         };
-        let reason = policy.reason(&mid, m.from.first().and_then(|c| c.email.as_deref()));
+        // READ-3: the decision (hash lookups) picks the render; the body cache key holds its
+        // outcome (`RenderOpts::load_remote`), so a policy change never reuses another render.
+        let from = m.from.first().and_then(|c| c.email.as_deref());
+        let reply_to: Vec<&str> = m.reply_to.iter().filter_map(|c| c.email.as_deref()).collect();
+        let placement = crate::reading::trust::Placement {
+            reply_to: &reply_to,
+            junk: m.folders.keys().any(|f| junk_boxes.contains(f)),
+            sent: m.labels.iter().any(|l| l == "\\Sent") || m.folders.keys().any(|f| sent_boxes.contains(f)),
+        };
+        let reason = policy.reason(&mid, from, &placement);
+        let sender_blocked = reason.is_none() && policy.sender_blocked(from);
         let opts = sanitize::RenderOpts { load_remote: reason.is_some() };
         let rendered = body.as_deref().map(|b| match cache {
             Some(c) => c.render(&mid, b, m.plaintext, opts),
@@ -1171,6 +1199,7 @@ pub fn thread_get_policy(
         let reading = crate::types::MessageReading {
             remote_loaded: rendered.as_ref().is_some_and(|s| s.remote_loaded),
             remote_reason: reason.filter(|_| rendered.as_ref().is_some_and(|s| s.remote_loaded)).map(str::to_string),
+            remote_sender_blocked: sender_blocked,
             trackers_blocked: rendered.as_ref().map_or(0, |s| s.trackers_blocked),
             unsubscribe,
             // READ-7: filled by `reading::Reading::attach_invites` (it reads the .ics from disk).

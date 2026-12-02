@@ -87,6 +87,8 @@ const COMMANDS: &[&str] = &[
     "ai_style_set",
     "ai_style_generate",
     "image_allow_sender",
+    "image_block_sender",
+    "image_trust_info",
     "remote_image",
     "file_ensure",
     "file_open",

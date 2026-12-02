@@ -23,7 +23,8 @@ use serde_json::{Map, Value, json};
 use crate::appdb::{AppDb, Identity, NewIdentity};
 
 pub const FILE_NAME: &str = "settings.json";
-pub const FILE_VERSION: u32 = 1;
+/// 2: `reading.remoteImages` default "block" → "trusted" (`registry::former_default`).
+pub const FILE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -360,7 +361,8 @@ impl Settings {
         let Some(obj) = root.as_object() else {
             return vec!["the file is not a JSON object; nothing imported".into()];
         };
-        if let Some(v) = obj.get("version").and_then(Value::as_u64)
+        let file_version = obj.get("version").and_then(Value::as_u64);
+        if let Some(v) = file_version
             && v > FILE_VERSION as u64
         {
             warn.push(format!("written by a newer Peregrine (version {v}); reading what this build knows"));
@@ -379,7 +381,15 @@ impl Settings {
                             Err(why) => warn.push(format!("{k} {why}; kept the current value")),
                             Ok(nv) => {
                                 let cur = self.appdb.setting_get::<Value>(k).ok().flatten();
-                                let unchanged = cur.as_ref() == Some(&nv) || (cur.is_none() && nv == (def.default)());
+                                // One-shot migration: a mirror written before a default changed
+                                // still says the old default for keys never set; that is not a
+                                // choice. A file written by this build (or hand-written without
+                                // a version) is imported like any other.
+                                let old_default = registry::former_default(k)
+                                    .filter(|(before, _)| file_version.is_some_and(|v| v < *before as u64))
+                                    .map(|(_, v)| v);
+                                let unchanged = cur.as_ref() == Some(&nv)
+                                    || (cur.is_none() && (nv == (def.default)() || old_default.as_ref() == Some(&nv)));
                                 if unchanged {
                                     continue;
                                 }

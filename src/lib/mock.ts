@@ -1719,7 +1719,7 @@ registerMockCommand("follow_ups_list", async () => []);
 registerMockCommand("follow_up_cancel", async () => null);
 
 // ── Reading (src/features/thread/mockReading.ts): READ-3/4/6, ACT-6, CMP-11 ──
-installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency });
+installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency, accountEmails: () => accounts.map((a) => a.email) });
 
 // ── Bulk selection (ACT-4 select all) + engine:sync-state (src/features/sync/mock.ts) ──
 installSyncMock({

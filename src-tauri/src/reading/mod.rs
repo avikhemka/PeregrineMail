@@ -1,7 +1,9 @@
 //! Reading-side features (PRD READ-3/4/6, NAV-7, ACT-6, CMP-11). Contract and settings keys:
 //! docs/m1-design.md "Reading".
 //!
-//! - READ-3: `RemotePolicy` for `thread_get` (+ `images` proxy, `sanitize::RenderOpts`).
+//! - READ-3: `RemotePolicy` for `thread_get` (+ `images` proxy, `sanitize::RenderOpts`);
+//!   `trust` decides "people you know" (organisation, frequent correspondents) for the default
+//!   policy `trusted`, from a set built in the background (`start_trust`, `trust_changed`).
 //! - READ-4: `files` (ensure / open / save / Quick Look / inline data URLs).
 //! - READ-6: `unsub` (method choice + RFC 8058 POST).
 //! - READ-7: `invite` (calendar invitations, read-only; `Reading::attach_invites`).
@@ -14,6 +16,7 @@ pub mod images;
 pub mod invite;
 pub mod net;
 pub mod notify;
+pub mod trust;
 pub mod unsub;
 #[cfg(test)]
 mod invite_tests;
@@ -25,10 +28,11 @@ mod tests;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use tauri::{AppHandle, Emitter, Listener};
 
 use crate::accounts::AccountStore;
@@ -41,6 +45,15 @@ use crate::types::{AccountStateEvent, FileProgressEvent, MailChangedEvent, Muted
 
 pub const KEY_REMOTE_IMAGES: &str = "reading.remoteImages";
 pub const KEY_IMAGE_ALLOW_SENDERS: &str = "reading.imageAllowSenders";
+pub const KEY_IMAGE_BLOCK_SENDERS: &str = "reading.imageBlockSenders";
+pub const KEY_TRUST_ORG: &str = "reading.trustOrganization";
+pub const KEY_TRUST_FREQUENT: &str = "reading.trustFrequent";
+pub const KEY_TRUST_FREQUENT_MIN: &str = "reading.trustFrequentMin";
+/// Emitted when the "people you know" set changes enough to re-render open conversations.
+pub const EVENT_IMAGE_TRUST: &str = "reading:image-trust";
+/// READ-3 default policy (also for installs that never chose: no row = this).
+pub const DEFAULT_REMOTE_IMAGES: &str = "trusted";
+pub const DEFAULT_TRUST_FREQUENT_MIN: u32 = 2;
 pub const KEY_MUTED_THREADS: &str = "reading.mutedThreads";
 pub const KEY_NOTIFY_ENABLED: &str = "notify.enabled";
 pub const KEY_NOTIFY_SPLITS: &str = "notify.splits";
@@ -51,6 +64,26 @@ pub const EVENT_FILE_PROGRESS: &str = "file:progress";
 const ENSURE_TIMEOUT: Duration = Duration::from_secs(90);
 /// Message ids remembered for de-duplicating notifications / mute archives.
 const SEEN_CAP: usize = 20_000;
+/// A `mail:changed` backlog larger than this (initial sync) schedules a full trust build
+/// instead of per-message lookups.
+const TRUST_INCREMENTAL_MAX: usize = 400;
+/// Full builds after the first run at most this often (large batches are coalesced).
+const TRUST_REBUILD_EVERY: Duration = Duration::from_secs(120);
+
+/// `Reading::trust_changed`'s queueing: `pending` = (ids for an incremental pass, full build
+/// wanted). Before the first successful build, a change schedules one (unless one is reading
+/// the DB right now: then the ids wait for an incremental pass after it, since its read may
+/// predate them). A backlog over `TRUST_INCREMENTAL_MAX` becomes a full build.
+fn queue_trust_change(pending: &mut (Vec<String>, bool), ids: &[String], built: bool, building: bool) {
+    if pending.1 {
+        // a full build is queued (not started): it reads these too
+    } else if (!built && !building) || pending.0.len() + ids.len() > TRUST_INCREMENTAL_MAX {
+        pending.0.clear();
+        pending.1 = true;
+    } else {
+        pending.0.extend(ids.iter().cloned());
+    }
+}
 
 pub fn default_notify_splits() -> Vec<String> {
     vec!["important".into()]
@@ -76,6 +109,39 @@ pub struct Reading {
     invites: invite::Cache,
     /// ACT-6: one writer at a time for the muted list (read, change, write).
     mute_lock: Mutex<()>,
+    /// READ-3: one writer at a time for the image allow / block lists.
+    images_lock: Mutex<()>,
+    /// READ-3 "people you know": the frequent-correspondent counts (swapped whole).
+    trust: RwLock<Arc<trust::TrustSet>>,
+    /// Sent message ids already counted into `trust` (incremental updates).
+    trust_counted: Mutex<HashSet<String>>,
+    /// Changed message ids waiting for the trust worker, and whether a full build is wanted.
+    trust_pending: Mutex<(Vec<String>, bool)>,
+    trust_busy: AtomicBool,
+    /// A full build is reading the mail DB right now (ids that arrive meanwhile are queued for
+    /// an incremental pass after it).
+    trust_building: AtomicBool,
+    trust_last_full: Mutex<Option<Instant>>,
+    /// READ-3 policy inputs derived from settings, identities and accounts (lists parsed and
+    /// hashed once, organisation domains): rebuilt when `AppDb::config_gen` or the account list
+    /// changes, so `remote_policy` is `Arc` clones on the thread-open path.
+    inputs: Mutex<Option<Arc<PolicyInputs>>>,
+}
+
+/// See `Reading::inputs`.
+struct PolicyInputs {
+    generation: u64,
+    accounts: Vec<String>,
+    mode: String,
+    trust_org: bool,
+    trust_frequent: bool,
+    frequent_min: u32,
+    allow: Arc<HashSet<String>>,
+    block: Arc<HashSet<String>>,
+    /// Organisation domains, display order and as a set.
+    org_list: Arc<Vec<String>>,
+    org: Arc<HashSet<String>>,
+    me: Arc<HashSet<String>>,
 }
 
 impl Reading {
@@ -103,6 +169,14 @@ impl Reading {
             inflight: Mutex::new(HashSet::new()),
             invites: invite::Cache::default(),
             mute_lock: Mutex::new(()),
+            images_lock: Mutex::new(()),
+            trust: RwLock::new(Arc::new(trust::TrustSet::default())),
+            trust_counted: Mutex::new(HashSet::new()),
+            trust_pending: Mutex::new((Vec::new(), false)),
+            trust_busy: AtomicBool::new(false),
+            trust_building: AtomicBool::new(false),
+            trust_last_full: Mutex::new(None),
+            inputs: Mutex::new(None),
         })
     }
 
@@ -115,30 +189,263 @@ impl Reading {
         })
     }
 
-    /// READ-3 policy for one `thread_get` call.
+    fn address_set(&self, key: &str) -> HashSet<String> {
+        let v: Vec<String> = self.get(key).unwrap_or_default();
+        v.into_iter().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect()
+    }
+
+    /// The cached policy inputs; rebuilt (a few app-DB reads, the lists parsed and hashed once)
+    /// only after a setting / identity write or an account change. When the organisation
+    /// domains change, `reading:image-trust` tells the UI to re-render cached conversations.
+    fn inputs(&self) -> Arc<PolicyInputs> {
+        let accounts: Vec<String> = {
+            let mut v: Vec<String> = self.accounts.list().into_iter().map(|a| a.email.trim().to_lowercase()).collect();
+            v.sort();
+            v
+        };
+        let generation = self.appdb.config_gen();
+        let prev = self.inputs.lock().clone();
+        if let Some(p) = &prev
+            && p.generation == generation
+            && p.accounts == accounts
+        {
+            return p.clone();
+        }
+        // `reading.remoteImages`: "trusted" (default, also when unset) | "block" | "allow".
+        let mode = self.get::<String>(KEY_REMOTE_IMAGES).map(|v| v.to_ascii_lowercase()).unwrap_or_else(|| DEFAULT_REMOTE_IMAGES.into());
+        let me = self.me_set();
+        // Same effective value as Settings and the Team split: the registry default when unset.
+        let internal: Vec<String> = self.get("internalDomains").unwrap_or_else(|| {
+            crate::settings::registry::get("internalDomains")
+                .and_then(|d| serde_json::from_value((d.default)()).ok())
+                .unwrap_or_default()
+        });
+        let org_list = trust::org_domains(me.iter().map(String::as_str), internal.iter().map(String::as_str));
+        let next = Arc::new(PolicyInputs {
+            generation,
+            accounts,
+            mode,
+            trust_org: self.get::<bool>(KEY_TRUST_ORG).unwrap_or(true),
+            trust_frequent: self.get::<bool>(KEY_TRUST_FREQUENT).unwrap_or(true),
+            frequent_min: self.get::<u32>(KEY_TRUST_FREQUENT_MIN).unwrap_or(DEFAULT_TRUST_FREQUENT_MIN).clamp(1, 10),
+            allow: Arc::new(self.address_set(KEY_IMAGE_ALLOW_SENDERS)),
+            block: Arc::new(self.address_set(KEY_IMAGE_BLOCK_SENDERS)),
+            org: Arc::new(org_list.iter().cloned().collect()),
+            org_list: Arc::new(org_list),
+            me: Arc::new(me),
+        });
+        *self.inputs.lock() = Some(next.clone());
+        if let Some(p) = prev
+            && p.org != next.org
+        {
+            // Accounts, aliases or internalDomains changed what "your organisation" is.
+            self.emit_trust(p.org.iter().any(|d| !next.org.contains(d)));
+        }
+        next
+    }
+
+    /// READ-3 policy for one `thread_get` call: `Arc` clones of the cached inputs and the trust
+    /// set. Nothing here reads the mail DB; the app DB only when a setting changed.
     pub fn remote_policy(&self, load_remote: Vec<String>) -> RemotePolicy {
-        let all = self.get::<String>(KEY_REMOTE_IMAGES).is_some_and(|v| v.eq_ignore_ascii_case("allow"));
-        let senders: Vec<String> = self.get(KEY_IMAGE_ALLOW_SENDERS).unwrap_or_default();
+        let i = self.inputs();
+        let trusted = i.mode == "trusted";
+        let trust = if trusted {
+            trust::Trust {
+                org: if i.trust_org { i.org.clone() } else { Arc::default() },
+                me: i.me.clone(),
+                frequent: i.trust_frequent.then(|| (self.trust.read().clone(), i.frequent_min)),
+            }
+        } else {
+            trust::Trust::default()
+        };
         RemotePolicy {
-            all,
-            senders: senders.into_iter().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect(),
+            all: i.mode == "allow",
+            trusted,
+            senders: i.allow.clone(),
+            block: i.block.clone(),
+            trust,
             messages: load_remote.into_iter().collect(),
         }
     }
 
-    pub fn image_allow_sender(&self, email: &str, allow: bool) -> Result<Vec<String>> {
-        let email = email.trim().to_ascii_lowercase();
-        if !email.contains('@') {
-            bail!("not an address: {email}");
+    fn frequent_min(&self) -> u32 {
+        self.inputs().frequent_min
+    }
+
+    /// `reading:image-trust` with `{narrowed}`: someone stopped being trusted (the UI then drops
+    /// cached renders that loaded images instead of painting them while it refetches).
+    fn emit_trust(&self, narrowed: bool) {
+        if let Err(e) = self.app.emit(EVENT_IMAGE_TRUST, serde_json::json!({ "narrowed": narrowed })) {
+            log::debug!("reading: emit image-trust: {e}");
         }
-        let mut list: Vec<String> = self.get(KEY_IMAGE_ALLOW_SENDERS).unwrap_or_default();
+    }
+
+    /// Settings → Reading: the detected organisation domains and how many people count as
+    /// frequent correspondents at the current threshold.
+    pub fn image_trust_info(&self) -> crate::types::ImageTrustInfo {
+        let i = self.inputs();
+        let set = self.trust.read().clone();
+        crate::types::ImageTrustInfo {
+            domains: i.org_list.as_ref().clone(),
+            frequent_count: set.frequent_count(i.frequent_min) as u32,
+            ready: set.built,
+        }
+    }
+
+    /// Add `email` to (or remove it from) one image list; adding also removes it from the
+    /// other list (a sender is either always or never). Returns the changed list.
+    fn image_list_set(&self, key: &str, other: &str, email: &str, on: bool) -> Result<Vec<String>> {
+        let email = crate::settings::registry::normalize_address(email).with_context(|| format!("not an address: {}", email.trim()))?;
+        let _one = self.images_lock.lock();
+        let mut list: Vec<String> = self.get(key).unwrap_or_default();
         list.retain(|s| !s.eq_ignore_ascii_case(&email));
-        if allow {
-            list.push(email);
+        if on {
+            list.push(email.clone());
+            let mut o: Vec<String> = self.get(other).unwrap_or_default();
+            let before = o.len();
+            o.retain(|s| !s.eq_ignore_ascii_case(&email));
+            if o.len() != before {
+                self.appdb.setting_set(other, &o)?;
+            }
         }
         list.sort();
-        self.appdb.setting_set(KEY_IMAGE_ALLOW_SENDERS, &list)?;
+        self.appdb.setting_set(key, &list)?;
         Ok(list)
+    }
+
+    /// READ-3 "Always load from <sender>" (or stop). Returns the allow list.
+    pub fn image_allow_sender(&self, email: &str, allow: bool) -> Result<Vec<String>> {
+        self.image_list_set(KEY_IMAGE_ALLOW_SENDERS, KEY_IMAGE_BLOCK_SENDERS, email, allow)
+    }
+
+    /// READ-3 "Never load images from <sender>" (or undo). Returns the block list.
+    pub fn image_block_sender(&self, email: &str, block: bool) -> Result<Vec<String>> {
+        self.image_list_set(KEY_IMAGE_BLOCK_SENDERS, KEY_IMAGE_ALLOW_SENDERS, email, block)
+    }
+
+    // ---- READ-3 trust set (background) --------------------------------------------------------
+
+    /// Full build of the frequent-correspondent counts on a background thread (launch, after
+    /// the warm-up). Emits `reading:image-trust` when the set changed.
+    pub fn start_trust(self: &Arc<Self>) {
+        self.trust_pending.lock().1 = true;
+        self.kick_trust();
+    }
+
+    /// Changed message ids (`mail:changed`): counted incrementally on one coalescing worker;
+    /// a large backlog becomes a full build. Before the first successful build (the mail DB did
+    /// not exist yet at launch, or the build failed) a change schedules one; ids that arrive
+    /// while a full build runs are queued for an incremental pass after it (its read may
+    /// predate them).
+    pub fn trust_changed(self: &Arc<Self>, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let built = self.trust.read().built;
+        let building = self.trust_building.load(Ordering::Acquire);
+        queue_trust_change(&mut self.trust_pending.lock(), ids, built, building);
+        self.kick_trust();
+    }
+
+    fn kick_trust(self: &Arc<Self>) {
+        if self.trust_busy.swap(true, Ordering::AcqRel) {
+            return; // the running worker drains the queue
+        }
+        let me = self.clone();
+        let spawned = std::thread::Builder::new().name("image-trust".into()).spawn(move || {
+            loop {
+                let (ids, full) = std::mem::take(&mut *me.trust_pending.lock());
+                if ids.is_empty() && !full {
+                    me.trust_busy.store(false, Ordering::Release);
+                    // Work queued between the take and the store found the worker busy: go on.
+                    let more = {
+                        let p = me.trust_pending.lock();
+                        !p.0.is_empty() || p.1
+                    };
+                    if !more || me.trust_busy.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    continue;
+                }
+                if full {
+                    me.trust_full();
+                } else if let Err(e) = me.trust_incremental(&ids) {
+                    log::debug!("reading: image trust update: {e:#}");
+                }
+            }
+        });
+        if let Err(e) = spawned {
+            log::warn!("reading: image trust worker: {e}");
+            self.trust_busy.store(false, Ordering::Release);
+        }
+    }
+
+    fn trust_full(&self) {
+        // Coalesce: rebuilds after the first wait out TRUST_REBUILD_EVERY.
+        let last = *self.trust_last_full.lock();
+        if let Some(at) = last {
+            let wait = TRUST_REBUILD_EVERY.saturating_sub(at.elapsed());
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+        }
+        let started = Instant::now();
+        let me = self.me_set();
+        self.trust_building.store(true, Ordering::Release);
+        let res = self.db.with_conn(|c| Ok(trust::build(c, &me)?));
+        match res {
+            Ok(Some(b)) => {
+                let min = self.frequent_min();
+                let (widened, narrowed) = {
+                    let cur = self.trust.read();
+                    let (w, n) = trust::diff(&cur, &b.set, min);
+                    (w || !cur.built, n)
+                };
+                log::info!(
+                    "reading: image trust set: {} sent messages, {} addresses in {:.0} ms",
+                    b.counted.len(),
+                    b.set.sent_to.len(),
+                    started.elapsed().as_secs_f64() * 1e3
+                );
+                *self.trust_counted.lock() = b.counted;
+                *self.trust.write() = Arc::new(b.set);
+                self.trust_building.store(false, Ordering::Release);
+                *self.trust_last_full.lock() = Some(Instant::now());
+                if widened || narrowed {
+                    self.emit_trust(narrowed);
+                }
+            }
+            // No mail DB yet (first launch, before an account syncs): nothing to read. The next
+            // mail:changed schedules the build again, without the rebuild wait.
+            Ok(None) => self.trust_building.store(false, Ordering::Release),
+            Err(e) => {
+                log::warn!("reading: image trust build: {e:#}");
+                self.trust_building.store(false, Ordering::Release);
+                *self.trust_last_full.lock() = Some(Instant::now());
+            }
+        }
+    }
+
+    fn trust_incremental(&self, ids: &[String]) -> Result<()> {
+        let base = self.trust.read().clone();
+        if !base.built {
+            // The build failed or found no DB: a later change schedules a full one.
+            return Ok(());
+        }
+        let next = self.db.with_conn(|c| {
+            let mut counted = self.trust_counted.lock();
+            Ok(trust::update(c, &base, &mut counted, ids)?)
+        })?;
+        if let Some(Some((set, touched))) = next {
+            let crossed = trust::crossed(&base, &set, &touched, self.frequent_min());
+            *self.trust.write() = Arc::new(set);
+            if crossed {
+                // Someone just became a frequent correspondent: cached renders of their mail
+                // (blocked) should follow.
+                self.emit_trust(false);
+            }
+        }
+        Ok(())
     }
 
     pub fn muted(&self) -> Vec<MutedThread> {
@@ -381,6 +688,8 @@ impl Reading {
             if ev.message_ids.is_empty() {
                 return;
             }
+            // READ-3: your newly sent mail counts towards "frequent correspondents".
+            me.trust_changed(&ev.message_ids);
             let me = me.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 if let Err(e) = me.on_mail_changed(&ev) {

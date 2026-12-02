@@ -245,6 +245,66 @@ export function onThreadChanges(fn: ChangeListener): () => void {
   return () => changeListeners.delete(fn);
 }
 
+/**
+ * READ-3: the image policy changed (Settings, "Always / Never for <sender>", identities or
+ * internal domains, the trust set built after launch). Every cached render may be the other
+ * policy's.
+ *
+ * - `narrowed` (the default; anything that can stop images loading: a sender blocked or no
+ *   longer allowed, Block all, a trust rule off, a domain removed): entries whose render
+ *   loaded remote images are dropped, so nothing rendered under the looser policy is painted
+ *   (ThreadView's first frame, `Prerender`) and its images fetched before the refetch lands.
+ *   Renders without loaded images are safe to paint and are only marked stale.
+ * - Loosening only (`narrowed: false`, such as the trust set growing): everything is marked
+ *   stale and keeps painting until refetched, no flash.
+ *
+ * Then the warm set is fetched again and open views revalidate.
+ */
+export function refreshImagePolicy(opts: { narrowed?: boolean } = {}): void {
+  const narrowed = opts.narrowed ?? true;
+  const ids = [...cache.keys()];
+  for (const id of ids) {
+    const e = cache.peek(id);
+    if (!e) continue;
+    if (narrowed && e.value?.messages.some((m) => m.remoteLoaded)) {
+      cache.delete(id);
+      continue;
+    }
+    e.stale = true;
+  }
+  warmAround(warmSet);
+  for (const l of changeListeners) l(ids, []);
+}
+
+let trustInstalled = false;
+/**
+ * Re-render on `reading:image-trust` (installed once, at app start, by Shell: the event comes
+ * once after the launch build, usually before any conversation is open). After the listener is
+ * in place, `ready()` closes the race with a build that finished before it: renders prefetched
+ * before then were made with an empty trust set.
+ */
+export function installImageTrustRefresh(
+  listen: (cb: (e: { narrowed?: boolean } | null | undefined) => void) => Promise<unknown>,
+  ready?: () => Promise<boolean>,
+): void {
+  if (trustInstalled) return;
+  trustInstalled = true;
+  listen((e) => refreshImagePolicy({ narrowed: !!e?.narrowed })).then(
+    () => {
+      if (!ready) return;
+      ready().then(
+        (built) => {
+          if (built && cache.size) refreshImagePolicy({ narrowed: false });
+        },
+        () => {},
+      );
+    },
+    () => {
+      trustInstalled = false;
+    },
+  );
+}
+
 /** Tests only. */
 export function _resetThreadCache(): void {
   cache.clear();
@@ -254,4 +314,5 @@ export function _resetThreadCache(): void {
   queue = [];
   inflight = 0;
   warmSet = [];
+  trustInstalled = false;
 }

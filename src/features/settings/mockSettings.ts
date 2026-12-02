@@ -72,6 +72,11 @@ export const settingsMock = {
   value<K extends SettingKey>(k: K): SettingsValues[K] {
     return (p.values[k] ?? DEFAULTS[k]) as SettingsValues[K];
   },
+  /** Other mocks' writes to a setting (the reading mock's image allow / block lists). */
+  set<K extends SettingKey>(k: K, v: SettingsValues[K]) {
+    (p.values as Record<string, unknown>)[k] = v;
+    save();
+  },
   /** Base identities with edits, aliases, deletions and the default applied; default first. */
   identities(base: MockIdent[]): MockIdent[] {
     const all = [...base, ...p.aliases]

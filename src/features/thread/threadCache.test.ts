@@ -200,3 +200,61 @@ describe("stale-while-revalidate", () => {
     expect(cache.missingBodies(d, ["a", "b", "c"])).toEqual(["a"]);
   });
 });
+
+describe("READ-3 image policy change", () => {
+  it("marks every cached render stale (still shown), re-warms and tells open views", async () => {
+    cache.warmAround(["t1", "t2"]);
+    await answer("t1");
+    await answer("t2");
+    const seen: string[][] = [];
+    const un = cache.onThreadChanges((tids) => seen.push(tids));
+    expect(cache.isFresh("t1") && cache.isFresh("t2")).toBe(true);
+    cache.refreshImagePolicy({ narrowed: false });
+    // Old renders keep painting while the new policy's render is fetched.
+    expect(cache.peekThread("t1")?.id).toBe("t1");
+    expect(cache.isFresh("t1")).toBe(false);
+    expect(calls.map((c) => c.id).sort()).toEqual(["t1", "t2"]);
+    expect(seen[0]?.sort()).toEqual(["t1", "t2"]);
+    await answer("t1");
+    expect(cache.isFresh("t1")).toBe(true);
+    un();
+  });
+
+  it("a narrowing change drops renders that loaded images (never painted under the old policy)", async () => {
+    cache.warmAround(["t1", "t2"]);
+    await answer("t1", detail("t1", [msg("t1:m1", { hasRemoteContent: true, remoteLoaded: true, remoteReason: "org" })]));
+    await answer("t2");
+    // t3: cached but outside the warm set (LRU), loaded images.
+    cache.prefetchThread("t3");
+    await answer("t3", detail("t3", [msg("t3:m1", { hasRemoteContent: true, remoteLoaded: true, remoteReason: "frequent" })]));
+    cache.refreshImagePolicy(); // default: narrowed
+    expect(cache.peekThread("t1")).toBeUndefined();
+    expect(cache.peekThread("t3")).toBeUndefined();
+    // No loaded images: safe to keep painting.
+    expect(cache.peekThread("t2")?.id).toBe("t2");
+    expect(cache.isFresh("t2")).toBe(false);
+    expect(calls.map((c) => c.id).sort()).toEqual(["t1", "t2"]);
+  });
+
+  it("the trust listener is installed once at start and catches a build that finished first", async () => {
+    let fire: (e: { narrowed?: boolean } | null) => void = () => {};
+    const listen = vi.fn(async (cb: (e: { narrowed?: boolean } | null) => void) => {
+      fire = cb;
+      return () => {};
+    });
+    cache.warmAround(["t1"]);
+    await answer("t1", detail("t1", [msg("t1:m1", { hasRemoteContent: true, remoteLoaded: false })]));
+    cache.installImageTrustRefresh(listen, async () => true);
+    cache.installImageTrustRefresh(listen, async () => true);
+    await flush();
+    expect(listen).toHaveBeenCalledTimes(1);
+    // The build finished before the listener: the launch prefetch is revalidated.
+    expect(cache.isFresh("t1")).toBe(false);
+    expect(calls.map((c) => c.id)).toEqual(["t1"]);
+    await answer("t1", detail("t1", [msg("t1:m1", { hasRemoteContent: true, remoteLoaded: true, remoteReason: "frequent" })]));
+    expect(cache.isFresh("t1")).toBe(true);
+    // A later narrowing event drops the loaded render.
+    fire({ narrowed: true });
+    expect(cache.peekThread("t1")).toBeUndefined();
+  });
+});

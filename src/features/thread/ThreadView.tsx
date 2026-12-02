@@ -10,14 +10,15 @@ import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import { keymap } from "../../lib/keys";
 import { cachedFrameHeight, MailFrame } from "./MailFrame";
-import { invalidateAllThreads, isFresh, loadImagesOnce, loadThread, missingBodies, onThreadChanges, peekThread, requestBodies, wantBodies } from "./threadCache";
+import { isFresh, loadImagesOnce, loadThread, missingBodies, onThreadChanges, peekThread, refreshImagePolicy, requestBodies, wantBodies } from "./threadCache";
+import { loadSettings } from "../settings/store";
 import { withThreadFlags } from "./threadFlags";
 import { noteThreadSkeleton, StableTracker } from "./openTimings";
 import "./thread.css";
 import "./readingCommands";
 import { AiSummary } from "../ai/AiSummary";
 import { describeUnsubscribe, readingApi } from "./readingApi";
-import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, UnsubscribeButton } from "./ReadingParts";
+import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, TrustedImagesMark, UnsubscribeButton } from "./ReadingParts";
 import { InviteCard } from "./InviteCard";
 import { muteStore } from "./mute";
 import { scheduleUnsubscribe } from "./unsubscribeUndo";
@@ -205,15 +206,50 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     },
     [tid, reload],
   );
+  // "Always / Never for <sender>": every cached render may follow the old lists. A change
+  // that can stop images loading drops cached renders that loaded them (`narrowed`); one that
+  // only adds keeps them painting while refetched. Then re-render this thread and refresh
+  // Settings' copy of the lists.
+  const afterImageList = useCallback(async (narrowed: boolean) => {
+    refreshImagePolicy({ narrowed });
+    reload(await loadThread(tid));
+    void loadSettings();
+  }, [tid, reload]);
   const allowSender = useCallback(
     async (email: string, allow: boolean) => {
       await readingApi.imageAllowSender(email, allow);
-      invalidateAllThreads();
-      reload(await loadThread(tid));
+      await afterImageList(!allow);
       toast(allow ? `Images from ${email} will always load` : `Images from ${email} are blocked again`);
     },
-    [tid, reload],
+    [afterImageList],
   );
+  const blockSender = useCallback(
+    async (email: string, block: boolean) => {
+      await readingApi.imageBlockSender(email, block);
+      await afterImageList(block);
+      toast(block ? `Images from ${email} will never load` : `Images from ${email} follow your settings again`);
+    },
+    [afterImageList],
+  );
+  // Palette: the newest message from someone else in this conversation.
+  const otherSender = (() => {
+    const ms = detail?.messages ?? [];
+    for (let i = ms.length - 1; i >= 0; i--) {
+      const e = ms[i].from[0]?.email;
+      if (e && !mine.has(e.toLowerCase())) return e.toLowerCase();
+    }
+    return null;
+  })();
+  useCommand("thread.alwaysImages", () => {
+    if (!otherSender) return false;
+    allowSender(otherSender, true).catch((e) => toast("Couldn’t save", errText(e), true));
+    return true;
+  }, !!otherSender && !unsub);
+  useCommand("thread.neverImages", () => {
+    if (!otherSender) return false;
+    blockSender(otherSender, true).catch((e) => toast("Couldn’t save", errText(e), true));
+    return true;
+  }, !!otherSender && !unsub);
   useCommand("thread.loadImages", () => {
     const ids = detail?.messages.filter((m) => m.hasRemoteContent && !m.remoteLoaded && expanded.has(m.id)).map((m) => m.id) ?? [];
     if (!ids.length) return false;
@@ -374,6 +410,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                     now={now}
                     onLoadOnce={() => loadOnce([it.m.id])}
                     onAllowSender={allowSender}
+                    onBlockSender={blockSender}
                     onStable={onStable}
                   />
                 ),
@@ -411,6 +448,7 @@ function Message({
   now,
   onLoadOnce,
   onAllowSender,
+  onBlockSender,
   onStable,
 }: {
   m: MessageView;
@@ -420,9 +458,11 @@ function Message({
   now: Date;
   onLoadOnce: () => Promise<unknown>;
   onAllowSender: (email: string, allow: boolean) => Promise<unknown>;
+  onBlockSender: (email: string, block: boolean) => Promise<unknown>;
   onStable?: (messageId: string | undefined) => void;
 }) {
   const from = m.from[0];
+  const sender = from && !mine.has(from.email.toLowerCase()) ? from.email.toLowerCase() : null;
   const cidFiles = useMemo(() => {
     const out: Record<string, string> = {};
     for (const f of m.files) if (f.contentId) out[f.contentId] = f.id;
@@ -468,14 +508,16 @@ function Message({
             {m.cc.length > 0 && <span> · cc {people(m.cc, mine)}</span>}
           </div>
         </div>
+        <TrustedImagesMark m={m} sender={sender} onBlockSender={(block) => onBlockSender(from!.email, block)} />
         <time className="msg-date" title={formatFull(m.date)}>{formatFull(m.date)}</time>
       </div>
 
       <RemoteImages
         m={m}
-        sender={from && !mine.has(from.email.toLowerCase()) ? from.email.toLowerCase() : null}
+        sender={sender}
         onLoadOnce={onLoadOnce}
         onAllowSender={(allow) => onAllowSender(from!.email, allow)}
+        onBlockSender={(block) => onBlockSender(from!.email, block)}
       />
 
       {m.invite && (

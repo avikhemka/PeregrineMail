@@ -217,9 +217,10 @@ pub fn counts(db: &Db, splits: &SplitEngine) -> Option<Vec<SplitSummary>> {
     list
 }
 
-/// Prepare on the warm thread, then run the rest of the warm (db::warm). Started at the end
-/// of `setup`, after the split and pin sources are set.
-pub fn start(boot: Arc<Boot>, db: Arc<Db>, splits: Arc<SplitEngine>, me: Vec<String>) {
+/// Prepare on the warm thread, then run the rest of the warm (db::warm), then `after` (work
+/// that should not compete with the first frame, such as the READ-3 trust set). Started at
+/// the end of `setup`, after the split and pin sources are set.
+pub fn start(boot: Arc<Boot>, db: Arc<Db>, splits: Arc<SplitEngine>, me: Vec<String>, after: impl FnOnce() + Send + 'static) {
     let spawned = std::thread::Builder::new().name("warm".into()).spawn(move || {
         let p = prepare(&db, &splits, &me);
         log::info!("bootstrap: prepared in {:.1} ms, {:.0} ms after start", p.ms, since_start_ms());
@@ -229,6 +230,7 @@ pub fn start(boot: Arc<Boot>, db: Arc<Db>, splits: Arc<SplitEngine>, me: Vec<Str
         if let Err(e) = crate::db::warm::run(&db, &splits, &me) {
             log::warn!("warm: {e:#}");
         }
+        after();
     });
     if let Err(e) = spawned {
         log::warn!("warm: spawn: {e}");
