@@ -48,10 +48,15 @@ pub async fn threads_pages(
     if let Some(at) = out.build_at {
         state.db.build_in_background(view, at);
     }
-    // Cold-launch marker for scripts/bench-launch.sh (process start → first page served).
+    note_first_page();
+    Ok(out)
+}
+
+/// Cold-launch marker for scripts/bench-launch.sh (process start → first page served), once:
+/// from `bootstrap` (B4) or the first `threads_pages`.
+pub fn note_first_page() {
     static FIRST_PAGE: std::sync::Once = std::sync::Once::new();
     FIRST_PAGE.call_once(|| log::info!("bench: first threads_page served"));
-    Ok(out)
 }
 
 
