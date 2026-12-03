@@ -28,6 +28,7 @@
 //   The HTML has already been sanitised in Rust (W3); this is defence in depth.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { isEditableTarget } from "../../lib/keys";
 import { readingApi } from "./readingApi";
 
 // data: URLs per remote URL / file id, shared by every frame (the Rust side caches too).
@@ -120,6 +121,14 @@ function frameSelection(frame: HTMLIFrameElement | null): Selection | null {
   }
 }
 
+function clearFrameSelection(frame: HTMLIFrameElement) {
+  try {
+    frame.contentDocument?.getSelection()?.removeAllRanges();
+  } catch {
+    /* frame gone */
+  }
+}
+
 /** Focus went into a message frame: give it back to the app document, to the frame's own
  *  wrapper (`.mail-frame`, tabIndex -1: not a field, so every key reaches the keymap, and it is
  *  where the user clicked, so nothing scrolls). Selection is per frame, so a selection (or a
@@ -128,6 +137,9 @@ function frameSelection(frame: HTMLIFrameElement | null): Selection | null {
 function reclaimFocus() {
   const el = document.activeElement;
   if (!isMailFrame(el)) return;
+  // One message selection at a time, as in a single document: clicking into another message
+  // drops the old one's highlight, so what looks selected is always what ⌘C copies.
+  if (selectionFrame && selectionFrame !== el) clearFrameSelection(selectionFrame);
   selectionFrame = el;
   el.closest<HTMLElement>(".mail-frame")?.focus({ preventScroll: true });
   if (document.activeElement === el) el.blur();
@@ -135,6 +147,9 @@ function reclaimFocus() {
 
 /** ⌘C (or Edit ▸ Copy) with focus back in the app: copy the message selection the user made. */
 function onCopy(e: ClipboardEvent) {
+  // A field (input, textarea, the composer) copies its own text: its selection is not in
+  // document.getSelection() (always collapsed for inputs), so test the focus, not the selection.
+  if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
   const own = document.getSelection();
   if (own && !own.isCollapsed) return; // a selection in the app itself wins
   const sel = frameSelection(selectionFrame);
@@ -146,8 +161,10 @@ function onCopy(e: ClipboardEvent) {
   e.preventDefault();
 }
 
-/** Window-level, once: blur of the app window toward a message frame, copy, and a mouse press
- *  in the app (which makes the app's own selection the current one again). */
+/** Window-level, once: blur of the app window toward a message frame, and copy. The message
+ *  selection stays the one ⌘C copies for as long as it is highlighted: a click elsewhere in the
+ *  app leaves it (the app's own selection, or a focused field, still wins in onCopy); a click
+ *  into another message replaces it. */
 export function installFrameFocus() {
   if (focusInstalled || typeof window === "undefined") return;
   focusInstalled = true;
@@ -158,7 +175,6 @@ export function installFrameFocus() {
     if (isMailFrame(e.target as Element)) setTimeout(reclaimFocus, 0);
   });
   document.addEventListener("copy", onCopy);
-  document.addEventListener("mousedown", () => (selectionFrame = null), true);
 }
 
 // B6: frame heights per (message, width bucket), so a message opened again (J back, the

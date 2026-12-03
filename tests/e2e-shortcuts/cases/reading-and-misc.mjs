@@ -858,10 +858,13 @@ test("Late prompt: Esc keeps it scheduled (nothing sent, nothing else closes); o
   assert.equal(s.title, s0.title, "still on the same view");
 });
 
-test("Late prompt appearing over an open conversation: Esc closes the prompt only; E edits without archiving", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {
+test("Late prompt appearing over an open conversation: Esc closes the prompt only; E edits without archiving", { covers: ["latePrompt.keys@late-prompt"] }, async (app) => {
   await openRow(app, PERSON_IMAGES);
   await app.press("j", "k");
   await app.until((s) => s.thread?.id === PERSON_IMAGES, "conversation open");
+  // The late send arrives now, with the conversation open (not on ?latesend=1's 1.5 s timer,
+  // which a slow run can beat to the J K above, swallowing K under the prompt).
+  await app.eval(() => window.__peregrineMock.lateSend());
   await lateUp(app);
   await app.press("escape");
   await rUntil(app, (y) => !y.late, "prompt gone");
@@ -875,8 +878,10 @@ test("Late prompt appearing over an open conversation: Esc closes the prompt onl
   assert.ok(s.rows.some((y) => y.id === PERSON_IMAGES), "the conversation was not archived");
 });
 
-test("Late prompt: E over an open conversation opens the composer and leaves the conversation alone", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {
+test("Late prompt: E over an open conversation opens the composer and leaves the conversation alone", { covers: ["latePrompt.keys@late-prompt"] }, async (app) => {
   await openRow(app, PERSON_IMAGES);
+  // The late send arrives once the conversation is open (not on a timer that can race it).
+  await app.eval(() => window.__peregrineMock.lateSend());
   await lateUp(app);
   await app.press("e");
   await rUntil(app, (y) => !y.late && /Hi Priya, attached are the final numbers/.test(y.editorText ?? ""), "composer on the held send");

@@ -572,12 +572,14 @@ no shortcut worked until focus was moved out.
   link (checked in a real WKWebView with real mouse events), so each opens exactly once.
 - Keys: focus that lands in a message frame moves to the frame's wrapper (`div.mail-frame`,
   tabIndex -1) on the next task; text selected in the message stays selected and ⌘C copies it
-  (document `copy` handler reads the frame's selection). docs/m1-design.md "Sandbox reasoning".
+  (document `copy` handler reads the frame's selection; it stays out when a field has focus, so
+  ⌘C in the palette, recipients or composer copies the field's text). docs/m1-design.md "Sandbox reasoning".
 - The shortcut suite now runs in WebKit as well as Chromium (`--browser webkit|chromium|both`,
-  default both; CI runs both as hard gates): 342 cases, each engine green with full coverage.
+  default both; CI runs both as hard gates): 344 cases, each engine green with full coverage.
   New cases (`cases/message-body.mjs`): link click opens a new window with the link's URL and
   the app stays put; ⌘-click and middle-click; S / J / K / E / # / Esc after a click on message
-  text; drag-select then ⌘C; unsubscribe and invitation Join links.
+  text; drag-select then ⌘C; ⌘C in a field with a message selection; ⌘C after a click
+  elsewhere; unsubscribe and invitation Join links.
 - Other WebKit-only bugs it found, fixed: links inserted with ⌘K (and anything inserted by
   paste, snippets or AI) carried `style="font-size: var(--text-lg); font-family:
   var(--font-ui)"` into the mail (WebKit copies custom-property CSS into insertHTML; the editor

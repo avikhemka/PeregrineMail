@@ -866,8 +866,12 @@ and `<base target="_blank">`.
   the message (even a drag still in progress) survives. ⌘C / Edit ▸ Copy with
   no selection of the app's own copies the selection of the frame last clicked
   into (document `copy`: `text/plain` + `text/html` from
-  `contentDocument.getSelection()`). A mouse press in the app makes the app's
-  own selection current again. Links Peregrine draws itself (unsubscribe,
+  `contentDocument.getSelection()`). It stays out when focus is in a field
+  (input, textarea, select, contenteditable: their selection never shows in
+  `document.getSelection()`, so the browser copies it) or the app has a
+  selection of its own. The message selection stays copyable as long as it is
+  highlighted (a click elsewhere in the app leaves it); a click into another
+  message clears the old one's, so only one message selection exists. Links Peregrine draws itself (unsubscribe,
   invitation Join, onboarding) are in the main document, where handlers run:
   they call `openUrl` (`window.open` in the browser mock).
 - No `allow-forms`, no `allow-top-navigation`: forms can't submit and the

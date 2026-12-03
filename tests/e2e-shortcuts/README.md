@@ -43,7 +43,7 @@ Engine differences the harness deals with (not app behaviour):
 - `lib/harness.mjs` — `test()`, the `App` driver and the state probe.
 - `cases/*.mjs` — the tests. One file per group: `navigation`, `triage`, `compose`,
   `ai-search-palette`, `reading-and-misc`; plus `smoke` and `message-body` (links in a message,
-  ⌘/middle-click, keys after a click into the body, drag-select + ⌘C, links Peregrine draws).
+  ⌘/middle-click, keys after a click into the body, drag-select + ⌘C, ⌘C in a field or after a click elsewhere, links Peregrine draws).
 
 ## Writing a case
 

@@ -123,7 +123,8 @@ test("After a click on text in a message: S, J, K, E, #, Esc all work", async (a
   assert.ok(!s.rows.some((r) => r.id === a.id || r.id === b.id), "archived and trashed rows left the Inbox");
 });
 
-test("Drag-select text in a message, ⌘C copies that text; J still works after", async (app) => {
+/** Drag-select the first plain paragraph of the newsletter; returns its locator and the text. */
+async function selectInMessage(app) {
   const frame = await openRow(app, NEWSLETTER);
   const p = frame.locator("#pg-root p:not(:has(a))").first();
   const box = await p.boundingBox();
@@ -134,15 +135,32 @@ test("Drag-select text in a message, ⌘C copies that text; J still works after"
   const selected = await p.evaluate((el) => el.ownerDocument.getSelection().toString());
   assert.ok(selected.trim().length > 10, `text selected in the message (got ${JSON.stringify(selected)})`);
   assert.equal(await frameFocused(app), false, "focus is back in the app");
-  // What the copy put on the clipboard: read off the copy event (the app's handler runs on the
-  // document; this one on the window, after it), so the test never touches the real clipboard.
+  return { p, selected };
+}
+
+/** ⌘C, and what the copy put on the clipboard: read off the copy event (the app's handler runs
+ *  on the document; this one on the window, after it), so the test never touches the real
+ *  clipboard. `prevented` = the app filled the clipboard itself. */
+async function copyNow(app) {
   await app.eval(() => {
     window.__pgCopied = null;
-    window.addEventListener("copy", (e) => (window.__pgCopied = { text: e.clipboardData?.getData("text/plain") ?? null, prevented: e.defaultPrevented }));
+    if (!window.__pgCopyHooked) {
+      window.__pgCopyHooked = true;
+      window.addEventListener("copy", (e) => {
+        const t = e.target;
+        window.__pgCopied = { text: e.clipboardData?.getData("text/plain") ?? null, prevented: e.defaultPrevented, target: t?.tagName ?? null };
+      });
+    }
   });
   await app.press("mod+c");
   const copied = await app.eval(() => window.__pgCopied);
   assert.ok(copied, "⌘C fired a copy");
+  return copied;
+}
+
+test("Drag-select text in a message, ⌘C copies that text; J still works after", async (app) => {
+  const { p, selected } = await selectInMessage(app);
+  const copied = await copyNow(app);
   assert.equal(copied.text, selected, "the message selection is what was copied");
   assert.ok(copied.prevented, "the app filled the clipboard itself");
   // The selection is still there, and the keys still work.
@@ -150,6 +168,36 @@ test("Drag-select text in a message, ⌘C copies that text; J still works after"
   const s = await app.state();
   await app.press("j");
   await app.until((x) => x.thread && x.thread.id !== s.thread.id, "J moved on");
+});
+
+test("With text selected in a message, ⌘C in a field copies the field's text, not the message", async (app) => {
+  await selectInMessage(app);
+  // ⌘K: the palette input takes focus by keyboard (no mouse press in the app).
+  await app.press("mod+k");
+  await app.until((x) => x.focus?.editable, "focus in the palette input");
+  await app.page.keyboard.type("zebra");
+  await app.press("mod+a");
+  const sel = await app.eval(() => {
+    const a = document.activeElement;
+    return { tag: a.tagName, text: a.value?.slice(a.selectionStart, a.selectionEnd) };
+  });
+  assert.deepEqual(sel, { tag: "INPUT", text: "zebra" }, "the typed text is selected in the input");
+  const copied = await copyNow(app);
+  assert.equal(copied.target, "INPUT", "the copy is the input's");
+  assert.equal(copied.prevented, false, "the browser copies the input's selection; the app stays out of it");
+});
+
+test("Text selected in a message stays copyable after a click elsewhere in the conversation", async (app) => {
+  const { p, selected } = await selectInMessage(app);
+  // A press on the conversation header: not a field, no text of the app's own selected.
+  const head = await app.page.locator("article.tv .tv-head").first().boundingBox();
+  assert.ok(head, "the conversation header");
+  await app.page.mouse.click(head.x + head.width - 4, head.y + 2);
+  assert.equal(await app.eval(() => document.getSelection().toString()), "", "no app selection");
+  assert.equal(await p.evaluate((el) => el.ownerDocument.getSelection().toString()), selected, "the message text is still selected");
+  const copied = await copyNow(app);
+  assert.equal(copied.text, selected, "⌘C copies what is still highlighted");
+  assert.ok(copied.prevented, "the app filled the clipboard itself");
 });
 
 test("Links Peregrine draws outside the message open in the browser: the unsubscribe page", async (app) => {
