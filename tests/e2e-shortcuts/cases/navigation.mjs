@@ -848,6 +848,11 @@ test("Scheduled: J/K move its own cursor, Enter opens the send in the composer, 
   await waitFor(app, async () => (await ownList(app, "scheduled")).count >= 2, "rows");
   await app.press("j");
   l = await waitFor(app, async () => ((await ownList(app, "scheduled")).active === 1 ? ownList(app, "scheduled") : null), "J: row 1");
+  // Space (thread.open's other key) is inert here: a look must never un-schedule a send.
+  await app.press("space");
+  await sleep(300);
+  assert.equal((await app.state()).composer, null, "Space did not open the send for editing");
+  assert.equal((await ownList(app, "scheduled")).count, l.count, "Space left every send scheduled");
   await app.press("enter");
   let s = await app.until((x) => x.composer, "Enter opens the send in the composer");
   assert.equal(s.thread, null);
@@ -918,6 +923,94 @@ test("Split inbox: Tab/⇧Tab cycle the split tabs and wrap; J/K/Enter work insi
   assert.equal(s.cursor.id, ids[1]);
   await app.press("tab");
   await app.until((x) => x.split !== split, "Tab works again after the conversation closed");
+});
+
+// ── Space opens, like Enter (owner, Dec 2026) ───────────────────────────
+
+test("Space opens the cursor row in the list; Space inside the conversation never opens another one", { covers: ["thread.open@list"] }, async (app) => {
+  const ids = (await app.state()).rows.map((r) => r.id);
+  await app.press("j", "j");
+  await cursorAt(app, 2);
+  await app.press("space");
+  let s = await app.until((x) => x.thread?.id === ids[2], "Space opens row 2");
+  assert.equal(s.rows.length, 0, "the list is hidden");
+  assert.equal(s.composer, null, "Space opened, it did not reply");
+  // In the conversation Space is Quick Look / page down: never a different conversation.
+  await app.press("space");
+  await sleep(250);
+  s = await app.state();
+  assert.equal(s.thread?.id, ids[2], "still the same conversation after Space");
+  assert.equal(s.composer, null);
+  await app.press("escape");
+  s = await cursorAt(app, 2, "back on row 2");
+  await app.press("j", "space");
+  await app.until((x) => x.thread?.id === ids[3], "Space after J opens row 3");
+});
+
+test("Holding Space in the list opens once: the key repeat never Quick Looks or pages the conversation it opened", { covers: ["thread.open@list"] }, async (app) => {
+  // t3-acc1 has one attachment, where Space in the conversation would Quick Look.
+  let s = await app.until((x) => x.rows.some((r) => r.id === "t3-acc1"), "Inbox with t3-acc1");
+  const target = s.rows.find((r) => r.id === "t3-acc1");
+  for (let i = 0; i < target.index; i++) await app.press("j");
+  await app.until((x) => x.cursor?.id === "t3-acc1", "cursor on t3-acc1");
+  const q0 = await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0);
+  await app.page.keyboard.down("Space");
+  for (let i = 0; i < 6; i++) {
+    await sleep(40);
+    await app.page.keyboard.down("Space"); // auto-repeat (repeat: true)
+  }
+  await app.page.keyboard.up("Space");
+  await app.settle();
+  s = await app.until((x) => x.thread?.id === "t3-acc1", "Space opened t3-acc1");
+  await sleep(200);
+  const q1 = await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0);
+  assert.equal(q1, q0, "no Quick Look from the held key's repeat");
+  // A fresh Space press in the conversation is Quick Look again.
+  await app.press("space");
+  await waitFor(app, async () => ((await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0)) > q0 ? true : null), "a new Space press Quick Looks");
+});
+
+test("Space opens a search result (and saves the query); Space typed in the search field is a space", { covers: ["thread.open@search", "thread.open@typing"] }, async (app) => {
+  await app.press("/");
+  await app.until((x) => x.search?.focused, "search field focused");
+  await app.type("the");
+  await app.press("space");
+  let s = await app.until((x) => x.search?.value === "the ", "Space typed into the field");
+  assert.equal(s.thread, null, "Space in the field opened nothing");
+  await app.press("backspace", "enter");
+  s = await app.until((x) => x.search && !x.search.focused && x.rows.length > 3, "results listed, focus out of the field", 6000);
+  const ids = s.rows.map((r) => r.id);
+  await app.press("j");
+  await app.until((x) => x.cursor?.index === 1, "result 1");
+  await app.press("space");
+  await app.until((x) => x.thread?.id === ids[1], "Space opens result 1");
+  await app.press("escape");
+  s = await app.until((x) => !x.thread && x.search, "back to the results");
+  assert.equal(s.search.value, "the");
+});
+
+test("Space opens the cursor row inside a split", { covers: ["thread.open@split"], query: { splits: null } }, async (app) => {
+  let s = await app.until((x) => x.split && x.rows.length, "a split with rows");
+  for (let k = 0; k < 6 && (await app.state()).rows.length < 2; k++) await app.press("tab");
+  s = await app.until((x) => x.rows.length >= 2, "a split with 2 rows");
+  const split = s.split;
+  const id = s.rows[1].id;
+  await app.press("j");
+  await cursorAt(app, 1);
+  await app.press("space");
+  await app.until((x) => x.thread?.id === id, "Space opens the split's row");
+  await app.press("escape");
+  s = await app.until((x) => !x.thread && x.split === split, "back in the same split");
+  assert.equal(s.cursor.id, id);
+});
+
+test("Space in Snoozed opens the snoozed conversation", { covers: ["thread.open@snoozed"], query: { reject: "0" }, timeout: 30_000 }, async (app) => {
+  await snoozeTop(app, 1);
+  await app.press("g h");
+  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  await waitFor(app, async () => ((await ownList(app, "snoozed")).count >= 1 ? true : null), "a snoozed row", 8000);
+  await app.press("space");
+  await app.until((x) => x.thread, "Space opened the snoozed conversation");
 });
 
 test("Tab/⇧Tab without splits do nothing to the view; with splits, typing in search and the palette input keep Tab", { covers: ["split.next@list", "split.prev@list", "split.next@thread", "split.prev@thread", "split.next@typing", "split.prev@typing", "split.next@palette", "split.prev@palette"] }, async (app) => {

@@ -132,7 +132,8 @@ export class Keymap {
   sequenceTimeout = 1200;
 
   private defs = new Map<string, CommandDef>();
-  /** sequence → command ids, tried in order until one handles it (e.g. Enter: open, then reply all). */
+  /** sequence → command ids, tried in order until one handles it (e.g. Enter: open, then reply
+   *  all; Space: open in a list, then Quick Look in a conversation). */
   private bindings = new Map<string, string[]>();
   private prefixes = new Set<string>();
   private handlers = new Map<string, Handler[]>();
@@ -142,6 +143,16 @@ export class Keymap {
   private availability = new Map<string, () => boolean>();
   private pending: { seq: string; at: number } | null = null;
   private pendingListeners = new Set<(seq: string | null) => void>();
+  /** The chord sequence being dispatched by `handle` (null outside it, e.g. a palette or click run). */
+  private dispatching: string | null = null;
+  /** The command that handled the last key `handle` consumed (null if none ran). */
+  lastHandled: string | null = null;
+
+  /** While a handler runs from a key: the sequence that triggered it ("space", "g i"). Lets a
+   *  view treat one of a command's keys differently (Scheduled: Space must not edit a send). */
+  get currentChord(): string | null {
+    return this.dispatching;
+  }
 
   define(def: CommandDef): void {
     this.defs.set(def.id, def);
@@ -175,8 +186,18 @@ export class Keymap {
 
   /** Run whichever command bound to `seq` handles it first. */
   private runSeq(seq: string): boolean {
-    for (const id of this.bindings.get(seq) ?? []) if (this.run(id)) return true;
-    return false;
+    this.dispatching = seq;
+    try {
+      for (const id of this.bindings.get(seq) ?? []) {
+        if (this.run(id)) {
+          this.lastHandled = id;
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      this.dispatching = null;
+    }
   }
 
   /** Hide a command from `commands()` while `fn()` is false (e.g. AI commands without a key). */
@@ -251,6 +272,7 @@ export class Keymap {
    * should preventDefault).
    */
   handle(e: KeyLike, now: number = Date.now()): boolean {
+    this.lastHandled = null;
     const chord = chordFromEvent(e);
     if (!chord) return false;
     const pending = this.pending;
@@ -290,7 +312,7 @@ export class Keymap {
 export const M1_COMMANDS: CommandDef[] = [
   { id: "nav.down", title: "Next conversation", keys: ["j", "down"], group: "Navigate" },
   { id: "nav.up", title: "Previous conversation", keys: ["k", "up"], group: "Navigate" },
-  { id: "thread.open", title: "Open conversation", keys: ["enter"], group: "Navigate" },
+  { id: "thread.open", title: "Open conversation", keys: ["enter", "space"], group: "Navigate" },
   { id: "nav.back", title: "Back", keys: ["escape"], group: "Navigate" },
   { id: "go.inbox", title: "Go to Inbox", keys: ["g i"], group: "Go to" },
   { id: "go.starred", title: "Go to Starred", keys: ["g s"], group: "Go to" },

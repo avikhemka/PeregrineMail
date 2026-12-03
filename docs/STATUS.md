@@ -60,6 +60,17 @@ account with few sent threads no longer walks the whole category index (new gate
 `ai.voice_samples_few_sent`); wrapped `On … <x@y>` / `wrote:` attributions are cut; the
 disclosure now says names inside the emails are sent.
 
+**Conversation buttons, full-width layout, Space opens (owner request, 3 Dec 2026, branch
+`ui-view`).** The conversation header has quiet icon buttons for Done / Snooze / Move / Star /
+Trash, each open message's header has Reply / Reply all / Forward icons, and a labelled reply
+bar sits under the newest message (Reply all leads when more than one other person is on it).
+Every button runs the same keymap command as its key (tooltips show the key as bound, remaps
+included); an older message's buttons reply to that message (`draft_create` `messageId`).
+`src/features/thread/ThreadActions.tsx`. The list and the conversation now use the pane's full
+width (`--content-max` and the 780 px column removed; side padding `--pane-x`). Space opens the
+cursor row in every list (Inbox, splits, search results, Snoozed, Drafts, Scheduled) as a second
+key of `thread.open`; inside a conversation it stays Quick Look / page down.
+
 ## Performance (100k-thread fixture, under load)
 
 All gated budgets pass (`scripts/bench.sh`, `--ui`, `--app`). Highlights:

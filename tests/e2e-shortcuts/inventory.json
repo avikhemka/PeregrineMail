@@ -69,13 +69,13 @@
       "commands": 8,
       "localKeys": 3,
       "works": 12,
-      "inert": 15,
-      "cells": 27
+      "inert": 14,
+      "cells": 26
     },
     "total": {
       "commands": 62,
       "localKeys": 41,
-      "cells": 584
+      "cells": 583
     }
   },
   "commands": [
@@ -249,13 +249,12 @@
         "thread"
       ],
       "inert": [
-        "list",
         "typing",
         "composer",
         "settings"
       ],
       "effect": "Quick Look opens the focused (else newest) attachment; with no attachment Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open)",
-      "notes": "Space. mock: file_quicklook resolves true with no visible effect, see the report's mock limits."
+      "notes": "Space. In a list Space is thread.open (opens the cursor row, never Quick Look). mock: file_quicklook resolves true with no visible effect, see the report's mock limits."
     },
     {
       "id": "nav.down",
@@ -369,7 +368,8 @@
       "id": "thread.open",
       "title": "Open conversation",
       "keys": [
-        "enter"
+        "enter",
+        "space"
       ],
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
@@ -407,9 +407,9 @@
         "split": "the cursor row opens",
         "drafts": "a draft row resumes in the composer (CMP-7); a thread without a draft opens as a conversation",
         "snoozed": "the snoozed conversation opens",
-        "scheduled": "the scheduled message opens in the composer for editing (no longer scheduled until re-sent)"
+        "scheduled": "Enter: the scheduled message opens in the composer for editing (no longer scheduled until re-sent); Space is inert there (never un-schedules a send)"
       },
-      "notes": "Enter. In an open conversation thread.open declines and Enter becomes compose.replyAll."
+      "notes": "Enter and Space. In an open conversation thread.open declines: Enter becomes compose.replyAll and Space attachment.quicklook. Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."
     },
     {
       "id": "nav.back",

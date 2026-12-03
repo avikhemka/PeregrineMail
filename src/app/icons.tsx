@@ -179,6 +179,19 @@ export const IconReply = (p: P) => (
     <path d="M3 7.5h6.5a3.5 3.5 0 0 1 3.5 3.5v1" />
   </Svg>
 );
+export const IconReplyAll = (p: P) => (
+  <Svg {...p}>
+    <path d="M7.5 4 4 7.5 7.5 11" />
+    <path d="M4.5 4 1 7.5 4.5 11" />
+    <path d="M4 7.5h6a3.5 3.5 0 0 1 3.5 3.5v1" />
+  </Svg>
+);
+export const IconForward = (p: P) => (
+  <Svg {...p}>
+    <path d="M9.5 4 13 7.5 9.5 11" />
+    <path d="M13 7.5H6.5A3.5 3.5 0 0 0 3 11v1" />
+  </Svg>
+);
 
 /** Sidebar toggle: a window with its left pane (filled when collapsed = "show the sidebar"). */
 export const IconSidebar = ({ collapsed, ...p }: P & { collapsed?: boolean }) => (

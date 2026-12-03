@@ -777,7 +777,7 @@ export function Shell() {
 
   // ── compose (CMP-1) ──
   const keySeq = useRef(0);
-  const openComposer = (kind: ComposeKind, threadId?: string) => {
+  const openComposer = (kind: ComposeKind, threadId?: string, messageId?: string) => {
     if (composer && !composer.reopen) {
       // One composer at a time: bring the open one back into focus.
       document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
@@ -785,9 +785,21 @@ export function Shell() {
     }
     if (threadId) prefetchThread(threadId);
     const acc = threadId ? (peekThread(threadId)?.accountId ?? rows.get(sel.index)?.accountId) : undefined;
-    setComposer({ key: ++keySeq.current, kind, threadId, accountId: acc, openedAt: performance.now() });
+    setComposer({ key: ++keySeq.current, kind, threadId, messageId, accountId: acc, openedAt: performance.now() });
     return true;
   };
+  // A message header's Reply / Reply all / Forward (ThreadView): that message of the open
+  // conversation. The newest message's buttons run the keymap commands instead.
+  const openComposerRef = useRef(openComposer);
+  openComposerRef.current = openComposer;
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<{ kind: ComposeKind; threadId: string; messageId?: string }>).detail;
+      if (d?.threadId) openComposerRef.current(d.kind, d.threadId, d.messageId);
+    };
+    window.addEventListener("pg:compose", on);
+    return () => window.removeEventListener("pg:compose", on);
+  }, []);
   const replyTarget = () => openId ?? rows.get(sel.index)?.id;
 
   /** CMP-8: "mark done" means leaving the inbox, whatever view is open when the send is
