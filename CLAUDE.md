@@ -46,7 +46,8 @@ Status of M0 is in `docs/m0-findings.md`.
 ```bash
 scripts/fetch-engine.sh          # clone engine at pinned SHA, apply patches
 scripts/build-engine.sh          # build build/engine/mailsync (arm64)
-scripts/build-app.sh [--open]    # release Peregrine.app with the engine inside (build/app)
+scripts/build-app.sh [--install] # release Peregrine.app (build/app); --install also puts it in /Applications
+scripts/install-app.sh           # quit Peregrine, replace /Applications/Peregrine.app with build/app, reopen
 scripts/debug-app.sh [--dev]     # run with debug logs -> ~/Library/Logs/Peregrine/latest.log
 /usr/bin/python3 -m unittest discover tools/m0
 pnpm install && pnpm tauri dev   # run the app
@@ -75,5 +76,7 @@ Status and hand-off: docs/STATUS.md. Contracts: docs/m1-design.md.
 - No telemetry. Nothing leaves the machine except provider mail traffic and
   user-triggered requests to the chosen AI provider (OpenRouter or the Claude API).
 - Do not depend on Mailspring's identity server (id.getmailspring.com).
+- After every app build, install it: `scripts/build-app.sh --install` (quits the running
+  Peregrine, replaces /Applications/Peregrine.app, reopens it). The build stays in build/app too.
 - Keep upstream engine changes as small, documented patches; don't edit
   `third_party/` directly.

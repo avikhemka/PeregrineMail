@@ -53,7 +53,7 @@ describe("one-time setup notes", () => {
 
   it("Run step has the build commands", () => {
     const s = setupSection(readme);
-    for (const t of ["scripts/build-app.sh --open", "build/app/Peregrine.app", "scripts/build-engine.sh", "pnpm install && pnpm tauri dev", "Settings → AI", "Claude API", "OpenRouter"]) {
+    for (const t of ["scripts/build-app.sh --install", "scripts/install-app.sh", "build/app/Peregrine.app", "scripts/build-engine.sh", "pnpm install && pnpm tauri dev", "Settings → AI", "Claude API", "OpenRouter"]) {
       expect(s, t).toContain(t);
     }
   });

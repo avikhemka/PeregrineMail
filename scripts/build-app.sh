@@ -3,6 +3,8 @@
 #
 #   scripts/build-app.sh            # build (engine first if missing or stale), then the app
 #   scripts/build-app.sh --open     # ... and open it
+#   scripts/build-app.sh --install  # ... then quit Peregrine, replace /Applications/Peregrine.app
+#                                   # with this build and open it (scripts/install-app.sh)
 #
 # The engine (build/engine/mailsync + icu-tzdata) is copied to
 # Peregrine.app/Contents/Resources/engine/, where release builds look for it
@@ -17,10 +19,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 OPEN=0
+INSTALL=0
 for a in "$@"; do
   case "$a" in
     --open) OPEN=1 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    --install) INSTALL=1 ;;
+    -h|--help) sed -n '2,17p' "$0"; exit 0 ;;
     *) echo "unknown option $a" >&2; exit 2 ;;
   esac
 done
@@ -67,5 +71,9 @@ codesign --verify --deep --strict "$APP" || { echo "[build-app] signature does n
 log "signed (ad-hoc) and verified"
 
 log "done: $APP"
-[[ $OPEN == 1 ]] && open "$APP"
+if [[ $INSTALL == 1 ]]; then
+  "$ROOT/scripts/install-app.sh"
+elif [[ $OPEN == 1 ]]; then
+  open "$APP"
+fi
 exit 0
