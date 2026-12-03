@@ -235,9 +235,12 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
   // A pointer click leaves no focus on the toggle, so Space does not toggle it again.
   const focused = await app.eval(() => document.activeElement?.className ?? "");
   assert.ok(!String(focused).includes("sb-toggle"), `focus left on the toggle (${focused})`);
+  // Space is the list's own shortcut (it opens the cursor row, like Enter), not the toggle's.
   await app.press("space");
-  await sleep(250);
+  await app.until((s) => !!s.thread, "Space after clicking the toggle opens the cursor row");
   assert.equal((await sb(app)).collapsed, true, "Space after clicking the toggle did not expand");
+  await app.press("escape");
+  await app.until((s) => !s.thread && s.rows.length, "Esc back to the list");
   // Keys still reach the list after a click on the rail (focus on a sidebar button).
   await app.press("j");
   await app.until((s) => s.cursor?.index >= 1, "J after clicking the rail");
