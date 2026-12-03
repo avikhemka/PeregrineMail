@@ -56,6 +56,8 @@ export interface SettingsValues {
   "notify.splits": string[];
   "compose.snippets": Snippet[];
   "appearance.theme": Theme;
+  /** The sidebar collapsed to an icon rail (⌘\, palette "Toggle sidebar"). */
+  "layout.sidebarCollapsed": boolean;
   "app.launchAtLogin": boolean;
   "sync.bodyWindowDays": BodyWindow;
   "keys.bindings": Record<string, string[]>;
@@ -96,6 +98,7 @@ export const DEFAULTS: SettingsValues = {
   "notify.splits": ["important"],
   "compose.snippets": [],
   "appearance.theme": "system",
+  "layout.sidebarCollapsed": false,
   "app.launchAtLogin": false,
   "sync.bodyWindowDays": "all",
   "keys.bindings": {},
@@ -185,6 +188,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "reading.trustFrequent":
     case "notify.enabled":
     case "app.launchAtLogin":
+    case "layout.sidebarCollapsed":
     case "ai.auto.summaries":
     case "ai.auto.categorize":
     case "ai.auto.pauseOnLowBattery":

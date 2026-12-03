@@ -1243,6 +1243,7 @@ export function Shell() {
         accounts={accountsArr}
         mailboxes={sidebarMailboxes}
         onAddAccount={() => setAdding(true)}
+        keysEnabled={!modal}
       />
       <main className="main">
         <div className="main-bar" data-tauri-drag-region>
