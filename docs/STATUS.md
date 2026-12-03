@@ -1,4 +1,4 @@
-# Peregrine status — 2 December 2026
+# Peregrine status — 3 December 2026
 
 Branch `peregrine-dev`. Everything below is built and tested locally against a
 local Dovecot server, the engine's fake IMAP server, and a synthetic 100k-thread
@@ -33,6 +33,14 @@ imported, plus "Refresh from Gmail" in Settings → Identities. Local edits are 
 overwritten automatically. Needs the **Gmail API** enabled in the Google Cloud project
 (README Setup step 1); untested against a real Gmail account. Microsoft 365 / IMAP accounts get
 a paste-your-Outlook-signature hint; signatures over 50 KB get a size warning.
+
+**Model for each job (owner request, 3 Dec 2026, branch `ai-models`).** Settings → AI → Model
+for each job: drafts, edits, summaries, ask your inbox, the writing-style profile, automatic
+summaries and automatic categories can each use their own model (per provider: `ai.models`,
+`ai.anthropic.models`); unset = the default model. One resolution (`AiService::model_for`), used
+by every request and the automatic queue; a chosen model the provider no longer lists falls back
+to the default with a quiet warning on its row. Summary caches follow their own job's model.
+Tested against fakes and the browser mock (`?aijobs=demo`); not yet with a real key.
 
 **Write in my voice v2 (AI-6, branch `feat-voice-v2`).** The ⌘J "Use my writing style" switch
 now sends (a) a per-account **writing-style profile** (Settings → AI → Your writing style:

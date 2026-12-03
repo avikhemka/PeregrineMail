@@ -169,6 +169,32 @@ fn style_profiles(v: &Value) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+/// Per-job models `{job id: model id}` (`ai::jobs`): known jobs only; ids trimmed, ≤ 200
+/// characters; blank entries dropped (that job uses the default model).
+fn job_models(v: &Value) -> Result<Value, String> {
+    const WHY: &str = "must be an object of job → model id";
+    let obj = v.as_object().ok_or(WHY)?;
+    let mut out = serde_json::Map::new();
+    for (k, m) in obj {
+        let Some(job) = crate::ai::jobs::Job::parse(k) else {
+            let ids: Vec<&str> = crate::ai::jobs::Job::ALL.iter().map(|j| j.id()).collect();
+            return Err(format!("has an unknown job \"{k}\" (jobs: {})", ids.join(", ")));
+        };
+        let m = match m {
+            Value::Null => "",
+            Value::String(s) => s.trim(),
+            _ => return Err(WHY.into()),
+        };
+        if m.len() > crate::ai::jobs::MODEL_ID_MAX {
+            return Err(format!("for {k}: model id too long"));
+        }
+        if !m.is_empty() {
+            out.insert(job.id().to_string(), json!(m));
+        }
+    }
+    Ok(Value::Object(out))
+}
+
 fn opt_string(v: &Value, max: usize) -> Result<Value, String> {
     match v {
         Value::Null => Ok(Value::Null),
@@ -332,6 +358,21 @@ pub static KEYS: &[KeyDef] = &[
         doc: "Claude API model id used by AI actions (null = claude-opus-5-5). The key itself is in the Keychain.",
         default: || Value::Null,
         validate: |v| opt_string(v, 200),
+    },
+    KeyDef {
+        key: "ai.models",
+        doc: "OpenRouter model per job, {job: model id}; a job left out uses ai.defaultModel. Jobs: draft, edit, \
+              summarize, ask, style, auto-summary, auto-category. A model OpenRouter no longer offers falls back \
+              to the default.",
+        default: || json!({}),
+        validate: job_models,
+    },
+    KeyDef {
+        key: "ai.anthropic.models",
+        doc: "Claude API model per job, {job: model id}; a job left out uses ai.anthropic.defaultModel. Same jobs \
+              as ai.models.",
+        default: || json!({}),
+        validate: job_models,
     },
     KeyDef {
         key: "ai.accountEnabled",

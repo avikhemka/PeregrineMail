@@ -16,6 +16,9 @@ export const BODY_WINDOW_CHOICES: [BodyWindow, string][] = [
   [30, "30 days"],
 ];
 
+/** The per-job model keys of `ai.models` / `ai.anthropic.models` (mirrors `ai::jobs::Job`). */
+export const AI_JOB_IDS: string[] = ["draft", "edit", "summarize", "ask", "style", "auto-summary", "auto-category"];
+
 /** SPL-6 AI category (mirrors `AiCategory` in lib/api). */
 export interface AiCategoryDef {
   id: string;
@@ -59,6 +62,9 @@ export interface SettingsValues {
   "ai.provider": "openrouter" | "anthropic";
   "ai.defaultModel": string | null;
   "ai.anthropic.defaultModel": string | null;
+  /** Per-job models, {job: model id}; a job left out uses the provider's default model. */
+  "ai.models": Record<string, string>;
+  "ai.anthropic.models": Record<string, string>;
   "ai.accountEnabled": Record<string, boolean>;
   /** AI-6: writing-style notes per account (≤ 2,000 characters each). */
   "ai.styleProfiles": Record<string, string>;
@@ -96,6 +102,8 @@ export const DEFAULTS: SettingsValues = {
   "ai.provider": "openrouter",
   "ai.defaultModel": null,
   "ai.anthropic.defaultModel": null,
+  "ai.models": {},
+  "ai.anthropic.models": {},
   "ai.accountEnabled": {},
   "ai.styleProfiles": {},
   "ai.auto.summaries": false,
@@ -227,6 +235,20 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       if (!v || typeof v !== "object" || Array.isArray(v) || Object.values(v).some((x) => typeof x !== "boolean"))
         return bad("An object of account → on/off.");
       return ok(v);
+    case "ai.models":
+    case "ai.anthropic.models": {
+      // Mirrors registry.rs `job_models`.
+      if (!v || typeof v !== "object" || Array.isArray(v)) return bad("An object of job → model id.");
+      const out: Record<string, string> = {};
+      for (const [k, m] of Object.entries(v as Record<string, unknown>)) {
+        if (!AI_JOB_IDS.includes(k)) return bad(`“${k}” isn’t an AI job (${AI_JOB_IDS.join(", ")}).`);
+        if (m !== null && typeof m !== "string") return bad("An object of job → model id.");
+        const x = (m ?? "").trim();
+        if (x.length > 200) return bad(`${k}: model id too long.`);
+        if (x) out[k] = x;
+      }
+      return ok(out);
+    }
     case "ai.styleProfiles": {
       if (!v || typeof v !== "object" || Array.isArray(v)) return bad("An object of account → text.");
       const out: Record<string, string> = {};

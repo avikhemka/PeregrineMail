@@ -57,7 +57,8 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    inside the emails are included), review the
    result and **Save**. With **Use my writing style** on in the ⌘J bar, drafts get these notes
    plus up to 12 of your own sent emails, ones to the same people first.
-   The model, and what AI has cost (today, this month, all time), are in the same place.
+   The model, and what AI has cost (today, this month, all time), are in the same place;
+   **Model for each job** there lets drafts, summaries, automatic AI and so on each use their own model.
 
 4. **Run.** Build the app (engine included) and open it:
 

@@ -12,6 +12,7 @@
 //        ?aierror=<code>  every request fails with that ai:error code (e.g. refused)
 //        ?aifail=0        never fail randomly
 //        ?aispend=demo    Settings → AI → Spend starts with a month of made-up history
+//        ?aijobs=demo     a few per-job models (Settings → AI → Model for each job), one stale
 //        ?aistatusdelay=ms  the first ai_status answers this late (a slow Keychain read at
 //                         launch; tests/e2e-shortcuts uses it to load the status under an
 //                         open conversation)
@@ -21,7 +22,8 @@
 // rejected when saved (the backend checks it with GET /v1/models), one containing
 // "offline" is saved unverified.
 
-import type { AccountSummary, AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiProvider, AiSource, AiSpend, AiSpendRow, AiSpendTotal, AiStarted, AiStyleArgs, AiSummarizeArgs, ThreadDetail, ThreadRow } from "../../lib/api";
+import { AI_JOBS } from "./settingsForm";
+import type { AccountSummary, AiJob, AiSettingsInput, AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiProvider, AiSource, AiSpend, AiSpendRow, AiSpendTotal, AiStarted, AiStyleArgs, AiSummarizeArgs, ThreadDetail, ThreadRow } from "../../lib/api";
 
 // The request a command builds (the backend keeps the same internally; the UI never sees it).
 interface AiMessage {
@@ -120,6 +122,8 @@ export function installAiMock(d: Deps): void {
     provider: "openrouter" as AiProvider,
     keys: { openrouter: null, anthropic: null } as Record<AiProvider, string | null>,
     models: { openrouter: null, anthropic: null } as Record<AiProvider, string | null>,
+    /** Per-job models per provider ({job: model id}; a job left out uses the default). */
+    jobModels: { openrouter: {}, anthropic: {} } as Record<AiProvider, Partial<Record<AiJob, string>>>,
     accountEnabled: {} as Record<string, boolean>,
     /** AI-6 writing-style profiles by account (`?aistyle=1` seeds one for every account). */
     styles: {} as Record<string, string>,
@@ -127,6 +131,11 @@ export function installAiMock(d: Deps): void {
   const mode = params.get("ai");
   if (mode === "configured" || mode === "key") st.keys.openrouter = "sk-or-v1-mock-0000000000000000000000";
   if (mode === "configured") st.models.openrouter = "anthropic/claude-haiku-4.5";
+  // ?aijobs=demo: a few per-job models, one of them no longer offered.
+  if (params.get("aijobs") === "demo") {
+    st.jobModels.openrouter = { draft: "anthropic/claude-sonnet-4.5", "auto-summary": "google/gemini-2.5-flash", "auto-category": "openai/gpt-retired" };
+    st.jobModels.anthropic = { draft: "claude-opus-5-5", "auto-summary": "claude-haiku-5-5", "auto-category": "claude-haiku-5-5" };
+  }
   if (mode === "claude") {
     st.provider = "anthropic";
     st.keys.anthropic = "sk-ant-api03-mock-000000000000000000000";
@@ -165,8 +174,15 @@ export function installAiMock(d: Deps): void {
   const modelsOf = (p: AiProvider) => (p === "anthropic" ? CLAUDE_MODELS : MODELS);
 
   const enabled = (accountId?: string | null) => !accountId || st.accountEnabled[accountId] !== false;
-  const modelOf = (m?: string | null) => {
-    const model = m || defaultOf(st.provider);
+  /** Like the backend's model_for: the request's model, else the job's (unless the provider
+   *  no longer offers it), else the default. */
+  const jobOf = (p: AiProvider, job: AiJob) => {
+    const c = st.jobModels[p][job];
+    return c && modelsOf(p).some((m) => m.id === c) ? c : defaultOf(p);
+  };
+  const staleOf = (p: AiProvider) => (Object.entries(st.jobModels[p]) as [AiJob, string][]).filter(([, m]) => !modelsOf(p).some((x) => x.id === m)).map(([j]) => j);
+  const modelOf = (job: AiJob, m?: string | null) => {
+    const model = m || jobOf(st.provider, job);
     if (!model) throw err("no-model", "Choose a default model in AI settings first.");
     return model;
   };
@@ -233,7 +249,7 @@ export function installAiMock(d: Deps): void {
     if (req.action === "draft") {
       const a = req as AiDraftArgs;
       if (!enabled(a.accountId)) throw err("ai-disabled", "AI is turned off for this account.");
-      const model = modelOf(a.model);
+      const model = modelOf("draft", a.model);
       const acc = d.accounts().find((x) => x.id === a.accountId);
       const from = a.fromName || acc?.displayName || acc?.email.split("@")[0] || "me";
       const samples = a.useVoiceSamples ? voice(a.accountId, a.recipients ?? []) : [];
@@ -260,7 +276,7 @@ export function installAiMock(d: Deps): void {
     if (req.action === "style") {
       const a = req as AiStyleArgs;
       if (!enabled(a.accountId)) throw err("ai-disabled", "AI is turned off for this account.");
-      const model = modelOf(a.model);
+      const model = modelOf("style", a.model);
       const acc = d.accounts().find((x) => x.id === a.accountId);
       if (!acc) throw err("not-found", `account ${a.accountId}`);
       if (params.get("aistyle") === "none") throw err("no-samples", "Not enough sent mail in this account to learn your style from yet. Write the notes yourself, or try again once more of your sent mail has synced.");
@@ -275,7 +291,7 @@ export function installAiMock(d: Deps): void {
     if (req.action === "edit") {
       const a = req as AiEditArgs;
       if (!enabled(a.accountId)) throw err("ai-disabled", "AI is turned off for this account.");
-      const model = modelOf(a.model);
+      const model = modelOf("edit", a.model);
       if (!a.text.trim()) throw err("empty", "Select some text first.");
       const what = a.op === "tone" ? `Rewrite it in a ${a.tone ?? "friendlier"} tone.` : a.op === "fix-grammar" ? "Fix spelling and grammar only." : a.op === "shorten" ? "Make it shorter." : "Make it a little longer and more complete.";
       const messages: AiMessage[] = [
@@ -287,7 +303,7 @@ export function installAiMock(d: Deps): void {
     }
     if (req.action === "ask") return askPreview(req as AiAskArgs);
     const a = req as AiSummarizeArgs;
-    const model = modelOf(a.model);
+    const model = modelOf("summarize", a.model);
     const c = threadContext(a.threadId, model, 500);
     if (!enabled(c.det.accountId)) throw err("ai-disabled", "AI is turned off for this account.");
     const messages: AiMessage[] = [
@@ -301,7 +317,7 @@ export function installAiMock(d: Deps): void {
   function askPreview(a: AiAskArgs): AiPreview {
     const q = a.question.trim();
     if (!q) throw err("empty", "Type a question first.");
-    const model = modelOf(a.model);
+    const model = modelOf("ask", a.model);
     const words = [...new Set(q.toLowerCase().split(/[^\p{L}\p{N}@.]+/u).filter((w) => w.length > 1 && !ASK_STOP.has(w)))].slice(0, 8);
     let ids: string[];
     let left = 0;
@@ -592,8 +608,8 @@ export function installAiMock(d: Deps): void {
     const per: Record<string, boolean> = {};
     for (const a of d.accounts()) per[a.id] = st.accountEnabled[a.id] !== false;
     const providers = {
-      openrouter: { configured: !!st.keys.openrouter, defaultModel: defaultOf("openrouter") },
-      anthropic: { configured: !!st.keys.anthropic, defaultModel: defaultOf("anthropic") },
+      openrouter: { configured: !!st.keys.openrouter, defaultModel: defaultOf("openrouter"), jobModels: { ...st.jobModels.openrouter }, staleJobs: staleOf("openrouter") },
+      anthropic: { configured: !!st.keys.anthropic, defaultModel: defaultOf("anthropic"), jobModels: { ...st.jobModels.anthropic }, staleJobs: staleOf("anthropic") },
     };
     const styleProfiles: Record<string, boolean> = {};
     for (const [id, t] of Object.entries(st.styles)) if (t.trim()) styleProfiles[id] = true;
@@ -601,9 +617,17 @@ export function installAiMock(d: Deps): void {
   });
   register("ai_settings_set", async ({ settings }) => {
     await wait(5, 20);
-    const s = (settings ?? {}) as { defaultModel?: string | null; accountEnabled?: Record<string, boolean> | null; provider?: AiProvider | null; modelProvider?: AiProvider | null };
+    const s = (settings ?? {}) as AiSettingsInput;
     if (s.provider) st.provider = s.provider;
     if (s.defaultModel !== undefined && s.defaultModel !== null) st.models[s.modelProvider ?? st.provider] = s.defaultModel || null;
+    if (s.jobModels) {
+      const m = st.jobModels[s.modelProvider ?? st.provider];
+      for (const [job, id] of Object.entries(s.jobModels) as [AiJob, string][]) {
+        if (!AI_JOBS.some((j) => j.id === job)) throw err("invalid", `unknown AI job ${job}`);
+        if (id?.trim()) m[job] = id.trim();
+        else delete m[job];
+      }
+    }
     if (s.accountEnabled) Object.assign(st.accountEnabled, s.accountEnabled);
   });
   register("ai_models", async ({ refresh, provider }) => {
@@ -615,7 +639,7 @@ export function installAiMock(d: Deps): void {
   register("ai_cached_summary", async ({ threadId }) => {
     await wait(2, 8);
     const id = String(threadId);
-    const model = defaultOf(st.provider);
+    const model = jobOf(st.provider, "summarize");
     if (!st.keys[st.provider] || !model) return null;
     const c = summaries.get(`${st.provider}|${model}|${id}`);
     return c && c.messageCount === nonDraft(id) ? c : null;

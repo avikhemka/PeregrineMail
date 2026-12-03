@@ -740,6 +740,12 @@ pub struct AiStatus {
 pub struct AiProviderStatus {
     pub configured: bool,
     pub default_model: Option<String>,
+    /// Per-job model choices, `{job id: model id}` (`ai::jobs`); a job left out uses the default.
+    #[serde(default)]
+    pub job_models: std::collections::BTreeMap<String, String>,
+    /// Jobs whose chosen model the provider no longer offers: they use the default model.
+    #[serde(default)]
+    pub stale_jobs: Vec<String>,
 }
 
 /// USD per token, as decimal strings. Empty = unknown (Claude API models not in the
@@ -777,9 +783,12 @@ pub struct AiSettingsInput {
     /// Switch the active provider.
     #[serde(default)]
     pub provider: Option<AiProvider>,
-    /// Which provider `default_model` is for.
+    /// Which provider `default_model` and `job_models` are for.
     #[serde(default)]
     pub model_provider: Option<AiProvider>,
+    /// Per-job models to change, `{job id: model id}`; "" puts the job back on the default.
+    #[serde(default)]
+    pub job_models: Option<std::collections::BTreeMap<String, String>>,
 }
 
 /// `ai_key_set` result: saved, and whether the provider accepted it (the Claude API key is

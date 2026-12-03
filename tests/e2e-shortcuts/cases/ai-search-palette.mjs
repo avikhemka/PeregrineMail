@@ -1041,6 +1041,42 @@ test("Settings: J / K / ↓ / ↑ move between sections with focus in the list",
   assert.equal(s.thread, null);
 });
 
+test("Settings → AI, Model for each job: ↵ picks from the search, ↓/↑ move, Esc closes only the list; then Esc closes Settings", { covers: ["settings.jobModelMenu@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+9");
+  await app.until((s) => s.settingsSection === "AI", "AI");
+  const row = ".ai-jobs > li:nth-child(3)"; // Summaries
+  const shown = () => app.eval((r) => document.querySelector(`${r} .ai-job-model`)?.textContent ?? null, row);
+  // The model list loads with the section (names and prices come from it).
+  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default (Claude Haiku 4.5)", row, { timeout: 4000 });
+  await app.click(`${row} .ai-job-pick`);
+  await app.until((s) => /^Search .* models for Summaries$/.test(s.focus?.label ?? ""), "cursor in the row's model search");
+  await app.type("gemini flash");
+  await app.press("enter");
+  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Gemini 2.5 Flash", row, { timeout: 4000 });
+  let s = await app.until((x) => x.focus?.cls?.includes("ai-job-pick"), "focus back on the row");
+  assert.ok(only(s, SETTINGS), "↵ picked; Settings still the only dialog");
+  // Esc closes the list only.
+  await app.press("enter");
+  await app.page.waitForSelector(`${row} .ai-job-pop`);
+  await app.press("escape");
+  await app.page.waitForSelector(`${row} .ai-job-pop`, { state: "detached" });
+  s = await app.state();
+  assert.ok(only(s, SETTINGS), "Esc closed the list, not Settings");
+  assert.equal(await shown(), "Gemini 2.5 Flash", "Esc picked nothing");
+  // ↓/↑ move: Default is first, the current model next; ↑ back to Default, ↵ picks it.
+  await app.press("enter");
+  await app.page.waitForSelector(`${row} .ai-job-pop`);
+  await app.press("down");
+  assert.equal(await app.eval((r) => document.querySelector(`${r} .ai-job-opt.is-active`)?.textContent ?? null, row), "Gemini 2.5 Flash$0.30 in · $2.50 out");
+  await app.press("up", "enter");
+  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default (Claude Haiku 4.5)", row, { timeout: 4000 });
+  await app.until((x) => x.focus?.cls?.includes("ai-job-pick"), "focus back on the row");
+  await app.press("escape");
+  s = await app.until((x) => !x.dialogs.length, "Esc then closes Settings");
+  assert.equal(s.title, "Inbox");
+});
+
 test("Settings: recording a shortcut, Esc with nothing typed cancels (Settings stays open)", { covers: ["settings.recordShortcut@settings"] }, async (app) => {
   await CTX.settings(app);
   await app.press("mod+7");

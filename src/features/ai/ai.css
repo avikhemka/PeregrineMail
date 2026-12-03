@@ -1147,6 +1147,148 @@
   }
 }
 
+/* ── Model for each job (Settings → AI) ───────────────────────────── */
+.ai-jobs {
+  list-style: none;
+  margin: var(--s-2) 0 0;
+  padding: 0;
+}
+.ai-job {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  align-items: center;
+  gap: 2px var(--s-3);
+  padding: 3px 0;
+}
+.ai-job-label {
+  font-size: var(--text-md);
+  color: var(--ink);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ai-job-pick {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.ai-job-pick:hover {
+  background: var(--hover);
+}
+.ai-job-pick:focus-visible,
+.ai-job.is-open .ai-job-pick {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-wash);
+}
+.ai-job-pick.is-default .ai-job-model {
+  color: var(--ink-2);
+}
+.ai-job-model,
+.ai-job-opt-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ai-job-price {
+  flex: none;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ai-job-price.is-free {
+  color: var(--state-ok);
+}
+.ai-job-chev {
+  flex: none;
+  font-size: 10px;
+  color: var(--ink-3);
+}
+.ai-job-warn {
+  grid-column: 2;
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--state-warn);
+  overflow-wrap: anywhere;
+}
+.ai-job-pop {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% - 1px);
+  right: 0;
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+  padding: var(--s-1);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-2);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
+}
+.ai-job-pop .ai-field {
+  flex: none;
+  height: 28px;
+}
+.ai-job-pop .ai-help {
+  margin: 4px 6px;
+}
+.ai-job-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  outline: none;
+}
+.ai-job-opt {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: var(--r-1);
+  font-size: var(--text-sm);
+  color: var(--ink);
+  cursor: pointer;
+}
+.ai-job-opt.is-active {
+  background: var(--hover);
+}
+.ai-job-opt.is-current {
+  color: var(--accent);
+}
+.ai-job-more {
+  padding: 4px 8px;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+@media (max-width: 640px) {
+  .ai-job {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ai-job-warn {
+    grid-column: 1;
+  }
+  .ai-link.ai-jobs-reset {
+    display: inline;
+  }
+}
+
 /* ── Spend (Settings → AI) ─────────────────────────────────────────── */
 .ai-warn {
   color: var(--state-warn);

@@ -1,8 +1,9 @@
 // AI-1 / AI-5: the AI provider (OpenRouter or the Claude API), its key, its
-// default model, and per-account switches. Each provider has its own Keychain
-// key and its own default model; the switch picks which one every AI feature
-// uses. A key goes straight to the Keychain via ai_key_set and is never read
-// back: the panel only knows "a key is saved".
+// default model, a model for each job (JobModels.tsx), and per-account switches.
+// Each provider has its own Keychain key, default model and per-job models; the
+// switch picks which one every AI feature uses. A key goes straight to the
+// Keychain via ai_key_set and is never read back: the panel only knows "a key is
+// saved".
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AiModel, type AiProvider } from "../../lib/api";
@@ -15,6 +16,7 @@ import { IconRefresh } from "./ui";
 import { AutoAiSettings } from "./AutoAiSettings";
 import { StyleSettings } from "./style";
 import { SpendSettings } from "./SpendSettings";
+import { JobModels } from "./JobModels";
 import "./ai.css";
 
 /** Settings → AI (M6). `focus` (from an AI card's "AI settings" / "Choose a model", or the
@@ -258,6 +260,7 @@ export function AiSettings({
         {configured && (
           <>
             <ModelPicker key={prov} provider={prov} current={currentModel} searchRef={modelSearch} />
+            <JobModels key={`jobs-${prov}`} provider={prov} status={status} />
             <section className="ai-set-sec" aria-labelledby="ai-acc-h">
               <h3 id="ai-acc-h">Accounts</h3>
               <p className="ai-help">AI is on for every account until you turn it off. Off means nothing from that account is ever sent.</p>

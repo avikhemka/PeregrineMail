@@ -1272,16 +1272,35 @@ chunks, 300 s total, 15 s connect), `network`, `bad-response` (unreadable chunk,
 ended with no text / without `message_stop`), `cancelled`. Messages are user-facing sentences.
 
 Settings (app DB `settings`): `ai.provider`, `ai.defaultModel` (OpenRouter),
-`ai.anthropic.defaultModel`, `ai.accountEnabled` (`{accountId: bool}`; missing = on, AI-5),
+`ai.anthropic.defaultModel`, the per-job models `ai.models` / `ai.anthropic.models` (below),
+`ai.accountEnabled` (`{accountId: bool}`; missing = on, AI-5),
 `ai.styleProfiles` (`{accountId: text}`, AI-6 writing style, ≤ 2,000 chars each),
 `ai.modelsCache`, `ai.anthropic.modelsCache`. `AiService` uses the `AppDb` opened in `lib.rs`
 setup (handed in via `AiService::new_default(appdb)`).
+
+Per-job models (owner request, 3 Dec 2026). Every request is one job (`ai/jobs.rs`; the ids are
+the spend log's kinds): `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summary`,
+`auto-category`. Each provider keeps a `{job: model id}` map (`ai.models`,
+`ai.anthropic.models`; set with `ai_settings_set {jobModels, modelProvider}`, "" = back to the
+default). `AiService::model_for(provider, job, explicit)` is the one resolution: the request's
+own model, else the job's model when the provider still offers it (it is in the cached model
+list, or for the Claude API without a cache the built-in list; no list = trusted), else the
+default model, else `no-model`. A stale choice is kept but not used, never failing a request;
+`ai_status` reports `providers[p].jobModels` and `staleJobs`. The AI cache stays keyed by
+provider + model: `ai_cached_summary` looks under the Summaries model, the automatic queue
+stores and reads one-line summaries under the Automatic summaries model and classifications
+under the Automatic categories model (a new model for either starts that feature over from its
+own cache; the other is untouched). Spend already logs each request's kind and model, so its
+per-feature and per-model breakdowns follow. Settings → AI → "Model for each job" (under the
+default model): one row per job with a compact searchable list ("Default (…)" first, price per
+million tokens), "Reset all to default", and a quiet warning on a stale row. Model and provider
+names appear only in Settings.
 
 AI cache (PRD §7.4; app-DB table `ai_cache`, migration 3). One row per `(thread_id, kind,
 provider, model)` with `version_key`, `text`, `message_count`, `created_at`; `kind` is
 `"summary"` today. `version_key` = `"<newest non-draft message id>:<non-draft count>"`. A
 summary that finishes (`ai:done`, non-empty) is upserted; failed or cancelled ones are not.
-`ai_cached_summary(threadId)` returns the row for the active provider and its default model only
+`ai_cached_summary(threadId)` returns the row for the active provider and its Summaries model (per-job choice, else the default) only
 when its `version_key` matches the thread now (a new message invalidates it; a new draft does
 not), the provider has a key and the thread's account has AI on. Each write prunes rows older
 than 90 days and keeps the newest 20,000 (all kinds; was 5,000 before automatic AI). UI: ⇧S shows a stored summary at once, marked "from
@@ -2532,6 +2551,8 @@ registered: it is never in the file and `settings_set` refuses it.
 | `ai.provider` | `"openrouter"` \| `"anthropic"` | `"openrouter"` | ai | Active AI provider (OpenRouter or the Claude API) |
 | `ai.defaultModel` | string \| null | null | ai | OpenRouter default model |
 | `ai.anthropic.defaultModel` | string \| null | null (= `claude-opus-5-5`) | ai | Claude API default model |
+| `ai.models` | `{job: model id}` (jobs: `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summary`, `auto-category`; blank dropped) | `{}` | ai (`AiService::model_for`) | OpenRouter model per job; a job left out uses `ai.defaultModel`; a model no longer in the cached list falls back to the default (Settings shows a warning on that row) |
+| `ai.anthropic.models` | same | `{}` | ai | Claude API model per job (falls back to `ai.anthropic.defaultModel`) |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
 | `ai.styleProfiles` | `{accountId: text}` (each ≤ 2,000 chars, trimmed; blank dropped) | `{}` | ai (`ai_style_get` / `ai_style_set`) | AI-6 writing-style notes; sent with a draft only while "Use my writing style" is on; dropped when the account is removed |
 | `ai.auto.summaries` | bool | `false` | ai `auto` | AI-8 automatic one-line summaries (sends mail to the provider in the background) |

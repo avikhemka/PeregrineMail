@@ -243,6 +243,7 @@ export const LOCAL_KEYS = [
   // settings
   k("settings.sectionKeys", "ai-search-palette", "settings", ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9", "mod+0"], "⌘1…⌘9, ⌘0 jump to Accounts, Identities, Sending, Reading, Notifications, Appearance, Shortcuts, Splits, AI, General", "src/features/settings/SettingsPanel.tsx", "/^Digit[0-9]$/.test(e.code)"),
   k("settings.navKeys", "ai-search-palette", "settings", ["j", "k", "down", "up"], "with focus in the section list, J / K / arrows move between sections", "src/features/settings/SettingsPanel.tsx", 'e.key === "ArrowDown" || e.key === "j"'),
+  k("settings.jobModelMenu", "ai-search-palette", "settings", ["down", "up", "enter", "escape"], "Settings → AI → Model for each job: a row's model list opens with the cursor in its search; ↓/↑ move, ↵ picks, Esc closes only the list (focus back on the row, Settings stays open)", "src/features/ai/JobModels.tsx", 'if (e.key === "Escape")'),
   k("settings.recordShortcut", "ai-search-palette", "settings", ["escape", "any"], "recording a binding: every key is captured (a sequence after 900 ms); Esc with nothing typed cancels", "src/features/settings/Shortcuts.tsx", 'e.key === "Escape" && !r.chords.length'),
   // pickers and dialogs
   k("movePicker.keys", "triage", "move-picker", ["down", "up", "ctrl+n", "ctrl+p", "enter", "shift+enter"], "move the active mailbox; Enter moves there; ⇧Enter adds the Gmail label only", "src/features/triage/MovePicker.tsx", "onPick(cur, e.shiftKey && gmailLabel(cur))"),
