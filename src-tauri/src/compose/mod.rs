@@ -407,6 +407,16 @@ fn pure_identity(i: &SendIdentity) -> identity::Identity {
     }
 }
 
+/// `i` carrying the signature a draft of `kind` starts with: the identity's default for new
+/// emails, or for replies and forwards (signature library, docs/m1-design.md).
+fn signed_identity(i: &SendIdentity, kind: DraftKind) -> identity::Identity {
+    let mut p = pure_identity(i);
+    if kind != DraftKind::New {
+        p.signature_html = Some(i.reply_signature_html.clone()).filter(|s| !s.trim().is_empty());
+    }
+    p
+}
+
 fn pure_participants(l: &[Participant]) -> Vec<identity::Participant> {
     l.iter()
         .map(|p| identity::Participant::new(p.name.as_deref().unwrap_or(""), &p.email))
@@ -611,6 +621,10 @@ impl Compose {
                 email: i.email,
                 name: i.name,
                 signature_html: i.signature_html,
+                reply_signature_html: i.reply_signature_html,
+                signature_id: i.signature_id,
+                reply_signature_id: i.reply_signature_id,
+                reply_same_as_new: i.reply_same_as_new,
             })
             .collect();
         out.sort_by_key(|i| !i.is_default); // stable: default first, then account order
@@ -687,7 +701,7 @@ impl Compose {
                     account_id: from.account_id.clone(),
                     header_message_id: ids::new_header_message_id(&from.email),
                     kind: DraftKind::New,
-                    body_html: identity::apply_signature(&body, Some(&pure_identity(&from))),
+                    body_html: identity::apply_signature(&body, Some(&signed_identity(&from, DraftKind::New))),
                     from,
                     from_pinned: false,
                     from_reason: reason_json(&choice.reason),
@@ -765,7 +779,7 @@ impl Compose {
                     account_id: from.account_id.clone(),
                     header_message_id: ids::new_header_message_id(&from.email),
                     kind,
-                    body_html: identity::apply_signature(&body0, Some(&pure_identity(&from))),
+                    body_html: identity::apply_signature(&body0, Some(&signed_identity(&from, kind))),
                     from,
                     from_pinned: false,
                     from_reason: reason_json(&choice.reason),
@@ -830,7 +844,7 @@ impl Compose {
 
     /// Switch From: signature swap; a different account moves the draft.
     fn switch_from(&self, rec: &mut DraftRecord, new: SendIdentity) -> Result<()> {
-        let body = identity::apply_signature(&rec.body_html, Some(&pure_identity(&new)));
+        let body = identity::apply_signature(&rec.body_html, Some(&signed_identity(&new, rec.kind)));
         // The new signature's data: images become inline parts; the old one's are dropped.
         let (body, files) = inline::extract(&self.files_root, &body, &rec.files)?;
         rec.body_html = body;

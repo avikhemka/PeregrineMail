@@ -12,8 +12,44 @@ pub struct Identity {
     pub account_id: String,
     pub email: String,
     pub name: String,
+    /// Resolved from the signature library: the default for new emails ("" = none).
     pub signature_html: String,
+    /// Resolved default for replies and forwards ("" = none).
+    #[serde(default)]
+    pub reply_signature_html: String,
+    /// Library entry for new emails (None = no signature).
+    #[serde(default)]
+    pub signature_id: Option<String>,
+    /// Library entry for replies / forwards when not the same as new emails (None = none).
+    #[serde(default)]
+    pub reply_signature_id: Option<String>,
+    /// Replies and forwards use the new-email signature (the default).
+    #[serde(default = "yes")]
+    pub reply_same_as_new: bool,
     pub is_default: bool,
+    /// A signature choice was made (an entry or "none"). A Gmail import only assigns its
+    /// entry to an identity that has never had one.
+    #[serde(skip)]
+    pub signature_chosen: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What an identity uses for new emails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SigChoice {
+    None,
+    Entry(String),
+}
+
+/// What an identity uses for replies and forwards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplySigChoice {
+    SameAsNew,
+    None,
+    Entry(String),
 }
 
 #[derive(Debug, Clone)]
@@ -32,23 +68,53 @@ pub struct FromRule {
     pub identity_id: String,
 }
 
-const COLS: &str = "id, account_id, email, name, signature_html, is_default";
+/// Identity columns with the library signatures resolved (`FROM {FROM}` gives `i`, `sn`, `sr`).
+const COLS: &str = "i.id, i.account_id, i.email, i.name, i.is_default, i.sig_new, i.sig_reply, \
+     COALESCE(sn.html, '') AS sig_new_html, COALESCE(sr.html, '') AS sig_reply_html";
+const FROM: &str = "identities i LEFT JOIN signatures sn ON sn.id = i.sig_new \
+     LEFT JOIN signatures sr ON sr.id = i.sig_reply";
 
 fn from_row(r: &Row) -> rusqlite::Result<Identity> {
+    let sig_new: Option<String> = r.get("sig_new")?;
+    let sig_reply: Option<String> = r.get("sig_reply")?;
+    let new_html: String = r.get("sig_new_html")?;
+    let reply_same = sig_reply.is_none();
     Ok(Identity {
         id: r.get("id")?,
         account_id: r.get("account_id")?,
         email: r.get("email")?,
         name: r.get("name")?,
-        signature_html: r.get("signature_html")?,
+        reply_signature_html: if reply_same { new_html.clone() } else { r.get("sig_reply_html")? },
+        signature_html: new_html,
+        signature_chosen: sig_new.is_some(),
+        signature_id: sig_new.filter(|s| !s.is_empty()),
+        reply_signature_id: sig_reply.filter(|s| !s.is_empty()),
+        reply_same_as_new: reply_same,
         is_default: r.get("is_default")?,
     })
 }
 
 fn get_in(c: &Connection, id: &str) -> Result<Identity> {
-    c.query_row(&format!("SELECT {COLS} FROM identities WHERE id=?1"), [id], from_row)
+    c.query_row(&format!("SELECT {COLS} FROM {FROM} WHERE i.id=?1"), [id], from_row)
         .optional()?
         .ok_or_else(|| AppDbError::NotFound { kind: "identity", id: id.into() })
+}
+
+/// The library entry holding exactly `html`, or a new one named `name` (source manual).
+pub(super) fn entry_for_html(tx: &Connection, html: &str, name: &str) -> Result<String> {
+    if let Some(id) = tx
+        .query_row("SELECT id FROM signatures WHERE html=?1 ORDER BY created_at, rowid LIMIT 1", [html], |r| r.get(0))
+        .optional()?
+    {
+        return Ok(id);
+    }
+    let id = new_id();
+    let now = super::now_unix();
+    tx.execute(
+        "INSERT INTO signatures (id, name, html, source, created_at, updated_at) VALUES (?1,?2,?3,'manual',?4,?4)",
+        params![id, name, html, now],
+    )?;
+    Ok(id)
 }
 
 fn normalize_domain(d: &str) -> String {
@@ -76,10 +142,15 @@ impl AppDb {
                 tx.execute("UPDATE identities SET is_default=0 WHERE account_id=?1", [&n.account_id])?;
             }
             let id = new_id();
+            let sig = if n.signature_html.trim().is_empty() {
+                None
+            } else {
+                Some(entry_for_html(tx, &n.signature_html, n.email.trim())?)
+            };
             tx.execute(
-                "INSERT INTO identities (id, account_id, email, name, signature_html, is_default) \
-                 VALUES (?1,?2,?3,?4,?5,?6)",
-                params![id, n.account_id, n.email.trim(), n.name, n.signature_html, make_default],
+                "INSERT INTO identities (id, account_id, email, name, signature_html, is_default, sig_new) \
+                 VALUES (?1,?2,?3,?4,'',?5,?6)",
+                params![id, n.account_id, n.email.trim(), n.name, make_default, sig],
             )
             .map_err(|e| match e {
                 rusqlite::Error::SqliteFailure(f, _)
@@ -106,26 +177,85 @@ impl AppDb {
             if has_any {
                 return Ok(false);
             }
+            let sig = if n.signature_html.trim().is_empty() {
+                None
+            } else {
+                Some(entry_for_html(tx, &n.signature_html, n.email.trim())?)
+            };
             let added = tx.execute(
-                "INSERT OR IGNORE INTO identities (id, account_id, email, name, signature_html, is_default) \
-                 VALUES (?1,?2,?3,?4,?5,1)",
-                params![new_id(), n.account_id, n.email.trim(), n.name, n.signature_html],
+                "INSERT OR IGNORE INTO identities (id, account_id, email, name, signature_html, is_default, sig_new) \
+                 VALUES (?1,?2,?3,?4,'',1,?5)",
+                params![new_id(), n.account_id, n.email.trim(), n.name, sig],
             )?;
             Ok(added > 0)
         }))
     }
 
-    /// Update name / signature (email and account are fixed).
-    pub fn identity_update(&self, id: &str, name: &str, signature_html: &str) -> Result<Identity> {
+    /// Rename (email and account are fixed).
+    pub fn identity_rename(&self, id: &str, name: &str) -> Result<Identity> {
         self.write(|tx| {
-            let n = tx.execute(
-                "UPDATE identities SET name=?2, signature_html=?3 WHERE id=?1",
-                params![id, name, signature_html],
-            )?;
-            if n == 0 {
+            if tx.execute("UPDATE identities SET name=?2 WHERE id=?1", params![id, name])? == 0 {
                 return Err(AppDbError::NotFound { kind: "identity", id: id.into() });
             }
             get_in(tx, id)
+        })
+    }
+
+    /// Name and one signature for new emails and replies (settings.json v1/v2, tests): the
+    /// HTML is found in the library or saved there (named after the address); "" = none.
+    pub fn identity_update(&self, id: &str, name: &str, signature_html: &str) -> Result<Identity> {
+        self.write(|tx| {
+            let cur = get_in(tx, id)?;
+            let sig = if signature_html.trim().is_empty() {
+                String::new()
+            } else {
+                entry_for_html(tx, signature_html, &cur.email)?
+            };
+            tx.execute(
+                "UPDATE identities SET name=?2, sig_new=?3, sig_reply=NULL WHERE id=?1",
+                params![id, name, sig],
+            )?;
+            get_in(tx, id)
+        })
+    }
+
+    /// Default signatures of an identity. Entries must exist.
+    pub fn identity_set_signatures(&self, id: &str, new: &SigChoice, reply: &ReplySigChoice) -> Result<Identity> {
+        self.write(|tx| {
+            get_in(tx, id)?;
+            let exists = |sid: &str| -> Result<()> {
+                let ok: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM signatures WHERE id=?1)", [sid], |r| r.get(0))?;
+                if ok { Ok(()) } else { Err(AppDbError::NotFound { kind: "signature", id: sid.into() }) }
+            };
+            let n = match new {
+                SigChoice::None => String::new(),
+                SigChoice::Entry(s) => {
+                    exists(s)?;
+                    s.clone()
+                }
+            };
+            let r = match reply {
+                ReplySigChoice::SameAsNew => None,
+                ReplySigChoice::None => Some(String::new()),
+                ReplySigChoice::Entry(s) => {
+                    exists(s)?;
+                    Some(s.clone())
+                }
+            };
+            tx.execute("UPDATE identities SET sig_new=?2, sig_reply=?3 WHERE id=?1", params![id, n, r])?;
+            get_in(tx, id)
+        })
+    }
+
+    /// Gmail import: give an identity that never had a signature choice this entry (for new
+    /// emails; replies follow). Returns whether it was assigned.
+    pub fn identity_assign_if_unset(&self, id: &str, signature_id: &str) -> Result<bool> {
+        self.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE identities SET sig_new=?2 WHERE id=?1 AND sig_new IS NULL \
+                 AND EXISTS(SELECT 1 FROM signatures WHERE id=?2)",
+                params![id, signature_id],
+            )? > 0)
         })
     }
 
@@ -163,8 +293,8 @@ impl AppDb {
     pub fn identity_list(&self, account_id: Option<&str>) -> Result<Vec<Identity>> {
         self.read(|c| {
             let mut s = c.prepare_cached(&format!(
-                "SELECT {COLS} FROM identities WHERE (?1 IS NULL OR account_id=?1) \
-                 ORDER BY account_id, is_default DESC, rowid"
+                "SELECT {COLS} FROM {FROM} WHERE (?1 IS NULL OR i.account_id=?1) \
+                 ORDER BY i.account_id, i.is_default DESC, i.rowid"
             ))?;
             Ok(s.query_map([account_id], from_row)?.collect::<rusqlite::Result<Vec<_>>>()?)
         })
@@ -173,7 +303,7 @@ impl AppDb {
     pub fn identity_default(&self, account_id: &str) -> Result<Option<Identity>> {
         self.read(|c| {
             Ok(c.query_row(
-                &format!("SELECT {COLS} FROM identities WHERE account_id=?1 AND is_default=1"),
+                &format!("SELECT {COLS} FROM {FROM} WHERE i.account_id=?1 AND i.is_default=1"),
                 [account_id],
                 from_row,
             )

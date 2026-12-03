@@ -112,6 +112,11 @@ const COMMANDS: &[&str] = &[
     "from_rule_remove",
     "signatures_import",
     "signatures_import_status",
+    "signatures_list",
+    "signature_save",
+    "signature_duplicate",
+    "signature_delete",
+    "identity_set_signatures",
     "ui_log",
 ];
 

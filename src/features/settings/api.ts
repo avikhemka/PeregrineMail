@@ -33,8 +33,24 @@ export interface IdentityInput {
   accountId: string;
   email?: string;
   name: string;
-  signatureHtml: string;
+  /** Older callers: also make this HTML the identity's signature (saved in the library). */
+  signatureHtml?: string;
 }
+
+/** A saved signature (signature library, docs/m1-design.md). */
+export interface Signature {
+  id: string;
+  name: string;
+  html: string;
+  /** `manual` | `gmail:<address>` */
+  source: string;
+  updatedAt: number;
+  /** Identities using it (new emails or replies), by id. */
+  usedBy: string[];
+}
+
+/** Replies & forwards: the same as new emails, none, or a signature id. */
+export type ReplyChoice = "same" | "none" | string;
 
 export const settingsApi = {
   getAll: () => call<SettingsSnapshot>("settings_get_all"),
@@ -44,6 +60,16 @@ export const settingsApi = {
   identitySave: (identity: IdentityInput) => call<Identity>("identity_save", { identity }),
   identityDelete: (id: string) => call<void>("identity_delete", { id }),
   identitySetDefault: (id: string) => call<void>("identity_set_default", { id }),
+  /** Signature library: every saved signature with the identities using it. */
+  signaturesList: () => call<Signature[]>("signatures_list"),
+  /** Create (no id) or edit; omitted `name` / `html` stay as they are. */
+  signatureSave: (signature: { id?: string; name?: string; html?: string }) => call<Signature>("signature_save", { signature }),
+  signatureDuplicate: (id: string) => call<Signature>("signature_duplicate", { id }),
+  /** Identities that used it fall back to no signature; resolves to their ids. */
+  signatureDelete: (id: string) => call<string[]>("signature_delete", { id }),
+  /** `signatureId`: new emails (null = none); `reply`: "same" | "none" | a signature id. */
+  identitySetSignatures: (id: string, signatureId: string | null, reply: ReplyChoice) =>
+    call<Identity>("identity_set_signatures", { id, signatureId, reply }),
   fromRulesList: () => call<FromRule[]>("from_rules_list"),
   fromRuleSet: (domain: string, identityId: string) => call<FromRule>("from_rule_set", { domain, identityId }),
   fromRuleRemove: (domain: string) => call<boolean>("from_rule_remove", { domain }),

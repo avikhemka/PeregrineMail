@@ -9,9 +9,9 @@ export interface SignatureImportStatus {
   lastImportedAt: number | null;
   lastAttemptAt: number | null;
   error: { code: string; message: string } | null;
-  /** Identities whose signature was edited here since the last import (a refresh would replace them). */
+  /** Addresses whose saved Gmail signature was edited here since the last import (a refresh would replace them). */
   editedLocally: string[];
-  /** Identities where the last import kept the local signature although Gmail's differs. */
+  /** Addresses where the last import kept the edited saved signature although Gmail's differs. */
   gmailDiffers: string[];
   updated: number;
   created: number;
@@ -58,11 +58,11 @@ export function importStatusLine(s: SignatureImportStatus | undefined, nowMs = D
     return { text: `${s.error.message}${when}`, bad: true };
   }
   const parts: string[] = [];
-  if (s.updated) parts.push(`${s.updated} signature${s.updated > 1 ? "s" : ""} updated`);
+  if (s.updated) parts.push(`${s.updated} signature${s.updated > 1 ? "s" : ""} saved`);
   if (s.created) parts.push(`${s.created} alias${s.created > 1 ? "es" : ""} added`);
   const when = s.lastImportedAt ? `Imported from Gmail ${ago(s.lastImportedAt, nowMs)}` : "Imported from Gmail";
   return { text: parts.length ? `${when} · ${parts.join(", ")}.` : `${when}.`, bad: false };
 }
 
 export const OUTLOOK_SIGNATURE_HINT =
-  "Paste your signature from Outlook here. If your organisation adds signatures on the server, leave this empty to avoid two.";
+  "Paste your Outlook signature into a new saved signature, or pick a saved signature (one from Gmail works too). If your organisation adds signatures on the server, leave it at No signature to avoid two.";

@@ -335,6 +335,61 @@ the quoted text (`data-peregrine-quote`, `gmail_quote`, `divRplyFwdMsg`,
 signature just removes the old one. Edits the user made inside the wrapper are
 replaced on switch; text outside it is never touched. A wrapper with no
 matching `</div>` is left alone rather than risk deleting quoted text.
+The signature an identity brings comes from the signature library (below): its default for new
+emails in a new draft, its default for replies and forwards in a reply / reply all / forward
+(`compose::signed_identity`, also on every From switch, keeping the draft's kind).
+
+## Signature library
+
+Saved signatures shared by every identity (owner request: one signature pulled from Gmail
+must be usable for Microsoft 365 too). App DB (migration 5):
+
+- `signatures(id, name, html, source, created_at, updated_at)`; `source` = `manual` or
+  `gmail:<lowercased send-as address>`. HTML is cleaned with the signature policy
+  (`settings::clean_signature`) on every write; 100 KB max.
+- `identities.sig_new`: NULL = never chosen (none; a Gmail import may assign one), `''` = none
+  by choice, else a signature id. `identities.sig_reply`: NULL = same as new emails, `''` = none,
+  else a signature id. `identities.signature_html` is no longer read.
+- Migration: every non-empty identity signature became an entry named after the address
+  (identical HTML shares one entry, named after the first address), assigned for new emails
+  with replies following.
+- Reads: `identity_list` / `identity_get` resolve both defaults in the same query (two LEFT
+  JOINs on the primary key), so compose's `identities()` (draft create, From switch) costs
+  what it did. `Identity` / `SendIdentity` carry `signatureHtml` (new emails),
+  `replySignatureHtml`, `signatureId`, `replySignatureId`, `replySameAsNew`.
+- Delete: identities using the entry get `''` (none by choice, so no import reassigns them).
+- Account removal leaves the library alone (entries may be in use by other identities).
+
+Gmail import (`gmailsig::apply`): per send-as address with an identity (an existing one, or a
+verified address that becomes an alias) and a non-empty signature: the `gmail:<address>` entry
+named "Gmail · <address>" is created, or a manual entry with exactly the same HTML (e.g. from
+migration 5) is adopted (source set, renamed when it was named after the address). Overwrite
+rules on the entry: the import record (`gmailSignatureImport:<accountId>`, per address, now
+with `library: true`) holds the hash as last imported; an automatic import replaces only an
+entry still equal to it, else keeps it and reports `gmailDiffers`; "Refresh from Gmail" with
+`overwrite` replaces it (the UI confirms first). A record with `library: true` and no entry
+left = deleted here: not re-created. A Gmail signature cleared in Gmail leaves the saved entry
+alone. The entry is assigned (`identity_assign_if_unset`) only when the identity's `sig_new`
+is NULL. `ImportStatus.updated` counts entries added or replaced.
+
+Composer, one email only: ⌥⌘S (`composer.signature`, palette "Change signature…") opens
+`SignaturePicker.tsx` (No signature first, then the library; ↑/↓ ⌃N/⌃P, ↵, Esc; the list comes
+from `settings/signatureCache.ts`, read 400 ms after the composer opens and refreshed behind
+the cached list when the picker opens). `signatureSwap.ts` replaces only the inside of the
+`data-peregrine-signature` wrapper with one `execCommand("insertHTML")` (or removes the whole
+wrapper with one `delete` for No signature), so ⌘Z restores the previous signature and the
+user's text, caret and the quote are untouched. Replacing the wrapper itself or inserting a new
+block makes Chromium and WebKit merge it into the quote, hence the in-place form; with no
+wrapper an empty one is placed where `applySignature` would put it, then filled. The body then
+autosaves like any edit: the core's inline pass turns the new signature's pasted images into
+`cid:` parts and drops the old one's. A later From switch puts that address's default back.
+
+Settings → Identities: "Saved signatures" group (`SignatureLibrary.tsx`: preview, source,
+"Default for …", Edit with the rich editor and the 50 KB warning, Rename, Duplicate, Delete
+with a confirmation listing the addresses when in use), and in every identity card "New
+emails" (No signature / entries / New signature…) and "Replies & forwards" (Same as new emails
+/ No signature / entries / New signature…). "New signature…" creates an empty entry named
+after the address, assigns it and opens it in the editor.
 
 ## App DB (`src-tauri/src/appdb/`)
 
@@ -2574,13 +2629,18 @@ own default. A stored value that fails validation reads as the default in `setti
 | `settings_get_all` | – | `{values, defaults, path, warnings}`: every registered key with its effective value, the defaults, the absolute `settings.json` path, and the warnings from the launch import |
 | `settings_set` | `key, value` | normalised stored value. Errors: `invalid` (unknown key or bad value; the message is a user-facing sentence such as "undoSendSeconds must be between 0 and 30 seconds"), `not-found` (`compose.defaultIdentityId` naming no identity), `io` (`app.launchAtLogin`: the LaunchAgent could not be written/removed; the value is not stored) |
 | `settings_reveal_file` | – | – (writes the file, then reveals it in Finder via the opener plugin) |
-| `identity_save` | `identity: {id?, accountId, email?, name, signatureHtml}` | `Identity` (appdb shape). No `id` = add an alias (address validated, unique per account). Signatures are cleaned with an ammonia policy (scripts, handlers, frames, `javascript:` gone; inline styles, links, images kept) |
+| `identity_save` | `identity: {id?, accountId, email?, name, signatureHtml?}` | `Identity` (appdb shape). No `id` = add an alias (address validated, unique per account). `signatureHtml` (older callers) saves that HTML in the library and makes it the identity's signature for both kinds. Signatures are cleaned with an ammonia policy (scripts, handlers, frames, `javascript:` gone; inline styles, links, images kept) |
+| `identity_set_signatures` | `id, signatureId, reply` | `Identity`. `signatureId`: new emails (null = none); `reply`: `same` \| `none` \| a signature id. `not-found` for an unknown identity or signature |
+| `signatures_list` | – | `[Signature]`: `{id, name, html, source: manual\|gmail:<address>, updatedAt, usedBy: [identityId]}`, by name |
+| `signature_save` | `signature: {id?, name?, html?}` | `Signature`. No `id` = new (name defaults to "Untitled signature"); omitted fields are kept. `invalid` over 100 KB or a name over 200 characters |
+| `signature_duplicate` | `id` | `Signature` (“<name> copy”, manual) |
+| `signature_delete` | `id` | `[identityId]` that used it; they fall back to none |
 | `identity_delete` | `id` | – (refuses an account's own address with `invalid`; clears `compose.defaultIdentityId` if it pointed there; its From rules cascade) |
 | `identity_set_default` | `id` | – (that account's default + `compose.defaultIdentityId`) |
 | `from_rules_list` | – | `[{domain, identityId}]` |
 | `from_rule_set` / `from_rule_remove` | `domain, identityId` / `domain` | `{domain, identityId}` / bool |
-| `signatures_import_status` | – | `[ImportStatus]`, one per Google account: `{accountId, state: never\|running\|ok\|error, lastImportedAt, lastAttemptAt, error: {code, message}?, editedLocally: [email], gmailDiffers: [email], updated, created}` |
-| `signatures_import` | `accountId, overwrite?` | `ImportStatus`. Gmail signature import ("Refresh from Gmail", `src-tauri/src/gmailsig`): `GET gmail/v1/users/me/settings/sendAs` with an in-memory access token (refresh grant at Google's token endpoint, reused until a minute before expiry); updates matching identities' signatures (cleaned like any signature; hosted images stay URLs) and adds verified send-as addresses as aliases. `overwrite` replaces signatures edited here; without it (and in automatic imports) a signature that differs from the last imported one (hash per identity, app-DB row `gmailSignatureImport:<accountId>`) is kept and listed in `gmailDiffers`. Errors: `gmail-api-disabled` ("Enable the Gmail API in your Google Cloud project …"), `offline`, `token-refused`, `scope-missing`, `oauth-client`, `busy`. Automatic runs: after a Google sign-in (3 s later, in the background) and a few seconds after launch for Google accounts never imported. Progress: event `signatures:import` (an `ImportStatus`) |
+| `signatures_import_status` | – | `[ImportStatus]`, one per Google account: `{accountId, state: never\|running\|ok\|error, lastImportedAt, lastAttemptAt, error: {code, message}?, editedLocally: [address], gmailDiffers: [address], updated, created}` (addresses whose Gmail library entry is edited here / differs from Gmail's) |
+| `signatures_import` | `accountId, overwrite?` | `ImportStatus`. Gmail signature import ("Refresh from Gmail", `src-tauri/src/gmailsig`): `GET gmail/v1/users/me/settings/sendAs` with an in-memory access token (refresh grant at Google's token endpoint, reused until a minute before expiry); saves each send-as signature in the signature library (cleaned like any signature; hosted images stay URLs; see "Signature library"), assigns it to an identity without a signature choice, and adds verified send-as addresses as aliases. `overwrite` replaces entries edited here; without it (and in automatic imports) an entry that differs from the last imported one (hash per address, app-DB row `gmailSignatureImport:<accountId>`) is kept and listed in `gmailDiffers`. Errors: `gmail-api-disabled` ("Enable the Gmail API in your Google Cloud project …"), `offline`, `token-refused`, `scope-missing`, `oauth-client`, `busy`. Automatic runs: after a Google sign-in (3 s later, in the background) and a few seconds after launch for Google accounts never imported. Progress: event `signatures:import` (an `ImportStatus`) |
 
 Signatures may contain pasted images as `data:image/(png|jpeg|gif|webp);base64` sources (only on
 `img src`); a draft turns them into `cid:` inline parts at create and on every From switch, like
@@ -2594,8 +2654,8 @@ block only) and the Settings editor show them through `remote_image` (`composer/
 
 Gmail import, manual refresh: the UI first imports with `overwrite: false` and asks "Replace /
 Keep mine" only for the returned `gmailDiffers`, then re-runs with `overwrite: true`.
-`editedLocally` covers only identities Gmail has (an import record). An imported alias removed
-here is not re-created (its import record is a tombstone). An import whose account is removed
+`editedLocally` covers only Gmail entries in the library (an import record). An imported alias or
+library entry removed here is not re-created (its import record is a tombstone). An import whose account is removed
 meanwhile writes nothing (account check and writes under one lock; `SigImport` is an
 `AccountDataOwner` that drops the token and anything written after the purge).
 
@@ -2612,9 +2672,10 @@ committed `setting_set`/`setting_delete`, so e.g. `ai_settings_set` is mirrored 
 ```json
 {
   "$comment": "…edits are applied at the next launch… no secrets…",
-  "version": 2,
+  "version": 3,
   "settings": { "undoSendSeconds": 10, "...": "every registered key, effective value" },
-  "identities": [{ "accountId": "…", "email": "…", "name": "…", "signatureHtml": "…" }],
+  "signatures": [{ "id": "…", "name": "Gmail · me@x.com", "html": "…", "source": "gmail:me@x.com" }],
+  "identities": [{ "accountId": "…", "email": "…", "name": "…", "signature": "<id or null>", "replySignature": "same | none | <id>" }],
   "fromRules": [{ "domain": "msinp.com", "identity": "me@msinp.com" }],
   "$keys": { "undoSendSeconds": "one-line doc per key" }
 }
@@ -2623,8 +2684,10 @@ committed `setting_set`/`setting_delete`, so e.g. `ai_settings_set` is mirrored 
 No secrets: tokens and the AI keys (OpenRouter, Claude API) are Keychain-only; account ids are opaque. Import runs
 in `lib.rs` setup right after `AppDb::open_default`, before anything reads a setting: each
 `settings` entry is validated with the same registry (unknown key → warning; invalid → warning,
-current value kept); `identities` update name/signature of a matching (accountId, email) or add an
-alias to a known account; `fromRules` replace the stored rules (entries naming an unknown identity
+current value kept); `signatures` add or update entries by id (entries missing from the file are
+kept); `identities` update name and signature choices of a matching (accountId, email) or add an
+alias to a known account (files before version 3 carry `signatureHtml`, which is saved in the
+library and assigned for both kinds); `fromRules` replace the stored rules (entries naming an unknown identity
 or a bad domain are skipped, keeping any existing rule for that domain). Malformed JSON imports
 nothing. The file is then rewritten with what is actually in use, and the warnings are shown in a
 banner in Settings. Not in the file: splits (their own editor/table) and internal state.
@@ -2659,8 +2722,9 @@ shortcuts / Appearance / Identities / Accounts"), and `ai.settings` now opens th
 "Sign in again" = `oauth_sign_in(provider, accountId)` with Cancel while the browser step is
 pending and the error (including `oauth-wrong-account`) under the account, "Remove…" with an
 inline confirmation → `account_remove`, Add account → the existing add-account modal, and
-"Offline mail" → `sync.bodyWindowDays` (`OfflineWindow.tsx`)), Identities (per account: name,
-rich-text signature with B/I/U/link/clear, Make default, add/remove alias; From rules table;
+"Offline mail" → `sync.bodyWindowDays` (`OfflineWindow.tsx`)), Identities (saved signatures with
+the rich-text editor (B/I/U/link/clear, paste); per account: name, signature pickers for new
+emails and replies & forwards, Make default, add/remove alias; From rules table;
 internal domains chips), Sending (undo slider 0–30 s, late threshold presets + minutes, send and
 mark done, snippets), Reading (Block / Load automatically, allow-list chips), Notifications
 (master switch, "Everything in the inbox" or per split), Appearance (Match macOS / Light / Dark

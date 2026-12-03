@@ -126,9 +126,14 @@ fn sig_of(t: &T, email: &str) -> String {
     t.db.identity_list(Some(ACC)).unwrap().into_iter().find(|i| i.email.eq_ignore_ascii_case(email)).unwrap().signature_html
 }
 
+/// Edit the Gmail entry of `email` in the library (as Settings → Identities does).
 fn set_sig(t: &T, email: &str, html: &str) {
-    let i = t.db.identity_list(Some(ACC)).unwrap().into_iter().find(|i| i.email == email).unwrap();
-    t.settings.identity_save(Some(&i.id), ACC, "", &i.name, html).unwrap();
+    let e = t.db.signature_by_source(&source_of(email)).unwrap().expect("gmail entry");
+    t.settings.signature_save(Some(&e.id), None, Some(html)).unwrap();
+}
+
+fn entry_of(t: &T, email: &str) -> Option<crate::appdb::Signature> {
+    t.db.signature_by_source(&source_of(email)).unwrap()
 }
 
 #[test]
@@ -164,8 +169,9 @@ fn apply_updates_own_identity_and_adds_verified_aliases() {
     let mut st = StoredState::default();
     // The account has no identity yet (import right after sign-in): it is seeded.
     let r = apply(&t.db, &t.settings, &account(), &entries, false, &mut st).unwrap();
-    assert_eq!(r.updated, vec![ME.to_string()]);
+    assert_eq!(r.updated, vec![ME.to_string(), "alias@example.com".to_string()], "one library entry per send-as signature");
     assert_eq!(r.created, vec!["alias@example.com".to_string()]);
+    assert_eq!(r.assigned, vec![ME.to_string(), "alias@example.com".to_string()], "both had no signature yet");
     assert_eq!(r.skipped, vec!["pending@example.com".to_string()]);
     let own = sig_of(&t, ME);
     assert!(!own.contains("script") && !own.contains("onerror"), "sanitised: {own}");
@@ -175,13 +181,19 @@ fn apply_updates_own_identity_and_adds_verified_aliases() {
     let alias = ids.iter().find(|i| i.email == "alias@example.com").unwrap();
     assert_eq!((alias.name.as_str(), alias.signature_html.as_str(), alias.is_default), ("Display", "<i>Alias sig</i>", false));
     assert!(ids.iter().find(|i| i.email == ME).unwrap().is_default);
-    // Hashes recorded per identity; settings.json lists the alias.
+    // In the library, named after the address, sourced from Gmail.
+    let lib = t.db.signature_list().unwrap();
+    assert_eq!(lib.iter().map(|s| (s.name.as_str(), s.source.as_str())).collect::<Vec<_>>(), [("Gmail · alias@example.com", "gmail:alias@example.com"), ("Gmail · me@example.com", "gmail:me@example.com")]);
+    assert_eq!(alias.signature_id.as_deref(), Some(lib[0].id.as_str()));
+    assert!(alias.reply_same_as_new);
+    // Hashes recorded per address; settings.json lists the alias.
     assert_eq!(st.identities[ME].hash, sig_hash(&own));
     assert_eq!(st.identities["alias@example.com"].hash, sig_hash("<i>Alias sig</i>"));
     assert!(std::fs::read_to_string(t.settings.path()).unwrap().contains("alias@example.com"));
     // Running it again changes nothing.
     let r = apply(&t.db, &t.settings, &account(), &entries, false, &mut st).unwrap();
-    assert!(r.updated.is_empty() && r.created.is_empty() && r.kept_local.is_empty());
+    assert!(r.updated.is_empty() && r.created.is_empty() && r.kept_local.is_empty() && r.assigned.is_empty());
+    assert_eq!(t.db.signature_list().unwrap().len(), 2);
 }
 
 #[test]
@@ -218,18 +230,86 @@ fn automatic_import_keeps_local_edits_manual_overwrites() {
 }
 
 #[test]
-fn signature_typed_before_any_import_is_kept_by_automatic_import() {
+fn signature_typed_before_any_import_is_kept_and_gmails_is_saved_unassigned() {
     let t = env();
     t.db.identity_add(NewIdentity { account_id: ACC.into(), email: ME.into(), name: "Me".into(), signature_html: "<p>typed</p>".into(), is_default: true }).unwrap();
     let mut st = StoredState::default();
     let e = vec![SendAs { email: ME.into(), signature: "<p>gmail</p>".into(), is_primary: true, verified: true, ..Default::default() }];
     let r = apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
-    assert_eq!(r.kept_local, vec![ME.to_string()]);
+    assert_eq!(r.updated, vec![ME.to_string()], "Gmail's is in the library");
+    assert!(r.assigned.is_empty(), "the user's choice is never reassigned");
     assert_eq!(sig_of(&t, ME), "<p>typed</p>");
+    assert_eq!(entry_of(&t, ME).unwrap().html, "<p>gmail</p>");
+    assert_eq!(t.db.signature_list().unwrap().len(), 2);
+    // "None" chosen on purpose is a choice too.
+    let t = env();
+    t.db.identity_seed(NewIdentity { account_id: ACC.into(), email: ME.into(), name: "Me".into(), signature_html: String::new(), is_default: true }).unwrap();
+    let me = t.db.identity_list(Some(ACC)).unwrap().remove(0);
+    t.settings.identity_set_signatures(&me.id, None, "same").unwrap();
+    let mut st = StoredState::default();
+    let r = apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
+    assert!(r.assigned.is_empty());
+    assert_eq!(sig_of(&t, ME), "");
+}
+
+#[test]
+fn migrated_signature_with_the_same_html_is_adopted_not_copied() {
+    let t = env();
+    // Migration 5 put the earlier Gmail import into the library as a manual entry named after the address.
+    t.db.identity_add(NewIdentity { account_id: ACC.into(), email: ME.into(), name: "Me".into(), signature_html: "<p>gmail</p>".into(), is_default: true }).unwrap();
+    let mut st = StoredState::default();
+    // The old (pre-library) import record.
+    st.identities.insert(ME.into(), IdentityImport { hash: sig_hash("<p>gmail</p>"), gmail_differs: false, library: false });
+    let e = vec![SendAs { email: ME.into(), signature: "<p>gmail</p>".into(), is_primary: true, verified: true, ..Default::default() }];
+    let r = apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
+    assert!(r.updated.is_empty() && r.kept_local.is_empty(), "{r:?}");
+    let lib = t.db.signature_list().unwrap();
+    assert_eq!(lib.len(), 1, "no duplicate");
+    assert_eq!((lib[0].name.as_str(), lib[0].source.as_str()), ("Gmail · me@example.com", "gmail:me@example.com"));
+    assert!(st.identities[ME].library);
+    // From now on it follows Gmail like any imported entry.
+    let e2 = vec![SendAs { email: ME.into(), signature: "<p>gmail 2</p>".into(), is_primary: true, verified: true, ..Default::default() }];
+    apply(&t.db, &t.settings, &account(), &e2, false, &mut st).unwrap();
+    assert_eq!(sig_of(&t, ME), "<p>gmail 2</p>");
+}
+
+#[test]
+fn imported_entry_deleted_here_is_not_recreated() {
+    let t = env();
+    let mut st = StoredState::default();
+    let e = vec![SendAs { email: ME.into(), signature: "<p>me</p>".into(), is_primary: true, verified: true, ..Default::default() }];
+    apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
+    let id = entry_of(&t, ME).unwrap().id;
+    assert_eq!(t.settings.signature_delete(&id).unwrap().len(), 1, "it was in use");
+    assert_eq!(sig_of(&t, ME), "", "the identity falls back to none");
+    for overwrite in [false, true] {
+        let r = apply(&t.db, &t.settings, &account(), &e, overwrite, &mut st).unwrap();
+        assert_eq!(r.skipped, vec![ME.to_string()]);
+        assert!(entry_of(&t, ME).is_none(), "tombstone");
+        assert_eq!(sig_of(&t, ME), "");
+    }
     save_state(&t.db, ACC, &st);
     let s = t.svc.status(ACC);
-    assert_eq!(s.edited_locally, vec![ME.to_string()]);
-    assert_eq!(s.gmail_differs, vec![ME.to_string()]);
+    assert!(s.edited_locally.is_empty() && s.gmail_differs.is_empty());
+}
+
+#[test]
+fn one_imported_signature_can_be_used_by_other_identities() {
+    let t = env();
+    let mut st = StoredState::default();
+    let e = vec![SendAs { email: ME.into(), signature: "<p>me</p>".into(), is_primary: true, verified: true, ..Default::default() }];
+    apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
+    // A Microsoft 365 identity (no import there) picks the Gmail one, for replies only.
+    t.db.identity_seed(NewIdentity { account_id: "acc-ms".into(), email: "me@ms.example".into(), name: "Me".into(), signature_html: String::new(), is_default: true }).unwrap();
+    let ms = t.db.identity_list(Some("acc-ms")).unwrap().remove(0);
+    let entry = entry_of(&t, ME).unwrap();
+    let ms = t.settings.identity_set_signatures(&ms.id, None, &entry.id).unwrap();
+    assert_eq!((ms.signature_html.as_str(), ms.reply_signature_html.as_str()), ("", "<p>me</p>"));
+    // Gmail changes it: both follow.
+    let e2 = vec![SendAs { email: ME.into(), signature: "<p>me v2</p>".into(), is_primary: true, verified: true, ..Default::default() }];
+    apply(&t.db, &t.settings, &account(), &e2, false, &mut st).unwrap();
+    assert_eq!(t.db.identity_get(&ms.id).unwrap().reply_signature_html, "<p>me v2</p>");
+    assert_eq!(sig_of(&t, ME), "<p>me v2</p>");
 }
 
 #[test]
@@ -240,7 +320,7 @@ fn local_only_alias_is_not_reported_as_edited() {
     apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
     save_state(&t.db, ACC, &st);
     // Added by hand here, not a Gmail send-as: a refresh never touches it.
-    t.settings.identity_save(None, ACC, "sales@example.com", "Sales", "<p>sales sig</p>").unwrap();
+    t.settings.identity_save(None, ACC, "sales@example.com", "Sales", Some("<p>sales sig</p>")).unwrap();
     let s = t.svc.status(ACC);
     assert!(s.edited_locally.is_empty(), "{:?}", s.edited_locally);
     assert!(s.gmail_differs.is_empty());
@@ -267,10 +347,10 @@ fn alias_removed_here_is_not_recreated_by_a_refresh() {
         assert_eq!(r.skipped, vec!["old-brand@example.com".to_string()]);
     }
     assert_eq!(t.db.identity_list(Some(ACC)).unwrap().len(), 1);
-    // Added back by hand: a (manual) refresh fills its signature again.
-    t.settings.identity_save(None, ACC, "old-brand@example.com", "Old", "").unwrap();
+    // Added back by hand: a (manual) refresh gives it its saved Gmail signature again.
+    t.settings.identity_save(None, ACC, "old-brand@example.com", "Old", None).unwrap();
     let r = apply(&t.db, &t.settings, &account(), &e, true, &mut st).unwrap();
-    assert_eq!(r.updated, vec!["old-brand@example.com".to_string()]);
+    assert_eq!(r.assigned, vec!["old-brand@example.com".to_string()]);
     assert_eq!(sig_of(&t, "old-brand@example.com"), "<p>old</p>");
 }
 

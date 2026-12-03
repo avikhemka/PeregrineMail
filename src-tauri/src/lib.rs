@@ -349,6 +349,11 @@ pub fn run() {
             settings::commands::from_rule_remove,
             gmailsig::commands::signatures_import,
             gmailsig::commands::signatures_import_status,
+            settings::commands::signatures_list,
+            settings::commands::signature_save,
+            settings::commands::signature_duplicate,
+            settings::commands::signature_delete,
+            settings::commands::identity_set_signatures,
             uilog::ui_log,
         ])
         .build(tauri::generate_context!())

@@ -1111,6 +1111,73 @@ fn data_image_signature_becomes_a_cid_part() {
     assert!(d2.attachments.is_empty(), "old signature image dropped");
 }
 
+/// Signature library: a new email starts with the From identity's new-email default, a reply
+/// or forward with its reply default (the same one unless chosen otherwise); switching From
+/// keeps to the draft's kind.
+#[test]
+fn new_and_reply_drafts_use_their_own_library_defaults() {
+    use crate::appdb::{ReplySigChoice, SigChoice};
+    let e = env();
+    let ids = e.c.identities().unwrap();
+    let long = e.c.appdb.signature_add("Long", "<p>Long sig</p>", "manual").unwrap();
+    let short = e.c.appdb.signature_add("Short", "<p>Short sig</p>", "manual").unwrap();
+    let m_id = ids.iter().find(|i| i.email == M_ME).unwrap().id.clone();
+    let g_id = ids.iter().find(|i| i.email == G_ME).unwrap().id.clone();
+    e.c.appdb.identity_set_signatures(&m_id, &SigChoice::Entry(long.id.clone()), &ReplySigChoice::Entry(short.id.clone())).unwrap();
+    // Google: the same saved signature for everything (one pulled from Gmail, used anywhere).
+    e.c.appdb.identity_set_signatures(&g_id, &SigChoice::Entry(short.id.clone()), &ReplySigChoice::SameAsNew).unwrap();
+
+    let db = e.mail();
+    insert_msg(&db, G, "tq1", "q1", 1000, &[("Bob", "bob@ext.test")], &[("", M_ME)], &[], json!({"subject": "Plans"}), Some("<p>q</p>"));
+    let r = e.c.draft_create(reply_args(DraftKind::Reply, "tq1")).unwrap();
+    assert_eq!(r.from.email, M_ME);
+    assert!(r.body_html.contains("Short sig") && !r.body_html.contains("Long sig"), "{}", r.body_html);
+    assert_eq!(r.from.reply_signature_html, "<p>Short sig</p>");
+    let f = e.c.draft_create(reply_args(DraftKind::Forward, "tq1")).unwrap();
+    assert!(f.body_html.contains("Short sig"), "{}", f.body_html);
+
+    let n = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let n = e.c.draft_update(&n.draft_id, DraftPatch { from_identity_id: Some(m_id.clone()), ..Default::default() }).unwrap();
+    assert!(n.body_html.contains("Long sig") && !n.body_html.contains("Short sig"), "{}", n.body_html);
+    // A reply switched to Google takes Google's (same as new) signature.
+    let r = e.c.draft_update(&r.draft_id, DraftPatch { from_identity_id: Some(g_id.clone()), ..Default::default() }).unwrap();
+    assert!(r.body_html.contains("Short sig"));
+    // An older draft record (no reply field) still loads.
+    let mut v = serde_json::to_value(&r.from).unwrap();
+    v.as_object_mut().unwrap().retain(|k, _| !["replySignatureHtml", "signatureId", "replySignatureId", "replySameAsNew"].contains(&k.as_str()));
+    let old: crate::types::SendIdentity = serde_json::from_value(v).unwrap();
+    assert!(old.reply_same_as_new && old.reply_signature_html.is_empty());
+}
+
+/// "Change signature…" for one email edits the body in the composer; the core keeps the
+/// inline parts right: the new signature's pasted image becomes a cid: part, the old one's
+/// goes, and "No signature" leaves none.
+#[test]
+fn changing_the_signature_of_one_email_keeps_inline_parts_right() {
+    let e = env();
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    let gif = "R0lGODlhAQABAAAAACw=";
+    let ids = e.c.identities().unwrap();
+    let a = format!(r#"<p>A</p><img src="data:image/png;base64,{png}" alt="">"#);
+    let b = format!(r#"<p>B</p><img src="data:image/gif;base64,{gif}" alt="">"#);
+    e.c.appdb.identity_update(&ids[0].id, "Alex", &a).unwrap();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    assert_eq!(d.attachments.len(), 1);
+    let first = d.attachments[0].content_id.clone().unwrap();
+    // The composer replaces the inside of the signature wrapper.
+    let body = d.body_html.replace(&d.body_html[d.body_html.find("<p>A</p>").unwrap()..d.body_html.rfind("</div>").unwrap()], &b);
+    let body = format!("<p>typed</p>{body}");
+    let d = e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some(body), ..Default::default() }).unwrap();
+    assert_eq!(d.attachments.len(), 1, "{:?}", d.attachments);
+    assert_ne!(d.attachments[0].content_id.as_deref(), Some(first.as_str()), "the old image's part went");
+    assert!(d.body_html.contains("<p>typed</p>") && d.body_html.contains("<p>B</p>"));
+    // No signature: the wrapper goes, and with it the part.
+    let body = crate::identity::remove_signature(&d.body_html);
+    let d = e.c.draft_update(&d.draft_id, DraftPatch { body_html: Some(body), ..Default::default() }).unwrap();
+    assert!(d.attachments.is_empty());
+    assert_eq!(d.body_html.matches("<p>typed</p>").count(), 1);
+}
+
 /// SND-3: editing a scheduled send (send_undo) hands back its time and follow-up, so the
 /// reopened composer can re-queue it for the same moment; an undo-window hold has no time.
 #[test]

@@ -52,11 +52,11 @@
       "cells": 205
     },
     "compose": {
-      "commands": 11,
-      "localKeys": 15,
-      "works": 34,
-      "inert": 57,
-      "cells": 91
+      "commands": 12,
+      "localKeys": 16,
+      "works": 37,
+      "inert": 59,
+      "cells": 96
     },
     "ai-search-palette": {
       "commands": 12,
@@ -73,9 +73,9 @@
       "cells": 27
     },
     "total": {
-      "commands": 61,
-      "localKeys": 41,
-      "cells": 576
+      "commands": 62,
+      "localKeys": 42,
+      "cells": 581
     }
   },
   "commands": [
@@ -1367,6 +1367,35 @@
       "notes": "⌘⇧F"
     },
     {
+      "id": "composer.signature",
+      "title": "Change signature…",
+      "keys": [
+        "mod+alt+s"
+      ],
+      "paletteGroup": "Compose",
+      "testGroup": "compose",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/composer/Composer.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "composer",
+        "palette"
+      ],
+      "inert": [
+        "list",
+        "thread"
+      ],
+      "effect": {
+        "composer": "the 'Signature for this email' picker opens from any field (and closes on a second press); picking replaces only the signature",
+        "palette": "with a composer open, 'Change signature…' in the palette opens the same picker"
+      },
+      "notes": "⌥⌘S. Signature library: the choice is for this email only; the From identity's defaults are set in Settings → Identities."
+    },
+    {
       "id": "composer.discard",
       "title": "Discard draft",
       "keys": [
@@ -2288,6 +2317,25 @@
       ],
       "effect": "From switcher: move, pick, close",
       "source": "src/features/composer/FromSwitcher.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "signature.picker",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "down",
+        "up",
+        "ctrl+n",
+        "ctrl+p",
+        "enter",
+        "escape"
+      ],
+      "effect": "Signature picker (⌥⌘S): move, pick for this email (the signature is replaced in place; ⌘Z puts the old one back), close",
+      "source": "src/features/composer/SignaturePicker.tsx",
       "works": [
         "composer"
       ],

@@ -34,6 +34,19 @@ overwritten automatically. Needs the **Gmail API** enabled in the Google Cloud p
 (README Setup step 1); untested against a real Gmail account. Microsoft 365 / IMAP accounts get
 a paste-your-Outlook-signature hint; signatures over 50 KB get a size warning.
 
+**Signature library (owner request, 3 Dec 2026, branch `signature-library`).** Signatures are
+saved locally and shared by every identity: Settings → Identities → Saved signatures (New, Edit
+with paste of rich HTML / images, Rename, Duplicate, Delete — confirmed when in use, users fall
+back to none), and per address two pickers, "New emails" and "Replies & forwards" (default: same
+as new). Gmail import writes one entry per send-as signature ("Gmail · <address>", source
+`gmail:<address>`), assigned only to an identity that never had a signature choice; the
+overwrite rules apply to the entry, and an imported entry deleted here stays deleted. So a
+signature pulled from Gmail can sign Microsoft 365 mail. App DB migration 5 moved every
+identity signature into the library (identical HTML shared). In the composer ⌥⌘S (palette
+"Change signature…") picks the signature for that email only, replacing just the signature
+block (⌘Z undoes it). `settings.json` is version 3 (`signatures` list; identities name theirs).
+Not checked against a real Gmail account or in the packaged app yet.
+
 **Model for each job (owner request, 3 Dec 2026, branch `ai-models`).** Settings → AI → Model
 for each job: drafts, edits, summaries, ask your inbox, the writing-style profile, automatic
 summaries and automatic categories can each use their own model (per provider: `ai.models`,

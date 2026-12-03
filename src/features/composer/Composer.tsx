@@ -4,8 +4,8 @@
 // the user has typed meanwhile. Autosaves every 500 ms of quiet (CMP-7).
 //
 // Keyboard: Tab walks To → Cc → Bcc → Subject → Body; ⌘↵ send; Esc close (the
-// draft is kept); ⌘⇧F From; ⌘⇧⌫ discard. Keys typed inside the composer never
-// reach the list shortcuts.
+// draft is kept); ⌘⇧F From; ⌥⌘S signature for this email; ⌘⇧⌫ discard. Keys typed
+// inside the composer never reach the list shortcuts.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { inTauri, type AccountSummary, type Participant, type ThreadDetail } from "../../lib/api";
@@ -20,6 +20,11 @@ import { isInlinePart, markDraftClosed, markDraftOpen } from "./recovery";
 import { Editor, type EditorHandle } from "./Editor";
 import { FromSwitcher, peekIdentities, useIdentities } from "./FromSwitcher";
 import { hasOwnText, mergeServerDraft, provisionalFields, switchFrom, type FieldName } from "./model";
+import { SignaturePicker } from "./SignaturePicker";
+import { signatureIdFor } from "./signature";
+import { editorSelection, swapSignature } from "./signatureSwap";
+import { invalidateSignatures, loadSignatures, peekSignatures } from "../settings/signatureCache";
+import type { Signature } from "../settings/api";
 import { RecipientField, type RecipientFieldHandle } from "./RecipientField";
 import { isValidEmail } from "./recipients";
 import "./composer.css";
@@ -78,7 +83,7 @@ interface Props {
   onSend: (req: SendRequest) => void;
 }
 
-const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.followUp"]);
+const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.signature", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.followUp"]);
 
 export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
   const reopen = init.reopen;
@@ -106,6 +111,13 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       : { id: guessFrom(), reason: "", warning: null },
   );
   const [switcher, setSwitcher] = useState(false);
+  // ⌥⌘S: the signature of this email only (signature library). `sigPick` is the library id
+  // chosen here (null = none); undefined = the From identity's default for this kind of draft.
+  const [sigOpen, setSigOpen] = useState(false);
+  const [sigPick, setSigPick] = useState<string | null | undefined>(undefined);
+  const [library, setLibrary] = useState<Signature[] | null>(peekSignatures);
+  const sigReturn = useRef<HTMLElement | null>(null);
+  const sigCaret = useRef<Range | null>(null);
   // Pasted images are inline parts in the body, not attachment chips.
   const [atts, setAtts] = useState<LocalAtt[]>(() => (reopen?.attachments ?? []).filter((a) => !isInlinePart(a)).map((a) => ({ ...a, state: "ready" as const })));
   const [syncError, setSyncError] = useState<string | null>(reopen?.saveError ?? null);
@@ -149,8 +161,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     if (!touched.current.has("from") && !d.fromPinned) {
       if (cur.id && cur.id.email !== d.from.email && editor.current) {
         // The backend's rule picked another identity: swap the signature here too.
-        const { bodyHtml } = switchFrom(editor.current.getHtml(), d.from);
+        const { bodyHtml } = switchFrom(editor.current.getHtml(), d.from, init.kind);
         editor.current.setHtml(bodyHtml);
+        setSigPick(undefined);
         autosave.schedule({ bodyHtml });
       }
       setFrom({ id: d.from, reason: reasonText(d.fromReason), warning: warningText(d.fromWarning) });
@@ -257,14 +270,48 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     setSwitcher(false);
     touched.current.add("from");
     const html = editor.current?.getHtml() ?? "";
-    const { bodyHtml, patch } = switchFrom(html, i);
+    const { bodyHtml, patch } = switchFrom(html, i, init.kind);
     editor.current?.setHtml(bodyHtml);
+    setSigPick(undefined); // the new address's default signature
     setFrom((f) => ({ id: i, reason: "Chosen by you", warning: f.id?.email === i.email ? f.warning : f.warning }));
     setConfirmFrom(false);
     autosave.schedule(patch);
     void autosave.flush(); // the CMP-10 warning should show right away
     editor.current?.focus();
   };
+
+  // ── signature for this email (⌥⌘S) ──
+  // The library is read once, after the composer is on screen (never on the open path).
+  useEffect(() => {
+    if (peekSignatures()) return;
+    const t = setTimeout(() => void loadSignatures().then(setLibrary, () => {}), 400);
+    return () => clearTimeout(t);
+  }, []);
+  const openSig = () => {
+    const act = document.activeElement;
+    sigReturn.current = act instanceof HTMLElement && rootRef.current?.contains(act) && !act.closest(".sig-pop") ? act : null;
+    const el = editor.current?.el();
+    sigCaret.current = el && act === el ? editorSelection(el) : null;
+    setSwitcher(false);
+    setLaterOpen(false);
+    setSigOpen(true);
+    // Shown from the cache at once; refreshed behind it (a background Gmail import may have added one).
+    void invalidateSignatures().then(setLibrary, () => setLibrary((l) => l ?? []));
+  };
+  const closeSig = () => {
+    setSigOpen(false);
+    const back = sigReturn.current;
+    if (back?.isConnected) back.focus({ preventScroll: true });
+    else editor.current?.focus();
+  };
+  const pickSig = (s: Signature | null) => {
+    const el = editor.current?.el();
+    const email = fromRef.current.id?.email ?? "";
+    if (el && swapSignature(el, email, s?.html ?? "", sigCaret.current)) edit("body", { bodyHtml: editor.current?.getHtml() ?? "" });
+    setSigPick(s?.id ?? null);
+    closeSig();
+  };
+  const sigCurrent = sigPick !== undefined ? sigPick : from.id ? signatureIdFor(from.id, init.kind) : undefined;
 
   // M5: AI drafting state (a draft streaming into the body must never be sent or saved).
   const aiGuard = useRef<AiComposerGuard | null>(null);
@@ -333,6 +380,10 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       setLaterOpen(false);
       return true;
     }
+    if (sigOpen) {
+      closeSig();
+      return true;
+    }
     if (switcher) {
       setSwitcher(false);
       return true;
@@ -375,6 +426,11 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   });
   useCommand("composer.from", () => {
     setSwitcher((s) => !s);
+    return true;
+  });
+  useCommand("composer.signature", () => {
+    if (sigOpen) closeSig();
+    else openSig();
     return true;
   });
   useCommand("composer.discard", discard);
@@ -674,6 +730,15 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           </span>
         )}
         <FollowUpControl days={followUp} onChange={setFollowUp} keys={displayKeys(keymap.keysFor("composer.followUp")[0] ?? "mod+alt+r")} />
+        <button
+          className={`cmp-sig${sigOpen ? " is-open" : ""}`}
+          onClick={() => (sigOpen ? closeSig() : openSig())}
+          title={`Change the signature of this email (${displayKeys(keymap.keysFor("composer.signature")[0] ?? "mod+alt+s").join("")})`}
+          aria-haspopup="listbox"
+          aria-expanded={sigOpen}
+        >
+          Signature
+        </button>
         {(init.kind === "reply" || init.kind === "replyAll") && (
           <label className="cmp-done" title="Archive this conversation once the message has left the undo window">
             <input type="checkbox" checked={markDone} onChange={(e) => setMarkDone(e.target.checked)} />
@@ -711,6 +776,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           Discard
         </button>
       </footer>
+
+      {sigOpen && <SignaturePicker signatures={library} current={sigCurrent} onPick={pickSig} onClose={closeSig} onBlur={() => setSigOpen(false)} />}
 
       {dragging && (
         <div className="cmp-drop" aria-hidden="true">

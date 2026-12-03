@@ -83,14 +83,15 @@ pub struct IdentityInput {
     #[serde(default)]
     pub email: String,
     pub name: String,
+    /// Older callers: also make this HTML the identity's signature (saved in the library).
     #[serde(default)]
-    pub signature_html: String,
+    pub signature_html: Option<String>,
 }
 
 #[tauri::command]
 pub async fn identity_save(s: State<'_, Arc<Settings>>, identity: IdentityInput) -> CmdResult<crate::appdb::Identity> {
     blocking(&s, move |s| {
-        s.identity_save(identity.id.as_deref(), &identity.account_id, &identity.email, &identity.name, &identity.signature_html)
+        s.identity_save(identity.id.as_deref(), &identity.account_id, &identity.email, &identity.name, identity.signature_html.as_deref())
     })
     .await
 }
@@ -119,4 +120,49 @@ pub async fn from_rule_set(s: State<'_, Arc<Settings>>, domain: String, identity
 #[tauri::command]
 pub async fn from_rule_remove(s: State<'_, Arc<Settings>>, domain: String) -> CmdResult<bool> {
     blocking(&s, move |s| s.from_rule_remove(&domain)).await
+}
+
+// ── signature library (docs/m1-design.md "Signature library") ──────────────
+
+/// Every saved signature with the identities using it.
+#[tauri::command]
+pub async fn signatures_list(s: State<'_, Arc<Settings>>) -> CmdResult<Vec<crate::appdb::Signature>> {
+    blocking(&s, |s| s.signatures()).await
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignatureInput {
+    /// Absent = a new signature.
+    pub id: Option<String>,
+    pub name: Option<String>,
+    /// Absent = keep the HTML (rename).
+    pub html: Option<String>,
+}
+
+#[tauri::command]
+pub async fn signature_save(s: State<'_, Arc<Settings>>, signature: SignatureInput) -> CmdResult<crate::appdb::Signature> {
+    blocking(&s, move |s| s.signature_save(signature.id.as_deref(), signature.name.as_deref(), signature.html.as_deref())).await
+}
+
+#[tauri::command]
+pub async fn signature_duplicate(s: State<'_, Arc<Settings>>, id: String) -> CmdResult<crate::appdb::Signature> {
+    blocking(&s, move |s| s.signature_duplicate(&id)).await
+}
+
+/// Identities that used it fall back to no signature; returns their ids.
+#[tauri::command]
+pub async fn signature_delete(s: State<'_, Arc<Settings>>, id: String) -> CmdResult<Vec<String>> {
+    blocking(&s, move |s| s.signature_delete(&id)).await
+}
+
+/// `signatureId`: new emails (null = none); `reply`: `same` | `none` | a signature id.
+#[tauri::command]
+pub async fn identity_set_signatures(
+    s: State<'_, Arc<Settings>>,
+    id: String,
+    signature_id: Option<String>,
+    reply: String,
+) -> CmdResult<crate::appdb::Identity> {
+    blocking(&s, move |s| s.identity_set_signatures(&id, signature_id.as_deref(), &reply)).await
 }

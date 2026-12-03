@@ -5,7 +5,7 @@
 // A wrapper without a matching </div> is left alone. Text outside the wrapper
 // is never touched. String-based so it runs (and is tested) without a DOM.
 
-import type { Identity } from "./api-compose";
+import type { ComposeKind, Identity } from "./api-compose";
 
 const OPEN_SIG = /<div\b[^>]*\bdata-peregrine-signature\b[^>]*>/i;
 const QUOTE_MARKERS = [
@@ -86,4 +86,16 @@ export function applySignature(html: string, identity: Pick<Identity, "email" | 
   if (!block) return stripped;
   const pos = at ?? quoteStart(stripped) ?? stripped.length;
   return stripped.slice(0, pos) + block + stripped.slice(pos);
+}
+
+/** The identity's default signature for a draft of `kind`: new emails, or replies and
+ *  forwards (signature library; falls back to the new-email one for older payloads). */
+export function signatureFor(identity: Pick<Identity, "signatureHtml" | "replySignatureHtml">, kind: ComposeKind): string {
+  return kind === "new" ? identity.signatureHtml : (identity.replySignatureHtml ?? identity.signatureHtml);
+}
+
+/** Library id of the identity's default for `kind` (null = none). */
+export function signatureIdFor(identity: Pick<Identity, "signatureId" | "replySignatureId" | "replySameAsNew">, kind: ComposeKind): string | null {
+  if (kind === "new" || identity.replySameAsNew !== false) return identity.signatureId ?? null;
+  return identity.replySignatureId ?? null;
 }
