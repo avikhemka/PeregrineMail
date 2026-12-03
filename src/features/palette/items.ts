@@ -50,6 +50,7 @@ const ALIASES: Record<string, string> = {
   "select.all": "everything",
   "nav.back": "close escape",
   "ai.ask": "question answer ai search",
+  "composer.signature": "sign-off footer",
 };
 
 /** Commands the palette never lists (opening itself). */

@@ -503,6 +503,10 @@ pub struct ThreadDetail {
 
 // ---- Compose / send (M2; owner: compose; docs/m1-design.md "Compose") ----------------------
 
+pub(crate) fn yes() -> bool {
+    true
+}
+
 /// A sending identity as the composer sees it (one per account address and alias).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -512,7 +516,19 @@ pub struct SendIdentity {
     pub account_id: String,
     pub email: String,
     pub name: String,
+    /// Default signature for new emails (resolved from the signature library; "" = none).
     pub signature_html: String,
+    /// Default signature for replies and forwards ("" = none).
+    #[serde(default)]
+    pub reply_signature_html: String,
+    /// Library entry ids behind those (None = none; the reply one is None when it is the
+    /// same as new emails or none, see `reply_same_as_new`).
+    #[serde(default)]
+    pub signature_id: Option<String>,
+    #[serde(default)]
+    pub reply_signature_id: Option<String>,
+    #[serde(default = "crate::types::yes")]
+    pub reply_same_as_new: bool,
     /// The global default identity (CMP-4 fallback; first in the switcher).
     pub is_default: bool,
     /// The default identity of its account.

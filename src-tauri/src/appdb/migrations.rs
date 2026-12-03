@@ -155,6 +155,31 @@ CREATE TABLE ai_usage_rollup (
     PRIMARY KEY (kind, provider, model, cost_source)
 );
 "#,
+    // 5: signature library (docs/m1-design.md "Signature library"). Saved signatures are shared
+    // by every identity; an identity names its defaults by id. `sig_new`: NULL = never chosen
+    // (a Gmail import may assign one), '' = none by choice, else a signature id. `sig_reply`:
+    // NULL = same as new emails, '' = none, else a signature id. `identities.signature_html`
+    // is no longer read. Every non-empty identity signature becomes one entry (identical HTML
+    // shares one, named after the first address), assigned to that identity for both.
+    r#"
+CREATE TABLE signatures (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    html       TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT 'manual',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX signatures_source ON signatures(source);
+ALTER TABLE identities ADD COLUMN sig_new TEXT;
+ALTER TABLE identities ADD COLUMN sig_reply TEXT;
+INSERT INTO signatures (id, name, html, source, created_at, updated_at)
+    SELECT lower(hex(randomblob(16))), min(email), signature_html, 'manual',
+           CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER)
+    FROM identities WHERE trim(signature_html) <> '' GROUP BY signature_html;
+UPDATE identities SET sig_new = (SELECT s.id FROM signatures s WHERE s.html = identities.signature_html)
+    WHERE trim(signature_html) <> '';
+"#,
 ];
 
 pub(crate) fn latest() -> i64 {
@@ -200,7 +225,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             tables,
-            ["ai_cache", "ai_usage", "ai_usage_rollup", "drafts", "follow_ups", "from_rules", "identities", "outbox", "settings", "snoozes", "splits", "undo_history"]
+            ["ai_cache", "ai_usage", "ai_usage_rollup", "drafts", "follow_ups", "from_rules", "identities", "outbox", "settings", "signatures", "snoozes", "splits", "undo_history"]
         );
         let mode: String = t
             .db
@@ -244,5 +269,49 @@ mod tests {
         migrate(&mut c).unwrap();
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(v, latest());
+    }
+
+    #[test]
+    fn v5_moves_identity_signatures_into_the_library_and_dedupes() {
+        let mut c = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..4] {
+            c.execute_batch(sql).unwrap();
+        }
+        c.pragma_update(None, "user_version", 4).unwrap();
+        let ins = |c: &Connection, id: &str, acc: &str, email: &str, sig: &str, def: bool| {
+            c.execute(
+                "INSERT INTO identities (id, account_id, email, name, signature_html, is_default) VALUES (?1,?2,?3,'Me',?4,?5)",
+                rusqlite::params![id, acc, email, sig, def],
+            )
+            .unwrap();
+        };
+        ins(&c, "g", "ga", "me@gmail.example", "<p>Same</p>", true);
+        ins(&c, "a", "ga", "alias@gmail.example", "<p>Same</p>", false);
+        ins(&c, "m", "ms", "me@ms.example", "<p>MS</p>", true);
+        ins(&c, "e", "im", "me@imap.example", "  ", true);
+        migrate(&mut c).unwrap();
+        let sigs: Vec<(String, String, String, String)> = c
+            .prepare("SELECT id, name, html, source FROM signatures ORDER BY html")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(sigs.len(), 2, "identical HTML shares one entry: {sigs:?}");
+        assert_eq!((sigs[0].1.as_str(), sigs[0].2.as_str(), sigs[0].3.as_str()), ("me@ms.example", "<p>MS</p>", "manual"));
+        assert_eq!((sigs[1].1.as_str(), sigs[1].2.as_str()), ("alias@gmail.example", "<p>Same</p>"), "named after an address");
+        let refs: Vec<(String, Option<String>, Option<String>)> = c
+            .prepare("SELECT id, sig_new, sig_reply FROM identities ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let by = |id: &str| refs.iter().find(|r| r.0 == id).unwrap().clone();
+        assert_eq!(by("g").1.as_deref(), Some(sigs[1].0.as_str()));
+        assert_eq!(by("a").1.as_deref(), Some(sigs[1].0.as_str()));
+        assert_eq!(by("m").1.as_deref(), Some(sigs[0].0.as_str()));
+        assert_eq!(by("e").1, None, "an empty signature stays unset");
+        assert!(refs.iter().all(|r| r.2.is_none()), "replies follow new emails");
     }
 }

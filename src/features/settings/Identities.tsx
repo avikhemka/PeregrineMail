@@ -1,16 +1,18 @@
-// SET-1: identities (name, signature, default, aliases), From rules (recipient domain →
-// identity, CMP-4) and internal domains (Team split, "from my organisation").
+// SET-1: identities (name, default signatures, default address, aliases), the signature
+// library (SignatureLibrary.tsx), From rules (recipient domain → identity, CMP-4) and
+// internal domains (Team split, "from my organisation").
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { providerLabel, type Identity } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import type { AccountLive } from "../../app/data";
 import { invalidateIdentities, useIdentities } from "../composer/FromSwitcher";
 import { refreshImagePolicy } from "../thread/threadCache";
-import { resolveHosted, toDisplay, toStored } from "../composer/hostedImages";
-import { errorText, settingsApi, type FromRule } from "./api";
+import { errorText, settingsApi, type FromRule, type Signature } from "./api";
 import { normalizeAddress, normalizeDomain } from "./schema";
-import { importStatusLine, OUTLOOK_SIGNATURE_HINT, signatureSizeWarning, type SignatureImportStatus } from "./signatureImport";
+import { importStatusLine, OUTLOOK_SIGNATURE_HINT, type SignatureImportStatus } from "./signatureImport";
+import { invalidateSignatures, loadSignatures, onSignatures, peekSignatures } from "./signatureCache";
+import { IdentitySignaturePickers, SignatureLibrary } from "./SignatureLibrary";
 import { useSettings } from "./store";
 import { ChipList, Group, SaveNote, useSaver, useSettingWriter } from "./ui";
 
@@ -69,8 +71,25 @@ function useIdentityList() {
   return { list, reload };
 }
 
+/** The signature library, kept in step with the shared cache (the composer's picker reads it). */
+function useSignatureList() {
+  const [sigs, setSigs] = useState<Signature[] | null>(peekSignatures);
+  useEffect(() => {
+    const off = onSignatures(setSigs);
+    void loadSignatures().then(setSigs, () => setSigs((l) => l ?? []));
+    return off;
+  }, []);
+  return sigs;
+}
+
 export function Identities({ accounts }: { accounts: AccountLive[] }) {
-  const { list, reload } = useIdentityList();
+  const { list, reload: reloadIdentities } = useIdentityList();
+  const sigs = useSignatureList();
+  const [editing, setEditing] = useState<string | null>(null);
+  // A library change can change what identities resolve to (and the reverse for "used by").
+  const reload = async () => {
+    await Promise.all([reloadIdentities(), invalidateSignatures().catch(() => {})]);
+  };
   const imports = useSignatureImports(reload);
   const [rules, setRules] = useState<FromRule[] | null>(null);
   const [rulesErr, setRulesErr] = useState<string | null>(null);
@@ -98,11 +117,17 @@ export function Identities({ accounts }: { accounts: AccountLive[] }) {
   return (
     <>
       {accounts.length === 0 && <p className="set-empty">Add an account first — each account brings its own address.</p>}
+      <SignatureLibrary signatures={sigs} identities={list} editing={editing} setEditing={setEditing} onChanged={reload} />
       {accounts.map((a) => (
         <AccountIdentities
           key={a.id}
           account={a}
           identities={list.filter((i) => i.accountId === a.id)}
+          signatures={sigs}
+          onEditSignature={(id) => {
+            setEditing(id);
+            requestAnimationFrame(() => document.querySelector(`[data-signature-id="${id}"]`)?.scrollIntoView({ block: "center" }));
+          }}
           onChanged={reload}
           gmail={a.provider === "google" ? { status: imports.byAccount[a.id], refresh: (overwrite) => imports.refresh(a.id, overwrite) } : undefined}
         />
@@ -149,7 +174,7 @@ export function GmailImportView({
       </div>
       {confirming && (
         <p className="set-confirm-inline set-gmail-confirm">
-          You edited the signature of {confirming.join(", ")} here. Replace it with Gmail’s?
+          You edited the saved Gmail signature of {confirming.join(", ")} here. Replace it with Gmail’s?
           <button className="set-btn set-btn--danger set-btn--tiny" onClick={onConfirm}>
             Replace
           </button>
@@ -160,7 +185,7 @@ export function GmailImportView({
       )}
       {!confirming && differs.length > 0 && (
         <p className="set-help">
-          Gmail has a different signature for {differs.join(", ")}; yours was kept. Refresh from Gmail to use Gmail’s.
+          Gmail has a different signature for {differs.join(", ")}; your edited copy was kept. Refresh from Gmail to use Gmail’s.
         </p>
       )}
     </div>
@@ -196,11 +221,15 @@ function GmailImport({ status, refresh }: { status: SignatureImportStatus | unde
 function AccountIdentities({
   account,
   identities,
+  signatures,
+  onEditSignature,
   onChanged,
   gmail,
 }: {
   account: AccountLive;
   identities: Identity[];
+  signatures: Signature[] | null;
+  onEditSignature: (id: string) => void;
   onChanged: () => Promise<void>;
   gmail?: { status: SignatureImportStatus | undefined; refresh: Refresh };
 }) {
@@ -222,7 +251,7 @@ function AccountIdentities({
         {[...identities]
           .sort((x, y) => Number(y.email.toLowerCase() === account.email.toLowerCase()) - Number(x.email.toLowerCase() === account.email.toLowerCase()) || x.email.localeCompare(y.email))
           .map((i) => (
-          <IdentityCard key={i.id} ident={i} own={i.email.toLowerCase() === account.email.toLowerCase()} onChanged={onChanged} />
+          <IdentityCard key={i.id} ident={i} own={i.email.toLowerCase() === account.email.toLowerCase()} signatures={signatures} onEditSignature={onEditSignature} onChanged={onChanged} />
         ))}
       </ul>
       {adding ? (
@@ -236,42 +265,29 @@ function AccountIdentities({
   );
 }
 
-function IdentityCard({ ident, own, onChanged }: { ident: Identity; own: boolean; onChanged: () => Promise<void> }) {
+function IdentityCard({
+  ident,
+  own,
+  signatures,
+  onEditSignature,
+  onChanged,
+}: {
+  ident: Identity;
+  own: boolean;
+  signatures: Signature[] | null;
+  onEditSignature: (id: string) => void;
+  onChanged: () => Promise<void>;
+}) {
   const saver = useSaver();
   const [name, setName] = useState(ident.name);
   const [confirmDel, setConfirmDel] = useState(false);
-  const sigRef = useRef<HTMLDivElement>(null);
-  const lastSig = useRef(ident.signatureHtml);
-  const [sigHtml, setSigHtml] = useState(ident.signatureHtml);
   useEffect(() => setName(ident.name), [ident.name]);
-  // A Gmail import (or another window) replaced the stored signature.
-  useEffect(() => {
-    lastSig.current = ident.signatureHtml;
-    setSigHtml(ident.signatureHtml);
-  }, [ident.signatureHtml]);
-  const sizeWarning = signatureSizeWarning(sigHtml);
-  // Hosted images (e.g. a Gmail logo) are shown through the image proxy; the stored HTML
-  // keeps their URL (hostedImages.ts).
-  const displayHtml = useMemo(() => toDisplay(ident.signatureHtml), [ident.signatureHtml]);
-  useEffect(() => resolveHosted(sigRef.current), [displayHtml]);
 
-  const save = (patch: { name?: string; signatureHtml?: string }) =>
+  const saveName = (n: string) =>
     saver.run(async () => {
-      await settingsApi.identitySave({ id: ident.id, accountId: ident.accountId, name: patch.name ?? name, signatureHtml: patch.signatureHtml ?? lastSig.current });
-      if (patch.signatureHtml !== undefined) lastSig.current = patch.signatureHtml;
+      await settingsApi.identitySave({ id: ident.id, accountId: ident.accountId, name: n });
       await onChanged();
     });
-
-  const saveSig = () => {
-    const html = toStored(sigRef.current?.innerHTML ?? "");
-    const clean = html === "<br>" ? "" : html;
-    if (clean !== lastSig.current) void save({ signatureHtml: clean });
-  };
-
-  const fmt = (cmd: string, arg?: string) => {
-    sigRef.current?.focus();
-    document.execCommand(cmd, false, arg);
-  };
 
   return (
     <li className="set-id">
@@ -314,65 +330,11 @@ function IdentityCard({ ident, own, onChanged }: { ident: Identity; own: boolean
           value={name}
           placeholder="How recipients see you"
           onChange={(e) => setName(e.target.value)}
-          onBlur={() => name.trim() !== ident.name && void save({ name: name.trim() })}
+          onBlur={() => name.trim() !== ident.name && void saveName(name.trim())}
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
       </label>
-      <div className="set-id-field set-id-field--sig">
-        <span id={`sig-${ident.id}`}>Signature</span>
-        <div className="set-sig">
-          <div className="set-sig-tools" role="toolbar" aria-label="Signature formatting">
-            <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("bold")} title="Bold (⌘B)" aria-label="Bold">
-              <b>B</b>
-            </button>
-            <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("italic")} title="Italic (⌘I)" aria-label="Italic">
-              <i>I</i>
-            </button>
-            <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("underline")} title="Underline (⌘U)" aria-label="Underline">
-              <u>U</u>
-            </button>
-            <button
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                const url = window.prompt("Link to", "https://");
-                if (url && /^(https?:|mailto:)/i.test(url.trim())) fmt("createLink", url.trim());
-              }}
-              title="Link"
-              aria-label="Link"
-            >
-              ↗
-            </button>
-            <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("removeFormat")} title="Clear formatting" aria-label="Clear formatting">
-              T<sub>×</sub>
-            </button>
-          </div>
-          <div
-            ref={sigRef}
-            className="set-sig-body"
-            contentEditable
-            suppressContentEditableWarning
-            role="textbox"
-            aria-multiline="true"
-            aria-labelledby={`sig-${ident.id}`}
-            data-placeholder="No signature"
-            dangerouslySetInnerHTML={{ __html: displayHtml }}
-            onBlur={saveSig}
-            onInput={(e) => setSigHtml(toStored((e.target as HTMLDivElement).innerHTML))}
-            onKeyDown={(e) => {
-              if (e.metaKey && ["b", "i", "u"].includes(e.key.toLowerCase())) {
-                e.preventDefault();
-                fmt({ b: "bold", i: "italic", u: "underline" }[e.key.toLowerCase()]!);
-              }
-            }}
-          />
-        </div>
-        <p className="set-help">Added to new mail and replies from this address; switching From swaps it.</p>
-        {sizeWarning && (
-          <p className="set-help is-warn" role="note">
-            {sizeWarning}
-          </p>
-        )}
-      </div>
+      <IdentitySignaturePickers ident={ident} signatures={signatures} onChanged={onChanged} onEdit={onEditSignature} />
     </li>
   );
 }
@@ -387,7 +349,7 @@ function AddAlias({ accountId, onDone }: { accountId: string; onDone: (added: bo
     if (!e) return setErr("Enter an email address, like you@example.com.");
     setBusy(true);
     try {
-      await settingsApi.identitySave({ accountId, email: e, name: name.trim(), signatureHtml: "" });
+      await settingsApi.identitySave({ accountId, email: e, name: name.trim() });
       onDone(true);
     } catch (x) {
       setErr(errorText(x));

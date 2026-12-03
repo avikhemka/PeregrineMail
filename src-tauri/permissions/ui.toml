@@ -116,5 +116,10 @@ permissions = [
   "allow-from-rule-remove",
   "allow-signatures-import",
   "allow-signatures-import-status",
+  "allow-signatures-list",
+  "allow-signature-save",
+  "allow-signature-duplicate",
+  "allow-signature-delete",
+  "allow-identity-set-signatures",
   "allow-ui-log",
 ]

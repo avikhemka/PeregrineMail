@@ -4,7 +4,7 @@
 
 import type { Participant, ThreadDetail } from "../../lib/api";
 import type { ComposeKind, DraftState, Identity } from "./api-compose";
-import { applySignature } from "./signature";
+import { applySignature, signatureFor } from "./signature";
 
 export interface ComposerFields {
   to: Participant[];
@@ -70,9 +70,10 @@ export function switcherOrder(ids: readonly Identity[]): Identity[] {
   return out;
 }
 
-/** Switching From: swap the signature block in place and mark From as the user's choice. */
-export function switchFrom(bodyHtml: string, to: Identity): { bodyHtml: string; patch: { fromIdentityId: string; bodyHtml: string } } {
-  const next = applySignature(bodyHtml, to);
+/** Switching From: swap the signature block in place (the new identity's default for this
+ *  kind of draft) and mark From as the user's choice. */
+export function switchFrom(bodyHtml: string, to: Identity, kind: ComposeKind = "new"): { bodyHtml: string; patch: { fromIdentityId: string; bodyHtml: string } } {
+  const next = applySignature(bodyHtml, { email: to.email, signatureHtml: signatureFor(to, kind) });
   return { bodyHtml: next, patch: { fromIdentityId: to.id, bodyHtml: next } };
 }
 

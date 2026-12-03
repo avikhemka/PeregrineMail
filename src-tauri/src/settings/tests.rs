@@ -128,8 +128,8 @@ fn round_trip_through_the_file() {
     a.s.set("appearance.theme", &json!("dark")).unwrap();
     a.s.set("keys.bindings", &json!({"triage.archive": ["y"]})).unwrap();
     let m = a.db.identity_list(Some("acc-m")).unwrap()[0].clone();
-    a.s.identity_save(Some(&m.id), "acc-m", "", "Me at Hooli", "<p>Me<script>x()</script></p>").unwrap();
-    a.s.identity_save(None, "acc-g", "Alias@Gmail.test", "Alias", "").unwrap();
+    a.s.identity_save(Some(&m.id), "acc-m", "", "Me at Hooli", Some("<p>Me<script>x()</script></p>")).unwrap();
+    a.s.identity_save(None, "acc-g", "Alias@Gmail.test", "Alias", None).unwrap();
     a.s.from_rule_set("hooli.test", &m.id).unwrap();
     let text = std::fs::read_to_string(a.s.path()).unwrap();
     assert!(!text.contains("script"));
@@ -148,6 +148,10 @@ fn round_trip_through_the_file() {
     assert_eq!(rules.len(), 1);
     assert_eq!(rules[0].domain, "hooli.test");
     assert_eq!(rules[0].identity_id, bm[0].id);
+    // The library came along with its ids; the identity names its entry.
+    let key = |l: Vec<crate::appdb::Signature>| l.into_iter().map(|s| (s.id, s.name, s.html, s.source)).collect::<Vec<_>>();
+    assert_eq!(key(b.s.signatures().unwrap()), key(a.s.signatures().unwrap()));
+    assert_eq!(bm[0].signature_id, a.db.identity_get(&m.id).unwrap().signature_id);
     // Re-rendering gives the same file (stable output).
     assert_eq!(b.s.render_file().unwrap(), text);
 }
@@ -199,10 +203,10 @@ fn broken_file_imports_nothing_and_is_rewritten() {
 #[test]
 fn alias_rules() {
     let t = open_with(None);
-    assert_eq!(t.s.identity_save(None, "acc-g", "not-an-address", "x", "").unwrap_err().code(), "invalid");
-    assert_eq!(t.s.identity_save(None, "acc-g", "ME@gmail.test", "x", "").unwrap_err().code(), "invalid");
-    assert_eq!(t.s.identity_save(None, "acc-none", "a@b.test", "x", "").unwrap_err().code(), "not-found");
-    let alias = t.s.identity_save(None, "acc-g", "a@b.test", "A", "").unwrap();
+    assert_eq!(t.s.identity_save(None, "acc-g", "not-an-address", "x", None).unwrap_err().code(), "invalid");
+    assert_eq!(t.s.identity_save(None, "acc-g", "ME@gmail.test", "x", None).unwrap_err().code(), "invalid");
+    assert_eq!(t.s.identity_save(None, "acc-none", "a@b.test", "x", None).unwrap_err().code(), "not-found");
+    let alias = t.s.identity_save(None, "acc-g", "a@b.test", "A", None).unwrap();
     let own = t.db.identity_list(Some("acc-g")).unwrap().into_iter().find(|i| i.email == "me@gmail.test").unwrap();
     assert_eq!(t.s.identity_delete(&own.id, &["me@gmail.test".into()]).unwrap_err().code(), "invalid");
     t.s.identity_set_default(&alias.id).unwrap();
@@ -392,5 +396,89 @@ fn per_job_models_validate() {
         assert!(t.s.set(key, &json!({"ask": 3})).is_err());
         assert!(t.s.set(key, &json!({"ask": "x".repeat(201)})).is_err());
         assert!(t.s.set(key, &json!(["x"])).is_err());
+    }
+}
+
+#[test]
+fn signature_library_crud_and_identity_pickers() {
+    let t = open_with(None);
+    let w = t.s.signature_save(None, Some("  Work  "), Some("<p>Work<script>x()</script></p>")).unwrap();
+    assert_eq!((w.name.as_str(), w.html.as_str(), w.source.as_str()), ("Work", "<p>Work</p>", "manual"));
+    let blank = t.s.signature_save(None, Some(""), None).unwrap();
+    assert_eq!((blank.name.as_str(), blank.html.as_str()), ("Untitled signature", ""));
+    // Rename keeps the HTML; edit keeps the name.
+    let w = t.s.signature_save(Some(&w.id), Some("Work long"), None).unwrap();
+    assert_eq!((w.name.as_str(), w.html.as_str()), ("Work long", "<p>Work</p>"));
+    let w = t.s.signature_save(Some(&w.id), None, Some("<p>Work 2</p>")).unwrap();
+    assert_eq!((w.name.as_str(), w.html.as_str()), ("Work long", "<p>Work 2</p>"));
+    assert_eq!(t.s.signature_save(Some("ghost"), Some("x"), None).unwrap_err().code(), "not-found");
+    assert_eq!(t.s.signature_save(None, Some("x"), Some(&"a".repeat(100_001))).unwrap_err().code(), "invalid");
+    let copy = t.s.signature_duplicate(&w.id).unwrap();
+    assert_eq!((copy.name.as_str(), copy.html.as_str()), ("Work long copy", "<p>Work 2</p>"));
+    assert_ne!(copy.id, w.id);
+
+    let m = t.db.identity_list(Some("acc-m")).unwrap()[0].clone();
+    let m2 = t.s.identity_set_signatures(&m.id, Some(&w.id), &copy.id, false).unwrap();
+    assert_eq!((m2.signature_html.as_str(), m2.reply_signature_html.as_str()), ("<p>Work 2</p>", "<p>Work 2</p>"));
+    assert_eq!(m2.reply_signature_id.as_deref(), Some(copy.id.as_str()));
+    assert_eq!(t.s.identity_set_signatures(&m.id, Some("ghost"), "same", false).unwrap_err().code(), "not-found");
+    // The file names them by id and survives a round trip.
+    let f = file_json(&t);
+    assert_eq!(f["version"], json!(3));
+    let fi = f["identities"].as_array().unwrap().iter().find(|i| i["email"] == "me@hooli.test").unwrap().clone();
+    assert_eq!((fi["signature"].clone(), fi["replySignature"].clone()), (json!(w.id), json!(copy.id)));
+    assert!(fi.get("signatureHtml").is_none());
+    assert_eq!(f["signatures"].as_array().unwrap().len(), 3);
+    let b = open_with(Some(&std::fs::read_to_string(t.s.path()).unwrap()));
+    assert!(b.s.snapshot().unwrap().warnings.is_empty(), "{:?}", b.s.snapshot().unwrap().warnings);
+    let bm = b.db.identity_list(Some("acc-m")).unwrap()[0].clone();
+    assert_eq!((bm.signature_html.as_str(), bm.reply_signature_id.as_deref()), ("<p>Work 2</p>", Some(copy.id.as_str())));
+
+    // Delete in use: falls back to none, users returned.
+    assert_eq!(t.s.signature_delete(&copy.id).unwrap(), vec![m.id.clone()]);
+    let m3 = t.db.identity_get(&m.id).unwrap();
+    assert_eq!((m3.signature_html.as_str(), m3.reply_signature_html.as_str()), ("<p>Work 2</p>", ""));
+    assert_eq!(t.s.signature_delete(&copy.id).unwrap_err().code(), "not-found");
+    assert_eq!(file_json(&t)["identities"].as_array().unwrap().iter().find(|i| i["email"] == "me@hooli.test").unwrap()["replySignature"], json!("none"));
+    // Never chosen (null) and none by choice ("none") survive a round trip apart.
+    let g = t.db.identity_list(Some("acc-g")).unwrap()[0].clone();
+    let fg = |f: &Value| f["identities"].as_array().unwrap().iter().find(|i| i["email"] == "me@gmail.test").unwrap()["signature"].clone();
+    assert_eq!(fg(&file_json(&t)), Value::Null);
+    // Changing only the reply choice keeps "never chosen" (a Gmail import may still assign
+    // one), here and through settings.json.
+    let g2 = t.s.identity_set_signatures(&g.id, None, &w.id, true).unwrap();
+    assert!(!g2.signature_chosen, "new emails still never chosen");
+    assert_eq!((g2.signature_html.as_str(), g2.reply_signature_html.as_str()), ("", "<p>Work 2</p>"));
+    assert_eq!(fg(&file_json(&t)), Value::Null);
+    let d = open_with(Some(&std::fs::read_to_string(t.s.path()).unwrap()));
+    let dg = d.db.identity_list(Some("acc-g")).unwrap()[0].clone();
+    assert!(!dg.signature_chosen);
+    assert_eq!(dg.reply_signature_html, "<p>Work 2</p>");
+    t.s.identity_set_signatures(&g.id, None, "same", false).unwrap();
+    assert_eq!(fg(&file_json(&t)), json!("none"));
+    let c = open_with(Some(&std::fs::read_to_string(t.s.path()).unwrap()));
+    let cg = c.db.identity_list(Some("acc-g")).unwrap()[0].clone();
+    assert!(cg.signature_chosen && cg.signature_id.is_none());
+    let cm = c.db.identity_list(Some("acc-m")).unwrap()[0].clone();
+    assert!(cm.signature_chosen);
+}
+
+#[test]
+fn version_2_file_signatures_move_into_the_library() {
+    let file = json!({
+        "version": 2,
+        "identities": [
+            {"accountId": "acc-m", "email": "me@hooli.test", "name": "Me", "signatureHtml": "<p>Shared</p>"},
+            {"accountId": "acc-g", "email": "me@gmail.test", "name": "Me", "signatureHtml": "<p>Shared</p>"}
+        ]
+    });
+    let t = open_with(Some(&file.to_string()));
+    assert!(t.s.snapshot().unwrap().warnings.is_empty(), "{:?}", t.s.snapshot().unwrap().warnings);
+    let lib = t.s.signatures().unwrap();
+    assert_eq!(lib.len(), 1, "identical HTML is one entry");
+    assert_eq!(lib[0].used_by.len(), 2);
+    for acc in ["acc-m", "acc-g"] {
+        let i = t.db.identity_list(Some(acc)).unwrap().remove(0);
+        assert_eq!((i.signature_html.as_str(), i.reply_signature_html.as_str()), ("<p>Shared</p>", "<p>Shared</p>"));
     }
 }

@@ -1194,7 +1194,7 @@ function syncStorm(hz: number) {
 // from options.undoWindowSec (default 10 s). ?sendfail=1 makes every send fail
 // after release; __peregrineMock.failNextSend() fails just the next one.
 {
-  type Ident = { id: string; accountId: string; email: string; name: string; signatureHtml: string; isDefault: boolean; accountDefault: boolean };
+  type Ident = { id: string; accountId: string; email: string; name: string; signatureHtml: string; replySignatureHtml?: string; signatureId?: string | null; replySignatureId?: string | null; replySameAsNew?: boolean; isDefault: boolean; accountDefault: boolean };
   type Att = { id: string; filename: string; size: number; contentType: string; path: string | null; contentId: string | null };
   type Reason = { kind: string; [k: string]: unknown };
   type Draft = {
@@ -1255,7 +1255,11 @@ function syncStorm(hz: number) {
   };
   const defaultIdent = () => identities()[0];
   const identFor = (email: string) => identities().find((i) => i.email.toLowerCase() === email.toLowerCase());
-  const sig = (i: Ident) => (i.signatureHtml ? `<div data-peregrine-signature="${esc(i.email)}">${i.signatureHtml}</div>` : "");
+  /** The identity's default signature block for a draft of `kind` (new emails vs replies / forwards). */
+  const sig = (i: Ident, kind: Draft["kind"] = "new") => {
+    const html = kind === "new" ? i.signatureHtml : (i.replySignatureHtml ?? i.signatureHtml);
+    return html ? `<div data-peregrine-signature="${esc(i.email)}">${html}</div>` : "";
+  };
   const pub = (d: Draft) => {
     const { threadEmail: _t, threadReason: _r, ...rest } = d;
     return structuredClone(rest);
@@ -1271,8 +1275,8 @@ function syncStorm(hz: number) {
   settingsMock.seedRules(RULES);
   settingsMock.setIdentitySource(() => identities());
   const swapSig = (d: Draft, next: Ident) => {
-    const old = sig(d.from);
-    if (old && d.bodyHtml.includes(old)) d.bodyHtml = d.bodyHtml.replace(old, sig(next));
+    const old = sig(d.from, d.kind);
+    if (old && d.bodyHtml.includes(old)) d.bodyHtml = d.bodyHtml.replace(old, sig(next, d.kind));
   };
   const autoFrom = (d: Draft) => {
     if (d.fromPinned || d.kind !== "new") return;
@@ -1333,7 +1337,7 @@ function syncStorm(hz: number) {
       const reason: Reason = inp.kind === "forward" ? { kind: "threadAccount", accountId: acc.id } : { kind: "addressedTo", messageId: last.id, field: "to", matched: f.email, viaPlusTag: false };
       d = {
         ...base, kind: inp.kind, accountId: f.accountId, from: f, to, cc, subject,
-        bodyHtml: `<p><br></p>${sig(f)}${quoted}`, replyToMessageId: last.id, threadId: det.id,
+        bodyHtml: `<p><br></p>${sig(f, inp.kind)}${quoted}`, replyToMessageId: last.id, threadId: det.id,
         fromReason: reason, fromWarning: null, threadEmail: f.email, threadReason: reason,
       };
     }

@@ -1,15 +1,20 @@
-//! Gmail signature import into Identities (Settings → Identities, "Refresh from Gmail").
+//! Gmail signature import into the signature library (Settings → Identities, "Refresh from
+//! Gmail"; docs/m1-design.md "Signature library").
 //!
 //! `GET gmail/v1/users/me/settings/sendAs` (scope https://mail.google.com/, already granted at
-//! sign-in) lists the mailbox's send-as addresses with their signature HTML. For each entry:
-//! the matching identity's signature is updated (sanitised like any signature,
-//! `settings::clean_signature`; hosted image URLs stay links), and a verified send-as address
-//! with no identity yet becomes an alias identity.
+//! sign-in) lists the mailbox's send-as addresses with their signature HTML. For each entry
+//! with a signature: one library entry "Gmail · <address>" (source `gmail:<address>`,
+//! sanitised like any signature, `settings::clean_signature`; hosted image URLs stay links)
+//! is added or updated, and assigned to that identity only when the identity never had a
+//! signature choice (the user's choice, "none" included, is never reassigned). A verified
+//! send-as address with no identity yet becomes an alias identity. A manual entry with the
+//! same HTML (e.g. moved into the library by migration 5) is adopted instead of copied.
 //!
-//! Local edits win over an automatic import: per identity the hash of the last imported
-//! signature is stored, and an automatic import only replaces a signature that still equals
-//! it (or an empty one never imported). Otherwise the local one is kept and the status records
-//! that Gmail's differs. A manual refresh with `overwrite` replaces it (the UI confirms first).
+//! Local edits win over an automatic import: per address the hash of the entry as last
+//! imported is stored, and an automatic import only replaces an entry that still equals it.
+//! Otherwise the local one is kept and the status records that Gmail's differs. A manual
+//! refresh with `overwrite` replaces it (the UI confirms first). An imported entry deleted
+//! here stays deleted (the import record is a tombstone), as does a removed alias.
 //!
 //! When: in the background right after a Google sign-in adds an account, once at launch for
 //! Google accounts never imported (a few seconds after launch, off the main thread), and on
@@ -38,7 +43,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::accounts::AccountStore;
-use crate::appdb::{AppDb, NewIdentity, now_unix};
+use crate::appdb::{AppDb, NewIdentity, Signature, SOURCE_GMAIL_PREFIX, SOURCE_MANUAL, now_unix};
 use crate::settings::{Settings, clean_signature};
 use crate::types::Provider;
 use token::{GoogleCreds, TokenCache};
@@ -50,8 +55,7 @@ pub const LAUNCH_DELAY: Duration = Duration::from_secs(6);
 /// How long after a sign-in the new account is imported (its first inbox paint goes first).
 pub const SIGN_IN_DELAY: Duration = Duration::from_secs(3);
 const STATE_PREFIX: &str = "gmailSignatureImport:";
-/// Same limit as `Settings::identity_save`.
-const MAX_SIGNATURE: usize = 100_000;
+use crate::settings::MAX_SIGNATURE;
 
 pub const GMAIL_API_DISABLED: &str =
     "Enable the Gmail API in your Google Cloud project (APIs & Services → Library → Gmail API), then Refresh.";
@@ -311,6 +315,20 @@ pub struct IdentityImport {
     /// The last import kept a locally edited signature that differs from Gmail's.
     #[serde(default)]
     pub gmail_differs: bool,
+    /// Imported into the signature library (records from before it describe the identity's
+    /// own signature). With no `gmail:<address>` entry left, the entry was deleted here.
+    #[serde(default)]
+    pub library: bool,
+}
+
+/// Library source of an address's Gmail entry.
+pub fn source_of(email: &str) -> String {
+    format!("{SOURCE_GMAIL_PREFIX}{}", email.to_ascii_lowercase())
+}
+
+/// Library name of an address's Gmail entry.
+pub fn entry_name(email: &str) -> String {
+    format!("Gmail · {}", email.to_ascii_lowercase())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -344,12 +362,12 @@ pub struct ImportStatus {
     pub last_imported_at: Option<i64>,
     pub last_attempt_at: Option<i64>,
     pub error: Option<ImportErrorView>,
-    /// Identities whose signature was edited here since the last import (a manual refresh
+    /// Addresses whose Gmail entry was edited here since the last import (a manual refresh
     /// would replace them: the UI confirms first).
     pub edited_locally: Vec<String>,
-    /// Identities where the last import kept the local signature although Gmail's differs.
+    /// Addresses where the last import kept the local entry although Gmail's differs.
     pub gmail_differs: Vec<String>,
-    /// Signatures changed / aliases added by the last successful import.
+    /// Library entries added or changed / aliases added by the last successful import.
     pub updated: usize,
     pub created: usize,
 }
@@ -369,8 +387,22 @@ fn save_state(appdb: &AppDb, account_id: &str, st: &StoredState) {
     }
 }
 
-/// Local signature differs from what was last imported (an empty one never imported counts
-/// as untouched). Used by `apply` for every Gmail entry.
+/// The manual entry migration 5 made from a pre-library import whose hash is `hash`: the
+/// identity's own entry first, else any manual entry with that HTML. An entry edited since
+/// the upgrade has another hash and is left alone (the local edit wins; Gmail's is added).
+fn migrated_entry(appdb: &AppDb, ident: &crate::appdb::Identity, hash: &str) -> Result<Option<Signature>, crate::appdb::AppDbError> {
+    let manual = |s: &Signature| s.source == SOURCE_MANUAL && sig_hash(&s.html) == hash;
+    if let Some(id) = &ident.signature_id {
+        if let Ok(s) = appdb.signature_get(id) {
+            if manual(&s) {
+                return Ok(Some(s));
+            }
+        }
+    }
+    Ok(appdb.signature_list()?.into_iter().find(|s| manual(s)))
+}
+
+/// Local entry differs from what was last imported. Used by `apply` for every Gmail entry.
 fn edited_locally(local: &str, last: Option<&IdentityImport>) -> bool {
     match last {
         Some(l) => sig_hash(local) != l.hash,
@@ -382,15 +414,20 @@ fn edited_locally(local: &str, last: Option<&IdentityImport>) -> bool {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ApplyReport {
+    /// Library entries added or replaced.
     pub updated: Vec<String>,
+    /// Alias identities added.
     pub created: Vec<String>,
-    /// Kept the local signature (edited here); Gmail's differs.
+    /// Kept the local entry (edited here); Gmail's differs.
     pub kept_local: Vec<String>,
     pub skipped: Vec<String>,
+    /// Identities given their Gmail entry (they had no signature choice).
+    pub assigned: Vec<String>,
 }
 
-/// Write Gmail's send-as entries into the account's identities (see the module doc for the
-/// overwrite rules). Updates `st.identities`. Synchronous: local DB only.
+/// Write Gmail's send-as entries into the signature library and the account's identities
+/// (see the module doc for the overwrite rules). Updates `st.identities`. Synchronous: local
+/// DB only.
 pub fn apply(
     appdb: &AppDb,
     settings: &Settings,
@@ -399,7 +436,7 @@ pub fn apply(
     overwrite: bool,
     st: &mut StoredState,
 ) -> Result<ApplyReport, ImportError> {
-    let db_err = |e: crate::appdb::AppDbError| ImportError::new("app-db", format!("Could not update identities: {e}"));
+    let db_err = |e: crate::appdb::AppDbError| ImportError::new("app-db", format!("Could not update signatures: {e}"));
     // The account's own identity may not be seeded yet (import right after sign-in).
     appdb
         .identity_seed(NewIdentity {
@@ -420,39 +457,97 @@ pub fn apply(
             continue;
         }
         let gmail_hash = sig_hash(&gmail);
+        let last = st.identities.get(&key).cloned();
+
+        // The identity: existing, or a verified send-as address becomes an alias.
         let existing = appdb.identity_list(Some(&account.id)).map_err(db_err)?;
-        match existing.iter().find(|i| i.email.eq_ignore_ascii_case(&e.email)) {
-            Some(cur) => {
-                let last = st.identities.get(&key);
-                if sig_hash(&cur.signature_html) == gmail_hash {
-                    st.identities.insert(key, IdentityImport { hash: gmail_hash, gmail_differs: false });
-                } else if overwrite || !edited_locally(&cur.signature_html, last) {
-                    appdb.identity_update(&cur.id, &cur.name, &gmail).map_err(db_err)?;
-                    st.identities.insert(key, IdentityImport { hash: gmail_hash, gmail_differs: false });
-                    report.updated.push(cur.email.clone());
-                } else {
-                    let hash = last.map(|l| l.hash.clone()).unwrap_or_default();
-                    st.identities.insert(key, IdentityImport { hash, gmail_differs: true });
-                    report.kept_local.push(cur.email.clone());
-                }
-            }
+        let ident = match existing.into_iter().find(|i| i.email.eq_ignore_ascii_case(&e.email)) {
+            Some(i) => Some(i),
             // Imported before and removed here since: the user doesn't want it in the From
             // switcher. The import record stays as a tombstone; adding it by hand brings it back.
-            None if st.identities.contains_key(&key) => report.skipped.push(e.email.clone()),
+            None if last.is_some() => None,
             None if e.verified => {
                 let name = if e.display_name.is_empty() { account.display_name.as_str() } else { e.display_name.as_str() };
-                match settings.identity_save(None, &account.id, &e.email, name, &gmail) {
+                match settings.identity_save(None, &account.id, &e.email, name, None) {
                     Ok(i) => {
-                        st.identities.insert(key, IdentityImport { hash: sig_hash(&i.signature_html), gmail_differs: false });
-                        report.created.push(i.email);
+                        report.created.push(i.email.clone());
+                        Some(i)
                     }
                     Err(err) => {
                         log::warn!("gmail signatures: alias {} not added: {err}", e.email);
-                        report.skipped.push(e.email.clone());
+                        None
                     }
                 }
             }
-            None => report.skipped.push(e.email.clone()), // not verified in Gmail: can't send as it
+            None => None, // not verified in Gmail: can't send as it
+        };
+        // No identity (unverified, or removed here): nothing to import for it.
+        let Some(ident) = ident else {
+            report.skipped.push(e.email.clone());
+            continue;
+        };
+
+        // The library entry.
+        let source = source_of(&e.email);
+        let mut entry = appdb.signature_by_source(&source).map_err(db_err)?;
+        if entry.is_none() {
+            if last.as_ref().is_some_and(|l| l.library) {
+                // Imported into the library before and deleted here: stays deleted.
+                report.skipped.push(key.clone());
+                continue;
+            }
+            // Imported before the library existed: migration 5 turned that import into a
+            // manual entry (the old record's hash is its HTML). Adopt it, with the old record,
+            // so the rules below update it to Gmail's current signature like before.
+            if let Some(l) = last.as_ref().filter(|l| !l.library && !l.hash.is_empty()) {
+                if let Some(m) = migrated_entry(appdb, &ident, &l.hash).map_err(db_err)? {
+                    let rename = (m.name.eq_ignore_ascii_case(&e.email)).then(|| entry_name(&e.email));
+                    entry = Some(appdb.signature_set_source(&m.id, &source, rename.as_deref()).map_err(db_err)?);
+                    st.identities.insert(key.clone(), IdentityImport { hash: l.hash.clone(), gmail_differs: false, library: true });
+                }
+            }
+        }
+        if entry.is_none() {
+            if gmail.trim().is_empty() {
+                // Nothing to save; remember the address (alias tombstone).
+                st.identities.entry(key).or_insert(IdentityImport { hash: String::new(), gmail_differs: false, library: false });
+                continue;
+            }
+            entry = Some(match appdb.signature_manual_with_html(&gmail).map_err(db_err)? {
+                // Already saved by hand or by migration 5: adopt it rather than add a copy.
+                Some(m) => {
+                    let rename = (m.name.eq_ignore_ascii_case(&e.email)).then(|| entry_name(&e.email));
+                    appdb.signature_set_source(&m.id, &source, rename.as_deref()).map_err(db_err)?
+                }
+                None => {
+                    let s = appdb.signature_add(&entry_name(&e.email), &gmail, &source).map_err(db_err)?;
+                    report.updated.push(key.clone());
+                    s
+                }
+            });
+            st.identities.insert(key.clone(), IdentityImport { hash: gmail_hash.clone(), gmail_differs: false, library: true });
+        }
+        let entry = entry.expect("set above");
+        let rec = st.identities.get(&key).cloned().filter(|l| l.library);
+        if sig_hash(&entry.html) == gmail_hash {
+            st.identities.insert(key.clone(), IdentityImport { hash: gmail_hash, gmail_differs: false, library: true });
+        } else if gmail.trim().is_empty() {
+            // Gmail's signature was cleared: keep the saved one (it may be in use elsewhere;
+            // delete it here if it's no longer wanted).
+            let hash = rec.map(|l| l.hash).unwrap_or_else(|| sig_hash(&entry.html));
+            st.identities.insert(key.clone(), IdentityImport { hash, gmail_differs: false, library: true });
+        } else if overwrite || !edited_locally(&entry.html, rec.as_ref()) {
+            appdb.signature_update(&entry.id, None, Some(&gmail)).map_err(db_err)?;
+            st.identities.insert(key.clone(), IdentityImport { hash: gmail_hash, gmail_differs: false, library: true });
+            report.updated.push(key.clone());
+        } else {
+            let hash = rec.map(|l| l.hash).unwrap_or_default();
+            st.identities.insert(key.clone(), IdentityImport { hash, gmail_differs: true, library: true });
+            report.kept_local.push(key.clone());
+        }
+        // Assign only where nothing was ever chosen.
+        if !ident.signature_chosen && appdb.identity_assign_if_unset(&ident.id, &entry.id).map_err(db_err)? {
+            report.assigned.push(ident.email.clone());
         }
     }
     if let Err(e) = settings.export() {
@@ -490,23 +585,20 @@ impl SigImport {
     /// Status of one account (local reads only).
     pub fn status(&self, account_id: &str) -> ImportStatus {
         let st = load_state(&self.appdb, account_id);
-        let idents = self.appdb.identity_list(Some(account_id)).unwrap_or_default();
-        // Only identities Gmail knows (an import record exists): a local-only alias is never
-        // touched by a refresh, so it isn't "edited here" in this sense.
-        let edited = idents
-            .iter()
-            .filter(|i| {
-                st.identities
-                    .get(&i.email.to_ascii_lowercase())
-                    .is_some_and(|l| edited_locally(&i.signature_html, Some(l)))
-            })
-            .map(|i| i.email.clone())
-            .collect();
-        let differs = idents
-            .iter()
-            .filter(|i| st.identities.get(&i.email.to_ascii_lowercase()).is_some_and(|x| x.gmail_differs))
-            .map(|i| i.email.clone())
-            .collect();
+        // Only addresses Gmail knows with an entry in the library (a manual entry is never
+        // touched by a refresh, so it isn't "edited here" in this sense).
+        let mut edited = Vec::new();
+        let mut differs = Vec::new();
+        for (addr, rec) in st.identities.iter().filter(|(_, r)| r.library) {
+            if let Ok(Some(entry)) = self.appdb.signature_by_source(&source_of(addr)) {
+                if edited_locally(&entry.html, Some(rec)) {
+                    edited.push(addr.clone());
+                }
+                if rec.gmail_differs {
+                    differs.push(addr.clone());
+                }
+            }
+        }
         let state = if self.running.lock().contains(account_id) {
             "running"
         } else if st.error.is_some() {
@@ -600,8 +692,9 @@ impl SigImport {
         })
         .await?;
         log::info!(
-            "gmail signatures: {account_id}: {} updated, {} alias(es) added, {} kept local, {} skipped",
+            "gmail signatures: {account_id}: {} saved, {} assigned, {} alias(es) added, {} kept local, {} skipped",
             report.updated.len(),
+            report.assigned.len(),
             report.created.len(),
             report.kept_local.len(),
             report.skipped.len()

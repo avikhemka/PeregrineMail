@@ -646,7 +646,16 @@ export interface Identity {
   accountId: string;
   email: string;
   name: string;
+  /** Default signature for new emails (from the signature library; "" = none). */
   signatureHtml: string;
+  /** Default signature for replies and forwards ("" = none). */
+  replySignatureHtml?: string;
+  /** Library entry for new emails (null = none). */
+  signatureId?: string | null;
+  /** Library entry for replies / forwards when not the same as new emails (null = none). */
+  replySignatureId?: string | null;
+  /** Replies and forwards use the new-email signature (default true). */
+  replySameAsNew?: boolean;
   /** Global default (CMP-4 fallback); listed first. */
   isDefault: boolean;
   accountDefault: boolean;
