@@ -63,12 +63,32 @@ env -i PATH=/usr/bin:/bin CONFIG_DIR_PATH="$SMOKE" IDENTITY_SERVER=disabled \
   ICU_TIMEZONE_FILES_DIR="$APP/Contents/Resources/engine/icu-tzdata" \
   "$ENGINE" --mode migrate >"$SMOKE/out.txt" 2>&1 || true
 grep -q '"error":null' "$SMOKE/out.txt" || { cat "$SMOKE/out.txt" >&2; echo "[build-app] bundled engine failed --mode migrate" >&2; exit 1; }
-# The bundle Tauri makes carries only the linker's ad-hoc signature on the main executable
-# (no sealed resources), which `codesign --verify` rejects. Ad-hoc sign the whole bundle,
-# engine included, so it verifies and opens cleanly on this Mac.
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || { echo "[build-app] ad-hoc signing failed" >&2; exit 1; }
+# Sign the whole bundle, engine included (Tauri's bundle has only the linker's signature on the
+# main executable, which `codesign --verify` rejects).
+#
+# Identity: a stable code-signing certificate when this Mac has one, so the app's designated
+# requirement ("com.peregrine.app, signed by <you>") is the same for every build and Keychain
+# "Always Allow" keeps working across updates. An ad-hoc signature's requirement is the build's
+# cdhash, so every new build was a stranger to the Keychain and asked once per item again.
+# Choose with PEREGRINE_SIGN_IDENTITY (a name or SHA-1 from `security find-identity -v -p
+# codesigning`, or "-" for ad-hoc); default: the first "Apple Development" identity, else ad-hoc.
+SIGN_ID="${PEREGRINE_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_ID" ]]; then
+  SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null \
+    | sed -nE 's/^ *[0-9]+\) ([0-9A-F]{40}) "Apple Development: .*/\1/p' | tail -1)"
+  SIGN_ID="${SIGN_ID:--}"
+fi
+if [[ "$SIGN_ID" == "-" ]]; then
+  SIGN_NAME="ad-hoc"
+else
+  SIGN_NAME="$(security find-identity -v -p codesigning 2>/dev/null | grep -F "$SIGN_ID" | sed -nE 's/.*"(.*)".*/\1/p' | head -1)"
+  SIGN_NAME="${SIGN_NAME:-$SIGN_ID}"
+fi
+codesign --force --deep --timestamp=none --sign "$SIGN_ID" "$APP" >/dev/null 2>&1 \
+  || { echo "[build-app] signing with $SIGN_NAME failed (set PEREGRINE_SIGN_IDENTITY=- for ad-hoc)" >&2; exit 1; }
 codesign --verify --deep --strict "$APP" || { echo "[build-app] signature does not verify" >&2; exit 1; }
-log "signed (ad-hoc) and verified"
+log "signed ($SIGN_NAME) and verified"
+log "designated requirement: $(codesign -dr - "$APP" 2>&1 | sed -n 's/^designated => //p')"
 
 log "done: $APP"
 if [[ $INSTALL == 1 ]]; then

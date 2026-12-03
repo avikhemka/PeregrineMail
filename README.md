@@ -68,7 +68,10 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
 
    `--install` quits a running Peregrine, replaces /Applications/Peregrine.app with the new
    build and opens it (`scripts/install-app.sh` does just that step; `--open` instead opens the
-   build in place). For development instead:
+   build in place). Builds are signed with your Apple Development certificate when the
+   Mac has one (Xcode → Settings → Accounts), so Keychain "Always Allow" lasts across updates;
+   otherwise ad-hoc, and macOS asks again after each build. Override with
+   `PEREGRINE_SIGN_IDENTITY`. For development instead:
 
    ```bash
    scripts/build-engine.sh          # -> build/engine/mailsync (arm64)
