@@ -1327,8 +1327,9 @@ voice/language/facts, the selection is the user message verbatim, temperature 0.
 `clamp(2 × est + 200, 256, 4000)`. Summary: one overview sentence + up to five `- ` lines
 (decisions, open questions, owners), temperature 0.2, max 500.
 
-AI-6 "write in my voice" (`useVoiceSamples`, the ⌘J "Use my writing style" switch; off sends
-neither part). (1) The account's **style profile** (`ai.styleProfiles[accountId]`, user text
+AI-6 "write in my voice" (`useVoiceSamples`, set from Settings → AI → "Write in my style",
+`ai.useWritingStyle`; the ⌘J bar has no switch, only a quiet "Using your writing style" /
+"Writing style off" line; off sends neither part). (1) The account's **style profile** (`ai.styleProfiles[accountId]`, user text
 ≤ 2,000 chars) as "How <name> writes" in `<style>…</style>`, framed as style notes, not
 instructions. (2) Up to **12 examples** of the user's own sent mail (`ai/voice.rs`), each
 ≤ 800 chars, ≤ 9,000 in all, as `<example n to="<name>" kind="reply|new">` blocks framed as

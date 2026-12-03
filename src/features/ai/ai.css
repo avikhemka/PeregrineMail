@@ -1413,3 +1413,12 @@
   flex-basis: auto;
   margin: 0;
 }
+
+/* Short windows: while the instruction box is up (focus is in it, not the body) the
+ * formatting toolbar steps aside so the message being replied to stays in view; it is back as
+ * soon as the bar closes. ⌘B / ⌘I still work in the body. */
+@media (max-height: 600px) {
+  .composer:has(> .ai-bar--prompt.ai-bar--draft) > .ed > .ed-tools {
+    display: none;
+  }
+}

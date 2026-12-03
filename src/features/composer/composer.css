@@ -796,3 +796,11 @@
   font-size: var(--text-xs);
   line-height: 1.5;
 }
+
+/* Short windows (the app's minimum is 720×480): an open long recipient list gets ~2 lines, not
+ * ~5, so the body, the AI bar and Send all keep a place in the composer. */
+@media (max-height: 600px) {
+  .cf-rcpt:not(.is-collapsed) .cf-tokens {
+    max-height: min(150px, 12vh);
+  }
+}

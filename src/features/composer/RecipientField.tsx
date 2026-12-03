@@ -5,8 +5,9 @@
 // or paste of a list make tokens, Backspace on an empty field removes the last.
 //
 // A long list never takes the composer over: unfocused, a field is one line of chips plus
-// "+N more" (N exact); focusing it (Tab in, a click, the +N chip) shows them all in a box of
-// at most ~5 lines that scrolls; Tab / a click away folds it back to one line.
+// "+N more" (N exact); focusing it (Tab in, a click on a chip, the +N chip or a gap) shows them
+// all in a box of at most ~5 lines that scrolls; Tab / a click away folds it back to one line,
+// unless half-typed text is still in it.
 
 import type React from "react";
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
@@ -105,7 +106,8 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
   const open = focused && text.trim().length > 0 && shown.length > 0;
 
   // ── one line when unfocused: measure the first chips, keep those that fit, "+N more" ──
-  const collapsed = !focused && value.length > 0;
+  // Uncommitted text keeps the field open: folded, it would be squeezed behind "+N more".
+  const collapsed = !focused && value.length > 0 && !text.trim();
   const [width, setWidth] = useState(0);
   const [fit, setFit] = useState<{ key: string; n: number } | null>(null);
   const fitKey = collapsed ? `${width}|${value.map((p) => p.email).join(",")}` : "";
@@ -133,10 +135,17 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
     const n = avail > 0 ? chipsThatFit(chips, value.length, gap, avail, more, 24) : Math.min(value.length, 3);
     setFit({ key: fitKey, n });
   });
-  // Expanded: keep the end in view, where the input (and the caret) is.
+  // Expanded: on focus, or when a chip is added, show the end, where the input (and the caret)
+  // is. Removing a chip (its x, a double-click edit) leaves the scroll where it was.
+  const prevLen = useRef(value.length);
+  const prevFocused = useRef(focused);
   useLayoutEffect(() => {
     const box = tokensRef.current;
-    if (focused && box) box.scrollTop = box.scrollHeight;
+    const grew = value.length > prevLen.current;
+    const gained = focused && !prevFocused.current;
+    prevLen.current = value.length;
+    prevFocused.current = focused;
+    if (focused && box && (grew || gained)) box.scrollTop = box.scrollHeight;
   }, [focused, value.length]);
   const hidden = collapsed ? value.slice(shownCount) : [];
   const more = hidden.length ? moreLabel(hidden) : null;
@@ -200,9 +209,14 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
               key={p.email}
               className={`token${valid ? "" : " token--bad"}`}
               title={valid ? formatRecipient(p) : `“${p.email}” doesn’t look like an email address`}
-              // Clicking a chip keeps the field open (no blur → collapse under the pointer).
+              // Clicking a chip keeps the field open (no blur → collapse under the pointer); on a
+              // folded field it opens it, with the cursor in the field, like the +N chip.
               onMouseDown={(e) => {
                 if (focused) e.preventDefault();
+                else if (!(e.target as Element).closest(".token-x")) {
+                  e.preventDefault();
+                  inputRef.current?.focus();
+                }
               }}
               onDoubleClick={() => {
                 onChange(value.filter((x) => x !== p));

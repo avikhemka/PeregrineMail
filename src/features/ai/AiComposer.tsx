@@ -63,17 +63,35 @@ const TONES = ["Friendly", "Formal", "Direct", "Warm", "Confident", "Apologetic"
 /** The instruction box grows with what you type up to this many lines, then scrolls. */
 export const PROMPT_MAX_LINES = 6;
 
-/** Fit a textarea to its text: one line empty, up to `maxLines`, then it scrolls. */
-export function fitTextarea(el: HTMLTextAreaElement, maxLines = PROMPT_MAX_LINES): void {
+/** Fit a textarea to its text: one line empty, up to `maxLines`, then it scrolls. The cap is
+ *  also bounded by the CSS max-height and `capPx` (the room the composer has left), and is
+ *  rounded down to whole lines so a line is never shaved; it never goes below one line. */
+export function fitTextarea(el: HTMLTextAreaElement, maxLines = PROMPT_MAX_LINES, capPx = Infinity): void {
   const cs = getComputedStyle(el);
   const line = parseFloat(cs.lineHeight) || 20;
   const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
   const cssMax = parseFloat(cs.maxHeight); // "none" → NaN
-  const max = Math.min(Math.round(line * maxLines + pad), Number.isFinite(cssMax) ? cssMax : Infinity);
+  const limit = Math.min(line * maxLines + pad, Number.isFinite(cssMax) ? cssMax : Infinity, capPx);
+  const max = Math.round(pad + line * Math.max(1, Math.floor((limit - pad + 0.5) / line)));
   el.style.height = "auto";
   const h = el.scrollHeight;
   el.style.height = `${Math.min(h, max)}px`;
   el.style.overflowY = h > max ? "auto" : "hidden";
+  // Typing at the end of a box that scrolls (or just got shorter): keep the caret's line in view.
+  if (h > max && el.selectionEnd === el.value.length) el.scrollTop = h;
+}
+
+/** Fit the instruction box, then, if that leaves the body less than its minimum (the editor's
+ *  toolbar plus `.ed-wrap`'s min-height; a short window, a long Cc opened) or pushes the
+ *  composer past its height, give the shortfall back out of the box so the body and Send stay
+ *  in view. */
+export function fitPrompt(el: HTMLTextAreaElement): void {
+  fitTextarea(el);
+  const c = el.closest<HTMLElement>(".composer");
+  if (!c) return;
+  const ed = c.querySelector<HTMLElement>(":scope > .ed");
+  const over = Math.max(c.scrollHeight - c.clientHeight, ed ? ed.scrollHeight - ed.clientHeight : 0);
+  if (over > 0) fitTextarea(el, PROMPT_MAX_LINES, el.offsetHeight - over);
 }
 
 function placeCaretAtMarker(root: HTMLElement): void {
@@ -291,8 +309,31 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   // The instruction box wraps and grows with its text (to PROMPT_MAX_LINES, then scrolls).
   useLayoutEffect(() => {
     const el = inputRef.current;
-    if (el) fitTextarea(el);
+    if (el) fitPrompt(el);
   }, [instruction, phase, mode]);
+  // …and again when it gets narrower or wider (text re-wraps), or the rest of the composer
+  // grows or shrinks (a long Cc opened or folded): the box gives way to keep the body in view.
+  const promptOpen = phase === "prompt" && mode === "draft";
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!promptOpen || !el || typeof ResizeObserver === "undefined") return;
+    let lastW = -1; // the box's own height changes (fitPrompt) don't count, only its width
+    const ro = new ResizeObserver((entries) => {
+      let resized = false;
+      for (const en of entries) {
+        if (en.target !== el) resized = true;
+        else if (Math.round(en.contentRect.width) !== lastW) {
+          lastW = Math.round(en.contentRect.width);
+          resized = true;
+        }
+      }
+      if (resized) fitPrompt(el);
+    });
+    ro.observe(el);
+    const c = el.closest(".composer");
+    if (c) for (const ch of c.children) if (!ch.contains(el)) ro.observe(ch);
+    return () => ro.disconnect();
+  }, [promptOpen]);
 
   const paint = (html: string) => {
     cancelAnimationFrame(raf.current);
@@ -464,6 +505,8 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     }
     if (phase === "prompt" && mode === "draft") {
       // ↵ writes; ⇧↵ is a new line in the instructions (the textarea's own key).
+      // Only from the box: Enter / Space on the style line's links open Settings.
+      if (e.target !== inputRef.current) return;
       if (k === "Enter" && !e.shiftKey && !e.metaKey && !e.nativeEvent.isComposing) {
         stop();
         startDraft();

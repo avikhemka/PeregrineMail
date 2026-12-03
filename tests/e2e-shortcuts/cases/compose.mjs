@@ -905,9 +905,16 @@ function rcptProbe(label) {
   const wrap = c.querySelector(".ed-wrap");
   const r = wrap.getBoundingClientRect();
   const cr = c.getBoundingClientRect();
+  const br = box.getBoundingClientRect();
+  const texts = [...box.querySelectorAll(".token:not(.token--more) .token-text")];
   return {
     collapsed: row.classList.contains("is-collapsed"),
     chips: box.querySelectorAll(".token:not(.token--more):not(.token--pending)").length,
+    // Folded: the +N chip is inside the box (not clipped off its right edge), and no chip is cut to "…".
+    moreInside: more ? more.getBoundingClientRect().right <= br.right + 0.5 && more.getBoundingClientRect().left >= br.left : null,
+    ellipsised: texts.filter((t) => t.scrollWidth > t.clientWidth + 1).map((t) => t.textContent),
+    scrollTop: box.scrollTop,
+    inputValue: inp.value,
     more: more ? { text: more.textContent, aria: more.getAttribute("aria-label") } : null,
     boxHeight: box.clientHeight,
     boxScroll: box.scrollHeight,
@@ -932,13 +939,89 @@ test("Reply all to 130+ people: Cc is one line + '+N more', the body keeps its r
   assert.ok(cc.more, "a +N more chip");
   const n = Number(/\+(\d+) more/.exec(cc.more.text)?.[1]);
   assert.ok(cc.chips >= 1 && n >= 100, `some chips and +N for the rest (${cc.chips} + ${n})`);
-  assert.equal(cc.chips + n >= 130, true, "N is the exact rest");
+  assert.equal(cc.moreInside, true, "the +N chip sits inside the row, not clipped off its edge");
+  assert.deepEqual(cc.ellipsised, [], "no visible chip is cut to an ellipsis");
   assert.match(cc.more.aria, new RegExp(`^${n} more recipients hidden`), "the +N chip announces the hidden count");
   assert.ok(cc.bodyVisible >= 160, `the body is visible (${cc.bodyVisible}px)`);
   assert.equal(cc.focus, "body", "caret stays in the body");
   // Typing goes into the body.
   await app.type("Thanks all");
   assert.match((await cmp(app)).bodyText, /Thanks all/);
+  // N is the exact rest: expanded, the field holds exactly chips + N.
+  await app.page.focus('section.composer input[aria-label="Cc"]');
+  await app.settle();
+  const open = await rcpt(app, "Cc");
+  assert.ok(!open.collapsed);
+  assert.equal(open.chips, cc.chips + n, `chips + N = every recipient (${cc.chips} + ${n} vs ${open.chips})`);
+  assert.ok(open.chips >= 130, "all 130+ are there");
+});
+
+/** Reply all to 130+, then open Cc (focus); returns the expanded probe. */
+async function bigCcOpen(app) {
+  await app.openThread();
+  await app.press("enter");
+  await cmpUntil(app, (x) => x?.title === "Reply all" && x.focus === "body", "Reply all composer");
+  await app.settle(60);
+  await app.page.focus('section.composer input[aria-label="Cc"]');
+  await app.settle();
+  const cc = await rcpt(app, "Cc");
+  assert.ok(!cc.collapsed && cc.boxScroll > cc.boxHeight, "Cc open and scrolling");
+  return cc;
+}
+
+test("Long Cc: removing a chip with its × keeps the box where it was scrolled", { covers: ["recipient.expand@composer"], query: BIG }, async (app) => {
+  const before = await bigCcOpen(app);
+  await app.eval(() => {
+    document.querySelector('section.composer input[aria-label="Cc"]').parentElement.scrollTop = 0;
+  });
+  await app.settle();
+  const firstName = await app.eval(() => document.querySelector('section.composer input[aria-label="Cc"]').parentElement.querySelector(".token .token-text").textContent);
+  await app.click('section.composer .cf-rcpt:has(input[aria-label="Cc"]) .token:first-child .token-x');
+  const cc = await rcpt(app, "Cc");
+  assert.equal(cc.chips, before.chips - 1, "one chip removed");
+  assert.equal(cc.focus, "Cc", "the cursor stays in Cc");
+  assert.ok(cc.scrollTop <= 2, `the box stays at the top (scrollTop ${cc.scrollTop})`);
+  const next = await app.eval(() => document.querySelector('section.composer input[aria-label="Cc"]').parentElement.querySelector(".token .token-text").textContent);
+  assert.notEqual(next, firstName, "the next chip is now first, under the pointer");
+  // A second × right there works without re-scrolling.
+  await app.click('section.composer .cf-rcpt:has(input[aria-label="Cc"]) .token:first-child .token-x');
+  const cc2 = await rcpt(app, "Cc");
+  assert.equal(cc2.chips, before.chips - 2);
+  assert.ok(cc2.scrollTop <= 2, "still at the top");
+  // Adding one (typing an address and a comma) scrolls to the end, where the cursor is.
+  await app.type("new.person@example.com,");
+  const cc3 = await rcpt(app, "Cc");
+  assert.equal(cc3.chips, before.chips - 1, "added");
+  assert.ok(cc3.boxScroll - cc3.boxHeight - cc3.scrollTop < 4, "the end (the new chip, the cursor) is in view");
+});
+
+test("Long Cc folded: clicking a visible chip opens the field with the cursor in it", { covers: ["recipient.expand@composer"], query: BIG }, async (app) => {
+  await app.openThread();
+  await app.press("enter");
+  await cmpUntil(app, (x) => x?.title === "Reply all" && x.focus === "body", "Reply all composer");
+  await app.settle(60);
+  assert.ok((await rcpt(app, "Cc")).collapsed, "folded");
+  await app.click('section.composer .cf-rcpt:has(input[aria-label="Cc"]) .token:first-child .token-text');
+  const cc = await rcpt(app, "Cc");
+  assert.equal(cc.focus, "Cc", "the cursor is in Cc (not lost)");
+  assert.ok(!cc.collapsed && !cc.more, "every chip shown");
+  await app.type("z");
+  assert.equal((await rcpt(app, "Cc")).inputValue, "z", "typing goes into the field");
+});
+
+test("Long Cc: half-typed text keeps the field open on leaving it, readable and intact", { covers: ["recipient.expand@composer"], query: BIG }, async (app) => {
+  await bigCcOpen(app);
+  await app.type("zzqqxx partial name");
+  await app.click("section.composer .ed-body > p:first-child");
+  const cc = await rcpt(app, "Cc");
+  assert.equal(cc.focus, "body", "focus moved to the body");
+  assert.equal(cc.inputValue, "zzqqxx partial name", "the text is still there");
+  assert.ok(!cc.collapsed && !cc.more, "the field stays open (not squeezed behind +N)");
+  // Clear it: the field folds again on the next leave.
+  await app.page.fill('section.composer input[aria-label="Cc"]', "");
+  await app.settle();
+  await app.click("section.composer .ed-body > p:first-child");
+  assert.ok((await rcpt(app, "Cc")).collapsed, "with the text gone it folds");
 });
 
 test("Tab into a long Cc shows every chip in a scrolling box; Tab out folds it; ⇧Tab back in expands; ⌫ still removes the last", { covers: ["recipient.expand@composer", "recipient.backspace@composer"], query: BIG }, async (app) => {
@@ -965,6 +1048,8 @@ test("Tab into a long Cc shows every chip in a scrolling box; Tab out folds it; 
   cc = await rcpt(app, "Cc");
   assert.notEqual(cc.focus, "Cc", "Tab moved on");
   assert.ok(cc.collapsed && cc.more && cc.lines === 1, `Tab out folds Cc to one line (${JSON.stringify(cc)})`);
+  assert.equal(cc.moreInside, true, "+N inside the row");
+  assert.deepEqual(cc.ellipsised, [], "no chip cut to an ellipsis");
   assert.equal(cc.chips + Number(/\+(\d+) more/.exec(cc.more.text)[1]), total - 1, "+N counts what is hidden, exactly");
   await app.press("shift+tab");
   cc = await rcpt(app, "Cc");
