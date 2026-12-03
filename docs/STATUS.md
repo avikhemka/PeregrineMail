@@ -566,3 +566,37 @@ email very frequently." Contract: docs/m1-design.md "Reading" → "People you kn
 - Not covered by this suite (mock limits): native menu accelerators and WKWebView key events
   (check ⌘-chords in the real app), engine-only semantics (left to the Rust contract tests),
   and which file Quick Look previews (the mock only counts calls).
+
+## Links in messages and keys after a click into one (WebKit, branch `webkit-links-keys`)
+
+Owner report (3 Dec 2026): clicking a link in an email did nothing. Root cause, proved with a
+native WKWebView harness: message HTML renders in `<iframe sandbox>` without `allow-scripts`,
+and WebKit never runs event listeners on such a frame, even ones the parent added. The parent's
+click and keydown listeners therefore never ran in the app; the click became a new-window
+request that Tauri denied. Chromium runs those listeners, so the Chromium-only e2e suite and the
+browser mock never saw it. Second symptom of the same cause: after a click into a message body,
+no shortcut worked until focus was moved out.
+
+- Links: `src-tauri/src/links.rs`. The main window is built in `setup` from its config entry
+  (`create: false`) with `on_navigation` / `on_new_window`: http(s) and mailto open in the
+  default browser / mail app (opener plugin, Rust API) and are cancelled in the webview; the
+  app origin and the message frames (`about:srcdoc`) load; every other scheme is refused. Pure
+  decision functions, unit-tested. Left, ⌘ and middle click all arrive as a navigation for the
+  link (checked in a real WKWebView with real mouse events), so each opens exactly once.
+- Keys: focus that lands in a message frame moves to the frame's wrapper (`div.mail-frame`,
+  tabIndex -1) on the next task; text selected in the message stays selected and ⌘C copies it
+  (document `copy` handler reads the frame's selection; it stays out when a field has focus, so
+  ⌘C in the palette, recipients or composer copies the field's text). docs/m1-design.md "Sandbox reasoning".
+- The shortcut suite now runs in WebKit as well as Chromium (`--browser webkit|chromium|both`,
+  default both; CI runs both as hard gates): 344 cases, each engine green with full coverage.
+  New cases (`cases/message-body.mjs`): link click opens a new window with the link's URL and
+  the app stays put; ⌘-click and middle-click; S / J / K / E / # / Esc after a click on message
+  text; drag-select then ⌘C; ⌘C in a field with a message selection; ⌘C after a click
+  elsewhere; unsubscribe and invitation Join links.
+- Other WebKit-only bugs it found, fixed: links inserted with ⌘K (and anything inserted by
+  paste, snippets or AI) carried `style="font-size: var(--text-lg); font-family:
+  var(--font-ui)"` into the mail (WebKit copies custom-property CSS into insertHTML; the editor
+  now drops `var(--…)` inline styles); the split editor's name field was not focused for a new
+  split (a timer raced React's commit).
+- Not run in the real app here (it would share the owner's LaunchAgent and support folder);
+  the Tauri window and handlers are covered by `cargo test` (build) and the WKWebView harness.

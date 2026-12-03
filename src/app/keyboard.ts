@@ -13,8 +13,8 @@ declare global {
 const recordTimings = import.meta.env.DEV;
 
 /**
- * Feed a keydown into the keymap. Also used for events forwarded from inside
- * message iframes, so the shortcuts keep working after clicking into a body.
+ * Feed a keydown into the keymap. Message iframes never keep focus (MailFrame's
+ * installFrameFocus hands it back), so every key reaches the window listener.
  */
 export function dispatchKey(e: KeyboardEvent): void {
   if (e.defaultPrevented || e.isComposing) return;

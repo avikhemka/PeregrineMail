@@ -13,6 +13,7 @@ mod engine;
 mod gmailsig;
 mod identity;
 mod keychain;
+mod links;
 mod oauth;
 mod paths;
 mod reading;
@@ -47,6 +48,9 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(move |app| {
             let setup_at = started.elapsed();
+            // The main window (hidden until shown below): built here rather than by Tauri from
+            // the config so it carries the link handlers (READ-2, links.rs).
+            links::create_main_window(app.handle())?;
             paths::ensure_dirs()?;
             let accounts = Arc::new(AccountStore::load()?);
             let engine = Arc::new(Supervisor::new(app.handle().clone(), accounts.clone()));

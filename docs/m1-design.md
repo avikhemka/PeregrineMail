@@ -901,10 +901,48 @@ and `<base target="_blank">`.
   known sandbox escape needs *both* `allow-scripts` and `allow-same-origin`.
 - `allow-same-origin` is there for the parent only: it lets our code read
   `contentDocument` to size the frame (ResizeObserver on the content root, so
-  height tracks reflow and images), toggle quoted text, forward keydown to the
-  keymap (shortcuts keep working after clicking into a message) and intercept
-  link clicks → `@tauri-apps/plugin-opener` `openUrl` (http/https/mailto
-  only; `window.open` in the browser mock).
+  height tracks reflow and images), toggle quoted text, resolve images and read
+  the frame's selection for ⌘C.
+- **No listeners on the frame.** WebKit (the app's engine, WKWebView) never runs
+  event listeners on a document whose frame has scripting disabled, even ones
+  the parent added; Chromium does. (Until 3 Dec 2026 link clicks and keys were
+  handled by such listeners: in the app, links did nothing and shortcuts died
+  after a click into a message. Chromium-only tests hid it; the shortcut suite
+  now runs in WebKit too.)
+- **Links** (`src-tauri/src/links.rs`): every `<a>`/`<area>` has
+  `target="_blank"` (sanitiser + `<base>`). A click, ⌘-click or middle-click
+  is a WebKit navigation request with no target frame (then a new-window
+  request); `allow-popups` + `allow-popups-to-escape-sandbox` let it exist. The
+  main window is built in `setup` from its `tauri.conf.json` entry
+  (`create: false`) with two handlers, both on pure, unit-tested decisions:
+  `on_navigation` allows the app origin (`tauri://localhost`, the dev server
+  in development) and `about:blank` / `about:srcdoc` (the message frames);
+  http/https/mailto go to the system (opener plugin's Rust API: default
+  browser / mail app) and are cancelled; every other scheme (file, data,
+  javascript, tel, custom) is refused. `on_new_window` (`window.open`, and a
+  link if a navigation was ever allowed through) opens http/https/mailto the
+  same way and always denies the window. So a link opens exactly once and the
+  app never gets a second webview. Checked against a real WKWebView with real
+  mouse events (left, ⌘, middle click all arrive as a navigation for the link's
+  URL). In the browser mock the same click opens a popup tab.
+- **Focus rule** (`MailFrame.tsx` `installFrameFocus`): focus never stays in a
+  message frame. When it lands there (a click in the body: window `blur` with
+  the frame as `activeElement`, or `focusin` on the iframe element) focus moves,
+  on the next task, to the frame's wrapper `div.mail-frame` (`tabIndex -1`, no
+  focus ring, `preventScroll`): not a field, so every key reaches the window
+  keymap. (Not `iframe.blur()`: in WKWebView that leaves the frame focused and
+  drops a drag selection in progress.) Selection is per frame, so text selected in
+  the message (even a drag still in progress) survives. ⌘C / Edit ▸ Copy with
+  no selection of the app's own copies the selection of the frame last clicked
+  into (document `copy`: `text/plain` + `text/html` from
+  `contentDocument.getSelection()`). It stays out when focus is in a field
+  (input, textarea, select, contenteditable: their selection never shows in
+  `document.getSelection()`, so the browser copies it) or the app has a
+  selection of its own. The message selection stays copyable as long as it is
+  highlighted (a click elsewhere in the app leaves it); a click into another
+  message clears the old one's, so only one message selection exists. Links Peregrine draws itself (unsubscribe,
+  invitation Join, onboarding) are in the main document, where handlers run:
+  they call `openUrl` (`window.open` in the browser mock).
 - No `allow-forms`, no `allow-top-navigation`: forms can't submit and the
   frame can't navigate the app.
 - The CSP inside the frame stops all fetches (remote images, tracking pixels,
