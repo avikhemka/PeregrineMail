@@ -137,6 +137,16 @@ export class Keymap {
   private availability = new Map<string, () => boolean>();
   private pending: { seq: string; at: number } | null = null;
   private pendingListeners = new Set<(seq: string | null) => void>();
+  /** The chord sequence being dispatched by `handle` (null outside it, e.g. a palette or click run). */
+  private dispatching: string | null = null;
+  /** The command that handled the last key `handle` consumed (null if none ran). */
+  lastHandled: string | null = null;
+
+  /** While a handler runs from a key: the sequence that triggered it ("space", "g i"). Lets a
+   *  view treat one of a command's keys differently (Scheduled: Space must not edit a send). */
+  get currentChord(): string | null {
+    return this.dispatching;
+  }
 
   define(def: CommandDef): void {
     this.defs.set(def.id, def);
@@ -170,8 +180,18 @@ export class Keymap {
 
   /** Run whichever command bound to `seq` handles it first. */
   private runSeq(seq: string): boolean {
-    for (const id of this.bindings.get(seq) ?? []) if (this.run(id)) return true;
-    return false;
+    this.dispatching = seq;
+    try {
+      for (const id of this.bindings.get(seq) ?? []) {
+        if (this.run(id)) {
+          this.lastHandled = id;
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      this.dispatching = null;
+    }
   }
 
   /** Hide a command from `commands()` while `fn()` is false (e.g. AI commands without a key). */
@@ -246,6 +266,7 @@ export class Keymap {
    * should preventDefault).
    */
   handle(e: KeyLike, now: number = Date.now()): boolean {
+    this.lastHandled = null;
     const chord = chordFromEvent(e);
     if (!chord) return false;
     const pending = this.pending;

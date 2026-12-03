@@ -69,8 +69,8 @@ export const COMMANDS = {
     split: "the cursor row opens",
     drafts: "a draft row resumes in the composer (CMP-7); a thread without a draft opens as a conversation",
     snoozed: "the snoozed conversation opens",
-    scheduled: "the scheduled message opens in the composer for editing (no longer scheduled until re-sent)",
-  }, "Enter and Space. In an open conversation thread.open declines: Enter becomes compose.replyAll and Space attachment.quicklook."),
+    scheduled: "Enter: the scheduled message opens in the composer for editing (no longer scheduled until re-sent); Space is inert there (never un-schedules a send)",
+  }, "Enter and Space. In an open conversation thread.open declines: Enter becomes compose.replyAll and Space attachment.quicklook. Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."),
   "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog"], ["list"], {
     thread: "the conversation closes; the list shows with the cursor on that row",
     search: "search closes; the view and cursor it was opened from come back",

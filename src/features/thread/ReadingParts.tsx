@@ -311,6 +311,7 @@ export function Attachments({ files, onToast }: { files: FileRef[]; onToast: (te
             <button
               className="file-main"
               data-file-id={f.id}
+              data-keys-space=""
               onClick={() => act(f, "open")}
               aria-busy={busy}
               title={

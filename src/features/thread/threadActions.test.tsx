@@ -38,7 +38,7 @@ function buttons(node: ReactNode): ReactElement<{ onClick: (e: unknown) => void;
   walk(node);
   return out as never;
 }
-const click = () => ({ stopPropagation() {}, currentTarget: { blur() {} } });
+const click = () => ({ detail: 1, stopPropagation() {}, currentTarget: { blur() {} } });
 
 let ran: string[] = [];
 let detach: (() => void)[] = [];

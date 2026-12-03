@@ -14,11 +14,16 @@ export function withKey(title: string, id: string): string {
   return k ? `${title} (${displayKeys(k).join(" ")})` : title;
 }
 
-/** Run a command from a click, then hand the keyboard back to the page: a focused button would
- *  keep a focus ring and nothing else (the keymap ignores focused buttons' Enter/Space anyway). */
+/** After a mouse click, hand the keyboard back to the page so the shortcuts keep working. A
+ *  button pressed from the keyboard (reached with Tab, Enter/Space: see activatesFocusedControl
+ *  in app/keyboard.ts; detail 0) keeps focus, so Tab carries on from it. */
+function releaseAfterClick(e: MouseEvent<HTMLElement>): void {
+  if (e.detail > 0) e.currentTarget.blur();
+}
+
 function runFromClick(e: MouseEvent<HTMLElement>, id: string): void {
   e.stopPropagation();
-  e.currentTarget.blur();
+  releaseAfterClick(e);
   keymap.run(id);
 }
 
@@ -113,11 +118,11 @@ export function MessageReplyButtons({ m, threadId, latest, mine }: { m: MessageV
             title={title}
             onClick={(e) => {
               e.stopPropagation();
-              e.currentTarget.blur();
+              releaseAfterClick(e);
               startReply(k, threadId, m.id, latest);
             }}
           >
-            {REPLY_ICON[k](14)}
+            {REPLY_ICON[k](15)}
           </button>
         );
       })}
@@ -140,7 +145,7 @@ export function ReplyBar({ m, threadId, mine }: { m: MessageView; threadId: stri
             data-reply={k}
             title={withKey(REPLY_TITLE[k], REPLY_COMMAND[k])}
             onClick={(e) => {
-              e.currentTarget.blur();
+              releaseAfterClick(e);
               startReply(k, threadId, m.id, true);
             }}
           >

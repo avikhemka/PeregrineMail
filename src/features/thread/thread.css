@@ -5,7 +5,8 @@
   min-height: 0;
 }
 
-/* Full pane width (the mail frame is as wide as the pane; an email's own HTML sets its measure). */
+/* Full pane width, left-aligned. The mail frame caps a text-only message's measure itself
+   (MailFrame FRAME_BASE_CSS); table layouts (newsletters) keep the pane width. */
 .tv-col {
   padding: 0 var(--pane-x) var(--s-8);
 }
@@ -87,19 +88,21 @@
   color: var(--accent);
 }
 
-/* Reply icons in an open message's header: faint until the header is hovered. */
+/* Reply icons in an open message's header: always visible (they are the reply controls in view
+   on a long conversation); hovering the header lifts them from --ink-3 to --ink-2. */
 .msg-acts {
   display: inline-flex;
   align-items: center;
   gap: 0;
   margin: -4px -6px 0 0;
-  opacity: 0.55;
-  transition: opacity var(--dur-1) var(--ease-out);
 }
 
-.msg-head:hover .msg-acts,
-.msg-acts:focus-within {
-  opacity: 1;
+.msg-head:hover .msg-act {
+  color: var(--ink-2);
+}
+
+.msg-head:hover .msg-act:hover {
+  color: var(--ink);
 }
 
 .msg-act {

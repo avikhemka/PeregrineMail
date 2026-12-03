@@ -9,6 +9,7 @@ import { accountColor } from "../../lib/format";
 import { nextFrame } from "../../lib/frame";
 import { formatFull } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
+import { keymap } from "../../lib/keys";
 import { workflowApi, type OutboxItemM4 } from "../snooze/api";
 import { IconClockSmall } from "../snooze/icons";
 import { WhenPicker } from "../snooze/WhenPicker";
@@ -104,7 +105,9 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   };
   useCommand("nav.down", () => step(1), keys);
   useCommand("nav.up", () => step(-1), keys);
-  useCommand("thread.open", () => doEdit(cur), keys);
+  // Enter edits (which takes the send out of the outbox); Space, thread.open's other key, is a
+  // look elsewhere and must never un-schedule a send by accident, so it is inert here.
+  useCommand("thread.open", () => (keymap.currentChord === "space" ? false : doEdit(cur)), keys);
   useCommand("snooze.open", () => (cur && canReschedule(cur) ? (setPicking(cur), true) : false), keys);
   useCommand("scheduled.cancel", () => doCancel(cur), keys);
   useCommand("scheduled.sendNow", () => doNow(cur), keys);

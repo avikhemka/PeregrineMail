@@ -188,3 +188,60 @@ test("An older message's header Reply replies to that message, not the newest", 
   s = await pUntil(app, (x) => x.composer?.title === "Reply", "Reply composer (newest)");
   assert.equal(s.draftArgs?.args?.messageId, undefined, "the newest message's button is R");
 });
+
+/** Press Tab until the focused element matches `selector` (the browser's own focus order). */
+async function tabTo(app, selector, max = 60) {
+  for (let i = 0; i < max; i++) {
+    await app.page.keyboard.press("Tab");
+    if (await app.eval((sel) => !!document.activeElement?.matches(sel), selector)) return;
+  }
+  throw new Error(`Tab never reached ${selector}`);
+}
+
+test("A header button reached with Tab: Enter / Space press it (nothing else runs)", async (app) => {
+  await open(app, ONE_FILE);
+  await tabTo(app, 'article.tv .tv-act[data-command="triage.star"]');
+  await app.press("enter");
+  let st = await app.until((x) => x.openFlags?.headerStar, "Enter on the focused Star button stars");
+  let s = await p(app);
+  assert.equal(s.composer, null, "Enter pressed the button, it did not Reply all");
+  assert.equal(st.thread.id, ONE_FILE);
+  // The button keeps focus after a keyboard press; Space on it unstars (no Quick Look, no page down).
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-command")), "triage.star", "focus stays on the pressed button");
+  const q0 = await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0);
+  await app.press("space");
+  st = await app.until((x) => x.openFlags && !x.openFlags.headerStar, "Space on the focused Star button unstars");
+  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0), q0, "no Quick Look");
+  // Enter on a Tab-focused Reply bar button is that button.
+  await tabTo(app, 'article.tv .tv-replybar .tv-reply[data-reply="forward"]');
+  await app.press("enter");
+  s = await pUntil(app, (x) => x.composer?.title === "Forward", "Enter on the focused Forward button forwards");
+});
+
+test("A list control reached with Tab: Space presses it instead of opening the cursor row", async (app) => {
+  const s0 = await app.state();
+  assert.equal(s0.title, "Inbox");
+  await tabTo(app, "nav .sb-item[title^='Starred']");
+  await app.press("space");
+  const s = await app.until((x) => x.title === "Starred", "Space pressed the sidebar's Starred");
+  assert.equal(s.thread, null, "no conversation opened");
+  // After a mouse click the shortcuts still win: Space opens the cursor row.
+  await app.click("nav .sb-item[title^='Inbox']");
+  await app.until((x) => x.title === "Inbox" && x.rows.length, "Inbox again");
+  const id = (await app.state()).cursor?.id;
+  await app.press("space");
+  await app.until((x) => x.thread && x.thread.id === id, "Space after a click opens the cursor row");
+});
+
+test("A mouse click right after a Tab is a click: Space then opens the cursor row, not the clicked control", async (app) => {
+  await app.until((x) => x.title === "Inbox" && x.rows.length, "Inbox");
+  await tabTo(app, "nav .sb-item[title^='Starred']");
+  // Tab and the click within a few ms of each other: focus that lands on the click is mouse focus.
+  await app.page.keyboard.press("Tab");
+  await app.page.click("nav .sb-item[title^='Inbox']");
+  await app.settle();
+  const id = (await app.until((x) => x.title === "Inbox" && x.cursor, "Inbox cursor")).cursor.id;
+  await app.press("space");
+  const s = await app.until((x) => x.thread && x.thread.id === id, "Space opens the cursor row");
+  assert.equal(s.title === "Starred", false);
+});
