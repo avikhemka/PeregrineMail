@@ -322,6 +322,12 @@ pub static KEYS: &[KeyDef] = &[
         validate: |v| one_of(v, &["system", "light", "dark"]),
     },
     KeyDef {
+        key: "layout.sidebarCollapsed",
+        doc: "Collapse the sidebar to an icon rail (⌘\\ or the palette's \"Toggle sidebar\").",
+        default: || json!(false),
+        validate: boolean,
+    },
+    KeyDef {
         key: "app.launchAtLogin",
         doc: "Open Peregrine at login, hidden in the menu bar (LaunchAgent). Applied on change and at launch.",
         default: || json!(false),

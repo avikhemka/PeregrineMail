@@ -180,6 +180,15 @@ export const IconReply = (p: P) => (
   </Svg>
 );
 
+/** Sidebar toggle: a window with its left pane (filled when collapsed = "show the sidebar"). */
+export const IconSidebar = ({ collapsed, ...p }: P & { collapsed?: boolean }) => (
+  <Svg {...p}>
+    <rect x="2" y="3" width="12" height="10" rx="1.6" />
+    <path d="M6.2 3v10" />
+    {!collapsed && <path d="M3.8 5.6h0.8M3.8 7.6h0.8" />}
+  </Svg>
+);
+
 export function RoleIcon({ role, ...p }: P & { role: Role | string | null }) {
   switch (role) {
     case "inbox": return <IconInbox {...p} />;

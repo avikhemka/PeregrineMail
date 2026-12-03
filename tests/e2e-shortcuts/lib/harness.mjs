@@ -52,6 +52,7 @@ const NAMED = {
   left: "ArrowLeft",
   right: "ArrowRight",
   backspace: "Backspace",
+  backslash: "Backslash",
   delete: "Delete",
   tab: "Tab",
   space: "Space",

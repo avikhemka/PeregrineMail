@@ -96,6 +96,12 @@ export const COMMANDS = {
   "go.scheduled": c("navigation", ["list", "thread", "snoozed"], ["typing", "composer", "sheet", "settings"], "Scheduled panel replaces the list; any open conversation and selection close"),
   "split.next": c("navigation", ["split"], ["thread", "list", "typing", "composer", ...MODALS], "the next split tab becomes active (wraps); its rows show", "Tab. Inert means: the keymap declines (no splits / a conversation open) and Tab does browser focus traversal instead."),
   "split.prev": c("navigation", ["split"], ["thread", "list", "typing", "composer", ...MODALS], "the previous split tab becomes active (wraps)"),
+  "layout.toggleSidebar": c("navigation", ["list", "thread", "search", "palette"], ["typing", "composer", "sheet", "settings"], {
+    list: "the sidebar collapses to the icon rail (:root[data-sidebar=collapsed], .sb 78 px wide); again: expands. The list keeps its cursor and rows and widens",
+    thread: "the rail toggles; the open conversation stays open and re-measures to the new width",
+    search: "the rail toggles; the results and the query stay",
+    palette: "palette \"Toggle sidebar\": the rail toggles after the palette closes",
+  }, "⌘\\ (by key position too). Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."),
 
   // ── triage ────────────────────────────────────────────────────────────
   "triage.archive": c("triage", ["list", "thread", "search", "selection", "select-all", "split", "snoozed-thread"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], {

@@ -6,6 +6,7 @@ import ReactDOM from "react-dom/client";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import { App, Onboarding } from "./app/App";
+import { applyCachedLayout } from "./features/settings/layout";
 import { applyCachedTheme } from "./features/settings/theme";
 import { loadSettings, seedSettings } from "./features/settings/store";
 import { refreshSplits, seedSplits } from "./features/splits/useSplits";
@@ -15,10 +16,11 @@ import { preloadAllAtIdle } from "./lib/lazy";
 import { installLogForwarding } from "./lib/logForward";
 import { installTimings } from "./lib/timings";
 
-// SET-3: theme attribute before the first paint; then the real settings (theme, shortcut
-// overrides) arrive with the boot reply and are applied before React mounts.
+// SET-3: theme (and sidebar layout) attributes before the first paint; then the real settings
+// (theme, layout, shortcut overrides) arrive with the boot reply and are applied before React mounts.
 installLogForwarding();
 applyCachedTheme();
+applyCachedLayout();
 
 void bootReady()
   .catch(() => null)

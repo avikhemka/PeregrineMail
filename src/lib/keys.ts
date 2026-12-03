@@ -53,6 +53,7 @@ const NAMED: Record<string, string> = {
   PageUp: "pageup",
   Home: "home",
   End: "end",
+  "\\": "backslash",
 };
 
 const MOD_ORDER = ["mod", "ctrl", "alt", "shift"];
@@ -66,6 +67,9 @@ export function chordFromEvent(e: KeyLike): string | null {
   if ((e.altKey || e.metaKey || e.ctrlKey) && /^Key[A-Z]$/.test(code)) {
     // Option+letter produces "∂" etc.; use the physical key instead.
     base = code.slice(3).toLowerCase();
+  } else if ((e.altKey || e.metaKey || e.ctrlKey) && code === "Backslash") {
+    // ⌘\ by position (layouts where that key types another character, Option+\ = "«").
+    base = "backslash";
   } else if (NAMED[e.key]) {
     base = NAMED[e.key];
   } else if (e.key.length === 1) {
@@ -78,7 +82,8 @@ export function chordFromEvent(e: KeyLike): string | null {
   if (e.ctrlKey) mods.push("ctrl");
   if (e.altKey) mods.push("alt");
   // Shift is part of a symbol ("#", "?"), so only record it for letters and named keys.
-  const symbol = e.key.length === 1 && !/[a-z]/i.test(e.key) && e.key !== " ";
+  // The backslash position is a named key: ⌘⇧\ ("|") stays distinct from ⌘\.
+  const symbol = e.key.length === 1 && !/[a-z]/i.test(e.key) && e.key !== " " && base !== "backslash";
   if (e.shiftKey && !symbol) mods.push("shift");
   return [...mods, base].join("+");
 }
@@ -113,6 +118,7 @@ export function displayKeys(seq: string): string[] {
     right: "→",
     space: "Space",
     backspace: "⌫",
+    backslash: "\\",
   };
   const out: string[] = [];
   for (const chord of seq.split(" ")) {
@@ -358,6 +364,11 @@ export const M6_COMMANDS: CommandDef[] = [
   { id: "settings.accounts", title: "Settings: Accounts", group: "Settings" },
 ];
 
+/** Layout: the sidebar collapses to an icon rail (setting `layout.sidebarCollapsed`). */
+export const LAYOUT_COMMANDS: CommandDef[] = [
+  { id: "layout.toggleSidebar", title: "Toggle sidebar", keys: ["mod+backslash"], group: "General" },
+];
+
 /** The app-wide keymap instance. */
 export const keymap = new Keymap();
 for (const c of [...M1_COMMANDS, ...M2_COMMANDS]) keymap.define(c);
@@ -365,6 +376,7 @@ for (const c of M5_COMMANDS) keymap.define(c);
 for (const c of M3_COMMANDS) keymap.define(c);
 for (const c of M4_COMMANDS) keymap.define(c);
 for (const c of M6_COMMANDS) keymap.define(c);
+for (const c of LAYOUT_COMMANDS) keymap.define(c);
 
 /** True when the event target is a text field (keys belong to it, not to us). */
 export function isEditableTarget(t: EventTarget | null): boolean {
