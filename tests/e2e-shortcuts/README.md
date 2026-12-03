@@ -93,3 +93,5 @@ test("S stars the cursor row; S again unstars", { covers: ["triage.star@list"] }
   key in `annotations.mjs` needs a case before it can merge.
 - Rows carry `data-thread-id` (`.tl [role=option][data-thread-id]`); the open conversation is
   `article.tv[data-thread-id]`.
+
+**macOS Keyboard navigation.** WebKit only moves Tab focus to buttons and links when macOS "Keyboard navigation" is on (`AppleKeyboardUIMode` = 2; System Settings → Keyboard). The owner's Mac has it on, and CI turns it on before the WebKit run; the Tab-to-button cases fail with it off.

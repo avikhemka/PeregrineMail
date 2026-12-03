@@ -79,6 +79,10 @@ jobs:
       - run: node tests/e2e-shortcuts/inventory.mjs --check
       # WebKit is the engine the app runs in (WKWebView): message frames, focus and links behave
       # differently from Chromium there, so both engines are a hard gate.
+      # macOS "Keyboard navigation" (Tab reaches buttons and links) is on on the owner's Mac and
+      # off on CI images; WebKit follows it, so the Tab-to-button cases need it on here too.
+      - name: keyboard navigation on (as on the owner's Mac)
+        run: defaults write NSGlobalDomain AppleKeyboardUIMode -int 2
       - name: shortcuts in WebKit
         run: node tests/e2e-shortcuts/run.mjs --browser webkit --jobs 3 --retries 1 --coverage
       - name: shortcuts in Chromium
