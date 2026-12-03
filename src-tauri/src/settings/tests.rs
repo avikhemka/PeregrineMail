@@ -378,3 +378,19 @@ fn remote_images_migration_is_one_shot() {
     let t = open_with(Some(r#"{"settings":{"reading.remoteImages":"block"}}"#));
     assert_eq!(t.db.setting_get::<String>("reading.remoteImages").unwrap().as_deref(), Some("block"));
 }
+
+#[test]
+fn per_job_models_validate() {
+    let t = open_with(None);
+    for key in ["ai.models", "ai.anthropic.models"] {
+        assert_eq!(
+            t.s.set(key, &json!({"summarize": "  cheap/model ", "draft": "", "edit": null})).unwrap(),
+            json!({"summarize": "cheap/model"}),
+            "{key}"
+        );
+        assert!(t.s.set(key, &json!({"nope": "x"})).unwrap_err().to_string().contains("unknown job"));
+        assert!(t.s.set(key, &json!({"ask": 3})).is_err());
+        assert!(t.s.set(key, &json!({"ask": "x".repeat(201)})).is_err());
+        assert!(t.s.set(key, &json!(["x"])).is_err());
+    }
+}

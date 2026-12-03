@@ -381,7 +381,15 @@ export type AiProvider = "openrouter" | "anthropic";
 export interface AiProviderStatus {
   configured: boolean;
   defaultModel: string | null;
+  /** Per-job model choices, {job: model id} (`AiJob`); a job left out uses the default model.
+   *  Absent from an older backend. */
+  jobModels?: Partial<Record<AiJob, string>>;
+  /** Jobs whose chosen model the provider no longer offers: they use the default model. */
+  staleJobs?: AiJob[];
 }
+
+/** What an AI request is for: the per-job model setting's keys and the spend log's kinds. */
+export type AiJob = "draft" | "edit" | "summarize" | "ask" | "style" | "auto-summary" | "auto-category";
 
 export interface AiStatus {
   /** The active provider has a key (AI-1: everything AI is hidden when false). */
@@ -421,7 +429,10 @@ export interface AiSettingsInput {
   accountEnabled?: Record<string, boolean> | null;
   /** Switch the active provider. */
   provider?: AiProvider | null;
+  /** Which provider `defaultModel` and `jobModels` are for (else the active one). */
   modelProvider?: AiProvider | null;
+  /** Per-job models to change; "" puts that job back on the default model. */
+  jobModels?: Partial<Record<AiJob, string>> | null;
 }
 
 /** ai_key_set result. A rejected Claude API key fails the command (invalid-key) instead. */

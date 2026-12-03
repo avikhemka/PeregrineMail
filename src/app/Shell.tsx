@@ -56,6 +56,7 @@ import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "
 import type { AiFocus, SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
 import { autoSummaryStore } from "../features/ai/autoSummary";
+import { activeProvider, jobModel } from "../features/ai/settingsForm";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
 import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
 
@@ -262,8 +263,9 @@ export function Shell() {
   // AI-7 ask your inbox (⇧A).
   const [asking, setAsking] = useState(false);
   const aiStatus = useAiStatus();
-  // AI-8: list summaries are cached per provider and model; a switch drops the old one's lines.
-  const aiScope = aiStatus ? `${aiStatus.provider ?? "openrouter"}|${aiStatus.defaultModel ?? ""}` : "";
+  // AI-8: list summaries are cached per provider and model (the Automatic summaries one); a
+  // switch drops the old one's lines.
+  const aiScope = aiStatus ? `${activeProvider(aiStatus)}|${jobModel(aiStatus, activeProvider(aiStatus), "auto-summary") ?? ""}` : "";
   useEffect(() => {
     if (aiScope) autoSummaryStore.setScope(aiScope);
   }, [aiScope]);

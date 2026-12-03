@@ -28,6 +28,10 @@
 //!   to the split engine (`splits::SplitEngine::set_ai_labels`), which re-evaluates
 //!   membership without touching the mail DB.
 //!
+//! Models: each feature has its own (`jobs.rs`: `auto-summary`, `auto-category`; unset = the
+//! provider's default), and its cache rows are keyed by it, so a new model for one feature
+//! starts that feature over without touching the other.
+//!
 //! Cache keys (`ai_cache`: thread, kind, provider, model, `version_key`):
 //! * `line`: `l1:<newest non-draft message id>:<non-draft count>`; new mail makes it stale and
 //!   the thread is summarised again.
@@ -49,6 +53,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::client::{self, ChatRequest, StreamError};
+use super::jobs::Job as AiJob;
 use super::provider::{Effort, Provider};
 use super::{AiService, MailSource, Prepared, context, prompts, spend};
 use crate::appdb::{AiCacheEntry, AppDb};
@@ -144,6 +149,14 @@ impl AutoConfig {
 
     fn any(&self) -> bool {
         self.summaries || self.classify()
+    }
+
+    /// The model to show for the features that are on (summaries' first), given each
+    /// feature's model. None: no feature that is on has a model (or none is on).
+    fn shown_model<'a>(&self, line: Option<&'a str>, cat: Option<&'a str>) -> Option<&'a str> {
+        let line = line.filter(|_| self.summaries);
+        let cat = cat.filter(|_| self.classify());
+        line.or(cat)
     }
 }
 
@@ -362,6 +375,9 @@ struct State {
     last_error: Option<String>,
     /// Threads with nothing to do for the summary, at this (message count, last message) hint.
     seen_line: HashMap<String, (u32, i64)>,
+    /// Provider and model `seen_line` was worked out for: a new summaries model starts over
+    /// (its cache is its own).
+    line_for: Option<String>,
     /// Threads the classifier answered or can't classify (drafts only, a refused request).
     seen_cat: HashSet<String>,
     /// Current valid classifications, and what they were loaded for.
@@ -436,7 +452,8 @@ impl AutoAi {
         }
     }
 
-    /// Reload the classifications when categories, provider or model changed, and push them.
+    /// Reload the classifications when categories, provider or the categories' model changed,
+    /// and push them. `model`: the Automatic categories model (`AiJob::AutoCategory`).
     fn refresh_labels(&self, db: &AppDb, cfg: &AutoConfig, p: Provider, model: Option<&str>, now: i64) {
         {
             // An edited category list: let the edits settle before anything is re-classified.
@@ -483,7 +500,7 @@ impl AutoAi {
         let Some(db) = self.appdb() else { return };
         let cfg = AutoConfig::load(&db);
         let p = self.ai.provider().unwrap_or_default();
-        let model = self.ai.default_model(p).ok().flatten();
+        let model = self.ai.job_model(p, AiJob::AutoCategory).ok().flatten();
         self.refresh_labels(&db, &cfg, p, model.as_deref(), crate::appdb::now_unix());
     }
 
@@ -509,13 +526,27 @@ impl AutoAi {
         let Some(db) = self.appdb() else { return self.finish(Outcome::Off) };
         let cfg = AutoConfig::load(&db);
         let p = self.ai.provider().unwrap_or_default();
-        let model = self.ai.default_model(p).ok().flatten();
-        self.refresh_labels(&db, &cfg, p, model.as_deref(), now);
+        // Each feature has its own model (per-job choice, else the default; `jobs.rs`).
+        let line_model = self.ai.job_model(p, AiJob::AutoSummary).ok().flatten();
+        let cat_model = self.ai.job_model(p, AiJob::AutoCategory).ok().flatten();
+        self.refresh_labels(&db, &cfg, p, cat_model.as_deref(), now);
+        {
+            let lf = line_model.as_ref().map(|m| format!("{}|{m}", p.id()));
+            let mut s = self.state.lock();
+            if s.line_for != lf {
+                s.seen_line.clear();
+                s.line_for = lf;
+            }
+        }
         if !cfg.any() {
             return self.finish(Outcome::Off);
         }
         let Some(key) = self.ai.key(p).ok().flatten() else { return self.finish(Outcome::NoKey) };
-        let Some(model) = model else { return self.finish(Outcome::NoModel) };
+        // No-model when no feature that is on has a model (a model for a feature that is off
+        // does not count: nothing would run).
+        if cfg.shown_model(line_model.as_deref(), cat_model.as_deref()).is_none() {
+            return self.finish(Outcome::NoModel);
+        }
         let until = self.state.lock().backoff_until;
         if now < until {
             return self.finish(Outcome::Backoff(until));
@@ -528,7 +559,7 @@ impl AutoAi {
             return self.finish(Outcome::CapReached);
         }
         let slots = CONCURRENCY.min((cfg.max_requests - usage.requests) as usize);
-        let mut jobs = self.collect(mail, &db, &cfg, p, &model, slots, now);
+        let mut jobs = self.collect(mail, &db, &cfg, p, (line_model.as_deref(), cat_model.as_deref()), slots, now);
         if jobs.is_empty() {
             return self.finish(Outcome::Idle);
         }
@@ -588,7 +619,7 @@ impl AutoAi {
                                     thread_id: job.thread_id.clone(),
                                     kind: KIND_LINE.into(),
                                     provider: p.id().into(),
-                                    model: model.clone(),
+                                    model: job.prepared.preview.model.clone(),
                                     version_key,
                                     text: line,
                                     message_count,
@@ -607,7 +638,7 @@ impl AutoAi {
                                 thread_id: job.thread_id.clone(),
                                 kind: KIND_CATEGORY.into(),
                                 provider: p.id().into(),
-                                model: model.clone(),
+                                model: job.prepared.preview.model.clone(),
                                 version_key: key_for_answer(&answer, &cfg.categories),
                                 text: answer.clone(),
                                 message_count: 0,
@@ -701,9 +732,11 @@ impl AutoAi {
         }
     }
 
-    /// The next jobs, newest thread first.
+    /// The next jobs, newest thread first. `models`: (Automatic summaries, Automatic categories);
+    /// a feature without a model is skipped.
     #[allow(clippy::too_many_arguments)]
-    fn collect(&self, mail: &dyn MailSource, db: &AppDb, cfg: &AutoConfig, p: Provider, model: &str, slots: usize, now: i64) -> Vec<Job> {
+    fn collect(&self, mail: &dyn MailSource, db: &AppDb, cfg: &AutoConfig, p: Provider, models: (Option<&str>, Option<&str>), slots: usize, now: i64) -> Vec<Job> {
+        let (line_model, cat_model) = models;
         let recents = match mail.inbox_recent(WINDOW) {
             Ok(r) => r,
             Err(e) => {
@@ -718,7 +751,7 @@ impl AutoAi {
         };
         // Changes to the body waits: Some = (re)start or extend, None = the body is here.
         let mut waits: Vec<(String, Option<(String, i64, i64)>)> = Vec::new();
-        let classify = cfg.classify() && !settling;
+        let classify = cfg.classify() && !settling && cat_model.is_some();
         // Cached summaries whose row count moved without new mail (a draft came or went).
         let mut recounted = Vec::new();
         let mut enabled: HashMap<String, bool> = HashMap::new();
@@ -737,7 +770,7 @@ impl AutoAi {
             }
             let hint = (r.message_count, r.last_message_at);
             let want_cat = classify && !labelled.contains(&r.id) && !seen_cat.contains(&r.id);
-            let want_line = cfg.summaries && seen_line.get(&r.id) != Some(&hint);
+            let want_line = cfg.summaries && line_model.is_some() && seen_line.get(&r.id) != Some(&hint);
             if !want_cat && !want_line {
                 continue;
             }
@@ -776,7 +809,7 @@ impl AutoAi {
             let has_mail = newest.is_some();
             if want_cat {
                 if has_mail {
-                    let prepared = self.prepare_category(p, model, &t, &cfg.categories);
+                    let prepared = self.prepare_category(p, cat_model.unwrap_or_default(), &t, &cfg.categories);
                     jobs.push(job(&r, JobKind::Category, prepared, CATEGORY_MAX_TOKENS));
                 } else {
                     new_seen_cat.push(r.id.clone());
@@ -787,6 +820,7 @@ impl AutoAi {
                     new_seen_line.push((r.id.clone(), hint));
                 } else {
                     let vk = line_key(&t);
+                    let model = line_model.unwrap_or_default();
                     let cached = db.ai_cache_get(&r.id, KIND_LINE, p.id(), model).ok().flatten();
                     if let Some(c) = cached.filter(|c| c.version_key == vk) {
                         // Still the summary of this mail. The row shows it only while its
@@ -893,7 +927,10 @@ impl AutoAi {
         let db = self.appdb();
         let cfg = db.as_deref().map(AutoConfig::load);
         let p = self.ai.provider().unwrap_or_default();
-        let model = self.ai.default_model(p).ok().flatten();
+        // The model shown: that of a feature that is on (the summaries' first).
+        let line_model = self.ai.job_model(p, AiJob::AutoSummary).ok().flatten();
+        let cat_model = self.ai.job_model(p, AiJob::AutoCategory).ok().flatten();
+        let model = cfg.as_ref().and_then(|c| c.shown_model(line_model.as_deref(), cat_model.as_deref())).map(String::from);
         let usage = db.as_deref().map(|d| self.usage(d, now)).unwrap_or_default();
         let s = self.state.lock();
         let cfg = cfg.unwrap_or(AutoConfig {
@@ -939,14 +976,14 @@ impl AutoAi {
     }
 
     /// `ai_auto_summaries`: cached one-line summaries of these threads for the active provider
-    /// and model. Local only; empty while the feature is off.
+    /// and the Automatic summaries model. Local only; empty while the feature is off.
     pub fn summaries_for(&self, thread_ids: &[String]) -> HashMap<String, AiAutoSummary> {
         let Some(db) = self.appdb() else { return HashMap::new() };
         if !AutoConfig::load(&db).summaries {
             return HashMap::new();
         }
         let p = self.ai.provider().unwrap_or_default();
-        let Some(model) = self.ai.default_model(p).ok().flatten() else { return HashMap::new() };
+        let Some(model) = self.ai.job_model(p, AiJob::AutoSummary).ok().flatten() else { return HashMap::new() };
         let ids: Vec<String> = thread_ids.iter().take(500).cloned().collect();
         db.ai_cache_get_many(&ids, KIND_LINE, p.id(), &model)
             .unwrap_or_default()

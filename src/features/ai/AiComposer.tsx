@@ -18,7 +18,7 @@ import { showToast } from "../../app/toasts";
 import type { EditorHandle } from "../composer/Editor";
 import { describeAiError, type AiErrorView } from "./errors";
 import { cleanBody, composeBody, markerHtml, planDraft, planEdit, wordCount, type Split } from "./insert";
-import { accountEnabled } from "./settingsForm";
+import { accountEnabled, activeProvider, jobModel } from "./settingsForm";
 import { aiBus, useAiStatus } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard, IconQuill } from "./ui";
@@ -241,24 +241,24 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     snapshot.current = cleanBody(root.innerHTML);
     setErr(null);
     setText("");
-    // Setup problems show at once, from the local status (nothing is asked of the backend).
-    if (!status?.defaultModel) {
-      setMode(snap.collapsed ? "draft" : "edit");
+    // Setup problems show at once, from the local status (nothing is asked of the backend):
+    // the job's own model (Settings → AI → Model for each job), else the default.
+    const sp = snap.collapsed ? null : planEdit(snap.html);
+    const job = sp ? "edit" : "draft";
+    if (!jobModel(status ?? null, activeProvider(status), job)) {
+      setMode(job);
       setErr(describeAiError("no-model", ""));
       setPhase("error");
       return true;
     }
-    if (!snap.collapsed) {
-      const sp = planEdit(snap.html);
-      if (sp) {
-        split.current = sp;
-        setSelText(snap.selected);
-        setMode("edit");
-        setOpIdx(0);
-        setTonePick(false);
-        setPhase("prompt");
-        return true;
-      }
+    if (sp) {
+      split.current = sp;
+      setSelText(snap.selected);
+      setMode("edit");
+      setOpIdx(0);
+      setTonePick(false);
+      setPhase("prompt");
+      return true;
     }
     split.current = planDraft(snap.html.includes(markerHtml("a")) ? snap.html : root.innerHTML);
     setMode("draft");

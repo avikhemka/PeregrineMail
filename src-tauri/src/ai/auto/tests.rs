@@ -703,3 +703,101 @@ fn helpers() {
     assert_ne!(category_key(&cs[1]), category_key(&cs2[1]));
     assert_ne!(none_key(&cs), none_key(&cs2));
 }
+
+#[tokio::test]
+async fn each_automatic_feature_uses_its_own_model_and_cache() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.set(reg::AI_CATEGORIES_KEY, cats());
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    let jobs = |pairs: &[(&str, &str)]| {
+        let m = pairs.iter().map(|(j, m)| (j.to_string(), m.to_string())).collect();
+        e.ai.settings_set(AiSettingsInput { job_models: Some(m), ..Default::default() }).unwrap();
+    };
+    jobs(&[("auto-summary", "fast/summary"), ("auto-category", "fast/category")]);
+    while matches!(e.run(NOW).await, Outcome::Worked(_)) {}
+    let sent = e.fake.sent.lock().clone();
+    assert!(!sent.is_empty());
+    for r in &sent {
+        let structured = r.body.get("response_format").is_some();
+        assert_eq!(r.body["model"], if structured { "fast/category" } else { "fast/summary" });
+    }
+    assert_eq!(e.auto.summaries_for(&["t1".into()])["t1"].text, "Ana asks about t1.");
+    let st = e.auto.status(NOW);
+    assert_eq!(st.model.as_deref(), Some("fast/summary"));
+    // Spend logs each request under its feature and its own model.
+    let spend = e.ai.spend(0, 0).unwrap();
+    let by_model: Vec<&str> = spend.by_model.iter().map(|r| r.key.as_str()).collect();
+    assert!(by_model.contains(&"fast/summary") && by_model.contains(&"fast/category"), "{by_model:?}");
+
+    // A new summary model: the old lines are not served as its own, and the threads are
+    // summarised again; the categories (their model unchanged) stay and are not re-asked.
+    let n = e.fake.count();
+    jobs(&[("auto-summary", "other/summary")]);
+    assert!(e.auto.summaries_for(&["t1".into()]).is_empty());
+    let labels = e.auto.labels();
+    while matches!(e.run(NOW + 1).await, Outcome::Worked(_)) {}
+    let again = e.fake.sent.lock()[n..].to_vec();
+    assert!(!again.is_empty());
+    assert!(again.iter().all(|r| r.body["model"] == "other/summary" && r.body.get("response_format").is_none()));
+    assert_eq!(e.auto.labels(), labels);
+    assert_eq!(e.auto.summaries_for(&["t1".into()])["t1"].text, "Ana asks about t1.");
+
+    // A new category model: classifications come from its own cache (empty), so re-asked.
+    let n = e.fake.count();
+    jobs(&[("auto-category", "other/category")]);
+    while matches!(e.run(NOW + 2).await, Outcome::Worked(_)) {}
+    let again = e.fake.sent.lock()[n..].to_vec();
+    assert!(!again.is_empty() && again.iter().all(|r| r.body["model"] == "other/category"));
+
+    // Reset: both follow the default model.
+    jobs(&[("auto-summary", ""), ("auto-category", "")]);
+    assert_eq!(e.auto.status(NOW).model.as_deref(), Some("test/model"));
+}
+
+#[tokio::test]
+async fn a_feature_model_without_a_default_runs_only_that_feature() {
+    let e = env();
+    e.ai.settings_set(AiSettingsInput { default_model: Some(String::new()), ..Default::default() }).unwrap();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.set(reg::AI_CATEGORIES_KEY, cats());
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    assert_eq!(e.run(NOW).await, Outcome::NoModel);
+    e.ai.settings_set(AiSettingsInput { job_models: Some([("auto-summary".to_string(), "fast/summary".to_string())].into()), ..Default::default() }).unwrap();
+    while matches!(e.run(NOW).await, Outcome::Worked(_)) {}
+    let sent = e.fake.sent.lock().clone();
+    assert_eq!(sent.len(), 3, "the three long threads; nothing classified without a model");
+    assert!(sent.iter().all(|r| r.body["model"] == "fast/summary" && r.body.get("response_format").is_none()));
+}
+
+#[tokio::test]
+async fn a_model_only_for_the_feature_that_is_off_is_no_model() {
+    let e = env();
+    e.ai.settings_set(AiSettingsInput { default_model: Some(String::new()), ..Default::default() }).unwrap();
+    let only = |job: &str| {
+        let m = [("auto-summary", ""), ("auto-category", "")]
+            .iter()
+            .map(|(j, _)| (j.to_string(), if *j == job { "fast/model".to_string() } else { String::new() }))
+            .collect();
+        e.ai.settings_set(AiSettingsInput { job_models: Some(m), ..Default::default() }).unwrap();
+    };
+    // Summaries on, a model only for categories (off): nothing could run, so no-model.
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    only("auto-category");
+    assert_eq!(e.run(NOW).await, Outcome::NoModel);
+    let st = e.auto.status(NOW);
+    assert_eq!((st.state.as_str(), st.model.as_deref()), ("no-model", None));
+    // The mirror: categories on, a model only for summaries (off).
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(false));
+    e.set(reg::AI_CATEGORIES_KEY, cats());
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    only("auto-summary");
+    assert_eq!(e.run(NOW).await, Outcome::NoModel);
+    let st = e.auto.status(NOW);
+    assert_eq!((st.state.as_str(), st.model.as_deref()), ("no-model", None));
+    assert_eq!(e.fake.count(), 0);
+    // The categories get a model: they run, and it is the model shown.
+    only("auto-category");
+    assert!(matches!(e.run(NOW).await, Outcome::Worked(_)));
+    assert_eq!(e.auto.status(NOW).model.as_deref(), Some("fast/model"));
+}

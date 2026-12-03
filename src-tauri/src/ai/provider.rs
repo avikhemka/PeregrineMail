@@ -54,6 +54,14 @@ impl Provider {
         }
     }
 
+    /// App-DB setting holding the per-job models, `{job id: model id}` (`jobs.rs`).
+    pub(crate) fn s_job_models(self) -> &'static str {
+        match self {
+            Self::Openrouter => "ai.models",
+            Self::Anthropic => "ai.anthropic.models",
+        }
+    }
+
     pub(crate) fn s_models_cache(self) -> &'static str {
         match self {
             Self::Openrouter => "ai.modelsCache",
@@ -109,6 +117,7 @@ mod tests {
         assert_eq!(Provider::parse("nope"), None);
         assert_ne!(Provider::Openrouter.keychain_item(), Provider::Anthropic.keychain_item());
         assert_ne!(Provider::Openrouter.s_default_model(), Provider::Anthropic.s_default_model());
+        assert_ne!(Provider::Openrouter.s_job_models(), Provider::Anthropic.s_job_models());
         assert_eq!(Provider::default(), Provider::Openrouter, "M5 installs keep OpenRouter");
         assert_eq!(Provider::Anthropic.fallback_model(), Some("claude-opus-5-5"));
     }

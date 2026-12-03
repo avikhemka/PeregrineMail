@@ -9,7 +9,7 @@ import { api, type AiCachedSummary, type AiProvider, type AiStarted, type Thread
 import { useCommand } from "../../app/keyboard";
 import { displayKeys, keymap } from "../../lib/keys";
 import { describeAiError, type AiErrorView } from "./errors";
-import { accountEnabled, activeProvider } from "./settingsForm";
+import { accountEnabled, activeProvider, jobModel } from "./settingsForm";
 import { markSummaryCard, summaryTakesEsc } from "./escOrder";
 import { aiBus, summaryCache, summaryKey, useAiStatus, type CachedSummary } from "./store";
 import type { AiRun } from "./stream";
@@ -25,7 +25,7 @@ type State =
   | { k: "error"; err: AiErrorView };
 
 /**
- * A stored summary for the active provider and model: the in-memory front cache first,
+ * A stored summary for the active provider and the summaries' model (per-job choice, else the default): the in-memory front cache first,
  * then the app DB (which only returns one written for the thread as it is now). The
  * in-memory entry is used only while the thread still has `messageCount` messages, so a
  * message that arrived during the session is not summarised from memory. Local only —
@@ -102,7 +102,7 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
       onChunk: (text) => setSt({ k: "loading", text }),
       onDone: (text) => {
         run.current = null;
-        const model = sent?.model ?? status?.defaultModel ?? "";
+        const model = sent?.model ?? jobModel(status, prov, "summarize") ?? "";
         const provider = sent?.provider ?? prov;
         summaryCache.set(summaryKey(provider, model, threadId), { text, messageCount, model, provider, at: Date.now() });
         setSt({ k: "done", text, messageCount, cached: false });
@@ -124,7 +124,7 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
     }
     setSt({ k: "checking" });
     const gen = ++lookup.current;
-    void findCachedSummary(threadId, prov, status?.defaultModel ?? null, count).then((c) => {
+    void findCachedSummary(threadId, prov, jobModel(status, prov, "summarize"), count).then((c) => {
       if (gen !== lookup.current) return; // dismissed, re-asked or unmounted meanwhile
       if (c) setSt({ k: "done", text: c.text, messageCount: c.messageCount, cached: true });
       else request();

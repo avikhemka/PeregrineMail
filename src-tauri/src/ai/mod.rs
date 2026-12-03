@@ -6,7 +6,8 @@
 //! an action. Every action first builds an [`AiPreview`] (the exact messages sent, kept
 //! internal: the UI shows no request details); the streaming commands send that preview.
 //! Settings live in the app DB (`ai.provider`, `ai.defaultModel`, `ai.anthropic.defaultModel`,
-//! `ai.accountEnabled`, the model caches); finished summaries in the `ai_cache` table; every
+//! the per-job models `ai.models` / `ai.anthropic.models` (`jobs.rs`), `ai.accountEnabled`, the
+//! model caches); finished summaries in the `ai_cache` table; every
 //! request's tokens and cost in `ai_usage` (`spend.rs`, shown in Settings → AI).
 
 pub mod anthropic;
@@ -15,6 +16,7 @@ pub mod auto;
 pub mod client;
 pub mod commands;
 pub mod context;
+pub mod jobs;
 pub mod prompts;
 pub mod provider;
 pub mod spend;
@@ -23,7 +25,7 @@ pub mod voice;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -38,6 +40,7 @@ use crate::types::{
 };
 use client::{ApiKey, ChatRequest, Meter};
 use spend::Recorder;
+use jobs::Job;
 use provider::{Effort, Provider};
 
 const S_PROVIDER: &str = "ai.provider";
@@ -207,6 +210,11 @@ pub struct AiService {
     key_usage: Mutex<Option<(u64, AiOpenRouterUsage)>>,
     /// Bumped whenever the OpenRouter key is saved or removed.
     key_gen: std::sync::atomic::AtomicU64,
+    /// Model ids each provider's cached model list offers, parsed once per list (absent = not
+    /// read yet; `None` = no list). Cleared whenever a model list is written.
+    offered: Mutex<HashMap<Provider, Option<Arc<HashSet<String>>>>>,
+    /// Stale per-job choices already logged (provider, job, model): logged once, not per call.
+    stale_logged: Mutex<HashSet<(Provider, &'static str, String)>>,
 }
 
 /// A running request: how to stop it, and how to log what it consumed if it is stopped.
@@ -278,6 +286,8 @@ impl AiService {
             inflight: Arc::new(Mutex::new(HashMap::new())),
             key_usage: Mutex::new(None),
             key_gen: std::sync::atomic::AtomicU64::new(0),
+            offered: Mutex::new(HashMap::new()),
+            stale_logged: Mutex::new(HashSet::new()),
         }
     }
 
@@ -306,7 +316,11 @@ impl AiService {
     }
 
     fn set_setting<T: Serialize + ?Sized>(&self, key: &str, v: &T) -> CmdResult<()> {
-        self.appdb()?.setting_set(key, v).map_err(|e| err("internal", format!("settings: {e}")))
+        let r = self.appdb()?.setting_set(key, v).map_err(|e| err("internal", format!("settings: {e}")));
+        if let Some(p) = Provider::ALL.into_iter().find(|p| p.s_models_cache() == key) {
+            self.offered.lock().remove(&p);
+        }
+        r
     }
 
     // ---------------------------------------------------------------- provider, key, settings
@@ -395,6 +409,78 @@ impl AiService {
             .or_else(|| p.fallback_model().map(String::from)))
     }
 
+    /// `p`'s per-job model choices as stored (`{job id: model id}`; blank entries left out).
+    pub fn job_models(&self, p: Provider) -> CmdResult<BTreeMap<String, String>> {
+        let m: BTreeMap<String, String> = self.setting(p.s_job_models())?.unwrap_or_default();
+        Ok(m.into_iter()
+            .map(|(k, v)| (k, v.trim().to_string()))
+            .filter(|(k, v)| Job::parse(k).is_some() && !v.is_empty())
+            .collect())
+    }
+
+    /// The ids `p`'s model list offers (the cached list, else the Claude API's built-in one),
+    /// parsed once per list. For the Claude API each dated snapshot also offers its alias.
+    fn offered_ids(&self, p: Provider) -> Option<Arc<HashSet<String>>> {
+        if let Some(hit) = self.offered.lock().get(&p) {
+            return hit.clone();
+        }
+        let list = self
+            .cached_models(p)
+            .map(|c| c.models)
+            .filter(|m| !m.is_empty())
+            .or_else(|| (p == Provider::Anthropic).then(anthropic::default_models));
+        let ids = list.map(|l| {
+            let mut ids = HashSet::with_capacity(l.len() * 2);
+            for m in l {
+                if p == Provider::Anthropic {
+                    ids.insert(anthropic::price_id(&m.id).to_string());
+                }
+                ids.insert(m.id);
+            }
+            Arc::new(ids)
+        });
+        self.offered.lock().insert(p, ids.clone());
+        ids
+    }
+
+    /// Whether `p` still offers `model`: `Some(false)` only when a model list is known (the
+    /// cached one, or the Claude API's built-in list) and it is not in it. `None`: can't tell.
+    /// Ids the list names another way count as offered: a Claude API alias or snapshot of a
+    /// listed model (`claude-haiku-4-5` for `claude-haiku-4-5-20251001`), and an OpenRouter
+    /// variant of a listed model (`openai/gpt-5:nitro`, `:floor`, `:online`).
+    fn model_offered(&self, p: Provider, model: &str) -> Option<bool> {
+        let ids = self.offered_ids(p)?;
+        let found = ids.contains(model)
+            || match p {
+                Provider::Anthropic => ids.contains(anthropic::price_id(model)),
+                Provider::Openrouter => model.rsplit_once(':').is_some_and(|(base, _)| ids.contains(base)),
+            };
+        Some(found)
+    }
+
+    /// Jobs whose chosen model `p` no longer offers (they use the default model instead).
+    pub fn stale_jobs(&self, p: Provider) -> CmdResult<Vec<String>> {
+        let chosen = self.job_models(p)?;
+        if chosen.is_empty() {
+            return Ok(Vec::new());
+        }
+        Ok(chosen.into_iter().filter(|(_, m)| self.model_offered(p, m) == Some(false)).map(|(j, _)| j).collect())
+    }
+
+    /// The model `job` uses on `p`: its own choice when `p` still offers it, else the default
+    /// model (None: neither is set). A stale choice never fails a request; it falls back.
+    pub fn job_model(&self, p: Provider, job: Job) -> CmdResult<Option<String>> {
+        if let Some(m) = self.job_models(p)?.remove(job.id()) {
+            if self.model_offered(p, &m) != Some(false) {
+                return Ok(Some(m));
+            }
+            if self.stale_logged.lock().insert((p, job.id(), m.clone())) {
+                log::info!("ai: {} model {m} is no longer offered by {}; using the default", job.id(), p.service());
+            }
+        }
+        self.default_model(p)
+    }
+
     fn account_flags(&self) -> CmdResult<BTreeMap<String, bool>> {
         Ok(self.setting(S_ACCOUNT_ENABLED)?.unwrap_or_default())
     }
@@ -430,7 +516,12 @@ impl AiService {
         for p in Provider::ALL {
             providers.insert(
                 p.id().to_string(),
-                AiProviderStatus { configured: self.key(p)?.is_some(), default_model: self.default_model(p)? },
+                AiProviderStatus {
+                    configured: self.key(p)?.is_some(),
+                    default_model: self.default_model(p)?,
+                    job_models: self.job_models(p)?,
+                    stale_jobs: self.stale_jobs(p)?,
+                },
             );
         }
         let cur = providers[active.id()].clone();
@@ -499,6 +590,31 @@ impl AiService {
                 self.appdb()?.setting_delete(p.s_default_model()).map_err(|e| err("internal", e.to_string()))?;
             } else {
                 self.set_setting(p.s_default_model(), &m)?;
+            }
+        }
+        if let Some(changes) = input.job_models {
+            let p = match input.model_provider {
+                Some(p) => p,
+                None => self.provider()?,
+            };
+            let mut m = self.job_models(p)?;
+            for (job, model) in changes {
+                let Some(j) = Job::parse(&job) else {
+                    return Err(err("invalid", format!("unknown AI job {job}")));
+                };
+                let model = model.trim();
+                if model.is_empty() {
+                    m.remove(j.id());
+                } else if model.len() > jobs::MODEL_ID_MAX {
+                    return Err(err("invalid", "model id too long"));
+                } else {
+                    m.insert(j.id().to_string(), model.to_string());
+                }
+            }
+            if m.is_empty() {
+                self.appdb()?.setting_delete(p.s_job_models()).map_err(|e| err("internal", e.to_string()))?;
+            } else {
+                self.set_setting(p.s_job_models(), &m)?;
             }
         }
         if let Some(changes) = input.account_enabled {
@@ -570,11 +686,13 @@ impl AiService {
 
     // ---------------------------------------------------------------- prepare
 
-    fn model_for(&self, p: Provider, explicit: Option<&String>) -> CmdResult<String> {
+    /// The one place a request's model is decided: the request's own model, else the job's
+    /// (per-job choice, else the provider default; [`job_model`](Self::job_model)).
+    pub(crate) fn model_for(&self, p: Provider, job: Job, explicit: Option<&String>) -> CmdResult<String> {
         if let Some(m) = explicit.map(|s| s.trim()).filter(|s| !s.is_empty()) {
             return Ok(m.to_string());
         }
-        self.default_model(p)?.ok_or_else(|| err("no-model", "Pick a default AI model in Settings first."))
+        self.job_model(p, job)?.ok_or_else(|| err("no-model", "Pick a default AI model in Settings first."))
     }
 
     fn require_enabled(&self, account_id: &str) -> CmdResult<()> {
@@ -615,7 +733,7 @@ impl AiService {
                     return Err(err("empty", "Write a short instruction first."));
                 }
                 self.require_enabled(&a.account_id)?;
-                let model = self.model_for(p, a.model.as_ref())?;
+                let model = self.model_for(p, Job::Draft, a.model.as_ref())?;
                 let (email, display) = mail
                     .account(&a.account_id)
                     .ok_or_else(|| err("not-found", format!("account {}", a.account_id)))?;
@@ -680,7 +798,7 @@ impl AiService {
                 if let Some(acct) = &a.account_id {
                     self.require_enabled(acct)?;
                 }
-                let model = self.model_for(p, a.model.as_ref())?;
+                let model = self.model_for(p, Job::Edit, a.model.as_ref())?;
                 let system = prompts::edit_system(a.op, a.tone.as_deref());
                 let est = context::estimate_tokens(&a.text);
                 let max_tokens = (est * 2 + 200).clamp(256, 4000) as u32;
@@ -691,7 +809,7 @@ impl AiService {
                 (model, prompts::messages(system, a.text.clone()), max_tokens, 0.3, provider::EFFORT_EDIT, None, 0, None, spend::KIND_EDIT, acct)
             }
             AiRequest::Summarize(a) => {
-                let model = self.model_for(p, a.model.as_ref())?;
+                let model = self.model_for(p, Job::Summarize, a.model.as_ref())?;
                 let t = mail
                     .thread(&a.thread_id)
                     .map_err(CmdError::from)?
@@ -708,7 +826,7 @@ impl AiService {
             }
             AiRequest::Style(a) => {
                 self.require_enabled(&a.account_id)?;
-                let model = self.model_for(p, a.model.as_ref())?;
+                let model = self.model_for(p, Job::Style, a.model.as_ref())?;
                 let (email, display) = mail
                     .account(&a.account_id)
                     .ok_or_else(|| err("not-found", format!("account {}", a.account_id)))?;
@@ -766,7 +884,7 @@ impl AiService {
         if question.is_empty() {
             return Err(err("empty", "Type a question first."));
         }
-        let model = self.model_for(p, a.model.as_ref())?;
+        let model = self.model_for(p, Job::Ask, a.model.as_ref())?;
         let (candidates, queries): (Vec<String>, Vec<String>) = match &a.thread_ids {
             Some(ids) => (ids.iter().take(ask::MAX_SOURCES).cloned().collect(), Vec::new()),
             None => {
@@ -853,14 +971,15 @@ impl AiService {
 
     // ---------------------------------------------------------------- AI cache (§7.4)
 
-    /// The stored summary of `thread_id` for the active provider and its default model, only
+    /// The stored summary of `thread_id` for the active provider and the model summaries use
+    /// (per-job choice, else the default; a summary by another model is not served), only
     /// when it was written for the thread as it is now (newest message and count). Local only.
     pub fn cached_summary(&self, thread_id: &str, mail: &dyn MailSource) -> CmdResult<Option<AiCachedSummary>> {
         let p = self.provider()?;
         if self.key(p)?.is_none() {
             return Ok(None);
         }
-        let Some(model) = self.default_model(p)? else { return Ok(None) };
+        let Some(model) = self.job_model(p, Job::Summarize)? else { return Ok(None) };
         let Some(t) = mail.thread(thread_id).map_err(CmdError::from)? else { return Ok(None) };
         if !self.account_enabled(&t.account_id)? {
             return Ok(None);

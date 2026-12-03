@@ -1664,3 +1664,166 @@ async fn openrouter_key_total_only_for_the_chosen_provider_and_current_key() {
     assert_eq!(srv.seen.lock().len(), 2);
     assert!(srv.seen.lock()[1].head.contains("sk-or-v1-another-key-0000"));
 }
+
+// ------------------------------------------------------------------ per-job models (jobs.rs)
+
+fn jobs_set(s: &AiService, p: Option<Provider>, pairs: &[(&str, &str)]) {
+    let m = pairs.iter().map(|(j, m)| (j.to_string(), m.to_string())).collect();
+    s.settings_set(AiSettingsInput { job_models: Some(m), model_provider: p, ..Default::default() }).unwrap();
+}
+
+fn edit_req() -> AiRequest {
+    AiRequest::Edit(AiEditArgs { text: "Hello there.".into(), op: AiEditOp::Shorten, tone: None, account_id: None, model: None })
+}
+
+#[test]
+fn per_job_model_overrides_default_and_explicit_wins() {
+    let s = configured("http://unused");
+    let m = mail();
+    jobs_set(&s.ai, None, &[("summarize", "cheap/model"), ("draft", "strong/model")]);
+    assert_eq!(s.ai.prepare(&summarize_t1(), &m).unwrap().preview.model, "cheap/model");
+    assert_eq!(s.ai.prepare(&draft_req(), &m).unwrap().preview.model, "strong/model");
+    assert_eq!(s.ai.prepare(&edit_req(), &m).unwrap().preview.model, "test/model", "unset job: the default");
+    jobs_set(&s.ai, None, &[("ask", "ask/model"), ("style", "style/model")]);
+    assert_eq!(s.ai.prepare(&ask_pinned("When is lunch?", &["t1".into()]), &m).unwrap().preview.model, "ask/model");
+    assert_eq!(s.ai.prepare(&style_req("a1"), &m).unwrap().preview.model, "style/model");
+    // The request's own model still wins.
+    let req = AiRequest::Summarize(AiSummarizeArgs { thread_id: "t1".into(), model: Some("pinned/model".into()) });
+    assert_eq!(s.ai.prepare(&req, &m).unwrap().preview.model, "pinned/model");
+    // Status reports the choices; "" puts a job back on the default.
+    let st = s.ai.status(&m).unwrap();
+    assert_eq!(st.providers["openrouter"].job_models.get("summarize").map(String::as_str), Some("cheap/model"));
+    assert!(st.providers["openrouter"].stale_jobs.is_empty(), "no model list yet: can't tell, so trusted");
+    jobs_set(&s.ai, None, &[("summarize", " ")]);
+    assert_eq!(s.ai.prepare(&summarize_t1(), &m).unwrap().preview.model, "test/model");
+    // Reset all: the setting row goes away.
+    jobs_set(&s.ai, None, &[("draft", ""), ("ask", ""), ("style", "")]);
+    assert!(s.ai.job_models(Provider::Openrouter).unwrap().is_empty());
+    assert_eq!(s.ai.appdb().unwrap().setting_get::<serde_json::Value>("ai.models").unwrap(), None);
+    // Unknown jobs are refused.
+    let e = s.ai.settings_set(AiSettingsInput { job_models: Some([("nope".to_string(), "x".to_string())].into()), ..Default::default() }).unwrap_err();
+    assert_eq!(e.code, "invalid");
+}
+
+#[test]
+fn per_job_model_without_a_default_still_works_and_spend_kind_matches() {
+    let s = svc("http://unused");
+    s.ai.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
+    let m = mail();
+    assert_eq!(s.ai.prepare(&summarize_t1(), &m).unwrap_err().code, "no-model");
+    jobs_set(&s.ai, None, &[("summarize", "cheap/model")]);
+    let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+    assert_eq!((p.preview.model.as_str(), p.kind), ("cheap/model", spend::KIND_SUMMARIZE));
+    assert_eq!(s.ai.prepare(&draft_req(), &m).unwrap_err().code, "no-model", "other jobs still need a default");
+}
+
+#[test]
+fn stale_per_job_model_falls_back_to_the_default() {
+    let s = configured("http://unused");
+    let m = mail();
+    let list = |ids: &[&str]| ModelsCache {
+        fetched_at: crate::appdb::now_unix(),
+        models: ids
+            .iter()
+            .map(|id| AiModel { id: id.to_string(), name: id.to_string(), context_length: 100_000, pricing: AiPricing { prompt: "0".into(), completion: "0".into() }, max_output_tokens: None, supports_effort: None })
+            .collect(),
+    };
+    s.ai.set_setting(Provider::Openrouter.s_models_cache(), &list(&["test/model", "cheap/model"])).unwrap();
+    jobs_set(&s.ai, None, &[("summarize", "cheap/model"), ("edit", "gone/model")]);
+    assert_eq!(s.ai.prepare(&summarize_t1(), &m).unwrap().preview.model, "cheap/model");
+    assert_eq!(s.ai.prepare(&edit_req(), &m).unwrap().preview.model, "test/model", "not offered any more: the default, no error");
+    assert_eq!(s.ai.status(&m).unwrap().providers["openrouter"].stale_jobs, ["edit"]);
+    // The list changes again: the cheap model left too.
+    s.ai.set_setting(Provider::Openrouter.s_models_cache(), &list(&["test/model"])).unwrap();
+    assert_eq!(s.ai.prepare(&summarize_t1(), &m).unwrap().preview.model, "test/model");
+    // The choice is kept (it may come back), only not used.
+    assert_eq!(s.ai.job_models(Provider::Openrouter).unwrap().len(), 2);
+}
+
+#[test]
+fn per_job_models_are_per_provider() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant("http://unused", dir.path());
+    s.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
+    s.set_key(Provider::Anthropic, Some(ANT_KEY.into())).unwrap();
+    s.settings_set(AiSettingsInput { default_model: Some("test/model".into()), ..Default::default() }).unwrap();
+    let m = mail();
+    jobs_set(&s, Some(Provider::Openrouter), &[("summarize", "cheap/model")]);
+    // The Claude API has no cached list: its built-in one decides what is offered.
+    jobs_set(&s, Some(Provider::Anthropic), &[("summarize", "claude-haiku-5-5"), ("draft", "claude-gone-1")]);
+    assert_eq!(s.prepare(&summarize_t1(), &m).unwrap().preview.model, "cheap/model");
+    s.settings_set(AiSettingsInput { provider: Some(Provider::Anthropic), ..Default::default() }).unwrap();
+    assert_eq!(s.prepare(&summarize_t1(), &m).unwrap().preview.model, "claude-haiku-5-5");
+    assert_eq!(s.prepare(&draft_req(), &m).unwrap().preview.model, "claude-opus-5-5", "stale: the default");
+    let st = s.status(&m).unwrap();
+    assert_eq!(st.providers["anthropic"].stale_jobs, ["draft"]);
+    assert_eq!(st.providers["openrouter"].job_models.len(), 1);
+    // Without model_provider, the active provider's map changes.
+    jobs_set(&s, None, &[("summarize", "")]);
+    assert!(s.job_models(Provider::Anthropic).unwrap().get("summarize").is_none());
+    assert_eq!(s.job_models(Provider::Openrouter).unwrap()["summarize"], "cheap/model");
+}
+
+#[tokio::test]
+async fn cached_summary_follows_the_summary_model() {
+    let srv = mock(ant_reply("Bob asks about lunch on Friday.")).await;
+    let s = ant_configured(&srv.base);
+    let m = mail();
+    jobs_set(&s.ai, None, &[("summarize", "claude-haiku-5-5")]);
+    let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+    assert_eq!(p.preview.model, "claude-haiku-5-5");
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+    let c = s.ai.cached_summary("t1", &m).unwrap().expect("cached under the summary model");
+    assert_eq!(c.model, "claude-haiku-5-5");
+    // Another summary model: the haiku summary is not served as its answer.
+    jobs_set(&s.ai, None, &[("summarize", "claude-sonnet-5-5")]);
+    assert_eq!(s.ai.cached_summary("t1", &m).unwrap(), None);
+    // Changing only the default model leaves summaries alone.
+    jobs_set(&s.ai, None, &[("summarize", "claude-haiku-5-5")]);
+    s.ai.settings_set(AiSettingsInput { default_model: Some("claude-sonnet-5-5".into()), ..Default::default() }).unwrap();
+    assert_eq!(s.ai.cached_summary("t1", &m).unwrap().unwrap().model, "claude-haiku-5-5");
+    // Reset: summaries follow the default again, and the haiku one isn't it.
+    jobs_set(&s.ai, None, &[("summarize", "")]);
+    assert_eq!(s.ai.cached_summary("t1", &m).unwrap(), None);
+}
+
+#[test]
+fn job_models_named_another_way_than_the_list_still_count_as_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant("http://unused", dir.path());
+    let entry = |id: &str| AiModel { id: id.to_string(), name: id.to_string(), context_length: 100_000, pricing: AiPricing { prompt: "0".into(), completion: "0".into() }, max_output_tokens: None, supports_effort: None };
+    let list = |ids: &[&str]| ModelsCache { fetched_at: crate::appdb::now_unix(), models: ids.iter().map(|id| entry(id)).collect() };
+    // Claude API: the list has the dated snapshot; the alias (and another snapshot) are offered.
+    s.set_setting(Provider::Anthropic.s_models_cache(), &list(&["claude-opus-5-5", "claude-haiku-4-5-20251001"])).unwrap();
+    jobs_set(&s, Some(Provider::Anthropic), &[("auto-summary", "claude-haiku-4-5"), ("draft", "claude-haiku-4-5-20251001"), ("edit", "claude-gone-1")]);
+    assert_eq!(s.job_model(Provider::Anthropic, Job::AutoSummary).unwrap().as_deref(), Some("claude-haiku-4-5"));
+    assert_eq!(s.job_model(Provider::Anthropic, Job::Draft).unwrap().as_deref(), Some("claude-haiku-4-5-20251001"));
+    assert_eq!(s.stale_jobs(Provider::Anthropic).unwrap(), ["edit"]);
+    // And the other way round: the list has the alias, the choice a snapshot of it.
+    s.set_setting(Provider::Anthropic.s_models_cache(), &list(&["claude-opus-5-5", "claude-haiku-4-5"])).unwrap();
+    assert_eq!(s.job_model(Provider::Anthropic, Job::Draft).unwrap().as_deref(), Some("claude-haiku-4-5-20251001"));
+    // OpenRouter: a variant of a listed model is offered; one of an unlisted model is not.
+    s.set_setting(Provider::Openrouter.s_models_cache(), &list(&["openai/gpt-5", "test/model"])).unwrap();
+    jobs_set(&s, Some(Provider::Openrouter), &[("draft", "openai/gpt-5:nitro"), ("edit", "gone/model:floor")]);
+    assert_eq!(s.job_model(Provider::Openrouter, Job::Draft).unwrap().as_deref(), Some("openai/gpt-5:nitro"));
+    assert_eq!(s.stale_jobs(Provider::Openrouter).unwrap(), ["edit"]);
+}
+
+#[test]
+fn offered_models_are_read_once_per_list_and_follow_a_new_list() {
+    let s = configured("http://unused");
+    let entry = |id: &str| AiModel { id: id.to_string(), name: id.to_string(), context_length: 100_000, pricing: AiPricing { prompt: "0".into(), completion: "0".into() }, max_output_tokens: None, supports_effort: None };
+    let list = |ids: &[&str]| ModelsCache { fetched_at: crate::appdb::now_unix(), models: ids.iter().map(|id| entry(id)).collect() };
+    jobs_set(&s.ai, None, &[("auto-summary", "cheap/model")]);
+    // No list yet: trusted, and the "no list" answer is remembered until a list is written.
+    assert_eq!(s.ai.job_model(Provider::Openrouter, Job::AutoSummary).unwrap().as_deref(), Some("cheap/model"));
+    assert!(matches!(s.ai.offered.lock().get(&Provider::Openrouter), Some(None)));
+    s.ai.set_setting(Provider::Openrouter.s_models_cache(), &list(&["test/model"])).unwrap();
+    assert!(s.ai.offered.lock().get(&Provider::Openrouter).is_none(), "a new list clears the parsed one");
+    for _ in 0..3 {
+        assert_eq!(s.ai.job_model(Provider::Openrouter, Job::AutoSummary).unwrap().as_deref(), Some("test/model"));
+    }
+    assert_eq!(s.ai.stale_logged.lock().len(), 1, "a stale choice is logged once, not per call");
+    s.ai.set_setting(Provider::Openrouter.s_models_cache(), &list(&["test/model", "cheap/model"])).unwrap();
+    assert_eq!(s.ai.job_model(Provider::Openrouter, Job::AutoSummary).unwrap().as_deref(), Some("cheap/model"));
+}

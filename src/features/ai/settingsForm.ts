@@ -1,7 +1,7 @@
 // Pure logic behind the AI settings panel (AI-1, AI-5): providers, key validation,
 // model search and formatting, per-account flags.
 
-import type { AiModel, AiProvider, AiStatus } from "../../lib/api";
+import type { AiJob, AiModel, AiProvider, AiSettingsInput, AiStatus } from "../../lib/api";
 
 export const PROVIDERS: AiProvider[] = ["openrouter", "anthropic"];
 
@@ -125,4 +125,75 @@ export function filterModels(models: AiModel[], query: string, current: string |
 /** Provider part of an id ("anthropic/claude-3.5-haiku" → "anthropic"). */
 export function provider(id: string): string {
   return id.includes("/") ? id.split("/")[0] : "";
+}
+
+// ── per-job models (owner request: different models for different jobs) ──
+
+export interface AiJobInfo {
+  id: AiJob;
+  label: string;
+  /** Suggestion shown on hover (never forced). */
+  tip?: string;
+}
+
+const CHEAP_TIP = "Runs in the background on many conversations: a cheaper, faster model keeps the cost down.";
+
+/** Every job, in the order Settings → AI lists them. Ids are the spend log's kinds. */
+export const AI_JOBS: AiJobInfo[] = [
+  { id: "draft", label: "Writing drafts", tip: "A stronger model writes better drafts." },
+  { id: "edit", label: "Editing selected text" },
+  { id: "summarize", label: "Summaries" },
+  { id: "ask", label: "Ask your inbox", tip: "Reads several conversations at once: a model with a large context helps." },
+  { id: "style", label: "Writing-style profile", tip: "Runs rarely, so a stronger model costs little." },
+  { id: "auto-summary", label: "Automatic summaries", tip: CHEAP_TIP },
+  { id: "auto-category", label: "Automatic categories", tip: CHEAP_TIP },
+];
+
+/** The model chosen for `job` on `p`, as stored (null: the default model). */
+export function jobChoice(status: AiStatus | null, p: AiProvider, job: AiJob): string | null {
+  return status?.providers?.[p]?.jobModels?.[job]?.trim() || null;
+}
+
+/** The model `job` actually uses on `p`: its own choice unless the provider no longer offers
+ *  it, else the default model (the backend resolves the same way). */
+export function jobModel(status: AiStatus | null, p: AiProvider, job: AiJob): string | null {
+  const c = jobChoice(status, p, job);
+  if (c && !status?.providers?.[p]?.staleJobs?.includes(job)) return c;
+  return providerStatus(status, p).defaultModel;
+}
+
+export interface JobRow extends AiJobInfo {
+  /** Chosen model id (null: default). */
+  chosen: string | null;
+  /** The chosen model is no longer offered: the default is used. */
+  stale: boolean;
+  /** The model shown (the chosen one, or the default when unset or stale). */
+  model: AiModel | null;
+}
+
+/** The rows of "Model for each job". `models` (the provider's cached list) also flags a
+ *  choice that left the list, before the backend's next status says so. */
+export function jobRows(status: AiStatus | null, p: AiProvider, models: AiModel[] | null): JobRow[] {
+  const def = providerStatus(status, p).defaultModel;
+  const find = (id: string | null) => (id && models?.find((m) => m.id === id)) || null;
+  return AI_JOBS.map((j) => {
+    const chosen = jobChoice(status, p, j.id);
+    const stale = !!chosen && (!!status?.providers?.[p]?.staleJobs?.includes(j.id) || (!!models?.length && !find(chosen)));
+    return { ...j, chosen, stale, model: find(stale ? def : (chosen ?? def)) };
+  });
+}
+
+/** `ai_settings_set` input for one job ("" / null: back to the default). */
+export function jobModelInput(p: AiProvider, job: AiJob, model: string | null): AiSettingsInput {
+  return { jobModels: { [job]: model ?? "" }, modelProvider: p };
+}
+
+/** `ai_settings_set` input putting every job back on the default model. */
+export function resetJobModelsInput(p: AiProvider): AiSettingsInput {
+  return { jobModels: Object.fromEntries(AI_JOBS.map((j) => [j.id, ""])) as Partial<Record<AiJob, string>>, modelProvider: p };
+}
+
+/** "Claude Haiku 4.5" for "Anthropic: Claude Haiku 4.5" (the list's vendor prefix dropped). */
+export function modelTitle(m: AiModel | null, fallbackId: string | null): string {
+  return m ? m.name.replace(/^[^:]+:\s*/, "") : (fallbackId ?? "");
 }

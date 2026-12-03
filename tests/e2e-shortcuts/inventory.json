@@ -60,10 +60,10 @@
     },
     "ai-search-palette": {
       "commands": 12,
-      "localKeys": 20,
-      "works": 64,
+      "localKeys": 21,
+      "works": 65,
       "inert": 42,
-      "cells": 106
+      "cells": 107
     },
     "reading-and-misc": {
       "commands": 8,
@@ -74,8 +74,8 @@
     },
     "total": {
       "commands": 61,
-      "localKeys": 40,
-      "cells": 575
+      "localKeys": 41,
+      "cells": 576
     }
   },
   "commands": [
@@ -2616,6 +2616,23 @@
       ],
       "effect": "with focus in the section list, J / K / arrows move between sections",
       "source": "src/features/settings/SettingsPanel.tsx",
+      "works": [
+        "settings"
+      ],
+      "inert": []
+    },
+    {
+      "id": "settings.jobModelMenu",
+      "testGroup": "ai-search-palette",
+      "scope": "settings",
+      "keys": [
+        "down",
+        "up",
+        "enter",
+        "escape"
+      ],
+      "effect": "Settings → AI → Model for each job: a row's model list opens with the cursor in its search; ↓/↑ move, ↵ picks, Esc closes only the list (focus back on the row, Settings stays open)",
+      "source": "src/features/ai/JobModels.tsx",
       "works": [
         "settings"
       ],

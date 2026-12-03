@@ -1,8 +1,9 @@
 // AI-1 / AI-5: the AI provider (OpenRouter or the Claude API), its key, its
-// default model, and per-account switches. Each provider has its own Keychain
-// key and its own default model; the switch picks which one every AI feature
-// uses. A key goes straight to the Keychain via ai_key_set and is never read
-// back: the panel only knows "a key is saved".
+// default model, a model for each job (JobModels.tsx), and per-account switches.
+// Each provider has its own Keychain key, default model and per-job models; the
+// switch picks which one every AI feature uses. A key goes straight to the
+// Keychain via ai_key_set and is never read back: the panel only knows "a key is
+// saved".
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AiModel, type AiProvider } from "../../lib/api";
@@ -15,6 +16,7 @@ import { IconRefresh } from "./ui";
 import { AutoAiSettings } from "./AutoAiSettings";
 import { StyleSettings } from "./style";
 import { SpendSettings } from "./SpendSettings";
+import { JobModels } from "./JobModels";
 import "./ai.css";
 
 /** Settings → AI (M6). `focus` (from an AI card's "AI settings" / "Choose a model", or the
@@ -257,7 +259,14 @@ export function AiSettings({
 
         {configured && (
           <>
-            <ModelPicker key={prov} provider={prov} current={currentModel} searchRef={modelSearch} />
+            <ProviderModels key={prov} provider={prov}>
+              {(list) => (
+                <>
+                  <ModelPicker provider={prov} current={currentModel} searchRef={modelSearch} list={list} />
+                  <JobModels provider={prov} status={status} models={list.models} />
+                </>
+              )}
+            </ProviderModels>
             <section className="ai-set-sec" aria-labelledby="ai-acc-h">
               <h3 id="ai-acc-h">Accounts</h3>
               <p className="ai-help">AI is on for every account until you turn it off. Off means nothing from that account is ever sent.</p>
@@ -301,16 +310,20 @@ export function AiSettings({
   return <div className="ai-set ai-set--embedded">{body}</div>;
 }
 
-function ModelPicker({ provider, current, searchRef }: { provider: AiProvider; current: string | null; searchRef: React.RefObject<HTMLInputElement | null> }) {
-  const info = PROVIDER_INFO[provider];
+/** One provider's model list, loaded once for the default-model picker and the per-job rows
+ *  (one `ai_models` call per Settings → AI open). A refresh also refreshes the AI status, so
+ *  a job whose model was dropped shows its warning at once. */
+interface ModelList {
+  models: AiModel[] | null;
+  error: string | null;
+  refreshing: boolean;
+  load: (refresh?: boolean) => void;
+}
+
+function ProviderModels({ provider, children }: { provider: AiProvider; children: (list: ModelList) => React.ReactNode }) {
   const [models, setModels] = useState<AiModel[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [q, setQ] = useState("");
-  const [active, setActive] = useState(0);
-  const [saving, setSaving] = useState<string | null>(null);
-  const listRef = useRef<HTMLUListElement>(null);
-
   const load = (refresh = false) => {
     setError(null);
     if (refresh) setRefreshing(true);
@@ -318,6 +331,7 @@ function ModelPicker({ provider, current, searchRef }: { provider: AiProvider; c
       (m) => {
         setModels(m);
         setRefreshing(false);
+        if (refresh) void refreshAiStatus();
       },
       (e) => {
         setRefreshing(false);
@@ -327,6 +341,16 @@ function ModelPicker({ provider, current, searchRef }: { provider: AiProvider; c
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => load(), []);
+  return <>{children({ models, error, refreshing, load })}</>;
+}
+
+function ModelPicker({ provider, current, searchRef, list }: { provider: AiProvider; current: string | null; searchRef: React.RefObject<HTMLInputElement | null>; list: ModelList }) {
+  const info = PROVIDER_INFO[provider];
+  const { models, error, refreshing, load } = list;
+  const [q, setQ] = useState("");
+  const [active, setActive] = useState(0);
+  const [saving, setSaving] = useState<string | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
 
   const shown = useMemo(() => (models ? filterModels(models, q, current) : []), [models, q, current]);
   const cur = models?.find((m) => m.id === current);

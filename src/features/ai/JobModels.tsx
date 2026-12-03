@@ -1,0 +1,281 @@
+// Settings → AI → "Model for each job" (owner request: different models for different jobs).
+// One compact row per job; each opens a small searchable list of the provider's models (the
+// same cached list the default-model picker shows) with "Default (…)" first. Choices are kept
+// per provider; a choice the provider no longer offers falls back to the default and the row
+// says so quietly. Model and provider names live only here in Settings.
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, type AiJob, type AiModel, type AiProvider, type AiStatus } from "../../lib/api";
+import { filterModels, isFree, jobModelInput, jobRows, modelTitle, PROVIDER_INFO, priceLabel, providerStatus, resetJobModelsInput, type JobRow } from "./settingsForm";
+import { refreshAiStatus } from "./store";
+
+/** Searching is offered once the list is longer than this. */
+const SEARCH_FROM = 8;
+/** At most this many models are listed at once (type to narrow). */
+const SHOWN_MAX = 80;
+
+/** `models`: the provider's model list, shared with the default-model picker (AiSettings
+ *  loads it once; its Refresh reaches these rows too). null while loading. */
+export function JobModels({ provider, status, models }: { provider: AiProvider; status: AiStatus | null; models: AiModel[] | null }) {
+  // Optimistic: a pick shows at once; the status refresh settles it.
+  const [pending, setPending] = useState<Partial<Record<AiJob, string | null>>>({});
+  const [error, setError] = useState<string | null>(null);
+
+  const save = (input: Parameters<typeof api.aiSettingsSet>[0], optimistic: Partial<Record<AiJob, string | null>>) => {
+    setError(null);
+    setPending((p) => ({ ...p, ...optimistic }));
+    void api
+      .aiSettingsSet(input)
+      .then(refreshAiStatus)
+      .catch((e) => setError(String((e as { message?: string })?.message ?? e)))
+      .finally(() =>
+        setPending((p) => {
+          const n = { ...p };
+          for (const k of Object.keys(optimistic) as AiJob[]) if (n[k] === optimistic[k]) delete n[k];
+          return n;
+        }),
+      );
+  };
+
+  const rows = jobRows(status, provider, models).map((r): JobRow => {
+    if (!(r.id in pending)) return r;
+    const chosen = pending[r.id] ?? null;
+    const def = providerStatus(status, provider).defaultModel;
+    return { ...r, chosen, stale: false, model: models?.find((m) => m.id === (chosen ?? def)) ?? null };
+  });
+
+  return (
+    <JobModelsView
+      provider={provider}
+      defaultModel={providerStatus(status, provider).defaultModel}
+      rows={rows}
+      models={models}
+      error={error}
+      onPick={(job, id) => save(jobModelInput(provider, job, id), { [job]: id })}
+      onReset={() => save(resetJobModelsInput(provider), Object.fromEntries(rows.map((r) => [r.id, null])))}
+    />
+  );
+}
+
+/** The section without state (tests render it directly). */
+export function JobModelsView({
+  provider,
+  defaultModel,
+  rows,
+  models,
+  error,
+  onPick,
+  onReset,
+}: {
+  provider: AiProvider;
+  defaultModel: string | null;
+  rows: JobRow[];
+  models: AiModel[] | null;
+  error?: string | null;
+  onPick: (job: AiJob, model: string | null) => void;
+  onReset: () => void;
+}) {
+  const any = rows.some((r) => r.chosen);
+  const def = models?.find((m) => m.id === defaultModel) ?? null;
+  return (
+    <section className="ai-set-sec" aria-labelledby="ai-jobs-h">
+      <h3 id="ai-jobs-h">
+        Model for each job
+        {any && (
+          <span className="ai-h-aside">
+            <button className="ai-link ai-jobs-reset" type="button" onClick={onReset} title="Every job uses the default model again">
+              Reset all to default
+            </button>
+          </span>
+        )}
+      </h3>
+      <p className="ai-help">
+        Each job uses the default model unless you pick another. Cheaper, faster models suit automatic summaries and
+        categories; stronger ones suit drafts.
+      </p>
+      <ul className="ai-jobs">
+        {rows.map((r) => (
+          <JobModelRow key={r.id} row={r} provider={provider} models={models} defaultModel={defaultModel} defaultInfo={def} onPick={(id) => onPick(r.id, id)} />
+        ))}
+      </ul>
+      {error && <p className="ai-help is-bad">{error}</p>}
+    </section>
+  );
+}
+
+function JobModelRow({
+  row,
+  provider,
+  models,
+  defaultModel,
+  defaultInfo,
+  onPick,
+}: {
+  row: JobRow;
+  provider: AiProvider;
+  models: AiModel[] | null;
+  defaultModel: string | null;
+  defaultInfo: AiModel | null;
+  onPick: (model: string | null) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const btn = useRef<HTMLButtonElement>(null);
+  const defaultName = defaultModel ? modelTitle(defaultInfo, defaultModel) : "none chosen";
+  const useDefault = !row.chosen || row.stale;
+  const shownName = useDefault ? `Default (${defaultName})` : modelTitle(row.model, row.chosen);
+  const close = (refocus: boolean) => {
+    setOpen(false);
+    if (refocus) btn.current?.focus();
+  };
+  return (
+    <li className={`ai-job${open ? " is-open" : ""}`}>
+      <span className="ai-job-label" title={row.tip}>
+        {row.label}
+      </span>
+      <button
+        ref={btn}
+        type="button"
+        className={`ai-job-pick${useDefault ? " is-default" : ""}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label={`${row.label}: ${shownName}`}
+        title={useDefault ? defaultModel ?? undefined : row.chosen ?? undefined}
+        // While the list is open the button's mousedown would blur (and close) it and the
+        // click reopen it: keep focus in the list so the click closes it instead.
+        onMouseDown={(e) => open && e.preventDefault()}
+        onClick={() => (open ? close(true) : setOpen(true))}
+      >
+        <span className="ai-job-model">{shownName}</span>
+        {row.model && <span className={`ai-job-price${isFree(row.model) ? " is-free" : ""}`}>{priceLabel(row.model)}</span>}
+        <span className="ai-job-chev" aria-hidden="true">
+          ▾
+        </span>
+      </button>
+      {row.stale && (
+        <p className="ai-job-warn" role="note">
+          {PROVIDER_INFO[provider].label} no longer offers {row.chosen}; using the default.
+        </p>
+      )}
+      {open && <JobModelMenu provider={provider} models={models} current={useDefault ? null : row.chosen} defaultName={defaultName} defaultInfo={defaultInfo} label={row.label} onPick={(id) => (onPick(id), close(true))} onClose={close} />}
+    </li>
+  );
+}
+
+function JobModelMenu({
+  provider,
+  models,
+  current,
+  defaultName,
+  defaultInfo,
+  label,
+  onPick,
+  onClose,
+}: {
+  provider: AiProvider;
+  models: AiModel[] | null;
+  current: string | null;
+  defaultName: string;
+  defaultInfo: AiModel | null;
+  label: string;
+  onPick: (model: string | null) => void;
+  onClose: (refocus: boolean) => void;
+}) {
+  const [q, setQ] = useState("");
+  // -1: not moved yet, so the cursor sits on the current choice (↵ right away keeps it).
+  const [moved, setActive] = useState(-1);
+  const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const searchable = (models?.length ?? 0) > SEARCH_FROM;
+  const hits = useMemo(() => (models ? filterModels(models, q, current) : []), [models, q, current]);
+  const shown = hits.slice(0, SHOWN_MAX);
+  // Option 0 is "Default (…)" (hidden while searching); the rest are models.
+  const withDefault = !q.trim();
+  const options: (AiModel | null)[] = withDefault ? [null, ...shown] : shown;
+  const active = moved >= 0 ? moved : Math.max(0, options.findIndex((m) => (m?.id ?? null) === current));
+
+  // Keys go to the menu from the start, also while the list is loading: the root holds focus
+  // until the list (or, for a long list, the search field, which focuses itself) appears.
+  const loaded = models !== null;
+  useEffect(() => {
+    if (!searchable) (list.current ?? root.current)?.focus();
+  }, [searchable, loaded]);
+  useEffect(() => {
+    list.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      // Closes the list only, not Settings.
+      e.preventDefault();
+      e.stopPropagation();
+      onClose(true);
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActive(Math.min(options.length - 1, active + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive(Math.max(0, active - 1));
+    } else if (e.key === "Enter" && active < options.length) {
+      e.preventDefault();
+      e.stopPropagation();
+      // A held ↵ (the press that opened the list, repeating) never picks.
+      if (!e.repeat) onPick(options[active]?.id ?? null);
+    }
+  };
+
+  return (
+    <div
+      ref={root}
+      className="ai-job-pop"
+      tabIndex={-1}
+      onKeyDown={onKey}
+      onBlur={(e) => {
+        if (!root.current?.contains(e.relatedTarget as Node | null)) onClose(false);
+      }}
+    >
+      {searchable && (
+        <input
+          autoFocus
+          className="ai-field"
+          placeholder="Search models"
+          aria-label={`Search ${PROVIDER_INFO[provider].label} models for ${label}`}
+          value={q}
+          onChange={(e) => {
+            setQ(e.target.value);
+            setActive(0);
+          }}
+        />
+      )}
+      {!models ? (
+        <p className="ai-help">Loading models…</p>
+      ) : options.length === 0 ? (
+        <p className="ai-help">No model matches “{q}”.</p>
+      ) : (
+        <ul className="ai-job-list scroll" role="listbox" aria-label={`Model for ${label}`} tabIndex={searchable ? -1 : 0} ref={list}>
+          {options.map((m, i) => {
+            const id = m?.id ?? null;
+            const selected = id === current;
+            const info = m ?? defaultInfo;
+            return (
+              <li
+                key={id ?? "__default"}
+                role="option"
+                aria-selected={selected}
+                className={`ai-job-opt${i === active ? " is-active" : ""}${selected ? " is-current" : ""}`}
+                onMouseMove={() => setActive(i)}
+                // Keep focus in the menu so the click lands before the blur closes it.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => onPick(id)}
+                title={m?.id}
+              >
+                <span className="ai-job-opt-name">{m ? modelTitle(m, m.id) : `Default (${defaultName})`}</span>
+                {info && <span className={`ai-job-price${isFree(info) ? " is-free" : ""}`}>{priceLabel(info)}</span>}
+              </li>
+            );
+          })}
+          {hits.length > SHOWN_MAX && <li className="ai-job-more">{hits.length - SHOWN_MAX} more — type to narrow</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
