@@ -110,11 +110,12 @@ pnpm dev                                       # UI only, in a browser, against 
 
 `pnpm e2e:shortcuts` presses every keyboard shortcut in every context (list, conversation,
 search, selection, Snoozed, Scheduled, composer, each modal) against the UI build and the
-in-browser mock, in headless Chromium. Many actions have no button, so CI treats it as a hard
-gate (`e2e-shortcuts` job). It needs bench/ui's Chromium once: `cd bench/ui && pnpm install
---ignore-workspace && node node_modules/playwright-core/cli.js install chromium-headless-shell`.
-Useful flags (`node tests/e2e-shortcuts/run.mjs …`): `--grep text`, `--jobs n`, `--retries n`,
-`--coverage`, `--headed`, `--list`. A new or changed shortcut needs an entry in
+in-browser mock, in headless WebKit (the engine the app runs in) and Chromium. Many actions have
+no button, so CI treats it as a hard gate (`e2e-shortcuts` job, one step per engine). It needs
+bench/ui's browsers once: `cd bench/ui && pnpm install --ignore-workspace && node
+node_modules/playwright-core/cli.js install chromium-headless-shell webkit`.
+Useful flags (`node tests/e2e-shortcuts/run.mjs …`): `--browser webkit|chromium|both`,
+`--grep text`, `--jobs n`, `--retries n`, `--coverage`, `--headed`, `--list`. A new or changed shortcut needs an entry in
 `tests/e2e-shortcuts/annotations.mjs` and a case; see `tests/e2e-shortcuts/README.md`.
 
 Developing without engines against a synthetic mailbox: `tools/fixtures/README.md`.

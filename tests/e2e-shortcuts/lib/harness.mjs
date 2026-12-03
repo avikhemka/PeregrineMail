@@ -144,7 +144,8 @@ function probe() {
 
 // ── app driver ──────────────────────────────────────────────────────────
 export class App {
-  constructor(page, base, query) {
+  constructor(page, base, query, engine = "chromium") {
+    this.engine = engine;
     this.page = page;
     this.base = base;
     this.query = query;
@@ -159,11 +160,22 @@ export class App {
 
   /** Load the app and wait for the first list rows (or `ready` selector). */
   async load({ ready = ".tl [role=option][data-thread-id]" } = {}) {
-    await this.page.goto(this.url());
+    await this.goto(this.url());
     if (ready) await this.page.waitForSelector(ready, { timeout: 15_000 });
     await this.settle(150);
     await this.blur();
     return this;
+  }
+
+  /**
+   * Navigate the page to `url`, replacing the current history entry. In the app the UI is the
+   * webview's first and only document, so there is nothing to go back to; Playwright's WebKit
+   * goes back on ⌫ when there is (WKWebView does not), so a plain goto would let a key the app
+   * leaves alone navigate the test page away.
+   */
+  async goto(url) {
+    await this.page.evaluate((u) => location.replace(u), url).catch(() => {});
+    await this.page.waitForURL(url, { waitUntil: "load" });
   }
 
   /** Let React commit and paint: two animation frames plus `ms`. */
@@ -202,6 +214,31 @@ export class App {
 
   async click(selector) {
     await this.page.click(selector);
+    await this.settle();
+  }
+
+  /**
+   * Press the left button at `from`, move to `to` in steps, release: a mouse drag (text
+   * selection). Chromium: sent as raw CDP input, because Playwright's Chromium mouse.move with
+   * a button held waits on a script in every frame, and never returns over a script-less
+   * sandboxed frame (a message body). WebKit: Playwright's mouse.
+   */
+  async drag(from, to, steps = 6) {
+    const at = (i) => ({ x: from.x + ((to.x - from.x) * i) / steps, y: from.y + ((to.y - from.y) * i) / steps });
+    if (this.engine === "chromium") {
+      const cdp = await this.page.context().newCDPSession(this.page);
+      const ev = (type, p, buttons) => cdp.send("Input.dispatchMouseEvent", { type, x: p.x, y: p.y, button: "left", buttons, clickCount: 1 });
+      await ev("mouseMoved", from, 0);
+      await ev("mousePressed", from, 1);
+      for (let i = 1; i <= steps; i++) await ev("mouseMoved", at(i), 1);
+      await ev("mouseReleased", to, 0);
+      await cdp.detach();
+    } else {
+      await this.page.mouse.move(from.x, from.y);
+      await this.page.mouse.down();
+      for (let i = 1; i <= steps; i++) await this.page.mouse.move(at(i).x, at(i).y);
+      await this.page.mouse.up();
+    }
     await this.settle();
   }
 

@@ -930,7 +930,7 @@ test("Tab/⇧Tab without splits do nothing to the view; with splits, typing in s
   await app.unchanged(() => app.press("tab", "shift+tab"), (x) => ({ thread: x.thread?.id ?? null, split: x.split }), "the conversation (no splits)");
 
   // Splits on.
-  await app.page.goto(app.url({ ...app.query, splits: null }));
+  await app.goto(app.url({ ...app.query, splits: null }));
   await app.page.waitForSelector(".tl [role=option][data-thread-id]");
   await app.settle(150);
   await app.blur();

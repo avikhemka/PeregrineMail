@@ -444,6 +444,12 @@
   background: var(--mail-paper);
 }
 
+/* Focus lands here when it leaves a message frame (MailFrame installFrameFocus): no ring, it
+   is not a control. */
+.mail-frame:focus {
+  outline: none;
+}
+
 .mail-frame iframe {
   /* Match the message document's scheme so the frame canvas stays transparent
      (mismatched schemes make the browser paint an opaque backdrop). */

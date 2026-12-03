@@ -1239,7 +1239,9 @@ T("Order: Move picker opened and closed, When picker opened and closed, J/K seve
 });
 
 // ════════════════════════════════════════════════════════════════════════
-// Keys pressed inside a message body (iframe, forwarded via dispatchKey)
+// Keys after a click into a message body. The frame is sandboxed without scripts, so WebKit
+// (the app's engine) never runs listeners on it: focus is handed back to the app instead
+// (MailFrame installFrameFocus). More in cases/message-body.mjs.
 // ════════════════════════════════════════════════════════════════════════
 
 T("After clicking into a message body, S stars the conversation and E moves on", { covers: ["triage.star@thread", "triage.archive@thread"] }, async (app) => {
@@ -1249,8 +1251,7 @@ T("After clicking into a message body, S stars the conversation and E moves on",
   await app.page.waitForSelector("article.tv iframe");
   const frame = app.page.frameLocator("article.tv iframe").first();
   await frame.locator("body").click({ position: { x: 5, y: 5 } });
-  const inFrame = await app.eval(() => document.activeElement?.tagName);
-  assert.equal(inFrame, "IFRAME", "focus is inside the message frame");
+  await app.page.waitForFunction(() => !(document.activeElement instanceof HTMLIFrameElement), null, { timeout: 2000 });
   await app.press("s");
   await untilX(app, (x) => x.threadStarred, "S from inside the body starred it");
   await app.press("e");

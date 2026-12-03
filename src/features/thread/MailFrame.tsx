@@ -5,9 +5,19 @@
 //   - no allow-scripts: nothing in the message can execute, ever. Scripts,
 //     inline handlers and javascript: URLs are all dead in a script-less sandbox.
 //   - allow-same-origin is what lets the *parent* read contentDocument to size
-//     the frame, hide/show quoted text and intercept link clicks. The dangerous
-//     combination is allow-scripts + allow-same-origin (the frame could remove
-//     its own sandbox); with scripts off there is no code on the other side.
+//     the frame, hide/show quoted text, resolve images and read the selection for
+//     ⌘C. The dangerous combination is allow-scripts + allow-same-origin (the frame
+//     could remove its own sandbox); with scripts off there is no code on the other side.
+//   - Listeners the parent adds to contentDocument do NOT run in WebKit (the app's
+//     engine): the frame's document has scripting disabled, and WebKit applies that
+//     to every listener on it, wherever it was added (Chromium runs them). So:
+//       links: every <a>/<area> has target=_blank (sanitiser + <base>); WebKit turns
+//         a click (also ⌘-click and middle-click) into a navigation/new-window request
+//         that the Rust side (links.rs) opens in the default browser or mail app.
+//         allow-popups(-to-escape-sandbox) is what lets that request exist.
+//       keys: focus that lands in a frame (a click in the body) is handed straight
+//         back to the app document (installFrameFocus below), so shortcuts keep
+//         working; the frame keeps its text selection, and ⌘C copies it from here.
 //   - CSP meta inside the srcdoc: default-src 'none'; img-src data: cid:;
 //     style-src 'unsafe-inline' — no network fetches at all (remote images,
 //     fonts, CSS imports, tracking pixels are blocked; READ-3).
@@ -18,8 +28,6 @@
 //   The HTML has already been sanitised in Rust (W3); this is defence in depth.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { inTauri } from "../../lib/api";
-import { dispatchKey } from "../../app/keyboard";
 import { readingApi } from "./readingApi";
 
 // data: URLs per remote URL / file id, shared by every frame (the Rust side caches too).
@@ -94,14 +102,63 @@ export function buildSrcDoc(html: string): string {
   );
 }
 
-async function openExternal(url: string) {
-  if (!/^(https?:|mailto:)/i.test(url)) return;
-  if (inTauri) {
-    const { openUrl } = await import("@tauri-apps/plugin-opener");
-    await openUrl(url);
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer");
+// ── focus and copy (see the header) ────────────────────────────────────
+/** The message frame the user last clicked into, while its selection is the one ⌘C means. */
+let selectionFrame: HTMLIFrameElement | null = null;
+let focusInstalled = false;
+
+const isMailFrame = (el: Element | null): el is HTMLIFrameElement =>
+  el instanceof HTMLIFrameElement && !!el.closest(".mail-frame");
+
+function frameSelection(frame: HTMLIFrameElement | null): Selection | null {
+  if (!frame?.isConnected) return null;
+  try {
+    const sel = frame.contentDocument?.getSelection() ?? null;
+    return sel && !sel.isCollapsed && sel.rangeCount ? sel : null;
+  } catch {
+    return null;
   }
+}
+
+/** Focus went into a message frame: give it back to the app document, to the frame's own
+ *  wrapper (`.mail-frame`, tabIndex -1: not a field, so every key reaches the keymap, and it is
+ *  where the user clicked, so nothing scrolls). Selection is per frame, so a selection (or a
+ *  drag still selecting) inside the message is untouched. Not `iframe.blur()`: in WKWebView
+ *  that leaves the frame focused and drops a drag selection in progress. */
+function reclaimFocus() {
+  const el = document.activeElement;
+  if (!isMailFrame(el)) return;
+  selectionFrame = el;
+  el.closest<HTMLElement>(".mail-frame")?.focus({ preventScroll: true });
+  if (document.activeElement === el) el.blur();
+}
+
+/** ⌘C (or Edit ▸ Copy) with focus back in the app: copy the message selection the user made. */
+function onCopy(e: ClipboardEvent) {
+  const own = document.getSelection();
+  if (own && !own.isCollapsed) return; // a selection in the app itself wins
+  const sel = frameSelection(selectionFrame);
+  if (!sel || !e.clipboardData) return;
+  const div = document.createElement("div");
+  for (let i = 0; i < sel.rangeCount; i++) div.appendChild(sel.getRangeAt(i).cloneContents());
+  e.clipboardData.setData("text/plain", sel.toString());
+  e.clipboardData.setData("text/html", div.innerHTML);
+  e.preventDefault();
+}
+
+/** Window-level, once: blur of the app window toward a message frame, copy, and a mouse press
+ *  in the app (which makes the app's own selection the current one again). */
+export function installFrameFocus() {
+  if (focusInstalled || typeof window === "undefined") return;
+  focusInstalled = true;
+  // `blur` on the window fires when focus moves into a frame; activeElement is the frame then.
+  window.addEventListener("blur", () => setTimeout(reclaimFocus, 0));
+  // The frame can also take focus without the window losing it (focusin on the iframe element).
+  document.addEventListener("focusin", (e) => {
+    if (isMailFrame(e.target as Element)) setTimeout(reclaimFocus, 0);
+  });
+  document.addEventListener("copy", onCopy);
+  document.addEventListener("mousedown", () => (selectionFrame = null), true);
 }
 
 // B6: frame heights per (message, width bucket), so a message opened again (J back, the
@@ -139,6 +196,7 @@ interface Props {
 }
 
 export const MailFrame = memo(function MailFrame({ html, title, cidFiles, messageId, measureOnly, onStable }: Props) {
+  installFrameFocus();
   const ref = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(() => (messageId && cachedFrameHeight(messageId)) || 80);
   const [hasQuoted, setHasQuoted] = useState(false);
@@ -187,21 +245,8 @@ export const MailFrame = memo(function MailFrame({ html, title, cidFiles, messag
     onStable?.(messageId);
     const loadedDoc = doc;
     resolveImages(doc, cidFiles, () => ref.current?.contentDocument === loadedDoc);
-    // Links open in the system browser; nothing navigates inside the app.
-    // <area href> (image maps) and middle-click (auxclick) too: otherwise
-    // WebKit's target=_blank asks for a new window, which Tauri denies.
-    const open = (e: MouseEvent) => {
-      const a = (e.target as Element | null)?.closest?.("a[href], area[href]") as HTMLAnchorElement | HTMLAreaElement | null;
-      if (!a) return;
-      e.preventDefault();
-      void openExternal(a.href);
-    };
-    doc.addEventListener("click", open);
-    doc.addEventListener("auxclick", (e) => {
-      if (e.button === 1) open(e);
-    });
-    // Keep shortcuts working after a click into the message.
-    doc.addEventListener("keydown", (e) => dispatchKey(e));
+    // No listeners on `doc`: WebKit never runs them (header). Links and focus are handled
+    // outside the frame.
   }, [measure, cidFiles, measureOnly, onStable, messageId]);
 
   useEffect(() => () => roRef.current?.disconnect(), []);
@@ -212,7 +257,7 @@ export const MailFrame = memo(function MailFrame({ html, title, cidFiles, messag
   }, [showQuoted]);
 
   return (
-    <div className="mail-frame">
+    <div className="mail-frame" tabIndex={-1}>
       <iframe
         ref={ref}
         title={title}

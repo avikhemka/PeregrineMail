@@ -70,6 +70,22 @@ function readAsDataUrl(f: File): Promise<string> {
 
 const exec = (cmd: string, value?: string) => document.execCommand(cmd, false, value);
 
+/**
+ * WebKit (the app's engine) copies the editor's own CSS into HTML it inserts (insertHTML: links,
+ * paste, snippets, AI text) whenever that CSS uses custom properties: a link comes out as
+ * `<a style="font-size: var(--text-lg); font-family: var(--font-ui)">`, and the mail would
+ * carry it. A `var(--…)` value never means anything outside the app, so drop every inline
+ * declaration that uses one, and the style-only spans WebKit wraps around inserted text.
+ */
+export function stripCssVars(root: HTMLElement | null): void {
+  if (!root) return;
+  for (const n of root.querySelectorAll<HTMLElement>('[style*="var(--"]')) {
+    for (const prop of [...n.style]) if (n.style.getPropertyValue(prop).includes("var(--")) n.style.removeProperty(prop);
+    if (!n.style.length) n.removeAttribute("style");
+    if (n.tagName === "SPAN" && !n.attributes.length) n.replaceWith(...n.childNodes);
+  }
+}
+
 export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialHtml, onInput, onFiles, placeholder }, ref) {
   const el = useRef<HTMLDivElement>(null);
   const [link, setLink] = useState<{ range: Range; url: string } | null>(null);
@@ -126,6 +142,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
   }));
 
   const changed = () => {
+    stripCssVars(el.current);
     checkEmpty();
     onInput();
   };
