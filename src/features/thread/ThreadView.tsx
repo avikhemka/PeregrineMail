@@ -22,6 +22,7 @@ import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, Truste
 import { InviteCard } from "./InviteCard";
 import { muteStore } from "./mute";
 import { scheduleUnsubscribe } from "./unsubscribeUndo";
+import { MessageReplyButtons, ReplyBar, ThreadActionBar } from "./ThreadActions";
 
 const toast = (text: string, detail?: string, danger?: boolean) =>
   showToast({ text, detail, tone: danger ? "danger" : "neutral" });
@@ -331,6 +332,10 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     return out;
   }, [detail, expanded, showAll]);
 
+  // The newest real message: its buttons are exactly R / Enter / F (drafts get none).
+  const latestMsg = detail ? [...detail.messages].reverse().find((m) => !m.draft) : undefined;
+  const latestId = latestMsg?.id;
+
   const toggle = (id: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -348,9 +353,12 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
             <span>{backLabel}</span>
             <kbd>Esc</kbd>
           </button>
-          <span className="tv-nav-hint" title="Next / previous conversation">
-            <kbd>J</kbd>
-            <kbd>K</kbd>
+          <span className="tv-top-end">
+            {detail && <ThreadActionBar starred={detail.messages.some((m) => m.starred)} />}
+            <span className="tv-nav-hint" title="Next / previous conversation">
+              <kbd>J</kbd>
+              <kbd>K</kbd>
+            </span>
           </span>
         </div>
 
@@ -422,10 +430,13 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                     onAllowSender={allowSender}
                     onBlockSender={blockSender}
                     onStable={onStable}
+                    threadId={tid}
+                    latest={it.m.id === latestId}
                   />
                 ),
               )}
             </ol>
+            {latestMsg && <ReplyBar m={latestMsg} threadId={tid} mine={mine} />}
             {/* B6: lay out the next conversation's open bodies hidden, so J lands at final heights. */}
             <Prerender id={neighbours[0]} after={tid} />
           </>
@@ -460,6 +471,8 @@ function Message({
   onAllowSender,
   onBlockSender,
   onStable,
+  threadId,
+  latest,
 }: {
   m: MessageView;
   open: boolean;
@@ -470,6 +483,8 @@ function Message({
   onAllowSender: (email: string, allow: boolean) => Promise<unknown>;
   onBlockSender: (email: string, block: boolean) => Promise<unknown>;
   onStable?: (messageId: string | undefined) => void;
+  threadId: string;
+  latest: boolean;
 }) {
   const from = m.from[0];
   const sender = from && !mine.has(from.email.toLowerCase()) ? from.email.toLowerCase() : null;
@@ -520,6 +535,7 @@ function Message({
         </div>
         <TrustedImagesMark m={m} sender={sender} onBlockSender={(block) => onBlockSender(from!.email, block)} />
         <time className="msg-date" title={formatFull(m.date)}>{formatFull(m.date)}</time>
+        {!m.draft && <MessageReplyButtons m={m} threadId={threadId} latest={latest} mine={mine} />}
       </div>
 
       <RemoteImages

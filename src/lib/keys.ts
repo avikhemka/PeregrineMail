@@ -126,7 +126,8 @@ export class Keymap {
   sequenceTimeout = 1200;
 
   private defs = new Map<string, CommandDef>();
-  /** sequence → command ids, tried in order until one handles it (e.g. Enter: open, then reply all). */
+  /** sequence → command ids, tried in order until one handles it (e.g. Enter: open, then reply
+   *  all; Space: open in a list, then Quick Look in a conversation). */
   private bindings = new Map<string, string[]>();
   private prefixes = new Set<string>();
   private handlers = new Map<string, Handler[]>();
@@ -284,7 +285,7 @@ export class Keymap {
 export const M1_COMMANDS: CommandDef[] = [
   { id: "nav.down", title: "Next conversation", keys: ["j", "down"], group: "Navigate" },
   { id: "nav.up", title: "Previous conversation", keys: ["k", "up"], group: "Navigate" },
-  { id: "thread.open", title: "Open conversation", keys: ["enter"], group: "Navigate" },
+  { id: "thread.open", title: "Open conversation", keys: ["enter", "space"], group: "Navigate" },
   { id: "nav.back", title: "Back", keys: ["escape"], group: "Navigate" },
   { id: "go.inbox", title: "Go to Inbox", keys: ["g i"], group: "Go to" },
   { id: "go.starred", title: "Go to Starred", keys: ["g s"], group: "Go to" },

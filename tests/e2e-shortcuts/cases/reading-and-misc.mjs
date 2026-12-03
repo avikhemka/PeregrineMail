@@ -544,15 +544,24 @@ test("Space after J/K, modal round trips and a late AI status previews the conve
   assert.equal(await calls(app, "file_quicklook"), 1, "no Quick Look of the previous conversation's file");
 });
 
-test("Space in the list does nothing (no Quick Look, cursor and view unchanged)", { covers: ["attachment.quicklook@list"] }, async (app) => {
+test("Space in the list opens the cursor row, never Quick Look (also after a conversation was open)", { covers: ["thread.open@list"] }, async (app) => {
   await cursorTo(app, ONE_FILE);
-  await app.unchanged(() => app.press("space"), (s) => ({ thread: s.thread, toasts: s.toasts, dialogs: s.dialogs, cursor: s.cursor?.id, rows: s.rows.map((x) => x.id) }), "Space in the list");
-  // Back from a conversation (its view stays mounted hidden) too.
-  await openRow(app, ONE_FILE);
+  await app.press("space");
+  await app.until((s) => s.thread?.id === ONE_FILE, "Space opened the row with the attachment");
+  assert.equal(await calls(app, "file_quicklook"), 0, "opening is not a Quick Look");
+  // Back in the list (the conversation just closed): Space opens again, still no Quick Look.
   await app.press("escape");
-  await app.until((s) => !s.thread && s.rows.length, "list");
-  await app.unchanged(() => app.press("space"), (s) => ({ thread: s.thread, toasts: s.toasts, dialogs: s.dialogs, cursor: s.cursor?.id }), "Space in the list after a conversation");
+  await app.until((x) => !x.thread && x.rows.length, "list");
+  await cursorTo(app, TWO_FILES);
+  await app.press("space");
+  await app.until((s) => s.thread?.id === TWO_FILES, "Space opened the next row");
+  await sleep(200);
   assert.equal(await calls(app, "file_quicklook"), 0, "no Quick Look from the list");
+  // Inside, Space is Quick Look again.
+  await app.page.waitForSelector(`article.tv[data-thread-id="${TWO_FILES}"] .tv-msgs .msg--open`, { timeout: 4000 });
+  await rUntil(app, (x) => x.thread === TWO_FILES && x.files > 0, "attachments drawn");
+  await app.press("space");
+  await rUntil(app, (x) => (x.calls.file_quicklook ?? 0) === 1, "Space in the conversation Quick Looks");
 });
 
 test("Space in the composer types a space (reply on a conversation with an attachment)", { covers: ["attachment.quicklook@composer"] }, async (app) => {

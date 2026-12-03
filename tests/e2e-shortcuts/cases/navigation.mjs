@@ -920,6 +920,71 @@ test("Split inbox: Tab/⇧Tab cycle the split tabs and wrap; J/K/Enter work insi
   await app.until((x) => x.split !== split, "Tab works again after the conversation closed");
 });
 
+// ── Space opens, like Enter (owner, Dec 2026) ───────────────────────────
+
+test("Space opens the cursor row in the list; Space inside the conversation never opens another one", { covers: ["thread.open@list"] }, async (app) => {
+  const ids = (await app.state()).rows.map((r) => r.id);
+  await app.press("j", "j");
+  await cursorAt(app, 2);
+  await app.press("space");
+  let s = await app.until((x) => x.thread?.id === ids[2], "Space opens row 2");
+  assert.equal(s.rows.length, 0, "the list is hidden");
+  assert.equal(s.composer, null, "Space opened, it did not reply");
+  // In the conversation Space is Quick Look / page down: never a different conversation.
+  await app.press("space");
+  await sleep(250);
+  s = await app.state();
+  assert.equal(s.thread?.id, ids[2], "still the same conversation after Space");
+  assert.equal(s.composer, null);
+  await app.press("escape");
+  s = await cursorAt(app, 2, "back on row 2");
+  await app.press("j", "space");
+  await app.until((x) => x.thread?.id === ids[3], "Space after J opens row 3");
+});
+
+test("Space opens a search result (and saves the query); Space typed in the search field is a space", { covers: ["thread.open@search", "thread.open@typing"] }, async (app) => {
+  await app.press("/");
+  await app.until((x) => x.search?.focused, "search field focused");
+  await app.type("the");
+  await app.press("space");
+  let s = await app.until((x) => x.search?.value === "the ", "Space typed into the field");
+  assert.equal(s.thread, null, "Space in the field opened nothing");
+  await app.press("backspace", "enter");
+  s = await app.until((x) => x.search && !x.search.focused && x.rows.length > 3, "results listed, focus out of the field", 6000);
+  const ids = s.rows.map((r) => r.id);
+  await app.press("j");
+  await app.until((x) => x.cursor?.index === 1, "result 1");
+  await app.press("space");
+  await app.until((x) => x.thread?.id === ids[1], "Space opens result 1");
+  await app.press("escape");
+  s = await app.until((x) => !x.thread && x.search, "back to the results");
+  assert.equal(s.search.value, "the");
+});
+
+test("Space opens the cursor row inside a split", { covers: ["thread.open@split"], query: { splits: null } }, async (app) => {
+  let s = await app.until((x) => x.split && x.rows.length, "a split with rows");
+  for (let k = 0; k < 6 && (await app.state()).rows.length < 2; k++) await app.press("tab");
+  s = await app.until((x) => x.rows.length >= 2, "a split with 2 rows");
+  const split = s.split;
+  const id = s.rows[1].id;
+  await app.press("j");
+  await cursorAt(app, 1);
+  await app.press("space");
+  await app.until((x) => x.thread?.id === id, "Space opens the split's row");
+  await app.press("escape");
+  s = await app.until((x) => !x.thread && x.split === split, "back in the same split");
+  assert.equal(s.cursor.id, id);
+});
+
+test("Space in Snoozed opens the snoozed conversation", { covers: ["thread.open@snoozed"], query: { reject: "0" }, timeout: 30_000 }, async (app) => {
+  await snoozeTop(app, 1);
+  await app.press("g h");
+  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  await waitFor(app, async () => ((await ownList(app, "snoozed")).count >= 1 ? true : null), "a snoozed row", 8000);
+  await app.press("space");
+  await app.until((x) => x.thread, "Space opened the snoozed conversation");
+});
+
 test("Tab/⇧Tab without splits do nothing to the view; with splits, typing in search and the palette input keep Tab", { covers: ["split.next@list", "split.prev@list", "split.next@thread", "split.prev@thread", "split.next@typing", "split.prev@typing", "split.next@palette", "split.prev@palette"] }, async (app) => {
   // Splits off (the default query): Tab is the browser's focus traversal, nothing else.
   let s = await app.state();

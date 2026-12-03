@@ -871,10 +871,13 @@ registerMockCommand("oauth_sign_in", async ({ provider }) => {
 
 /** Bench: calls per command since load (ui.sync_storm_reads). */
 const callCounts = new Map<string, number>();
+/** e2e: the arguments of each command's latest call (e.g. which message a reply targets). */
+const lastArgs = new Map<string, unknown>();
 
 export const mockBackend: Backend = {
   async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     callCounts.set(cmd, (callCounts.get(cmd) ?? 0) + 1);
+    lastArgs.set(cmd, args ?? {});
     const h = commands.get(cmd);
     if (!h) throw { code: "not-implemented", message: `mock: ${cmd}` };
     return (await h(args ?? {})) as T;
@@ -901,6 +904,7 @@ if (typeof window !== "undefined") {
     threadCount: () => threads.length,
     syncStorm,
     calls: () => Object.fromEntries(callCounts),
+    lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
   };
 }
 
@@ -1301,7 +1305,7 @@ function syncStorm(hz: number) {
 
   registerMockCommand("draft_create", async ({ args }) => {
     await latency(8, 30);
-    const inp = args as { kind: Draft["kind"]; threadId?: string; to?: Participant[]; subject?: string; bodyHtml?: string };
+    const inp = args as { kind: Draft["kind"]; threadId?: string; messageId?: string; to?: Participant[]; subject?: string; bodyHtml?: string };
     const draftId = crypto.randomUUID();
     const base = { draftId, headerMessageId: `<${draftId}@mock>`, attachments: [], bcc: [], fromPinned: false, saveError: null, outboxId: null, updatedAt: nowSec() };
     let d: Draft;
@@ -1315,7 +1319,8 @@ function syncStorm(hz: number) {
       const f = identFor(acc.email) ?? defaultIdent();
       const msgs = det.messages.filter((m) => !m.draft);
       const isMe = (p: Participant) => p.email === acc.email;
-      const last = [...msgs].reverse().find((m) => !m.from.some(isMe)) ?? msgs[msgs.length - 1];
+      // A message header's Reply / Forward names its message; else the newest from someone else.
+      const last = msgs.find((m) => m.id === inp.messageId) ?? [...msgs].reverse().find((m) => !m.from.some(isMe)) ?? msgs[msgs.length - 1];
       const fromMe = last.from.some(isMe);
       let to: Participant[] = [];
       let cc: Participant[] = [];

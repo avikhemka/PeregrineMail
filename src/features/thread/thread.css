@@ -5,10 +5,9 @@
   min-height: 0;
 }
 
+/* Full pane width (the mail frame is as wide as the pane; an email's own HTML sets its measure). */
 .tv-col {
-  max-width: 780px;
-  margin: 0 auto;
-  padding: 0 var(--s-6) var(--s-8);
+  padding: 0 var(--pane-x) var(--s-8);
 }
 
 .tv-top {
@@ -44,6 +43,106 @@
   display: inline-flex;
   gap: 3px;
   opacity: 0.55;
+}
+
+.tv-top-end {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+/* Triage buttons (Done, Snooze, Move, Star, Trash): quiet icons, the key in the tooltip. */
+.tv-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tv-act,
+.msg-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 26px;
+  border-radius: var(--r-2);
+  color: var(--ink-3);
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.tv-act:hover,
+.msg-act:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tv-act:focus-visible,
+.msg-act:focus-visible,
+.tv-reply:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tv-act--on {
+  color: var(--accent);
+}
+
+/* Reply icons in an open message's header: faint until the header is hovered. */
+.msg-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  margin: -4px -6px 0 0;
+  opacity: 0.55;
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+
+.msg-head:hover .msg-acts,
+.msg-acts:focus-within {
+  opacity: 1;
+}
+
+.msg-act {
+  width: 26px;
+  height: 24px;
+}
+
+/* Under the newest message: Reply all / Reply / Forward with their keys. */
+.tv-replybar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  padding: var(--s-3) 0 0;
+  border-top: 1px solid var(--rule);
+}
+
+.tv-reply {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 var(--s-3) 0 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-2);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.tv-reply:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tv-reply--primary {
+  border-color: var(--rule-strong);
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+
+.tv-reply kbd {
+  margin-left: 2px;
+  opacity: 0.7;
 }
 
 .tv-head {
