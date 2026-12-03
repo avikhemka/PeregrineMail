@@ -142,6 +142,35 @@ function probe() {
   };
 }
 
+// ── undo steps (WebKit) ─────────────────────────────────────────────────
+/**
+ * Page init script for Playwright's WebKit: one ⌘Z (or ⇧⌘Z) unapplies at most ONE undo step,
+ * as in the app.
+ *
+ * WebKit files every edit (typing, an execCommand) as a step with the native undo manager, which
+ * groups steps by input event: in a WKWebView driven by real key events (the app) each key press
+ * closes its group, so ⌘Z undoes exactly the last edit. Playwright's WebKit injects input
+ * without going through the app's event loop, so after a navigation the group often never
+ * closes and one ⌘Z undoes every edit since: typing in two places 400 ms apart, with no app
+ * code involved, comes back in one ⌘Z. (Measured both ways; Chromium undoes one step.) The
+ * manager still unapplies the steps one at a time, newest first, each announced by a
+ * `beforeinput` historyUndo / historyRedo, so cancelling every one after the first of a key
+ * press leaves exactly the one-step result the app shows. The first step itself is never
+ * touched: an edit the app made as two steps, or merged into the user's typing, still fails.
+ * Limit: steps cancelled this way are gone from the stack (a later ⌘Z skips them).
+ */
+export function oneUndoStepPerKey() {
+  let unapplied = 0;
+  addEventListener("keydown", () => (unapplied = 0), true);
+  addEventListener(
+    "beforeinput",
+    (e) => {
+      if ((e.inputType === "historyUndo" || e.inputType === "historyRedo") && unapplied++) e.preventDefault();
+    },
+    true,
+  );
+}
+
 // ── app driver ──────────────────────────────────────────────────────────
 export class App {
   constructor(page, base, query, engine = "chromium") {

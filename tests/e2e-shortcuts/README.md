@@ -31,6 +31,11 @@ Engine differences the harness deals with (not app behaviour):
 - Playwright's WebKit loads a ⌘-click window outside request routing, so a link to a host that
   does not resolve never commits there; the ⌘/middle-click case points its link at the test server.
 - The clipboard is read off the `copy` event, never the system clipboard.
+- One ⌘Z undoes one step (`oneUndoStepPerKey` in `lib/harness.mjs`): Playwright's WebKit injects keys
+  outside the event loop, so its undo manager often never closes a group and one ⌘Z undoes
+  every edit since (typing in two places included); a WKWebView driven by real key events, like
+  the app, undoes one. In WebKit the harness cancels every unapplied step after the first of a
+  key press, so a case sees what the app shows.
 
 ## Files
 
