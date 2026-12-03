@@ -12,6 +12,7 @@
 //   ?needsauth=1      put the second account into needs-auth
 //   ?reauthwrong=1    re-auth of an account "picks another mailbox" (oauth-wrong-account)
 //   ?imap=1           add a third, IMAP/SMTP password account (ACC-9)
+//   ?bigcc=130        reply-all drafts get this many extra Cc recipients (long-list composer)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
 //                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
@@ -65,6 +66,7 @@ const THREAD_COUNT = Math.max(0, Math.floor(numParam("threads", 12000)));
 const START_EMPTY = params.get("accounts") === "0";
 const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
+const BIG_CC = Math.max(0, Math.floor(numParam("bigcc", 0)));
 const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
 
 // ── deterministic randomness ───────────────────────────────────────────
@@ -1327,6 +1329,8 @@ function syncStorm(hz: number) {
       if (inp.kind !== "forward") {
         to = fromMe ? last.to : last.from;
         if (inp.kind === "replyAll") cc = [...(fromMe ? [] : last.to), ...last.cc].filter((p) => !isMe(p) && !to.some((x) => x.email === p.email));
+        if (inp.kind === "replyAll" && BIG_CC)
+          cc = [...cc, ...Array.from({ length: BIG_CC }, (_, i) => ({ name: `Colleague ${i + 1}`, email: `colleague${i + 1}@partners.test` }))];
       }
       const who = last.from[0];
       const quoted =

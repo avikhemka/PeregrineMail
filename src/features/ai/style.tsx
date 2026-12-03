@@ -1,8 +1,9 @@
 // AI-6 "write in my voice": the per-account writing-style profile (Settings → AI →
-// "Your writing style") and the composer bar's "Use my writing style" switch.
+// "Your writing style"), the "Write in my style" setting (`ai.useWritingStyle`) and the
+// composer bar's "Using your writing style" line.
 //
 // The profile is plain text the user owns (≤ 2,000 chars, app DB `ai.styleProfiles`). It
-// is sent only with a draft while the switch is on. "Generate from my sent mail" is the one
+// is sent only with a draft while "Write in my style" is on. "Generate from my sent mail" is the one
 // request here: it sends recent sent mail (quotes and signatures removed; names in the text
 // stay) to the active provider and streams a draft profile into the box; nothing is saved
 // until Save.
@@ -16,6 +17,7 @@ import { providerLabel } from "./settingsForm";
 import { aiBus, openAiSettings, refreshAiStatus } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard } from "./ui";
+import { setSetting, useSettings } from "../settings/store";
 
 /** The writing-style box of an account (Settings focuses it from the composer link). */
 export const styleBoxId = (accountId: string) => `ai-style-${accountId}`;
@@ -30,7 +32,7 @@ export function hasStyleProfile(status: AiStatus | null | undefined, accountId: 
 /** Characters as the core counts them (code points). */
 export const styleLength = (t: string) => [...t.trim()].length;
 
-/** What the composer switch sends, in its tooltip (PRD §7.5). */
+/** What "Write in my style" sends, for the bar's line and the setting's tooltip (PRD §7.5). */
 export function styleSwitchTitle(hasProfile: boolean): string {
   const samples = "up to 12 of your own sent emails (ones to these recipients first; quoted text and signatures removed)";
   return hasProfile
@@ -38,32 +40,52 @@ export function styleSwitchTitle(hasProfile: boolean): string {
     : `Sends ${samples}, so the draft sounds like you. Add writing-style notes in Settings → AI for a closer match.`;
 }
 
-/** The composer bar's switch, with a link to set a profile up when there is none. */
-export function StyleSwitch({
-  checked,
-  onChange,
-  hasProfile,
-  accountId,
-}: {
-  checked: boolean;
-  onChange: (on: boolean) => void;
-  hasProfile: boolean;
-  /** The composer's account: the setup link opens Settings on this account's box. */
-  accountId?: string;
-}) {
-  return (
-    <span className="ai-style-switch">
-      <label className="ai-switch" title={styleSwitchTitle(hasProfile)}>
-        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} />
-        <span className="ai-switch-track" aria-hidden="true" />
-        Use my writing style
-      </label>
-      {!hasProfile && (
-        <button type="button" className="ai-link" onClick={() => openAiSettings("style", accountId)} title="Describe how you write, or generate it from your sent mail">
-          Set up your writing style
+/** The old per-bar switch's choice (localStorage), migrated once into `ai.useWritingStyle`. */
+export const LEGACY_VOICE_KEY = "pg.ai.useVoice";
+
+/** Move a stored "off" from the old composer switch into the setting, once; the key is removed
+ *  either way. Returns the value written, or null when there was nothing to migrate. */
+export function migrateVoicePref(write: (on: boolean) => unknown): boolean | null {
+  let raw: string | null = null;
+  try {
+    raw = localStorage.getItem(LEGACY_VOICE_KEY);
+    if (raw !== null) localStorage.removeItem(LEGACY_VOICE_KEY);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  // "1" was the default: nothing to carry over.
+  if (raw === "0") {
+    write(false);
+    return false;
+  }
+  return null;
+}
+
+/** The composer bar's quiet bottom line: whether the draft follows your style (the choice
+ *  lives in Settings → AI, "Write in my style"), with a link to set a profile up. */
+export function StyleLine({ on, hasProfile, accountId }: { on: boolean; hasProfile: boolean; accountId?: string }) {
+  if (!on)
+    return (
+      <p className="ai-style-line" id="ai-style-line">
+        <span>Writing style off —</span>
+        <button type="button" className="ai-link" onClick={() => openAiSettings("style", accountId)} title="Turn “Write in my style” back on in Settings → AI">
+          Settings → AI
         </button>
+      </p>
+    );
+  return (
+    <p className="ai-style-line" id="ai-style-line">
+      <span title={styleSwitchTitle(hasProfile)}>Using your writing style</span>
+      {!hasProfile && (
+        <>
+          <span aria-hidden="true">·</span>
+          <button type="button" className="ai-link" onClick={() => openAiSettings("style", accountId)} title="Describe how you write, or generate it from your sent mail">
+            Set up your writing style
+          </button>
+        </>
       )}
-    </span>
+    </p>
   );
 }
 
@@ -100,12 +122,13 @@ export function StyleSettings({
     <section className="ai-set-sec" aria-labelledby="ai-style-h" ref={ref}>
       <h3 id="ai-style-h">Your writing style</h3>
       <p className="ai-help">
-        Notes on how you write: greetings and sign-offs, length, tone, phrases you use. With “Use my writing style” on, an
+        Notes on how you write: greetings and sign-offs, length, tone, phrases you use. With “Write in my style” on, an
         AI draft gets these notes plus up to 12 of your own sent emails (ones to the same people first). “Generate from my
         sent mail” sends the text of about 36 of your recent sent emails from that account to {providerLabel(provider)} to
         write the notes for you: quoted text and signatures are removed, but names inside the emails (greetings, people
         you mention) are included. Nothing is saved until you press Save.
       </p>
+      <WriteInMyStyle />
       {accounts.length === 0 ? (
         <p className="ai-help ai-help--empty">No accounts yet.</p>
       ) : (
@@ -122,6 +145,24 @@ export function StyleSettings({
         </ul>
       )}
     </section>
+  );
+}
+
+/** "Write in my style" (`ai.useWritingStyle`, on by default): the composer bar follows it. */
+export function WriteInMyStyle() {
+  const on = useSettings().values["ai.useWritingStyle"];
+  return (
+    <label className="ai-acc ai-auto-row" title={styleSwitchTitle(true)}>
+      <span className="ai-auto-label">
+        Write in my style
+        <span className="ai-auto-sub">AI drafts use your notes below and a few of your own sent emails. The composer shows “Using your writing style”.</span>
+      </span>
+      <span className="ai-spacer" />
+      <span className="ai-switch ai-switch--only">
+        <input type="checkbox" aria-label="Write in my style" checked={on} onChange={(e) => void setSetting("ai.useWritingStyle", e.target.checked)} />
+        <span className="ai-switch-track" aria-hidden="true" />
+      </span>
+    </label>
   );
 }
 
@@ -178,7 +219,7 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
       const t = await api.aiStyleSet(id, text);
       setSaved(t);
       setText(t);
-      setNote(t ? "Saved. Drafts with “Use my writing style” on follow these notes." : "Removed.");
+      setNote(t ? "Saved. Drafts written in your style follow these notes." : "Removed.");
       void refreshAiStatus();
     } catch (e) {
       const x = e as { code?: string; message?: string };

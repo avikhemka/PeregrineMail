@@ -53,17 +53,17 @@
     },
     "compose": {
       "commands": 11,
-      "localKeys": 15,
-      "works": 34,
+      "localKeys": 16,
+      "works": 35,
       "inert": 57,
-      "cells": 91
+      "cells": 92
     },
     "ai-search-palette": {
       "commands": 12,
-      "localKeys": 21,
-      "works": 65,
+      "localKeys": 22,
+      "works": 66,
       "inert": 42,
-      "cells": 107
+      "cells": 108
     },
     "reading-and-misc": {
       "commands": 8,
@@ -74,8 +74,8 @@
     },
     "total": {
       "commands": 62,
-      "localKeys": 41,
-      "cells": 583
+      "localKeys": 43,
+      "cells": 585
     }
   },
   "commands": [
@@ -2310,6 +2310,21 @@
       "inert": []
     },
     {
+      "id": "recipient.expand",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "tab",
+        "shift+tab"
+      ],
+      "effect": "a long To / Cc / Bcc is one line + '+N more' until Tab (or a click) goes into it: then every chip, in a box of ~5 lines that scrolls; Tab out folds it again",
+      "source": "src/features/composer/RecipientField.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
       "id": "from.switcher",
       "testGroup": "compose",
       "scope": "composer",
@@ -2379,6 +2394,20 @@
         "enter"
       ],
       "effect": "draft mode: starts the draft from the instructions",
+      "source": "src/features/ai/AiComposer.tsx",
+      "works": [
+        "ai-bar"
+      ],
+      "inert": []
+    },
+    {
+      "id": "aiBar.draftNewline",
+      "testGroup": "ai-search-palette",
+      "scope": "ai-bar",
+      "keys": [
+        "shift+enter"
+      ],
+      "effect": "draft mode: a new line in the instructions (the box wraps and grows to 6 lines, then scrolls)",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"

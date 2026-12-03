@@ -468,6 +468,176 @@ test("⌘Z in the body right after an insertion removes the whole insertion", { 
   assert.equal((await dom.firstPara(app)).trim(), "", "the whole insertion is gone in one ⌘Z");
 });
 
+/** Poll a page-side predicate. */
+async function waitDom(app, fn, what, timeout = 4000) {
+  const t0 = Date.now();
+  while (!(await app.eval(fn).catch(() => false))) {
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out waiting for: ${what}`);
+    await sleep(25);
+  }
+}
+
+/** The draft bar's instruction box: its text, size and the line under it. */
+const aiBox = (app) =>
+  app.eval(() => {
+    const t = document.querySelector(".ai-bar textarea.ai-input");
+    if (!t) return null;
+    const line = parseFloat(getComputedStyle(t).lineHeight) || 20;
+    return {
+      value: t.value,
+      focused: document.activeElement === t,
+      clientHeight: t.clientHeight,
+      scrollHeight: t.scrollHeight,
+      lines: Math.round((t.clientHeight - 8) / line),
+      clipped: t.scrollWidth > t.clientWidth + 1,
+      styleLine: document.querySelector(".ai-bar .ai-style-line")?.textContent.replace(/\s+/g, " ").trim() ?? null,
+      switches: document.querySelectorAll(".ai-bar input[type=checkbox]").length,
+    };
+  });
+
+test("AI bar draft: long instructions wrap and the box grows; ⇧↵ is a new line; past 6 lines it scrolls; ↵ writes", { covers: ["aiBar.draftNewline@ai-bar", "aiBar.draftEnter@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  let b = await aiBox(app);
+  assert.equal(b.lines, 1, "one line when empty");
+  assert.equal(b.switches, 0, "no 'Use my writing style' switch in the bar");
+  assert.match(b.styleLine ?? "", /Using your writing style/, `the bar says the draft uses your style (${b.styleLine})`);
+  const long = "Thank them for the detailed update on the shipment, confirm we can take delivery on Friday morning, and ask whether the customs paperwork has been filed";
+  await app.type(long);
+  b = await aiBox(app);
+  assert.equal(b.value, long);
+  assert.ok(b.lines >= 2, `long text wraps over several lines (${b.lines})`);
+  assert.ok(b.scrollHeight <= b.clientHeight + 1 && !b.clipped, `everything typed is visible (${b.scrollHeight} vs ${b.clientHeight})`);
+  await app.press("shift+enter");
+  await app.type("Keep it short.");
+  b = await aiBox(app);
+  assert.equal((await app.state()).aiBar, "prompt:draft", "⇧↵ did not start the draft");
+  assert.ok(b.value.endsWith("\nKeep it short."), "⇧↵ made a new line");
+  assert.ok(b.scrollHeight <= b.clientHeight + 1, "still all visible");
+  for (let i = 0; i < 6; i++) {
+    await app.press("shift+enter");
+    await app.type(`Line ${i}`);
+  }
+  b = await aiBox(app);
+  assert.equal(b.lines, 6, `the box stops growing at 6 lines (${b.lines})`);
+  assert.ok(b.scrollHeight > b.clientHeight, "and scrolls past that");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:draft", "↵ writes");
+  await app.until((s) => s.aiBar === "inserted:draft", "inserted", 10000);
+});
+
+test("AI bar draft: Esc with instructions typed closes the bar; the composer stays", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  await app.type("a two line\u0020instruction");
+  await app.press("shift+enter");
+  await app.type("second line");
+  await app.press("escape");
+  const s = await app.until((x) => x.aiBar === null, "Esc closed the bar");
+  assert.ok(s.composer, "composer still open");
+  assert.equal(s.focus?.label, "Message", "focus back in the body");
+});
+
+/** Tab from the instruction box to the style line's link (Settings → AI / Set up…). */
+async function tabToStyleLink(app) {
+  for (let i = 0; i < 4; i++) {
+    if (await app.eval(() => document.activeElement?.classList.contains("ai-link"))) return;
+    await app.press("tab");
+  }
+  assert.ok(await app.eval(() => document.activeElement?.classList.contains("ai-link")), "Tab reaches the style line's link");
+}
+
+test("AI bar: Enter on 'Set up your writing style' opens Settings, not the draft", { covers: ["aiBar.draftEnter@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  const b = await aiBox(app);
+  assert.match(b.styleLine ?? "", /Set up your writing style/, `no profile yet (${b.styleLine})`);
+  await app.type("say thanks");
+  await tabToStyleLink(app);
+  await app.press("enter");
+  await app.until((s) => s.dialogs.includes("Settings"), "Enter on the link opens Settings");
+  const s = await app.state();
+  assert.notEqual(s.aiBar, "streaming:draft", "the draft did not start");
+  assert.notEqual(s.aiBar, "inserted:draft", "nothing was written");
+});
+
+test("AI bar: the instruction box re-fits when the window narrows (nothing clipped)", { covers: ["aiBar.draftNewline@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  await app.type("Thank them for the detailed update on the shipment, confirm we can take delivery on Friday morning, and ask whether the customs paperwork has been filed already");
+  let b = await aiBox(app);
+  assert.ok(b.scrollHeight <= b.clientHeight + 1, "all visible at 1440");
+  await app.page.setViewportSize({ width: 700, height: 900 });
+  await app.settle(150);
+  b = await aiBox(app);
+  assert.ok(b.lines > 2, `more lines when narrower (${b.lines})`);
+  assert.ok(b.scrollHeight <= b.clientHeight + 1, `still all visible at 700 (${b.scrollHeight} vs ${b.clientHeight})`);
+});
+
+/** How much of the composer is in view: the body's visible height and where Send sits. */
+const composerRoom = (app) =>
+  app.eval(() => {
+    const c = document.querySelector("section.composer");
+    const w = c.querySelector(".ed-wrap").getBoundingClientRect();
+    const bar = c.querySelector(".ai-bar").getBoundingClientRect();
+    const send = c.querySelector(".cmp-send").getBoundingClientRect();
+    const cr = c.getBoundingClientRect();
+    const t = c.querySelector(".ai-bar textarea");
+    return {
+      // The body not covered by the bar, inside the composer and the window.
+      bodyVisible: Math.max(0, Math.min(w.bottom, bar.top, cr.bottom, innerHeight) - Math.max(w.top, cr.top, 0)),
+      sendInView: send.bottom <= innerHeight && send.bottom <= cr.bottom + 0.5,
+      barInside: bar.bottom <= cr.bottom + 0.5,
+      shaved: t ? (t.clientHeight - 8) % 20 : 0,
+    };
+  });
+
+test("AI bar in a short window (720×480) with a long Cc: the body and Send stay in view", { covers: ["aiBar.draftNewline@ai-bar"], query: { bigcc: "130" } }, async (app) => {
+  await app.page.setViewportSize({ width: 720, height: 480 });
+  await app.openThread();
+  await app.press("enter");
+  await app.until((s) => s.composer?.title === "Reply all", "Reply all composer");
+  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:draft", "AI bar");
+  for (let i = 0; i < 8; i++) {
+    await app.type(`Instruction line ${i} with a few words`);
+    await app.press("shift+enter");
+  }
+  let r = await composerRoom(app);
+  assert.ok(r.sendInView && r.barInside, `Send and the bar inside the composer, in the window (${JSON.stringify(r)})`);
+  assert.ok(r.bodyVisible >= 40, `the body keeps some room (${r.bodyVisible}px)`);
+  assert.equal(r.shaved, 0, "the box shows whole lines");
+  const b = await aiBox(app);
+  assert.ok(b.scrollHeight > b.clientHeight, "the instructions scroll instead");
+  // Open the long Cc too: the box gives way again.
+  await app.page.focus('section.composer input[aria-label="Cc"]');
+  await app.settle(150);
+  r = await composerRoom(app);
+  assert.ok(r.sendInView && r.barInside, `with Cc open: Send and the bar still inside (${JSON.stringify(r)})`);
+  assert.ok(r.bodyVisible >= 16, `with Cc open: the body still shows (${r.bodyVisible}px)`);
+  // Fold Cc again (back to the instructions): the box grows back.
+  await app.page.focus(".ai-bar textarea");
+  await app.settle(150);
+  r = await composerRoom(app);
+  assert.ok(r.sendInView && r.barInside && r.bodyVisible >= 40, `Cc folded again (${JSON.stringify(r)})`);
+  assert.ok(await app.eval(() => !document.querySelector(".ed-tools")?.offsetParent), "the formatting toolbar steps aside in a short window while the bar is up");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "bar closed");
+  assert.ok(await app.eval(() => !!document.querySelector(".ed-tools")?.offsetParent), "and is back once it closes");
+});
+
+test("AI bar follows Settings → AI 'Write in my style'; the old per-bar switch's off migrates once", { covers: ["ai.compose@composer"], init: () => localStorage.setItem("pg.ai.useVoice", "0") }, async (app) => {
+  await draftBar(app);
+  let b = await aiBox(app);
+  assert.match(b.styleLine ?? "", /Writing style off/, `migrated off (${b.styleLine})`);
+  assert.equal(await app.eval(() => localStorage.getItem("pg.ai.useVoice")), null, "the old key is gone");
+  // The setting is what the bar follows: turn it back on in Settings → AI, from the keyboard.
+  await tabToStyleLink(app);
+  await app.press("enter");
+  await app.until((s) => s.dialogs.includes("Settings"), "Enter on the link opens Settings");
+  await waitDom(app, () => !!document.querySelector('input[aria-label="Write in my style"]'), "the Write in my style switch");
+  assert.equal(await app.eval(() => document.querySelector('input[aria-label="Write in my style"]').checked), false, "shown off");
+  await app.eval(() => document.querySelector('input[aria-label="Write in my style"]').click());
+  await waitDom(app, () => document.querySelector('input[aria-label="Write in my style"]').checked, "on again");
+});
+
 test("AI bar Esc: while streaming cancels (body restored, bar back to the prompt); then closes", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
   await draftBar(app);
   await app.type("write a long reply");

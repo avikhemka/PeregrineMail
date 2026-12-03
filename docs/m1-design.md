@@ -1365,8 +1365,9 @@ voice/language/facts, the selection is the user message verbatim, temperature 0.
 `clamp(2 × est + 200, 256, 4000)`. Summary: one overview sentence + up to five `- ` lines
 (decisions, open questions, owners), temperature 0.2, max 500.
 
-AI-6 "write in my voice" (`useVoiceSamples`, the ⌘J "Use my writing style" switch; off sends
-neither part). (1) The account's **style profile** (`ai.styleProfiles[accountId]`, user text
+AI-6 "write in my voice" (`useVoiceSamples`, set from Settings → AI → "Write in my style",
+`ai.useWritingStyle`; the ⌘J bar has no switch, only a quiet "Using your writing style" /
+"Writing style off" line; off sends neither part). (1) The account's **style profile** (`ai.styleProfiles[accountId]`, user text
 ≤ 2,000 chars) as "How <name> writes" in `<style>…</style>`, framed as style notes, not
 instructions. (2) Up to **12 examples** of the user's own sent mail (`ai/voice.rs`), each
 ≤ 800 chars, ≤ 9,000 in all, as `<example n to="<name>" kind="reply|new">` blocks framed as
@@ -2595,7 +2596,8 @@ registered: it is never in the file and `settings_set` refuses it.
 | `ai.models` | `{job: model id}` (jobs: `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summary`, `auto-category`; blank dropped) | `{}` | ai (`AiService::model_for`) | OpenRouter model per job; a job left out uses `ai.defaultModel`; a model no longer in the cached list falls back to the default (Settings shows a warning on that row) |
 | `ai.anthropic.models` | same | `{}` | ai | Claude API model per job (falls back to `ai.anthropic.defaultModel`) |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
-| `ai.styleProfiles` | `{accountId: text}` (each ≤ 2,000 chars, trimmed; blank dropped) | `{}` | ai (`ai_style_get` / `ai_style_set`) | AI-6 writing-style notes; sent with a draft only while "Use my writing style" is on; dropped when the account is removed |
+| `ai.styleProfiles` | `{accountId: text}` (each ≤ 2,000 chars, trimmed; blank dropped) | `{}` | ai (`ai_style_get` / `ai_style_set`) | AI-6 writing-style notes; sent with a draft only while "Write in my style" (`ai.useWritingStyle`) is on; dropped when the account is removed |
+| `ai.useWritingStyle` | bool | `true` | UI (composer AI bar sends `useVoiceSamples`) | AI-6 "Write in my style" (Settings → AI → Your writing style): drafts get the style notes and up to 12 sent emails. The bar shows "Using your writing style" (or "Writing style off") instead of a per-bar switch; the old per-bar `localStorage` `pg.ai.useVoice` = off migrates into it once |
 | `ai.auto.summaries` | bool | `false` | ai `auto` | AI-8 automatic one-line summaries (sends mail to the provider in the background) |
 | `ai.auto.categorize` | bool | `false` | ai `auto` | SPL-6 automatic AI categories (same) |
 | `ai.auto.maxRequestsPerDay` | int 1..5000 | `200` | ai `auto` | daily request cap (local day) |

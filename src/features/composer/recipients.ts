@@ -97,3 +97,38 @@ export function addRecipients(list: readonly Participant[], add: readonly Partic
   }
   return out;
 }
+
+/** Most chips a collapsed field measures (one line never holds more). */
+export const COLLAPSED_MEASURE_MAX = 40;
+
+/**
+ * A collapsed recipient field shows one line: how many chips (in order) fit in `avail` px
+ * when each is `widths[i]` wide with `gap` between items, leaving room for the input
+ * (`inputMin`) and, when some are hidden, the "+N more" chip (`moreWidth`). `total` is the
+ * whole list (widths may cover only the first few). At least one chip shows.
+ */
+export function chipsThatFit(widths: readonly number[], total: number, gap: number, avail: number, moreWidth: number, inputMin: number): number {
+  if (total === 0) return 0;
+  let used = 0;
+  const ends: number[] = [];
+  for (const w of widths) {
+    used += w + gap;
+    ends.push(used);
+  }
+  if (widths.length >= total && ends[total - 1] + inputMin <= avail) return total;
+  let k = 0;
+  while (k < ends.length && ends[k] + moreWidth + gap + inputMin <= avail) k++;
+  return Math.max(1, Math.min(k, total - 1));
+}
+
+/** The "+N more" chip's label and what it announces. */
+export function moreLabel(hidden: readonly Participant[]): { text: string; aria: string; title: string } {
+  const n = hidden.length;
+  const names = hidden.slice(0, 25).map((p) => p.name || p.email);
+  const rest = n - names.length;
+  return {
+    text: `+${n} more`,
+    aria: `${n} more recipient${n === 1 ? "" : "s"} hidden. Show all`,
+    title: names.join(", ") + (rest > 0 ? `, and ${rest} more` : ""),
+  };
+}
