@@ -34,6 +34,14 @@ describe("When picker keys: the caret is in the field, so digits type", () => {
     expect(whenPickerKey({ key: "Enter" })).toEqual({ kind: "enter" });
     expect(whenPickerKey({ key: "Escape" })).toEqual({ kind: "close" });
   });
+  it("while an input method is composing, every key is the field's (arrows pick candidates, ↵ commits, Esc cancels)", () => {
+    for (const key of ["ArrowDown", "ArrowUp", "Enter", "Escape"]) {
+      expect(whenPickerKey({ key, isComposing: true })).toBeNull();
+      expect(whenPickerKey({ key, keyCode: 229 })).toBeNull(); // WebKit's committing Enter
+    }
+    expect(whenPickerKey({ key: "n", ctrlKey: true, isComposing: true })).toBeNull();
+    expect(whenPickerKey({ key: "Enter", isComposing: false, keyCode: 13 })).toEqual({ kind: "enter" });
+  });
   it("typing 2, then w: \"2\" alone is not a time (↵ does nothing), \"2w\" is two weeks on", () => {
     const list = presets(NOW);
     expect(pickerChoice("2", parseWhen("2", NOW), list, 0)).toBeNull();

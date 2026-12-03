@@ -56,7 +56,7 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true): Shee
     row("ai-shorten", "Shorten", ["1"], "AI edit menu"),
     row("ai-lengthen", "Lengthen", ["2"], "AI edit menu"),
     row("ai-grammar", "Fix grammar", ["3"], "AI edit menu"),
-    row("ai-tone", "Change tone (then 1–6 to pick one; ⌘1–⌘6 once typing a tone)", ["4"], "AI edit menu"),
+    row("ai-tone", "Change tone (then ⌘1–⌘6 to pick one, or type to describe one)", ["4"], "AI edit menu"),
     row("ai-accept", "Write / replace / keep", ["enter"], "AI bar"),
     row("ai-retry", "Retry the edit", ["r"], "AI review"),
     row("ai-undo", "Undo the AI text", ["z"], "after it is inserted"),

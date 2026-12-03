@@ -54,8 +54,17 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    const k = whenPickerKey(e);
-    if (!k) return; // the field's own key: digits and letters type, ⌘A / ⌘C / ⌘V / ← → edit
+    const k = whenPickerKey({
+      key: e.key,
+      code: e.code,
+      metaKey: e.metaKey,
+      ctrlKey: e.ctrlKey,
+      altKey: e.altKey,
+      shiftKey: e.shiftKey,
+      isComposing: e.nativeEvent.isComposing,
+      keyCode: e.keyCode,
+    });
+    if (!k) return; // the field's own key: digits and letters type, ⌘A / ⌘C / ⌘V / ← → edit, IME composes
     e.preventDefault();
     e.stopPropagation();
     if (k.kind === "preset") {

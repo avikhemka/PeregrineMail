@@ -2130,9 +2130,11 @@ counts in the composer footer and has no text field.
 
 **Text field + single-key menus (audit, 3 Dec 2026).** Rule: a plain printable key never acts
 while the caret is in a text field; menus that have one use ⌘-digits there. When picker: fixed
-(above). AI edit menu (⌘J on a selection): 1–4 have no field, unchanged; its tone list now opens
-with focus on the list (1–6 pick, a letter starts the "describe one" field), and in that field
-digits type and ⌘1–⌘6 pick. Send from (1–9) has no text field, unchanged. Move/label picker (L), Change signature (⌥⌘S), the
+(above). AI edit menu (⌘J on a selection): 1–4 have no field, unchanged (a held digit's auto-repeat
+does not pick again); its tone list keeps the caret in the "describe one" field, so every
+printable key types there ("5th-grade level", "@team voice"; paste and IME work), ⌘1–⌘6 pick a
+tone and Enter uses the typed one (`toneListKey`). Both pickers with a field ignore keys while
+an input method is composing. Send from (1–9) has no text field, unchanged. Move/label picker (L), Change signature (⌥⌘S), the
 command palette, search, recipient autocomplete, the split editor and Settings → AI → Model
 pickers have no plain single-key actions in their fields (arrows, Enter, Tab, Esc only). Settings
 ⌘1–⌘0 are modified; the Shortcuts recorder captures every key by design while recording.

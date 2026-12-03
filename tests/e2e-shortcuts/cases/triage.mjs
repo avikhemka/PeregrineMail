@@ -534,6 +534,32 @@ T("Snooze: every digit typed keeps the picker open (regression: a digit used to 
   assert.ok(ids(await app.state()).includes(a.id), "Esc snoozed nothing");
 });
 
+T("Snooze: while an input method is composing, ↵ / ↑↓ / Esc belong to it (no snooze, no highlight move, picker stays)", { covers: ["whenPicker.keys@when-picker"] }, async (app) => {
+  const a = (await app.state()).rows[0];
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  await app.type("2w");
+  assert.ok((await when(app)).ok, "2w parses");
+  const activeIdx = () => app.eval(() => [...document.querySelectorAll(".when-item")].findIndex((e) => e.classList.contains("is-active")));
+  const before = await activeIdx();
+  for (const key of ["ArrowDown", "Enter", "Escape"]) {
+    const prevented = await app.eval((k) => {
+      const el = document.querySelector("[role=dialog].when input");
+      const ev = new KeyboardEvent("keydown", { key: k, isComposing: true, bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    }, key);
+    assert.equal(prevented, false, `composing ${key} is left to the input method`);
+  }
+  await sleep(200);
+  const s = await app.state();
+  assert.ok(s.dialogs.includes("Snooze until") && ids(s).includes(a.id), "nothing snoozed, picker open");
+  assert.equal(await activeIdx(), before, "the highlight did not move");
+  assert.equal((await when(app)).value, "2w");
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "a real Esc closes it");
+});
+
 for (const n of [1, 2, 3]) {
   T(`Snooze: ⌘${n} picks preset ${n}`, { covers: ["whenPicker.presets@when-picker"] }, async (app) => {
     const a = (await app.state()).rows[0];

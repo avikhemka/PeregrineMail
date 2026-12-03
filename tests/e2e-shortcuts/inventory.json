@@ -2504,17 +2504,15 @@
       "testGroup": "ai-search-palette",
       "scope": "ai-bar",
       "keys": [
-        "1",
-        "2",
-        "3",
-        "4",
-        "5",
-        "6",
         "mod+1",
+        "mod+2",
+        "mod+3",
+        "mod+4",
+        "mod+5",
         "mod+6",
         "enter"
       ],
-      "effect": "tone list: 1-6 pick Friendly…Apologetic while the caret is not in the describe field (a letter starts the description there); in the field digits type and ⌘1-⌘6 pick; Enter uses the typed tone",
+      "effect": "tone list: the caret is in the describe field, so every printable key (digits included) types; ⌘1-⌘6 pick Friendly…Apologetic; Enter uses the typed tone",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
