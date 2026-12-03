@@ -279,7 +279,9 @@ export function IdentitySignaturePickers({
   const list = signatures ?? [];
   const newId = ident.signatureId ?? null;
   const reply: ReplyChoice = ident.replySameAsNew === false ? (ident.replySignatureId ?? "none") : "same";
-  const set = (n: string | null, r: ReplyChoice) =>
+  // `replyOnly`: the reply picker leaves the new-email choice alone (a never-chosen one stays
+  // never chosen, so a Gmail import can still assign it).
+  const set = (n: string | null, r: ReplyChoice, replyOnly = false) =>
     saver.run(async () => {
       let nn = n;
       let rr = r;
@@ -290,7 +292,7 @@ export function IdentitySignaturePickers({
         if (nn === NEW) nn = s.id;
         if (rr === NEW) rr = s.id;
       }
-      await settingsApi.identitySetSignatures(ident.id, nn, rr);
+      await settingsApi.identitySetSignatures(ident.id, nn, rr, replyOnly);
       await onChanged();
       if (created) onEdit(created);
     });
@@ -314,7 +316,7 @@ export function IdentitySignaturePickers({
       </label>
       <label className="set-id-field">
         <span>Replies & forwards</span>
-        <select className="set-field set-select" aria-label={`Signature for replies and forwards from ${ident.email}`} value={reply} onChange={(e) => void set(newId, e.target.value)}>
+        <select className="set-field set-select" aria-label={`Signature for replies and forwards from ${ident.email}`} value={reply} onChange={(e) => void set(newId, e.target.value, true)}>
           <option value="same">Same as new emails</option>
           <option value="none">No signature</option>
           {options}

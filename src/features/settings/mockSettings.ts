@@ -306,14 +306,15 @@ export function installSettingsMock(d: {
     save();
     return users;
   });
-  d.register("identity_set_signatures", async ({ id, signatureId, reply }) => {
+  d.register("identity_set_signatures", async ({ id, signatureId, reply, keepNew }) => {
     await d.latency(2, 6);
     if (!idents().some((i) => i.id === id)) throw notFound(`No identity ${String(id)}`);
     const exists = (s: unknown) => typeof s === "string" && lib().some((x) => x.id === s);
-    if (signatureId && !exists(signatureId)) throw notFound(`No signature ${String(signatureId)}`);
+    if (!keepNew && signatureId && !exists(signatureId)) throw notFound(`No signature ${String(signatureId)}`);
     const r = String(reply ?? "same");
     if (r !== "same" && r !== "none" && !exists(r)) throw notFound(`No signature ${r}`);
-    assigns()[String(id)] = { new: (signatureId as string | null) || null, reply: r === "none" ? null : r };
+    const prev = assigns()[String(id)];
+    assigns()[String(id)] = keepNew ? { ...prev, reply: r === "none" ? null : r } : { new: (signatureId as string | null) || null, reply: r === "none" ? null : r };
     save();
     return idents().find((i) => i.id === id);
   });

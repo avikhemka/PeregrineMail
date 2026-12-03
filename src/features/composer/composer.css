@@ -477,6 +477,11 @@
   font-size: var(--text-md);
 }
 
+/* Emptied by "No signature" (signatureSwap.ts): not shown, not stored. */
+.ed-body [data-peregrine-signature][data-peregrine-signature-empty] {
+  display: none;
+}
+
 .ed-body [data-peregrine-quote] {
   margin-top: 1.2em;
   color: var(--ink-3);

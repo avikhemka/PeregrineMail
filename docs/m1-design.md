@@ -363,7 +363,12 @@ must be usable for Microsoft 365 too). App DB (migration 5):
 Gmail import (`gmailsig::apply`): per send-as address with an identity (an existing one, or a
 verified address that becomes an alias) and a non-empty signature: the `gmail:<address>` entry
 named "Gmail · <address>" is created, or a manual entry with exactly the same HTML (e.g. from
-migration 5) is adopted (source set, renamed when it was named after the address). Overwrite
+migration 5) is adopted (source set, renamed when it was named after the address). An address
+whose import record predates the library (`library: false`) first adopts the manual entry
+migration 5 made from that import (the identity's own entry, else any manual entry, whose HTML
+hash equals the record's), keeping the record's hash, so the rules below update it to Gmail's
+current signature like before the upgrade; one edited here since has another hash and is kept
+(Gmail's is added beside it, unassigned). Overwrite
 rules on the entry: the import record (`gmailSignatureImport:<accountId>`, per address, now
 with `library: true`) holds the hash as last imported; an automatic import replaces only an
 entry still equal to it, else keeps it and reports `gmailDiffers`; "Refresh from Gmail" with
@@ -376,11 +381,19 @@ Composer, one email only: ⌥⌘S (`composer.signature`, palette "Change signatu
 `SignaturePicker.tsx` (No signature first, then the library; ↑/↓ ⌃N/⌃P, ↵, Esc; the list comes
 from `settings/signatureCache.ts`, read 400 ms after the composer opens and refreshed behind
 the cached list when the picker opens). `signatureSwap.ts` replaces only the inside of the
-`data-peregrine-signature` wrapper with one `execCommand("insertHTML")` (or removes the whole
-wrapper with one `delete` for No signature), so ⌘Z restores the previous signature and the
-user's text, caret and the quote are untouched. Replacing the wrapper itself or inserting a new
-block makes Chromium and WebKit merge it into the quote, hence the in-place form; with no
-wrapper an empty one is placed where `applySignature` would put it, then filled. The body then
+`data-peregrine-signature` wrapper with one `execCommand("insertHTML")`, or empties it with one
+`delete` for No signature, so ⌘Z restores the previous signature and the user's text, caret
+and the quote are untouched. Deleting or replacing the wrapper itself, or inserting a new block,
+makes Chromium and WebKit merge it with its neighbour (the reply attribution line, the forward
+header, a paragraph below), hence the contents-only form. An emptied wrapper carries
+`data-peregrine-signature-empty`: hidden (composer.css) and left out of `getHtml`, so drafts and
+sent mail never carry it. With no wrapper an empty one is placed where `applySignature` would
+put it, then filled; when ⌘Z / redo leaves a wrapper empty, the editor's input handler
+(`syncSignature`) hides it again and moves the caret out of it. After a pick, focus returns to
+the field the picker was opened from, else to the body at the caret it had (the end of the
+user's text when there was none: the footer button and the palette in WebKit). The picker's
+check mark comes from the body (`signatureInEditor`: text and image count against the library),
+so it is right after ⌘Z and in a reopened draft. The body then
 autosaves like any edit: the core's inline pass turns the new signature's pasted images into
 `cid:` parts and drops the old one's. A later From switch puts that address's default back.
 
@@ -389,7 +402,8 @@ Settings → Identities: "Saved signatures" group (`SignatureLibrary.tsx`: previ
 with a confirmation listing the addresses when in use), and in every identity card "New
 emails" (No signature / entries / New signature…) and "Replies & forwards" (Same as new emails
 / No signature / entries / New signature…). "New signature…" creates an empty entry named
-after the address, assigns it and opens it in the editor.
+after the address, assigns it and opens it in the editor. The reply picker changes only
+`sig_reply` (`keepNew`), so a never-chosen new-email default stays NULL for a Gmail import.
 
 ## App DB (`src-tauri/src/appdb/`)
 
@@ -2630,7 +2644,7 @@ own default. A stored value that fails validation reads as the default in `setti
 | `settings_set` | `key, value` | normalised stored value. Errors: `invalid` (unknown key or bad value; the message is a user-facing sentence such as "undoSendSeconds must be between 0 and 30 seconds"), `not-found` (`compose.defaultIdentityId` naming no identity), `io` (`app.launchAtLogin`: the LaunchAgent could not be written/removed; the value is not stored) |
 | `settings_reveal_file` | – | – (writes the file, then reveals it in Finder via the opener plugin) |
 | `identity_save` | `identity: {id?, accountId, email?, name, signatureHtml?}` | `Identity` (appdb shape). No `id` = add an alias (address validated, unique per account). `signatureHtml` (older callers) saves that HTML in the library and makes it the identity's signature for both kinds. Signatures are cleaned with an ammonia policy (scripts, handlers, frames, `javascript:` gone; inline styles, links, images kept) |
-| `identity_set_signatures` | `id, signatureId, reply` | `Identity`. `signatureId`: new emails (null = none); `reply`: `same` \| `none` \| a signature id. `not-found` for an unknown identity or signature |
+| `identity_set_signatures` | `id, signatureId, reply, keepNew?` | `Identity`. `signatureId`: new emails (null = none); `reply`: `same` \| `none` \| a signature id; `keepNew: true` changes only the reply choice (`signatureId` ignored; a never-chosen new-email default stays never chosen). `not-found` for an unknown identity or signature |
 | `signatures_list` | – | `[Signature]`: `{id, name, html, source: manual\|gmail:<address>, updatedAt, usedBy: [identityId]}`, by name |
 | `signature_save` | `signature: {id?, name?, html?}` | `Signature`. No `id` = new (name defaults to "Untitled signature"); omitted fields are kept. `invalid` over 100 KB or a name over 200 characters |
 | `signature_duplicate` | `id` | `Signature` (“<name> copy”, manual) |

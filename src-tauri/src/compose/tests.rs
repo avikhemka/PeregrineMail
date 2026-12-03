@@ -1123,9 +1123,9 @@ fn new_and_reply_drafts_use_their_own_library_defaults() {
     let short = e.c.appdb.signature_add("Short", "<p>Short sig</p>", "manual").unwrap();
     let m_id = ids.iter().find(|i| i.email == M_ME).unwrap().id.clone();
     let g_id = ids.iter().find(|i| i.email == G_ME).unwrap().id.clone();
-    e.c.appdb.identity_set_signatures(&m_id, &SigChoice::Entry(long.id.clone()), &ReplySigChoice::Entry(short.id.clone())).unwrap();
+    e.c.appdb.identity_set_signatures(&m_id, Some(&SigChoice::Entry(long.id.clone())), &ReplySigChoice::Entry(short.id.clone())).unwrap();
     // Google: the same saved signature for everything (one pulled from Gmail, used anywhere).
-    e.c.appdb.identity_set_signatures(&g_id, &SigChoice::Entry(short.id.clone()), &ReplySigChoice::SameAsNew).unwrap();
+    e.c.appdb.identity_set_signatures(&g_id, Some(&SigChoice::Entry(short.id.clone())), &ReplySigChoice::SameAsNew).unwrap();
 
     let db = e.mail();
     insert_msg(&db, G, "tq1", "q1", 1000, &[("Bob", "bob@ext.test")], &[("", M_ME)], &[], json!({"subject": "Plans"}), Some("<p>q</p>"));

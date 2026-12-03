@@ -418,10 +418,10 @@ fn signature_library_crud_and_identity_pickers() {
     assert_ne!(copy.id, w.id);
 
     let m = t.db.identity_list(Some("acc-m")).unwrap()[0].clone();
-    let m2 = t.s.identity_set_signatures(&m.id, Some(&w.id), &copy.id).unwrap();
+    let m2 = t.s.identity_set_signatures(&m.id, Some(&w.id), &copy.id, false).unwrap();
     assert_eq!((m2.signature_html.as_str(), m2.reply_signature_html.as_str()), ("<p>Work 2</p>", "<p>Work 2</p>"));
     assert_eq!(m2.reply_signature_id.as_deref(), Some(copy.id.as_str()));
-    assert_eq!(t.s.identity_set_signatures(&m.id, Some("ghost"), "same").unwrap_err().code(), "not-found");
+    assert_eq!(t.s.identity_set_signatures(&m.id, Some("ghost"), "same", false).unwrap_err().code(), "not-found");
     // The file names them by id and survives a round trip.
     let f = file_json(&t);
     assert_eq!(f["version"], json!(3));
@@ -444,7 +444,17 @@ fn signature_library_crud_and_identity_pickers() {
     let g = t.db.identity_list(Some("acc-g")).unwrap()[0].clone();
     let fg = |f: &Value| f["identities"].as_array().unwrap().iter().find(|i| i["email"] == "me@gmail.test").unwrap()["signature"].clone();
     assert_eq!(fg(&file_json(&t)), Value::Null);
-    t.s.identity_set_signatures(&g.id, None, "same").unwrap();
+    // Changing only the reply choice keeps "never chosen" (a Gmail import may still assign
+    // one), here and through settings.json.
+    let g2 = t.s.identity_set_signatures(&g.id, None, &w.id, true).unwrap();
+    assert!(!g2.signature_chosen, "new emails still never chosen");
+    assert_eq!((g2.signature_html.as_str(), g2.reply_signature_html.as_str()), ("", "<p>Work 2</p>"));
+    assert_eq!(fg(&file_json(&t)), Value::Null);
+    let d = open_with(Some(&std::fs::read_to_string(t.s.path()).unwrap()));
+    let dg = d.db.identity_list(Some("acc-g")).unwrap()[0].clone();
+    assert!(!dg.signature_chosen);
+    assert_eq!(dg.reply_signature_html, "<p>Work 2</p>");
+    t.s.identity_set_signatures(&g.id, None, "same", false).unwrap();
     assert_eq!(fg(&file_json(&t)), json!("none"));
     let c = open_with(Some(&std::fs::read_to_string(t.s.path()).unwrap()));
     let cg = c.db.identity_list(Some("acc-g")).unwrap()[0].clone();

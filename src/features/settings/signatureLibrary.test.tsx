@@ -153,6 +153,10 @@ describe("browser mock: signature library", () => {
     expect(me.replySignatureHtml).toBe("");
     expect(me.replySameAsNew).toBe(false);
     expect(me.signatureHtml).toBe(first.signatureHtml);
+    // keepNew: only the reply choice changes; the new-email choice is left as it is.
+    await mockBackend.invoke("identity_set_signatures", { id: first.id, signatureId: null, reply: copy.id, keepNew: true });
+    me = (await ids()).find((i) => i.id === first.id)!;
+    expect([me.signatureId, me.signatureHtml, me.replySignatureHtml]).toEqual([first.signatureId, first.signatureHtml, "<p>Reply sig</p>"]);
     // Same as new again.
     await mockBackend.invoke("identity_set_signatures", { id: first.id, signatureId: first.signatureId, reply: "same" });
     me = (await ids()).find((i) => i.id === first.id)!;

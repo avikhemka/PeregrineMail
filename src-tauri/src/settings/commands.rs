@@ -157,12 +157,14 @@ pub async fn signature_delete(s: State<'_, Arc<Settings>>, id: String) -> CmdRes
 }
 
 /// `signatureId`: new emails (null = none); `reply`: `same` | `none` | a signature id.
+/// `keepNew`: change only the reply choice (the new-email one, even "never chosen", stays).
 #[tauri::command]
 pub async fn identity_set_signatures(
     s: State<'_, Arc<Settings>>,
     id: String,
     signature_id: Option<String>,
     reply: String,
+    keep_new: Option<bool>,
 ) -> CmdResult<crate::appdb::Identity> {
-    blocking(&s, move |s| s.identity_set_signatures(&id, signature_id.as_deref(), &reply)).await
+    blocking(&s, move |s| s.identity_set_signatures(&id, signature_id.as_deref(), &reply, keep_new.unwrap_or(false))).await
 }

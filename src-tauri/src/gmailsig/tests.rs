@@ -245,7 +245,7 @@ fn signature_typed_before_any_import_is_kept_and_gmails_is_saved_unassigned() {
     let t = env();
     t.db.identity_seed(NewIdentity { account_id: ACC.into(), email: ME.into(), name: "Me".into(), signature_html: String::new(), is_default: true }).unwrap();
     let me = t.db.identity_list(Some(ACC)).unwrap().remove(0);
-    t.settings.identity_set_signatures(&me.id, None, "same").unwrap();
+    t.settings.identity_set_signatures(&me.id, None, "same", false).unwrap();
     let mut st = StoredState::default();
     let r = apply(&t.db, &t.settings, &account(), &e, false, &mut st).unwrap();
     assert!(r.assigned.is_empty());
@@ -271,6 +271,45 @@ fn migrated_signature_with_the_same_html_is_adopted_not_copied() {
     let e2 = vec![SendAs { email: ME.into(), signature: "<p>gmail 2</p>".into(), is_primary: true, verified: true, ..Default::default() }];
     apply(&t.db, &t.settings, &account(), &e2, false, &mut st).unwrap();
     assert_eq!(sig_of(&t, ME), "<p>gmail 2</p>");
+}
+
+#[test]
+fn migrated_import_follows_gmail_after_it_changed_there() {
+    for overwrite in [false, true] {
+        let t = env();
+        // Before the library: Gmail's S1 was imported into the identity; migration 5 made it a manual entry.
+        t.db.identity_add(NewIdentity { account_id: ACC.into(), email: ME.into(), name: "Me".into(), signature_html: "<p>S1</p>".into(), is_default: true }).unwrap();
+        // A Microsoft 365 identity picked that entry.
+        t.db.identity_seed(NewIdentity { account_id: "acc-ms".into(), email: "me@ms.example".into(), name: "Me".into(), signature_html: String::new(), is_default: true }).unwrap();
+        let ms = t.db.identity_list(Some("acc-ms")).unwrap().remove(0);
+        let migrated = t.db.signature_list().unwrap().remove(0);
+        t.settings.identity_set_signatures(&ms.id, Some(&migrated.id), "same", false).unwrap();
+        let mut st = StoredState::default();
+        st.identities.insert(ME.into(), IdentityImport { hash: sig_hash("<p>S1</p>"), gmail_differs: false, library: false });
+        // Changed in Gmail since; then an automatic import or "Refresh from Gmail".
+        let e = vec![SendAs { email: ME.into(), signature: "<p>S2</p>".into(), is_primary: true, verified: true, ..Default::default() }];
+        let r = apply(&t.db, &t.settings, &account(), &e, overwrite, &mut st).unwrap();
+        assert_eq!(r.updated, vec![ME.to_string()], "{r:?}");
+        assert_eq!(sig_of(&t, ME), "<p>S2</p>");
+        assert_eq!(t.db.identity_get(&ms.id).unwrap().signature_html, "<p>S2</p>");
+        let lib = t.db.signature_list().unwrap();
+        assert_eq!(lib.len(), 1, "adopted, no second entry");
+        assert_eq!((lib[0].id.as_str(), lib[0].source.as_str(), lib[0].name.as_str()), (migrated.id.as_str(), "gmail:me@example.com", "Gmail · me@example.com"));
+        assert_eq!(st.identities[ME], IdentityImport { hash: sig_hash("<p>S2</p>"), gmail_differs: false, library: true });
+    }
+}
+
+#[test]
+fn migrated_import_edited_since_is_kept_and_gmails_is_added() {
+    let t = env();
+    t.db.identity_add(NewIdentity { account_id: ACC.into(), email: ME.into(), name: "Me".into(), signature_html: "<p>mine</p>".into(), is_default: true }).unwrap();
+    let mut st = StoredState::default();
+    st.identities.insert(ME.into(), IdentityImport { hash: sig_hash("<p>S1</p>"), gmail_differs: false, library: false });
+    let e = vec![SendAs { email: ME.into(), signature: "<p>S2</p>".into(), is_primary: true, verified: true, ..Default::default() }];
+    apply(&t.db, &t.settings, &account(), &e, true, &mut st).unwrap();
+    assert_eq!(sig_of(&t, ME), "<p>mine</p>", "the local edit is the user's");
+    assert_eq!(entry_of(&t, ME).unwrap().html, "<p>S2</p>");
+    assert_eq!(t.db.signature_list().unwrap().len(), 2);
 }
 
 #[test]
@@ -303,7 +342,7 @@ fn one_imported_signature_can_be_used_by_other_identities() {
     t.db.identity_seed(NewIdentity { account_id: "acc-ms".into(), email: "me@ms.example".into(), name: "Me".into(), signature_html: String::new(), is_default: true }).unwrap();
     let ms = t.db.identity_list(Some("acc-ms")).unwrap().remove(0);
     let entry = entry_of(&t, ME).unwrap();
-    let ms = t.settings.identity_set_signatures(&ms.id, None, &entry.id).unwrap();
+    let ms = t.settings.identity_set_signatures(&ms.id, None, &entry.id, false).unwrap();
     assert_eq!((ms.signature_html.as_str(), ms.reply_signature_html.as_str()), ("", "<p>me</p>"));
     // Gmail changes it: both follow.
     let e2 = vec![SendAs { email: ME.into(), signature: "<p>me v2</p>".into(), is_primary: true, verified: true, ..Default::default() }];

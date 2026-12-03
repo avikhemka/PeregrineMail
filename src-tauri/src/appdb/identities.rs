@@ -219,8 +219,9 @@ impl AppDb {
         })
     }
 
-    /// Default signatures of an identity. Entries must exist.
-    pub fn identity_set_signatures(&self, id: &str, new: &SigChoice, reply: &ReplySigChoice) -> Result<Identity> {
+    /// Default signatures of an identity. Entries must exist. `new`: None keeps the new-email
+    /// choice as it is (including "never chosen", so a Gmail import may still assign one).
+    pub fn identity_set_signatures(&self, id: &str, new: Option<&SigChoice>, reply: &ReplySigChoice) -> Result<Identity> {
         self.write(|tx| {
             get_in(tx, id)?;
             let exists = |sid: &str| -> Result<()> {
@@ -228,10 +229,11 @@ impl AppDb {
                 if ok { Ok(()) } else { Err(AppDbError::NotFound { kind: "signature", id: sid.into() }) }
             };
             let n = match new {
-                SigChoice::None => String::new(),
-                SigChoice::Entry(s) => {
+                None => None,
+                Some(SigChoice::None) => Some(String::new()),
+                Some(SigChoice::Entry(s)) => {
                     exists(s)?;
-                    s.clone()
+                    Some(s.clone())
                 }
             };
             let r = match reply {
@@ -242,7 +244,10 @@ impl AppDb {
                     Some(s.clone())
                 }
             };
-            tx.execute("UPDATE identities SET sig_new=?2, sig_reply=?3 WHERE id=?1", params![id, n, r])?;
+            match n {
+                Some(n) => tx.execute("UPDATE identities SET sig_new=?2, sig_reply=?3 WHERE id=?1", params![id, n, r])?,
+                None => tx.execute("UPDATE identities SET sig_reply=?2 WHERE id=?1", params![id, r])?,
+            };
             get_in(tx, id)
         })
     }

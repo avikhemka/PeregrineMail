@@ -22,7 +22,7 @@ import { FromSwitcher, peekIdentities, useIdentities } from "./FromSwitcher";
 import { hasOwnText, mergeServerDraft, provisionalFields, switchFrom, type FieldName } from "./model";
 import { SignaturePicker } from "./SignaturePicker";
 import { signatureIdFor } from "./signature";
-import { editorSelection, swapSignature } from "./signatureSwap";
+import { editorSelection, focusEditorAt, signatureInEditor, swapSignature } from "./signatureSwap";
 import { invalidateSignatures, loadSignatures, peekSignatures } from "../settings/signatureCache";
 import type { Signature } from "../settings/api";
 import { RecipientField, type RecipientFieldHandle } from "./RecipientField";
@@ -116,6 +116,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const [sigOpen, setSigOpen] = useState(false);
   const [sigPick, setSigPick] = useState<string | null | undefined>(undefined);
   const [library, setLibrary] = useState<Signature[] | null>(peekSignatures);
+  // Where focus goes when the picker closes: another field it was opened from, else the body
+  // at `sigCaret` (the caret in the body when it opened; the end of the user's text if none).
   const sigReturn = useRef<HTMLElement | null>(null);
   const sigCaret = useRef<Range | null>(null);
   // Pasted images are inline parts in the body, not attachment chips.
@@ -289,9 +291,16 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   }, []);
   const openSig = () => {
     const act = document.activeElement;
-    sigReturn.current = act instanceof HTMLElement && rootRef.current?.contains(act) && !act.closest(".sig-pop") ? act : null;
     const el = editor.current?.el();
-    sigCaret.current = el && act === el ? editorSelection(el) : null;
+    // Opened from another field (To, Subject, …): focus goes back there. From the body, a
+    // button (footer "Signature") or the palette: back to the body, at the caret it had —
+    // the selection is still in the body then (WebKit blurs the body on a button click).
+    const field =
+      act instanceof HTMLElement && act !== el && rootRef.current?.contains(act) && !act.closest(".sig-pop") && act.matches("input, textarea, select, [contenteditable]")
+        ? act
+        : null;
+    sigReturn.current = field;
+    sigCaret.current = el && !field ? editorSelection(el) : null;
     setSwitcher(false);
     setLaterOpen(false);
     setSigOpen(true);
@@ -301,8 +310,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const closeSig = () => {
     setSigOpen(false);
     const back = sigReturn.current;
+    const el = editor.current?.el();
     if (back?.isConnected) back.focus({ preventScroll: true });
-    else editor.current?.focus();
+    else if (el) focusEditorAt(el, sigCaret.current);
   };
   const pickSig = (s: Signature | null) => {
     const el = editor.current?.el();
@@ -311,7 +321,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     setSigPick(s?.id ?? null);
     closeSig();
   };
-  const sigCurrent = sigPick !== undefined ? sigPick : from.id ? signatureIdFor(from.id, init.kind) : undefined;
+  // The check mark: what is in the body now (right after ⌘Z, and in a reopened draft).
+  const sigEl = sigOpen ? editor.current?.el() : null;
+  const sigCurrent = sigEl ? signatureInEditor(sigEl, library, [sigPick, from.id ? signatureIdFor(from.id, init.kind) : undefined]) : undefined;
 
   // M5: AI drafting state (a draft streaming into the body must never be sent or saved).
   const aiGuard = useRef<AiComposerGuard | null>(null);

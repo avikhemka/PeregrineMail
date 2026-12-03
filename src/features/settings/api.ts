@@ -68,8 +68,9 @@ export const settingsApi = {
   /** Identities that used it fall back to no signature; resolves to their ids. */
   signatureDelete: (id: string) => call<string[]>("signature_delete", { id }),
   /** `signatureId`: new emails (null = none); `reply`: "same" | "none" | a signature id. */
-  identitySetSignatures: (id: string, signatureId: string | null, reply: ReplyChoice) =>
-    call<Identity>("identity_set_signatures", { id, signatureId, reply }),
+  /** `keepNew`: change only the reply choice (new emails stay as they are, even never chosen). */
+  identitySetSignatures: (id: string, signatureId: string | null, reply: ReplyChoice, keepNew = false) =>
+    call<Identity>("identity_set_signatures", { id, signatureId, reply, keepNew }),
   fromRulesList: () => call<FromRule[]>("from_rules_list"),
   fromRuleSet: (domain: string, identityId: string) => call<FromRule>("from_rule_set", { domain, identityId }),
   fromRuleRemove: (domain: string) => call<boolean>("from_rule_remove", { domain }),

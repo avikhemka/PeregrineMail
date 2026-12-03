@@ -199,19 +199,19 @@ mod tests {
         let me = ident(db, "me@x.com", "");
         assert_eq!((me.signature_html.as_str(), me.signature_chosen, me.reply_same_as_new), ("", false, true));
         // New emails: Work; replies: same as new.
-        let me = db.identity_set_signatures(&me.id, &SigChoice::Entry(a.id.clone()), &ReplySigChoice::SameAsNew).unwrap();
+        let me = db.identity_set_signatures(&me.id, Some(&SigChoice::Entry(a.id.clone())), &ReplySigChoice::SameAsNew).unwrap();
         assert_eq!((me.signature_html.as_str(), me.reply_signature_html.as_str()), ("<p>Work 2</p>", "<p>Work 2</p>"));
         assert_eq!(me.signature_id.as_deref(), Some(a.id.as_str()));
         // Replies: the short one.
-        let me = db.identity_set_signatures(&me.id, &SigChoice::Entry(a.id.clone()), &ReplySigChoice::Entry(b.id.clone())).unwrap();
+        let me = db.identity_set_signatures(&me.id, Some(&SigChoice::Entry(a.id.clone())), &ReplySigChoice::Entry(b.id.clone())).unwrap();
         assert_eq!((me.signature_html.as_str(), me.reply_signature_html.as_str()), ("<p>Work 2</p>", "<p>— A</p>"));
         assert!(!me.reply_same_as_new);
         // Replies: none; new: none.
-        let me = db.identity_set_signatures(&me.id, &SigChoice::None, &ReplySigChoice::None).unwrap();
+        let me = db.identity_set_signatures(&me.id, Some(&SigChoice::None), &ReplySigChoice::None).unwrap();
         assert_eq!((me.signature_html.as_str(), me.reply_signature_html.as_str(), me.signature_chosen), ("", "", true));
-        assert!(db.identity_set_signatures(&me.id, &SigChoice::Entry("missing".into()), &ReplySigChoice::SameAsNew).is_err());
+        assert!(db.identity_set_signatures(&me.id, Some(&SigChoice::Entry("missing".into())), &ReplySigChoice::SameAsNew).is_err());
         // Editing an entry changes every identity that uses it.
-        db.identity_set_signatures(&me.id, &SigChoice::Entry(a.id.clone()), &ReplySigChoice::SameAsNew).unwrap();
+        db.identity_set_signatures(&me.id, Some(&SigChoice::Entry(a.id.clone())), &ReplySigChoice::SameAsNew).unwrap();
         db.signature_update(&a.id, None, Some("<p>Work 3</p>")).unwrap();
         assert_eq!(db.identity_get(&me.id).unwrap().reply_signature_html, "<p>Work 3</p>");
         let list = db.signature_list().unwrap();
@@ -227,8 +227,8 @@ mod tests {
         let b = db.signature_add("B", "<p>B</p>", "manual").unwrap();
         let x = ident(db, "x@x.com", "");
         let y = ident(db, "y@x.com", "");
-        db.identity_set_signatures(&x.id, &SigChoice::Entry(a.id.clone()), &ReplySigChoice::SameAsNew).unwrap();
-        db.identity_set_signatures(&y.id, &SigChoice::Entry(b.id.clone()), &ReplySigChoice::Entry(a.id.clone())).unwrap();
+        db.identity_set_signatures(&x.id, Some(&SigChoice::Entry(a.id.clone())), &ReplySigChoice::SameAsNew).unwrap();
+        db.identity_set_signatures(&y.id, Some(&SigChoice::Entry(b.id.clone())), &ReplySigChoice::Entry(a.id.clone())).unwrap();
         let users = db.signature_delete(&a.id).unwrap();
         assert_eq!(users, vec![x.id.clone(), y.id.clone()]);
         let x = db.identity_get(&x.id).unwrap();

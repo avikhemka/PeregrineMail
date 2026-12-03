@@ -295,13 +295,14 @@ impl Settings {
     }
 
     /// An identity's default signatures: `signature_id` for new emails (None = none),
-    /// `reply` = `same` | `none` | a library id for replies and forwards.
-    pub fn identity_set_signatures(&self, id: &str, signature_id: Option<&str>, reply: &str) -> Result<Identity> {
+    /// `reply` = `same` | `none` | a library id for replies and forwards. `keep_new`: change
+    /// only the reply choice (`signature_id` ignored), so "never chosen" stays as it is.
+    pub fn identity_set_signatures(&self, id: &str, signature_id: Option<&str>, reply: &str, keep_new: bool) -> Result<Identity> {
         let new = match signature_id {
             None | Some("") => SigChoice::None,
             Some(s) => SigChoice::Entry(s.into()),
         };
-        let out = self.appdb.identity_set_signatures(id, &new, &reply_choice(reply)).map_err(|e| match e {
+        let out = self.appdb.identity_set_signatures(id, (!keep_new).then_some(&new), &reply_choice(reply)).map_err(|e| match e {
             crate::appdb::AppDbError::NotFound { kind, id } => SettingsError::NotFound(format!("No {kind} {id}")),
             e => e.into(),
         })?;
@@ -639,8 +640,9 @@ impl Settings {
         if new.is_none() && cur_new.is_none() && fi.reply_signature == "same" {
             return Ok(());
         }
+        // Null in the file: never chosen; only the reply choice is applied.
         self.appdb
-            .identity_set_signatures(&cur.id, &new.unwrap_or(SigChoice::None), &reply_choice(&fi.reply_signature))
+            .identity_set_signatures(&cur.id, new.as_ref(), &reply_choice(&fi.reply_signature))
             .map(|_| ())
             .map_err(|e| format!("identity {}: signature not applied: {e}", fi.email))
     }

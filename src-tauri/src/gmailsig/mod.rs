@@ -43,7 +43,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::accounts::AccountStore;
-use crate::appdb::{AppDb, NewIdentity, SOURCE_GMAIL_PREFIX, now_unix};
+use crate::appdb::{AppDb, NewIdentity, Signature, SOURCE_GMAIL_PREFIX, SOURCE_MANUAL, now_unix};
 use crate::settings::{Settings, clean_signature};
 use crate::types::Provider;
 use token::{GoogleCreds, TokenCache};
@@ -387,6 +387,21 @@ fn save_state(appdb: &AppDb, account_id: &str, st: &StoredState) {
     }
 }
 
+/// The manual entry migration 5 made from a pre-library import whose hash is `hash`: the
+/// identity's own entry first, else any manual entry with that HTML. An entry edited since
+/// the upgrade has another hash and is left alone (the local edit wins; Gmail's is added).
+fn migrated_entry(appdb: &AppDb, ident: &crate::appdb::Identity, hash: &str) -> Result<Option<Signature>, crate::appdb::AppDbError> {
+    let manual = |s: &Signature| s.source == SOURCE_MANUAL && sig_hash(&s.html) == hash;
+    if let Some(id) = &ident.signature_id {
+        if let Ok(s) = appdb.signature_get(id) {
+            if manual(&s) {
+                return Ok(Some(s));
+            }
+        }
+    }
+    Ok(appdb.signature_list()?.into_iter().find(|s| manual(s)))
+}
+
 /// Local entry differs from what was last imported. Used by `apply` for every Gmail entry.
 fn edited_locally(local: &str, last: Option<&IdentityImport>) -> bool {
     match last {
@@ -481,6 +496,18 @@ pub fn apply(
                 report.skipped.push(key.clone());
                 continue;
             }
+            // Imported before the library existed: migration 5 turned that import into a
+            // manual entry (the old record's hash is its HTML). Adopt it, with the old record,
+            // so the rules below update it to Gmail's current signature like before.
+            if let Some(l) = last.as_ref().filter(|l| !l.library && !l.hash.is_empty()) {
+                if let Some(m) = migrated_entry(appdb, &ident, &l.hash).map_err(db_err)? {
+                    let rename = (m.name.eq_ignore_ascii_case(&e.email)).then(|| entry_name(&e.email));
+                    entry = Some(appdb.signature_set_source(&m.id, &source, rename.as_deref()).map_err(db_err)?);
+                    st.identities.insert(key.clone(), IdentityImport { hash: l.hash.clone(), gmail_differs: false, library: true });
+                }
+            }
+        }
+        if entry.is_none() {
             if gmail.trim().is_empty() {
                 // Nothing to save; remember the address (alias tombstone).
                 st.identities.entry(key).or_insert(IdentityImport { hash: String::new(), gmail_differs: false, library: false });
