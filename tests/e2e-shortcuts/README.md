@@ -1,20 +1,36 @@
 # Shortcut end-to-end suite
 
 Every shortcut, in every context, pressed as real key events against the production UI
-build running on the in-browser mock (`src/lib/mock.ts`), in headless Chromium.
+build running on the in-browser mock (`src/lib/mock.ts`), in headless WebKit and Chromium.
+
+WebKit is the engine the app runs in (WKWebView), and it differs from Chromium in ways that
+break real features: it never runs listeners on a script-less sandboxed frame (message bodies),
+so link clicks and keys after a click into a message only worked in Chromium until the suite ran
+in WebKit too. Every case runs in both engines; with `--coverage` each engine must cover the
+whole inventory on its own.
 
 ```bash
 pnpm e2e:shortcuts                                   # inventory check + all cases
 node tests/e2e-shortcuts/run.mjs --grep triage       # some cases ("file › name" substring)
 node tests/e2e-shortcuts/run.mjs --coverage          # + inventory cells covered per group
 node tests/e2e-shortcuts/run.mjs --headed --jobs 1   # watch it
+node tests/e2e-shortcuts/run.mjs --browser webkit    # one engine (webkit | chromium | both, default both)
 node tests/e2e-shortcuts/inventory.mjs               # regenerate inventory.json
 ```
 
-Needs `bench/ui`'s playwright-core and Chromium (`cd bench/ui && pnpm install --ignore-workspace
-&& node node_modules/playwright-core/cli.js install chromium-headless-shell`). The UI is
-rebuilt into `build/e2e-dist` when `src/` is newer (`--build` forces it). Failures leave a
-screenshot and a JSON state dump in `build/e2e-shortcuts/`.
+Needs `bench/ui`'s playwright-core, Chromium and WebKit (`cd bench/ui && pnpm install
+--ignore-workspace && node node_modules/playwright-core/cli.js install chromium-headless-shell
+webkit`). The UI is rebuilt into `build/e2e-dist` when `src/` is newer (`--build` forces it).
+Failures leave a screenshot and a JSON state dump in `build/e2e-shortcuts/<engine>/`.
+
+Engine differences the harness deals with (not app behaviour):
+- Pages load with `location.replace` (`app.goto`): the app is the webview's only document, but
+  Playwright's WebKit goes back on ⌫ when there is history (WKWebView does not).
+- `app.drag(from, to)` for mouse drags: Playwright's Chromium `mouse.move` with a button held
+  never returns over a script-less sandboxed frame, so Chromium drags go through raw CDP input.
+- Playwright's WebKit loads a ⌘-click window outside request routing, so a link to a host that
+  does not resolve never commits there; the ⌘/middle-click case points its link at the test server.
+- The clipboard is read off the `copy` event, never the system clipboard.
 
 ## Files
 
@@ -26,7 +42,8 @@ screenshot and a JSON state dump in `build/e2e-shortcuts/`.
   when a command has no entry, an entry is stale, or a local key's source text moved.
 - `lib/harness.mjs` — `test()`, the `App` driver and the state probe.
 - `cases/*.mjs` — the tests. One file per group: `navigation`, `triage`, `compose`,
-  `ai-search-palette`, `reading-and-misc`.
+  `ai-search-palette`, `reading-and-misc`; plus `smoke` and `message-body` (links in a message,
+  ⌘/middle-click, keys after a click into the body, drag-select + ⌘C, ⌘C in a field or after a click elsewhere, links Peregrine draws).
 
 ## Writing a case
 
@@ -41,6 +58,7 @@ test("S stars the cursor row; S again unstars", { covers: ["triage.star@list"] }
 });
 ```
 
+- `app.engine` is `"webkit"` or `"chromium"`; a case should pass in both without branching on it.
 - Each test gets a fresh browser context and page, loaded at
   `?threads=300&newmail=0&splits=0&ai=configured&aifail=0&reject=0` with the list focused
   (`reject=0`: the mock's random 5% server rejections are off; failure-path tests turn them on).

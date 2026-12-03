@@ -117,8 +117,14 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
     setDraft(d);
     setBase(d);
     setConfirmDelete(false);
-    setTimeout(() => nameRef.current?.focus(), 0);
+    setFocusName((n) => n + 1);
   };
+  // Focus the name of a new split once its form is on screen. (A timer raced React's commit:
+  // in WebKit it could fire before the first draft rendered the field.)
+  const [focusName, setFocusName] = useState(0);
+  useEffect(() => {
+    if (focusName) nameRef.current?.focus();
+  }, [focusName]);
 
   const dirty = !!draft && !!base && !sameDraft(draft, base);
   const rule: SplitRule | null = draft ? (draft.builder ? toRule(draft.builder) : draft.raw) : null;
