@@ -22,7 +22,8 @@ import { accountEnabled, activeProvider, jobModel } from "./settingsForm";
 import { aiBus, useAiStatus } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard, IconQuill } from "./ui";
-import { hasStyleProfile, StyleSwitch } from "./style";
+import { hasStyleProfile, migrateVoicePref, StyleLine } from "./style";
+import { setSetting, useSettings } from "../settings/store";
 import "./ai.css";
 
 interface Props {
@@ -59,14 +60,21 @@ const OPS: { op: AiEditOp; label: string; key: string; hint: string }[] = [
 ];
 const TONES = ["Friendly", "Formal", "Direct", "Warm", "Confident", "Apologetic"];
 
-const VOICE_KEY = "pg.ai.useVoice";
-const readVoice = () => {
-  try {
-    return localStorage.getItem(VOICE_KEY) !== "0";
-  } catch {
-    return true;
-  }
-};
+/** The instruction box grows with what you type up to this many lines, then scrolls. */
+export const PROMPT_MAX_LINES = 6;
+
+/** Fit a textarea to its text: one line empty, up to `maxLines`, then it scrolls. */
+export function fitTextarea(el: HTMLTextAreaElement, maxLines = PROMPT_MAX_LINES): void {
+  const cs = getComputedStyle(el);
+  const line = parseFloat(cs.lineHeight) || 20;
+  const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+  const cssMax = parseFloat(cs.maxHeight); // "none" → NaN
+  const max = Math.min(Math.round(line * maxLines + pad), Number.isFinite(cssMax) ? cssMax : Infinity);
+  el.style.height = "auto";
+  const h = el.scrollHeight;
+  el.style.height = `${Math.min(h, max)}px`;
+  el.style.overflowY = h > max ? "auto" : "hidden";
+}
 
 function placeCaretAtMarker(root: HTMLElement): void {
   const m = root.querySelector('[data-pg-ai-mark="end"]');
@@ -122,7 +130,11 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   const [phase, setPhase] = useState<Phase>("closed");
   const [mode, setMode] = useState<Mode>("draft");
   const [instruction, setInstruction] = useState("");
-  const [voice, setVoice] = useState(readVoice);
+  // AI-6: Settings → AI → "Write in my style" (the bar shows it; it has no switch of its own).
+  const voice = useSettings().values["ai.useWritingStyle"];
+  useEffect(() => {
+    migrateVoicePref((on) => setSetting("ai.useWritingStyle", on));
+  }, []);
   const [err, setErr] = useState<AiErrorView | null>(null);
   const [text, setText] = useState("");
   const [opIdx, setOpIdx] = useState(0);
@@ -136,7 +148,8 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   const run = useRef<AiRun | null>(null);
   const undoRef = useRef<{ before: string; after: string } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const toneRef = useRef<HTMLInputElement>(null);
   const raf = useRef(0);
   const retryRef = useRef<() => void>(() => {});
 
@@ -271,9 +284,15 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   useLayoutEffect(() => {
     if (phase === "closed") return;
     if (phase === "prompt" && mode === "draft") inputRef.current?.focus();
-    else if (phase === "prompt" && tonePick) inputRef.current?.focus();
+    else if (phase === "prompt" && tonePick) toneRef.current?.focus();
     else barRef.current?.focus();
   }, [phase, mode, tonePick]);
+
+  // The instruction box wraps and grows with its text (to PROMPT_MAX_LINES, then scrolls).
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (el) fitTextarea(el);
+  }, [instruction, phase, mode]);
 
   const paint = (html: string) => {
     cancelAnimationFrame(raf.current);
@@ -314,11 +333,6 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     setText("");
     phaseRef.current = "streaming";
     setPhase("streaming");
-    try {
-      localStorage.setItem(VOICE_KEY, voice ? "1" : "0");
-    } catch {
-      /* ignore */
-    }
     run.current = aiBus.run(
       () => api.aiDraft({ accountId, instruction: ins, threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, useVoiceSamples: voice, recipients: recipients?.() ?? [] }),
       {
@@ -449,11 +463,12 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       return;
     }
     if (phase === "prompt" && mode === "draft") {
-      if (k === "Enter" && !e.shiftKey && !e.metaKey) {
+      // ↵ writes; ⇧↵ is a new line in the instructions (the textarea's own key).
+      if (k === "Enter" && !e.shiftKey && !e.metaKey && !e.nativeEvent.isComposing) {
         stop();
         startDraft();
-      } else if (k === "Tab" && !e.shiftKey && (e.target as HTMLElement).tagName === "INPUT") {
-        // Tab → the style toggle (stays inside the bar).
+      } else if (k === "Enter" && e.shiftKey) {
+        e.stopPropagation();
       }
       return;
     }
@@ -533,16 +548,17 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
 
         {phase === "prompt" && mode === "draft" && (
           <>
-            <input
+            <textarea
               ref={inputRef}
-              className="ai-input"
+              className="ai-input ai-input--prompt"
+              rows={1}
               value={instruction}
               placeholder={isReply ? "Write a reply that…" : "Write an email that…"}
               aria-label="What should the AI write?"
+              aria-describedby="ai-style-line"
               onChange={(e) => setInstruction(e.target.value)}
               spellCheck
             />
-            <StyleSwitch checked={voice} onChange={setVoice} hasProfile={hasProfile} accountId={accountId} />
             <button className="ai-btn ai-btn--go" onClick={startDraft} disabled={!instruction.trim()} title="Write it (↵)">
               Write <kbd>↵</kbd>
             </button>
@@ -578,7 +594,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
               </button>
             ))}
             <input
-              ref={inputRef}
+              ref={toneRef}
               className="ai-input ai-input--tone"
               value={tone}
               placeholder="or describe one…"
@@ -620,6 +636,8 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
           {phase === "error" && <><kbd>Esc</kbd> close</>}
         </span>
       </div>
+
+      {phase === "prompt" && mode === "draft" && <StyleLine on={voice} hasProfile={hasProfile} accountId={accountId} />}
 
       {mode === "edit" && (phase === "streaming" || phase === "review") && (
         <div className="ai-diff">

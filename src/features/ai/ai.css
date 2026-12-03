@@ -89,7 +89,7 @@
   border-color: var(--ink-3);
 }
 
-/* Toggle switch (Use my writing style, account flags). */
+/* Toggle switch (Write in my style, account flags). */
 .ai-switch {
   display: inline-flex;
   align-items: center;
@@ -140,6 +140,7 @@
 /* ── Composer bar (AI-2 / AI-3) ─────────────────────────────────────── */
 
 .ai-bar {
+  position: relative; /* paints over the body's scroll box (positioned) if space runs short */
   flex: none;
   margin: 0 var(--s-3) var(--s-2);
   border: 1px solid color-mix(in srgb, var(--link) 28%, var(--rule));
@@ -183,6 +184,49 @@
 }
 .ai-input::placeholder {
   color: var(--ink-3);
+}
+/* Draft instructions: a textarea that wraps and grows (fitTextarea, to 6 lines, then scrolls).
+ * The row aligns to its first line so Write and Esc stay put as it grows. */
+.ai-input--prompt {
+  display: block;
+  height: 28px;
+  padding: 4px 0;
+  resize: none;
+  font-family: inherit;
+  line-height: 20px;
+  overflow-y: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.ai-bar--prompt.ai-bar--draft .ai-bar-row {
+  align-items: flex-start;
+}
+.ai-bar--prompt.ai-bar--draft .ai-spacer {
+  display: none;
+}
+/* Short windows: the box stops growing sooner (fitTextarea honours max-height). */
+.ai-input--prompt {
+  max-height: max(48px, 18vh);
+}
+.ai-bar--prompt.ai-bar--draft .ai-badge {
+  margin-top: 2px;
+}
+.ai-bar--prompt.ai-bar--draft .ai-btn {
+  margin-top: 1px;
+}
+.ai-bar--prompt.ai-bar--draft .ai-keys {
+  height: 28px;
+}
+/* "Using your writing style" (Settings → AI → Write in my style): quiet, under the box. */
+.ai-style-line {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -2px 0 0;
+  padding: 0 var(--s-2) 7px 40px;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
 }
 .ai-input--tone {
   flex: 1 1 120px;
@@ -1072,12 +1116,6 @@
 }
 
 /* ── AI-6 writing style ─────────────────────────────────────────────── */
-.ai-style-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--s-2);
-  min-width: 0;
-}
 .ai-link {
   padding: 0;
   border: 0;

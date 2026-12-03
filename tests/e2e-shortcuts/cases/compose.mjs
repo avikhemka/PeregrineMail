@@ -892,6 +892,108 @@ test("Esc in To: closes suggestions, then clears the text, then closes the compo
   await app.until((x) => !x.composer, "third Esc closed the composer");
 });
 
+// ── long recipient lists (reply all to 130+ people) ──────────────────────
+
+/** A recipient field's layout: visible chips, the "+N more" chip, its box, and the body's room. */
+function rcptProbe(label) {
+  const c = document.querySelector("section.composer");
+  const inp = c?.querySelector(`input[aria-label="${label}"]`);
+  if (!inp) return null;
+  const row = inp.closest(".cf-rcpt");
+  const box = inp.parentElement;
+  const more = box.querySelector(".token--more");
+  const wrap = c.querySelector(".ed-wrap");
+  const r = wrap.getBoundingClientRect();
+  const cr = c.getBoundingClientRect();
+  return {
+    collapsed: row.classList.contains("is-collapsed"),
+    chips: box.querySelectorAll(".token:not(.token--more):not(.token--pending)").length,
+    more: more ? { text: more.textContent, aria: more.getAttribute("aria-label") } : null,
+    boxHeight: box.clientHeight,
+    boxScroll: box.scrollHeight,
+    lines: new Set([...box.querySelectorAll(".token")].map((t) => Math.round(t.getBoundingClientRect().top))).size,
+    // The body's visible height inside the composer and the window.
+    bodyVisible: Math.max(0, Math.min(r.bottom, cr.bottom, innerHeight) - Math.max(r.top, cr.top, 0)),
+    focus: document.activeElement === inp ? label : document.activeElement?.classList.contains("ed-body") ? "body" : document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName,
+  };
+}
+const rcpt = (app, label) => app.eval(rcptProbe, label);
+const BIG = { bigcc: "130" };
+
+test("Reply all to 130+ people: Cc is one line + '+N more', the body keeps its room and the caret", { covers: ["compose.replyAll@thread", "recipient.expand@composer"], query: BIG }, async (app) => {
+  await app.openThread();
+  await app.press("enter");
+  await cmpUntil(app, (x) => x?.title === "Reply all" && x.focus === "body", "Reply all composer, caret in the body");
+  await app.settle(100);
+  const cc = await rcpt(app, "Cc");
+  assert.ok(cc, "the Cc field is shown");
+  assert.ok(cc.collapsed, "Cc starts folded");
+  assert.equal(cc.lines, 1, `one line of chips (${JSON.stringify(cc)})`);
+  assert.ok(cc.more, "a +N more chip");
+  const n = Number(/\+(\d+) more/.exec(cc.more.text)?.[1]);
+  assert.ok(cc.chips >= 1 && n >= 100, `some chips and +N for the rest (${cc.chips} + ${n})`);
+  assert.equal(cc.chips + n >= 130, true, "N is the exact rest");
+  assert.match(cc.more.aria, new RegExp(`^${n} more recipients hidden`), "the +N chip announces the hidden count");
+  assert.ok(cc.bodyVisible >= 160, `the body is visible (${cc.bodyVisible}px)`);
+  assert.equal(cc.focus, "body", "caret stays in the body");
+  // Typing goes into the body.
+  await app.type("Thanks all");
+  assert.match((await cmp(app)).bodyText, /Thanks all/);
+});
+
+test("Tab into a long Cc shows every chip in a scrolling box; Tab out folds it; ⇧Tab back in expands; ⌫ still removes the last", { covers: ["recipient.expand@composer", "recipient.backspace@composer"], query: BIG }, async (app) => {
+  await app.openThread();
+  await app.press("enter");
+  await cmpUntil(app, (x) => x?.title === "Reply all" && x.focus === "body", "Reply all composer");
+  const folded = await rcpt(app, "Cc");
+  const total = folded.chips + Number(/\+(\d+) more/.exec(folded.more.text)[1]);
+  await app.page.focus('section.composer input[aria-label="To"]');
+  await app.settle();
+  await app.press("tab");
+  let cc = await rcpt(app, "Cc");
+  assert.equal(cc.focus, "Cc", "Tab from To lands in Cc");
+  assert.ok(!cc.collapsed && !cc.more, "Cc expanded: no +N chip");
+  assert.equal(cc.chips, total, "every chip is there");
+  assert.ok(cc.boxHeight <= 160, `the box is capped (~5 lines): ${cc.boxHeight}px`);
+  assert.ok(cc.boxScroll > cc.boxHeight, "and scrolls inside");
+  assert.ok(cc.bodyVisible >= 120, `the body keeps its room while Cc is open (${cc.bodyVisible}px)`);
+  // ⌫ on the empty input removes the last chip, as before.
+  await app.press("backspace");
+  cc = await rcpt(app, "Cc");
+  assert.equal(cc.chips, total - 1, "⌫ removed the last chip");
+  await app.press("tab");
+  cc = await rcpt(app, "Cc");
+  assert.notEqual(cc.focus, "Cc", "Tab moved on");
+  assert.ok(cc.collapsed && cc.more && cc.lines === 1, `Tab out folds Cc to one line (${JSON.stringify(cc)})`);
+  assert.equal(cc.chips + Number(/\+(\d+) more/.exec(cc.more.text)[1]), total - 1, "+N counts what is hidden, exactly");
+  await app.press("shift+tab");
+  cc = await rcpt(app, "Cc");
+  assert.equal(cc.focus, "Cc", "⇧Tab back into Cc");
+  assert.ok(!cc.collapsed && cc.chips === total - 1, "expanded again");
+  // Clicking +N (folded) expands with the cursor in the field.
+  await app.press("tab");
+  await app.click("section.composer .cf-rcpt .token--more");
+  cc = await rcpt(app, "Cc");
+  assert.equal(cc.focus, "Cc", "clicking +N puts the cursor in Cc");
+  assert.ok(!cc.collapsed, "and shows every chip");
+});
+
+test("Autocomplete still works in an expanded long Cc", { covers: ["recipient.suggest@composer"], query: BIG }, async (app) => {
+  await app.openThread();
+  await app.press("enter");
+  await cmpUntil(app, (x) => x?.title === "Reply all" && x.focus === "body", "Reply all composer");
+  await app.page.focus('section.composer input[aria-label="Cc"]');
+  await app.settle();
+  await app.type("larkhill");
+  let c = await cmpUntil(app, (x) => x.cc.sugs.length >= 1, "suggestions in Cc");
+  const first = c.cc.sugs[0].email;
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => x.cc.chips.includes(first), `Enter took ${first}`);
+  const cc = await rcpt(app, "Cc");
+  assert.equal(cc.focus, "Cc");
+  assert.ok(cc.boxScroll - cc.boxHeight - (await app.eval(() => document.querySelector('section.composer input[aria-label="Cc"]').parentElement.scrollTop)) < 40, "the box shows its end, where the new chip and the cursor are");
+});
+
 test("Snippets: ;ty then Space and ;cal then Tab expand in the body; an unknown trigger stays", { covers: ["snippet.expand@composer"] }, async (app) => {
   await compose(app);
   await focusBody(app);

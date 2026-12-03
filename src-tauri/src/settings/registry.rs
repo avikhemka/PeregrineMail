@@ -383,9 +383,16 @@ pub static KEYS: &[KeyDef] = &[
     KeyDef {
         key: crate::ai::S_STYLE_PROFILES,
         doc: "AI-6 {accountId: text}: your writing style per account (≤ 2,000 characters), sent with an AI draft \
-              when \u{201c}Use my writing style\u{201d} is on. Edit it in Settings → AI.",
+              when \u{201c}Write in my style\u{201d} is on. Edit it in Settings → AI.",
         default: || json!({}),
         validate: style_profiles,
+    },
+    KeyDef {
+        key: "ai.useWritingStyle",
+        doc: "AI-6: an AI draft is written in your style (your writing-style notes plus up to 12 of your own sent \
+              emails go with the request). On by default; the composer's AI bar follows it.",
+        default: || json!(true),
+        validate: boolean,
     },
     // Automatic AI (AI-5, AI-8, SPL-6): off by default; when on, mail content of the newest
     // inbox conversations is sent to the active provider in the background.

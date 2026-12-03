@@ -3,7 +3,7 @@ import type { ThreadDetail } from "../../lib/api";
 import { reasonText, warningText, type DraftState, type Identity } from "./api-compose";
 import { createAutosave } from "./autosave";
 import { hasOwnText, mergeServerDraft, provisionalFields, switchFrom, switcherOrder } from "./model";
-import { addRecipients, formatRecipient, looksLikeList, parseRecipient, parseRecipients, splitRecipientList } from "./recipients";
+import { addRecipients, chipsThatFit, formatRecipient, looksLikeList, moreLabel, parseRecipient, parseRecipients, splitRecipientList } from "./recipients";
 import { applySignature, stripSignatures } from "./signature";
 
 // ── recipients (CMP-5 paste/typing) ──────────────────────────────────────
@@ -213,5 +213,32 @@ describe("From wording", () => {
     expect(reasonText({ kind: "somethingNew" })).toBe("");
     expect(warningText({ chosenEmail: "b@x", threadEmail: "a@x", threadReason: { kind: "addressedTo" } })).toContain("using a@x");
     expect(warningText(null)).toBeNull();
+  });
+});
+
+// ── long recipient lists: one line + "+N more" when unfocused ─────────────
+describe("chipsThatFit / moreLabel", () => {
+  it("everything fits: all chips, no +N", () => {
+    expect(chipsThatFit([80, 80, 80], 3, 4, 400, 70, 24)).toBe(3);
+  });
+  it("keeps room for +N and the input when some must hide", () => {
+    // 5 chips of 100 + gap 4 in 500px: 3 chips (312) + more (74) + input (24) = 410 ≤ 500; 4 → 514 > 500.
+    expect(chipsThatFit([100, 100, 100, 100, 100], 130, 4, 500, 70, 24)).toBe(3);
+  });
+  it("only the first chips measured (a 130-long list): never claims all fit", () => {
+    expect(chipsThatFit([50, 50, 50], 130, 4, 10_000, 70, 24)).toBe(3);
+  });
+  it("at least one chip even when the first is too wide", () => {
+    expect(chipsThatFit([600], 2, 4, 300, 70, 24)).toBe(1);
+    expect(chipsThatFit([], 0, 4, 300, 70, 24)).toBe(0);
+  });
+  it("+N is exact and announces the hidden addresses", () => {
+    const hidden = Array.from({ length: 125 }, (_, i) => ({ name: i % 2 ? `P${i}` : "", email: `p${i}@x.test` }));
+    const m = moreLabel(hidden);
+    expect(m.text).toBe("+125 more");
+    expect(m.aria).toBe("125 more recipients hidden. Show all");
+    expect(m.title.startsWith("p0@x.test, P1, ")).toBe(true);
+    expect(m.title.endsWith(", and 100 more")).toBe(true);
+    expect(moreLabel(hidden.slice(0, 1)).aria).toBe("1 more recipient hidden. Show all");
   });
 });

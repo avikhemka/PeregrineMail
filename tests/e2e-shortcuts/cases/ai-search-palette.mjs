@@ -468,6 +468,88 @@ test("⌘Z in the body right after an insertion removes the whole insertion", { 
   assert.equal((await dom.firstPara(app)).trim(), "", "the whole insertion is gone in one ⌘Z");
 });
 
+/** Poll a page-side predicate. */
+async function waitDom(app, fn, what, timeout = 4000) {
+  const t0 = Date.now();
+  while (!(await app.eval(fn).catch(() => false))) {
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out waiting for: ${what}`);
+    await sleep(25);
+  }
+}
+
+/** The draft bar's instruction box: its text, size and the line under it. */
+const aiBox = (app) =>
+  app.eval(() => {
+    const t = document.querySelector(".ai-bar textarea.ai-input");
+    if (!t) return null;
+    const line = parseFloat(getComputedStyle(t).lineHeight) || 20;
+    return {
+      value: t.value,
+      focused: document.activeElement === t,
+      clientHeight: t.clientHeight,
+      scrollHeight: t.scrollHeight,
+      lines: Math.round((t.clientHeight - 8) / line),
+      clipped: t.scrollWidth > t.clientWidth + 1,
+      styleLine: document.querySelector(".ai-bar .ai-style-line")?.textContent.replace(/\s+/g, " ").trim() ?? null,
+      switches: document.querySelectorAll(".ai-bar input[type=checkbox]").length,
+    };
+  });
+
+test("AI bar draft: long instructions wrap and the box grows; ⇧↵ is a new line; past 6 lines it scrolls; ↵ writes", { covers: ["aiBar.draftNewline@ai-bar", "aiBar.draftEnter@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  let b = await aiBox(app);
+  assert.equal(b.lines, 1, "one line when empty");
+  assert.equal(b.switches, 0, "no 'Use my writing style' switch in the bar");
+  assert.match(b.styleLine ?? "", /Using your writing style/, `the bar says the draft uses your style (${b.styleLine})`);
+  const long = "Thank them for the detailed update on the shipment, confirm we can take delivery on Friday morning, and ask whether the customs paperwork has been filed";
+  await app.type(long);
+  b = await aiBox(app);
+  assert.equal(b.value, long);
+  assert.ok(b.lines >= 2, `long text wraps over several lines (${b.lines})`);
+  assert.ok(b.scrollHeight <= b.clientHeight + 1 && !b.clipped, `everything typed is visible (${b.scrollHeight} vs ${b.clientHeight})`);
+  await app.press("shift+enter");
+  await app.type("Keep it short.");
+  b = await aiBox(app);
+  assert.equal((await app.state()).aiBar, "prompt:draft", "⇧↵ did not start the draft");
+  assert.ok(b.value.endsWith("\nKeep it short."), "⇧↵ made a new line");
+  assert.ok(b.scrollHeight <= b.clientHeight + 1, "still all visible");
+  for (let i = 0; i < 6; i++) {
+    await app.press("shift+enter");
+    await app.type(`Line ${i}`);
+  }
+  b = await aiBox(app);
+  assert.equal(b.lines, 6, `the box stops growing at 6 lines (${b.lines})`);
+  assert.ok(b.scrollHeight > b.clientHeight, "and scrolls past that");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:draft", "↵ writes");
+  await app.until((s) => s.aiBar === "inserted:draft", "inserted", 10000);
+});
+
+test("AI bar draft: Esc with instructions typed closes the bar; the composer stays", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  await app.type("a two line\u0020instruction");
+  await app.press("shift+enter");
+  await app.type("second line");
+  await app.press("escape");
+  const s = await app.until((x) => x.aiBar === null, "Esc closed the bar");
+  assert.ok(s.composer, "composer still open");
+  assert.equal(s.focus?.label, "Message", "focus back in the body");
+});
+
+test("AI bar follows Settings → AI 'Write in my style'; the old per-bar switch's off migrates once", { covers: ["ai.compose@composer"], init: () => localStorage.setItem("pg.ai.useVoice", "0") }, async (app) => {
+  await draftBar(app);
+  let b = await aiBox(app);
+  assert.match(b.styleLine ?? "", /Writing style off/, `migrated off (${b.styleLine})`);
+  assert.equal(await app.eval(() => localStorage.getItem("pg.ai.useVoice")), null, "the old key is gone");
+  // The setting is what the bar follows: turn it back on in Settings → AI.
+  await app.eval(() => document.querySelector(".ai-bar .ai-style-line .ai-link")?.click());
+  await app.until((s) => s.dialogs.includes("Settings"), "the link opens Settings");
+  await waitDom(app, () => !!document.querySelector('input[aria-label="Write in my style"]'), "the Write in my style switch");
+  assert.equal(await app.eval(() => document.querySelector('input[aria-label="Write in my style"]').checked), false, "shown off");
+  await app.eval(() => document.querySelector('input[aria-label="Write in my style"]').click());
+  await waitDom(app, () => document.querySelector('input[aria-label="Write in my style"]').checked, "on again");
+});
+
 test("AI bar Esc: while streaming cancels (body restored, bar back to the prompt); then closes", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
   await draftBar(app);
   await app.type("write a long reply");
