@@ -12,6 +12,12 @@ vi.mock("../features/settings/api", async (orig) => ({
   settingsApi: { set: (k: string, v: unknown) => set(k, v), getAll: vi.fn() },
 }));
 
+const toast = vi.fn();
+vi.mock("./toasts", async (orig) => ({
+  ...(await orig<typeof import("./toasts")>()),
+  showToast: (spec: unknown) => toast(spec),
+}));
+
 // A minimal DOM root and localStorage (the suite runs in node).
 const store = new Map<string, string>();
 const root = { dataset: {} as Record<string, string | undefined> };
@@ -23,10 +29,11 @@ vi.stubGlobal("localStorage", {
 });
 afterAll(() => vi.unstubAllGlobals());
 
-const { Sidebar, railCount } = await import("./Sidebar");
+const { Sidebar, railCount, runToggleSidebar } = await import("./Sidebar");
 const { applyCachedLayout, applySidebarCollapsed, isSidebarCollapsed } = await import("../features/settings/layout");
 const { DEFAULTS, validateSetting } = await import("../features/settings/schema");
-const { __resetSettingsStore, getSetting, seedSettings, toggleSidebar } = await import("../features/settings/store");
+const { __resetSettingsStore, getSetting, loadSettings, seedSettings, sidebarCollapsedNow, toggleSidebar } = await import("../features/settings/store");
+const { settingsApi } = await import("../features/settings/api");
 const { chordFromEvent, displayKeys, keymap, normalizeSequence } = await import("../lib/keys");
 
 const seed = (collapsed: boolean) =>
@@ -62,6 +69,8 @@ describe("collapsible sidebar", () => {
     store.clear();
     delete root.dataset.sidebar;
     set.mockClear();
+    toast.mockClear();
+    vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
   });
 
   it("defaults to expanded and validates like the Rust registry", () => {
@@ -77,6 +86,12 @@ describe("collapsible sidebar", () => {
     expect(chordFromEvent({ key: "#", code: "Backslash", metaKey: true })).toBe("mod+backslash");
     expect(normalizeSequence("Cmd+Backslash")).toBe("mod+backslash");
     expect(displayKeys("mod+backslash")).toEqual(["⌘", "\\"]);
+    // ⌘⇧\ ("|") is its own chord, not an alias of ⌘\.
+    expect(chordFromEvent({ key: "|", code: "Backslash", metaKey: true, shiftKey: true })).toBe("mod+shift+backslash");
+    expect(chordFromEvent({ key: "|", code: "Backslash", ctrlKey: true, shiftKey: true })).toBe("ctrl+shift+backslash");
+    expect(normalizeSequence("Cmd+Shift+Backslash")).toBe("mod+shift+backslash");
+    // Unmodified, | stays the symbol it types.
+    expect(chordFromEvent({ key: "|", code: "Backslash", shiftKey: true })).toBe("|");
     // Nothing else claims it.
     const others = keymap.definitions().filter((d) => d.id !== "layout.toggleSidebar" && d.keys.includes("mod+backslash"));
     expect(others).toEqual([]);
@@ -155,11 +170,65 @@ describe("collapsible sidebar", () => {
     expect(html).toContain(`data-short="99+"`);
     expect(html).toContain(`title="1,234 unread"`);
     expect(html).toContain(`data-short="3"`); // Scheduled waiting
-    expect(html).toContain(`title="Inbox  ·  G then I"`);
-    expect(html).toContain(`title="Scheduled  ·  G then O"`);
+    // The badge is not hoverable, so the item's own tooltip carries the full count.
+    expect(html).toContain(`title="Inbox  ·  G then I  ·  1,234 unread"`);
+    expect(html).toContain(`title="Scheduled  ·  G then O  ·  3 waiting"`);
+    expect(html).toContain(`title="Sent  ·  G then T"`);
     // The account keeps its dot and a tooltip with the name and address.
     expect(html).toContain("sb-acc-dot");
     expect(html).toContain(`title="Me &lt;me@example.test&gt;"`);
+  });
+
+  it("when settings fail to load, the store follows the layout painted from the cache", async () => {
+    applySidebarCollapsed(true); // pg.sidebar = collapsed from an earlier session
+    vi.mocked(settingsApi.getAll).mockRejectedValueOnce(new Error("unreadable settings.json"));
+    await loadSettings();
+    expect(root.dataset.sidebar).toBe("collapsed");
+    expect(getSetting("layout.sidebarCollapsed")).toBe(true);
+    expect(render()).toMatch(/aria-label="Expand sidebar"[^>]*aria-expanded="false"/);
+    // The first ⌘\ expands (not a dead press that writes true).
+    await toggleSidebar();
+    expect(set).toHaveBeenLastCalledWith("layout.sidebarCollapsed", false);
+    expect(root.dataset.sidebar).toBeUndefined();
+  });
+
+  it("before settings load, the button and the toggle follow the cached paint", async () => {
+    applySidebarCollapsed(true);
+    expect(sidebarCollapsedNow()).toBe(true);
+    expect(render()).toMatch(/aria-label="Expand sidebar"/);
+    await toggleSidebar();
+    expect(set).toHaveBeenLastCalledWith("layout.sidebarCollapsed", false);
+    expect(root.dataset.sidebar).toBeUndefined();
+  });
+
+  it("a failed save is reported with its reason, not only rolled back", async () => {
+    seed(false);
+    set.mockRejectedValueOnce(new Error("disk full"));
+    runToggleSidebar();
+    await vi.waitFor(() => expect(toast).toHaveBeenCalled());
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ tone: "danger", text: "Couldn’t save the sidebar layout", detail: expect.stringContaining("disk full") }));
+    expect(getSetting("layout.sidebarCollapsed")).toBe(false);
+  });
+
+  it("in a narrow window (automatic rail) the toggle declines and says why; the setting is unchanged", async () => {
+    seed(false);
+    vi.stubGlobal("window", { matchMedia: (q: string) => ({ matches: q === "(max-width: 860px)" }) });
+    runToggleSidebar();
+    expect(set).not.toHaveBeenCalled();
+    expect(getSetting("layout.sidebarCollapsed")).toBe(false);
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ text: "The window is too narrow for the full sidebar" }));
+    seed(true);
+    runToggleSidebar();
+    expect(set).not.toHaveBeenCalled();
+    expect(getSetting("layout.sidebarCollapsed")).toBe(true);
+  });
+
+  it("a wide window toggles without a toast", async () => {
+    seed(false);
+    runToggleSidebar();
+    await vi.waitFor(() => expect(set).toHaveBeenCalledWith("layout.sidebarCollapsed", true));
+    await Promise.resolve();
+    expect(toast).not.toHaveBeenCalled();
   });
 
   it("railCount caps at three characters", () => {

@@ -2,7 +2,8 @@ import { Fragment, useMemo, useState } from "react";
 import type { Mailbox, View } from "../lib/api";
 import { accountColor, ROLE_VIEWS, viewKey } from "../lib/format";
 import { displayKeys, keymap } from "../lib/keys";
-import { toggleSidebar, useSettings } from "../features/settings/store";
+import { sidebarCollapsedNow, toggleSidebar, useSettings } from "../features/settings/store";
+import { showToast } from "./toasts";
 import { useCommand } from "./keyboard";
 import { ReauthAlert } from "../features/accounts/ReauthAlert";
 import type { AccountLive } from "./data";
@@ -33,14 +34,40 @@ interface Props {
 
 const ROLE_ORDER = ["inbox", "sent", "drafts", "all", "archive", "trash", "spam"];
 
+/** At this width the shell always shows the rail (app.css), so the toggle has nothing to change. */
+export const NARROW_QUERY = "(max-width: 860px)";
+
+function narrowWindow(): boolean {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(NARROW_QUERY).matches;
+}
+
+/** ⌘\, the palette's "Toggle sidebar" and the toggle button. A narrow window keeps the rail
+ *  whatever the setting, so the toggle declines there (and says why) instead of silently changing
+ *  what a wider window will show; a failed save is rolled back by the store and reported here. */
+export function runToggleSidebar(): void {
+  if (narrowWindow()) {
+    showToast({ key: "sidebar", text: "The window is too narrow for the full sidebar", detail: "Widen it to expand or collapse the sidebar." });
+    return;
+  }
+  void toggleSidebar().then((r) => {
+    if (!r.ok) showToast({ key: "sidebar", tone: "danger", text: "Couldn’t save the sidebar layout", detail: r.reason });
+  });
+}
+
+/** Tooltip for a rail/sidebar item: name, keys and, when there is one, the full count (the
+ *  rail's badge is capped at "99+" and is not hoverable). */
+export function itemTitle(title: string, keys: string | null, count?: string): string {
+  return [title, keys ? displayKeys(keys).join(" then ") : null, count].filter(Boolean).join("  ·  ");
+}
+
 /** Unread badge text on the icon rail: three characters at most. */
 export function railCount(n: number): string {
   return n > 99 ? "99+" : String(n);
 }
 
 export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extras = [], keysEnabled = true }: Props) {
-  const collapsed = useSettings().values["layout.sidebarCollapsed"];
-  useCommand("layout.toggleSidebar", () => void toggleSidebar(), keysEnabled);
+  const collapsed = sidebarCollapsedNow(useSettings());
+  useCommand("layout.toggleSidebar", runToggleSidebar, keysEnabled);
   const toggleKeys = keymap.keysFor("layout.toggleSidebar")[0];
   const toggleTitle = `${collapsed ? "Expand sidebar" : "Collapse sidebar"}${toggleKeys ? `  ·  ${displayKeys(toggleKeys).join("")}` : ""}`;
   // A split is a tab of the inbox; an extra (Scheduled) replaces the view highlight.
@@ -58,7 +85,9 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
         </span>
         <button
           className="sb-toggle"
-          onClick={() => void toggleSidebar()}
+          // A pointer click must not leave focus here, or the next Space would toggle again.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={runToggleSidebar}
           title={toggleTitle}
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-expanded={!collapsed}
@@ -78,7 +107,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
                 <button
                   className={`sb-item${current === key ? " is-active" : ""}`}
                   onClick={() => onView({ kind: "role", role: r.role })}
-                  title={`${r.title}  ·  ${displayKeys(r.keys).join(" then ")}`}
+                  title={itemTitle(r.title, r.keys, count > 0 ? `${count.toLocaleString()} unread` : undefined)}
                   aria-current={current === key ? "page" : undefined}
                 >
                   <RoleIcon role={r.role} className="sb-icon" />
@@ -95,7 +124,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
                   <button
                     className={`sb-item${x.active ? " is-active" : ""}`}
                     onClick={x.onClick}
-                    title={`${x.title}  ·  ${displayKeys(x.keys).join(" then ")}`}
+                    title={itemTitle(x.title, x.keys, x.count ? `${x.count.toLocaleString()} waiting` : undefined)}
                     aria-current={x.active ? "page" : undefined}
                   >
                     <RoleIcon role={x.id} className="sb-icon" />
@@ -205,7 +234,7 @@ function AccountGroup({
                   className={`sb-item sb-subitem${current === key ? " is-active" : ""}`}
                   style={{ paddingLeft: `calc(var(--s-5) + ${depth * 12}px)` }}
                   onClick={() => onView({ kind: "mailbox", id: m.id })}
-                  title={`${m.path} · ${m.total.toLocaleString()} conversations`}
+                  title={`${m.path} · ${m.total.toLocaleString()} conversations${m.unread > 0 && m.role !== "spam" && m.role !== "trash" ? ` · ${m.unread.toLocaleString()} unread` : ""}`}
                   aria-current={current === key ? "page" : undefined}
                 >
                   {m.role ? <RoleIcon role={m.role} size={14} className="sb-icon" /> : <IconLabel size={14} className="sb-icon" />}

@@ -209,7 +209,7 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
       overflowX: n.scrollWidth > n.clientWidth + 1,
     };
   }, NAV);
-  assert.match(info.inboxTitle ?? "", /^Inbox {2}· {2}G then I$/, "Inbox tooltip with its keys");
+  assert.match(info.inboxTitle ?? "", /^Inbox {2}· {2}G then I {2}· {2}[\d,]+ unread$/, "Inbox tooltip with its keys and the full unread count");
   assert.ok(info.badge?.visible, `inbox unread badge visible (${JSON.stringify(info.badge)})`);
   assert.match(info.badge.short, /^(\d{1,2}|99\+)$/, "badge text is short");
   assert.match(info.badge.fullTitle ?? "", /unread$/, "badge tooltip has the full count");
@@ -232,21 +232,61 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
   assert.equal(tip, "Collapse sidebar  ·  ⌘\\");
   await app.click(`${NAV} .sb-toggle`);
   await collapsedIs(app, true, "clicked Collapse");
+  // A pointer click leaves no focus on the toggle, so Space does not toggle it again.
+  const focused = await app.eval(() => document.activeElement?.className ?? "");
+  assert.ok(!String(focused).includes("sb-toggle"), `focus left on the toggle (${focused})`);
+  await app.press("space");
+  await sleep(250);
+  assert.equal((await sb(app)).collapsed, true, "Space after clicking the toggle did not expand");
   // Keys still reach the list after a click on the rail (focus on a sidebar button).
   await app.press("j");
-  await app.until((s) => s.cursor?.index === 1, "J after clicking the rail");
+  await app.until((s) => s.cursor?.index >= 1, "J after clicking the rail");
+  // ⌘⇧\ is not an alias of ⌘\.
+  await app.press("mod+shift+backslash");
+  await sleep(250);
+  assert.equal((await sb(app)).collapsed, true, "⌘⇧\\ did not toggle");
+  // Sub-mailboxes on the rail carry their full unread count in the tooltip too.
+  await app.click(`${NAV} .sb-acc-head`);
+  const subs = await app.eval((nav) => [...document.querySelectorAll(`${nav} .sb-subitem`)].filter((b) => b.querySelector(".sb-count")).map((b) => b.getAttribute("title")), NAV);
+  for (const t of subs) assert.match(t ?? "", / · [\d,]+ unread$/, `sub-mailbox tooltip has its count (${t})`);
 });
 
-test("Narrow window: the rail is automatic; its toggle shows only when collapsed by choice", { covers: [] }, async (app) => {
+test("Narrow window: the rail is automatic and looks the same either way; ⌘\\ declines with a toast and keeps the setting", { covers: [] }, async (app) => {
   await app.page.setViewportSize({ width: 800, height: 800 });
   await app.settle(80);
+  const layout = () =>
+    app.eval((nav) => {
+      const n = document.querySelector(nav);
+      return {
+        toggle: getComputedStyle(n.querySelector(".sb-toggle")).display !== "none",
+        top: Math.round(n.querySelector(".sb-top").getBoundingClientRect().height),
+        first: Math.round(n.querySelector(".sb-item").getBoundingClientRect().top),
+        toast: [...document.querySelectorAll(".toast")].map((t) => t.textContent).join(" | "),
+      };
+    }, NAV);
   let s = await sb(app);
   assert.ok(!s.collapsed && s.width <= 80, `auto rail at 800 px (${JSON.stringify(s)})`);
-  const shown = () => app.eval((nav) => getComputedStyle(document.querySelector(`${nav} .sb-toggle`)).display !== "none", NAV);
-  assert.equal(await shown(), false, "no toggle on the automatic rail");
+  const before = await layout();
+  assert.equal(before.toggle, false, "no toggle on the automatic rail");
   await app.press("mod+backslash");
-  s = await collapsedIs(app, true, "collapsed at 800 px");
-  assert.equal(await shown(), true, "toggle on the chosen rail");
+  await sleep(250);
+  s = await sb(app);
+  assert.equal(s.collapsed, false, "the setting did not flip in a narrow window");
+  const after = await layout();
+  assert.match(after.toast, /too narrow/, `a toast says why (${after.toast})`);
+  assert.equal(after.top, before.top, "the rail's top did not move");
+  assert.equal(after.first, before.first, "the rail icons did not shift");
+  // Collapsed by choice, then narrowed: the rail looks the same and the toggle still declines.
+  await app.page.setViewportSize({ width: 1280, height: 800 });
+  await app.press("mod+backslash");
+  await collapsedIs(app, true, "collapsed when wide");
+  await app.page.setViewportSize({ width: 800, height: 800 });
+  await app.settle(80);
+  const chosen = await layout();
+  assert.deepEqual({ toggle: chosen.toggle, top: chosen.top, first: chosen.first }, { toggle: false, top: before.top, first: before.first }, "chosen rail at 800 px looks like the automatic one");
+  await app.press("mod+backslash");
+  await sleep(250);
+  assert.equal((await sb(app)).collapsed, true, "still collapsed by choice");
   await app.page.setViewportSize({ width: 1280, height: 800 });
   await collapsedIs(app, true, "still collapsed when wide");
 });

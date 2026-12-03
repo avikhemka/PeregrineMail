@@ -8,7 +8,7 @@ import { keymap } from "../../lib/keys";
 import { errorText, settingsApi } from "./api";
 import { applyOverrides, knownOverrides } from "./keymapEdit";
 import { DEFAULTS, validateSetting, type SettingKey, type SettingsSnapshot, type SettingsValues } from "./schema";
-import { applySidebarCollapsed } from "./layout";
+import { applySidebarCollapsed, isSidebarCollapsed } from "./layout";
 import { applyTheme } from "./theme";
 
 interface State {
@@ -51,8 +51,10 @@ export function loadSettings(): Promise<void> {
       emit({ values, loaded: true, path: snap.path, warnings: snap.warnings ?? [] });
     })
     .catch((e) => {
-      // Defaults stay in force; the panel shows the problem.
-      emit({ ...state, loaded: true, warnings: [`Couldn’t load settings: ${errorText(e)}`] });
+      // Defaults stay in force; the panel shows the problem. The sidebar keeps the layout that
+      // was painted from the cache (main.tsx), so the store and the screen agree.
+      const values = { ...state.values, "layout.sidebarCollapsed": isSidebarCollapsed() };
+      emit({ ...state, values, loaded: true, warnings: [`Couldn’t load settings: ${errorText(e)}`] });
     });
   return loading;
 }
@@ -112,5 +114,12 @@ export function __resetSettingsStore(): void {
 
 /** ⌘\ / palette "Toggle sidebar" / the sidebar's button: collapse to the icon rail or expand. */
 export function toggleSidebar(): Promise<SetResult> {
-  return setSetting("layout.sidebarCollapsed", !state.values["layout.sidebarCollapsed"]);
+  const now = sidebarCollapsedNow(state);
+  if (state.values["layout.sidebarCollapsed"] !== now) emit({ ...state, values: { ...state.values, "layout.sidebarCollapsed": now } });
+  return setSetting("layout.sidebarCollapsed", !now);
+}
+
+/** What the screen shows: the setting once loaded, before that the layout painted from the cache. */
+export function sidebarCollapsedNow(s: State = state): boolean {
+  return s.loaded ? s.values["layout.sidebarCollapsed"] : isSidebarCollapsed();
 }

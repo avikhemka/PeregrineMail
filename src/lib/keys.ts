@@ -82,7 +82,8 @@ export function chordFromEvent(e: KeyLike): string | null {
   if (e.ctrlKey) mods.push("ctrl");
   if (e.altKey) mods.push("alt");
   // Shift is part of a symbol ("#", "?"), so only record it for letters and named keys.
-  const symbol = e.key.length === 1 && !/[a-z]/i.test(e.key) && e.key !== " ";
+  // The backslash position is a named key: ⌘⇧\ ("|") stays distinct from ⌘\.
+  const symbol = e.key.length === 1 && !/[a-z]/i.test(e.key) && e.key !== " " && base !== "backslash";
   if (e.shiftKey && !symbol) mods.push("shift");
   return [...mods, base].join("+");
 }

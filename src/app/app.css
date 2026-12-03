@@ -687,7 +687,8 @@ button.sync-summary:hover {
 
 /* ── Icon rail: the sidebar collapsed (⌘\\, layout.sidebarCollapsed) or a narrow window ─ */
 
-/* Narrow windows always get the rail; its toggle shows only when the rail is the user's choice. */
+/* Narrow windows always get the rail, whatever the setting, and no toggle (⌘\\ there declines
+   with a toast): the rail looks the same whether or not it is also the user's choice. */
 @media (max-width: 860px) {
   .shell {
     grid-template-columns: var(--sidebar-rail-w) minmax(0, 1fr);
@@ -807,6 +808,16 @@ button.sync-summary:hover {
 :root[data-sidebar="collapsed"] .sb-toggle {
   display: grid;
   margin: 0;
+}
+@media (max-width: 860px) {
+  :root[data-sidebar="collapsed"] .sb-top {
+    height: var(--titlebar-h);
+    padding: 0;
+    flex-direction: row;
+  }
+  :root[data-sidebar="collapsed"] .sb-toggle {
+    display: none;
+  }
 }
 
 /* ── M2: selection count, toasts, move picker ─────────────────────────── */
