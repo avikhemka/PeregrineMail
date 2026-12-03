@@ -69,15 +69,21 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm install --frozen-lockfile --ignore-workspace
         working-directory: bench/ui
-      - name: Chromium (cached)
+      - name: Chromium and WebKit (cached)
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('bench/ui/pnpm-lock.yaml') }}
-      - run: node node_modules/playwright-core/cli.js install chromium-headless-shell
+          key: playwright-e2e-${{ runner.os }}-${{ hashFiles('bench/ui/pnpm-lock.yaml') }}
+      - run: node node_modules/playwright-core/cli.js install chromium-headless-shell webkit
         working-directory: bench/ui
-      - name: shortcuts (pnpm e2e:shortcuts)
-        run: pnpm e2e:shortcuts -- --jobs 3 --retries 1 --coverage
+      - run: node tests/e2e-shortcuts/inventory.mjs --check
+      # WebKit is the engine the app runs in (WKWebView): message frames, focus and links behave
+      # differently from Chromium there, so both engines are a hard gate.
+      - name: shortcuts in WebKit
+        run: node tests/e2e-shortcuts/run.mjs --browser webkit --jobs 3 --retries 1 --coverage
+      - name: shortcuts in Chromium
+        if: success() || failure()
+        run: node tests/e2e-shortcuts/run.mjs --browser chromium --jobs 3 --retries 1 --coverage
       - name: failure details
         if: failure()
         uses: actions/upload-artifact@v4
