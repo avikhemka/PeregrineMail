@@ -260,7 +260,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
         ))}
         <input
           ref={inputRef}
-          className="cf-input"
+          className={`cf-input${!text && value.length ? " is-empty" : ""}`}
           value={text}
           placeholder={value.length ? "" : placeholder}
           aria-label={label}

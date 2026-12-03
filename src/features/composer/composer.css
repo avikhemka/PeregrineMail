@@ -203,6 +203,15 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+/* An empty recipient input keeps one width (the 120px it needs before wrapping, as flex: 1 with
+   min-width 120px): WebKit (the app's engine) scrolls a box to reveal its focused text field
+   whenever that field is resized, so a flex: 1 input that grows or shrinks as a chip's × reflows
+   the last line would yank the box to the end, away from the pointer. The line's free space is
+   .cf-tokens, whose mousedown focuses the input. With text (or no chips, for the placeholder)
+   it takes the line again. */
+.cf-rcpt:not(.is-collapsed) .cf-input.is-empty {
+  flex: 0 0 120px;
+}
 .cf-rcpt.is-collapsed .cf-tokens {
   flex-wrap: nowrap;
   overflow: hidden;
