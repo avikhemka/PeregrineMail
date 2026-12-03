@@ -343,6 +343,7 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "compose.forward", title: "Forward", keys: ["f"], group: "Compose" },
   { id: "composer.send", title: "Send", keys: ["mod+enter"], group: "Compose" },
   { id: "composer.from", title: "Change From address", keys: ["mod+shift+f"], group: "Compose" },
+  { id: "composer.signature", title: "Change signature…", keys: ["mod+alt+s"], group: "Compose" },
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
 ];
 

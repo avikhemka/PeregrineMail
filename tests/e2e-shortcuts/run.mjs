@@ -23,7 +23,7 @@ import { createRequire } from "node:module";
 import { readdirSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, dirname, basename } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { App, DEFAULT_QUERY, registry, setCurrentFile } from "./lib/harness.mjs";
+import { App, DEFAULT_QUERY, oneUndoStepPerKey, registry, setCurrentFile } from "./lib/harness.mjs";
 import { build, serve } from "./lib/server.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -100,6 +100,7 @@ async function runOne(t) {
   const page = await context.newPage();
   const clock = t.opts.clock === undefined ? CLOCK : t.opts.clock;
   if (clock) await page.addInitScript(startClockAt, Date.parse(clock));
+  if (ENGINE === "webkit") await page.addInitScript(oneUndoStepPerKey);
   const app = new App(page, server.base, { ...DEFAULT_QUERY, ...(t.opts.query ?? {}) }, ENGINE);
   page.on("pageerror", (e) => app.errors.push(String(e)));
   if (t.opts.init) await page.addInitScript(t.opts.init, t.opts.initArg);

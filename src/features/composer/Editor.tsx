@@ -12,6 +12,7 @@ import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, typ
 import { IconBold, IconItalic, IconLink, IconListBullet, IconListNumber, IconQuote, IconUnderline } from "../../app/icons";
 import { splitPaste } from "./attachments";
 import { resolveHosted, toDisplay, toStored } from "./hostedImages";
+import { syncSignature, withoutEmptySignature } from "./signatureSwap";
 
 export interface EditorHandle {
   focus(atStart?: boolean): void;
@@ -127,7 +128,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     },
     // Signature images with a hosted URL are shown through the image proxy (hostedImages.ts);
     // what leaves the editor always carries the hosted URL again.
-    getHtml: () => toStored(el.current?.innerHTML ?? ""),
+    // A signature emptied by "No signature" (hidden, signatureSwap.ts) is left out.
+    getHtml: () => toStored(el.current ? withoutEmptySignature(el.current) : ""),
     setHtml(html) {
       if (el.current) el.current.innerHTML = toDisplay(html, true);
       resolveHosted(el.current);
@@ -222,7 +224,11 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
           aria-multiline="true"
           aria-label="Message"
           spellCheck
-          onInput={changed}
+          onInput={(e) => {
+            // ⌘Z / redo may leave the signature empty (signatureSwap.ts): hide it again.
+            if (el.current) syncSignature(el.current, (e.nativeEvent as InputEvent).inputType?.startsWith("history") ?? false);
+            changed();
+          }}
           onKeyUp={refreshMarks}
           onMouseUp={refreshMarks}
           onKeyDown={(e) => {

@@ -150,6 +150,10 @@ export const COMMANDS = {
   "composer.sendLater": c("compose", ["composer"], ["list", "thread"], "the Send later time picker opens in the composer; picking a time schedules the send", "⌘⇧L"),
   "composer.followUp": c("compose", ["composer"], ["list", "thread"], "cycles 'Remind me if no reply' (off → N days → …) shown in the composer footer", "⌘⌥R"),
   "composer.from": c("compose", ["composer"], ["list", "thread"], "the From switcher opens (and closes on a second press)", "⌘⇧F"),
+  "composer.signature": c("compose", ["composer", "palette"], ["list", "thread"], {
+    composer: "the 'Signature for this email' picker opens from any field (and closes on a second press); picking replaces only the signature",
+    palette: "with a composer open, 'Change signature…' in the palette opens the same picker",
+  }, "⌥⌘S. Signature library: the choice is for this email only; the From identity's defaults are set in Settings → Identities."),
   "composer.discard": c("compose", ["composer"], ["list", "thread"], "the composer closes, the draft is deleted, toast 'Draft discarded'", "⌘⇧⌫"),
   "scheduled.cancel": c("compose", ["scheduled"], ["list", "snoozed", "typing"], "the cursor send is cancelled: it leaves Scheduled, toast 'Send cancelled — it's in Drafts' with an Open action (no composer opens)", "⌫ in Scheduled"),
   "scheduled.sendNow": c("compose", ["scheduled"], ["list", "snoozed"], "the cursor send goes now (failed / unknown ones ask to confirm a possible duplicate first)", "⌘↵ in Scheduled"),
@@ -224,6 +228,7 @@ export const LOCAL_KEYS = [
   k("recipient.escape", "compose", "composer", ["escape"], "closes suggestions / clears the typed text first; the next Esc closes the composer", "src/features/composer/RecipientField.tsx", 'e.key === "Escape" && (open || text)'),
   k("recipient.expand", "compose", "composer", ["tab", "shift+tab"], "a long To / Cc / Bcc is one line + '+N more' until Tab (or a click) goes into it: then every chip, in a box of ~5 lines that scrolls; Tab out folds it again", "src/features/composer/RecipientField.tsx", "const collapsed = !focused && value.length > 0"),
   k("from.switcher", "compose", "composer", ["down", "up", "ctrl+n", "ctrl+p", "enter", "escape"], "From switcher: move, pick, close", "src/features/composer/FromSwitcher.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
+  k("signature.picker", "compose", "composer", ["down", "up", "ctrl+n", "ctrl+p", "enter", "escape"], "Signature picker (⌥⌘S): move, pick for this email (the signature is replaced in place; ⌘Z puts the old one back), close", "src/features/composer/SignaturePicker.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
   k("snippet.expand", "compose", "composer", ["space", "tab"], "after ;trigger in the body, the snippet replaces the trigger", "src/features/thread/snippets.ts", 'e.key !== " " && e.key !== "Tab"'),
   // AI bar
   k("aiBar.escape", "ai-search-palette", "ai-bar", ["escape"], "streaming: cancel; tone list: back; else close the bar", "src/features/ai/AiComposer.tsx", 'if (k === "Escape")'),

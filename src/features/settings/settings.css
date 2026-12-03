@@ -1430,3 +1430,55 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ── Saved signatures (signature library) ── */
+.set-sigl {
+  list-style: none;
+  margin: 0 0 var(--s-2);
+  padding: 0;
+  display: grid;
+  gap: var(--s-3);
+}
+.set-sigl-row:hover .set-hover-act,
+.set-sigl-row:focus-within .set-hover-act,
+.set-sigl-row.is-editing .set-hover-act {
+  opacity: 1;
+}
+.set-sigl-name-input {
+  flex: 1;
+  max-width: 320px;
+}
+.set-sigl-preview {
+  max-height: 140px;
+  overflow: hidden;
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  font-size: var(--text-sm);
+  line-height: var(--leading-read);
+  color: var(--ink-2);
+}
+.set-sigl-preview p {
+  margin: 0;
+}
+.set-sigl-preview img {
+  max-width: 100%;
+  height: auto;
+}
+.set-sigl-preview.is-empty {
+  color: var(--ink-4);
+}
+.set-sigl-used {
+  margin: var(--s-2) 0 0;
+}
+.set-sigpick {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+}
+.set-sigpick .set-select {
+  flex: 1;
+  min-width: 0;
+}

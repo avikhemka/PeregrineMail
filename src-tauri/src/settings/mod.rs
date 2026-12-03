@@ -20,11 +20,15 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::appdb::{AppDb, Identity, NewIdentity};
+use crate::appdb::{AppDb, Identity, NewIdentity, ReplySigChoice, SigChoice, Signature, SOURCE_MANUAL};
 
 pub const FILE_NAME: &str = "settings.json";
 /// 2: `reading.remoteImages` default "block" → "trusted" (`registry::former_default`).
-pub const FILE_VERSION: u32 = 2;
+/// 3: signature library: `signatures` list; identities name theirs (`signature`,
+///    `replySignature`) instead of carrying `signatureHtml`.
+pub const FILE_VERSION: u32 = 3;
+/// Same limit as before the library: a signature is sent with every email.
+pub const MAX_SIGNATURE: usize = 100_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -32,8 +36,50 @@ pub struct FileIdentity {
     pub account_id: String,
     pub email: String,
     pub name: String,
+    /// Files before version 3: the identity's one signature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_html: Option<String>,
+    /// Library id for new emails; `none` = none by choice; null = never chosen.
     #[serde(default)]
-    pub signature_html: String,
+    pub signature: Option<String>,
+    /// `same` (as new emails) | `none` | a library id.
+    #[serde(default = "same")]
+    pub reply_signature: String,
+}
+
+fn same() -> String {
+    "same".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileSignature {
+    pub id: String,
+    pub name: String,
+    pub html: String,
+    #[serde(default = "manual")]
+    pub source: String,
+}
+
+fn manual() -> String {
+    SOURCE_MANUAL.into()
+}
+
+/// The reply choice as the UI and settings.json spell it.
+pub fn reply_choice(s: &str) -> ReplySigChoice {
+    match s {
+        "" | "same" => ReplySigChoice::SameAsNew,
+        "none" => ReplySigChoice::None,
+        id => ReplySigChoice::Entry(id.to_string()),
+    }
+}
+
+fn reply_word(i: &Identity) -> String {
+    match (&i.reply_signature_id, i.reply_same_as_new) {
+        (_, true) => "same".into(),
+        (Some(id), false) => id.clone(),
+        (None, false) => "none".into(),
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -207,18 +253,23 @@ impl Settings {
 
     // ── identities and From rules (SET-1) ─────────────────────────────
 
-    /// Add an alias identity (`id` None) or edit name / signature of an existing one.
-    pub fn identity_save(&self, id: Option<&str>, account_id: &str, email: &str, name: &str, signature_html: &str) -> Result<Identity> {
+    /// Add an alias identity (`id` None) or rename an existing one. `signature_html` (older
+    /// callers, settings.json before version 3): also make that HTML (saved in the library)
+    /// the identity's signature for new emails and replies.
+    pub fn identity_save(&self, id: Option<&str>, account_id: &str, email: &str, name: &str, signature_html: Option<&str>) -> Result<Identity> {
         let name = name.trim();
         if name.len() > 200 {
             return Err(SettingsError::Invalid("Name is too long".into()));
         }
-        if signature_html.len() > 100_000 {
+        if signature_html.is_some_and(|s| s.len() > MAX_SIGNATURE) {
             return Err(SettingsError::Invalid("Signature is too long (100 KB max)".into()));
         }
-        let sig = clean_signature(signature_html);
+        let sig = signature_html.map(clean_signature);
         let out = match id {
-            Some(id) => self.appdb.identity_update(id, name, &sig)?,
+            Some(id) => match &sig {
+                Some(sig) => self.appdb.identity_update(id, name, sig)?,
+                None => self.appdb.identity_rename(id, name)?,
+            },
             None => {
                 let email = registry::normalize_sender(email)
                     .filter(|e| e.contains('@'))
@@ -234,13 +285,84 @@ impl Settings {
                     account_id: account_id.into(),
                     email,
                     name: name.into(),
-                    signature_html: sig,
+                    signature_html: sig.unwrap_or_default(),
                     is_default: false,
                 })?
             }
         };
         self.export_logged();
         Ok(out)
+    }
+
+    /// An identity's default signatures: `signature_id` for new emails (None = none),
+    /// `reply` = `same` | `none` | a library id for replies and forwards. `keep_new`: change
+    /// only the reply choice (`signature_id` ignored), so "never chosen" stays as it is.
+    pub fn identity_set_signatures(&self, id: &str, signature_id: Option<&str>, reply: &str, keep_new: bool) -> Result<Identity> {
+        let new = match signature_id {
+            None | Some("") => SigChoice::None,
+            Some(s) => SigChoice::Entry(s.into()),
+        };
+        let out = self.appdb.identity_set_signatures(id, (!keep_new).then_some(&new), &reply_choice(reply)).map_err(|e| match e {
+            crate::appdb::AppDbError::NotFound { kind, id } => SettingsError::NotFound(format!("No {kind} {id}")),
+            e => e.into(),
+        })?;
+        self.export_logged();
+        Ok(out)
+    }
+
+    // ── signature library ─────────────────────────────────────────────
+
+    pub fn signatures(&self) -> Result<Vec<Signature>> {
+        Ok(self.appdb.signature_list()?)
+    }
+
+    fn signature_name(name: &str) -> Result<String> {
+        let n = name.trim();
+        if n.chars().count() > 200 {
+            return Err(SettingsError::Invalid("Name is too long".into()));
+        }
+        Ok(if n.is_empty() { "Untitled signature".into() } else { n.into() })
+    }
+
+    /// Create (`id` None) or edit a saved signature. `html` None keeps the HTML (rename).
+    pub fn signature_save(&self, id: Option<&str>, name: Option<&str>, html: Option<&str>) -> Result<Signature> {
+        if html.is_some_and(|h| h.len() > MAX_SIGNATURE) {
+            return Err(SettingsError::Invalid("Signature is too long (100 KB max)".into()));
+        }
+        let html = html.map(clean_signature);
+        let name = name.map(Self::signature_name).transpose()?;
+        let out = match id {
+            Some(id) => self
+                .appdb
+                .signature_update(id, name.as_deref(), html.as_deref())
+                .map_err(|_| SettingsError::NotFound(format!("No signature {id}")))?,
+            None => self.appdb.signature_add(
+                name.as_deref().unwrap_or("Untitled signature"),
+                html.as_deref().unwrap_or(""),
+                SOURCE_MANUAL,
+            )?,
+        };
+        self.export_logged();
+        Ok(out)
+    }
+
+    /// A manual copy named “<name> copy”.
+    pub fn signature_duplicate(&self, id: &str) -> Result<Signature> {
+        let cur = self.appdb.signature_get(id).map_err(|_| SettingsError::NotFound(format!("No signature {id}")))?;
+        let name: String = format!("{} copy", cur.name).chars().take(200).collect();
+        let out = self.appdb.signature_add(&name, &cur.html, SOURCE_MANUAL)?;
+        self.export_logged();
+        Ok(out)
+    }
+
+    /// Delete; identities using it fall back to none. Returns those identities' ids.
+    pub fn signature_delete(&self, id: &str) -> Result<Vec<String>> {
+        let users = self.appdb.signature_delete(id).map_err(|e| match e {
+            crate::appdb::AppDbError::NotFound { .. } => SettingsError::NotFound(format!("No signature {id}")),
+            e => e.into(),
+        })?;
+        self.export_logged();
+        Ok(users)
     }
 
     /// Delete an alias. An account's own address can't be deleted (remove the account instead).
@@ -303,11 +425,23 @@ impl Settings {
                          Keys: docs/m1-design.md \"M6 Settings\".",
             "version": FILE_VERSION,
             "settings": snap.values,
+            "signatures": self.appdb.signature_list()?.into_iter().map(|s| FileSignature {
+                id: s.id,
+                name: s.name,
+                html: s.html,
+                source: s.source,
+            }).collect::<Vec<_>>(),
             "identities": ids.iter().map(|i| FileIdentity {
                 account_id: i.account_id.clone(),
                 email: i.email.clone(),
                 name: i.name.clone(),
-                signature_html: i.signature_html.clone(),
+                signature_html: None,
+                signature: match (&i.signature_id, i.signature_chosen) {
+                    (Some(id), _) => Some(id.clone()),
+                    (None, true) => Some("none".into()),
+                    (None, false) => None,
+                },
+                reply_signature: reply_word(i),
             }).collect::<Vec<_>>(),
             "fromRules": self.appdb.from_rule_list()?.into_iter().filter_map(|r| Some(FileFromRule {
                 identity: email_of(&r.identity_id)?,
@@ -403,6 +537,19 @@ impl Settings {
             }
         }
 
+        if let Some(list) = obj.get("signatures") {
+            match serde_json::from_value::<Vec<FileSignature>>(list.clone()) {
+                Err(e) => warn.push(format!("\"signatures\" ignored: {e}")),
+                Ok(list) => {
+                    for fs in list {
+                        if let Err(w) = self.import_signature(&fs) {
+                            warn.push(w);
+                        }
+                    }
+                }
+            }
+        }
+
         if let Some(list) = obj.get("identities") {
             match serde_json::from_value::<Vec<FileIdentity>>(list.clone()) {
                 Err(e) => warn.push(format!("\"identities\" ignored: {e}")),
@@ -425,24 +572,79 @@ impl Settings {
         warn
     }
 
+    /// Add or update one saved signature (entries missing from the file are kept).
+    fn import_signature(&self, fs: &FileSignature) -> std::result::Result<(), String> {
+        if fs.html.len() > MAX_SIGNATURE {
+            return Err(format!("signature “{}” ignored: over 100 KB", fs.name));
+        }
+        let html = clean_signature(&fs.html);
+        let name = Self::signature_name(&fs.name).map_err(|e| format!("signature “{}” ignored: {e}", fs.name))?;
+        match self.appdb.signature_get(&fs.id) {
+            Ok(cur) if cur.name == name && cur.html == html && cur.source == fs.source => Ok(()),
+            Ok(cur) => {
+                if cur.name != name || cur.html != html {
+                    self.appdb.signature_update(&fs.id, Some(&name), Some(&html)).map_err(|e| format!("signature “{name}”: {e}"))?;
+                }
+                if cur.source != fs.source {
+                    self.appdb.signature_set_source(&fs.id, &fs.source, None).map_err(|e| format!("signature “{name}”: {e}"))?;
+                }
+                Ok(())
+            }
+            Err(_) if fs.id.trim().is_empty() => Err(format!("signature “{name}” ignored: no id")),
+            Err(_) => self
+                .appdb
+                .signature_insert(&fs.id, &name, &html, &fs.source)
+                .map(|_| ())
+                .map_err(|e| format!("signature “{name}” ignored: {e}")),
+        }
+    }
+
     fn import_identity(&self, fi: &FileIdentity) -> std::result::Result<(), String> {
         let existing = self.appdb.identity_list(Some(&fi.account_id)).map_err(|e| e.to_string())?;
         if existing.is_empty() {
             return Err(format!("identity {} ignored: no account {}", fi.email, fi.account_id));
         }
-        let sig = clean_signature(&fi.signature_html);
-        match existing.iter().find(|i| i.email.eq_ignore_ascii_case(fi.email.trim())) {
-            Some(cur) if cur.name == fi.name.trim() && cur.signature_html == sig => Ok(()),
-            Some(cur) => self
-                .appdb
-                .identity_update(&cur.id, fi.name.trim(), &sig)
-                .map(|_| ())
-                .map_err(|e| format!("identity {}: {e}", fi.email)),
+        let cur = match existing.iter().find(|i| i.email.eq_ignore_ascii_case(fi.email.trim())) {
+            Some(cur) => cur.clone(),
             None => self
-                .identity_save(None, &fi.account_id, &fi.email, &fi.name, &fi.signature_html)
-                .map(|_| ())
-                .map_err(|e| format!("identity {} ignored: {e}", fi.email)),
+                .identity_save(None, &fi.account_id, &fi.email, &fi.name, fi.signature_html.as_deref())
+                .map_err(|e| format!("identity {} ignored: {e}", fi.email))?,
+        };
+        if cur.name != fi.name.trim() {
+            self.appdb.identity_rename(&cur.id, fi.name.trim()).map_err(|e| format!("identity {}: {e}", fi.email))?;
         }
+        // Before version 3 the identity carried its signature HTML.
+        if let Some(html) = &fi.signature_html {
+            let sig = clean_signature(html);
+            if cur.signature_html != sig || cur.reply_signature_html != sig {
+                self.appdb
+                    .identity_update(&cur.id, fi.name.trim(), &sig)
+                    .map_err(|e| format!("identity {}: {e}", fi.email))?;
+            }
+            return Ok(());
+        }
+        let new = match fi.signature.as_deref() {
+            None => None, // never chosen
+            Some("" | "none") => Some(SigChoice::None),
+            Some(id) => Some(SigChoice::Entry(id.into())),
+        };
+        let cur_new = match (&cur.signature_id, cur.signature_chosen) {
+            (Some(id), _) => Some(SigChoice::Entry(id.clone())),
+            (None, true) => Some(SigChoice::None),
+            (None, false) => None,
+        };
+        if new == cur_new && fi.reply_signature == reply_word(&cur) {
+            return Ok(());
+        }
+        // Unset in the file and here: leave it unset (a Gmail import may still fill it).
+        if new.is_none() && cur_new.is_none() && fi.reply_signature == "same" {
+            return Ok(());
+        }
+        // Null in the file: never chosen; only the reply choice is applied.
+        self.appdb
+            .identity_set_signatures(&cur.id, new.as_ref(), &reply_choice(&fi.reply_signature))
+            .map(|_| ())
+            .map_err(|e| format!("identity {}: signature not applied: {e}", fi.email))
     }
 
     /// The file's list replaces the stored rules; invalid entries are skipped (and an

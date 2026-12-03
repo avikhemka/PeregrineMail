@@ -12,12 +12,13 @@ mod ai_cache;
 mod ai_usage;
 mod drafts;
 mod followups;
-mod identities;
+pub(crate) mod identities;
 mod migrations;
 mod outbox;
 mod purge;
 mod scheduler;
 mod settings;
+mod signatures;
 mod snoozes;
 mod splits;
 mod undo;
@@ -34,7 +35,8 @@ pub use drafts::DraftRow;
 #[allow(unused_imports)]
 pub use followups::{FollowUp, FollowUpState};
 #[allow(unused_imports)]
-pub use identities::{FromRule, Identity, NewIdentity};
+pub use identities::{FromRule, Identity, NewIdentity, ReplySigChoice, SigChoice};
+pub use signatures::{Signature, SOURCE_GMAIL_PREFIX, SOURCE_MANUAL};
 #[allow(unused_imports)]
 pub use outbox::{NewOutboxItem, OutboxItem, OutboxState, SendMode};
 #[allow(unused_imports)]

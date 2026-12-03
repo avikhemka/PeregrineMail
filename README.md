@@ -33,6 +33,8 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    Services → Library, enable the **Gmail API** (Peregrine imports your Gmail
    signatures and send-as aliases into Settings → Identities), alongside the **People
    API** and **CalDAV API** (contacts and calendar). Mail works without them.
+   Imported signatures are saved locally in a signature library, so any address (Microsoft
+   365 and IMAP included) can use them; ⌥⌘S in the composer changes it for one email.
 
    > **Personal Gmail / External apps:** an External app left in **Testing** mode has
    > its refresh tokens expired by Google after **seven days**. You then have to sign in

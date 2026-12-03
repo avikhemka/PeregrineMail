@@ -1,6 +1,6 @@
-// Compose group: C / R / Enter (reply all) / F, the composer's own commands (⌘↵, ⌘⇧F, ⌘⇧⌫,
-// ⌘⇧L, ⌘⌥R), Scheduled (⌫, ⌘↵), and the composer-local keys (formatting, link, Subject Enter,
-// recipients, From switcher, snippets, list keys blocked). Every case presses real keys and
+// Compose group: C / R / Enter (reply all) / F, the composer's own commands (⌘↵, ⌘⇧F, ⌥⌘S,
+// ⌘⇧⌫, ⌘⇧L, ⌘⌥R), Scheduled (⌫, ⌘↵), and the composer-local keys (formatting, link, Subject
+// Enter, recipients, From switcher, signature picker, snippets, list keys blocked). Every case presses real keys and
 // checks what the owner would see.
 
 import { test, assert } from "../lib/harness.mjs";
@@ -22,6 +22,7 @@ function cmpProbe() {
     if (act.classList.contains("ed-body")) focus = "body";
     else if (act.id === "cmp-subject") focus = "subject";
     else if (act.closest(".from-pop")) focus = "from";
+    else if (act.closest(".sig-pop")) focus = "sig";
     else if (act.closest(".when")) focus = "when";
     else if (act.closest(".ed-link")) focus = "link";
     else if (act.tagName === "INPUT" && act.getAttribute("aria-label")) focus = act.getAttribute("aria-label").toLowerCase();
@@ -39,6 +40,13 @@ function cmpProbe() {
   };
   const body = c.querySelector(".ed-body");
   const pop = c.querySelector(".from-pop");
+  const spop = c.querySelector(".sig-pop");
+  // A wrapper emptied by "No signature" stays (hidden) so ⌘Z can bring the signature back.
+  const SIG = "[data-peregrine-signature]:not([data-peregrine-signature-empty])";
+  const sigEl = body?.querySelector(SIG);
+  const sel = getSelection();
+  const at = sel && sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
+  const atEl = at ? (at.nodeType === 1 ? at : at.parentElement) : null;
   return {
     count: all.length,
     title: c.getAttribute("aria-label"),
@@ -52,6 +60,19 @@ function cmpProbe() {
     from: txt(c.querySelector(".from-btn .from-email")),
     fromReason: txt(c.querySelector(".from-reason")),
     switcher: pop ? { active: txt(pop.querySelector(".from-opt.is-active .from-opt-email")), options: [...pop.querySelectorAll(".from-opt .from-opt-email")].map(txt) } : null,
+    sigPicker: spop
+      ? {
+          active: txt(spop.querySelector(".sig-opt.is-active .sig-opt-name")),
+          checked: txt(spop.querySelector(".sig-opt:has(.sig-opt-check svg) .sig-opt-name")),
+          options: [...spop.querySelectorAll(".sig-opt .sig-opt-name")].map(txt),
+          previews: [...spop.querySelectorAll(".sig-opt .sig-opt-preview")].map(txt),
+        }
+      : null,
+    /** Text of the signature block in the body (null: none). */
+    sig: sigEl ? txt(sigEl) : null,
+    sigCount: body ? body.querySelectorAll(SIG).length : 0,
+    /** Where the caret is in the body: "text" (the user's), "sig", "quote", or null (none / outside). */
+    caret: atEl && body?.contains(atEl) ? (atEl.closest("[data-peregrine-signature]") ? "sig" : atEl.closest("[data-peregrine-quote]") ? "quote" : "text") : null,
     later: !!c.querySelector(".when--inline"),
     laterInput: c.querySelector(".when--inline input")?.value ?? null,
     followUp: c.querySelector("select.fu-select")?.value ?? null,
@@ -556,6 +577,279 @@ test("⌘⇧F does nothing in the list or a conversation", { covers: ["composer.
   await inertHere(app, "mod+shift+f", "the list");
   await app.openThread();
   await inertHere(app, "mod+shift+f", "a conversation");
+});
+
+// ── composer.signature (⌥⌘S) and the signature picker ───────────────────
+
+/** Open the picker with ⌥⌘S and wait until it is focused with the library loaded. */
+async function openSig(app) {
+  await app.press("mod+alt+s");
+  return cmpUntil(app, (x) => x.sigPicker && x.focus === "sig" && x.sigPicker.options.length >= 3, "signature picker open, focused, with saved signatures");
+}
+
+/** Move the picker to the option named `name` with ↓ / ↑. */
+async function sigMoveTo(app, name) {
+  let c = await cmp(app);
+  const want = c.sigPicker.options.indexOf(name);
+  assert.ok(want >= 0, `${name} in ${c.sigPicker.options}`);
+  for (let i = 0; i < 12 && c.sigPicker.active !== name; i++) {
+    await app.press(c.sigPicker.options.indexOf(c.sigPicker.active) < want ? "down" : "up");
+    c = await cmp(app);
+  }
+  return cmpUntil(app, (x) => x.sigPicker.active === name, `${name} active`);
+}
+
+test("⌥⌘S opens 'Signature for this email' from any field and closes again; ↑/↓ ⌃N/⌃P move, Esc closes, Enter replaces only the signature; ⌘Z puts it back", { covers: ["composer.signature@composer", "signature.picker@composer"] }, async (app) => {
+  let c = await compose(app);
+  await focusBody(app);
+  await app.type("Hello there");
+  c = await cmpUntil(app, (x) => x.sig && x.bodyText.startsWith("Hello there"), "typed above the default signature");
+  const startSig = c.sig;
+  // From the body: opens, focused; the current signature is checked and active.
+  c = await openSig(app);
+  assert.equal(c.sigPicker.options[0], "No signature", "No signature first");
+  assert.ok(c.sigPicker.checked, "the signature in the email is checked");
+  assert.equal(c.sigPicker.active, c.sigPicker.checked, "and highlighted");
+  const opts = c.sigPicker.options;
+  const startName = c.sigPicker.checked;
+  // A second press closes it, back to the body.
+  await app.press("mod+alt+s");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.focus === "body", "⌥⌘S again closed it; focus back in the body");
+  // Arrows and ⌃N / ⌃P move (clamped at the ends).
+  await openSig(app);
+  const at = opts.indexOf(startName);
+  await app.press("up");
+  c = await cmpUntil(app, (x) => x.sigPicker.active === opts[at - 1], "↑ moved up");
+  await app.press("down");
+  c = await cmpUntil(app, (x) => x.sigPicker.active === opts[at], "↓ moved back");
+  await app.press("ctrl+p", "ctrl+p", "ctrl+p", "ctrl+p", "ctrl+p");
+  c = await cmpUntil(app, (x) => x.sigPicker.active === "No signature", "⌃P to the top (clamped)");
+  await app.press("ctrl+n");
+  c = await cmpUntil(app, (x) => x.sigPicker.active === opts[1], "⌃N moved down");
+  // Esc closes the picker only; nothing changed.
+  await app.press("escape");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.focus === "body", "Esc closed the picker");
+  assert.equal(c.count, 1, "the composer stays");
+  assert.equal(c.sig, startSig, "signature untouched");
+  // Pick another saved signature with Enter.
+  await openSig(app);
+  const other = opts.find((o, i) => i > 0 && o !== startName);
+  await sigMoveTo(app, other);
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sig && x.sig !== startSig, `signature replaced by ${other}`);
+  assert.equal(c.focus, "body", "focus back in the body");
+  assert.ok(c.bodyText.startsWith("Hello there"), `your text untouched: ${c.bodyText}`);
+  assert.equal(c.sigCount, 1, "one signature block");
+  const otherSig = c.sig;
+  // The picker now checks the one in the email.
+  c = await openSig(app);
+  assert.equal(c.sigPicker.checked, other);
+  await app.press("escape");
+  await cmpUntil(app, (x) => !x.sigPicker, "closed");
+  // ⌘Z in the body puts the old signature back (one undo step), text untouched.
+  await app.press("mod+z");
+  c = await cmpUntil(app, (x) => x.sig === startSig, "⌘Z restored the previous signature");
+  assert.ok(c.bodyText.startsWith("Hello there"), `text still there: ${c.bodyText}`);
+  // The check mark follows the body, not the last pick.
+  c = await openSig(app);
+  assert.equal(c.sigPicker.checked, startName, "after ⌘Z the restored signature is checked");
+  assert.equal(c.sigPicker.active, startName);
+  await app.press("escape");
+  await cmpUntil(app, (x) => !x.sigPicker && x.focus === "body", "closed");
+  // No signature removes the block; ⌘Z brings it back with the text intact.
+  await openSig(app);
+  await sigMoveTo(app, "No signature");
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sig === null && x.sigCount === 0, "no signature");
+  assert.ok(c.bodyText.startsWith("Hello there"));
+  assert.equal(c.bodyText, "Hello there", "only the user's text is left");
+  await app.press("mod+z");
+  c = await cmpUntil(app, (x) => x.sig === startSig && x.sigCount === 1, "⌘Z after No signature restored the signature");
+  assert.equal(c.bodyText, `Hello there${startSig}`, `text intact: ${c.bodyText}`);
+  await openSig(app);
+  await sigMoveTo(app, "No signature");
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sig === null && x.sigCount === 0, "no signature again");
+  assert.equal(c.caret, "text", "caret back in the user's text");
+  await openSig(app);
+  c = await cmp(app);
+  assert.equal(c.sigPicker.checked, "No signature");
+  await sigMoveTo(app, other);
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sig === otherSig && x.sigCount === 1, "signature back");
+  assert.ok(c.bodyText.startsWith("Hello there") && c.bodyText.endsWith(otherSig), `after the text: ${c.bodyText}`);
+  // ⌘Z after picking into an email with none: no stray block; typing goes into the user's text.
+  await app.press("mod+z");
+  c = await cmpUntil(app, (x) => x.sig === null && x.sigCount === 0, "⌘Z took the picked signature out again");
+  assert.equal(c.caret, "text", "caret in the user's text, not in a leftover signature block");
+  await app.type("!");
+  c = await cmpUntil(app, (x) => x.bodyText.startsWith("Hello there!"), "typed into the user's text");
+  assert.equal(c.sigCount, 0, "nothing typed into a signature block");
+  const stored = await app.eval(() => document.querySelector("section.composer .ed-body").innerHTML);
+  assert.ok(!/data-peregrine-signature-empty[^>]*>[^<]*<p>!/.test(stored), stored);
+  await openSig(app);
+  await sigMoveTo(app, other);
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sig === otherSig && x.sigCount === 1, "signature back again");
+  // From Subject too; Esc returns focus to Subject, and no "ß" was typed into it.
+  await focusSubject(app);
+  await app.press("mod+alt+s");
+  c = await cmpUntil(app, (x) => x.sigPicker && x.focus === "sig", "opens from Subject");
+  await app.press("escape");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.focus === "subject", "focus back in Subject");
+  assert.equal(c.subject, "");
+});
+
+test("⌥⌘S in a reply: the reply's signature sits above the quote, and swapping it never touches the quote", { covers: ["composer.signature@composer"] }, async (app) => {
+  await listReady(app);
+  await app.press("r");
+  let c = await cmpUntil(app, (x) => x?.title === "Reply" && x.focus === "body" && x.sig, "Reply with a signature");
+  await app.type("Thanks");
+  const quote = await app.eval(() => document.querySelector("section.composer [data-peregrine-quote]")?.innerHTML ?? null);
+  assert.ok(quote, "a quote");
+  c = await openSig(app);
+  const other = c.sigPicker.options.find((o, i) => i > 0 && o !== c.sigPicker.checked);
+  await sigMoveTo(app, other);
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sigCount === 1, "replaced");
+  const after = await app.eval(() => {
+    const b = document.querySelector("section.composer .ed-body");
+    const sig = b.querySelector("[data-peregrine-signature]");
+    const q = b.querySelector("[data-peregrine-quote]");
+    return { quote: q?.innerHTML ?? null, sigBeforeQuote: !!(sig && q && sig.compareDocumentPosition(q) & Node.DOCUMENT_POSITION_FOLLOWING), sigInQuote: !!sig?.closest("[data-peregrine-quote]") };
+  });
+  assert.equal(after.quote, quote, "quote unchanged");
+  assert.ok(after.sigBeforeQuote && !after.sigInQuote, JSON.stringify(after));
+  assert.ok(c.bodyText.startsWith("Thanks"));
+  const otherSig = c.sig;
+  // No signature next to the quote: the attribution line and the quote stay as they were.
+  await noSigKeepsQuote(app, quote, "Thanks", otherSig);
+});
+
+/** ⌥⌘S → No signature: the quote is untouched; ⌘Z puts the signature back; typing goes to the text. */
+async function noSigKeepsQuote(app, quote, text, sig) {
+  await openSig(app);
+  await sigMoveTo(app, "No signature");
+  await app.press("enter");
+  let c = await cmpUntil(app, (x) => !x.sigPicker && x.sigCount === 0, "No signature");
+  const q = () => app.eval(() => document.querySelector("section.composer [data-peregrine-quote]")?.innerHTML ?? null);
+  assert.equal(await q(), quote, "quote unchanged after No signature (attribution / forward header kept)");
+  assert.equal(c.focus, "body");
+  assert.equal(c.caret, "text");
+  await app.press("mod+z");
+  c = await cmpUntil(app, (x) => x.sig === sig && x.sigCount === 1, "⌘Z restored the signature");
+  assert.equal(await q(), quote, "quote unchanged after ⌘Z");
+  assert.ok(c.bodyText.startsWith(text), c.bodyText);
+}
+
+test("⌥⌘S in a forward: No signature keeps the forwarded header; ⌘Z puts the signature back", { covers: ["composer.signature@composer"] }, async (app) => {
+  await listReady(app);
+  await app.press("f");
+  let c = await cmpUntil(app, (x) => x?.title?.startsWith("Forward") && x.sig, "Forward with a signature");
+  const quote = await app.eval(() => document.querySelector("section.composer [data-peregrine-quote]")?.innerHTML ?? null);
+  assert.ok(quote && /Forwarded message/.test(quote), "a forwarded header");
+  await focusBody(app);
+  await app.type("FYI");
+  c = await cmpUntil(app, (x) => x.bodyText.startsWith("FYI"), "typed");
+  await noSigKeepsQuote(app, quote, "FYI", c.sig);
+});
+
+test("⌥⌘S → No signature keeps a paragraph written below the signature", { covers: ["composer.signature@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("Hi");
+  let c = await cmpUntil(app, (x) => x.sig && x.bodyText.startsWith("Hi"), "a signature");
+  const sig = c.sig;
+  // A PS below the signature (as if typed there).
+  await app.eval(() => document.querySelector("section.composer [data-peregrine-signature]").insertAdjacentHTML("afterend", "<p>PS after sig</p>"));
+  await openSig(app);
+  await sigMoveTo(app, "No signature");
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sigCount === 0, "No signature");
+  assert.equal(c.bodyText, "HiPS after sig", c.bodyText);
+  await app.press("mod+z");
+  c = await cmpUntil(app, (x) => x.sig === sig, "⌘Z restored it");
+  assert.equal(c.bodyText, `Hi${sig}PS after sig`, c.bodyText);
+});
+
+test("Signature button: picking a signature puts the caret back in the body, where it was", { covers: ["composer.signature@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("Hello");
+  let c = await cmpUntil(app, (x) => x.sig && x.bodyText.startsWith("Hello"), "a signature");
+  const startSig = c.sig;
+  await app.page.click("section.composer button.cmp-sig");
+  c = await cmpUntil(app, (x) => x.sigPicker && x.sigPicker.options.length >= 3, "the picker opened from the button");
+  const other = c.sigPicker.options.find((o, i) => i > 0 && o !== c.sigPicker.checked);
+  await app.page.click(`section.composer .sig-pop .sig-opt:has(.sig-opt-name:text-is("${other}"))`);
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sig && x.sig !== startSig, "replaced");
+  assert.equal(c.focus, "body", "focus in the body");
+  assert.equal(c.caret, "text", "caret in the user's text");
+  await app.type("ZZ");
+  c = await cmpUntil(app, (x) => x.bodyText.startsWith("HelloZZ"), "typing lands after Hello");
+});
+
+test("⌥⌘S in a reopened draft checks what the draft has, not the address's default", { covers: ["composer.signature@composer"] }, async (app) => {
+  await app.press("g d");
+  let s = await app.until((x) => x.title === "Drafts" && x.rows.length, "Drafts with rows");
+  const row = s.cursor;
+  await app.press("enter");
+  let c = await cmpUntil(app, (x) => x && x.count === 1, "the draft resumed");
+  await focusBody(app);
+  await app.type("Hi");
+  c = await openSig(app);
+  if (c.sigCount === 0) assert.equal(c.sigPicker.checked, "No signature");
+  // Pick a saved one, then No signature, and keep the draft.
+  await sigMoveTo(app, c.sigPicker.options[1]);
+  await app.press("enter");
+  await cmpUntil(app, (x) => !x.sigPicker && x.sigCount === 1, "a signature");
+  await openSig(app);
+  await sigMoveTo(app, "No signature");
+  await app.press("enter");
+  await cmpUntil(app, (x) => !x.sigPicker && x.sigCount === 0, "No signature");
+  await app.blur();
+  await app.press("escape");
+  s = await app.until((x) => !x.composer && x.cursor, "composer closed, draft kept");
+  assert.equal(s.cursor.id, row.id);
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => x && x.bodyText.startsWith("Hi"), "the draft resumed with the edit");
+  assert.equal(c.sigCount, 0, "still no signature");
+  await focusBody(app);
+  c = await openSig(app);
+  assert.equal(c.sigPicker.checked, "No signature", "the draft's own choice is checked");
+  assert.equal(c.sigPicker.active, "No signature");
+});
+
+test("⌥⌘S does nothing in the list or a conversation", { covers: ["composer.signature@list", "composer.signature@thread"] }, async (app) => {
+  await inertHere(app, "mod+alt+s", "the list");
+  await app.openThread();
+  await inertHere(app, "mod+alt+s", "a conversation");
+});
+
+test("Palette 'Change signature…' with a composer open opens the signature picker", { covers: ["composer.signature@palette"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("Hi");
+  await app.blur();
+  await app.press("mod+k");
+  await app.until((x) => x.dialogs.includes("Command palette"), "palette");
+  await app.type("change signature");
+  for (let i = 0; ; i++) {
+    const top = await app.eval(() => document.querySelector(".pal .pal-row.is-active .pal-title")?.textContent ?? "");
+    if (top.startsWith("Change signature")) break;
+    if (i > 160) throw new Error(`Change signature… never became the top row (${top})`);
+    await sleep(25);
+  }
+  await app.press("enter");
+  let c = await cmpUntil(app, (x) => x.sigPicker && x.focus === "sig", "the picker opened from the palette");
+  await sigMoveTo(app, "No signature");
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sigCount === 0, "no signature for this email");
+  assert.ok(c.bodyText.startsWith("Hi"), c.bodyText);
+  assert.equal(c.focus, "body", "focus back in the body");
+  assert.equal(c.caret, "text");
+  await app.type("ZZ");
+  await cmpUntil(app, (x) => x.bodyText === "HiZZ", "typing lands after Hi");
 });
 
 // ── composer.discard (⌘⇧⌫) ──────────────────────────────────────────────

@@ -5,29 +5,46 @@
 // (`pg.mock.settings`) so a reload keeps them. The compose mock reads identities and
 // From rules through `settingsMock`, so edits show up in the composer.
 //
+// Signature library: signatures_list / signature_save / signature_duplicate /
+// signature_delete / identity_set_signatures. On first use every seeded identity signature
+// becomes a saved one (identical HTML shared), like migration 5 in the app DB.
+//
 // Also signatures_import / signatures_import_status (Gmail signature import): the Google
-// account's own identity gets a sample "Gmail" signature unless it was edited here (same
-// rules as src-tauri/src/gmailsig), with `signatures:import` events.
+// account's own address gets a sample "Gmail · <address>" saved signature, assigned only when
+// the identity has none chosen, and replaced only when not edited here (same rules as
+// src-tauri/src/gmailsig), with `signatures:import` events.
 //
 // Knobs: ?settingswarn=1 pretends settings.json had invalid entries at launch.
 //        ?gmailsig=disabled|offline|refused makes the Gmail import fail that way.
 
 import { DEFAULTS, normalizeAddress, normalizeDomain, validateSetting, type SettingKey, type SettingsValues } from "./schema";
 import type { SignatureImportStatus } from "./signatureImport";
+import type { Signature } from "./api";
 
 export interface MockIdent {
   id: string;
   accountId: string;
   email: string;
   name: string;
+  /** Seed (base identities): becomes a saved signature on first use. Resolved on output. */
   signatureHtml: string;
+  replySignatureHtml?: string;
+  signatureId?: string | null;
+  replySignatureId?: string | null;
+  replySameAsNew?: boolean;
   isDefault: boolean;
   accountDefault: boolean;
 }
 
+type MockSig = Omit<Signature, "usedBy">;
+/** `new`: undefined = never chosen, null = none, else an id. `reply`: "same" | null (none) | id. */
+type Assign = { new?: string | null; reply: string | null };
+
 interface Persisted {
   values: Partial<SettingsValues>;
-  edits: Record<string, { name: string; signatureHtml: string }>;
+  edits: Record<string, { name: string; signatureHtml?: string }>;
+  library?: MockSig[];
+  assign?: Record<string, Assign>;
   aliases: MockIdent[];
   deleted: string[];
   rules: Record<string, string> | null; // domain → identity email
@@ -77,11 +94,13 @@ export const settingsMock = {
     (p.values as Record<string, unknown>)[k] = v;
     save();
   },
-  /** Base identities with edits, aliases, deletions and the default applied; default first. */
+  /** Base identities with edits, aliases, deletions, the default and the signature library
+   *  applied; default first. */
   identities(base: MockIdent[]): MockIdent[] {
+    seedLibrary([...base, ...p.aliases]);
     const all = [...base, ...p.aliases]
       .filter((i) => !p.deleted.includes(i.id))
-      .map((i) => ({ ...i, ...(p.edits[i.id] ?? {}) }));
+      .map((i) => resolve({ ...i, ...(p.edits[i.id] ? { name: p.edits[i.id].name } : {}) }));
     const def = p.values["compose.defaultIdentityId"];
     if (def && all.some((i) => i.id === def)) {
       for (const i of all) i.isDefault = i.id === def;
@@ -101,6 +120,48 @@ export const settingsMock = {
     }
   },
 };
+
+// ── signature library ──
+const lib = () => (p.library ??= []);
+const assigns = () => (p.assign ??= {});
+let sigSeq = 0;
+const newSigId = () => `sig-${Date.now().toString(36)}-${(sigSeq++).toString(36)}`;
+
+/** The saved signature with exactly this HTML, or a new manual one named `name`. */
+function entryFor(html: string, name: string): string {
+  const hit = lib().find((s) => s.html === html);
+  if (hit) return hit.id;
+  const s: MockSig = { id: newSigId(), name, html, source: "manual", updatedAt: Math.floor(Date.now() / 1000) };
+  lib().push(s);
+  return s.id;
+}
+
+/** Migration 5: seeded signatures become saved ones, once per identity. */
+function seedLibrary(list: MockIdent[]) {
+  let changed = false;
+  for (const i of list) {
+    if (i.id in assigns()) continue;
+    assigns()[i.id] = i.signatureHtml.trim() ? { new: entryFor(i.signatureHtml, i.email), reply: "same" } : { reply: "same" };
+    changed = true;
+  }
+  if (changed) save();
+}
+
+function resolve(i: MockIdent): MockIdent {
+  const a = assigns()[i.id] ?? { reply: "same" };
+  const html = (id: string | null | undefined) => (id ? (lib().find((s) => s.id === id)?.html ?? "") : "");
+  const signatureId = a.new && lib().some((s) => s.id === a.new) ? a.new : null;
+  const same = a.reply === "same";
+  const replyId = !same && a.reply && lib().some((s) => s.id === a.reply) ? a.reply : null;
+  return { ...i, signatureHtml: html(signatureId), replySignatureHtml: same ? html(signatureId) : html(replyId), signatureId, replySignatureId: replyId, replySameAsNew: same };
+}
+
+function sigView(s: MockSig): Signature {
+  const usedBy = Object.entries(assigns())
+    .filter(([id, a]) => !p.deleted.includes(id) && (a.new === s.id || a.reply === s.id))
+    .map(([id]) => id);
+  return { ...s, usedBy };
+}
 
 type Register = (cmd: string, h: (args: Record<string, unknown>) => unknown) => void;
 
@@ -150,14 +211,19 @@ export function installSettingsMock(d: {
 
   d.register("identity_save", async ({ identity }) => {
     await d.latency(2, 8);
-    const inp = identity as { id?: string; accountId: string; email?: string; name: string; signatureHtml: string };
+    const inp = identity as { id?: string; accountId: string; email?: string; name: string; signatureHtml?: string };
     if (inp.name.length > 200) throw invalid("Name is too long");
+    const legacySig = (id: string, email: string) => {
+      if (inp.signatureHtml === undefined) return;
+      assigns()[id] = inp.signatureHtml.trim() ? { new: entryFor(inp.signatureHtml, email), reply: "same" } : { new: null, reply: "same" };
+    };
     if (inp.id) {
       const cur = idents().find((i) => i.id === inp.id);
       if (!cur) throw notFound(`No identity ${inp.id}`);
       const alias = p.aliases.find((a) => a.id === inp.id);
-      if (alias) Object.assign(alias, { name: inp.name.trim(), signatureHtml: inp.signatureHtml });
-      else p.edits[inp.id] = { name: inp.name.trim(), signatureHtml: inp.signatureHtml };
+      if (alias) alias.name = inp.name.trim();
+      else p.edits[inp.id] = { name: inp.name.trim() };
+      legacySig(inp.id, cur.email);
       save();
       return idents().find((i) => i.id === inp.id);
     }
@@ -167,7 +233,9 @@ export function installSettingsMock(d: {
     if (!acc.length) throw notFound(`No account ${inp.accountId}`);
     if (acc.some((i) => i.email.toLowerCase() === email)) throw invalid(`${email} is already an identity of this account`);
     const id = `id-alias-${Date.now().toString(36)}`;
-    p.aliases.push({ id, accountId: inp.accountId, email, name: inp.name.trim(), signatureHtml: inp.signatureHtml, isDefault: false, accountDefault: false });
+    p.aliases.push({ id, accountId: inp.accountId, email, name: inp.name.trim(), signatureHtml: "", isDefault: false, accountDefault: false });
+    assigns()[id] = { reply: "same" };
+    legacySig(id, email);
     save();
     return idents().find((i) => i.id === id);
   });
@@ -188,6 +256,67 @@ export function installSettingsMock(d: {
     if (!idents().some((i) => i.id === id)) throw notFound(`No identity ${String(id)}`);
     p.values["compose.defaultIdentityId"] = String(id);
     save();
+  });
+
+  d.register("signatures_list", async () => {
+    await d.latency(1, 4);
+    idents(); // seeds the library
+    return [...lib()].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase())).map(sigView);
+  });
+  d.register("signature_save", async ({ signature }) => {
+    await d.latency(2, 8);
+    const inp = signature as { id?: string; name?: string; html?: string };
+    if (inp.html !== undefined && inp.html.length > 100_000) throw invalid("Signature is too long (100 KB max)");
+    const name = inp.name === undefined ? undefined : inp.name.trim() || "Untitled signature";
+    if (name && name.length > 200) throw invalid("Name is too long");
+    const now = Math.floor(Date.now() / 1000);
+    if (inp.id) {
+      const cur = lib().find((s) => s.id === inp.id);
+      if (!cur) throw notFound(`No signature ${inp.id}`);
+      if (name !== undefined) cur.name = name;
+      if (inp.html !== undefined) cur.html = inp.html.trim();
+      cur.updatedAt = now;
+      save();
+      return sigView(cur);
+    }
+    const s: MockSig = { id: newSigId(), name: name ?? "Untitled signature", html: (inp.html ?? "").trim(), source: "manual", updatedAt: now };
+    lib().push(s);
+    save();
+    return sigView(s);
+  });
+  d.register("signature_duplicate", async ({ id }) => {
+    await d.latency(2, 6);
+    const cur = lib().find((s) => s.id === id);
+    if (!cur) throw notFound(`No signature ${String(id)}`);
+    const s: MockSig = { ...cur, id: newSigId(), name: `${cur.name} copy`, source: "manual", updatedAt: Math.floor(Date.now() / 1000) };
+    lib().push(s);
+    save();
+    return sigView(s);
+  });
+  d.register("signature_delete", async ({ id }) => {
+    await d.latency(2, 6);
+    const cur = lib().find((s) => s.id === id);
+    if (!cur) throw notFound(`No signature ${String(id)}`);
+    const users = sigView(cur).usedBy;
+    for (const a of Object.values(assigns())) {
+      if (a.new === id) a.new = null;
+      if (a.reply === id) a.reply = null;
+    }
+    p.library = lib().filter((s) => s.id !== id);
+    save();
+    return users;
+  });
+  d.register("identity_set_signatures", async ({ id, signatureId, reply, keepNew }) => {
+    await d.latency(2, 6);
+    if (!idents().some((i) => i.id === id)) throw notFound(`No identity ${String(id)}`);
+    const exists = (s: unknown) => typeof s === "string" && lib().some((x) => x.id === s);
+    if (!keepNew && signatureId && !exists(signatureId)) throw notFound(`No signature ${String(signatureId)}`);
+    const r = String(reply ?? "same");
+    if (r !== "same" && r !== "none" && !exists(r)) throw notFound(`No signature ${r}`);
+    const prev = assigns()[String(id)];
+    assigns()[String(id)] = keepNew ? { ...prev, reply: r === "none" ? null : r } : { new: (signatureId as string | null) || null, reply: r === "none" ? null : r };
+    save();
+    return idents().find((i) => i.id === id);
   });
 
   const ruleViews = () =>
@@ -220,23 +349,23 @@ export function installSettingsMock(d: {
     return had;
   });
 
-  // ── Gmail signature import ──
+  // ── Gmail signature import (into the library) ──
   const running = new Set<string>();
   const google = () => (d.accounts?.() ?? []).filter((a) => a.provider === "google");
   const gstate = (id: string) => (p.gmail ??= {})[id] ?? { lastImportedAt: null, error: null, imported: {}, differs: [], updated: 0 };
-  const edited = (i: MockIdent, last: string | undefined) => (last === undefined ? i.signatureHtml.trim() !== "" : i.signatureHtml !== last);
+  const gmailEntry = (email: string) => lib().find((s) => s.source === `gmail:${email.toLowerCase()}`);
   const status = (accountId: string): SignatureImportStatus => {
     const st = gstate(accountId);
-    const own = idents().filter((i) => i.accountId === accountId);
+    const known = Object.keys(st.imported).filter((addr) => gmailEntry(addr));
     return {
       accountId,
       state: running.has(accountId) ? "running" : st.error ? "error" : st.lastImportedAt ? "ok" : "never",
       lastImportedAt: st.lastImportedAt,
       lastAttemptAt: st.lastImportedAt,
       error: st.error,
-      // Only identities Gmail has (an import record), like the Rust side.
-      editedLocally: own.filter((i) => st.imported[i.id] !== undefined && edited(i, st.imported[i.id])).map((i) => i.email),
-      gmailDiffers: own.filter((i) => st.differs.includes(i.id)).map((i) => i.email),
+      // Only Gmail entries in the library (an import record), like the Rust side.
+      editedLocally: known.filter((addr) => gmailEntry(addr)!.html !== st.imported[addr]),
+      gmailDiffers: st.differs.filter((addr) => gmailEntry(addr)),
       updated: st.updated,
       created: 0,
     };
@@ -261,23 +390,30 @@ export function installSettingsMock(d: {
       d.emit?.("signatures:import", status(acc.id));
       throw fail;
     }
-    const own = idents().find((i) => i.accountId === acc.id && i.email.toLowerCase() === acc.email.toLowerCase());
+    const addr = acc.email.toLowerCase();
+    const own = idents().find((i) => i.accountId === acc.id && i.email.toLowerCase() === addr);
     const gmail = `<div><b>${acc.displayName}</b><br><span style="color:#5f6368">${acc.email}</span></div>`;
     let updated = 0;
     const differs: string[] = [];
     const imported = { ...st.imported };
-    if (own) {
-      if (own.signatureHtml === gmail) imported[own.id] = gmail;
-      else if (overwrite || !edited(own, st.imported[own.id])) {
-        const alias = p.aliases.find((a) => a.id === own.id);
-        if (alias) alias.signatureHtml = gmail;
-        else p.edits[own.id] = { name: own.name, signatureHtml: gmail };
-        imported[own.id] = gmail;
+    let entry = gmailEntry(addr);
+    if (!entry && imported[addr] !== undefined) {
+      // deleted here: tombstone
+    } else {
+      const now = Math.floor(Date.now() / 1000);
+      if (!entry) {
+        entry = { id: newSigId(), name: `Gmail · ${addr}`, html: gmail, source: `gmail:${addr}`, updatedAt: now };
+        lib().push(entry);
+        imported[addr] = gmail;
         updated = 1;
-      } else {
-        differs.push(own.id);
-        imported[own.id] ??= "";
-      }
+      } else if (entry.html === gmail) imported[addr] = gmail;
+      else if (overwrite || entry.html === imported[addr]) {
+        entry.html = gmail;
+        entry.updatedAt = now;
+        imported[addr] = gmail;
+        updated = 1;
+      } else differs.push(addr);
+      if (own && assigns()[own.id]?.new === undefined) assigns()[own.id] = { new: entry.id, reply: assigns()[own.id]?.reply ?? "same" };
     }
     p.gmail![acc.id] = { lastImportedAt: Math.floor(Date.now() / 1000), error: null, imported, differs, updated };
     save();
