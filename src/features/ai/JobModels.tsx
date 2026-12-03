@@ -14,23 +14,12 @@ const SEARCH_FROM = 8;
 /** At most this many models are listed at once (type to narrow). */
 const SHOWN_MAX = 80;
 
-export function JobModels({ provider, status }: { provider: AiProvider; status: AiStatus | null }) {
-  const [models, setModels] = useState<AiModel[] | null>(null);
+/** `models`: the provider's model list, shared with the default-model picker (AiSettings
+ *  loads it once; its Refresh reaches these rows too). null while loading. */
+export function JobModels({ provider, status, models }: { provider: AiProvider; status: AiStatus | null; models: AiModel[] | null }) {
   // Optimistic: a pick shows at once; the status refresh settles it.
   const [pending, setPending] = useState<Partial<Record<AiJob, string | null>>>({});
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    setModels(null);
-    api.aiModels(false, provider).then(
-      (m) => live && setModels(m),
-      () => live && setModels([]),
-    );
-    return () => {
-      live = false;
-    };
-  }, [provider]);
 
   const save = (input: Parameters<typeof api.aiSettingsSet>[0], optimistic: Partial<Record<AiJob, string | null>>) => {
     setError(null);
@@ -151,7 +140,10 @@ function JobModelRow({
         aria-expanded={open}
         aria-label={`${row.label}: ${shownName}`}
         title={useDefault ? defaultModel ?? undefined : row.chosen ?? undefined}
-        onClick={() => setOpen((o) => !o)}
+        // While the list is open the button's mousedown would blur (and close) it and the
+        // click reopen it: keep focus in the list so the click closes it instead.
+        onMouseDown={(e) => open && e.preventDefault()}
+        onClick={() => (open ? close(true) : setOpen(true))}
       >
         <span className="ai-job-model">{shownName}</span>
         {row.model && <span className={`ai-job-price${isFree(row.model) ? " is-free" : ""}`}>{priceLabel(row.model)}</span>}
@@ -189,7 +181,8 @@ function JobModelMenu({
   onClose: (refocus: boolean) => void;
 }) {
   const [q, setQ] = useState("");
-  const [active, setActive] = useState(0);
+  // -1: not moved yet, so the cursor sits on the current choice (↵ right away keeps it).
+  const [moved, setActive] = useState(-1);
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const searchable = (models?.length ?? 0) > SEARCH_FROM;
@@ -198,10 +191,14 @@ function JobModelMenu({
   // Option 0 is "Default (…)" (hidden while searching); the rest are models.
   const withDefault = !q.trim();
   const options: (AiModel | null)[] = withDefault ? [null, ...shown] : shown;
+  const active = moved >= 0 ? moved : Math.max(0, options.findIndex((m) => (m?.id ?? null) === current));
 
+  // Keys go to the menu from the start, also while the list is loading: the root holds focus
+  // until the list (or, for a long list, the search field, which focuses itself) appears.
+  const loaded = models !== null;
   useEffect(() => {
-    if (!searchable) list.current?.focus();
-  }, [searchable]);
+    if (!searchable) (list.current ?? root.current)?.focus();
+  }, [searchable, loaded]);
   useEffect(() => {
     list.current?.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
   }, [active]);
@@ -214,14 +211,15 @@ function JobModelMenu({
       onClose(true);
     } else if (e.key === "ArrowDown") {
       e.preventDefault();
-      setActive((a) => Math.min(options.length - 1, a + 1));
+      setActive(Math.min(options.length - 1, active + 1));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
-      setActive((a) => Math.max(0, a - 1));
+      setActive(Math.max(0, active - 1));
     } else if (e.key === "Enter" && active < options.length) {
       e.preventDefault();
       e.stopPropagation();
-      onPick(options[active]?.id ?? null);
+      // A held ↵ (the press that opened the list, repeating) never picks.
+      if (!e.repeat) onPick(options[active]?.id ?? null);
     }
   };
 
@@ -229,6 +227,7 @@ function JobModelMenu({
     <div
       ref={root}
       className="ai-job-pop"
+      tabIndex={-1}
       onKeyDown={onKey}
       onBlur={(e) => {
         if (!root.current?.contains(e.relatedTarget as Node | null)) onClose(false);

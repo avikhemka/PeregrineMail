@@ -41,6 +41,15 @@ describe("per-job model resolution", () => {
     expect(jobModel(null, "anthropic", "ask")).toBe("claude-opus-5-5");
   });
 
+  it("a job with its own model needs no default (the composer gates on this, not the default)", () => {
+    const s = status({
+      defaultModel: null,
+      providers: { openrouter: { configured: true, defaultModel: null, jobModels: { draft: "openai/gpt-5-mini" } }, anthropic: { configured: false, defaultModel: "claude-opus-5-5" } },
+    });
+    expect(jobModel(s, "openrouter", "draft")).toBe("openai/gpt-5-mini");
+    expect(jobModel(s, "openrouter", "edit")).toBeNull();
+  });
+
   it("one row per job, in order, labelled for people", () => {
     expect(AI_JOBS.map((j) => j.id)).toEqual(["draft", "edit", "summarize", "ask", "style", "auto-summary", "auto-category"]);
     expect(AI_JOBS.map((j) => j.label)).toEqual([

@@ -150,6 +150,14 @@ impl AutoConfig {
     fn any(&self) -> bool {
         self.summaries || self.classify()
     }
+
+    /// The model to show for the features that are on (summaries' first), given each
+    /// feature's model. None: no feature that is on has a model (or none is on).
+    fn shown_model<'a>(&self, line: Option<&'a str>, cat: Option<&'a str>) -> Option<&'a str> {
+        let line = line.filter(|_| self.summaries);
+        let cat = cat.filter(|_| self.classify());
+        line.or(cat)
+    }
 }
 
 // ------------------------------------------------------------------ keys and parsing
@@ -534,7 +542,9 @@ impl AutoAi {
             return self.finish(Outcome::Off);
         }
         let Some(key) = self.ai.key(p).ok().flatten() else { return self.finish(Outcome::NoKey) };
-        if line_model.is_none() && cat_model.is_none() {
+        // No-model when no feature that is on has a model (a model for a feature that is off
+        // does not count: nothing would run).
+        if cfg.shown_model(line_model.as_deref(), cat_model.as_deref()).is_none() {
             return self.finish(Outcome::NoModel);
         }
         let until = self.state.lock().backoff_until;
@@ -917,10 +927,10 @@ impl AutoAi {
         let db = self.appdb();
         let cfg = db.as_deref().map(AutoConfig::load);
         let p = self.ai.provider().unwrap_or_default();
-        // The model shown: the summaries' one while they are on, else the categories'.
+        // The model shown: that of a feature that is on (the summaries' first).
         let line_model = self.ai.job_model(p, AiJob::AutoSummary).ok().flatten();
         let cat_model = self.ai.job_model(p, AiJob::AutoCategory).ok().flatten();
-        let model = if cfg.as_ref().is_some_and(|c| c.summaries) { line_model.or(cat_model) } else { cat_model.or(line_model) };
+        let model = cfg.as_ref().and_then(|c| c.shown_model(line_model.as_deref(), cat_model.as_deref())).map(String::from);
         let usage = db.as_deref().map(|d| self.usage(d, now)).unwrap_or_default();
         let s = self.state.lock();
         let cfg = cfg.unwrap_or(AutoConfig {

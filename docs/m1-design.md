@@ -1284,13 +1284,15 @@ the spend log's kinds): `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summ
 `ai.anthropic.models`; set with `ai_settings_set {jobModels, modelProvider}`, "" = back to the
 default). `AiService::model_for(provider, job, explicit)` is the one resolution: the request's
 own model, else the job's model when the provider still offers it (it is in the cached model
-list, or for the Claude API without a cache the built-in list; no list = trusted), else the
-default model, else `no-model`. A stale choice is kept but not used, never failing a request;
+list, or for the Claude API without a cache the built-in list; no list = trusted; a Claude API
+alias or snapshot of a listed model and an OpenRouter `:variant` of a listed model count as
+offered; the list's ids are parsed once per list), else the default model, else `no-model`. A stale choice is kept but not used, never failing a request;
 `ai_status` reports `providers[p].jobModels` and `staleJobs`. The AI cache stays keyed by
 provider + model: `ai_cached_summary` looks under the Summaries model, the automatic queue
 stores and reads one-line summaries under the Automatic summaries model and classifications
 under the Automatic categories model (a new model for either starts that feature over from its
-own cache; the other is untouched). Spend already logs each request's kind and model, so its
+own cache; the other is untouched). The queue reports `no-model` when no feature that is on
+has a model, and shows the model of a feature that is on. Spend already logs each request's kind and model, so its
 per-feature and per-model breakdowns follow. Settings → AI → "Model for each job" (under the
 default model): one row per job with a compact searchable list ("Default (…)" first, price per
 million tokens), "Reset all to default", and a quiet warning on a stale row. Model and provider

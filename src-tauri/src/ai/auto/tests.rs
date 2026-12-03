@@ -769,3 +769,35 @@ async fn a_feature_model_without_a_default_runs_only_that_feature() {
     assert_eq!(sent.len(), 3, "the three long threads; nothing classified without a model");
     assert!(sent.iter().all(|r| r.body["model"] == "fast/summary" && r.body.get("response_format").is_none()));
 }
+
+#[tokio::test]
+async fn a_model_only_for_the_feature_that_is_off_is_no_model() {
+    let e = env();
+    e.ai.settings_set(AiSettingsInput { default_model: Some(String::new()), ..Default::default() }).unwrap();
+    let only = |job: &str| {
+        let m = [("auto-summary", ""), ("auto-category", "")]
+            .iter()
+            .map(|(j, _)| (j.to_string(), if *j == job { "fast/model".to_string() } else { String::new() }))
+            .collect();
+        e.ai.settings_set(AiSettingsInput { job_models: Some(m), ..Default::default() }).unwrap();
+    };
+    // Summaries on, a model only for categories (off): nothing could run, so no-model.
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    only("auto-category");
+    assert_eq!(e.run(NOW).await, Outcome::NoModel);
+    let st = e.auto.status(NOW);
+    assert_eq!((st.state.as_str(), st.model.as_deref()), ("no-model", None));
+    // The mirror: categories on, a model only for summaries (off).
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(false));
+    e.set(reg::AI_CATEGORIES_KEY, cats());
+    e.set(reg::AUTO_CATEGORIZE_KEY, json!(true));
+    only("auto-summary");
+    assert_eq!(e.run(NOW).await, Outcome::NoModel);
+    let st = e.auto.status(NOW);
+    assert_eq!((st.state.as_str(), st.model.as_deref()), ("no-model", None));
+    assert_eq!(e.fake.count(), 0);
+    // The categories get a model: they run, and it is the model shown.
+    only("auto-category");
+    assert!(matches!(e.run(NOW).await, Outcome::Worked(_)));
+    assert_eq!(e.auto.status(NOW).model.as_deref(), Some("fast/model"));
+}

@@ -25,7 +25,7 @@ pub mod voice;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -210,6 +210,11 @@ pub struct AiService {
     key_usage: Mutex<Option<(u64, AiOpenRouterUsage)>>,
     /// Bumped whenever the OpenRouter key is saved or removed.
     key_gen: std::sync::atomic::AtomicU64,
+    /// Model ids each provider's cached model list offers, parsed once per list (absent = not
+    /// read yet; `None` = no list). Cleared whenever a model list is written.
+    offered: Mutex<HashMap<Provider, Option<Arc<HashSet<String>>>>>,
+    /// Stale per-job choices already logged (provider, job, model): logged once, not per call.
+    stale_logged: Mutex<HashSet<(Provider, &'static str, String)>>,
 }
 
 /// A running request: how to stop it, and how to log what it consumed if it is stopped.
@@ -281,6 +286,8 @@ impl AiService {
             inflight: Arc::new(Mutex::new(HashMap::new())),
             key_usage: Mutex::new(None),
             key_gen: std::sync::atomic::AtomicU64::new(0),
+            offered: Mutex::new(HashMap::new()),
+            stale_logged: Mutex::new(HashSet::new()),
         }
     }
 
@@ -309,7 +316,11 @@ impl AiService {
     }
 
     fn set_setting<T: Serialize + ?Sized>(&self, key: &str, v: &T) -> CmdResult<()> {
-        self.appdb()?.setting_set(key, v).map_err(|e| err("internal", format!("settings: {e}")))
+        let r = self.appdb()?.setting_set(key, v).map_err(|e| err("internal", format!("settings: {e}")));
+        if let Some(p) = Provider::ALL.into_iter().find(|p| p.s_models_cache() == key) {
+            self.offered.lock().remove(&p);
+        }
+        r
     }
 
     // ---------------------------------------------------------------- provider, key, settings
@@ -407,15 +418,44 @@ impl AiService {
             .collect())
     }
 
-    /// Whether `p` still offers `model`: `Some(false)` only when a model list is known (the
-    /// cached one, or the Claude API's built-in list) and it is not in it. `None`: can't tell.
-    fn model_offered(&self, p: Provider, model: &str) -> Option<bool> {
+    /// The ids `p`'s model list offers (the cached list, else the Claude API's built-in one),
+    /// parsed once per list. For the Claude API each dated snapshot also offers its alias.
+    fn offered_ids(&self, p: Provider) -> Option<Arc<HashSet<String>>> {
+        if let Some(hit) = self.offered.lock().get(&p) {
+            return hit.clone();
+        }
         let list = self
             .cached_models(p)
             .map(|c| c.models)
             .filter(|m| !m.is_empty())
-            .or_else(|| (p == Provider::Anthropic).then(anthropic::default_models))?;
-        Some(list.iter().any(|m| m.id == model))
+            .or_else(|| (p == Provider::Anthropic).then(anthropic::default_models));
+        let ids = list.map(|l| {
+            let mut ids = HashSet::with_capacity(l.len() * 2);
+            for m in l {
+                if p == Provider::Anthropic {
+                    ids.insert(anthropic::price_id(&m.id).to_string());
+                }
+                ids.insert(m.id);
+            }
+            Arc::new(ids)
+        });
+        self.offered.lock().insert(p, ids.clone());
+        ids
+    }
+
+    /// Whether `p` still offers `model`: `Some(false)` only when a model list is known (the
+    /// cached one, or the Claude API's built-in list) and it is not in it. `None`: can't tell.
+    /// Ids the list names another way count as offered: a Claude API alias or snapshot of a
+    /// listed model (`claude-haiku-4-5` for `claude-haiku-4-5-20251001`), and an OpenRouter
+    /// variant of a listed model (`openai/gpt-5:nitro`, `:floor`, `:online`).
+    fn model_offered(&self, p: Provider, model: &str) -> Option<bool> {
+        let ids = self.offered_ids(p)?;
+        let found = ids.contains(model)
+            || match p {
+                Provider::Anthropic => ids.contains(anthropic::price_id(model)),
+                Provider::Openrouter => model.rsplit_once(':').is_some_and(|(base, _)| ids.contains(base)),
+            };
+        Some(found)
     }
 
     /// Jobs whose chosen model `p` no longer offers (they use the default model instead).
@@ -434,7 +474,9 @@ impl AiService {
             if self.model_offered(p, &m) != Some(false) {
                 return Ok(Some(m));
             }
-            log::info!("ai: {} model {m} is no longer offered by {}; using the default", job.id(), p.service());
+            if self.stale_logged.lock().insert((p, job.id(), m.clone())) {
+                log::info!("ai: {} model {m} is no longer offered by {}; using the default", job.id(), p.service());
+            }
         }
         self.default_model(p)
     }

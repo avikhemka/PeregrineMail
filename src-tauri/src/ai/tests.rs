@@ -1786,3 +1786,44 @@ async fn cached_summary_follows_the_summary_model() {
     jobs_set(&s.ai, None, &[("summarize", "")]);
     assert_eq!(s.ai.cached_summary("t1", &m).unwrap(), None);
 }
+
+#[test]
+fn job_models_named_another_way_than_the_list_still_count_as_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant("http://unused", dir.path());
+    let entry = |id: &str| AiModel { id: id.to_string(), name: id.to_string(), context_length: 100_000, pricing: AiPricing { prompt: "0".into(), completion: "0".into() }, max_output_tokens: None, supports_effort: None };
+    let list = |ids: &[&str]| ModelsCache { fetched_at: crate::appdb::now_unix(), models: ids.iter().map(|id| entry(id)).collect() };
+    // Claude API: the list has the dated snapshot; the alias (and another snapshot) are offered.
+    s.set_setting(Provider::Anthropic.s_models_cache(), &list(&["claude-opus-5-5", "claude-haiku-4-5-20251001"])).unwrap();
+    jobs_set(&s, Some(Provider::Anthropic), &[("auto-summary", "claude-haiku-4-5"), ("draft", "claude-haiku-4-5-20251001"), ("edit", "claude-gone-1")]);
+    assert_eq!(s.job_model(Provider::Anthropic, Job::AutoSummary).unwrap().as_deref(), Some("claude-haiku-4-5"));
+    assert_eq!(s.job_model(Provider::Anthropic, Job::Draft).unwrap().as_deref(), Some("claude-haiku-4-5-20251001"));
+    assert_eq!(s.stale_jobs(Provider::Anthropic).unwrap(), ["edit"]);
+    // And the other way round: the list has the alias, the choice a snapshot of it.
+    s.set_setting(Provider::Anthropic.s_models_cache(), &list(&["claude-opus-5-5", "claude-haiku-4-5"])).unwrap();
+    assert_eq!(s.job_model(Provider::Anthropic, Job::Draft).unwrap().as_deref(), Some("claude-haiku-4-5-20251001"));
+    // OpenRouter: a variant of a listed model is offered; one of an unlisted model is not.
+    s.set_setting(Provider::Openrouter.s_models_cache(), &list(&["openai/gpt-5", "test/model"])).unwrap();
+    jobs_set(&s, Some(Provider::Openrouter), &[("draft", "openai/gpt-5:nitro"), ("edit", "gone/model:floor")]);
+    assert_eq!(s.job_model(Provider::Openrouter, Job::Draft).unwrap().as_deref(), Some("openai/gpt-5:nitro"));
+    assert_eq!(s.stale_jobs(Provider::Openrouter).unwrap(), ["edit"]);
+}
+
+#[test]
+fn offered_models_are_read_once_per_list_and_follow_a_new_list() {
+    let s = configured("http://unused");
+    let entry = |id: &str| AiModel { id: id.to_string(), name: id.to_string(), context_length: 100_000, pricing: AiPricing { prompt: "0".into(), completion: "0".into() }, max_output_tokens: None, supports_effort: None };
+    let list = |ids: &[&str]| ModelsCache { fetched_at: crate::appdb::now_unix(), models: ids.iter().map(|id| entry(id)).collect() };
+    jobs_set(&s.ai, None, &[("auto-summary", "cheap/model")]);
+    // No list yet: trusted, and the "no list" answer is remembered until a list is written.
+    assert_eq!(s.ai.job_model(Provider::Openrouter, Job::AutoSummary).unwrap().as_deref(), Some("cheap/model"));
+    assert!(matches!(s.ai.offered.lock().get(&Provider::Openrouter), Some(None)));
+    s.ai.set_setting(Provider::Openrouter.s_models_cache(), &list(&["test/model"])).unwrap();
+    assert!(s.ai.offered.lock().get(&Provider::Openrouter).is_none(), "a new list clears the parsed one");
+    for _ in 0..3 {
+        assert_eq!(s.ai.job_model(Provider::Openrouter, Job::AutoSummary).unwrap().as_deref(), Some("test/model"));
+    }
+    assert_eq!(s.ai.stale_logged.lock().len(), 1, "a stale choice is logged once, not per call");
+    s.ai.set_setting(Provider::Openrouter.s_models_cache(), &list(&["test/model", "cheap/model"])).unwrap();
+    assert_eq!(s.ai.job_model(Provider::Openrouter, Job::AutoSummary).unwrap().as_deref(), Some("cheap/model"));
+}

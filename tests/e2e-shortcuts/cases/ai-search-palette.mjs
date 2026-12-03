@@ -1064,11 +1064,27 @@ test("Settings → AI, Model for each job: ↵ picks from the search, ↓/↑ mo
   s = await app.state();
   assert.ok(only(s, SETTINGS), "Esc closed the list, not Settings");
   assert.equal(await shown(), "Gemini 2.5 Flash", "Esc picked nothing");
-  // ↓/↑ move: Default is first, the current model next; ↑ back to Default, ↵ picks it.
+  // The list opens with the cursor on the current model: ↵ straight away keeps it.
+  const activeOpt = () => app.eval((r) => document.querySelector(`${r} .ai-job-opt.is-active`)?.textContent ?? null, row);
+  await app.press("enter");
+  await app.page.waitForSelector(`${row} .ai-job-pop`);
+  assert.equal(await activeOpt(), "Gemini 2.5 Flash$0.30 in · $2.50 out", "cursor starts on the current model");
+  await app.press("enter");
+  await app.page.waitForSelector(`${row} .ai-job-pop`, { state: "detached" });
+  assert.equal(await shown(), "Gemini 2.5 Flash", "↵ on open kept the model (not back to Default)");
+  await app.until((x) => x.focus?.cls?.includes("ai-job-pick"), "focus back on the row");
+  // Clicking the row's button again closes its list.
+  await app.click(`${row} .ai-job-pick`);
+  await app.page.waitForSelector(`${row} .ai-job-pop`);
+  await app.click(`${row} .ai-job-pick`);
+  await app.page.waitForSelector(`${row} .ai-job-pop`, { state: "detached" });
+  // ↓/↑ move: Default is first, the current model next; ↑ to Default, ↵ picks it.
   await app.press("enter");
   await app.page.waitForSelector(`${row} .ai-job-pop`);
   await app.press("down");
-  assert.equal(await app.eval((r) => document.querySelector(`${r} .ai-job-opt.is-active`)?.textContent ?? null, row), "Gemini 2.5 Flash$0.30 in · $2.50 out");
+  assert.notEqual(await activeOpt(), "Gemini 2.5 Flash$0.30 in · $2.50 out", "↓ moved past the current model");
+  await app.press("up");
+  assert.equal(await activeOpt(), "Gemini 2.5 Flash$0.30 in · $2.50 out", "↑ back");
   await app.press("up", "enter");
   await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default (Claude Haiku 4.5)", row, { timeout: 4000 });
   await app.until((x) => x.focus?.cls?.includes("ai-job-pick"), "focus back on the row");
