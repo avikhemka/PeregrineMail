@@ -14,7 +14,7 @@ await import("../thread/readingCommands");
 const { dispatchKey } = await import("../../app/keyboard");
 const { setSetting } = await import("../settings/store");
 const { ShortcutSheet, ShortcutsHint, sheetKeyListener } = await import("./ShortcutSheet");
-const { COMPOSER_GROUP, filterRows, groupRows, sheetKeyAction, sheetKeys, sheetRows } = await import("./sheet");
+const { COMPOSER_GROUP, WHEN_GROUP, filterRows, groupRows, sheetKeyAction, sheetKeys, sheetRows } = await import("./sheet");
 
 beforeAll(() => {
   // keyboard.ts records dev-only timings through rAF (and window); node has neither, and the
@@ -193,11 +193,18 @@ describe("shortcut sheet: contents", () => {
     for (const d of defs) expect(html, d.id).toContain(`data-cmd="${d.id}"`);
   });
 
-  it("groups in sheet order, with the composer section and search operators last", () => {
+  it("lists the time picker's keys: ⌘1–⌘5 presets, not plain digits (they type, \"2w\")", () => {
+    const rows = sheetRows(keymap.definitions(), {}, allLive).filter((r) => r.group === WHEN_GROUP);
+    expect(rows.find((r) => r.id === "when:preset")?.keys).toEqual(["mod+1", "mod+2", "mod+3", "mod+4", "mod+5"]);
+    expect(rows.flatMap((r) => r.keys).some((k) => /^[0-9]$/.test(k))).toBe(false);
+    expect(filterRows(rows, "2").map((r) => r.id)).not.toContain("when:preset");
+  });
+
+  it("groups in sheet order, with the composer section, the time picker and search operators last", () => {
     const names = groupRows(sheetRows(keymap.definitions(), {}, allLive)).map((g) => g.name);
     expect(names.slice(0, 4)).toEqual(["Navigate", "Go to", "Triage", "Select"]);
     for (const g of ["Compose", "AI", "Search", "General"]) expect(names).toContain(g);
-    expect(names.slice(-2)).toEqual([COMPOSER_GROUP, "Search operators"]);
+    expect(names.slice(-3)).toEqual([COMPOSER_GROUP, WHEN_GROUP, "Search operators"]);
     expect(names).not.toContain("Snippets");
   });
 

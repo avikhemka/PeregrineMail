@@ -10,6 +10,24 @@ export function pickerChoice(q: string, parsed: WhenResult | null, list: Preset[
   return p ? { at: p.at, label: p.label } : null;
 }
 
+/** What a keydown in the When picker does. The picker always has its caret in the time field,
+ *  so every printable key types (a digit is the start of "2w", "3d 9am", "dec 24"): presets
+ *  are ⌘1–⌘9 or ↑/↓ + ↵ (↵ applies the typed time when there is text). null: the field's own key. */
+export type WhenKey = { kind: "preset"; index: number } | { kind: "move"; dir: 1 | -1 } | { kind: "enter" } | { kind: "close" } | null;
+
+export function whenPickerKey(e: { key: string; code?: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean }): WhenKey {
+  if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    // By position as well as by character (⌘ + a digit on layouts where the row types symbols).
+    const d = /^Digit([1-9])$/.exec(e.code ?? "")?.[1] ?? (/^[1-9]$/.test(e.key) ? e.key : null);
+    if (d) return { kind: "preset", index: Number(d) - 1 };
+  }
+  if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) return { kind: "move", dir: 1 };
+  if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) return { kind: "move", dir: -1 };
+  if (e.key === "Enter") return { kind: "enter" };
+  if (e.key === "Escape") return { kind: "close" };
+  return null;
+}
+
 /** Unix seconds for a picked time (whole seconds; the parser already zeroes them). */
 export const toUnix = (at: Date) => Math.floor(at.getTime() / 1000);
 

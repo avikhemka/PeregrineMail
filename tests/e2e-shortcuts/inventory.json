@@ -19,7 +19,7 @@
     "sheet": "Shortcut sheet open (?)",
     "settings": "Settings open (⌘,)",
     "move-picker": "Move or label picker open (L)",
-    "when-picker": "Snooze / send-later time picker open (H, ⌘⇧L)",
+    "when-picker": "Snooze / send-later time picker open (H, ⌘⇧L); the caret is in its time field",
     "ai-ask": "Ask your inbox open (⇧A)",
     "split-editor": "Edit splits open (palette: Edit splits…)",
     "add-account": "The Add-account modal open (sidebar + Add account, or Settings → Accounts → Add account)",
@@ -46,10 +46,10 @@
     },
     "triage": {
       "commands": 15,
-      "localKeys": 2,
-      "works": 58,
+      "localKeys": 4,
+      "works": 60,
       "inert": 147,
-      "cells": 205
+      "cells": 207
     },
     "compose": {
       "commands": 12,
@@ -74,8 +74,8 @@
     },
     "total": {
       "commands": 63,
-      "localKeys": 44,
-      "cells": 590
+      "localKeys": 46,
+      "cells": 592
     }
   },
   "commands": [
@@ -2510,9 +2510,11 @@
         "4",
         "5",
         "6",
+        "mod+1",
+        "mod+6",
         "enter"
       ],
-      "effect": "tone list: 1-6 pick Friendly…Apologetic; Enter uses the typed tone",
+      "effect": "tone list: 1-6 pick Friendly…Apologetic while the caret is not in the describe field (a letter starts the description there); in the field digits type and ⌘1-⌘6 pick; Enter uses the typed tone",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
@@ -2797,6 +2799,37 @@
         "escape"
       ],
       "effect": "move the active time; Enter snoozes / schedules; Esc closes",
+      "source": "src/features/snooze/model.ts",
+      "works": [
+        "when-picker"
+      ],
+      "inert": []
+    },
+    {
+      "id": "whenPicker.presets",
+      "testGroup": "triage",
+      "scope": "when-picker",
+      "keys": [
+        "mod+1",
+        "mod+2",
+        "mod+3"
+      ],
+      "effect": "⌘1–⌘N pick preset N (Snooze H, Send later ⌘⇧L); plain digits type into the field, never a preset",
+      "source": "src/features/snooze/model.ts",
+      "works": [
+        "when-picker"
+      ],
+      "inert": []
+    },
+    {
+      "id": "whenPicker.typed",
+      "testGroup": "triage",
+      "scope": "when-picker",
+      "keys": [
+        "any",
+        "enter"
+      ],
+      "effect": "every printable key types into the time field (\"2w\": the 2 never picks a preset); the line under it shows \"2w → <time>\"; Enter uses that time, or does nothing when it can't read it",
       "source": "src/features/snooze/WhenPicker.tsx",
       "works": [
         "when-picker"

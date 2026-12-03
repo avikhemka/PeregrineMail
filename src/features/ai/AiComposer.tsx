@@ -302,7 +302,6 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   useLayoutEffect(() => {
     if (phase === "closed") return;
     if (phase === "prompt" && mode === "draft") inputRef.current?.focus();
-    else if (phase === "prompt" && tonePick) toneRef.current?.focus();
     else barRef.current?.focus();
   }, [phase, mode, tonePick]);
 
@@ -517,14 +516,23 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     }
     if (phase === "prompt" && mode === "edit") {
       if (tonePick) {
-        const typing = (e.target as HTMLElement).tagName === "INPUT";
-        const n = Number(k);
-        if (!typing || !tone) {
-          if (n >= 1 && n <= TONES.length && !e.metaKey) {
-            stop();
-            startEdit("tone", TONES[n - 1].toLowerCase());
-            return;
-          }
+        // Key model (as in the When picker): plain 1–6 pick a tone only while the caret is not in
+        // the "describe one" field; once it is, every printable key types (a digit never picks).
+        // ⌘1–⌘6 pick from anywhere. A letter typed on the list starts the description.
+        const typing = e.target === toneRef.current;
+        const plain = !e.metaKey && !e.ctrlKey && !e.altKey;
+        const d = /^Digit([1-9])$/.exec(e.nativeEvent.code ?? "")?.[1] ?? (/^[1-9]$/.test(k) ? k : null);
+        const n = Number(d);
+        if (d && n <= TONES.length && ((plain && !typing) || (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey))) {
+          stop();
+          startEdit("tone", TONES[n - 1].toLowerCase());
+          return;
+        }
+        if (!typing && plain && k.length === 1 && k !== " " && !/\d/.test(k)) {
+          stop();
+          setTone((t) => t + k);
+          toneRef.current?.focus();
+          return;
         }
         if (k === "Enter" && tone.trim()) {
           stop();
@@ -631,7 +639,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
         {phase === "prompt" && mode === "edit" && tonePick && (
           <div className="ai-tones">
             {TONES.map((t, i) => (
-              <button key={t} className="ai-op" onClick={() => startEdit("tone", t.toLowerCase())} title={`${t} (${i + 1})`} tabIndex={-1}>
+              <button key={t} className="ai-op" onClick={() => startEdit("tone", t.toLowerCase())} title={`${t} (${i + 1}; ⌘${i + 1} while typing a tone)`} tabIndex={-1}>
                 <kbd>{i + 1}</kbd>
                 {t}
               </button>
@@ -640,7 +648,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
               ref={toneRef}
               className="ai-input ai-input--tone"
               value={tone}
-              placeholder="or describe one…"
+              placeholder="or type to describe one…"
               aria-label="Describe a tone"
               onChange={(e) => setTone(e.target.value)}
             />

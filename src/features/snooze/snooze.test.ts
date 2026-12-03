@@ -1,11 +1,46 @@
 import { describe, expect, it, vi } from "vitest";
 import { presets } from "../../lib/when";
-import { dueBucket, dueLabel, followUpText, nextFollowUp, nextSnoozed, pickerChoice, snoozedText, sortSnoozes, toUnix } from "./model";
+import { parseWhen } from "../../lib/when";
+import { dueBucket, dueLabel, followUpText, nextFollowUp, nextSnoozed, pickerChoice, snoozedText, sortSnoozes, toUnix, whenPickerKey } from "./model";
 import { SnoozeStore } from "./store";
 import { installWorkflowMock, type MockThreadLike } from "./mockWorkflow";
 
 // Tue 1 Dec 2026, 10:00 local
 const NOW = new Date(2026, 11, 1, 10, 0, 0);
+
+describe("When picker keys: the caret is in the field, so digits type", () => {
+  it("plain digits are the field's (null): typing 2w never picks preset 2", () => {
+    for (const key of ["1", "2", "3", "9", "w", "d", " "]) expect(whenPickerKey({ key, code: key === " " ? "Space" : `Digit${key}` })).toBeNull();
+    expect(whenPickerKey({ key: "2", code: "Digit2", shiftKey: false, altKey: false, ctrlKey: false, metaKey: false })).toBeNull();
+  });
+  it("⌘1–⌘9 pick preset N (by key or physical position)", () => {
+    expect(whenPickerKey({ key: "1", code: "Digit1", metaKey: true })).toEqual({ kind: "preset", index: 0 });
+    expect(whenPickerKey({ key: "2", code: "Digit2", metaKey: true })).toEqual({ kind: "preset", index: 1 });
+    expect(whenPickerKey({ key: "é", code: "Digit3", metaKey: true })).toEqual({ kind: "preset", index: 2 });
+    expect(whenPickerKey({ key: "3", metaKey: true })).toEqual({ kind: "preset", index: 2 });
+  });
+  it("⌘ with other modifiers, ⌃digit, ⌥digit and ⌘0 are not presets", () => {
+    expect(whenPickerKey({ key: "2", code: "Digit2", metaKey: true, shiftKey: true })).toBeNull();
+    expect(whenPickerKey({ key: "2", code: "Digit2", ctrlKey: true })).toBeNull();
+    expect(whenPickerKey({ key: "™", code: "Digit2", altKey: true })).toBeNull();
+    expect(whenPickerKey({ key: "0", code: "Digit0", metaKey: true })).toBeNull();
+    expect(whenPickerKey({ key: "a", code: "KeyA", metaKey: true })).toBeNull(); // ⌘A selects the field's text
+  });
+  it("↑/↓ (⌃P/⌃N) move, ↵ applies, Esc closes", () => {
+    expect(whenPickerKey({ key: "ArrowDown" })).toEqual({ kind: "move", dir: 1 });
+    expect(whenPickerKey({ key: "n", ctrlKey: true })).toEqual({ kind: "move", dir: 1 });
+    expect(whenPickerKey({ key: "ArrowUp" })).toEqual({ kind: "move", dir: -1 });
+    expect(whenPickerKey({ key: "p", ctrlKey: true })).toEqual({ kind: "move", dir: -1 });
+    expect(whenPickerKey({ key: "Enter" })).toEqual({ kind: "enter" });
+    expect(whenPickerKey({ key: "Escape" })).toEqual({ kind: "close" });
+  });
+  it("typing 2, then w: \"2\" alone is not a time (↵ does nothing), \"2w\" is two weeks on", () => {
+    const list = presets(NOW);
+    expect(pickerChoice("2", parseWhen("2", NOW), list, 0)).toBeNull();
+    const two = pickerChoice("2w", parseWhen("2w", NOW), list, 0);
+    expect(two?.at.getTime()).toBe(new Date(2026, 11, 15, 10, 0).getTime());
+  });
+});
 
 describe("picker choice (SNZ-1 / SND-2)", () => {
   const list = presets(NOW);

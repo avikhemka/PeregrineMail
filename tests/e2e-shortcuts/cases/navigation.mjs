@@ -49,7 +49,8 @@ const selectedCount = (app) => app.eval(() => Number((/(\d[\d,]*) conversations?
 /** Wait until the cursor is on `index` (list context). */
 const cursorAt = (app, index, what) => app.until((x) => x.cursor?.index === index && !x.thread, what ?? `cursor on row ${index}`);
 
-/** Snooze `n` conversations from the top of the Inbox with H then 1 (the first preset). */
+/** Snooze `n` conversations from the top of the Inbox with H then ⌘N (preset N; default ⌘1).
+ *  Plain digits type into the picker's time field, so presets are ⌘1–⌘N. */
 async function snoozeTop(app, n, presets = []) {
   const snoozed = [];
   for (let i = 0; i < n; i++) {
@@ -57,7 +58,7 @@ async function snoozeTop(app, n, presets = []) {
     const row = s.cursor;
     await app.press("h");
     await waitFor(app, async () => (await alerts(app)).when, "snooze picker open");
-    await app.press(presets[i] ?? "1");
+    await app.press(`mod+${presets[i] ?? "1"}`);
     await app.until((x) => !x.dialogs.some((d) => /Snooze/.test(d ?? "")) && x.rows.length && !x.rows.some((r) => r.id === row.id), `row ${row.id} snoozed away`);
     snoozed.push(row);
   }
