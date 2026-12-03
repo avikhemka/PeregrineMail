@@ -2547,6 +2547,7 @@ registered: it is never in the file and `settings_set` refuses it.
 | `notify.enabled` | bool | `true` | reading (notifications) | NAV-7 master switch |
 | `notify.splits` | string[] (split id or name, `"other"`, `"inbox"`) | `["important"]` | reading (notifications) | NAV-7 which splits notify; `[]` = none |
 | `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |
+| `layout.sidebarCollapsed` | bool | `false` | UI (`layout.ts`, cached in localStorage for the first paint) | Sidebar collapsed to an icon rail (⌘\\, palette "Toggle sidebar", the button at the top of the sidebar) |
 | `app.launchAtLogin` | bool | `false` | `autostart` (on change via `settings_set`, and at launch) | Open at login, hidden in the menu bar (LaunchAgent; see "Menu-bar helper") |
 | `sync.bodyWindowDays` | `"all"` \| int 1..73000 | `"all"` | engine supervisor (`BODY_SYNC_MAX_AGE_DAYS`, at launch and on change via `settings_set`, which restarts running engines) | ACC-7: bodies kept offline. `"all"` = every body (the app's override of the engine's 90-day default); N = only the last N days are prefetched; the engine's periodic cache clean-up drops older bodies (fetched > 14 days ago), which are fetched again on open. The UI offers All mail / 1 year / 6 months / 90 days / 30 days |
 | `keys.bindings` | `{commandId: string[]}` | `{}` | UI (`keymapEdit.ts` → `keymap.bind`) | SET-4 overrides only; `[]` unbinds; shortcuts in keymap syntax (`mod+k`, `g i`) |

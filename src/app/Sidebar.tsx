@@ -1,10 +1,12 @@
 import { Fragment, useMemo, useState } from "react";
 import type { Mailbox, View } from "../lib/api";
 import { accountColor, ROLE_VIEWS, viewKey } from "../lib/format";
-import { displayKeys } from "../lib/keys";
+import { displayKeys, keymap } from "../lib/keys";
+import { toggleSidebar, useSettings } from "../features/settings/store";
+import { useCommand } from "./keyboard";
 import { ReauthAlert } from "../features/accounts/ReauthAlert";
 import type { AccountLive } from "./data";
-import { IconChevron, IconLabel, IconPlus, Mark, RoleIcon } from "./icons";
+import { IconChevron, IconLabel, IconPlus, IconSidebar, Mark, RoleIcon } from "./icons";
 import { headerStatus, offlineStatus } from "../lib/syncStatus";
 
 /** A non-mail view in the unified list (M4: Scheduled), shown after the role named in `after`. */
@@ -25,11 +27,22 @@ interface Props {
   mailboxes: Mailbox[];
   onAddAccount: () => void;
   extras?: SidebarExtra[];
+  /** ⌘\ toggles the sidebar; off while a modal owns the screen (the palette runs it after closing). */
+  keysEnabled?: boolean;
 }
 
 const ROLE_ORDER = ["inbox", "sent", "drafts", "all", "archive", "trash", "spam"];
 
-export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extras = [] }: Props) {
+/** Unread badge text on the icon rail: three characters at most. */
+export function railCount(n: number): string {
+  return n > 99 ? "99+" : String(n);
+}
+
+export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extras = [], keysEnabled = true }: Props) {
+  const collapsed = useSettings().values["layout.sidebarCollapsed"];
+  useCommand("layout.toggleSidebar", () => void toggleSidebar(), keysEnabled);
+  const toggleKeys = keymap.keysFor("layout.toggleSidebar")[0];
+  const toggleTitle = `${collapsed ? "Expand sidebar" : "Collapse sidebar"}${toggleKeys ? `  ·  ${displayKeys(toggleKeys).join("")}` : ""}`;
   // A split is a tab of the inbox; an extra (Scheduled) replaces the view highlight.
   const current = extras.some((x) => x.active) ? "" : view.kind === "split" ? "role:inbox" : viewKey(view);
   const inboxUnread = useMemo(
@@ -43,6 +56,15 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
         <span className="sb-brand" data-tauri-drag-region title="Peregrine">
           <Mark size={20} />
         </span>
+        <button
+          className="sb-toggle"
+          onClick={() => void toggleSidebar()}
+          title={toggleTitle}
+          aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+          aria-expanded={!collapsed}
+        >
+          <IconSidebar collapsed={collapsed} />
+        </button>
       </div>
 
       <div className="sb-scroll scroll">
@@ -62,7 +84,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
                   <RoleIcon role={r.role} className="sb-icon" />
                   <span className="sb-label">{r.title}</span>
                   {count > 0 && (
-                    <span className="sb-count" title={`${count.toLocaleString()} unread`}>
+                    <span className="sb-count" data-short={railCount(count)} title={`${count.toLocaleString()} unread`}>
                       {count > 9999 ? "9999+" : count.toLocaleString()}
                     </span>
                   )}
@@ -79,7 +101,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
                     <RoleIcon role={x.id} className="sb-icon" />
                     <span className="sb-label">{x.title}</span>
                     {!!x.count && (
-                      <span className="sb-count" title={`${x.count.toLocaleString()} waiting`}>
+                      <span className="sb-count" data-short={railCount(x.count)} title={`${x.count.toLocaleString()} waiting`}>
                         {x.count.toLocaleString()}
                       </span>
                     )}
@@ -189,7 +211,7 @@ function AccountGroup({
                   {m.role ? <RoleIcon role={m.role} size={14} className="sb-icon" /> : <IconLabel size={14} className="sb-icon" />}
                   <span className="sb-label">{leaf}</span>
                   {m.unread > 0 && m.role !== "spam" && m.role !== "trash" && (
-                    <span className="sb-count">{m.unread.toLocaleString()}</span>
+                    <span className="sb-count" data-short={railCount(m.unread)}>{m.unread.toLocaleString()}</span>
                   )}
                 </button>
               </li>

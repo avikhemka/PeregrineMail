@@ -1,0 +1,171 @@
+// Collapsible sidebar: ⌘\ / palette "Toggle sidebar" / the sidebar's button flip
+// `layout.sidebarCollapsed`, which persists through settings_set, is cached for the first paint
+// and drives `:root[data-sidebar="collapsed"]` (the icon rail in app.css).
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { Mailbox } from "../lib/api";
+import type { AccountLive } from "./data";
+
+const set = vi.fn(async (_k: string, v: unknown) => v);
+vi.mock("../features/settings/api", async (orig) => ({
+  ...(await orig<typeof import("../features/settings/api")>()),
+  settingsApi: { set: (k: string, v: unknown) => set(k, v), getAll: vi.fn() },
+}));
+
+// A minimal DOM root and localStorage (the suite runs in node).
+const store = new Map<string, string>();
+const root = { dataset: {} as Record<string, string | undefined> };
+vi.stubGlobal("document", { documentElement: root });
+vi.stubGlobal("localStorage", {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => void store.set(k, v),
+  removeItem: (k: string) => void store.delete(k),
+});
+afterAll(() => vi.unstubAllGlobals());
+
+const { Sidebar, railCount } = await import("./Sidebar");
+const { applyCachedLayout, applySidebarCollapsed, isSidebarCollapsed } = await import("../features/settings/layout");
+const { DEFAULTS, validateSetting } = await import("../features/settings/schema");
+const { __resetSettingsStore, getSetting, seedSettings, toggleSidebar } = await import("../features/settings/store");
+const { chordFromEvent, displayKeys, keymap, normalizeSequence } = await import("../lib/keys");
+
+const seed = (collapsed: boolean) =>
+  seedSettings({ values: { ...DEFAULTS, "layout.sidebarCollapsed": collapsed }, defaults: { ...DEFAULTS }, path: "", warnings: [] });
+
+const account: AccountLive = {
+  id: "a1",
+  provider: "google",
+  email: "me@example.test",
+  displayName: "Me",
+  color: "account-1",
+  state: "idle",
+  detail: null,
+  progress: null,
+} as AccountLive;
+const mb = (id: string, role: string | null, unread: number): Mailbox => ({ id, accountId: "a1", name: id, path: id, role, kind: "folder", unread, total: 1000 });
+
+const render = () =>
+  renderToStaticMarkup(
+    <Sidebar
+      view={{ kind: "role", role: "inbox" }}
+      onView={() => {}}
+      accounts={[account]}
+      mailboxes={[mb("INBOX", "inbox", 1234), mb("Sent", "sent", 0)]}
+      onAddAccount={() => {}}
+      extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: false, count: 3, onClick: () => {} }]}
+    />,
+  );
+
+describe("collapsible sidebar", () => {
+  beforeEach(() => {
+    __resetSettingsStore();
+    store.clear();
+    delete root.dataset.sidebar;
+    set.mockClear();
+  });
+
+  it("defaults to expanded and validates like the Rust registry", () => {
+    expect(DEFAULTS["layout.sidebarCollapsed"]).toBe(false);
+    expect(validateSetting("layout.sidebarCollapsed", true)).toEqual({ ok: true, value: true });
+    expect(validateSetting("layout.sidebarCollapsed", "yes").ok).toBe(false);
+  });
+
+  it("⌘\\ is the shortcut, read from the key event by key or by position", () => {
+    expect(keymap.keysFor("layout.toggleSidebar")).toEqual(["mod+backslash"]);
+    expect(chordFromEvent({ key: "\\", code: "Backslash", metaKey: true })).toBe("mod+backslash");
+    // A layout where that key types another character still gives ⌘\.
+    expect(chordFromEvent({ key: "#", code: "Backslash", metaKey: true })).toBe("mod+backslash");
+    expect(normalizeSequence("Cmd+Backslash")).toBe("mod+backslash");
+    expect(displayKeys("mod+backslash")).toEqual(["⌘", "\\"]);
+    // Nothing else claims it.
+    const others = keymap.definitions().filter((d) => d.id !== "layout.toggleSidebar" && d.keys.includes("mod+backslash"));
+    expect(others).toEqual([]);
+    expect(keymap.commands().find((c) => c.id === "layout.toggleSidebar")?.title).toBe("Toggle sidebar");
+  });
+
+  it("toggle flips the setting, persists it and sets the root attribute at once", async () => {
+    seed(false);
+    expect(root.dataset.sidebar).toBeUndefined();
+    const p = toggleSidebar();
+    // Optimistic: the rail shows before settings_set answers.
+    expect(root.dataset.sidebar).toBe("collapsed");
+    expect(await p).toEqual({ ok: true });
+    expect(set).toHaveBeenCalledWith("layout.sidebarCollapsed", true);
+    expect(getSetting("layout.sidebarCollapsed")).toBe(true);
+    expect(store.get("pg.sidebar")).toBe("collapsed");
+    await toggleSidebar();
+    expect(set).toHaveBeenLastCalledWith("layout.sidebarCollapsed", false);
+    expect(root.dataset.sidebar).toBeUndefined();
+    expect(store.get("pg.sidebar")).toBe("expanded");
+  });
+
+  it("a failed save rolls back to the expanded sidebar", async () => {
+    seed(false);
+    set.mockRejectedValueOnce(new Error("disk full"));
+    const r = await toggleSidebar();
+    expect(r.ok).toBe(false);
+    expect(getSetting("layout.sidebarCollapsed")).toBe(false);
+    expect(root.dataset.sidebar).toBeUndefined();
+  });
+
+  it("survives a restart: the cached value applies before the first paint, then the setting wins", () => {
+    applySidebarCollapsed(true);
+    delete root.dataset.sidebar; // a fresh page
+    applyCachedLayout();
+    expect(root.dataset.sidebar).toBe("collapsed");
+    expect(isSidebarCollapsed()).toBe(true);
+    // settings.json says expanded (edited by hand): the boot snapshot corrects the cache.
+    seed(false);
+    expect(root.dataset.sidebar).toBeUndefined();
+    expect(store.get("pg.sidebar")).toBe("expanded");
+  });
+
+  it("an empty or unreadable cache means expanded", () => {
+    applyCachedLayout();
+    expect(root.dataset.sidebar).toBeUndefined();
+    vi.stubGlobal("localStorage", {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    });
+    expect(() => applyCachedLayout()).not.toThrow();
+    expect(root.dataset.sidebar).toBeUndefined();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    });
+  });
+
+  it("the toggle button says what it will do, with its shortcut", () => {
+    seed(false);
+    let html = render();
+    expect(html).toMatch(/<button class="sb-toggle"[^>]*title="Collapse sidebar  ·  ⌘\\"[^>]*aria-label="Collapse sidebar"[^>]*aria-expanded="true"/);
+    seed(true);
+    html = render();
+    expect(html).toMatch(/<button class="sb-toggle"[^>]*title="Expand sidebar  ·  ⌘\\"[^>]*aria-label="Expand sidebar"[^>]*aria-expanded="false"/);
+  });
+
+  it("the rail keeps counts as short badges and names + g-keys as tooltips", () => {
+    seed(true);
+    const html = render();
+    // Inbox: the full count for the expanded sidebar and its tooltip, "99+" for the rail badge.
+    expect(html).toContain(`data-short="99+"`);
+    expect(html).toContain(`title="1,234 unread"`);
+    expect(html).toContain(`data-short="3"`); // Scheduled waiting
+    expect(html).toContain(`title="Inbox  ·  G then I"`);
+    expect(html).toContain(`title="Scheduled  ·  G then O"`);
+    // The account keeps its dot and a tooltip with the name and address.
+    expect(html).toContain("sb-acc-dot");
+    expect(html).toContain(`title="Me &lt;me@example.test&gt;"`);
+  });
+
+  it("railCount caps at three characters", () => {
+    expect(railCount(1)).toBe("1");
+    expect(railCount(99)).toBe("99");
+    expect(railCount(100)).toBe("99+");
+    expect(railCount(12345)).toBe("99+");
+  });
+});

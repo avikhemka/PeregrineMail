@@ -1,5 +1,6 @@
 // Client cache of the settings (one `settings_get_all` at startup), with optimistic writes.
-// Applies what the UI itself owns: the theme (SET-3) and the shortcut overrides (SET-4).
+// Applies what the UI itself owns: the theme (SET-3), the sidebar layout and the shortcut
+// overrides (SET-4).
 // Everything else is read by its owner in Rust from the same appdb keys.
 
 import { useSyncExternalStore } from "react";
@@ -7,6 +8,7 @@ import { keymap } from "../../lib/keys";
 import { errorText, settingsApi } from "./api";
 import { applyOverrides, knownOverrides } from "./keymapEdit";
 import { DEFAULTS, validateSetting, type SettingKey, type SettingsSnapshot, type SettingsValues } from "./schema";
+import { applySidebarCollapsed } from "./layout";
 import { applyTheme } from "./theme";
 
 interface State {
@@ -27,6 +29,7 @@ function emit(next: State) {
 
 function applyOwned(v: SettingsValues) {
   applyTheme(v["appearance.theme"]);
+  applySidebarCollapsed(v["layout.sidebarCollapsed"]);
   applyOverrides(keymap, knownOverrides(keymap.definitions(), v["keys.bindings"]));
 }
 
@@ -105,4 +108,9 @@ export function useSettings(): State {
 export function __resetSettingsStore(): void {
   state = { values: { ...DEFAULTS }, loaded: false, path: "", warnings: [] };
   loading = null;
+}
+
+/** ⌘\ / palette "Toggle sidebar" / the sidebar's button: collapse to the icon rail or expand. */
+export function toggleSidebar(): Promise<SetResult> {
+  return setSetting("layout.sidebarCollapsed", !state.values["layout.sidebarCollapsed"]);
 }

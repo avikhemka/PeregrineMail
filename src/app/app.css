@@ -30,6 +30,24 @@
   opacity: 0.85;
 }
 
+/* Collapse / expand (⌘\\). Top right of the sidebar; on the rail, under the traffic lights. */
+.sb-toggle {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  margin-left: var(--s-2);
+  border-radius: var(--r-2);
+  color: var(--ink-3);
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.sb-toggle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
 .sb-scroll {
   flex: 1;
   min-height: 0;
@@ -667,8 +685,9 @@ button.sync-summary:hover {
   }
 }
 
-/* ── Narrow windows: the sidebar becomes an icon rail ────────────────── */
+/* ── Icon rail: the sidebar collapsed (⌘\\, layout.sidebarCollapsed) or a narrow window ─ */
 
+/* Narrow windows always get the rail; its toggle shows only when the rail is the user's choice. */
 @media (max-width: 860px) {
   .shell {
     grid-template-columns: var(--sidebar-rail-w) minmax(0, 1fr);
@@ -677,7 +696,8 @@ button.sync-summary:hover {
     padding: 0;
     justify-content: center;
   }
-  .sb-brand {
+  .sb-brand,
+  .sb-toggle {
     display: none;
   }
   .sb-scroll {
@@ -695,16 +715,26 @@ button.sync-summary:hover {
   .sb-acc-alert {
     display: none;
   }
+  /* Unread count as a small badge on the icon's corner (data-short: "7", "42", "99+"). */
   .sb-count {
     position: absolute;
-    top: 3px;
-    right: 6px;
-    width: 6px;
-    height: 6px;
-    overflow: hidden;
+    top: 1px;
+    left: calc(50% + 3px);
+    min-width: 14px;
+    height: 14px;
+    padding: 0 3px;
     border-radius: var(--r-pill);
     background: var(--accent);
-    color: transparent;
+    font-size: 0;
+    text-align: center;
+    pointer-events: none;
+  }
+  .sb-count::after {
+    content: attr(data-short);
+    font-size: 9px;
+    line-height: 14px;
+    font-weight: var(--weight-semibold);
+    color: #1d1606;
   }
   .sb-acc-head {
     gap: 4px;
@@ -715,6 +745,68 @@ button.sync-summary:hover {
   .chord-hint-opts {
     display: none;
   }
+}
+
+/* Collapsed by choice: the same rail at any width, instantly (no width animation, so the list
+   and the open conversation re-measure once). The title bar row stays empty for the traffic
+   lights (the rail is as wide as they are); the expand button sits just under it. */
+:root[data-sidebar="collapsed"] .shell {
+  grid-template-columns: var(--sidebar-rail-w) minmax(0, 1fr);
+}
+:root[data-sidebar="collapsed"] .sb-top {
+  height: auto;
+  padding: var(--titlebar-h) 0 0;
+  flex-direction: column;
+  justify-content: center;
+}
+:root[data-sidebar="collapsed"] .sb-brand {
+  display: none;
+}
+:root[data-sidebar="collapsed"] .sb-scroll {
+  padding: var(--s-2) var(--s-2) var(--s-4);
+  scrollbar-width: none;
+}
+:root[data-sidebar="collapsed"] .sb-item {
+  justify-content: center;
+  padding: 0;
+  position: relative;
+}
+:root[data-sidebar="collapsed"] .sb-label,
+:root[data-sidebar="collapsed"] .sb-heading,
+:root[data-sidebar="collapsed"] .sb-chev,
+:root[data-sidebar="collapsed"] .sb-acc-alert {
+  display: none;
+}
+/* Unread count as a small badge on the icon's corner (data-short: "7", "42", "99+"). */
+:root[data-sidebar="collapsed"] .sb-count {
+  position: absolute;
+  top: 1px;
+  left: calc(50% + 3px);
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  font-size: 0;
+  text-align: center;
+  pointer-events: none;
+}
+:root[data-sidebar="collapsed"] .sb-count::after {
+  content: attr(data-short);
+  font-size: 9px;
+  line-height: 14px;
+  font-weight: var(--weight-semibold);
+  color: #1d1606;
+}
+:root[data-sidebar="collapsed"] .sb-acc-head {
+  gap: 4px;
+}
+:root[data-sidebar="collapsed"] .sb-subitem {
+  padding-left: 0 !important;
+}
+:root[data-sidebar="collapsed"] .sb-toggle {
+  display: grid;
+  margin: 0;
 }
 
 /* ── M2: selection count, toasts, move picker ─────────────────────────── */
@@ -743,6 +835,10 @@ button.sync-summary:hover {
   .toasts {
     left: calc(var(--sidebar-rail-w) + var(--s-3));
   }
+}
+
+:root[data-sidebar="collapsed"] .toasts {
+  left: calc(var(--sidebar-rail-w) + var(--s-3));
 }
 
 /* Composer open: top-right, under the main bar's ⌘K hint, clear of the list rows' sender and
