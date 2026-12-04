@@ -20,3 +20,7 @@ __pycache__/
 src-tauri/target/
 src-tauri/gen/schemas/
 .claude/worktrees/
+
+# Worktrees symlink these to the main checkout; never commit them.
+node_modules
+**/node_modules
