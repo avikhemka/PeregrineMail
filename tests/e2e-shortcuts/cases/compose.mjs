@@ -6,6 +6,16 @@
 import { test, assert } from "../lib/harness.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Poll an async probe until it returns something truthy. */
+async function waitFor(app, fn, what, timeout = 4000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(100);
+  }
+}
 
 // ── local probes ────────────────────────────────────────────────────────
 
@@ -73,9 +83,13 @@ function cmpProbe() {
     sigCount: body ? body.querySelectorAll(SIG).length : 0,
     /** Where the caret is in the body: "text" (the user's), "sig", "quote", or null (none / outside). */
     caret: atEl && body?.contains(atEl) ? (atEl.closest("[data-peregrine-signature]") ? "sig" : atEl.closest("[data-peregrine-quote]") ? "quote" : "text") : null,
-    later: !!c.querySelector(".when--inline"),
-    laterInput: c.querySelector(".when--inline input")?.value ?? null,
-    followUp: c.querySelector("select.fu-select")?.value ?? null,
+    later: !!c.querySelector('.when--inline[aria-label="Send later"]'),
+    laterInput: c.querySelector('.when--inline[aria-label="Send later"] input')?.value ?? null,
+    /** The Remind picker (⌘⇧H) and the footer chip ("Mon 7 Dec, 09:00 · if no reply", "" = none). */
+    remindOpen: !!c.querySelector('.when--inline[aria-label="Remind me"]'),
+    remindHead: txt(c.querySelector('.when--inline[aria-label="Remind me"] .when-head')),
+    remind: txt(c.querySelector(".fu-chip .fu-text")),
+    remindWarn: !!c.querySelector(".fu-chip.is-warn"),
     problem: txt(c.querySelector(".cmp-problem")),
     link: c.querySelector(".ed-link input") ? { value: c.querySelector(".ed-link input").value } : null,
     marks: Object.fromEntries([...c.querySelectorAll(".ed-tool")].map((b) => [b.getAttribute("aria-label"), b.getAttribute("aria-pressed") === "true"])),
@@ -342,12 +356,12 @@ test("C in Scheduled opens a new message", { covers: ["compose.new@scheduled"] }
 
 test("C in Snoozed opens a new message", { covers: ["compose.new@snoozed"] }, async (app) => {
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed view");
+  await app.until((x) => x.title === "Reminders", "Snoozed view");
   await app.press("c");
   await cmpUntil(app, (c) => c?.title === "New message", "C in Snoozed opens the composer", 1500);
   await app.press("escape");
   await cmpUntil(app, (c) => c === null, "composer closed");
-  assert.equal((await app.state()).title, "Snoozed", "back in Snoozed");
+  assert.equal((await app.state()).title, "Reminders", "back in Snoozed");
 });
 
 // ── compose.reply (R) ───────────────────────────────────────────────────
@@ -919,6 +933,11 @@ const whenLine = (app) =>
           bad: !!r?.classList.contains("is-bad"),
           text: (r?.textContent ?? "").replace(/\s+/g, " ").trim(),
           label: (w.querySelector(".when-resolved-label")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          preview: (w.querySelector(".when-preview")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          dataLabel: r?.getAttribute("data-label") ?? "",
+          flags: [...w.querySelectorAll(".when-flag")].map((e) => e.textContent.trim()),
+          title: (w.querySelector(".when-head")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          options: [...w.querySelectorAll(".when-opt")].map((e) => `${e.getAttribute("data-opt")}:${e.getAttribute("aria-pressed")}`),
           presets: [...w.querySelectorAll(".when-item .when-at")].map((e) => e.textContent.trim()),
         }
       : null;
@@ -937,14 +956,18 @@ test("Send later: digits type into the time field (2 never picks a preset); '2h'
   assert.ok(c.later && c.count === 1, `the 2 typed; the picker and composer stay (${JSON.stringify({ later: c.later, count: c.count })})`);
   assert.equal(c.laterInput, "2");
   let w = await whenLine(app);
-  assert.ok(w.bad && /Can.t read/.test(w.text), `"2" alone is not a time: ${w.text}`);
+  assert.ok(w.ok && /14:00/.test(w.preview), `"2" alone is a bare hour (14:00): ${w.text}`);
+  await app.type("q");
+  w = await whenLine(app);
+  assert.ok(w.bad && /Can.t read/.test(w.text), `"2q" is not a time: ${w.text}`);
   await app.press("enter");
   await sleep(200);
   assert.ok((await cmp(app)).later, "↵ on an unreadable time does nothing (no preset)");
+  await app.press("backspace");
   await app.type("h");
   w = await whenLine(app);
   assert.ok(w.ok && w.label.startsWith("2h →"), `preview: ${w.label}`);
-  const label = w.label.replace(/^2h → /, "");
+  const label = w.dataLabel;
   await app.press("enter");
   let s = await app.until((x) => !x.composer && x.toasts.some((t) => /^Scheduled for/.test(t)), "scheduled");
   assert.ok(s.toasts.some((t) => t.includes(label)), `toast names the typed time ${label}: ${s.toasts}`);
@@ -968,27 +991,150 @@ test("⌘⇧L does nothing in the list or a conversation", { covers: ["composer.
   await inertHere(app, "mod+shift+l", "a conversation");
 });
 
-// ── composer.followUp (⌘⌥R) ─────────────────────────────────────────────
+// ── composer.remind (⌘⇧H, ⌘⌥R) ───────────────────────────────────────
 
-test("⌘⌥R cycles 'Remind me if no reply' off → 1 → 2 → 3 → 5 → 7 → 14 → off, from any field", { covers: ["composer.followUp@composer"] }, async (app) => {
+test("⌘⇧H opens the Remind picker ('if no reply'); ⌘⇧H again toggles 'regardless'; '2d' sets the chip; ⌘⌥R reopens it; Tab → Remove clears it", { covers: ["composer.remind@composer", "composer.remind@when-picker", "remindPicker.options@when-picker", "whenPicker.typed@when-picker"] }, async (app) => {
   let c = await compose(app);
-  assert.equal(c.followUp, "");
-  const want = ["1", "2", "3", "5", "7", "14", ""];
-  for (const [i, v] of want.entries()) {
-    if (i === 2) await focusSubject(app);
-    if (i === 4) await focusBody(app);
-    await app.press("mod+alt+r");
-    c = await cmpUntil(app, (x) => x.followUp === v, `follow-up ${v || "off"} after ${i + 1} presses`);
-  }
+  assert.ok(!c.remind, "no reminder yet");
+  await focusSubject(app);
+  await app.press("mod+shift+h");
+  c = await cmpUntil(app, (x) => x.remindOpen, "Remind picker open");
+  assert.match(c.remindHead, /Remind me · if no reply/, c.remindHead);
+  assert.equal(c.subject, "", "no H typed into Subject");
+  await app.press("mod+shift+h");
+  c = await cmpUntil(app, (x) => /regardless/.test(x.remindHead), "⌘⇧H toggled to regardless");
+  await app.press("mod+shift+h");
+  c = await cmpUntil(app, (x) => /if no reply/.test(x.remindHead), "and back");
+  await app.type("2d");
+  const w = await whenLine(app);
+  assert.ok(w.ok && w.label.startsWith("2d →"), `preview ${w.label}`);
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.remindOpen && /· if no reply$/.test(x.remind), "the chip shows the reminder");
+  assert.match(c.remind, /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d{1,2} [A-Z][a-z]{2}, \d{2}:\d{2} · if no reply$/);
   assert.equal(c.count, 1);
-  assert.equal(c.subject, "", "no r typed into Subject");
+
+  // ⌘⌥R is an alias; with a reminder set the picker says what it is now and offers Remove.
+  await app.press("mod+alt+r");
+  c = await cmpUntil(app, (x) => x.remindOpen, "⌘⌥R reopens");
+  let wl = await whenLine(app);
+  assert.ok(/Now /.test(wl.title), `"Now …" line: ${wl.title}`);
+  assert.deepEqual(wl.options, ["ifNoReply:true", "regardless:false", "remove:null"]);
+  await app.press("tab");
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-opt")), "ifNoReply", "Tab moves to the options row");
+  await app.press("right");
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-opt")), "regardless");
+  await app.press("shift+tab");
+  assert.equal(await app.eval(() => document.activeElement?.classList.contains("when-input")), true, "⇧Tab back to the field");
+  await app.press("tab");
+  await app.press("right", "right");
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-opt")), "remove");
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.remindOpen && !x.remind, "Remove cleared it");
   assert.equal(c.bodyText.includes("®"), false, "no ® typed into the body");
 });
 
-test("⌘⌥R does nothing in the list or a conversation", { covers: ["composer.followUp@list", "composer.followUp@thread"] }, async (app) => {
+test("Remind presets: ⌘1–⌘4 are 1 day, 2 days, 3 days, 1 week, each showing its time", { covers: ["whenPicker.presets@when-picker", "composer.remind@composer"] }, async (app) => {
+  await compose(app);
+  await app.press("mod+shift+h");
+  await cmpUntil(app, (x) => x.remindOpen, "Remind picker");
+  const w = await whenLine(app);
+  assert.equal(w.presets.length, 4, `presets ${w.presets}`);
+  const names = await app.eval(() => [...document.querySelectorAll(".when-item .palette-title")].map((e) => e.textContent));
+  assert.deepEqual(names, ["1 day", "2 days", "3 days", "1 week"]);
+  await app.press("mod+3");
+  const c = await cmpUntil(app, (x) => !x.remindOpen && !!x.remind, "⌘3 set it");
+  const d = new Date(await app.eval(() => Date.now() + 3 * 86400_000));
+  assert.ok(c.remind.startsWith(`${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d.getUTCDay()]} ${d.getUTCDate()} `), `${c.remind} is three days on`);
+});
+
+test("Owner examples read the same in Send later and Remind: tom, tom morn sg time, 2d3pmgmt, later, td3p, tom 10 EDT", { covers: ["composer.sendLater@composer", "composer.remind@composer", "whenPicker.typed@when-picker"] }, async (app) => {
+  // The page clock: Wed 2 Dec 2026, 10:00 UTC, in UTC.
+  const cases = [
+    ["tom", /^Thu 3 Dec, 09:00 · tomorrow$/, []],
+    ["tom morn sg time", /^Thu 3 Dec, 09:00 SGT · 01:00 your time \(UTC\)$/, []],
+    ["2d3pmgmt", /^Fri 4 Dec, 15:00 GMT · in 2 days$/, []],
+    ["later", /^Wed 2 Dec, 13:(00|15) · today$/, []],
+    ["td3p", /^Wed 2 Dec, 15:00 · today$/, []],
+    ["tom 10 EDT", /^Thu 3 Dec, 10:00 EST · 15:00 your time \(UTC\)$/, [/typed EDT; New York is on EST that day/]],
+  ];
+  await compose(app);
+  for (const key of ["mod+shift+l", "mod+shift+h"]) {
+    await app.press(key);
+    await cmpUntil(app, (x) => (key === "mod+shift+l" ? x.later : x.remindOpen), `${key} picker`);
+    for (const [input, want, flags] of cases) {
+      await app.press("mod+a");
+      await app.type(input);
+      const w = await whenLine(app);
+      assert.ok(w.ok, `${key} "${input}" reads: ${w.text}`);
+      assert.match(w.preview, want, `${key} "${input}"`);
+      for (const f of flags) assert.ok(w.flags.some((x) => f.test(x)), `${input} flags ${w.flags}`);
+    }
+    await app.press("mod+a");
+    await app.type("tommorow");
+    const bad = await whenLine(app);
+    assert.ok(bad.bad && /Can.t read “tommorow” — unknown word/.test(bad.text), bad.text);
+    await app.press("escape");
+    await cmpUntil(app, (x) => !x.later && !x.remindOpen, "closed");
+  }
+});
+
+test("A reply sent with a reminder: the toast says when; the reminder is listed in Reminders (G H); Z brings it back into the composer", { covers: ["composer.remind@composer", "composer.send@composer"], timeout: 40_000 }, async (app) => {
+  await app.openThread();
+  await app.press("r");
+  await cmpUntil(app, (x) => x?.title === "Reply" && x.focus === "body", "reply");
+  await app.type("Any news?");
+  await app.press("mod+shift+h");
+  await cmpUntil(app, (x) => x.remindOpen, "Remind picker");
+  await app.type("tom 9am");
+  await app.press("enter");
+  let c = await cmpUntil(app, (x) => /^Thu 3 Dec, 09:00 · if no reply$/.test(x.remind), "chip");
+  await app.press("mod+enter");
+  let s = await app.until((x) => !x.composer && x.toasts.some((t) => t === "Sent. Reminder Thu 3 Dec, 09:00 if no reply."), "send toast names the reminder");
+  // Z within the undo window: the composer comes back with the reminder (R14).
+  await app.press("z");
+  c = await cmpUntil(app, (x) => x?.remind === "Thu 3 Dec, 09:00 · if no reply", "reopened with the reminder");
+  await app.press("mod+enter");
+  s = await app.until((x) => !x.composer, "sent again");
+  await app.press("escape");
+  await app.press("g h");
+  await app.until((x) => x.title === "Reminders", "Reminders view");
+  const kinds = await waitFor(app, async () => {
+    const k = await app.eval(() => [...document.querySelectorAll(".snz-row")].map((r) => `${r.getAttribute("data-kind")}|${r.querySelector(".snz-kind")?.textContent}`));
+    return k.some((x) => x === "remind|Reminder · if no reply") ? k : null;
+  }, "the reminder is listed once the send is confirmed", 30_000);
+  assert.ok(kinds.length >= 1);
+});
+
+test("⌘↵ with a reminder that is not after the Send later time opens the Remind picker instead of sending", { covers: ["composer.send@composer", "composer.remind@composer"] }, async (app) => {
+  await compose(app);
+  await addRecipient(app, "hana.mensah@larkhill.co");
+  await focusSubject(app);
+  await app.type("Check-in");
+  await app.press("mod+shift+h");
+  await cmpUntil(app, (x) => x.remindOpen, "Remind picker");
+  await app.type("tom 9am");
+  await app.press("enter");
+  await cmpUntil(app, (x) => /^Thu 3 Dec, 09:00/.test(x.remind), "reminder tomorrow 09:00");
+  await app.press("mod+shift+l");
+  await cmpUntil(app, (x) => x.later, "Send later");
+  await app.type("fri 5pm");
+  await app.press("enter");
+  const c = await cmpUntil(app, (x) => x?.remindOpen, "the Remind picker opened instead of scheduling");
+  assert.match(c.problem ?? "", /not after the send time/);
+  assert.equal(c.count, 1, "nothing was sent");
+  await app.type("2d");
+  await app.press("enter");
+  await cmpUntil(app, (x) => !x.remindOpen && /if no reply$/.test(x.remind) && !x.remindWarn, "a relative reminder after the send");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /^Scheduled for/.test(t)), "scheduled");
+});
+
+test("⌘⇧H and ⌘⌥R do nothing in the list or a conversation", { covers: ["composer.remind@list", "composer.remind@thread"] }, async (app) => {
   await inertHere(app, "mod+alt+r", "the list");
+  await inertHere(app, "mod+shift+h", "the list");
   await app.openThread();
   await inertHere(app, "mod+alt+r", "a conversation");
+  await inertHere(app, "mod+shift+h", "a conversation");
 });
 
 // ── Scheduled: ⌫ cancel, ⌘↵ send now ────────────────────────────────────
@@ -1060,12 +1206,12 @@ test("⌫ and ⌘↵ in the list, in Snoozed and in a field never touch a schedu
   await app.press("mod+1");
   await app.until((x) => !x.dialogs.length, "snoozed");
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed" && x.snoozed > 0, "Snoozed with one");
+  await app.until((x) => x.title === "Reminders" && x.snoozed > 0, "Snoozed with one");
   await app.press("mod+enter");
   await sleep(300);
   await check("⌘↵ in Snoozed");
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed" && x.snoozed > 0, "Snoozed with one");
+  await app.until((x) => x.title === "Reminders" && x.snoozed > 0, "Snoozed with one");
   await app.press("backspace"); // unsnoozes there (snooze.cancel), never cancels a send
   await sleep(300);
   await check("⌫ in Snoozed");
@@ -1904,14 +2050,16 @@ test("Esc in the composer closes it after the shortcut sheet opened and closed o
   s = await app.until((x) => !x.composer, "Esc in the composer closed it", 2000);
 });
 
-test("Composer commands keep working when the AI status loads while the composer is open", { covers: ["composer.followUp@composer", "composer.from@composer", "composer.send@composer"], query: { aistatusdelay: "1500" } }, async (app) => {
+test("Composer commands keep working when the AI status loads while the composer is open", { covers: ["composer.remind@composer", "composer.from@composer", "composer.send@composer"], query: { aistatusdelay: "1500" } }, async (app) => {
   const t0 = Date.now();
   await app.openThread();
   await app.press("enter");
   await cmpUntil(app, (x) => x?.title === "Reply all" && x.focus === "body" && x.to.chips.length > 0, "reply all addressed");
   await sleep(Math.max(0, 1900 - (Date.now() - t0)));
   await app.press("mod+alt+r");
-  await cmpUntil(app, (x) => x.followUp === "1", "⌘⌥R after AI status loaded");
+  await cmpUntil(app, (x) => x.remindOpen, "⌘⌥R after AI status loaded");
+  await app.press("escape");
+  await cmpUntil(app, (x) => !x.remindOpen, "Remind picker closed");
   await app.press("mod+shift+f");
   await cmpUntil(app, (x) => x.switcher, "⌘⇧F after AI status loaded");
   await app.press("escape");

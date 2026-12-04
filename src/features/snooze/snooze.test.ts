@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { presets } from "../../lib/when";
 import { parseWhen } from "../../lib/when";
-import { dueBucket, dueLabel, followUpText, nextFollowUp, nextSnoozed, pickerChoice, snoozedText, sortSnoozes, toUnix, whenPickerKey } from "./model";
+import { dueBucket, dueLabel, nextSnoozed, pickerChoice, snoozedText, sortSnoozes, toUnix, whenPickerKey } from "./model";
+import { agoText, autoRemind, isRelativeInput, MAX_REMIND_SECS, noReplyText, remindChipText, remindConflictReason, remindConflicts, remindDue, remindFrom, remindFromDraft, remindOptions, remindToastText, remindValidator } from "./remind";
 import { SnoozeStore } from "./store";
 import { installWorkflowMock, type MockThreadLike } from "./mockWorkflow";
 
@@ -42,9 +43,10 @@ describe("When picker keys: the caret is in the field, so digits type", () => {
     expect(whenPickerKey({ key: "n", ctrlKey: true, isComposing: true })).toBeNull();
     expect(whenPickerKey({ key: "Enter", isComposing: false, keyCode: 13 })).toEqual({ kind: "enter" });
   });
-  it("typing 2, then w: \"2\" alone is not a time (↵ does nothing), \"2w\" is two weeks on", () => {
+  it("typing 2, then w: \"2\" alone is a bare hour (14:00, 0.2.11), \"2w\" is two weeks on", () => {
     const list = presets(NOW);
-    expect(pickerChoice("2", parseWhen("2", NOW), list, 0)).toBeNull();
+    expect(pickerChoice("2", parseWhen("2", NOW), list, 0)?.at.getHours()).toBe(14);
+    expect(pickerChoice("2x", parseWhen("2x", NOW), list, 0)).toBeNull();
     const two = pickerChoice("2w", parseWhen("2w", NOW), list, 0);
     expect(two?.at.getTime()).toBe(new Date(2026, 11, 15, 10, 0).getTime());
   });
@@ -57,9 +59,10 @@ describe("picker choice (SNZ-1 / SND-2)", () => {
     expect(pickerChoice("  ", null, list, 99)?.at.getTime()).toBe(list[0].at.getTime());
   });
   it("Enter with text applies the parsed time, or nothing when it doesn't parse", () => {
-    const parsed = { at: new Date(2026, 11, 7, 9), label: "Mon 9:00 AM" };
-    expect(pickerChoice("mon 9am", parsed, list, 0)).toBe(parsed);
+    const parsed = { at: new Date(2026, 11, 7, 9), label: "Mon 9:00 AM", home: "", flags: [], preview: "" };
+    expect(pickerChoice("mon 9am", parsed, list, 0)).toEqual({ at: parsed.at, label: parsed.label });
     expect(pickerChoice("blah", null, list, 0)).toBeNull();
+    expect(pickerChoice("blah", { error: "unknown word" }, list, 0)).toBeNull();
   });
   it("toUnix drops milliseconds", () => {
     expect(toUnix(new Date(1_700_000_000_999))).toBe(1_700_000_000);
@@ -90,15 +93,73 @@ describe("snoozed view model (SNZ-6)", () => {
   });
 });
 
-describe("follow-up (SNZ-5)", () => {
-  it("cycles off → 1 → 2 → 3 → 5 → 7 → 14 → off", () => {
-    const seen: (number | null)[] = [];
-    let d: number | null = null;
-    for (let i = 0; i < 8; i++) seen.push((d = nextFollowUp(d)));
-    expect(seen).toEqual([1, 2, 3, 5, 7, 14, null, 1]);
-    expect(nextFollowUp(null, -1)).toBe(14);
-    expect(followUpText(3)).toBe("Remind me if no reply in 3 days");
-    expect(followUpText(null)).toBe("No reminder");
+describe("Remind (SNZ-5, 0.2.11)", () => {
+  const sec = (d: Date) => Math.floor(d.getTime() / 1000);
+  it("durations count from the send; anything else keeps its time", () => {
+    for (const t of ["2d", "1w", "in 3 days", "3d", "an hour", "1h30m", "2 weeks from now"]) expect(isRelativeInput(t), t).toBe(true);
+    for (const t of ["tom", "mon 9am", "2d3pm", "2d morn", "dec 24", "later"]) expect(isRelativeInput(t), t).toBe(false);
+    const p = parseWhen("2d", NOW);
+    if (!("at" in p)) throw new Error(p.error);
+    const r = remindFrom("2d", p, NOW, true);
+    expect(r.afterSendSecs).toBe(2 * 86400);
+    expect(remindDue(r, 1000)).toBe(1000 + 2 * 86400);
+    expect(remindOptions(r)).toEqual({ afterSendSecs: 2 * 86400, ifNoReply: true });
+    const q = parseWhen("mon 9am", NOW);
+    if (!("at" in q)) throw new Error(q.error);
+    const a = remindFrom("mon 9am", q, NOW, false);
+    expect(a.at).toBe(sec(new Date(2026, 11, 7, 9)));
+    expect(remindOptions(a)).toEqual({ at: a.at, ifNoReply: false });
+  });
+  it("an absolute reminder not after the send time conflicts", () => {
+    const r = { at: 2000, ifNoReply: true };
+    expect(remindConflicts(r, 1000)).toBe(false);
+    expect(remindConflicts(r, 2000)).toBe(true);
+    expect(remindConflicts({ afterSendSecs: 60, ifNoReply: true }, 99999)).toBe(false);
+  });
+  it("the year limit is the backend's, checked before the composer closes (review fix)", () => {
+    expect(remindConflictReason({ at: 1000 + MAX_REMIND_SECS + 60, ifNoReply: true }, 1000)).toMatch(/more than a year/);
+    expect(remindConflictReason({ afterSendSecs: MAX_REMIND_SECS + 1, ifNoReply: true }, 1000)).toMatch(/more than a year/);
+    expect(remindConflictReason({ at: 1000 + MAX_REMIND_SECS, ifNoReply: true }, 1000)).toBeNull();
+  });
+  it("the Remind picker refuses a time before the send or over a year out (review fix)", () => {
+    const send = sec(new Date(2026, 11, 11, 9, 0));
+    const v = remindValidator(send);
+    const ok = (s: string, base = NOW) => {
+      const r = parseWhen(s, base);
+      if (!("at" in r)) throw new Error(r.error);
+      return r;
+    };
+    expect(v(ok("10 dec"))).toMatch(/^before it sends/);
+    expect(v(ok("12 dec"))).toBeNull();
+    expect(v(ok("12 dec 2028"))).toBe("reminders go up to a year after it sends");
+    expect(remindValidator()(ok("1 jan 2028"))).toBe("reminders go up to a year ahead");
+    expect(remindValidator()(ok("tom"))).toBeNull();
+  });
+  it("comes back from a reopened draft (R14), old followUpDays too", () => {
+    expect(remindFromDraft({ remind: { afterSendSecs: 60, ifNoReply: false } })).toEqual({ at: undefined, afterSendSecs: 60, ifNoReply: false });
+    expect(remindFromDraft({ followUpDays: 3 })).toEqual({ afterSendSecs: 3 * 86400, ifNoReply: true });
+    expect(remindFromDraft(undefined)).toBeNull();
+  });
+  it("texts", () => {
+    const send = sec(new Date(2026, 11, 4, 15, 30));
+    const r = { afterSendSecs: 3 * 86400 - 6.5 * 3600, ifNoReply: true };
+    expect(remindChipText(r, send, NOW)).toBe("Mon 7 Dec, 09:00 · if no reply");
+    expect(remindToastText(r, send, NOW)).toBe("Reminder Mon 7 Dec, 09:00 if no reply.");
+    expect(agoText(sec(new Date(2026, 10, 28, 12)), NOW)).toBe("3 days ago");
+    expect(noReplyText(sec(new Date(2026, 10, 28, 12)), false, NOW)).toBe("No reply · sent 3 days ago");
+    expect(noReplyText(undefined, true, NOW)).toBe("No reply · couldn’t check for replies");
+  });
+  it("default reminders: only to someone outside my domains; weekend dues move to Monday", () => {
+    const o = { auto: "external" as const, days: 3, weekdaysOnly: true, ifNoReply: true };
+    const fri = sec(new Date(2026, 11, 4, 10)); // +3 d = Monday
+    const wed = sec(new Date(2026, 11, 2, 10)); // +3 d = Saturday → Monday
+    const mine = ["me@acme.test"];
+    expect(autoRemind(o, [{ name: null, email: "a@acme.test" }], [], mine, fri)).toBeNull();
+    expect(autoRemind(o, [{ name: null, email: "a@inside.test" }], ["inside.test"], mine, fri)).toBeNull();
+    expect(autoRemind({ ...o, auto: "off" }, [{ name: null, email: "x@ext.test" }], [], mine, fri)).toBeNull();
+    expect(autoRemind(o, [{ name: null, email: "x@ext.test" }], [], mine, fri)?.afterSendSecs).toBe(3 * 86400);
+    expect(autoRemind(o, [{ name: null, email: "x@ext.test" }], [], mine, wed)?.afterSendSecs).toBe(5 * 86400);
+    expect(autoRemind({ ...o, weekdaysOnly: false }, [{ name: null, email: "x@ext.test" }], [], mine, wed)?.afterSendSecs).toBe(3 * 86400);
   });
 });
 

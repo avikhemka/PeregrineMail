@@ -126,6 +126,7 @@ const COMMANDS: &[&str] = &[
     "native_mail_app_status",
     "native_mail_app_make_default",
     "ui_log",
+    "app_quit",
 ];
 
 fn main() {

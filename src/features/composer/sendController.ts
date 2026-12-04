@@ -31,6 +31,8 @@ interface Live {
   /** The toast is the undo-window "Sent · Undo" one (it goes on release). False with an undo
    *  window of 0: then "Sent" keeps its own short ttl instead of flashing away on `queued`. */
   undoToast: boolean;
+  /** R9: the toast says "Sending… trying again" (an automatic retry is pending). */
+  retrying?: boolean;
 }
 
 const live = new Map<string, Live>();
@@ -65,15 +67,27 @@ function apply(l: Live, e: OutboxUpdateEvent) {
     case "confirm-pending":
       // Out of the undo window: the "Sent" toast has said all there is (failures still speak).
       release(l);
-      if (l.undoToast) dismissToast(l.toast);
+      if (l.retrying) {
+        // The retry is handed over (queued / sending): still "Sending…" until it is out.
+        if (e.state !== "confirm-pending") return;
+        l.retrying = false;
+        say(l, { text: "Sent", detail: undefined, ttl: 3000 });
+      } else if (l.undoToast) dismissToast(l.toast);
       return;
     case "sent":
       release(l);
-      if (l.undoToast) dismissToast(l.toast);
+      if (l.retrying) say(l, { text: "Sent", detail: undefined, ttl: 3000 });
+      else if (l.undoToast) dismissToast(l.toast);
       live.delete(l.outboxId);
       return;
     case "failed":
     case "unknown":
+      // R9: certain non-delivery, retried automatically: keep tracking the send.
+      if (e.state === "failed" && e.autoRetryAt) {
+        l.retrying = true;
+        say(l, { text: "Sending…", detail: "The mail engine wasn’t ready. Trying again.", keys: undefined, keysLabel: undefined, action: undefined, ttl: null });
+        return;
+      }
       say(l, {
         tone: "danger",
         text: e.state === "failed" ? "Couldn’t send your message" : "Not sure your message was sent",
@@ -132,7 +146,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
       archiveThread: req.markDone && !!req.threadId,
       // M4: send later (SND-2) and "remind me if no reply" (SNZ-5).
       ...(req.sendAt ? { sendAt: req.sendAt } : {}),
-      ...(req.followUpDays ? { followUpDays: req.followUpDays } : {}),
+      ...(req.remind ? { remind: req.remind } : {}),
     });
     const deadline = releaseAtMs(res.releaseAt);
     const l: Live = { outboxId: res.outboxId, draft, toast, state: "held", released: false, archiveThreadId: res.archiveThreadId, hooks, at: Date.now(), undoUntil: req.sendAt ? null : deadline, undoToast: false };
@@ -141,7 +155,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
       updateToast(toast, {
         tone: "ok",
         text: `Scheduled for ${req.sendAtLabel ?? new Date(deadline).toLocaleString()}`,
-        detail: req.followUpDays ? `You’ll be reminded if nobody replies within ${req.followUpDays} day${req.followUpDays === 1 ? "" : "s"}.` : "It waits in Scheduled (G O) until then.",
+        detail: req.remindText ?? "It waits in Scheduled (G O) until then.",
         // No Z here: Z only takes back sends inside the undo window. A scheduled send is
         // cancelled with this button or from Scheduled.
         action: { label: "Undo", run: () => void undoSend(res.outboxId) },
@@ -150,7 +164,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
     } else if (deadline > Date.now() + 200) {
       l.undoToast = true;
       updateToast(toast, {
-        text: "Sent",
+        text: req.remindText ? `Sent. ${req.remindText}` : "Sent",
         keys: ["Z"],
         keysLabel: "to undo",
         action: { label: "Undo", run: () => void undoSend(res.outboxId) },
@@ -158,7 +172,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
         ttl: deadline - Date.now(),
       });
     } else {
-      updateToast(toast, { ttl: 2000 });
+      updateToast(toast, { ...(req.remindText ? { text: `Sent. ${req.remindText}` } : {}), ttl: 2000 });
     }
     const pending = early.get(res.outboxId);
     if (pending) {

@@ -47,25 +47,25 @@
       "cells": 155
     },
     "triage": {
-      "commands": 15,
+      "commands": 16,
       "localKeys": 5,
-      "works": 67,
+      "works": 68,
       "inert": 147,
-      "cells": 214
+      "cells": 215
     },
     "compose": {
       "commands": 12,
-      "localKeys": 27,
-      "works": 48,
+      "localKeys": 28,
+      "works": 50,
       "inert": 59,
-      "cells": 107
+      "cells": 109
     },
     "ai-search-palette": {
-      "commands": 13,
+      "commands": 14,
       "localKeys": 26,
-      "works": 80,
+      "works": 81,
       "inert": 49,
-      "cells": 129
+      "cells": 130
     },
     "reading-and-misc": {
       "commands": 12,
@@ -75,9 +75,9 @@
       "cells": 48
     },
     "total": {
-      "commands": 68,
-      "localKeys": 64,
-      "cells": 653
+      "commands": 70,
+      "localKeys": 65,
+      "cells": 657
     }
   },
   "commands": [
@@ -1706,7 +1706,7 @@
     },
     {
       "id": "go.snoozed",
-      "title": "Go to Snoozed",
+      "title": "Go to Reminders (snoozed and reminders)",
       "keys": [
         "g h"
       ],
@@ -1837,9 +1837,10 @@
       "notes": "⌘⇧L"
     },
     {
-      "id": "composer.followUp",
-      "title": "Remind me if no reply",
+      "id": "composer.remind",
+      "title": "Remind me… (again: if no reply / regardless)",
       "keys": [
+        "mod+shift+h",
         "mod+alt+r"
       ],
       "paletteGroup": "Compose",
@@ -1852,14 +1853,56 @@
         }
       ],
       "works": [
-        "composer"
+        "composer",
+        "when-picker"
       ],
       "inert": [
         "list",
         "thread"
       ],
-      "effect": "cycles 'Remind me if no reply' (off → N days → …) shown in the composer footer",
-      "notes": "⌘⌥R"
+      "effect": {
+        "composer": "the Remind picker opens in the composer ('Remind me · if no reply'); typing a time ('2d', 'tom 9am') or ⌘1–⌘4 sets the reminder chip in the footer ('Mon 7 Dec, 09:00 · if no reply'); ↵ / × / Tab → Remove clear it",
+        "when-picker": "with the Remind picker open: toggles the mode in its header, 'if no reply' ↔ 'regardless'"
+      },
+      "notes": "⌘⇧H and ⌘⌥R (alias). In the Remind picker the field has the caret, so the picker's own onKey runs it."
+    },
+    {
+      "id": "remind.open",
+      "title": "Remind me…",
+      "keys": [],
+      "paletteGroup": "Triage",
+      "testGroup": "triage",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "listKeys"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: 'Remind me…' opens the Remind picker for the cursor / open conversation; a time sets the bell on its row"
+    },
+    {
+      "id": "settings.reminders",
+      "title": "Reminder settings",
+      "keys": [],
+      "paletteGroup": "Settings",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: Settings opens on Sending (Scheduling and Reminders)"
     },
     {
       "id": "split.next",
@@ -3205,6 +3248,25 @@
         "enter"
       ],
       "effect": "every printable key types into the time field (\"2w\": the 2 never picks a preset); the line under it shows \"2w → <time>\"; Enter uses that time, or does nothing when it can't read it",
+      "source": "src/features/snooze/WhenPicker.tsx",
+      "works": [
+        "when-picker"
+      ],
+      "inert": []
+    },
+    {
+      "id": "remindPicker.options",
+      "testGroup": "compose",
+      "scope": "when-picker",
+      "keys": [
+        "tab",
+        "shift+tab",
+        "left",
+        "right",
+        "enter",
+        "space"
+      ],
+      "effect": "Remind picker: Tab moves from the field to the options row (If no reply / Regardless / Remove reminder); ←/→ move, ↵ / Space press, ⇧Tab returns to the field",
       "source": "src/features/snooze/WhenPicker.tsx",
       "works": [
         "when-picker"

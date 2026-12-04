@@ -1,12 +1,12 @@
 // Pure helpers for the snooze UI (tested in snooze.test.ts).
 
 import { isImeKey } from "../../lib/keys";
-import { formatWhen, type Preset, type WhenResult } from "../../lib/when";
+import { formatWhen, isWhenOk, type Preset, type WhenResult } from "../../lib/when";
 import type { SnoozeItem } from "./api";
 
 /** What Enter in the picker applies: the typed time if there is text (null if it doesn't parse), else the highlighted preset. */
-export function pickerChoice(q: string, parsed: WhenResult | null, list: Preset[], active: number): WhenResult | null {
-  if (q.trim()) return parsed;
+export function pickerChoice(q: string, parsed: WhenResult | null, list: Preset[], active: number): { at: Date; label: string } | null {
+  if (q.trim()) return isWhenOk(parsed) ? { at: parsed.at, label: parsed.label } : null;
   const p = list[active] ?? list[0];
   return p ? { at: p.at, label: p.label } : null;
 }
@@ -61,21 +61,6 @@ export function sortSnoozes(items: SnoozeItem[]): SnoozeItem[] {
 /** Toast text: "Snoozed until Tomorrow 8:00 AM" / "Snoozed 3 until Mon 8:00 AM". */
 export function snoozedText(n: number, label: string): string {
   return n === 1 ? `Snoozed until ${label}` : `Snoozed ${n} until ${label}`;
-}
-
-/** Follow-up day choices offered in the composer (SNZ-5). */
-export const FOLLOW_UP_DAYS = [1, 2, 3, 5, 7, 14] as const;
-
-export function followUpText(days: number | null): string {
-  if (!days) return "No reminder";
-  return days === 1 ? "Remind me if no reply in 1 day" : `Remind me if no reply in ${days} days`;
-}
-
-/** Cycle to the next follow-up choice (keyboard: the shortcut steps through them; off after the last). */
-export function nextFollowUp(days: number | null, dir: 1 | -1 = 1): number | null {
-  const all: (number | null)[] = [null, ...FOLLOW_UP_DAYS];
-  const i = all.indexOf(days);
-  return all[(i + dir + all.length) % all.length];
 }
 
 /** The conversation to open after `openId` left the view (E / # in a conversation opened from

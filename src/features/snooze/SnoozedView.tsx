@@ -1,6 +1,7 @@
-// Snoozed view (SNZ-6): everything snoozed with its due time, soonest first,
-// grouped Today / Tomorrow / This week / Later. J/K move, Enter opens,
-// H changes the time, Backspace unsnoozes (back to the inbox now).
+// Reminders view (G H; SNZ-6, 0.2.11): everything snoozed and every reminder ("remind me",
+// SNZ-5) with its due time, soonest first, each marked by kind, grouped Today / Tomorrow /
+// This week / Later. J/K move, Enter opens, H changes the time, Backspace unsnoozes (back to
+// the inbox now) or removes the reminder (the thread was never moved).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type AccountSummary, type Participant } from "../../lib/api";
@@ -9,9 +10,12 @@ import { nextFrame } from "../../lib/frame";
 import { formatFull } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
 import { loadThread, peekThread } from "../thread/threadCache";
-import { IconClockSmall } from "./icons";
-import { workflowApi, type SnoozeItem } from "./api";
-import { cancelSnoozes, editSnooze } from "./controller";
+import { IconBell, IconClockSmall } from "./icons";
+import { workflowApi, type FollowUpItem, type SnoozeItem } from "./api";
+import { cancelSnoozes, cancelThreadReminders, editSnooze, setThreadReminder } from "./controller";
+import { remindStore, useReminders } from "./remindStore";
+import { REMIND_PRESETS, modeText, remindValidator } from "./remind";
+import { keymap, chordFromEvent } from "../../lib/keys";
 import { dueBucket, dueLabel, sortSnoozes } from "./model";
 import { snoozeStore } from "./store";
 import { WhenPicker } from "./WhenPicker";
@@ -33,9 +37,14 @@ interface Props {
   onOrder?: (threadIds: string[]) => void;
 }
 
-type Display = SnoozeItem & { subject: string; snippet: string; participants: Participant[] };
+type Entry = SnoozeItem & { kind: "snooze" | "remind"; cancelOnReply?: boolean };
+type Display = Entry & { subject: string; snippet: string; participants: Participant[] };
 
-function withDetail(s: SnoozeItem): Display {
+function fromReminder(f: FollowUpItem): Entry {
+  return { id: `fu:${f.id}`, accountId: f.accountId, threadId: f.threadId, until: f.due, createdAt: f.createdAt, subject: f.subject || undefined, participants: f.recipients?.length ? f.recipients : undefined, kind: "remind", cancelOnReply: f.cancelOnReply };
+}
+
+function withDetail(s: Entry): Display {
   const d = peekThread(s.threadId);
   const last = d?.messages[d.messages.length - 1];
   return {
@@ -50,7 +59,9 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
   const [items, setItems] = useState<SnoozeItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
-  const [editing, setEditing] = useState<SnoozeItem | null>(null);
+  const [editing, setEditing] = useState<Entry | null>(null);
+  const [editMode, setEditMode] = useState(true);
+  const remindVersion = useReminders();
   const [, bump] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -93,7 +104,18 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
     };
   }, [items]);
 
-  const shown = useMemo(() => (items ?? []).map(withDetail), [items, now]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Started once for the app; refreshed whenever the view opens (a reminder a send started
+  // while it was closed is listed even if its change event was missed).
+  useEffect(() => {
+    remindStore.start();
+    void remindStore.refresh();
+  }, []);
+  const shown = useMemo(() => {
+    if (!items) return [];
+    const all: Entry[] = [...items.map((s) => ({ ...s, kind: "snooze" as const })), ...remindStore.list().map(fromReminder)];
+    all.sort((a, b) => a.until - b.until || a.threadId.localeCompare(b.threadId) || a.kind.localeCompare(b.kind));
+    return all.map(withDetail);
+  }, [items, now, remindVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const cur = shown[Math.min(cursor, shown.length - 1)];
   const orderKey = shown.map((s) => s.threadId).join("\n");
   useEffect(() => {
@@ -138,9 +160,27 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
   useCommand("nav.down", () => follow(1), following && !editing);
   useCommand("nav.up", () => follow(-1), following && !editing);
   useCommand("thread.open", () => (cur ? (onOpen(cur.threadId), true) : false), keys);
-  useCommand("snooze.open", () => (cur ? (setEditing(cur), true) : false), keys);
-  const unsnooze = (s: SnoozeItem | undefined) => {
+  /** ⌘⇧H / Tab → mode on a reminder being edited: saved at once, at its current time. */
+  const applyEditMode = (m: boolean) => {
+    if (m === editMode) return;
+    setEditMode(m);
+    const t = editing;
+    if (t && t.kind === "remind" && t.until * 1000 > Date.now()) {
+      setEditing({ ...t, cancelOnReply: m });
+      void setThreadReminder({ id: t.threadId, accountId: t.accountId, subject: t.subject ?? "" }, new Date(t.until * 1000), m);
+    }
+  };
+  const edit = (s: Entry) => {
+    setEditMode(s.cancelOnReply !== false);
+    setEditing(s);
+  };
+  useCommand("snooze.open", () => (cur ? (edit(cur), true) : false), keys);
+  const unsnooze = (s: Entry | undefined) => {
     if (!s) return false;
+    if (s.kind === "remind") {
+      void cancelThreadReminders([s.threadId]);
+      return true;
+    }
     setItems((list) => list?.filter((x) => x.id !== s.id) ?? list);
     void cancelSnoozes([s]).then(load);
     return true;
@@ -171,9 +211,9 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
   if (!shown.length) {
     return (
       <div className="empty">
-        <p className="empty-title">Nothing snoozed.</p>
+        <p className="empty-title">Nothing snoozed, no reminders.</p>
         <p className="empty-body">
-          Press <kbd>H</kbd> on a conversation to put it away until you need it. It comes back to the top of your Inbox.
+          Press <kbd>H</kbd> on a conversation to put it away until you need it, or <kbd>⌘⇧H</kbd> while writing to be reminded if nobody replies. Either way it comes back to the top of your Inbox.
         </p>
       </div>
     );
@@ -181,7 +221,7 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
 
   let lastBucket = "";
   return (
-    <div className="snz-list scroll" ref={listRef} role="listbox" aria-label="Snoozed conversations">
+    <div className="snz-list scroll" ref={listRef} role="listbox" aria-label="Snoozed conversations and reminders">
       {shown.map((s, i) => {
         const bucket = dueBucket(s.until, now);
         const head = bucket !== lastBucket ? bucket : null;
@@ -192,7 +232,8 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
           <div key={s.id} className="snz-group">
             {head && <div className="snz-bucket">{head}</div>}
             <div
-              className={`snz-row${isCur ? " is-active" : ""}`}
+              className={`snz-row${isCur ? " is-active" : ""}${s.kind === "remind" ? " snz-row--remind" : ""}`}
+              data-kind={s.kind}
               role="option"
               aria-selected={isCur}
               onMouseDown={() => setCursor(i)}
@@ -206,23 +247,53 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
                 <span className="snz-subject">{s.subject || (peekThread(s.threadId) ? "(no subject)" : "Loading…")}</span>
                 {s.snippet && <span className="snz-snippet">{s.snippet}</span>}
               </span>
-              <span className="snz-due" title={`Returns ${formatFull(s.until)}`}>
-                <IconClockSmall />
+              <span className="snz-kind">{s.kind === "remind" ? `Reminder · ${modeText(s.cancelOnReply !== false)}` : "Snoozed"}</span>
+              <span className="snz-due" title={`${s.kind === "remind" ? "Reminds" : "Returns"} ${formatFull(s.until)}`}>
+                {s.kind === "remind" ? <IconBell /> : <IconClockSmall />}
                 {dueLabel(s.until, now)}
               </span>
               <span className="snz-acts" onMouseDown={(e) => e.stopPropagation()}>
-                <button className="row-act" title="Change time (H)" aria-label="Change time" onClick={() => { setCursor(i); setEditing(s); }}>
+                <button className="row-act" title="Change time (H)" aria-label="Change time" onClick={() => { setCursor(i); edit(s); }}>
                   <IconClockSmall />
                 </button>
-                <button className="row-act snz-act-text" title="Unsnooze — back to the Inbox now (⌫)" onClick={() => unsnooze(s)}>
-                  Unsnooze
+                <button className="row-act snz-act-text" title={s.kind === "remind" ? "Remove the reminder (⌫)" : "Unsnooze — back to the Inbox now (⌫)"} onClick={() => unsnooze(s)}>
+                  {s.kind === "remind" ? "Remove" : "Unsnooze"}
                 </button>
               </span>
             </div>
           </div>
         );
       })}
-      {editing && (
+      {editing && editing.kind === "remind" && (
+        <WhenPicker
+          title="Change reminder"
+          verb="Remind"
+          headerNote={modeText(editMode)}
+          current={editing.until}
+          presetInputs={REMIND_PRESETS}
+          validate={remindValidator()}
+          onKey={(e) => {
+            const c = chordFromEvent(e.nativeEvent);
+            if (c && keymap.keysFor("composer.remind").includes(c)) {
+              applyEditMode(!editMode);
+              return true;
+            }
+            return false;
+          }}
+          options={[
+            { id: "ifNoReply", label: "If no reply", pressed: editMode, onSelect: () => applyEditMode(true) },
+            { id: "regardless", label: "Regardless", pressed: !editMode, onSelect: () => applyEditMode(false) },
+            { id: "remove", label: "Remove reminder", onSelect: () => { const t = editing; setEditing(null); void cancelThreadReminders([t.threadId]); } },
+          ]}
+          onClose={() => setEditing(null)}
+          onPick={(at) => {
+            const target = editing;
+            setEditing(null);
+            void setThreadReminder({ id: target.threadId, accountId: target.accountId, subject: target.subject ?? "" }, at, editMode);
+          }}
+        />
+      )}
+      {editing && editing.kind === "snooze" && (
         <WhenPicker
           title="Change snooze"
           verb="Snooze"

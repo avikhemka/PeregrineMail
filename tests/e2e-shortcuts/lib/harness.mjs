@@ -115,7 +115,7 @@ function probe() {
   const sbInput = q(".main-bar .sb input");
   const act = document.activeElement;
   const settingsSection = txt(q(".set-sheet .set-nav-item.is-active > span"));
-  const snz = q(".snz-list[aria-label='Snoozed conversations']");
+  const snz = q(".snz-list[aria-label='Snoozed conversations and reminders']");
   const sched = q(".main-body [aria-label*='Scheduled' i][role=listbox], .sched-list, .outbox-list");
   return {
     title: txt(q(".main-title h1")),

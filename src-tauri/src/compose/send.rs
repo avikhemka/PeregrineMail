@@ -4,12 +4,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::appdb::{AppDbError, NewOutboxItem, OutboxItem, OutboxState, SendMode};
+use crate::appdb::{AppDbError, NewFollowUp, NewOutboxItem, OutboxItem, OutboxState, Remind, SendMode};
 use crate::engine::protocol::{Task, TaskKind};
 use crate::engine::tasks::draft_from_json;
 use crate::types::{
-    DraftKind, DraftState, OutboxItemView, Participant, SendOptions, SendResult, SyncState,
-    TaskStatus,
+    DraftKind, DraftState, OutboxItemView, OutboxNoticeEvent, Participant, RemindOptions, SendOptions, SendResult,
+    SyncState, TaskStatus,
 };
 
 use super::{
@@ -17,7 +17,8 @@ use super::{
     UNDO_DEFAULT, UNDO_KEY, load, now_unix,
 };
 
-/// Setting: hMsgId → follow-up to start once that send is confirmed (SNZ-5).
+/// Setting (before 0.2.11): hMsgId → follow-up to start once that send is confirmed (SNZ-5).
+/// The reminder now rides on the outbox row (R12); `startup` moves any left here onto it.
 const PENDING_FOLLOW_UPS_KEY: &str = "compose.pendingFollowUps";
 /// Setting: outboxId → original send time of a late-held send (SND-5).
 const LATE_HELD_KEY: &str = "compose.lateHeld";
@@ -40,6 +41,58 @@ pub const CONFIRM_WINDOW_SECS: i64 = 120;
 pub const CONFIRM_POLL_SECS: i64 = 10;
 /// `sent` rows are kept this long for the outbox view.
 const SENT_RETENTION_SECS: i64 = 7 * 86_400;
+/// R6: a queued send waiting this long for a down engine is shown as waiting.
+pub const WAITING_NOTICE_SECS: i64 = 30;
+/// R7: no task delta this long after `mark_sending`: "Still sending…".
+pub const STILL_SENDING_SECS: i64 = 30;
+/// R7: no task delta this long: look in Sent; if absent the send is `unknown`.
+pub const STUCK_SENDING_SECS: i64 = 300;
+/// R7: passes run at most a few seconds apart while a send is in flight; a longer gap is
+/// sleep or a clock change and does not count towards the stuck timeout.
+pub const AWAKE_GAP_SECS: i64 = 60;
+/// The longest a reminder may wait after a send (one year).
+pub const MAX_REMIND_SECS: i64 = 365 * 86_400;
+
+/// The reminder a send asks for, validated: exactly one of `at` / `afterSendSecs`, in the
+/// future, after the send time, within a year of it.
+pub(crate) fn remind_from_options(
+    o: &SendOptions,
+    now: i64,
+    thread_id: Option<String>,
+) -> std::result::Result<Option<Remind>, String> {
+    let r = match (&o.remind, o.follow_up_days) {
+        (Some(r), _) => r.clone(),
+        (None, Some(d)) => {
+            if !(1..=365).contains(&d) {
+                return Err("follow-up days must be 1 to 365".into());
+            }
+            RemindOptions { at: None, after_send_secs: Some(d as i64 * 86_400), if_no_reply: true }
+        }
+        (None, None) => return Ok(None),
+    };
+    let send_at = o.send_at.filter(|t| *t > now).unwrap_or(now);
+    match (r.at, r.after_send_secs) {
+        (Some(_), Some(_)) | (None, None) => return Err("a reminder needs a time or a delay, not both".into()),
+        (Some(at), None) => {
+            if at <= send_at {
+                return Err("the reminder must be after the send time".into());
+            }
+            if at - send_at > MAX_REMIND_SECS {
+                return Err("the reminder must be within a year of the send".into());
+            }
+        }
+        (None, Some(secs)) => {
+            if !(60..=MAX_REMIND_SECS).contains(&secs) {
+                return Err("a reminder is 1 minute to 1 year after the send".into());
+            }
+        }
+    }
+    Ok(Some(Remind { at: r.at, after_send_secs: r.after_send_secs, if_no_reply: r.if_no_reply, thread_id }))
+}
+
+fn remind_view(r: &Remind) -> RemindOptions {
+    RemindOptions { at: r.at, after_send_secs: r.after_send_secs, if_no_reply: r.if_no_reply }
+}
 
 fn participants(v: &serde_json::Value, key: &str) -> Vec<Participant> {
     v.get(key)
@@ -55,6 +108,10 @@ fn participants(v: &serde_json::Value, key: &str) -> Vec<Participant> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn r_if_no_reply(i: &OutboxItem) -> bool {
+    i.remind.as_ref().is_some_and(|r| r.if_no_reply)
 }
 
 /// `unknown`, or failed after reaching some recipients: a retry may send a duplicate.
@@ -121,11 +178,12 @@ impl Compose {
         .validate(&rec.account_id)
         .map_err(|e| ComposeError::Invalid(e.to_string()))?;
 
-        if let Some(d) = opts.follow_up_days
-            && !(1..=365).contains(&d)
-        {
-            return Err(ComposeError::Invalid("follow-up days must be 1 to 365".into()));
-        }
+        let remind = remind_from_options(
+            &opts,
+            now,
+            rec.thread_id.clone().filter(|_| rec.thread_account_id.as_deref() == Some(&rec.account_id)),
+        )
+        .map_err(ComposeError::Invalid)?;
         let mode = match opts.send_at {
             Some(at) if at > now => SendMode::At { at },
             _ if window == 0 => SendMode::Now,
@@ -136,7 +194,8 @@ impl Compose {
             SendMode::UndoWindow { until } => until,
             SendMode::Now => now,
         };
-        let item = self.appdb.outbox_create(
+        // R12: the reminder is written in the same transaction as the send.
+        let item = self.appdb.outbox_create_with(
             NewOutboxItem {
                 account_id: rec.account_id.clone(),
                 header_message_id: rec.header_message_id.clone(),
@@ -144,21 +203,10 @@ impl Compose {
                 attachments: rec.files.iter().filter_map(|f| f.path.clone()).collect(),
                 mode,
             },
+            remind.as_ref(),
             now,
         )?;
         self.saves.lock().remove(draft_id);
-        if let Some(days) = opts.follow_up_days {
-            let mut p: PendingFollowUps = self.appdb.setting_get(PENDING_FOLLOW_UPS_KEY)?.unwrap_or_default();
-            p.insert(
-                rec.header_message_id.clone(),
-                PendingFollowUp {
-                    account_id: rec.account_id.clone(),
-                    days,
-                    thread_id: rec.thread_id.clone().filter(|_| rec.thread_account_id.as_deref() == Some(&rec.account_id)),
-                },
-            );
-            self.appdb.setting_set(PENDING_FOLLOW_UPS_KEY, &p)?;
-        }
         rec.outbox_id = Some(item.id.clone());
         rec.updated_at = now;
         self.store(&rec)?;
@@ -207,12 +255,15 @@ impl Compose {
                 .and_then(|l| l.get(&item.id).copied()),
             _ => None,
         };
-        let follow_up_days = self
-            .appdb
-            .setting_get::<PendingFollowUps>(PENDING_FOLLOW_UPS_KEY)?
-            .and_then(|p| p.get(&item.header_message_id).map(|f| f.days));
+        // R14: the reminder goes back into the composer with the draft.
+        let remind = item.remind.as_ref().map(remind_view);
+        let follow_up_days = item
+            .remind
+            .as_ref()
+            .and_then(|r| r.after_send_secs)
+            .filter(|s| s % 86_400 == 0 && r_if_no_reply(&item))
+            .map(|s| (s / 86_400) as u32);
         let item = self.appdb.outbox_cancel(outbox_id)?;
-        self.forget_follow_up(&item.header_message_id)?;
         self.forget_late(&item.id)?;
         self.emit_cancelled(&item);
         let mut rec = match rec {
@@ -240,6 +291,7 @@ impl Compose {
         let mut st = rec.state();
         st.scheduled_for = scheduled_for;
         st.follow_up_days = follow_up_days;
+        st.remind = remind;
         Ok(st)
     }
 
@@ -335,14 +387,6 @@ impl Compose {
         Ok(self.view(&item, None))
     }
 
-    fn forget_follow_up(&self, hmid: &str) -> Result<()> {
-        let mut p: PendingFollowUps = self.appdb.setting_get(PENDING_FOLLOW_UPS_KEY)?.unwrap_or_default();
-        if p.remove(hmid).is_some() {
-            self.appdb.setting_set(PENDING_FOLLOW_UPS_KEY, &p)?;
-        }
-        Ok(())
-    }
-
     fn forget_late(&self, outbox_id: &str) -> Result<()> {
         let mut l: LateHeld = self.appdb.setting_get(LATE_HELD_KEY)?.unwrap_or_default();
         if l.remove(outbox_id).is_some() {
@@ -374,6 +418,8 @@ impl Compose {
     pub fn outbox_send_now(&self, outbox_id: &str) -> Result<OutboxItemView> {
         let _g = self.op.lock();
         let item = self.appdb.outbox_release(outbox_id, now_unix())?;
+        // Answered: the late rule must not hold it again while it waits for its engine.
+        let item = self.appdb.outbox_clear_scheduled_for(&item.id)?;
         self.forget_late(outbox_id)?;
         self.emit(&item);
         self.wake.notify_one();
@@ -390,6 +436,39 @@ impl Compose {
         self.emit(&item);
         self.wake.notify_one();
         Ok(self.view(&item, None))
+    }
+
+    fn notice(&self, i: &OutboxItem, kind: &str, detail: Option<String>, at: Option<i64>) {
+        self.events.outbox_notice(OutboxNoticeEvent {
+            outbox_id: i.id.clone(),
+            account_id: i.account_id.clone(),
+            kind: kind.into(),
+            subject: i.draft.get("subject").and_then(|s| s.as_str()).unwrap_or("").into(),
+            detail,
+            at,
+        });
+    }
+
+    /// Tell the user once per (row, kind).
+    fn notice_once(&self, i: &OutboxItem, kind: &'static str, detail: Option<String>) {
+        if self.noticed.lock().insert((i.id.clone(), kind)) {
+            self.notice(i, kind, detail, None);
+        }
+    }
+
+    /// R10: sends that would wait if the app quit now: held / scheduled ones due within
+    /// `within` seconds (late holds excluded: they already wait for the user) and every
+    /// queued one. (count, earliest time).
+    pub fn sends_due_within(&self, now: i64, within: i64) -> Result<(usize, Option<i64>)> {
+        let rows = self.appdb.outbox_list(&[OutboxState::Held, OutboxState::Scheduled, OutboxState::Queued])?;
+        let times: Vec<i64> = rows
+            .iter()
+            .filter_map(|i| match i.state {
+                OutboxState::Queued => Some(now),
+                _ => i.send_at.filter(|t| *t <= now + within),
+            })
+            .collect();
+        Ok((times.len(), times.iter().min().copied()))
     }
 
     fn view(&self, i: &OutboxItem, draft_id: Option<String>) -> OutboxItemView {
@@ -419,6 +498,11 @@ impl Compose {
             error: i.error.clone(),
             interrupted: i.interrupted,
             attempts: i.attempts,
+            waiting_engine: i.state == OutboxState::Queued
+                && !self.engine.ready(&i.account_id)
+                && now_unix() - i.updated_at >= WAITING_NOTICE_SECS,
+            auto_retry_at: i.auto_retry_at,
+            remind: i.remind.as_ref().map(remind_view),
         }
     }
 
@@ -442,6 +526,12 @@ impl Compose {
 
     /// One scheduler pass: pending destroys, release due rows, hand ready rows to the engine,
     /// poll Sent for confirm-pending rows.
+    /// Timer length the runner would sleep at `now` (tests: R3 / R4).
+    #[cfg(test)]
+    pub fn next_sleep_for_test(&self, now: i64) -> Duration {
+        self.next_sleep(now)
+    }
+
     pub fn tick(&self, now: i64) {
         if let Err(e) = self.tick_inner(now) {
             log::error!("compose: outbox pass failed: {e}");
@@ -481,6 +571,12 @@ impl Compose {
             let item = self.appdb.outbox_release(&item.id, now)?;
             self.emit(&item);
         }
+        // R9: automatic retries of sends whose task line was never written.
+        for item in self.appdb.outbox_auto_retries_due(now)? {
+            let q = self.appdb.outbox_auto_retry(&item.id, now)?;
+            log::info!("compose: retrying send {} automatically (try {})", q.id, q.auto_retries);
+            self.emit(&q);
+        }
         let known: Vec<String> = self.accounts.accounts().into_iter().map(|a| a.id).collect();
         for item in self.appdb.outbox_list(&[OutboxState::Queued])? {
             // ACC-6 guard: a send whose account was removed is dropped, never retried.
@@ -493,9 +589,74 @@ impl Compose {
                 continue;
             }
             if !self.engine.ready(&item.account_id) {
+                // R6: say so once it has waited a while; it goes when the engine returns.
+                if now - item.updated_at >= WAITING_NOTICE_SECS {
+                    self.notice_once(&item, "waiting-engine", Some("Waiting to send — mail engine is restarting".into()));
+                }
                 continue;
             }
+            // R6: a send-later row that waited for a down engine past the late threshold is
+            // held and asked about, measured against its original time.
+            if let Some(at) = item.scheduled_for
+                && now - at > threshold
+            {
+                let held = self.appdb.outbox_hold_late(&item.id, now)?;
+                let mut l: LateHeld = self.appdb.setting_get(LATE_HELD_KEY)?.unwrap_or_default();
+                l.insert(item.id.clone(), at);
+                self.appdb.setting_set(LATE_HELD_KEY, &l)?;
+                log::warn!("compose: send {} waited for its engine until {}s late; holding", item.id, now - at);
+                self.emit(&held);
+                self.events.outbox_late(crate::types::OutboxLateEvent {
+                    outbox_id: held.id.clone(),
+                    account_id: held.account_id.clone(),
+                    send_at: at,
+                    late_by_sec: now - at,
+                });
+                continue;
+            }
+            self.noticed.lock().remove(&(item.id.clone(), "waiting-engine"));
             self.hand_to_engine(&item, now)?;
+        }
+        // R7: a send with no task delta: "Still sending…" at 30 s; at 5 min look in Sent and,
+        // if it is not there, mark it unknown (a retry then warns about a duplicate).
+        // The clock counts awake time only, and restarts while the account's engine is down.
+        let sending = self.appdb.outbox_list(&[OutboxState::Sending])?;
+        {
+            let live: std::collections::HashSet<&str> = sending.iter().filter_map(|i| i.engine_task_id.as_deref()).collect();
+            self.task_seen.lock().retain(|t, _| live.contains(t.as_str()));
+            self.sending_clock.lock().retain(|t, _| live.contains(t.as_str()));
+        }
+        for item in sending {
+            let Some(tid) = item.engine_task_id.clone() else { continue };
+            if self.task_seen.lock().contains_key(&tid) {
+                continue;
+            }
+            if !self.engine.ready(&item.account_id) {
+                self.sending_clock.lock().remove(&tid);
+                continue;
+            }
+            let age = {
+                let mut m = self.sending_clock.lock();
+                let e = m.entry(tid).or_insert((item.updated_at.min(now), 0));
+                let d = now - e.0;
+                if (0..=AWAKE_GAP_SECS).contains(&d) {
+                    e.1 += d;
+                }
+                e.0 = now;
+                e.1
+            };
+            if age >= STUCK_SENDING_SECS {
+                self.confirm_one(&item, now, false)?;
+                let cur = self.appdb.outbox_get(&item.id)?;
+                if cur.state == OutboxState::Sending {
+                    let u = self.appdb.outbox_stuck_unknown(&item.id, now)?;
+                    log::warn!("compose: send {} had no engine response for {age}s; unknown", item.id);
+                    self.emit(&u);
+                    self.notice(&u, "stuck-unknown", Some("No answer from the mail engine. It may or may not have gone out.".into()), None);
+                }
+            } else if age >= STILL_SENDING_SECS {
+                self.notice_once(&item, "still-sending", Some("Still sending…".into()));
+            }
         }
         for item in self.appdb.outbox_list(&[OutboxState::ConfirmPending])? {
             let last = self.confirm_checked.lock().get(&item.id).copied();
@@ -504,6 +665,7 @@ impl Compose {
             }
             self.confirm_one(&item, now, true)?;
         }
+        self.resume_reminders(now)?;
         Ok(())
     }
 
@@ -538,10 +700,12 @@ impl Compose {
         task.id = task_id;
         if let Err(e) = self.engine.queue(task) {
             log::warn!("compose: SendDraftTask not written: {e:#}");
-            let f = self
-                .appdb
-                .outbox_task_failed(&item.id, &format!("not sent: {e:#}"), now)?;
+            // Certain non-delivery: retried automatically (R9) before the user is told.
+            let f = self.appdb.outbox_write_failed(&item.id, &format!("not sent: {e:#}"), now)?;
             self.emit(&f);
+            if f.auto_retry_at.is_none() {
+                self.notice(&f, "failed", f.error.clone(), None);
+            }
         }
         Ok(())
     }
@@ -571,7 +735,8 @@ impl Compose {
     fn after_sent(&self, item: &OutboxItem) -> Result<()> {
         self.confirm_checked.lock().remove(&item.id);
         if let Err(e) = self.start_follow_up(item) {
-            log::warn!("compose: follow-up for {} not started: {e}", item.id);
+            // Not lost: the row keeps `remind_started = 0` and the next pass tries again.
+            log::warn!("compose: follow-up for {} not started (will retry): {e}", item.id);
         }
         for r in self.records()? {
             if r.header_message_id == item.header_message_id {
@@ -589,33 +754,76 @@ impl Compose {
         Ok(())
     }
 
-    /// SNZ-5: the send carried `followUpDays`; start the reminder on the thread the sent copy
-    /// landed in, counting from now (the confirmed send), with the sent message as baseline.
+    /// SNZ-5: the send carried a reminder; start it on the thread the sent copy landed in.
+    /// R13: a relative one counts from now (the confirmed send); an absolute one keeps its
+    /// time, and is dropped (with a notice) when that time passed before confirmation.
+    ///
+    /// Idempotent and recoverable (R12): the follow-up and the row's `remind_started` are
+    /// written in one transaction, and `resume_reminders` retries any sent row whose reminder
+    /// was not started (a crash or a failed mail-DB read in between).
     fn start_follow_up(&self, item: &OutboxItem) -> Result<()> {
-        let mut p: PendingFollowUps = self.appdb.setting_get(PENDING_FOLLOW_UPS_KEY)?.unwrap_or_default();
-        let Some(f) = p.remove(&item.header_message_id) else { return Ok(()) };
-        self.appdb.setting_set(PENDING_FOLLOW_UPS_KEY, &p)?;
+        let Some(r) = item.remind.clone() else { return Ok(()) };
+        let now = now_unix();
+        // A relative reminder counts from the confirmation (the row's `updated_at` when it
+        // became `sent`), so a retry after a crash keeps the same due time.
+        let confirmed = if item.state == OutboxState::Sent { item.updated_at.min(now) } else { now };
+        let due = match (r.at, r.after_send_secs) {
+            (_, Some(secs)) => confirmed + secs,
+            (Some(at), None) => at,
+            (None, None) => {
+                self.appdb.outbox_mark_remind_started(&item.id)?;
+                return Ok(());
+            }
+        };
+        if due <= now {
+            log::info!("compose: reminder for {} skipped: its time passed before the send was confirmed", item.id);
+            self.appdb.outbox_mark_remind_started(&item.id)?;
+            self.notice(item, "remind-skipped", None, Some(due));
+            return Ok(());
+        }
         let sent = self
             .mail
             .with_conn(|c| load::sent_copy(c, &item.account_id, &item.header_message_id))?
             .flatten();
         let (msg_id, thread_id) = match sent {
             Some((m, t)) => (Some(m), Some(t)),
-            None => (None, f.thread_id.clone()),
+            None => (None, r.thread_id.clone()),
         };
         let Some(thread_id) = thread_id else {
             log::warn!("compose: sent copy of {} has no thread; follow-up dropped", item.id);
+            self.appdb.outbox_mark_remind_started(&item.id)?;
+            self.notice(item, "remind-failed", Some("The sent message could not be found to attach the reminder to.".into()), Some(due));
             return Ok(());
         };
-        let now = now_unix();
-        self.appdb.follow_up_set(
-            &f.account_id,
-            &thread_id,
-            now + f.days as i64 * 86_400,
-            true,
-            msg_id.as_deref(),
+        self.appdb.follow_up_start_for_send(
+            NewFollowUp {
+                account_id: &item.account_id,
+                thread_id: &thread_id,
+                due,
+                cancel_on_reply: r.if_no_reply,
+                sent_message_id: msg_id.as_deref(),
+                sent_hmid: Some(&item.header_message_id),
+                sent_at: Some(confirmed),
+            },
+            &item.id,
             now,
         )?;
+        // The Reminders view, the thread chip and H read the list: tell them it changed.
+        self.events.follow_ups_changed();
+        Ok(())
+    }
+
+    /// R12 recovery: start the reminder of every sent row that has none yet. A row that keeps
+    /// failing for 10 minutes is announced once (it is still retried).
+    fn resume_reminders(&self, now: i64) -> Result<()> {
+        for item in self.appdb.outbox_reminders_unstarted()? {
+            if let Err(e) = self.start_follow_up(&item) {
+                log::warn!("compose: follow-up for {} still not started: {e}", item.id);
+                if now - item.updated_at >= 600 {
+                    self.notice_once(&item, "remind-failed", Some(format!("The reminder could not be set: {e}")));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -650,12 +858,6 @@ impl Compose {
             }
         }
 
-        let mut follow: PendingFollowUps = self.appdb.setting_get(PENDING_FOLLOW_UPS_KEY)?.unwrap_or_default();
-        let n = follow.len();
-        follow.retain(|_, f| f.account_id != account_id);
-        if follow.len() != n {
-            self.appdb.setting_set(PENDING_FOLLOW_UPS_KEY, &follow)?;
-        }
         let mut late: LateHeld = self.appdb.setting_get(LATE_HELD_KEY)?.unwrap_or_default();
         let n = late.len();
         late.retain(|id, _| !items.iter().any(|i| &i.id == id));
@@ -711,6 +913,8 @@ impl Compose {
         match u.cls.as_str() {
             "SendDraftTask" => {
                 let Some(item) = self.appdb.outbox_by_task_id(&u.id)? else { return Ok(()) };
+                self.task_seen.lock().insert(u.id.clone(), now);
+                self.noticed.lock().remove(&(item.id.clone(), "still-sending"));
                 let err_text = u.error.as_ref().map(|e| {
                     let key = e.key.clone().unwrap_or_else(|| "error".into());
                     match &e.what {
@@ -719,13 +923,16 @@ impl Compose {
                     }
                 });
                 match (u.status, err_text, u.deleted) {
+                    // `unknown` too: R7 gave up on a send whose engine answered later. The task id
+                    // is the row's current one, so the answer is about this attempt.
                     (TaskStatus::Complete, Some(err), _)
-                        if matches!(item.state, OutboxState::Sending | OutboxState::ConfirmPending) =>
+                        if matches!(item.state, OutboxState::Sending | OutboxState::ConfirmPending | OutboxState::Unknown) =>
                     {
                         let f = self.appdb.outbox_task_failed(&item.id, &err, now)?;
                         self.emit(&f);
+                        self.notice(&f, "failed", Some(err), None);
                     }
-                    (TaskStatus::Complete, None, false) if item.state == OutboxState::Sending => {
+                    (TaskStatus::Complete, None, false) if matches!(item.state, OutboxState::Sending | OutboxState::Unknown) => {
                         let c = self.appdb.outbox_task_completed(&item.id, now)?;
                         self.emit(&c);
                         self.confirm_one(&c, now, false)?;
@@ -735,6 +942,7 @@ impl Compose {
                             .appdb
                             .outbox_task_failed(&item.id, "cancelled by the engine; not sent", now)?;
                         self.emit(&f);
+                        self.notice(&f, "failed", f.error.clone(), None);
                     }
                     _ => {}
                 }
@@ -786,6 +994,10 @@ impl Compose {
     /// rows, reconcile drafts with the outbox, re-arm saves of drafts edited before a crash.
     pub fn startup(&self, now: i64) -> Result<()> {
         let _g = self.op.lock();
+        self.migrate_pending_follow_ups()?;
+        if let Err(e) = self.resume_reminders(now) {
+            log::warn!("compose: resuming reminders failed: {e}");
+        }
         self.appdb.outbox_purge_sent(now - SENT_RETENTION_SECS)?;
         for mut rec in self.records()? {
             if let Some(oid) = rec.outbox_id.clone() {
@@ -809,6 +1021,32 @@ impl Compose {
         Ok(())
     }
 
+    /// R12 migration: reminders written to the old `compose.pendingFollowUps` blob before
+    /// 0.2.11 move onto their outbox rows (a row already sent starts its reminder now).
+    fn migrate_pending_follow_ups(&self) -> Result<()> {
+        let Some(p) = self.appdb.setting_get::<PendingFollowUps>(PENDING_FOLLOW_UPS_KEY)? else { return Ok(()) };
+        for (hmid, f) in p {
+            let Some(item) = self.appdb.outbox_by_header_message_id(&hmid)? else { continue };
+            if f.days == 0 {
+                continue;
+            }
+            let r = Remind {
+                at: None,
+                after_send_secs: Some(f.days as i64 * 86_400),
+                if_no_reply: true,
+                thread_id: f.thread_id.clone(),
+            };
+            let item = self.appdb.outbox_set_remind(&item.id, Some(&r))?;
+            if item.state == OutboxState::Sent
+                && let Err(e) = self.start_follow_up(&item)
+            {
+                log::warn!("compose: migrated follow-up for {} not started: {e}", item.id);
+            }
+        }
+        self.appdb.setting_delete(PENDING_FOLLOW_UPS_KEY)?;
+        Ok(())
+    }
+
     fn next_sleep(&self, now: i64) -> Duration {
         let mut d = Duration::from_secs(30);
         if let Some(at) = self.saves.lock().values().min() {
@@ -817,7 +1055,7 @@ impl Compose {
         if let Ok(Some(t)) = self.appdb.next_due_at() {
             d = d.min(Duration::from_millis(((t - now).max(0) as u64) * 1000 + 50));
         }
-        if let Ok(rows) = self.appdb.outbox_list(&[OutboxState::Queued, OutboxState::ConfirmPending])
+        if let Ok(rows) = self.appdb.outbox_list(&[OutboxState::Queued, OutboxState::ConfirmPending, OutboxState::Sending])
             && !rows.is_empty()
         {
             d = d.min(Duration::from_secs(2));

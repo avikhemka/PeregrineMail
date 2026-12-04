@@ -16,6 +16,25 @@ pub const SPEC_JSON: &str = include_str!("menu.json");
 pub const CMD_PREFIX: &str = "cmd:";
 pub const ACT_PREFIX: &str = "act:";
 
+/// Menu id of Peregrine › Quit. Not AppKit's predefined Quit, which calls `NSApp terminate:`
+/// directly (no `RunEvent::ExitRequested`, so the R10 quit warning, "2 scheduled sends will
+/// wait…", would never run for ⌘Q): an ordinary item with the same title and ⌘Q that asks to
+/// exit through `AppHandle::exit`, which raises `ExitRequested` (lib.rs `quit_warning`).
+/// Dock › Quit and AppleScript `quit` still go straight to `terminate:` (tao has no
+/// `applicationShouldTerminate:` hook) and quit without the warning.
+pub const QUIT_ID: &str = "app-quit";
+
+/// What a menu event id asks Rust to do before it is routed as a command or action.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Ask to exit (`AppHandle::exit` → `ExitRequested` → R10 quit warning).
+    RequestQuit,
+}
+
+pub fn action_for(id: &str) -> Option<MenuAction> {
+    (id == QUIT_ID).then_some(MenuAction::RequestQuit)
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Spec {
     pub menus: Vec<MenuSpec>,
@@ -158,7 +177,6 @@ fn native<R: Runtime>(app: &AppHandle<R>, name: &str) -> tauri::Result<Predefine
         "hide" => PredefinedMenuItem::hide(app, Some("Hide Peregrine")),
         "hideOthers" => PredefinedMenuItem::hide_others(app, None),
         "showAll" => PredefinedMenuItem::show_all(app, None),
-        "quit" => PredefinedMenuItem::quit(app, Some("Quit Peregrine")),
         "closeWindow" => PredefinedMenuItem::close_window(app, None),
         "undo" => PredefinedMenuItem::undo(app, None),
         "redo" => PredefinedMenuItem::redo(app, None),
@@ -189,6 +207,9 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Handles<R>> {
         for it in &m.items {
             if it.sep {
                 sub.append(&PredefinedMenuItem::separator(app)?)?;
+            } else if it.native.as_deref() == Some("quit") {
+                // See QUIT_ID: ⌘Q must raise ExitRequested, so not the predefined item.
+                sub.append(&MenuItem::with_id(app, QUIT_ID, "Quit Peregrine", true, Some("Cmd+Q"))?)?;
             } else if let Some(n) = &it.native {
                 sub.append(&native(app, n)?)?;
             } else if let Some(cmd) = &it.command {
@@ -268,6 +289,14 @@ mod tests {
         for n in ["about", "quit", "closeWindow", "undo", "copy", "paste", "selectAll", "minimize", "zoom", "fullscreen"] {
             assert!(native_names.iter().any(|x| x == n), "{n} missing");
         }
+    }
+
+    #[test]
+    fn only_the_app_quit_item_requests_a_quit() {
+        assert_eq!(action_for(QUIT_ID), Some(MenuAction::RequestQuit));
+        assert_eq!(action_for("tray.quit"), None, "the tray's own Quit is handled by the tray");
+        assert_eq!(action_for("cmd:compose.new"), None);
+        assert_eq!(action_for("act:mail.check"), None);
     }
 
     #[test]

@@ -54,6 +54,8 @@ pub use ids::engine_draft_id;
 pub const EVENT_OUTBOX_UPDATE: &str = "outbox:update";
 /// SND-5 late-send hold (`OutboxLateEvent`).
 pub const EVENT_OUTBOX_LATE: &str = "outbox:late";
+/// R6–R9, R13 (`OutboxNoticeEvent`).
+pub const EVENT_OUTBOX_NOTICE: &str = "outbox:notice";
 /// Setting: scheduled sends more than this many minutes overdue (the Mac was off or asleep)
 /// are held for confirmation instead of sent (SND-5; default 60).
 pub const LATE_THRESHOLD_KEY: &str = "sendLateThresholdMinutes";
@@ -95,14 +97,43 @@ pub trait ComposeEvents: Send + Sync {
     fn outbox_update(&self, ev: OutboxUpdateEvent);
     /// SND-5: a scheduled send was found too late and is held for the user.
     fn outbox_late(&self, _ev: crate::types::OutboxLateEvent) {}
+    /// R6–R9, R13: waiting for the engine, still sending, failed, reminder skipped.
+    fn outbox_notice(&self, _ev: crate::types::OutboxNoticeEvent) {}
+    /// A confirmed send started its reminder: the follow-up list changed (`snooze:changed`).
+    fn follow_ups_changed(&self) {}
 }
 
 pub struct TauriEvents(pub AppHandle);
 
 impl ComposeEvents for TauriEvents {
+    fn follow_ups_changed(&self) {
+        let ev = crate::snooze::EVENT_SNOOZE_CHANGED;
+        if let Err(e) = self.0.emit(ev, serde_json::json!({})) {
+            log::warn!("emit {ev}: {e}");
+        }
+    }
     fn outbox_update(&self, ev: OutboxUpdateEvent) {
         if let Err(e) = self.0.emit(EVENT_OUTBOX_UPDATE, ev) {
             log::warn!("emit {EVENT_OUTBOX_UPDATE}: {e}");
+        }
+    }
+    fn outbox_notice(&self, ev: crate::types::OutboxNoticeEvent) {
+        let failed = ev.kind == "failed";
+        let subject = ev.subject.clone();
+        let detail = ev.detail.clone();
+        if let Err(e) = self.0.emit(EVENT_OUTBOX_NOTICE, ev) {
+            log::warn!("emit {EVENT_OUTBOX_NOTICE}: {e}");
+        }
+        // R8: a failure also reaches the OS when no Peregrine window has focus.
+        use tauri::Manager;
+        let focused = self.0.webview_windows().values().any(|w| w.is_focused().unwrap_or(false));
+        if failed && !focused {
+            use tauri_plugin_notification::NotificationExt;
+            let title = if subject.trim().is_empty() { "Message not sent".to_string() } else { format!("Not sent: {subject}") };
+            let body = detail.unwrap_or_else(|| "Open Peregrine to retry or edit it.".into());
+            if let Err(e) = self.0.notification().builder().title(title).body(body).show() {
+                log::warn!("compose: failure notification: {e}");
+            }
         }
     }
     fn outbox_late(&self, ev: crate::types::OutboxLateEvent) {
@@ -290,6 +321,7 @@ impl DraftRecord {
             updated_at: self.updated_at,
             scheduled_for: None,
             follow_up_days: None,
+            remind: None,
         }
     }
 
@@ -384,6 +416,13 @@ pub struct Compose {
     save_tasks: Mutex<HashMap<String, String>>,
     /// outboxId → unix time of the last Sent lookup (confirmation polling).
     confirm_checked: Mutex<HashMap<String, i64>>,
+    /// R6 / R7: outbox ids already told about ("waiting for the engine", "still sending"),
+    /// and the last SendDraftTask delta seen per engine task id (a retry has a new task id).
+    noticed: Mutex<std::collections::HashSet<(String, &'static str)>>,
+    task_seen: Mutex<HashMap<String, i64>>,
+    /// R7 stuck clock per engine task id: (last pass time, awake seconds without a delta).
+    /// A gap between passes over `AWAKE_GAP_SECS` (sleep, a clock change) is not counted.
+    sending_clock: Mutex<HashMap<String, (i64, i64)>>,
     inbound_tx: mpsc::UnboundedSender<Inbound>,
     inbound_rx: Mutex<Option<mpsc::UnboundedReceiver<Inbound>>>,
     wake: Notify,
@@ -487,6 +526,9 @@ impl Compose {
             saves: Mutex::new(HashMap::new()),
             save_tasks: Mutex::new(HashMap::new()),
             confirm_checked: Mutex::new(HashMap::new()),
+            noticed: Mutex::new(std::collections::HashSet::new()),
+            task_seen: Mutex::new(HashMap::new()),
+            sending_clock: Mutex::new(HashMap::new()),
             inbound_tx: tx,
             inbound_rx: Mutex::new(Some(rx)),
             wake: Notify::new(),
@@ -543,6 +585,7 @@ impl Compose {
             header_message_id: item.header_message_id.clone(),
             state: item.state.as_str().into(),
             error: item.error.clone(),
+            auto_retry_at: item.auto_retry_at.filter(|_| item.state == crate::appdb::OutboxState::Failed),
         });
     }
 
@@ -1127,6 +1170,7 @@ impl Compose {
             header_message_id: item.header_message_id.clone(),
             state: "cancelled".into(),
             error: None,
+            auto_retry_at: None,
         });
     }
 

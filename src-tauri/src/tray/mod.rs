@@ -21,7 +21,7 @@ use crate::appdb::{AppDb, OutboxState};
 use crate::db::Db;
 use crate::native::Intent;
 
-pub use crate::native::window::{MAIN_WINDOW, on_window_event, set_quitting, show_main};
+pub use crate::native::window::{MAIN_WINDOW, clear_quitting, on_window_event, set_quitting, show_main};
 
 static BADGE_PENDING: AtomicBool = AtomicBool::new(false);
 

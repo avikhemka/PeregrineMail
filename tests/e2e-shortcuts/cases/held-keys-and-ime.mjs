@@ -154,7 +154,7 @@ test("Holding ⌫ in Snoozed unsnoozes one conversation, not every one", { cover
     await sleep(80);
   }
   await app.press("g h");
-  await app.until((s) => s.title === "Snoozed" && s.snoozed === 3, "three snoozed");
+  await app.until((s) => s.title === "Reminders" && s.snoozed === 3, "three snoozed");
   await hold(app, "Backspace", 6, 40);
   await app.until((s) => s.snoozed === 2, "one unsnoozed");
   await sleep(300);

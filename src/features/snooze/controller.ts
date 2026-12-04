@@ -88,12 +88,12 @@ export function startSnoozeEvents(): void {
   if (!started) {
     void workflowApi
       .snoozeReturnedList()
-      .then((items) => items.length && snoozeStore.markReturned(items.map((i) => i.threadId)))
+      .then((items) => items.length && snoozeStore.markReturned(items.map((i) => i.threadId), Date.now(), items))
       .catch(() => {});
   }
   started ??= workflowApi
     .onSnoozeReturned((e) => {
-      if (e.threadIds?.length) snoozeStore.markReturned(e.threadIds);
+      if (e.threadIds?.length) snoozeStore.markReturned(e.threadIds, Date.now(), e.items);
     })
     .catch(() => () => {});
 }
@@ -104,4 +104,42 @@ export function clearReturnedBadge(threadIds: string[]): void {
   if (!ids.length) return;
   for (const id of ids) snoozeStore.clearReturned(id);
   void workflowApi.snoozeReturnedClear(ids).catch(() => {});
+}
+
+// ── Remind on a thread (E3) ───────────────────────────────────────────────
+
+/** H on a thread with a reminder (or one outside the inbox whose last message is yours): set
+ *  or replace it. Shown at once (bell, chip); the backend answer replaces the optimistic row. */
+export async function setThreadReminder(row: Pick<ThreadRow, "id" | "accountId" | "subject">, at: Date, ifNoReply: boolean): Promise<boolean> {
+  const due = toUnix(at);
+  const { remindStore } = await import("./remindStore");
+  const { shortWhen, modeText } = await import("./remind");
+  const prev = remindStore.get(row.id);
+  remindStore.put({ id: prev?.id ?? `tmp-${row.id}`, accountId: row.accountId, threadId: row.id, due, createdAt: due, subject: row.subject, cancelOnReply: ifNoReply });
+  showToast({ text: `Reminder ${shortWhen(due)} · ${modeText(ifNoReply)}`, ttl: 3000 });
+  try {
+    const f = await workflowApi.followUpSet(row.id, row.accountId, due, ifNoReply);
+    if (f) remindStore.put(f);
+    return true;
+  } catch (e) {
+    if (prev) remindStore.put(prev);
+    else remindStore.drop([row.id]);
+    showToast({ tone: "danger", text: "Couldn’t set the reminder", detail: errText(e) });
+    return false;
+  }
+}
+
+/** Remove reminders (Tab → Remove reminder, or ⌫ on a Reminders row). The thread was never
+ *  moved, so this only cancels. */
+export async function cancelThreadReminders(threadIds: string[]): Promise<void> {
+  const { remindStore } = await import("./remindStore");
+  const prev = threadIds.map((id) => remindStore.get(id)).filter((f): f is NonNullable<typeof f> => !!f);
+  remindStore.drop(threadIds);
+  showToast({ text: threadIds.length === 1 ? "Reminder removed" : `${threadIds.length} reminders removed`, ttl: 2500 });
+  try {
+    await workflowApi.followUpCancel(threadIds);
+  } catch (e) {
+    for (const f of prev) remindStore.put(f);
+    showToast({ tone: "danger", text: "Couldn’t remove the reminder", detail: errText(e) });
+  }
 }

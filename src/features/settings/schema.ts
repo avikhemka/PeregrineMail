@@ -102,7 +102,31 @@ export interface SettingsValues {
   "ai.auto.maxTokensPerDay": number;
   "ai.auto.pauseOnLowBattery": boolean;
   "ai.categories": AiCategoryDef[];
+  /** Natural-language scheduling (0.2.11): read by the time parser (src/lib/when). "HH:MM". */
+  "when.morning": string;
+  "when.afternoon": string;
+  "when.evening": string;
+  "when.night": string;
+  "when.workStart": string;
+  "when.workEnd": string;
+  "when.laterHours": number;
+  "when.laterStepMinutes": number;
+  "when.laterLimit": string;
+  "when.dateOrder": "dmy" | "mdy";
+  "when.weekStart": number;
+  "when.weekendDay": number;
+  "when.weekendTime": string;
+  /** IANA zone days are named in; null = the Mac's zone. */
+  "when.homeZone": string | null;
+  /** Remind (SNZ-5): the mode a new reminder starts in. */
+  "remind.defaultMode": RemindMode;
+  /** Default reminders (Superhuman's Auto Reminders): off, or every message to someone outside my domains. */
+  "remind.auto": "off" | "external";
+  "remind.autoDays": number;
+  "remind.weekdaysOnly": boolean;
 }
+
+export type RemindMode = "ifNoReply" | "regardless";
 
 export type SettingKey = keyof SettingsValues;
 
@@ -147,7 +171,33 @@ export const DEFAULTS: SettingsValues = {
   "ai.auto.maxTokensPerDay": 300000,
   "ai.auto.pauseOnLowBattery": true,
   "ai.categories": [],
+  "when.morning": "09:00",
+  "when.afternoon": "14:00",
+  "when.evening": "18:00",
+  "when.night": "21:00",
+  "when.workStart": "07:00",
+  "when.workEnd": "20:00",
+  "when.laterHours": 3,
+  "when.laterStepMinutes": 15,
+  "when.laterLimit": "22:00",
+  "when.dateOrder": "dmy",
+  "when.weekStart": 1,
+  "when.weekendDay": 6,
+  "when.weekendTime": "09:00",
+  "when.homeZone": null,
+  "remind.defaultMode": "ifNoReply",
+  "remind.auto": "off",
+  "remind.autoDays": 3,
+  "remind.weekdaysOnly": true,
 };
+
+/** "9:5" → null, "9:05" → "09:05": mirrors registry.rs `clock`. */
+export function normalizeClock(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const m = /^(\d{1,2}):(\d{2})$/.exec(v.trim());
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null;
+  return `${m[1].padStart(2, "0")}:${m[2]}`;
+}
 
 /** `settings_get_all` result. */
 export interface SettingsSnapshot {
@@ -330,6 +380,37 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       }
       return ok(out);
     }
+    case "when.morning":
+    case "when.afternoon":
+    case "when.evening":
+    case "when.night":
+    case "when.workStart":
+    case "when.workEnd":
+    case "when.laterLimit":
+    case "when.weekendTime": {
+      const c = normalizeClock(v);
+      return c ? ok(c) : bad("A time like 09:00.");
+    }
+    case "when.laterHours":
+      return intRange(v, 1, 12, "hours");
+    case "when.laterStepMinutes":
+      return intRange(v, 1, 60, "minutes");
+    case "when.dateOrder":
+      return v === "dmy" || v === "mdy" ? ok(v) : bad("Day first (dmy) or month first (mdy).");
+    case "when.weekStart":
+    case "when.weekendDay":
+      return intRange(v, 0, 6, "days");
+    case "when.homeZone":
+      if (v === null || (typeof v === "string" && !v.trim())) return ok(null);
+      return typeof v === "string" && v.length <= 64 && /^[A-Za-z0-9/_+-]+$/.test(v.trim()) ? ok(v.trim()) : bad("A time zone like Asia/Kathmandu.");
+    case "remind.defaultMode":
+      return v === "ifNoReply" || v === "regardless" ? ok(v) : bad("If no reply or regardless.");
+    case "remind.auto":
+      return v === "off" || v === "external" ? ok(v) : bad("Off or outside my domains.");
+    case "remind.autoDays":
+      return intRange(v, 1, 7, "days");
+    case "remind.weekdaysOnly":
+      return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "compose.snippets":
       if (!Array.isArray(v)) return bad("A list of snippets.");
       for (const s of v) {

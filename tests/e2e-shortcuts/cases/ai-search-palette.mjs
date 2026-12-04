@@ -145,7 +145,7 @@ const CTX = {
     await app.press("enter");
     await app.until((s) => !s.dialogs.length && s.toasts.some((t) => /Snoozed until/.test(t)), "snoozed one");
     await app.press("g h");
-    return app.until((s) => s.title === "Snoozed" && s.snoozed >= 1, "Snoozed view with a row");
+    return app.until((s) => s.title === "Reminders" && s.snoozed >= 1, "Snoozed view with a row");
   },
   scheduled: async (app) => {
     await scheduleOne(app);
@@ -403,6 +403,7 @@ const PALETTE_SETTINGS = [
   ["settings.appearance", "appearance", "Settings: Appearance (light / dark)", "Appearance"],
   ["settings.identities", "identities", "Settings: Identities and signatures", "Identities"],
   ["settings.accounts", "settings accounts", "Settings: Accounts", "Accounts"],
+  ["settings.reminders", "reminder settings", "Reminder settings", "Sending"],
 ];
 for (const [id, query, title, section] of PALETTE_SETTINGS) {
   test(`Palette "${title}" opens Settings on ${section}`, { covers: [`${id}@palette`] }, async (app) => {

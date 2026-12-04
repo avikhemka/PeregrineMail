@@ -154,7 +154,10 @@ pub fn init(app: &AppHandle<Wry>) {
     }
     app.on_menu_event(|app, e| {
         let id = e.id().as_ref();
-        if let Some(cmd) = id.strip_prefix(menu::CMD_PREFIX) {
+        if menu::action_for(id) == Some(menu::MenuAction::RequestQuit) {
+            // Not a direct terminate: `exit` raises ExitRequested, where the R10 warning is decided.
+            app.exit(0);
+        } else if let Some(cmd) = id.strip_prefix(menu::CMD_PREFIX) {
             deliver(app, Intent::Command { id: cmd.to_string() });
         } else if let Some(act) = id.strip_prefix(menu::ACT_PREFIX) {
             match act {

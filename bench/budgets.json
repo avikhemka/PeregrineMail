@@ -51,6 +51,8 @@
     "ui.key_j_list": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms (keydown -> post-paint, __pgKeyTimings)." },
     "ui.key_s_star": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
     "ui.key_e_done": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
+    "ui.key_h_picker_open": { "stat": "p95", "max": 50, "why": "H -> the When picker painted with its presets (0.2.11: presets computed with the zone-aware calendar)." },
+    "ui.when_keystroke_preview": { "stat": "p95", "max": 16, "why": "0.2.11: a keystroke in the time field -> its natural-language preview committed (parse with zones and DST + React render) inside one 16 ms frame. Measured to the commit, not the paint: the paint then waits for the next vsync (up to 16.7 ms whatever the work)." },
     "ui.open_cached_thread_j": { "stat": "p95", "max": 50, "why": "PRD open cached thread 50 ms (J inside a thread; next thread pre-loaded)." },
     "ui.thread_open_to_stable": { "stat": "p95", "max": 100, "why": "B6: J inside a thread -> every open body's iframe loaded at its final height, painted (__pgThreadStable). Next thread cached (Q4), heights cached per message and width (B6), no remount." },
     "ui.open_thread_fast_j": { "stat": "value", "max": 0, "unit": "frames", "why": "Q4: J, J (10 ms apart) then Enter 30 ms later from the list, 20 times: skeleton mounts (the second J lands past the neighbour an open thread warms). Prefetch runs ahead of the cursor with no timers." },

@@ -13,8 +13,15 @@
 //!                │      └───► failed        (late task error)
 //!                ▼ not found in Sent within the window
 //!             unknown ──► sent              (found later)
-//!   failed / unknown ──► queued             (user-initiated retry only; never automatic)
+//!   sending ──► unknown                     (no task delta for 5 min and not in Sent; R7)
+//!   failed / unknown ──► queued             (user retry; automatic only when the task line
+//!                                            was never written: 3 tries at 5, 15, 45 s; R9)
+//!   queued ──► scheduled (late hold)        (a send-later row waited for a down engine past
+//!                                            the late threshold; R6)
 //! ```
+//!
+//! A reminder ("remind me", SNZ-5) rides on the row: written in the same transaction as the
+//! send, started when the send is confirmed (R12, R13).
 //!
 //! `cancel` deletes a row that never reached the engine (held / scheduled / queued)
 //! or that the user discards (failed / unknown). Every transition is one transaction
@@ -78,11 +85,15 @@ impl OutboxState {
                 | (Sending, ConfirmPending)
                 | (Sending, Failed)
                 | (Sending, Sent)
+                | (Sending, Unknown)
                 | (ConfirmPending, Sent)
                 | (ConfirmPending, Unknown)
                 | (ConfirmPending, Failed)
                 | (Unknown, Sent)
                 | (Unknown, Queued)
+                // R7 marks a silent send unknown; the engine's late answer still settles it.
+                | (Unknown, Failed)
+                | (Unknown, ConfirmPending)
                 | (Failed, Queued)
         )
     }
@@ -116,6 +127,21 @@ pub struct NewOutboxItem {
     pub mode: SendMode,
 }
 
+/// The reminder a send carries (SNZ-5). Exactly one of `at` / `after_send_secs`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Remind {
+    /// Absolute due time (unix s).
+    pub at: Option<i64>,
+    /// Due this long after the confirmed send.
+    pub after_send_secs: Option<i64>,
+    /// "if no reply" (cancels on a reply) vs "regardless".
+    pub if_no_reply: bool,
+    /// The reply's thread: where the reminder goes when the sent copy cannot be found.
+    #[serde(default)]
+    pub thread_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutboxItem {
@@ -133,10 +159,22 @@ pub struct OutboxItem {
     /// The engine or app exited while this send's task was `remote`.
     pub interrupted: bool,
     pub attachments: Vec<String>,
+    /// The send-later time, kept after release (R6: the late rule is applied again when a
+    /// down engine returns). None for undo-window sends.
+    pub scheduled_for: Option<i64>,
+    pub remind: Option<Remind>,
+    /// Automatic retries used (R9).
+    pub auto_retries: i64,
+    /// A failed row with this set is retried automatically at that time.
+    pub auto_retry_at: Option<i64>,
 }
 
+/// Automatic retries of a send whose task line was never written (R9): delays in seconds.
+pub const AUTO_RETRY_DELAYS: [i64; 3] = [5, 15, 45];
+
 const COLS: &str = "id, account_id, header_message_id, draft_json, state, send_at, created_at, \
-     updated_at, engine_task_id, error, attempts, interrupted, attachments_json";
+     updated_at, engine_task_id, error, attempts, interrupted, attachments_json, scheduled_for, \
+     remind_at, remind_after_send_secs, remind_if_no_reply, remind_thread_id, auto_retries, auto_retry_at";
 
 pub(crate) fn from_row(r: &Row) -> rusqlite::Result<OutboxItem> {
     let state: String = r.get("state")?;
@@ -160,6 +198,17 @@ pub(crate) fn from_row(r: &Row) -> rusqlite::Result<OutboxItem> {
         attempts: r.get("attempts")?,
         interrupted: r.get("interrupted")?,
         attachments: json_col(r, "attachments_json")?,
+        scheduled_for: r.get("scheduled_for")?,
+        remind: r.get::<_, Option<bool>>("remind_if_no_reply")?.map(|if_no_reply| -> rusqlite::Result<Remind> {
+            Ok(Remind {
+                at: r.get("remind_at")?,
+                after_send_secs: r.get("remind_after_send_secs")?,
+                if_no_reply,
+                thread_id: r.get("remind_thread_id")?,
+            })
+        }).transpose()?,
+        auto_retries: r.get("auto_retries")?,
+        auto_retry_at: r.get("auto_retry_at")?,
     })
 }
 
@@ -195,6 +244,16 @@ impl AppDb {
 
     /// Record a send before anything is queued to the engine.
     pub fn outbox_create(&self, item: NewOutboxItem, now: i64) -> Result<OutboxItem> {
+        self.outbox_create_with(item, None, now)
+    }
+
+    /// Record a send and its reminder in one transaction (R12: a crash can never keep the
+    /// send and lose the reminder).
+    pub fn outbox_create_with(&self, item: NewOutboxItem, remind: Option<&Remind>, now: i64) -> Result<OutboxItem> {
+        let scheduled_for = match item.mode {
+            SendMode::At { at } => Some(at),
+            _ => None,
+        };
         let (state, send_at) = match item.mode {
             SendMode::Now => (OutboxState::Queued, None),
             SendMode::UndoWindow { until } => (OutboxState::Held, Some(until)),
@@ -206,9 +265,24 @@ impl AppDb {
         self.write(|tx| {
             let n = tx.execute(
                 "INSERT INTO outbox (id, account_id, header_message_id, draft_json, state, send_at, \
-                 created_at, updated_at, attachments_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?7,?8) \
+                 created_at, updated_at, attachments_json, scheduled_for, remind_at, remind_after_send_secs, \
+                 remind_if_no_reply, remind_thread_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?7,?8,?9,?10,?11,?12,?13) \
                  ON CONFLICT(header_message_id) DO NOTHING",
-                params![id, item.account_id, item.header_message_id, draft, state.as_str(), send_at, now, atts],
+                params![
+                    id,
+                    item.account_id,
+                    item.header_message_id,
+                    draft,
+                    state.as_str(),
+                    send_at,
+                    now,
+                    atts,
+                    scheduled_for,
+                    remind.and_then(|r| r.at),
+                    remind.and_then(|r| r.after_send_secs),
+                    remind.map(|r| r.if_no_reply),
+                    remind.and_then(|r| r.thread_id.clone())
+                ],
             )?;
             if n == 0 {
                 return Err(AppDbError::Conflict(format!(
@@ -353,7 +427,100 @@ impl AppDb {
                 send_at: Some(None),
                 ..Default::default()
             },
-        )
+        )?;
+        self.write(|tx| {
+            tx.execute("UPDATE outbox SET auto_retry_at=NULL, scheduled_for=NULL WHERE id=?1", [id])?;
+            get_in(tx, id)
+        })
+    }
+
+    /// sending → failed with certain non-delivery (the task line was never written, R9):
+    /// schedules an automatic retry while tries remain. Returns the row.
+    pub fn outbox_write_failed(&self, id: &str, error: &str, now: i64) -> Result<OutboxItem> {
+        let f = self.outbox_task_failed(id, error, now)?;
+        let next = AUTO_RETRY_DELAYS.get(f.auto_retries as usize).map(|d| now + d);
+        self.write(|tx| {
+            tx.execute("UPDATE outbox SET auto_retry_at=?2 WHERE id=?1", params![id, next])?;
+            get_in(tx, id)
+        })
+    }
+
+    /// failed → queued for an automatic retry whose time came (R9). Only rows that carry
+    /// `auto_retry_at` (never written to the engine) qualify.
+    pub fn outbox_auto_retry(&self, id: &str, now: i64) -> Result<OutboxItem> {
+        let cur = self.outbox_get(id)?;
+        if cur.state != OutboxState::Failed || cur.auto_retry_at.is_none() {
+            return Err(AppDbError::IllegalTransition {
+                kind: "outbox",
+                id: id.into(),
+                from: cur.state.as_str().into(),
+                to: "auto-retry".into(),
+            });
+        }
+        self.outbox_transition(
+            id,
+            OutboxState::Queued,
+            now,
+            Patch { clear_task: true, clear_error: true, ..Default::default() },
+        )?;
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE outbox SET auto_retry_at=NULL, auto_retries=auto_retries+1 WHERE id=?1",
+                [id],
+            )?;
+            get_in(tx, id)
+        })
+    }
+
+    /// Set or clear the reminder of a row that has not been confirmed sent yet (and the
+    /// pre-0.2.11 migration).
+    pub fn outbox_set_remind(&self, id: &str, r: Option<&Remind>) -> Result<OutboxItem> {
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE outbox SET remind_at=?2, remind_after_send_secs=?3, remind_if_no_reply=?4, \
+                 remind_thread_id=?5 WHERE id=?1",
+                params![
+                    id,
+                    r.and_then(|r| r.at),
+                    r.and_then(|r| r.after_send_secs),
+                    r.map(|r| r.if_no_reply),
+                    r.and_then(|r| r.thread_id.clone())
+                ],
+            )?;
+            get_in(tx, id)
+        })
+    }
+
+    /// The user answered for this send ("send now"): the late rule no longer applies to it.
+    pub fn outbox_clear_scheduled_for(&self, id: &str) -> Result<OutboxItem> {
+        self.write(|tx| {
+            tx.execute("UPDATE outbox SET scheduled_for=NULL WHERE id=?1", [id])?;
+            get_in(tx, id)
+        })
+    }
+
+    /// `sent` rows whose reminder has not been started (or skipped) yet: a crash or a failed
+    /// mail-DB read between the confirmation and the follow-up (R12).
+    pub fn outbox_reminders_unstarted(&self) -> Result<Vec<OutboxItem>> {
+        self.read(|c| query(c, "state='sent' AND remind_if_no_reply IS NOT NULL AND remind_started=0", params![]))
+    }
+
+    /// The reminder of a sent row was dealt with without a follow-up (skipped or dropped).
+    pub fn outbox_mark_remind_started(&self, id: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("UPDATE outbox SET remind_started=1 WHERE id=?1", [id])?;
+            Ok(())
+        })
+    }
+
+    /// Failed rows whose automatic retry is due.
+    pub fn outbox_auto_retries_due(&self, now: i64) -> Result<Vec<OutboxItem>> {
+        self.read(|c| query(c, "state='failed' AND auto_retry_at IS NOT NULL AND auto_retry_at <= ?1", [now]))
+    }
+
+    /// sending → unknown: no task delta for 5 minutes and the message is not in Sent (R7).
+    pub fn outbox_stuck_unknown(&self, id: &str, now: i64) -> Result<OutboxItem> {
+        self.outbox_transition(id, OutboxState::Unknown, now, Patch::default())
     }
 
     /// Change the time of a held or scheduled send (state unchanged).
@@ -369,7 +536,8 @@ impl AppDb {
                 });
             }
             tx.execute(
-                "UPDATE outbox SET send_at=?2, updated_at=?3 WHERE id=?1",
+                "UPDATE outbox SET send_at=?2, updated_at=?3, \
+                 scheduled_for = CASE WHEN state='scheduled' THEN ?2 ELSE scheduled_for END WHERE id=?1",
                 params![id, send_at, now],
             )?;
             get_in(tx, id)
@@ -382,7 +550,9 @@ impl AppDb {
     pub fn outbox_hold_late(&self, id: &str, now: i64) -> Result<OutboxItem> {
         self.write(|tx| {
             let cur = get_in(tx, id)?;
-            if cur.state != OutboxState::Scheduled {
+            // A released send-later row still waiting for its engine counts too (R6).
+            let queued_late = cur.state == OutboxState::Queued && cur.scheduled_for.is_some();
+            if cur.state != OutboxState::Scheduled && !queued_late {
                 return Err(AppDbError::IllegalTransition {
                     kind: "outbox",
                     id: id.into(),
@@ -391,7 +561,7 @@ impl AppDb {
                 });
             }
             tx.execute(
-                "UPDATE outbox SET send_at=NULL, updated_at=?2 WHERE id=?1",
+                "UPDATE outbox SET state='scheduled', send_at=NULL, updated_at=?2 WHERE id=?1",
                 params![id, now],
             )?;
             get_in(tx, id)
@@ -523,11 +693,14 @@ mod tests {
             (Sending, ConfirmPending),
             (Sending, Failed),
             (Sending, Sent),
+            (Sending, Unknown),
             (ConfirmPending, Sent),
             (ConfirmPending, Unknown),
             (ConfirmPending, Failed),
             (Unknown, Sent),
             (Unknown, Queued),
+            (Unknown, Failed),
+            (Unknown, ConfirmPending),
             (Failed, Queued),
         ];
         let mut n = 0;
@@ -675,6 +848,56 @@ mod tests {
         assert_eq!(t.db.outbox_engine_exited("acc1", 3).unwrap(), vec![a.id.clone()]);
         assert_eq!(t.db.outbox_get(&a.id).unwrap().state, ConfirmPending);
         assert_eq!(t.db.outbox_get(&b.id).unwrap().state, Sending);
+    }
+
+    #[test]
+    fn reminder_is_written_with_the_send() {
+        let t = testutil::open();
+        let r = Remind { at: None, after_send_secs: Some(2 * 86_400), if_no_reply: true, thread_id: Some("t1".into()) };
+        let i = t.db.outbox_create_with(new_item("r@p", SendMode::At { at: 500 }), Some(&r), 10).unwrap();
+        assert_eq!(i.remind.as_ref(), Some(&r));
+        assert_eq!(i.scheduled_for, Some(500));
+        let plain = t.db.outbox_create(new_item("p@p", SendMode::Now), 10).unwrap();
+        assert_eq!((plain.remind, plain.scheduled_for), (None, None));
+        // The send-later time survives release (R6).
+        let i = t.db.outbox_release(&i.id, 500).unwrap();
+        assert_eq!((i.state, i.scheduled_for, i.remind.is_some()), (Queued, Some(500), true));
+    }
+
+    #[test]
+    fn queued_send_later_row_can_be_held_late_but_a_plain_one_cannot() {
+        let t = testutil::open();
+        let a = t.db.outbox_create(new_item("a@p", SendMode::At { at: 100 }), 1).unwrap();
+        t.db.outbox_release(&a.id, 100).unwrap();
+        let h = t.db.outbox_hold_late(&a.id, 5000).unwrap();
+        assert_eq!((h.state, h.send_at, h.scheduled_for), (Scheduled, None, Some(100)));
+        let b = t.db.outbox_create(new_item("b@p", SendMode::Now), 1).unwrap();
+        assert!(matches!(t.db.outbox_hold_late(&b.id, 5000), Err(AppDbError::IllegalTransition { .. })));
+    }
+
+    #[test]
+    fn automatic_retry_three_times_then_stops() {
+        let t = testutil::open();
+        let i = t.db.outbox_create(new_item("w@p", SendMode::Now), 1).unwrap();
+        let mut now = 10;
+        for (n, d) in AUTO_RETRY_DELAYS.iter().enumerate() {
+            t.db.outbox_mark_sending(&i.id, &format!("t{n}"), now).unwrap();
+            let f = t.db.outbox_write_failed(&i.id, "not sent: pipe closed", now).unwrap();
+            assert_eq!((f.state, f.auto_retry_at), (Failed, Some(now + d)));
+            assert!(t.db.outbox_auto_retries_due(now + d - 1).unwrap().is_empty());
+            assert_eq!(t.db.outbox_auto_retries_due(now + d).unwrap().len(), 1);
+            let q = t.db.outbox_auto_retry(&i.id, now + d).unwrap();
+            assert_eq!((q.state, q.auto_retries, q.auto_retry_at), (Queued, n as i64 + 1, None));
+            now += d + 1;
+        }
+        t.db.outbox_mark_sending(&i.id, "t-last", now).unwrap();
+        let f = t.db.outbox_write_failed(&i.id, "not sent", now).unwrap();
+        assert_eq!((f.state, f.auto_retry_at), (Failed, None), "three tries, then it is yours");
+        assert!(t.db.outbox_auto_retry(&i.id, now + 100).is_err());
+        // A task error (may have reached the server) never retries automatically.
+        let j = t.db.outbox_create(new_item("x@p", SendMode::Now), 1).unwrap();
+        t.db.outbox_mark_sending(&j.id, "tj", 2).unwrap();
+        assert_eq!(t.db.outbox_task_failed(&j.id, "send-failed", 3).unwrap().auto_retry_at, None);
     }
 
     #[test]

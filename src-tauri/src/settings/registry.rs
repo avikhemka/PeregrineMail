@@ -195,6 +195,33 @@ fn job_models(v: &Value) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
+/// "HH:MM", 24-hour.
+fn clock(v: &Value) -> Result<Value, String> {
+    let s = v.as_str().map(str::trim).ok_or("must be a time like \"09:00\"")?;
+    let ok = s.split_once(':').is_some_and(|(h, m)| {
+        h.len() <= 2 && m.len() == 2 && h.parse::<u32>().is_ok_and(|h| h < 24) && m.parse::<u32>().is_ok_and(|m| m < 60)
+    });
+    if !ok {
+        return Err("must be a time like \"09:00\"".into());
+    }
+    let (h, m) = s.split_once(':').unwrap();
+    Ok(json!(format!("{:02}:{}", h.parse::<u32>().unwrap(), m)))
+}
+
+/// An IANA zone name ("Asia/Kathmandu") or null for the system zone.
+fn zone(v: &Value) -> Result<Value, String> {
+    match v {
+        Value::Null => Ok(Value::Null),
+        Value::String(s) if s.trim().is_empty() => Ok(Value::Null),
+        Value::String(s)
+            if s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c)) =>
+        {
+            Ok(json!(s.trim()))
+        }
+        _ => Err("must be a time zone like \"Asia/Kathmandu\" or null".into()),
+    }
+}
+
 fn opt_string(v: &Value, max: usize) -> Result<Value, String> {
     match v {
         Value::Null => Ok(Value::Null),
@@ -224,6 +251,26 @@ pub fn former_default(key: &str) -> Option<(u32, Value)> {
 pub const SYNC_BODY_WINDOW_KEY: &str = "sync.bodyWindowDays";
 
 pub static KEYS: &[KeyDef] = &[
+    // Natural-language scheduling (0.2.11; docs/m1-design.md "Send later and Remind").
+    // Read by the UI's time parser (src/lib/when); the backend stores instants only.
+    KeyDef { key: "when.morning", doc: "“tom”, weekdays, dates and “morn” default to this time.", default: || json!("09:00"), validate: clock },
+    KeyDef { key: "when.afternoon", doc: "Time for “aft” / “afternoon”.", default: || json!("14:00"), validate: clock },
+    KeyDef { key: "when.evening", doc: "Time for “eve” / “evening”; “later” stops here when it is sooner.", default: || json!("18:00"), validate: clock },
+    KeyDef { key: "when.night", doc: "Time for “night” and “tonight”.", default: || json!("21:00"), validate: clock },
+    KeyDef { key: "when.workStart", doc: "Working hours start: a bare hour (“tom 8”) prefers this range.", default: || json!("07:00"), validate: clock },
+    KeyDef { key: "when.workEnd", doc: "Working hours end (inclusive).", default: || json!("20:00"), validate: clock },
+    KeyDef { key: "when.laterHours", doc: "“later” adds this many hours.", default: || json!(3), validate: |v| int_range(v, 1, 12, "hours") },
+    KeyDef { key: "when.laterStepMinutes", doc: "“later” rounds up to this many minutes.", default: || json!(15), validate: |v| int_range(v, 1, 60, "minutes") },
+    KeyDef { key: "when.laterLimit", doc: "“later” past this time becomes tomorrow morning.", default: || json!("22:00"), validate: clock },
+    KeyDef { key: "when.dateOrder", doc: "Numeric dates: dmy (5/6 = 5 June) or mdy.", default: || json!("dmy"), validate: |v| one_of(v, &["dmy", "mdy"]) },
+    KeyDef { key: "when.weekStart", doc: "First day of the week for “next week” (0 = Sunday, 1 = Monday).", default: || json!(1), validate: |v| int_range(v, 0, 6, "days") },
+    KeyDef { key: "when.weekendDay", doc: "Day for “weekend” (0 = Sunday … 6 = Saturday).", default: || json!(6), validate: |v| int_range(v, 0, 6, "days") },
+    KeyDef { key: "when.weekendTime", doc: "Time for “weekend”.", default: || json!("09:00"), validate: clock },
+    KeyDef { key: "when.homeZone", doc: "The zone days are named in (“tom” is tomorrow here); null = the Mac's zone.", default: || Value::Null, validate: zone },
+    KeyDef { key: "remind.defaultMode", doc: "Reminders start as “if no reply” or “regardless”.", default: || json!("ifNoReply"), validate: |v| one_of(v, &["ifNoReply", "regardless"]) },
+    KeyDef { key: "remind.auto", doc: "Default reminders: off, or on every message to someone outside my domains.", default: || json!("off"), validate: |v| one_of(v, &["off", "external"]) },
+    KeyDef { key: "remind.autoDays", doc: "Default reminders wait this many days.", default: || json!(3), validate: |v| int_range(v, 1, 7, "days") },
+    KeyDef { key: "remind.weekdaysOnly", doc: "A default reminder due on Saturday or Sunday moves to Monday.", default: || json!(true), validate: boolean },
     KeyDef {
         key: "undoSendSeconds",
         doc: "Undo-send window in seconds, 0–30 (SND-1). 0 sends at once.",

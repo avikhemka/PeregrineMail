@@ -33,12 +33,12 @@ pub use ai_usage::{AiUsageRow, COST_ESTIMATED, COST_PROVIDER, COST_UNKNOWN};
 #[allow(unused_imports)]
 pub use drafts::DraftRow;
 #[allow(unused_imports)]
-pub use followups::{FollowUp, FollowUpState};
+pub use followups::{FollowUp, FollowUpState, NewFollowUp};
 #[allow(unused_imports)]
 pub use identities::{FromRule, Identity, NewIdentity, ReplySigChoice, SigChoice};
 pub use signatures::{Signature, SOURCE_GMAIL_PREFIX, SOURCE_MANUAL};
 #[allow(unused_imports)]
-pub use outbox::{NewOutboxItem, OutboxItem, OutboxState, SendMode};
+pub use outbox::{AUTO_RETRY_DELAYS, NewOutboxItem, OutboxItem, OutboxState, Remind, SendMode};
 #[allow(unused_imports)]
 pub use purge::AccountPurge;
 #[allow(unused_imports)]

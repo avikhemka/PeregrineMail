@@ -45,6 +45,11 @@ pub fn set_quitting() {
     QUITTING.store(true, Ordering::SeqCst);
 }
 
+/// A quit was stopped (R10 quit warning): window closes hide again.
+pub fn clear_quitting() {
+    QUITTING.store(false, Ordering::SeqCst);
+}
+
 pub fn quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }

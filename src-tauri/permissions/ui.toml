@@ -5,7 +5,7 @@
 #
 # Registered but deliberately not exposed (no UI caller yet; the guard test in
 # src/lib.rs keeps this list honest):
-#   follow_up_cancel, follow_ups_list, unsubscribe_info
+#   unsubscribe_info
 #
 # To expose a new command: add it to generate_handler!, to COMMANDS in build.rs,
 # and its allow-<name> (underscores become hyphens) here. Grant only what the UI
@@ -130,4 +130,7 @@ permissions = [
   "allow-native-mail-app-status",
   "allow-native-mail-app-make-default",
   "allow-ui-log",
+  "allow-app-quit",
+  "allow-follow-up-cancel",
+  "allow-follow-ups-list",
 ]

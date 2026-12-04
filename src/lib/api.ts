@@ -813,6 +813,16 @@ export interface DraftState {
   scheduledFor?: number;
   /** SND-3: the follow-up reminder (days) the cancelled send carried. */
   followUpDays?: number;
+  /** R14: the reminder the cancelled send carried. */
+  remind?: RemindOptions;
+}
+
+/** SNZ-5 "remind me" on a send: exactly one of `at` (unix s) or `afterSendSecs`. */
+export interface RemindOptions {
+  at?: number;
+  afterSendSecs?: number;
+  /** "if no reply" (default) vs "regardless". */
+  ifNoReply: boolean;
 }
 
 export interface DraftPatch {
@@ -832,8 +842,10 @@ export interface SendOptions {
   undoWindowSec?: number;
   /** "Send and mark done" (CMP-8): result carries the thread id to archive. */
   archiveThread?: boolean;
-  /** SNZ-5: remind if no reply in N days (1..365); starts once the message is confirmed in Sent. */
+  /** SNZ-5 (before 0.2.11): remind if no reply in N days. Prefer `remind`. */
   followUpDays?: number;
+  /** SNZ-5: the reminder, stored with the send; it starts once the message is confirmed in Sent. */
+  remind?: RemindOptions;
   /** The composer's final edits, applied atomically before the send is recorded (a failed
    *  last autosave can never send stale content or the wrong From). */
   patch?: DraftPatch;
@@ -873,6 +885,22 @@ export interface OutboxItem {
   /** SND-5: held because it was found too late (the Mac was off); `sendAt` is null, `lateSendAt` keeps the time. */
   needsConfirmation?: boolean;
   lateSendAt?: number | null;
+  /** R6: queued 30 s+ while its engine is down ("Waiting to send — mail engine is restarting"). */
+  waitingEngine?: boolean;
+  /** R9: an automatic retry is scheduled (unix s). */
+  autoRetryAt?: number | null;
+  /** The reminder the send carries. */
+  remind?: RemindOptions | null;
+}
+
+/** `outbox:notice` (R6–R9, R13). */
+export interface OutboxNoticeEvent {
+  outboxId: string;
+  accountId: string;
+  kind: "waiting-engine" | "still-sending" | "stuck-unknown" | "failed" | "remind-skipped" | "remind-failed" | "retrying";
+  subject: string;
+  detail?: string;
+  at?: number;
 }
 
 export interface OutboxUpdateEvent {
@@ -882,6 +910,8 @@ export interface OutboxUpdateEvent {
   /** An OutboxState, or "cancelled" after undo / discard. */
   state: OutboxState | "cancelled";
   error: string | null;
+  /** R9: a `failed` row is retried automatically at this time (unix s): not final yet. */
+  autoRetryAt?: number | null;
 }
 
 /** ACT-4 `bulk_select`: a Rust-side selection of every row of a view (src-tauri/src/db/bulk.rs). */
