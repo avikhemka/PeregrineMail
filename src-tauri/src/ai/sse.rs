@@ -128,6 +128,9 @@ pub struct ChunkInfo {
     pub error: Option<(String, String)>,
     /// The provider said the message is complete (Anthropic `message_stop`).
     pub done: bool,
+    /// The reply stopped at the `max_tokens` limit (OpenRouter `finish_reason: "length"`,
+    /// Claude API `stop_reason: "max_tokens"`): the text is cut short.
+    pub cut: bool,
 }
 
 #[derive(Deserialize)]
@@ -214,6 +217,9 @@ pub fn interpret(data: &str) -> ChunkInfo {
             } else if c.finish_reason.as_deref() == Some("error") {
                 info.error = Some(("provider-error".into(), "The model stopped with an error.".into()));
             }
+        }
+        if c.finish_reason.as_deref() == Some("length") {
+            info.cut = true;
         }
     }
     if !delta.is_empty() {

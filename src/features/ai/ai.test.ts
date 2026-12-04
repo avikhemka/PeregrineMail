@@ -150,7 +150,7 @@ describe("AiBus", () => {
     cbs.chunk!({ requestId: "r1", delta: "late" });
     expect(seen).toEqual(["Hel", "Hello"]);
     expect(done).toHaveBeenCalledTimes(1);
-    expect(done).toHaveBeenCalledWith("Hello", null);
+    expect(done).toHaveBeenCalledWith("Hello", null, { incomplete: false });
   });
 
   it("replays events that arrived before the command resolved", async () => {
@@ -167,7 +167,7 @@ describe("AiBus", () => {
     resolve(started("r2"));
     await tick();
     expect(seen).toEqual(["a", "ab"]);
-    expect(done).toHaveBeenCalledWith("ab", null);
+    expect(done).toHaveBeenCalledWith("ab", null, { incomplete: false });
   });
 
   it("cancel stops delivery, calls ai_cancel and swallows the cancelled error", async () => {

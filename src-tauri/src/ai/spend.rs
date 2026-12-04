@@ -21,6 +21,8 @@ pub const KIND_ASK: &str = "ask";
 pub const KIND_STYLE: &str = "style";
 pub const KIND_AUTO_SUMMARY: &str = "auto-summary";
 pub const KIND_AUTO_CATEGORY: &str = "auto-category";
+/// Translate a message into the "Translate to" language (user-triggered only).
+pub const KIND_TRANSLATE: &str = "translate";
 
 pub const OUTCOME_OK: &str = "ok";
 pub const OUTCOME_ERROR: &str = "error";

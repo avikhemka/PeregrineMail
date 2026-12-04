@@ -7,7 +7,7 @@
 //! internal: the UI shows no request details); the streaming commands send that preview.
 //! Settings live in the app DB (`ai.provider`, `ai.defaultModel`, `ai.anthropic.defaultModel`,
 //! the per-job models `ai.models` / `ai.anthropic.models` (`jobs.rs`), `ai.accountEnabled`, the
-//! model caches); finished summaries in the `ai_cache` table; every
+//! model caches); finished summaries and translations in the `ai_cache` table; every
 //! request's tokens and cost in `ai_usage` (`spend.rs`, shown in Settings → AI).
 
 pub mod anthropic;
@@ -17,6 +17,7 @@ pub mod client;
 pub mod commands;
 pub mod context;
 pub mod jobs;
+pub mod lang;
 pub mod prompts;
 pub mod provider;
 pub mod spend;
@@ -35,8 +36,8 @@ use serde::{Deserialize, Serialize};
 use crate::appdb::{AiCacheEntry, AppDb};
 use crate::types::{
     AiAskArgs, AiCachedSummary, AiChunkEvent, AiDoneEvent, AiErrorEvent, AiKeySaved, AiModel, AiOpenRouterUsage,
-    AiEditOp, AiPreview, AiProviderStatus, AiRequest, AiRewriteArgs, AiRewriteOrigin, AiSettingsInput, AiSource, AiSpend, AiStarted, AiStatus, CmdError,
-    CmdResult, ThreadDetail,
+    AiEditOp, AiMessageLanguage, AiPreview, AiProviderStatus, AiRequest, AiRewriteArgs, AiRewriteOrigin, AiSettingsInput, AiSource, AiSpend,
+    AiStarted, AiStatus, AiStoredTranslation, AiThreadExtras, AiThreadLanguages, CmdError, CmdResult, ThreadDetail,
 };
 use client::{ApiKey, ChatRequest, Meter};
 use spend::Recorder;
@@ -52,6 +53,8 @@ const KEY_USAGE_TTL_SECS: i64 = 600;
 const DEFAULT_CONTEXT: usize = 16_384;
 /// Cap on thread context regardless of model size (cost control).
 const MAX_THREAD_TOKENS: usize = 24_000;
+/// Cap on one message sent for translation (tokens).
+const MAX_TRANSLATE_TOKENS: usize = 12_000;
 /// AI-6: `{accountId: text}` writing-style profiles (registered setting, user-editable).
 pub const S_STYLE_PROFILES: &str = "ai.styleProfiles";
 /// Longest style profile kept (chars).
@@ -70,6 +73,15 @@ pub const REWRITE_HISTORY_ENTRY_MAX: usize = 500;
 pub const REWRITE_CONTEXT_MAX: usize = 1_500;
 /// `ai_cache.kind` of a thread summary.
 pub const CACHE_SUMMARY: &str = "summary";
+/// `ai_cache.kind` prefix of a message translation: `translation:<language>:<message id>`.
+pub const CACHE_TRANSLATION: &str = "translation";
+/// Language detections kept in memory (by message id) before the map starts over.
+const LANG_CACHE_MAX: usize = 4096;
+
+/// `ai_cache.kind` of the translation of `message_id` into `lang`.
+pub fn translation_kind(lang: &str, message_id: &str) -> String {
+    format!("{CACHE_TRANSLATION}:{lang}:{message_id}")
+}
 
 pub const EV_CHUNK: &str = "ai:chunk";
 pub const EV_DONE: &str = "ai:done";
@@ -221,6 +233,9 @@ pub struct AiService {
     offered: Mutex<HashMap<Provider, Option<Arc<HashSet<String>>>>>,
     /// Stale per-job choices already logged (provider, job, model): logged once, not per call.
     stale_logged: Mutex<HashSet<(Provider, &'static str, String)>>,
+    /// Translate: each message's detected language by message id (`None` = too short to tell).
+    /// Message text never changes, so an entry stays valid; capped at [`LANG_CACHE_MAX`].
+    langs: Mutex<HashMap<String, Option<lang::Detected>>>,
 }
 
 /// A running request: how to stop it, and how to log what it consumed if it is stopped.
@@ -230,10 +245,12 @@ struct Inflight {
     rec: Recorder,
 }
 
-/// Where a finished summary is cached (PRD §7.4).
+/// Where a finished summary or translation is cached (PRD §7.4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CacheTarget {
     pub thread_id: String,
+    /// `ai_cache.kind`: [`CACHE_SUMMARY`] or a [`translation_kind`].
+    pub kind: String,
     pub version_key: String,
     pub message_count: u32,
 }
@@ -251,7 +268,7 @@ pub struct Prepared {
     /// Claude API: a second cache breakpoint inside the user message, at this byte offset (the
     /// end of the `<thread>` block, the same in every refine round of an AI bar session).
     pub cache_user_prefix: Option<usize>,
-    /// Summaries: store the finished text in `ai_cache`.
+    /// Summaries and translations: store the finished text in `ai_cache`.
     pub cache: Option<CacheTarget>,
     /// Structured output: the reply must be JSON matching this schema (SPL-6 categories).
     /// OpenRouter `response_format: json_schema`, Claude API `output_config.format`.
@@ -278,11 +295,91 @@ fn err(code: &str, msg: impl Into<String>) -> CmdError {
     CmdError::new(code, msg)
 }
 
+/// The text of a message that Translate sends: its own text (quoted history dropped by the
+/// sanitiser), links kept as `text (address)`; the snippet when the body is not downloaded.
+pub fn translation_source(m: &crate::types::MessageView) -> String {
+    match &m.body_html {
+        Some(h) => context::html_to_text_links(h),
+        None => m.snippet.trim().to_string(),
+    }
+}
+
+/// Fewest characters of a message worth sending for translation when it has to be cut to fit
+/// the model: less is refused (`too-long`) rather than sent and stored as "the translation".
+const MIN_TRANSLATE_CHARS: usize = 400;
+
+/// Translate's input and reply budget for a model with `ctx` tokens of context: the source
+/// text to send (cut when it does not fit), the `max_tokens` to ask for, and whether it was cut.
+/// The budget is worked out from the source first and the reply from what is actually sent.
+/// Tokens are counted pessimistically: up to one per source character (Devanagari, CJK), and
+/// up to 1.5 per source character for the reply (a CJK character often becomes a word or
+/// two of English). Errors with `too-long` when the model's context leaves too little room.
+pub fn translate_budget(text: &str, ctx: usize, system_tokens: usize) -> CmdResult<(String, u32, bool)> {
+    const REPLY_MIN: usize = 1024;
+    const REPLY_MAX: usize = 16_000;
+    const OVERHEAD: usize = 512 + 400;
+    let room = ctx.saturating_sub(system_tokens + OVERHEAD);
+    // c chars in: up to c tokens of prompt and 1.5c of reply.
+    let fit_chars = (room * 2 / 5).min(MAX_TRANSLATE_TOKENS * 2);
+    let total = text.chars().count();
+    if total > fit_chars && fit_chars < MIN_TRANSLATE_CHARS {
+        return Err(err(
+            "too-long",
+            "This message is too long for the Translation model. Choose a model with a larger context under Settings \u{2192} AI \u{2192} Model for each job.",
+        ));
+    }
+    let (sent, cut) = context::truncate_chars(text, fit_chars);
+    let chars = sent.chars().count();
+    let reply = (chars * 3 / 2 + 400).clamp(REPLY_MIN, REPLY_MAX).min(room.saturating_sub(chars)).max(256);
+    Ok((sent, reply as u32, cut))
+}
+
 /// The thread state a summary describes: newest non-draft message id + message count.
 pub fn summary_version(t: &ThreadDetail) -> (String, u32) {
     let msgs: Vec<_> = t.messages.iter().filter(|m| !m.draft).collect();
     let newest = msgs.iter().enumerate().max_by_key(|(i, m)| (m.date, *i)).map(|(_, m)| m.id.as_str()).unwrap_or("");
     (format!("{newest}:{}", msgs.len()), msgs.len() as u32)
+}
+
+/// `version_key` of a summary of `t` written in `lang`: the thread state, then `|lang`. A
+/// summary in another language than the Summary language setting is not current.
+pub fn summary_key(t: &ThreadDetail, lang: &str) -> String {
+    with_lang(&summary_version(t).0, lang)
+}
+
+/// `state|lang`.
+pub fn with_lang(state: &str, lang: &str) -> String {
+    format!("{state}|{lang}")
+}
+
+/// A stored summary's `version_key` against the one for the thread now (`now`, from
+/// [`summary_key`] / `auto::line_key`): (same thread state, written in `lang`). Rows from
+/// before the language rule carry no `|lang`: their text is checked on this Mac instead, so
+/// one already in `lang` stays current and one in the mail's language does not.
+pub fn summary_key_matches(stored: &str, now: &str, text: &str, lang: &str) -> (bool, bool) {
+    let (now_state, _) = split_lang(now);
+    let (state, l) = split_lang(stored);
+    let lang_ok = match l {
+        Some(l) => l == lang,
+        None => text_in_language(text, lang),
+    };
+    (state == now_state, lang_ok)
+}
+
+fn split_lang(key: &str) -> (&str, Option<&str>) {
+    match key.rsplit_once('|') {
+        Some((s, l)) => (s, Some(l)),
+        None => (key, None),
+    }
+}
+
+/// Is `text` written in `lang` (a language name, "English")? Too short to tell counts as yes.
+pub fn text_in_language(text: &str, lang: &str) -> bool {
+    match lang::detect_plain(text) {
+        None => true,
+        Some(d) if lang.trim().eq_ignore_ascii_case("english") => d.english,
+        Some(d) => d.name.eq_ignore_ascii_case(lang.trim()),
+    }
 }
 
 impl AiService {
@@ -309,6 +406,7 @@ impl AiService {
             key_gen: std::sync::atomic::AtomicU64::new(0),
             offered: Mutex::new(HashMap::new()),
             stale_logged: Mutex::new(HashSet::new()),
+            langs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -763,7 +861,8 @@ impl AiService {
                 if t.account_id != account_id && !t.account_id.is_empty() {
                     self.require_enabled(&t.account_id)?;
                 }
-                Some(t)
+                // Stored translations go in with their messages (as the summary and Ask see them).
+                Some(self.with_translations(t))
             }
             None => None,
         };
@@ -946,12 +1045,13 @@ impl AiService {
                     .map_err(CmdError::from)?
                     .ok_or_else(|| err("not-found", format!("thread {}", a.thread_id)))?;
                 self.require_enabled(&t.account_id)?;
-                let system = prompts::summarize_system();
+                let system = prompts::summarize_system(&self.summary_language());
                 let max_tokens = 500;
                 let f = context::fit_thread(&t, Self::thread_budget(self.context_length(p, &model), max_tokens, &system));
                 let user = prompts::summarize_user(&f.text);
-                let (version_key, message_count) = summary_version(&t);
-                let cache = CacheTarget { thread_id: a.thread_id.clone(), version_key, message_count };
+                let message_count = summary_version(&t).1;
+                let version_key = summary_key(&t, &self.summary_language());
+                let cache = CacheTarget { thread_id: a.thread_id.clone(), kind: CACHE_SUMMARY.into(), version_key, message_count };
                 let acct = Some(t.account_id.clone());
                 (model, prompts::messages(system, user), max_tokens, 0.2, provider::EFFORT_SUMMARY, Some(f), 0, Some(cache), spend::KIND_SUMMARIZE, acct)
             }
@@ -975,6 +1075,36 @@ impl AiService {
                 let user = prompts::style_user(&samples);
                 let acct = Some(a.account_id.clone());
                 (model, prompts::messages(system, user), STYLE_MAX_TOKENS, 0.3, provider::EFFORT_STYLE, None, samples.len(), None, spend::KIND_STYLE, acct)
+            }
+            AiRequest::Translate(a) => {
+                let model = self.model_for(p, Job::Translate, a.model.as_ref())?;
+                let t = mail
+                    .thread(&a.thread_id)
+                    .map_err(CmdError::from)?
+                    .ok_or_else(|| err("not-found", format!("thread {}", a.thread_id)))?;
+                self.require_enabled(&t.account_id)?;
+                let m = t
+                    .messages
+                    .iter()
+                    .find(|m| m.id == a.message_id)
+                    .ok_or_else(|| err("not-found", format!("message {}", a.message_id)))?;
+                let text = translation_source(m);
+                if text.trim().is_empty() {
+                    return Err(err("empty", "This message has no text to translate."));
+                }
+                let target = self.translate_to();
+                let system = prompts::translate_system(&target);
+                let (text, max_tokens, cut) = translate_budget(&text, self.context_length(p, &model), context::estimate_tokens(&system))?;
+                let fit = context::FittedThread { text: String::new(), truncated: cut, omitted: 0, included: 1 };
+                let user = prompts::translate_user(&text);
+                let cache = CacheTarget {
+                    thread_id: a.thread_id.clone(),
+                    kind: translation_kind(&target, &a.message_id),
+                    version_key: a.message_id.clone(),
+                    message_count: 0,
+                };
+                let acct = Some(t.account_id.clone());
+                (model, prompts::messages(system, user), max_tokens, 0.2, provider::EFFORT_TRANSLATE, Some(fit), 0, Some(cache), spend::KIND_TRANSLATE, acct)
             }
             AiRequest::Ask(_) | AiRequest::Rewrite(_) => unreachable!("handled above"),
         };
@@ -1061,7 +1191,7 @@ impl AiService {
             });
         }
         let today = context::fmt_date(crate::appdb::now_unix());
-        let system = prompts::ask_system(&today[..10]);
+        let system = prompts::ask_system(&today[..10], &self.summary_language());
         let budget = Self::thread_budget(self.context_length(p, &model), ASK_MAX_TOKENS, &format!("{system}{question}"));
         let (sources_text, sources, _) = ask::fit_sources(&threads, budget);
         if sources.is_empty() {
@@ -1106,31 +1236,160 @@ impl AiService {
 
     // ---------------------------------------------------------------- AI cache (§7.4)
 
-    /// The stored summary of `thread_id` for the active provider and the model summaries use
-    /// (per-job choice, else the default; a summary by another model is not served), only
-    /// when it was written for the thread as it is now (newest message and count). Local only.
+    /// The stored summary of `thread_id` (owner request, 4 Dec 2026: "if I have created a
+    /// summary, I'd like to see that"): the newest one written by hand, by whichever provider
+    /// and model (they are metadata: changing the model does not discard a summary), else the
+    /// automatic one-line summary (AI-8). `current` says whether it was written for the thread
+    /// as it is now (newest message id + count); an older one is still returned, with how many
+    /// messages arrived since, and is only redone when the user asks. Local only: never sends
+    /// anything. None for an account with AI off.
     pub fn cached_summary(&self, thread_id: &str, mail: &dyn MailSource) -> CmdResult<Option<AiCachedSummary>> {
-        let p = self.provider()?;
-        if self.key(p)?.is_none() {
-            return Ok(None);
-        }
-        let Some(model) = self.job_model(p, Job::Summarize)? else { return Ok(None) };
         let Some(t) = mail.thread(thread_id).map_err(CmdError::from)? else { return Ok(None) };
+        self.cached_summary_of(&t)
+    }
+
+    /// `ai_thread_extras`: what a conversation shows from the AI cache when it opens: its stored
+    /// summary and each message's language with the stored translations, from one read of the
+    /// thread. The UI fetches it with the thread detail so both are there on the first frame.
+    /// Local only: never sends anything.
+    pub fn thread_extras(&self, thread_id: &str, mail: &dyn MailSource) -> CmdResult<AiThreadExtras> {
+        let Some(t) = mail.thread(thread_id).map_err(CmdError::from)? else {
+            return Ok(AiThreadExtras { summary: None, languages: AiThreadLanguages { target: self.translate_to(), messages: Vec::new(), translations: Vec::new() } });
+        };
+        Ok(AiThreadExtras { summary: self.cached_summary_of(&t)?, languages: self.thread_languages_of(&t)? })
+    }
+
+    fn cached_summary_of(&self, t: &ThreadDetail) -> CmdResult<Option<AiCachedSummary>> {
+        let thread_id = t.id.as_str();
         if !self.account_enabled(&t.account_id)? {
             return Ok(None);
         }
-        let (version_key, _) = summary_version(&t);
-        let e = self
-            .appdb()?
-            .ai_cache_get(thread_id, CACHE_SUMMARY, p.id(), &model)
-            .map_err(|e| err("internal", format!("ai cache: {e}")))?;
-        Ok(e.filter(|e| e.version_key == version_key).map(|e| AiCachedSummary {
+        let db = self.appdb()?;
+        let ce = |e: crate::appdb::AppDbError| err("internal", format!("ai cache: {e}"));
+        let count = summary_version(t).1;
+        let lang = self.summary_language();
+        let (e, auto, now_key) = match db.ai_cache_latest(thread_id, CACHE_SUMMARY).map_err(ce)? {
+            Some(e) => (e, false, summary_key(t, &lang)),
+            None => match db.ai_cache_latest(thread_id, auto::KIND_LINE).map_err(ce)? {
+                Some(e) => (e, true, auto::line_key(t, &lang)),
+                None => return Ok(None),
+            },
+        };
+        let (same_state, lang_ok) = summary_key_matches(&e.version_key, &now_key, &e.text, &lang);
+        let current = same_state && lang_ok;
+        Ok(Some(AiCachedSummary {
+            provider: Provider::parse(&e.provider).unwrap_or_default(),
             text: e.text,
-            provider: p,
             model: e.model,
-            message_count: e.message_count,
+            // An automatic row keeps the list row's count (drafts included): report the
+            // thread's non-draft count while it still describes the thread.
+            message_count: if auto && same_state { count } else { e.message_count },
             created_at: e.created_at,
+            current,
+            newer_messages: if same_state { 0 } else { count.saturating_sub(e.message_count).max(1) },
+            auto,
+            other_language: !lang_ok,
         }))
+    }
+
+    // ---------------------------------------------------------------- languages, Translate
+
+    /// `ai.summaryLanguage` (default English): what summaries and answers are written in.
+    pub fn summary_language(&self) -> String {
+        self.language_setting(crate::settings::registry::SUMMARY_LANGUAGE_KEY)
+    }
+
+    /// `ai.translateTo` (default English).
+    pub fn translate_to(&self) -> String {
+        self.language_setting(crate::settings::registry::TRANSLATE_TO_KEY)
+    }
+
+    fn language_setting(&self, key: &str) -> String {
+        self.setting::<String>(key)
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "English".to_string())
+    }
+
+    /// A message's main language, from the in-memory cache or detected now (< 2 ms). `None`:
+    /// no body yet (not cached, so it is looked at again once the body arrives) or too short.
+    pub fn message_language(&self, m: &crate::types::MessageView) -> Option<lang::Detected> {
+        if let Some(d) = self.langs.lock().get(&m.id) {
+            return d.clone();
+        }
+        let h = m.body_html.as_deref()?;
+        let d = lang::detect_plain(&context::html_to_text(h));
+        let mut c = self.langs.lock();
+        if c.len() >= LANG_CACHE_MAX {
+            c.clear();
+        }
+        c.insert(m.id.clone(), d.clone());
+        d
+    }
+
+    /// `ai_thread_languages`: the language of each non-draft message with text to tell from,
+    /// and the stored translations into the "Translate to" language. Local only.
+    pub fn thread_languages(&self, thread_id: &str, mail: &dyn MailSource) -> CmdResult<AiThreadLanguages> {
+        let Some(t) = mail.thread(thread_id).map_err(CmdError::from)? else {
+            return Ok(AiThreadLanguages { target: self.translate_to(), messages: Vec::new(), translations: Vec::new() });
+        };
+        self.thread_languages_of(&t)
+    }
+
+    fn thread_languages_of(&self, t: &ThreadDetail) -> CmdResult<AiThreadLanguages> {
+        let target = self.translate_to();
+        let messages = t
+            .messages
+            .iter()
+            .filter(|m| !m.draft)
+            .filter_map(|m| {
+                self.message_language(m).map(|d| AiMessageLanguage { message_id: m.id.clone(), code: d.code, name: d.name, english: d.english })
+            })
+            .collect();
+        let translations = self.stored_translations(t, &target)?;
+        Ok(AiThreadLanguages { target, messages, translations })
+    }
+
+    /// Stored translations of `t`'s messages into `target`, newest per message.
+    fn stored_translations(&self, t: &ThreadDetail, target: &str) -> CmdResult<Vec<AiStoredTranslation>> {
+        if !self.account_enabled(&t.account_id)? {
+            return Ok(Vec::new());
+        }
+        let prefix = format!("{CACHE_TRANSLATION}:{target}:");
+        let rows = self
+            .appdb()?
+            .ai_cache_kind_prefix(&t.id, &prefix, true)
+            .map_err(|e| err("internal", format!("ai cache: {e}")))?;
+        let mut seen = HashSet::new();
+        Ok(rows
+            .into_iter()
+            .filter(|e| t.messages.iter().any(|m| m.id == e.version_key) && seen.insert(e.version_key.clone()))
+            .map(|e| AiStoredTranslation {
+                message_id: e.version_key,
+                lang: target.to_string(),
+                text: e.text,
+                provider: e.provider,
+                model: e.model,
+                created_at: e.created_at,
+            })
+            .collect())
+    }
+
+    /// An AI draft's thread with each translated message's English (Translate-to) text added
+    /// after its original, so the draft has it as context. Nothing else changes.
+    fn with_translations(&self, mut t: ThreadDetail) -> ThreadDetail {
+        let target = self.translate_to();
+        let Ok(tr) = self.stored_translations(&t, &target) else { return t };
+        for x in tr {
+            if let Some(m) = t.messages.iter_mut().find(|m| m.id == x.message_id) {
+                let esc = x.text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\n', "<br>");
+                let orig = m.body_html.clone().unwrap_or_else(|| format!("<p>{}</p>", m.snippet));
+                m.body_html = Some(format!("{orig}<div><p>[{target} translation]</p><p>{esc}</p></div>"));
+            }
+        }
+        t
     }
 
     // ---------------------------------------------------------------- streaming
@@ -1218,12 +1477,16 @@ impl AiService {
             )
         })?;
         let req = self.build(p, &key);
-        // Summaries are kept in the AI cache once finished (§7.4).
+        // A translation of a cut source is not the message's translation: shown with a note,
+        // never stored (nor is one whose reply stopped at its length limit, below).
+        let is_translation = p.cache.as_ref().is_some_and(|c| c.kind.starts_with(CACHE_TRANSLATION));
+        let source_cut = is_translation && p.preview.truncated;
+        // Summaries and translations are kept in the AI cache once finished (§7.4).
         let cache = match &p.cache {
             Some(c) => self.appdb().ok().map(|db| {
                 (db, AiCacheEntry {
                     thread_id: c.thread_id.clone(),
-                    kind: CACHE_SUMMARY.into(),
+                    kind: c.kind.clone(),
                     provider: prov.id().into(),
                     model: p.preview.model.clone(),
                     version_key: c.version_key.clone(),
@@ -1299,16 +1562,17 @@ impl AiService {
                     Ok((text, usage)) => {
                         // A finished stream without a usage report still cost something.
                         let billed = usage.clone().or_else(|| meter2.partial());
+                        let incomplete = is_translation && (source_cut || meter2.cut_short());
                         if let Some((db, mut e)) = cache.take() {
-                            if !text.trim().is_empty() {
+                            if !text.trim().is_empty() && !incomplete {
                                 e.text = text.clone();
                                 e.created_at = crate::appdb::now_unix();
                                 if let Err(er) = db.ai_cache_put(&e) {
-                                    log::warn!("ai: summary not cached: {er}");
+                                    log::warn!("ai: {} not cached: {er}", e.kind.split(':').next().unwrap_or("result"));
                                 }
                             }
                         }
-                        sink.done(AiDoneEvent { request_id: rid, text, usage });
+                        sink.done(AiDoneEvent { request_id: rid, text, usage, incomplete });
                         rec2.record_later(billed, spend::OUTCOME_OK);
                     }
                     Err(e) => {

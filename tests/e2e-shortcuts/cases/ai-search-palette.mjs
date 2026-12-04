@@ -38,6 +38,9 @@ async function inert(app, key, what, pick = sig) {
   return after;
 }
 
+/** Every AI request the mock "sent" ({action, threadId?, messageId?}), oldest first. */
+const aiLog = (app) => app.eval(() => [...(window.__peregrineMock?.aiLog ?? [])]);
+
 /** Rows checked with X (the shared probe's selectedCount misses "2 conversations selected"). */
 const checked = (s) => s.rows.filter((r) => r.checked).length;
 const has = (s, d) => s.dialogs.includes(d);
@@ -1575,15 +1578,110 @@ test("⇧S in the list: toast 'Open a conversation to summarise it', no card", {
   assert.equal(s.thread, null);
 });
 
-test("⇧S in a conversation streams a summary; ⇧S on the card asks again", { covers: ["ai.summarize@thread", "ai.summarize@ai-summary"] }, async (app) => {
+test("⇧S in a conversation streams a summary; ⇧S on the card keeps it (no new request); ↻ asks again", { covers: ["ai.summarize@thread", "ai.summarize@ai-summary"] }, async (app) => {
   await app.openThread();
   await app.press("shift+s");
   await app.until((s) => s.summary, "card");
   await app.until((s) => s.summary === "done", "done", 10000);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1);
   await app.press("shift+s");
-  let s = await app.until((x) => x.summary === "loading", "⇧S on the card re-asks (loading)", 3000);
+  let s = await app.until((x) => x.summary === "done", "the card stays");
+  await sleep(300);
+  s = await app.state();
+  assert.equal(s.summary, "done", "⇧S on a current summary does not re-ask");
   assert.ok(!s.toasts.some((t) => /Open a conversation/.test(t)));
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1, "no second request");
+  await app.click('section.ai-sum button[aria-label="Summarise again"]');
+  s = await app.until((x) => x.summary === "loading", "↻ re-asks (loading)", 3000);
   s = await app.until((x) => x.summary === "done", "done again", 10000);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 2);
+});
+
+test("Stored summary: leaving and opening the conversation again shows it with no request; Esc then leaves the conversation", { covers: ["ai.summarize@thread", "nav.back@thread"] }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "summary written", 10000);
+  const sent = (await aiLog(app)).length;
+  // Away (J to the next conversation, K back) and back: the card is there, nothing sent.
+  await app.press("j");
+  await app.until((x) => x.thread && x.thread.id !== tid, "next conversation");
+  await app.press("k");
+  s = await app.until((x) => x.thread?.id === tid && x.summary === "done", "back: the stored summary shows");
+  // Out to the list and in again.
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.press("enter");
+  s = await app.until((x) => x.thread?.id === tid && x.summary === "done", "reopened: the stored summary shows");
+  assert.equal((await aiLog(app)).length, sent, "showing a stored summary sends nothing");
+  assert.ok(await app.eval(() => /from earlier/.test(document.querySelector("section.ai-sum")?.textContent ?? "")), "marked as written earlier");
+  // ⇧S shows it, never re-spends.
+  await app.press("shift+s");
+  await sleep(300);
+  assert.equal((await app.state()).summary, "done");
+  assert.equal((await aiLog(app)).length, sent, "⇧S on a stored current summary sends nothing");
+  // A card that opened by itself does not hold Esc: after ⇧S it does (closes first).
+  await app.press("escape");
+  s = await app.until((x) => !x.summary, "Esc closes the summoned card first");
+  assert.equal(s.thread?.id, tid);
+  await app.press("escape");
+  await app.until((x) => !x.thread, "then the conversation");
+  // Reopened once more: shown, and this time Esc goes straight back to the list.
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid && x.summary === "done", "shown again");
+  await app.press("escape");
+  s = await app.until((x) => !x.thread, "Esc leaves the conversation (the card did not open on request)");
+  assert.equal((await aiLog(app)).length, sent);
+});
+
+test("Leaving a conversation while its summary is being written: it finishes, is kept, and shows on return with no second request", { covers: ["ai.summarize@thread"] }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "loading", "writing", 3000);
+  // Move on before it is done.
+  await app.press("j");
+  await app.until((x) => x.thread && x.thread.id !== tid, "next conversation");
+  await sleep(2500); // the stream ends meanwhile, with its card gone
+  await app.press("k");
+  s = await app.until((x) => x.thread?.id === tid && x.summary === "done", "back: the summary is there", 10000);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1, "paid for once");
+  // Out to the list, front caches cleared (as after a restart): the stored one shows.
+  await app.press("escape");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid && x.summary === "done", "stored and shown");
+  await app.press("shift+s");
+  await sleep(300);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1, "⇧S does not ask again");
+});
+
+test("Stored summary after new mail: shown 'Before the latest message · Update'; Update asks again", { covers: ["ai.summarize@thread"] }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "summary written", 10000);
+  await app.press("escape");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.eval((id) => window.__peregrineMock.reply(id), tid);
+  await sleep(300);
+  const sent = (await aiLog(app)).length;
+  s = await app.state();
+  const row = s.rows.findIndex((r) => r.id === tid);
+  assert.ok(row >= 0, "the conversation is still listed");
+  await app.page.click(`.tl [role=option][data-thread-id="${tid}"]`);
+  await app.until((x) => x.thread?.id === tid, "open");
+  await app.until((x) => x.summary === "done", "the older summary shows");
+  const meta = await app.eval(() => document.querySelector("section.ai-sum .ai-sum-stale")?.textContent ?? null);
+  assert.match(meta ?? "", /Before the latest message · Update/);
+  assert.equal((await aiLog(app)).length, sent, "nothing sent on open");
+  await app.click("section.ai-sum .ai-sum-stale");
+  await app.until((x) => x.summary === "loading", "Update asks again", 3000);
+  await app.until((x) => x.summary === "done", "updated", 10000);
+  assert.equal((await aiLog(app)).length, sent + 1);
 });
 
 test("⇧S after J/K through conversations, palette and Settings opened and closed (order)", { covers: ["ai.summarize@thread"] }, async (app) => {
@@ -1668,6 +1766,186 @@ test("⇧S in the palette types into its input", { covers: ["ai.summarize@palett
   await CTX.palette(app);
   await inert(app, "shift+s", "the palette");
   assert.equal(await dom.palInput(app), "S");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// ai.translate (⇧T) — ?langs=1 puts a Nepali (top) and a Hindi conversation in the Inbox
+// ════════════════════════════════════════════════════════════════════════
+
+const LANGS = { langs: "1" };
+const trLine = (app) =>
+  app.eval(() => {
+    const el = document.querySelector(".ai-tr");
+    return el ? { state: el.getAttribute("data-state"), text: [...el.children].map((c) => c.textContent.trim()).filter(Boolean).join(" ") } : null;
+  });
+const translatedBodies = (app) => app.eval(() => [...document.querySelectorAll("article.tv [data-translated]")].map((e) => e.textContent.replace(/\s+/g, " ").trim()));
+/** Poll an async DOM check (app.until takes the shared state probe only). */
+async function waitFor(app, check, what, timeout = 4000) {
+  const t0 = Date.now();
+  for (;;) {
+    try {
+      if (await check()) return;
+    } catch {
+      /* not yet */
+    }
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out after ${timeout} ms waiting for: ${what} (line ${JSON.stringify(await trLine(app))})`);
+    await sleep(25);
+  }
+}
+
+/** inert() plus the translate line and translated bodies (not in the shared probe). */
+async function inertTr(app, key, what) {
+  const snap = async () => ({ line: await trLine(app), bodies: (await translatedBodies(app)).length });
+  const before = await snap();
+  const after = await inert(app, key, what);
+  await sleep(150);
+  assert.deepEqual(await snap(), before, `${key} in ${what} changed the translation`);
+  return after;
+}
+const translates = async (app) => (await aiLog(app)).filter((r) => r.action === "translate");
+
+test("⇧T translates a Nepali conversation in place, toggles the original, and reopens translated with no request", { covers: ["ai.translate@thread"], query: LANGS }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  assert.match(tid, /^lang-nepali-/, "the Nepali fixture is on top");
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "translate offered");
+  let line = await trLine(app);
+  assert.match(line.text, /Written in Nepali · Translate to English/);
+  assert.equal((await translates(app)).length, 0, "detection sends nothing");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated", 10000);
+  line = await trLine(app);
+  assert.match(line.text, /Translated from Nepali · Show original/);
+  const bodies = await translatedBodies(app);
+  assert.ok(bodies.some((b) => /room number 3/.test(b)), `the newest Nepali message shows in English: ${JSON.stringify(bodies)}`);
+  const sent = await translates(app);
+  assert.equal(sent.length, 2, `one request per Nepali message, none for the English reply: ${JSON.stringify(sent)}`);
+  assert.ok(sent.every((r) => !/:m1$/.test(r.messageId)), "the English message is not sent");
+  // ⇧T: originals; again: translations. No requests.
+  await app.press("shift+t");
+  await waitFor(app, async () => (await translatedBodies(app)).length === 0 && /Show translation/.test((await trLine(app))?.text ?? ""), "originals");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await translatedBodies(app)).length > 0 && (await trLine(app))?.state === "translated", "translations again");
+  assert.equal((await translates(app)).length, 2);
+  // Leave and come back: translated at once, nothing sent.
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid, "reopened");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated" && (await translatedBodies(app)).length > 0, "reopened translated");
+  assert.equal((await translates(app)).length, 2, "the stored translation is shown with no request");
+});
+
+test("⇧T: Hindi is offered too; an English conversation gets no line, and ⇧T still translates it on request", { covers: ["ai.translate@thread"], query: LANGS }, async (app) => {
+  await app.press("j");
+  let s = await app.openThread();
+  assert.match(s.thread.id, /^lang-hindi-/);
+  await waitFor(app, async () => /Written in Hindi/.test((await trLine(app))?.text ?? ""), "Hindi offered");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.press("j");
+  s = await app.openThread();
+  assert.ok(!/^lang-/.test(s.thread.id), "an English conversation");
+  await sleep(300);
+  assert.equal(await trLine(app), null, "no translate line for English mail (nothing offered on a guess)");
+  assert.equal((await translates(app)).length, 0);
+  // Romanised or code-mixed mail is detected as English: ⇧T translates what is on screen anyway.
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated on request", 10000);
+  const line = await trLine(app);
+  assert.match(line.text, /Translated into English · Show original/);
+  const sent = await translates(app);
+  assert.ok(sent.length >= 1 && sent.every((r) => r.threadId === s.thread.id), JSON.stringify(sent));
+  assert.equal((await translatedBodies(app)).length, sent.length, "one translated body per request");
+  // ⇧T toggles from here, with no request.
+  await app.press("shift+t");
+  await waitFor(app, async () => (await translatedBodies(app)).length === 0, "originals");
+  assert.equal((await translates(app)).length, sent.length);
+});
+
+test("Translate again redoes a stored translation (one request per message)", { covers: ["ai.translate@thread"], query: LANGS }, async (app) => {
+  await app.openThread();
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated", 10000);
+  const n = (await translates(app)).length;
+  assert.ok(/Translate again/.test((await trLine(app)).text));
+  await app.click(".ai-tr .ai-tr-again");
+  await waitFor(app, async () => (await translates(app)).length === n * 2, "asked again", 5000);
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated again", 10000);
+});
+
+test("An incomplete translation is shown with a note and not stored: reopening offers it again", { covers: ["ai.translate@thread"], query: { ...LANGS, trcut: "1" } }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated", 10000);
+  assert.match((await trLine(app)).text, /Only partly translated from Nepali/);
+  assert.ok(await app.eval(() => !!document.querySelector("article.tv [data-incomplete] .ai-tr-partial")), "the note under the text");
+  const n = (await translates(app)).length;
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  // A new session's view of the stored state (front caches cleared): nothing was kept.
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid, "reopened");
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered again (not stored)");
+  assert.equal((await translates(app)).length, n);
+});
+
+test("⇧T in the list does nothing", { covers: ["ai.translate@list"], query: LANGS }, async (app) => {
+  await inert(app, "shift+t", "the list");
+  assert.equal((await translates(app)).length, 0);
+});
+
+test("⇧T while typing in the search field types T", { covers: ["ai.translate@typing"], query: LANGS }, async (app) => {
+  await CTX.typing(app);
+  await inert(app, "shift+t", "the search field");
+  assert.equal((await app.state()).search.value, "T");
+});
+
+test("⇧T in a reply body types T; nothing is translated", { covers: ["ai.translate@composer"], query: LANGS }, async (app) => {
+  await CTX.reply(app);
+  await typesIntoBody(app, "shift+t", "T", "the reply body");
+  assert.equal((await translates(app)).length, 0);
+});
+
+test("⇧T with no AI key: no line, nothing happens", { covers: ["ai.translate@no-ai-key"], query: { ...LANGS, ai: null } }, async (app) => {
+  await app.openThread();
+  await sleep(300);
+  assert.equal(await trLine(app), null);
+  await inertTr(app, "shift+t", "a Nepali conversation without a key");
+});
+
+test("⇧T over the shortcut sheet does nothing", { covers: ["ai.translate@sheet"], query: LANGS }, async (app) => {
+  await app.openThread();
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await CTX.sheet(app);
+  await inertTr(app, "shift+t", "the sheet over a Nepali conversation");
+  assert.equal((await translates(app)).length, 0);
+});
+
+test("⇧T over Settings does nothing", { covers: ["ai.translate@settings"], query: LANGS }, async (app) => {
+  await app.openThread();
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await CTX.settings(app);
+  await inertTr(app, "shift+t", "Settings over a Nepali conversation");
+  assert.equal((await translates(app)).length, 0);
+});
+
+test("⇧T in the palette types into its input; the palette's Translate conversation translates", { covers: ["ai.translate@palette"], query: LANGS }, async (app) => {
+  await app.openThread();
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await CTX.palette(app);
+  await inertTr(app, "shift+t", "the palette");
+  assert.equal(await dom.palInput(app), "T");
+  await app.press("mod+a", "backspace");
+  await app.type("translate conv");
+  await waitFor(app, async () => (await dom.palActive(app)).title === "Translate conversation", "palette entry");
+  await app.press("enter");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated from the palette", 10000);
+  assert.equal((await translates(app)).length, 2);
 });
 
 // ════════════════════════════════════════════════════════════════════════

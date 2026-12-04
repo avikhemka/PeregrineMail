@@ -19,7 +19,8 @@ export interface AiErr {
 export interface RunCallbacks {
   /** `text` is everything received so far. */
   onChunk?: (text: string, delta: string) => void;
-  onDone?: (text: string, usage: AiUsage | null) => void;
+  /** `info.incomplete`: a translation that is not the whole message (not stored). */
+  onDone?: (text: string, usage: AiUsage | null, info: { incomplete: boolean }) => void;
   onError?: (err: AiErr) => void;
   /** The request starts over (Shorten / Lengthen's second attempt): the text so far is void. */
   onReset?: () => void;
@@ -100,7 +101,7 @@ export class AiBus {
     } else if (ev.t === "done") {
       l.finished = true;
       this.live.delete(id);
-      l.cb.onDone?.(ev.e.text || l.text, ev.e.usage);
+      l.cb.onDone?.(ev.e.text || l.text, ev.e.usage, { incomplete: !!ev.e.incomplete });
     } else {
       l.finished = true;
       this.live.delete(id);

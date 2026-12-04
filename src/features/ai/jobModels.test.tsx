@@ -51,7 +51,7 @@ describe("per-job model resolution", () => {
   });
 
   it("one row per job, in order, labelled for people", () => {
-    expect(AI_JOBS.map((j) => j.id)).toEqual(["draft", "edit", "summarize", "ask", "style", "auto-summary", "auto-category"]);
+    expect(AI_JOBS.map((j) => j.id)).toEqual(["draft", "edit", "summarize", "ask", "style", "auto-summary", "auto-category", "translate"]);
     expect(AI_JOBS.map((j) => j.label)).toEqual([
       "Writing drafts",
       "Editing selected text",
@@ -60,6 +60,7 @@ describe("per-job model resolution", () => {
       "Writing-style profile",
       "Automatic summaries",
       "Automatic categories",
+      "Translation",
     ]);
     expect(AI_JOBS.find((j) => j.id === "auto-summary")?.tip).toContain("cheaper, faster");
   });
@@ -69,7 +70,7 @@ describe("per-job model resolution", () => {
     expect(jobModelInput("openrouter", "summarize", null)).toEqual({ jobModels: { summarize: "" }, modelProvider: "openrouter" });
     const r = resetJobModelsInput("openrouter");
     expect(r.modelProvider).toBe("openrouter");
-    expect(Object.keys(r.jobModels ?? {})).toHaveLength(7);
+    expect(Object.keys(r.jobModels ?? {})).toHaveLength(8);
     expect(Object.values(r.jobModels ?? {}).every((v) => v === "")).toBe(true);
   });
 });
@@ -106,7 +107,7 @@ describe("Model for each job (Settings → AI)", () => {
     const s = status({ providers: { openrouter: { configured: true, defaultModel: "openai/gpt-5-mini" } } });
     const html = render(s, "openrouter", OR_MODELS);
     expect(html).not.toContain("Reset all to default");
-    expect(html.match(/>Default \(GPT-5 Mini\)</g)).toHaveLength(7);
+    expect(html.match(/>Default \(GPT-5 Mini\)</g)).toHaveLength(8);
   });
 
   it("switching provider shows that provider's own choices", () => {
@@ -115,7 +116,7 @@ describe("Model for each job (Settings → AI)", () => {
     expect(html).toContain("Claude Haiku 5.5");
     expect(html).not.toContain("Claude Sonnet 4.5");
     expect(html).not.toContain("no longer offers");
-    expect(html.match(/>Default \(Claude Opus 5\.5\)</g)).toHaveLength(6);
+    expect(html.match(/>Default \(Claude Opus 5\.5\)</g)).toHaveLength(7);
   });
 
   it("Reset all calls back once", () => {
@@ -200,12 +201,13 @@ describe("AI mock: per-job models", () => {
     expect(await call<AiStarted>("ai_summarize", { args: { threadId: "t1" } })).toMatchObject({ model: "claude-haiku-5-5" });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(events.some((e) => e.name === "ai:done")).toBe(true);
-    // The stored summary is the summaries model's; another summaries model doesn't get it.
+    // The stored summary names the model that wrote it, and stays when the summaries model
+    // changes (owner request, 4 Dec 2026: never pay twice for the same summary).
     expect(await call<AiCachedSummary>("ai_cached_summary", { threadId: "t1" })).toMatchObject({ model: "claude-haiku-5-5" });
     await call("ai_settings_set", { settings: { defaultModel: "claude-sonnet-5-5" } });
     expect(await call<AiCachedSummary>("ai_cached_summary", { threadId: "t1" })).toMatchObject({ model: "claude-haiku-5-5" });
     await call("ai_settings_set", { settings: { jobModels: { summarize: "claude-sonnet-5-5" } } });
-    expect(await call("ai_cached_summary", { threadId: "t1" })).toBeNull();
+    expect(await call<AiCachedSummary>("ai_cached_summary", { threadId: "t1" })).toMatchObject({ model: "claude-haiku-5-5", current: true });
     // Edit has no choice: the default.
     expect(await call<AiStarted>("ai_edit", { args: { text: "Make this shorter please.", op: "shorten" } })).toMatchObject({ model: "claude-sonnet-5-5" });
     // Reset all.

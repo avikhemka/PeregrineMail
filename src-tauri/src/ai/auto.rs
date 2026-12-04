@@ -261,9 +261,10 @@ pub fn is_long(t: &ThreadDetail) -> bool {
     false
 }
 
-/// `version_key` of the one-line summary of `t` as it is now.
-pub fn line_key(t: &ThreadDetail) -> String {
-    format!("{LINE_PROMPT}:{}", super::summary_version(t).0)
+/// `version_key` of the one-line summary of `t` as it is now, written in `lang` (the Summary
+/// language setting; see `super::summary_key_matches` for rows from before it).
+pub fn line_key(t: &ThreadDetail, lang: &str) -> String {
+    super::with_lang(&format!("{LINE_PROMPT}:{}", super::summary_version(t).0), lang)
 }
 
 // ------------------------------------------------------------------ seams
@@ -758,6 +759,7 @@ impl AutoAi {
         let mut jobs = Vec::new();
         let mut new_seen_line = Vec::new();
         let mut new_seen_cat = Vec::new();
+        let summary_lang = self.ai.summary_language();
         for r in recents {
             if jobs.len() >= slots {
                 break;
@@ -819,10 +821,11 @@ impl AutoAi {
                 if !has_mail || !is_long(&t) {
                     new_seen_line.push((r.id.clone(), hint));
                 } else {
-                    let vk = line_key(&t);
+                    let vk = line_key(&t, &summary_lang);
                     let model = line_model.unwrap_or_default();
                     let cached = db.ai_cache_get(&r.id, KIND_LINE, p.id(), model).ok().flatten();
-                    if let Some(c) = cached.filter(|c| c.version_key == vk) {
+                    let fits = |c: &AiCacheEntry| super::summary_key_matches(&c.version_key, &vk, &c.text, &summary_lang) == (true, true);
+                    if let Some(c) = cached.filter(fits) {
                         // Still the summary of this mail. The row shows it only while its
                         // message count agrees, and drafts count there: keep it in step.
                         if c.message_count != r.message_count {
@@ -903,7 +906,7 @@ impl AutoAi {
     }
 
     fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail) -> Prepared {
-        let system = prompts::line_summary_system();
+        let system = prompts::line_summary_system(&self.ai.summary_language());
         let fit = context::fit_thread(t, self.budget(p, model, LINE_MAX_TOKENS, &system, LINE_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
         let mut pr = self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None);

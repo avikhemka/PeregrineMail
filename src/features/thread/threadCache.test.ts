@@ -258,3 +258,39 @@ describe("READ-3 image policy change", () => {
     expect(cache.peekThread("t1")).toBeUndefined();
   });
 });
+
+describe("extras read with the detail (AI cache: stored summary, translations)", () => {
+  it("the detail resolves once the extras are in, so the view's first frame has them", async () => {
+    let release: () => void = () => {};
+    const seen: string[] = [];
+    cache.setThreadExtras((d) => {
+      seen.push(d.id);
+      return new Promise<void>((r) => (release = r));
+    });
+    let got: ThreadDetail | undefined;
+    void cache.loadThread("tx").then((d) => (got = d));
+    await answer("tx");
+    expect(seen).toEqual(["tx"]);
+    expect(got).toBeUndefined(); // waiting on the extras
+    release();
+    await flush();
+    expect(got?.id).toBe("tx");
+    cache.setThreadExtras(null);
+  });
+
+  it("waits at most EXTRAS_WAIT_MS; nothing to read (no AI key) costs no wait", async () => {
+    cache.setThreadExtras(() => new Promise(() => {}));
+    let got: ThreadDetail | undefined;
+    void cache.loadThread("slow").then((d) => (got = d));
+    await answer("slow");
+    expect(got).toBeUndefined();
+    await new Promise((r) => setTimeout(r, cache.EXTRAS_WAIT_MS + 10));
+    expect(got?.id).toBe("slow");
+    cache.setThreadExtras(() => undefined);
+    let fast: ThreadDetail | undefined;
+    void cache.loadThread("fast").then((d) => (fast = d));
+    await answer("fast");
+    expect(fast?.id).toBe("fast");
+    cache.setThreadExtras(null);
+  });
+});

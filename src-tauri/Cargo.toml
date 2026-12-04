@@ -42,6 +42,8 @@ libc = "0.2.191"
 uuid = { version = "1.29.3", features = ["v4"] }
 html5ever = "0.40"
 markup5ever_rcdom = "0.40"
+# Local language detection for "Translate" (MIT; trigram model, no network).
+whatlang = "0.18"
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 

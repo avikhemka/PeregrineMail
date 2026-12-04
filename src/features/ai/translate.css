@@ -1,0 +1,123 @@
+/* Stored summaries (owner request, 4 Dec 2026) and Translate in the reading view. Kept apart from
+   ai.css so the summary card's newer states and the translate line stay in one place. */
+
+/* The automatic one-line summary: a quieter card, one line of text. */
+.ai-sum--auto .ai-sum-lead {
+  font-family: inherit;
+  font-size: var(--text-md);
+  color: var(--ink-2);
+}
+.ai-sum-more {
+  border: 0;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--link);
+  font-size: var(--text-xs);
+}
+.ai-sum-more:hover,
+.ai-sum-stale:hover {
+  text-decoration: underline;
+}
+/* ⇧S on a summary that is already there: a short pulse instead of a new request. */
+.ai-sum--flash {
+  animation: ai-sum-flash 700ms var(--ease-out);
+}
+@keyframes ai-sum-flash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--link) 40%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--link) 0%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-sum--flash {
+    animation: none;
+    outline: 2px solid color-mix(in srgb, var(--link) 50%, transparent);
+  }
+}
+
+/* "Written in Nepali · Translate to English ⇧T": one quiet line under the header. */
+.ai-tr {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: calc(-1 * var(--s-2)) 0 var(--s-4);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  animation: pg-fade var(--dur-3) var(--ease-out);
+}
+.ai-tr-mark {
+  color: var(--link);
+  flex: none;
+}
+.ai-tr--error .ai-tr-text {
+  color: var(--state-warn);
+}
+.ai-tr-dot {
+  color: var(--ink-4, var(--ink-3));
+}
+.ai-tr-btn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--link);
+  font-size: inherit;
+  cursor: pointer;
+}
+.ai-tr-btn:hover {
+  text-decoration: underline;
+}
+.ai-tr-btn:focus-visible {
+  outline: 2px solid var(--focus, var(--link));
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+.ai-tr-kbd {
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+}
+
+/* A translated body, in place of the message frame. */
+/* Reads like the original it stands in for: the reading frame's text size, line height,
+   measure and paragraph gap (MailFrame.tsx FRAME_BASE_CSS). */
+.ai-tr-body {
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--ink);
+  max-width: 64em;
+  padding: 2px 0 4px;
+}
+.ai-tr-body p {
+  margin: 0 0 0.8em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-tr-body p:last-child {
+  margin-bottom: 0;
+}
+
+/* Settings → AI → Languages. */
+.ai-lang-select {
+  flex: none;
+  min-width: 140px;
+  padding: 4px 8px;
+  border-radius: var(--r-2);
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+.ai-lang-select:focus-visible {
+  outline: 2px solid var(--focus, var(--link));
+  outline-offset: 1px;
+}
+
+/* A translation that is not the whole message (cut to fit the model, or the reply's limit). */
+.ai-tr-partial {
+  margin-top: var(--s-3);
+  font-size: var(--text-xs);
+  color: var(--state-warn);
+}

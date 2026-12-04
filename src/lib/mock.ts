@@ -14,6 +14,8 @@
 //   ?imap=1           add a third, IMAP/SMTP password account (ACC-9)
 //   ?bigcc=130        reply-all drafts get this many extra Cc recipients (long-list composer)
 //   ?contactsdelay=300 contacts_search answers that much later (palette / recipient races)
+//   ?langs=1          a Nepali and a Hindi conversation on top of the Inbox (Translate; on by
+//                     default without ?threads=, so plain `pnpm dev` shows them)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
 //                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
@@ -47,6 +49,7 @@ import type {
   View,
 } from "./api";
 import { installAiMock } from "../features/ai/mockAi";
+import { LANG_FIXTURES } from "./mockLangs";
 import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
@@ -68,6 +71,7 @@ const START_EMPTY = params.get("accounts") === "0";
 const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
 const BIG_CC = Math.max(0, Math.floor(numParam("bigcc", 0)));
+const LANG_FIXTURE_THREADS = params.has("langs") ? params.get("langs") === "1" : !params.has("threads");
 const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
 
 // ── deterministic randomness ───────────────────────────────────────────
@@ -172,6 +176,8 @@ interface MockThread {
   /** Chronological senders, one per message. */
   senders: Participant[];
   inSent: boolean;
+  /** Translate fixtures (mockLangs.ts): the bodies, one per message. */
+  fixture?: string[];
 }
 
 interface MockAccount extends AccountSummary {
@@ -404,6 +410,37 @@ function generate() {
     const meanGap = (span / Math.max(1, THREAD_COUNT)) * (0.3 + 1.4 * age);
     ts -= Math.max(20, Math.floor(meanGap * (0.2 + r() * 1.6)));
   }
+  if (LANG_FIXTURE_THREADS) {
+    // Newest in the first account's Inbox, Nepali on top.
+    const acc = accounts[0];
+    LANG_FIXTURES.forEach((f, i) => {
+      const id = `lang-${f.key}-${acc.id.slice(0, 4)}`;
+      const senders = f.messages.map((m) => (m.from === "me" ? me(acc) : f.sender));
+      const t: MockThread = {
+        row: {
+          id,
+          accountId: acc.id,
+          subject: f.messages.length > 1 ? `Re: ${f.subject}` : f.subject,
+          snippet: f.messages[f.messages.length - 1].html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160),
+          participants: [f.sender, me(acc)],
+          messageCount: f.messages.length,
+          unread: true,
+          starred: false,
+          hasAttachments: false,
+          lastMessageAt: now - 60 - i * 30,
+        },
+        role: "inbox",
+        kind: "personal",
+        seed: hash(id),
+        labels: [],
+        senders,
+        inSent: senders.some((x) => x.email === acc.email),
+        fixture: f.messages.map((m) => m.html),
+      };
+      threads.splice(i, 0, t);
+      byId.set(id, t);
+    });
+  }
   recount();
 }
 
@@ -587,6 +624,7 @@ function filesFor(r: Rng, msgId: string, kind: Kind): FileRef[] {
 
 /** Messages whose body hasn't been fetched by the engine yet (until requested). */
 function bodyMissing(msgId: string): boolean {
+  if (msgId.startsWith("lang-")) return false;
   return hash(msgId) % 11 === 0 && !arrivedBodies.has(msgId);
 }
 
@@ -612,7 +650,10 @@ function buildDetail(t: MockThread): ThreadDetail {
     let html: string;
     let text: string;
     let remote = false;
-    if (t.kind === "personal") {
+    if (t.fixture) {
+      html = t.fixture[k];
+      text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    } else if (t.kind === "personal") {
       // Messages from me look like Peregrine's own sent mail; their own generator so the
       // thread's other random draws (files, cc, …) stay what fixtures and tests expect.
       const own: { html: string; text: string } = personalBody(r, from, to[0], prev);
