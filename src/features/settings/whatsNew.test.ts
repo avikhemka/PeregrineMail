@@ -127,6 +127,9 @@ describe("update note", () => {
   });
   it("first run only records the version", () => {
     expect(updateNote("0.2.11", null, true)).toEqual({ toast: false, markSeen: true });
+    // Accounts already set up but nothing recorded: an update from before What's New existed.
+    expect(updateNote("0.2.11", null, true, true)).toEqual({ toast: true, markSeen: true });
+    expect(updateNote("0.2.11", null, false, true)).toEqual({ toast: false, markSeen: true });
   });
   it("same version: nothing", () => {
     expect(updateNote("0.2.11", "0.2.11", true)).toEqual({ toast: false, markSeen: false });

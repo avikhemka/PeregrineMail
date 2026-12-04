@@ -1,6 +1,6 @@
 import { OPEN_THREAD_EVENT, SEARCH_EVENT, useNativeBridge } from "./nativeBridge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
+import { api, inTauri, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
 import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
 import { chordFromEvent, keymap } from "../lib/keys";
@@ -1119,7 +1119,15 @@ export function Shell() {
   useCommand("settings.whatsNew", openSettings("whatsnew"));
   // The first launch of a new version: a quiet "Updated to <v> · What’s new" toast, once.
   const openWhatsNew = useRef(openSettings("whatsnew"));
-  useEffect(() => void runUpdateNote(() => openWhatsNew.current()), []);
+  // Once the account list is in: with accounts already set up, a missing last-seen version is
+  // an update from before What's New existed, not a first run. (The browser mock always has
+  // fixture accounts, so there a missing version stays a first run.)
+  const updateNoteRan = useRef(false);
+  useEffect(() => {
+    if (accountList == null || updateNoteRan.current) return;
+    updateNoteRan.current = true;
+    void runUpdateNote(() => openWhatsNew.current(), inTauri && accountList.length > 0);
+  }, [accountList]);
 
   // ── M3: search (SRC-1..3, SRC-5) ──
   const openSearch = (text?: string) => {
