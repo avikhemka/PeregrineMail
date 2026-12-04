@@ -13,6 +13,9 @@
 //   - when the last prompt closes, focus goes back where it was: the field or composer the owner
 //     was in when the send was held (a click on the toast's Review has no place of its own);
 //   - Edit opens a composer: the next held send waits behind it like any other, never over it;
+//   - nothing opens a composer under it (the shell reads `lateShown`: ⌘N / C are dead, a mailto:
+//     draft waits in Drafts, a Reply asks to answer first); and if one appears anyway (a race with
+//     a link opening the window), the prompt steps back behind it, as the "held" toast;
 //   - ⌘↵ in Scheduled or a composer rests a moment after an answer (answered.ts).
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -23,6 +26,7 @@ import { isEditableTarget } from "../../lib/keys";
 import { workflowApi, type OutboxItemM4, type OutboxLateEvent } from "../snooze/api";
 import { editSend, sendNow } from "./actions";
 import { noteLateAnswer } from "./answered";
+import { lateShown } from "./lateShown";
 import { dueAt, lateEventFor, lateHeld, lateSentence, recipientsText } from "./model";
 import "./scheduled.css";
 
@@ -36,7 +40,7 @@ export function ownerIsBusy(active: Element | null = document.activeElement): bo
 
 const TOAST_KEY = "late-held";
 
-export function LatePrompt({ onEdit }: { onEdit: (d: DraftState) => void }) {
+export function LatePrompt({ onEdit, composerOpen = false }: { onEdit: (d: DraftState) => void; composerOpen?: boolean }) {
   const [queue, setQueue] = useState<{ ev: OutboxLateEvent; item: OutboxItemM4 | null }[]>([]);
   // Held sends the user already answered with "Keep scheduled" this session (not re-asked on focus).
   const answered = useRef(new Set<string>());
@@ -92,6 +96,23 @@ export function LatePrompt({ onEdit }: { onEdit: (d: DraftState) => void }) {
   // Shown: the dialog is up (it may wait while the owner types; `review` forces it).
   const [shown, setShown] = useState(false);
   const [review, setReview] = useState(false);
+  // The shell knows while the dialog is up (no composer opens under it).
+  useLayoutEffect(() => {
+    lateShown.set(shown && !!head);
+  }, [shown, head]);
+  useEffect(() => () => lateShown.set(false), []);
+  // A composer appeared while the dialog was up: never leave it focused under a prompt that
+  // offers "Send now ⌘↵". The prompt waits behind it (the toast) like any other held send.
+  // (Review on that toast may still bring the prompt up over a composer opened first: the
+  // dialog then has the focus, so ⌘↵ answers it.)
+  const hadComposer = useRef(composerOpen);
+  useEffect(() => {
+    const appeared = composerOpen && !hadComposer.current;
+    hadComposer.current = composerOpen;
+    if (!appeared || !shown) return;
+    setReview(false);
+    setShown(false);
+  }, [composerOpen, shown]);
   // An Edit is opening its composer: the rest of the queue waits until it is up (then behind it).
   const editing = useRef(false);
   const [, setEditDone] = useState(0);

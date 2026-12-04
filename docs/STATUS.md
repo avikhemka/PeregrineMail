@@ -38,15 +38,16 @@ a paste-your-Outlook-signature hint; signatures over 50 KB get a size warning.
 
 **Natural-language scheduling, reliable Send later and Remind (owner request, 4 Dec 2026,
 branch `nl-time-scheduling`, 0.2.11).** Snooze / Send later / Remind read `tom`, `td3p`,
-`later`, `2d3pmgmt`, `tom morn sg time`, `tom 10 EDT`, … with time zones and DST (259-row
-corpus test); the preview shows their clock and yours and flags every guess. ⌘⇧H (⌥⌘R) sets a
+`later`, `2d3pmgmt`, `tom morn sg time`, `tom 10 EDT`, … with time zones and DST (310-row
+corpus test: 259 from the spec, 51 from review); the preview shows their clock and yours and flags every guess. ⌘⇧H (⌥⌘R) sets a
 reminder in the composer (if no reply / regardless, presets 1d–1w, chip, Remove), H on a thread
 with a reminder edits it, G H lists snoozes and reminders. The reminder is written with the send
 (no side blob), starts at the confirmed send, waits for a sync pass before firing, and is cancelled
 by a reply on any account. Sends: engine-down wait notice and late rule re-applied, stuck-send
 timeout, automatic retry of unwritten tasks, failure notifications, quit warning. Settings →
 Sending → Scheduling / Reminders. docs/m1-design.md "Send later and Remind (0.2.11)".
-Untested against real accounts; migration 6 must be renumbered if 0.2.10 lands a migration first.
+Untested against real accounts. Its app-DB migrations are v7 (outbox / follow_ups columns) and v8
+(`outbox.remind_started`), after 0.2.10's v6; v6–v8 are idempotent and re-checked on every open.
 
 **Signature library (owner request, 3 Dec 2026, branch `signature-library`).** Signatures are
 saved locally and shared by every identity: Settings → Identities → Saved signatures (New, Edit
@@ -840,3 +841,17 @@ Merged on top of 0.2.10 (main after PR #22): `recipients-move-recency`, `native-
   examples ("tom", "tom morn sg time", "2d3pmgmt", "later", "td3p", "tom 10 EDT") run in Send
   later and Remind (`compose.mjs`) and Snooze (`triage.mjs`). Not run in the packaged app with
   real accounts.
+- **Integration review fixes.**
+  - The late-send prompt publishes whether it is up (`scheduled/lateShown.ts`). While it is,
+    `compose.new` is not live (⌘N, C, File › New Email greyed, Dock / hotkey dropped),
+    `openComposer` / `composeTo` (a notification's Reply) show "Answer the held send first", and
+    a mailto: / peregrine:// draft waits in Drafts with an Open toast. A composer that opens
+    anyway (that toast's Open, a race with the window reopening) sends the prompt back behind it
+    as the "held" toast, so ⌘↵ never sends a draft focused under the dialog.
+  - The native dismiss list closes the Remind picker like the Snooze picker.
+  - The menu-bar icon's third item counts snoozes and reminders due today ("Reminders: N
+    today"), matching the Reminders view it opens.
+  - Edit › Find… while writing: closing the find bar refocuses the composer (its caret), never
+    `<body>`. With a composer open and no conversation, Edit › Find… does nothing (the
+    `thread.find` fallback and `runFind`'s mail search both decline).
+  - Version 0.2.11; CHANGELOG dated.

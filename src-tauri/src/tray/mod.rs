@@ -1,8 +1,8 @@
 //! Menu-bar helper (PRD SND-4) and Dock badge (NAV-7).
 //!
 //! - A menu-bar icon (template image) whose menu has: Open Peregrine, New Email, Check Mail Now;
-//!   the Inbox's unread count, scheduled sends (SND-5) and snoozes returning today (each opens
-//!   its view); Settings…; Quit Peregrine.
+//!   the Inbox's unread count, scheduled sends (SND-5) and snoozes and reminders due today
+//!   (each opens its view); Settings…; Quit Peregrine.
 //! - Closing the main window hides it (native::window); the process (engines, compose/snooze
 //!   scheduler) keeps running. Quit (tray, app menu or Cmd+Q) really exits; `RunEvent::Exit`
 //!   stops the engines.
@@ -44,25 +44,34 @@ pub fn unread_label(n: i64) -> String {
     }
 }
 
-/// Label of the Snoozed item: snoozes that come back before midnight.
-pub fn snoozed_label(n: usize) -> String {
+/// Label of the Reminders item: snoozes that come back and reminders that come due before
+/// midnight (its click opens the Reminders view, which lists both).
+pub fn reminders_label(n: usize) -> String {
     match n {
-        0 => "Nothing snoozed returns today".to_string(),
-        1 => "1 snoozed returns today".to_string(),
-        n => format!("{n} snoozed return today"),
+        0 => "Reminders: none today".to_string(),
+        n => format!("Reminders: {n} today"),
     }
 }
 
-/// Active snoozes that wake before the end of the local day.
-pub fn snoozed_today(appdb: &AppDb, now: i64) -> usize {
+/// Active snoozes that wake, and active reminders ("remind me", "if no reply") that come due,
+/// before the end of the local day.
+pub fn reminders_today(appdb: &AppDb, now: i64) -> usize {
     let end = crate::search::dates::end_of_day(now, crate::search::dates::Tz::Local);
-    match appdb.snooze_list_active() {
+    let snoozes = match appdb.snooze_list_active() {
         Ok(v) => v.iter().filter(|s| s.until < end).count(),
         Err(e) => {
             log::warn!("tray: snooze count: {e}");
             0
         }
-    }
+    };
+    let reminders = match appdb.follow_up_list_active() {
+        Ok(v) => v.iter().filter(|f| f.due < end).count(),
+        Err(e) => {
+            log::warn!("tray: reminder count: {e}");
+            0
+        }
+    };
+    snoozes + reminders
 }
 
 fn scheduled_counts(appdb: &AppDb) -> (usize, usize) {
@@ -158,7 +167,7 @@ pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate
     let inbox = item("tray.inbox", "Inbox".into())?;
     let (n, late) = scheduled_counts(&appdb);
     let count = item("tray.scheduled", scheduled_label(n, late))?;
-    let snoozed = item("tray.snoozed", snoozed_label(snoozed_today(&appdb, crate::appdb::now_unix())))?;
+    let snoozed = item("tray.snoozed", reminders_label(reminders_today(&appdb, crate::appdb::now_unix())))?;
     let settings = item("tray.settings", "Settings…".into())?;
     let quit = MenuItem::with_id(app, "tray.quit", "Quit Peregrine", true, Some("CmdOrCtrl+Q"))?;
     let sep = || PredefinedMenuItem::separator(app);
@@ -218,7 +227,7 @@ pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate
         move || {
             let (db, item) = (db.clone(), item.clone());
             tauri::async_runtime::spawn_blocking(move || {
-                let _ = item.set_text(snoozed_label(snoozed_today(&db, crate::appdb::now_unix())));
+                let _ = item.set_text(reminders_label(reminders_today(&db, crate::appdb::now_unix())));
             });
         }
     };
@@ -280,7 +289,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use super::{Badge, badge_count, scheduled_label, snoozed_label, unread_inbox, unread_label};
+    use super::{Badge, badge_count, reminders_label, reminders_today, scheduled_label, unread_inbox, unread_label};
     use crate::appdb::AppDb;
     use crate::db::Db;
     use crate::splits::{SplitEngine, SplitSummary};
@@ -350,8 +359,48 @@ mod tests {
         assert_eq!(unread_label(0), "Inbox: no unread");
         assert_eq!(unread_label(1), "Inbox: 1 unread");
         assert_eq!(unread_label(42), "Inbox: 42 unread");
-        assert_eq!(snoozed_label(0), "Nothing snoozed returns today");
-        assert_eq!(snoozed_label(1), "1 snoozed returns today");
-        assert_eq!(snoozed_label(3), "3 snoozed return today");
+        assert_eq!(reminders_label(0), "Reminders: none today");
+        assert_eq!(reminders_label(1), "Reminders: 1 today");
+        assert_eq!(reminders_label(3), "Reminders: 3 today");
+    }
+
+    /// The Reminders item opens the Reminders view (snoozes and reminders): it counts both.
+    #[test]
+    fn reminders_today_counts_snoozes_and_reminders() {
+        use crate::appdb::{NewFollowUp, NewSnooze};
+        let dir = tempfile::tempdir().unwrap();
+        let appdb = AppDb::open(&dir.path().join("peregrine.db")).unwrap();
+        let now = crate::appdb::now_unix();
+        let end = crate::search::dates::end_of_day(now, crate::search::dates::Tz::Local);
+        assert_eq!(reminders_today(&appdb, now), 0);
+        // A reminder due today and nothing snoozed: counted.
+        let fu = |thread: &'static str, due: i64| NewFollowUp {
+            account_id: "a",
+            thread_id: thread,
+            due,
+            cancel_on_reply: true,
+            sent_message_id: None,
+            sent_hmid: None,
+            sent_at: None,
+        };
+        let today = appdb.follow_up_start(fu("t1", end - 1), now).unwrap();
+        assert_eq!(reminders_today(&appdb, now), 1);
+        // One due tomorrow is not.
+        appdb.follow_up_start(fu("t2", end + 3600), now).unwrap();
+        assert_eq!(reminders_today(&appdb, now), 1);
+        // A snooze back today adds to it; one back tomorrow does not.
+        let sz = |thread: &str, until: i64| NewSnooze {
+            account_id: "a".into(),
+            thread_id: thread.into(),
+            until,
+            original_folder_ids: vec![],
+            original_label_ids: vec![],
+        };
+        appdb.snooze_create(sz("t3", end - 1), now).unwrap();
+        appdb.snooze_create(sz("t4", end + 3600), now).unwrap();
+        assert_eq!(reminders_today(&appdb, now), 2);
+        // A cancelled reminder no longer counts.
+        appdb.follow_up_cancel(&today.id, now).unwrap();
+        assert_eq!(reminders_today(&appdb, now), 1);
     }
 }

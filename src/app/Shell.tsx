@@ -1,6 +1,6 @@
 import { OPEN_THREAD_EVENT, SEARCH_EVENT, useNativeBridge } from "./nativeBridge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
+import { api, inTauri, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
 import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
 import { chordFromEvent, keymap } from "../lib/keys";
@@ -51,6 +51,7 @@ import { startSendNotices } from "../features/scheduled/notices";
 import { snoozeStore } from "../features/snooze/store";
 import { ScheduledView } from "../features/scheduled/ScheduledView";
 import { LatePrompt } from "../features/scheduled/LatePrompt";
+import { lateShown, useLateShown } from "../features/scheduled/lateShown";
 import { SplitTabs } from "../features/splits/SplitTabs";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsAsOf, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
@@ -815,7 +816,16 @@ export function Shell() {
 
   // ── compose (CMP-1) ──
   const keySeq = useRef(0);
+  // The late-send prompt is up: no composer opens under it (⌘↵ there would send the wrong
+  // message). The prompt is answered first; a mailto: draft waits in Drafts.
+  const lateUp = useLateShown();
+  const lateBlocks = () => {
+    if (!lateShown.get()) return false;
+    showToast({ key: "late-first", text: "Answer the held send first", detail: "Send it now, keep it scheduled or edit it.", ttl: 3000 });
+    return true;
+  };
   const openComposer = (kind: ComposeKind, threadId?: string, messageId?: string) => {
+    if (lateBlocks()) return true;
     if (composer && !composer.reopen) {
       // One composer at a time: bring the open one back into focus.
       document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
@@ -1116,7 +1126,15 @@ export function Shell() {
   useCommand("settings.whatsNew", openSettings("whatsnew"));
   // The first launch of a new version: a quiet "Updated to <v> · What’s new" toast, once.
   const openWhatsNew = useRef(openSettings("whatsnew"));
-  useEffect(() => void runUpdateNote(() => openWhatsNew.current()), []);
+  // Once the account list is in: with accounts already set up, a missing last-seen version is
+  // an update from before What's New existed, not a first run. (The browser mock always has
+  // fixture accounts, so there a missing version stays a first run.)
+  const updateNoteRan = useRef(false);
+  useEffect(() => {
+    if (accountList == null || updateNoteRan.current) return;
+    updateNoteRan.current = true;
+    void runUpdateNote(() => openWhatsNew.current(), inTauri && accountList.length > 0);
+  }, [accountList]);
 
   // ── M3: search (SRC-1..3, SRC-5) ──
   const openSearch = (text?: string) => {
@@ -1138,7 +1156,9 @@ export function Shell() {
   };
   useCommand("search.open", () => openSearch(), !modal);
   // ⌘F with no conversation open (the open one's find bar handles it first): mail search, as /.
-  useCommand("thread.find", () => openSearch(), !modal, { fallback: true });
+  // Not over a composer (Edit › Find… while writing a new message): search would take the
+  // keys from the draft, and Esc would then close the draft before the search.
+  useCommand("thread.find", () => openSearch(), !modal && !composer, { fallback: true });
   // ── M5 AI-7: ask your inbox. Without a key the feature stays hidden (AI-1): the key only says how to set it up. ──
   useCommand("ai.ask", () => {
     if (!aiStatus?.configured) {
@@ -1170,14 +1190,15 @@ export function Shell() {
     const on = (e: Event) => {
       const draft = (e as CustomEvent<DraftState>).detail;
       if (!draft) return;
-      if (composerOpen.current) {
+      const late = lateShown.get();
+      if (composerOpen.current || late) {
         showToast({
           text: `“${draft.subject || "New message"}” is in Drafts`,
-          detail: "Finish or close the open draft, then open it.",
+          detail: late ? "Answer the held send first, then open it." : "Finish or close the open draft, then open it.",
           action: { label: "Open", run: () => resumeRef.current(draft) },
           ttl: 8000,
         });
-        document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
+        if (!late) document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
         return;
       }
       setComposer({ key: ++keySeq.current, kind: "new", reopen: draft, openedAt: performance.now() });
@@ -1212,19 +1233,21 @@ export function Shell() {
   // sign-in, a password prompt and the split editor stay; the command then does nothing.
   const dismissRef = useRef<() => boolean>(() => false);
   dismissRef.current = () => {
-    const open = palette || !!sheet || asking || !!picker || !!snoozePick || settings !== false;
+    const open = palette || !!sheet || asking || !!picker || !!snoozePick || !!remindPick || settings !== false;
     if (!open || adding || passwordPrompt || splitEditor !== false) return false;
     setPalette(false);
     setSheet(null);
     setAsking(false);
     setPicker(null);
     setSnoozePick(null);
+    setRemindPick(null);
     setSettings(false);
     setAiFocus(null);
     return true;
   };
   useNativeBridge(() => dismissRef.current());
   const composeTo = (to: Participant) => {
+    if (lateBlocks()) return true;
     if (composer && !composer.reopen) return openComposer("new");
     setComposer({ key: ++keySeq.current, kind: "new", to: [to], openedAt: performance.now() });
     return true;
@@ -1409,7 +1432,7 @@ export function Shell() {
 
   // Compose (CMP-1)
   // C needs no row: it works in Snoozed and Scheduled too (their own list keys are J/K/Enter/H/⌫).
-  useCommand("compose.new", () => openComposer("new"), !modal);
+  useCommand("compose.new", () => openComposer("new"), !modal && !lateUp);
   useCommand("compose.reply", () => {
     const id = replyTarget();
     return id ? openComposer("reply", id, replyMsgFor(id)) : false;
@@ -1706,7 +1729,7 @@ export function Shell() {
           }}
         />
       )}
-      <LatePrompt onEdit={reopenScheduled} />
+      <LatePrompt onEdit={reopenScheduled} composerOpen={!!composer} />
       <ToastHost top={!!composer} />
       <SyncIndicator accounts={accountsArr} />
       {asking && <AiAsk accounts={accountsArr} onClose={() => setAsking(false)} onOpenThread={openFromAsk} />}

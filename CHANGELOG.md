@@ -17,29 +17,36 @@ Built and reviewed, waiting to be folded into the next release. The app's What's
 - Hover any button to see what it does and its shortcut, in Peregrine's own tooltip instead of the grey system one: the keys show as keycaps (`E`, `G` `I`, `⌘↵`) and always match your current bindings, including keys you've changed in Settings › Shortcuts. The first tooltip appears after a short pause and the next ones at once as you move along a toolbar; any key or click hides it, and so does moving onto the text of an email. While you work from the keyboard with the pointer resting, no tooltips pop up under it.
 - Every toolbar, sidebar, composer, AI bar, picker and find-bar button now has a tooltip. A key shows only where pressing it acts on that button's row or message (the list's cursor row, the current message).
 
-## Unreleased (0.2.11)
+## 0.2.11 — 5 Dec 2026
 
-Built and reviewed, waiting to be folded into the next release; items marked (in progress) may not make it. The app's What's New page leaves this section out until it ships.
+Type times the way you say them, get reminded when nobody replies, find text inside a conversation, move recipients around, and a Peregrine that behaves like a proper Mac app.
 
 ### New
-- Drag recipients between To, Cc and Bcc (or reorder them within a field), with a ghost chip and a caret showing where it lands; `Esc` or dropping outside cancels. When Cc and Bcc are hidden, the To row offers them as drop targets.
-- Move recipients from the keyboard: `←` at the start of a field selects the last chip, `←`/`→` walk the chips, `⌥⌘T` / `⌥⌘C` / `⌥⌘B` move the selected chip to To / Cc / Bcc, `⌫` removes it and `⌘C` copies its address. `↵`, Space or a right-click opens a chip menu (Move, Copy address, Edit, Remove), and `⌘Z` undoes moves step by step.
-- Autocomplete now says which address you actually use: when a person has three or four addresses, the one you emailed most recently ranks first and carries a "Recent" badge, with hints like "You emailed yesterday" and that person's last conversations.
-- `⌘F` finds text inside an open conversation: incremental, ignores case and accents (Hindi and Nepali text is matched exactly as written), "3 of 12", `↵` / `⌘G` for next and `⇧↵` / `⇧⌘G` for previous. It searches every message, including collapsed ones, folded quoted text and translations, and opens and scrolls to each match. With no conversation open, `⌘F` focuses mail search.
-- A proper Mac menu bar: every menu item runs the same command as its shortcut, shows its keys and greys out when it doesn't apply. `⌘N` starts a new email.
-- Menu-bar icon menu with New Email, Check Mail Now, Inbox unread, scheduled sends and snoozes coming back today, and Settings; the Dock icon's right-click menu has New Email, Open Inbox and Check Mail Now.
-- An optional global hotkey for New Email that works from any app (Settings › General, off by default).
-- Peregrine can be your default mail app: `mailto:` links and `peregrine://` links open a composer (never replacing one you already have open), with a "Make default" button in Settings.
-- New-mail notifications have Mark Done, Mark Read and Reply buttons; clicking a notification opens that conversation.
-- Natural-language times everywhere you pick a time: "tom 9", "td3p", "2d 3pm gmt", "next fri eve", "in 2w", with time zones and daylight-saving handled correctly and a clear reason when a time doesn't make sense (in progress).
-- Superhuman-style Remind: `⌘⇧H` (or `⌥⌘R`) sets "remind me if nobody replies" on a thread or a draft; any reply, on any of your accounts, cancels it, and Peregrine checks for new mail once more before reminding you. Threads show a bell and a "No reply · sent N days ago" marker, and `G` `H` opens a Reminders view (in progress).
+- Natural-language times everywhere you pick one (Snooze, Send later, Remind): "tom 9", "td3p", "later", "2d 3pm gmt", "tom morn sg time", "next fri eve", "in 2w". Time zones and daylight saving are handled, the preview shows their time and yours and points out anything it had to guess, and a time that doesn't make sense says why. (#23)
+- Remind me if nobody replies: in the composer, `⌘⇧H` (or `⌥⌘R`) sets a reminder on the email you are writing, "if no reply" or "regardless", with presets from 1 day to 1 week. On a conversation, `H` opens Remind when it already has a reminder or when it is outside the inbox with your message last; for any conversation, `⌘K` "Remind me…". A reply on any of your accounts cancels the reminder, and Peregrine checks for new mail once more before reminding you. Conversations show a bell and a "No reply · sent N days ago" marker. (#23)
+- Reminders view (`G` `H`, View › Go to Reminders): everything snoozed and every reminder in one list. It replaces the Snoozed view. (#23)
+- `⌘F` finds text inside an open conversation: as you type, ignoring case and accents (Hindi and Nepali text is matched exactly as written), with "3 of 12"; `↵` / `⌘G` go to the next match and `⇧↵` / `⇧⌘G` to the previous one. It searches every message, including collapsed ones, folded quoted text and translations, and opens and scrolls to each match. With no conversation open, `⌘F` goes to mail search. (#23)
+- Drag recipients between To, Cc and Bcc (or reorder them within a field), with a ghost chip and a caret showing where it lands; `Esc` or dropping outside cancels. When Cc and Bcc are hidden, the To row offers them as drop targets. (#23)
+- Move recipients from the keyboard: `←` at the start of a field selects the last chip, `←` / `→` walk the chips, `⌥⌘T` / `⌥⌘C` / `⌥⌘B` move the selected chip to To / Cc / Bcc, `⌫` removes it and `⌘C` copies its address. `↵`, Space or a right-click opens a chip menu (Move, Copy address, Edit, Remove), and `⌘Z` undoes moves one at a time. (#23)
+- Autocomplete shows which address you actually use: when a person has several addresses, the one you emailed most recently comes first with a "Recent" badge, with hints like "You emailed yesterday" and that person's last conversations. (#23)
+- A proper Mac menu bar: every menu item runs the same command as its shortcut, shows its keys and greys out when it doesn't apply. `⌘N` starts a new email, and Edit has Find, Find Next and Find Previous. (#23)
+- A menu-bar icon with New Email, Check Mail Now, unread in the Inbox, scheduled sends, snoozes and reminders due today, and Settings. The Dock icon's right-click menu has New Email, Open Inbox and Check Mail Now. (#23)
+- An optional global hotkey for New Email that works from any app (Settings › General, off by default). (#23)
+- Peregrine can be your default mail app: `mailto:` and `peregrine://` links open a composer (never replacing one you already have open), with a "Make default" button in Settings. (#23)
+- New-mail notifications have Mark Done, Mark Read and Reply buttons; clicking a notification opens that conversation. (#23)
+- Settings › What's New lists what changed in each version, and after an update a one-time "Updated to …" note links to it. (#23)
 
 ### Improved
-- Send later is more dependable: a reminder set on a scheduled email starts only once it has actually sent, sends that didn't go out are retried automatically, a send stuck for 30 seconds tells you so, failures raise a notification when Peregrine isn't in front, and quitting warns you about sends still waiting (in progress).
-- Check Mail Now from the Dock or menu-bar icon no longer pulls the window to the front.
+- Send later is more dependable: a reminder set on a scheduled email starts only once the email has actually gone, sends that didn't go out are retried automatically, a send stuck for 30 seconds tells you so, and failures raise a notification when Peregrine isn't in front. (#23)
+- Quitting (`⌘Q`, Peregrine › Quit or the menu-bar icon's Quit) warns you once when sends are due in the next day. (#23)
+- Settings › Sending has new Scheduling and Reminders options. (#23)
+- Check Mail Now from the Dock or the menu-bar icon no longer brings the window to the front. (#23)
 
 ### Fixed
-- `⌘W` (or the red button) in full screen no longer leaves an empty black full-screen Space: the window leaves full screen first and comes back into full screen when you reopen it.
+- `⌘W` (or the red button) in full screen no longer leaves an empty black full-screen Space: the window leaves full screen first and goes back to full screen when you reopen it. (#23)
+- While the "Scheduled send held" prompt is up, nothing opens a new email underneath it (`⌘N`, a `mailto:` link, a notification's Reply), so `⌘↵` always answers the prompt and never sends a different email. (#23)
+- Closing the find bar after Edit › Find… while writing a reply puts you back where you were typing, so the next letters can't trigger shortcuts. (#23)
+- Edit › Find… while writing a new email no longer opens mail search over it. (#23)
 
 ## 0.2.10 — 5 Dec 2026
 

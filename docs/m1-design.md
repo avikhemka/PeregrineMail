@@ -2396,9 +2396,10 @@ the app was closed still goes, as before).
 
 - Tray icon (template image): "Open Peregrine", "New Email", "Check Mail Now"; "Inbox: N unread"
   (refreshed with the Dock badge), "N scheduled sends (k waiting for you)" (on `outbox:update`),
-  "N snoozed return today" (on `snooze:changed` / `snooze:returned` and with the badge, for the
-  midnight rollover); "Settings…"; "Quit Peregrine" (⌘Q). The counts open Inbox / Scheduled /
-  Snoozed; everything but Open / Check / Quit is a keymap command delivered as a native intent
+  "Reminders: N today" (snoozes that wake plus reminders that come due before midnight; on
+  `snooze:changed`, which follow-up changes also emit, / `snooze:returned` and with the badge, for
+  the midnight rollover); "Settings…"; "Quit Peregrine" (⌘Q). The counts open Inbox / Scheduled /
+  Reminders; everything but Open / Check / Quit is a keymap command delivered as a native intent
   (below). No Pause/Resume sync: stopping engines mid-sync is not cheap to make safe.
 - Closing the main window hides it (`native::window`); sync and the scheduler keep running. In
   full screen it first leaves full screen and hides once AppKit has finished the exit (hiding a
@@ -2480,7 +2481,8 @@ and Reminders): morning 09:00, afternoon 14:00, evening 18:00, night 21:00, work
 zone; remind default mode, default reminders (off | outside my domains), wait 1–7 days,
 weekdays only.
 
-**Outbox** (migration 6). New columns `scheduled_for` (send-later time, kept after release),
+**Outbox** (migrations 7 and 8, after 0.2.10's migration 6; idempotent, re-checked below the
+stored version, see `IDEMPOTENT_FROM` in `appdb/migrations.rs`). New columns `scheduled_for` (send-later time, kept after release),
 `remind_*`, `auto_retries`, `auto_retry_at`. New transitions: `sending → unknown` (R7) and a late
 hold of a `queued` row with `scheduled_for` (R6). Scheduler pass additions (`send.rs tick_inner`):
 
@@ -2491,7 +2493,7 @@ hold of a `queued` row with `scheduled_for` (R6). Scheduler pass additions (`sen
 | R8 | task error → `failed` + notice with the provider's reason; macOS notification when no window has focus. |
 | R9 | task line not written (certain non-delivery) → `failed` with `auto_retry_at` at 5, 15, 45 s (`AUTO_RETRY_DELAYS`), then the user's; `next_due_at` includes it. |
 | R10 | `RunEvent::ExitRequested` with sends due within 24 h (or queued) → prevented once, `app:quit-warning {count, nextAt}`; the toast's "Quit anyway" calls `app_quit`. The menu bar (`native/menu.rs`, `QUIT_ID`) builds Peregrine › Quit as an ordinary item on ⌘Q that calls `AppHandle::exit`, not AppKit's predefined Quit (which calls `terminate:` and never raises ExitRequested). Dock › Quit and AppleScript `quit` still bypass it (tao has no `applicationShouldTerminate:`). |
-| R12 | Migration 7: `outbox.remind_started`, set in the transaction that inserts the follow-up (or when it is skipped). Every pass and launch starts the reminder of a `sent` row without one (counting a relative reminder from the confirmation, `updated_at`); a row failing for 10 min raises `remind-failed`. Starting one emits `snooze:changed`. |
+| R12 | Migration 8: `outbox.remind_started`, set in the transaction that inserts the follow-up (or when it is skipped). Every pass and launch starts the reminder of a `sent` row without one (counting a relative reminder from the confirmation, `updated_at`); a row failing for 10 min raises `remind-failed`. Starting one emits `snooze:changed`. |
 
 **Follow-ups** (columns `sent_hmid`, `sent_at`, `hold_until`, `unchecked`). R16: an "if no
 reply" reminder fires only after its account has finished a sync pass since launch, wake or an

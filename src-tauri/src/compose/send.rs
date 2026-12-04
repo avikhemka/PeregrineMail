@@ -844,6 +844,18 @@ impl Compose {
             .collect();
         // Rows first: if this fails nothing is gone, and no draft points at a deleted file.
         let purge = self.appdb.delete_account(account_id)?;
+        // Reminders still in the pre-0.2.11 blob (not yet migrated onto outbox rows).
+        if let Some(mut p) = self.appdb.setting_get::<PendingFollowUps>(PENDING_FOLLOW_UPS_KEY)? {
+            let before = p.len();
+            p.retain(|_, f| f.account_id != account_id);
+            if p.len() != before {
+                if p.is_empty() {
+                    self.appdb.setting_delete(PENDING_FOLLOW_UPS_KEY)?;
+                } else {
+                    self.appdb.setting_set(PENDING_FOLLOW_UPS_KEY, &p)?;
+                }
+            }
+        }
         for rec in &drafts {
             self.saves.lock().remove(&rec.draft_id);
             self.save_tasks.lock().retain(|_, d| *d != rec.draft_id);

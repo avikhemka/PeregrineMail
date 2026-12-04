@@ -27,13 +27,15 @@ export function compareVersions(a: string, b: string): number {
   return x.pre < y.pre ? -1 : 1;
 }
 
-/** What a launch does with the last-seen version: a first run (none stored) only records it;
+/** What a launch does with the last-seen version: a first run (none stored, no accounts yet)
+ *  only records it; none stored but accounts already set up means Peregrine was in use before
+ *  this note existed (the update to 0.2.11), so that counts as an update;
  *  a newer version records it and, with the setting on, shows the note. An older build (a
  *  rollback, or a dev run of an older checkout) does neither, so the newer version is not
  *  announced a second time when it comes back. */
-export function updateNote(current: string, lastSeen: string | null, show: boolean): { toast: boolean; markSeen: boolean } {
+export function updateNote(current: string, lastSeen: string | null, show: boolean, hasAccounts = false): { toast: boolean; markSeen: boolean } {
   if (!current) return { toast: false, markSeen: false };
-  if (!lastSeen) return { toast: false, markSeen: true };
+  if (!lastSeen) return { toast: show && hasAccounts, markSeen: true };
   if (compareVersions(current, lastSeen) <= 0) return { toast: false, markSeen: false };
   return { toast: show, markSeen: true };
 }
@@ -62,11 +64,11 @@ export function whenInFront(): Promise<void> {
 }
 
 /** At launch, once settings are in: the quiet "Updated to <v>" toast, at most once per version. */
-export async function runUpdateNote(openWhatsNew: () => void): Promise<void> {
+export async function runUpdateNote(openWhatsNew: () => void, hasAccounts: boolean): Promise<void> {
   await settingsReady();
   // Settings that failed to load read as defaults (no last-seen): don't take that for a first run.
   if (settingsLoadFailed()) return;
-  const { toast, markSeen } = updateNote(__APP_VERSION__, getSetting("app.lastSeenVersion"), getSetting("app.showWhatsNew"));
+  const { toast, markSeen } = updateNote(__APP_VERSION__, getSetting("app.lastSeenVersion"), getSetting("app.showWhatsNew"), hasAccounts);
   if (!toast) {
     if (markSeen) void setSetting("app.lastSeenVersion", __APP_VERSION__);
     return;
