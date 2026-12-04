@@ -77,6 +77,7 @@ const COMMANDS: &[&str] = &[
     "ai_openrouter_usage",
     "ai_draft",
     "ai_edit",
+    "ai_rewrite",
     "ai_summarize",
     "ai_cached_summary",
     "ai_auto_status",

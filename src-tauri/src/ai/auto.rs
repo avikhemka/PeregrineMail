@@ -889,6 +889,8 @@ impl AutoAi {
             temperature: 0.2,
             effort: EFFORT_AUTO,
             cache_system: false,
+            cache_user_prefix: None,
+            length_check: None,
             cache: None,
             json_schema: schema,
             kind: spend::KIND_AUTO_SUMMARY,

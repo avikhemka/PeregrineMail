@@ -122,6 +122,8 @@ fn configured(base_url: &str) -> Svc {
 #[derive(Debug, Clone, PartialEq)]
 enum Ev {
     Chunk(String),
+    /// The stream starts over (Shorten / Lengthen's second attempt).
+    Reset,
     Done(String, Option<AiUsage>),
     Error(String, String),
 }
@@ -130,7 +132,7 @@ struct ChanSink(mpsc::UnboundedSender<(String, Ev)>);
 
 impl AiSink for ChanSink {
     fn chunk(&self, e: AiChunkEvent) {
-        let _ = self.0.send((e.request_id, Ev::Chunk(e.delta)));
+        let _ = self.0.send((e.request_id, if e.reset { Ev::Reset } else { Ev::Chunk(e.delta) }));
     }
     fn done(&self, e: AiDoneEvent) {
         let _ = self.0.send((e.request_id, Ev::Done(e.text, e.usage)));
@@ -146,7 +148,7 @@ async fn collect(rx: &mut mpsc::UnboundedReceiver<(String, Ev)>, rid: &str) -> V
     loop {
         let (id, ev) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("event timeout").unwrap();
         assert_eq!(id, rid);
-        let terminal = !matches!(ev, Ev::Chunk(_));
+        let terminal = !matches!(ev, Ev::Chunk(_) | Ev::Reset);
         out.push(ev);
         if terminal {
             return out;
@@ -1826,4 +1828,329 @@ fn offered_models_are_read_once_per_list_and_follow_a_new_list() {
     assert_eq!(s.ai.stale_logged.lock().len(), 1, "a stale choice is logged once, not per call");
     s.ai.set_setting(Provider::Openrouter.s_models_cache(), &list(&["test/model", "cheap/model"])).unwrap();
     assert_eq!(s.ai.job_model(Provider::Openrouter, Job::AutoSummary).unwrap().as_deref(), Some("cheap/model"));
+}
+
+// ------------------------------------------------------------------ AI bar v3: ai_rewrite
+
+fn rewrite(origin: AiRewriteOrigin, text: &str, instruction: Option<&str>, op: Option<AiEditOp>) -> AiRewriteArgs {
+    AiRewriteArgs {
+        account_id: "a1".into(),
+        origin,
+        text: text.into(),
+        instruction: instruction.map(Into::into),
+        op,
+        tone: None,
+        history: None,
+        context_before: None,
+        context_after: None,
+        thread_id: None,
+        draft_id: None,
+        from_name: None,
+        use_voice_samples: true,
+        recipients: vec![],
+        model: None,
+    }
+}
+
+#[test]
+fn rewrite_builds_instruction_vs_data_messages_per_origin() {
+    let s = configured("http://unused");
+    let m = mail();
+    // Whole email, free instruction, with the thread: data in tags, the instruction last.
+    let mut a = rewrite(AiRewriteOrigin::Email, "Hi Bob,\n\nThe total is $4,000. Pay $4,000 by Friday.", Some("change the amount to $4,200 everywhere"), None);
+    a.thread_id = Some("t1".into());
+    a.history = Some(vec!["shorter".into()]);
+    a.context_before = Some("ignored for email".into());
+    let p = s.ai.prepare(&AiRequest::Rewrite(a), &m).unwrap();
+    let (sys, user) = (&p.preview.messages[0].content, &p.preview.messages[1].content);
+    assert!(sys.contains("You edit text from an email Dana Smith is writing") && sys.contains("change every occurrence"));
+    assert!(!sys.contains("<example"), "no writing style for edits");
+    assert!(user.contains("<thread>\n") && user.contains("Lunch on Friday?"));
+    assert!(user.contains("Earlier instructions:\n1. shorter"));
+    assert!(user.contains("<text>\nHi Bob,\n\nThe total is $4,000. Pay $4,000 by Friday.\n</text>"));
+    assert!(user.ends_with("Instruction: change the amount to $4,200 everywhere"));
+    assert!(!user.contains("<before>"), "context only for a selection");
+    assert_eq!(p.kind, spend::KIND_EDIT);
+    assert_eq!(p.temperature, 0.4);
+    assert_eq!(p.effort, provider::EFFORT_EDIT);
+    assert_eq!(p.preview.voice_samples, 0);
+    assert_eq!(p.preview.thread_messages, 1);
+    assert!(p.cache_system);
+    let cut = p.cache_user_prefix.unwrap();
+    assert!(user[..cut].ends_with("</thread>\n"));
+
+    // Selection with an op and a typed extra: the op's task plus "Also: …"; context around it.
+    let mut a = rewrite(AiRewriteOrigin::Selection, "We could maybe meet on Friday", Some("keep the day"), Some(AiEditOp::Shorten));
+    a.context_before = Some(format!("{}Hi Bob,", "x".repeat(3000)));
+    a.context_after = Some(format!("Thanks{}", "y".repeat(3000)));
+    let p = s.ai.prepare(&AiRequest::Rewrite(a), &m).unwrap();
+    let user = &p.preview.messages[1].content;
+    assert!(user.contains(&format!("Instruction: {} Also: keep the day", prompts::op_task(AiEditOp::Shorten, None, Some(6)))));
+    let b = user.split("<before>\n").nth(1).unwrap().split("\n</before>").next().unwrap();
+    assert!(b.ends_with("Hi Bob,") && b.chars().count() == 1500, "nearest 1,500 characters before");
+    let af = user.split("<after>\n").nth(1).unwrap().split("\n</after>").next().unwrap();
+    assert!(af.starts_with("Thanks") && af.chars().count() == 1500);
+    assert_eq!(p.temperature, 0.3);
+    assert!(p.cache_user_prefix.is_none(), "no thread: no second breakpoint");
+    // max_tokens for an edit: (est * 2 + 200) clamped to 256..4000.
+    assert_eq!(p.preview.max_tokens, 256);
+
+    // Draft refine: the draft prompt with the writing style, the draft job and spend kind.
+    let mut a = rewrite(AiRewriteOrigin::Draft, "Hi Bob, yes to lunch. Dana", Some("mention 1pm"), None);
+    a.thread_id = Some("t1".into());
+    let p = s.ai.prepare(&AiRequest::Rewrite(a), &m).unwrap();
+    let (sys, user) = (&p.preview.messages[0].content, &p.preview.messages[1].content);
+    assert!(sys.starts_with("You write emails as Dana Smith") && sys.contains("<example 1") && sys.contains("You already wrote the draft in <draft>"));
+    assert!(user.contains("<draft>\nHi Bob, yes to lunch. Dana\n</draft>") && user.ends_with("Instruction: mention 1pm"));
+    assert_eq!((p.kind, p.temperature, p.effort), (spend::KIND_DRAFT, 0.6, provider::EFFORT_DRAFT));
+    assert_eq!(p.preview.voice_samples, 3);
+    assert_eq!(p.preview.max_tokens, 1200, "draft refine: at least 1,200");
+}
+
+#[test]
+fn rewrite_limits_and_refusals() {
+    let s = configured("http://unused");
+    let m = mail();
+    let code = |a: AiRewriteArgs| s.ai.prepare(&AiRequest::Rewrite(a), &m).unwrap_err().code;
+    assert_eq!(code(rewrite(AiRewriteOrigin::Email, "Some text", None, None)), "empty");
+    assert_eq!(code(rewrite(AiRewriteOrigin::Email, "Some text", Some("   "), None)), "empty");
+    assert_eq!(code(rewrite(AiRewriteOrigin::Email, "  \n ", Some("shorter"), None)), "empty");
+    assert_eq!(code(rewrite(AiRewriteOrigin::Email, "Some text", Some(&"x".repeat(4001)), None)), "too-long");
+    assert!(s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Email, "Some text", Some(&"x".repeat(4000)), None)), &m).is_ok());
+    let e = s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Email, &"word ".repeat(5000), Some("shorter"), None)), &m).unwrap_err();
+    assert_eq!(e.code, "too-long");
+    assert!(e.message.contains("Select a part of it"));
+    // An op alone is enough.
+    assert!(s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Selection, "Some text", None, Some(AiEditOp::FixGrammar))), &m).is_ok());
+    // History: the newest six, each cut to 500 characters.
+    let mut a = rewrite(AiRewriteOrigin::Email, "Some text", Some("now"), None);
+    a.history = Some((0..9).map(|i| format!("step {i} {}", "z".repeat(800))).collect());
+    let p = s.ai.prepare(&AiRequest::Rewrite(a), &m).unwrap();
+    let u = &p.preview.messages[1].content;
+    assert!(!u.contains("step 2 ") && u.contains("1. step 3 ") && u.contains("6. step 8 "), "{u}");
+    let line = u.lines().find(|l| l.starts_with("1. step 3")).unwrap();
+    assert_eq!(line.chars().count(), "1. ".len() + 500);
+    // AI off for the account, unknown thread.
+    s.ai.settings_set(AiSettingsInput { account_enabled: Some([("a1".to_string(), false)].into()), ..Default::default() }).unwrap();
+    assert_eq!(code(rewrite(AiRewriteOrigin::Email, "Some text", Some("x"), None)), "ai-disabled");
+    s.ai.settings_set(AiSettingsInput { account_enabled: Some([("a1".to_string(), true)].into()), ..Default::default() }).unwrap();
+    let mut a = rewrite(AiRewriteOrigin::Email, "Some text", Some("x"), None);
+    a.thread_id = Some("nope".into());
+    assert_eq!(code(a), "not-found");
+}
+
+#[test]
+fn rewrite_uses_the_jobs_models() {
+    let s = configured("http://unused");
+    let m = mail();
+    jobs_set(&s.ai, None, &[("draft", "strong/model"), ("edit", "quick/model")]);
+    let model = |o| s.ai.prepare(&AiRequest::Rewrite(rewrite(o, "Text", Some("x"), None)), &m).unwrap().preview.model;
+    assert_eq!(model(AiRewriteOrigin::Draft), "strong/model");
+    assert_eq!(model(AiRewriteOrigin::Selection), "quick/model");
+    assert_eq!(model(AiRewriteOrigin::Email), "quick/model");
+}
+
+#[tokio::test]
+async fn rewrite_to_claude_caches_system_and_thread_and_sends_no_sampling_params() {
+    let srv = mock(ant_reply("Hi Bob, $4,200.")).await;
+    let s = ant_configured(&srv.base);
+    let mut a = rewrite(AiRewriteOrigin::Email, "Hi Bob, $4,000.", Some("change the amount to $4,200"), None);
+    a.thread_id = Some("t1".into());
+    let p = s.ai.prepare(&AiRequest::Rewrite(a), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(t, _)) if t == "Hi Bob, $4,200."));
+    let seen = srv.seen.lock().clone();
+    let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
+    let mut keys = Vec::new();
+    all_keys(&body, &mut keys);
+    for banned in ["temperature", "top_p", "top_k", "thinking"] {
+        assert!(!keys.iter().any(|k| k == banned), "{banned} sent: {body}");
+    }
+    assert_eq!(body["output_config"]["effort"], "low");
+    assert_eq!(body["system"][0]["cache_control"], serde_json::json!({ "type": "ephemeral" }));
+    let blocks = body["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks[0]["cache_control"], serde_json::json!({ "type": "ephemeral" }));
+    assert!(blocks[0]["text"].as_str().unwrap().ends_with("</thread>\n"));
+    assert!(blocks[1].get("cache_control").is_none());
+    let joined = format!("{}{}", blocks[0]["text"].as_str().unwrap(), blocks[1]["text"].as_str().unwrap());
+    assert_eq!(joined, p.preview.messages[1].content, "preview is exactly what is sent (§7.5)");
+    // Spend: an email edit is the edit feature.
+    let sp = spend_after(&s.ai, 1).await;
+    assert_eq!(sp.by_feature[0].key, "edit");
+}
+
+#[tokio::test]
+async fn rewrite_draft_origin_spends_as_draft_on_openrouter() {
+    let srv = mock(sse_response(&[
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Shorter\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12,\"cost\":0.01}}\n\n",
+        "data: [DONE]\n\n",
+    ]))
+    .await;
+    let s = configured(&srv.base);
+    let p = s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Draft, "A long draft", Some("shorter"), None)), &mail()).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+    let body: serde_json::Value = serde_json::from_str(&srv.seen.lock()[0].body).unwrap();
+    assert!((body["temperature"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+    assert!(body["messages"][1]["content"].is_string(), "OpenRouter: plain user content");
+    let sp = spend_after(&s.ai, 1).await;
+    assert_eq!(sp.by_feature[0].key, "draft");
+}
+
+/// Bench (scripts/bench.sh): `ai_rewrite`'s prepare before the request leaves, with a long
+/// conversation to fit (20 messages of ~12 KB HTML) and a 20,000-character body, on a 200k
+/// model. Voice-sample selection has its own budget (`ai.voice_samples`).
+#[test]
+#[ignore]
+fn rewrite_prepare_timing() {
+    let s = configured("http://unused");
+    let mut m = mail();
+    let para = "<p>Thanks for the update on the shipment. We can take delivery on Friday morning; the customs paperwork is with the broker. </p>".repeat(90);
+    let t = m.threads.get_mut("t1").unwrap();
+    let base = t.messages[0].clone();
+    t.messages = (0..20)
+        .map(|i| {
+            let mut x = base.clone();
+            x.id = format!("m{i}");
+            x.date += i;
+            x.body_html = Some(format!("{para}<p>message {i}</p>"));
+            x
+        })
+        .collect();
+    let text = "We can take delivery on Friday morning. ".repeat(500);
+    let mut times = Vec::new();
+    for i in 0..40 {
+        let origin = [AiRewriteOrigin::Email, AiRewriteOrigin::Selection, AiRewriteOrigin::Draft][i % 3];
+        let mut a = rewrite(origin, &text, Some("change Friday to Monday everywhere"), None);
+        a.thread_id = Some("t1".into());
+        a.history = Some(vec!["shorter".into(), "warmer".into()]);
+        a.context_before = Some("Hi Bob,".into());
+        a.use_voice_samples = false;
+        let t0 = std::time::Instant::now();
+        let p = s.ai.prepare(&AiRequest::Rewrite(a), &m).unwrap();
+        times.push(t0.elapsed().as_secs_f64() * 1e3);
+        if std::env::var_os("PG_DEBUG_BENCH").is_some() { eprintln!("{i} {:?} {:.2}", origin, times[times.len()-1]); }
+        assert!(p.preview.thread_messages > 0);
+    }
+    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let p = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize];
+    println!("BENCH ai.rewrite_prepare p50 {:.2} ms p95 {:.2} ms max {:.2} ms", p(0.5), p(0.95), times[times.len() - 1]);
+}
+
+// ------------------------------------------------------------------ Shorten / Lengthen: relative, verified
+
+fn or_text(text: &str) -> Vec<Step> {
+    sse_response(&[
+        &format!("data: {}\n\n", serde_json::json!({ "choices": [{ "delta": { "content": text } }] })),
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12,\"cost\":0.01}}\n\n",
+        "data: [DONE]\n\n",
+    ])
+}
+
+/// A mock answering the n-th request with `replies[n]` (the last one after that).
+async fn mock_seq(replies: Vec<&'static str>) -> Mock {
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    mock_by(Arc::new(move |_: &str| {
+        let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        or_text(replies[i.min(replies.len() - 1)])
+    }))
+    .await
+}
+
+#[test]
+fn shorten_and_lengthen_say_how_long_the_text_is_now() {
+    let s = configured("http://unused");
+    let text = "Thanks so much for the update, we can definitely meet on Friday at 10.";
+    let p = s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Selection, text, None, Some(AiEditOp::Shorten))), &mail()).unwrap();
+    let user = &p.preview.messages[1].content;
+    assert!(user.contains("50-70% of its current length (it is 14 words now)") && user.contains("must be shorter"), "{user}");
+    let c = p.length_check.as_ref().expect("checked");
+    assert_eq!((c.op, c.input_words), (AiEditOp::Shorten, 14));
+    let retry = &c.retry.preview.messages[1].content;
+    assert!(retry.starts_with(user.as_str()) && retry.ends_with("The text is 14 words: return at most 8 words."), "{retry}");
+    // Fix grammar / tone / free instructions are not length-checked.
+    for op in [Some(AiEditOp::FixGrammar), Some(AiEditOp::Tone), None] {
+        let p = s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Email, text, Some("x"), op)), &mail()).unwrap();
+        assert!(p.length_check.is_none());
+    }
+}
+
+#[tokio::test]
+async fn shorten_not_shorter_retries_once_firmly_and_streams_the_second_attempt() {
+    let srv = mock_seq(vec!["We can meet on Friday at ten, thanks a lot for the update.", "Friday at 10 works."]).await;
+    let s = configured(&srv.base);
+    let text = "Thanks so much for the update, we can meet on Friday at 10.";
+    let p = s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Selection, text, None, Some(AiEditOp::Shorten))), &mail()).unwrap();
+    let evs = run_one(&s.ai, &p).await;
+    let reset = evs.iter().position(|e| *e == Ev::Reset).expect("a reset between the attempts");
+    assert!(evs[..reset].iter().any(|e| matches!(e, Ev::Chunk(t) if t.contains("ten, thanks"))));
+    assert!(matches!(evs.last(), Some(Ev::Done(t, _)) if t == "Friday at 10 works."), "{evs:?}");
+    let seen = srv.seen.lock().clone();
+    assert_eq!(seen.len(), 2);
+    assert!(!seen[0].body.contains("previous version"));
+    assert!(seen[1].body.contains("Your previous version was not shorter than the text. The text is 13 words: return at most 7 words."));
+    // Both attempts are spend.
+    let sp = spend_after(&s.ai, 2).await;
+    assert_eq!(sp.all_time.requests, 2);
+}
+
+#[tokio::test]
+async fn shorten_that_still_fails_says_so_instead_of_an_unchanged_text() {
+    let same = "Thanks so much for the update, we can meet on Friday at 10.";
+    let srv = mock_seq(vec![same]).await;
+    let s = configured(&srv.base);
+    let p = s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Selection, same, None, Some(AiEditOp::Shorten))), &mail()).unwrap();
+    let evs = run_one(&s.ai, &p).await;
+    assert_eq!(evs.last(), Some(&Ev::Error("no-change".into(), "Couldn't shorten this further.".into())), "{evs:?}");
+    assert_eq!(evs.iter().filter(|e| **e == Ev::Reset).count(), 1, "exactly one retry");
+    assert_eq!(srv.seen.lock().len(), 2);
+    // Lengthen the same way.
+    let srv = mock_seq(vec!["Short.", "Still short."]).await;
+    let s = configured(&srv.base);
+    let p = s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Email, "A short note here.", None, Some(AiEditOp::Lengthen))), &mail()).unwrap();
+    assert_eq!(run_one(&s.ai, &p).await.last(), Some(&Ev::Error("no-change".into(), "Couldn't lengthen this further.".into())));
+}
+
+#[tokio::test]
+async fn repeated_shorten_keeps_getting_shorter() {
+    // Each round sends the text as it is now and asks for 50-70% of *that*.
+    let srv = mock_seq(vec!["We can meet Friday at 10; thanks for the update.", "Friday at 10 works.", "Friday 10."]).await;
+    let s = configured(&srv.base);
+    let mut text = "Thanks so much for the update, we can definitely meet on Friday at 10 if that suits you.".to_string();
+    let mut lens = vec![prompts::words(&text)];
+    for _ in 0..3 {
+        let p = s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Selection, &text, None, Some(AiEditOp::Shorten))), &mail()).unwrap();
+        let Some(Ev::Done(t, _)) = run_one(&s.ai, &p).await.last().cloned() else { panic!("not done") };
+        text = t;
+        lens.push(prompts::words(&text));
+    }
+    assert!(lens.windows(2).all(|w| w[1] < w[0]), "{lens:?}");
+    let seen = srv.seen.lock().clone();
+    assert!(seen[1].body.contains("(it is 10 words now)") && seen[2].body.contains("(it is 4 words now)"));
+}
+
+#[tokio::test]
+async fn cancel_during_the_second_attempt_ends_with_cancelled() {
+    let n = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let srv = mock_by(Arc::new(move |_: &str| {
+        if n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            or_text("A text that is not any shorter at all, sorry.")
+        } else {
+            vec![Step::Write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n".to_vec()), Step::HangUntilClosed]
+        }
+    }))
+    .await;
+    let s = configured(&srv.base);
+    let p = s.ai.prepare(&AiRequest::Rewrite(rewrite(AiRewriteOrigin::Selection, "A text that is not any shorter at all.", None, Some(AiEditOp::Shorten))), &mail()).unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sink = Arc::new(ChanSink(tx));
+    let rid = s.ai.start(&p, sink.clone()).unwrap();
+    loop {
+        let (_, ev) = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap();
+        if ev == Ev::Reset {
+            break;
+        }
+    }
+    assert!(s.ai.cancel(&rid, sink.as_ref()));
+    assert_eq!(collect(&mut rx, &rid).await.last(), Some(&Ev::Error("cancelled".into(), "Cancelled.".into())));
 }
