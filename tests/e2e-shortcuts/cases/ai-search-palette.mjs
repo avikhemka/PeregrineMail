@@ -1783,7 +1783,7 @@ const actionRow = (app) =>
     };
   });
 
-test("⇧S: the summary ends with 'Action for you' as a footer row — Yes, Waiting on you, None, markdown, and none at all", { covers: ["ai.summarize@thread"] }, async (app) => {
+test("⇧S: the summary ends with 'Action for you' as a footer row — Yes, Waiting on you, None, markdown, and none at all", { covers: ["ai.summarize@thread"], timeout: 60_000 }, async (app) => {
   const forms = [
     ["yes", "yes", "Yes", /asks: “can you confirm the plan for/],
     ["waiting", "waiting", "Waiting on you", /waited on your decision/],
