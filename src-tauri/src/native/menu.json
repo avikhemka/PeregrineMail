@@ -52,7 +52,7 @@
         { "sep": true },
         { "command": "go.inbox", "title": "Go to Inbox", "keys": ["g i"] },
         { "command": "go.starred", "title": "Go to Starred", "keys": ["g s"] },
-        { "command": "go.snoozed", "title": "Go to Snoozed", "keys": ["g h"] },
+        { "command": "go.snoozed", "title": "Go to Reminders", "keys": ["g h"] },
         { "command": "go.scheduled", "title": "Go to Scheduled", "keys": ["g o"] },
         { "command": "go.drafts", "title": "Go to Drafts", "keys": ["g d"] },
         { "command": "go.sent", "title": "Go to Sent", "keys": ["g t"] },

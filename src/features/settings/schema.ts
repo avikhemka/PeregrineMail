@@ -76,6 +76,10 @@ export interface SettingsValues {
   "app.launchAtLogin": boolean;
   /** Global "New Email" shortcut (keymap syntax, e.g. "mod+alt+n"); null = none (default). */
   "app.newEmailHotkey": string | null;
+  /** The version whose What's New was last seen (null = never launched with this setting). */
+  "app.lastSeenVersion": string | null;
+  /** After an update, a quiet "Updated to <v> · What's new" toast (default on). */
+  "app.showWhatsNew": boolean;
   "sync.bodyWindowDays": BodyWindow;
   "keys.bindings": Record<string, string[]>;
   "ai.provider": "openrouter" | "anthropic";
@@ -152,6 +156,8 @@ export const DEFAULTS: SettingsValues = {
   "layout.sidebarCollapsed": false,
   "app.launchAtLogin": false,
   "app.newEmailHotkey": null,
+  "app.lastSeenVersion": null,
+  "app.showWhatsNew": true,
   "sync.bodyWindowDays": "all",
   "keys.bindings": {},
   "ai.provider": "openrouter",
@@ -291,6 +297,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "reading.trustFrequent":
     case "notify.enabled":
     case "app.launchAtLogin":
+    case "app.showWhatsNew":
     case "layout.sidebarCollapsed":
     case "ai.auto.summaries":
     case "ai.auto.categorize":
@@ -300,6 +307,9 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "app.newEmailHotkey":
       return validateHotkey(v);
+    case "app.lastSeenVersion":
+      if (v === null || (typeof v === "string" && !v.trim())) return ok(null);
+      return typeof v === "string" && v.trim().length <= 40 ? ok(v.trim()) : bad("A version number or nothing.");
     case "compose.defaultIdentityId":
     case "ai.defaultModel":
     case "ai.anthropic.defaultModel":
