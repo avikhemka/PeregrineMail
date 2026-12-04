@@ -1,0 +1,226 @@
+# Changelog
+
+Everything that changed in Peregrine, version by version, newest first.
+Each version lists what is **New**, what is **Improved**, what was **Fixed**, and
+sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
+the change shipped in.
+
+## Unreleased (0.2.11)
+
+Built and reviewed, waiting to be folded into the next release. Scheduling is still being finished.
+
+### New
+- Drag recipients between To, Cc and Bcc (or reorder them within a field), with a ghost chip and a caret showing where it lands; `Esc` or dropping outside cancels. When Cc and Bcc are hidden, the To row offers them as drop targets.
+- Move recipients from the keyboard: `←` at the start of a field selects the last chip, `←`/`→` walk the chips, `⌥⌘T` / `⌥⌘C` / `⌥⌘B` move the selected chip to To / Cc / Bcc, `⌫` removes it and `⌘C` copies its address. `↵`, Space or a right-click opens a chip menu (Move, Copy address, Edit, Remove), and `⌘Z` undoes moves step by step.
+- Autocomplete now says which address you actually use: when a person has three or four addresses, the one you emailed most recently ranks first and carries a "Recent" badge, with hints like "You emailed yesterday" and that person's last conversations.
+- `⌘F` finds text inside an open conversation: incremental, case- and accent-insensitive (Devanagari matched as written), "3 of 12", `↵` / `⌘G` for next and `⇧↵` / `⇧⌘G` for previous. It searches every message, including collapsed ones, folded quoted text and translations, and opens and scrolls to each match. With no conversation open, `⌘F` focuses mail search.
+- A proper Mac menu bar: every menu item runs the same command as its shortcut, shows its keys and greys out when it doesn't apply. `⌘N` starts a new email.
+- Menu-bar icon menu with New Email, Check Mail Now, Inbox unread, scheduled sends and snoozes coming back today, and Settings; the Dock icon's right-click menu has New Email, Open Inbox and Check Mail Now.
+- An optional global hotkey for New Email that works from any app (Settings › General, off by default).
+- Peregrine can be your default mail app: `mailto:` links and `peregrine://` links open a composer (never replacing one you already have open), with a "Make default" button in Settings.
+- New-mail notifications have Mark Done, Mark Read and Reply buttons; clicking a notification opens that conversation.
+- Natural-language times everywhere you pick a time: "tom 9", "td3p", "2d 3pm gmt", "next fri eve", "in 2w", with time zones and daylight-saving handled correctly and a clear reason when a time doesn't make sense (in progress).
+- Superhuman-style Remind: `⌘⇧H` (or `⌥⌘R`) sets "remind me if nobody replies" on a thread or a draft; any reply, on any of your accounts, cancels it, and Peregrine waits for a sync pass before nagging you. Threads show a bell and a "No reply · sent N days ago" marker, and `G` `H` opens a Reminders view (in progress).
+
+### Improved
+- Send later is more dependable: a reminder set on a scheduled email starts only once it has actually sent, sends that failed to reach the engine are retried automatically, a send stuck for 30 seconds tells you so, failures raise a notification when Peregrine isn't in front, and quitting warns you about sends still waiting (in progress).
+- Check Mail Now from the Dock or menu-bar icon no longer pulls the window to the front.
+
+### Fixed
+- `⌘W` (or the red button) in full screen no longer leaves an empty black full-screen Space: the window leaves full screen first and comes back into full screen when you reopen it.
+
+## 0.2.10 — 5 Dec 2026
+
+Sent mail that looks right in every inbox, a calmer reading view, an AI bar you can keep talking to, and summaries that tell you if anything is on you.
+
+### New
+- Every summary ends with **Action for you: Yes / Waiting on you / None**, worked out for you specifically (all your addresses, your name in the body or Cc, including in Devanagari). It shows as a badge in the summary and as a marker on one-line summaries in the list. (#22)
+- `⇧T` translates a message with AI; Peregrine detects the language on your Mac first and keeps the translation so reopening costs nothing. Translation has its own model choice and its own line in Spend. (#22)
+- AI bar v3 (`⌘J`): one card that keeps taking instructions. Ask for a draft, then "warmer", then "cut the second paragraph", round after round; each round is one undo step, and you can keep or discard the lot. (#22)
+- Edit the whole email or just a selection in plain words ("change the amount to $4,200 everywhere"); the signature and quoted history are never touched. (#22)
+- A small quick bar appears under any text you select in the body, with the same edits; `⌘1`–`⌘4` run Shorten, Lengthen, Fix grammar and Tone. (#22)
+- Formatting from the keyboard: `⌘⇧>` / `⌘⇧<` change text size, `⌘⇧X` clears formatting, and an Aa menu has size, bold, italic, underline, lists, link and colour. (#22)
+- Pick the default font and size your emails are sent in (Settings). (#22)
+- Summaries, one-line summaries and Ask your inbox answers can always be written in English, whatever language the mail is in (a setting). (#22)
+
+### Improved
+- Summaries are stored: reopening a conversation shows its summary instantly with no new AI request, even after a restart or a model change. Older ones are marked with an Update button. (#22)
+- Shorten and Lengthen work relative to the current text and check the result, so "shorten" really shortens. (#22)
+- Reading view: consistent spacing between messages, the "On … wrote:" line folds away with the quote, and translated text uses the same typography. (#22)
+- Pasted text is cleaned up so it doesn't bring in odd fonts or large gaps. (#22)
+
+### Fixed
+- Big blank gaps in sent mail: text inserted by AI or pasted in came through as paragraphs that Gmail, Apple Mail and Outlook spread out. Sent mail now uses plain lines, has proper gaps before the signature and quote, and quotes like Gmail does. (#22)
+- A stray tooltip pill no longer appears in the reading view. (#22)
+
+## 0.2.9 — 4 Dec 2026
+
+Typing never triggers an action by accident: 29 traps found in an app-wide audit, all fixed.
+
+### Improved
+- Send now is `⌘↵` with a short arming delay, so a held or bounced key can't send; focus goes back where it was. (#20)
+- The "this is late, send anyway?" prompt never steals focus while you type; a quiet Review toast appears instead. (#20)
+- Discarding a draft with `⌘⇧⌫` can be undone for 8 seconds with `Z` or Undo, even after other actions. (#20)
+- Holding a destructive key (archive, trash and so on) acts once per press; `J`/`K` still repeat. (#20)
+
+### Fixed
+- `Tab` in the email body indents lists or inserts a tab; it can never land on Send. (#20)
+- A fully typed address is kept exactly as typed unless you deliberately picked a suggestion. (#20)
+- A held `⌘↵` or confirmation needs a fresh press, and an edited scheduled send can't go out twice. (#20)
+- Typing in Japanese, Chinese or other input methods never triggers shortcuts, including in the time picker and AI tone field. (#20)
+- `↵` in the command palette can't carry into the next dialog and always acts on the row you see. (#20)
+- Search focus and Back work as expected; no keys leak behind the IMAP password prompt; the Settings shortcut recorder stops listening properly. (#20)
+- Focus stays in the composer after closing Send later or the From switcher, or clicking its toolbar. (#20)
+
+### Under the hood
+- A value-first product roadmap (docs/ROADMAP.md). (#21)
+
+## 0.2.8 — 4 Dec 2026
+
+The time picker types what you type.
+
+### Fixed
+- Typing "2w" in Snooze picked preset 2 on the "2" and snoozed the email. In Snooze, Send later and rescheduling, every key now types into the time field with a live preview ("2w → Thu, Dec 17, 10:24 AM"); `↵` uses it only if it makes sense, otherwise the field shakes and nothing happens. (#19)
+- Presets moved to `⌘1`–`⌘N`, or `↑`/`↓` and `↵` on an empty field; the `?` sheet has an "In the time picker" section. (#19)
+- The AI bar's tone list had the same trap: digits now type into the describe field, and `⌘1`–`⌘6` pick a tone. (#19)
+- Every other picker with a text field (Move, signature, From, palette, search, recipients, split editor, model menus) was checked for the same problem. (#19)
+
+## 0.2.7 — 4 Dec 2026
+
+Buttons in the conversation, full-width reading, and a composer that copes with huge Cc lists.
+
+### New
+- Reply, Reply all and Forward buttons on each open message (older messages reply to that message), and a reply bar under the newest; the header has Done, Snooze, Move, Star and Trash. Each runs the same command as its key, and tooltips show the key. (#18)
+- `Space` opens the selected conversation from lists, splits, search and Snoozed. Inside a conversation it still pages down / Quick Looks. (#18)
+
+### Improved
+- Conversations use the full window width, like Superhuman, and work with the collapsed sidebar. (#18)
+- Long To, Cc and Bcc lists fold to one line with "+N more" and expand when you focus them; the body and caret always stay visible, even replying all to 130 people. (#18)
+- The AI bar's text box grows as you type (`↵` writes, `⇧↵` new line, `Esc` closes). The style toggle is replaced by a quiet "Using your writing style" line, switched in Settings › AI. (#18)
+
+### Fixed
+- Removing a Cc chip no longer throws the recipient box to the end. (#18)
+
+## 0.2.6 — 3 Dec 2026
+
+A signature library: any signature on any address.
+
+### New
+- Saved signatures (Settings › Identities): New, Edit (paste rich text and images), Rename, Duplicate, Delete. Your existing signatures moved in automatically. (#17)
+- Each address picks one signature for new emails and one for replies and forwards (replies follow new emails unless you choose otherwise). (#17)
+- `⌥⌘S` (or "Change signature…" in the palette) swaps the signature for just this email, as one undo step, without touching your text or the quote. (#17)
+
+### Improved
+- Gmail signatures import into the library as "Gmail · address", so a signature from Gmail can sign your Microsoft 365 mail. Your local edits are kept, and a deleted import stays deleted. (#17)
+
+## 0.2.5 — 3 Dec 2026
+
+A sidebar you can fold away.
+
+### New
+- `⌘\`, a button at the top of the sidebar, or "Toggle sidebar" in the palette collapses it to a slim rail of mailbox icons with unread counts and account dots; it remembers your choice and opens without a flash. (#16)
+
+## 0.2.4 — 3 Dec 2026
+
+Links and shortcuts work inside messages in the real app.
+
+### Fixed
+- Clicking a link in an email did nothing. Web and mailto links now open in your browser or mail app, exactly once, with a plain, `⌘` or middle click; anything else is refused. (#15)
+- After clicking into a message, shortcuts stopped working. Keys now always reach Peregrine, drag-selecting text still works, and `⌘C` copies the selected message text. (#15)
+- Formatting colours could leak into outgoing mail as broken styles. (#15)
+- The name field of a new split wasn't focused. (#15)
+
+### Under the hood
+- The shortcut tests now also run in Safari's engine (WebKit), which is what the Mac app uses, so this kind of bug is caught before it ships. (#15)
+
+## 0.2.3 — 3 Dec 2026
+
+No more Keychain prompts after every update.
+
+### Fixed
+- Each new build asked for Keychain access 5–6 times, even after Always Allow. Builds are now signed with a stable identity, so the Mac recognises every update as the same app. (#14)
+
+### Under the hood
+- Every build is installed straight into /Applications, quitting and reopening Peregrine for you. (#14)
+
+## 0.2.2 — 3 Dec 2026
+
+A different AI model for each job.
+
+### New
+- Settings › AI › Model for each job: drafts, editing, summaries, Ask your inbox, the writing-style profile, automatic summaries and automatic categories can each use their own model, with price per million tokens shown and Reset all. (#13)
+
+### Improved
+- If a chosen model disappears from the provider, Peregrine falls back to the default with a quiet warning instead of failing. (#13)
+
+## 0.2.1 — 3 Dec 2026
+
+Honest sync status, and every shortcut tested.
+
+### New
+- Gmail sync status says what is happening: "Up to date" once headers are in, with "Downloading for offline · N%" shown separately while message bodies download in the background. (#12)
+
+### Improved
+- The offline download runs in batches that give way to what you're doing, so it never slows the mail you are reading. (#12)
+
+### Fixed
+- 17 shortcut bugs found by a new test of every shortcut in every context, plus 3 `Esc` order bugs. (#12)
+- `⇧S` inside an open conversation said "Open a conversation" instead of summarising. (#12)
+- `J`, `K`, `E` and `#` in Snoozed; checked rows in a long bulk selection staying checked. (#12)
+
+### Under the hood
+- An end-to-end suite presses every shortcut in every context (575 combinations, 100% covered) and must pass before anything ships. (#12)
+
+## 0.2.0 — 3 Dec 2026
+
+Everything feels instant, and Peregrine gets its logo.
+
+### New
+- The Peregrine logo: app icon, menu-bar icon, in-app mark. (#12)
+- Smart remote images: images load automatically for your own organisation and people you email often, with allow and block lists. (#12)
+- The version and build are shown in Settings. (#12)
+- Mark as read on open (a setting). (#12)
+
+### Improved
+- Switching views (`Tab`, the `G` keys, `Esc`) shows rows in the same frame as the keypress; counts update optimistically and refreshes during sync touch only what changed. (#12)
+- Opening a thread is instant: neighbours are prefetched in the direction you're moving, cleaned bodies are cached, and nothing jumps as it loads. (#12)
+- Launch goes straight to your mail with no splash or skeleton. (#12)
+- Search has no typing delay; overlays fade in within 40 ms; fewer toasts, now bottom-left; unsubscribe can be undone; mail refreshes when the Mac wakes. (#12)
+
+### Fixed
+- The hidden sync spinner kept using CPU while idle. (#12)
+
+## 0.1.0 — 2 Dec 2026
+
+The first build: the whole PRD, from the mail engine to AI.
+
+### New
+- Gmail (Google Workspace) and Microsoft 365 accounts with sign-in kept in the Keychain, plus "Other (IMAP/SMTP)" accounts with a password. (#1, #4)
+- A unified inbox and conversation view that update live as mail arrives. (#1)
+- Archive, trash, star, move, mute and more, all instant with undo; `⌘A` selects a whole view for any action. (#1, #3)
+- Composer with From rules, signatures, attachments (drag, drop or paste), drafts synced to the server, undo send and an outbox that confirms each send really arrived in Sent. (#1, #3)
+- A full keyboard map, the `⌘K` command palette, remappable shortcuts and `?` for a sheet of every shortcut. (#1, #10)
+- Local search with operators, plus "On the server" results for older mail that isn't on the Mac yet. (#1, #2)
+- Split inbox, snooze, follow-up reminders, send later (editing keeps it scheduled), a menu-bar helper and a Dock badge that follows your splits. (#1, #3)
+- AI with OpenRouter or the Claude API: `⌘J` to draft or edit, `⇧S` to summarise, `⇧A` to ask your inbox with citations to the source threads. (#1, #2, #3)
+- Write in my voice: drafts use your writing-style profile and examples of your own sent mail. (#10)
+- Optional automatic AI (off by default): one-line summaries of long threads in the list, and AI categories you can split on, with daily caps. (#4)
+- AI spend in Settings › AI: today, this month and all time, by feature and model. (#11)
+- Gmail signatures and send-as aliases imported automatically. (#10)
+- Calendar invitations shown in the message, remote images on request, Quick Look attachments, one-key unsubscribe, notifications. (#1, #3)
+- Launch at login (Settings › General, off by default) and an offline-mail window setting. (#2, #3)
+- A quiet sync indicator bottom-right, with offline and retry. (#11)
+
+### Improved
+- Select-all and bulk actions on thousands of threads finish in about 20 ms. (#11)
+- The mail engine syncs what you're looking at first, headers before bodies, with no start delay. (#11)
+- AI screens decluttered: no model badges or token counters outside Settings. (#11)
+
+### Fixed
+- Saving or sending a draft failed on real Gmail. (#9)
+
+### Under the hood
+- Mailspring's sync engine built from source, pinned and patched; outgoing mail says "Peregrine", not "Mailspring", and nothing depends on Mailspring's servers. (#1, #2)
+- Image loading and unsubscribe links can't be tricked into reaching your local network. (#2)
+- A release Peregrine.app with the engine inside, and a debug mode that writes logs to ~/Library/Logs/Peregrine. (#6, #8)
+- Speed budgets run as tests on a 100,000-thread mailbox. (#1)
