@@ -26,6 +26,11 @@ pub fn set_quitting() {
     QUITTING.store(true, Ordering::SeqCst);
 }
 
+/// A quit was stopped (R10 quit warning): window closes hide again.
+pub fn clear_quitting() {
+    QUITTING.store(false, Ordering::SeqCst);
+}
+
 /// `Builder::on_window_event`: closing the main window hides it instead of quitting.
 pub fn on_window_event<R: Runtime>(w: &Window<R>, e: &WindowEvent) {
     if let WindowEvent::CloseRequested { api, .. } = e

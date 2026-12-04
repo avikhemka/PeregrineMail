@@ -1,5 +1,9 @@
 // READ-1..7 (+ ACT-6 mute): conversation view.
 
+import { remindStore } from "../snooze/remindStore";
+import { IconBell } from "../snooze/icons";
+import { modeText, shortWhen } from "../snooze/remind";
+import "../snooze/snooze.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, inTauri, type MessageView, type ThreadDetail, type Unsubscribe } from "../../lib/api";
 import { accountColor, displayName } from "../../lib/format";
@@ -384,6 +388,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                   </span>
                 )}
                 <span>{detail.messages.length === 1 ? "1 message" : `${detail.messages.length} messages`}</span>
+                <ThreadReminder threadId={detail.id} />
                 {detail.messages.some((m) => m.starred) && (
                   <span className="tv-starred" title="Starred">
                     <IconStar size={13} filled />
@@ -649,5 +654,16 @@ function ThreadSkeleton() {
       <span className="skel" style={{ width: "90%" }} />
       <span className="skel" style={{ width: "80%" }} />
     </div>
+  );
+}
+
+/** E2: "Reminder Mon 7 Dec, 09:00 · if no reply" on a conversation with an active reminder (H edits it). */
+function ThreadReminder({ threadId }: { threadId: string }) {
+  const f = useSyncExternalStore(remindStore.subscribe, () => remindStore.get(threadId));
+  if (!f) return null;
+  return (
+    <span className="tv-remind" title="H changes or removes it">
+      <IconBell /> Reminder {shortWhen(f.due)} · {modeText(f.cancelOnReply)}
+    </span>
   );
 }

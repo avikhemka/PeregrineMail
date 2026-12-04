@@ -24,7 +24,7 @@ const UI_SET: &str = include_str!("../permissions/ui.toml");
 const CAPABILITY: &str = include_str!("../capabilities/default.json");
 
 /// Registered for Rust-side or future use, with no UI caller: denied to webviews.
-const NOT_EXPOSED: &[&str] = &["follow_up_cancel", "follow_ups_list", "unsubscribe_info"];
+const NOT_EXPOSED: &[&str] = &["unsubscribe_info"];
 
 fn registered() -> Vec<String> {
     let start = LIB_RS.find("generate_handler![").expect("generate_handler! in lib.rs");
@@ -238,8 +238,8 @@ mod runtime {
         "ran accounts_list"
     }
     #[tauri::command]
-    fn follow_ups_list() -> &'static str {
-        "ran follow_ups_list"
+    fn unsubscribe_info() -> &'static str {
+        "ran unsubscribe_info"
     }
     #[tauri::command]
     fn not_in_manifest() -> &'static str {
@@ -266,7 +266,7 @@ mod runtime {
     fn granted_runs_ungranted_is_rejected() {
         let app = mock_builder()
             .plugin(tauri_plugin_opener::init())
-            .invoke_handler(tauri::generate_handler![accounts_list, follow_ups_list, not_in_manifest])
+            .invoke_handler(tauri::generate_handler![accounts_list, unsubscribe_info, not_in_manifest])
             .build(tauri::generate_context!(test = true))
             .expect("build mock app");
         let main = WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
@@ -279,7 +279,7 @@ mod runtime {
         let acl_denied = |res: &Result<tauri::ipc::InvokeResponseBody, serde_json::Value>| {
             matches!(res, Err(v) if v.as_str().is_some_and(|m| m.contains("not allowed")))
         };
-        for denied in ["follow_ups_list", "not_in_manifest"] {
+        for denied in ["unsubscribe_info", "not_in_manifest"] {
             let res = get_ipc_response(&main, request(denied, &url));
             assert!(acl_denied(&res), "{denied} should be rejected by the ACL, got {res:?}");
         }

@@ -13,6 +13,11 @@ Milestones M0 to M6 are built and tested against local fakes; nothing has yet ru
 against real Gmail or Microsoft 365 accounts. Current state and known limits:
 [`docs/STATUS.md`](docs/STATUS.md).
 
+Snooze (H), Send later (⌘⇧L) and Remind me (⌘⇧H) read natural-language times with time
+zones: `tom`, `td3p`, `later`, `2d3pmgmt`, `tom morn sg time`, `tom 10 EDT`; the preview shows
+their clock and yours, and every guess it made. Scheduled sends go out only while Peregrine is
+running and the Mac is awake.
+
 Remote images load only for people you know by default (your organisation, people you
 email often, your allow list), always through a private proxy with trackers removed;
 Settings → Reading changes it.

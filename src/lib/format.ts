@@ -32,7 +32,7 @@ export function participantsLabel(ps: Participant[], mine: Set<string>): string 
 export const ROLE_VIEWS: { role: Role; title: string; keys: string }[] = [
   { role: "inbox", title: "Inbox", keys: "g i" },
   { role: "starred", title: "Starred", keys: "g s" },
-  { role: "snoozed", title: "Snoozed", keys: "g h" },
+  { role: "snoozed", title: "Reminders", keys: "g h" },
   { role: "sent", title: "Sent", keys: "g t" },
   { role: "drafts", title: "Drafts", keys: "g d" },
   { role: "all", title: "All mail", keys: "g a" },
@@ -45,7 +45,7 @@ export function viewKey(v: View): string {
 }
 
 export function viewTitle(v: View, mailboxes: Mailbox[]): string {
-  if (v.kind === "role") return ROLE_VIEWS.find((r) => r.role === v.role)?.title ?? (v.role === "snoozed" ? "Snoozed" : v.role);
+  if (v.kind === "role") return ROLE_VIEWS.find((r) => r.role === v.role)?.title ?? (v.role === "snoozed" ? "Reminders" : v.role);
   if (v.kind === "split") return "Inbox";
   const m = mailboxes.find((x) => x.id === v.id);
   return m ? (m.name.split("/").pop() ?? m.name) : "Mailbox";

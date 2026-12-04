@@ -21,9 +21,17 @@ export interface SnoozeRecord {
   at: number;
 }
 
+/** Why a thread came back: a follow-up nobody answered shows "No reply · sent 3 days ago". */
+export interface ReturnedWhy {
+  reason: string;
+  sentAt?: number;
+  unchecked?: boolean;
+}
+
 export class SnoozeStore {
   private hidden = new Map<string, number>();
   private returned = new Map<string, number>();
+  private why = new Map<string, ReturnedWhy>();
   private listeners = new Set<Listener>();
   last: SnoozeRecord | null = null;
   version = 0;
@@ -77,11 +85,12 @@ export class SnoozeStore {
   }
 
   /** snooze:returned — the thread is back in the inbox, badged. */
-  markReturned(ids: string[], now = Date.now()) {
+  markReturned(ids: string[], now = Date.now(), items?: (ReturnedWhy & { threadId: string })[]) {
     for (const id of ids) {
       this.hidden.delete(id);
       this.returned.set(id, now);
     }
+    for (const it of items ?? []) this.why.set(it.threadId, { reason: it.reason, sentAt: it.sentAt, unchecked: it.unchecked });
     this.persist();
     this.emit();
   }
@@ -90,7 +99,13 @@ export class SnoozeStore {
     return this.returned.has(id);
   }
 
+  /** Why it came back (known for returns seen in this run or listed at launch). */
+  returnedWhy(id: string): ReturnedWhy | undefined {
+    return this.returned.has(id) ? this.why.get(id) : undefined;
+  }
+
   clearReturned(id: string) {
+    this.why.delete(id);
     if (!this.returned.delete(id)) return;
     this.persist();
     this.emit();

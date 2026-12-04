@@ -118,6 +118,7 @@ const COMMANDS: &[&str] = &[
     "signature_delete",
     "identity_set_signatures",
     "ui_log",
+    "app_quit",
 ];
 
 fn main() {

@@ -1,4 +1,4 @@
-# Peregrine status — 3 December 2026
+# Peregrine status — 4 December 2026
 
 Branch `peregrine-dev`. Everything below is built and tested locally against a
 local Dovecot server, the engine's fake IMAP server, and a synthetic 100k-thread
@@ -35,6 +35,18 @@ imported, plus "Refresh from Gmail" in Settings → Identities. Local edits are 
 overwritten automatically. Needs the **Gmail API** enabled in the Google Cloud project
 (README Setup step 1); untested against a real Gmail account. Microsoft 365 / IMAP accounts get
 a paste-your-Outlook-signature hint; signatures over 50 KB get a size warning.
+
+**Natural-language scheduling, reliable Send later and Remind (owner request, 4 Dec 2026,
+branch `nl-time-scheduling`, 0.2.11).** Snooze / Send later / Remind read `tom`, `td3p`,
+`later`, `2d3pmgmt`, `tom morn sg time`, `tom 10 EDT`, … with time zones and DST (259-row
+corpus test); the preview shows their clock and yours and flags every guess. ⌘⇧H (⌥⌘R) sets a
+reminder in the composer (if no reply / regardless, presets 1d–1w, chip, Remove), H on a thread
+with a reminder edits it, G H lists snoozes and reminders. The reminder is written with the send
+(no side blob), starts at the confirmed send, waits for a sync pass before firing, and is cancelled
+by a reply on any account. Sends: engine-down wait notice and late rule re-applied, stuck-send
+timeout, automatic retry of unwritten tasks, failure notifications, quit warning. Settings →
+Sending → Scheduling / Reminders. docs/m1-design.md "Send later and Remind (0.2.11)".
+Untested against real accounts; migration 6 must be renumbered if 0.2.10 lands a migration first.
 
 **Signature library (owner request, 3 Dec 2026, branch `signature-library`).** Signatures are
 saved locally and shared by every identity: Settings → Identities → Saved signatures (New, Edit

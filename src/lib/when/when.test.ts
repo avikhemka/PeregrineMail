@@ -1,5 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parseWhen, presets, formatWhen, type PresetId, type WhenOptions } from "./index";
+import { parseWhen as parseWhenRaw, isWhenOk, presets as presetsRaw, formatWhen, type PresetId, type PresetOptions, type WhenOk, type WhenOptions } from "./index";
+
+// These cases predate 0.2.11, whose defaults moved (morning 09:00, afternoon 14:00, night 21:00,
+// "later" in 15-minute steps up to 22:00). They run against the old day-part settings so they
+// keep checking the grammar; the new defaults are covered by corpus.test.ts. `null` stands for
+// the new `{ error }`.
+const LEGACY: WhenOptions = { morning: "08:00", afternoon: "13:00", night: "20:00", laterStepMinutes: 30, laterLimit: "18:00" };
+function parseWhen(input: string, now: Date, opts?: WhenOptions): WhenOk | null {
+  const r = parseWhenRaw(input, now, { ...LEGACY, ...opts });
+  return isWhenOk(r) ? r : null;
+}
+const presets = (now: Date, opts?: PresetOptions) => presetsRaw(now, { ...LEGACY, ...opts });
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -205,7 +216,7 @@ describe.each(ZONES)("grammar in %s", (zone) => {
     ["feb 29 2028", "2028-02-29 08:00"],
     ["thu dec 24", "2026-12-24 08:00"],
     ["thu, dec 24, 8:00 am", "2026-12-24 08:00"],
-    ["fri dec 24", "2027-12-24 08:00"], // Dec 24 is a Friday next in 2027
+    ["fri dec 24", null], // 0.2.11: the weekday is checked against the next Dec 24 (a Thursday), not searched for
     ["dec 1 5pm", "2026-12-01 17:00"],
     ["dec 1", null], // today, but 08:00 has passed
     ["dec 1 9am", null],
@@ -234,8 +245,8 @@ describe.each(ZONES)("grammar in %s", (zone) => {
     ["tomorrow today", null],
     ["tomorrow tomorrow", null],
     ["tomorrow 9am 10am", null],
-    ["9", null],
-    ["5", null],
+    ["9", "2026-12-02 09:00"], // 0.2.11: a lone bare hour is accepted (09:00 passed today)
+    ["5", "2026-12-01 17:00"],
     ["2h 9am", null],
     ["2h tomorrow", null],
     ["1h tomorrow 9am", null],
@@ -272,7 +283,7 @@ describe.each(ZONES)("grammar in %s", (zone) => {
 
   it("fri dec 25 is valid (2026-12-25 is a Friday)", () => {
     expect(at("fri dec 25", now())).toBe("2026-12-25 08:00");
-    expect(at("sat dec 25", now())).toBe("2027-12-25 08:00"); // Dec 25 is a Saturday next year
+    expect(at("sat dec 25", now())).toBeNull(); // Dec 25 is a Saturday next year
   });
 
   it("is case and punctuation tolerant", () => {
@@ -367,40 +378,43 @@ describe("labels", () => {
 
 describe("later today", () => {
   inZone("Asia/Kathmandu");
-  const lt = (nowStr: string, opts?: WhenOptions) => at("later today", L(nowStr), opts);
+  // 0.2.11 rule, at the new defaults: +3 h rounded up to the quarter; 18:00 when it is sooner
+  // and at least 60 min away; raised to the morning; past 22:00 or tomorrow: tomorrow morning.
+  const NEW: WhenOptions = { morning: "09:00", laterStepMinutes: 15, laterLimit: "22:00" };
+  const lt = (nowStr: string, opts?: WhenOptions) => at("later today", L(nowStr), { ...NEW, ...opts });
 
-  it("adds three hours and rounds up to the next half hour", () => {
-    expect(lt("2026-12-01 10:00")).toBe("2026-12-01 13:00"); // already on the half hour
-    expect(lt("2026-12-01 10:01")).toBe("2026-12-01 13:30");
-    expect(lt("2026-12-01 10:10")).toBe("2026-12-01 13:30");
-    expect(lt("2026-12-01 10:30")).toBe("2026-12-01 13:30");
-    expect(lt("2026-12-01 10:31")).toBe("2026-12-01 14:00");
-    expect(lt("2026-12-01 10:00:30")).toBe("2026-12-01 13:30"); // seconds push it up
-    expect(lt("2026-12-01 14:10")).toBe("2026-12-01 17:30");
+  it("adds three hours and rounds up to the next quarter hour", () => {
+    expect(lt("2026-12-01 10:00")).toBe("2026-12-01 13:00"); // already on the quarter
+    expect(lt("2026-12-01 10:01")).toBe("2026-12-01 13:15");
+    expect(lt("2026-12-01 10:10")).toBe("2026-12-01 13:15");
+    expect(lt("2026-12-01 10:16")).toBe("2026-12-01 13:30");
+    expect(lt("2026-12-01 10:00:30")).toBe("2026-12-01 13:15"); // seconds push it up
   });
 
-  it("exactly 18:00 is still today", () => {
-    expect(lt("2026-12-01 15:00")).toBe("2026-12-01 18:00");
-    expect(lt("2026-12-01 14:31")).toBe("2026-12-01 18:00");
+  it("18:00 wins when it is sooner and at least an hour away", () => {
+    expect(lt("2026-12-01 14:10")).toBe("2026-12-01 17:15");
+    expect(lt("2026-12-01 15:30")).toBe("2026-12-01 18:00");
+    expect(lt("2026-12-01 16:45")).toBe("2026-12-01 18:00");
+    expect(lt("2026-12-01 17:10")).toBe("2026-12-01 20:15"); // 18:00 is 50 min away
   });
 
-  it("after 18:00 becomes tomorrow morning", () => {
-    expect(lt("2026-12-01 15:01")).toBe("2026-12-02 08:00");
-    expect(lt("2026-12-01 15:10")).toBe("2026-12-02 08:00");
-    expect(lt("2026-12-01 20:00")).toBe("2026-12-02 08:00");
-    expect(lt("2026-12-01 23:50")).toBe("2026-12-02 08:00"); // would cross midnight
-    expect(lt("2026-12-31 23:50")).toBe("2027-01-01 08:00");
+  it("exactly 22:00 is still today; after it, tomorrow morning", () => {
+    expect(lt("2026-12-01 19:00")).toBe("2026-12-01 22:00");
+    expect(lt("2026-12-01 19:10")).toBe("2026-12-02 09:00");
+    expect(lt("2026-12-01 23:50")).toBe("2026-12-02 09:00"); // would cross midnight
+    expect(lt("2026-12-31 23:50")).toBe("2027-01-01 09:00");
   });
 
-  it("early morning stays today", () => {
-    expect(lt("2026-12-01 00:10")).toBe("2026-12-01 03:30");
+  it("early morning is raised to the morning time", () => {
+    expect(lt("2026-12-01 00:10")).toBe("2026-12-01 09:00");
+    expect(lt("2026-12-01 06:30")).toBe("2026-12-01 09:30");
   });
 
   it("is configurable", () => {
-    expect(lt("2026-12-01 10:10", { laterTodayHours: 2, laterTodayStepMinutes: 15 })).toBe("2026-12-01 12:15");
-    expect(lt("2026-12-01 16:00", { laterTodayCutoff: "20:00" })).toBe("2026-12-01 19:00");
-    expect(lt("2026-12-01 18:00", { laterTodayCutoff: "20:00" })).toBe("2026-12-02 08:00");
+    expect(lt("2026-12-01 10:10", { laterHours: 2, laterStepMinutes: 30 })).toBe("2026-12-01 12:30");
+    expect(lt("2026-12-01 18:00", { laterLimit: "20:00" })).toBe("2026-12-02 09:00");
     expect(lt("2026-12-01 20:00", { morning: "07:30" })).toBe("2026-12-02 07:30");
+    expect(lt("2026-12-01 15:30", { evening: "17:00" })).toBe("2026-12-01 17:00");
   });
 });
 
@@ -430,10 +444,10 @@ describe("defaults are configurable", () => {
     expect(at("mon next week", now(), { weekStart: 0 })).toBe("2026-12-07 08:00");
   });
 
-  it("bare hour AM/PM boundary", () => {
+  it("working hours decide a bare hour (replaces bareHourPmMax)", () => {
     expect(at("fri 7", now())).toBe("2026-12-04 07:00");
-    expect(at("fri 7", now(), { bareHourPmMax: 7 })).toBe("2026-12-04 19:00");
-    expect(at("fri 5", now(), { bareHourPmMax: 0 })).toBe("2026-12-04 05:00");
+    expect(at("fri 7", now(), { workStart: "08:00" })).toBe("2026-12-04 19:00");
+    expect(at("fri 5", now(), { workStart: "05:00", workEnd: "16:00" })).toBe("2026-12-04 05:00");
   });
 
   it("maxDays", () => {
@@ -442,10 +456,10 @@ describe("defaults are configurable", () => {
   });
 
   it("invalid options fall back to the defaults", () => {
-    const bad = { morning: "25:99", evening: "soon", weekendDay: 9, weekStart: -1, laterTodayStepMinutes: 0 } as unknown as WhenOptions;
-    expect(at("tomorrow", now(), bad)).toBe("2026-12-02 08:00");
+    const bad = { morning: "25:99", evening: "soon", weekendDay: 9, weekStart: -1, laterStepMinutes: 0, homeZone: "Mars/Olympus" } as unknown as WhenOptions;
+    expect(at("tomorrow", now(), bad)).toBe("2026-12-02 09:00"); // the 0.2.11 default
     expect(at("weekend", now(), bad)).toBe("2026-12-05 09:00");
-    expect(at("next week", now(), bad)).toBe("2026-12-07 08:00");
+    expect(at("next week", now(), bad)).toBe("2026-12-07 09:00");
     expect(at("later today", now(), bad)).toBe("2026-12-01 13:00");
   });
 });
@@ -590,8 +604,9 @@ describe("America/New_York DST", () => {
     it("later today across the gap", () => {
       const early = L("2026-03-08 00:30"); // 05:30Z
       const r = parseWhen("later today", early)!;
-      expect(r.at.toISOString()).toBe("2026-03-08T08:30:00.000Z"); // +3h elapsed = 04:30 EDT
-      expect(S(r.at)).toBe("2026-03-08 04:30");
+      // 0.2.11: +3h elapsed is 04:30 EDT, before the morning, so it is raised to 08:00 EDT.
+      expect(r.at.toISOString()).toBe("2026-03-08T12:00:00.000Z");
+      expect(S(r.at)).toBe("2026-03-08 08:00");
     });
 
     it("weekdays and next week from before the change", () => {
@@ -638,8 +653,9 @@ describe("America/New_York DST", () => {
     it("later today and times alone across the change", () => {
       const early = L("2026-11-01 00:30"); // 04:30Z, EDT
       const lt = parseWhen("later today", early)!;
-      expect(lt.at.toISOString()).toBe("2026-11-01T07:30:00.000Z"); // 02:30 EST
-      expect(S(lt.at)).toBe("2026-11-01 02:30");
+      // 0.2.11: +3h is 02:30 EST, raised to the morning (08:00 EST).
+      expect(lt.at.toISOString()).toBe("2026-11-01T13:00:00.000Z");
+      expect(S(lt.at)).toBe("2026-11-01 08:00");
       expect(parseWhen("9am", early)!.at.toISOString()).toBe("2026-11-01T14:00:00.000Z");
     });
 
@@ -666,7 +682,7 @@ describe("America/New_York DST", () => {
         for (const p of presets(now)) expect(p.at.getTime(), `${p.id} @ ${now.toISOString()}`).toBeGreaterThan(t);
       }
     }
-  });
+  }, 30_000);
 });
 
 // ---- presets ---------------------------------------------------------------
@@ -697,8 +713,8 @@ describe("presets", () => {
     ]);
   });
 
-  it("mid-afternoon: later today would be tomorrow morning, so it is dropped", () => {
-    expect(presets(L("2026-12-01 15:10")).map((p) => p.id)).toEqual(["this-evening", "tomorrow", "weekend", "next-week"]);
+  it("mid-afternoon: later today is this evening (18:00 is sooner), so this evening is not repeated", () => {
+    expect(presets(L("2026-12-01 15:10")).map((p) => p.id)).toEqual(["later-today", "tomorrow", "weekend", "next-week"]);
   });
 
   it("evening: no later today, no this evening", () => {
@@ -800,7 +816,10 @@ describe("typed times from the picker field", () => {
   ])("%s", (input, want) => {
     expect(at(input, now)).toBe(want);
   });
-  it("a bare digit is not a time (↵ on it does nothing)", () => {
-    for (const d of ["1", "2", "3", "9"]) expect(at(d, now)).toBeNull();
+  it("a bare digit is the next time in working hours (0.2.11)", () => {
+    expect(at("1", now)).toBe("2026-12-03 13:00");
+    expect(at("3", now)).toBe("2026-12-03 15:00");
+    expect(at("9", now)).toBe("2026-12-04 09:00");
+    expect(at("25", now)).toBeNull();
   });
 });

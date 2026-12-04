@@ -129,6 +129,21 @@ record("ui.key_s_star", await keys("s", 30), 50);
 // E (mark done): removes the row; the next becomes the cursor.
 record("ui.key_e_done", await keys("e", 30, { settle: 150 }), 50);
 
+// H opens the When picker (Snooze); typing a time paints its preview (0.2.11 parser with zones).
+{
+  const opens = [];
+  const typed = [];
+  for (let i = 0; i < 12; i++) {
+    opens.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("h"), 150)));
+    for (const ch of "tom 10 edt") typed.push(...(await hook("__pgWhenPreview", () => page.keyboard.press(ch === " " ? "Space" : ch), 30)));
+    await page.keyboard.press("Escape");
+    await sleep(120);
+    await focusList();
+  }
+  record("ui.key_h_picker_open", opens, 50);
+  record("ui.when_keystroke_preview", typed, 16);
+}
+
 // Open a thread (Enter), then J inside it = open the next (pre-loaded, cached) thread.
 const enter = await keys("Enter", 1, { settle: 400 });
 await sleep(300);

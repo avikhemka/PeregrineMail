@@ -1,59 +1,133 @@
-// The one time picker for snooze (H, SNZ-1) and send later (⌘⇧L, SND-2).
+// The one time picker for snooze (H, SNZ-1), send later (⌘⇧L, SND-2) and remind (⌘⇧H, SNZ-5).
 //
 // Key model: the caret is always in the time field, so every printable key types
 // into it (a digit starts "2w", "3d 9am", "dec 24"; it never picks a preset).
-// The typed text is parsed live by parseWhen and the resolved time shown under the
-// field ("2w → Wed 17 Dec 8:00 AM"). Presets are ⌘1–⌘N, or ↑/↓ + Enter while the
-// field is empty. Enter applies the typed time when there is text; text that does
-// not parse makes Enter do nothing (the field shakes, the line says it can't read
-// it). Esc closes. See whenPickerKey in model.ts.
+// The typed text is parsed live by parseWhen (natural language, time zones; settings
+// `when.*`) and the resolved time shown under the field with every guess it made
+// ("tom 10 EDT → Sat 5 Dec, 10:00 EST · 20:45 your time (Kathmandu)" + "typed EDT; New
+// York is on EST that day"). Presets are ⌘1–⌘N, or ↑/↓ + Enter while the field is empty.
+// Enter applies the typed time when there is text; text that does not parse makes Enter do
+// nothing (the field shakes, the line says why). Esc closes. Tab moves to the options row
+// when the picker has one (Remind: mode, Remove); ⇧Tab returns to the field. See
+// whenPickerKey in model.ts.
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { formatWhen, parseWhen, presets, type Preset } from "../../lib/when";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { formatWhen, isWhenOk, parseWhen, presets, type Preset, type WhenOk } from "../../lib/when";
 import { useCommand } from "../../app/keyboard";
 import { pickerChoice, whenPickerKey } from "./model";
+import { whenOptions } from "./whenSettings";
 import "./snooze.css";
 
+export interface WhenOption {
+  id: string;
+  label: string;
+  /** Shown pressed (a mode that is on). */
+  pressed?: boolean;
+  onSelect: () => void;
+}
+
 export interface WhenPickerProps {
-  /** Header, e.g. "Snooze 3 conversations" / "Send later". */
+  /** Header, e.g. "Snooze 3 conversations" / "Send later" / "Remind me". */
   title: string;
-  /** Verb on the Enter hint: "Snooze", "Schedule". */
+  /** Verb on the Enter hint: "Snooze", "Schedule", "Remind". */
   verb: string;
   /** The current time when editing (unix seconds), shown under the header. */
   current?: number | null;
+  /** Shown after the title ("· if no reply"). */
+  headerNote?: ReactNode;
   /** Inline (inside the composer) rather than a centred modal. */
   inline?: boolean;
-  onPick: (at: Date, label: string) => void;
+  /** Typed presets ("1d", "2d", …) instead of the Snooze / Send later ones. */
+  presetInputs?: readonly { id: string; name: string; input: string }[];
+  /** What relative input counts from (Remind with Send later set: the send time). */
+  base?: Date;
+  /** The options row reached with Tab (Remind: mode, Remove reminder). */
+  options?: WhenOption[];
+  /** A key the picker's owner handles first (⌘⇧H toggles the Remind mode); true = handled. */
+  onKey?: (e: React.KeyboardEvent) => boolean;
+  /** `input` is what was typed ("" for a preset), `result` the parse (presets too). */
+  onPick: (at: Date, label: string, input: string, result?: WhenOk) => void;
   onClose: () => void;
   /** Injected clock (tests / measurement). */
   now?: Date;
 }
 
-const EXAMPLES = ["mon 9am", "2h", "tomorrow evening", "fri 5pm", "dec 24", "next week"];
+// Bench hook (dev and bench builds only; bench/ui/run.mjs ui.when_keystroke_preview):
+// window.__pgWhenPreview = keydown in the time field → its preview committed to the DOM (ms).
+declare global {
+  interface Window {
+    __pgWhenPreview?: number[];
+  }
+}
+const timing = import.meta.env.DEV;
+let typedAt = -1;
+if (timing && typeof window !== "undefined") {
+  window.addEventListener("keydown", (e) => {
+    if ((e.target as HTMLElement | null)?.classList?.contains("when-input")) typedAt = performance.now();
+  }, true);
+}
 
-export function WhenPicker({ title, verb, current, inline, onPick, onClose, now: nowProp }: WhenPickerProps) {
+const EXAMPLES = ["tom 9am", "2d", "tom morn sg time", "fri 5pm", "dec 24", "later", "tom 10 EDT", "td3p"];
+
+export function WhenPicker({ title, verb, current, headerNote, inline, presetInputs, base, options, onKey, onPick, onClose, now: nowProp }: WhenPickerProps) {
   const [now] = useState(() => nowProp ?? new Date());
+  const from = base && base.getTime() > now.getTime() ? base : now;
+  const opts = useMemo(() => whenOptions(), []);
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
   const [shake, setShake] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-  const list: Preset[] = useMemo(() => presets(now), [now]);
-  const parsed = useMemo(() => (q.trim() ? parseWhen(q, now) : null), [q, now]);
-  const example = useMemo(() => EXAMPLES[Math.floor(now.getMinutes() / 10) % EXAMPLES.length], [now]);
+  const optRow = useRef<HTMLDivElement>(null);
+  const list: (Preset & { input?: string })[] = useMemo(() => {
+    if (!presetInputs) return presets(now, opts);
+    const out: (Preset & { input: string })[] = [];
+    for (const p of presetInputs) {
+      const r = parseWhen(p.input, from, opts);
+      if (isWhenOk(r)) out.push({ id: p.id, name: p.name, at: r.at, label: r.label, input: p.input });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [now, opts, presetInputs, from.getTime()]);
+  const parsed = useMemo(() => (q.trim() ? parseWhen(q, from, opts) : null), [q, from.getTime(), opts]); // eslint-disable-line react-hooks/exhaustive-deps
+  const example = useMemo(() => EXAMPLES[Math.floor(now.getMinutes() / 8) % EXAMPLES.length], [now]);
 
   useCommand("nav.back", () => onClose());
+  // Committed in the same frame as the keystroke: the preview is in the DOM before the
+  // browser paints (the paint itself then waits for the display's next frame).
+  useLayoutEffect(() => {
+    if (!timing || typedAt < 0) return;
+    const arr = (window.__pgWhenPreview ??= []);
+    arr.push(performance.now() - typedAt);
+    typedAt = -1;
+    if (arr.length > 500) arr.shift();
+  }, [q]);
   // Again after a shake: the shake remounts the field (key={shake}), and the caret must stay in it.
   useEffect(() => input.current?.focus(), [shake]);
 
-  const choose = (p: { at: Date; label: string } | null) => {
+  const choose = (p: { at: Date; label: string } | null, typed: string, result?: WhenOk) => {
     if (!p) {
       setShake((s) => s + 1);
       return;
     }
-    onPick(p.at, p.label);
+    onPick(p.at, p.label, typed, result);
+  };
+  const choosePreset = (p: Preset & { input?: string }) => {
+    const r = p.input ? parseWhen(p.input, from, opts) : null;
+    choose(p, p.input ?? "", isWhenOk(r) ? r : undefined);
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (onKey?.(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    if (options?.length && e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      optRow.current?.querySelector<HTMLButtonElement>("button")?.focus();
+      return;
+    }
     const k = whenPickerKey({
       key: e.key,
       code: e.code,
@@ -69,15 +143,45 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
     e.stopPropagation();
     if (k.kind === "preset") {
       const p = list[k.index];
-      if (p) choose(p);
+      if (p) choosePreset(p);
     } else if (k.kind === "move") {
       setActive((a) => Math.max(0, Math.min(list.length - 1, a + k.dir)));
     } else if (k.kind === "enter") {
-      choose(pickerChoice(q, parsed, list, active));
+      if (q.trim()) choose(pickerChoice(q, parsed, list, active), q.trim(), isWhenOk(parsed) ? parsed : undefined);
+      else if (list[active] ?? list[0]) choosePreset(list[active] ?? list[0]);
+      else choose(null, "");
     } else onClose();
   };
 
+  // The options row: ←/→ and Tab move, Enter / Space press, ⇧Tab (or past either end) back to the field.
+  const onOptKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (onKey?.(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const btns = [...(optRow.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+    const i = btns.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "Tab" && e.shiftKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      input.current?.focus();
+    } else if (e.key === "Tab" || e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      e.preventDefault();
+      e.stopPropagation();
+      const dir = e.key === "ArrowLeft" ? -1 : 1;
+      const j = i + dir;
+      if (j < 0 || j >= btns.length) input.current?.focus();
+      else btns[j].focus();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+    }
+  };
+
   const typing = q.trim().length > 0;
+  const ok = isWhenOk(parsed) ? parsed : null;
   const card = (
     <div
       className={`palette when${inline ? " when--inline" : ""}`}
@@ -86,10 +190,11 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
       onKeyDown={(e) => e.stopPropagation()}
     >
       <div className="picker-head when-head">
-        <span>{title}</span>
-        {current != null && (
-          <span className="picker-note">Now {formatWhen(new Date(current * 1000), now)}</span>
-        )}
+        <span>
+          {title}
+          {headerNote ? <span className="when-mode"> · {headerNote}</span> : null}
+        </span>
+        {current != null && <span className="picker-note">Now {formatWhen(new Date(current * 1000), now)}</span>}
       </div>
       <input
         ref={input}
@@ -105,26 +210,43 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
         aria-activedescendant={!typing && list[active] ? `when-${list[active].id}` : undefined}
         aria-controls="when-list"
       />
-      <div id="when-resolved" className={`when-resolved${typing ? (parsed ? " is-ok" : " is-bad") : ""}`} aria-live="polite">
+      <div
+        id="when-resolved"
+        className={`when-resolved${typing ? (ok ? " is-ok" : " is-bad") : ""}`}
+        aria-live="polite"
+        data-label={ok?.label ?? ""}
+        data-at={ok ? Math.floor(ok.at.getTime() / 1000) : ""}
+      >
         {typing ? (
-          parsed ? (
+          ok ? (
             <>
               <span className="when-resolved-label">
-                <span className="when-resolved-q">{q.trim()}</span> → {parsed.label}
+                <span className="when-resolved-q">{q.trim()}</span> → <span className="when-preview">{ok.preview}</span>
               </span>
               <span className="when-resolved-hint">
                 <kbd>↵</kbd> {verb}
               </span>
             </>
           ) : (
-            <span className="when-resolved-miss">Can’t read “{q.trim()}” as a time — try “{example}”, “2w” or “dec 24 3pm”</span>
+            <span className="when-resolved-miss">
+              Can’t read “{q.trim()}” — {parsed && "error" in parsed ? parsed.error : "try another way"}
+            </span>
           )
         ) : (
           <span className="when-resolved-miss">
-                Type a time, or <kbd>⌘1</kbd>–<kbd>⌘{list.length}</kbd>
-              </span>
+            Type a time, or <kbd>⌘1</kbd>–<kbd>⌘{list.length}</kbd>
+          </span>
         )}
       </div>
+      {typing && ok && ok.flags.length > 0 && (
+        <ul className="when-flags" aria-label="How it was read">
+          {ok.flags.map((f) => (
+            <li key={f} className="when-flag">
+              {f}
+            </li>
+          ))}
+        </ul>
+      )}
       <ul className={`palette-list when-list${typing ? " is-dim" : ""}`} id="when-list" role="listbox">
         {list.map((p, i) => (
           <li
@@ -134,7 +256,7 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
             aria-selected={!typing && i === active}
             className={`palette-item when-item${!typing && i === active ? " is-active" : ""}`}
             onMouseMove={() => setActive(i)}
-            onClick={() => choose(p)}
+            onClick={() => choosePreset(p)}
             title={`${p.name}: ${p.at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })}`}
           >
             <kbd className="when-num">⌘{i + 1}</kbd>
@@ -143,6 +265,22 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
           </li>
         ))}
       </ul>
+      {options && options.length > 0 && (
+        <div className="when-options" ref={optRow} role="toolbar" aria-label="Reminder options" onKeyDown={onOptKey}>
+          {options.map((o) => (
+            <button
+              key={o.id}
+              type="button"
+              className={`when-opt${o.pressed ? " is-on" : ""}`}
+              aria-pressed={o.pressed}
+              data-opt={o.id}
+              onClick={() => o.onSelect()}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="palette-foot picker-foot">
         <span>
           <kbd>↵</kbd> {verb}
@@ -150,6 +288,11 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
         <span>
           <kbd>⌘1</kbd>–<kbd>⌘{list.length}</kbd> or <kbd>↑</kbd><kbd>↓</kbd> Preset
         </span>
+        {options && options.length > 0 && (
+          <span>
+            <kbd>Tab</kbd> Options
+          </span>
+        )}
         <span>
           <kbd>Esc</kbd> Cancel
         </span>

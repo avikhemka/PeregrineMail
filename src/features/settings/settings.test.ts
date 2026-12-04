@@ -78,9 +78,9 @@ describe("conflict detection", () => {
     expect(findConflicts(defs, {}, "snooze.cancel", "backspace")).toEqual([]);
     // Composer-only vs Scheduled-only commands may share (⌘↵ is Send now in Scheduled); Send
     // in the same composer still clashes.
-    expect(findConflicts(defs, {}, "composer.followUp", "mod+enter").map((x) => x.id)).toEqual(["composer.send"]);
+    expect(findConflicts(defs, {}, "composer.remind", "mod+enter").map((x) => x.id)).toEqual(["composer.send"]);
     // But composer vs a global command is a clash.
-    expect(findConflicts(defs, {}, "composer.followUp", "mod+k").map((x) => x.id)).toEqual(["palette.open"]);
+    expect(findConflicts(defs, {}, "composer.remind", "mod+k").map((x) => x.id)).toEqual(["palette.open"]);
   });
 
   it("sees overrides, and the defaults have no clashes", () => {

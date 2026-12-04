@@ -37,7 +37,27 @@ interface Deps {
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
-export function installWorkflowMock(d: Deps): { wakeSnoozes: () => void; refreshSplits: () => void } {
+export interface MockFollowUp {
+  id: string;
+  accountId: string;
+  threadId: string;
+  due: number;
+  createdAt: number;
+  subject: string;
+  cancelOnReply: boolean;
+  sentAt: number | null;
+  recipients: Participant[];
+}
+
+export function installWorkflowMock(d: Deps): {
+  wakeSnoozes: () => void;
+  refreshSplits: () => void;
+  /** A send confirmed with a reminder (the outbox mock): start it like the backend does. */
+  startFollowUp: (f: Omit<MockFollowUp, "id" | "createdAt">) => void;
+  /** __peregrineMock.fireFollowUps(): every reminder is due now (nobody replied). */
+  fireFollowUps: () => void;
+  followUps: () => MockFollowUp[];
+} {
   // ── snooze ─────────────────────────────────────────────────────────
   type Snz = { id: string; accountId: string; threadId: string; until: number; createdAt: number; timer?: ReturnType<typeof setTimeout> };
   const snoozes = new Map<string, Snz>(); // by thread id
@@ -146,7 +166,68 @@ export function installWorkflowMock(d: Deps): { wakeSnoozes: () => void; refresh
     for (const id of (threadIds ?? []) as string[]) returned.delete(id);
     return null;
   });
-  d.register("follow_up_set", async () => null);
+  // ── follow-ups (SNZ-5, "remind me") ─────────────────────────────────
+  const followUps = new Map<string, MockFollowUp & { timer?: ReturnType<typeof setTimeout> }>(); // by thread id
+  const fireFollowUp = (threadId: string) => {
+    const f = followUps.get(threadId);
+    if (!f) return;
+    clearTimeout(f.timer);
+    followUps.delete(threadId);
+    const t = d.byId(threadId);
+    if (t) {
+      t.role = "inbox";
+      t.row.lastMessageAt = nowSec();
+      d.moveToTop(t);
+    }
+    const item = { accountId: f.accountId, threadId, returnedAt: nowSec(), reason: "followUp", sentAt: f.sentAt ?? f.createdAt };
+    returned.set(threadId, item);
+    d.invalidate();
+    d.emit("snooze:returned", { threadIds: [threadId], items: [item] });
+    d.emit("snooze:changed", {});
+    changed(f.accountId, [threadId]);
+  };
+  const armFollowUp = (f: MockFollowUp & { timer?: ReturnType<typeof setTimeout> }) => {
+    clearTimeout(f.timer);
+    const ms = Math.max(0, f.due * 1000 - Date.now());
+    if (ms < 2 ** 31 - 1) f.timer = setTimeout(() => fireFollowUp(f.threadId), ms);
+  };
+  const putFollowUp = (f: Omit<MockFollowUp, "id" | "createdAt">) => {
+    const prev = followUps.get(f.threadId);
+    if (prev) clearTimeout(prev.timer);
+    const row = { ...f, id: `fu-${++seq}`, createdAt: nowSec() };
+    followUps.set(f.threadId, row);
+    armFollowUp(row);
+    d.emit("snooze:changed", {});
+    return row;
+  };
+  const fuView = ({ timer: _t, ...f }: MockFollowUp & { timer?: unknown }) => f;
+  d.register("follow_up_set", async ({ threadId, accountId, due, cancelOnReply }) => {
+    await d.latency(2, 8);
+    const t = d.byId(String(threadId));
+    if (!t) throw { code: "not-found", message: `thread ${threadId}` };
+    const at = Number(due);
+    if (!(at > nowSec())) throw { code: "invalid", message: "the reminder time has passed" };
+    return fuView(
+      putFollowUp({
+        accountId: String(accountId ?? t.row.accountId),
+        threadId: String(threadId),
+        due: at,
+        subject: t.row.subject,
+        cancelOnReply: cancelOnReply !== false,
+        sentAt: t.row.lastMessageAt,
+        recipients: t.row.participants,
+      }),
+    );
+  });
+  d.register("follow_ups_list", async () => [...followUps.values()].map(fuView).sort((a, b) => a.due - b.due));
+  d.register("follow_up_cancel", async ({ threadIds }) => {
+    for (const id of (threadIds ?? []) as string[]) {
+      clearTimeout(followUps.get(id)?.timer);
+      followUps.delete(id);
+    }
+    d.emit("snooze:changed", {});
+    return null;
+  });
 
   // ── splits ─────────────────────────────────────────────────────────
   type Split = { id: string; name: string; rules: SplitRule };
@@ -275,5 +356,13 @@ export function installWorkflowMock(d: Deps): { wakeSnoozes: () => void; refresh
     return { count: hits.length, sample: hits.slice(0, 20).map((t) => ({ ...t.row })) };
   });
 
-  return { wakeSnoozes: () => wake([...snoozes.keys()]), refreshSplits: splitsChanged };
+  return {
+    wakeSnoozes: () => wake([...snoozes.keys()]),
+    refreshSplits: splitsChanged,
+    startFollowUp: (f) => void putFollowUp(f),
+    fireFollowUps: () => {
+      for (const id of [...followUps.keys()]) fireFollowUp(id);
+    },
+    followUps: () => [...followUps.values()].map(fuView),
+  };
 }

@@ -180,6 +180,31 @@ INSERT INTO signatures (id, name, html, source, created_at, updated_at)
 UPDATE identities SET sig_new = (SELECT s.id FROM signatures s WHERE s.html = identities.signature_html)
     WHERE trim(signature_html) <> '';
 "#,
+    // 6: reliable send-later and Remind (0.2.11, docs/m1-design.md "Send later and Remind").
+    // outbox: `scheduled_for` keeps a send-later time after release (the late rule is applied
+    // again when a down engine returns); the reminder rides on the row, written in the same
+    // transaction as the send (`remind_at` absolute, or `remind_after_send_secs` from the
+    // confirmed send; `remind_if_no_reply` 1/0, NULL = no reminder; `remind_thread_id` is the
+    // reply's thread, the fallback when the sent copy cannot be found); `auto_retries` /
+    // `auto_retry_at` drive the automatic retry of a send whose task line was never written.
+    // follow_ups: `sent_hmid` (replies on any account name it in In-Reply-To / References),
+    // `sent_at`, `hold_until` (a due reminder waiting for its account's sync pass), and
+    // `unchecked` (fired without that check).
+    r#"
+ALTER TABLE outbox ADD COLUMN scheduled_for INTEGER;
+ALTER TABLE outbox ADD COLUMN remind_at INTEGER;
+ALTER TABLE outbox ADD COLUMN remind_after_send_secs INTEGER;
+ALTER TABLE outbox ADD COLUMN remind_if_no_reply INTEGER;
+ALTER TABLE outbox ADD COLUMN remind_thread_id TEXT;
+ALTER TABLE outbox ADD COLUMN auto_retries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN auto_retry_at INTEGER;
+UPDATE outbox SET scheduled_for = send_at WHERE state = 'scheduled' AND send_at IS NOT NULL;
+ALTER TABLE follow_ups ADD COLUMN sent_hmid TEXT;
+ALTER TABLE follow_ups ADD COLUMN sent_at INTEGER;
+ALTER TABLE follow_ups ADD COLUMN hold_until INTEGER;
+ALTER TABLE follow_ups ADD COLUMN unchecked INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX follow_ups_sent_hmid ON follow_ups(sent_hmid) WHERE state = 'active';
+"#,
 ];
 
 pub(crate) fn latest() -> i64 {

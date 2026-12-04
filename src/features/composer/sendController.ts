@@ -132,7 +132,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
       archiveThread: req.markDone && !!req.threadId,
       // M4: send later (SND-2) and "remind me if no reply" (SNZ-5).
       ...(req.sendAt ? { sendAt: req.sendAt } : {}),
-      ...(req.followUpDays ? { followUpDays: req.followUpDays } : {}),
+      ...(req.remind ? { remind: req.remind } : {}),
     });
     const deadline = releaseAtMs(res.releaseAt);
     const l: Live = { outboxId: res.outboxId, draft, toast, state: "held", released: false, archiveThreadId: res.archiveThreadId, hooks, at: Date.now(), undoUntil: req.sendAt ? null : deadline, undoToast: false };
@@ -141,7 +141,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
       updateToast(toast, {
         tone: "ok",
         text: `Scheduled for ${req.sendAtLabel ?? new Date(deadline).toLocaleString()}`,
-        detail: req.followUpDays ? `You’ll be reminded if nobody replies within ${req.followUpDays} day${req.followUpDays === 1 ? "" : "s"}.` : "It waits in Scheduled (G O) until then.",
+        detail: req.remindText ?? "It waits in Scheduled (G O) until then.",
         // No Z here: Z only takes back sends inside the undo window. A scheduled send is
         // cancelled with this button or from Scheduled.
         action: { label: "Undo", run: () => void undoSend(res.outboxId) },
@@ -150,7 +150,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
     } else if (deadline > Date.now() + 200) {
       l.undoToast = true;
       updateToast(toast, {
-        text: "Sent",
+        text: req.remindText ? `Sent. ${req.remindText}` : "Sent",
         keys: ["Z"],
         keysLabel: "to undo",
         action: { label: "Undo", run: () => void undoSend(res.outboxId) },
@@ -158,7 +158,7 @@ export async function sendDraft(req: SendRequest, hooks: SendHooks, undoWindowSe
         ttl: deadline - Date.now(),
       });
     } else {
-      updateToast(toast, { ttl: 2000 });
+      updateToast(toast, { ...(req.remindText ? { text: `Sent. ${req.remindText}` } : {}), ttl: 2000 });
     }
     const pending = early.get(res.outboxId);
     if (pending) {

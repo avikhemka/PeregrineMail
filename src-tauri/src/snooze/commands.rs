@@ -54,9 +54,10 @@ pub async fn follow_up_set(
     w: State<'_, Arc<Workflow>>,
     account_id: String,
     thread_id: String,
-    days: u32,
+    due: i64,
+    cancel_on_reply: Option<bool>,
 ) -> CmdResult<FollowUpView> {
-    blocking(&w, move |w| w.follow_up_set(&account_id, &thread_id, days, now_unix())).await
+    blocking(&w, move |w| w.follow_up_set(&account_id, &thread_id, due, cancel_on_reply.unwrap_or(true), now_unix())).await
 }
 
 #[tauri::command]

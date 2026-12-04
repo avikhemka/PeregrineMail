@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Listener};
 
-use crate::appdb::{AppDb, AppDbError, FollowUp, NewSnooze, Snooze, SnoozeState};
+use crate::appdb::{AppDb, AppDbError, FollowUp, NewFollowUp, NewSnooze, Snooze, SnoozeState};
 use crate::compose::{AccountsView, EngineQueue};
 use crate::db::{Db, InboxPin, PinSource};
 use crate::engine::protocol::Task;
@@ -51,6 +51,11 @@ const SNOOZE_CATS_KEY: &str = "workflow.snoozeCats";
 /// Returned entries older than this are dropped (their inbox lift too).
 pub const RETURNED_RETENTION_SECS: i64 = 14 * 86_400;
 pub const MAX_FOLLOW_UP_DAYS: u32 = 365;
+/// R16: a due "if no reply" reminder waits this long (app time) for its account to finish a
+/// sync pass, then fires anyway, marked "couldn't check for replies".
+pub const SYNC_WAIT_MAX_SECS: i64 = 30 * 60;
+/// …rechecking this often meanwhile (an Idle state event re-arms it at once).
+pub const SYNC_RECHECK_SECS: i64 = 60;
 
 pub const REASON_SNOOZE: &str = "snooze";
 pub const REASON_REPLY: &str = "reply";
@@ -121,6 +126,12 @@ struct ReturnedEntry {
     /// Lift it into the unified inbox even when it is not in an inbox category.
     #[serde(default)]
     inject: bool,
+    /// followUp: when the unanswered message was sent.
+    #[serde(default)]
+    sent_at: Option<i64>,
+    /// followUp fired without a sync pass (R16).
+    #[serde(default)]
+    unchecked: bool,
 }
 
 impl ReturnedEntry {
@@ -130,6 +141,8 @@ impl ReturnedEntry {
             thread_id: self.thread_id.clone(),
             returned_at: self.returned_at,
             reason: self.reason.clone(),
+            sent_at: self.sent_at,
+            unchecked: self.unchecked,
         }
     }
 }
@@ -146,6 +159,12 @@ pub struct Workflow {
     kick: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Serialises every snooze / follow-up mutation.
     op: Mutex<()>,
+    /// R16: accounts that finished a sync pass since launch, wake or an engine restart.
+    synced: Mutex<HashMap<String, bool>>,
+    /// Engines disabled (fixture dev): nothing will ever sync, so do not wait.
+    assume_synced: std::sync::atomic::AtomicBool,
+    /// R16: follow-up id → when it started waiting for a sync pass (app time).
+    waiting_since: Mutex<HashMap<String, i64>>,
 }
 
 fn mail_err<T>(r: anyhow::Result<Option<T>>) -> Result<T> {
@@ -160,7 +179,56 @@ impl Workflow {
         engine: Arc<dyn EngineQueue>,
         events: Arc<dyn WorkflowEvents>,
     ) -> Arc<Self> {
-        Arc::new(Self { appdb, mail, accounts, engine, events, kick: Mutex::new(None), op: Mutex::new(()) })
+        Arc::new(Self {
+            appdb,
+            mail,
+            accounts,
+            engine,
+            events,
+            kick: Mutex::new(None),
+            op: Mutex::new(()),
+            synced: Mutex::new(HashMap::new()),
+            assume_synced: std::sync::atomic::AtomicBool::new(false),
+            waiting_since: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Engines disabled: treat every account as synced (nothing else will ever say so).
+    pub fn set_assume_synced(&self, v: bool) {
+        self.assume_synced.store(v, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn is_synced(&self, account_id: &str) -> bool {
+        self.assume_synced.load(std::sync::atomic::Ordering::SeqCst)
+            || self.synced.lock().get(account_id).copied().unwrap_or(false)
+    }
+
+    /// R16: an account's sync state. Idle = a sync pass finished: waiting reminders are due
+    /// again. Starting / offline / error / stopped: its mail may be stale until the next pass.
+    pub fn note_sync_state(&self, account_id: &str, state: SyncState) {
+        match state {
+            SyncState::Idle => {
+                let was = self.synced.lock().insert(account_id.to_string(), true);
+                if was != Some(true) {
+                    match self.appdb.follow_up_release_holds(account_id) {
+                        Ok(n) if n > 0 => self.kick(),
+                        Ok(_) => {}
+                        Err(e) => log::warn!("workflow: releasing held reminders: {e}"),
+                    }
+                }
+            }
+            SyncState::Syncing => {}
+            _ => {
+                self.synced.lock().insert(account_id.to_string(), false);
+            }
+        }
+    }
+
+    /// System wake: the mail DB may miss what arrived while asleep until each account syncs.
+    pub fn on_wake(&self) {
+        for v in self.synced.lock().values_mut() {
+            *v = false;
+        }
     }
 
     pub fn set_kick(&self, f: Arc<dyn Fn() + Send + Sync>) {
@@ -189,6 +257,7 @@ impl Workflow {
         let me = self.clone();
         app.listen_any(crate::engine::EVENT_ACCOUNT_STATE, move |e| {
             let Ok(ev) = serde_json::from_str::<AccountStateEvent>(e.payload()) else { return };
+            me.note_sync_state(&ev.account_id, ev.state);
             if matches!(ev.state, SyncState::Syncing | SyncState::Idle) {
                 let me = me.clone();
                 tauri::async_runtime::spawn_blocking(move || {
@@ -526,16 +595,29 @@ impl Workflow {
             returned_at: now,
             reason: reason.into(),
             inject: false,
+            sent_at: None,
+            unchecked: false,
         })
     }
 
     // ---- follow-ups ---------------------------------------------------------------------------
 
-    /// SNZ-5 on an existing thread: remind in `days` unless someone else replies. The
-    /// baseline is the user's latest message in the thread (else now).
-    pub fn follow_up_set(&self, account_id: &str, thread_id: &str, days: u32, now: i64) -> Result<FollowUpView> {
-        if !(1..=MAX_FOLLOW_UP_DAYS).contains(&days) {
-            return Err(WorkflowError::Invalid(format!("follow-up days must be 1 to {MAX_FOLLOW_UP_DAYS}")));
+    /// SNZ-5 on an existing thread: remind at `due`, unless someone else replies first
+    /// (`cancel_on_reply`, "if no reply") or regardless. The baseline is the user's latest
+    /// message in the thread (else now). Replaces the thread's active reminder.
+    pub fn follow_up_set(
+        &self,
+        account_id: &str,
+        thread_id: &str,
+        due: i64,
+        cancel_on_reply: bool,
+        now: i64,
+    ) -> Result<FollowUpView> {
+        if due <= now {
+            return Err(WorkflowError::Invalid("the reminder time has passed".into()));
+        }
+        if due - now > MAX_FOLLOW_UP_DAYS as i64 * 86_400 {
+            return Err(WorkflowError::Invalid(format!("a reminder must be within {MAX_FOLLOW_UP_DAYS} days")));
         }
         let me = self.me();
         let _g = self.op.lock();
@@ -544,18 +626,22 @@ impl Workflow {
         }))?;
         let info = info.ok_or_else(|| WorkflowError::NotFound(format!("thread {thread_id}")))?;
         let mine = msgs.iter().rev().find(|m| !m.draft && m.from.iter().any(|e| me.contains(e)));
-        let f = self.appdb.follow_up_set(
-            account_id,
-            thread_id,
-            now + days as i64 * 86_400,
-            true,
-            mine.map(|m| m.id.as_str()),
+        let f = self.appdb.follow_up_start(
+            NewFollowUp {
+                account_id,
+                thread_id,
+                due,
+                cancel_on_reply,
+                sent_message_id: mine.map(|m| m.id.as_str()),
+                sent_hmid: mine.map(|m| m.hmid.as_str()).filter(|h| !h.is_empty()),
+                sent_at: mine.map(|m| m.date),
+            },
             now,
         )?;
         drop(_g);
         self.events.changed();
         self.kick();
-        Ok(fu_view(&f, &info.subject))
+        Ok(fu_view(&f, Some(&info)))
     }
 
     pub fn follow_up_cancel(&self, thread_ids: &[String], now: i64) -> Result<()> {
@@ -571,13 +657,13 @@ impl Workflow {
 
     pub fn follow_ups_list(&self) -> Result<Vec<FollowUpView>> {
         let active = self.appdb.follow_up_list_active()?;
-        let subjects: HashMap<String, String> = self
+        let infos: HashMap<String, moves::ThreadInfo> = self
             .mail
             .with_conn(|c| {
                 let mut m = HashMap::new();
                 for f in &active {
                     if let Some(i) = moves::thread_info(c, &f.account_id, &f.thread_id)? {
-                        m.insert(f.id.clone(), i.subject);
+                        m.insert(f.id.clone(), i);
                     }
                 }
                 Ok(m)
@@ -585,21 +671,65 @@ impl Workflow {
             .ok()
             .flatten()
             .unwrap_or_default();
-        Ok(active.iter().map(|f| fu_view(f, subjects.get(&f.id).map(String::as_str).unwrap_or(""))).collect())
+        Ok(active.iter().map(|f| fu_view(f, infos.get(&f.id))).collect())
     }
 
-    /// Baseline for "a reply arrived": the date of the message we sent, else the creation time.
+    /// Baseline for "a reply arrived": the date of the message we sent, else when it was
+    /// sent (confirmed), else the creation time.
     fn follow_up_since(f: &FollowUp, msgs: &[moves::Msg]) -> i64 {
         f.sent_message_id
             .as_deref()
             .and_then(|id| msgs.iter().find(|m| m.id == id))
             .map(|m| m.date)
+            .or(f.sent_at)
             .unwrap_or(f.created_at)
+    }
+
+    /// D3: someone answered — in the reminder's thread, or on any account in a thread that
+    /// names the sent message in In-Reply-To / References. None: the mail DB is not ready.
+    fn follow_up_replied(&self, f: &FollowUp, me: &HashSet<String>) -> Result<Option<bool>> {
+        let r = self.mail.with_conn(|c| {
+            let msgs = moves::thread_messages(c, &f.account_id, &f.thread_id)?;
+            let since = Self::follow_up_since(f, &msgs);
+            if msgs.iter().any(|m| m.is_human_reply_from_other(me, since)) {
+                return Ok(true);
+            }
+            if let Some(h) = f.sent_hmid.as_deref() {
+                for (acct, thread) in moves::threads_referencing(c, h)? {
+                    if acct == f.account_id && thread == f.thread_id {
+                        continue;
+                    }
+                    let other = moves::thread_messages(c, &acct, &thread)?;
+                    if other.iter().any(|m| m.is_human_reply_from_other(me, since)) {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })?;
+        Ok(r)
     }
 
     /// Due: resolve as replied if someone answered meanwhile (e.g. while the app was closed),
     /// else resurface the thread.
     fn fire_follow_up(&self, f: &FollowUp, me: &HashSet<String>, now: i64) -> Result<Option<ReturnedEntry>> {
+        // R16: an "if no reply" reminder first waits for its account to finish a sync pass,
+        // so a reply still on the server is not missed after a relaunch or a wake.
+        let mut unchecked = false;
+        if f.cancel_on_reply && !self.is_synced(&f.account_id) {
+            let since = *self.waiting_since.lock().entry(f.id.clone()).or_insert(now);
+            if now - since < SYNC_WAIT_MAX_SECS {
+                self.appdb.follow_up_hold(&f.id, (now + SYNC_RECHECK_SECS).min(since + SYNC_WAIT_MAX_SECS))?;
+                return Ok(None);
+            }
+            log::warn!("workflow: follow-up {} fires without a sync pass of {}", f.id, f.account_id);
+            unchecked = true;
+        }
+        self.waiting_since.lock().remove(&f.id);
+        if f.cancel_on_reply && self.follow_up_replied(f, me)? == Some(true) {
+            self.appdb.follow_up_mark_replied(&f.id, now)?;
+            return Ok(None);
+        }
         let looked = self
             .mail
             .with_conn(|c| {
@@ -614,12 +744,7 @@ impl Workflow {
                 None
             });
         let mut inject = true;
-        if let Some((info, msgs, inbox)) = looked {
-            let since = Self::follow_up_since(f, &msgs);
-            if f.cancel_on_reply && msgs.iter().any(|m| m.is_human_reply_from_other(me, since)) {
-                self.appdb.follow_up_reply_received(&f.account_id, &f.thread_id, now)?;
-                return Ok(None);
-            }
+        if let Some((info, _msgs, inbox)) = looked {
             if let (Some(info), Some(inbox)) = (info, inbox) {
                 match moves::resurface_task(&f.account_id, &f.thread_id, &info, &inbox) {
                     Some(t) => {
@@ -630,13 +755,19 @@ impl Workflow {
                 }
             }
         }
-        self.appdb.follow_up_fire(&f.id, now)?;
+        if unchecked {
+            self.appdb.follow_up_fire_unchecked(&f.id, now)?;
+        } else {
+            self.appdb.follow_up_fire(&f.id, now)?;
+        }
         Ok(Some(ReturnedEntry {
             account_id: f.account_id.clone(),
             thread_id: f.thread_id.clone(),
             returned_at: now,
             reason: REASON_FOLLOW_UP.into(),
             inject,
+            sent_at: Some(f.sent_at.unwrap_or(f.created_at)),
+            unchecked,
         }))
     }
 
@@ -712,21 +843,15 @@ impl Workflow {
         let _g = self.op.lock();
         let snoozes: Vec<Snooze> =
             self.appdb.snooze_list_active()?.into_iter().filter(|s| s.account_id == ev.account_id).collect();
-        let follow: Vec<FollowUp> = self
-            .appdb
-            .follow_up_list_active()?
-            .into_iter()
-            .filter(|f| f.account_id == ev.account_id && f.cancel_on_reply)
-            .collect();
+        // D3: every "if no reply" reminder, on any account (a reply may arrive on another one).
+        let follow: Vec<FollowUp> =
+            self.appdb.follow_up_list_active()?.into_iter().filter(|f| f.cancel_on_reply).collect();
         if snoozes.is_empty() && follow.is_empty() {
             return Ok(());
         }
-        let watched: HashSet<&str> =
-            snoozes.iter().map(|s| s.thread_id.as_str()).chain(follow.iter().map(|f| f.thread_id.as_str())).collect();
         let Some(msgs) = self.mail.with_conn(|c| moves::messages(c, &ev.account_id, &ev.message_ids))? else {
             return Ok(());
         };
-        let msgs: Vec<moves::Msg> = msgs.into_iter().filter(|m| watched.contains(m.thread_id.as_str())).collect();
         if msgs.is_empty() {
             return Ok(());
         }
@@ -738,23 +863,43 @@ impl Workflow {
                 returned.push(self.return_snooze(s, REASON_REPLY, now, &mut cats_map)?);
             }
         }
-        self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
+        if !snoozes.is_empty() {
+            self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
+        }
         let mut follow_changed = false;
         for f in &follow {
-            let hits: Vec<&moves::Msg> = msgs.iter().filter(|m| m.thread_id == f.thread_id).collect();
+            let same = |m: &moves::Msg| ev.account_id == f.account_id && m.thread_id == f.thread_id;
+            let hits: Vec<&moves::Msg> = match f.sent_hmid.as_deref() {
+                None => msgs.iter().filter(|m| same(m)).collect(),
+                Some(h) => {
+                    let mut v = Vec::new();
+                    for m in &msgs {
+                        let refs = same(m)
+                            || m.rth.as_deref() == Some(h)
+                            || self
+                                .mail
+                                .with_conn(|c| moves::thread_references(c, &ev.account_id, &m.thread_id, h))?
+                                .unwrap_or(false);
+                        if refs {
+                            v.push(m);
+                        }
+                    }
+                    v
+                }
+            };
             if hits.is_empty() {
                 continue;
             }
-            let since = match &f.sent_message_id {
-                Some(_) => self
-                    .mail
+            let since = if ev.account_id == f.account_id && f.sent_message_id.is_some() {
+                self.mail
                     .with_conn(|c| moves::thread_messages(c, &f.account_id, &f.thread_id))?
                     .map(|all| Self::follow_up_since(f, &all))
-                    .unwrap_or(f.created_at),
-                None => f.created_at,
+                    .unwrap_or(f.sent_at.unwrap_or(f.created_at))
+            } else {
+                f.sent_at.unwrap_or(f.created_at)
             };
             if hits.iter().any(|m| m.is_human_reply_from_other(&me, since)) {
-                self.appdb.follow_up_reply_received(&f.account_id, &f.thread_id, now)?;
+                self.appdb.follow_up_mark_replied(&f.id, now)?;
                 follow_changed = true;
             }
         }
@@ -794,12 +939,12 @@ impl Workflow {
         }
         self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
         for f in follow.iter().filter(|f| f.cancel_on_reply) {
-            let Some(msgs) = self.mail.with_conn(|c| moves::thread_messages(c, &f.account_id, &f.thread_id))? else {
-                break;
-            };
-            let since = Self::follow_up_since(f, &msgs);
-            if msgs.iter().any(|m| m.is_human_reply_from_other(&me, since)) {
-                self.appdb.follow_up_reply_received(&f.account_id, &f.thread_id, now)?;
+            match self.follow_up_replied(f, &me)? {
+                None => break,
+                Some(true) => {
+                    self.appdb.follow_up_mark_replied(&f.id, now)?;
+                }
+                Some(false) => {}
             }
         }
         self.announce(returned)
@@ -828,14 +973,17 @@ fn view(s: &Snooze, info: Option<&moves::ThreadInfo>) -> SnoozeView {
     }
 }
 
-fn fu_view(f: &FollowUp, subject: &str) -> FollowUpView {
+fn fu_view(f: &FollowUp, info: Option<&moves::ThreadInfo>) -> FollowUpView {
     FollowUpView {
         id: f.id.clone(),
         account_id: f.account_id.clone(),
         thread_id: f.thread_id.clone(),
         due: f.due,
         created_at: f.created_at,
-        subject: subject.into(),
+        subject: info.map(|i| i.subject.clone()).unwrap_or_default(),
+        cancel_on_reply: f.cancel_on_reply,
+        sent_at: Some(f.sent_at.unwrap_or(f.created_at)),
+        recipients: info.map(|i| i.participants.clone()).unwrap_or_default(),
     }
 }
 

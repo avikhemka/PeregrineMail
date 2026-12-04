@@ -608,9 +608,27 @@ pub struct DraftState {
     /// time it was scheduled for, so the reopened composer can re-queue it for that time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled_for: Option<i64>,
-    /// SND-3: the follow-up reminder (days) the cancelled send carried, if any.
+    /// SND-3: the follow-up reminder (days) the cancelled send carried, if any. Superseded
+    /// by `remind` (set alongside it when the reminder was a whole number of days after send).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_up_days: Option<u32>,
+    /// R14: the reminder the cancelled send carried, carried back into the composer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remind: Option<RemindOptions>,
+}
+
+/// A reminder on a send (SNZ-5, "remind me"): exactly one of `at` (absolute) or
+/// `afterSendSecs` (counted from the confirmed send).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemindOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_send_secs: Option<i64>,
+    /// "if no reply" (default) or "regardless".
+    #[serde(default = "yes")]
+    pub if_no_reply: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -639,6 +657,9 @@ pub struct SendOptions {
     /// message is confirmed in Sent, on the thread the sent message landed in.
     #[serde(default)]
     pub follow_up_days: Option<u32>,
+    /// SNZ-5 "remind me" (replaces `followUpDays`): stored on the outbox row with the send.
+    #[serde(default)]
+    pub remind: Option<RemindOptions>,
     /// The composer's final edits, applied atomically before the send is recorded, so a
     /// failed last autosave can never send stale content or the wrong From.
     #[serde(default)]
@@ -679,6 +700,15 @@ pub struct OutboxItemView {
     pub needs_confirmation: bool,
     #[serde(default)]
     pub late_send_at: Option<i64>,
+    /// R6: queued for 30 s or more while its account's engine is down ("Waiting to send").
+    #[serde(default)]
+    pub waiting_engine: bool,
+    /// R9: an automatic retry is scheduled for this failed send.
+    #[serde(default)]
+    pub auto_retry_at: Option<i64>,
+    /// The reminder this send carries (SNZ-5).
+    #[serde(default)]
+    pub remind: Option<RemindOptions>,
 }
 
 /// Payload of the `outbox:update` event. `state` is an outbox state, or `cancelled` after
@@ -1187,7 +1217,7 @@ pub struct SnoozeView {
     pub last_message_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FollowUpView {
     pub id: String,
@@ -1196,6 +1226,12 @@ pub struct FollowUpView {
     pub due: i64,
     pub created_at: i64,
     pub subject: String,
+    /// "if no reply" (true) or "regardless".
+    pub cancel_on_reply: bool,
+    /// When the message it waits on was sent (else when the reminder was set).
+    pub sent_at: Option<i64>,
+    /// The thread's participants (for the Reminders list).
+    pub recipients: Vec<Participant>,
 }
 
 /// A thread that came back to the inbox (snooze due, reply on a snoozed thread, or a
@@ -1209,6 +1245,12 @@ pub struct ReturnedView {
     pub returned_at: i64,
     /// "snooze" (due) | "reply" (SNZ-4) | "followUp" (SNZ-5)
     pub reason: String,
+    /// followUp: when the unanswered message was sent ("No reply · sent 3 days ago").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<i64>,
+    /// followUp fired without a sync pass (R16): "couldn't check for replies".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unchecked: bool,
 }
 
 /// `snooze:returned`
@@ -1217,6 +1259,32 @@ pub struct ReturnedView {
 pub struct SnoozeReturnedEvent {
     pub thread_ids: Vec<String>,
     pub items: Vec<ReturnedView>,
+}
+
+/// `outbox:notice`: something about a send the user should hear about now.
+/// kind: "waiting-engine" (R6: queued 30 s with the engine down), "still-sending" (R7: no task
+/// delta 30 s after it was handed over), "stuck-unknown" (R7: 5 min, not in Sent), "failed"
+/// (R8, with the provider's reason), "remind-skipped" (R13: the reminder's time had passed by
+/// the confirmed send), "retrying" (R9: an automatic retry is scheduled).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxNoticeEvent {
+    pub outbox_id: String,
+    pub account_id: String,
+    pub kind: String,
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+/// `app:quit-warning` (R10): quitting would leave sends due within 24 h waiting.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct QuitWarningEvent {
+    pub count: usize,
+    pub next_at: Option<i64>,
 }
 
 /// `outbox:late` (SND-5): a scheduled send was held because it was found too late.

@@ -2,6 +2,7 @@
 // ⌘0 (the tenth) to jump, Esc to close. Every control writes through at once (no Save button); a quiet
 // "Saved" confirms, and a backend refusal rolls the control back with the reason.
 
+import { SchedulingSettings } from "./Scheduling";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, providerLabel, type AccountSummary } from "../../lib/api";
 import { accountColor } from "../../lib/format";
@@ -29,7 +30,7 @@ export type SectionId = "accounts" | "identities" | "sending" | "reading" | "not
 const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
   { id: "accounts", title: "Accounts", lede: "The mailboxes Peregrine syncs, and how much stays offline. Tokens live in your Keychain." },
   { id: "identities", title: "Identities", lede: "Who you send as: names, signatures, aliases, and which address new mail starts from." },
-  { id: "sending", title: "Sending", lede: "A moment to take a send back, and what happens to sends the Mac slept through." },
+  { id: "sending", title: "Sending", lede: "A moment to take a send back, what happens to sends the Mac slept through, how typed times are read, and reminders." },
   { id: "reading", title: "Reading", lede: "Remote images can tell senders when and where you opened their mail." },
   { id: "notifications", title: "Notifications", lede: "Only the splits you choose can interrupt you." },
   { id: "appearance", title: "Appearance", lede: "Peregrine follows macOS unless you pick a side." },
@@ -497,6 +498,7 @@ function Sending() {
           <Toggle label="Send and mark done" checked={values["compose.sendAndMarkDone"]} onChange={(v) => void done.write("compose.sendAndMarkDone", v)} />
         </Row>
       </Group>
+      <SchedulingSettings />
       <Snippets />
     </>
   );

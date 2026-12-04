@@ -23,6 +23,15 @@ const Q = { reject: "0" };
 const T = (name, opts, fn) => test(`triage: ${name}`, { ...opts, query: { ...Q, ...(opts.query ?? {}) } }, fn);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(app, fn, what, timeout = 4000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(50);
+  }
+}
 
 // ── local probes ────────────────────────────────────────────────────────
 
@@ -456,7 +465,7 @@ T("H opens 'Snooze until'; ↓ ↑ ⌃N ⌃P move the active time; Esc snoozes n
   assert.ok(s.toasts.some((t) => /Snoozed until/.test(t)), JSON.stringify(s.toasts));
   assert.equal(s.cursor.id, s.rows[0].id, "cursor on the next row");
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed view");
+  await app.until((x) => x.title === "Reminders", "Snoozed view");
   const x = await untilX(app, (e) => e.snz.length === 1, "one snoozed row");
   assert.equal(x.snz[0].subject, a.subject);
 });
@@ -474,13 +483,16 @@ const when = (app) =>
           bad: !!r?.classList.contains("is-bad"),
           text: (r?.textContent ?? "").replace(/\s+/g, " ").trim(),
           label: (w.querySelector(".when-resolved-label")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          /** The list-row label the toast uses ("Thu, Dec 17, 10:24 AM"). */
+          dataLabel: r?.getAttribute("data-label") ?? "",
+          flags: [...w.querySelectorAll(".when-flag")].map((e) => e.textContent.trim()),
           presets: [...w.querySelectorAll(".when-item .when-at")].map((e) => e.textContent.trim()),
           hint: (w.querySelector(".picker-foot")?.textContent ?? "").replace(/\s+/g, " ").trim(),
         }
       : null;
   });
 
-T("Snooze: typing '2w' types (the 2 never picks preset 2); the row stays until ↵; the line shows '2w → <date>'; ↵ snoozes two weeks out", { covers: ["snooze.open@list", "whenPicker.typed@when-picker"] }, async (app) => {
+T("Snooze: typing '2w' types (the 2 never picks preset 2, it previews 14:00); the row stays until ↵; the line shows '2w → <date>'; ↵ snoozes two weeks out", { covers: ["snooze.open@list", "whenPicker.typed@when-picker"] }, async (app) => {
   let s = await app.state();
   const a = s.rows[0];
   await app.press("h");
@@ -496,11 +508,15 @@ T("Snooze: typing '2w' types (the 2 never picks preset 2); the row stays until �
   assert.ok(ids(s).includes(a.id), "nothing snoozed");
   w = await when(app);
   assert.equal(w.value, "2");
-  assert.ok(w.bad && /Can.t read “2”/.test(w.text), `"2" alone: ${w.text}`);
+  assert.ok(w.ok && /2 → .*14:00/.test(w.label), `"2" alone is a bare hour, 14:00 (0.2.11): ${w.label}`);
+  await app.type("x");
+  w = await when(app);
+  assert.ok(w.bad && /Can.t read “2x” — /.test(w.text), `"2x" says why: ${w.text}`);
   await app.press("enter");
   await sleep(200);
   s = await app.state();
-  assert.ok(s.dialogs.includes("Snooze until") && ids(s).includes(a.id), "↵ on '2' does nothing (no preset)");
+  assert.ok(s.dialogs.includes("Snooze until") && ids(s).includes(a.id), "↵ on '2x' does nothing (no preset)");
+  await app.press("backspace");
   await app.type("w");
   w = await when(app);
   assert.equal(w.value, "2w");
@@ -508,11 +524,11 @@ T("Snooze: typing '2w' types (the 2 never picks preset 2); the row stays until �
   const want = await app.eval(() => {
     const d = new Date();
     d.setDate(d.getDate() + 14);
-    return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()]} ${d.getDate()}`;
+    return `${d.getDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()]}`;
   });
   assert.ok(w.ok && w.label.startsWith("2w →") && w.label.includes(want), `preview ${w.label} names ${want}`);
   assert.ok(ids(await app.state()).includes(a.id), "the row stays until ↵");
-  const label = w.label.replace(/^2w → /, "");
+  const label = w.dataLabel;
   await app.press("enter");
   s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "snoozed: the row left the Inbox");
   assert.ok(s.toasts.some((t) => t === `Snoozed until ${label}`), `toast: ${s.toasts} (want ${label})`);
@@ -590,6 +606,105 @@ T("Snooze: ⌘2 picks preset 2 even with text in the field; ↓↓ + ↵ picks t
   await app.press("enter");
   s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "↓↓↵ snoozed");
   assert.ok(s.toasts.some((t) => t.endsWith(`until ${p2[2]}`)), `toast ${s.toasts} names preset 3 (${p2[2]})`);
+});
+
+T("Snooze reads the owner's examples (preview and flags) and ↵ on 'tom' snoozes to tomorrow 09:00", { covers: ["snooze.open@list", "whenPicker.typed@when-picker"] }, async (app) => {
+  const a = (await app.state()).rows[0];
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  const cases = [
+    ["tom morn sg time", /^tom morn sg time → Thu 3 Dec, 09:00 SGT · 01:00 your time \(UTC\)$/],
+    ["2d3pmgmt", /^2d3pmgmt → Fri 4 Dec, 15:00 GMT · in 2 days$/],
+    ["td3p", /^td3p → Wed 2 Dec, 15:00 · today$/],
+    ["tom 10 EDT", /^tom 10 EDT → Thu 3 Dec, 10:00 EST · 15:00 your time \(UTC\)$/],
+    ["later", /^later → Wed 2 Dec, 13:(00|15) · today$/],
+  ];
+  for (const [input, want] of cases) {
+    await app.press("mod+a");
+    await app.type(input);
+    const w = await when(app);
+    assert.ok(w.ok && want.test(w.label), `"${input}": ${w.label}`);
+  }
+  assert.ok((await when(app)).flags.length === 0, "later: no flags");
+  await app.press("mod+a");
+  await app.type("tom 10 EDT");
+  assert.ok((await when(app)).flags.some((f) => /typed EDT; New York is on EST that day/.test(f)), "EDT in December is flagged");
+  await app.press("mod+a");
+  await app.type("td 9am");
+  const w = await when(app);
+  assert.ok(w.bad && /09:00 today has passed/.test(w.text), `a named day is never moved: ${w.text}`);
+  await app.press("enter");
+  await sleep(150);
+  assert.ok(ids(await app.state()).includes(a.id), "↵ on an unreadable time snoozes nothing");
+  await app.press("mod+a");
+  await app.type("tom");
+  await app.press("enter");
+  const s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "snoozed");
+  assert.ok(s.toasts.some((t) => t === "Snoozed until Tomorrow 9:00 AM"), `toast ${s.toasts}`);
+});
+
+/** Set a reminder on the cursor row through the palette ("Remind me…"). */
+async function remindViaPalette(app, input) {
+  await app.press("mod+k");
+  await app.until((x) => x.dialogs.includes("Command palette"), "palette");
+  await app.type("remind me");
+  await sleep(150);
+  await app.press("enter");
+  await app.until((x) => x.dialogs.includes("Remind me"), "Remind picker");
+  await app.type(input);
+  await app.press("enter");
+  await app.until((x) => !x.dialogs.length, "picker closed");
+}
+
+const bellOn = (app, id) => app.eval((tid) => !!document.querySelector(`.tl [data-thread-id="${tid}"] .row-remind`), id);
+
+T("Palette 'Remind me…' sets a reminder on the cursor row (bell); H on it then opens Remind, not Snooze; Tab → Remove clears it", { covers: ["remind.open@palette", "snooze.open@list", "remindPicker.options@when-picker"] }, async (app) => {
+  const a = (await app.state()).rows[0];
+  await remindViaPalette(app, "tom 9am");
+  let s = await app.until((x) => x.toasts.some((t) => /^Reminder Thu 3 Dec, 09:00 · if no reply$/.test(t)), "toast");
+  await waitFor(app, () => bellOn(app, a.id), "bell on the row");
+  assert.ok(ids(s).includes(a.id), "a reminder never moves the thread");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Remind me"), "H opens Remind on a thread with a reminder");
+  assert.match((await when(app)).text, /Type a time/);
+  const head = await app.eval(() => document.querySelector("[role=dialog].when .when-head")?.textContent ?? "");
+  assert.match(head, /Now /, head);
+  await app.press("mod+shift+h");
+  await waitFor(app, async () => /regardless/.test(await app.eval(() => document.querySelector("[role=dialog].when .when-head")?.textContent ?? "")), "⌘⇧H toggles the mode here too");
+  await app.press("tab");
+  await app.press("right", "right");
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-opt")), "remove");
+  await app.press("enter");
+  s = await app.until((x) => !x.dialogs.length && x.toasts.some((t) => t === "Reminder removed"), "removed");
+  await waitFor(app, async () => !(await bellOn(app, a.id)), "bell gone");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Snooze until"), "without a reminder H snoozes again");
+  await app.press("escape");
+});
+
+T("Reminders (G H) lists reminders with snoozes, marked by kind; H changes a reminder, ⌫ removes it", { covers: ["go.snoozed@list", "snooze.open@snoozed", "snooze.cancel@snoozed"] }, async (app) => {
+  const rows = (await app.state()).rows;
+  await remindViaPalette(app, "2d");
+  await app.press("j");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Snooze until"), "snooze the next one");
+  await app.type("tom");
+  await app.press("enter");
+  await app.until((x) => !x.dialogs.length && !ids(x).includes(rows[1].id), "snoozed");
+  await app.press("g h");
+  await app.until((x) => x.title === "Reminders", "Reminders view");
+  const kinds = () => app.eval(() => [...document.querySelectorAll(".snz-row")].map((r) => r.getAttribute("data-kind")));
+  await waitFor(app, async () => (await kinds()).length === 2, "two rows");
+  assert.deepEqual(await kinds(), ["snooze", "remind"], "soonest first: tomorrow's snooze, then the 2-day reminder");
+  await app.press("j");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "H on a reminder row");
+  await app.type("tom 8am");
+  await app.press("enter");
+  await waitFor(app, async () => JSON.stringify(await kinds()) === JSON.stringify(["remind", "snooze"]), "reminder moved before the snooze");
+  await app.press("k");
+  await app.press(key("snooze.cancel"));
+  await waitFor(app, async () => JSON.stringify(await kinds()) === JSON.stringify(["snooze"]), "⌫ removed the reminder only");
 });
 
 T("⌫ in the list does nothing (snooze.cancel only exists in Snoozed)", { covers: ["snooze.cancel@list"] }, async (app) => {
@@ -1029,7 +1144,7 @@ T("Snoozed: H reschedules the cursor snooze ('Change snooze'); ⌫ unsnoozes it 
   await snoozeCursor(app);
   await snoozeCursor(app);
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed view");
+  await app.until((x) => x.title === "Reminders", "Snoozed view");
   let x = await untilX(app, (e) => e.snz.length === 3, "three snoozed");
   const due0 = x.snz.find((r) => r.active).due;
   const subj0 = x.snz.find((r) => r.active).subject;
@@ -1080,9 +1195,9 @@ T("Snoozed view: E # U S ! L Z M do nothing (to the snoozed rows or the hidden I
   await snoozeCursor(app);
   const inbox = fp(await app.state());
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  await app.until((x) => x.title === "Reminders", "Snoozed");
   const before = await untilX(app, (e) => e.snz.length === 2, "two snoozed");
-  await pressInert(app, "snoozed", (s) => s.title === "Snoozed" && !s.dialogs.length);
+  await pressInert(app, "snoozed", (s) => s.title === "Reminders" && !s.dialogs.length);
   assert.deepEqual((await extras(app)).snz, before.snz, "Snoozed rows unchanged");
   await app.press("g i");
   const s = await app.until((x) => x.title === "Inbox", "Inbox");
@@ -1285,11 +1400,11 @@ T("Order: AI status loads late while a conversation is open, a palette opens and
 T("Order: Snoozed and Scheduled (their own H and ⌫) come and go, Settings opens and closes — then H, ⌫, E, X in the Inbox act on the Inbox", { covers: ["snooze.open@list", "snooze.cancel@list", "triage.archive@list", "select.toggle@list"], timeout: 30_000 }, async (app) => {
   await snoozeCursor(app);
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  await app.until((x) => x.title === "Reminders", "Snoozed");
   await app.press("g o");
   await app.until((x) => x.title === "Scheduled", "Scheduled");
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed again");
+  await app.until((x) => x.title === "Reminders", "Snoozed again");
   await app.press("g i");
   let s = await app.until((x) => x.title === "Inbox" && x.rows.length, "Inbox");
   await app.press("mod+,");
@@ -1319,12 +1434,12 @@ T("Order: in Snoozed, Enter opens a snoozed conversation and Esc returns — H a
   await snoozeCursor(app);
   await snoozeCursor(app);
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  await app.until((x) => x.title === "Reminders", "Snoozed");
   await untilX(app, (e) => e.snz.length === 2, "two snoozed");
   await app.press("enter");
   await app.until((x) => x.thread, "a snoozed conversation open");
   await app.press("escape");
-  await app.until((x) => !x.thread && x.title === "Snoozed", "back in Snoozed");
+  await app.until((x) => !x.thread && x.title === "Reminders", "back in Snoozed");
   await app.press("h");
   await app.until((x) => x.dialogs.includes("Change snooze"), "H: 'Change snooze' (SnoozedView's handler, not the Inbox's)");
   await app.press("escape");

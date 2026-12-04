@@ -1482,3 +1482,34 @@
   flex: 1;
   min-width: 0;
 }
+
+/* Settings → Sending: Scheduling and Reminders (0.2.11). */
+.set-clocks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-3);
+  align-items: center;
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+.set-clock {
+  width: 64px;
+  font-variant-numeric: tabular-nums;
+}
+
+.set-when-try {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.set-when-out {
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.set-note {
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}

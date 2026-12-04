@@ -197,6 +197,8 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
                 <span className="sch-text">
                   <span className="sch-subject">{o.subject || "(no subject)"}</span>
                   {(bad || late) && <span className="sch-error">{late ? "Held — your Mac was off at send time" : o.error ?? ""}</span>}
+                  {o.waitingEngine && <span className="sch-error">Waiting to send — mail engine is restarting</span>}
+                  {o.state === "failed" && o.autoRetryAt ? <span className="sch-error">Not sent yet — trying again by itself</span> : null}
                   {confirmRetry === o.id && (
                     <span className="sch-dup" role="alert">
                       {duplicateWarning(o)} Press <kbd>⌘</kbd><kbd>↵</kbd> or Send again to send it anyway.

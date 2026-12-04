@@ -47,10 +47,30 @@ pub struct FollowUp {
     pub state: FollowUpState,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Message-ID of the sent message: a reply on any account names it (D3 clause 5).
+    pub sent_hmid: Option<String>,
+    /// When the message we wait on was sent (replies are dated after it).
+    pub sent_at: Option<i64>,
+    /// A due reminder waiting for its account's sync pass (R16) is not due before this.
+    pub hold_until: Option<i64>,
+    /// Fired without that sync pass ("couldn't check for replies").
+    pub unchecked: bool,
 }
 
-const COLS: &str =
-    "id, account_id, thread_id, due, cancel_on_reply, sent_message_id, state, created_at, updated_at";
+/// A reminder to start.
+#[derive(Debug, Clone, Default)]
+pub struct NewFollowUp<'a> {
+    pub account_id: &'a str,
+    pub thread_id: &'a str,
+    pub due: i64,
+    pub cancel_on_reply: bool,
+    pub sent_message_id: Option<&'a str>,
+    pub sent_hmid: Option<&'a str>,
+    pub sent_at: Option<i64>,
+}
+
+const COLS: &str = "id, account_id, thread_id, due, cancel_on_reply, sent_message_id, state, created_at, \
+     updated_at, sent_hmid, sent_at, hold_until, unchecked";
 
 fn from_row(r: &Row) -> rusqlite::Result<FollowUp> {
     Ok(FollowUp {
@@ -63,6 +83,10 @@ fn from_row(r: &Row) -> rusqlite::Result<FollowUp> {
         state: FollowUpState::parse(&r.get::<_, String>("state")?),
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
+        sent_hmid: r.get("sent_hmid")?,
+        sent_at: r.get("sent_at")?,
+        hold_until: r.get("hold_until")?,
+        unchecked: r.get("unchecked")?,
     })
 }
 
@@ -88,19 +112,66 @@ impl AppDb {
         sent_message_id: Option<&str>,
         now: i64,
     ) -> Result<FollowUp> {
+        self.follow_up_start(
+            NewFollowUp { account_id, thread_id, due, cancel_on_reply, sent_message_id, ..Default::default() },
+            now,
+        )
+    }
+
+    /// Set (or replace: one active per thread) a reminder, in one transaction.
+    pub fn follow_up_start(&self, n: NewFollowUp, now: i64) -> Result<FollowUp> {
         self.write(|tx| {
             tx.execute(
                 "UPDATE follow_ups SET state='cancelled', updated_at=?3 \
                  WHERE account_id=?1 AND thread_id=?2 AND state='active'",
-                params![account_id, thread_id, now],
+                params![n.account_id, n.thread_id, now],
             )?;
             let id = new_id();
             tx.execute(
                 "INSERT INTO follow_ups (id, account_id, thread_id, due, cancel_on_reply, \
-                 sent_message_id, state, created_at, updated_at) VALUES (?1,?2,?3,?4,?5,?6,'active',?7,?7)",
-                params![id, account_id, thread_id, due, cancel_on_reply, sent_message_id, now],
+                 sent_message_id, state, created_at, updated_at, sent_hmid, sent_at) \
+                 VALUES (?1,?2,?3,?4,?5,?6,'active',?7,?7,?8,?9)",
+                params![id, n.account_id, n.thread_id, n.due, n.cancel_on_reply, n.sent_message_id, now, n.sent_hmid, n.sent_at],
             )?;
             get_in(tx, &id)
+        })
+    }
+
+    /// R16: a due reminder waits for its account's sync pass until `until`.
+    pub fn follow_up_hold(&self, id: &str, until: i64) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("UPDATE follow_ups SET hold_until=?2 WHERE id=?1 AND state='active'", params![id, until])?;
+            Ok(())
+        })
+    }
+
+    /// The account finished a sync pass: its waiting reminders are due again. Returns how many.
+    pub fn follow_up_release_holds(&self, account_id: &str) -> Result<usize> {
+        self.write(|tx| {
+            Ok(tx.execute(
+                "UPDATE follow_ups SET hold_until=NULL \
+                 WHERE account_id=?1 AND state='active' AND hold_until IS NOT NULL",
+                [account_id],
+            )?)
+        })
+    }
+
+    /// Active cancel-on-reply reminders waiting on a sent message with this Message-ID.
+    pub fn follow_up_by_sent_hmid(&self, hmid: &str) -> Result<Vec<FollowUp>> {
+        self.read(|c| query(c, "state='active' AND cancel_on_reply=1 AND sent_hmid=?1", [hmid]))
+    }
+
+    /// A reply was found for this reminder (possibly on another account): active → replied.
+    pub fn follow_up_mark_replied(&self, id: &str, now: i64) -> Result<FollowUp> {
+        self.follow_up_finish(id, FollowUpState::Replied, now)
+    }
+
+    /// Fired without the sync check (R16 after 30 minutes).
+    pub fn follow_up_fire_unchecked(&self, id: &str, now: i64) -> Result<FollowUp> {
+        let f = self.follow_up_finish(id, FollowUpState::Fired, now)?;
+        self.write(|tx| {
+            tx.execute("UPDATE follow_ups SET unchecked=1 WHERE id=?1", [id])?;
+            get_in(tx, &f.id)
         })
     }
 
@@ -171,6 +242,37 @@ impl AppDb {
 mod tests {
     use super::*;
     use crate::appdb::testutil;
+
+    #[test]
+    fn start_hold_release_and_cross_account_lookup() {
+        let t = testutil::open();
+        let f = t
+            .db
+            .follow_up_start(
+                NewFollowUp {
+                    account_id: "acc",
+                    thread_id: "t1",
+                    due: 100,
+                    cancel_on_reply: true,
+                    sent_message_id: Some("m1"),
+                    sent_hmid: Some("abc@peregrine"),
+                    sent_at: Some(50),
+                },
+                60,
+            )
+            .unwrap();
+        assert_eq!((f.sent_hmid.as_deref(), f.sent_at, f.hold_until, f.unchecked), (Some("abc@peregrine"), Some(50), None, false));
+        assert_eq!(t.db.follow_up_by_sent_hmid("abc@peregrine").unwrap().len(), 1);
+        assert_eq!(t.db.due_items(100).unwrap().follow_ups.len(), 1);
+        t.db.follow_up_hold(&f.id, 160).unwrap();
+        assert!(t.db.due_items(150).unwrap().follow_ups.is_empty(), "held: not due, so the timer does not spin");
+        assert_eq!(t.db.next_due_at().unwrap(), Some(160));
+        assert_eq!(t.db.follow_up_release_holds("acc").unwrap(), 1);
+        assert_eq!(t.db.due_items(150).unwrap().follow_ups.len(), 1);
+        let u = t.db.follow_up_fire_unchecked(&f.id, 170).unwrap();
+        assert_eq!((u.state, u.unchecked), (FollowUpState::Fired, true));
+        assert!(t.db.follow_up_by_sent_hmid("abc@peregrine").unwrap().is_empty());
+    }
 
     #[test]
     fn set_replace_reply_fire() {

@@ -73,15 +73,27 @@ impl FakeEngine {
 }
 
 #[derive(Default)]
-struct FakeEvents(Mutex<Vec<OutboxUpdateEvent>>);
+struct FakeEvents(Mutex<Vec<OutboxUpdateEvent>>, Mutex<Vec<crate::types::OutboxNoticeEvent>>, Mutex<Vec<crate::types::OutboxLateEvent>>);
 impl ComposeEvents for FakeEvents {
     fn outbox_update(&self, ev: OutboxUpdateEvent) {
         self.0.lock().push(ev);
+    }
+    fn outbox_notice(&self, ev: crate::types::OutboxNoticeEvent) {
+        self.1.lock().push(ev);
+    }
+    fn outbox_late(&self, ev: crate::types::OutboxLateEvent) {
+        self.2.lock().push(ev);
     }
 }
 impl FakeEvents {
     fn states(&self) -> Vec<String> {
         std::mem::take(&mut *self.0.lock()).into_iter().map(|e| e.state).collect()
+    }
+    fn notices(&self) -> Vec<String> {
+        std::mem::take(&mut *self.1.lock()).into_iter().map(|e| e.kind).collect()
+    }
+    fn late(&self) -> Vec<crate::types::OutboxLateEvent> {
+        std::mem::take(&mut *self.2.lock())
     }
 }
 
@@ -1267,4 +1279,297 @@ fn percent_decode_round_trips_encode_uri_component() {
     assert!(percent_decode("bad%2").is_none());
     assert!(percent_decode("bad%zz").is_none());
     assert!(percent_decode("%FF").is_none(), "not UTF-8");
+}
+
+// ---- 0.2.11: reliable send later and Remind (docs/m1-design.md "Send later and Remind") ----
+
+use crate::types::RemindOptions;
+
+fn remind_after(secs: i64, if_no_reply: bool) -> Option<RemindOptions> {
+    Some(RemindOptions { at: None, after_send_secs: Some(secs), if_no_reply })
+}
+
+/// Send `d` now (no undo window) and deliver it: task complete, copy in Sent.
+fn deliver(e: &Env, outbox_id: &str, hmid: &str) {
+    e.c.tick(now_unix());
+    let q = e.engine.take();
+    let task = q.iter().find(|t| t["__cls"] == "SendDraftTask").expect("send task");
+    e.c.handle_inbound(complete(task["id"].as_str().unwrap(), G, None), now_unix());
+    file_sent_copy(&e.mail(), G, hmid);
+    e.c.handle_inbound(mail_changed(G), now_unix());
+    assert_eq!(e.c.appdb.outbox_get(outbox_id).unwrap().state, OutboxState::Sent);
+}
+
+/// R12–R14: the reminder is stored on the outbox row with the send, comes back on undo, and
+/// starts at the confirmed send (relative) on the sent copy's thread.
+#[test]
+fn remind_rides_on_the_send_and_starts_when_it_is_confirmed() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let r = e
+        .c
+        .draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(5), remind: remind_after(2 * 86_400, false), ..Default::default() })
+        .unwrap();
+    let row = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    let rm = row.remind.clone().expect("written with the send");
+    assert_eq!((rm.after_send_secs, rm.if_no_reply), (Some(2 * 86_400), false));
+    assert!(e.c.appdb.setting_get::<Value>("compose.pendingFollowUps").unwrap().is_none(), "no side blob");
+    // Undo carries it back (R14).
+    let back = e.c.send_undo(&r.outbox_id).unwrap();
+    assert_eq!(back.remind, Some(RemindOptions { at: None, after_send_secs: Some(2 * 86_400), if_no_reply: false }));
+    assert_eq!(serde_json::to_value(&back).unwrap()["remind"]["afterSendSecs"], 2 * 86_400);
+
+    let r = e
+        .c
+        .draft_send(&back.draft_id, SendOptions { undo_window_sec: Some(0), remind: remind_after(2 * 86_400, true), ..Default::default() })
+        .unwrap();
+    assert!(e.c.appdb.follow_up_list_active().unwrap().is_empty(), "nothing before the send is confirmed");
+    let before = now_unix();
+    deliver(&e, &r.outbox_id, &back.header_message_id);
+    let f = e.c.appdb.follow_up_list_active().unwrap();
+    assert_eq!(f.len(), 1);
+    assert!(f[0].due >= before + 2 * 86_400 && f[0].due <= now_unix() + 2 * 86_400, "counts from the confirmed send");
+    assert!(f[0].cancel_on_reply);
+    assert_eq!(f[0].sent_hmid.as_deref(), Some(back.header_message_id.as_str()));
+    assert_eq!(f[0].thread_id, "t-sent", "the thread the sent copy landed in");
+}
+
+/// R13: an absolute reminder keeps its time; if that passed before the send was confirmed
+/// (a late or retried send), no reminder is made and the user is told.
+#[test]
+fn absolute_remind_time_that_passed_before_confirmation_is_skipped() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let now = now_unix();
+    // Validation: not before the send time, not both kinds.
+    let bad = SendOptions {
+        send_at: Some(now + 3600),
+        remind: Some(RemindOptions { at: Some(now + 1800), after_send_secs: None, if_no_reply: true }),
+        ..Default::default()
+    };
+    assert!(matches!(e.c.draft_send(&d.draft_id, bad), Err(ComposeError::Invalid(_))));
+    let both = SendOptions { remind: Some(RemindOptions { at: Some(now + 99_999), after_send_secs: Some(60), if_no_reply: true }), ..Default::default() };
+    assert!(matches!(e.c.draft_send(&d.draft_id, both), Err(ComposeError::Invalid(_))));
+
+    let r = e
+        .c
+        .draft_send(
+            &d.draft_id,
+            SendOptions { undo_window_sec: Some(0), remind: Some(RemindOptions { at: Some(now + 86_400), after_send_secs: None, if_no_reply: true }), ..Default::default() },
+        )
+        .unwrap();
+    // Time passes (the engine was down for a day): the reminder's time is now behind us.
+    let mut rm = e.c.appdb.outbox_get(&r.outbox_id).unwrap().remind.unwrap();
+    rm.at = Some(now - 10);
+    e.c.appdb.outbox_set_remind(&r.outbox_id, Some(&rm)).unwrap();
+    e.events.notices();
+    deliver(&e, &r.outbox_id, &d.header_message_id);
+    assert!(e.c.appdb.follow_up_list_active().unwrap().is_empty());
+    assert_eq!(e.events.notices(), ["remind-skipped"]);
+}
+
+/// R12 migration: a reminder left in the pre-0.2.11 settings blob moves onto its row.
+#[test]
+fn pending_follow_up_blob_moves_onto_the_outbox_row() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { send_at: Some(now_unix() + 3600), ..Default::default() }).unwrap();
+    e.c.appdb
+        .setting_set(
+            "compose.pendingFollowUps",
+            &json!({ d.header_message_id.clone(): {"accountId": G, "days": 3, "threadId": "t9"}, "gone@x": {"accountId": G, "days": 1} }),
+        )
+        .unwrap();
+    let c2 = e.restart();
+    let row = c2.appdb.outbox_get(&r.outbox_id).unwrap();
+    let rm = row.remind.unwrap();
+    assert_eq!((rm.after_send_secs, rm.if_no_reply, rm.thread_id.as_deref()), (Some(3 * 86_400), true, Some("t9")));
+    assert!(c2.appdb.setting_get::<Value>("compose.pendingFollowUps").unwrap().is_none());
+}
+
+/// R6: a send-later row waiting for a down engine is announced after 30 s; when the engine
+/// returns the late rule is applied again against the original time.
+#[test]
+fn engine_down_at_send_time_waits_then_reapplies_the_late_rule() {
+    let e = env();
+    let at = now_unix() + 100;
+    e.engine.not_ready.lock().insert(G.into());
+    let mk = |to: &str| {
+        let d = e.c.draft_create(new_args(&[to])).unwrap();
+        e.c.draft_send(&d.draft_id, SendOptions { send_at: Some(at), ..Default::default() }).unwrap().outbox_id
+    };
+    let soon = mk("a@ext.test");
+    let _also = mk("b@ext.test");
+    e.c.tick(at);
+    assert_eq!(e.c.appdb.outbox_get(&soon).unwrap().state, OutboxState::Queued);
+    assert!(e.events.notices().is_empty());
+    let queued_at = e.c.appdb.outbox_get(&soon).unwrap().updated_at;
+    e.c.tick(queued_at + 31);
+    assert_eq!(e.events.notices(), ["waiting-engine", "waiting-engine"], "one per waiting send");
+    e.c.tick(queued_at + 40);
+    assert!(e.events.notices().is_empty(), "said once");
+    // The engine is back 10 minutes after the time: within the threshold, it goes.
+    e.engine.not_ready.lock().clear();
+    e.c.tick(at + 600);
+    let q = e.engine.take();
+    assert_eq!(q.iter().filter(|t| t["__cls"] == "SendDraftTask").count(), 2, "both handed over");
+
+    // Another one whose engine stays down for 2 hours: held and asked (SND-5 rule, R6).
+    let d = e.c.draft_create(new_args(&["c@ext.test"])).unwrap();
+    let at2 = now_unix() + 50;
+    let id = e.c.draft_send(&d.draft_id, SendOptions { send_at: Some(at2), ..Default::default() }).unwrap().outbox_id;
+    e.engine.not_ready.lock().insert(G.into());
+    e.c.tick(at2);
+    assert_eq!(e.c.appdb.outbox_get(&id).unwrap().state, OutboxState::Queued);
+    e.engine.not_ready.lock().clear();
+    e.c.tick(at2 + 2 * 3600);
+    let row = e.c.appdb.outbox_get(&id).unwrap();
+    assert_eq!((row.state, row.send_at), (OutboxState::Scheduled, None), "held for the user");
+    let late_ev = e.events.late();
+    assert_eq!(late_ev.len(), 1);
+    assert_eq!((late_ev[0].send_at, late_ev[0].late_by_sec), (at2, 2 * 3600));
+    assert!(e.engine.take().is_empty());
+    // "Send anyway" is not held again while it waits.
+    e.engine.not_ready.lock().insert(G.into());
+    e.c.outbox_send_now(&id).unwrap();
+    e.engine.not_ready.lock().clear();
+    e.c.tick(at2 + 3 * 3600);
+    assert_eq!(e.c.appdb.outbox_get(&id).unwrap().state, OutboxState::Sending);
+}
+
+/// R7: no task delta: "Still sending…" at 30 s; at 5 min, not in Sent → unknown.
+#[test]
+fn stuck_send_is_announced_then_unknown() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now_unix());
+    let t0 = e.c.appdb.outbox_get(&r.outbox_id).unwrap().updated_at;
+    e.c.tick(t0 + 29);
+    assert!(e.events.notices().is_empty());
+    e.c.tick(t0 + 30);
+    assert_eq!(e.events.notices(), ["still-sending"]);
+    e.c.tick(t0 + 120);
+    assert!(e.events.notices().is_empty(), "said once");
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending);
+    e.c.tick(t0 + 300);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Unknown);
+    assert_eq!(e.events.notices(), ["stuck-unknown"]);
+    // A retry now needs the duplicate confirmation (R1).
+    assert!(e.c.outbox_retry(&r.outbox_id, false).is_err());
+
+    // The same, but the message did reach Sent: it is confirmed, not unknown.
+    let d = e.c.draft_create(new_args(&["carol@ext.test"])).unwrap();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now_unix());
+    let t0 = e.c.appdb.outbox_get(&r.outbox_id).unwrap().updated_at;
+    file_sent_copy(&e.mail(), G, &d.header_message_id);
+    e.c.tick(t0 + 300);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sent);
+    e.engine.take();
+
+    // A task delta (the engine is working on it) stops the stuck clock.
+    let d = e.c.draft_create(new_args(&["dan@ext.test"])).unwrap();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now_unix());
+    let task = e.engine.take().into_iter().find(|t| t["__cls"] == "SendDraftTask").unwrap();
+    let t0 = e.c.appdb.outbox_get(&r.outbox_id).unwrap().updated_at;
+    e.c.handle_inbound(
+        Inbound::Task(TaskUpdateEvent {
+            id: task["id"].as_str().unwrap().into(),
+            aid: G.into(),
+            account_id: G.into(),
+            cls: "SendDraftTask".into(),
+            status: TaskStatus::Remote,
+            error: None,
+            undo_placements: None,
+            deleted: false,
+        }),
+        t0 + 1,
+    );
+    e.events.notices();
+    e.c.tick(t0 + 400);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending);
+    assert!(e.events.notices().is_empty());
+}
+
+/// R8 / R9: a task line that was never written retries by itself (5, 15, 45 s); after that,
+/// or for a provider error, the failure is surfaced with the reason.
+#[test]
+fn write_failures_retry_automatically_and_failures_are_surfaced() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.engine.fail.store(true, Ordering::SeqCst);
+    let mut now = now_unix();
+    e.c.tick(now);
+    for d in crate::appdb::AUTO_RETRY_DELAYS {
+        let row = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+        assert_eq!((row.state, row.auto_retry_at), (OutboxState::Failed, Some(now + d)));
+        assert!(e.events.notices().is_empty(), "not surfaced while retries remain");
+        assert!(e.c.appdb.next_due_at().unwrap() <= Some(now + d), "the retry arms the timer");
+        now += d;
+        e.c.tick(now);
+    }
+    let row = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    assert_eq!((row.state, row.auto_retry_at, row.auto_retries), (OutboxState::Failed, None, 3));
+    assert_eq!(e.events.notices(), ["failed"]);
+    e.engine.fail.store(false, Ordering::SeqCst);
+
+    // A provider error: failed at once, with the reason, never retried automatically.
+    let d = e.c.draft_create(new_args(&["carol@ext.test"])).unwrap();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now_unix());
+    let task = e.engine.take().into_iter().find(|t| t["__cls"] == "SendDraftTask").unwrap();
+    let err = TaskError { key: Some("send-failed".into()), what: Some("550 mailbox unavailable".into()), ..Default::default() };
+    e.c.handle_inbound(complete(task["id"].as_str().unwrap(), G, Some(err)), now_unix());
+    let row = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    assert_eq!((row.state, row.auto_retry_at), (OutboxState::Failed, None));
+    let n = std::mem::take(&mut *e.events.1.lock());
+    assert_eq!(n.len(), 1);
+    assert_eq!((n[0].kind.as_str(), n[0].detail.as_deref()), ("failed", Some("send-failed: 550 mailbox unavailable")));
+    e.c.tick(now_unix() + 3600);
+    assert!(e.engine.take().iter().all(|t| t["__cls"] != "SendDraftTask"), "no automatic resend");
+}
+
+/// R2–R4: never early; the timer is armed for the due time and never sleeps over 30 s, so a
+/// clock changed by hand (or a missed wake) is noticed within 30 s.
+#[test]
+fn scheduler_never_releases_early_and_sleeps_at_most_30s() {
+    let e = env();
+    let now = now_unix();
+    assert!(e.c.next_sleep_for_test(now) <= std::time::Duration::from_secs(30));
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let at = now + 60;
+    let r = e.c.draft_send(&d.draft_id, SendOptions { send_at: Some(at), ..Default::default() }).unwrap();
+    // Armed for the due time, + 50 ms (R3): 59 s before it, the 30 s cap applies; 1 s before, 1.05 s.
+    assert_eq!(e.c.next_sleep_for_test(at - 59), std::time::Duration::from_secs(30));
+    let sleep = e.c.next_sleep_for_test(at - 1);
+    assert!(sleep <= std::time::Duration::from_millis(1050), "armed for the due time (R3): {sleep:?}");
+    // The clock goes back: still not released.
+    e.c.tick(at - 3600);
+    e.c.tick(at - 1);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Scheduled, "never early (R2)");
+    // Far-off sends still wake the runner every 30 s at most (R4).
+    let d2 = e.c.draft_create(new_args(&["carol@ext.test"])).unwrap();
+    e.c.draft_send(&d2.draft_id, SendOptions { send_at: Some(now + 86_400), ..Default::default() }).unwrap();
+    e.c.tick(at);
+    e.engine.take();
+    assert!(e.c.next_sleep_for_test(at + 5) <= std::time::Duration::from_secs(30));
+    // After a sleep/wake the first pass (the wake handler kicks it) sends what came due.
+    e.c.tick(at + 2);
+    assert_ne!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Scheduled);
+}
+
+/// R10: what the quit warning counts.
+#[test]
+fn quit_warning_counts_sends_due_within_a_day() {
+    let e = env();
+    let now = now_unix();
+    assert_eq!(e.c.sends_due_within(now, 86_400).unwrap(), (0, None));
+    for (to, at) in [("a@ext.test", now + 3600), ("b@ext.test", now + 7200), ("c@ext.test", now + 3 * 86_400)] {
+        let d = e.c.draft_create(new_args(&[to])).unwrap();
+        e.c.draft_send(&d.draft_id, SendOptions { send_at: Some(at), ..Default::default() }).unwrap();
+    }
+    assert_eq!(e.c.sends_due_within(now, 86_400).unwrap(), (2, Some(now + 3600)));
 }

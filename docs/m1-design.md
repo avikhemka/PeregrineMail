@@ -1990,11 +1990,11 @@ small additions to compose (`followUpDays`, SND-5, send now / reschedule) and db
 | `snooze_edit` | `id, until` | `SnoozeView` |
 | `snooze_returned_list` | – | `ReturnedView[] {accountId, threadId, returnedAt, reason: "snooze"\|"reply"\|"followUp"}` (badges after reload) |
 | `snooze_returned_clear` | `threadIds` | – (drop badge + inbox lift; call when the user opens/archives/dones a returned thread) |
-| `follow_up_set` | `accountId, threadId, days (1..365)` | `FollowUpView {id, accountId, threadId, due, createdAt, subject}` |
+| `follow_up_set` | `accountId, threadId, due, cancelOnReply?` (0.2.11; was `days`) | `FollowUpView {id, accountId, threadId, due, createdAt, subject, cancelOnReply, sentAt, recipients}`; a due not in the future or over 365 days out → `invalid` |
 | `follow_up_cancel` / `follow_ups_list` | `threadIds` / – | – / `FollowUpView[]` |
 | `outbox_send_now` | `outboxId` | `OutboxItem` (held/scheduled/late-held → queued) |
 | `outbox_reschedule` | `outboxId, sendAt` | `OutboxItem` (held/scheduled/late-held; a past time sends now) |
-| `draft_send` | `options.followUpDays?` (new) | as before |
+| `draft_send` | `options.remind? {at? \| afterSendSecs?, ifNoReply}` (0.2.11; `followUpDays` still accepted) | as before |
 
 Events: `snooze:returned {threadIds, items: ReturnedView[]}`; `snooze:changed {}` (any snooze /
 follow-up list change, refresh lists); `outbox:late {outboxId, accountId, sendAt, lateBySec}`.
@@ -2035,10 +2035,13 @@ list (setting `workflow.returned`) is kept until `snooze_returned_clear` or 14 d
 
 ### Follow-up (SNZ-5)
 
-- At send: `draft_send({followUpDays})` stores a pending entry (setting
-  `compose.pendingFollowUps`, keyed by Message-ID). When the send is confirmed in Sent, compose
-  creates the follow-up on the thread of the sent copy, due `confirmation + days`, baseline =
-  the sent message. Undo/cancel drops it. A send that ends `failed`/`unknown` starts none.
+- At send (0.2.11, R12): `draft_send({remind})` stores the reminder **on the outbox row, in the
+  same transaction** (`remind_at` / `remind_after_send_secs` / `remind_if_no_reply` /
+  `remind_thread_id`). The old `compose.pendingFollowUps` blob is migrated onto the rows at
+  startup and deleted. When the send is confirmed in Sent (R13), compose starts the follow-up on
+  the sent copy's thread: relative → confirmation + offset; absolute → its own time, or none
+  (notice `remind-skipped`) when that time passed first. `sent_hmid` / `sent_at` are stored.
+  Undo/edit returns it in `DraftState.remind` (R14). A send that ends `failed`/`unknown` starts none.
 - `follow_up_set` on an existing thread: baseline = the user's latest message in it.
 - Cancels itself (`replied`) on a message from someone else dated after the baseline (live via
   `mail:changed`, at launch, and re-checked at the due time).
@@ -2113,6 +2116,59 @@ replies found at launch, tasks waiting for the engine without timer spin, follow
 cancel / resolve-at-due, Microsoft 365 archive move vs local lift, one scheduler through
 compose's pass with `next_due_at` ordering, late-send threshold and its resolution; `tray`
 label test.
+
+## Send later and Remind (0.2.11): natural-language times, reliability
+
+Spec: owner request "reliable send-later and remind-me-if-no-reply, natural-language scheduling".
+
+**Parser** (`src/lib/when/`, pure, no dependency). `parseWhen(input, now, opts)` →
+`{at, label, zone?: {iana, abbr, wall}, home, flags[], preview}` or `{error}`. Days are named in
+the home zone (`when.homeZone`, default the system zone); a typed zone sets the clock ("the day is
+the one you would name at home; the clock is theirs"). `zone.ts` does the IANA math with
+`Intl.DateTimeFormat#formatToParts` (`offsetAt`, two-pass `wallToUtc` with gap/overlap flags,
+fixed-table abbreviations). Grammar, bare-hour rule (candidates h / h+12, prefer
+`when.workStart`–`when.workEnd`), `later` rule (+3 h to the quarter; 18:00 when sooner and ≥60
+min away; raised to the morning; past 22:00 → tomorrow morning) and zone vocabulary: the header
+of `parse.ts`. `corpus.test.ts` runs the spec's 259-row corpus (generated with Python zoneinfo,
+`corpus.data.ts`). The preview is 24-hour (`Sat 5 Dec, 09:00 SGT · 06:45 your time (Kathmandu)`);
+list rows keep `formatWhen`.
+
+**Settings** (`when.*`, `remind.*`; registry.rs + schema.ts; UI: Settings → Sending → Scheduling
+and Reminders): morning 09:00, afternoon 14:00, evening 18:00, night 21:00, work hours
+07:00–20:00, later 3 h / 15 min / 22:00, date order dmy, week start Mon, weekend Sat 09:00, home
+zone; remind default mode, default reminders (off | outside my domains), wait 1–7 days,
+weekdays only.
+
+**Outbox** (migration 6). New columns `scheduled_for` (send-later time, kept after release),
+`remind_*`, `auto_retries`, `auto_retry_at`. New transitions: `sending → unknown` (R7) and a late
+hold of a `queued` row with `scheduled_for` (R6). Scheduler pass additions (`send.rs tick_inner`):
+
+| Req | Rule |
+|---|---|
+| R6 | queued + engine down ≥30 s → `outbox:notice {kind: "waiting-engine"}` once, `OutboxItem.waitingEngine`; when the engine is back and `now − scheduled_for > sendLateThresholdMinutes` → late hold + `outbox:late`. "Send now" clears `scheduled_for`. |
+| R7 | `sending` with no SendDraftTask delta: 30 s → `still-sending`; 300 s → look in Sent, else `unknown` + `stuck-unknown`. |
+| R8 | task error → `failed` + notice with the provider's reason; macOS notification when no window has focus. |
+| R9 | task line not written (certain non-delivery) → `failed` with `auto_retry_at` at 5, 15, 45 s (`AUTO_RETRY_DELAYS`), then the user's; `next_due_at` includes it. |
+| R10 | `RunEvent::ExitRequested` with sends due within 24 h (or queued) → prevented once, `app:quit-warning {count, nextAt}`; the toast's "Quit anyway" calls `app_quit`. |
+
+**Follow-ups** (columns `sent_hmid`, `sent_at`, `hold_until`, `unchecked`). R16: an "if no
+reply" reminder fires only after its account has finished a sync pass since launch, wake or an
+engine restart (Idle state event); meanwhile `hold_until = now + 60 s` (the timer never spins),
+and after 30 min of app time it fires anyway with `unchecked` ("couldn't check for replies").
+Engines disabled → assumed synced. D3 clause 5: a reply on **any account** cancels it when its
+In-Reply-To (`rthMsgId`, set by the engine for received mail too) or its thread's References
+(`ThreadReference`) names `sent_hmid`. `ReturnedView` gains `sentAt` and `unchecked` (the row
+shows "No reply · sent 3 days ago").
+
+**UI.** One `WhenPicker` for Snooze, Send later and Remind: live preview, flags, `{error}` text,
+typed presets (`presetInputs`), base time, options row (Tab / ⇧Tab). Composer: ⌘⇧H (alias ⌥⌘R)
+opens Remind inline; again toggles if-no-reply / regardless; ⌘1–⌘4 = 1d / 2d / 3d / 1w (they keep
+the clock time, like typing them); durations count from the send (`afterSendSecs`), anything
+else is absolute; footer chip with ×; a reminder not after the Send later time turns the chip to a
+warning and ⌘↵ opens the picker. Toast "Sent. Reminder Mon 7 Dec, 09:00 if no reply." Threads: H
+on a thread with a reminder, or outside the inbox with your message last, opens Remind; palette
+"Remind me…", "Reminder settings". G H is **Reminders** (snoozes and follow-ups together, marked
+by kind; H edits, ⌫ removes a reminder). A bell marks rows with a reminder (`remindStore`).
 
 ## M4 UI: snooze, send later, split inbox (`src/features/{snooze,scheduled,splits}/`)
 

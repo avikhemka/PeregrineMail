@@ -4,6 +4,9 @@ import { accountColor, participantsLabel } from "../../lib/format";
 import { formatFull, formatRelative } from "../../lib/time";
 import { IconCheck, IconClip, IconEnvelope, IconStar, IconTrash } from "../../app/icons";
 import { snoozeStore } from "../snooze/store";
+import { remindStore } from "../snooze/remindStore";
+import { IconBell } from "../snooze/icons";
+import { modeText, noReplyText, shortWhen } from "../snooze/remind";
 import { muteStore } from "../thread/mute";
 import { IconMute } from "../thread/ReadingParts";
 import { autoSummaryStore } from "../ai/autoSummary";
@@ -53,6 +56,7 @@ export const ThreadRowView = memo(function ThreadRowView({
   const style = { transform: `translateY(${top}px)` };
   // ACT-6 marker (the store changes without the row changing).
   const muted = useSyncExternalStore(muteStore.subscribe, () => (row ? muteStore.isMuted(row.accountId, row.id) : false));
+  const reminder = useSyncExternalStore(remindStore.subscribe, () => (row ? remindStore.get(row.id) : undefined));
   // AI-8: the automatic one-line summary replaces the snippet (same line, same height).
   const aiLine = useSyncExternalStore(autoSummaryStore.subscribe, () => (row ? autoSummaryStore.get(row.id, row.messageCount) : null));
   const hover = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -146,11 +150,24 @@ export const ThreadRowView = memo(function ThreadRowView({
               <IconStar size={13} filled />
             </span>
           )}
-          {snoozeStore.isReturned(row.id) && (
-            <span className="row-returned" title="Back from snooze — it was due, someone replied, or nobody answered your follow-up">
-              Returned
+          {reminder && (
+            <span className="row-glyph row-remind" title={`Reminder ${shortWhen(reminder.due)} · ${modeText(reminder.cancelOnReply)}`} aria-label="Has a reminder">
+              <IconBell />
             </span>
           )}
+          {snoozeStore.isReturned(row.id) &&
+            (() => {
+              const why = snoozeStore.returnedWhy(row.id);
+              return why?.reason === "followUp" ? (
+                <span className="row-returned row-noreply" title="Your reminder: nobody has replied yet. Opening, archiving or replying clears this.">
+                  {noReplyText(why.sentAt, why.unchecked)}
+                </span>
+              ) : (
+                <span className="row-returned" title="Back from snooze — it was due, someone replied, or nobody answered your follow-up">
+                  Returned
+                </span>
+              );
+            })()}
           {row.server && (
             <span className="row-server" title="Found by the server search; the local index doesn’t have this text yet. It downloads when you open it.">
               On the server

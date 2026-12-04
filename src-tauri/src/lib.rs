@@ -168,6 +168,8 @@ pub fn run() {
                 compose.set_tick_hook(Arc::new(move |now| w.tick(now)));
             }
             workflow.listen(app.handle());
+            // R16: with no engines nothing will ever report a sync pass.
+            workflow.set_assume_synced(paths::engines_disabled());
             workflow.startup(appdb::now_unix());
             compose.start();
             // Menu-bar helper (SND-4) + Dock badge; closing the window only hides it.
@@ -201,6 +203,7 @@ pub fn run() {
             reading.listen(app.handle());
             let trust = reading.clone();
             app.manage(reading);
+            let wf_wake = workflow.clone();
             app.manage(workflow);
             let kick = compose.clone();
             app.manage(compose);
@@ -226,6 +229,8 @@ pub fn run() {
                 let e = engine.clone();
                 wake::start(move || {
                     e.wake_all();
+                    // R16: reminders wait for a fresh sync pass after sleep.
+                    wf_wake.on_wake();
                     kick.kick();
                 });
             }
@@ -359,6 +364,7 @@ pub fn run() {
             settings::commands::signature_delete,
             settings::commands::identity_set_signatures,
             uilog::ui_log,
+            crate::app_quit,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
@@ -371,10 +377,53 @@ pub fn run() {
             }
         }
         // Cmd+Q / app menu Quit / tray Quit: a real quit, so window closes are not hidden.
-        RunEvent::ExitRequested { .. } => tray::set_quitting(),
+        // R10: the first quit with sends due in the next 24 h asks instead (once).
+        RunEvent::ExitRequested { api, .. } => {
+            if let Some(c) = handle.try_state::<Arc<compose::Compose>>()
+                && let Some(ev) = quit_warning(&c, appdb::now_unix())
+            {
+                api.prevent_exit();
+                tray::clear_quitting();
+                tray::show_main(handle);
+                use tauri::Emitter;
+                if let Err(e) = handle.emit(EVENT_QUIT_WARNING, ev) {
+                    log::warn!("emit {EVENT_QUIT_WARNING}: {e}");
+                }
+                return;
+            }
+            tray::set_quitting()
+        }
         // Dock icon clicked while the window is hidden (SND-4 helper keeps the app alive).
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(handle),
         _ => {}
     });
+}
+
+/// R10: quitting with sends due soon asks once; the answer is `app_quit`.
+pub const EVENT_QUIT_WARNING: &str = "app:quit-warning";
+static QUIT_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// How far ahead a due send makes quitting ask (R10).
+pub const QUIT_WARN_WINDOW_SECS: i64 = 24 * 3600;
+
+/// The warning to show for this quit, or None to quit now. Asks at most once per run.
+fn quit_warning(c: &compose::Compose, now: i64) -> Option<types::QuitWarningEvent> {
+    use std::sync::atomic::Ordering;
+    if QUIT_WARNED.load(Ordering::SeqCst) {
+        return None;
+    }
+    let (count, next_at) = c.sends_due_within(now, QUIT_WARN_WINDOW_SECS).ok()?;
+    if count == 0 {
+        return None;
+    }
+    QUIT_WARNED.store(true, Ordering::SeqCst);
+    Some(types::QuitWarningEvent { count, next_at })
+}
+
+/// The answer to the quit warning: quit now.
+#[tauri::command]
+fn app_quit(app: tauri::AppHandle) {
+    QUIT_WARNED.store(true, std::sync::atomic::Ordering::SeqCst);
+    tray::set_quitting();
+    app.exit(0);
 }
