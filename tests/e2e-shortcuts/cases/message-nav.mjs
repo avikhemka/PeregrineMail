@@ -68,8 +68,24 @@ async function openLong(app) {
 }
 
 /** Nothing about the conversation's messages changes for `ms` after `act`. */
+/** Wait until the pane stops moving (message bodies still loading on a slow runner grow the
+ *  pane, and the landed message is held in place meanwhile). */
+async function settled(app, ms = 300, timeout = 6000) {
+  const end = Date.now() + timeout;
+  let last = null;
+  let since = Date.now();
+  while (Date.now() < end) {
+    const s = await nstate(app);
+    const k = JSON.stringify([s.scrollTop, s.scrollMax]);
+    if (k !== last) { last = k; since = Date.now(); }
+    else if (Date.now() - since >= ms) return;
+    await sleep(50);
+  }
+}
+
 async function navUnchanged(app, act, what, ms = 350) {
   const pick = (s) => JSON.stringify([s.thread, s.drawn, s.open, s.current, s.scrollTop]);
+  await settled(app);
   const before = pick(await nstate(app));
   await act();
   await sleep(ms);
