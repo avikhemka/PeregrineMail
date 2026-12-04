@@ -715,16 +715,51 @@ test("AI bar edit: →/↓/Tab and ←/↑/⇧Tab move between ops (wrapping); �
   assert.match((await dom.aiOps(app)).status ?? "", /grammar/i);
 });
 
-for (const [n, tone] of [["1", "friendly"], ["6", "apologetic"]]) {
-  test(`AI bar tones: ${n} picks ${tone}`, { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
-    await editBar(app);
-    await app.press("4");
-    await app.press(n);
-    await app.until((s) => s.aiBar === "streaming:edit", "rewriting");
-    await app.until((s) => s.aiBar === "review:edit", "review", 10000);
-    assert.match((await dom.aiOps(app)).status ?? "", new RegExp(`New ${tone} version`, "i"));
-  });
-}
+const toneValue = (app) => app.eval(() => document.querySelector(".ai-input--tone")?.value);
+const toneFocused = (app) => app.eval(() => document.activeElement === document.querySelector(".ai-input--tone"));
+
+test("AI bar tones: the list opens with the caret in the describe field; \"5th-grade level\" types (the 5 never picks)", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
+  await editBar(app);
+  await app.press("4");
+  await sleep(100);
+  assert.ok((await dom.aiOps(app)).tones, "4 opened the tone list");
+  assert.ok(await toneFocused(app), "the caret is in the describe field");
+  await app.press("5");
+  await sleep(150);
+  assert.equal((await app.state()).aiBar, "prompt:edit", "the 5 typed, no tone picked");
+  assert.equal(await toneValue(app), "5");
+  await app.type("th-grade level");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
+  assert.match((await dom.aiOps(app)).status ?? "", /New 5th-grade level version/i);
+});
+
+test("AI bar tones: ⇧1 / ⇧2 type ! and @ into the field (no tone picked)", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
+  await editBar(app);
+  await app.press("4");
+  await sleep(100);
+  await app.press("shift+2", "shift+1");
+  await sleep(150);
+  assert.equal((await app.state()).aiBar, "prompt:edit", "no tone picked");
+  assert.equal(await toneValue(app), "@!");
+});
+
+test("AI bar tones: a held 4 (auto-repeat) opens the list and does not pick a tone or type", { covers: ["aiBar.tones@ai-bar", "aiBar.ops@ai-bar"] }, async (app) => {
+  await editBar(app);
+  await app.press("4");
+  await sleep(100);
+  for (let i = 0; i < 3; i++) {
+    await app.eval(() => {
+      const t = document.activeElement ?? document.body;
+      t.dispatchEvent(new KeyboardEvent("keydown", { key: "4", code: "Digit4", repeat: true, bubbles: true, cancelable: true }));
+    });
+  }
+  await sleep(150);
+  const o = await dom.aiOps(app);
+  assert.ok(o.tones, `still on the tone list (${JSON.stringify(o)})`);
+  assert.equal((await app.state()).aiBar, "prompt:edit", "no tone picked");
+  assert.equal(await toneValue(app), "", "the repeats did not type");
+});
 
 test("AI bar tones: ↵ uses the typed tone; digits typed after text go into the field", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
   await editBar(app);
@@ -732,11 +767,36 @@ test("AI bar tones: ↵ uses the typed tone; digits typed after text go into the
   await app.type("pirate 2");
   await sleep(100);
   assert.equal((await app.state()).aiBar, "prompt:edit", "the 2 after text was typed, not a pick");
-  assert.equal(await app.eval(() => document.querySelector(".ai-input--tone")?.value), "pirate 2");
+  assert.equal(await toneValue(app), "pirate 2");
   await app.press("enter");
   await app.until((s) => s.aiBar === "review:edit", "review", 10000);
   assert.match((await dom.aiOps(app)).status ?? "", /New pirate 2 version/i);
 });
+
+test("AI bar tones: with text in the describe field ⌘6 still picks Apologetic", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
+  await editBar(app);
+  await app.press("4");
+  await sleep(100);
+  await app.press("2");
+  await sleep(150);
+  assert.equal((await app.state()).aiBar, "prompt:edit", "the 2 typed into the field, no tone picked");
+  assert.equal(await toneValue(app), "2");
+  await app.press("mod+6");
+  await app.until((s) => s.aiBar === "streaming:edit" || s.aiBar === "review:edit", "⌘6 picked a tone");
+  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
+  assert.match((await dom.aiOps(app)).status ?? "", /New apologetic version/i);
+});
+
+for (const [n, tone] of [["1", "friendly"], ["6", "apologetic"]]) {
+  test(`AI bar tones: ⌘${n} picks ${tone} from the tone list`, { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
+    await editBar(app);
+    await app.press("4");
+    await app.press(`mod+${n}`);
+    await app.until((s) => s.aiBar === "streaming:edit" || s.aiBar === "review:edit", "rewriting");
+    await app.until((s) => s.aiBar === "review:edit", "review", 10000);
+    assert.match((await dom.aiOps(app)).status ?? "", new RegExp(`New ${tone} version`, "i"));
+  });
+}
 
 test("AI bar review: R retries, ↵ replaces the selection (toast with ⌘Z undo)", { covers: ["aiBar.review@ai-bar"] }, async (app) => {
   await editBar(app);

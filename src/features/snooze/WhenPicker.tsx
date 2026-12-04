@@ -1,14 +1,17 @@
 // The one time picker for snooze (H, SNZ-1) and send later (⌘⇧L, SND-2).
 //
-// Presets are one keypress (1–5 while the field is empty, or ↑↓ + Enter);
-// typing switches to free text parsed live by parseWhen, with the resolved time
-// shown as you type. Enter applies the typed time when there is text, else the
-// highlighted preset. Esc closes.
+// Key model: the caret is always in the time field, so every printable key types
+// into it (a digit starts "2w", "3d 9am", "dec 24"; it never picks a preset).
+// The typed text is parsed live by parseWhen and the resolved time shown under the
+// field ("2w → Wed 17 Dec 8:00 AM"). Presets are ⌘1–⌘N, or ↑/↓ + Enter while the
+// field is empty. Enter applies the typed time when there is text; text that does
+// not parse makes Enter do nothing (the field shakes, the line says it can't read
+// it). Esc closes. See whenPickerKey in model.ts.
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatWhen, parseWhen, presets, type Preset } from "../../lib/when";
 import { useCommand } from "../../app/keyboard";
-import { pickerChoice } from "./model";
+import { pickerChoice, whenPickerKey } from "./model";
 import "./snooze.css";
 
 export interface WhenPickerProps {
@@ -39,7 +42,8 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
   const example = useMemo(() => EXAMPLES[Math.floor(now.getMinutes() / 10) % EXAMPLES.length], [now]);
 
   useCommand("nav.back", () => onClose());
-  useEffect(() => input.current?.focus(), []);
+  // Again after a shake: the shake remounts the field (key={shake}), and the caret must stay in it.
+  useEffect(() => input.current?.focus(), [shake]);
 
   const choose = (p: { at: Date; label: string } | null) => {
     if (!p) {
@@ -50,27 +54,27 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
   };
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
-      e.preventDefault();
-      setActive((a) => Math.min(list.length - 1, a + 1));
-    } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) {
-      e.preventDefault();
-      setActive((a) => Math.max(0, a - 1));
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      e.stopPropagation();
+    const k = whenPickerKey({
+      key: e.key,
+      code: e.code,
+      metaKey: e.metaKey,
+      ctrlKey: e.ctrlKey,
+      altKey: e.altKey,
+      shiftKey: e.shiftKey,
+      isComposing: e.nativeEvent.isComposing,
+      keyCode: e.keyCode,
+    });
+    if (!k) return; // the field's own key: digits and letters type, ⌘A / ⌘C / ⌘V / ← → edit, IME composes
+    e.preventDefault();
+    e.stopPropagation();
+    if (k.kind === "preset") {
+      const p = list[k.index];
+      if (p) choose(p);
+    } else if (k.kind === "move") {
+      setActive((a) => Math.max(0, Math.min(list.length - 1, a + k.dir)));
+    } else if (k.kind === "enter") {
       choose(pickerChoice(q, parsed, list, active));
-    } else if (e.key === "Escape") {
-      e.preventDefault();
-      e.stopPropagation();
-      onClose();
-    } else if (!q && /^[1-9]$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
-      const p = list[Number(e.key) - 1];
-      if (p) {
-        e.preventDefault();
-        choose(p);
-      }
-    }
+    } else onClose();
   };
 
   const typing = q.trim().length > 0;
@@ -105,16 +109,20 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
         {typing ? (
           parsed ? (
             <>
-              <span className="when-resolved-label">{parsed.label}</span>
+              <span className="when-resolved-label">
+                <span className="when-resolved-q">{q.trim()}</span> → {parsed.label}
+              </span>
               <span className="when-resolved-hint">
                 <kbd>↵</kbd> {verb}
               </span>
             </>
           ) : (
-            <span className="when-resolved-miss">Not a time I know yet — try “{example}”, “2h” or “dec 24 3pm”</span>
+            <span className="when-resolved-miss">Can’t read “{q.trim()}” as a time — try “{example}”, “2w” or “dec 24 3pm”</span>
           )
         ) : (
-          <span className="when-resolved-miss">Pick one, or type any time</span>
+          <span className="when-resolved-miss">
+                Type a time, or <kbd>⌘1</kbd>–<kbd>⌘{list.length}</kbd>
+              </span>
         )}
       </div>
       <ul className={`palette-list when-list${typing ? " is-dim" : ""}`} id="when-list" role="listbox">
@@ -129,7 +137,7 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
             onClick={() => choose(p)}
             title={`${p.name}: ${p.at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })}`}
           >
-            <kbd className="when-num">{i + 1}</kbd>
+            <kbd className="when-num">⌘{i + 1}</kbd>
             <span className="palette-title">{p.name}</span>
             <span className="when-at">{p.label}</span>
           </li>
@@ -140,7 +148,7 @@ export function WhenPicker({ title, verb, current, inline, onPick, onClose, now:
           <kbd>↵</kbd> {verb}
         </span>
         <span>
-          <kbd>1</kbd>–<kbd>{list.length}</kbd> Preset
+          <kbd>⌘1</kbd>–<kbd>⌘{list.length}</kbd> or <kbd>↑</kbd><kbd>↓</kbd> Preset
         </span>
         <span>
           <kbd>Esc</kbd> Cancel

@@ -156,7 +156,7 @@ async function focusBody(app) {
   await app.settle();
 }
 
-/** A composer, a recipient, a subject, ⌘⇧L, preset 1: one scheduled send in the outbox. */
+/** A composer, a recipient, a subject, ⌘⇧L, ⌘1 (preset 1): one scheduled send in the outbox. */
 async function scheduleOne(app, subject) {
   await compose(app);
   await addRecipient(app, "priya.n@larkhill.co");
@@ -164,7 +164,7 @@ async function scheduleOne(app, subject) {
   await app.type(subject);
   await app.press("mod+shift+l");
   await cmpUntil(app, (c) => c.later && c.focus === "when", "Send later picker open");
-  await app.press("1");
+  await app.press("mod+1");
   await app.until((s) => !s.composer && s.toasts.some((t) => /^Scheduled for/.test(t)), "scheduled toast, composer closed", 5000);
 }
 
@@ -899,12 +899,67 @@ test("⌘⇧L opens Send later in the composer; Esc closes only the picker; pick
   await focusBody(app);
   await app.press("mod+shift+l");
   await cmpUntil(app, (x) => x.later && x.focus === "when", "picker again");
-  await app.press("1");
+  await app.press("mod+1");
   s = await app.until((x) => !x.composer && x.toasts.some((t) => /^Scheduled for/.test(t)), "scheduled");
   await app.press("g o");
   await app.until((x) => x.title === "Scheduled", "Scheduled");
   const rows = await schUntil(app, (r) => r.some((x) => x.subject === "Later"), "the send is in Scheduled");
   assert.equal(rows.find((x) => x.subject === "Later").state, "scheduled");
+});
+
+/** The When picker's live line and preset labels (inline in the composer or the Snooze modal). */
+const whenLine = (app) =>
+  app.eval(() => {
+    const w = document.querySelector("[role=dialog].when");
+    const r = w?.querySelector(".when-resolved");
+    return w
+      ? {
+          value: w.querySelector("input")?.value ?? null,
+          ok: !!r?.classList.contains("is-ok"),
+          bad: !!r?.classList.contains("is-bad"),
+          text: (r?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          label: (w.querySelector(".when-resolved-label")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          presets: [...w.querySelectorAll(".when-item .when-at")].map((e) => e.textContent.trim()),
+        }
+      : null;
+  });
+
+test("Send later: digits type into the time field (2 never picks a preset); '2h' previews and ↵ schedules it; ⌘2 picks preset 2", { covers: ["composer.sendLater@composer", "whenPicker.typed@when-picker", "whenPicker.presets@when-picker"] }, async (app) => {
+  await compose(app);
+  await addRecipient(app, "hana.mensah@larkhill.co");
+  await focusSubject(app);
+  await app.type("Typed");
+  await app.press("mod+shift+l");
+  await cmpUntil(app, (x) => x.later && x.focus === "when", "Send later picker open");
+  await app.type("2");
+  await sleep(250);
+  let c = await cmp(app);
+  assert.ok(c.later && c.count === 1, `the 2 typed; the picker and composer stay (${JSON.stringify({ later: c.later, count: c.count })})`);
+  assert.equal(c.laterInput, "2");
+  let w = await whenLine(app);
+  assert.ok(w.bad && /Can.t read/.test(w.text), `"2" alone is not a time: ${w.text}`);
+  await app.press("enter");
+  await sleep(200);
+  assert.ok((await cmp(app)).later, "↵ on an unreadable time does nothing (no preset)");
+  await app.type("h");
+  w = await whenLine(app);
+  assert.ok(w.ok && w.label.startsWith("2h →"), `preview: ${w.label}`);
+  const label = w.label.replace(/^2h → /, "");
+  await app.press("enter");
+  let s = await app.until((x) => !x.composer && x.toasts.some((t) => /^Scheduled for/.test(t)), "scheduled");
+  assert.ok(s.toasts.some((t) => t.includes(label)), `toast names the typed time ${label}: ${s.toasts}`);
+
+  // ⌘2 picks preset 2
+  await compose(app);
+  await addRecipient(app, "hana.mensah@larkhill.co");
+  await focusSubject(app);
+  await app.type("Preset two");
+  await app.press("mod+shift+l");
+  await cmpUntil(app, (x) => x.later && x.focus === "when", "Send later picker again");
+  const presets = (await whenLine(app)).presets;
+  assert.ok(presets.length >= 2, `presets ${presets}`);
+  await app.press("mod+2");
+  s = await app.until((x) => !x.composer && x.toasts.some((t) => /^Scheduled for/.test(t) && t.includes(presets[1])), `scheduled for preset 2 (${presets[1]})`);
 });
 
 test("⌘⇧L does nothing in the list or a conversation", { covers: ["composer.sendLater@list", "composer.sendLater@thread"] }, async (app) => {
@@ -1002,7 +1057,7 @@ test("⌫ and ⌘↵ in the list, in Snoozed and in a field never touch a schedu
   await listReady(app);
   await app.press("h");
   await app.until((x) => x.dialogs.some((d) => /^Snooze/.test(d)), "snooze picker");
-  await app.press("1");
+  await app.press("mod+1");
   await app.until((x) => !x.dialogs.length, "snoozed");
   await app.press("g h");
   await app.until((x) => x.title === "Snoozed" && x.snoozed > 0, "Snoozed with one");

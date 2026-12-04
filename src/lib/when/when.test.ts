@@ -785,3 +785,22 @@ describe("all presets exist at the default clock for each weekday", () => {
     }
   });
 });
+
+// The owner's typed times in the When picker (digits type into the field; see WhenPicker.tsx).
+describe("typed times from the picker field", () => {
+  const now = L("2026-12-03 10:00"); // Thursday
+  it.each([
+    ["2w", "2026-12-17 10:00"],
+    ["2 weeks", "2026-12-17 10:00"],
+    ["2W", "2026-12-17 10:00"],
+    ["3d", "2026-12-06 10:00"],
+    ["tomorrow 9am", "2026-12-04 09:00"],
+    ["next fri", "2026-12-04 08:00"], // "next <day>" is the first one after today (grammar above)
+    ["in 2 hours", "2026-12-03 12:00"],
+  ])("%s", (input, want) => {
+    expect(at(input, now)).toBe(want);
+  });
+  it("a bare digit is not a time (↵ on it does nothing)", () => {
+    for (const d of ["1", "2", "3", "9"]) expect(at(d, now)).toBeNull();
+  });
+});
