@@ -2132,8 +2132,8 @@ grouped Today/Tomorrow/This week/Later, J/K, Enter opens, H re-snoozes (`snooze_
 ⌫ unsnoozes. `snooze:returned` (and `snooze_returned_list` at start) → "Returned" pill on the
 row until the thread is opened or acted on (`snooze_returned_clear`).
 
-**Follow-up (SNZ-5)**: composer footer select "Remind me if no reply…" (Tab-reachable; ⌥⌘R
-cycles off/1/2/3/5/7/14 days) → `draft_send({followUpDays})`.
+**Follow-up (SNZ-5)**: composer footer select "Remind me if no reply…" (reached with ⌥Tab from the body, see
+Composer keys below; ⌥⌘R cycles off/1/2/3/5/7/14 days) → `draft_send({followUpDays})`.
 
 **Send later (SND-2/3/5).** ⌘⇧L or "Later" in the composer → `draft_send({sendAt})`; toast
 "Scheduled for …" with Z/Undo (`send_undo` reopens it). Scheduled view (G O; a Shell panel,
@@ -2149,8 +2149,28 @@ the outbox, so closing that composer without sending while the chip is still on 
 `onClose("unscheduled")` and Shell says "No longer scheduled — it won’t be sent" (it is in
 Drafts); with the chip cleared nothing is shown (P4: no "Draft saved" toast). Cancel (⌫) and its "Open"
 reopen a plain draft (`plainDraft`: no schedule). Z on a just-scheduled send reopens it with the
-chip, so it can be cleared or kept. `outbox:late` → modal "This was due … Send now (↵) /
-Keep scheduled (Esc) / Edit (E)", queued one at a time.
+chip, so it can be cleared or kept. `outbox:late` → modal "This was due … Send now (⌘↵) /
+Keep scheduled (Esc) / Edit (E)", queued one at a time (`LatePrompt.tsx`). It appears on its own,
+so it never acts on keys meant for something else: while the owner is in a field or has a
+composer open it waits behind a toast "A scheduled send is held" with Review, and asks when they
+leave the field / close the draft (or on Review). ⌘↵, E and Esc do nothing for 600 ms
+(`ARM_MS`) after each prompt appears and never act on a key repeat; a bare Enter never sends
+(it presses only a button reached with Tab). When the last prompt closes, focus goes back to the
+field or composer the owner was in (the composer's own refocus, caret included). E with a composer
+open asks to finish that draft first; after E the next held send waits behind the new composer.
+⌘↵ in Scheduled and the composer's Send rest 700 ms after any answer (`answered.ts`), and
+Scheduled's Send now also rests 700 ms (`SEND_NOW_ARM_MS`) after the list gets the keyboard back
+from a composer; Enter (Edit) is taken once while an Edit is on its way.
+
+**Composer keys (typing safety).** Tab never leaves the body (`composer.bodyTab`): in a list
+Tab / ⇧Tab indent / outdent, elsewhere Tab types a tab stop (four no-break spaces), ⇧Tab goes back
+to Subject; a snippet trigger expands first. ⌥Tab from the body goes to the footer's other
+controls (`composer.footerKeys`: Later, the scheduled time's ×, follow-up, Signature, Mark done,
+Attach, then each attachment's Remove; never Send), Tab / ⇧Tab step through them and past either
+end return to the body caret. ⌘⇧⌫ discards undoably: the draft is deleted only when an 8 s window
+closes; "Draft discarded" (its own toast, not cleared by later triage) Undo or Z brings it back.
+Triage actions taken after it are undone first by Z, then the draft; while they sit on top the
+delete waits (up to 60 s). A composer command never runs on a key repeat.
 
 **Splits (SPL-1..4, NAV-6).** `View` now includes `{kind:"split", id}`; overlay actions treat a
 split as the unified inbox. With at least one split besides Other, "Inbox" resolves to the

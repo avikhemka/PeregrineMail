@@ -40,6 +40,7 @@ import { getSetting } from "../settings/store";
 import { IconClockSmall } from "../snooze/icons";
 import { MAX_ATTACH, uploadFiles, type LocalAtt } from "./attachments";
 import { closeKind, initialSchedule, sendTime } from "./schedule";
+import { justAnsweredLate } from "../scheduled/answered";
 
 declare global {
   interface Window {
@@ -184,6 +185,14 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     document.addEventListener("selectionchange", on);
     return () => document.removeEventListener("selectionchange", on);
   }, []);
+  // The late-send prompt closed over this composer: back to where the owner was writing.
+  useEffect(() => {
+    const on = () => {
+      if (!finished.current) refocus();
+    };
+    window.addEventListener("pg:composer-refocus", on);
+    return () => window.removeEventListener("pg:composer-refocus", on);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   /** After a click in the composer: if focus ended up nowhere, put it back. */
   const keepFocusIn = () =>
     setTimeout(() => {
@@ -507,7 +516,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
 
   // Reached from the window too (focus on <body> after a click in the composer): never on a
   // held key's repeat.
-  useCommand("composer.send", () => (keymap.currentRepeat ? true : send()));
+  // A ⌘↵ that answered the late-send prompt (or its second press) never sends this draft.
+  useCommand("composer.send", () => (keymap.currentRepeat || justAnsweredLate() ? true : send()));
   useCommand("composer.sendLater", () => {
     toggleLater();
     return true;
@@ -637,6 +647,33 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const title = init.kind === "new" ? "New message" : init.kind === "forward" ? "Forward" : init.kind === "replyAll" ? "Reply all" : "Reply";
   const fromAcc = from.id ? accounts.get(from.id.accountId) : undefined;
   const fileInput = useRef<HTMLInputElement>(null);
+  // Tab never leaves the body (Editor.tsx: it would reach Send). ⌥Tab from the body goes to the
+  // footer's other controls instead — Later, the scheduled time's ×, follow-up, Signature, Mark
+  // done, Attach — then each attachment's Remove. Tab / ⇧Tab step through them (never Send: it
+  // has ⌘↵), and past either end go back to the body at its caret. Driven here, not by the
+  // browser's Tab order (WKWebView skips buttons on Tab by default).
+  const footerStops = () =>
+    [...(rootRef.current?.querySelectorAll<HTMLElement>(".cmp-foot button:not(.cmp-send), .cmp-foot select, .cmp-foot input[type=checkbox], .cmp-atts button") ?? [])].filter(
+      (el) => !el.closest(".when, .sig-pop, .from-pop, .ai-bar") && !(el as HTMLButtonElement).disabled,
+    );
+  const footerKey = (e: React.KeyboardEvent): boolean => {
+    if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return false;
+    const t = e.target as HTMLElement;
+    const stops = footerStops();
+    const body = editor.current?.el();
+    if (body && t === body) {
+      if (!e.altKey || e.shiftKey || !stops.length) return false;
+      stops[0].focus({ preventScroll: true });
+      return true;
+    }
+    const i = stops.indexOf(t);
+    if (i < 0) return false;
+    const n = i + (e.shiftKey ? -1 : 1);
+    if (n >= 0 && n < stops.length) stops[n].focus({ preventScroll: true });
+    else if (body) focusEditorAt(body, lastCaret.current);
+    return true;
+  };
+
   const sendKeys = displayKeys(keymap.keysFor("composer.send")[0] ?? "mod+enter");
   const fromKeys = displayKeys(keymap.keysFor("composer.from")[0] ?? "mod+shift+f");
 
@@ -660,6 +697,11 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         if (!(e.target as Element).closest(".ai-bar")) keepFocusIn();
       }}
       onKeyDown={(e) => {
+        if (!e.defaultPrevented && footerKey(e)) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         const chord = chordFromEvent(e.nativeEvent);
         const ids = chord ? keymap.commandsFor(chord).filter((id) => COMPOSER_COMMANDS.has(id)) : [];
         if (ids.length && !e.defaultPrevented) {

@@ -13,6 +13,7 @@ import { keymap } from "../../lib/keys";
 import { workflowApi, type OutboxItemM4 } from "../snooze/api";
 import { IconClockSmall } from "../snooze/icons";
 import { WhenPicker } from "../snooze/WhenPicker";
+import { justAnsweredLate } from "./answered";
 import { cancelSend, editSend, rescheduleSend, retrySend, sendNow } from "./actions";
 import { canEdit, canReschedule, canSendNow, dueAt, duplicateWarning, flatOutbox, isLate, mayHaveBeenDelivered, outboxSections, recipientsText, stateText } from "./model";
 import "./scheduled.css";
@@ -110,7 +111,8 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   // ⌘↵ is also the composer's Send: a send from a composer opened here hands the keyboard back
   // to this list at once, so a second press (or the key's repeat) must not send the cursor row.
   // Send now waits ARM_MS after the list becomes active again, and never acts on a repeat; the
-  // duplicate-retry confirmation (SND-6) needs a fresh press too.
+  // duplicate-retry confirmation (SND-6) needs a fresh press too. The late-send prompt answers
+  // ⌘↵ over this list without making it inactive: a second press right after it closed rests too.
   const armedAt = useRef(0);
   const wasActive = useRef(active);
   useLayoutEffect(() => {
@@ -118,7 +120,7 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
     wasActive.current = active;
   }, [active]);
   const keyNow = () => {
-    if (keymap.currentRepeat || performance.now() < armedAt.current) return true;
+    if (keymap.currentRepeat || performance.now() < armedAt.current || justAnsweredLate()) return true;
     if (editing.current) return true;
     return doNow(cur);
   };

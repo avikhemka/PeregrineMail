@@ -77,6 +77,8 @@ async function twoScheduled(app) {
   for (let i = 0; i < 2; i++) {
     await app.eval(() => window.__peregrineMock.lateSend());
     await waitFor(app, async () => (await alerts(app)).late, `late prompt ${i + 1}`);
+    // Esc answers it only once it is armed (600 ms after it appeared).
+    await waitFor(app, () => app.eval(() => !!document.querySelector(".late[data-armed]")), `late prompt ${i + 1} armed`);
     await app.blur();
     await app.press("escape");
     await waitFor(app, async () => !(await alerts(app)).late, `late prompt ${i + 1} answered`);
@@ -730,6 +732,8 @@ test("Unsubscribe confirm: Esc closes the dialog, nothing is sent, the conversat
 test("Late-send prompt: Esc keeps the send scheduled (it waits in Scheduled)", { covers: ["nav.back@late-prompt", "go.scheduled@list"] }, async (app) => {
   await app.eval(() => window.__peregrineMock.lateSend());
   await waitFor(app, async () => (await alerts(app)).late, "late prompt");
+  // Esc answers it only once it is armed (600 ms after it appeared).
+  await waitFor(app, () => app.eval(() => !!document.querySelector(".late[data-armed]")), "late prompt armed");
   await app.blur();
   await app.press("escape");
   await waitFor(app, async () => !(await alerts(app)).late, "prompt answered");

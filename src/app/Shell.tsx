@@ -126,6 +126,10 @@ const INBOX_VIEW: View = { kind: "role", role: "inbox" };
 const SEARCH_WARM_QUIET_MS = 100;
 /** A discarded draft (⌘⇧⌫) can be brought back this long (Undo / Z); then it is deleted. */
 const DISCARD_UNDO_MS = 8000;
+/** While newer actions sit on top of a discard (Z would undo those first), its delete waits, up to this long. */
+const DISCARD_HOLD_MAX_MS = 60_000;
+/** The discard's own toast: routine triage clears the "undo" toast, never this one. */
+const DISCARD_TOAST = "discard-undo";
 
 /** The action the live "· Z to undo" toast is about (so a failure can retract it). */
 let undoToastAction: Action | null = null;
@@ -572,6 +576,7 @@ export function Shell() {
       return null;
     }
     lastTriageAt.current = Date.now();
+    pendingDiscard.current?.newer.add(action);
     clearReturnedBadge(targets.map((t) => t.id));
     const after = new ProjectedRows(cache, triage.overlay, view);
     // One pass over the loaded rows (a select-all target list can be the whole view).
@@ -626,8 +631,16 @@ export function Shell() {
 
   const discardIsNewestRef = useRef<() => boolean>(() => false);
   const restoreDiscardRef = useRef<() => boolean>(() => false);
+  const discardUncoveredRef = useRef<() => void>(() => {});
   const undo = () => {
-    // ⌘⇧⌫ just discarded a draft: bring it back.
+    const covered = !discardIsNewestRef.current();
+    const r = undoStep();
+    // Z took off the last action newer than a pending discard: the next Z brings the draft back.
+    if (covered) discardUncoveredRef.current();
+    return r;
+  };
+  const undoStep = () => {
+    // ⌘⇧⌫ discarded a draft and nothing newer is left to undo: bring it back.
     if (discardIsNewestRef.current()) return restoreDiscardRef.current();
     // E right after ⌘A, not sent yet: cancel it.
     const pending = pendingAll.current;
@@ -682,7 +695,7 @@ export function Shell() {
       // The archive of the newest mute is no longer in the history (it failed): still unmute.
       if (mute && plan === "mute+archive") return unmuteOnly();
       if (held) void undoSend(held.outboxId);
-      else showToast({ key: "undo", text: "Nothing to undo", ttl: 1500 });
+      else if (!restoreDiscardRef.current()) showToast({ key: "undo", text: "Nothing to undo", ttl: 1500 });
       return true;
     }
     const unmuted = takeMuteOf(r.undone);
@@ -817,8 +830,10 @@ export function Shell() {
     const row = (i >= 0 ? r.get(i)! : null) ?? sentRow ?? rowFromDetail(threadId);
     if (!row) return;
     try {
-      triage.run(triage.actions.archive([row], INBOX_VIEW));
+      const done = triage.actions.archive([row], INBOX_VIEW);
+      triage.run(done);
       lastTriageAt.current = Date.now();
+      pendingDiscard.current?.newer.add(done);
       showToast({ key: "undo", text: "Sent and marked done", keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void undo() } });
       if (o === threadId) setOpenId(null);
     } catch {
@@ -882,7 +897,9 @@ export function Shell() {
   };
   // ⌘⇧⌫ discards undoably: the draft is deleted only when DISCARD_UNDO_MS have passed (or the
   // next discard comes). Undo / Z (when it is the newest thing to undo) brings it back.
-  const pendingDiscard = useRef<{ at: number; timer: ReturnType<typeof setTimeout>; undo: DiscardUndo } | null>(null);
+  // `newer`: triage actions taken after the discard. While one of them is what Z undoes next, Z
+  // undoes that; once they are undone (or there is nothing else), Z brings the draft back.
+  const pendingDiscard = useRef<{ at: number; timer: ReturnType<typeof setTimeout>; undo: DiscardUndo; newer: Set<Action> } | null>(null);
   const [discardPending, setDiscardPending] = useState(false);
   const commitDiscard = () => {
     const p = pendingDiscard.current;
@@ -892,13 +909,33 @@ export function Shell() {
     setDiscardPending(false);
     p.undo.discard();
   };
+  /** The undo window closed: delete, unless newer actions still sit on top (then wait, up to a cap). */
+  const expireDiscard = () => {
+    const p = pendingDiscard.current;
+    if (!p) return;
+    if (!discardIsNewest() && Date.now() - p.at < DISCARD_HOLD_MAX_MS) {
+      p.timer = setTimeout(expireDiscard, DISCARD_UNDO_MS);
+      return;
+    }
+    commitDiscard();
+  };
+  const showDiscardToast = () =>
+    showToast({ key: DISCARD_TOAST, text: "Draft discarded", keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void restoreDiscard() }, ttl: DISCARD_UNDO_MS });
+  discardUncoveredRef.current = () => {
+    const p = pendingDiscard.current;
+    if (!p || !discardIsNewest()) return;
+    // A fresh window from here, and the toast again.
+    clearTimeout(p.timer);
+    p.timer = setTimeout(expireDiscard, DISCARD_UNDO_MS);
+    showDiscardToast();
+  };
   const restoreDiscard = () => {
     const p = pendingDiscard.current;
     if (!p) return false;
     clearTimeout(p.timer);
     pendingDiscard.current = null;
     setDiscardPending(false);
-    dismissToastKey("undo");
+    dismissToastKey(DISCARD_TOAST);
     void p.undo.draft.then(
       (d) => {
         if (!composerOpen.current) reopenDraft(d);
@@ -920,7 +957,7 @@ export function Shell() {
       clearTimeout(p.timer);
       pendingDiscard.current = null;
       setDiscardPending(false);
-      dismissToastKey("undo");
+      dismissToastKey(DISCARD_TOAST);
     });
   }, [reopenedId]);
   discardIsNewestRef.current = () => discardIsNewest();
@@ -928,17 +965,20 @@ export function Shell() {
   /** Z restores the discarded draft only while that discard is the newest thing to undo. */
   const discardIsNewest = () => {
     const p = pendingDiscard.current;
-    if (!p) return false;
-    return p.at >= Math.max(lastTriageAt.current, lastSnoozeAt(), latestHeldSend()?.at ?? 0, lastMute()?.at ?? 0, latestPendingUnsubscribe()?.at ?? 0);
+    if (!p || pendingAll.current) return false;
+    // A triage action taken after the discard and not yet undone is newer.
+    const top = triage.overlay.newestAction;
+    if (top && p.newer.has(top)) return false;
+    return p.at >= Math.max(lastSnoozeAt(), latestHeldSend()?.at ?? 0, lastMute()?.at ?? 0, latestPendingUnsubscribe()?.at ?? 0);
   };
 
   const onComposerClose = (how: "kept" | "unscheduled" | "discarded" | "empty", undo?: DiscardUndo) => {
     setComposer(null);
     if (how === "discarded" && undo) {
       commitDiscard();
-      pendingDiscard.current = { at: Date.now(), timer: setTimeout(commitDiscard, DISCARD_UNDO_MS), undo };
+      pendingDiscard.current = { at: Date.now(), timer: setTimeout(expireDiscard, DISCARD_UNDO_MS), undo, newer: new Set() };
       setDiscardPending(true);
-      showToast({ key: "undo", text: "Draft discarded", keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void restoreDiscard() }, ttl: DISCARD_UNDO_MS });
+      showDiscardToast();
       return;
     }
     // SND-3: Edit took the message out of Scheduled; closing without sending leaves it unsent.

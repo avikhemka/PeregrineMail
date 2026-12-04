@@ -102,13 +102,16 @@ async function lateArmed(app) {
 async function heldSends(app, n) {
   for (let i = 0; i < n; i++) {
     await app.eval(() => window.__peregrineMock.lateSend());
-    await pUntil(app, (s) => s.late, `late prompt ${i + 1}`, 5000);
+    await pUntil(app, (s) => s.late?.armed, `late prompt ${i + 1} armed`, 5000);
     await app.press("escape");
     await pUntil(app, (s) => !s.late, `late prompt ${i + 1} kept`);
   }
   await app.press("g o");
   await app.until((x) => x.title === "Scheduled", "Scheduled");
-  return pUntil(app, (s) => s.sch.length === n, `${n} rows in Scheduled`);
+  const s = await pUntil(app, (x) => x.sch.length === n, `${n} rows in Scheduled`);
+  // ⌘↵ rests 700 ms after the prompt was answered (answered.ts).
+  await sleep(700);
+  return s;
 }
 
 // ── late-send prompt ────────────────────────────────────────────────────
@@ -134,7 +137,7 @@ test("Late prompt never takes the keyboard from the composer: typing (Enter, e) 
   assert.equal(await calls(app, "send_undo"), 0, "the held send was not taken out of the outbox");
   // Closing the draft: now it asks (focus on the prompt), and Esc keeps it scheduled.
   await app.press("escape");
-  s = await pUntil(app, (x) => !x.composer && x.late && x.focus === "late", "prompt asks once the composer is closed");
+  s = await pUntil(app, (x) => !x.composer && x.late?.armed && x.focus === "late", "prompt asks once the composer is closed");
   await app.press("escape");
   await pUntil(app, (x) => !x.late, "kept");
   assert.equal(await calls(app, "outbox_send_now"), 0);
@@ -435,4 +438,180 @@ test("Clicking composer chrome (Mark done, Later twice, Signature closed) keeps 
   assert.equal(s.focus, "body", "focus is in the body");
   assert.match(s.composer.bodyText, /^Hi es/, "the letters were typed into the reply");
   assert.equal((await app.state()).thread?.id, thread, "no list command ran on the conversation");
+});
+
+// ── late prompt, round 2: Review, Edit with more held, Esc-Esc, Scheduled behind it ──
+
+/** A late send while writing: the held-send toast, then a click on its Review. */
+async function review(app) {
+  await app.eval(() => window.__peregrineMock.lateSend());
+  await app.until((x) => x.toasts.some((t) => /scheduled send is held/i.test(t)), "a toast says a send is held");
+  await app.click('.toast .toast-action:has-text("Review")');
+  return pUntil(app, (s) => s.late?.armed && s.focus === "late", "prompt up (Review) and armed", 5000);
+}
+
+test("Late prompt opened with Review over a reply: after Esc, typing goes on in the reply body, never to the list", { covers: ["latePrompt.keys@late-prompt"] }, async (app) => {
+  const st = await app.openThread();
+  const thread = st.thread.id;
+  await reply(app);
+  await app.type("Hi ");
+  await review(app);
+  await app.press("escape");
+  await pUntil(app, (s) => !s.late && s.focus === "body", "prompt kept, focus back in the reply body");
+  await app.type("see#");
+  const s = await p(app);
+  assert.match(s.composer.bodyText, /^Hi see#/, `the letters were typed into the reply: ${s.composer.bodyText.slice(0, 60)}`);
+  assert.equal((await app.state()).thread?.id, thread, "no list command ran on the conversation");
+  assert.equal(await calls(app, "outbox_send_now"), 0);
+});
+
+test("Late prompt opened with Review over a reply: a double ⌘↵ sends the held mail once and never the half-written reply", { covers: ["latePrompt.keys@late-prompt", "composer.send@composer"] }, async (app) => {
+  const st = await app.openThread();
+  const thread = st.thread.id;
+  await reply(app);
+  await app.type("Hi ");
+  await review(app);
+  const kb = app.page.keyboard;
+  await kb.down("Meta");
+  await kb.press("Enter");
+  await sleep(120);
+  await kb.press("Enter");
+  await kb.up("Meta");
+  await app.settle();
+  await pUntil(app, (s) => !s.late && s.focus === "body", "answered, focus back in the reply");
+  await sleep(300);
+  assert.equal(await calls(app, "outbox_send_now"), 1, "the held mail was sent once");
+  assert.equal(await calls(app, "draft_send"), 0, "the reply was not sent");
+  await app.type("s#");
+  const s = await p(app);
+  assert.ok(s.composer, "the reply is still open");
+  assert.match(s.composer.bodyText, /^Hi s#/, "letters land in the reply");
+  assert.equal((await app.state()).thread?.id, thread, "nothing starred or trashed");
+});
+
+test("Late prompt opened with Review from the search field: after Esc, typing goes on in the field", { covers: ["latePrompt.keys@late-prompt"] }, async (app) => {
+  await app.press("/");
+  await app.until((x) => x.search?.focused, "search field");
+  await app.type("ab");
+  await review(app);
+  await app.press("escape");
+  await pUntil(app, (s) => !s.late, "kept");
+  await app.type("e");
+  const st = await app.state();
+  assert.equal(st.search?.value, "abe", "the letter was typed into search");
+  assert.ok(!st.toasts.some((t) => /Archived/.test(t)), "nothing archived");
+});
+
+test("Late prompt: E on '1 of 2' opens the composer; the second held send waits behind it (no prompt over the composer) and asks once it closes", { covers: ["latePrompt.keys@late-prompt"] }, async (app) => {
+  await app.eval(() => window.__peregrineMock.lateSend());
+  await app.eval(() => window.__peregrineMock.lateSend());
+  await pUntil(app, (s) => s.late?.armed && /1 of 2/.test(s.late.kicker ?? ""), "1 of 2, armed", 5000);
+  await app.press("e");
+  await pUntil(app, (s) => s.composer && /Hi Priya, attached are the final numbers/.test(s.composer.bodyText), "composer on the first held send");
+  await sleep(900);
+  let s = await p(app);
+  assert.equal(s.late, null, "no prompt over the composer the Edit opened");
+  assert.ok(s.focus !== "late" && s.focus !== "nowhere", `focus in the composer (${s.focus})`);
+  assert.ok((await app.state()).toasts.some((t) => /scheduled send is held/i.test(t)), "a toast says another send is held");
+  assert.equal(await calls(app, "outbox_send_now"), 0);
+  // ⌘↵ here is the composer's own Send (the owner sees the composer, not a prompt).
+  await app.press("escape", "escape");
+  s = await pUntil(app, (x) => !x.composer && x.late && x.focus === "late", "the second held send asks once the composer is closed", 5000);
+  assert.equal(await calls(app, "draft_send"), 0, "nothing sent");
+});
+
+test("Late prompt: an Esc-Esc (close the reply, then the conversation) never answers a prompt that appeared in between", { covers: ["latePrompt.keys@late-prompt"] }, async (app) => {
+  await app.openThread();
+  await reply(app);
+  await app.type("Hi");
+  await app.eval(() => window.__peregrineMock.lateSend());
+  await app.until((x) => x.toasts.some((t) => /scheduled send is held/i.test(t)), "held toast");
+  await app.press("escape");
+  await sleep(350);
+  await app.press("escape");
+  await sleep(700);
+  const s = await p(app);
+  assert.ok(s.late, "the prompt is still asking");
+  assert.equal(await calls(app, "outbox_send_now"), 0);
+  await pUntil(app, (x) => x.late?.armed, "armed");
+  await app.press("escape");
+  await pUntil(app, (x) => !x.late, "kept on a deliberate Esc");
+});
+
+test("Late prompt over Scheduled: a double ⌘↵ sends the prompted send only, never the cursor row behind it", { covers: ["latePrompt.keys@late-prompt", "scheduled.sendNow@scheduled"] }, async (app) => {
+  await heldSends(app, 2);
+  await app.eval(() => window.__peregrineMock.lateSend());
+  await pUntil(app, (s) => s.late?.armed, "third held send asks, armed", 5000);
+  const kb = app.page.keyboard;
+  await kb.down("Meta");
+  await kb.press("Enter");
+  await sleep(60);
+  await kb.press("Enter");
+  await kb.up("Meta");
+  await app.settle();
+  await pUntil(app, (s) => !s.late, "answered");
+  await sleep(500);
+  assert.equal(await calls(app, "outbox_send_now"), 1, "only the prompted send was sent now");
+});
+
+// ── discard undo survives typing on ──────────────────────────────────────
+
+test("⌘⇧⌫ then typing on (E archives a row): the discard toast stays; Z undoes the archive, Z again brings the draft back", { covers: ["composer.discard@composer", "triage.undo@list"] }, async (app) => {
+  await compose(app);
+  await addRecipient(app, "someone@example.com");
+  await app.page.focus("section.composer #cmp-subject");
+  await app.type("Long careful draft");
+  await focusBody(app);
+  await app.type("A paragraph.");
+  await app.press("mod+shift+backspace");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /Draft discarded/.test(t)), "discarded");
+  const top = (await app.state()).rows[0].id;
+  await app.press("e");
+  await app.until((x) => x.rows[0].id !== top, "E archived the top row");
+  assert.ok((await app.state()).toasts.some((t) => /Draft discarded/.test(t)), "the discard toast is still there");
+  await app.press("z");
+  await app.until((x) => x.rows[0].id === top, "Z put the row back");
+  assert.equal((await p(app)).composer, null, "the first Z undid the archive, not the discard");
+  await app.press("z");
+  const s = await pUntil(app, (x) => x.composer?.subject === "Long careful draft", "the second Z brought the draft back");
+  assert.match(s.composer.bodyText, /A paragraph\./);
+  assert.equal(await calls(app, "draft_discard"), 0, "never deleted");
+});
+
+// ── footer controls from the keyboard ───────────────────────────────────
+
+test("⌥Tab from the body reaches the footer (never Send): Tab steps to Mark done and Attach, Space unticks Mark done, Tab past the end is back in the body", { covers: ["composer.footerKeys@composer"] }, async (app) => {
+  await app.openThread();
+  await reply(app);
+  await app.type("Thanks");
+  const where = () => app.eval(() => {
+    const a = document.activeElement;
+    return a?.classList.contains("ed-body") ? "body" : a ? `${a.tagName.toLowerCase()}.${a.className || a.getAttribute("type") || ""}${a.closest(".cmp-done") ? ".done" : ""}` : "nowhere";
+  });
+  await app.press("alt+tab");
+  const seen = [await where()];
+  for (let i = 0; i < 12 && seen[seen.length - 1] !== "body"; i++) {
+    await app.press("tab");
+    seen.push(await where());
+  }
+  assert.match(seen[0], /cmp-later/, `⌥Tab lands on Later (${seen.join(" → ")})`);
+  assert.ok(!seen.some((x) => /cmp-send/.test(x)), `Send is never a stop (${seen.join(" → ")})`);
+  assert.ok(seen.some((x) => /\.done$/.test(x)), "Mark done is a stop");
+  assert.ok(seen.some((x) => /cmp-icon/.test(x)), "Attach is a stop");
+  assert.equal(seen[seen.length - 1], "body", "Tab past the end goes back to the body");
+  // Again, to untick Mark done with Space; ⇧Tab from Later goes back to the body.
+  await app.press("alt+tab");
+  for (let i = 0; i < 12 && !/\.done$/.test(await where()); i++) await app.press("tab");
+  const before = await app.eval(() => document.querySelector(".cmp-done input").checked);
+  await app.press("space");
+  assert.equal(await app.eval(() => document.querySelector(".cmp-done input").checked), !before, "Space toggled Mark done");
+  for (let i = 0; i < 12 && (await where()) !== "body"; i++) await app.press("tab");
+  assert.equal(await where(), "body", "back in the body");
+  await app.press("alt+tab");
+  await app.press("shift+tab");
+  assert.equal(await where(), "body", "⇧Tab from the first stop is back in the body");
+  await app.type("!");
+  const s = await p(app);
+  assert.ok(s.composer, "nothing sent");
+  assert.match(s.composer.bodyText, /Thanks!/, "typing goes on at the caret");
 });

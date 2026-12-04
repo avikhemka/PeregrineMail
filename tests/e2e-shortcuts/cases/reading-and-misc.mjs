@@ -864,7 +864,7 @@ test("Late prompt: E opens it in the composer", { covers: ["latePrompt.keys@late
 });
 
 test("Late prompt: Esc keeps it scheduled (nothing sent, nothing else closes); other keys are swallowed", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {
-  await lateUp(app);
+  await lateArmed(app);
   const s0 = await app.state();
   await app.unchanged(() => app.press("j", "s", "#", "x", "shift+s"), (s) => ({ cursor: s.cursor?.id, rows: s.rows.map((y) => `${y.id}${y.starred ? "*" : ""}${y.checked ? "x" : ""}`), thread: s.thread, summary: s.summary, toasts: s.toasts }), "keys under the late prompt");
   assert.ok((await r(app)).late, "prompt still up");
@@ -883,7 +883,7 @@ test("Late prompt appearing over an open conversation: Esc closes the prompt onl
   // The late send arrives now, with the conversation open (not on ?latesend=1's 1.5 s timer,
   // which a slow run can beat to the J K above, swallowing K under the prompt).
   await app.eval(() => window.__peregrineMock.lateSend());
-  await lateUp(app);
+  await lateArmed(app);
   await app.press("escape");
   await rUntil(app, (y) => !y.late, "prompt gone");
   await sleep(200);

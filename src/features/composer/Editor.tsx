@@ -235,7 +235,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
             // Tab never leaves the body (it would land on Send, and the next Space or Enter would
             // send). In a list it indents / outdents the item; elsewhere Tab types a tab stop (four
             // no-break spaces: a tab character collapses in mail HTML) and
-            // ⇧Tab goes back to Subject. A snippet trigger (;ty + Tab) expands first (snippets.ts).
+            // ⇧Tab goes back to Subject; ⌥Tab goes to the footer (Composer.tsx footerKey). A snippet
+            // trigger (;ty + Tab) expands first (snippets.ts).
             if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.defaultPrevented && !e.nativeEvent.isComposing) {
               const at = window.getSelection()?.anchorNode ?? null;
               const atEl = at ? (at.nodeType === Node.ELEMENT_NODE ? (at as Element) : at.parentElement) : null;

@@ -53,10 +53,10 @@
     },
     "compose": {
       "commands": 12,
-      "localKeys": 18,
-      "works": 39,
+      "localKeys": 19,
+      "works": 40,
       "inert": 59,
-      "cells": 98
+      "cells": 99
     },
     "ai-search-palette": {
       "commands": 12,
@@ -74,8 +74,8 @@
     },
     "total": {
       "commands": 63,
-      "localKeys": 45,
-      "cells": 591
+      "localKeys": 46,
+      "cells": 592
     }
   },
   "commands": [
@@ -506,7 +506,7 @@
         "when-picker": "picker closes, nothing snoozed",
         "ai-ask": "Ask closes",
         "split-editor": "editor closes, nothing saved",
-        "late-prompt": "keeps the late send scheduled",
+        "late-prompt": "keeps the late send scheduled (once the prompt has been up 600 ms)",
         "confirm-dialog": "dialog closes, nothing sent"
       },
       "notes": "Escape is the one key that passes through text fields (dispatchKey). Handlers stack: the newest open layer closes first."
@@ -1421,7 +1421,7 @@
         "list",
         "thread"
       ],
-      "effect": "the composer closes, toast 'Draft discarded' with Undo / Z (brings the draft back in a composer); the draft is deleted when the undo window closes; a held ⌘⇧⌫ discards once",
+      "effect": "the composer closes, toast 'Draft discarded' with Undo / Z (brings the draft back in a composer); its toast stays when triage keys typed afterwards act on the list, and Z undoes those first, then brings the draft back; the draft is deleted when the undo window closes (it waits while newer actions sit on top); a held ⌘⇧⌫ discards once",
       "notes": "⌘⇧⌫"
     },
     {
@@ -2411,6 +2411,23 @@
       "inert": []
     },
     {
+      "id": "composer.footerKeys",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "alt+tab",
+        "tab",
+        "shift+tab",
+        "space"
+      ],
+      "effect": "⌥Tab from the body goes to the footer's other controls (Later, the scheduled time's ×, follow-up, Signature, Mark done, Attach, then each attachment's Remove; never Send); Tab / ⇧Tab step through them and past either end back to the body at its caret; Space presses / ticks the one with focus",
+      "source": "src/features/composer/Composer.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
       "id": "snippet.expand",
       "testGroup": "compose",
       "scope": "composer",
@@ -2864,7 +2881,7 @@
         "escape",
         "enter"
       ],
-      "effect": "⌘↵ sends now, E edits it (both only once the prompt has been up 600 ms, never on a key repeat), Esc keeps it scheduled; a bare Enter never sends; it never takes focus from a field or an open composer (a toast says a send is held; it asks when the owner leaves the field) and gives focus back when answered",
+      "effect": "⌘↵ sends now, E edits it, Esc keeps it scheduled (all three only once the prompt has been up 600 ms, never on a key repeat); a bare Enter never sends; it never takes focus from a field or an open composer (a toast says a send is held; it asks when the owner leaves the field, or on Review) and gives focus back to that field or composer when answered; after E the next held send waits behind the composer; ⌘↵ in Scheduled or a composer rests 700 ms after an answer",
       "source": "src/features/scheduled/LatePrompt.tsx",
       "works": [
         "late-prompt"
