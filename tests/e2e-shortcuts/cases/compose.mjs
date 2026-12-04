@@ -1185,6 +1185,137 @@ test("Paste from Google Docs / Word: <div> lines, bold kept, fonts / sizes / col
   assert.match(own, /<b>Heading<\/b>/, "heading → a bold line");
 });
 
+const NO_MARKER = /xxx-large|size="7"|#010203|rgb\(1, 2, 3\)/;
+const aaMenuOpen = (app) => app.eval(() => !!document.querySelector("section.composer .ed-aa-menu"));
+
+test("Default colour at the caret: what is typed next has no colour at all (no marker)", { covers: ["composer.formatMenu@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("abc def");
+  for (let i = 0; i < 3; i++) await app.page.keyboard.press("Shift+ArrowLeft");
+  await app.click('section.composer button[aria-label="Text format"]');
+  await app.click('section.composer .ed-aa-menu button[aria-label="Red text"]');
+  await cmpUntil(app, (x) => /color: rgb\(217, 48, 37\)/.test(x.bodyHtml), "red");
+  await app.page.keyboard.press("ArrowRight");
+  await app.press("enter");
+  await app.click('section.composer button[aria-label="Text format"]');
+  await app.click('section.composer .ed-aa-menu button[aria-label="Default text"]');
+  await app.type("back to default");
+  const c = await cmpUntil(app, (x) => /back to default/.test(x.bodyHtml), "typed");
+  const own = ownHtml(c.bodyHtml);
+  assert.ok(!NO_MARKER.test(own), `no marker colour: ${own}`);
+  const line = own.slice(own.lastIndexOf("<div>"));
+  assert.ok(!/color/.test(line), `the new line has no colour: ${line}`);
+});
+
+test("⌘⇧X after a size step at the caret: what is typed next is the message size", { covers: ["composer.clearFormat@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("abc ");
+  await app.press("mod+shift+.");
+  await app.press("mod+shift+x");
+  await app.type("typed");
+  const c = await cmpUntil(app, (x) => /typed/.test(x.bodyHtml), "typed");
+  const own = ownHtml(c.bodyHtml);
+  assert.ok(!NO_MARKER.test(own) && !/font-size/.test(own), `no size: ${own}`);
+  const px = await app.eval(() => {
+    const w = document.createTreeWalker(document.querySelector("section.composer .ed-body"), NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode(); t; t = w.nextNode()) if (/typed/.test(t.textContent)) return getComputedStyle(t.parentElement).fontSize;
+    return null;
+  });
+  assert.equal(px, "14px");
+});
+
+test("A size chosen at the caret and not typed is forgotten when the caret moves (Aa shows the real size)", { covers: ["composer.fontSize@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("one two");
+  await app.press("mod+shift+.");
+  await app.page.keyboard.press("ArrowLeft");
+  await app.page.keyboard.press("ArrowLeft");
+  await app.type("X");
+  const c = await cmpUntil(app, (x) => /twXo|tXwo/.test(x.bodyText), "typed X");
+  assert.ok(!/font-size|xxx-large|size="7"/.test(ownHtml(c.bodyHtml)), `X is 14px: ${ownHtml(c.bodyHtml)}`);
+  await app.click('section.composer button[aria-label="Text format"]');
+  assert.equal(await app.eval(() => document.querySelector("section.composer .ed-aa-size")?.textContent), "14", "Aa shows the caret's real size");
+  await app.press("escape");
+});
+
+test("⌘A then ⌘⇧X clears the user's text and leaves the signature byte for byte", { covers: ["composer.clearFormat@composer"] }, async (app) => {
+  await compose(app);
+  const sig = await app.eval(() => {
+    const body = document.querySelector("section.composer .ed-body");
+    let w = body.querySelector("[data-peregrine-signature]");
+    if (!w) {
+      w = document.createElement("div");
+      w.setAttribute("data-peregrine-signature", "me@example.com");
+      body.append(w);
+    }
+    w.innerHTML = '<table style="font-family:Geist,Arial,sans-serif"><tbody><tr><td style="font-size:15px"><b>Best</b> Regards,</td></tr></tbody></table>';
+    return w.innerHTML;
+  });
+  await focusBody(app);
+  await app.type("mine");
+  for (let i = 0; i < 4; i++) await app.page.keyboard.press("Shift+ArrowLeft");
+  await app.press("mod+b");
+  await cmpUntil(app, (x) => /<(b|strong)>mine/.test(x.bodyHtml), "bold");
+  await app.press("mod+a");
+  await app.press("mod+shift+x");
+  const c = await cmpUntil(app, (x) => /mine/.test(x.bodyHtml) && !/<(b|strong)\b|font-weight/.test(ownHtml(x.bodyHtml)), "own text cleared");
+  const now = await app.eval(() => document.querySelector("section.composer .ed-body [data-peregrine-signature]")?.innerHTML);
+  assert.equal(now, sig, "the signature is unchanged");
+  assert.equal(c.count, 1);
+});
+
+test("Aa menu opened with focus in To: Esc closes the menu, not the composer", { covers: ["composer.formatMenu@composer"] }, async (app) => {
+  await compose(app);
+  await app.click('section.composer button[aria-label="Text format"]');
+  assert.equal(await aaMenuOpen(app), true, "Aa opens the menu");
+  await app.press("escape");
+  const c = await cmp(app);
+  assert.equal(await aaMenuOpen(app), false, "Esc closed the menu");
+  assert.equal(c?.count, 1, "the composer is still open");
+  assert.equal(c.focus, "to", "focus stays in To");
+});
+
+test("Paste of web / ChatGPT / Word paragraphs keeps an empty line between them; Outlook's margin-0 lines do not get one", async (app) => {
+  await compose(app);
+  await focusBody(app);
+  const paste = (html) =>
+    app.eval((h) => {
+      const body = document.querySelector("section.composer .ed-body");
+      const ev = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "clipboardData", { value: { files: [], getData: (t) => (t === "text/html" ? h : "") } });
+      body.dispatchEvent(ev);
+    }, html);
+  await paste("<p>First paragraph of text.</p><p>Second paragraph.</p>");
+  let c = await cmpUntil(app, (x) => /Second paragraph/.test(x.bodyHtml), "pasted");
+  assert.match(ownHtml(c.bodyHtml), /First paragraph of text\.<\/div><div><br><\/div><div>Second paragraph\.<\/div>/, `one empty line between: ${ownHtml(c.bodyHtml)}`);
+  await paste('<style>p.MsoNormal, li.MsoNormal {margin:0in; font-size:11.0pt;}</style><p class="MsoNormal">Line one</p><p class="MsoNormal">Line two</p>');
+  c = await cmpUntil(app, (x) => /Line two/.test(x.bodyHtml), "pasted Outlook");
+  assert.match(ownHtml(c.bodyHtml), /Line one<\/div><div>Line two<\/div>/, `no gap between Outlook lines: ${ownHtml(c.bodyHtml)}`);
+});
+
+test("Settings signature editor: Match message font rewrites the fonts, and Undo puts them back", async (app) => {
+  await app.press("mod+,");
+  await app.until((s) => s.dialogs.includes("Settings"), "settings");
+  await app.page.click('.set-nav button:has-text("Identities")');
+  await app.page.click('button[title="Edit this signature"]');
+  await app.page.waitForSelector(".set-sig-body");
+  const before = '<span style="font-family: Geist, Arial; font-size: 15px; letter-spacing: 0.2px;">Best Regards,</span>';
+  await app.eval((h) => {
+    document.querySelector(".set-sig-body").innerHTML = h;
+  }, before);
+  await app.page.click(".set-sig-match");
+  const after = await app.eval(() => document.querySelector(".set-sig-body").innerHTML);
+  assert.match(after, /font-family: Arial, Helvetica, sans-serif/, `message font: ${after}`);
+  assert.match(after, /font-size: 14px/, `message size: ${after}`);
+  assert.ok(!/letter-spacing/.test(after), after);
+  await app.page.click('.set-help button:has-text("Undo")');
+  assert.equal(await app.eval(() => document.querySelector(".set-sig-body").innerHTML), before, "Undo restores the signature");
+  assert.equal(await app.eval(() => !!document.querySelector('.set-help button.set-link')), false, "the Undo note goes");
+});
+
 test("⌘K in the body opens the link field, never the palette; Enter applies; Esc cancels back to the body", { covers: ["composer.link@composer"] }, async (app) => {
   await compose(app);
   await focusBody(app);

@@ -2643,7 +2643,7 @@ registered: it is never in the file and `settings_set` refuses it.
 | `undoSendSeconds` | int 0..30 | `10` | compose `undo_window` | SND-1 undo window; 0 sends at once |
 | `sendLateThresholdMinutes` | int 1..10080 | `60` | compose `late_threshold_secs` | SND-5: later than this a scheduled send waits for the user |
 | `compose.sendAndMarkDone` | bool | `true` | composer (`getSetting`) | CMP-8: replies start with "mark done" ticked |
-| `compose.font` | `"arial"` \| `"helvetica"` \| `"system"` \| `"verdana"` \| `"georgia"` | `"arial"` | composer (`useSettings`), `compose::body_format` at send | Message font: shown in the editor, put on the user's text of every sent mail (`<div data-pg-body style>`) |
+| `compose.font` | `"arial"` \| `"helvetica"` \| `"system"` \| `"verdana"` \| `"georgia"` | `"arial"` | composer (`useSettings`), `compose::body_format` at send | Message font: shown in the editor, put on the user's text and the signature of every sent mail (`<div data-pg-body style>`, `<div data-pg-sigfont style>`) |
 | `compose.fontSize` | int 12–20 (px) | `14` | same | Message font size |
 | `compose.defaultIdentityId` | identity id \| null | null (first Google identity) | compose `identities` | global default From (set via `identity_set_default`) |
 | `compose.snippets` | `[{id, name, trigger, body}]` | `[]` | `src/features/thread/snippets.ts` | CMP-11 (shape per "Reading") |

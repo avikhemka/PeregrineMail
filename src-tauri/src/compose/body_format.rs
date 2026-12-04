@@ -10,15 +10,20 @@
 //! ```html
 //! <div data-pg-body="" style="font-family:…;font-size:14px;line-height:1.4">…lines…</div>
 //! <div data-pg-gap=""><br></div>   (one empty line, then the signature)
-//! <div data-peregrine-signature="…">…</div>
+//! <div data-pg-sigfont="" style="font-family:…;font-size:14px;line-height:1.4">
+//!   <div data-peregrine-signature="…">…</div>
+//! </div>
 //! <div data-pg-gap=""><br></div>   (one empty line, then the quote)
 //! <div class="gmail_quote" data-peregrine-quote="reply">…</div>
 //! ```
 //!
 //! Any `<p>` in the user's text (a draft saved before this, a paste) is a `<div>` line again,
 //! lists and user-made quotes get inline margins, trailing blank lines go (the gap stands for
-//! them). The signature and the quoted mail are carried byte for byte. Idempotent: a body that
-//! already has `data-pg-body` or `data-pg-gap` is left alone. The text/plain alternative is made by the engine
+//! them). The signature and the quoted mail are carried byte for byte; the signature sits in a
+//! wrapper with the message font, because the composer shows it inheriting that font, so its
+//! text with no font of its own looks the same to recipients (its own inline styles still win).
+//! Idempotent: a body that already has `data-pg-body`, `data-pg-gap` or `data-pg-sigfont` is
+//! left alone. The text/plain alternative is made by the engine
 //! from this HTML (mailcore `flattenHTML`: a `<div>` is one line, `<div><br></div>` one blank
 //! line; a `<p>` without zero margins is a line plus a blank line, which is the other reason
 //! no `<p>` goes out).
@@ -47,8 +52,11 @@ pub const LINE_HEIGHT: &str = "1.4";
 
 pub const BODY_ATTR: &str = "data-pg-body";
 const GAP_ATTR: &str = "data-pg-gap";
+const SIG_FONT_ATTR: &str = "data-pg-sigfont";
 const GAP: &str = "<div data-pg-gap=\"\"><br></div>";
-const LIST_STYLE: &str = "margin:0;padding-left:1.5em";
+/// Indented with margin, not padding: Outlook desktop (Word) ignores padding on ul/ol, and the
+/// markers would hang outside the text block; every client honours margin.
+const LIST_STYLE: &str = "margin:0 0 0 1.5em;padding:0";
 const QUOTE_STYLE: &str = "margin:0 0 0 0.8ex;border-left:1px solid #ccc;padding-left:1ex";
 
 /// The wrapper's inline style for a font id and size (unknown id → Arial; size clamped).
@@ -128,22 +136,23 @@ fn normalize_own(own: &str) -> String {
 /// The body to send: see the module header. `style` is `font_style(…)`.
 pub fn prepare_outgoing(body: &str, style: &str) -> String {
     // Already prepared (a wrapper, or the gaps of a body with no own text).
-    if body.contains(BODY_ATTR) || body.contains(GAP_ATTR) {
+    if body.contains(BODY_ATTR) || body.contains(GAP_ATTR) || body.contains(SIG_FONT_ATTR) {
         return body.to_string();
     }
     let at = tail_start(body);
     let (own, rest) = body.split_at(at);
     let own = normalize_own(own);
+    let style = style.replace('"', "&quot;");
     let mut parts: Vec<String> = Vec::new();
     if has_content(&own) {
-        parts.push(format!("<div {BODY_ATTR}=\"\" style=\"{}\">{own}</div>", style.replace('"', "&quot;")));
+        parts.push(format!("<div {BODY_ATTR}=\"\" style=\"{style}\">{own}</div>"));
     }
     let mut rest = rest.trim_start();
     // The signature block, when the tail starts with it, then whatever follows (the quote).
     if let Some(m) = SIG_OPEN.find(rest).filter(|m| m.start() == 0)
         && let Some(end) = div_end(rest, m.start())
     {
-        parts.push(rest[..end].to_string());
+        parts.push(format!("<div {SIG_FONT_ATTR}=\"\" style=\"{style}\">{}</div>", &rest[..end]));
         rest = rest[end..].trim_start();
     }
     if !rest.is_empty() {
@@ -161,6 +170,9 @@ mod tests {
     }
     fn wrap(inner: &str) -> String {
         format!("<div data-pg-body=\"\" style=\"{}\">{inner}</div>", style())
+    }
+    fn sig_wrap(sig: &str) -> String {
+        format!("<div data-pg-sigfont=\"\" style=\"{}\">{sig}</div>", style())
     }
 
     /// The golden bodies shared with the editor's tests (src/features/composer/bodyFormat.test.ts).
@@ -194,7 +206,7 @@ mod tests {
         let quote = "<div class=\"gmail_quote gmail_quote_container\" data-peregrine-quote=\"reply\"><div dir=\"ltr\" class=\"gmail_attr\">On Dec 2 2026, A wrote:<br></div><blockquote class=\"gmail_quote\" style=\"margin:0\"><p>old</p></blockquote></div>";
         let body = format!("<div>hello</div><div><br></div><div>content</div><div><br></div>{sig}{quote}");
         let out = prepare_outgoing(&body, &style());
-        assert_eq!(out, format!("{}{GAP}{sig}{GAP}{quote}", wrap("<div>hello</div><div><br></div><div>content</div>")));
+        assert_eq!(out, format!("{}{GAP}{}{GAP}{quote}", wrap("<div>hello</div><div><br></div><div>content</div>"), sig_wrap(sig)));
         // the signature and the quote are carried byte for byte (their <p> stays)
         assert!(out.contains("<blockquote class=\"gmail_quote\" style=\"margin:0\"><p>old</p></blockquote>"));
         // idempotent
@@ -208,7 +220,7 @@ mod tests {
         let out = prepare_outgoing(body, &style());
         assert_eq!(
             out,
-            format!("{}{GAP}<div data-peregrine-signature=\"a@b.c\">sig</div>", wrap("<div>Hi Ana,</div><div><br></div><div>That works.</div><div><br></div><div dir=\"rtl\">x</div>"))
+            format!("{}{GAP}{}", wrap("<div>Hi Ana,</div><div><br></div><div>That works.</div><div><br></div><div dir=\"rtl\">x</div>"), sig_wrap("<div data-peregrine-signature=\"a@b.c\">sig</div>"))
         );
         assert!(!out.contains("<p"));
     }
@@ -227,12 +239,26 @@ mod tests {
         let body = "<div><br></div><div data-peregrine-signature=\"a@b.c\">sig</div><div class=\"gmail_quote\" data-peregrine-quote=\"forward\">fwd</div>";
         assert_eq!(
             prepare_outgoing(body, &style()),
-            format!("<div data-peregrine-signature=\"a@b.c\">sig</div>{GAP}<div class=\"gmail_quote\" data-peregrine-quote=\"forward\">fwd</div>")
+            format!("{}{GAP}<div class=\"gmail_quote\" data-peregrine-quote=\"forward\">fwd</div>", sig_wrap("<div data-peregrine-signature=\"a@b.c\">sig</div>"))
         );
         // No signature, no quote: just the text.
         assert_eq!(prepare_outgoing("<div>only</div>", &style()), wrap("<div>only</div>"));
         // An image alone is content.
         assert!(prepare_outgoing("<div><img src=\"cid:x@peregrine.inline\"></div>", &style()).starts_with("<div data-pg-body"));
+    }
+
+    #[test]
+    fn signature_gets_the_message_font_and_keeps_its_own() {
+        // A plain signature (no font of its own) is shown in the message font in the composer;
+        // recipients get the same from the wrapper. Its own inline styles stay byte for byte.
+        let sig = "<div data-peregrine-signature=\"a@b.c\"><p>Sam Rivera<br>Northwind</p><span style=\"font-size:11px\">small</span></div>";
+        let out = prepare_outgoing(&format!("<div>Hi</div>{sig}"), &font_style("georgia", 16));
+        let st = font_style("georgia", 16);
+        assert_eq!(out, format!("<div data-pg-body=\"\" style=\"{st}\"><div>Hi</div></div>{GAP}<div data-pg-sigfont=\"\" style=\"{st}\">{sig}</div>"));
+        // Idempotent, also when the signature is the only block (no body wrapper, no gap).
+        let only = prepare_outgoing(sig, &style());
+        assert_eq!(only, sig_wrap(sig));
+        assert_eq!(prepare_outgoing(&only, &style()), only);
     }
 
     #[test]

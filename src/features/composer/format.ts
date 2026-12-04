@@ -6,7 +6,8 @@
 // only knows seven keyword sizes, so a step applies size 7 as a marker and the marker spans
 // (`xxx-large` in Chromium, `-webkit-xxx-large` in WebKit) get the real px value right away;
 // with a collapsed caret the browser keeps size 7 as the typing style and the span appears
-// with the next character, so `fixMarks` also runs on every input until it is used. The same
+// with the next character, so `fixMarks` also runs on every input (Editor.changed: the pending
+// size, or the body size when that was cancelled by clear formatting or a caret move). The same
 // trick gives "Default" colour: a marker colour that is then removed.
 //
 // The AI quick bar on a selection (.claude/worktrees/aibar) can offer the same actions by
@@ -60,14 +61,19 @@ function cleanSpan(el: HTMLElement) {
   if (el.hasAttribute("style") && !el.style.length) el.removeAttribute("style");
 }
 
+/** The signature and the quoted mail: carried byte for byte, never restyled from here. */
+export const PROTECTED = "[data-peregrine-signature], [data-peregrine-quote], .gmail_quote";
+
 /**
  * Give marker spans their real value: size markers → `px` (none when it is the body size),
  * the default-colour marker → no colour. Returns whether a size marker was found.
+ * `ownOnly`: leave the signature and the quote alone (the pass that runs on every input, where
+ * a `<font size="7">` in quoted mail is the sender's and not a marker).
  */
-export function fixMarks(root: HTMLElement, px: number | null, base: number): boolean {
+export function fixMarks(root: HTMLElement, px: number | null, base: number, ownOnly = false): boolean {
   let sized = false;
   for (const el of root.querySelectorAll<HTMLElement>('[style*="xxx-large"], font[size="7"]')) {
-    if (px == null) continue;
+    if (px == null || (ownOnly && el.closest(PROTECTED))) continue;
     sized = true;
     if (el.tagName === "FONT") el.removeAttribute("size");
     if (isSizeMark(el.style.fontSize) || el.tagName === "FONT") {
@@ -77,11 +83,35 @@ export function fixMarks(root: HTMLElement, px: number | null, base: number): bo
     cleanSpan(el);
   }
   for (const el of root.querySelectorAll<HTMLElement>(`[style*="${MARK_COLOR}"], font[color="${MARK_COLOR_HEX}"]`)) {
+    if (ownOnly && el.closest(PROTECTED)) continue;
     if (el.tagName === "FONT") el.removeAttribute("color");
     el.style.removeProperty("color");
     cleanSpan(el);
   }
   return sized;
+}
+
+/**
+ * A selection that starts in the user's own text and runs into the signature or the quoted
+ * mail (⌘A) ends before them, so size, colour and clear formatting never restyle what is
+ * carried byte for byte. A selection made inside the signature on purpose is left as it is.
+ */
+export function clampToOwn(root: HTMLElement): void {
+  const s = window.getSelection();
+  if (!s || !s.rangeCount || s.isCollapsed) return;
+  const r = s.getRangeAt(0);
+  if (!root.contains(r.commonAncestorContainer)) return;
+  for (const p of root.querySelectorAll(PROTECTED)) {
+    if (p.contains(r.startContainer)) return; // starts inside it: on purpose
+    const at = r.comparePoint(p, 0); // where p starts, relative to the selection
+    if (at > 0) return; // after the selection (and so is every later one)
+    if (at < 0) continue; // before the selection starts
+    const c = r.cloneRange();
+    c.setEndBefore(p);
+    s.removeAllRanges();
+    s.addRange(c);
+    return;
+  }
 }
 
 /** px size at the selection start (the caret's text). */
@@ -113,6 +143,7 @@ export interface SizeState {
 export function stepFontSize(root: HTMLElement, dir: 1 | -1, base: number, st: SizeState): void {
   const s = window.getSelection();
   if (!s || !s.rangeCount) return;
+  clampToOwn(root);
   const collapsed = s.isCollapsed;
   const same = collapsed && st.pending != null && st.at?.node === s.anchorNode && st.at.offset === s.anchorOffset;
   const cur = same ? (st.pending as number) : sizeAtSelection(root);
@@ -129,13 +160,18 @@ export function stepFontSize(root: HTMLElement, dir: 1 | -1, base: number, st: S
   }
 }
 
+/** Text colour for the selection, or for what is typed next at the caret. "Default" (null) at a
+ *  collapsed caret leaves the marker colour as the typing style; Editor.changed() runs
+ *  fixMarks on every input, so the marker never reaches the mail. */
 export function setColor(root: HTMLElement, color: string | null): void {
+  clampToOwn(root);
   withCss(() => exec("foreColor", color ?? MARK_COLOR_HEX));
   if (!color) fixMarks(root, null, 0);
 }
 
 /** Bold, italic, underline, sizes and colours off (links and lists stay). */
 export function clearFormatting(root: HTMLElement): void {
+  clampToOwn(root);
   exec("removeFormat");
   for (const el of root.querySelectorAll<HTMLElement>("span[style]")) {
     if (el.closest("[data-peregrine-signature], [data-peregrine-quote]")) continue;

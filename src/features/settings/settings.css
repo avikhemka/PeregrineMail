@@ -656,6 +656,11 @@
   grid-column: 2;
   margin: 0;
 }
+.set-help .set-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .set-help.is-warn {
   color: var(--state-warn);
 }
@@ -707,6 +712,10 @@
   border-radius: var(--r-1);
   font-size: var(--text-sm);
   color: var(--ink-2);
+}
+.set-sig-tools .set-sig-match {
+  margin-left: auto;
+  padding: 0 var(--s-2);
 }
 .set-sig-tools button:hover {
   background: var(--hover);

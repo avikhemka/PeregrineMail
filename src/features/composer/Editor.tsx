@@ -78,6 +78,9 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
   const [menu, setMenu] = useState(false);
   const [size, setSize] = useState(font.size);
   const sizeState = useRef<SizeState>({ pending: null, at: null });
+  /** A format.ts action is running: its execCommand fires input events before it has given its
+   *  marker spans their real value, so the per-input pass waits (withBody runs it after). */
+  const formatting = useRef(false);
   const base = useRef(font.size);
   base.current = font.size;
 
@@ -137,8 +140,13 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
   const changed = () => {
     const d = el.current;
     stripCssVars(d);
-    // A size chosen at the caret (format.ts) lands with the first character typed.
-    if (d && sizeState.current.pending != null && fixMarks(d, sizeState.current.pending, base.current)) sizeState.current = { pending: null, at: null };
+    // Marker spans (format.ts) get their real value on every input: a size chosen at the caret
+    // lands with the first character typed; with none pending (cleared, caret moved away) a
+    // leftover size-7 typing style becomes the body size, and the "Default" colour marker goes.
+    if (d && !formatting.current) {
+      const pending = sizeState.current.pending;
+      if (fixMarks(d, pending ?? base.current, base.current, true) && pending != null) sizeState.current = { pending: null, at: null };
+    }
     checkEmpty();
     onInput();
   };
@@ -146,7 +154,11 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     setMarks({ b: document.queryCommandState("bold"), i: document.queryCommandState("italic"), u: document.queryCommandState("underline") });
     const d = el.current;
     const s = window.getSelection();
-    if (d && s && s.rangeCount && d.contains(s.anchorNode)) setSize(sizeState.current.pending ?? Math.round(sizeAtSelection(d)));
+    if (!d || !s || !s.rangeCount || !d.contains(s.anchorNode)) return;
+    // A size chosen at the caret holds only while the caret stays where it was chosen.
+    const st = sizeState.current;
+    if (st.pending != null && (!s.isCollapsed || st.at?.node !== s.anchorNode || st.at.offset !== s.anchorOffset)) sizeState.current = { pending: null, at: null };
+    setSize(sizeState.current.pending ?? Math.round(sizeAtSelection(d)));
   };
 
   const cmd = (name: string, value?: string) => {
@@ -163,7 +175,12 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     const d = el.current;
     if (!d) return;
     d.focus();
-    fn(d);
+    formatting.current = true;
+    try {
+      fn(d);
+    } finally {
+      formatting.current = false;
+    }
     refreshMarks();
     changed();
   };
@@ -226,15 +243,26 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
   ];
   const keep = (e: { preventDefault(): void }) => e.preventDefault(); // keep the selection in the body
 
-  // The Aa menu closes on a click anywhere else.
+  // The Aa menu closes on a click anywhere else, and Esc closes it (not the composer) wherever
+  // the focus is: it opens without taking focus, which may be in To / Cc / Subject.
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menu) return;
     const off = (e: MouseEvent) => {
       if (!menuRef.current?.contains(e.target as Node)) setMenu(false);
     };
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setMenu(false);
+    };
     document.addEventListener("mousedown", off, true);
-    return () => document.removeEventListener("mousedown", off, true);
+    window.addEventListener("keydown", esc, true);
+    return () => {
+      document.removeEventListener("mousedown", off, true);
+      window.removeEventListener("keydown", esc, true);
+    };
   }, [menu]);
 
   const bodyStyle: CSSProperties = { fontFamily: fontStack(font.family), fontSize: `${font.size}px`, lineHeight: BODY_LINE_HEIGHT };
@@ -354,12 +382,6 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
           onKeyUp={refreshMarks}
           onMouseUp={refreshMarks}
           onKeyDown={(e) => {
-            if (e.key === "Escape" && menu) {
-              e.preventDefault(); // the Aa menu closes first, the composer stays
-              e.stopPropagation();
-              setMenu(false);
-              return;
-            }
             if (!e.metaKey || e.altKey || e.ctrlKey) return;
             const k = e.key.toLowerCase();
             const shift = e.shiftKey;

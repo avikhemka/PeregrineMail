@@ -2280,7 +2280,7 @@
       "keys": [
         "escape"
       ],
-      "effect": "the Aa menu (size −/+, colour, clear formatting): Esc closes the menu, not the composer",
+      "effect": "the Aa menu (size −/+, colour, clear formatting): Esc closes the menu, not the composer, wherever the focus is (body, To, Subject)",
       "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"

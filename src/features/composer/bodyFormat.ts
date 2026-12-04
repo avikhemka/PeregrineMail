@@ -12,6 +12,8 @@
 //     the editor shows), puts one empty line between it, the signature and the quote, and
 //     gives lists and quotes inline margins. One place, so queued and scheduled sends saved
 //     before this get it too, and nothing runs per keystroke.
+//   - The signature goes out in a wrapper with the message font too (`data-pg-sigfont`), as
+//     the editor shows it inheriting the body's font.
 //   - A body that comes back with that wrapper (a sent message reopened as a draft, an older
 //     draft) is unwrapped here, so the editor never holds it (select-all + delete can't
 //     break it) and it is never applied twice.
@@ -71,7 +73,8 @@ const TAIL_MARKERS = [
   /<blockquote\b[^>]*\btype="?cite/i,
 ];
 const STARTS_WITH_TAIL = new RegExp(`^\\s*(${TAIL_MARKERS.map((r) => r.source).join("|")})`, "i");
-const BODY_OPEN = /<div\b[^>]*\bdata-pg-body\b[^>]*>/i;
+/** body_format.rs's wrappers: the user's text, and the signature in the message font. */
+const BODY_OPEN = /<div\b[^>]*\bdata-pg-(?:body|sigfont)\b[^>]*>/i;
 const GAP = /<div\b[^>]*\bdata-pg-gap\b[^>]*>\s*(<br\s*\/?>)?\s*<\/div>/gi;
 
 export function tailStart(html: string): number {
@@ -115,7 +118,7 @@ export function ownLines(own: string): string {
  * there is nothing to do; the signature and the quote are never changed.
  */
 export function prepareForEdit(html: string): string {
-  if (!/<p[\s>]|data-pg-(body|gap)/i.test(html) && !STARTS_WITH_TAIL.test(html)) return html;
+  if (!/<p[\s>]|data-pg-(body|gap|sigfont)/i.test(html) && !STARTS_WITH_TAIL.test(html)) return html;
   let s = html.replace(GAP, "");
   for (let m = s.match(BODY_OPEN); m && m.index !== undefined; m = s.match(BODY_OPEN)) {
     const end = divEnd(s, m.index);
@@ -150,6 +153,40 @@ function paragraphToDiv(p: Element): Element {
   return d;
 }
 
+const BLOCKS = new Set(["P", "DIV", "UL", "OL", "BLOCKQUOTE", "TABLE", "PRE", "H1", "H2", "H3", "H4", "H5", "H6"]);
+/** A CSS length that is zero (`0`, `0pt`, Word's `.0001pt`); `auto` or a bad value is not. */
+const isZero = (v: string) => Math.abs(parseFloat(v)) < 0.01;
+
+/** Word / Outlook style sheets: whether `p.MsoNormal` has no space after it (Outlook: margin 0;
+ *  Word: 8pt after). */
+function msoNormalZero(css: string): boolean {
+  const rule = /p\.MsoNormal[^{]*\{([^}]*)\}/i.exec(css)?.[1];
+  if (!rule) return false;
+  const bottom = /margin-bottom\s*:\s*([^;]+)/i.exec(rule)?.[1];
+  if (bottom) return isZero(bottom);
+  const all = /margin\s*:\s*([^;]+)/i.exec(rule)?.[1]?.trim().split(/\s+/);
+  return !!all && isZero(all[all.length >= 3 ? 2 : 0]);
+}
+
+/**
+ * Whether a pasted paragraph showed space after it where it came from: a browser-default <p>
+ * (web pages, ChatGPT) or one with a margin (Word's 8pt after, Docs' paragraph spacing) does;
+ * Docs' and Outlook's margin-0 paragraphs, which carry their own empty lines, do not. Only
+ * between two lines with text: an empty paragraph next to it already is the gap.
+ */
+function paragraphGap(p: HTMLElement, msoZero: boolean): boolean {
+  if (p.parentElement?.closest("li, td, th")) return false;
+  let next = p.nextSibling;
+  while (next && next.nodeType === Node.TEXT_NODE && !next.textContent?.trim()) next = next.nextSibling;
+  if (!(next instanceof HTMLElement) || !BLOCKS.has(next.tagName)) return false;
+  const blank = (el: Element) => !el.textContent?.replace(/[\s\u00a0\u200b]/g, "") && !el.querySelector("img, hr, table");
+  if (blank(p) || blank(next)) return false;
+  const top = p.style.marginTop;
+  const bottom = p.style.marginBottom;
+  if (!top && !bottom) return !(p.classList.contains("MsoNormal") && msoZero);
+  return !isZero(bottom || "1em") || !isZero(top || "1em");
+}
+
 /** Bold / italic / underline a pasted element shows through its inline style (Google Docs,
  *  Word and web pages style spans instead of using <b> / <i> / <u>). */
 function styleMarks(el: HTMLElement): { b: boolean | null; i: boolean; u: boolean } {
@@ -163,11 +200,13 @@ function styleMarks(el: HTMLElement): { b: boolean | null; i: boolean; u: boolea
  * Pasted HTML → the editor's lines. Kept: structure (lines, lists, quotes, tables), links,
  * images, and bold / italic / underline (from tags or from inline styles). Dropped: fonts,
  * sizes, colours, classes, margins, scripts and handlers, so pasted text looks like the rest
- * of the message. Paragraphs (Word, Google Docs, web pages) become <div> lines, headings bold
- * lines; Google Docs' outer `<b style="font-weight:normal">` is unwrapped, not made bold.
+ * of the message. Paragraphs (Word, Google Docs, web pages) become <div> lines, with an empty
+ * line between two that had space between them where they came from (`paragraphGap`), headings
+ * bold lines; Google Docs' outer `<b style="font-weight:normal">` is unwrapped, not made bold.
  */
 export function sanitizePaste(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
+  const msoZero = msoNormalZero([...doc.querySelectorAll("style")].map((s) => s.textContent ?? "").join("\n"));
   const walk = (node: Element) => {
     for (const child of [...node.childNodes]) {
       if (child.nodeType === Node.COMMENT_NODE) {
@@ -213,7 +252,13 @@ export function sanitizePaste(html: string): string {
         child.replaceWith(d);
         el = d;
       } else if (tag === "P") {
+        const gap = paragraphGap(child, msoZero);
         el = paragraphToDiv(child);
+        if (gap) {
+          const line = doc.createElement("div");
+          line.append(doc.createElement("br"));
+          el.after(line);
+        }
       }
       for (const attr of [...el.attributes]) {
         const keep =

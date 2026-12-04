@@ -650,8 +650,8 @@
 /* The same margins body_format.rs puts inline on what is sent. */
 .ed-body ul,
 .ed-body ol {
-  margin: 0;
-  padding-left: 1.5em;
+  margin: 0 0 0 1.5em;
+  padding: 0;
 }
 
 .ed-body blockquote {

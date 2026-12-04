@@ -456,17 +456,41 @@ fn find_marker(f: &Flat) -> Option<Handle> {
     None
 }
 
-/// An "On …, X wrote:" line (a short block ending like an attribution) whose next sibling,
-/// past blank text and `<br>`, is a blockquote: it folds with the quote (Apple Mail, Outlook
-/// for Mac, older Peregrine replies put it in its own element next to the blockquote).
+/// Text with `<br>` and block children as line breaks (text-node newlines are spaces).
+fn line_text(h: &Handle, out: &mut String) {
+    match &h.data {
+        NodeData::Text { contents } => out.extend(contents.borrow().chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c })),
+        NodeData::Element { .. } => {
+            let block = matches!(tag(h), Some("br" | "div" | "p" | "table" | "tr" | "li" | "ul" | "ol" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "pre"));
+            if block {
+                out.push('\n');
+            }
+            for c in h.children.borrow().iter() {
+                line_text(c, out);
+            }
+            if block {
+                out.push('\n');
+            }
+        }
+        _ => {}
+    }
+}
+
+/// An "On …, X wrote:" line (a short element holding one line that ends like an attribution)
+/// whose next sibling, past blank text and `<br>`, is a blockquote: it folds with the quote
+/// (Apple Mail, Outlook for Mac, older Peregrine replies put it in its own element next to the
+/// blockquote). One line only: an element that also holds the sender's reply ("Yes.<br><br>On
+/// … wrote:") stays visible; only the blockquote folds.
 fn attribution_before_quote(h: &Handle) -> bool {
     if !matches!(tag(h), Some("div" | "p" | "span")) {
         return false;
     }
     let mut t = String::new();
-    text_content(h, &mut t);
+    for c in h.children.borrow().iter() {
+        line_text(c, &mut t);
+    }
     let t = t.trim();
-    if t.is_empty() || t.len() > 400 || !is_attribution(t) {
+    if t.is_empty() || t.len() > 300 || t.contains('\n') || !is_attribution(t) {
         return false;
     }
     let Some(p) = parent(h) else { return false };
@@ -994,6 +1018,18 @@ mod tests {
         // Apple Mail style: a plain "… wrote:" div before a cite blockquote.
         let s = clean("<div>Thanks!</div><div><br><div>On 2 Dec 2026, at 10:00, B wrote:</div><br><blockquote type=\"cite\">old</blockquote></div>");
         assert!(s.contains("<div class=\"pg-quoted\">On 2 Dec 2026, at 10:00, B wrote:</div>"), "{s}");
+        // The reply and the attribution in one element: the reply stays visible.
+        let s = clean("<div>Yes, approved.<br><br>On Tue, A &lt;a@x.com&gt; wrote:</div><blockquote>old</blockquote>");
+        assert!(s.contains("<div>Yes, approved."), "{s}");
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "{s}");
+        // The attribution nested in the reply's div: the reply stays visible.
+        let s = clean("<div>Yes, approved.<div>On Tue, A wrote:</div></div><blockquote>old</blockquote>");
+        assert!(s.starts_with("<div>Yes, approved."), "{s}");
+        assert!(!s.contains("<div class=\"pg-quoted\">Yes"), "{s}");
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "{s}");
+        // A long attribution wrapped over two source lines is still one line.
+        let s = clean("<div>Hi</div><div>On 2 Dec 2026, at 10:00, B &lt;b@x.com&gt;\nwrote:</div><blockquote type=\"cite\">old</blockquote>");
+        assert!(s.contains("<div class=\"pg-quoted\">On 2 Dec 2026"), "{s}");
         // Not a trailing quote (an inline reply follows): nothing folds.
         let s = clean("<div>On Mon, B wrote:</div><blockquote>q?</blockquote><div>answer</div>");
         assert!(!s.contains(QUOTED_CLASS), "{s}");

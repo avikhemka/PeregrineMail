@@ -28,6 +28,8 @@ export function SignatureEditor({
   const ref = useRef<HTMLDivElement>(null);
   const last = useRef(html);
   const [live, setLive] = useState(html);
+  /** The signature before "Match message font", while its Undo is offered. */
+  const [undo, setUndo] = useState<string | null>(null);
   // Hosted images (e.g. a Gmail logo) are shown through the image proxy; the stored HTML keeps
   // their URL (hostedImages.ts).
   const display = useMemo(() => toDisplay(html), [html]);
@@ -81,14 +83,20 @@ export function SignatureEditor({
             T<sub>×</sub>
           </button>
           <button
+            className="set-sig-match"
             onMouseDown={(e) => e.preventDefault()}
             onClick={() => {
-              if (ref.current && matchMessageFont(ref.current, { family: values["compose.font"], size: values["compose.fontSize"] })) save();
+              const el = ref.current;
+              if (!el) return;
+              const before = el.innerHTML;
+              if (matchMessageFont(el, { family: values["compose.font"], size: values["compose.fontSize"] })) {
+                save();
+                setUndo(before);
+              }
             }}
-            title="Use the message font (Settings → Sending) for the signature's text, so a closing line like “Best regards,” matches the email above it. Sizes far from the message size (a name, a small print line) stay."
-            aria-label="Use message font"
+            title="Rewrite the signature's fonts to the message font (Settings → Sending), so a closing line like “Best regards,” matches the email above it. Sizes far from the message size (a name, a small print line) stay. Undo puts it back."
           >
-            Aa
+            Match message font
           </button>
         </div>
         <div
@@ -102,7 +110,10 @@ export function SignatureEditor({
           data-placeholder="Type or paste your signature — formatting and images are kept"
           dangerouslySetInnerHTML={{ __html: display }}
           onBlur={save}
-          onInput={(e) => setLive(toStored((e.target as HTMLDivElement).innerHTML))}
+          onInput={(e) => {
+            setUndo(null);
+            setLive(toStored((e.target as HTMLDivElement).innerHTML));
+          }}
           onKeyDown={(e) => {
             if (e.metaKey && ["b", "i", "u"].includes(e.key.toLowerCase())) {
               e.preventDefault();
@@ -111,6 +122,25 @@ export function SignatureEditor({
           }}
         />
       </div>
+      {undo !== null && (
+        <p className="set-help" role="status">
+          The signature now uses the message font.{" "}
+          <button
+            className="set-link"
+            onClick={() => {
+              const el = ref.current;
+              if (el) {
+                el.innerHTML = undo;
+                resolveHosted(el);
+                save();
+              }
+              setUndo(null);
+            }}
+          >
+            Undo
+          </button>
+        </p>
+      )}
       {sizeWarning && (
         <p className="set-help is-warn" role="note">
           {sizeWarning}
