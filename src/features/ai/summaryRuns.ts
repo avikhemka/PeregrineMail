@@ -5,14 +5,19 @@
 // or a new request cancels one. Like translate.ts, a module store outside React.
 
 import { useSyncExternalStore } from "react";
-import { api, type AiProvider, type AiStarted } from "../../lib/api";
+import { api, type AiProvider, type AiStarted, type AiSummaryAction } from "../../lib/api";
+import { splitAction } from "./summaryAction";
 import { describeAiError, type AiErrorView } from "./errors";
 import { aiBus, summaryCache } from "./store";
 import type { AiRun } from "./stream";
 
 export interface SummaryRun {
   status: "loading" | "done" | "error";
+  /** While loading: everything so far, as written. Done: the summary without its "Action for
+   *  you" line, which is in `action`. */
   text: string;
+  /** Done: the "Action for you" line (null when the model left it out). */
+  action?: AiSummaryAction | null;
   /** Non-draft messages when it was asked for. */
   messageCount: number;
   model: string;
@@ -59,12 +64,14 @@ export function startSummary(threadId: string, messageCount: number, fallback: {
       sent = s;
     },
     onChunk: (text) => set({ status: "loading", text, messageCount, model: sent?.model ?? fallback.model }),
-    onDone: (text) => {
+    onDone: (raw) => {
       const model = sent?.model ?? fallback.model;
+      // As the backend stores it: the text, and the "Action for you" line as its own field.
+      const { body: text, action } = splitAction(raw);
       if (live.get(threadId) === run) {
-        summaryCache.set(threadId, { text, messageCount, model, provider: sent?.provider ?? fallback.provider, at: Date.now(), current: true, auto: false });
+        summaryCache.set(threadId, { text, messageCount, model, provider: sent?.provider ?? fallback.provider, at: Date.now(), current: true, auto: false, action });
       }
-      set({ status: "done", text, messageCount, model });
+      set({ status: "done", text, messageCount, model, action });
       if (live.get(threadId) === run) live.delete(threadId);
     },
     onError: (e) => {

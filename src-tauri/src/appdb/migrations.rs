@@ -180,6 +180,11 @@ INSERT INTO signatures (id, name, html, source, created_at, updated_at)
 UPDATE identities SET sig_new = (SELECT s.id FROM signatures s WHERE s.html = identities.signature_html)
     WHERE trim(signature_html) <> '';
 "#,
+    // 6: "Action for you" (owner request, 4 Dec 2026): a summary's parsed final line, as JSON
+    // `{"action":"yes"|"waiting"|"none","detail":…}`. NULL: stored before it (no line shown).
+    r#"
+ALTER TABLE ai_cache ADD COLUMN action TEXT;
+"#,
 ];
 
 pub(crate) fn latest() -> i64 {

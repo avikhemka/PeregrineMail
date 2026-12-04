@@ -1645,3 +1645,55 @@
     display: none;
   }
 }
+
+/* ── "Action for you" (owner request, 4 Dec 2026): the summary's footer row ── */
+
+.ai-sum-action {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px var(--s-2);
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--link) 12%, var(--rule));
+  font-size: var(--text-sm);
+  line-height: var(--leading-read);
+  color: var(--ink-2);
+  max-width: 72ch;
+}
+.ai-sum-action-label {
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  color: var(--ink-3);
+}
+.ai-sum-badge {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  white-space: nowrap;
+}
+.ai-sum-badge--yes {
+  background: var(--accent);
+  color: var(--surface);
+}
+.ai-sum-badge--waiting {
+  background: var(--state-warn-wash);
+  color: var(--state-warn);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--state-warn) 35%, transparent);
+}
+.ai-sum-badge--none {
+  background: color-mix(in srgb, var(--ink-3) 10%, transparent);
+  color: var(--ink-3);
+  font-weight: var(--weight-medium);
+}
+.ai-sum-action-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ai-sum-action--none .ai-sum-action-detail {
+  color: var(--ink-3);
+}

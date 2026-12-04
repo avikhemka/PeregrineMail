@@ -107,6 +107,14 @@ export const autoSummaryStore = {
     const s = cache.get(threadId);
     return s && s.messageCount === messageCount ? s.text : null;
   },
+  /** "Action for you" of the row's line when it needs the owner (yes / waiting), else null;
+   *  shown only with the line itself (same message-count rule). */
+  getAction(threadId: string, messageCount: number): "yes" | "waiting" | null {
+    if (!enabled) return null;
+    const s = cache.get(threadId);
+    const a = s && s.messageCount === messageCount ? s.action?.action : undefined;
+    return a === "yes" || a === "waiting" ? a : null;
+  },
   /** New results for these threads: re-read the visible ones (their old line stays until the
    *  new one is here, so a row never flashes back to its snippet), forget the rest. */
   invalidate(ids: string[]) {

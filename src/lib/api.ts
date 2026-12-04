@@ -445,6 +445,14 @@ export interface AiKeySaved {
 
 /** PRD §7.4: the stored summary of a thread (any provider or model; the newest made by hand,
  *  else the automatic one-line summary). Shown when the conversation opens, with no request. */
+/** "Action for you" (owner request, 4 Dec 2026): the verdict a summary ends with. */
+export type AiActionKind = "yes" | "waiting" | "none";
+export interface AiSummaryAction {
+  action: AiActionKind;
+  /** Who asked and what / what is stalled / why not. Empty for the one-line summaries. */
+  detail: string;
+}
+
 export interface AiCachedSummary {
   text: string;
   provider: AiProvider;
@@ -458,6 +466,8 @@ export interface AiCachedSummary {
   auto?: boolean;
   /** Written in another language than the Summary language setting: not current. */
   otherLanguage?: boolean;
+  /** The "Action for you" line; null for a summary stored before it. */
+  action?: AiSummaryAction | null;
 }
 
 /** `ai_thread_extras`: what a conversation shows from the AI cache when it opens, read with the
@@ -513,6 +523,8 @@ export interface AiAutoSummary {
   text: string;
   messageCount: number;
   createdAt: number;
+  /** "Action for you" of the line (no detail); null for lines stored before it. */
+  action?: AiSummaryAction | null;
 }
 
 export interface AiAutoUsage {

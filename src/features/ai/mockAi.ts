@@ -27,7 +27,8 @@
 // "offline" is saved unverified.
 
 import { AI_JOBS } from "./settingsForm";
-import { mockAutoSummary } from "./mockAuto";
+import { mockAutoActions, mockAutoSummary } from "./mockAuto";
+import { splitAction } from "./summaryAction";
 import { settingsMock } from "../settings/mockSettings";
 import { detectMockLanguage, fixtureMessage } from "../../lib/mockLangs";
 import type { AccountSummary, AiJob, AiSettingsInput, AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiRewriteArgs, AiKeySaved, AiModel, AiProvider, AiSource, AiSpend, AiSpendRow, AiSpendTotal, AiStarted, AiStoredTranslation, AiStyleArgs, AiSummarizeArgs, AiThreadExtras, AiThreadLanguages, AiTranslateArgs, ThreadDetail, ThreadRow } from "../../lib/api";
@@ -145,6 +146,11 @@ export function installAiMock(d: Deps): void {
     /** AI-6 writing-style profiles by account (`?aistyle=1` seeds one for every account). */
     styles: {} as Record<string, string>,
   };
+  // `?autosum=1`: Automatic summaries on from the start (e2e: list rows with one-liners).
+  if (params.get("autosum") === "1") settingsMock.set("ai.auto.summaries", true);
+  /** "Action for you" form of the next mock summaries (e2e: `aiSummaryAction(form)`); null = by
+   *  thread (its non-draft count: 3n → none, 3n+1 → yes, 3n+2 → waiting). */
+  let actionForm: "yes" | "waiting" | "none" | "markdown" | "missing" | null = null;
   const mode = params.get("ai");
   if (mode === "configured" || mode === "key") st.keys.openrouter = "sk-or-v1-mock-0000000000000000000000";
   if (mode === "configured") st.models.openrouter = "anthropic/claude-haiku-4.5";
@@ -384,7 +390,7 @@ export function installAiMock(d: Deps): void {
     const c = threadContext(a.threadId, model, 500);
     if (!enabled(c.det.accountId)) throw err("ai-disabled", "AI is turned off for this account.");
     const messages: AiMessage[] = [
-      { role: "system", content: `Summarise the email thread: one overview sentence, then up to five lines starting with "- " for decisions, open questions and owners. Plain text only. Write in ${lang("ai.summaryLanguage")}, whatever language the emails are written in.` },
+      { role: "system", content: `Summarise the email thread: one overview sentence, then up to five lines starting with "- " for decisions, open questions and owners. Plain text only. Write in ${lang("ai.summaryLanguage")}, whatever language the emails are written in.\n\nThe reader's email addresses (accounts, identities and aliases): ${d.accounts().map((x) => x.email).join(", ")}.\nAlways end the summary with exactly one final line: "Action for you: Yes — …", "Action for you: Waiting on you — …" or "Action for you: None — …".` },
       { role: "user", content: `<thread>\n${c.text}\n</thread>` },
     ];
     return { provider: st.provider, model, messages, maxTokens: sentMax(model, 500), estimatedPromptTokens: est(messages.map((m) => m.content).join("")), truncated: c.truncated, omittedMessages: c.omitted, threadMessages: c.included, voiceSamples: 0 };
@@ -594,7 +600,16 @@ export function installAiMock(d: Deps): void {
       people[0] ? `- ${people[0]} is waiting on a reply from you.` : "",
       msgs.length > 2 ? `- Dates moved once already; the latest proposal is [date].` : "",
     ];
-    return lines.filter(Boolean).join("\n");
+    const form = actionForm ?? (["none", "yes", "waiting"] as const)[msgs.length % 3];
+    const asker = people[0] ?? "The sender";
+    const action = {
+      yes: `Action for you: Yes — ${asker} asks: “can you confirm the plan for ${topic}?”`,
+      waiting: `Action for you: Waiting on you — the others have waited on your decision since your last message.`,
+      none: `Action for you: None — FYI; ${people[1] ?? "someone else"} owns the follow-up.`,
+      markdown: `  **Action for you:** **Yes** – ${asker}: “send the signed copy”  `,
+      missing: "",
+    }[form];
+    return [...lines.filter(Boolean), action].filter(Boolean).join("\n");
   }
 
   /** Log a request's usage the way the backend does (Claude: list price; OpenRouter: its cost). */
@@ -729,7 +744,9 @@ export function installAiMock(d: Deps): void {
       req.action === "summarize"
         ? (text: string) => {
             const threadId = (req as AiSummarizeArgs).threadId;
-            summaries.set(threadId, { text, provider: p.provider ?? "openrouter", model: p.model, messageCount: nonDraft(threadId), createdAt: Math.floor(Date.now() / 1000), current: true, newerMessages: 0, auto: false });
+            // Stored as the backend stores it: the text, and "Action for you" as its own field.
+            const { body, action } = splitAction(text);
+            summaries.set(threadId, { text: body, provider: p.provider ?? "openrouter", model: p.model, messageCount: nonDraft(threadId), createdAt: Math.floor(Date.now() / 1000), current: true, newerMessages: 0, auto: false, action });
           }
         : req.action === "translate"
           ? (text: string) => {
@@ -815,7 +832,7 @@ export function installAiMock(d: Deps): void {
     if (c) return { ...c, current: c.messageCount === n, newerMessages: c.messageCount === n ? 0 : Math.max(1, n - c.messageCount) };
     const row = d.rows().find((r) => r.id === id);
     const line = row && mockAutoSummary(row);
-    return line ? { text: line.text, provider: st.provider, model: jobOf(st.provider, "auto-summary") ?? "", messageCount: line.messageCount, createdAt: line.createdAt, current: line.messageCount === n, newerMessages: 0, auto: true } : null;
+    return line ? { text: line.text, provider: st.provider, model: jobOf(st.provider, "auto-summary") ?? "", messageCount: line.messageCount, createdAt: line.createdAt, current: line.messageCount === n, newerMessages: 0, auto: true, action: line.action ?? null } : null;
   };
   const threadLanguagesOf = (id: string): AiThreadLanguages => {
     const det = d.threadDetail(id);
@@ -893,6 +910,15 @@ export function installAiMock(d: Deps): void {
     if (mock) {
       mock.aiFailNext = (code: string) => (failNext = code);
       mock.aiLog = aiLog;
+      mock.aiSummaryAction = (form: typeof actionForm) => (actionForm = form);
+      // e2e: the one-line summaries' verdicts of these rows; the list re-reads them (ai:auto).
+      mock.aiAutoActions = (m: Record<string, "yes" | "waiting" | "none" | "legacy">) => {
+        for (const [id, a] of Object.entries(m)) mockAutoActions.set(id, a);
+        d.emit("ai:auto", { kind: "summary", threadIds: Object.keys(m) });
+      };
+      // A summary stored before "Action for you" (no action field), current for the thread.
+      mock.storeLegacySummary = (threadId: string, text: string) =>
+        summaries.set(threadId, { text, provider: st.provider, model: "anthropic/claude-haiku-4.5", messageCount: nonDraft(threadId), createdAt: Math.floor(Date.now() / 1000) - 3600, current: true, newerMessages: 0, auto: false });
       // e2e: forget what the UI keeps in memory (summaries, translations, thread details), as
       // after a restart; the stored state stays (openExtras.ts listens).
       mock.resetAiFront = () => window.dispatchEvent(new CustomEvent("pg:reset-ai-front"));

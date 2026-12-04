@@ -1758,6 +1758,150 @@ test("Stored summary after new mail: shown 'Before the latest message · Update'
   assert.equal((await aiLog(app)).length, sent + 1);
 });
 
+// "Action for you" (owner request, 4 Dec 2026): every full summary ends with a verdict for the
+// owner, shown as the card's footer row (label, badge, detail), never as a line of text.
+const actionRow = (app) =>
+  app.eval(() => {
+    const card = document.querySelector("section.ai-sum");
+    const row = card?.querySelector(".ai-sum-action");
+    return {
+      row: !!row,
+      action: row?.getAttribute("data-action") ?? null,
+      badge: row?.querySelector(".ai-sum-badge")?.textContent ?? null,
+      badgeClass: row?.querySelector(".ai-sum-badge")?.className ?? null,
+      label: row?.querySelector(".ai-sum-action-label")?.textContent ?? null,
+      detail: row?.querySelector(".ai-sum-action-detail")?.textContent ?? null,
+      bodyHasLine: /Action for you:/.test(card?.querySelector(".ai-sum-body")?.textContent?.replace(row?.textContent ?? "", "") ?? ""),
+      badgeColor: row ? getComputedStyle(row.querySelector(".ai-sum-badge")).color : null,
+    };
+  });
+
+test("⇧S: the summary ends with 'Action for you' as a footer row — Yes, Waiting on you, None, markdown, and none at all", { covers: ["ai.summarize@thread"] }, async (app) => {
+  const forms = [
+    ["yes", "yes", "Yes", /asks: “can you confirm the plan for/],
+    ["waiting", "waiting", "Waiting on you", /waited on your decision/],
+    ["none", "none", "None", /^FYI; .+ owns the follow-up\.$/],
+    ["markdown", "yes", "Yes", /^.+: “send the signed copy”$/],
+  ];
+  let s = await app.openThread();
+  const colors = {};
+  for (const [form, action, badge, detail] of forms) {
+    await app.eval((f) => window.__peregrineMock.aiSummaryAction(f), form);
+    if (s.summary === "done") await app.click('section.ai-sum button[aria-label="Summarise again"]');
+    else await app.press("shift+s");
+    await app.until((x) => x.summary === "loading", `${form}: writing`, 3000);
+    s = await app.until((x) => x.summary === "done", `${form}: done`, 10000);
+    const r = await actionRow(app);
+    assert.equal(r.row, true, `${form}: footer row`);
+    assert.equal(r.label, "Action for you");
+    assert.equal(r.action, action, form);
+    assert.equal(r.badge, badge, form);
+    assert.match(r.badgeClass, new RegExp(`ai-sum-badge--${action}`));
+    assert.match(r.detail ?? "", detail, `${form}: detail ${JSON.stringify(r.detail)}`);
+    assert.equal(r.bodyHasLine, false, `${form}: the line is not in the summary text`);
+    colors[action] = r.badgeColor;
+  }
+  // The three badges look different (accent, amber, muted).
+  await app.eval((f) => window.__peregrineMock.aiSummaryAction(f), "waiting");
+  await app.click('section.ai-sum button[aria-label="Summarise again"]');
+  await app.until((x) => x.summary === "done", "waiting again", 10000);
+  colors.waiting = (await actionRow(app)).badgeColor;
+  assert.equal(new Set([colors.yes, colors.waiting, colors.none]).size, 3, JSON.stringify(colors));
+  // The model left the line out: no row, the summary as written.
+  await app.eval(() => window.__peregrineMock.aiSummaryAction("missing"));
+  await app.click('section.ai-sum button[aria-label="Summarise again"]');
+  await app.until((x) => x.summary === "done", "missing: done", 10000);
+  assert.equal((await actionRow(app)).row, false, "no line, no row");
+  // Kept: out and back in (front caches cleared, as after a restart) shows the stored action.
+  await app.eval(() => window.__peregrineMock.aiSummaryAction("waiting"));
+  await app.click('section.ai-sum button[aria-label="Summarise again"]');
+  await app.until((x) => x.summary === "done", "waiting: done", 10000);
+  const sent = (await aiLog(app)).length;
+  const tid = (await app.state()).thread.id;
+  await app.press("escape");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid && x.summary === "done", "stored and shown");
+  const r = await actionRow(app);
+  assert.equal(r.action, "waiting", "the stored action shows on reopen");
+  assert.equal((await aiLog(app)).length, sent, "nothing sent");
+  await app.eval(() => window.__peregrineMock.aiSummaryAction(null));
+});
+
+test("A summary stored before 'Action for you' shows as before (no row) and is not asked again", { covers: ["ai.summarize@thread"] }, async (app) => {
+  const s0 = await app.state();
+  const tid = s0.rows[2].id;
+  await app.eval((id) => window.__peregrineMock.storeLegacySummary(id, "Bob and Ana agreed the plan.\n- Next step: send the contract."), tid);
+  await app.page.click(`.tl [role=option][data-thread-id="${tid}"]`);
+  let s = await app.until((x) => x.thread?.id === tid && x.summary === "done", "the legacy summary shows");
+  const r = await actionRow(app);
+  assert.equal(r.row, false, "no action row for a summary stored before it");
+  assert.ok(await app.eval(() => /agreed the plan/.test(document.querySelector("section.ai-sum")?.textContent ?? "")));
+  assert.equal(await app.eval(() => !!document.querySelector("section.ai-sum .ai-sum-stale")), false, "not marked for an update");
+  // ⇧S on it shows it: no new request (never re-spent automatically).
+  await app.press("shift+s");
+  await sleep(400);
+  s = await app.state();
+  assert.equal(s.summary, "done");
+  assert.equal((await aiLog(app)).filter((x) => x.action === "summarize").length, 0, "nothing asked");
+});
+
+test("Automatic one-line summaries: rows that need the owner show a quiet marker; the card's footer shows the verdict", { covers: ["ai.summarize@thread"], query: { autosum: "1" } }, async (app) => {
+  const read = () =>
+    app.eval(() =>
+      [...document.querySelectorAll(".tl [role=option]")].map((el) => ({
+        id: el.getAttribute("data-thread-id"),
+        line: !!el.querySelector(".row-snippet--ai"),
+        act: el.querySelector(".row-ai-act")?.getAttribute("data-action") ?? null,
+        text: el.querySelector(".row-ai-act")?.textContent ?? null,
+      })),
+    );
+  let rows = [];
+  for (let i = 0; i < 40; i++) {
+    rows = await read();
+    if (rows.filter((r) => r.line).length >= 2) break;
+    await sleep(150);
+  }
+  const lined = rows.filter((r) => r.line);
+  assert.ok(lined.length >= 2, `one-line summaries on screen: ${JSON.stringify(rows.slice(0, 12))}`);
+  assert.ok(rows.every((r) => !r.act || r.line), "a marker only with a line");
+  // Each verdict on a row of its own (yes, waiting, none, stored before it).
+  const forms = ["yes", "waiting", "none", "legacy"];
+  const pick = Object.fromEntries(lined.slice(0, 4).map((r, i) => [r.id, forms[i]]));
+  if (lined.length < 4) Object.assign(pick, { [lined[0].id]: "yes", [lined[1].id]: "waiting" });
+  await app.eval((m) => window.__peregrineMock.aiAutoActions(m), pick);
+  const want = (id) => ({ yes: "yes", waiting: "waiting" })[pick[id]] ?? null;
+  for (let i = 0; i < 40; i++) {
+    rows = await read();
+    if (Object.keys(pick).every((id) => rows.find((r) => r.id === id)?.act === want(id))) break;
+    await sleep(100);
+  }
+  for (const id of Object.keys(pick)) assert.equal(rows.find((r) => r.id === id)?.act, want(id), `${id} (${pick[id]})`);
+  const yes = rows.find((r) => r.act === "yes");
+  const waiting = rows.find((r) => r.act === "waiting");
+  assert.equal(yes.text, " · needs your reply");
+  assert.equal(waiting.text, " · waiting on you");
+  for (const id of Object.keys(pick).filter((x) => !want(x))) assert.ok(rows.find((r) => r.id === id)?.line, `${pick[id]}: the line, no marker`);
+  // The marker is subtle: smaller than the line, no background.
+  const st = await app.eval((id) => {
+    const el = document.querySelector(`.tl [role=option][data-thread-id="${id}"] .row-ai-act`);
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, size: parseFloat(cs.fontSize), line: parseFloat(getComputedStyle(el.parentElement).fontSize) };
+  }, yes.id);
+  assert.ok(st.size <= st.line && /rgba\(0, 0, 0, 0\)|transparent/.test(st.bg), JSON.stringify(st));
+  // Opening the conversation: the automatic summary card carries the verdict too (no detail).
+  // (Prefetched details read the verdicts from before they were set: forget them first.)
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.page.click(`.tl [role=option][data-thread-id="${yes.id}"]`);
+  await app.until((x) => x.thread?.id === yes.id && x.summary === "done", "automatic summary card");
+  const r = await actionRow(app);
+  assert.equal(r.action, "yes");
+  assert.equal(r.detail, null);
+  assert.equal((await aiLog(app)).length, 0, "nothing sent");
+});
+
 test("⇧S after J/K through conversations, palette and Settings opened and closed (order)", { covers: ["ai.summarize@thread"] }, async (app) => {
   await app.openThread();
   await app.press("j", "j", "k", "j");

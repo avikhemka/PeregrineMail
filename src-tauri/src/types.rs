@@ -817,6 +817,29 @@ pub struct AiKeySaved {
     pub message: Option<String>,
 }
 
+/// "Action for you" (owner request, 4 Dec 2026): what a summary says the owner has to do.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiActionKind {
+    /// An explicit, still-open question or request addressed to the owner.
+    Yes,
+    /// Nobody asked directly, but the thread is stalled on the owner.
+    Waiting,
+    /// FYI, someone else owns it, or already handled.
+    None,
+}
+
+/// The final "Action for you" line of a summary, parsed out of the model's text and stored with
+/// it (`ai_cache.action`). Summaries stored before it have none and show no line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiSummaryAction {
+    pub action: AiActionKind,
+    /// Who asked and what (Yes), what is stalled (Waiting), or why not (None). Empty for the
+    /// automatic one-line summaries.
+    #[serde(default)]
+    pub detail: String,
+}
+
 /// `ai_cached_summary` result (PRD §7.4 AI cache).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -841,6 +864,9 @@ pub struct AiCachedSummary {
     /// "English always" rule, or before the setting changed): not current.
     #[serde(default)]
     pub other_language: bool,
+    /// The "Action for you" line (None: a summary stored before it, or the model left it out).
+    #[serde(default)]
+    pub action: Option<AiSummaryAction>,
 }
 
 /// One user-defined AI category (SPL-6), stored in the `ai.categories` setting.
@@ -863,6 +889,9 @@ pub struct AiAutoSummary {
     /// only while the row agrees.
     pub message_count: u32,
     pub created_at: i64,
+    /// "Action for you" of the line (no detail); None for lines stored before it.
+    #[serde(default)]
+    pub action: Option<AiSummaryAction>,
 }
 
 /// Today's automatic AI usage against the caps.

@@ -24,6 +24,7 @@ export function cachedFrom(c: NonNullable<AiThreadExtras["summary"]>, nonDraft: 
     auto: !!c.auto,
     newer: c.newerMessages ?? 0,
     otherLanguage: !!c.otherLanguage,
+    action: c.action ?? null,
     seenCount: nonDraft,
   };
 }

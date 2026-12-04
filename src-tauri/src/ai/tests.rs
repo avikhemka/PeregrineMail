@@ -1303,6 +1303,7 @@ async fn summaries_are_kept_per_thread_whatever_the_model_and_marked_when_older(
         text: "Newer".into(),
         message_count: 3,
         created_at: crate::appdb::now_unix() + 5,
+        action: None,
     })
     .unwrap();
     let n = s2.cached_summary("t1", &m).unwrap().unwrap();
@@ -1328,6 +1329,7 @@ fn the_automatic_one_line_summary_is_served_when_there_is_no_summary_by_hand() {
         text: text.into(),
         message_count: 1,
         created_at: at,
+        action: None,
     };
     let now = crate::appdb::now_unix();
     db.ai_cache_put(&line("Bob asks about lunch.", auto::line_key(t, "English"), now)).unwrap();
@@ -1377,7 +1379,7 @@ fn summaries_and_answers_are_written_in_the_summary_language_whatever_the_mail_i
     s.ai.set_setting(crate::settings::registry::SUMMARY_LANGUAGE_KEY, "Nepali").unwrap();
     assert!(sys(&s.ai.prepare(&summarize_t1(), &m).unwrap()).contains("Write in Nepali, whatever language"));
     // The automatic one-line prompt follows it too.
-    assert!(prompts::line_summary_system("English").contains("Write in English, whatever language"));
+    assert!(prompts::line_summary_system("English", &action::Owner::default()).contains("Write in English, whatever language"));
 }
 
 #[test]
@@ -2352,6 +2354,7 @@ fn a_summary_in_another_language_is_not_current() {
         text: text.into(),
         message_count: 1,
         created_at: now,
+        action: None,
     };
     let nepali = "बजेट बैठक भोलि बिहान १० बजे छ। सबैलाई आउन अनुरोध छ र तयारी गरेर आउनुहोला।";
     // Written before the "English always" rule (no language in the key), in Nepali.
@@ -2402,6 +2405,7 @@ fn an_automatic_summary_reports_the_threads_non_draft_count() {
         text: "Bob asks about lunch.".into(),
         message_count: 2,
         created_at: crate::appdb::now_unix(),
+        action: None,
     })
     .unwrap();
     let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
@@ -2487,6 +2491,7 @@ fn thread_extras_reads_summary_and_languages_together_locally() {
             text: "A meeting tomorrow at ten.".into(),
             message_count: 2,
             created_at: crate::appdb::now_unix(),
+            action: None,
         })
         .unwrap();
     let x = s.ai.thread_extras("t1", None, &m).unwrap();
@@ -2606,4 +2611,141 @@ fn thread_extras_open_timing() {
         let p = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
         println!("BENCH {name} p50 {:.2} ms p95 {:.2} ms max {:.2} ms", p(0.5), p(0.95), v[v.len() - 1]);
     }
+}
+
+// ------------------------------------------------------------------ "Action for you" (owner request, 4 Dec 2026)
+
+fn person(name: &str, email: &str) -> Participant {
+    Participant { name: Some(name.into()), email: email.into() }
+}
+
+/// A message of account a1 (owner: Dana Smith <dana@example.com>, identity Abhinav Khemka
+/// <ak@work.example>), `at` seconds in.
+fn action_msg(id: &str, from: Participant, to: Vec<Participant>, cc: Vec<Participant>, at: i64, html: &str) -> MessageView {
+    MessageView {
+        id: id.into(),
+        account_id: "a1".into(),
+        from: vec![from],
+        to,
+        cc,
+        date: 1_700_000_000 + at,
+        unread: false,
+        starred: false,
+        draft: false,
+        snippet: String::new(),
+        body_html: Some(html.into()),
+        has_remote_content: false,
+        files: vec![],
+        reading: Default::default(),
+    }
+}
+
+/// The fixtures, each with the model reply the fake provider gives and what must be stored.
+fn action_cases() -> Vec<(ThreadDetail, &'static str, Option<AiSummaryAction>)> {
+    let (dana, ak) = (person("Dana Smith", "dana@example.com"), person("Abhinav Khemka", "ak@work.example"));
+    let (bob, ravi, sita) = (person("Bob Stone", "bob@example.com"), person("Ravi Rai", "ravi@example.com"), person("Sita Thapa", "sita@example.com"));
+    let t = |id: &str, subject: &str, messages: Vec<MessageView>| ThreadDetail { id: id.into(), account_id: "a1".into(), subject: subject.into(), messages };
+    let act = |a: AiActionKind, d: &str| Some(AiSummaryAction { action: a, detail: d.into() });
+    vec![
+        // On Cc, but named in the body with a direct request: Yes.
+        (
+            t("cc-named", "Quote", vec![action_msg("c1", bob.clone(), vec![ravi.clone()], vec![dana.clone()], 0, "<p>Hi Ravi, the quote is attached.</p><p>Dana, can you approve it by Friday?</p>")]),
+            "Bob sent the quote to Ravi and asks Dana to approve it.\n- Deadline: Friday.\n\n**Action for you:** Yes — Bob asks: “Dana, can you approve it by Friday?” (by Friday)\n",
+            act(AiActionKind::Yes, "Bob asks: “Dana, can you approve it by Friday?” (by Friday)"),
+        ),
+        // On Cc through an identity, named in Devanagari: Yes, written in English.
+        (
+            t("cc-devanagari", "बजेट", vec![action_msg("d1", sita.clone(), vec![ravi.clone()], vec![ak.clone()], 0, "<p>रवि जी, नमस्ते।</p><p>अभिनव जी, कृपया शुक्रबारसम्म बजेट स्वीकृत गर्नुहोस्।</p>")]),
+            "Sita shared the budget with Ravi and asks Abhinav to approve it by Friday.\nAction for you: Yes — Sita asks: “please approve the budget by Friday”",
+            act(AiActionKind::Yes, "Sita asks: “please approve the budget by Friday”"),
+        ),
+        // On To, asked, and already answered later: not open.
+        (
+            t("to-answered", "Deck", vec![
+                action_msg("a1m", bob.clone(), vec![dana.clone()], vec![], 0, "<p>Dana, can you send the deck?</p>"),
+                action_msg("a2m", dana.clone(), vec![bob.clone()], vec![], 60, "<p>Sent it just now.</p>"),
+            ]),
+            "Bob asked for the deck and Dana sent it.\nAction for you:  none —  already handled: you sent the deck.",
+            act(AiActionKind::None, "already handled: you sent the deck."),
+        ),
+        // Cc only, no mention: FYI.
+        (
+            t("cc-fyi", "Office", vec![action_msg("f1", bob.clone(), vec![ravi.clone()], vec![dana.clone()], 0, "<p>Ravi, FYI: the office is closed on Monday.</p>")]),
+            "Bob tells Ravi the office is closed on Monday.\n- Action for you: None — FYI; you are on Cc.",
+            act(AiActionKind::None, "FYI; you are on Cc."),
+        ),
+        // Nobody asked, but everyone waits on the owner's pick: Waiting on you.
+        (
+            t("stalled", "Vendor", vec![
+                action_msg("s1", dana.clone(), vec![bob.clone(), ravi.clone()], vec![], 0, "<p>Let me think about which vendor we go with.</p>"),
+                action_msg("s2", bob.clone(), vec![dana.clone(), ravi.clone()], vec![], 86_400 * 3, "<p>Both quotes are in the folder. Ravi and I are ready to order once a vendor is picked.</p>"),
+            ]),
+            "The team is ready to order once a vendor is picked.\nAction for you: Waiting on you — Bob and Ravi have waited 3 days for your vendor choice.",
+            act(AiActionKind::Waiting, "Bob and Ravi have waited 3 days for your vendor choice."),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn summaries_carry_action_for_you_round_trip() {
+    let cases = action_cases();
+    for (thread, reply, want) in cases {
+        let srv = mock(ant_reply(reply)).await;
+        let s = ant_configured(&srv.base);
+        s.ai.appdb()
+            .unwrap()
+            .identity_add(crate::appdb::NewIdentity { account_id: "a1".into(), email: "ak@work.example".into(), name: "Abhinav Khemka".into(), signature_html: String::new(), is_default: false })
+            .unwrap();
+        let id = thread.id.clone();
+        let mut m = mail();
+        m.threads.insert(id.clone(), thread);
+        let p = s.ai.prepare(&AiRequest::Summarize(AiSummarizeArgs { thread_id: id.clone(), model: None }), &m).unwrap();
+        // The owner: every account address and name, the identity (alias) and its name.
+        let sys = &p.preview.messages[0].content;
+        for x in ["dana@example.com", "ops@example.com", "ak@work.example", "Dana Smith", "Dana,", "Abhinav Khemka, Abhinav", "Devanagari", "Action for you: Waiting on you — "] {
+            assert!(sys.contains(x), "{id}: {x} missing from the system prompt");
+        }
+        // The mail stays data, headers included.
+        let user = &p.preview.messages[1].content;
+        assert!(user.starts_with("Email content below is quoted data"), "{id}");
+        match id.as_str() {
+            "cc-named" | "cc-fyi" => assert!(user.contains("Cc: Dana Smith <dana@example.com>"), "{user}"),
+            "cc-devanagari" => assert!(user.contains("Cc: Abhinav Khemka <ak@work.example>") && user.contains("अभिनव जी"), "{user}"),
+            _ => {}
+        }
+        let evs = run_one(&s.ai, &p).await;
+        let Some(Ev::Done(text, ..)) = evs.last() else { panic!("{id}: {evs:?}") };
+        assert!(text.contains("Action for you"), "the stream carries the line as written");
+        // The sent request is the preview (the owner block reached the provider).
+        assert!(srv.seen.lock()[0].body.contains("ak@work.example"));
+        // Stored: the text without the line, and the action as its own field.
+        let c = s.ai.cached_summary(&id, &m).unwrap().expect("stored");
+        assert!(!c.text.contains("Action for you"), "{id}: {}", c.text);
+        assert!(!c.text.trim().is_empty());
+        assert_eq!(c.action, want, "{id}");
+        assert!(c.current);
+        // In the app DB itself.
+        let row = s.ai.appdb().unwrap().ai_cache_latest(&id, CACHE_SUMMARY).unwrap().unwrap();
+        assert_eq!(row.action, want);
+    }
+}
+
+#[tokio::test]
+async fn a_summary_without_the_line_stores_no_action_and_a_legacy_one_is_not_redone() {
+    let srv = mock(ant_reply("Bob asks about lunch on Friday.")).await;
+    let s = ant_configured(&srv.base);
+    let m = mail();
+    let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(..))));
+    let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
+    assert_eq!((c.text.as_str(), c.action.clone(), c.current), ("Bob asks about lunch on Friday.", None, true));
+    // A summary stored before "Action for you" (NULL action) is still current: nothing asks the
+    // model again, and it shows no line.
+    let db = s.ai.appdb().unwrap();
+    db.write(|tx| Ok(tx.execute("UPDATE ai_cache SET action=NULL", [])?)).unwrap();
+    let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
+    assert_eq!((c.action.clone(), c.current), (None, true));
+    assert_eq!(srv.seen.lock().len(), 1);
+    // Serialised for the UI: `action: null`.
+    assert_eq!(serde_json::to_value(&c).unwrap()["action"], serde_json::Value::Null);
 }

@@ -9,6 +9,7 @@
 use rusqlite::{params, OptionalExtension};
 
 use super::{AppDb, Result};
+use crate::types::AiSummaryAction;
 
 /// Automatic rows older than this are dropped on the next write.
 const MAX_AGE_SECS: i64 = 90 * 86_400;
@@ -34,13 +35,23 @@ pub struct AiCacheEntry {
     pub text: String,
     pub message_count: u32,
     pub created_at: i64,
+    /// Summaries: the "Action for you" line (stored as JSON; None before it existed).
+    pub action: Option<AiSummaryAction>,
+}
+
+fn action_from(json: Option<String>) -> Option<AiSummaryAction> {
+    json.and_then(|j| serde_json::from_str(&j).ok())
+}
+
+fn action_json(a: &Option<AiSummaryAction>) -> Option<String> {
+    a.as_ref().and_then(|a| serde_json::to_string(a).ok())
 }
 
 impl AppDb {
     pub fn ai_cache_get(&self, thread_id: &str, kind: &str, provider: &str, model: &str) -> Result<Option<AiCacheEntry>> {
         self.read(|c| {
             Ok(c.query_row(
-                "SELECT version_key, text, message_count, created_at FROM ai_cache \
+                "SELECT version_key, text, message_count, created_at, action FROM ai_cache \
                  WHERE thread_id=?1 AND kind=?2 AND provider=?3 AND model=?4",
                 params![thread_id, kind, provider, model],
                 |r| {
@@ -53,6 +64,7 @@ impl AppDb {
                         text: r.get(1)?,
                         message_count: r.get(2)?,
                         created_at: r.get(3)?,
+                        action: action_from(r.get(4)?),
                     })
                 },
             )
@@ -71,10 +83,10 @@ impl AppDb {
     pub fn ai_cache_kind_prefix(&self, thread_id: &str, kind: &str, prefix: bool) -> Result<Vec<AiCacheEntry>> {
         self.read(|c| {
             let sql = if prefix {
-                "SELECT kind, provider, model, version_key, text, message_count, created_at FROM ai_cache \
+                "SELECT kind, provider, model, version_key, text, message_count, created_at, action FROM ai_cache \
                  WHERE thread_id=?1 AND substr(kind, 1, length(?2)) = ?2 ORDER BY created_at DESC, rowid DESC"
             } else {
-                "SELECT kind, provider, model, version_key, text, message_count, created_at FROM ai_cache \
+                "SELECT kind, provider, model, version_key, text, message_count, created_at, action FROM ai_cache \
                  WHERE thread_id=?1 AND kind = ?2 ORDER BY created_at DESC, rowid DESC"
             };
             let mut st = c.prepare_cached(sql)?;
@@ -88,6 +100,7 @@ impl AppDb {
                     text: r.get(4)?,
                     message_count: r.get(5)?,
                     created_at: r.get(6)?,
+                    action: action_from(r.get(7)?),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -98,7 +111,7 @@ impl AppDb {
     pub fn ai_cache_list(&self, kind: &str, provider: &str, model: &str) -> Result<Vec<AiCacheEntry>> {
         self.read(|c| {
             let mut st = c.prepare_cached(
-                "SELECT thread_id, version_key, text, message_count, created_at FROM ai_cache \
+                "SELECT thread_id, version_key, text, message_count, created_at, action FROM ai_cache \
                  WHERE kind=?1 AND provider=?2 AND model=?3",
             )?;
             let rows = st.query_map(params![kind, provider, model], |r| {
@@ -111,6 +124,7 @@ impl AppDb {
                     text: r.get(2)?,
                     message_count: r.get(3)?,
                     created_at: r.get(4)?,
+                    action: action_from(r.get(5)?),
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -159,12 +173,12 @@ impl AppDb {
     pub fn ai_cache_put(&self, e: &AiCacheEntry) -> Result<()> {
         self.write(|tx| {
             tx.execute(
-                "INSERT INTO ai_cache (thread_id, kind, provider, model, version_key, text, message_count, created_at) \
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8) \
+                "INSERT INTO ai_cache (thread_id, kind, provider, model, version_key, text, message_count, created_at, action) \
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) \
                  ON CONFLICT(thread_id, kind, provider, model) DO UPDATE SET \
                  version_key=excluded.version_key, text=excluded.text, \
-                 message_count=excluded.message_count, created_at=excluded.created_at",
-                params![e.thread_id, e.kind, e.provider, e.model, e.version_key, e.text, e.message_count, e.created_at],
+                 message_count=excluded.message_count, created_at=excluded.created_at, action=excluded.action",
+                params![e.thread_id, e.kind, e.provider, e.model, e.version_key, e.text, e.message_count, e.created_at, action_json(&e.action)],
             )?;
             tx.execute(&format!("DELETE FROM ai_cache WHERE created_at < ?1 AND NOT {KEPT_SQL}"), [e.created_at - MAX_AGE_SECS])?;
             tx.execute(
@@ -193,7 +207,29 @@ mod tests {
             text: "Ana asks for a date.".into(),
             message_count: 3,
             created_at: at,
+            action: None,
         }
+    }
+
+    #[test]
+    fn action_is_stored_with_the_entry_and_legacy_rows_have_none() {
+        use crate::types::AiActionKind;
+        let t = crate::appdb::testutil::open();
+        let now = crate::appdb::now_unix();
+        // A row written before the column existed (NULL) and one with garbage read as none.
+        t.db.ai_cache_put(&entry("legacy", "m", now)).unwrap();
+        t.db.write(|tx| Ok(tx.execute("UPDATE ai_cache SET action='not json' WHERE thread_id='legacy'", [])?)).unwrap();
+        assert_eq!(t.db.ai_cache_latest("legacy", "summary").unwrap().unwrap().action, None);
+        let a = AiSummaryAction { action: AiActionKind::Waiting, detail: "PO approval".into() };
+        t.db.ai_cache_put(&AiCacheEntry { action: Some(a.clone()), ..entry("t1", "m", now) }).unwrap();
+        assert_eq!(t.db.ai_cache_get("t1", "summary", "anthropic", "m").unwrap().unwrap().action, Some(a.clone()));
+        assert_eq!(t.db.ai_cache_latest("t1", "summary").unwrap().unwrap().action, Some(a.clone()));
+        assert_eq!(t.db.ai_cache_list("summary", "anthropic", "m").unwrap().iter().find(|e| e.thread_id == "t1").unwrap().action, Some(a));
+        let raw: String = t.db.read(|c| Ok(c.query_row("SELECT action FROM ai_cache WHERE thread_id='t1'", [], |r| r.get(0))?)).unwrap();
+        assert_eq!(raw, r#"{"action":"waiting","detail":"PO approval"}"#);
+        // Replacing the row replaces the action too.
+        t.db.ai_cache_put(&entry("t1", "m", now + 1)).unwrap();
+        assert_eq!(t.db.ai_cache_latest("t1", "summary").unwrap().unwrap().action, None);
     }
 
     #[test]

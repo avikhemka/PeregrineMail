@@ -1356,7 +1356,7 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` (kept for compatibility; the AI bar v3 calls `ai_rewrite`) |
 | `ai_rewrite` | `args: {accountId, origin: draft\|selection\|email, text, instruction?, op?, tone?, history?: string[], contextBefore?, contextAfter?, threadId?, draftId?, fromName?, useVoiceSamples?, recipients?, model?}` | `AiStarted`; AI bar v3: one edit / refine round over the region's current text (see "AI bar v3") |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
-| `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt, current, newerMessages, auto, otherLanguage} \| null` (local only; see "AI cache") |
+| `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt, current, newerMessages, auto, otherLanguage, action} \| null` (local only; see "AI cache") |
 | `ai_thread_extras` | `threadId`, `bodyIds?` (the detail's messages with a body: only those are read) | `AiThreadExtras {summary: AiCachedSummary \| null, languages: AiThreadLanguages}`: what a conversation shows from the AI cache on open, from one read of the thread; fetched with the thread detail (`threadCache` extras hook); local only |
 | `ai_translate` | `args: {threadId, messageId, model?}` | `AiStarted`; streams the message's own text (quoted history dropped, links kept as `text (url)`) translated into `ai.translateTo`; the finished text is stored in `ai_cache`; spend kind `translate` |
 | `ai_thread_languages` | `threadId` | `AiThreadLanguages {target, messages: [{messageId, code, name, english}], translations: [{messageId, lang, text, provider, model, createdAt}]}`; local only (see "Languages and Translate") |
@@ -1424,6 +1424,25 @@ their thread (account removal, ACC-6). Summary and line `version_key`s end in `|
 before that rule carry no language: their text is detected on the Mac (`summary_key_matches`),
 so an English one stays current and a Nepali one does not (the automatic queue rewrites such a
 line within its daily caps).
+
+"Action for you" (owner request, 4 Dec 2026; `src-tauri/src/ai/action.rs`). Every full summary
+ends with one line, decided for the owner: `Action for you: Yes — <who asked, the ask quoted
+briefly, a deadline only if stated>`, `Waiting on you — <what is stalled on him>` or `None — <one
+short reason>`. The system prompt (`prompts::summarize_system`, `owner_block`, `action_rules`)
+names the owner by every account address and display name and every identity/alias with its
+name (`AiService::owner`), plus first names; a form of his name in the body (honorifics, initials,
+"Mr. <surname>", an @mention, Devanagari) addresses him whatever header he is on; Cc with no
+mention and no direct request is not Yes; a request he already answered is not open; dates are
+never invented. The keywords stay English (parsing); the detail follows `ai.summaryLanguage`.
+`action::split` takes the line out (the last line starting with the label; markdown, bullets and
+extra whitespace tolerated; a missing or unreadable line is `None`/unknown) and it is stored as
+JSON `{"action":"yes"|"waiting"|"none","detail"}` in `ai_cache.action` (migration 6), the `text`
+column without it; `ai:done` still carries the text as written (the UI mirror is
+`src/features/ai/summaryAction.ts`). `AiCachedSummary.action` / `AiAutoSummary.action` are null for
+rows stored before it: they show no line and are never regenerated for it (the version keys did
+not change). The card shows a footer row "Action for you" + badge (Yes accent, Waiting on you
+amber, None muted) + detail. Automatic one-line summaries carry the verdict on a second line of
+their output (no detail); list rows add " · needs your reply" / " · waiting on you" after the line.
 
 Stored summaries (owner request, 4 Dec 2026: "the moment I leave the email, it's gone … twice the
 amount of tokens"). Root cause of the lost summaries: the card rendered nothing until ⇧S (its

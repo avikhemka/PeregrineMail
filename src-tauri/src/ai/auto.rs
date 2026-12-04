@@ -73,7 +73,7 @@ pub const WINDOW: usize = 300;
 /// Requests in flight at once.
 pub const CONCURRENCY: usize = 2;
 pub const EFFORT_AUTO: Effort = Effort::Low;
-const LINE_MAX_TOKENS: u32 = 120;
+const LINE_MAX_TOKENS: u32 = 140;
 const CATEGORY_MAX_TOKENS: u32 = 60;
 const LINE_THREAD_TOKENS: usize = 6_000;
 const CATEGORY_THREAD_TOKENS: usize = 1_500;
@@ -615,7 +615,10 @@ impl AutoAi {
                     }
                     match job.kind {
                         JobKind::Line { version_key, message_count, hint } => {
-                            if let Some(line) = clean_line(&text) {
+                            // The sentence, then its "Action for you" verdict (no detail).
+                            let (sentence, action) = super::action::split(&text);
+                            let action = action.map(|a| crate::types::AiSummaryAction { detail: String::new(), ..a });
+                            if let Some(line) = clean_line(&sentence) {
                                 let e = AiCacheEntry {
                                     thread_id: job.thread_id.clone(),
                                     kind: KIND_LINE.into(),
@@ -625,6 +628,7 @@ impl AutoAi {
                                     text: line,
                                     message_count,
                                     created_at: now,
+                                    action,
                                 };
                                 if let Err(er) = db.ai_cache_put(&e) {
                                     log::warn!("ai auto: summary not cached: {er}");
@@ -644,6 +648,7 @@ impl AutoAi {
                                 text: answer.clone(),
                                 message_count: 0,
                                 created_at: now,
+                                action: None,
                             };
                             if let Err(er) = db.ai_cache_put(&e) {
                                 log::warn!("ai auto: category not cached: {er}");
@@ -746,6 +751,8 @@ impl AutoAi {
             }
         };
         let in_window: HashSet<String> = recents.iter().map(|r| r.id.clone()).collect();
+        // "Action for you": who the owner is, read once per pass when a line is to be written.
+        let mut owner: Option<super::action::Owner> = None;
         let (labelled, seen_cat, seen_line, settling, body_wait) = {
             let s = self.state.lock();
             (s.labels.keys().cloned().collect::<HashSet<_>>(), s.seen_cat.clone(), s.seen_line.clone(), now < s.settle_until, s.body_wait.clone())
@@ -836,7 +843,8 @@ impl AutoAi {
                         }
                         new_seen_line.push((r.id.clone(), hint));
                     } else {
-                        let prepared = self.prepare_line(p, model, &t);
+                        let owner = owner.get_or_insert_with(|| self.ai.owner(mail));
+                        let prepared = self.prepare_line(p, model, &t, owner);
                         // The list row's count (what the UI compares with), drafts included.
                         let kind = JobKind::Line { version_key: vk, message_count: r.message_count, hint };
                         jobs.push(job(&r, kind, prepared, LINE_MAX_TOKENS));
@@ -905,8 +913,8 @@ impl AutoAi {
         AiService::thread_budget(self.ai.context_length(p, model), max_tokens, system).min(cap)
     }
 
-    fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail) -> Prepared {
-        let system = prompts::line_summary_system(&self.ai.summary_language());
+    fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail, owner: &super::action::Owner) -> Prepared {
+        let system = prompts::line_summary_system(&self.ai.summary_language(), owner);
         let fit = context::fit_thread(t, self.budget(p, model, LINE_MAX_TOKENS, &system, LINE_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
         let mut pr = self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None);
@@ -993,7 +1001,7 @@ impl AutoAi {
         db.ai_cache_get_many(&ids, KIND_LINE, p.id(), &model)
             .unwrap_or_default()
             .into_iter()
-            .map(|e| (e.thread_id, AiAutoSummary { text: e.text, message_count: e.message_count, created_at: e.created_at }))
+            .map(|e| (e.thread_id, AiAutoSummary { text: e.text, message_count: e.message_count, created_at: e.created_at, action: e.action }))
             .collect()
     }
 

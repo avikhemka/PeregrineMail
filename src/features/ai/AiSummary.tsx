@@ -12,7 +12,7 @@
 // (summaryRuns.ts): it is stored once finished, and the card re-attaches when it opens again.
 
 import { useEffect, useRef, useState } from "react";
-import { api, type AiCachedSummary, type ThreadDetail } from "../../lib/api";
+import { api, type AiCachedSummary, type AiSummaryAction, type ThreadDetail } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
 import { useSettings } from "../settings/store";
 import { displayKeys, keymap } from "../../lib/keys";
@@ -22,6 +22,7 @@ import { markSummaryCard, summaryTakesEsc } from "./escOrder";
 import { summaryCache, useAiStatus, type CachedSummary } from "./store";
 import { dropSummary, startSummary, summaryRunOf, useSummaryRuns } from "./summaryRuns";
 import { cachedFrom } from "./openExtras";
+import { ACTION_WORD, actionLine, splitAction } from "./summaryAction";
 import { AiErrorCard, IconCopy, IconQuill, IconRefresh } from "./ui";
 import "./ai.css";
 import "./translate.css";
@@ -38,6 +39,8 @@ type Done = {
   newer?: number;
   /** Written in another language than the Summary language setting. */
   otherLanguage?: boolean;
+  /** "Action for you" (null: a summary stored before it, or the model left it out). */
+  action?: AiSummaryAction | null;
 };
 type State =
   | { k: "hidden" }
@@ -54,7 +57,7 @@ export function asDone(c: CachedSummary, count: number | null): Done {
   const same = count === null || (c.auto ? c.seenCount === undefined || c.seenCount === count : c.messageCount === count);
   const current = c.current && same;
   const newer = c.current && !same && count !== null ? Math.max(1, count - (c.seenCount ?? c.messageCount)) : c.newer;
-  return { k: "done", text: c.text, messageCount: c.messageCount, cached: true, current, auto: c.auto, model: c.model, newer, otherLanguage: c.otherLanguage };
+  return { k: "done", text: c.text, messageCount: c.messageCount, cached: true, current, auto: c.auto, model: c.model, newer, otherLanguage: c.otherLanguage, action: c.action ?? null };
 }
 
 /**
@@ -94,6 +97,18 @@ export function parseSummary(text: string): { lead: string; points: string[] } {
   return { lead: lead.join(" "), points };
 }
 
+/** The summary's "Action for you" footer: the label, a badge (Yes accent, Waiting on you amber,
+ *  None muted) and the detail. */
+export function ActionRow({ action }: { action: AiSummaryAction }) {
+  return (
+    <div className={`ai-sum-action ai-sum-action--${action.action}`} data-action={action.action}>
+      <span className="ai-sum-action-label">Action for you</span>
+      <span className={`ai-sum-badge ai-sum-badge--${action.action}`}>{ACTION_WORD[action.action]}</span>
+      {action.detail && <span className="ai-sum-action-detail">{action.detail}</span>}
+    </div>
+  );
+}
+
 /** `keysActive` false: a shell modal is open over the conversation, ⇧S must not start a summary
  *  behind it (the card itself stays as it is). */
 export function AiSummary({ threadId, detail, keysActive = true }: { threadId: string; detail: ThreadDetail | undefined; keysActive?: boolean }) {
@@ -120,7 +135,7 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
         : r?.status === "error" && r.err
           ? { k: "error", err: r.err }
           : r?.status === "done"
-            ? { k: "done", text: r.text, messageCount: r.messageCount, cached: !fresh.current, current: true, auto: false, model: r.model }
+            ? { k: "done", text: r.text, messageCount: r.messageCount, cached: !fresh.current, current: true, auto: false, model: r.model, action: r.action ?? null }
             : base;
   /** The user asked for the card (⇧S, Update, ↻): Esc closes it before the conversation. */
   const [summoned, setSummoned] = useState(() => r?.status === "loading");
@@ -207,7 +222,9 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
   if (!usable || st.k === "hidden") return null;
 
   const keys = displayKeys(keymap.keysFor("ai.summarize")[0] ?? "shift+s").join("");
-  const text = st.k === "loading" || st.k === "done" ? st.text : "";
+  // The "Action for you" line is a footer row, never body text: held back while it streams in.
+  const { body: text, action } =
+    st.k === "loading" ? splitAction(st.text, true) : st.k === "done" ? { body: st.text, action: st.action ?? null } : { body: "", action: null };
   const { lead, points } = parseSummary(text);
   const stale = st.k === "done" && (!st.current || (!st.auto && st.messageCount !== count));
   const newer = st.k !== "done" ? 0 : !st.current && st.newer !== undefined ? st.newer : Math.max(0, count - st.messageCount);
@@ -216,7 +233,7 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
   const auto = st.k === "done" && st.auto;
 
   const copy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
+    void navigator.clipboard?.writeText(action ? `${text}\n\n${actionLine(action)}` : text).then(() => {
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     });
@@ -283,11 +300,12 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
                   {points.map((p, i) => (
                     <li key={i}>
                       {p}
-                      {st.k === "loading" && i === points.length - 1 && <span className="ai-caret" aria-hidden="true" />}
+                      {st.k === "loading" && !action && i === points.length - 1 && <span className="ai-caret" aria-hidden="true" />}
                     </li>
                   ))}
                 </ul>
               )}
+              {action && <ActionRow action={action} />}
             </>
           )}
         </div>

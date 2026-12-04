@@ -3,7 +3,7 @@
 // With no key every AI surface renders nothing (AI-1).
 
 import { useEffect, useState } from "react";
-import { api, type AiProvider, type AiStatus } from "../../lib/api";
+import { api, type AiProvider, type AiStatus, type AiSummaryAction } from "../../lib/api";
 import { keymap } from "../../lib/keys";
 import { AiBus } from "./stream";
 
@@ -109,6 +109,8 @@ export interface CachedSummary {
   newer?: number;
   /** Written in another language than the Summary language setting. */
   otherLanguage?: boolean;
+  /** "Action for you" (null: stored before it, or the model left it out). */
+  action?: AiSummaryAction | null;
   /** The conversation's non-draft count when the backend said `current` (an automatic one is
    *  current while the count stays; its own `messageCount` is the list row's, drafts included). */
   seenCount?: number;

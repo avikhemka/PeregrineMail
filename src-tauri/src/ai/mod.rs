@@ -10,6 +10,7 @@
 //! model caches); finished summaries and translations in the `ai_cache` table; every
 //! request's tokens and cost in `ai_usage` (`spend.rs`, shown in Settings → AI).
 
+pub mod action;
 pub mod anthropic;
 pub mod ask;
 pub mod auto;
@@ -438,6 +439,15 @@ impl AiService {
         );
         *g = Some(db.clone());
         Ok(db)
+    }
+
+    /// "Action for you": who the owner is: every account's address and display name, then every
+    /// identity (aliases) and its name. Local reads only.
+    pub fn owner(&self, mail: &dyn MailSource) -> action::Owner {
+        let accounts: Vec<(String, String)> = mail.account_ids().iter().filter_map(|id| mail.account(id)).collect();
+        let identities = self.appdb().ok().and_then(|db| db.identity_list(None).ok()).unwrap_or_default();
+        let pairs = accounts.iter().map(|(e, n)| (e.as_str(), n.as_str())).chain(identities.iter().map(|i| (i.email.as_str(), i.name.as_str())));
+        action::Owner::from_pairs(pairs)
     }
 
     fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> CmdResult<Option<T>> {
@@ -1055,8 +1065,8 @@ impl AiService {
                     .map_err(CmdError::from)?
                     .ok_or_else(|| err("not-found", format!("thread {}", a.thread_id)))?;
                 self.require_enabled(&t.account_id)?;
-                let system = prompts::summarize_system(&self.summary_language());
-                let max_tokens = 500;
+                let system = prompts::summarize_system(&self.summary_language(), &self.owner(mail));
+                let max_tokens = 600;
                 let f = context::fit_thread(&t, Self::thread_budget(self.context_length(p, &model), max_tokens, &system));
                 let user = prompts::summarize_user(&f.text);
                 let message_count = summary_version(&t).1;
@@ -1316,6 +1326,7 @@ impl AiService {
             newer_messages: if same_state { 0 } else { count.saturating_sub(e.message_count).max(1) },
             auto,
             other_language: !lang_ok,
+            action: e.action,
         }))
     }
 
@@ -1520,6 +1531,7 @@ impl AiService {
                     text: String::new(),
                     message_count: c.message_count,
                     created_at: 0,
+                    action: None,
                 })
             }),
             None => None,
@@ -1592,7 +1604,12 @@ impl AiService {
                         let incomplete = is_translation && (source_cut || meter2.cut_short());
                         if let Some((db, mut e)) = cache.take() {
                             if !text.trim().is_empty() && !incomplete {
-                                e.text = text.clone();
+                                // A summary's "Action for you" line is kept as its own field.
+                                if e.kind == CACHE_SUMMARY {
+                                    (e.text, e.action) = action::split(&text);
+                                } else {
+                                    e.text = text.clone();
+                                }
                                 e.created_at = crate::appdb::now_unix();
                                 if let Err(er) = db.ai_cache_put(&e) {
                                     log::warn!("ai: {} not cached: {er}", e.kind.split(':').next().unwrap_or("result"));

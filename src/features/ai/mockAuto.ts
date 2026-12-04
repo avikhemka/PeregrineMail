@@ -24,11 +24,20 @@ export function mockAiCategoryOf(row: ThreadRow): string | null {
   return "none";
 }
 
+/** e2e: the verdict of chosen rows ("legacy": a line stored before "Action for you"). */
+export const mockAutoActions = new Map<string, "yes" | "waiting" | "none" | "legacy">();
+
 export function mockAutoSummary(row: ThreadRow): AiAutoSummary | null {
   if (!settingsMock.value("ai.auto.summaries") || row.messageCount < MOCK_LONG_MESSAGES) return null;
   const who = row.participants[0]?.name?.split(" ")[0] ?? row.participants[0]?.email ?? "Someone";
   const subj = row.subject || "this";
-  return { text: `${who} and ${row.messageCount - 1} replies on “${subj}”; waiting on your answer.`, messageCount: row.messageCount, createdAt: Math.floor(Date.now() / 1000) };
+  // "Action for you" by message count: 3n → yes, 3n+1 → waiting, 3n+2 → none; 9+ messages: a
+  // line stored before it (no verdict).
+  const n = row.messageCount;
+  const forced = mockAutoActions.get(row.id);
+  const kind = forced ? (forced === "legacy" ? null : forced) : n >= 9 ? null : (["yes", "waiting", "none"] as const)[n % 3];
+  const action = kind ? { action: kind, detail: "" } : null;
+  return { text: `${who} and ${n - 1} replies on “${subj}”.`, messageCount: n, createdAt: Math.floor(Date.now() / 1000), action };
 }
 
 export function installAutoMock(d: {
