@@ -60,7 +60,11 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    result and **Save**. With **Use my writing style** on in the ⌘J bar, drafts get these notes
    plus up to 12 of your own sent emails, ones to the same people first.
    The model, and what AI has cost (today, this month, all time), are in the same place;
-   **Model for each job** there lets drafts, summaries, automatic AI and so on each use their own model.
+   **Model for each job** there lets drafts, summaries, translation, automatic AI and so on each use their own model.
+   Summaries are kept: a conversation you summarised (or that has an automatic summary) shows it
+   again when you open it, with no new request; they and Ask answers are always written in English
+   (**Summary language**). Mail in another language shows **Translate** (⇧T): the language is
+   detected on your Mac, and the translation (sent only when you ask) is kept too.
 
 4. **Run.** Build the app (engine included) and open it:
 

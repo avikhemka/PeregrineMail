@@ -368,7 +368,7 @@ pub static KEYS: &[KeyDef] = &[
     KeyDef {
         key: "ai.models",
         doc: "OpenRouter model per job, {job: model id}; a job left out uses ai.defaultModel. Jobs: draft, edit, \
-              summarize, ask, style, auto-summary, auto-category. A model OpenRouter no longer offers falls back \
+              summarize, ask, style, auto-summary, auto-category, translate. A model OpenRouter no longer offers falls back \
               to the default.",
         default: || json!({}),
         validate: job_models,
@@ -397,6 +397,27 @@ pub static KEYS: &[KeyDef] = &[
         key: "ai.useWritingStyle",
         doc: "AI-6: an AI draft is written in your style (your writing-style notes plus up to 12 of your own sent \
               emails go with the request). On by default; the composer's AI bar follows it.",
+        default: || json!(true),
+        validate: boolean,
+    },
+    // Languages (owner request, 4 Dec 2026): summaries and translations are written in these.
+    KeyDef {
+        key: SUMMARY_LANGUAGE_KEY,
+        doc: "The language AI summaries (by hand and automatic) and Ask-your-inbox answers are written in, \
+              whatever language the mail is in. Default English.",
+        default: || json!("English"),
+        validate: language,
+    },
+    KeyDef {
+        key: TRANSLATE_TO_KEY,
+        doc: "The language Translate (⇧T) translates a conversation into. Default English.",
+        default: || json!("English"),
+        validate: language,
+    },
+    KeyDef {
+        key: OFFER_TRANSLATION_KEY,
+        doc: "Offer to translate a conversation that is not in the Translate-to language (detected on this Mac; \
+              nothing is sent until you press Translate). On by default.",
         default: || json!(true),
         validate: boolean,
     },
@@ -442,6 +463,22 @@ pub static KEYS: &[KeyDef] = &[
         validate: ai_categories,
     },
 ];
+
+pub const SUMMARY_LANGUAGE_KEY: &str = "ai.summaryLanguage";
+pub const TRANSLATE_TO_KEY: &str = "ai.translateTo";
+pub const OFFER_TRANSLATION_KEY: &str = "ai.offerTranslation";
+
+/// A language name ("English", "Nepali", "Brazilian Portuguese"): 2-40 letters, spaces,
+/// hyphens or brackets. It goes into a prompt, so nothing else is allowed.
+fn language(v: &Value) -> Result<Value, String> {
+    let s = v.as_str().map(str::trim).ok_or("must be a language name")?;
+    let ok = (2..=40).contains(&s.chars().count())
+        && s.chars().all(|c| c.is_alphabetic() || matches!(c, ' ' | '-' | '(' | ')'));
+    if !ok {
+        return Err("must be a language name such as \"English\"".into());
+    }
+    Ok(json!(s.split_whitespace().collect::<Vec<_>>().join(" ")))
+}
 
 pub const AUTO_SUMMARIES_KEY: &str = "ai.auto.summaries";
 pub const AUTO_CATEGORIZE_KEY: &str = "ai.auto.categorize";

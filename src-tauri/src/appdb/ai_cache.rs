@@ -49,6 +49,40 @@ impl AppDb {
         })
     }
 
+    /// The newest entry of `kind` for `thread_id`, whoever wrote it (any provider or model): a
+    /// stored summary stays valid when the model setting changes (the model is metadata).
+    pub fn ai_cache_latest(&self, thread_id: &str, kind: &str) -> Result<Option<AiCacheEntry>> {
+        Ok(self.ai_cache_kind_prefix(thread_id, kind, false)?.into_iter().next())
+    }
+
+    /// Entries of `thread_id` whose kind is `kind` (`prefix` false) or starts with `kind`
+    /// (`prefix` true, e.g. `translation:English:`), newest first.
+    pub fn ai_cache_kind_prefix(&self, thread_id: &str, kind: &str, prefix: bool) -> Result<Vec<AiCacheEntry>> {
+        self.read(|c| {
+            let sql = if prefix {
+                "SELECT kind, provider, model, version_key, text, message_count, created_at FROM ai_cache \
+                 WHERE thread_id=?1 AND substr(kind, 1, length(?2)) = ?2 ORDER BY created_at DESC, rowid DESC"
+            } else {
+                "SELECT kind, provider, model, version_key, text, message_count, created_at FROM ai_cache \
+                 WHERE thread_id=?1 AND kind = ?2 ORDER BY created_at DESC, rowid DESC"
+            };
+            let mut st = c.prepare_cached(sql)?;
+            let rows = st.query_map(params![thread_id, kind], |r| {
+                Ok(AiCacheEntry {
+                    thread_id: thread_id.into(),
+                    kind: r.get(0)?,
+                    provider: r.get(1)?,
+                    model: r.get(2)?,
+                    version_key: r.get(3)?,
+                    text: r.get(4)?,
+                    message_count: r.get(5)?,
+                    created_at: r.get(6)?,
+                })
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
     /// Every entry of `kind` written by `provider`/`model` (SPL-6 labels).
     pub fn ai_cache_list(&self, kind: &str, provider: &str, model: &str) -> Result<Vec<AiCacheEntry>> {
         self.read(|c| {
@@ -189,6 +223,32 @@ mod tests {
         assert_eq!(t.db.ai_cache_delete_threads(&["t1".into(), "missing".into()]).unwrap(), 3);
         assert_eq!(t.db.ai_cache_thread_ids().unwrap(), ["t2"]);
         assert!(t.db.ai_cache_get("t2", "line", "anthropic", "m").unwrap().is_some());
+    }
+
+    #[test]
+    fn latest_ignores_provider_and_model_and_prefix_matches_kinds() {
+        let t = crate::appdb::testutil::open();
+        let now = crate::appdb::now_unix();
+        assert_eq!(t.db.ai_cache_latest("t1", "summary").unwrap(), None);
+        t.db.ai_cache_put(&entry("t1", "claude-opus-5-5", now - 50)).unwrap();
+        let mut newer = entry("t1", "claude-haiku-5-5", now);
+        newer.provider = "openrouter".into();
+        newer.text = "Newest".into();
+        t.db.ai_cache_put(&newer).unwrap();
+        let got = t.db.ai_cache_latest("t1", "summary").unwrap().unwrap();
+        assert_eq!((got.text.as_str(), got.model.as_str(), got.provider.as_str()), ("Newest", "claude-haiku-5-5", "openrouter"));
+        assert_eq!(t.db.ai_cache_latest("t2", "summary").unwrap(), None, "other thread");
+
+        for (kind, at) in [("translation:English:m1", now - 5), ("translation:English:m2", now), ("translation:Spanish:m1", now)] {
+            let mut e = entry("t1", "m", at);
+            e.kind = kind.into();
+            t.db.ai_cache_put(&e).unwrap();
+        }
+        let tr = t.db.ai_cache_kind_prefix("t1", "translation:English:", true).unwrap();
+        assert_eq!(tr.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(), ["translation:English:m2", "translation:English:m1"]);
+        assert!(t.db.ai_cache_kind_prefix("t1", "translation:English:", false).unwrap().is_empty(), "exact match only without prefix");
+        // A '%' or '_' in the prefix is literal (no LIKE).
+        assert!(t.db.ai_cache_kind_prefix("t1", "translation:%", true).unwrap().is_empty());
     }
 
     #[test]

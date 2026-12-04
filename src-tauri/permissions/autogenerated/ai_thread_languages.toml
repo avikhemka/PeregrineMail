@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-thread-languages"
+description = "Enables the ai_thread_languages command without any pre-configured scope."
+commands.allow = ["ai_thread_languages"]
+
+[[permission]]
+identifier = "deny-ai-thread-languages"
+description = "Denies the ai_thread_languages command without any pre-configured scope."
+commands.deny = ["ai_thread_languages"]

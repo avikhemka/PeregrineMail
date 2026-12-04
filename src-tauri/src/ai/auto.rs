@@ -901,7 +901,7 @@ impl AutoAi {
     }
 
     fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail) -> Prepared {
-        let system = prompts::line_summary_system();
+        let system = prompts::line_summary_system(&self.ai.summary_language());
         let fit = context::fit_thread(t, self.budget(p, model, LINE_MAX_TOKENS, &system, LINE_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
         let mut pr = self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None);

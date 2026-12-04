@@ -78,7 +78,7 @@ if [[ $RUST == 1 ]]; then
     db::tests::timing_100k db::tests::timing_thread_get_heavy search::eval_tests::timing_100k splits::tests::timing_100k \
     compose::tests::contacts_search_timing compose::tests::draft_create_timing \
     ai::voice::tests::timing_100k reading::trust::tests::timing_100k \
-    appdb::ai_usage::tests::spend_timing \
+    appdb::ai_usage::tests::spend_timing ai::lang::tests::timing_bench \
     engine::sup_tests::timing_engine \
     db::bulk::tests::timing_100k \
     > "$LOGS/rust.log" 2>&1

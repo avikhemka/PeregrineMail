@@ -11,7 +11,8 @@ use crate::search::SearchService;
 use crate::state::AppState;
 use crate::types::{
     AiAskArgs, AiAutoStatus, AiAutoSummary, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiOpenRouterUsage, AiProvider,
-    AiRequest, AiSettingsInput, AiSpend, AiStarted, AiStatus, AiStyleArgs, AiSummarizeArgs, CmdError, CmdResult,
+    AiRequest, AiSettingsInput, AiSpend, AiStarted, AiStatus, AiStyleArgs, AiSummarizeArgs, AiThreadLanguages, AiTranslateArgs, CmdError,
+    CmdResult,
 };
 
 type Ai<'a> = State<'a, Arc<AiService>>;
@@ -71,6 +72,22 @@ pub async fn ai_cached_summary(ai: Ai<'_>, state: State<'_, AppState>, thread_id
     let ai = ai.inner().clone();
     let m = mail(&state, None);
     blocking(move || ai.cached_summary(&thread_id, &m)).await
+}
+
+/// Translate: each message's language (detected on this Mac, cached per message) and the
+/// stored translations into the "Translate to" language. Local only, never sends anything.
+#[tauri::command]
+pub async fn ai_thread_languages(ai: Ai<'_>, state: State<'_, AppState>, thread_id: String) -> CmdResult<AiThreadLanguages> {
+    let ai = ai.inner().clone();
+    let m = mail(&state, None);
+    blocking(move || ai.thread_languages(&thread_id, &m)).await
+}
+
+/// Translate one message into the "Translate to" language (user-triggered only). The finished
+/// text is kept in the app DB, so opening the conversation again shows it with no request.
+#[tauri::command]
+pub async fn ai_translate(ai: Ai<'_>, state: State<'_, AppState>, app: AppHandle, args: AiTranslateArgs) -> CmdResult<AiStarted> {
+    run(ai.inner(), mail(&state, None), app, AiRequest::Translate(args)).await
 }
 
 #[tauri::command]

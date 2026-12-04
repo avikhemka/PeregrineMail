@@ -70,16 +70,22 @@ export function onOpenAiSettings(fn: (focus?: SettingsFocus, accountId?: string)
 keymap.setAvailability?.("ai.compose", () => !!status?.configured);
 keymap.setAvailability?.("ai.summarize", () => !!status?.configured);
 keymap.setAvailability?.("ai.ask", () => !!status?.configured);
+keymap.setAvailability?.("ai.translate", () => !!status?.configured);
 
 // ── thread summaries (AI-4) ──
-// The app DB keeps finished summaries across restarts (PRD §7.4, ai_cached_summary); this Map
-// is the in-memory front cache. Both are keyed by provider + model + thread.
+// The app DB keeps summaries across restarts (PRD §7.4, ai_cached_summary: the newest made by
+// hand by any provider or model, else the automatic one-line summary); this Map is the
+// in-memory front cache, by thread id. The model is metadata: a model change never hides one.
 export interface CachedSummary {
   text: string;
+  /** Non-draft messages in the thread when it was written. */
   messageCount: number;
   model: string;
   provider: AiProvider;
   at: number;
+  /** Written for the thread as it was at `messageCount` (false: messages had arrived since). */
+  current: boolean;
+  /** The automatic one-line summary (AI-8). */
+  auto: boolean;
 }
 export const summaryCache = new Map<string, CachedSummary>();
-export const summaryKey = (provider: AiProvider, model: string, threadId: string) => `${provider}|${model}|${threadId}`;

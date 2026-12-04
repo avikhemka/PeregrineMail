@@ -389,7 +389,7 @@ export interface AiProviderStatus {
 }
 
 /** What an AI request is for: the per-job model setting's keys and the spend log's kinds. */
-export type AiJob = "draft" | "edit" | "summarize" | "ask" | "style" | "auto-summary" | "auto-category";
+export type AiJob = "draft" | "edit" | "summarize" | "ask" | "style" | "auto-summary" | "auto-category" | "translate";
 
 export interface AiStatus {
   /** The active provider has a key (AI-1: everything AI is hidden when false). */
@@ -443,13 +443,52 @@ export interface AiKeySaved {
   message: string | null;
 }
 
-/** PRD §7.4: a summary kept in the app DB, valid for the thread as it is now. */
+/** PRD §7.4: the stored summary of a thread (any provider or model; the newest made by hand,
+ *  else the automatic one-line summary). Shown when the conversation opens, with no request. */
 export interface AiCachedSummary {
   text: string;
   provider: AiProvider;
   model: string;
   messageCount: number;
   createdAt: number;
+  /** Written for the thread as it is now. False: `newerMessages` arrived since. */
+  current?: boolean;
+  newerMessages?: number;
+  /** The automatic one-line summary (AI-8). */
+  auto?: boolean;
+}
+
+/** A message's main language, detected on this Mac. */
+export interface AiMessageLanguage {
+  messageId: string;
+  /** ISO 639-3 (`eng`, `nep`, `hin`; `nep+hin`: Nepali or Hindi). */
+  code: string;
+  name: string;
+  english: boolean;
+}
+
+/** A stored translation of one message. */
+export interface AiStoredTranslation {
+  messageId: string;
+  lang: string;
+  text: string;
+  provider: string;
+  model: string;
+  createdAt: number;
+}
+
+/** `ai_thread_languages`: local only. */
+export interface AiThreadLanguages {
+  /** The "Translate to" language. */
+  target: string;
+  messages: AiMessageLanguage[];
+  translations: AiStoredTranslation[];
+}
+
+export interface AiTranslateArgs {
+  threadId: string;
+  messageId: string;
+  model?: string | null;
 }
 
 /** SPL-6: one user-defined AI category (setting `ai.categories`). */
@@ -930,6 +969,10 @@ export const api = {
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
   aiEdit: (args: AiEditArgs) => call<AiStarted>("ai_edit", { args }),
   aiSummarize: (args: AiSummarizeArgs) => call<AiStarted>("ai_summarize", { args }),
+  /** Translate one message (user-triggered); streams like the other AI requests. */
+  aiTranslate: (args: AiTranslateArgs) => call<AiStarted>("ai_translate", { args }),
+  /** Each message's language and the stored translations. Local only. */
+  aiThreadLanguages: (threadId: string) => call<AiThreadLanguages>("ai_thread_languages", { threadId }),
   /** Automatic AI (AI-5/AI-8/SPL-6): queue state, today's usage and caps. Local. */
   aiAutoStatus: () => call<AiAutoStatus>("ai_auto_status"),
   /** AI-8: cached one-line summaries of these threads (missing = none). Local. */

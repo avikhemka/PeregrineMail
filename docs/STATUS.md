@@ -223,9 +223,10 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   does not model this. A thread whose newest message has no body yet waits up to 10 minutes
   for it before its snippet is summarised or classified. Removing an account deletes its AI
   cache rows.
-- AI cache (PRD §7.4) holds finished thread summaries, automatic one-line summaries and AI
-  categories (per provider + model; summaries invalidated by a new message; pruned after
-  90 days / 20,000 rows). Draft, edit and ask results are not
+- AI cache (PRD §7.4) holds finished thread summaries, automatic one-line summaries, AI
+  categories and translations (pruned after 90 days / 20,000 rows). A summary made by hand is
+  served whatever the model now (the model is metadata) and, after new mail, shown marked
+  "Before the latest N messages · Update"; automatic lines and categories stay per model. Draft, edit and ask results are not
   cached, by design. The AI-6 voice-sample toggle is still per-browser `localStorage`, not a
   setting.
 - Server search (SRC-4) is built (engine `search-remote` + patch 0007, docs/m1-design.md "Server
@@ -611,3 +612,32 @@ no shortcut worked until focus was moved out.
   split (a timer raced React's commit).
 - Not run in the real app here (it would share the owner's LaunchAgent and support folder);
   the Tauri window and handlers are covered by `cargo test` (build) and the WKWebView harness.
+
+## Stored summaries, English summaries and Translate (branch `summaries-translate`, owner request 4 Dec 2026)
+
+- **Root cause of the lost summaries:** the summary card started hidden on every mount and only
+  looked for a stored summary on ⇧S, so leaving a conversation dropped it; and that lookup only
+  accepted a row written by the active provider and the *current* Summaries model for the thread
+  exactly as it is now, so a per-job model change, a provider switch or one new message made ⇧S
+  pay for a new summary. Now the card shows the stored summary as soon as the conversation opens
+  (no request, no spend): the newest made by hand by any provider or model, else the automatic
+  one-line summary ("Automatic summary · Full summary"); an older one is marked "Before the
+  latest N messages · Update". ⇧S on a current summary pulses it and sends nothing; only Update,
+  ↻ "Summarise again" (current model) or ⇧S on an older/automatic one asks again. A card that
+  opened by itself leaves Esc to the conversation; once summoned, Esc closes it first.
+- **English always:** summaries, automatic one-line summaries and Ask-your-inbox answers are
+  written in Settings → AI → Languages → Summary language (default English), whatever the
+  mail's language (prompt rule tested with Nepali mail).
+- **Translate:** each message's language is detected on the Mac (`ai/lang.rs`: script mix, common
+  Nepali/Hindi words, `whatlang` (MIT); quoted history, signatures, links and numbers ignored;
+  cached per message id; bench `ai.lang_detect`, ~0.2 ms p50 in a debug build). Mail not in
+  "Translate to" (default English) shows "Written in Nepali · Translate to English ⇧T" (Offer
+  translation, on by default). ⇧T / the palette's "Translate conversation" sends one request per
+  foreign message (job and per-job model "Translation", spend kind `translate`), streams the
+  translation in place of the body, then ⇧T toggles Show original / Show translation.
+  Translations are stored in the app DB per message and language, so a reopened conversation
+  shows them with no request, and an AI draft in it gets the English text as context.
+- Browser mock: `?langs=1` (default in plain `pnpm dev`) adds a Nepali and a Hindi conversation on
+  top of the Inbox; `__peregrineMock.aiLog` lists every request "sent" (the e2e cases assert no
+  re-spend). Not tried with a real provider or real Nepali mail.
+

@@ -166,8 +166,11 @@ export const COMMANDS = {
   "ai.summarize": c("ai-search-palette", ["thread", "list", "ai-summary"], ["typing", "composer", "no-ai-key", "sheet", "settings", "palette"], {
     thread: "a summary card streams in (section.ai-sum: loading → done); never the 'open a conversation' toast (regression 5ccfe89)",
     list: "toast 'Open a conversation to summarise it' (AiHost fallback)",
-    "ai-summary": "⇧S again re-asks the model",
-  }, "⇧S. Inert with no AI key (AI-1: no surface at all)."),
+    "ai-summary": "⇧S on a current summary keeps it (the card pulses and takes Esc) and sends nothing; ↻ Summarise again (or Update on one older than the newest mail) re-asks",
+  }, "⇧S. Inert with no AI key (AI-1: no surface at all). A stored summary (by hand, any model; else the automatic one-line) shows when the conversation opens, with no request; that card leaves Esc to the conversation until ⇧S."),
+  "ai.translate": c("ai-search-palette", ["thread"], ["list", "typing", "composer", "no-ai-key", "sheet", "settings", "palette"], {
+    thread: "in a conversation not in English (?langs=1: the Nepali one on top): each Nepali message's translation streams in place of its body and the line says 'Translated from Nepali'; ⇧T again shows the originals, again the translations; reopening shows the stored translation with no request. In an English conversation: no line, nothing happens",
+  }, "⇧T. Languages are detected on this Mac; nothing is sent until ⇧T or the line's button. Inert with no AI key."),
   "ai.ask": c("ai-search-palette", ["list", "thread", "search", "no-ai-key"], ["typing", "composer", ...MODALS], {
     list: "the Ask your inbox dialog opens with focus in the question",
     thread: "Ask opens over the conversation",

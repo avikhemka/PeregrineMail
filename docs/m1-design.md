@@ -1355,7 +1355,9 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_style_generate` | `accountId` | `AiStarted`; streams a style profile written from ~36 recent sent emails (logged in the spend log as kind `style`). Nothing is stored. Errors as drafts, plus `no-samples` (fewer than 3 usable sent emails) |
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
-| `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt} \| null` (local only; see "AI cache") |
+| `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt, current, newerMessages, auto} \| null` (local only; see "AI cache") |
+| `ai_translate` | `args: {threadId, messageId, model?}` | `AiStarted`; streams the message's own text (quoted history dropped, links kept as `text (url)`) translated into `ai.translateTo`; the finished text is stored in `ai_cache`; spend kind `translate` |
+| `ai_thread_languages` | `threadId` | `AiThreadLanguages {target, messages: [{messageId, code, name, english}], translations: [{messageId, lang, text, provider, model, createdAt}]}`; local only (see "Languages and Translate") |
 | `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}`; what the request had used is still logged |
 | `ai_spend` | `dayStart`, `monthStart` (unix s, local midnight) | `AiSpend {today, month, allTime: {costUsd, estimatedUsd, requests, tokens, unpriced}, byFeature, byModel: [{key, provider?, costUsd, estimatedUsd, requests, tokens, unpriced}] (last 30 days, top 8), since}`; local only |
 | `ai_spend_clear` | – | rows deleted |
@@ -1387,15 +1389,15 @@ setup (handed in via `AiService::new_default(appdb)`).
 
 Per-job models (owner request, 3 Dec 2026). Every request is one job (`ai/jobs.rs`; the ids are
 the spend log's kinds): `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summary`,
-`auto-category`. Each provider keeps a `{job: model id}` map (`ai.models`,
+`auto-category`, `translate`. Each provider keeps a `{job: model id}` map (`ai.models`,
 `ai.anthropic.models`; set with `ai_settings_set {jobModels, modelProvider}`, "" = back to the
 default). `AiService::model_for(provider, job, explicit)` is the one resolution: the request's
 own model, else the job's model when the provider still offers it (it is in the cached model
 list, or for the Claude API without a cache the built-in list; no list = trusted; a Claude API
 alias or snapshot of a listed model and an OpenRouter `:variant` of a listed model count as
 offered; the list's ids are parsed once per list), else the default model, else `no-model`. A stale choice is kept but not used, never failing a request;
-`ai_status` reports `providers[p].jobModels` and `staleJobs`. The AI cache stays keyed by
-provider + model: `ai_cached_summary` looks under the Summaries model, the automatic queue
+`ai_status` reports `providers[p].jobModels` and `staleJobs`. Summaries made by hand are not
+tied to the model (see "AI cache": the model is metadata); the automatic queue
 stores and reads one-line summaries under the Automatic summaries model and classifications
 under the Automatic categories model (a new model for either starts that feature over from its
 own cache; the other is untouched). The queue reports `no-model` when no feature that is on
@@ -1406,16 +1408,55 @@ million tokens), "Reset all to default", and a quiet warning on a stale row. Mod
 names appear only in Settings.
 
 AI cache (PRD §7.4; app-DB table `ai_cache`, migration 3). One row per `(thread_id, kind,
-provider, model)` with `version_key`, `text`, `message_count`, `created_at`; `kind` is
-`"summary"` today. `version_key` = `"<newest non-draft message id>:<non-draft count>"`. A
-summary that finishes (`ai:done`, non-empty) is upserted; failed or cancelled ones are not.
-`ai_cached_summary(threadId)` returns the row for the active provider and its Summaries model (per-job choice, else the default) only
-when its `version_key` matches the thread now (a new message invalidates it; a new draft does
-not), the provider has a key and the thread's account has AI on. Each write prunes rows older
-than 90 days and keeps the newest 20,000 (all kinds; was 5,000 before automatic AI). UI: ⇧S shows a stored summary at once, marked "from
-earlier", without sending anything (in-memory front cache in `store.ts`, keyed the same way and
-used only while the thread's non-draft message count is unchanged);
-↻ asks again.
+provider, model)` with `version_key`, `text`, `message_count`, `created_at`. Kinds: `summary`
+(by hand, ⇧S), `line` and `category` (automatic AI, below) and `translation:<language>:<message
+id>` (Translate; `version_key` = the message id). Summary `version_key` =
+`"<newest non-draft message id>:<non-draft count>"`. A summary or translation that finishes
+(`ai:done`, non-empty) is upserted; failed or cancelled ones are not. Each write prunes rows
+older than 90 days and keeps the newest 20,000 (all kinds).
+
+Stored summaries (owner request, 4 Dec 2026: "the moment I leave the email, it's gone … twice the
+amount of tokens"). Root cause of the lost summaries: the card rendered nothing until ⇧S (its
+state started hidden on every mount, so leaving the conversation dropped it), and the lookup
+behind ⇧S only accepted a row written by the active provider and the *current* Summaries model
+for the thread *exactly as it is now*; any per-job model change, provider switch or new message
+made it miss, and ⇧S then paid for a new summary. Now `ai_cached_summary(threadId)` returns the
+newest `summary` row of the thread whoever wrote it (provider and model are metadata, returned
+so Settings-free UI can say "written earlier"), else the newest automatic `line` row (`auto:
+true`), with `current` (its `version_key` matches the thread now; drafts don't count) and
+`newerMessages` (non-draft messages since, at least 1 when not current). It needs no key and
+sends nothing; an account with AI off gets null. UI (`AiSummary.tsx`): on open the card looks it
+up (in-memory front cache by thread id first, so J back to a conversation shows it on the first
+frame) and shows it at once: "N messages · from earlier", the automatic one as "Automatic
+summary · One line" with "Full summary", an older one as "Before the latest N messages · Update".
+Only Update, ↻ "Summarise again" (uses the current Summaries model) or ⇧S on an older/automatic
+card asks the model; ⇧S on a current card pulses it and sends nothing. A card that opened by
+itself leaves Esc to the conversation; once summoned (⇧S, Update, ↻) Esc closes it first.
+
+Languages and Translate (owner request, 4 Dec 2026). Output language: summaries (⇧S), automatic
+one-line summaries and Ask-your-inbox answers are written in `ai.summaryLanguage` (default
+English) whatever the mail's language (`prompts::write_in`: "Write in English, whatever language
+the emails are written in … never answer in another language"); the old "use the thread's / the
+question's language" lines are gone. Detection (`ai/lang.rs`, local, no network): a message's own
+text (`html_to_text`, quoted history already dropped; signature after `-- `, `>` lines, links,
+addresses and numbers removed; at most 1,500 chars) → script mix: Devanagari is told apart with
+common Nepali / Hindi words, then `whatlang` (MIT) restricted to Nepali/Hindi/Marathi, else
+"Nepali or Hindi" (`nep+hin`); Latin text is English when ≥ 25 % of its words are common English
+words or whatlang is unsure (never offer on a guess), else whatlang's language; other scripts are
+named by whatlang. Fewer than 12 letters (short replies, numbers only) = unknown, no offer.
+Results are cached in memory per message id (`AiService::langs`, 4,096 entries); a message
+without a body is not cached. ~0.1 ms per message (bench `ai.lang_detect`, budget p95 2 ms).
+Translate: `ai_thread_languages` (on open, after paint) returns each message's language and the
+stored translations into `ai.translateTo`; `TranslateBar.tsx` shows "Written in Nepali ·
+Translate to English ⇧T" when `ai.offerTranslation` (default on) and a non-draft message is not
+in the target language. ⇧T (`ai.translate`, palette "Translate conversation") sends one
+`ai_translate` per such message (job/model "Translation", spend kind `translate`, effort low;
+prompt: faithful and complete, keep paragraphs, lists, names, numbers, amounts, dates, links;
+the email is quoted data), streams each into the reading view in place of its body
+(`TranslatedBody`), then ⇧T toggles "Show original / Show translation". Stored translations show
+on reopen with no request. An AI draft in a translated conversation gets each translated
+message's text after its original ("[English translation]"), so the draft has it in English;
+nothing else in the composer changes.
 
 Context. Thread context comes from `Db::thread_get`: each non-draft message as
 `From/To/Cc/Date` + body text (sanitised HTML → text, `.pg-quoted` blocks dropped; snippet when
@@ -2662,10 +2703,13 @@ registered: it is never in the file and `settings_set` refuses it.
 | `ai.provider` | `"openrouter"` \| `"anthropic"` | `"openrouter"` | ai | Active AI provider (OpenRouter or the Claude API) |
 | `ai.defaultModel` | string \| null | null | ai | OpenRouter default model |
 | `ai.anthropic.defaultModel` | string \| null | null (= `claude-opus-5-5`) | ai | Claude API default model |
-| `ai.models` | `{job: model id}` (jobs: `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summary`, `auto-category`; blank dropped) | `{}` | ai (`AiService::model_for`) | OpenRouter model per job; a job left out uses `ai.defaultModel`; a model no longer in the cached list falls back to the default (Settings shows a warning on that row) |
+| `ai.models` | `{job: model id}` (jobs: `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summary`, `auto-category`, `translate`; blank dropped) | `{}` | ai (`AiService::model_for`) | OpenRouter model per job; a job left out uses `ai.defaultModel`; a model no longer in the cached list falls back to the default (Settings shows a warning on that row) |
 | `ai.anthropic.models` | same | `{}` | ai | Claude API model per job (falls back to `ai.anthropic.defaultModel`) |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
 | `ai.styleProfiles` | `{accountId: text}` (each ≤ 2,000 chars, trimmed; blank dropped) | `{}` | ai (`ai_style_get` / `ai_style_set`) | AI-6 writing-style notes; sent with a draft only while "Write in my style" (`ai.useWritingStyle`) is on; dropped when the account is removed |
+| `ai.summaryLanguage` | language name (2–40 letters, spaces, `-`, `()`) | `"English"` | ai (prompts) | summaries, automatic one-line summaries and Ask answers are written in it, whatever the mail's language |
+| `ai.translateTo` | language name | `"English"` | ai, UI | Translate (⇧T) target; stored translations are per language |
+| `ai.offerTranslation` | bool | `true` | UI | show the "Written in … · Translate" line for mail not in `ai.translateTo` (detected locally) |
 | `ai.useWritingStyle` | bool | `true` | UI (composer AI bar sends `useVoiceSamples`) | AI-6 "Write in my style" (Settings → AI → Your writing style): drafts get the style notes and up to 12 sent emails. The bar shows "Using your writing style" (or "Writing style off") instead of a per-bar switch; the old per-bar `localStorage` `pg.ai.useVoice` = off migrates into it once |
 | `ai.auto.summaries` | bool | `false` | ai `auto` | AI-8 automatic one-line summaries (sends mail to the provider in the background) |
 | `ai.auto.categorize` | bool | `false` | ai `auto` | SPL-6 automatic AI categories (same) |

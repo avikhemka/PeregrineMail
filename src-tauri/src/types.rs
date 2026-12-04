@@ -827,6 +827,16 @@ pub struct AiCachedSummary {
     /// Non-draft messages in the thread when it was written.
     pub message_count: u32,
     pub created_at: i64,
+    /// Written for the thread as it is now (its newest message and count). False: messages
+    /// arrived since; it is still shown, marked, and only redone on the user's action.
+    #[serde(default = "yes")]
+    pub current: bool,
+    /// Messages that arrived since it was written (0 while current).
+    #[serde(default)]
+    pub newer_messages: u32,
+    /// The automatic one-line summary (AI-8), shown when there is no summary made by hand.
+    #[serde(default)]
+    pub auto: bool,
 }
 
 /// One user-defined AI category (SPL-6), stored in the `ai.categories` setting.
@@ -969,6 +979,54 @@ pub enum AiRequest {
     Ask(AiAskArgs),
     /// AI-6: generate a writing-style profile (`ai_style_generate`).
     Style(AiStyleArgs),
+    /// Translate one message (`ai_translate`).
+    Translate(AiTranslateArgs),
+}
+
+/// Translate one message of a thread into the "Translate to" language (`ai.translateTo`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTranslateArgs {
+    pub thread_id: String,
+    pub message_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// A message's main language, detected on this Mac (`ai::lang`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMessageLanguage {
+    pub message_id: String,
+    /// ISO 639-3 (`eng`, `nep`, `hin`; `nep+hin` when it can't tell the two apart).
+    pub code: String,
+    /// English name: "Nepali", "Nepali or Hindi".
+    pub name: String,
+    pub english: bool,
+}
+
+/// A stored translation of one message (app DB, any provider or model).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStoredTranslation {
+    pub message_id: String,
+    /// The language it was translated into.
+    pub lang: String,
+    pub text: String,
+    pub provider: String,
+    pub model: String,
+    pub created_at: i64,
+}
+
+/// `ai_thread_languages`: each message's language and the stored translations into
+/// `target` (`ai.translateTo`). Local only, no request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiThreadLanguages {
+    pub target: String,
+    /// Messages with text to tell from (others are left out).
+    pub messages: Vec<AiMessageLanguage>,
+    pub translations: Vec<AiStoredTranslation>,
 }
 
 /// One thread an `ask` request carries, numbered as the model cites it (`[n]`).

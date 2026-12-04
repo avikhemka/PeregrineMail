@@ -59,11 +59,11 @@
       "cells": 97
     },
     "ai-search-palette": {
-      "commands": 12,
+      "commands": 13,
       "localKeys": 22,
-      "works": 66,
-      "inert": 42,
-      "cells": 108
+      "works": 67,
+      "inert": 49,
+      "cells": 116
     },
     "reading-and-misc": {
       "commands": 8,
@@ -73,9 +73,9 @@
       "cells": 26
     },
     "total": {
-      "commands": 63,
+      "commands": 64,
       "localKeys": 44,
-      "cells": 590
+      "cells": 598
     }
   },
   "commands": [
@@ -435,7 +435,7 @@
         },
         {
           "at": "src/features/ai/AiSummary.tsx",
-          "enabled": "shown"
+          "enabled": "takesEsc"
         },
         {
           "at": "src/features/composer/Composer.tsx",
@@ -1510,9 +1510,9 @@
       "effect": {
         "thread": "a summary card streams in (section.ai-sum: loading → done); never the 'open a conversation' toast (regression 5ccfe89)",
         "list": "toast 'Open a conversation to summarise it' (AiHost fallback)",
-        "ai-summary": "⇧S again re-asks the model"
+        "ai-summary": "⇧S on a current summary keeps it (the card pulses and takes Esc) and sends nothing; ↻ Summarise again (or Update on one older than the newest mail) re-asks"
       },
-      "notes": "⇧S. Inert with no AI key (AI-1: no surface at all)."
+      "notes": "⇧S. Inert with no AI key (AI-1: no surface at all). A stored summary (by hand, any model; else the automatic one-line) shows when the conversation opens, with no request; that card leaves Esc to the conversation until ⇧S."
     },
     {
       "id": "ai.ask",
@@ -1554,6 +1554,38 @@
         "no-ai-key": "toast 'Add an OpenRouter key to ask your inbox' with an AI settings action"
       },
       "notes": "⇧A"
+    },
+    {
+      "id": "ai.translate",
+      "title": "Translate conversation",
+      "keys": [
+        "shift+t"
+      ],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/ai/TranslateBar.tsx",
+          "enabled": "usable && keysActive && foreign.length > 0"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer",
+        "no-ai-key",
+        "sheet",
+        "settings",
+        "palette"
+      ],
+      "effect": {
+        "thread": "in a conversation not in English (?langs=1: the Nepali one on top): each Nepali message's translation streams in place of its body and the line says 'Translated from Nepali'; ⇧T again shows the originals, again the translations; reopening shows the stored translation with no request. In an English conversation: no line, nothing happens"
+      },
+      "notes": "⇧T. Languages are detected on this Mac; nothing is sent until ⇧T or the line's button. Inert with no AI key."
     },
     {
       "id": "snooze.open",
