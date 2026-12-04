@@ -14,6 +14,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
 import { api, type AiEditOp } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
+import { isImeKey } from "../../lib/keys";
 import { showToast } from "../../app/toasts";
 import type { EditorHandle } from "../composer/Editor";
 import { describeAiError, type AiErrorView } from "./errors";
@@ -72,7 +73,7 @@ export function toneListKey(
   tone: string,
   count = TONES.length,
 ): ToneKey {
-  if (e.isComposing || e.keyCode === 229) return null;
+  if (isImeKey(e)) return null;
   if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
     const d = /^Digit([1-9])$/.exec(e.code ?? "")?.[1] ?? (/^[1-9]$/.test(e.key) ? e.key : null);
     const n = Number(d);
@@ -530,7 +531,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       // ↵ writes; ⇧↵ is a new line in the instructions (the textarea's own key).
       // Only from the box: Enter / Space on the style line's links open Settings.
       if (e.target !== inputRef.current) return;
-      if (k === "Enter" && !e.shiftKey && !e.metaKey && !e.nativeEvent.isComposing) {
+      if (k === "Enter" && !e.shiftKey && !e.metaKey && !isImeKey(e.nativeEvent)) {
         stop();
         startDraft();
       } else if (k === "Enter" && e.shiftKey) {

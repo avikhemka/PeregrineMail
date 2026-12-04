@@ -296,15 +296,18 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
         }
       }
     }
-    if (!fileId) {
-      // No attachment: Space pages down. Scroll the conversation itself: after a keyboard open
-      // focus is on <body>, which the browser's own Space scroll can't move.
-      const el = scroller.current;
-      if (!el || el.scrollHeight <= el.clientHeight) return false;
-      el.scrollBy({ top: Math.max(40, el.clientHeight - 40) });
-      return true;
-    }
+    // No attachment: Space falls through to thread.pageDown.
+    if (!fileId) return false;
     readingApi.fileQuicklook(fileId).catch((e) => toast("Couldn’t preview the attachment", errText(e), true));
+    return true;
+  }, !!detail && !unsub && keysActive);
+  // Space with no attachment pages down, and keeps paging while held (thread.pageDown repeats).
+  // Scroll the conversation itself: after a keyboard open focus is on <body>, which the
+  // browser's own Space scroll can't move.
+  useCommand("thread.pageDown", () => {
+    const el = scroller.current;
+    if (!el || el.scrollHeight <= el.clientHeight) return false;
+    el.scrollBy({ top: Math.max(40, el.clientHeight - 40) });
     return true;
   }, !!detail && !unsub && keysActive);
 

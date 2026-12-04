@@ -27,6 +27,7 @@ import {
   type CondKind,
 } from "./rules";
 import "./splits.css";
+import { isImeKey } from "../../lib/keys";
 
 interface Props {
   accounts: AccountSummary[];
@@ -255,6 +256,8 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
         role="dialog"
         aria-label="Edit splits"
         onKeyDown={(e) => {
+          // An IME's Enter / Esc confirm or cancel its candidate in a field: never save or close.
+          if (isImeKey(e.nativeEvent)) return e.stopPropagation();
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
             e.stopPropagation();

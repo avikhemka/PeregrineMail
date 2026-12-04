@@ -6,7 +6,7 @@
 // behind it, wherever focus is inside the sheet.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { displayKeys, keymap } from "../../lib/keys";
+import { displayKeys, isImeKey, keymap } from "../../lib/keys";
 import { useSettings } from "../settings/store";
 import { Kbd } from "../settings/ui";
 import { COMPOSER_GROUP, commandKeys, filterRows, groupRows, sheetKeyAction, sheetKeys, sheetRows, type SheetRow } from "./sheet";
@@ -35,7 +35,7 @@ export interface SheetKeyState {
 export function sheetKeyListener(get: () => SheetKeyState): (e: KeyboardEvent) => void {
   return (e) => {
     e.stopPropagation();
-    if (e.isComposing) return;
+    if (isImeKey(e)) return;
     const { q, closeKeys, onClose, input, list, setQ, settingsKeys, onOpenSettings } = get();
     const a = sheetKeyAction(e, { inFilter: !!input && (e.target as unknown) === input, filter: q, closeKeys, settingsKeys });
     if (a.kind === "native") return;

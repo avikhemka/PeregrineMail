@@ -385,7 +385,7 @@ test("⇧U in the list does nothing (no toast, no dialog, nothing sent)", { cove
   assert.equal(await calls(app, "unsubscribe_one_click"), 0);
 });
 
-test("⇧U typed into the palette or search field over a conversation goes into the field", { covers: ["thread.unsubscribe@typing", "attachment.quicklook@typing"] }, async (app) => {
+test("⇧U typed into the palette or search field over a conversation goes into the field", { covers: ["thread.unsubscribe@typing", "attachment.quicklook@typing", "thread.pageDown@typing"] }, async (app) => {
   await openRow(app, ONE_FILE);
   const q0 = await calls(app, "file_quicklook");
   await app.press("mod+k");
@@ -402,7 +402,7 @@ test("⇧U typed into the palette or search field over a conversation goes into 
   assert.equal(await calls(app, "file_quicklook"), q0, "Space in the palette did not Quick Look");
 });
 
-test("⇧U, ⇧I and Space typed in the search field (list) go into the field", { covers: ["thread.unsubscribe@typing", "thread.loadImages@typing", "attachment.quicklook@typing"] }, async (app) => {
+test("⇧U, ⇧I and Space typed in the search field (list) go into the field", { covers: ["thread.unsubscribe@typing", "thread.loadImages@typing", "attachment.quicklook@typing", "thread.pageDown@typing"] }, async (app) => {
   await cursorTo(app, ONE_CLICK);
   await app.press("/");
   await app.until((s) => s.search?.focused, "search field focused");
@@ -514,7 +514,7 @@ async function openRowFromThread(app, id) {
   await openRow(app, id);
 }
 
-test("Space with no attachment scrolls the conversation (no Quick Look)", { covers: ["attachment.quicklook@thread"] }, async (app) => {
+test("Space with no attachment scrolls the conversation (no Quick Look)", { covers: ["attachment.quicklook@thread", "thread.pageDown@thread"] }, async (app) => {
   await openRow(app, ONE_CLICK);
   // Wait until the newsletter body is laid out and taller than the column.
   const x0 = await rUntil(app, (s) => s.scrollMax > 100, "a conversation taller than the window", 6000);
@@ -525,7 +525,7 @@ test("Space with no attachment scrolls the conversation (no Quick Look)", { cove
   assert.equal(await calls(app, "file_quicklook"), 0, "no Quick Look");
 });
 
-test("Space after J/K, modal round trips and a late AI status previews the conversation on screen's attachment", { covers: ["attachment.quicklook@thread"], query: { aistatusdelay: "1200" } }, async (app) => {
+test("Space after J/K, modal round trips and a late AI status previews the conversation on screen's attachment", { covers: ["attachment.quicklook@thread", "thread.pageDown@thread"], query: { aistatusdelay: "1200" } }, async (app) => {
   // From a conversation with attachments to one without: Space must scroll, not preview the
   // previous conversation's file (stale detail).
   await openRow(app, ONE_FILE); // index 1
@@ -564,7 +564,7 @@ test("Space in the list opens the cursor row, never Quick Look (also after a con
   await rUntil(app, (x) => (x.calls.file_quicklook ?? 0) === 1, "Space in the conversation Quick Looks");
 });
 
-test("Space in the composer types a space (reply on a conversation with an attachment)", { covers: ["attachment.quicklook@composer"] }, async (app) => {
+test("Space in the composer types a space (reply on a conversation with an attachment)", { covers: ["attachment.quicklook@composer", "thread.pageDown@composer"] }, async (app) => {
   await openRow(app, ONE_FILE);
   await app.press("r");
   await rUntil(app, (s) => s.editorFocused, "reply body focused");
@@ -577,7 +577,7 @@ test("Space in the composer types a space (reply on a conversation with an attac
 
 // ── Modals over a conversation (not text fields): reading keys must not act underneath ──
 
-test("Over a conversation, with Settings or the shortcut sheet open (focus not in a field), ⇧U / ⇧I / Space do nothing underneath", { covers: ["thread.unsubscribe@settings", "thread.loadImages@settings", "attachment.quicklook@settings"] }, async (app) => {
+test("Over a conversation, with Settings or the shortcut sheet open (focus not in a field), ⇧U / ⇧I / Space do nothing underneath", { covers: ["thread.unsubscribe@settings", "thread.loadImages@settings", "attachment.quicklook@settings", "thread.pageDown@settings"] }, async (app) => {
   // Not an inventory cell (the inventory lists list / typing / composer / confirm-dialog as the
   // inert contexts), but a modal over a conversation must own the keyboard. Each key is tried
   // on its own, on a conversation where its effect would be visible, under each modal.
@@ -621,6 +621,10 @@ test("Over a conversation, with Settings or the shortcut sheet open (focus not i
     q = n;
     return bad;
   });
+  // With no attachment, Space would page (thread.pageDown): not under a modal.
+  await openRowFromThread(app, ONE_CLICK);
+  await rUntil(app, (x) => x.scrollMax > 100, "a conversation taller than the window", 6000);
+  await tryKey(ONE_CLICK, "space", (x) => (x.scrollTop > 0 ? `paged the conversation (scrollTop ${x.scrollTop})` : null));
   assert.deepEqual(problems, [], "reading keys acted underneath a modal");
 });
 

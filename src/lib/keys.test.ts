@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chordFromEvent, displayKeys, Keymap, M1_COMMANDS, normalizeChord, normalizeSequence } from "./keys";
+import { chordFromEvent, displayKeys, isImeKey, Keymap, M1_COMMANDS, normalizeChord, normalizeSequence } from "./keys";
 
 function km() {
   const k = new Keymap();
@@ -42,6 +42,26 @@ describe("Keymap", () => {
     expect(k.handle({ key: "j" })).toBe(true);
     expect(k.handle({ key: "ArrowDown" })).toBe(true);
     expect(n).toBe(2);
+  });
+
+  it("runs only `repeat` commands for a held key's auto-repeat, and never a sequence", () => {
+    const k = km();
+    const hits: string[] = [];
+    k.on("nav.down", () => void hits.push("down"));
+    k.on("thread.open", () => void hits.push("open"));
+    k.on("go.inbox", () => void hits.push("inbox"));
+    expect(k.handle({ key: "j", repeat: true })).toBe(true);
+    expect(k.handle({ key: "Enter", repeat: true })).toBe(false);
+    expect(k.handle({ key: "Enter" })).toBe(true);
+    expect(k.handle({ key: "g" }, 1000)).toBe(true);
+    expect(k.handle({ key: "i", repeat: true }, 1100)).toBe(false);
+    expect(hits).toEqual(["down", "open"]);
+  });
+
+  it("isImeKey: composing, or WebKit's keyCode 229 after compositionend", () => {
+    expect(isImeKey({ isComposing: true })).toBe(true);
+    expect(isImeKey({ isComposing: false, keyCode: 229 })).toBe(true);
+    expect(isImeKey({ isComposing: false, keyCode: 13 })).toBe(false);
   });
 
   it("does not consume keys with no active handler", () => {

@@ -11,7 +11,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { inTauri, type AccountSummary, type Participant, type ThreadDetail } from "../../lib/api";
-import { chordFromEvent, displayKeys, keymap } from "../../lib/keys";
+import { chordFromEvent, displayKeys, isImeKey, keymap } from "../../lib/keys";
 import { accountColor } from "../../lib/format";
 import { formatBytes } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
@@ -514,10 +514,10 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     return true;
   };
 
-  // Reached from the window too (focus on <body> after a click in the composer): never on a
-  // held key's repeat.
+  // Reached from the window too (focus on <body> after a click in the composer); a held key's
+  // repeat never runs it (Keymap.handle and the onKeyDown below act once per press).
   // A ⌘↵ that answered the late-send prompt (or its second press) never sends this draft.
-  useCommand("composer.send", () => (keymap.currentRepeat || justAnsweredLate() ? true : send()));
+  useCommand("composer.send", () => (justAnsweredLate() ? true : send()));
   useCommand("composer.sendLater", () => {
     toggleLater();
     return true;
@@ -535,7 +535,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     else openSig();
     return true;
   });
-  useCommand("composer.discard", () => (keymap.currentRepeat ? true : discard()));
+  useCommand("composer.discard", discard);
   // Esc: with a summary card showing and focus outside the composer, the card closes first.
   useCommand("nav.back", () => (composerTakesEsc() ? close() : false));
 
@@ -657,7 +657,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       (el) => !el.closest(".when, .sig-pop, .from-pop, .ai-bar") && !(el as HTMLButtonElement).disabled,
     );
   const footerKey = (e: React.KeyboardEvent): boolean => {
-    if (e.key !== "Tab" || e.metaKey || e.ctrlKey || e.nativeEvent.isComposing) return false;
+    if (e.key !== "Tab" || e.metaKey || e.ctrlKey || isImeKey(e.nativeEvent)) return false;
     const t = e.target as HTMLElement;
     const stops = footerStops();
     const body = editor.current?.el();

@@ -57,7 +57,7 @@ import type { AiFocus, SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { activeProvider, jobModel } from "../features/ai/settingsForm";
-import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
+import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth, useReauthAny } from "../features/accounts/reauth";
 import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
 
 // P8: off the launch path; loaded at idle after launch (src/lib/lazy.tsx).
@@ -989,10 +989,18 @@ export function Shell() {
 
   // List/thread keys are inert while a modal owns the screen.
   const snoozedView = view.kind === "role" && view.role === "snoozed";
-  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || splitEditor !== false || settings !== false;
+  // ACC-9's password prompt is a modal too: while the server checks the password, keys must not
+  // reach the list behind its scrim.
+  const passwordPrompt = useReauthAny()?.phase === "password";
+  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || splitEditor !== false || settings !== false || passwordPrompt;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
-  const listKeys = !modal && !ownList;
+  // Search submitted (↵ left the field) but its results are not on screen yet: the list still
+  // shows the previous rows (the Inbox, the last query's results), so a key pressed in that gap
+  // would open or trash a conversation that is not a result. List keys wait for the answer
+  // (onResults puts the cursor on the first result).
+  const searchGap = search.active && !openId && !!search.session?.pending;
+  const listKeys = !modal && !ownList && !searchGap;
   useCommand("triage.undo", () => (discardIsNewest() ? restoreDiscard() : false), discardPending && !modal);
   // A conversation opened from Snoozed: SnoozedView steps J/K through its own list.
   const snoozedFollow = !modal && snoozedView && !!openId;

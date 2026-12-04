@@ -53,7 +53,10 @@ Engine differences the harness deals with (not app behaviour):
   `ai-search-palette`, `reading-and-misc`; plus `compose-safety` (compose group: keys typed while
   writing never send, discard, re-address or triage by accident: the late-send prompt, ⌘↵ after
   editing a scheduled send, key repeat on confirmations, Tab in the body, typed vs suggested
-  addresses, ⌘⇧⌫ undo, focus after a popover or a click on composer chrome), `smoke` and `message-body` (links in a message,
+  addresses, ⌘⇧⌫ undo, focus after a popover or a click on composer chrome), `held-keys-and-ime`
+  (a held key acts once, only moving keys repeat; an input method's ↵ / Esc only confirm or cancel
+  its candidate, in every field and picker; keys typed while a list or the palette is still
+  loading), `smoke` and `message-body` (links in a message,
   ⌘/middle-click, keys after a click into the body, drag-select + ⌘C, ⌘C in a field or after a click elsewhere, links Peregrine draws).
 
 ## Writing a case

@@ -139,10 +139,10 @@ describe("reply buttons", () => {
 });
 
 describe("Space opens from a list", () => {
-  it("is a second key for thread.open, tried before Quick Look", async () => {
+  it("is a second key for thread.open, tried before Quick Look (and paging after it)", async () => {
     await import("./readingCommands");
     expect(keymap.keysFor("thread.open")).toEqual(["enter", "space"]);
-    expect(keymap.commandsFor("space")).toEqual(["thread.open", "attachment.quicklook"]);
+    expect(keymap.commandsFor("space")).toEqual(["thread.open", "attachment.quicklook", "thread.pageDown"]);
     // In a conversation the list's thread.open declines, so Space reaches Quick Look.
     const order: string[] = [];
     const a = keymap.on("thread.open", () => (order.push("open"), false));

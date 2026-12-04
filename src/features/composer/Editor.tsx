@@ -9,6 +9,7 @@
 // blocks in the same document, so they survive editing untouched.
 
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { isImeKey } from "../../lib/keys";
 import { IconBold, IconItalic, IconLink, IconListBullet, IconListNumber, IconQuote, IconUnderline } from "../../app/icons";
 import { splitPaste } from "./attachments";
 import { resolveHosted, toDisplay, toStored } from "./hostedImages";
@@ -237,7 +238,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
             // no-break spaces: a tab character collapses in mail HTML) and
             // ⇧Tab goes back to Subject; ⌥Tab goes to the footer (Composer.tsx footerKey). A snippet
             // trigger (;ty + Tab) expands first (snippets.ts).
-            if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.defaultPrevented && !e.nativeEvent.isComposing) {
+            if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.defaultPrevented && !isImeKey(e.nativeEvent)) {
               const at = window.getSelection()?.anchorNode ?? null;
               const atEl = at ? (at.nodeType === Node.ELEMENT_NODE ? (at as Element) : at.parentElement) : null;
               const inList = !!atEl?.closest("li") && !!el.current?.contains(atEl);

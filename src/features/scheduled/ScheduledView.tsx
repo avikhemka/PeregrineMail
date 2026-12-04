@@ -110,9 +110,11 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
 
   // ⌘↵ is also the composer's Send: a send from a composer opened here hands the keyboard back
   // to this list at once, so a second press (or the key's repeat) must not send the cursor row.
-  // Send now waits ARM_MS after the list becomes active again, and never acts on a repeat; the
+  // Send now by key waits SEND_NOW_ARM_MS after the list becomes active again (audit #9); a
+  // repeat never reaches it (Keymap.handle runs only `repeat` commands on auto-repeat), so the
   // duplicate-retry confirmation (SND-6) needs a fresh press too. The late-send prompt answers
   // ⌘↵ over this list without making it inactive: a second press right after it closed rests too.
+  // The palette's Send now and the row button are deliberate and act at once.
   const armedAt = useRef(0);
   const wasActive = useRef(active);
   useLayoutEffect(() => {
@@ -120,7 +122,7 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
     wasActive.current = active;
   }, [active]);
   const keyNow = () => {
-    if (keymap.currentRepeat || performance.now() < armedAt.current || justAnsweredLate()) return true;
+    if (keymap.currentChord !== null && (performance.now() < armedAt.current || justAnsweredLate())) return true;
     if (editing.current) return true;
     return doNow(cur);
   };
@@ -135,7 +137,7 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   useCommand("nav.up", () => step(-1), keys);
   // Enter edits (which takes the send out of the outbox); Space, thread.open's other key, is a
   // look elsewhere and must never un-schedule a send by accident, so it is inert here.
-  useCommand("thread.open", () => (keymap.currentChord === "space" ? false : keymap.currentRepeat ? true : doEdit(cur)), keys);
+  useCommand("thread.open", () => (keymap.currentChord === "space" ? false : doEdit(cur)), keys);
   useCommand("snooze.open", () => (cur && canReschedule(cur) ? (setPicking(cur), true) : false), keys);
   useCommand("scheduled.cancel", () => (editing.current ? true : doCancel(cur)), keys);
   useCommand("scheduled.sendNow", keyNow, keys);

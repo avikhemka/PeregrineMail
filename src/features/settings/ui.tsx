@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { setSetting } from "./store";
 import type { SettingKey, SettingsValues } from "./schema";
+import { isImeKey } from "../../lib/keys";
 
 export type SaveState = { kind: "idle" } | { kind: "saving" } | { kind: "saved"; at: number } | { kind: "error"; reason: string };
 
@@ -166,6 +167,7 @@ export function ChipList({
           setErr(null);
         }}
         onKeyDown={(e) => {
+          if (isImeKey(e.nativeEvent)) return;
           if (e.key === "Enter" || e.key === ",") {
             e.preventDefault();
             add(text);

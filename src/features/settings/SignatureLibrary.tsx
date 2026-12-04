@@ -10,6 +10,7 @@ import { settingsApi, type ReplyChoice, type Signature } from "./api";
 import { signatureSizeWarning } from "./signatureImport";
 import { sourceLabel } from "./signatureCache";
 import { Group, SaveNote, useSaver } from "./ui";
+import { isImeKey } from "../../lib/keys";
 
 /** Rich signature editor: paste rich HTML (Outlook, a website) or images; saves on blur. */
 export function SignatureEditor({
@@ -205,6 +206,7 @@ function SignatureRow({
             onChange={(e) => setName(e.target.value)}
             onBlur={rename}
             onKeyDown={(e) => {
+              if (isImeKey(e.nativeEvent)) return;
               if (e.key === "Enter") (e.target as HTMLInputElement).blur();
               if (e.key === "Escape") {
                 e.stopPropagation();

@@ -42,6 +42,11 @@
   box-shadow: 0 0 0 3px var(--accent-wash-strong);
 }
 
+/* Checking with the server: read-only (keeps focus), shown like a disabled field. */
+.pw-input[readonly] {
+  color: var(--ink-3);
+}
+
 .pw-input[aria-invalid="true"] {
   border-color: var(--state-danger);
 }

@@ -181,8 +181,9 @@ export function LatePrompt({ onEdit }: { onEdit: (d: DraftState) => void }) {
     return true;
   };
   const isArmed = () => performance.now() >= armedAt.current;
-  // Esc with focus outside the dialog: answers only once armed, never on a repeat.
-  useCommand("nav.back", () => (keymap.currentRepeat || !isArmed() ? true : keep()), shown && !!head);
+  // Esc with focus outside the dialog: answers only once armed (a held Esc's repeat never gets
+  // here: Keymap.handle runs only `repeat` commands on auto-repeat).
+  useCommand("nav.back", () => (!isArmed() ? true : keep()), shown && !!head);
 
   if (!head || !shown) return null;
   const { ev, item } = head;

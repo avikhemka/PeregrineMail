@@ -27,6 +27,7 @@
     "composer-summary": "A reply composer and a summary card both open in a conversation",
     "confirm-dialog": "A confirm dialog in a conversation (unsubscribe by email / web)",
     "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
+    "password-prompt": "The IMAP password prompt (ACC-9) open: ?imap=needsauth, palette 'Enter password again…'",
     "no-ai-key": "AI not configured (?ai= absent)"
   },
   "groups": [
@@ -46,10 +47,10 @@
     },
     "triage": {
       "commands": 15,
-      "localKeys": 4,
-      "works": 60,
+      "localKeys": 5,
+      "works": 67,
       "inert": 147,
-      "cells": 207
+      "cells": 214
     },
     "compose": {
       "commands": 12,
@@ -60,22 +61,22 @@
     },
     "ai-search-palette": {
       "commands": 12,
-      "localKeys": 22,
-      "works": 66,
+      "localKeys": 23,
+      "works": 75,
       "inert": 42,
-      "cells": 108
+      "cells": 117
     },
     "reading-and-misc": {
-      "commands": 8,
-      "localKeys": 3,
-      "works": 12,
-      "inert": 14,
-      "cells": 26
+      "commands": 9,
+      "localKeys": 4,
+      "works": 14,
+      "inert": 17,
+      "cells": 31
     },
     "total": {
-      "commands": 63,
-      "localKeys": 46,
-      "cells": 592
+      "commands": 64,
+      "localKeys": 51,
+      "cells": 615
     }
   },
   "commands": [
@@ -253,8 +254,35 @@
         "composer",
         "settings"
       ],
-      "effect": "Quick Look opens the focused (else newest) attachment; with no attachment Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open)",
+      "effect": "Quick Look opens the focused (else newest) attachment, once per press; with no attachment Space falls through to thread.pageDown",
       "notes": "Space. In a list Space is thread.open (opens the cursor row, never Quick Look). mock: file_quicklook resolves true with no visible effect, see the report's mock limits."
+    },
+    {
+      "id": "thread.pageDown",
+      "title": "Page down",
+      "keys": [
+        "space"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "!!detail && !unsub && keysActive"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "settings"
+      ],
+      "effect": "with no attachment to Quick Look, Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open); held, it keeps paging",
+      "notes": "Space, tried after attachment.quicklook (marked repeat). A held Space that opened the conversation from the list never pages it."
     },
     {
       "id": "nav.down",
@@ -263,6 +291,7 @@
         "j",
         "down"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -322,6 +351,7 @@
         "k",
         "up"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -1075,6 +1105,7 @@
         "shift+j",
         "shift+down"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Select",
       "testGroup": "triage",
       "definedIn": "src/lib/keys.ts",
@@ -1112,6 +1143,7 @@
         "shift+k",
         "shift+up"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Select",
       "testGroup": "triage",
       "definedIn": "src/lib/keys.ts",
@@ -1795,6 +1827,7 @@
       "keys": [
         "tab"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -1830,6 +1863,7 @@
       "keys": [
         "shift+tab"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -2655,7 +2689,7 @@
       "keys": [
         "enter"
       ],
-      "effect": "runs the active command (or opens the mailbox / split / contact / search) and closes",
+      "effect": "runs the active command (or opens the mailbox / split / contact / search) and closes. The top row is the settled list's: ↵ before the contacts for the query land waits for them (≤300 ms), so ↵ does the same however fast it follows the last letter; a row picked with ↓/↑ stays picked when contacts rank in above it. A held or double-tapped ↵ runs one command (never confirms the picker it opens)",
       "source": "src/features/palette/Palette.tsx",
       "works": [
         "palette"
@@ -2687,7 +2721,7 @@
         "enter",
         "mod+enter"
       ],
-      "effect": "Enter runs the search (focus goes to the results); ⌘↵ also searches the server",
+      "effect": "Enter runs the search (focus goes to the results); ⌘↵ also searches the server. Until the results are on screen list keys do nothing (the list still shows the old rows); back from a result the cursor is in the results, not the field",
       "source": "src/features/search/SearchBar.tsx",
       "works": [
         "typing"
@@ -2722,7 +2756,7 @@
         "a",
         "backspace"
       ],
-      "effect": "Esc / ? close; arrows / pages scroll; letters type into the filter; every other key is swallowed",
+      "effect": "Esc / ? close; arrows / pages scroll; letters type into the filter (from anywhere in the sheet, and on while held, ⌫ too); every other key is swallowed",
       "source": "src/features/shortcuts/sheet.ts",
       "works": [
         "sheet"
@@ -2794,7 +2828,7 @@
         "escape",
         "any"
       ],
-      "effect": "recording a binding: every key is captured (a sequence after 900 ms); Esc with nothing typed cancels",
+      "effect": "recording a binding: every key is captured (a sequence after 900 ms), a held key once; Esc with nothing typed cancels; a click elsewhere, focus in a text field (the search box) or 8 s with no key ends it with nothing bound",
       "source": "src/features/settings/Shortcuts.tsx",
       "works": [
         "settings"
@@ -2899,6 +2933,71 @@
       "source": "src/features/thread/ReadingParts.tsx",
       "works": [
         "confirm-dialog"
+      ],
+      "inert": []
+    },
+    {
+      "id": "passwordPrompt.keys",
+      "testGroup": "reading-and-misc",
+      "scope": "password-prompt",
+      "keys": [
+        "enter",
+        "escape",
+        "any"
+      ],
+      "effect": "Enter checks the password with the server; the field keeps focus (read-only) while it checks, and every key typed meanwhile stays in the dialog (no list shortcut fires behind the scrim); a held Enter checks once (no resend of a refused password); Esc cancels",
+      "source": "src/features/accounts/PasswordPrompt.tsx",
+      "works": [
+        "password-prompt"
+      ],
+      "inert": []
+    },
+    {
+      "id": "heldKey.once",
+      "testGroup": "triage",
+      "scope": "list",
+      "keys": [
+        "#",
+        "e",
+        "!",
+        "enter",
+        "backspace",
+        "mod+enter",
+        "j"
+      ],
+      "effect": "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat). A held Space in a conversation keeps paging (thread.pageDown repeats) but a held Space that opened it does not. In Scheduled, a ⌘↵ just after the composer closed (two quick presses) is the composer's, never Send now on the next row",
+      "source": "src/app/keyboard.ts",
+      "works": [
+        "list",
+        "thread",
+        "scheduled",
+        "snoozed",
+        "palette",
+        "move-picker",
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "ime.keys",
+      "testGroup": "ai-search-palette",
+      "scope": "typing",
+      "keys": [
+        "enter",
+        "escape"
+      ],
+      "effect": "an input method's Enter / Esc (isComposing, or WebKit's keyCode 229 after compositionend) only confirm or cancel its candidate: no palette command, folder pick, recipient chip, search submit, snooze / send-later time, AI tone, dialog close or list shortcut",
+      "source": "src/lib/keys.ts",
+      "works": [
+        "typing",
+        "palette",
+        "move-picker",
+        "when-picker",
+        "ai-bar",
+        "split-editor",
+        "password-prompt",
+        "composer",
+        "list"
       ],
       "inert": []
     },

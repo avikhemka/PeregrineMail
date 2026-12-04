@@ -4,7 +4,7 @@
 // Self-contained: works on the composer's contenteditable (`.composer [contenteditable]`)
 // through execCommand, so the editor's own input handling saves the draft as usual.
 
-import { keymap } from "../../lib/keys";
+import { isImeKey, keymap } from "../../lib/keys";
 import { readingApi, type Snippet } from "./readingApi";
 
 let snippets: Snippet[] = [];
@@ -76,7 +76,7 @@ function syncCommands() {
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if ((e.key !== " " && e.key !== "Tab") || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+  if ((e.key !== " " && e.key !== "Tab") || e.metaKey || e.ctrlKey || e.altKey || isImeKey(e)) return;
   const el = e.target as HTMLElement | null;
   if (!el?.closest?.(EDITOR) || !snippets.length) return;
   const sel = window.getSelection();
