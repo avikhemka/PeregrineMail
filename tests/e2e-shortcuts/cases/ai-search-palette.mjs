@@ -58,7 +58,7 @@ const dom = {
   askPhase: (app) => app.eval(() => /ai-ask--(\w+)/.exec(document.querySelector(".ai-ask")?.className ?? "")?.[1] ?? null),
   askInput: (app) => app.eval(() => document.querySelector(".ai-ask-input")?.value ?? null),
   body: (app) => app.eval(() => document.querySelector("section.composer .ed-body")?.innerText.replace(/\s+/g, " ").trim() ?? null),
-  firstPara: (app) => app.eval(() => document.querySelector("section.composer .ed-body > div:first-child")?.textContent ?? null),
+  firstPara: (app) => app.eval(() => document.querySelector("section.composer .ed-body > div:not([data-peregrine-signature]):not([data-peregrine-quote])")?.textContent ?? null),
   aiOps: (app) => app.eval(() => ({ ops: !!document.querySelector(".ai-ops"), tones: !!document.querySelector(".ai-tones"), active: [...document.querySelectorAll(".ai-ops .ai-op")].findIndex((b) => b.classList.contains("is-active")), status: document.querySelector(".ai-bar .ai-status")?.textContent ?? null })),
   aiInput: (app) => app.eval(() => document.activeElement?.classList.contains("ai-input") ?? false),
   sheetScroll: (app) => app.eval(() => document.querySelector(".sks-body")?.scrollTop ?? null),

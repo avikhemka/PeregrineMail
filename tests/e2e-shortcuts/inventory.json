@@ -2302,9 +2302,10 @@
       "testGroup": "compose",
       "scope": "composer",
       "keys": [
-        "mod+shift+x"
+        "mod+shift+x",
+        "mod+backslash"
       ],
-      "effect": "clear formatting: bold, italic, underline, size and colour off the selection (links and lists stay)",
+      "effect": "clear formatting: bold, italic, underline, size and colour off the selection (links and lists stay); ⌘\\ does the same in the body and never toggles the sidebar there",
       "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"

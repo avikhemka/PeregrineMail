@@ -47,6 +47,7 @@ pub const FONTS: &[(&str, &str)] = &[
     ("system", "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"),
     ("verdana", "Verdana, Geneva, sans-serif"),
     ("georgia", "Georgia, 'Times New Roman', serif"),
+    ("mono", "Menlo, Consolas, 'Courier New', monospace"),
 ];
 pub const LINE_HEIGHT: &str = "1.4";
 
@@ -89,6 +90,9 @@ static BARE_QUOTE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)<blockqu
 static TRAILING_EMPTY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(\s|&nbsp;|<br\s*/?>|<div>(\s|&nbsp;)*(<br\s*/?>)?(\s|&nbsp;)*</div>)+$"#).expect("regex")
 });
+/// Blank lines at the start of what follows the signature (the gap stands for them).
+static LEADING_EMPTY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)^(\s|&nbsp;|<br\s*/?>|<div>(\s|&nbsp;)*(<br\s*/?>)?(\s|&nbsp;)*</div>)+"#).expect("regex"));
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]*>").expect("regex"));
 static DIV_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<(/?)div\b[^>]*>").expect("regex"));
 
@@ -153,7 +157,8 @@ pub fn prepare_outgoing(body: &str, style: &str) -> String {
         && let Some(end) = div_end(rest, m.start())
     {
         parts.push(format!("<div {SIG_FONT_ATTR}=\"\" style=\"{style}\">{}</div>", &rest[..end]));
-        rest = rest[end..].trim_start();
+        // A blank line already between the signature and the quote is not doubled.
+        rest = LEADING_EMPTY.find(&rest[end..]).map_or(&rest[end..], |m| &rest[end + m.end()..]);
     }
     if !rest.is_empty() {
         parts.push(rest.to_string());
@@ -259,6 +264,17 @@ mod tests {
         let only = prepare_outgoing(sig, &style());
         assert_eq!(only, sig_wrap(sig));
         assert_eq!(prepare_outgoing(&only, &style()), only);
+    }
+
+    #[test]
+    fn existing_blank_line_between_signature_and_quote_is_not_doubled() {
+        let sig = "<div data-peregrine-signature=\"a@b.c\">sig</div>";
+        let quote = "<div class=\"gmail_quote\" data-peregrine-quote=\"reply\">old</div>";
+        let out = prepare_outgoing(&format!("<div>hi</div>{sig}<div><br></div>\n<div><br></div>{quote}"), &style());
+        assert_eq!(out, format!("{}{GAP}{}{GAP}{quote}", wrap("<div>hi</div>"), sig_wrap(sig)));
+        // Typed blank lines before the signature collapse into the one gap too.
+        let out = prepare_outgoing(&format!("<div>hi</div><div><br></div><div><br></div>{sig}"), &font_style("mono", 15));
+        assert!(out.starts_with("<div data-pg-body=\"\" style=\"font-family:Menlo, Consolas, 'Courier New', monospace;font-size:15px;line-height:1.4\"><div>hi</div></div><div data-pg-gap"), "{out}");
     }
 
     #[test]

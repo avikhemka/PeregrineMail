@@ -40,7 +40,7 @@ export interface SettingsValues {
   sendLateThresholdMinutes: number;
   "compose.sendAndMarkDone": boolean;
   /** The message font recipients see (and the composer shows): ids of `BODY_FONTS`. */
-  "compose.font": "arial" | "helvetica" | "system" | "verdana" | "georgia";
+  "compose.font": "arial" | "helvetica" | "system" | "verdana" | "georgia" | "mono";
   /** Message font size in px, 12–20. */
   "compose.fontSize": number;
   "compose.defaultIdentityId": string | null;
@@ -216,7 +216,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "reading.trustFrequentMin":
       return intRange(v, 1, 10, "messages");
     case "compose.font":
-      return ["arial", "helvetica", "system", "verdana", "georgia"].includes(v as string) ? ok(v) : bad("Arial, Helvetica, System sans, Verdana or Georgia.");
+      return ["arial", "helvetica", "system", "verdana", "georgia", "mono"].includes(v as string) ? ok(v) : bad("Arial, Helvetica, System sans, Verdana, Georgia or Menlo.");
     case "compose.fontSize":
       return intRange(v, 12, 20, "px");
     case "notify.splits":

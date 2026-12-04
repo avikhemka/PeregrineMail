@@ -523,6 +523,29 @@ function personalBody(r: Rng, from: Participant, to: Participant, quoted: { who:
   return { html, text: paras.join(" ") };
 }
 
+/** A reply sent from Peregrine before the body format fix (what the owner's Sent mail holds):
+ *  bare <p> lines, a blank <p><br></p>, the HTML signature table and the reply quote. The quote
+ *  wrapper carries `pg-quoted` as `db::sanitize` marks it (the whole wrapper, attribution too),
+ *  the lines `pg-line`. */
+function peregrineSentBody(r: Rng, from: Participant, to: Participant, quoted: { who: Participant; date: number; text: string } | null): { html: string; text: string } {
+  const paras = [0, 1].slice(0, int(r, 1, 2)).map(() => `${pick(r, SENTENCES)} ${pick(r, SENTENCES)}`);
+  const first = (to.name ?? to.email).split(" ")[0];
+  const sig =
+    `<div data-peregrine-signature="${esc(from.email)}"><div dir="ltr"><table style="border-collapse:collapse;font-family:Geist,Arial,Helvetica,sans-serif"><tbody>` +
+    `<tr><td style="font-size:15px;padding-bottom:15px;letter-spacing:0.5px">Best Regards,<br><br></td></tr>` +
+    `<tr><td style="font-size:14px;font-weight:600;color:#1a1a1a">${esc(from.name ?? from.email)}</td></tr>` +
+    `<tr><td style="font-size:13px;color:#666">Operations · Example Group</td></tr></tbody></table></div></div>`;
+  // `pg-line` as db::sanitize::mark_lines marks blank-line paragraph mail.
+  let html = `<p class="pg-line">Hi ${esc(first)},</p><p class="pg-line"><br></p>${paras.map((p) => `<p class="pg-line">${esc(p)}</p>`).join("")}${sig}`;
+  if (quoted) {
+    const when = new Date(quoted.date * 1000).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+    html +=
+      `<div data-peregrine-quote="reply" class="pg-quoted"><div class="gmail_quote_attribution">On ${esc(when)}, ${esc(quoted.who.name ?? quoted.who.email)} &lt;${esc(quoted.who.email)}&gt; wrote:</div>` +
+      `<blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex;">${quoted.text}</blockquote></div>`;
+  }
+  return { html, text: paras.join(" ") };
+}
+
 function bulkBody(t: MockThread, r: Rng): string {
   const s = t.senders[0];
   const host = s.email.split("@")[1];
@@ -590,7 +613,10 @@ function buildDetail(t: MockThread): ThreadDetail {
     let text: string;
     let remote = false;
     if (t.kind === "personal") {
-      const b = personalBody(r, from, to[0], prev);
+      // Messages from me look like Peregrine's own sent mail; their own generator so the
+      // thread's other random draws (files, cc, …) stay what fixtures and tests expect.
+      const own: { html: string; text: string } = personalBody(r, from, to[0], prev);
+      const b: { html: string; text: string } = from.email === acc.email ? peregrineSentBody(mulberry32(hash(id) ^ 0x9e3779b9), from, to[0], prev) : own;
       html = b.html;
       text = b.text;
       prev = { who: from, date: dates[k], text: prev ? `<p>${esc(b.text)}</p><div class="pg-quoted">${prev.text}</div>` : `<p>${esc(b.text)}</p>` };

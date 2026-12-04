@@ -244,9 +244,9 @@ pub static KEYS: &[KeyDef] = &[
     },
     KeyDef {
         key: "compose.font",
-        doc: "Message font recipients see: \"arial\" (default), \"helvetica\", \"system\", \"verdana\" or \"georgia\".",
+        doc: "Message font recipients see: \"arial\" (default), \"helvetica\", \"system\", \"verdana\", \"georgia\" or \"mono\" (Menlo).",
         default: || json!("arial"),
-        validate: |v| one_of(v, &["arial", "helvetica", "system", "verdana", "georgia"]),
+        validate: |v| one_of(v, &["arial", "helvetica", "system", "verdana", "georgia", "mono"]),
     },
     KeyDef {
         key: "compose.fontSize",

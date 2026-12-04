@@ -1690,13 +1690,37 @@ outbox state or `cancelled` (undo / discard). Error codes: `not-found`, `invalid
   `Re:`/`Fwd:`/`FW:`. `rthMsgId` / `fwdMsgId` = the parent's Message-ID (the engine writes
   In-Reply-To/References from that single id, engine-protocol §3.5). The engine `threadId` is the
   thread's id only while the draft is on the thread's account (thread ids are per account).
-- Quoting: reply = empty line, `<div data-peregrine-quote="reply">` with the attribution
-  ("On Mar 4 2026, at 3:07 pm, Name <addr> wrote:", local time) and a `gmail_quote` blockquote;
+- Quoting: reply = empty line, then Gmail's own quote shape, `<div class="gmail_quote
+  gmail_quote_container" data-peregrine-quote="reply"><div dir="ltr" class="gmail_attr">` with the
+  attribution ("On Mar 4 2026, at 3:07 pm, Name <addr> wrote:", local time) and a `gmail_quote`
+  blockquote, so every client collapses the attribution with the quote (up to 0.2.8 the attribution
+  was a `gmail_quote_attribution` div outside it; `db::sanitize` still collapses that shape);
   forward = `---------- Forwarded message ---------` block (From, Subject, Date, To, Cc) then the
   original. The original is cleaned by a compose ammonia policy, not `db::sanitize` (that one
   blanks remote images and adds read-view classes that would go out to recipients): scripts,
   forms, frames, `<style>`, handlers and `javascript:` go; inline styles and remote images stay;
   `cid:` images are dropped. A body not yet downloaded is quoted as its snippet.
+- Body format (what recipients see; one implementation: `compose::body_format` at send,
+  `src/features/composer/bodyFormat.ts` in the editor, golden bodies shared in
+  `tests/fixtures/compose/body-format.json`). No `<p>` in authored content: a bare `<p>` gets
+  the recipient's ~1em paragraph margins (Gmail, Apple Mail, Outlook), which turned
+  "hello ↵ ↵ content" into a three-line gap, and the engine's text/plain part adds a blank line
+  after each. The editor's lines are `<div>`s (`defaultParagraphSeparator` = div), a blank line
+  is `<div><br></div>`; drafts reopened (`prepareForEdit`), AI text (`ai/insert.ts`), the quote
+  toggle and pastes (`sanitizePaste`: paragraphs become `<div>` lines with a `<div><br></div>`
+  where the source had a paragraph gap, unless the source spaces with empty paragraphs; bold /
+  italic / underline kept, fonts, sizes and colours dropped) all come in as `<div>` lines. At
+  hand-off to the engine (so queued and scheduled sends get it too) the user's part (before the
+  signature / quote) is: `<p>` → `<div>`, trailing blank lines dropped, bare lists / quote blocks
+  given inline margins, wrapped in `<div data-pg-body style="font-family:…;font-size:…px;
+  line-height:1.4">` (`compose.font`, `compose.fontSize`; no colour); then one
+  `<div data-pg-gap><br></div>` before the signature (itself wrapped in
+  `<div data-pg-sigfont style>` with the same font, its own styles winning) and one before the
+  quote (never doubled). Quotes keep Gmail's shape (`div.gmail_quote > div.gmail_attr +
+  blockquote.gmail_quote`). Idempotent; signature and quote bytes untouched; the editor unwraps
+  the wrappers and gaps when a sent body is opened again. Formatting: ⌘B ⌘I ⌘U, ⌘⇧7/8/9, ⌘K,
+  ⌘⇧> / ⌘⇧< (px size steps on spans, `composer/format.ts`), ⌘⇧X or ⌘\ (body only) clear, and
+  the "Aa" menu for size, colour and clear.
 - Signatures (CMP-9): `identity::apply_signature` at create and on every From switch.
 - From switch (`fromIdentityId`) pins From (`fromReason {kind:"manual"}`); new mail re-runs
   `pick_new_from` on recipient changes until then (replies keep CMP-3's choice). Switching to an
@@ -2680,7 +2704,7 @@ registered: it is never in the file and `settings_set` refuses it.
 | `undoSendSeconds` | int 0..30 | `10` | compose `undo_window` | SND-1 undo window; 0 sends at once |
 | `sendLateThresholdMinutes` | int 1..10080 | `60` | compose `late_threshold_secs` | SND-5: later than this a scheduled send waits for the user |
 | `compose.sendAndMarkDone` | bool | `true` | composer (`getSetting`) | CMP-8: replies start with "mark done" ticked |
-| `compose.font` | `"arial"` \| `"helvetica"` \| `"system"` \| `"verdana"` \| `"georgia"` | `"arial"` | composer (`useSettings`), `compose::body_format` at send | Message font: shown in the editor, put on the user's text and the signature of every sent mail (`<div data-pg-body style>`, `<div data-pg-sigfont style>`) |
+| `compose.font` | `"arial"` \| `"helvetica"` \| `"system"` \| `"verdana"` \| `"georgia"` \| `"mono"` (Menlo) | `"arial"` | composer (`useSettings`), `compose::body_format` at send | Message font: shown in the editor, put on the user's text and the signature of every sent mail (`<div data-pg-body style>`, `<div data-pg-sigfont style>`) |
 | `compose.fontSize` | int 12–20 (px) | `14` | same | Message font size |
 | `compose.defaultIdentityId` | identity id \| null | null (first Google identity) | compose `identities` | global default From (set via `identity_set_default`) |
 | `compose.snippets` | `[{id, name, trigger, body}]` | `[]` | `src/features/thread/snippets.ts` | CMP-11 (shape per "Reading") |

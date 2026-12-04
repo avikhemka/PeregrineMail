@@ -66,10 +66,13 @@ describe("font sizes", () => {
     expect(stepSize(36, 1, 14)).toBe(36);
     expect(stepSize(10, -1, 14)).toBe(10);
   });
-  it("offers 12–20 px and five fonts that every recipient can show", () => {
+  it("offers 12–20 px and six fonts that every recipient can show", () => {
     expect(BODY_SIZES[0]).toBe(12);
     expect(BODY_SIZES[BODY_SIZES.length - 1]).toBe(20);
-    for (const f of BODY_FONTS) expect(f.stack).toMatch(/(sans-serif|serif)$/);
+    expect(BODY_FONTS.map((f) => f.id)).toEqual(["arial", "helvetica", "system", "verdana", "georgia", "mono"]);
+    for (const f of BODY_FONTS) expect(f.stack).toMatch(/(sans-serif|serif|monospace)$/);
+    // The same stacks as FONTS in src-tauri/src/compose/body_format.rs.
+    expect(bodyStyle({ family: "mono", size: 15 })).toBe("font-family:Menlo, Consolas, 'Courier New', monospace;font-size:15px;line-height:1.4");
     expect(bodyStyle({ family: "georgia", size: 16 })).toBe("font-family:Georgia, 'Times New Roman', serif;font-size:16px;line-height:1.4");
   });
 });

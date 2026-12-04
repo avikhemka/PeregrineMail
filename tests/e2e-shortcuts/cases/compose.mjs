@@ -1371,6 +1371,76 @@ test("Settings signature editor: Match message font rewrites the fonts, and Undo
   assert.equal(await app.eval(() => !!document.querySelector('.set-help button.set-link')), false, "the Undo note goes");
 });
 
+test("⌘\\ in the body clears bold and size like ⌘⇧X, and never toggles the sidebar", { covers: ["composer.clearFormat@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("hello");
+  for (let i = 0; i < 5; i++) await app.page.keyboard.press("Shift+ArrowLeft");
+  const sidebar = () => app.eval(() => document.documentElement.dataset.sidebar ?? null);
+  const before = await sidebar();
+  await app.press("mod+shift+.");
+  await cmpUntil(app, (x) => sizeSpan(16, "hello").test(x.bodyHtml), "⌘⇧> made it 16px");
+  // The selection survives the step: bold applies to the same word.
+  await app.press("mod+b");
+  await cmpUntil(app, (x) => /<(b|strong)\b/.test(ownHtml(x.bodyHtml)), "bold on the still-selected word");
+  await app.press("mod+backslash");
+  const c = await cmpUntil(app, (x) => !/<(b|strong)\b|font-size|font-weight/.test(ownHtml(x.bodyHtml)) && /hello/.test(x.bodyHtml), "⌘\\ cleared bold and size");
+  assert.equal(await sidebar(), before, "⌘\\ in the body left the sidebar alone");
+  assert.equal(c.count, 1);
+});
+
+test("⌘⇧> twice at a bare caret steps twice: the text typed next is 18px", { covers: ["composer.fontSize@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("a ");
+  await app.press("mod+shift+.");
+  await app.press("mod+shift+.");
+  await app.type("big");
+  await cmpUntil(app, (x) => sizeSpan(18, "big").test(x.bodyHtml), "second press counted from the first (18px)");
+});
+
+test("size steps and typing never touch the quoted mail's own <font size> or spans", { covers: [] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.eval(() => {
+    const body = document.querySelector("section.composer .ed-body");
+    const q = document.createElement("div");
+    q.setAttribute("data-peregrine-quote", "reply");
+    q.innerHTML = '<blockquote><font size="3" face="Calibri">quoted line</font> <span style="font-size: 32px;">big</span></blockquote>';
+    body.append(q);
+  });
+  await app.type("x");
+  await app.press("mod+shift+.");
+  await app.press("mod+shift+,");
+  await app.type("y");
+  const c = await cmpUntil(app, (x) => /y/.test(x.bodyHtml), "typed");
+  assert.match(c.bodyHtml, /<font size="3" face="Calibri">quoted line<\/font> <span style="font-size: 32px;">big<\/span>/, c.bodyHtml);
+});
+
+test("paste keeps a blank line between web paragraphs, none for Docs or blank-line sources", { covers: [] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  const paste = (html) =>
+    app.eval((h) => {
+      const body = document.querySelector("section.composer .ed-body");
+      body.innerHTML = "<div><br></div>";
+      body.focus();
+      const s = getSelection();
+      s.setBaseAndExtent(body.firstChild, 0, body.firstChild, 0);
+      const ev = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "clipboardData", { value: { files: [], getData: (t) => (t === "text/html" ? h : "x") } });
+      body.dispatchEvent(ev);
+      return body.innerHTML;
+    }, html);
+  const lines = (h) => h.replace(/<br>/g, "").match(/<div>[^<]*<\/div>/g)?.join("") ?? h;
+  let h = await paste("<p>One</p><p>Two</p><p>Three</p>");
+  assert.equal(lines(h), "<div>One</div><div></div><div>Two</div><div></div><div>Three</div>", h);
+  h = await paste('<p style="margin-top:0pt;margin-bottom:0pt">One</p><br><p style="margin-top:0pt;margin-bottom:0pt">Two</p>');
+  assert.ok(!/<div><br><\/div><div><br><\/div>/.test(h) && /One[\s\S]*Two/.test(h), `Docs keeps its own single gap: ${h}`);
+  h = await paste("<p>One</p><p>&nbsp;</p><p>Two</p><p>Three</p>");
+  assert.ok(/Two<\/div><div>Three/.test(h), `blank-line source: no gaps added: ${h}`);
+});
+
 test("⌘K in the body opens the link field, never the palette; Enter applies; Esc cancels back to the body", { covers: ["composer.link@composer"] }, async (app) => {
   await compose(app);
   await focusBody(app);

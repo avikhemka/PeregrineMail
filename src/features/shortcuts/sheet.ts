@@ -70,7 +70,7 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true): Shee
     row("quote", "Quote", ["mod+shift+9"]),
     row("bigger", "Larger text", ["mod+shift+>"], "the selection, or what you type next"),
     row("smaller", "Smaller text", ["mod+shift+<"], "the selection, or what you type next"),
-    row("clear", "Clear formatting", ["mod+shift+x"], "bold, italic, size and colour off"),
+    row("clear", "Clear formatting", ["mod+shift+x", "mod+backslash"], "bold, italic, size and colour off (⌘\\ in the body; elsewhere it toggles the sidebar)"),
     row("recipient", "Accept the suggested address", ["tab", "enter"], "To / Cc / Bcc"),
     row("recipient-remove", "Remove the last address", ["backspace"], "To / Cc / Bcc"),
     row("snippet", "Insert a snippet: type ;trigger then Space", ["space"], "after ;trigger"),

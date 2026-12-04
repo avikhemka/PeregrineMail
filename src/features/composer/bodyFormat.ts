@@ -18,7 +18,7 @@
 //     draft) is unwrapped here, so the editor never holds it (select-all + delete can't
 //     break it) and it is never applied twice.
 
-export type BodyFontId = "arial" | "helvetica" | "system" | "verdana" | "georgia";
+export type BodyFontId = "arial" | "helvetica" | "system" | "verdana" | "georgia" | "mono";
 
 /** Font choices (Settings → Sending → Message font). Every stack ends in a face that every
  *  recipient has. Mirrors `FONTS` in src-tauri/src/compose/body_format.rs. */
@@ -28,6 +28,7 @@ export const BODY_FONTS: { id: BodyFontId; label: string; stack: string }[] = [
   { id: "system", label: "System sans", stack: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" },
   { id: "verdana", label: "Verdana", stack: "Verdana, Geneva, sans-serif" },
   { id: "georgia", label: "Georgia", stack: "Georgia, 'Times New Roman', serif" },
+  { id: "mono", label: "Menlo", stack: "Menlo, Consolas, 'Courier New', monospace" },
 ];
 export const BODY_SIZES = [12, 13, 14, 15, 16, 17, 18, 19, 20];
 export const DEFAULT_BODY_FONT: BodyFont = { family: "arial", size: 14 };
@@ -172,10 +173,12 @@ function msoNormalZero(css: string): boolean {
  * Whether a pasted paragraph showed space after it where it came from: a browser-default <p>
  * (web pages, ChatGPT) or one with a margin (Word's 8pt after, Docs' paragraph spacing) does;
  * Docs' and Outlook's margin-0 paragraphs, which carry their own empty lines, do not. Only
- * between two lines with text: an empty paragraph next to it already is the gap.
+ * between two lines with text: an empty paragraph next to it already is the gap. Nor anywhere in
+ * a paste written one paragraph per line with empty paragraphs as its blank lines (Outlook,
+ * Peregrine drafts before 0.2.9: `lineStyle`, the same rule as the reader's `pg-line`).
  */
-function paragraphGap(p: HTMLElement, msoZero: boolean): boolean {
-  if (p.parentElement?.closest("li, td, th")) return false;
+function paragraphGap(p: HTMLElement, msoZero: boolean, lineStyle: boolean): boolean {
+  if (lineStyle || p.parentElement?.closest("li, td, th")) return false;
   let next = p.nextSibling;
   while (next && next.nodeType === Node.TEXT_NODE && !next.textContent?.trim()) next = next.nextSibling;
   if (!(next instanceof HTMLElement) || !BLOCKS.has(next.tagName)) return false;
@@ -196,6 +199,17 @@ function styleMarks(el: HTMLElement): { b: boolean | null; i: boolean; u: boolea
   return { b, i: el.style.fontStyle === "italic" || el.style.fontStyle === "oblique", u: /underline/.test(deco) };
 }
 
+/** Whether a paste spaces its text with empty paragraphs rather than margins: at least one
+ *  empty <p> per three with text, or one right after the opening line ("Hi Ana," then a blank).
+ *  The same rule as `mark_lines` in src-tauri/src/db/sanitize.rs. */
+function lineStyleParagraphs(doc: Document): boolean {
+  const ps = [...doc.body.querySelectorAll("p")];
+  const spacer = ps.map((p) => !p.textContent?.replace(/[\s\u00a0\u200b]/g, "") && !p.querySelector("img"));
+  const spacers = spacer.filter(Boolean).length;
+  const text = ps.length - spacers;
+  return spacers > 0 && (spacers * 3 >= text || (spacer.length > 1 && !spacer[0] && spacer[1]));
+}
+
 /**
  * Pasted HTML → the editor's lines. Kept: structure (lines, lists, quotes, tables), links,
  * images, and bold / italic / underline (from tags or from inline styles). Dropped: fonts,
@@ -206,6 +220,7 @@ function styleMarks(el: HTMLElement): { b: boolean | null; i: boolean; u: boolea
  */
 export function sanitizePaste(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
+  const lineStyle = lineStyleParagraphs(doc);
   const msoZero = msoNormalZero([...doc.querySelectorAll("style")].map((s) => s.textContent ?? "").join("\n"));
   const walk = (node: Element) => {
     for (const child of [...node.childNodes]) {
@@ -252,7 +267,7 @@ export function sanitizePaste(html: string): string {
         child.replaceWith(d);
         el = d;
       } else if (tag === "P") {
-        const gap = paragraphGap(child, msoZero);
+        const gap = paragraphGap(child, msoZero, lineStyle);
         el = paragraphToDiv(child);
         if (gap) {
           const line = doc.createElement("div");

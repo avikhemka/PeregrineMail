@@ -416,6 +416,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
             else if (shift && (e.code === "Period" || k === ">")) run("bigger");
             else if (shift && (e.code === "Comma" || k === "<")) run("smaller");
             else if (shift && (e.code === "KeyX" || k === "x")) run("clear");
+            // ⌘\ clears formatting too (Docs' and Notion's key for it), by key position.
+            else if (!shift && (e.code === "Backslash" || k === "\\")) run("clear");
             else done = false;
             if (done) {
               e.preventDefault();

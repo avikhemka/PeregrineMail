@@ -157,8 +157,9 @@ function unwrapLive(html: string): string {
         break;
       }
     }
-    if (end < 0) break; // unbalanced: leave it
-    out = out.slice(0, m.index) + out.slice(m.index + m[0].length, close) + out.slice(end);
+    // Unbalanced (a cut-off body): drop the opening tag, so it is never stored.
+    if (end < 0) out = out.slice(0, m.index) + out.slice(m.index + m[0].length);
+    else out = out.slice(0, m.index) + out.slice(m.index + m[0].length, close) + out.slice(end);
   }
   return out;
 }
