@@ -408,8 +408,10 @@
   .ai-bar .ai-badge {
     display: none;
   }
+  .ai-tone-menu {
+    left: var(--s-2);
+  }
   .ai-foot,
-  .ai-tone-menu,
   .ai-style-line {
     padding-left: 8px;
     margin-left: var(--s-2);
@@ -422,16 +424,25 @@
   margin: 0 var(--s-2) var(--s-2) 40px;
 }
 
-/* Tone menu: above the chip row, inside the card (never covers the body). */
+/* Tone menu: a popover above the card (over the body, never in the card's flow), so the
+ * field row stays where it is and fully visible while a tone is described. Short windows: it
+ * caps its height and scrolls. */
 .ai-tone-menu {
+  position: absolute;
+  z-index: 5;
+  left: 40px;
+  right: var(--s-2);
+  bottom: calc(100% + 4px);
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
   gap: 2px;
-  margin: 0 var(--s-2) 6px 40px;
+  max-height: min(240px, 45vh);
+  overflow-y: auto;
   padding: 4px;
-  border: 1px solid var(--rule);
+  border: 1px solid var(--rule-strong);
   border-radius: var(--r-2);
   background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
   animation: pg-rise var(--dur-2) var(--ease-out);
 }
 .ai-tone {
@@ -538,6 +549,24 @@
 }
 .ai-quick-btn--ask {
   color: var(--link);
+}
+/* Narrow window: compact, never wider than the room; "Ask AI…" first so it is always there. */
+.ai-quick--narrow {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ai-quick--narrow::-webkit-scrollbar {
+  display: none;
+}
+.ai-quick--narrow .ai-quick-btn {
+  flex: none;
+  padding: 0 5px;
+}
+.ai-quick--narrow .ai-quick-btn--ask {
+  order: -1;
+}
+.ai-quick--narrow .ai-quick-sep {
+  display: none;
 }
 .ai-quick-sep {
   width: 1px;

@@ -14,7 +14,7 @@ describe("planRegion: the session's region, from first wrapper to last", () => {
   it("splits around one wrapper and returns its content without the wrapper", () => {
     const html = `<p>Hi ${regionWrap("s1", "inline", "<b>old</b> text")} there</p>${SIG}`;
     const p = planRegion(html, "s1")!;
-    expect(p).toEqual({ before: "<p>Hi ", inner: "<b>old</b> text", after: ` there</p>${SIG}`, mode: "inline" });
+    expect(p).toEqual({ before: "<p>Hi ", inner: "<b>old</b> text", after: ` there</p>${SIG}`, mode: "inline", middle: regionWrap("s1", "inline", "<b>old</b> text") });
     expect(withRegion(p, "s1", "new", null)).toBe(`<p>Hi new there</p>${SIG}`);
     expect(withRegion(p, "s1", p.inner, "result")).toBe(html);
   });

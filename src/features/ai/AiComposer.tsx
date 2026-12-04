@@ -23,7 +23,7 @@ import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import type { EditorHandle } from "../composer/Editor";
 import { describeAiError, type AiErrorView } from "./errors";
-import { cleanBody, hasFormatting, htmlToText, planRegion, REGION_ATTR, renderGenerated, sameText, tailStart, withRegion, type RegionLook, type RegionMode, type RegionPlan } from "./insert";
+import { cleanBody, fromModel, hasFormatting, htmlToText, planRegion, REGION_ATTR, regionBody, renderGenerated, replaceRegion, sameRegion, sameText, simpleRegion, tailStart, wrapInitial, type RegionLook, type RegionMode, type RegionPlan } from "./insert";
 import { CHIPS, CUSTOM_TONE, TONES, cardKey, cmdDigit, draftPlan, emailPlan, resultStatus, roundLabel, selectionPlan, streamStatus, toneKey, words, type Origin, type Phase } from "./bar";
 import { accountEnabled, activeProvider, jobModel } from "./settingsForm";
 import { aiBus, useAiStatus } from "./store";
@@ -250,7 +250,8 @@ interface Spec {
 interface Round {
   spec: Spec;
   label: string;
-  /** The region's HTML before and after this round (wrappers excluded). */
+  /** The region before and after this round, exactly as it was in the body (wrappers and any
+   *  paragraph boundaries inside it included: `RegionPlan.middle`). */
   before: string;
   after: string;
   textBefore: string;
@@ -301,15 +302,25 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   const [notice, setNotice] = useState<string | null>(null);
   const [toneOpen, setToneOpen] = useState(false);
   const [toneIdx, setToneIdx] = useState(0);
+  /** The field's text when the tone menu opened: text typed after that describes a tone; text
+   *  that was already there is an extra instruction for the picked tone. */
+  const toneBase = useRef("");
   const [chipIdx, setChipIdx] = useState(0);
-  const [, setTick] = useState(0);
+  const [tick, setTick] = useState(0);
   const rerender = () => setTick((n) => n + 1);
   const [quick, setQuick] = useState<QuickPos | null>(null);
 
   const scope = useRef<Scope | null>(null);
   const session = useRef<Session | null>(null);
   const run = useRef<AiRun | null>(null);
-  const roundCtx = useRef<{ spec: Spec; before: string; textIn: string; prev: Phase; wrap: HTMLElement | null; mode: RegionMode } | null>(null);
+  /** The running round. `before`: the region it rewrites (stored as the round's before);
+   *  `restore`: what the region goes back to if it is stopped or fails (a retry's is the result
+   *  it would replace); `replaces`: a retry, swapped for the top round only when it finishes. */
+  const roundCtx = useRef<{ spec: Spec; before: string; restore: string; textIn: string; prev: Phase; wrap: HTMLElement | null; mode: RegionMode; replaces: boolean } | null>(null);
+  /** The spec of the round that failed (error phase): ↵ with a different instruction runs that. */
+  const failedSpec = useRef<Spec | null>(null);
+  /** Scroll the scope into view once the card has laid out (open, ⌘I). */
+  const scrollPending = useRef(false);
   const kept = useRef<{ before: string; after: string } | null>(null);
   const retryRef = useRef<() => void>(() => {});
   const cardRef = useRef<HTMLDivElement>(null);
@@ -372,10 +383,10 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     const e = ed();
     return s && e ? planRegion(e.getHtml(), s.sid) : null;
   };
-  /** Rewrite the body with the region holding `inner` (look null: unwrapped). */
-  const setRegion = (p: RegionPlan, inner: string, look: RegionLook | null) => {
+  /** Rewrite the body with the region set to a stored `middle` (look null: unwrapped). */
+  const setRegion = (p: RegionPlan, middle: string, look: RegionLook | null) => {
     const s = sess()!;
-    ed()?.setHtml(withRegion(p, s.sid, inner, look));
+    ed()?.setHtml(regionBody(p, s.sid, middle, look));
   };
   const wrappers = (): HTMLElement[] => {
     const s = sess();
@@ -448,6 +459,9 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       }
     }
     scope.current = sc;
+    scrollPending.current = true;
+    failedSpec.current = null;
+    rerender();
     showHighlight(sc.kind === "selection" ? sc.range : null);
     if (sc.kind === "quoted") {
       setErr({ title: "Quoted text can’t be edited", detail: "Select part of your own text.", next: null });
@@ -512,7 +526,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     const p = plan();
     if (s && p && s.rounds.length) {
       const top = s.rounds[s.rounds.length - 1];
-      kept.current = { before: withRegion(p, s.sid, top.before, null), after: cleanBody(withRegion(p, s.sid, p.inner, null)) };
+      kept.current = { before: regionBody(p, s.sid, top.before, null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
       showToast({ key: "ai-undo", text: "Kept AI text", keys: ["⌘", "Z"], keysLabel: "to undo", ttl: 4000 });
     }
     close(true);
@@ -543,7 +557,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     if (ph === "result") {
       const s = sess()!;
       const p = plan();
-      if (p && s.rounds.length) kept.current = { before: withRegion(p, s.sid, s.rounds[s.rounds.length - 1].before, null), after: cleanBody(withRegion(p, s.sid, p.inner, null)) };
+      if (p && s.rounds.length) kept.current = { before: regionBody(p, s.sid, s.rounds[s.rounds.length - 1].before, null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
       for (const w of wrappers()) w.replaceWith(...w.childNodes);
       commitBody();
       session.current = null;
@@ -556,40 +570,54 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   useCommand("ai.compose", open, usable);
 
   // ── rounds ──
+  /** Where a round that did not produce a result goes back to: the result it started from,
+   *  or the prompt (never a result without rounds). */
+  const backPhase = (): Phase => (sess()?.rounds.length ? "result" : "prompt");
+
   const fail = (er: { code: string; message: string }) => {
     cancelAnimationFrame(raf.current);
     clearTimeout(slowTimer.current);
     run.current = null;
     const ctx = roundCtx.current;
     restoreRound();
+    const back = backPhase();
+    phaseRef.current = back;
     const v = describeAiError(er.code, er.message);
     if (!v) {
-      setPhase(ctx?.prev === "result" ? "result" : "prompt");
+      setPhase(back);
       return;
     }
     if (er.code === "no-change") {
-      setErr({ title: er.message || "Couldn’t change this further", detail: "Nothing was changed. Try another instruction.", next: null });
-    } else setErr(v);
+      // Not a failure of the card: say so where the user is, and keep chips, Undo and the field.
+      setNotice(`${er.message || "Couldn’t change this further."} Nothing was changed.`);
+      if (ctx?.spec.instruction) setInstruction(ctx.spec.instruction);
+      setPhase(back);
+      return;
+    }
+    failedSpec.current = ctx?.spec ?? null;
+    setErr(v);
+    phaseRef.current = "error";
     setPhase("error");
   };
 
-  /** Put the region back as it was when the round started. */
+  /** Put the region back as it was when the round started (a retry: the result it was to
+   *  replace), and save that (autosave may have stored the round's partial text). */
   const restoreRound = () => {
     const ctx = roundCtx.current;
     const s = sess();
     const p = plan();
-    if (!ctx || !s || !p) return;
-    setRegion(p, ctx.before, s.rounds.length ? "result" : "pending");
     roundCtx.current = null;
+    if (!ctx || !s || !p) return;
+    setRegion(p, ctx.restore, s.rounds.length ? "result" : "pending");
+    commitBody();
   };
 
   /** Start a round: create the session's region if there is none, lock the body, stream. */
-  const startRound = (spec: Spec) => {
+  const startRound = (spec: Spec, opts: { replaces?: boolean } = {}) => {
     const t0 = eventTime();
     const e = ed();
     const el = root();
     if (!e || !el || !accountId) return;
-    const prev = phaseRef.current === "result" ? "result" : "prompt";
     let s = sess();
     let p: RegionPlan | null;
     if (s) {
@@ -617,19 +645,46 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
         p = draftPlan(e.getHtml());
         o = "draft";
       }
-      if (!p) return;
-      s = { sid: newSid(), origin: o, mode: p.mode, rounds: [], redo: null, firstInstruction: spec.instruction ?? "" };
+      if (!p) {
+        e.setHtml(e.getHtml().replace(/<span data-pg-ai-mark="[ab]"><\/span>/g, ""));
+        return;
+      }
+      // The region's first markup: one wrapper, or one per text run when the selection crosses
+      // a paragraph or a bold / link edge (insert.ts `wrapInitial`). Then read it back from the
+      // DOM, so every round works on what the browser holds, and check nothing moved.
+      const sid = newSid();
+      const original = p.before + p.inner + p.after;
+      const w0 = wrapInitial(p.inner, sid, p.mode, "pending");
+      e.setHtml(p.before + w0.html + p.after);
+      const back = planRegion(e.getHtml(), sid);
+      if (!back || htmlToText(back.inner).trim() !== htmlToText(p.inner).trim()) {
+        e.setHtml(original);
+        setErr({ title: "Couldn’t edit this part", detail: "Select text inside one paragraph, or less of it, and try again.", next: null });
+        phaseRef.current = "error";
+        setPhase("error");
+        return;
+      }
+      p = back;
+      s = { sid, origin: o, mode: w0.mode, rounds: [], redo: null, firstInstruction: spec.instruction ?? "" };
       session.current = s;
       showHighlight(null);
     }
+    const prev: Phase = s.rounds.length ? "result" : "prompt";
     const textIn = htmlToText(p.inner).trim();
-    // The region keeps its text (quietly) until the first words arrive.
-    e.setHtml(withRegion(p, s.sid, p.inner, "live"));
+    const middle = p.middle!;
+    const restore = opts.replaces && roundCtx.current?.replaces ? roundCtx.current.restore : middle;
+    const simple = simpleRegion(p);
+    const mode: RegionMode = simple ? p.mode : "inline";
+    // The region keeps its text (quietly) until the first words arrive. One that spans a
+    // paragraph or formatting edge becomes one wrapper now (its old text, plain), so the
+    // stream writes into a single element; undo puts the stored structure back.
+    e.setHtml(simple ? regionBody(p, s.sid, middle, "live") : replaceRegion(p, s.sid, renderGenerated(mode, textIn), "live"));
     const wrap = el.querySelector<HTMLElement>(`[${REGION_ATTR}="${s.sid}"]`);
     if (textIn) wrap?.classList.add("pg-ai-region--dim");
     wrap?.scrollIntoView?.({ block: "nearest" });
-    roundCtx.current = { spec, before: p.inner, textIn, prev, wrap, mode: p.mode };
-    retryRef.current = () => startRound(spec);
+    roundCtx.current = { spec, before: middle, restore, textIn, prev, wrap, mode, replaces: !!opts.replaces };
+    failedSpec.current = null;
+    retryRef.current = opts.replaces ? () => retryRound() : () => startRound(spec);
     resetCard();
     setRetrying(false);
     setSlow(false);
@@ -639,9 +694,10 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     setPhase("streaming");
     benchMark("__pgAiStreamStart", t0);
     const sx = s;
-    const history = sx.rounds.map((r) => r.label).filter(Boolean);
+    const history = (opts.replaces ? sx.rounds.slice(0, -1) : sx.rounds).map((r) => r.label).filter(Boolean);
     const ownAfter = (h: string) => h.slice(0, tailStart(h));
-    const firstDraft = sx.origin === "draft" && !sx.rounds.length && !textIn && !!spec.instruction?.trim();
+    // The session's first round of a draft (a retry of it too) writes from the instruction.
+    const firstDraft = sx.origin === "draft" && sx.rounds.length === (opts.replaces ? 1 : 0) && !textIn && !!spec.instruction?.trim();
     const common = { threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, recipients: recipients?.() ?? [] };
     run.current = aiBus.run(
       () =>
@@ -668,7 +724,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
             const c0 = performance.now();
             const w = roundCtx.current?.wrap;
             if (!w) return;
-            w.innerHTML = renderGenerated(p!.mode, t);
+            w.innerHTML = renderGenerated(mode, fromModel(t));
             if (w.classList.contains("pg-ai-region--dim")) w.classList.remove("pg-ai-region--dim");
             ed()?.refresh();
             benchSync("__pgAiChunk", c0);
@@ -692,24 +748,29 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     const s = sess();
     const e = ed();
     if (!ctx || !s || !e) return;
-    const out = raw.replace(/^\s*\n/, "").replace(/\s+$/, "");
+    const out = fromModel(raw).replace(/^\s*\n/, "").replace(/\s+$/, "");
     if (!out.trim() || (ctx.textIn && sameText(ctx.textIn, out))) {
       restoreRound();
       setNotice("No changes. Try a more specific instruction.");
       setInstruction(ctx.spec.instruction ?? "");
-      setPhase(ctx.prev);
+      const back = backPhase();
+      phaseRef.current = back;
+      setPhase(back);
       return;
     }
     const w = ctx.wrap;
     if (w && w.isConnected) {
       w.innerHTML = renderGenerated(ctx.mode, out);
-      w.className = "pg-ai-region";
+      for (const x of wrappers()) x.className = "pg-ai-region";
     } else {
       const p = plan();
-      if (p) setRegion(p, renderGenerated(ctx.mode, out), "result");
+      if (p) e.setHtml(replaceRegion(p, s.sid, renderGenerated(ctx.mode, out), "result"));
     }
     e.refresh();
-    const after = plan()?.inner ?? renderGenerated(ctx.mode, out);
+    const after = plan()?.middle ?? "";
+    // A retry replaces the round it re-ran (one undo step); the round it replaced is kept
+    // until now, so a stopped or failed retry loses nothing.
+    if (ctx.replaces) s.rounds.pop();
     s.rounds.push({ spec: ctx.spec, label: roundLabel(ctx.spec), before: ctx.before, after, textBefore: ctx.textIn, textAfter: out });
     s.redo = null;
     if (s.rounds.length === 1) s.firstInstruction = ctx.spec.instruction ?? "";
@@ -731,7 +792,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     restoreRound();
     setStreamText("");
     if (ctx?.spec.instruction) setInstruction(ctx.spec.instruction);
-    const next = ctx?.prev ?? "prompt";
+    const next = backPhase();
     phaseRef.current = next;
     setPhase(next);
   };
@@ -753,7 +814,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     const p = plan();
     if (!s || !p || !s.rounds.length) return false;
     const top = s.rounds.pop()!;
-    s.redo = { round: top, html: p.inner };
+    s.redo = { round: top, html: p.middle! };
     if (s.rounds.length) {
       setRegion(p, top.before, "result");
       setPhase("result");
@@ -806,10 +867,13 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   const retryRound = () => {
     const s = sess();
     const p = plan();
-    if (!s || !p || !s.rounds.length) return;
-    const top = s.rounds.pop()!;
-    setRegion(p, top.before, s.rounds.length ? "result" : "pending");
-    startRound(top.spec);
+    if (!s || !p || !s.rounds.length || phaseRef.current === "streaming") return;
+    const top = s.rounds[s.rounds.length - 1];
+    const current = p.middle!;
+    // Run it on the round's own input; the result stays on the stack until the retry finishes.
+    setRegion(p, top.before, "result");
+    roundCtx.current = { spec: top.spec, before: top.before, restore: current, textIn: top.textBefore, prev: "result", wrap: null, mode: s.mode, replaces: true };
+    startRound(top.spec, { replaces: true });
   };
 
   // ⌘Z in the body undoes the last round while the region is exactly what it left; after Keep,
@@ -823,7 +887,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
         const s = sess();
         const p = plan();
-        if (s && p && s.rounds.length && p.inner === s.rounds[s.rounds.length - 1].after && phaseRef.current === "result") {
+        if (s && p && s.rounds.length && sameRegion(p.middle!, s.rounds[s.rounds.length - 1].after, s.sid) && phaseRef.current === "result") {
           e.preventDefault();
           e.stopPropagation();
           undo();
@@ -887,9 +951,18 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       return;
     }
     if (quickHide.current && quickRange.current && r.compareBoundaryPoints(Range.START_TO_START, quickRange.current) === 0 && r.compareBoundaryPoints(Range.END_TO_END, quickRange.current) === 0) return;
+    const rect = r.getBoundingClientRect();
+    const view = el!.closest(".ed-wrap")?.getBoundingClientRect();
+    if (view && (rect.bottom < view.top + 2 || rect.top > view.bottom - 2)) {
+      // Scrolled out of the editor's visible box: no bar floating over other lines.
+      if (quickVisible.current) {
+        quickVisible.current = false;
+        setQuick(null);
+      }
+      return;
+    }
     quickHide.current = false;
     quickRange.current = r.cloneRange();
-    const rect = r.getBoundingClientRect();
     const host = el!.closest(".composer")?.getBoundingClientRect();
     const below = rect.bottom + 6;
     const above = below + 40 > Math.min(window.innerHeight, host?.bottom ?? window.innerHeight);
@@ -914,6 +987,16 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       setTimeout(() => placeQuick(e), 0);
     };
     const blur = () => setTimeout(() => placeQuick(), 0);
+    // Scrolling the body moves the selection: follow it (next frame), or hide when it leaves.
+    let scrollRaf = 0;
+    const scroller = el.closest(".ed-wrap");
+    const onScroll = () => {
+      if (!quickVisible.current && !quickRange.current) return;
+      cancelAnimationFrame(scrollRaf);
+      scrollRaf = requestAnimationFrame(() => placeQuick());
+    };
+    scroller?.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
     document.addEventListener("selectionchange", onSel);
     el.addEventListener("pointerdown", down);
     window.addEventListener("pointerup", up, true);
@@ -927,6 +1010,9 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       el.removeEventListener("blur", blur);
       el.removeEventListener("focus", blur);
       window.removeEventListener("resize", blur);
+      cancelAnimationFrame(scrollRaf);
+      scroller?.removeEventListener("scroll", onScroll);
+      window.removeEventListener("scroll", onScroll, { capture: true });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor.current, usable]);
@@ -940,11 +1026,17 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   useLayoutEffect(() => {
     const q = quickRef.current;
     if (!q || !quick) return;
-    const w = q.offsetWidth;
-    const h = q.offsetHeight;
     const host = root()?.closest(".composer")?.getBoundingClientRect();
     const minX = Math.max(8, (host?.left ?? 0) + 8);
-    const maxX = Math.min(window.innerWidth - 8, (host?.right ?? window.innerWidth) - 8) - w;
+    const room = Math.min(window.innerWidth - 8, (host?.right ?? window.innerWidth) - 8) - minX;
+    // Narrow window: a compact bar, and never wider than the room (it scrolls sideways, so
+    // "Ask AI…" stays reachable).
+    q.style.maxWidth = `${Math.max(120, room)}px`;
+    q.classList.remove("ai-quick--narrow");
+    if (q.scrollWidth > room) q.classList.add("ai-quick--narrow");
+    const w = q.offsetWidth;
+    const h = q.offsetHeight;
+    const maxX = minX + room - w;
     q.style.left = `${Math.round(Math.max(minX, Math.min(maxX, quick.x - w / 2)))}px`;
     q.style.top = `${Math.round(quick.above ? quick.y - h : quick.y)}px`;
     q.style.visibility = "visible";
@@ -962,7 +1054,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       // Keep the current result, then work on the new selection.
       const s = sess();
       const p = plan();
-      if (s && p && s.rounds.length) kept.current = { before: withRegion(p, s.sid, s.rounds[s.rounds.length - 1].before, null), after: cleanBody(withRegion(p, s.sid, p.inner, null)) };
+      if (s && p && s.rounds.length) kept.current = { before: regionBody(p, s.sid, s.rounds[s.rounds.length - 1].before, null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
       for (const w of wrappers()) w.replaceWith(...w.childNodes);
       commitBody();
       session.current = null;
@@ -971,11 +1063,38 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     if (scope.current?.kind !== "selection") return;
     if (what === "ask") return;
     if (what === "tone") {
+      toneBase.current = "";
       setToneIdx(0);
       setToneOpen(true);
       return;
     }
     startRound({ op: what, instruction: null });
+  };
+
+  /** Bring the scope into the editor's visible box (the card took room at the bottom): the
+   *  selection's first line, or the caret. Only the editor's own scroller moves. */
+  const scrollToScope = () => {
+    const el = root();
+    const sc = scope.current;
+    if (!el || !sc || sess()) return;
+    const box = (el.closest<HTMLElement>(".ed-wrap") ?? el.parentElement)?.getBoundingClientRect();
+    const scroller = el.closest<HTMLElement>(".ed-wrap");
+    if (!box || !scroller) return;
+    let r: DOMRect | null = null;
+    if (sc.kind === "selection") {
+      const all = sc.range.getBoundingClientRect();
+      r = all.height <= box.height - 16 ? all : (sc.range.getClientRects()[0] ?? all);
+    } else if ((sc.kind === "email" || sc.kind === "draft") && sc.caret && sc.caret.startContainer.isConnected) {
+      r = sc.caret.getBoundingClientRect();
+      if (!r.height) {
+        const n = sc.caret.startContainer;
+        r = (n.nodeType === Node.ELEMENT_NODE ? (n as Element) : n.parentElement)?.getBoundingClientRect() ?? null;
+      }
+    }
+    if (!r || !r.height) return;
+    const pad = 8;
+    if (r.top < box.top + pad) scroller.scrollTop -= box.top + pad - r.top;
+    else if (r.bottom > box.bottom - pad) scroller.scrollTop += Math.min(r.bottom - (box.bottom - pad), r.top - (box.top + pad));
   };
 
   // ── focus and the field's size ──
@@ -990,7 +1109,13 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   useLayoutEffect(() => {
     const el = fieldRef.current;
     if (el) fitPrompt(el);
-  }, [instruction, phase]);
+    // After the card is laid out (and the field fitted): the scope must not sit under it.
+    if (scrollPending.current && phase !== "closed") {
+      scrollPending.current = false;
+      scrollToScope();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instruction, phase, tick]);
   const fieldUp = phase !== "closed";
   useEffect(() => {
     const el = fieldRef.current;
@@ -1037,6 +1162,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     setChipIdx(i);
     if (c.op === "tone") {
       const t0 = performance.now();
+      toneBase.current = instruction;
       setToneIdx(0);
       setToneOpen(true);
       fieldRef.current?.focus();
@@ -1064,6 +1190,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     const sc = scope.current;
     if (phaseRef.current !== "prompt" || sess() || sc?.kind !== "email") return;
     scope.current = { ...sc, insert: !sc.insert };
+    scrollPending.current = true;
     rerender();
   };
 
@@ -1096,12 +1223,15 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
           fieldRef.current?.focus();
         } else if (t.kind === "pick") pickTone(t.index);
         else if (t.kind === "move") setToneIdx((i) => (i + t.by + TONES.length + 1) % (TONES.length + 1));
-        else if (instruction.trim() && toneIdx === 0 && inField) {
-          // ↵ with a description typed: that is the tone.
-          const d = instruction.trim();
+        else if (toneIdx === 0 && inField && instruction !== toneBase.current && instruction.trim()) {
+          // ↵ with a description typed while the menu is open: that is the tone; text that was
+          // in the field before stays the extra instruction.
+          const base = toneBase.current;
+          const d = (instruction.startsWith(base) ? instruction.slice(base.length) : instruction).trim();
           setToneOpen(false);
           setInstruction("");
-          startRound({ op: "tone", tone: d });
+          if (d) startRound({ op: "tone", tone: d, instruction: instruction.startsWith(base) ? base.trim() || null : null });
+          else pickTone(toneIdx);
         } else pickTone(toneIdx);
         return;
       }
@@ -1191,7 +1321,14 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
         else if (phase === "result") {
           if (instruction.trim()) submit();
           else keep();
-        } else if (phase === "error") cardRef.current?.querySelector<HTMLButtonElement>("[data-ai-next]")?.click();
+        } else if (phase === "error") {
+          // A new instruction typed after a failed round runs that; an unchanged (or empty)
+          // field takes the card's next step (Retry, Settings, Choose a model).
+          const typed = instruction.trim();
+          const f = failedSpec.current;
+          if (typed && f && typed !== (f.instruction ?? "").trim()) submit();
+          else cardRef.current?.querySelector<HTMLButtonElement>("[data-ai-next]")?.click();
+        }
         return;
     }
   };
@@ -1351,7 +1488,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
                     {streamStatus(streamText, !!threadId, slow, retrying)}
                   </>
                 )}
-                {phase === "result" && top && resultStatus(s!.origin, s!.rounds.length, top.textBefore, top.textAfter)}
+                {phase === "result" && (notice ?? (top && resultStatus(s!.origin, s!.rounds.length, top.textBefore, top.textAfter)))}
                 {phase === "prompt" && notice}
                 {phase === "prompt" && !notice && formatted && "Formatting in this part will be simplified · Undo restores it"}
                 {phase === "prompt" && !notice && !formatted && origin !== "draft" && (

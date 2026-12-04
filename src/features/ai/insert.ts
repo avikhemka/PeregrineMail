@@ -189,11 +189,17 @@ export function unwrapTags(html: string, drop: (openTag: string) => boolean): st
 export interface RegionPlan {
   /** Body HTML before the first wrapper of the session. */
   before: string;
-  /** What the region holds now, without its wrappers. */
+  /** What the region holds now, without its wrappers. May be unbalanced (a selection across
+   *  two paragraphs, or across the edge of bold text): `a</p><p>b`. */
   inner: string;
   /** Body HTML after the last wrapper. */
   after: string;
   mode: RegionMode;
+  /** The region exactly as it is in the body, from the first wrapper's open tag to the last
+   *  wrapper's close tag (wrappers and the markup between them included). Rounds store this
+   *  and put it back verbatim, so undo restores the structure byte for byte. Absent on plans
+   *  made before the region exists (`selectionPlan` and friends). */
+  middle?: string;
 }
 
 /** Split the body around session `sid`'s region (null when the region is gone). */
@@ -223,7 +229,114 @@ export function planRegion(html: string, sid: string): RegionPlan | null {
     inner: unwrapTags(middle, (t) => t.includes(attr)),
     after: html.slice(lastEnd),
     mode: first.name === "span" ? "inline" : "block",
+    middle,
   };
+}
+
+const tagName = (t: string) => (/^<\/?([a-zA-Z][\w-]*)/.exec(t)?.[1] ?? "").toLowerCase();
+
+/** What an HTML fragment leaves open: the close tags it has without their open tags (in order)
+ *  and the open tags it has without their close tags (outermost first). Both empty: balanced. */
+export function imbalance(html: string): { closes: string[]; opens: string[] } {
+  const closes: string[] = [];
+  const opens: string[] = [];
+  TAG.lastIndex = 0;
+  for (let m = TAG.exec(html); m; m = TAG.exec(html)) {
+    if (!m[2]) continue;
+    const name = m[2].toLowerCase();
+    if (VOID.has(name) || m[3]) continue;
+    if (!m[1]) opens.push(m[0]);
+    else if (opens.length) opens.pop();
+    else closes.push(m[0]);
+  }
+  return { closes, opens };
+}
+
+const balanced = (i: { closes: string[]; opens: string[] }) => !i.closes.length && !i.opens.length;
+
+/** `x</p><p>y`: dropping the boundary merges the two blocks and leaves the body balanced
+ *  (each close pairs with the open that follows, innermost first). `x</b> y` is not. */
+function mergeable(i: { closes: string[]; opens: string[] }): boolean {
+  return i.closes.length === i.opens.length && i.closes.every((c, k) => tagName(c) === tagName(i.opens[i.opens.length - 1 - k]));
+}
+
+/**
+ * The region's first markup, around `inner` (the selection, the own text, the caret). A
+ * balanced `inner` gets one wrapper. An unbalanced one (a selection across paragraphs, or across
+ * the edge of bold or a link) can't sit in one element: each text run gets its own span with
+ * the session id, and an edge that is a tag gets an empty one, so the region (first wrapper to
+ * last) covers exactly `inner`, markup included. Returns the wrapped HTML and the mode rounds use.
+ */
+export function wrapInitial(inner: string, sid: string, mode: RegionMode, look: RegionLook): { html: string; mode: RegionMode } {
+  if (balanced(imbalance(inner))) return { html: regionWrap(sid, mode, inner, look), mode };
+  const open = regionOpenTag(sid, "inline", look);
+  let out = "";
+  let last = 0;
+  let wrappedFirst = false;
+  let endsInText = false;
+  const text = (t: string) => {
+    if (!t) return;
+    // Whitespace between blocks (a serialiser's newline) is not text a span may hold.
+    if (!t.trim() && /\n/.test(t)) {
+      out += t;
+      endsInText = false;
+      return;
+    }
+    if (!out) wrappedFirst = true;
+    out += `${open}${t}</span>`;
+    endsInText = true;
+  };
+  TAG.lastIndex = 0;
+  for (let m = TAG.exec(inner); m; m = TAG.exec(inner)) {
+    text(inner.slice(last, m.index));
+    out += m[0];
+    endsInText = false;
+    last = m.index + m[0].length;
+  }
+  text(inner.slice(last));
+  if (!wrappedFirst) out = `${open}</span>` + out;
+  if (!endsInText) out += `${open}</span>`;
+  return { html: out, mode: "inline" };
+}
+
+/**
+ * The body with the region's content replaced by `gen` (generated HTML) in one wrapper. When
+ * the region spans an unbalanced structure, the markup it held is handled so the body stays
+ * valid and `before` / `after` stay byte for byte what they were (undo depends on it): a block
+ * boundary (`</p><p>`) is merged away, like typing over a selection; any other markup is kept
+ * after the text, closed by an empty wrapper so the region still covers it.
+ */
+export function replaceRegion(p: RegionPlan, sid: string, gen: string, look: RegionLook): string {
+  const imb = imbalance(p.inner);
+  if (balanced(imb)) return p.before + regionWrap(sid, p.mode, gen, look) + p.after;
+  const w = regionWrap(sid, "inline", gen, look);
+  if (mergeable(imb)) return p.before + w + p.after;
+  return p.before + w + imb.closes.join("") + imb.opens.join("") + regionWrap(sid, "inline", "", look) + p.after;
+}
+
+/** Is the region one element around balanced content (a round can write into it in place)? */
+export function simpleRegion(p: RegionPlan): boolean {
+  return balanced(imbalance(p.inner));
+}
+
+/** `middle` with every wrapper of the session re-tagged with `look` (other attributes the
+ *  browser added, and the dim class, go). */
+export function relook(middle: string, sid: string, look: RegionLook): string {
+  const re = new RegExp(`<(span|div)\\b[^>]*\\b${REGION_ATTR}="${sid}"[^>]*>`, "g");
+  return middle.replace(re, (_m, tag: string) => regionOpenTag(sid, tag.toLowerCase() === "span" ? "inline" : "block", look));
+}
+
+/** The body with the region set back to a stored `middle` (wrapped with `look`), or with the
+ *  session's wrappers removed (`look` null). */
+export function regionBody(p: RegionPlan, sid: string, middle: string, look: RegionLook | null): string {
+  if (look) return p.before + relook(middle, sid, look) + p.after;
+  const attr = `${REGION_ATTR}="${sid}"`;
+  return unwrapTags(p.before + middle + p.after, (t) => t.includes(attr));
+}
+
+/** Two stored regions are the same (look and browser-added attributes aside). */
+export function sameRegion(a: string, b: string, sid: string): boolean {
+  return relook(a, sid, "result") === relook(b, sid, "result");
 }
 
 /** The body with the region holding `inner` (wrapped with `look`), or unwrapped (`look` null). */
@@ -257,6 +370,13 @@ export function htmlToText(html: string): string {
  *  lists, tables, images): the bar warns before sending. */
 export function hasFormatting(html: string): boolean {
   return /<(a|b|strong|i|em|u|ul|ol|table|img)\b/i.test(html);
+}
+
+/** A rewrite's text as the model returned it → as it goes into the body. The backend defuses a
+ *  literal closing delimiter in the text it sends (`</text` → `<\u200b/text`, prompts.rs
+ *  `defuse_close`); a model echoing it back gets the original characters again. */
+export function fromModel(text: string): string {
+  return text.includes("\u200b") ? text.replace(/<\u200b\//g, "</") : text;
 }
 
 /** Same text, ignoring whitespace differences: "No changes" rather than a round. */

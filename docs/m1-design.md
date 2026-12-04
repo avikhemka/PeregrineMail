@@ -1498,8 +1498,28 @@ edits inside the region are part of it), the instruction or op, the session's ea
 instructions, and for a selection the own text around it as context. The region keeps its old
 text (dimmed) until the first words arrive; chunks rewrite only the wrapper's `innerHTML`
 (one per animation frame); the body is `contenteditable=false` + `aria-busy` for every scope,
-Send is refused and close stops the round first (`AiComposerGuard`). A result whose text equals
-the input pushes no round ("No changes. Try a more specific instruction.").
+Send is refused, switching From is refused (it rewrites the body) and close stops the round
+first (`AiComposerGuard`); a stopped or failed round puts the region back and saves the body. A
+result whose text equals the input pushes no round ("No changes. Try a more specific
+instruction.", shown in the prompt or the result the user is in). **Retry** (⌘R) runs the top
+round again on its own input and replaces it only when the retry finishes: a stopped or failed
+retry leaves the result it was retrying. **Errors**: the field keeps the instruction; ↵ with an
+unchanged field takes the card's next step (Retry, Settings, Choose a model), ↵ with a new
+instruction runs that. `no-change` (Shorten / Lengthen could not) is not an error card: the
+card goes back to where it was (prompt or result) with the message as a notice.
+
+**Regions that cross an element boundary** (a selection over two paragraphs or over the edge of
+bold text or a link, or a region WebKit split by cloning its span on ↵): one span cannot hold
+unbalanced markup (the parser would end it at the first boundary and leave the rest outside
+the region, to be duplicated). `wrapInitial` wraps each text run in its own span with the
+session id (an edge that is a tag gets an empty one), so the region — first wrapper to last —
+is exactly the selection. Rounds store that extent verbatim (`RegionPlan.middle`, wrappers and
+inner markup included) and undo / stop / discard put it back byte for byte. A round writes one
+wrapper (`replaceRegion`): a block boundary (`</p><p>`) is merged away, like typing over the
+selection; other markup is kept after the new text and closed by an empty wrapper, so the body
+stays balanced and the text before and after the region never changes. After the first
+markup is written it is read back from the DOM and checked against the selection's text; a
+mismatch refuses the round and leaves the body as it was.
 
 Keys (focus in the field; `bar.ts` `cardKey`, unit-tested): every printable key types — bare
 digits and letters never act. ↵ write / rewrite / refine (empty field in a result: Keep);
@@ -1508,9 +1528,12 @@ Fix grammar, Tone ▸ (the field's text goes along as "Also: …"); Tab field �
 ←/→, ↵/Space) → actions → field; ⌘Z / ⇧⌘Z undo / redo a round (empty field, result); ⌘R retry
 the top round in place; ⌥⌘Z discard all; ⌘I whole email ↔ insert at cursor; Esc: tone menu →
 stop (region and instruction back, previous phase) → keep and close. Esc in the body goes to the
-card first (`guard.escape()` from the composer's `nav.back`). Tone menu: the caret stays in the
+card first (`guard.escape()` from the composer's `nav.back`). Tone menu (a popover above the
+card, its own scroll in short windows; the field row never moves): the caret stays in the
 field (the picker model of the When picker): ⌘1–⌘6 Friendly…Apologetic, ⌘7 Custom… (puts
-"Make it sound " in the field), ↑/↓ + ↵, a typed description + ↵ is the tone. In the body:
+"Make it sound " in the field), ↑/↓ + ↵, a description typed while the menu is open + ↵ is the
+tone (text already in the field when it opened goes along as the extra instruction). ⌘J (and
+⌘I) scroll the editor so the selection's first line, or the caret, is not under the card. In the body:
 ⌘Z right after a round (region unchanged) undoes it; after Keep, while the body is what was
 kept, it removes the AI text in one step; otherwise it is the editor's own undo.
 
@@ -1519,14 +1542,19 @@ or quoted history, not inside the current region) shows Shorten · Lengthen · F
 Tone ▸ · Ask AI… just under it (above when there is no room), positioned `fixed` and clamped to
 the composer before paint, so nothing shifts. It never takes focus; ⌘1–⌘4 run on the selection
 while it shows; Esc hides it (the composer stays); typing replaces the selection and hides it;
-it is gone while the card streams or a menu has focus.
+it is gone while the card streams or a menu has focus. It follows the selection when the body
+scrolls and hides while the selection is out of the editor's visible box; in a narrow window
+it is compact, never wider than the composer, and puts Ask AI… first.
 
 Backend (`ai_rewrite`, `AiRequest::Rewrite`): origin `draft` → `Job::Draft` / spend `draft`
 (the draft prompt and writing style, plus "You already wrote the draft in <draft>…"), else
 `Job::Edit` / `edit` (no new job or spend kind). System prompt per origin, the same every round;
 user message stable prefix first: data note, `<thread>`, `<before>`/`<after>`, "Earlier
-instructions", `<draft>`/`<text>`, `Instruction: …` (all mail- and body-derived tags
-neutralised; the instruction is the user's). Claude API: cache breakpoints after the system
+instructions", `<draft>`/`<text>`, `Instruction: …` (context blocks neutralised; the instruction
+is the user's). The text being rewritten is sent character for character (it comes back into
+the email): only a literal closing delimiter of its own block (`</text`, `</draft`) gets a
+zero-width space after its `<` (`prompts::defuse_close`), which the UI takes out of the result
+(`insert.ts fromModel`). Claude API: cache breakpoints after the system
 prompt and after `</thread>` (`anthropic::cache_user_prefix`); no temperature or top_p.
 OpenRouter temperature: ops 0.3, free instruction 0.4, draft refine 0.6. Limits: instruction
 ≤ 4,000 chars; history ≤ 6 entries × 500; text ≤ 24,000 (`too-long`); context ≤ 1,500 each side;
