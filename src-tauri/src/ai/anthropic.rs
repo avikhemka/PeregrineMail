@@ -456,6 +456,9 @@ pub fn interpret(st: &mut StreamState, event: Option<&str>, data: &str) -> Chunk
         "message_delta" => {
             st.take_usage(&v["usage"]);
             info.usage = Some(st.usage());
+            if v["delta"]["stop_reason"].as_str() == Some("max_tokens") {
+                info.cut = true;
+            }
             if v["delta"]["stop_reason"].as_str() == Some("refusal") {
                 let details = if v["delta"]["stop_details"].is_object() { &v["delta"]["stop_details"] } else { &v["stop_details"] };
                 info.error = Some(("refused".into(), refusal_message(details)));

@@ -2,16 +2,27 @@
 //! (AI-4, kind `summary`), automatic one-line summaries (AI-8, kind `line`) and AI categories
 //! (SPL-6, kind `category`). Keyed by thread, kind, provider and model, so a summary written by one
 //! model is never shown as another's; `version_key` is the thread state it describes (the
-//! caller compares it with the thread's current one). Old rows are pruned on write.
+//! caller compares it with the thread's current one). Old rows of the automatic kinds are
+//! pruned on write; what the user asked for (summaries, translations: [`is_kept`]) is never
+//! pruned by age or count, only with its thread (account removal).
 
 use rusqlite::{params, OptionalExtension};
 
 use super::{AppDb, Result};
 
-/// Rows older than this are dropped on the next write.
+/// Automatic rows older than this are dropped on the next write.
 const MAX_AGE_SECS: i64 = 90 * 86_400;
-/// At most this many rows are kept (newest win).
+/// At most this many automatic rows are kept (newest win).
 const MAX_ROWS: i64 = 20_000;
+/// SQL: the row is one the user paid for by hand (kind `summary` or `translation:…`), kept
+/// until its thread goes. Mirrors [`is_kept`].
+const KEPT_SQL: &str = "(kind = 'summary' OR substr(kind, 1, 12) = 'translation:')";
+
+/// A row the user asked for (a summary or a translation): exempt from the age and count prune
+/// that keeps the automatic rows (one-line summaries, categories) bounded.
+pub fn is_kept(kind: &str) -> bool {
+    kind == "summary" || kind.starts_with("translation:")
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AiCacheEntry {
@@ -143,7 +154,8 @@ impl AppDb {
         })
     }
 
-    /// Insert or replace the entry, then prune by age and row count.
+    /// Insert or replace the entry, then prune the automatic rows by age and row count (never
+    /// a summary or translation the user asked for: [`is_kept`]).
     pub fn ai_cache_put(&self, e: &AiCacheEntry) -> Result<()> {
         self.write(|tx| {
             tx.execute(
@@ -154,10 +166,12 @@ impl AppDb {
                  message_count=excluded.message_count, created_at=excluded.created_at",
                 params![e.thread_id, e.kind, e.provider, e.model, e.version_key, e.text, e.message_count, e.created_at],
             )?;
-            tx.execute("DELETE FROM ai_cache WHERE created_at < ?1", [e.created_at - MAX_AGE_SECS])?;
+            tx.execute(&format!("DELETE FROM ai_cache WHERE created_at < ?1 AND NOT {KEPT_SQL}"), [e.created_at - MAX_AGE_SECS])?;
             tx.execute(
-                "DELETE FROM ai_cache WHERE rowid IN \
-                 (SELECT rowid FROM ai_cache ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+                &format!(
+                    "DELETE FROM ai_cache WHERE rowid IN \
+                     (SELECT rowid FROM ai_cache WHERE NOT {KEPT_SQL} ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?1)"
+                ),
                 [MAX_ROWS],
             )?;
             Ok(())
@@ -252,12 +266,44 @@ mod tests {
     }
 
     #[test]
-    fn prunes_old_rows() {
+    fn prunes_old_automatic_rows_only() {
         let t = crate::appdb::testutil::open();
         let now = crate::appdb::now_unix();
-        t.db.ai_cache_put(&entry("old", "m", now - MAX_AGE_SECS - 10)).unwrap();
-        t.db.ai_cache_put(&entry("new", "m", now)).unwrap();
-        assert!(t.db.ai_cache_get("old", "summary", "anthropic", "m").unwrap().is_none());
-        assert!(t.db.ai_cache_get("new", "summary", "anthropic", "m").unwrap().is_some());
+        let old = now - MAX_AGE_SECS - 10;
+        for kind in ["line", "category", "summary", "translation:English:m1"] {
+            t.db.ai_cache_put(&AiCacheEntry { kind: kind.into(), ..entry("old", "m", old) }).unwrap();
+        }
+        // A later write (the automatic queue's) prunes.
+        t.db.ai_cache_put(&AiCacheEntry { kind: "line".into(), ..entry("new", "m", now) }).unwrap();
+        assert!(t.db.ai_cache_get("old", "line", "anthropic", "m").unwrap().is_none());
+        assert!(t.db.ai_cache_get("old", "category", "anthropic", "m").unwrap().is_none());
+        assert!(t.db.ai_cache_get("new", "line", "anthropic", "m").unwrap().is_some());
+        // What the user paid for stays.
+        assert!(t.db.ai_cache_get("old", "summary", "anthropic", "m").unwrap().is_some(), "an old summary survives");
+        assert!(t.db.ai_cache_get("old", "translation:English:m1", "anthropic", "m").unwrap().is_some(), "an old translation survives");
+        assert!(is_kept("summary") && is_kept("translation:Nepali:x") && !is_kept("line") && !is_kept("category"));
+    }
+
+    #[test]
+    fn row_cap_counts_automatic_rows_only() {
+        let t = crate::appdb::testutil::open();
+        let now = crate::appdb::now_unix();
+        t.db.ai_cache_put(&AiCacheEntry { kind: "summary".into(), ..entry("mine", "m", now - 1000) }).unwrap();
+        t.db.ai_cache_put(&AiCacheEntry { kind: "translation:English:x".into(), ..entry("mine", "m", now - 1000) }).unwrap();
+        t.db.ai_cache_put(&AiCacheEntry { kind: "line".into(), ..entry("auto-old", "m", now - 999) }).unwrap();
+        // Fill past the cap with newer automatic rows in one transaction, then one put prunes.
+        t.db.write(|tx| {
+            let mut st = tx.prepare("INSERT INTO ai_cache (thread_id, kind, provider, model, version_key, text, message_count, created_at) VALUES (?1,'line','p','m','k','x',1,?2)")?;
+            for i in 0..MAX_ROWS {
+                st.execute(params![format!("bulk{i}"), now - 500])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        t.db.ai_cache_put(&AiCacheEntry { kind: "line".into(), ..entry("auto-new", "m", now) }).unwrap();
+        assert!(t.db.ai_cache_get("auto-old", "line", "anthropic", "m").unwrap().is_none(), "oldest automatic row goes");
+        assert!(t.db.ai_cache_get("auto-new", "line", "anthropic", "m").unwrap().is_some());
+        assert!(t.db.ai_cache_get("mine", "summary", "anthropic", "m").unwrap().is_some(), "older summary kept");
+        assert!(t.db.ai_cache_get("mine", "translation:English:x", "anthropic", "m").unwrap().is_some(), "older translation kept");
     }
 }

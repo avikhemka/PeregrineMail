@@ -1567,7 +1567,7 @@
       "handlers": [
         {
           "at": "src/features/ai/TranslateBar.tsx",
-          "enabled": "usable && keysActive && foreign.length > 0"
+          "enabled": "usable && keysActive"
         }
       ],
       "works": [

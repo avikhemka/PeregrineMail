@@ -112,3 +112,10 @@
   outline: 2px solid var(--focus, var(--link));
   outline-offset: 1px;
 }
+
+/* A translation that is not the whole message (cut to fit the model, or the reply's limit). */
+.ai-tr-partial {
+  margin-top: var(--s-3);
+  font-size: var(--text-xs);
+  color: var(--state-warn);
+}

@@ -103,9 +103,32 @@ export function requestBodies(ids: string[], opts: { force?: boolean } = {}): vo
   void api.bodiesRequest(fresh).catch(() => fresh.forEach((id) => bodiesAsked.delete(id)));
 }
 
+// ── extras read with the detail ──
+// Other features' local data a conversation shows on open (the AI cache's stored summary and
+// translations: src/features/ai/openExtras.ts) is read together with the detail, so it is
+// there on the view's first frame instead of being inserted a frame or two later. Awaited
+// for at most EXTRAS_WAIT_MS; a hook that has nothing to read returns undefined (no wait).
+export const EXTRAS_WAIT_MS = 25;
+type ExtrasHook = (d: ThreadDetail) => Promise<unknown> | undefined;
+let extrasHook: ExtrasHook | null = null;
+/** Install the extras hook (one; a later call replaces it). */
+export function setThreadExtras(fn: ExtrasHook | null): void {
+  extrasHook = fn;
+}
+function withExtras(d: ThreadDetail): ThreadDetail | Promise<ThreadDetail> {
+  let p: Promise<unknown> | undefined;
+  try {
+    p = extrasHook?.(d);
+  } catch {
+    p = undefined;
+  }
+  if (!p) return d;
+  return Promise.race([p.catch(() => {}), new Promise((r) => setTimeout(r, EXTRAS_WAIT_MS))]).then(() => d);
+}
+
 function start(id: string, prev?: Entry): Entry {
   const entry: Entry = { promise: undefined as unknown as Promise<ThreadDetail>, value: prev?.value, messageIds: prev?.messageIds, loading: true };
-  entry.promise = fetchDetail(id).then(
+  entry.promise = fetchDetail(id).then(withExtras).then(
     (d) => {
       entry.value = d;
       entry.messageIds = new Set(d.messages.map((m) => m.id));

@@ -568,7 +568,7 @@ function Message({
             <span className="body-skeleton-note">Downloading message…</span>
           </div>
         ) : (
-          <TranslatedBody threadId={threadId} messageId={m.id}>
+          <TranslatedBody threadId={threadId} messageId={m.id} onStable={onStable}>
             <MailFrame html={m.bodyHtml} title={`Message from ${fromName}`} cidFiles={cidFiles} messageId={m.id} onStable={onStable} />
           </TranslatedBody>
         )}

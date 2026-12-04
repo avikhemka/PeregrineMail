@@ -86,6 +86,7 @@ permissions = [
   "allow-ai-cached-summary",
   "allow-ai-translate",
   "allow-ai-thread-languages",
+  "allow-ai-thread-extras",
   "allow-ai-auto-status",
   "allow-ai-auto-summaries",
   "allow-ai-ask",

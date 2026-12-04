@@ -6,9 +6,12 @@
 //! numbers are dropped here) decides the main script, then `whatlang` (MIT, trigram model)
 //! names the language. Devanagari mail is told apart with a few very common words first
 //! (Nepali "छ", "हो", "गर्न"…; Hindi "है", "में", "नहीं"…), then whatlang; when neither is
-//! sure it is labelled "Nepali or Hindi". Latin-script text counts as English when enough of
-//! its words are common English words, or when whatlang is not sure: an uncertain guess never
-//! offers a translation. Text too short to tell (fewer than [`MIN_LETTERS`] letters, numbers
+//! sure it is labelled "Nepali or Hindi". A non-Latin script that is a quarter of the letters
+//! (or [`SUBSTANTIAL_LETTERS`]) decides even in code-mixed mail. Latin-script text is checked
+//! for romanised Nepali / Hindi ("bholi baithak cha", "kal meeting hai") first; it counts as
+//! English when enough of its words are common English words, when it is mostly capitalised
+//! names, or when whatlang (limited to a few plausible Latin-script languages) is not sure: an
+//! uncertain guess never offers a translation (⇧T still translates any message on request). Text too short to tell (fewer than [`MIN_LETTERS`] letters, numbers
 //! only) is `None`. At most [`MAX_CHARS`] characters are looked at, so a message costs well
 //! under 2 ms (`timing` test); results are cached per message id by the caller.
 
@@ -21,6 +24,9 @@ use whatlang::{Detector, Lang, Script};
 pub const MIN_LETTERS: usize = 12;
 /// Characters of a message's text that are looked at.
 pub const MAX_CHARS: usize = 1500;
+/// Letters of a non-Latin script that make it the message's language even when Latin letters
+/// outnumber them (or a quarter of all letters).
+pub const SUBSTANTIAL_LETTERS: usize = 20;
 
 /// A message's main language.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,7 +116,8 @@ const HINDI_MARKERS: &[&str] = &[
 
 fn devanagari(text: &str) -> Detected {
     let (mut ne, mut hi) = (0usize, 0usize);
-    for w in text.split(|c: char| !(is_devanagari(c) || c.is_alphanumeric())) {
+    // The danda (।, ॥) is Devanagari punctuation: it ends a word.
+    for w in text.split(|c: char| !((is_devanagari(c) && !matches!(c, '\u{0964}' | '\u{0965}')) || c.is_alphanumeric())) {
         if w.is_empty() {
             continue;
         }
@@ -136,25 +143,88 @@ fn devanagari(text: &str) -> Detected {
     }
 }
 
-fn latin(text: &str) -> Option<Detected> {
-    let words: Vec<String> = text
-        .split(|c: char| !is_latin(c) && c != '\'')
-        .filter(|w| !w.is_empty())
-        .map(|w| w.to_lowercase())
-        .collect();
-    if words.is_empty() {
+/// Latin-script languages a Latin-script message may be named as (besides English). Anything
+/// else whatlang might say for Latin text (Javanese, Tagalog, …) is far more likely to be a list
+/// of names or romanised Hindi than mail in that language; Latin (legal phrases) counts as
+/// English. Neither is offered.
+const LATIN_LANGS: &[Lang] = &[Lang::Eng, Lang::Spa, Lang::Fra, Lang::Deu, Lang::Por, Lang::Ita, Lang::Nld, Lang::Lat];
+/// Fewest words for whatlang to name a Latin-script language other than English.
+const MIN_LATIN_WORDS: usize = 6;
+/// Least whatlang confidence for that.
+const MIN_LATIN_CONFIDENCE: f64 = 0.5;
+
+/// Common words of Nepali and Hindi written in Latin letters (romanised: "bholi baithak cha",
+/// "kal meeting hai"). Spellings vary; these are the frequent ones, and none is an English word.
+const NEPALI_ROMAN: &[&str] = &[
+    "cha", "chha", "chhu", "chu", "chan", "chhan", "chhaina", "chaina", "hunchha", "huncha", "hunuhunchha", "hunuhuncha",
+    "garnu", "garnus", "garnuhos", "garnuhola", "garera", "gareko", "garne", "garchu", "garchhu", "garau", "tapai",
+    "tapaai", "tapailai", "tapaiko", "hajur", "dai", "didi", "bholi", "bihana", "baithak", "bhane", "pani", "lai",
+    "malai", "mero", "hamro", "hamilai", "timi", "timro", "thiyo", "bhayo", "huna", "hunu", "hola", "sakchha",
+    "saknuhunchha", "saknuhuncha", "dhanyabad", "dhanyawad", "aauna", "aaunu", "aaja", "bhanda", "kura", "ramro",
+];
+const HINDI_ROMAN: &[&str] = &[
+    "hai", "hain", "nahi", "nahin", "kya", "aap", "aapka", "aapki", "aapko", "mein", "kal", "aaj", "kab", "kaise",
+    "kyun", "kyon", "accha", "acha", "achha", "theek", "thik", "bhi", "abhi", "jayega", "jayegi", "hoga", "hogi",
+    "gaya", "gayi", "sakte", "sakta", "sakti", "chahiye", "bahut", "subah", "shaam", "karna", "karo", "kijiye",
+    "dijiye", "raha", "rahe", "rahi", "tha", "thi", "kar", "dena", "lena", "wala", "wali", "matlab", "haan", "tak",
+];
+/// In both (counted for either).
+const SHARED_ROMAN: &[&str] = &["namaste", "ji", "ko", "baje", "bhai", "ho"];
+
+/// Romanised Nepali or Hindi: at least 3 marker words, a fifth of the words, and more of them
+/// than common English words.
+fn romanised(words: &[String], en: usize) -> Option<Detected> {
+    let (mut ne, mut hi, mut both) = (0usize, 0usize, 0usize);
+    for w in words {
+        let w = w.as_str();
+        if NEPALI_ROMAN.contains(&w) {
+            ne += 1;
+        } else if HINDI_ROMAN.contains(&w) {
+            hi += 1;
+        } else if SHARED_ROMAN.contains(&w) {
+            both += 1;
+        }
+    }
+    let r = ne + hi + both;
+    if r < 3 || r * 5 < words.len() || r < en {
         return None;
     }
+    let (code, name) = if ne >= 2 && ne >= hi * 2 {
+        ("nep", "Nepali (romanised)")
+    } else if hi >= 2 && hi >= ne * 2 {
+        ("hin", "Hindi (romanised)")
+    } else {
+        ("nep+hin", "Nepali or Hindi (romanised)")
+    };
+    Some(Detected { code: code.into(), name: name.into(), english: false })
+}
+
+fn latin(text: &str) -> Option<Detected> {
+    let raw: Vec<&str> = text.split(|c: char| !is_latin(c) && c != '\'').filter(|w| !w.is_empty()).collect();
+    if raw.is_empty() {
+        return None;
+    }
+    let words: Vec<String> = raw.iter().map(|w| w.to_lowercase()).collect();
     let en = words.iter().filter(|w| english_words().contains(w.as_str())).count();
+    if let Some(d) = romanised(&words, en) {
+        return Some(d);
+    }
     // Typical English prose: ~40-50 % function words. A quarter is plenty, and short replies
     // ("Thanks, see you Monday") clear it too.
     if en * 4 >= words.len() {
         return Some(Detected::english());
     }
+    // Mostly capitalised words: a list of names ("Nabil Bank, Himalayan Bank, …"), not prose.
+    let caps = raw.iter().filter(|w| w.chars().next().is_some_and(char::is_uppercase)).count();
+    if caps * 5 >= raw.len() * 3 || words.len() < MIN_LATIN_WORDS {
+        return Some(Detected::english());
+    }
     let latin_only: String = words.join(" ");
-    match Detector::new().detect(&latin_only) {
-        Some(i) if i.is_reliable() && i.script() == Script::Latin => Some(Detected::of(i.lang())),
-        // Not sure: never offer a translation on a guess.
+    match Detector::with_allowlist(LATIN_LANGS.to_vec()).detect(&latin_only) {
+        Some(i) if i.is_reliable() && i.confidence() >= MIN_LATIN_CONFIDENCE && !matches!(i.lang(), Lang::Eng | Lang::Lat) => {
+            Some(Detected::of(i.lang()))
+        }
+        // Not sure: never offer a translation on a guess (⇧T still translates on request).
         _ => Some(Detected::english()),
     }
 }
@@ -178,20 +248,23 @@ pub fn detect(text: &str) -> Option<Detected> {
     if total < MIN_LETTERS {
         return None;
     }
-    if dev >= lat && dev >= other {
+    // A non-Latin script that is a real share of the letters decides, even when Latin letters
+    // outnumber it: code-mixed mail ("invoice पठाएको छु। Payment Friday सम्म …") is Nepali.
+    let substantial = |n: usize| n * 4 >= total || n >= SUBSTANTIAL_LETTERS;
+    if dev >= other && substantial(dev) {
         let only: String = text.chars().map(|c| if is_devanagari(c) { c } else { ' ' }).collect();
         return Some(devanagari(&only));
     }
-    if lat >= other {
-        return latin(text);
+    if other > dev && substantial(other) {
+        // Another script (Cyrillic, Arabic, CJK, …): whatlang names it; the script alone
+        // already says it is not English.
+        let only: String = text.chars().filter(|c| !is_latin(*c)).collect();
+        return match Detector::new().detect(&only) {
+            Some(i) if i.script() != Script::Latin => Some(Detected::of(i.lang())),
+            _ => Some(Detected { code: "und".into(), name: "another language".into(), english: false }),
+        };
     }
-    // Another script leads (Cyrillic, Arabic, CJK, …): whatlang names it; the script alone
-    // already says it is not English.
-    let only: String = text.chars().filter(|c| !is_latin(*c)).collect();
-    match Detector::new().detect(&only) {
-        Some(i) => Some(Detected::of(i.lang())),
-        None => Some(Detected { code: "und".into(), name: "another language".into(), english: false }),
-    }
+    latin(text)
 }
 
 /// [`detection_text`] then [`detect`].
@@ -265,6 +338,53 @@ mod tests {
         let ru = d("Привет, можем ли мы перенести встречу на четверг? Цифры выглядят лучше, чем мы ожидали.").unwrap();
         assert!(!ru.english);
         assert_eq!(ru.name, "Russian");
+    }
+
+    #[test]
+    fn code_mixed_devanagari_counts_when_it_is_a_real_share() {
+        // Latin letters outnumber Devanagari ones, but a quarter or more is Devanagari.
+        let mixed = "Sir, invoice पठाएको छु। Payment Friday सम्म गरिदिनुहोला। Bank details attachment मा छ। Please confirm गर्नुहोला।";
+        let m = d(mixed).unwrap();
+        assert!(!m.english, "{m:?}");
+        assert_eq!(m.name, "Nepali", "{m:?}");
+    }
+
+    #[test]
+    fn romanised_nepali_and_hindi() {
+        let ne = d("Namaste dai, bholi bihana 10 baje baithak cha. Tapai aauna saknuhunchha bhane ramro hunchha. Budget ko bare ma pani kura garnu parne cha.").unwrap();
+        assert!(!ne.english, "{ne:?}");
+        assert_eq!(ne.name, "Nepali (romanised)");
+        let hi = d("Namaste ji, kal subah das baje meeting hai. Kya aap aa sakte hain? Budget ke baare mein bhi baat karni hai.").unwrap();
+        assert!(!hi.english, "{hi:?}");
+        assert_eq!(hi.name, "Hindi (romanised)");
+        let hinglish = d("Sir ji payment kab tak ho jayega? Invoice last week bheja tha, abhi tak kuch update nahi aaya.").unwrap();
+        assert!(!hinglish.english, "{hinglish:?}");
+        assert!(hinglish.name.contains("Hindi"), "{hinglish:?}");
+        assert_ne!(hinglish.name, "Javanese");
+    }
+
+    #[test]
+    fn names_and_latin_phrases_are_not_offered() {
+        let banks = d("Nabil Bank, Himalayan Bank, Kumari Bank, Siddhartha Bank, Sanima Bank, Prabhu Bank, Machhapuchchhre Bank").unwrap();
+        assert!(banks.english, "{banks:?}");
+        let legal = d("Per our MoU, quantum meruit applies pro rata; inter alia, vide clause 4, mutatis mutandis.").unwrap();
+        assert!(legal.english, "{legal:?}");
+        for s in [
+            "Your OTP is 482913. Do not share it with anyone. Nabil Bank Ltd.",
+            "Receipt #1042 · Total NPR 12,500 · Paid by card ending 4242 · Thank you for shopping with Bhatbhateni",
+            "Ram Prasad Sharma\nDirector, Finance\nHimalayan Traders Pvt. Ltd.\nKathmandu, Nepal",
+            "Thanks Ram ji, will do.",
+            "Hi Didi, the meeting is at ten tomorrow. Let me know if that works for you.",
+        ] {
+            let x = d(s);
+            assert!(x.as_ref().is_none_or(|x| x.english), "{s}: {x:?}");
+        }
+    }
+
+    #[test]
+    fn devanagari_short_reply_is_unknown_not_english() {
+        // Too short to tell: no offer, but ⇧T still translates it on request.
+        assert_eq!(d("ठिक छ, धन्यवाद"), None);
     }
 
     #[test]

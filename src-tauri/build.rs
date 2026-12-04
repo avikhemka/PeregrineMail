@@ -81,6 +81,7 @@ const COMMANDS: &[&str] = &[
     "ai_cached_summary",
     "ai_translate",
     "ai_thread_languages",
+    "ai_thread_extras",
     "ai_auto_status",
     "ai_auto_summaries",
     "ai_ask",

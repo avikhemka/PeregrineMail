@@ -122,7 +122,7 @@ fn configured(base_url: &str) -> Svc {
 #[derive(Debug, Clone, PartialEq)]
 enum Ev {
     Chunk(String),
-    Done(String, Option<AiUsage>),
+    Done(String, Option<AiUsage>, bool),
     Error(String, String),
 }
 
@@ -133,7 +133,7 @@ impl AiSink for ChanSink {
         let _ = self.0.send((e.request_id, Ev::Chunk(e.delta)));
     }
     fn done(&self, e: AiDoneEvent) {
-        let _ = self.0.send((e.request_id, Ev::Done(e.text, e.usage)));
+        let _ = self.0.send((e.request_id, Ev::Done(e.text, e.usage, e.incomplete)));
     }
     fn error(&self, e: AiErrorEvent) {
         let _ = self.0.send((e.request_id, Ev::Error(e.code, e.message)));
@@ -440,7 +440,7 @@ async fn end_to_end_stream_preview_equals_sent() {
     let deltas: String = evs.iter().filter_map(|e| if let Ev::Chunk(d) = e { Some(d.as_str()) } else { None }).collect();
     assert_eq!(deltas, "Sure, 1pm works — Dana");
     match evs.last().unwrap() {
-        Ev::Done(text, usage) => {
+        Ev::Done(text, usage, _) => {
             assert_eq!(text, "Sure, 1pm works — Dana");
             assert_eq!(usage.as_ref().unwrap().total_tokens, 127);
         }
@@ -730,7 +730,7 @@ async fn ask_end_to_end_streams_answer_and_sends_preview() {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let rid = s.ai.start(&p, Arc::new(ChanSink(tx))).unwrap();
     let evs = collect(&mut rx, &rid).await;
-    assert!(matches!(evs.last().unwrap(), Ev::Done(t, _) if t == "Yes, lunch is Thursday at noon [1]."));
+    assert!(matches!(evs.last().unwrap(), Ev::Done(t, ..) if t == "Yes, lunch is Thursday at noon [1]."));
     let seen = srv.seen.lock().clone();
     assert_eq!(seen.len(), 1, "one request, only on send");
     let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
@@ -922,7 +922,7 @@ async fn anthropic_streams_text_only_and_sends_the_preview() {
     let deltas: String = evs.iter().filter_map(|e| if let Ev::Chunk(d) = e { Some(d.as_str()) } else { None }).collect();
     assert_eq!(deltas, "Sure, 1pm works — Dana");
     match evs.last().unwrap() {
-        Ev::Done(text, usage) => {
+        Ev::Done(text, usage, _) => {
             assert_eq!(text, "Sure, 1pm works — Dana");
             let u = usage.as_ref().unwrap();
             assert_eq!((u.prompt_tokens, u.completion_tokens, u.total_tokens), (1200, 57, 1257));
@@ -1024,7 +1024,7 @@ async fn anthropic_fallback_block_keeps_streaming() {
     let srv = mock(ant_stream(&chunks)).await;
     let s = ant_configured(&srv.base);
     let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
-    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(t, _)) if t == "Hello"));
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(t, ..)) if t == "Hello"));
 }
 
 #[tokio::test]
@@ -1324,7 +1324,7 @@ fn the_automatic_one_line_summary_is_served_when_there_is_no_summary_by_hand() {
         created_at: at,
     };
     let now = crate::appdb::now_unix();
-    db.ai_cache_put(&line("Bob asks about lunch.", auto::line_key(t), now)).unwrap();
+    db.ai_cache_put(&line("Bob asks about lunch.", auto::line_key(t, "English"), now)).unwrap();
     let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
     assert_eq!((c.text.as_str(), c.auto, c.current), ("Bob asks about lunch.", true, true));
     db.ai_cache_put(&line("Old line.", "l1:gone:1".into(), now + 1)).unwrap();
@@ -1659,7 +1659,7 @@ async fn style_generate_streams_from_openrouter() {
     let s = configured(&srv.base);
     let p = s.ai.prepare(&style_req("a1"), &mail()).unwrap();
     let evs = run_one(&s.ai, &p).await;
-    assert!(matches!(evs.last(), Some(Ev::Done(t, _)) if t == "- You open with “Hi”."), "{evs:?}");
+    assert!(matches!(evs.last(), Some(Ev::Done(t, ..)) if t == "- You open with “Hi”."), "{evs:?}");
     let seen = srv.seen.lock().clone();
     let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
     let sent: Vec<AiMessage> = serde_json::from_value(body["messages"].clone()).unwrap();
@@ -1679,7 +1679,7 @@ async fn style_generate_on_claude_sends_no_sampling_params() {
     let srv = mock(ant_reply("- You write briefly.")).await;
     let s = ant_configured(&srv.base);
     let p = s.ai.prepare(&style_req("a1"), &mail()).unwrap();
-    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(t, _)) if t == "- You write briefly."));
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(t, ..)) if t == "- You write briefly."));
     let seen = srv.seen.lock().clone();
     let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
     let mut keys = Vec::new();
@@ -2001,4 +2001,168 @@ fn offered_models_are_read_once_per_list_and_follow_a_new_list() {
     assert_eq!(s.ai.stale_logged.lock().len(), 1, "a stale choice is logged once, not per call");
     s.ai.set_setting(Provider::Openrouter.s_models_cache(), &list(&["test/model", "cheap/model"])).unwrap();
     assert_eq!(s.ai.job_model(Provider::Openrouter, Job::AutoSummary).unwrap().as_deref(), Some("cheap/model"));
+}
+
+// ------------------------------------------------------------------ review fixes (summaries-translate)
+
+#[test]
+fn a_summary_in_another_language_is_not_current() {
+    let s = configured("http://127.0.0.1:9");
+    let m = mail();
+    let t = &m.threads["t1"];
+    let db = s.ai.appdb().unwrap();
+    let now = crate::appdb::now_unix();
+    let row = |text: &str, key: String, kind: &str| crate::appdb::AiCacheEntry {
+        thread_id: "t1".into(),
+        kind: kind.into(),
+        provider: "openrouter".into(),
+        model: "test/model".into(),
+        version_key: key,
+        text: text.into(),
+        message_count: 1,
+        created_at: now,
+    };
+    let nepali = "बजेट बैठक भोलि बिहान १० बजे छ। सबैलाई आउन अनुरोध छ र तयारी गरेर आउनुहोला।";
+    // Written before the "English always" rule (no language in the key), in Nepali.
+    db.ai_cache_put(&row(nepali, summary_version(t).0, CACHE_SUMMARY)).unwrap();
+    let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
+    assert_eq!((c.current, c.other_language, c.newer_messages), (false, true, 0), "{c:?}");
+    // The same before the rule, but in English: still current (checked on this Mac).
+    db.ai_cache_put(&row("Bob asks whether lunch on Friday still works for everyone.", summary_version(t).0, CACHE_SUMMARY)).unwrap();
+    let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
+    assert_eq!((c.current, c.other_language), (true, false), "{c:?}");
+    // Written under the rule in English: current until the setting changes.
+    db.ai_cache_put(&row("Lunch on Friday.", summary_key(t, "English"), CACHE_SUMMARY)).unwrap();
+    assert!(s.ai.cached_summary("t1", &m).unwrap().unwrap().current);
+    s.ai.set_setting(crate::settings::registry::SUMMARY_LANGUAGE_KEY, "Spanish").unwrap();
+    let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
+    assert_eq!((c.current, c.other_language), (false, true));
+    s.ai.set_setting(crate::settings::registry::SUMMARY_LANGUAGE_KEY, "English").unwrap();
+    // A new summary is stored with the language in its key.
+    let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+    assert_eq!(p.cache.unwrap().version_key, summary_key(t, "English"));
+    assert!(summary_key(t, "English").ends_with("|English"));
+    // The automatic line: the same rule (the queue redoes a Nepali one; see summary_key_matches).
+    let legacy_line = format!("l1:{}", summary_version(t).0);
+    assert_eq!(summary_key_matches(&legacy_line, &auto::line_key(t, "English"), nepali, "English"), (true, false));
+    assert_eq!(summary_key_matches(&legacy_line, &auto::line_key(t, "English"), "Bob asks about lunch on Friday.", "English"), (true, true));
+    assert_eq!(summary_key_matches(&auto::line_key(t, "Nepali"), &auto::line_key(t, "English"), "x", "English"), (true, false));
+}
+
+#[test]
+fn an_automatic_summary_reports_the_threads_non_draft_count() {
+    let s = configured("http://127.0.0.1:9");
+    let mut m = mail();
+    let t = m.threads.get_mut("t1").unwrap();
+    let mut draft = t.messages[0].clone();
+    draft.id = "d1".into();
+    draft.draft = true;
+    draft.date += 10;
+    t.messages.push(draft);
+    let t = &m.threads["t1"];
+    let db = s.ai.appdb().unwrap();
+    // The queue stores the list row's count, drafts included (2 here).
+    db.ai_cache_put(&crate::appdb::AiCacheEntry {
+        thread_id: "t1".into(),
+        kind: auto::KIND_LINE.into(),
+        provider: "openrouter".into(),
+        model: "cheap/model".into(),
+        version_key: auto::line_key(t, "English"),
+        text: "Bob asks about lunch.".into(),
+        message_count: 2,
+        created_at: crate::appdb::now_unix(),
+    })
+    .unwrap();
+    let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
+    assert_eq!((c.auto, c.current, c.message_count, c.newer_messages), (true, true, 1, 0));
+}
+
+#[test]
+fn translate_budget_never_sends_an_empty_cut_and_fits_the_reply() {
+    let long: String = "भोलि बिहान बैठक छ। ".repeat(1000); // ~18,000 chars
+    // Unknown model context (the 16k default): cut to fit, the reply room from what is sent.
+    let (sent, max, cut) = translate_budget(&long, 16_384, 200).unwrap();
+    assert!(cut);
+    let n = sent.chars().count();
+    assert!(n > 4_000, "a real part is sent: {n}");
+    assert!(n + max as usize <= 16_384 - 200 - 512, "prompt {n} + reply {max} fit");
+    assert!(max as usize >= n, "room for the reply: {max} for {n} chars");
+    // A big model: the whole message up to the cap.
+    let (sent, max, cut) = translate_budget("Hola, ¿qué tal?", 200_000, 200).unwrap();
+    assert_eq!((sent.as_str(), cut), ("Hola, ¿qué tal?", false));
+    assert_eq!(max, 1024);
+    // A context too small to send a real part: refused, nothing sent.
+    assert_eq!(translate_budget(&long, 2_000, 200).unwrap_err().code, "too-long");
+    // …but a short message still goes.
+    assert!(translate_budget("नमस्ते, भोलि भेटौँ।", 2_000, 200).is_ok());
+}
+
+#[tokio::test]
+async fn a_translation_cut_at_the_length_limit_is_shown_but_not_stored() {
+    let srv = mock(sse_response(&[
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Hello brother, there is a\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+        "data: [DONE]\n\n",
+    ]))
+    .await;
+    let s = configured(&srv.base);
+    let m = nepali_mail();
+    let p = s.ai.prepare(&translate_req("mne"), &m).unwrap();
+    let evs = run_one(&s.ai, &p).await;
+    assert!(matches!(evs.last(), Some(Ev::Done(t, _, true)) if t.starts_with("Hello brother")), "{evs:?}");
+    assert!(s.ai.thread_languages("t1", &m).unwrap().translations.is_empty(), "not stored");
+}
+
+#[tokio::test]
+async fn a_translation_of_a_cut_source_is_marked_incomplete_and_not_stored() {
+    let srv = mock(sse_response(&["data: {\"choices\":[{\"delta\":{\"content\":\"Part of it.\"}}]}\n\n", "data: [DONE]\n\n"])).await;
+    let s = configured(&srv.base);
+    let mut m = nepali_mail();
+    let long = format!("<p>{}</p>", "भोलि बिहान १० बजे बैठक छ। ".repeat(1500));
+    m.threads.get_mut("t1").unwrap().messages.last_mut().unwrap().body_html = Some(long);
+    let p = s.ai.prepare(&translate_req("mne"), &m).unwrap();
+    assert!(p.preview.truncated);
+    let evs = run_one(&s.ai, &p).await;
+    assert!(matches!(evs.last(), Some(Ev::Done(_, _, true))), "{evs:?}");
+    assert!(s.ai.thread_languages("t1", &m).unwrap().translations.is_empty());
+    // A summary of the same thread (cut to fit as always) is stored as before.
+    let p = s.ai.prepare(&summarize_t1(), &m).unwrap();
+    assert!(matches!(run_one(&s.ai, &p).await.last(), Some(Ev::Done(_, _, false))));
+    assert!(s.ai.cached_summary("t1", &m).unwrap().is_some());
+}
+
+#[test]
+fn length_stops_are_read_from_both_providers() {
+    assert!(super::sse::interpret(r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#).cut);
+    assert!(!super::sse::interpret(r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#).cut);
+    let mut st = super::anthropic::StreamState::default();
+    assert!(super::anthropic::interpret(&mut st, None, r#"{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":9}}"#).cut);
+    assert!(!super::anthropic::interpret(&mut st, None, r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":9}}"#).cut);
+}
+
+#[test]
+fn thread_extras_reads_summary_and_languages_together_locally() {
+    let s = configured("http://127.0.0.1:9");
+    let m = nepali_mail();
+    let t = &m.threads["t1"];
+    s.ai.appdb()
+        .unwrap()
+        .ai_cache_put(&crate::appdb::AiCacheEntry {
+            thread_id: "t1".into(),
+            kind: CACHE_SUMMARY.into(),
+            provider: "openrouter".into(),
+            model: "test/model".into(),
+            version_key: summary_key(t, "English"),
+            text: "A meeting tomorrow at ten.".into(),
+            message_count: 2,
+            created_at: crate::appdb::now_unix(),
+        })
+        .unwrap();
+    let x = s.ai.thread_extras("t1", &m).unwrap();
+    assert_eq!(x.summary.as_ref().map(|c| (c.text.as_str(), c.current)), Some(("A meeting tomorrow at ten.", true)));
+    assert!(x.languages.messages.iter().any(|l| l.message_id == "mne" && l.name == "Nepali"));
+    assert_eq!(x.languages, s.ai.thread_languages("t1", &m).unwrap());
+    assert_eq!(x.summary, s.ai.cached_summary("t1", &m).unwrap());
+    let none = s.ai.thread_extras("missing", &m).unwrap();
+    assert!(none.summary.is_none() && none.languages.messages.is_empty());
 }

@@ -920,6 +920,30 @@ test("Stored summary: leaving and opening the conversation again shows it with n
   assert.equal((await aiLog(app)).length, sent);
 });
 
+test("Leaving a conversation while its summary is being written: it finishes, is kept, and shows on return with no second request", { covers: ["ai.summarize@thread"] }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "loading", "writing", 3000);
+  // Move on before it is done.
+  await app.press("j");
+  await app.until((x) => x.thread && x.thread.id !== tid, "next conversation");
+  await sleep(2500); // the stream ends meanwhile, with its card gone
+  await app.press("k");
+  s = await app.until((x) => x.thread?.id === tid && x.summary === "done", "back: the summary is there", 10000);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1, "paid for once");
+  // Out to the list, front caches cleared (as after a restart): the stored one shows.
+  await app.press("escape");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid && x.summary === "done", "stored and shown");
+  await app.press("shift+s");
+  await sleep(300);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1, "⇧S does not ask again");
+});
+
 test("Stored summary after new mail: shown 'Before the latest message · Update'; Update asks again", { covers: ["ai.summarize@thread"] }, async (app) => {
   let s = await app.openThread();
   const tid = s.thread.id;
@@ -1098,7 +1122,7 @@ test("⇧T translates a Nepali conversation in place, toggles the original, and 
   assert.equal((await translates(app)).length, 2, "the stored translation is shown with no request");
 });
 
-test("⇧T: Hindi is offered too; an English conversation gets no line and ⇧T does nothing", { covers: ["ai.translate@thread"], query: LANGS }, async (app) => {
+test("⇧T: Hindi is offered too; an English conversation gets no line, and ⇧T still translates it on request", { covers: ["ai.translate@thread"], query: LANGS }, async (app) => {
   await app.press("j");
   let s = await app.openThread();
   assert.match(s.thread.id, /^lang-hindi-/);
@@ -1109,9 +1133,51 @@ test("⇧T: Hindi is offered too; an English conversation gets no line and ⇧T 
   s = await app.openThread();
   assert.ok(!/^lang-/.test(s.thread.id), "an English conversation");
   await sleep(300);
-  assert.equal(await trLine(app), null, "no translate line for English mail");
-  await inertTr(app, "shift+t", "an English conversation");
+  assert.equal(await trLine(app), null, "no translate line for English mail (nothing offered on a guess)");
   assert.equal((await translates(app)).length, 0);
+  // Romanised or code-mixed mail is detected as English: ⇧T translates what is on screen anyway.
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated on request", 10000);
+  const line = await trLine(app);
+  assert.match(line.text, /Translated into English · Show original/);
+  const sent = await translates(app);
+  assert.ok(sent.length >= 1 && sent.every((r) => r.threadId === s.thread.id), JSON.stringify(sent));
+  assert.equal((await translatedBodies(app)).length, sent.length, "one translated body per request");
+  // ⇧T toggles from here, with no request.
+  await app.press("shift+t");
+  await waitFor(app, async () => (await translatedBodies(app)).length === 0, "originals");
+  assert.equal((await translates(app)).length, sent.length);
+});
+
+test("Translate again redoes a stored translation (one request per message)", { covers: ["ai.translate@thread"], query: LANGS }, async (app) => {
+  await app.openThread();
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated", 10000);
+  const n = (await translates(app)).length;
+  assert.ok(/Translate again/.test((await trLine(app)).text));
+  await app.click(".ai-tr .ai-tr-again");
+  await waitFor(app, async () => (await translates(app)).length === n * 2, "asked again", 5000);
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated again", 10000);
+});
+
+test("An incomplete translation is shown with a note and not stored: reopening offers it again", { covers: ["ai.translate@thread"], query: { ...LANGS, trcut: "1" } }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated", 10000);
+  assert.match((await trLine(app)).text, /Only partly translated from Nepali/);
+  assert.ok(await app.eval(() => !!document.querySelector("article.tv [data-incomplete] .ai-tr-partial")), "the note under the text");
+  const n = (await translates(app)).length;
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  // A new session's view of the stored state (front caches cleared): nothing was kept.
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid, "reopened");
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered again (not stored)");
+  assert.equal((await translates(app)).length, n);
 });
 
 test("⇧T in the list does nothing", { covers: ["ai.translate@list"], query: LANGS }, async (app) => {

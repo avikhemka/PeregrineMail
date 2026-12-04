@@ -66,11 +66,29 @@ export function onOpenAiSettings(fn: (focus?: SettingsFocus, accountId?: string)
   return () => openers.delete(fn);
 }
 
+// ⇧T and the palette's "Translate conversation" are live only while a conversation that can be
+// translated is open (TranslateBar registers itself).
+let open = 0;
+/** A TranslateBar that can translate mounted (returns its release). */
+export function noteTranslatable(): () => void {
+  open++;
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    open--;
+  };
+}
+export function translatableOpen(): boolean {
+  return open > 0;
+}
+
 // AI commands only show in the palette once a key is set (AI-1).
 keymap.setAvailability?.("ai.compose", () => !!status?.configured);
 keymap.setAvailability?.("ai.summarize", () => !!status?.configured);
 keymap.setAvailability?.("ai.ask", () => !!status?.configured);
-keymap.setAvailability?.("ai.translate", () => !!status?.configured);
+// Translate: only while a conversation that can be translated is open.
+keymap.setAvailability?.("ai.translate", () => !!status?.configured && translatableOpen());
 
 // ── thread summaries (AI-4) ──
 // The app DB keeps summaries across restarts (PRD §7.4, ai_cached_summary: the newest made by
@@ -87,5 +105,12 @@ export interface CachedSummary {
   current: boolean;
   /** The automatic one-line summary (AI-8). */
   auto: boolean;
+  /** Messages that arrived since it was written, as the backend counted them. */
+  newer?: number;
+  /** Written in another language than the Summary language setting. */
+  otherLanguage?: boolean;
+  /** The conversation's non-draft count when the backend said `current` (an automatic one is
+   *  current while the count stays; its own `messageCount` is the list row's, drafts included). */
+  seenCount?: number;
 }
 export const summaryCache = new Map<string, CachedSummary>();

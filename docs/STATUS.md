@@ -224,7 +224,8 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   for it before its snippet is summarised or classified. Removing an account deletes its AI
   cache rows.
 - AI cache (PRD §7.4) holds finished thread summaries, automatic one-line summaries, AI
-  categories and translations (pruned after 90 days / 20,000 rows). A summary made by hand is
+  categories and translations (automatic rows pruned after 90 days / 20,000 rows; summaries and
+  translations made by hand are kept until their thread's account is removed). A summary made by hand is
   served whatever the model now (the model is metadata) and, after new mail, shown marked
   "Before the latest N messages · Update"; automatic lines and categories stay per model. Draft, edit and ask results are not
   cached, by design. The AI-6 voice-sample toggle is still per-browser `localStorage`, not a
@@ -637,7 +638,17 @@ no shortcut worked until focus was moved out.
   translation in place of the body, then ⇧T toggles Show original / Show translation.
   Translations are stored in the app DB per message and language, so a reopened conversation
   shows them with no request, and an AI draft in it gets the English text as context.
+- **Review fixes:** a summary being written keeps going when the conversation is left and is
+  stored (`summaryRuns.ts`); stored summaries and translations are read with the thread detail
+  (`ai_thread_extras`), so they are there on the first frame; hand-made summaries and
+  translations are exempt from the cache prune; a summary in another language than Summary
+  language (including ones from before the rule, checked locally) is offered "Not in English ·
+  Update"; an automatic summary is no longer "out of date" because of a draft; detection
+  handles code-mixed Devanagari, romanised Nepali/Hindi and name lists (no "Javanese"); ⇧T
+  translates any conversation on request; "Translate again"; incomplete translations (source
+  cut, or reply at its limit) are shown with a note and not stored.
 - Browser mock: `?langs=1` (default in plain `pnpm dev`) adds a Nepali and a Hindi conversation on
   top of the Inbox; `__peregrineMock.aiLog` lists every request "sent" (the e2e cases assert no
-  re-spend). Not tried with a real provider or real Nepali mail.
+  re-spend); `?trcut=1` makes translations come back incomplete; `resetAiFront()` forgets the
+  UI's in-memory AI state, as after a restart. Not tried with a real provider or real Nepali mail.
 

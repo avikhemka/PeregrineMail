@@ -327,6 +327,7 @@ pub fn run() {
             ai::commands::ai_cached_summary,
             ai::commands::ai_translate,
             ai::commands::ai_thread_languages,
+            ai::commands::ai_thread_extras,
             ai::commands::ai_auto_status,
             ai::commands::ai_auto_summaries,
             reading::commands::image_allow_sender,

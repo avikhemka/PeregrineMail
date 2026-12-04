@@ -7,21 +7,38 @@
 // ⇧S on a conversation whose summary is current shows and focuses it, never re-asks.
 // A card that opened by itself leaves Esc to the conversation; once the user summons it
 // (⇧S, Update, ↻) Esc closes it first, as before.
+// The stored summary is read with the thread detail (openExtras.ts), so the card is there on
+// the first frame. A summary being written keeps going when the conversation closes
+// (summaryRuns.ts): it is stored once finished, and the card re-attaches when it opens again.
 
 import { useEffect, useRef, useState } from "react";
-import { api, type AiCachedSummary, type AiStarted, type ThreadDetail } from "../../lib/api";
+import { api, type AiCachedSummary, type ThreadDetail } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
+import { useSettings } from "../settings/store";
 import { displayKeys, keymap } from "../../lib/keys";
-import { describeAiError, type AiErrorView } from "./errors";
+import type { AiErrorView } from "./errors";
 import { accountEnabled, activeProvider, jobModel } from "./settingsForm";
 import { markSummaryCard, summaryTakesEsc } from "./escOrder";
-import { aiBus, summaryCache, useAiStatus, type CachedSummary } from "./store";
-import type { AiRun } from "./stream";
+import { summaryCache, useAiStatus, type CachedSummary } from "./store";
+import { dropSummary, startSummary, summaryRunOf, useSummaryRuns } from "./summaryRuns";
+import { cachedFrom } from "./openExtras";
 import { AiErrorCard, IconCopy, IconQuill, IconRefresh } from "./ui";
 import "./ai.css";
 import "./translate.css";
 
-type Done = { k: "done"; text: string; messageCount: number; cached: boolean; current: boolean; auto: boolean; model: string };
+type Done = {
+  k: "done";
+  text: string;
+  messageCount: number;
+  cached: boolean;
+  current: boolean;
+  auto: boolean;
+  model: string;
+  /** Messages that arrived since (the backend's count; else from the counts). */
+  newer?: number;
+  /** Written in another language than the Summary language setting. */
+  otherLanguage?: boolean;
+};
 type State =
   | { k: "hidden" }
   /** Looking up a stored summary (local, a few ms). */
@@ -30,10 +47,14 @@ type State =
   | Done
   | { k: "error"; err: AiErrorView };
 
-/** A stored summary as the card shows it, given the thread's current non-draft count. */
+/** A stored summary as the card shows it, given the thread's current non-draft count. One
+ *  made by hand is current while its count is the thread's; an automatic one stores the list
+ *  row's count (drafts included), so the backend's `current` decides, for the count it saw. */
 export function asDone(c: CachedSummary, count: number | null): Done {
-  const current = c.current && (count === null || c.messageCount === count);
-  return { k: "done", text: c.text, messageCount: c.messageCount, cached: true, current, auto: c.auto, model: c.model };
+  const same = count === null || (c.auto ? c.seenCount === undefined || c.seenCount === count : c.messageCount === count);
+  const current = c.current && same;
+  const newer = c.current && !same && count !== null ? Math.max(1, count - (c.seenCount ?? c.messageCount)) : c.newer;
+  return { k: "done", text: c.text, messageCount: c.messageCount, cached: true, current, auto: c.auto, model: c.model, newer, otherLanguage: c.otherLanguage };
 }
 
 /**
@@ -51,15 +72,7 @@ export async function findCachedSummary(
   try {
     const c = await deps.load(threadId);
     if (!c) return null;
-    const v: CachedSummary = {
-      text: c.text,
-      messageCount: c.messageCount,
-      model: c.model,
-      provider: c.provider,
-      at: c.createdAt * 1000,
-      current: c.current !== false,
-      auto: !!c.auto,
-    };
+    const v: CachedSummary = { ...cachedFrom(c, 0), seenCount: undefined };
     deps.memory.set(threadId, v);
     return v;
   } catch {
@@ -85,69 +98,61 @@ export function parseSummary(text: string): { lead: string; points: string[] } {
  *  behind it (the card itself stays as it is). */
 export function AiSummary({ threadId, detail, keysActive = true }: { threadId: string; detail: ThreadDetail | undefined; keysActive?: boolean }) {
   const status = useAiStatus();
+  const { values } = useSettings();
+  useSummaryRuns();
   const usable = !!detail && accountEnabled(status, detail.accountId);
   const count = detail ? detail.messages.filter((m) => !m.draft).length : 0;
-  // A summary kept in memory shows on the first frame (no flash on J back to it).
-  const [st, setSt] = useState<State>(() => {
+  // A stored summary (read with the detail, or kept from earlier) shows on the first frame.
+  const [base, setSt] = useState<State>(() => {
     const m = summaryCache.get(threadId);
     return m ? asDone(m, detail ? count : null) : { k: "hidden" };
   });
+  const r = summaryRunOf(threadId);
+  /** False when this card opened on a summary that had already finished (asked for before the
+   *  conversation was left): it shows as written earlier, like a stored one. */
+  const fresh = useRef(r?.status !== "done");
+  /** A summary asked for here or before the conversation was left (still writing, or done). */
+  const st: State =
+    base.k === "checking"
+      ? base
+      : r?.status === "loading"
+        ? { k: "loading", text: r.text }
+        : r?.status === "error" && r.err
+          ? { k: "error", err: r.err }
+          : r?.status === "done"
+            ? { k: "done", text: r.text, messageCount: r.messageCount, cached: !fresh.current, current: true, auto: false, model: r.model }
+            : base;
   /** The user asked for the card (⇧S, Update, ↻): Esc closes it before the conversation. */
-  const [summoned, setSummoned] = useState(false);
+  const [summoned, setSummoned] = useState(() => r?.status === "loading");
   const [flash, setFlash] = useState(false);
   const [copied, setCopied] = useState(false);
-  const run = useRef<AiRun | null>(null);
   const lookup = useRef(0);
-  const looked = useRef(st.k !== "hidden");
   const card = useRef<HTMLElement | null>(null);
   const prov = activeProvider(status);
 
-  useEffect(
-    () => () => {
-      lookup.current++;
-      run.current?.cancel();
-    },
-    [],
-  );
-
-  // Show a stored summary when the conversation opens: local lookup, no request, no spend.
+  // Show a stored summary when the conversation opens, when it was not read with the detail
+  // (it took longer than the wait): local lookup, no request, no spend. Safe to run twice
+  // (StrictMode): each run checks its own generation.
   useEffect(() => {
-    if (!usable || looked.current) return;
-    looked.current = true;
+    if (!usable) return;
     const gen = ++lookup.current;
     void findCachedSummary(threadId).then((c) => {
       if (gen !== lookup.current || !c) return; // summoned, dismissed or unmounted meanwhile
       setSt((s) => (s.k === "hidden" ? asDone(c, count) : s));
     });
+    return () => {
+      lookup.current++;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [usable, threadId]);
 
   const request = () => {
     lookup.current++;
-    looked.current = true;
-    run.current?.cancel();
+    fresh.current = true;
     setSummoned(true);
-    setSt({ k: "loading", text: "" });
-    const messageCount = count;
-    let sent: AiStarted | null = null;
-    run.current = aiBus.run(() => api.aiSummarize({ threadId }), {
-      onStarted: (s) => {
-        sent = s;
-      },
-      onChunk: (text) => setSt({ k: "loading", text }),
-      onDone: (text) => {
-        run.current = null;
-        const model = sent?.model ?? jobModel(status, prov, "summarize") ?? "";
-        const provider = sent?.provider ?? prov;
-        summaryCache.set(threadId, { text, messageCount, model, provider, at: Date.now(), current: true, auto: false });
-        setSt({ k: "done", text, messageCount, cached: false, current: true, auto: false, model });
-      },
-      onError: (e) => {
-        run.current = null;
-        const v = describeAiError(e.code, e.message);
-        setSt(v ? { k: "error", err: v } : { k: "hidden" });
-      },
-    });
+    setSt({ k: "hidden" });
+    // Keeps going if the conversation is left: stored once finished (summaryRuns.ts).
+    startSummary(threadId, count, { model: jobModel(status, prov, "summarize") ?? "", provider: prov });
   };
 
   const focusCard = () => {
@@ -174,7 +179,6 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
     setSt({ k: "checking" });
     setSummoned(true);
     const gen = ++lookup.current;
-    looked.current = true;
     void findCachedSummary(threadId).then((c) => {
       if (gen !== lookup.current) return; // dismissed, re-asked or unmounted meanwhile
       const d = c && asDone(c, count);
@@ -187,8 +191,7 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
 
   const dismiss = () => {
     lookup.current++;
-    run.current?.cancel();
-    run.current = null;
+    dropSummary(threadId);
     setSummoned(false);
     setSt({ k: "hidden" });
     return true;
@@ -206,8 +209,10 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
   const keys = displayKeys(keymap.keysFor("ai.summarize")[0] ?? "shift+s").join("");
   const text = st.k === "loading" || st.k === "done" ? st.text : "";
   const { lead, points } = parseSummary(text);
-  const stale = st.k === "done" && (!st.current || st.messageCount !== count);
-  const newer = st.k === "done" ? Math.max(1, count - st.messageCount) : 0;
+  const stale = st.k === "done" && (!st.current || (!st.auto && st.messageCount !== count));
+  const newer = st.k !== "done" ? 0 : !st.current && st.newer !== undefined ? st.newer : Math.max(0, count - st.messageCount);
+  const otherLang = st.k === "done" && !!st.otherLanguage && newer === 0;
+  const summaryLang = values["ai.summaryLanguage"] || "English";
   const auto = st.k === "done" && st.auto;
 
   const copy = () => {
@@ -235,8 +240,8 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
           {st.k === "done" && !stale && auto && <span title="Written in the background (Automatic AI) and kept on this Mac">One line</span>}
         </span>
         {stale && (
-          <button className="ai-sum-stale" onClick={request} title="Summarise again with the newer messages (asks the model)">
-            Before the latest {newer === 1 ? "message" : `${newer} messages`} · Update
+          <button className="ai-sum-stale" onClick={request} title={otherLang ? `Summarise again in ${summaryLang} (asks the model)` : "Summarise again with the newer messages (asks the model)"}>
+            {otherLang ? `Not in ${summaryLang}` : `Before the latest ${newer <= 1 ? "message" : `${newer} messages`}`} · Update
           </button>
         )}
         <span className="ai-spacer" />

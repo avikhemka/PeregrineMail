@@ -11,7 +11,7 @@ use crate::search::SearchService;
 use crate::state::AppState;
 use crate::types::{
     AiAskArgs, AiAutoStatus, AiAutoSummary, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiOpenRouterUsage, AiProvider,
-    AiRequest, AiSettingsInput, AiSpend, AiStarted, AiStatus, AiStyleArgs, AiSummarizeArgs, AiThreadLanguages, AiTranslateArgs, CmdError,
+    AiRequest, AiSettingsInput, AiSpend, AiStarted, AiStatus, AiStyleArgs, AiSummarizeArgs, AiThreadExtras, AiThreadLanguages, AiTranslateArgs, CmdError,
     CmdResult,
 };
 
@@ -81,6 +81,15 @@ pub async fn ai_thread_languages(ai: Ai<'_>, state: State<'_, AppState>, thread_
     let ai = ai.inner().clone();
     let m = mail(&state, None);
     blocking(move || ai.thread_languages(&thread_id, &m)).await
+}
+
+/// A conversation's stored summary and languages / stored translations in one local read: the
+/// UI fetches it with the thread detail, so both show on the first frame. Never sends anything.
+#[tauri::command]
+pub async fn ai_thread_extras(ai: Ai<'_>, state: State<'_, AppState>, thread_id: String) -> CmdResult<AiThreadExtras> {
+    let ai = ai.inner().clone();
+    let m = mail(&state, None);
+    blocking(move || ai.thread_extras(&thread_id, &m)).await
 }
 
 /// Translate one message into the "Translate to" language (user-triggered only). The finished

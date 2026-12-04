@@ -171,11 +171,18 @@ struct MeterState {
     /// Claude API `message_start` totals (prompt and cache tokens, before any output).
     start: Option<AiUsage>,
     out_chars: usize,
+    /// The reply stopped at its `max_tokens` limit ([`ChunkInfo::cut`]).
+    cut: bool,
 }
 
 impl Meter {
     pub fn new(est_prompt: u64) -> Self {
         Self { st: Default::default(), est_prompt }
+    }
+
+    /// The reply stopped at its `max_tokens` limit: the text is cut short.
+    pub fn cut_short(&self) -> bool {
+        self.st.lock().cut
     }
 
     /// Usage to bill for a request that did not finish: None when it never reached the
@@ -324,6 +331,7 @@ pub async fn stream_chat_metered(
                     if let Some(d) = &info.delta {
                         m.out_chars += d.len();
                     }
+                    m.cut |= info.cut;
                     if let Some(u) = &info.usage {
                         m.last = Some(u.clone());
                     } else if req.provider == Provider::Anthropic {

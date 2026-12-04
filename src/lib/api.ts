@@ -456,6 +456,15 @@ export interface AiCachedSummary {
   newerMessages?: number;
   /** The automatic one-line summary (AI-8). */
   auto?: boolean;
+  /** Written in another language than the Summary language setting: not current. */
+  otherLanguage?: boolean;
+}
+
+/** `ai_thread_extras`: what a conversation shows from the AI cache when it opens, read with the
+ *  thread detail (local only). */
+export interface AiThreadExtras {
+  summary: AiCachedSummary | null;
+  languages: AiThreadLanguages;
 }
 
 /** A message's main language, detected on this Mac. */
@@ -667,6 +676,9 @@ export interface AiDoneEvent {
   requestId: string;
   text: string;
   usage: AiUsage | null;
+  /** A translation that is not the whole message (source cut to fit, or the reply hit its
+   *  length limit): shown with a note, not stored. */
+  incomplete?: boolean;
 }
 
 export interface AiErrorEvent {
@@ -973,6 +985,7 @@ export const api = {
   aiTranslate: (args: AiTranslateArgs) => call<AiStarted>("ai_translate", { args }),
   /** Each message's language and the stored translations. Local only. */
   aiThreadLanguages: (threadId: string) => call<AiThreadLanguages>("ai_thread_languages", { threadId }),
+  aiThreadExtras: (threadId: string) => call<AiThreadExtras>("ai_thread_extras", { threadId }),
   /** Automatic AI (AI-5/AI-8/SPL-6): queue state, today's usage and caps. Local. */
   aiAutoStatus: () => call<AiAutoStatus>("ai_auto_status"),
   /** AI-8: cached one-line summaries of these threads (missing = none). Local. */

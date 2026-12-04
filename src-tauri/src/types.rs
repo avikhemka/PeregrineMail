@@ -837,6 +837,10 @@ pub struct AiCachedSummary {
     /// The automatic one-line summary (AI-8), shown when there is no summary made by hand.
     #[serde(default)]
     pub auto: bool,
+    /// Written in another language than the Summary language setting (before the
+    /// "English always" rule, or before the setting changed): not current.
+    #[serde(default)]
+    pub other_language: bool,
 }
 
 /// One user-defined AI category (SPL-6), stored in the `ai.categories` setting.
@@ -1029,6 +1033,15 @@ pub struct AiThreadLanguages {
     pub translations: Vec<AiStoredTranslation>,
 }
 
+/// `ai_thread_extras`: a conversation's stored summary and languages / stored translations,
+/// read together when it opens (local only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiThreadExtras {
+    pub summary: Option<AiCachedSummary>,
+    pub languages: AiThreadLanguages,
+}
+
 /// One thread an `ask` request carries, numbered as the model cites it (`[n]`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -1204,6 +1217,10 @@ pub struct AiDoneEvent {
     pub request_id: String,
     pub text: String,
     pub usage: Option<AiUsage>,
+    /// A translation that is not the whole message: its source was cut to fit the model, or
+    /// the reply stopped at its length limit. Shown with a note and not stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// `ai:error` (also sent with code `cancelled` after `ai_cancel`).

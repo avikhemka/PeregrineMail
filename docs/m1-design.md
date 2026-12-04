@@ -1355,7 +1355,8 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_style_generate` | `accountId` | `AiStarted`; streams a style profile written from ~36 recent sent emails (logged in the spend log as kind `style`). Nothing is stored. Errors as drafts, plus `no-samples` (fewer than 3 usable sent emails) |
 | `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
-| `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt, current, newerMessages, auto} \| null` (local only; see "AI cache") |
+| `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt, current, newerMessages, auto, otherLanguage} \| null` (local only; see "AI cache") |
+| `ai_thread_extras` | `threadId` | `AiThreadExtras {summary: AiCachedSummary \| null, languages: AiThreadLanguages}`: what a conversation shows from the AI cache on open, from one read of the thread; fetched with the thread detail (`threadCache` extras hook); local only |
 | `ai_translate` | `args: {threadId, messageId, model?}` | `AiStarted`; streams the message's own text (quoted history dropped, links kept as `text (url)`) translated into `ai.translateTo`; the finished text is stored in `ai_cache`; spend kind `translate` |
 | `ai_thread_languages` | `threadId` | `AiThreadLanguages {target, messages: [{messageId, code, name, english}], translations: [{messageId, lang, text, provider, model, createdAt}]}`; local only (see "Languages and Translate") |
 | `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}`; what the request had used is still logged |
@@ -1412,8 +1413,16 @@ provider, model)` with `version_key`, `text`, `message_count`, `created_at`. Kin
 (by hand, ⇧S), `line` and `category` (automatic AI, below) and `translation:<language>:<message
 id>` (Translate; `version_key` = the message id). Summary `version_key` =
 `"<newest non-draft message id>:<non-draft count>"`. A summary or translation that finishes
-(`ai:done`, non-empty) is upserted; failed or cancelled ones are not. Each write prunes rows
-older than 90 days and keeps the newest 20,000 (all kinds).
+(`ai:done`, non-empty) is upserted; failed or cancelled ones are not, and neither is an
+incomplete translation (below). Each write prunes the automatic rows (`line`, `category`) older
+than 90 days and keeps the newest 20,000 of them; `summary` and `translation:*` rows, which the
+user paid for by hand, are never pruned by age or count (`appdb::ai_cache::is_kept`), only with
+their thread (account removal, ACC-6). Summary and line `version_key`s end in `|<language>`
+(`ai::summary_key`, `auto::line_key`): one written in another language than
+`ai.summaryLanguage` is not current (`otherLanguage`, "Not in English · Update"). Rows from
+before that rule carry no language: their text is detected on the Mac (`summary_key_matches`),
+so an English one stays current and a Nepali one does not (the automatic queue rewrites such a
+line within its daily caps).
 
 Stored summaries (owner request, 4 Dec 2026: "the moment I leave the email, it's gone … twice the
 amount of tokens"). Root cause of the lost summaries: the card rendered nothing until ⇧S (its
@@ -1425,13 +1434,22 @@ newest `summary` row of the thread whoever wrote it (provider and model are meta
 so Settings-free UI can say "written earlier"), else the newest automatic `line` row (`auto:
 true`), with `current` (its `version_key` matches the thread now; drafts don't count) and
 `newerMessages` (non-draft messages since, at least 1 when not current). It needs no key and
-sends nothing; an account with AI off gets null. UI (`AiSummary.tsx`): on open the card looks it
-up (in-memory front cache by thread id first, so J back to a conversation shows it on the first
-frame) and shows it at once: "N messages · from earlier", the automatic one as "Automatic
+sends nothing; an account with AI off gets null. For an automatic row the reported
+`messageCount` is the thread's non-draft count while it is current (the row stores the list
+row's count, drafts included), and the UI trusts `current` for it, so a draft never makes it
+"out of date". UI (`AiSummary.tsx`): the stored summary is read with the thread detail
+(`ai_thread_extras` through `threadCache.setThreadExtras`, `openExtras.ts`: prefetches carry it,
+and an open waits at most 25 ms for it; nothing is read without a key), so the card is there on
+the view's first frame instead of being inserted above the mail after it painted; a lookup on
+mount covers a read that took longer. It shows at once: "N messages · from earlier", the automatic one as "Automatic
 summary · One line" with "Full summary", an older one as "Before the latest N messages · Update".
 Only Update, ↻ "Summarise again" (uses the current Summaries model) or ⇧S on an older/automatic
 card asks the model; ⇧S on a current card pulses it and sends nothing. A card that opened by
 itself leaves Esc to the conversation; once summoned (⇧S, Update, ↻) Esc closes it first.
+A summary being written keeps going when the conversation is left (`summaryRuns.ts`, a module
+store by thread id): the backend stores it once finished, and the card re-attaches (still
+streaming, or done) when the conversation opens again. Only the card's dismiss (× / Esc) or a
+new request cancels it.
 
 Languages and Translate (owner request, 4 Dec 2026). Output language: summaries (⇧S), automatic
 one-line summaries and Ask-your-inbox answers are written in `ai.summaryLanguage` (default
@@ -1441,20 +1459,38 @@ question's language" lines are gone. Detection (`ai/lang.rs`, local, no network)
 text (`html_to_text`, quoted history already dropped; signature after `-- `, `>` lines, links,
 addresses and numbers removed; at most 1,500 chars) → script mix: Devanagari is told apart with
 common Nepali / Hindi words, then `whatlang` (MIT) restricted to Nepali/Hindi/Marathi, else
-"Nepali or Hindi" (`nep+hin`); Latin text is English when ≥ 25 % of its words are common English
-words or whatlang is unsure (never offer on a guess), else whatlang's language; other scripts are
+"Nepali or Hindi" (`nep+hin`). A non-Latin script that is a quarter of the letters or 20+
+letters decides even when Latin letters outnumber it (code-mixed "invoice पठाएको छु" mail is
+Nepali). Latin text: romanised Nepali / Hindi first (≥ 3 common romanised words, a fifth of the
+words, more than the English ones: "Nepali (romanised)", "Hindi (romanised)"); then English when
+≥ 25 % of its words are common English words, when ≥ 60 % of words are capitalised (a list of
+names), with fewer than 6 words, or when whatlang, restricted to English, Spanish, French,
+German, Portuguese, Italian, Dutch and Latin, is unsure (confidence < 0.5) or says English or
+Latin; else that language. An uncertain guess never offers a translation. Other scripts are
 named by whatlang. Fewer than 12 letters (short replies, numbers only) = unknown, no offer.
 Results are cached in memory per message id (`AiService::langs`, 4,096 entries); a message
 without a body is not cached. ~0.1 ms per message (bench `ai.lang_detect`, budget p95 2 ms).
-Translate: `ai_thread_languages` (on open, after paint) returns each message's language and the
-stored translations into `ai.translateTo`; `TranslateBar.tsx` shows "Written in Nepali ·
+Translate: `ai_thread_extras` (read with the thread detail; `ai_thread_languages` when a new
+body arrives) returns each message's language and the stored translations into
+`ai.translateTo`, so a translated conversation opens translated on its first frame (no body
+frame is mounted for a translated message); `TranslateBar.tsx` shows "Written in Nepali ·
 Translate to English ⇧T" when `ai.offerTranslation` (default on) and a non-draft message is not
 in the target language. ⇧T (`ai.translate`, palette "Translate conversation") sends one
 `ai_translate` per such message (job/model "Translation", spend kind `translate`, effort low;
 prompt: faithful and complete, keep paragraphs, lists, names, numbers, amounts, dates, links;
 the email is quoted data), streams each into the reading view in place of its body
 (`TranslatedBody`), then ⇧T toggles "Show original / Show translation". Stored translations show
-on reopen with no request. An AI draft in a translated conversation gets each translated
+on reopen with no request. ⇧T works in any conversation with text, not only when the line is
+offered: with nothing detected as foreign (romanised or code-mixed mail called English, a reply
+too short to tell) it translates the messages on screen (non-draft, body loaded); the command is
+live (and listed in the palette) only while such a conversation is open. "Translate again" on
+the line redoes the translations and replaces the stored ones. Translate's budget is worked out
+from the source first (`translate_budget`: up to one token per source character, the reply up to
+1.5 per character; a model whose context leaves under 400 characters is refused with
+`too-long`), and a translation whose source was cut to fit, or whose reply stopped at its length
+limit (OpenRouter `finish_reason: "length"`, Claude API `stop_reason: "max_tokens"`), comes back
+with `ai:done {incomplete: true}`: shown with "Only partly translated" and a note under the text,
+never stored. An AI draft in a translated conversation gets each translated
 message's text after its original ("[English translation]"), so the draft has it in English;
 nothing else in the composer changes.
 

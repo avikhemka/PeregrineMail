@@ -13,11 +13,14 @@
 //        ?aifail=0        never fail randomly
 //        ?aispend=demo    Settings → AI → Spend starts with a month of made-up history
 //        ?aijobs=demo     a few per-job models (Settings → AI → Model for each job), one stale
+//        ?trcut=1         every translation comes back incomplete (cut to fit the model): shown
+//                         with a note and not stored, like the backend
 //        ?aistatusdelay=ms  the first ai_status answers this late (a slow Keychain read at
 //                         launch; tests/e2e-shortcuts uses it to load the status under an
 //                         open conversation)
 // Console: __peregrineMock.aiFailNext("invalid-key"); __peregrineMock.aiLog lists every request
-// that "reached the provider" ({action, threadId?, messageId?}; e2e asserts no re-spend).
+// that "reached the provider" ({action, threadId?, messageId?}; e2e asserts no re-spend);
+// __peregrineMock.resetAiFront() forgets the UI's in-memory AI state, as after a restart.
 // OpenRouter: a key containing "bad" is accepted by ai_key_set but rejected on use
 // (invalid-key). Claude API: the key must start with "sk-ant-"; one containing "bad" is
 // rejected when saved (the backend checks it with GET /v1/models), one containing
@@ -27,7 +30,7 @@ import { AI_JOBS } from "./settingsForm";
 import { mockAutoSummary } from "./mockAuto";
 import { settingsMock } from "../settings/mockSettings";
 import { detectMockLanguage, fixtureMessage } from "../../lib/mockLangs";
-import type { AccountSummary, AiJob, AiSettingsInput, AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiProvider, AiSource, AiSpend, AiSpendRow, AiSpendTotal, AiStarted, AiStoredTranslation, AiStyleArgs, AiSummarizeArgs, AiThreadLanguages, AiTranslateArgs, ThreadDetail, ThreadRow } from "../../lib/api";
+import type { AccountSummary, AiJob, AiSettingsInput, AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiProvider, AiSource, AiSpend, AiSpendRow, AiSpendTotal, AiStarted, AiStoredTranslation, AiStyleArgs, AiSummarizeArgs, AiThreadExtras, AiThreadLanguages, AiTranslateArgs, ThreadDetail, ThreadRow } from "../../lib/api";
 
 // The request a command builds (the backend keeps the same internally; the UI never sees it).
 interface AiMessage {
@@ -527,7 +530,7 @@ export function installAiMock(d: Deps): void {
     };
   }
 
-  function stream(requestId: string, text: string, prompt: number, onDone?: (text: string) => void, onUsage?: (prompt: number, completion: number, cost: number | null) => void) {
+  function stream(requestId: string, text: string, prompt: number, onDone?: (text: string) => void, onUsage?: (prompt: number, completion: number, cost: number | null) => void, incomplete = false) {
     const run: { timers: ReturnType<typeof setTimeout>[]; done: boolean; usage?: () => void } = { timers: [], done: false };
     running.set(requestId, run);
     const failCode = forced ?? failNext ?? (st.keys[st.provider]?.includes("bad") ? "invalid-key" : randomFail && Math.random() < 1 / 12 ? (Math.random() < 0.5 ? "rate-limited" : "provider-error") : null);
@@ -591,7 +594,7 @@ export function installAiMock(d: Deps): void {
       const cost = claude() ? null : +(prompt * 0.000001 + completion * 0.000005).toFixed(6);
       onDone?.(text);
       onUsage?.(prompt, completion, cost);
-      emit("ai:done", { requestId, text, usage: { promptTokens: prompt, completionTokens: completion, totalTokens: prompt + completion, cost } });
+      emit("ai:done", { requestId, text, usage: { promptTokens: prompt, completionTokens: completion, totalTokens: prompt + completion, cost }, ...(incomplete ? { incomplete: true } : {}) });
     });
   }
 
@@ -617,7 +620,9 @@ export function installAiMock(d: Deps): void {
           : undefined;
     const kind = req.action;
     const text = gen();
-    stream(requestId, text, p.estimatedPromptTokens, onDone, (pr, co, cost) => logSpend(kind, p.provider, p.model, pr, co, cost));
+    // ?trcut=1: the backend's incomplete translation (source cut to fit): shown, not stored.
+    const cut = req.action === "translate" && params.get("trcut") === "1";
+    stream(requestId, text, p.estimatedPromptTokens, cut ? undefined : onDone, (pr, co, cost) => logSpend(kind, p.provider, p.model, pr, co, cost), cut);
     const prov = p.provider;
     const model = p.model;
     const r = running.get(requestId);
@@ -681,9 +686,7 @@ export function installAiMock(d: Deps): void {
     if (p === "openrouter" && params.get("aimodels") === "error") throw err("network", "Couldn't connect to OpenRouter.");
     return modelsOf(p);
   });
-  register("ai_cached_summary", async ({ threadId }): Promise<AiCachedSummary | null> => {
-    await wait(2, 8);
-    const id = String(threadId);
+  const cachedSummaryOf = (id: string): AiCachedSummary | null => {
     const det = d.threadDetail(id);
     if (!enabled(det.accountId)) return null;
     const n = nonDraft(id);
@@ -692,10 +695,9 @@ export function installAiMock(d: Deps): void {
     const row = d.rows().find((r) => r.id === id);
     const line = row && mockAutoSummary(row);
     return line ? { text: line.text, provider: st.provider, model: jobOf(st.provider, "auto-summary") ?? "", messageCount: line.messageCount, createdAt: line.createdAt, current: line.messageCount === n, newerMessages: 0, auto: true } : null;
-  });
-  register("ai_thread_languages", async ({ threadId }): Promise<AiThreadLanguages> => {
-    await wait(2, 8);
-    const det = d.threadDetail(String(threadId));
+  };
+  const threadLanguagesOf = (id: string): AiThreadLanguages => {
+    const det = d.threadDetail(id);
     const target = lang("ai.translateTo");
     const messages = det.messages
       .filter((m) => !m.draft && m.bodyHtml !== null)
@@ -705,6 +707,19 @@ export function installAiMock(d: Deps): void {
       });
     const tr = enabled(det.accountId) ? det.messages.flatMap((m) => translations.get(`${target}|${m.id}`) ?? []) : [];
     return { target, messages, translations: tr };
+  };
+  register("ai_cached_summary", async ({ threadId }): Promise<AiCachedSummary | null> => {
+    await wait(2, 8);
+    return cachedSummaryOf(String(threadId));
+  });
+  register("ai_thread_languages", async ({ threadId }): Promise<AiThreadLanguages> => {
+    await wait(2, 8);
+    return threadLanguagesOf(String(threadId));
+  });
+  // One local read with the thread detail (openExtras.ts).
+  register("ai_thread_extras", async ({ threadId }): Promise<AiThreadExtras> => {
+    await wait(2, 8);
+    return { summary: cachedSummaryOf(String(threadId)), languages: threadLanguagesOf(String(threadId)) };
   });
   register("ai_spend", async ({ dayStart, monthStart }) => {
     await wait(1, 4);
@@ -756,6 +771,9 @@ export function installAiMock(d: Deps): void {
     if (mock) {
       mock.aiFailNext = (code: string) => (failNext = code);
       mock.aiLog = aiLog;
+      // e2e: forget what the UI keeps in memory (summaries, translations, thread details), as
+      // after a restart; the stored state stays (openExtras.ts listens).
+      mock.resetAiFront = () => window.dispatchEvent(new CustomEvent("pg:reset-ai-front"));
     }
   }
 }

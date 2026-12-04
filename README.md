@@ -64,7 +64,8 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    Summaries are kept: a conversation you summarised (or that has an automatic summary) shows it
    again when you open it, with no new request; they and Ask answers are always written in English
    (**Summary language**). Mail in another language shows **Translate** (⇧T): the language is
-   detected on your Mac, and the translation (sent only when you ask) is kept too.
+   detected on your Mac, and the translation (sent only when you ask) is kept too. ⇧T also
+   translates mail it did not flag (romanised Nepali or Hindi, say) when you ask.
 
 4. **Run.** Build the app (engine included) and open it:
 
