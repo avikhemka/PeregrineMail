@@ -19,7 +19,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { DraftState } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
 import { dismissToastKey, showToast } from "../../app/toasts";
-import { isEditableTarget, keymap } from "../../lib/keys";
+import { isEditableTarget } from "../../lib/keys";
 import { workflowApi, type OutboxItemM4, type OutboxLateEvent } from "../snooze/api";
 import { editSend, sendNow } from "./actions";
 import { noteLateAnswer } from "./answered";

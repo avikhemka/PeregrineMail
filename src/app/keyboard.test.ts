@@ -268,6 +268,18 @@ describe("quietEnter", () => {
     guardHeldKey(late as unknown as KeyboardEvent);
     expect(late.stopped).toBe(false);
   });
+  it("keeps a ↵ that follows another key (↓ to a row first); a lone modifier does not count", () => {
+    quietEnter();
+    guardHeldKey(key("ArrowDown", body) as unknown as KeyboardEvent);
+    const picked = key("Enter", body);
+    guardHeldKey(picked as unknown as KeyboardEvent);
+    expect(picked.stopped).toBe(false);
+    quietEnter();
+    guardHeldKey(key("Shift", body) as unknown as KeyboardEvent);
+    const tapped = key("Enter", body);
+    guardHeldKey(tapped as unknown as KeyboardEvent);
+    expect(tapped.stopped).toBe(true);
+  });
 });
 
 describe("currentChord", () => {

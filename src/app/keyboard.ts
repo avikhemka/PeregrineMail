@@ -50,6 +50,9 @@ export function activatesFocusedControl(e: { key: string; target: EventTarget | 
  *  focus itself). See `guardHeldKey`. */
 const MOVE_KEYS = new Set(["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "PageDown", "PageUp", "Home", "End", "Tab", "j", "k", "J", "K"]);
 
+/** Keys that only modify the next one: pressing them alone never ends `quietEnter`'s moment. */
+const MODIFIER_KEYS = new Set(["Shift", "Meta", "Control", "Alt", "CapsLock", "Fn"]);
+
 /** The element the current physical key press went to (its first, non-repeat keydown). */
 let pressTarget: EventTarget | null = null;
 /** The topmost dialog open when the current press went down (null: none). */
@@ -69,7 +72,8 @@ let enterQuietUntil = -Infinity;
  * Called when ↵ in the palette runs a command: for `ms` a fresh ↵ in an empty text field (the
  * Move or Snooze picker that command opened, its query still blank) or on the page is dropped,
  * so a double-tapped ↵ never confirms a picker's first row before it can be read (audit #16).
- * A query typed first, or ↵ in a field with text, acts as usual.
+ * A query typed first, a row chosen with ↑/↓ first (any other key pressed in between), or ↵ in a
+ * field with text, acts as usual: only ↵ ↵ back to back is the double tap.
  */
 export function quietEnter(ms = 250): void {
   enterQuietUntil = performance.now() + ms;
@@ -97,6 +101,8 @@ function holdsNothingTyped(t: EventTarget | null): boolean {
  */
 export function guardHeldKey(e: Pick<KeyboardEvent, "repeat" | "target" | "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault" | "stopImmediatePropagation">): void {
   if (!e.repeat) {
+    // Another key between the palette's ↵ and this one (↓ to a row, a letter): a deliberate ↵.
+    if (e.key !== "Enter" && !MODIFIER_KEYS.has(e.key)) enterQuietUntil = -Infinity;
     if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && performance.now() < enterQuietUntil && holdsNothingTyped(e.target)) {
       enterQuietUntil = -Infinity;
       pressTarget = null;
