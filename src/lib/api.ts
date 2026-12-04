@@ -5,6 +5,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { BulkAccount, BulkFilter, TaskPayload } from "./overlay/types";
 import type { SettingsSnapshot } from "../features/settings/schema";
+import type { ContactSuggestion } from "./contacts";
 
 export type Provider = "google" | "microsoft" | "imap";
 
@@ -983,8 +984,9 @@ export const api = {
     call<OutboxItem>("outbox_retry", { outboxId, confirmDuplicate }),
   /** CMP-7: open an engine draft message (Drafts view, a draft in a thread) for editing. */
   draftResume: (messageId: string) => call<DraftState>("draft_resume", { messageId }),
+  /** CMP-5: ranked by match, then how you use each address; each with its recency. */
   contactsSearch: (query: string, limit = 8) =>
-    call<Participant[]>("contacts_search", { query, limit }),
+    call<ContactSuggestion[]>("contacts_search", { query, limit }),
 
   // Search (M3, SRC-1..5). Rows are shaped like threads_pages rows, newest first. A call whose
   // query text differs from the previous call's supersedes it: the older one rejects with

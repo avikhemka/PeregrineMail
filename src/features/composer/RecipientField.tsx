@@ -8,11 +8,24 @@
 // "+N more" (N exact); focusing it (Tab in, a click on a chip, the +N chip or a gap) shows them
 // all in a box of at most ~5 lines that scrolls; Tab / a click away folds it back to one line,
 // unless half-typed text is still in it.
+//
+// Chips move between To, Cc and Bcc (recipientMoves.ts): drag one (a caret shows where it lands;
+// Cc / Bcc show while dragging), or select it (← from the start of the field, a click) and press
+// ⌥⌘T / ⌥⌘C / ⌥⌘B, or open its menu (↵ / Space / a click on the selected chip / right-click).
+// On a selected chip ←/→ walk the chips, ⌫ removes it, ⌘C copies its address, ⌘Z undoes a move,
+// Esc goes back to typing. Suggestions carry how you use each address (recency.ts).
 
 import type React from "react";
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Participant } from "../../lib/api";
-import { isImeKey } from "../../lib/keys";
+import type { ContactSuggestion } from "../../lib/contacts";
+import { chordFromEvent, isImeKey } from "../../lib/keys";
+import { ChipMenu, chipChordAction, type ChipAction } from "./ChipMenu";
+import { recentBadges } from "./recency";
+import { SuggestionRow } from "./SuggestionRow";
+import { useMoves, type DropAt, type Field } from "./recipientMoves";
+import "./recipients.css";
 import { composeApi } from "./api-compose";
 import { addRecipients, chipsThatFit, COLLAPSED_MEASURE_MAX, formatRecipient, isValidEmail, looksLikeList, moreLabel, parseRecipients, splitRecipientList } from "./recipients";
 import { IconClose } from "../../app/icons";
@@ -32,6 +45,8 @@ export interface RecipientFieldHandle {
 
 interface Props {
   label: string;
+  /** Which list this is (moves between fields); omitted, chips do not move. */
+  field?: Field;
   value: Participant[];
   onChange: (next: Participant[]) => void;
   /** Addresses already used in the other fields (hidden from suggestions). */
@@ -43,13 +58,14 @@ interface Props {
 }
 
 export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function RecipientField(
-  { label, value, onChange, exclude = [], placeholder, onEscape, trailing },
+  { label, field, value, onChange, exclude = [], placeholder, onEscape, trailing },
   ref,
 ) {
   const inputRef = useRef<HTMLInputElement>(null);
   const tokensRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
   const [text, setText] = useState("");
-  const [sugs, setSugs] = useState<Participant[]>([]);
+  const [sugs, setSugs] = useState<ContactSuggestion[]>([]);
   // The text the suggestions on screen answer (they lag the typing by one search).
   const [sugsFor, setSugsFor] = useState("");
   const [active, setActive] = useState(0);
@@ -185,7 +201,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
     setResolving((r) => [...r, q]);
     composeApi
       .contactsSearch(q, 8)
-      .catch(() => [] as Participant[])
+      .catch(() => [] as ContactSuggestion[])
       .then((res) => {
         const best = res.find((r) => !valueRef.current.some((v) => v.email.toLowerCase() === r.email.toLowerCase()));
         add(best ? [best] : parseRecipients(q).map(({ name, email }) => ({ name, email })));
@@ -198,19 +214,233 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
     setSugs([]);
   };
 
+  // ── chips: selection, moves, menu, drag ──
+  const moves = useMoves();
+  const movable = !!(moves && field);
+  const movesRef = useRef(moves);
+  movesRef.current = moves;
+  const chipEls = useRef(new Map<string, HTMLElement>());
+  const chipEl = (email: string) => chipEls.current.get(email.toLowerCase());
+  const [menu, setMenu] = useState<{ email: string; left: number; top: number } | null>(null);
+  const downFocused = useRef(false);
+  const suppressClick = useRef(false);
+
+  const focusChipAt = (i: number) => {
+    const p = valueRef.current[Math.max(0, Math.min(valueRef.current.length - 1, i))];
+    if (p) chipEl(p.email)?.focus({ preventScroll: false });
+  };
+  const removeChip = (p: Participant, i: number, back: boolean) => {
+    const next = valueRef.current.filter((x) => x !== p);
+    onChange(next);
+    valueRef.current = next;
+    // ⌫ selects the chip before, Delete the one after; past either end, typing again.
+    const j = back ? i - 1 : i;
+    if (next.length && j >= 0 && j < next.length) setTimeout(() => focusChipAt(j));
+    else inputRef.current?.focus();
+  };
+  const editChip = (p: Participant) => {
+    onChange(valueRef.current.filter((x) => x !== p));
+    setText(formatRecipient(p));
+    inputRef.current?.focus();
+  };
+  const openMenu = (p: Participant) => {
+    const chip = chipEl(p.email);
+    const row = rowRef.current;
+    if (!chip || !row) return;
+    const c = chip.getBoundingClientRect();
+    const r = row.getBoundingClientRect();
+    setMenu({ email: p.email, left: Math.max(0, c.left - r.left), top: c.bottom - r.top + 4 });
+  };
+  const act = (p: Participant, i: number, a: ChipAction) => {
+    setMenu(null);
+    if (a.kind === "move" && field) movesRef.current?.move(p.email, field, a.to);
+    else if (a.kind === "copy") {
+      copyText(p.email);
+      chipEl(p.email)?.focus();
+    } else if (a.kind === "edit") editChip(p);
+    else if (a.kind === "remove") removeChip(p, i, true);
+  };
+
+  // A focused chip that moves away is removed from the DOM without a blur: notice focus
+  // landing anywhere else.
+  useEffect(() => {
+    if (!focused) return;
+    const on = (e: FocusEvent) => {
+      if (!rowRef.current?.contains(e.target as Node)) setFocused(false);
+    };
+    document.addEventListener("focusin", on);
+    return () => document.removeEventListener("focusin", on);
+  }, [focused]);
+
+  // After a move (or its undo), the moved chip is selected in its new field. A folded field
+  // opens first (its chip may be behind "+N more").
+  const doneReq = useRef(0);
+  const req = moves?.focusReq;
+  useLayoutEffect(() => {
+    if (!req || req.field !== field || req.n === doneReq.current) return;
+    const el = chipEl(req.email);
+    if (el && !collapsed) {
+      doneReq.current = req.n;
+      el.focus({ preventScroll: true });
+      el.scrollIntoView?.({ block: "nearest" });
+    } else if (!focused) inputRef.current?.focus();
+  });
+
+  /** Where a chip dropped at (x, y) lands: a field of this composer and the index in it. */
+  const dropAt = (x: number, y: number): DropAt | null => {
+    const under = document.elementFromPoint(x, y);
+    const mine = rowRef.current?.closest("section.composer");
+    if (!under || !mine || under.closest("section.composer") !== mine) return null;
+    // Cc / Bcc hidden: their drop targets in the To row (the end of that list).
+    const pill = under.closest<HTMLElement>("[data-drop-field]");
+    if (pill) {
+      const f = pill.dataset.dropField as Field;
+      return { field: f, index: movesRef.current?.lists[f].length ?? 0 };
+    }
+    const hit = under.closest<HTMLElement>(".cf-rcpt[data-field]");
+    if (!hit) return null;
+    const f = hit.dataset.field as Field;
+    const chips = [...hit.querySelectorAll<HTMLElement>(".cf-tokens > .token[data-index]")];
+    let index = movesRef.current?.lists[f].length ?? chips.length;
+    for (const c of chips) {
+      const r = c.getBoundingClientRect();
+      if (y < r.top || (y <= r.bottom && x < r.left + r.width / 2)) {
+        index = Number(c.dataset.index);
+        break;
+      }
+    }
+    return { field: f, index };
+  };
+
+  const startDrag = (e: React.PointerEvent, p: Participant) => {
+    suppressClick.current = false;
+    if (!movable || e.button !== 0 || e.pointerType === "touch" || (e.target as Element).closest(".token-x")) return;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    let started = false;
+    const label = p.name || p.email;
+    const move = (ev: PointerEvent) => {
+      const m = movesRef.current;
+      if (!m) return;
+      if (!started) {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 4) return;
+        started = true;
+        setMenu(null);
+        document.documentElement.classList.add("is-rcpt-dragging");
+      }
+      m.setDrag({ email: p.email, from: field!, label, x: ev.clientX, y: ev.clientY, over: dropAt(ev.clientX, ev.clientY) });
+    };
+    const end = (ev: PointerEvent | null) => {
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", cancel, true);
+      window.removeEventListener("keydown", esc, true);
+      if (!started) return;
+      suppressClick.current = true;
+      document.documentElement.classList.remove("is-rcpt-dragging");
+      const m = movesRef.current;
+      const at = ev ? dropAt(ev.clientX, ev.clientY) : null;
+      m?.setDrag(null);
+      const moved = !!(at && m?.move(p.email, field!, at.field, at.index));
+      if (!moved && at) chipEl(p.email)?.focus({ preventScroll: true });
+    };
+    const up = (ev: PointerEvent) => end(ev);
+    const cancel = () => end(null);
+    const esc = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape" || !started) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      end(null);
+    };
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", cancel, true);
+    window.addEventListener("keydown", esc, true);
+  };
+
+  const chipKey = (e: React.KeyboardEvent, p: Participant, i: number) => {
+    if (isImeKey(e.nativeEvent)) return;
+    if (menu) return; // the menu has the keys
+    const chord = chordFromEvent(e.nativeEvent);
+    const stop = () => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    const direct = chipChordAction(chord, field ?? "to");
+    if (direct && (direct.kind !== "move" || movable)) {
+      stop();
+      if (direct.kind === "remove") removeChip(p, i, chord === "backspace");
+      else act(p, i, direct);
+      return;
+    }
+    switch (chord) {
+      case "left":
+      case "home":
+        stop();
+        focusChipAt(chord === "home" ? 0 : i - 1);
+        return;
+      case "right":
+        stop();
+        if (i + 1 < value.length) focusChipAt(i + 1);
+        else inputRef.current?.focus();
+        return;
+      case "end":
+        stop();
+        inputRef.current?.focus();
+        return;
+      case "enter":
+      case "space":
+      case "contextmenu":
+      case "shift+f10":
+        stop();
+        openMenu(p);
+        return;
+      case "mod+z":
+        stop();
+        movesRef.current?.undo();
+        return;
+      case "escape":
+        stop();
+        inputRef.current?.focus();
+        return;
+    }
+    // A typed character goes to the field (the chip is not editable).
+    if (chord && chord.length === 1 && !e.metaKey && !e.ctrlKey) inputRef.current?.focus();
+  };
+
   useImperativeHandle(ref, () => ({ focus: () => inputRef.current?.focus(), commit: commitText }));
 
   useEffect(() => {
     if (!text.trim()) setSugs([]);
   }, [text]);
 
+  const drag = moves?.drag ?? null;
+  const dropHere = drag?.over && drag.over.field === field ? drag.over.index : null;
+  // No caret where the chip would not move (its own place).
+  const fromHere = drag && drag.from === field ? value.findIndex((p) => p.email.toLowerCase() === drag.email.toLowerCase()) : -1;
+  const caretAt = dropHere !== null && !(fromHere >= 0 && (dropHere === fromHere || dropHere === fromHere + 1)) ? dropHere : null;
+  const alreadyHere = drag && drag.from !== field && dropHere !== null && value.some((p) => p.email.toLowerCase() === drag.email.toLowerCase());
+  const visible = shownCount < value.length ? value.slice(0, shownCount) : value;
+  const caret = <span key="drop-caret" className="rcpt-caret" aria-hidden="true" />;
+  const now = Date.now() / 1000;
+  const badges = open ? recentBadges(shown) : null;
+
   return (
-    <div className={`cf-row cf-rcpt${focused ? " is-focused" : ""}${collapsed ? " is-collapsed" : ""}${collapsed && !measured ? " is-measuring" : ""}`} onMouseDown={(e) => {
-      if (e.target === e.currentTarget) {
-        e.preventDefault();
-        inputRef.current?.focus();
-      }
-    }}>
+    <div
+      ref={rowRef}
+      data-field={field}
+      className={`cf-row cf-rcpt${focused ? " is-focused" : ""}${collapsed ? " is-collapsed" : ""}${collapsed && !measured ? " is-measuring" : ""}${dropHere !== null ? " is-drop" : ""}${alreadyHere ? " is-drop-has" : ""}`}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          e.preventDefault();
+          inputRef.current?.focus();
+        }
+      }}
+      onFocus={() => setFocused(true)}
+      onBlur={(e) => {
+        if (!rowRef.current?.contains(e.relatedTarget as Node | null)) setFocused(false);
+      }}
+    >
       <label className="cf-label" onClick={() => inputRef.current?.focus()}>{label}</label>
       <div ref={tokensRef} className="cf-tokens" onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
@@ -218,26 +448,52 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
           inputRef.current?.focus();
         }
       }}>
-        {(shownCount < value.length ? value.slice(0, shownCount) : value).map((p) => {
+        {visible.flatMap((p, i) => {
           const valid = isValidEmail(p.email);
-          return (
+          const dragged = !!drag && drag.from === field && drag.email.toLowerCase() === p.email.toLowerCase();
+          return [
+            caretAt === i ? caret : null,
             <span
               key={p.email}
-              className={`token${valid ? "" : " token--bad"}`}
+              ref={(el) => {
+                if (el) chipEls.current.set(p.email.toLowerCase(), el);
+                else chipEls.current.delete(p.email.toLowerCase());
+              }}
+              className={`token${valid ? "" : " token--bad"}${dragged ? " is-dragged" : ""}`}
+              data-email={p.email}
+              data-index={i}
+              tabIndex={-1}
+              role="button"
+              aria-haspopup="menu"
+              aria-expanded={menu?.email === p.email}
               title={valid ? formatRecipient(p) : `“${p.email}” doesn’t look like an email address`}
               // Clicking a chip keeps the field open (no blur → collapse under the pointer); on a
               // folded field it opens it, with the cursor in the field, like the +N chip.
               onMouseDown={(e) => {
+                downFocused.current = focused;
                 if (focused) e.preventDefault();
                 else if (!(e.target as Element).closest(".token-x")) {
                   e.preventDefault();
                   inputRef.current?.focus();
                 }
               }}
+              onPointerDown={(e) => startDrag(e, p)}
+              onClick={(e) => {
+                if (suppressClick.current || e.detail > 1 || !downFocused.current || (e.target as Element).closest(".token-x")) return;
+                // A click selects the chip; a click on the selected chip opens its menu.
+                const el = chipEl(p.email);
+                if (el && document.activeElement === el) openMenu(p);
+                else el?.focus({ preventScroll: true });
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                chipEl(p.email)?.focus({ preventScroll: true });
+                openMenu(p);
+              }}
+              onKeyDown={(e) => chipKey(e, p, i)}
               onDoubleClick={() => {
-                onChange(value.filter((x) => x !== p));
-                setText(formatRecipient(p));
-                inputRef.current?.focus();
+                setMenu(null);
+                editChip(p);
               }}
             >
               <span className="token-text">{p.name || p.email}</span>
@@ -251,9 +507,10 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
               >
                 <IconClose size={10} />
               </button>
-            </span>
-          );
+            </span>,
+          ];
         })}
+        {caretAt !== null && caretAt >= visible.length && caret}
         {collapsed && (more || !measured) && (
           <button
             type="button"
@@ -286,9 +543,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
           aria-activedescendant={highlight && shown[active] ? `sug-${label}-${active}` : undefined}
           spellCheck={false}
           autoComplete="off"
-          onFocus={() => setFocused(true)}
           onBlur={() => {
-            setFocused(false);
             if (text.trim() && isValidEmail(parseRecipients(text)[0]?.email ?? "")) commitText();
           }}
           onChange={(e) => {
@@ -330,6 +585,21 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
             // An IME's Enter / Tab / Esc confirm or cancel its candidate: no chip, no suggestion,
             // and no composer shortcut (its Esc would close the composer).
             if (isImeKey(e.nativeEvent)) return e.stopPropagation();
+            const inp = e.currentTarget;
+            if (e.key === "ArrowLeft" && !e.metaKey && !e.altKey && !e.shiftKey && !e.ctrlKey && value.length && inp.selectionStart === 0 && inp.selectionEnd === 0) {
+              // ← at the start of the field selects the last chip (then ←/→ walk the chips).
+              e.preventDefault();
+              setSugs([]);
+              focusChipAt(value.length - 1);
+              return;
+            }
+            if (!text && chordFromEvent(e.nativeEvent) === "mod+z" && moves?.canUndo()) {
+              // ⌘Z in an empty field right after a move: the move comes back.
+              e.preventDefault();
+              e.stopPropagation();
+              moves.undo();
+              return;
+            }
             if (open && e.key === "ArrowDown") {
               e.preventDefault();
               setChosen(true);
@@ -363,31 +633,79 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
           }}
         />
       </div>
-      {trailing}
+      {drag && field === "to" && moves && !moves.copies ? (
+        <span className="rcpt-drop-pills" aria-hidden="true">
+          {(["cc", "bcc"] as const).map((f) => (
+            <span key={f} data-drop-field={f} className={`rcpt-drop-pill${drag.over?.field === f ? " is-over" : ""}`}>
+              {f === "cc" ? "Cc" : "Bcc"}
+            </span>
+          ))}
+        </span>
+      ) : (
+        trailing
+      )}
+      {menu && field && value.some((p) => p.email === menu.email) && (
+        <ChipMenu
+          field={field}
+          email={menu.email}
+          left={menu.left}
+          top={menu.top}
+          onAction={(a) => {
+            const i = value.findIndex((p) => p.email === menu.email);
+            if (i >= 0) act(value[i], i, a);
+          }}
+          onClose={(refocus) => {
+            const email = menu.email;
+            setMenu(null);
+            if (refocus) chipEl(email)?.focus({ preventScroll: true });
+          }}
+        />
+      )}
+      {drag && drag.from === field && typeof document !== "undefined" &&
+        createPortal(
+          <div className="rcpt-ghost" style={{ left: drag.x + 10, top: drag.y + 12 }} aria-hidden="true">
+            {drag.label}
+          </div>,
+          document.body,
+        )}
       {open && (
         <ul className="sugs" id={`sug-${label}`} role="listbox" aria-label="Contacts">
           {shown.map((s, i) => (
-            <li
+            <SuggestionRow
               key={s.email}
               id={`sug-${label}-${i}`}
-              role="option"
-              aria-selected={i === active && highlight}
-              className={`sug${i === active && highlight ? " is-active" : ""}`}
-              onMouseMove={() => {
+              s={s}
+              active={i === active && highlight}
+              recent={!!badges?.has(s.email.toLowerCase())}
+              now={now}
+              onHover={() => {
                 setActive(i);
                 setChosen(true);
               }}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                take(s);
-              }}
-            >
-              <span className="sug-name">{s.name || s.email}</span>
-              {s.name && <span className="sug-email">{s.email}</span>}
-            </li>
+              onPick={() => take(s)}
+            />
           ))}
         </ul>
       )}
     </div>
   );
 });
+
+/** Copy text to the clipboard from a key press or click (a copy event, so WKWebView needs no permission). */
+function copyText(t: string) {
+  let done = false;
+  const onCopy = (e: ClipboardEvent) => {
+    e.clipboardData?.setData("text/plain", t);
+    e.preventDefault();
+    done = true;
+  };
+  document.addEventListener("copy", onCopy, true);
+  try {
+    document.execCommand("copy");
+  } catch {
+    /* not supported */
+  } finally {
+    document.removeEventListener("copy", onCopy, true);
+  }
+  if (!done) void navigator.clipboard?.writeText(t).catch(() => {});
+}

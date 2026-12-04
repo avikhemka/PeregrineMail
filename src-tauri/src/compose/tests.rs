@@ -844,13 +844,19 @@ fn contacts_search_timing() {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../build/fixtures/edgehill.db"));
     let db = crate::db::Db::new(path);
+    // The recency index the app builds in the background (timed, not part of the budget).
+    let me: std::collections::HashSet<String> = [G_ME, M_ME, "alex@acme-workspace.test"].iter().map(|s| s.to_string()).collect();
+    let t = Instant::now();
+    let ix = db.with_conn(|c| Ok(super::recency::build(c, &me)?)).unwrap().unwrap();
+    println!("recency build: {} addresses ({} you sent to) in {:?}", ix.map.len(), ix.sent_keys.len(), t.elapsed());
+    let now = now_unix();
     let queries = ["m", "me", "mei", "mei.c", "chen", "victor ro", "xavier.shah@acme", "a", "zz", "umbrella"];
     let mut all = Vec::new();
     for q in queries {
         let mut ts = Vec::new();
         for i in 0..21 {
             let t = Instant::now();
-            let r = db.with_conn(|c| load::contacts_search(c, q, 8)).unwrap().unwrap();
+            let r = db.with_conn(|c| load::contacts_ranked(c, q, 8, Some(&ix), now)).unwrap().unwrap();
             let el = t.elapsed();
             if i > 0 {
                 ts.push(el);

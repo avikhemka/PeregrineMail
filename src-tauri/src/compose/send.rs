@@ -816,6 +816,7 @@ impl Compose {
         if let Err(e) = self.startup(now_unix()) {
             log::error!("compose: startup failed: {e}");
         }
+        self.recency.start();
         let me = self.clone();
         tauri::async_runtime::spawn(async move { me.run().await });
     }

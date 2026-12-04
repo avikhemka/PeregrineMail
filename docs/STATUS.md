@@ -613,3 +613,30 @@ no shortcut worked until focus was moved out.
   split (a timer raced React's commit).
 - Not run in the real app here (it would share the owner's LaunchAgent and support folder);
   the Tauri window and handlers are covered by `cargo test` (build) and the WKWebView harness.
+
+## Recipients: move between To / Cc / Bcc, and which address to use (branch `recipients-move-recency`)
+
+Owner requests (4 Dec 2026): chips could not be dragged between To, Cc and Bcc; and for a person
+with three or four addresses, autocomplete gave no hint which one is in use.
+
+- Move chips: drag between fields or within one (caret where it lands, ghost chip, Esc cancels;
+  with Cc / Bcc hidden the To row offers Cc / Bcc drop targets), or select a chip (← from the
+  start of a field, or a click) and press ⌥⌘T / ⌥⌘C / ⌥⌘B, or open its menu (↵ / Space / click on
+  the selected chip / right-click: Move to…, Copy address, Edit, Remove). ⌘Z undoes moves. A move
+  never duplicates an address. Pointer events, so the drag works the same in WKWebView. Design:
+  docs/m1-design.md "Moving recipients".
+- Recency: `compose::recency`, an in-memory index of when you last wrote to each address and it
+  to you (counts in 90 days, last two threads), built from the mail DB in the background (~1.1 s
+  on the 100k fixture) and kept current from `mail:changed`. Autocomplete ranks by match, then real
+  two-way use (sending weighs most), and each row says "You emailed 2d ago" / "Wrote to you
+  yesterday" / "No mail in 6 months", with a "Recent" badge on a person's most recently used
+  address and the last conversations on the highlighted row. A fully typed address still
+  commits as typed. Mock: "Mira Castell" has three addresses with distinct recency.
+- Tests: Rust (`compose::recency::tests`: both directions, Sent evidence, spam / drafts / stubs
+  skipped, one send stored twice, ranking among one person's addresses, tier over use, index-only
+  candidates, incremental and rebuild, the worker, 100k build timing), vitest
+  (`recipients-move.test.tsx`), e2e `cases/recipients.mjs` (10 cases, both engines: drag To→Cc→Bcc→To,
+  reorder, Esc, no duplicate, hidden Cc/Bcc targets, keys, ⌘Z, the menu, ⌫/Delete/⌘C, recency
+  rows, typed address wins).
+- Bench: `compose.contacts_search` p95 8.3 ms with the index (budget 15 ms).
+

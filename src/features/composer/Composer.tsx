@@ -28,6 +28,7 @@ import { editorSelection, focusEditorAt, signatureInEditor, swapSignature } from
 import { invalidateSignatures, loadSignatures, peekSignatures } from "../settings/signatureCache";
 import type { Signature } from "../settings/api";
 import { RecipientField, type RecipientFieldHandle } from "./RecipientField";
+import { MovesContext, useRecipientMoves } from "./recipientMoves";
 import { isValidEmail } from "./recipients";
 import "./composer.css";
 import { AiComposer, type AiComposerGuard } from "../ai/AiComposer";
@@ -156,6 +157,23 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const toRef = useRef<RecipientFieldHandle>(null);
   const ccRef = useRef<RecipientFieldHandle>(null);
   const bccRef = useRef<RecipientFieldHandle>(null);
+  // To / Cc / Bcc: each field's change marks the draft edited; chips move between them (drag,
+  // ⌥⌘T / ⌥⌘C / ⌥⌘B, the chip menu; recipientMoves.ts).
+  const setRcpt = {
+    to: (v: Participant[]) => {
+      setTo(v);
+      edit("to", { to: v });
+    },
+    cc: (v: Participant[]) => {
+      setCc(v);
+      edit("cc", { cc: v });
+    },
+    bcc: (v: Participant[]) => {
+      setBcc(v);
+      edit("bcc", { bcc: v });
+    },
+  };
+  const moves = useRecipientMoves({ to, cc, bcc }, setRcpt, showCopies, setShowCopies);
   const subjectRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const finished = useRef(false);
@@ -774,29 +792,29 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         </div>
       )}
 
-      <RecipientField
-        ref={toRef}
-        label="To"
-        value={to}
-        exclude={[...cc, ...bcc]}
-        onChange={(v) => {
-          setTo(v);
-          edit("to", { to: v });
-        }}
-        trailing={
-          !showCopies && (
-            <button className="cf-copies" tabIndex={-1} onClick={() => { setShowCopies(true); setTimeout(() => ccRef.current?.focus()); }} title="Add Cc and Bcc">
-              Cc Bcc
-            </button>
-          )
-        }
-      />
-      {showCopies && (
-        <>
-          <RecipientField ref={ccRef} label="Cc" value={cc} exclude={[...to, ...bcc]} onChange={(v) => { setCc(v); edit("cc", { cc: v }); }} />
-          <RecipientField ref={bccRef} label="Bcc" value={bcc} exclude={[...to, ...cc]} onChange={(v) => { setBcc(v); edit("bcc", { bcc: v }); }} />
-        </>
-      )}
+      <MovesContext.Provider value={moves}>
+        <RecipientField
+          ref={toRef}
+          label="To"
+          field="to"
+          value={to}
+          exclude={[...cc, ...bcc]}
+          onChange={setRcpt.to}
+          trailing={
+            !showCopies && (
+              <button className="cf-copies" tabIndex={-1} onClick={() => { setShowCopies(true); setTimeout(() => ccRef.current?.focus()); }} title="Add Cc and Bcc">
+                Cc Bcc
+              </button>
+            )
+          }
+        />
+        {showCopies && (
+          <>
+            <RecipientField ref={ccRef} label="Cc" field="cc" value={cc} exclude={[...to, ...bcc]} onChange={setRcpt.cc} />
+            <RecipientField ref={bccRef} label="Bcc" field="bcc" value={bcc} exclude={[...to, ...cc]} onChange={setRcpt.bcc} />
+          </>
+        )}
+      </MovesContext.Provider>
       <div className="cf-row">
         <label className="cf-label" htmlFor="cmp-subject">Subject</label>
         <input

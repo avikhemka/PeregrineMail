@@ -56,7 +56,8 @@ Engine differences the harness deals with (not app behaviour):
   addresses, ⌘⇧⌫ undo, focus after a popover or a click on composer chrome), `held-keys-and-ime`
   (a held key acts once, only moving keys repeat; an input method's ↵ / Esc only confirm or cancel
   its candidate, in every field and picker; keys typed while a list or the palette is still
-  loading), `smoke` and `message-body` (links in a message,
+  loading), `recipients` (compose group: chips dragged and moved between To / Cc / Bcc, the chip
+  menu and keys, ⌘Z, autocomplete recency), `smoke` and `message-body` (links in a message,
   ⌘/middle-click, keys after a click into the body, drag-select + ⌘C, ⌘C in a field or after a click elsewhere, links Peregrine draws).
 
 ## Writing a case

@@ -1661,7 +1661,7 @@ and starts its runner (one tokio task: debounced saves, outbox scheduler, Sent p
 | `outbox_list` | – | `OutboxItem[]` (sent rows kept 7 days) |
 | `outbox_retry` | `outboxId` | `OutboxItem` (failed / unknown → queued; UI warns about duplicates for unknown) |
 | `draft_discard` | `draftId` | – |
-| `contacts_search` | `query, limit? (8, max 50)` | `Participant[]` |
+| `contacts_search` | `query, limit? (8, max 50)` | `ContactHit[]`: `{name, email, recency?}` (Contacts below) |
 
 Event `outbox:update` `{outboxId, accountId, headerMessageId, state, error}`; `state` is an
 outbox state or `cancelled` (undo / discard). Error codes: `not-found`, `invalid`, `conflict`
@@ -1749,6 +1749,62 @@ one-letter queries matching ~2,400 contacts). Measure: `cargo test --lib
 compose::tests::contacts_search_timing -- --ignored --nocapture` (`PEREGRINE_FIXTURE_DB` overrides
 the path). `draft_create` (debug): new 0.3 ms; reply-all / forward quoting a 100 KB body 5 ms p50
 (`compose::tests::draft_create_timing`, ignored).
+
+**Recency and ranking (`compose::recency`).** Several addresses for one person ("Ana Ruiz"
+at work, at home, at an old job) are told apart by how you use them. A background index, never a
+scan per keystroke: one read of `Message` (read-only, `draft = 0`, no `deleted-` stubs) shortly
+after launch (3 s), then incremental passes over `mail:changed` message ids on one coalescing
+worker, and a full rebuild at most every 30 min or when more than 5,000 ids queue (deletes
+settle). Per lower-cased address: the newest 24 dates **you sent to it** (To / Cc / Bcc of a
+message from one of your addresses with Sent evidence: Gmail `\Sent` or a copy in a Sent
+mailbox; a From of yours alone is unauthenticated, as in READ-3), the newest 24 dates **it
+wrote to you** (From, not you, not only in Spam / Trash), totals, the newest display name seen,
+and its two most recent threads (subject, date). One send stored twice (two accounts, Exchange)
+counts once (row id and RFC Message-ID, hashed). The index is an `Arc` snapshot swapped or
+copied-on-write; a search takes the pointer. 90-day counts are computed from the kept dates at
+query time, so they never drift. 100k fixture: built in ~1.1 s (9,367 addresses).
+
+Ranking (`recency::rank`): candidates are the contact query above (now up to 48, in `refs`
+order) plus addresses you have sent to whose "name email" matches every typed word as a word
+prefix (the contact list may rank them too low to fetch). Score = 10 × match tier (3 the exact
+address typed, 2 the name or address starts with the query, 1 any word prefix) + use (3 ×
+freshness of your last send + freshness of their last message, freshness = 1 / (1 + days/14),
++ 0.8 ln(1 + sends in 90 d) + 0.3 ln(1 + received in 90 d) + 0.2 ln(1 + all sends), below 10)
++ 0.05 ln(1 + refs); ties keep the contact order. So the tier stays strong (what you typed wins)
+and, among one person's addresses, the one you write to now comes first. Each hit carries
+`recency` once the index is built (`lastSent`, `lastReceived`, `sent90`, `received90`,
+`threads[{threadId, subject, date}]`; absent before the first build: no note shown).
+
+UI (`SuggestionRow.tsx`, `recency.ts`): name, address, a quiet note ("You emailed 2d ago",
+"Wrote to you yesterday", "No mail in 6 months", "No mail in over a year", "No mail yet"); a
+"Recent" badge on the address used most recently when the list holds two or more addresses with
+the same display name; the highlighted row (arrows or pointer) adds its last two conversations
+(subject without Re/Fwd, date), and the 90-day counts as its tooltip. The top row is
+pre-highlighted; a complete typed address still commits as typed (0.2.9 rule). Timing: `contacts_search` p95 8.3 ms on the 100k fixture (release, with
+the index; budget 15 ms).
+
+### Moving recipients (To / Cc / Bcc)
+
+`recipientMoves.ts` (shared by the three `RecipientField`s through `MovesContext`; the composer
+owns the lists). A move never duplicates: an address already in the target only leaves the
+source. Undo: ⌘Z on a selected chip, or in an empty recipient field, undoes the last move (back
+to its old index, the chip selected there), step by step, until anything else changes the lists.
+
+- **Drag** (pointer events, not HTML5 drag-and-drop: identical in WKWebView and Chromium, no
+  Tauri drop handler involved): 4 px to start; a ghost chip follows the pointer (portal to
+  `body`, the composer is transformed); the target row is washed with an accent caret where the
+  chip lands (before the chip whose left half is under the pointer, or the end); dropped within
+  its own field it reorders; Esc or a drop outside the fields cancels. With Cc / Bcc hidden
+  (replies) the To row offers "Cc" and "Bcc" drop targets instead of making the rows appear:
+  the composer is bottom-anchored, so new rows would slide the fields under the pointer.
+- **Keyboard**: ← at the start of a field selects its last chip; ←/→ (Home) walk the chips, → past
+  the last / End / Esc return to typing (Esc on a chip never closes the composer); ⌥⌘T / ⌥⌘C /
+  ⌥⌘B move the selected chip (free in the keymap, macOS and the app menu; chip-local, not
+  keymap commands); ⌫ / Delete remove it and select the neighbour; ⌘C copies the address
+  (through a `copy` event, so WKWebView needs no clipboard permission).
+- **Menu** (`ChipMenu.tsx`): ↵ / Space on a selected chip, a click on the selected chip, or a
+  right-click: Move to (the other two fields, with their keys), Copy address, Edit (as a
+  double-click: back to text), Remove. ↑/↓ Home/End, ↵ / Space, Esc back to the chip.
 
 ### Not done here
 
