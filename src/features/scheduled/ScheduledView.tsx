@@ -127,7 +127,10 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
     wasActive.current = active;
   }, [active]);
   const keyNow = () => {
-    if (keymap.currentChord !== null && (performance.now() < armedAt.current || justAnsweredLate())) return true;
+    // Judged by when the key was pressed, not when this runs: on a busy Mac the second press of
+    // a double ⌘↵ can be handled after the window although it was pressed well inside it.
+    const at = keymap.currentPressAt ?? performance.now();
+    if (keymap.currentChord !== null && (at < armedAt.current || justAnsweredLate(at))) return true;
     if (editing.current) return true;
     return doNow(cur);
   };

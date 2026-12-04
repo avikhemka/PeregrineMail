@@ -526,7 +526,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   // Reached from the window too (focus on <body> after a click in the composer); a held key's
   // repeat never runs it (Keymap.handle and the onKeyDown below act once per press).
   // A ⌘↵ that answered the late-send prompt (or its second press) never sends this draft.
-  useCommand("composer.send", () => (justAnsweredLate() ? true : send()));
+  useCommand("composer.send", () => (justAnsweredLate(keymap.currentPressAt ?? undefined) ? true : send()));
   useCommand("composer.sendLater", () => {
     toggleLater();
     return true;

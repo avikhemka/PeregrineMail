@@ -260,13 +260,21 @@ test("Scheduled: ↵ edits, then two quick ⌘↵ presses reschedule it; the nex
   const other = rows.find((x) => !x.active).subject;
   await app.press("enter");
   await app.until((s) => s.composer?.focused, "the send opened for editing");
+  // When each ⌘↵ reached the page (for the failure message).
+  await app.eval(() => {
+    window.__cmdEnter = [];
+    addEventListener("keydown", (e) => e.key === "Enter" && e.metaKey && window.__cmdEnter.push(Math.round(e.timeStamp)), true);
+  });
   await app.page.keyboard.press("Meta+Enter");
-  await sleep(250);
-  await app.page.keyboard.press("Meta+Enter");
+  // The second press lands on the list as soon as the composer has gone (the double press this
+  // guards). A fixed 250 ms pause plus four key round trips put it past the list's rest on a
+  // slow CI runner: a deliberate ⌘↵ by then, not a double press.
   await app.until((s) => !s.composer, "rescheduled");
+  await app.page.keyboard.press("Meta+Enter");
   await sleep(700);
   const s = await app.state();
-  assert.ok(!s.toasts.some((t) => /Sending now/.test(t)), `no 'Sending now' for ${other} (toasts: ${s.toasts})`);
+  const gap = await app.eval(() => window.__cmdEnter[1] - window.__cmdEnter[0]);
+  assert.ok(!s.toasts.some((t) => /Sending now/.test(t)), `no 'Sending now' for ${other} (toasts: ${s.toasts}; second ⌘↵ ${gap} ms after the first)`);
   const r = await schRows(app);
   assert.equal(r.find((x) => x.subject === other)?.state, "scheduled", `${other} is still scheduled (${JSON.stringify(r)})`);
   // Once the moment has passed, ⌘↵ is Send now again.

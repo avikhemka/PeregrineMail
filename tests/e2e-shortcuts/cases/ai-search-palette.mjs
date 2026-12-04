@@ -1272,7 +1272,12 @@ test("⌘R then Esc while the retry streams: the result it was retrying stays (n
 });
 
 test("Switching From while an AI round streams is refused (it would rewrite the body under the stream)", { covers: ["aiBar.draftEnter@ai-bar"] }, async (app) => {
-  await writeBody(app, [Array.from({ length: 30 }, (_, i) => `Item ${i} costs 100 dollars.`).join(" ")]);
+  // A body long enough that the round is still streaming when From is clicked. Typed key by key
+  // it took 10 s here and over 20 s on CI (the case timed out mid-typing): one insertText puts
+  // the same text in (a real input event; the typing itself is covered elsewhere).
+  await writeBody(app, ["Item 0 costs 100 dollars."]);
+  await app.page.keyboard.insertText(Array.from({ length: 29 }, (_, i) => ` Item ${i + 1} costs 100 dollars.`).join(""));
+  await waitDom(app, () => /Item 29 costs 100 dollars\./.test(document.querySelector("section.composer .ed-body")?.textContent ?? ""), "the whole body is in");
   await app.press("mod+j");
   await app.until((s) => s.aiBar === "prompt:email", "whole email");
   await app.type("replace 100 with 4,200");

@@ -38,6 +38,8 @@ export interface KeyLike {
   shiftKey?: boolean;
   /** An auto-repeat of a held key. */
   repeat?: boolean;
+  /** When the key was pressed (Event.timeStamp, on the performance.now() clock). */
+  timeStamp?: number;
 }
 
 /**
@@ -172,6 +174,14 @@ export class Keymap {
     return this.dispatching;
   }
 
+  /** While a handler runs from a key: when that key was pressed, on the performance.now() clock
+   *  (the event's timeStamp, never later than now), else null. A busy main thread can run a
+   *  handler well after the press; guards that ask "how soon after X was this pressed" use this. */
+  get currentPressAt(): number | null {
+    return this.dispatching === null ? null : this.pressAt;
+  }
+  private pressAt: number | null = null;
+
   define(def: CommandDef): void {
     this.defs.set(def.id, def);
     this.bind(def.id, def.keys ?? []);
@@ -303,6 +313,16 @@ export class Keymap {
    * should preventDefault).
    */
   handle(e: KeyLike, now: number = Date.now()): boolean {
+    const ts = e.timeStamp;
+    this.pressAt = typeof ts === "number" && ts > 0 ? Math.min(ts, performance.now()) : performance.now();
+    try {
+      return this.handleKey(e, now);
+    } finally {
+      this.pressAt = null;
+    }
+  }
+
+  private handleKey(e: KeyLike, now: number): boolean {
     this.lastHandled = null;
     const chord = chordFromEvent(e);
     if (!chord) return false;

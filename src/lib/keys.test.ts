@@ -177,3 +177,21 @@ describe("fallback handlers", () => {
     expect(hit).toBe(true);
   });
 });
+
+describe("currentPressAt", () => {
+  it("is the key's timeStamp while its handler runs, never later than now, and null outside", () => {
+    const k = km();
+    const seen: (number | null)[] = [];
+    k.on("nav.down", () => (seen.push(k.currentPressAt), true));
+    const before = performance.now();
+    expect(k.handle({ key: "j", timeStamp: 5 })).toBe(true);
+    expect(seen[0]).toBe(5);
+    k.handle({ key: "j", timeStamp: performance.now() + 60_000 });
+    expect(seen[1]).toBeLessThanOrEqual(performance.now());
+    k.handle({ key: "j" });
+    expect(seen[2]).toBeGreaterThanOrEqual(before);
+    expect(k.currentPressAt).toBeNull();
+    k.run("nav.down");
+    expect(seen[3]).toBeNull();
+  });
+});
