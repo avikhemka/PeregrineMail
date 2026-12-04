@@ -121,6 +121,10 @@ const COMMANDS: &[&str] = &[
     "signature_duplicate",
     "signature_delete",
     "identity_set_signatures",
+    "native_ready",
+    "native_menu_state",
+    "native_mail_app_status",
+    "native_mail_app_make_default",
     "ui_log",
 ];
 

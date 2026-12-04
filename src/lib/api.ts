@@ -1127,4 +1127,36 @@ export const api = {
     (await backend()).listen<AiErrorEvent>("ai:error", cb),
   onAiAuto: async (cb: (e: AiAutoEvent) => void) =>
     (await backend()).listen<AiAutoEvent>("ai:auto", cb),
+
+  // Native macOS (src-tauri/src/native): menu bar, Dock menu, menu-bar icon, mailto: /
+  // peregrine:// links, global hotkey and notification actions all arrive as intents.
+  onNativeIntent: async (cb: (e: NativeIntent) => void) => (await backend()).listen<NativeIntent>("native:intent", cb),
+  /** Call once listening: the intents that arrived before (the link that launched the app). */
+  nativeReady: () => call<NativeIntent[]>("native_ready"),
+  /** Which keymap commands are live and their current keys (enables / titles the menu bar). */
+  nativeMenuState: (state: NativeMenuState) => call<void>("native_menu_state", { state }),
+  nativeMailAppStatus: () => call<MailAppStatus>("native_mail_app_status"),
+  /** Only on the user's click ("Make default" in Settings → General). */
+  nativeMailAppMakeDefault: () => call<MailAppStatus>("native_mail_app_make_default"),
 };
+
+/** `native:intent` (src-tauri/src/native/mod.rs `Intent`). */
+export type NativeIntent =
+  | { kind: "command"; id: string }
+  | { kind: "compose"; to: string[]; cc: string[]; bcc: string[]; subject: string | null; body: string | null }
+  | { kind: "openThread"; threadId: string }
+  | { kind: "reply"; threadId: string }
+  | { kind: "search"; q: string };
+
+export interface NativeMenuState {
+  enabled: Record<string, boolean>;
+  keys: Record<string, string[]>;
+}
+
+export interface MailAppStatus {
+  isDefault: boolean;
+  /** Bundle id of the current mailto: handler. */
+  current: string | null;
+  /** False outside the installed app bundle (dev builds). */
+  canSet: boolean;
+}

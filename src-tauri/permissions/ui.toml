@@ -125,5 +125,9 @@ permissions = [
   "allow-signature-duplicate",
   "allow-signature-delete",
   "allow-identity-set-signatures",
+  "allow-native-ready",
+  "allow-native-menu-state",
+  "allow-native-mail-app-status",
+  "allow-native-mail-app-make-default",
   "allow-ui-log",
 ]

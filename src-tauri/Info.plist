@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged into Peregrine.app's Info.plist by the Tauri bundler.
+  CFBundleURLTypes: Peregrine can open mailto: links (it becomes the default mail app only when
+  you click "Make default" in Settings → General) and its own peregrine:// links
+  (peregrine://compose, peregrine://open?thread=, peregrine://search?q=; src-tauri/src/native/urls.rs).
+-->
+<plist version="1.0">
+<dict>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>Email Address URL</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>mailto</string>
+      </array>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+    </dict>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>Peregrine URL</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>peregrine</string>
+      </array>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+    </dict>
+  </array>
+</dict>
+</plist>

@@ -2,6 +2,7 @@
 // ⌘0 (the tenth) to jump, Esc to close. Every control writes through at once (no Save button); a quiet
 // "Saved" confirms, and a backend refusal rolls the control back with the reason.
 
+import { DefaultMailApp, NewEmailHotkey } from "./NativeSettings";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, providerLabel, type AccountSummary } from "../../lib/api";
 import { accountColor } from "../../lib/format";
@@ -37,7 +38,7 @@ const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
   { id: "shortcuts", title: "Shortcuts", lede: "Every command, its keys, and yours." },
   { id: "splits", title: "Splits", lede: "The tabs your inbox is divided into." },
   { id: "ai", title: "AI", lede: "" },
-  { id: "general", title: "General", lede: "How Peregrine starts." },
+  { id: "general", title: "General", lede: "How Peregrine starts, and how it fits into macOS." },
 ];
 
 /** ⌘1…⌘9, then ⌘0 for the tenth section. */
@@ -250,15 +251,27 @@ function Section({ id, accounts, aiFocus, onAddAccount, onClose }: { id: Section
 function General() {
   const { values } = useSettings();
   const w = useSettingWriter();
+  const hk = useSettingWriter();
   return (
-    <Group title="Startup" id="set-general" aside={<SaveNote state={w.state} />}>
-      <Row
-        title="Open at login"
-        help="Peregrine starts when you log in to your Mac, without opening its window: mail syncs and scheduled sends go out in the background. Open it from the menu bar or the Dock. You can also turn this off in System Settings › General › Login Items."
-      >
-        <Toggle label="Open at login" checked={values["app.launchAtLogin"]} onChange={(v) => void w.write("app.launchAtLogin", v)} />
-      </Row>
-    </Group>
+    <>
+      <Group title="Startup" id="set-general" aside={<SaveNote state={w.state} />}>
+        <Row
+          title="Open at login"
+          help="Peregrine starts when you log in to your Mac, without opening its window: mail syncs and scheduled sends go out in the background. Open it from the menu bar or the Dock. You can also turn this off in System Settings › General › Login Items."
+        >
+          <Toggle label="Open at login" checked={values["app.launchAtLogin"]} onChange={(v) => void w.write("app.launchAtLogin", v)} />
+        </Row>
+      </Group>
+      <Group title="macOS" id="set-general-mac">
+        <NewEmailHotkey
+          value={values["app.newEmailHotkey"]}
+          state={hk.state}
+          write={(v) => hk.write("app.newEmailHotkey", v)}
+          fail={(reason) => void hk.run(async () => ({ ok: false as const, reason }))}
+        />
+        <DefaultMailApp />
+      </Group>
+    </>
   );
 }
 

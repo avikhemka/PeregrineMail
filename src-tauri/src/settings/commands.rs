@@ -51,6 +51,10 @@ pub async fn settings_set(
         let label = app.config().identifier.clone();
         return blocking(&s, move |s| s.set_launch_at_login(&value, &label)).await;
     }
+    if key == crate::native::hotkey::SETTING_KEY {
+        let handle = app.clone();
+        return blocking(&s, move |s| s.set_new_email_hotkey(&value, |c| crate::native::hotkey::apply(&handle, c))).await;
+    }
     let body_window = key == super::registry::SYNC_BODY_WINDOW_KEY;
     let k = key.clone();
     let out = blocking(&s, move |s| s.set(&k, &value)).await?;

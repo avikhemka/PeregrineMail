@@ -981,8 +981,26 @@ if (typeof window !== "undefined") {
     calls: () => Object.fromEntries(callCounts),
     lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
     lastSentBody: () => lastSentBody,
+    // Native macOS intents as the menu bar / Dock / a mailto: link would send them.
+    nativeIntent: (i: unknown) => emitMock("native:intent", i),
+    menuState: () => lastMenuState,
   };
 }
+
+// Native macOS (src-tauri/src/native): nothing queued before the UI listens in the browser.
+// ?mailapp=default: Peregrine is already the default mail app.
+let lastMenuState: unknown = null;
+let mockDefaultMailApp = typeof location !== "undefined" && new URLSearchParams(location.search).get("mailapp") === "default";
+const mailAppStatus = () => ({ isDefault: mockDefaultMailApp, current: mockDefaultMailApp ? "com.peregrine.app" : "com.apple.mail", canSet: true });
+registerMockCommand("native_ready", async () => []);
+registerMockCommand("native_menu_state", async ({ state }) => {
+  lastMenuState = state;
+});
+registerMockCommand("native_mail_app_status", async () => mailAppStatus());
+registerMockCommand("native_mail_app_make_default", async () => {
+  mockDefaultMailApp = true;
+  return mailAppStatus();
+});
 
 // Bench (ui.key_j_during_sync): a sync storm. `hz` mail:changed events a second, rotating
 // through what a real initial sync sends: thread commits naming threads near the top of the

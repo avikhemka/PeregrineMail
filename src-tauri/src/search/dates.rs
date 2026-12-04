@@ -187,6 +187,13 @@ pub fn date_of(ts: i64, tz: Tz) -> (i32, u32, u32) {
     today(tz, ts)
 }
 
+/// Start of the next calendar day in `tz` after instant `now` (the end of "today").
+pub fn end_of_day(now: i64, tz: Tz) -> i64 {
+    let (y, m, d) = today(tz, now);
+    let (y, m, d) = next_day(y, m, d);
+    midnight(tz, y, m, d)
+}
+
 /// The calendar day after `(y, m, d)`.
 pub fn next_day(y: i32, m: u32, d: u32) -> (i32, u32, u32) {
     civil_from_days(days_from_civil(y, m, d) + 1)

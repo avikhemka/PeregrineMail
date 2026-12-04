@@ -6,6 +6,12 @@
 //   node tests/e2e-shortcuts/inventory.mjs           write inventory.json
 //   node tests/e2e-shortcuts/inventory.mjs --check   fail if inventory.json is out of date
 //
+// Also checks the macOS menu bar (src-tauri/src/native/menu.json) against the keymap: every
+// command item names a defined command and lists exactly its default keys; a real key
+// equivalent (`accel`) is one of those keys, holds ⌘/⌃/⌥, and is never a chord the webview
+// needs (field editing ⌘C/⌘V/⌘X/⌘A/⌘Z/⇧⌘Z, ⌘F, ⌘\, ⌘K, ⌘J, ⌘,: the same list as menu.rs
+// WEBVIEW_CHORDS); single keys are never accelerators; actions and Edit items carry none.
+//
 // Fails when a command in the code has no annotation, an annotation names a command or
 // context that does not exist, or a local key's source text is gone.
 //
@@ -149,6 +155,39 @@ const localKeys = LOCAL_KEYS.map((l) => {
   return rest;
 });
 
+// ── 3b. the macOS menu bar vs the keymap ──
+const MENU_JSON = join(repo, "src-tauri/src/native/menu.json");
+const MENU_RS = join(repo, "src-tauri/src/native/menu.rs");
+const WEBVIEW_CHORDS = ["mod+c", "mod+v", "mod+x", "mod+a", "mod+z", "mod+shift+z", "mod+f", "mod+backslash", "mod+k", "mod+j", "mod+,"];
+const menu = [];
+{
+  const rsList = /WEBVIEW_CHORDS: &\[&str\] = &\[([^\]]*)\]/.exec(readFileSync(MENU_RS, "utf8"));
+  const rsChords = rsList ? [...rsList[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]) : [];
+  if (JSON.stringify([...rsChords].sort()) !== JSON.stringify([...WEBVIEW_CHORDS].sort())) problems.push(`menu.rs WEBVIEW_CHORDS ${JSON.stringify(rsChords)} differs from inventory.mjs ${JSON.stringify(WEBVIEW_CHORDS)}`);
+  const spec = JSON.parse(readFileSync(MENU_JSON, "utf8"));
+  const hasMod = (c) => c.split("+").slice(0, -1).some((m) => m === "mod" || m === "ctrl" || m === "alt");
+  for (const m of spec.menus) {
+    for (const it of m.items) {
+      const where = `menu.json ${m.title} › ${it.title ?? it.native ?? "—"}`;
+      if (it.accel !== undefined) {
+        if (it.accel.includes(" ") || !hasMod(it.accel)) problems.push(`${where}: accel ${it.accel} is not a ⌘/⌃/⌥ chord (single keys would take typing)`);
+        if (WEBVIEW_CHORDS.includes(it.accel)) problems.push(`${where}: accel ${it.accel} is a key the webview needs`);
+        if (!it.command) problems.push(`${where}: only command items may have an accel (actions show keys in the title)`);
+      }
+      if (!it.command) continue;
+      const d = defs.get(it.command);
+      if (!d) {
+        problems.push(`${where}: command ${it.command} is not defined in the keymap`);
+        continue;
+      }
+      const want = d.keys.map((k) => k.trim());
+      if (JSON.stringify(it.keys ?? []) !== JSON.stringify(want)) problems.push(`${where}: keys ${JSON.stringify(it.keys)} must equal ${it.command}'s keymap defaults ${JSON.stringify(want)}`);
+      if (it.accel !== undefined && !want.includes(it.accel)) problems.push(`${where}: accel ${it.accel} is not a keymap default of ${it.command}`);
+      menu.push({ menu: m.title, title: it.title, command: it.command, keys: it.keys, ...(it.accel ? { accel: it.accel } : {}) });
+    }
+  }
+}
+
 if (problems.length) {
   console.error(`inventory: ${problems.length} problem(s):\n  ${problems.join("\n  ")}`);
   process.exit(1);
@@ -174,6 +213,8 @@ const inventory = {
   commands,
   localKeys,
   rebinding: REBINDING,
+  /** macOS menu-bar items that run keymap commands (checked against the keymap above). */
+  menu,
 };
 const json = JSON.stringify(inventory, null, 2) + "\n";
 
