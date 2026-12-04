@@ -277,6 +277,23 @@ mod tests {
         assert!(out.starts_with("<div data-pg-body=\"\" style=\"font-family:Menlo, Consolas, 'Courier New', monospace;font-size:15px;line-height:1.4\"><div>hi</div></div><div data-pg-gap"), "{out}");
     }
 
+    /// A body as WebKit's composer hands it to draft_send after the e2e "End to end" case
+    /// (tests/e2e-shortcuts/cases/compose.mjs): typed lines, an AI insert and a refine kept, a
+    /// quick-bar edit, a size / colour / bold, a web paste nested in a line, a list with a
+    /// Tab-nested item, a swapped signature with its own <p>.
+    #[test]
+    fn composer_body_end_to_end() {
+        let sig = "<div data-peregrine-signature=\"sam@northwind.dev\"><p>Sam Rivera<br><span style=\"color:#7d838b\">Larkhill &amp; Co</span></p></div>";
+        let own = "<div><span style=\"font-size: 16px; color: rgb(26, 115, 232);\"><b>Hello Ana,</b></span></div><div><br></div>\
+                   <div>First line here. To give a bit more context.</div><div>Second line here Hi,<br><br>Following up.<br><br>Best,<br>Sam</div>\
+                   <div><div>Pasted one</div><div><br></div><div>Pasted two</div></div><div><ul><li>item one</li><ul><li>nested</li></ul></ul></div>";
+        let out = prepare_outgoing(&format!("{own}{sig}"), &style());
+        let own_out = own.replace("<ul>", &format!("<ul style=\"{LIST_STYLE}\">"));
+        assert_eq!(out, format!("{}{GAP}{}", wrap(&own_out), sig_wrap(sig)));
+        assert!(!out[..out.find("data-pg-sigfont").unwrap()].contains("<p"), "{out}");
+        assert_eq!(prepare_outgoing(&out, &style()), out, "idempotent");
+    }
+
     #[test]
     fn plain_text_lines_and_user_blockquote_stay_own() {
         // A bare text first line (typed into an empty editor) and a user quote (no type=cite)

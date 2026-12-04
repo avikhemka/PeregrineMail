@@ -968,7 +968,11 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     quickRange.current = r.cloneRange();
     const host = el!.closest(".composer")?.getBoundingClientRect();
     const below = rect.bottom + 6;
-    const above = below + 40 > Math.min(window.innerHeight, host?.bottom ?? window.innerHeight);
+    // Above only when there is room there without covering the formatting toolbar (its Aa menu
+    // and buttons stay reachable); else below, inside the window.
+    const tools = el!.closest(".ed")?.querySelector(".ed-tools")?.getBoundingClientRect();
+    const roomAbove = rect.top - 6 - 40 >= (tools?.bottom ?? host?.top ?? 0);
+    const above = roomAbove && below + 40 > Math.min(window.innerHeight, host?.bottom ?? window.innerHeight);
     quickT0.current = ev?.timeStamp && performance.now() - ev.timeStamp < 1000 ? ev.timeStamp : performance.now();
     quickVisible.current = true;
     setQuick({ x: rect.left + rect.width / 2, y: above ? rect.top - 6 : below, above });
@@ -990,6 +994,16 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       setTimeout(() => placeQuick(e), 0);
     };
     const blur = () => setTimeout(() => placeQuick(), 0);
+    // A press on the formatting toolbar (B, Aa…) works on the same selection: the quick bar
+    // steps aside for it, as after Esc, until the selection changes.
+    const tools = el.closest(".ed")?.querySelector(".ed-tools");
+    const toolDown = () => {
+      if (!quickVisible.current) return;
+      quickHide.current = true;
+      quickVisible.current = false;
+      setQuick(null);
+    };
+    tools?.addEventListener("pointerdown", toolDown, true);
     // Scrolling the body moves the selection: follow it (next frame), or hide when it leaves.
     let scrollRaf = 0;
     const scroller = el.closest(".ed-wrap");
@@ -1007,6 +1021,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     el.addEventListener("focus", blur);
     window.addEventListener("resize", blur);
     return () => {
+      tools?.removeEventListener("pointerdown", toolDown, true);
       document.removeEventListener("selectionchange", onSel);
       el.removeEventListener("pointerdown", down);
       window.removeEventListener("pointerup", up, true);

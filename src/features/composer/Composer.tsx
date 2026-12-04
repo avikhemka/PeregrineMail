@@ -713,7 +713,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           e.stopPropagation();
           return;
         }
-        const chord = chordFromEvent(e.nativeEvent);
+        // An input method's Enter / Esc only confirm or cancel its candidate (isImeKey): never
+        // a composer command (Esc would close the AI card or the composer mid-composition).
+        const chord = isImeKey(e.nativeEvent) ? null : chordFromEvent(e.nativeEvent);
         const ids = chord ? keymap.commandsFor(chord).filter((id) => COMPOSER_COMMANDS.has(id)) : [];
         if (ids.length && !e.defaultPrevented) {
           e.preventDefault();

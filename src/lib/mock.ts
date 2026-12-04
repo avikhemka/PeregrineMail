@@ -943,6 +943,9 @@ registerMockCommand("oauth_sign_in", async ({ provider }) => {
 const callCounts = new Map<string, number>();
 /** e2e: the arguments of each command's latest call (e.g. which message a reply targets). */
 const lastArgs = new Map<string, unknown>();
+/** e2e: the body of the last draft handed to draft_send, final patch applied (what the backend's
+ *  body_format would get). */
+let lastSentBody: string | null = null;
 
 export const mockBackend: Backend = {
   async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -975,6 +978,7 @@ if (typeof window !== "undefined") {
     syncStorm,
     calls: () => Object.fromEntries(callCounts),
     lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
+    lastSentBody: () => lastSentBody,
   };
 }
 
@@ -1542,6 +1546,7 @@ function syncStorm(hz: number) {
     const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number; followUpDays?: number; patch?: unknown };
     // The composer's final edits travel with the send (applied before anything is recorded).
     if (opts.patch) applyPatch(d, opts.patch);
+    lastSentBody = d.bodyHtml;
     if (!d.to.length && !d.cc.length && !d.bcc.length) throw { code: "invalid", message: "Add at least one recipient" };
     const bad = [...d.to, ...d.cc, ...d.bcc].find((p) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email));
     if (bad) throw { code: "invalid", message: `“${bad.email}” isn’t a valid address` };

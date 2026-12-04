@@ -1844,3 +1844,154 @@ test("C, R, F and Enter do nothing behind the Add-account modal (list and conver
     assert.equal(s.thread?.id ?? null, inThread ? t.thread.id : null, "the conversation (if any) stays");
   }
 });
+
+// ── the whole composer, end to end: what draft_send gets ────────────────
+
+/** Select the first occurrence of `needle` in the body's own text (not the signature / quote). */
+async function selectText(app, needle) {
+  await app.eval((n) => {
+    const b = document.querySelector("section.composer .ed-body");
+    b.focus();
+    const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode(); t; t = w.nextNode()) {
+      if (t.parentElement.closest("[data-peregrine-signature], [data-peregrine-quote]")) continue;
+      const i = t.textContent.indexOf(n);
+      if (i < 0) continue;
+      const r = document.createRange();
+      r.setStart(t, i);
+      r.setEnd(t, i + n.length);
+      getSelection().removeAllRanges();
+      getSelection().addRange(r);
+      document.dispatchEvent(new Event("selectionchange"));
+      return;
+    }
+    throw new Error(`no ${n}`);
+  }, needle);
+  await app.settle();
+}
+
+/** Caret at the end of the user's own text (before the signature). */
+async function caretAtOwnEnd(app) {
+  await app.eval(() => {
+    const b = document.querySelector("section.composer .ed-body");
+    b.focus();
+    const own = [...b.children].filter((c) => !c.matches("[data-peregrine-signature], [data-peregrine-quote]") && !c.querySelector("[data-peregrine-signature]"));
+    const r = document.createRange();
+    r.selectNodeContents(own[own.length - 1] ?? b);
+    r.collapse(false);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await app.settle();
+}
+
+/** Wait for a DOM condition (evaluated in the page). */
+async function waitDom(app, fn, what, timeout = 4000) {
+  const t0 = Date.now();
+  for (;;) {
+    if (await app.eval(fn)) return;
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out after ${timeout} ms waiting for: ${what}`);
+    await sleep(25);
+  }
+}
+
+/** The AI quick bar under a body selection is up. */
+const waitQuick = (app) => waitDom(app, () => !!document.querySelector(".ai-quick") && getComputedStyle(document.querySelector(".ai-quick")).visibility !== "hidden", "quick bar shown");
+
+test("End to end: typing, Enter / Enter Enter, AI draft + refine, quick bar, sizes, Aa colour, paste, list Tab, ⌥⌘S, discard undo; draft_send gets <div> lines with no AI wrappers or format markers", { covers: [], timeout: 60_000 }, async (app) => {
+  await compose(app);
+  await addRecipient(app, "ana@example.com");
+  await focusBody(app);
+  await app.type("Hello Ana,");
+  await app.press("enter", "enter");
+  await app.type("First line here");
+  await app.press("enter");
+  await app.type("Second line here");
+  let c = await cmpUntil(app, (x) => /Second line here/.test(x.bodyHtml), "typed");
+  assert.ok(!/<p[\s>]/.test(ownHtml(c.bodyHtml)), `typed lines are <div>s: ${ownHtml(c.bodyHtml)}`);
+
+  // AI: ⌘J (whole email) → ⌘I insert at the caret → a draft; then a refine round; ⌘↵ keeps.
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:email", "AI card: whole email");
+  await app.press("mod+i");
+  await app.until((s) => s.aiBar === "prompt:draft", "insert at cursor");
+  await app.type("add a closing line");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:draft", "AI draft inserted", 10_000);
+  await app.type("make it longer");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:draft" || s.aiBar === "result:draft", "refine round started");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "refined (round 2)", 10_000);
+  await app.press("mod+enter");
+  await app.until((s) => s.aiBar === null, "kept");
+  assert.equal((await cmp(app)).count, 1, "⌘↵ in the card kept, never sent");
+
+  // Quick bar on a selection: ⌘2 lengthens it in place, ⌘↵ keeps.
+  await selectText(app, "First line here");
+  await waitQuick(app);
+  await app.press("mod+2");
+  await app.until((s) => s.aiBar === "result:selection", "quick bar round", 10_000);
+  await app.press("mod+enter");
+  await app.until((s) => s.aiBar === null, "kept the quick edit");
+
+  // Sizes, bold, a colour from the Aa menu on "Hello Ana,".
+  await selectText(app, "Hello Ana,");
+  await app.press("mod+shift+.");
+  await app.press("mod+b");
+  await app.click('section.composer button[aria-label="Text format"]');
+  await app.click('section.composer .ed-aa-menu button[aria-label="Blue text"]');
+  c = await cmpUntil(app, (x) => /font-size: 16px/.test(x.bodyHtml) && /color: rgb\(26, 115, 232\)/.test(x.bodyHtml), "16px, bold, blue");
+
+  // Paste from a web page at the end of the text.
+  await caretAtOwnEnd(app);
+  await app.press("enter");
+  await app.eval(() => {
+    const body = document.querySelector("section.composer .ed-body");
+    const ev = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(ev, "clipboardData", { value: { files: [], getData: (t) => (t === "text/html" ? '<p style="font-family:Times">Pasted one</p><p>Pasted two</p>' : "Pasted one") } });
+    body.dispatchEvent(ev);
+  });
+  await cmpUntil(app, (x) => /Pasted two/.test(x.bodyHtml), "pasted");
+
+  // A list: ⌘⇧8, an item, Enter, Tab indents the next one.
+  await caretAtOwnEnd(app);
+  await app.press("enter");
+  await app.press("mod+shift+8");
+  await app.type("item one");
+  await app.press("enter", "tab");
+  await app.type("nested");
+  c = await cmpUntil(app, (x) => /<(ul|ol)[^>]*>(?:(?!<\/ul>)[\s\S])*<(ul|ol)[^>]*>\s*<li>nested/.test(x.bodyHtml) || /<li>[^<]*<(ul|ol)/.test(x.bodyHtml), "Tab nested the item");
+
+  // ⌥⌘S: another saved signature.
+  const sigBefore = (await cmp(app)).sig;
+  c = await openSig(app);
+  const pick = c.sigPicker.options.find((o, i) => i > 0 && o !== c.sigPicker.checked);
+  await sigMoveTo(app, pick);
+  await app.press("enter");
+  c = await cmpUntil(app, (x) => !x.sigPicker && x.sig && x.sig !== sigBefore, "signature swapped");
+
+  // ⌘⇧⌫ then Z: the draft comes back whole.
+  const before = c.bodyText;
+  await app.press("mod+shift+backspace");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /Draft discarded/.test(t)), "discarded");
+  await app.press("z");
+  c = await cmpUntil(app, (x) => x.bodyText === before, "Z restored the draft");
+
+  // Send: what draft_send gets.
+  await focusBody(app);
+  await app.press("mod+enter");
+  await waitDom(app, () => !!window.__peregrineMock.lastSentBody(), "draft_send called", 6000);
+  const html = await app.eval(() => window.__peregrineMock.lastSentBody());
+  assert.ok(html, "draft_send got a body");
+  const own = ownHtml(html);
+  assert.ok(!/<p[\s>]/.test(own), `no <p> in the user's text: ${own}`);
+  assert.ok(!/data-pg-ai|pg-ai-live|pg-ai-region|data-pg-ai-mark/.test(html), `no AI wrappers or markers: ${html}`);
+  assert.ok(!/xxx-large|rgb\(1, 2, 3\)|#010203|size="7"/.test(html), `no format markers: ${html}`);
+  assert.match(own, /<div><br><\/div>/, "a blank line is <div><br></div>");
+  assert.match(own, /font-size: 16px/, "the size survived");
+  assert.match(own, /Pasted one[\s\S]*<div><br><\/div>[\s\S]*Pasted two/, "the web paste kept its paragraph gap");
+  assert.ok(!/Times/.test(own), "the pasted font went");
+  assert.match(html, /data-peregrine-signature/, "the signature is there");
+  // For the Rust side (body_format golden check), the run prints the body once.
+  if (process.env.PG_DUMP_SENT) console.log(`SENT_BODY ${JSON.stringify(html)}`);
+});

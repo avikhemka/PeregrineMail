@@ -1554,7 +1554,7 @@ docked between the body and the attachments, never over the text. Every result i
 place in the body, inside the session's **region**: `<span|div data-pg-ai-region="{sid}">`
 (`insert.ts`: `planRegion` splits the body from the first wrapper of the session to the last —
 WebKit clones the span when a paragraph is split inside it — `withRegion` rewrites only the
-region, `cleanBody` strips every region and live wrapper, so autosave and send never store
+region, `cleanBody` strips every region and live wrapper and any size / colour marker of `composer/format.ts` left in the own text, so autosave and send never store
 them). A **session** runs from the first round to Keep / Discard all / close and holds its
 rounds (`{spec, label, before, after, textBefore, textAfter}`, one undo step each) and one redo
 slot.
@@ -1592,7 +1592,7 @@ the region, to be duplicated). `wrapInitial` wraps each text run in its own span
 session id (an edge that is a tag gets an empty one), so the region — first wrapper to last —
 is exactly the selection. Rounds store that extent verbatim (`RegionPlan.middle`, wrappers and
 inner markup included) and undo / stop / discard put it back byte for byte. A round writes one
-wrapper (`replaceRegion`): a block boundary (`</p><p>`) is merged away, like typing over the
+wrapper (`replaceRegion`): a block boundary (`</div><div>`, an older draft's `</p><p>`) is merged away, like typing over the
 selection; other markup is kept after the new text and closed by an empty wrapper, so the body
 stays balanced and the text before and after the region never changes. After the first
 markup is written it is read back from the DOM and checked against the selection's text; a
