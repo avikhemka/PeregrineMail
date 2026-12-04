@@ -38,6 +38,9 @@ async function inert(app, key, what, pick = sig) {
   return after;
 }
 
+/** Every AI request the mock "sent" ({action, threadId?, messageId?}), oldest first. */
+const aiLog = (app) => app.eval(() => [...(window.__peregrineMock?.aiLog ?? [])]);
+
 /** Rows checked with X (the shared probe's selectedCount misses "2 conversations selected"). */
 const checked = (s) => s.rows.filter((r) => r.checked).length;
 const has = (s, d) => s.dialogs.includes(d);
@@ -58,8 +61,7 @@ const dom = {
   askPhase: (app) => app.eval(() => /ai-ask--(\w+)/.exec(document.querySelector(".ai-ask")?.className ?? "")?.[1] ?? null),
   askInput: (app) => app.eval(() => document.querySelector(".ai-ask-input")?.value ?? null),
   body: (app) => app.eval(() => document.querySelector("section.composer .ed-body")?.innerText.replace(/\s+/g, " ").trim() ?? null),
-  firstPara: (app) => app.eval(() => document.querySelector("section.composer .ed-body > p")?.textContent ?? null),
-  aiOps: (app) => app.eval(() => ({ ops: !!document.querySelector(".ai-ops"), tones: !!document.querySelector(".ai-tones"), active: [...document.querySelectorAll(".ai-ops .ai-op")].findIndex((b) => b.classList.contains("is-active")), status: document.querySelector(".ai-bar .ai-status")?.textContent ?? null })),
+  firstPara: (app) => app.eval(() => document.querySelector("section.composer .ed-body > div:not([data-peregrine-signature]):not([data-peregrine-quote])")?.textContent ?? null),
   aiInput: (app) => app.eval(() => document.activeElement?.classList.contains("ai-input") ?? false),
   sheetScroll: (app) => app.eval(() => document.querySelector(".sks-body")?.scrollTop ?? null),
   sheetFilter: (app) => app.eval(() => document.querySelector(".sks-filter")?.value ?? null),
@@ -112,7 +114,7 @@ async function scheduleOne(app) {
   await app.until((s) => s.composer?.focused, "composer open");
   await app.type("bob@example.com");
   await app.press("enter");
-  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.page.click("section.composer .ed-body > div:first-child");
   await app.type("Body text");
   await app.press("mod+shift+l");
   await app.until((s) => has(s, "Send later"), "send-later picker");
@@ -154,7 +156,7 @@ const CTX = {
   composer: async (app) => {
     await app.press("c");
     await app.until((s) => s.composer?.focused, "composer open");
-    await app.page.click("section.composer .ed-body > p:first-child");
+    await app.page.click("section.composer .ed-body > div:first-child");
     return app.until((s) => s.focus?.label === "Message", "focus in the body");
   },
   /** Reply in an open conversation, focus in the body. */
@@ -162,7 +164,7 @@ const CTX = {
     await app.openThread();
     await app.press("r");
     await app.until((s) => s.composer?.focused, "reply composer open");
-    await app.page.click("section.composer .ed-body > p:first-child");
+    await app.page.click("section.composer .ed-body > div:first-child");
     return app.until((s) => s.focus?.label === "Message" && s.thread, "focus in the reply body");
   },
   typing: async (app) => {
@@ -200,29 +202,93 @@ const CTX = {
 const CTX_QUERY = { split: { splits: null } };
 
 /** Composer body with a selected sentence, AI bar opened on it (edit mode). */
-async function editBar(app) {
+/** The AI card and the body, read from the page. */
+const ai = {
+  field: (app) => app.eval(() => { const t = document.querySelector(".ai-bar textarea.ai-input"); return t ? { value: t.value, focused: document.activeElement === t, disabled: t.disabled, placeholder: t.placeholder } : null; }),
+  status: (app) => app.eval(() => document.querySelector(".ai-bar .ai-status-line")?.textContent.replace(/\s+/g, " ").trim() ?? null),
+  scope: (app) => app.eval(() => document.querySelector(".ai-bar .ai-scope")?.textContent.replace(/\s+/g, " ").trim() ?? null),
+  seg: (app) => app.eval(() => [...document.querySelectorAll(".ai-bar .ai-seg-btn")].map((b) => b.textContent.replace(/\s+/g, " ").trim() + (b.classList.contains("is-on") ? "*" : "")).join(" | ")),
+  primary: (app) => app.eval(() => document.querySelector(".ai-bar .ai-btn--go")?.textContent.replace(/\s+/g, " ").trim() ?? null),
+  chips: (app) => app.eval(() => [...document.querySelectorAll(".ai-bar .ai-chip")].map((b) => ({ text: b.textContent, focused: document.activeElement === b }))),
+  tones: (app) => app.eval(() => { const m = document.querySelector(".ai-tone-menu"); return m ? { active: [...m.querySelectorAll(".ai-tone")].findIndex((o) => o.classList.contains("is-active")) } : null; }),
+  bodyHtml: (app) => app.eval(() => document.querySelector("section.composer .ed-body").innerHTML),
+  region: (app) => app.eval(() => [...document.querySelectorAll("section.composer [data-pg-ai-region]")].map((e) => e.innerText).join("")),
+  /** The text the card's scope highlight covers (CSS Custom Highlight; nothing in the DOM). */
+  highlight: (app) => app.eval(() => { const h = globalThis.CSS?.highlights?.get("pg-ai-scope"); return h ? [...h].map((r) => r.toString()).join("") : null; }),
+  /** The document selection: its text and exact boundary points. */
+  selection: (app) =>
+    app.eval(() => {
+      const s = getSelection();
+      if (!s.rangeCount) return null;
+      const r = s.getRangeAt(0);
+      const path = (n) => { const out = []; for (let x = n; x && !x.classList?.contains("ed-body"); x = x.parentNode) out.unshift([...(x.parentNode?.childNodes ?? [])].indexOf(x)); return out.join("/"); };
+      return { text: r.toString(), start: `${path(r.startContainer)}:${r.startOffset}`, end: `${path(r.endContainer)}:${r.endOffset}` };
+    }),
+  quick: (app) => app.eval(() => { const q = document.querySelector(".ai-quick"); return q ? { buttons: [...q.querySelectorAll("button")].map((b) => b.textContent.replace(/\s+/g, " ").trim()), rect: q.getBoundingClientRect().toJSON() } : null; }),
+};
+
+/** New message with these paragraphs typed into the body (focus in the body). */
+async function writeBody(app, paras) {
   await CTX.composer(app);
-  await app.type("This sentence is the one the AI will rewrite for us.");
-  await app.press("shift+home");
-  await app.press("mod+j");
-  return app.until((s) => s.aiBar === "prompt:edit", "AI bar in edit mode");
+  for (const [i, p] of paras.entries()) {
+    if (i) await app.press("enter");
+    await app.type(p);
+  }
 }
 
-/** Composer body empty, AI bar opened in draft mode. */
+/** One more paragraph at the end of the user's own text. */
+async function writeMore(app, text) {
+  await app.eval(() => {
+    const b = document.querySelector("section.composer .ed-body");
+    b.focus();
+    const own = [...b.children].filter((c) => !c.matches("[data-peregrine-signature], [data-peregrine-quote]"));
+    const r = document.createRange();
+    r.selectNodeContents(own[own.length - 1] ?? b);
+    r.collapse(false);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await app.press("enter");
+  await app.type(text);
+}
+
+/** Select the first occurrence of `needle` in the body (focus in the body), like a user would. */
+async function selectInBody(app, needle) {
+  await app.eval((n) => {
+    const body = document.querySelector("section.composer .ed-body");
+    body.focus();
+    const w = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    for (let t = w.nextNode(); t; t = w.nextNode()) {
+      const i = t.data.indexOf(n);
+      if (i >= 0) {
+        const r = document.createRange();
+        r.setStart(t, i);
+        r.setEnd(t, i + n.length);
+        getSelection().removeAllRanges();
+        getSelection().addRange(r);
+        return true;
+      }
+    }
+    throw new Error(`not in the body: ${n}`);
+  }, needle);
+  await app.settle(60);
+}
+
+/** Composer body empty, AI card opened for a draft. */
 async function draftBar(app) {
   await CTX.composer(app);
   await app.press("mod+j");
-  await app.until((s) => s.aiBar === "prompt:draft", "AI bar in draft mode");
+  await app.until((s) => s.aiBar === "prompt:draft", "AI card for a draft");
   assert.ok(await dom.aiInput(app), "focus in the AI instruction field");
 }
 
-/** Draft mode → instruction → ↵ → inserted. */
-async function insertDraft(app) {
-  await draftBar(app);
+/** Draft card → instruction → ↵ → written in place (a result). */
+async function insertDraft(app, open = true) {
+  if (open) await draftBar(app);
   await app.type("thank them for the update");
   await app.press("enter");
   await app.until((s) => s.aiBar === "streaming:draft", "drafting");
-  return app.until((s) => s.aiBar === "inserted:draft", "draft inserted", 10000);
+  return app.until((s) => s.aiBar === "result:draft", "draft written", 10000);
 }
 
 // ════════════════════════════════════════════════════════════════════════
@@ -370,51 +436,93 @@ test("Sheet: 'Change shortcuts in Settings' opens Settings on Shortcuts", { cove
 // ai.compose (⌘J) and the AI bar's keys
 // ════════════════════════════════════════════════════════════════════════
 
-test("⌘J in an empty new-message body opens the AI bar in draft mode, focus in its field", { covers: ["ai.compose@composer"] }, async (app) => {
+test("⌘J in an empty new-message body opens the card for a draft, focus in its field", { covers: ["ai.compose@composer"] }, async (app) => {
   await draftBar(app);
+  assert.equal(await ai.scope(app), "New email");
+  assert.match((await ai.field(app)).placeholder, /Write an email that/);
+  assert.equal((await ai.chips(app)).length, 0, "no chips before there is text to edit");
 });
 
-test("⌘J with a selection opens the AI bar in edit mode (1–4 ops)", { covers: ["ai.compose@composer"] }, async (app) => {
-  await editBar(app);
-  const o = await dom.aiOps(app);
-  assert.ok(o.ops && o.active === 0, `ops listed, first active (${JSON.stringify(o)})`);
+test("⌘J with a selection: the scope is that selection; the body and the user's range are untouched; Esc gives the selection back", { covers: ["ai.compose@composer", "aiBar.escape@ai-bar"] }, async (app) => {
+  await writeBody(app, ["First sentence here.", "The middle sentence is this one. And a last one."]);
+  await selectInBody(app, "The middle sentence is this one.");
+  const before = await ai.bodyHtml(app);
+  const sel = await ai.selection(app);
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "card on the selection");
+  assert.match(await ai.scope(app), /^Selection · 6 words$/);
+  assert.equal(await ai.bodyHtml(app), before, "⌘J changed nothing in the body");
+  assert.equal(await ai.highlight(app), "The middle sentence is this one.", "the selection is shown (highlight), exactly");
+  assert.equal((await ai.chips(app)).length, 4, "Shorten · Lengthen · Fix grammar · Tone");
+  assert.ok((await ai.field(app)).focused, "focus in the field");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed");
+  assert.deepEqual(await ai.selection(app), sel, "the same selection is back, same text, same range");
+  assert.equal(await ai.bodyHtml(app), before);
 });
 
-test("⌘J in a reply (inside a conversation, after J/K moves) opens the draft bar", { covers: ["ai.compose@composer"] }, async (app) => {
+test("Reply with a signature and a quote: select a middle sentence, ⌘J keeps exactly that selection (never the signature or the quote)", { covers: ["ai.compose@composer"] }, async (app) => {
+  await CTX.reply(app);
+  await app.type("Thanks for this. I can do Thursday at ten. Let me know.");
+  await selectInBody(app, "I can do Thursday at ten.");
+  const sel = await ai.selection(app);
+  const before = await ai.bodyHtml(app);
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "card on the selection");
+  assert.equal(await ai.highlight(app), "I can do Thursday at ten.", "the scope is the selection, not the whole composer");
+  assert.equal(await ai.bodyHtml(app), before, "nothing selected or rewritten");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed");
+  assert.deepEqual(await ai.selection(app), sel, "selection unchanged");
+});
+
+test("⌘J in a reply (inside a conversation, after J/K moves) opens the draft card", { covers: ["ai.compose@composer"] }, async (app) => {
   await app.openThread();
   await app.press("j", "j", "k");
   await app.until((s) => s.thread, "conversation");
   await app.press("r");
   await app.until((s) => s.composer?.focused, "reply open");
-  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.page.click("section.composer .ed-body > div:first-child");
   await app.press("mod+j");
-  await app.until((s) => s.aiBar === "prompt:draft", "AI bar in draft mode in the reply");
+  await app.until((s) => s.aiBar === "prompt:draft", "AI card for a reply draft");
+  assert.equal(await ai.scope(app), "Reply");
+  assert.match((await ai.field(app)).placeholder, /Write a reply that/);
 });
 
-test("⌘J again closes the AI bar and puts focus back in the body", { covers: ["ai.compose@ai-bar", "aiBar.toggle@ai-bar"] }, async (app) => {
+test("⌘J with text and no selection: Whole email · N words; ⌘I switches to Insert at cursor and back", { covers: ["ai.compose@composer", "aiBar.insertToggle@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Hi Bob,", "The total is $4,000."]);
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:email", "whole email");
+  assert.match(await ai.seg(app), /^Whole email · 6 words\*/);
+  assert.match((await ai.field(app)).placeholder, /Change this email/);
+  await app.press("mod+i");
+  await app.until((s) => s.aiBar === "prompt:draft", "⌘I: insert at cursor (a draft)");
+  assert.match(await ai.seg(app), /Insert at cursor\*$/);
+  assert.equal((await ai.chips(app)).length, 0, "no chips when inserting");
+  assert.ok((await ai.field(app)).focused, "focus stays in the field");
+  await app.press("mod+i");
+  await app.until((s) => s.aiBar === "prompt:email", "⌘I again: whole email");
+});
+
+test("⌘J again closes the AI card and puts focus back in the body", { covers: ["ai.compose@ai-bar", "aiBar.toggle@ai-bar"] }, async (app) => {
   await draftBar(app);
   await app.press("mod+j");
-  let s = await app.until((x) => x.aiBar === null, "bar closed");
+  let s = await app.until((x) => x.aiBar === null, "card closed");
   assert.equal(s.focus?.label, "Message", "focus back in the body");
   await app.press("mod+j");
   s = await app.until((x) => x.aiBar === "prompt:draft", "⌘J reopens it");
-  await editBarToggle(app);
-});
-
-async function editBarToggle(app) {
-  // Edit mode too: ⌘J from the ops row closes.
   await app.press("mod+j");
   await app.until((x) => x.aiBar === null, "closed again");
-}
+});
 
-test("⌘J is ignored while the draft is streaming", { covers: ["aiBar.toggle@ai-bar"] }, async (app) => {
+test("⌘J is ignored while a round streams", { covers: ["aiBar.toggle@ai-bar"] }, async (app) => {
   await draftBar(app);
   await app.type("say hello");
   await app.press("enter");
   await app.until((s) => s.aiBar === "streaming:draft", "streaming");
   await app.press("mod+j");
   const s = await app.state();
-  assert.ok(s.aiBar === "streaming:draft" || s.aiBar === "inserted:draft", `⌘J did not close the bar mid-stream (aiBar: ${s.aiBar})`);
+  assert.ok(s.aiBar === "streaming:draft" || s.aiBar === "result:draft", `⌘J did not close the card mid-stream (aiBar: ${s.aiBar})`);
 });
 
 for (const ctx of ["list", "thread"]) {
@@ -430,54 +538,852 @@ test("⌘J does nothing with no AI key (list and composer)", { covers: ["ai.comp
   await inert(app, "mod+j", "the composer without a key");
 });
 
-test("AI bar draft: ↵ writes from the instructions, inserts, ↵ keeps it", { covers: ["aiBar.draftEnter@ai-bar", "aiBar.inserted@ai-bar"] }, async (app) => {
+test("Draft: ↵ writes in place (Written · N words); ↵ on the empty field keeps it", { covers: ["aiBar.draftEnter@ai-bar", "aiBar.result@ai-bar"] }, async (app) => {
   await draftBar(app);
-  // ↵ with no instructions does nothing.
   await app.press("enter");
   await sleep(200);
   assert.equal((await app.state()).aiBar, "prompt:draft", "↵ with an empty field does not start");
   await app.type("thank them for the update");
   await app.press("enter");
   await app.until((s) => s.aiBar === "streaming:draft", "streaming");
-  await app.until((s) => s.aiBar === "inserted:draft", "inserted", 10000);
-  const text = await dom.firstPara(app);
-  assert.ok(text && text.trim().length > 0, "the draft is in the body");
+  assert.equal(await app.eval(() => document.querySelector("section.composer .ed-body").getAttribute("contenteditable")), "false", "the body is locked while it streams");
+  await app.until((s) => s.aiBar === "result:draft", "result", 10000);
+  assert.match(await ai.status(app), /^Written · \d+ words$/);
+  const f = await ai.field(app);
+  assert.ok(f.focused && f.value === "" && /Refine/.test(f.placeholder), "the field is empty and focused for a refinement");
+  const text = await dom.body(app);
+  assert.ok(text.length > 20, "the draft is in the body");
   await app.press("enter");
-  const s = await app.until((x) => x.aiBar === null, "↵ closed the bar");
+  const s = await app.until((x) => x.aiBar === null && x.toasts.some((t) => /Kept AI text/.test(t)), "↵ kept it");
   assert.equal(s.focus?.label, "Message", "focus back in the body");
-  assert.equal(await dom.firstPara(app), text, "the draft stays");
+  assert.equal(await dom.body(app), text, "the draft stays");
+  assert.equal(await app.eval(() => document.querySelectorAll("section.composer [data-pg-ai-region]").length), 0, "no region left in the body");
 });
 
-for (const key of ["z", "mod+z"]) {
-  test(`AI bar after insertion: ${key === "z" ? "Z" : "⌘Z"} undoes the whole draft`, { covers: ["aiBar.inserted@ai-bar"] }, async (app) => {
-    await insertDraft(app);
+test("Refine loop: a draft, then 'mention Friday', then ⌘Z ⌘Z back to the empty body with the first instruction; ⇧⌘Z redoes", { covers: ["aiBar.result@ai-bar", "aiBar.undo@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  const original = await ai.bodyHtml(app);
+  await insertDraft(app, false);
+  const r1 = await ai.region(app);
+  await app.type("mention Friday");
+  assert.match(await ai.primary(app), /Refine/);
+  await app.press("enter");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "Round 2 status", 10000);
+  const r2 = await ai.region(app);
+  assert.ok(/friday/i.test(r2) && r2 !== r1, "round 2 refined the draft");
+  await app.press("mod+z");
+  await waitDom(app, () => /Written ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "back to round 1");
+  assert.equal(await ai.region(app), r1, "⌘Z: round 1's text");
+  await app.press("mod+shift+z");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "⇧⌘Z: round 2 again");
+  assert.equal(await ai.region(app), r2);
+  await app.press("mod+z", "mod+z");
+  const s = await app.until((x) => x.aiBar === "prompt:draft", "back to the prompt");
+  assert.equal((await ai.field(app)).value, "thank them for the update", "the first instruction is back in the field");
+  await app.press("escape");
+  await app.until((x) => x.aiBar === null, "closed");
+  assert.equal(await ai.bodyHtml(app), original, "the body is exactly what it was");
+  assert.ok(s.composer);
+});
+
+test("Whole email: refine twice then undo twice returns the original body byte for byte (formatting included)", { covers: ["aiBar.undo@ai-bar", "aiBar.draftEnter@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Hi Bob,", "The total is $4,000. Please pay $4,000 by Friday."]);
+  // Some formatting the plain-text round trip would drop: Undo must bring it back.
+  await selectInBody(app, "Bob");
+  await app.press("mod+b");
+  await app.eval(() => getSelection().collapseToEnd());
+  const original = await ai.bodyHtml(app);
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:email", "whole email");
+  assert.match(await ai.status(app), /Formatting in this part will be simplified/);
+  await app.type("change $4,000 to $4,200 everywhere");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:email", "round 1", 10000);
+  const t1 = await ai.region(app);
+  assert.ok(!t1.includes("$4,000") && t1.split("$4,200").length === 3, `every occurrence changed (${t1})`);
+  await app.type("change Friday to Monday");
+  await app.press("enter");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "round 2", 10000);
+  assert.match(await ai.region(app), /Monday/);
+  await app.press("mod+z");
+  await waitDom(app, () => /Round 1 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "round 1 again");
+  await app.press("mod+z");
+  await app.until((s) => s.aiBar === "prompt:email", "back to the prompt");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed");
+  assert.equal(await ai.bodyHtml(app), original, "byte for byte");
+});
+
+test("Whole-email edit in a reply leaves the signature and the quoted history exactly as they were", { covers: ["aiBar.draftEnter@ai-bar"] }, async (app) => {
+  await CTX.reply(app);
+  await app.type("We owe $4,000. The $4,000 is due Friday.");
+  const tail = () => app.eval(() => { const b = document.querySelector("section.composer .ed-body"); return [...b.querySelectorAll("[data-peregrine-signature], [data-peregrine-quote]")].map((e) => e.outerHTML).join("|"); });
+  const before = await tail();
+  assert.ok(before.includes("data-peregrine-quote"), "the reply has a quote");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:email", "whole email");
+  await app.type("change $4,000 to $4,200 everywhere");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:email", "result", 10000);
+  assert.equal(await tail(), before, "signature and quote untouched");
+  assert.match(await dom.body(app), /We owe \$4,200\. The \$4,200 is due Friday\./);
+  await app.press("enter");
+  await app.until((s) => s.aiBar === null, "kept");
+  assert.equal(await tail(), before);
+});
+
+test("A selection inside the quoted history is refused; nothing changes", { covers: ["ai.compose@composer"] }, async (app) => {
+  await CTX.reply(app);
+  const before = await ai.bodyHtml(app);
+  await app.eval(() => {
+    const q = document.querySelector("section.composer [data-peregrine-quote] blockquote");
+    const r = document.createRange();
+    r.selectNodeContents(q);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "error:selection", "refused");
+  assert.match(await app.eval(() => document.querySelector(".ai-bar .ai-err")?.textContent ?? ""), /Quoted text can.t be edited/);
+  await app.press("enter");
+  assert.equal((await app.state()).aiBar, "error:selection", "↵ has no next step here");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed");
+  assert.equal(await ai.bodyHtml(app), before);
+});
+
+test("Manual edits: inside the region they are part of the next round; outside it they survive Undo and Discard all", { covers: ["aiBar.undo@ai-bar", "aiBar.result@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Keep this line.", "Pay $4,000 now."]);
+  await selectInBody(app, "Pay $4,000 now.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  await app.type("change now to today");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "round 1", 10000);
+  assert.equal(await ai.region(app), "Pay $4,000 today.");
+  // A hand edit inside the region, then a round that only works if it saw it.
+  await app.eval(() => {
+    const w = document.querySelector("section.composer [data-pg-ai-region]");
+    const r = document.createRange();
+    r.selectNodeContents(w);
+    r.collapse(false);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await app.type(" XYZZY");
+  assert.equal((await app.state()).aiBar, "result:selection", "the card stays while you edit the body");
+  await app.press("mod+j");
+  assert.ok((await ai.field(app)).focused, "⌘J from the body goes back to the field");
+  await app.type("change XYZZY to PLUGH");
+  await app.press("enter");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "round 2", 10000);
+  assert.match(await ai.region(app), /PLUGH/, "the hand edit was in the round's text");
+  // A hand edit outside the region.
+  await selectInBody(app, "Keep this line.");
+  await app.eval(() => getSelection().collapseToEnd());
+  await app.type(" Outside.");
+  await app.press("mod+j");
+  await app.press("mod+z");
+  await waitDom(app, () => /Round 1 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "undone to round 1");
+  assert.match(await dom.body(app), /Keep this line\. Outside\./, "outside edit survives Undo");
+  await app.press("mod+alt+z");
+  const s = await app.until((x) => x.aiBar === null && x.toasts.some((t) => /AI changes discarded/.test(t)), "discarded");
+  assert.match(await dom.body(app), /Keep this line\. Outside\. Pay \$4,000 now\./, "outside edit survives Discard all; the region is back to the original");
+  assert.equal(s.focus?.label, "Message");
+});
+
+test("⌘↵ never sends from the card (prompt, streaming, error); in a result it keeps, and the next ⌘↵ sends", { covers: ["aiBar.result@ai-bar"] }, async (app) => {
+  await CTX.reply(app);
+  await app.type("Sounds good.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:email", "prompt");
+  await app.press("mod+enter");
+  assert.ok((await app.state()).composer, "⌘↵ in the prompt (empty field) did not send");
+  await app.eval(() => window.__peregrineMock.aiFailNext("rate-limited"));
+  await app.type("make it warmer");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "error:email", "error", 10000);
+  await app.press("mod+enter");
+  assert.ok((await app.state()).composer, "⌘↵ in an error did not send");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:email", "retrying");
+  await app.press("mod+enter");
+  assert.ok((await app.state()).composer, "⌘↵ while streaming did not send");
+  await app.until((s) => s.aiBar === "result:email", "result", 10000);
+  await app.press("mod+enter");
+  let s = await app.until((x) => x.aiBar === null, "⌘↵ kept the result");
+  assert.ok(s.composer && s.focus?.label === "Message", "composer open, focus in the body");
+  await app.press("mod+enter");
+  s = await app.until((x) => !x.composer, "the next ⌘↵ sends");
+});
+
+test("Send is refused while a selection edit streams; the body never carries live markup", { covers: ["aiBar.chips@ai-bar"] }, async (app) => {
+  await CTX.reply(app);
+  await app.type("We could maybe perhaps meet sometime on Friday if that works for you.");
+  await selectInBody(app, "We could maybe perhaps meet sometime on Friday if that works for you.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  await app.press("mod+1");
+  await app.until((s) => s.aiBar === "streaming:selection", "streaming");
+  await app.page.click("section.composer .cmp-send");
+  const s = await app.state();
+  assert.ok(s.composer, "not sent");
+  assert.match(await app.eval(() => document.querySelector("section.composer")?.textContent ?? ""), /AI is still writing/);
+});
+
+const CHIP_KEYS = [
+  ["mod+1", "Shorten", "We could maybe perhaps meet sometime on Friday if that works for you."],
+  ["mod+2", "Lengthen", "We could meet on Friday."],
+  ["mod+3", "Fix grammar", "i think teh meeting is on friday."],
+];
+for (const [key, label, text] of CHIP_KEYS) {
+  test(`Chips: ${key} runs ${label} on the selection, in place (Round 1 · a → b words)`, { covers: ["aiBar.chips@ai-bar"] }, async (app) => {
+    await writeBody(app, [text]);
+    await selectInBody(app, text);
+    await app.press("mod+j");
+    await app.until((s) => s.aiBar === "prompt:selection", "selection");
     await app.press(key);
-    const s = await app.until((x) => x.aiBar === null && x.toasts.some((t) => /AI text removed/.test(t)), "undone");
-    assert.equal((await dom.firstPara(app)).trim(), "", "body back to empty");
-    assert.ok(s.composer, "composer still open");
+    await app.until((s) => s.aiBar === "streaming:selection", "rewriting");
+    await app.until((s) => s.aiBar === "result:selection", "result", 10000);
+    const st = await ai.status(app);
+    assert.match(st, /^Round 1 · \d+ → \d+ words$/);
+    const [a, b] = st.match(/\d+ → \d+/)[0].split(" → ").map(Number);
+    if (label === "Shorten") assert.ok(b < a, `shorter (${st})`);
+    if (label === "Lengthen") assert.ok(b > a, `longer (${st})`);
+    assert.notEqual(await ai.region(app), text, "the region was rewritten in place");
   });
 }
 
-test("⌘Z in the body right after an insertion removes the whole insertion", { covers: ["aiBar.bodyUndo@composer"] }, async (app) => {
+test("Shorten keeps getting shorter; a text too short to shorten says so and stays unchanged", { covers: ["aiBar.chips@ai-bar", "aiBar.result@ai-bar"] }, async (app) => {
+  const text = "Thanks so much for the detailed update on the shipment, we can definitely take delivery on Friday morning.";
+  await writeBody(app, [text]);
+  await selectInBody(app, text);
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  let last = 18;
+  for (let i = 1; i <= 2; i++) {
+    await app.press("mod+1");
+    await waitDom(app, (n) => new RegExp(`Round ${n} ·`).test(document.querySelector(".ai-status-line")?.textContent ?? ""), `round ${i}`, 10000, i);
+    const n = (await ai.region(app)).trim().split(/\s+/).length;
+    assert.ok(n < last, `round ${i} is shorter (${n} < ${last})`);
+    last = n;
+  }
+  // Keep, then shorten a one-word text: the retry fails too, nothing is inserted.
+  await app.press("enter");
+  await app.until((s) => s.aiBar === null, "kept");
+  await writeMore(app, "Thanks!");
+  await selectInBody(app, "Thanks!");
+  await app.press("mod+j");
+  await app.press("mod+1");
+  await app.until((s) => s.aiBar === "streaming:selection", "shortening");
+  // Not an error card: a notice where the user is, with the chips and the field still working.
+  await app.until((s) => s.aiBar === "prompt:selection", "couldn't shorten: back in the prompt", 10000);
+  assert.match(await ai.status(app), /Couldn.t shorten this further/);
+  assert.match(await dom.body(app), /Thanks!/, "the text is unchanged");
+  assert.equal((await ai.chips(app)).length, 4, "the chips are there");
+  // The loop goes on: a typed instruction + ↵ runs.
+  await app.type("replace Thanks with Cheers");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "a new instruction after 'couldn't shorten'", 10000);
+  assert.equal(await ai.region(app), "Cheers!");
+});
+
+test("Typing safety: digits and letters (1–4, R, Z, I) type into the field in the prompt and in a result; nothing runs", { covers: ["aiBar.typing@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Pay $4,000 now."]);
+  await selectInBody(app, "Pay $4,000 now.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  const before = await ai.bodyHtml(app);
+  await app.type("1234 rziRZI");
+  await sleep(150);
+  assert.equal((await app.state()).aiBar, "prompt:selection", "no op ran");
+  assert.equal((await ai.field(app)).value, "1234 rziRZI");
+  assert.equal(await ai.bodyHtml(app), before);
+  await app.press("mod+a", "backspace");
+  await app.type("change now to today");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "result", 10000);
+  const region = await ai.region(app);
+  await app.type("4z1r");
+  await sleep(150);
+  assert.equal((await app.state()).aiBar, "result:selection", "still the result");
+  assert.equal((await ai.field(app)).value, "4z1r");
+  assert.equal(await ai.region(app), region, "nothing was undone or retried");
+});
+
+test("Chip row: Tab from the field, ←/→ move, ↵ runs; a printable key goes back to the field and types; ⇧Tab returns", { covers: ["aiBar.chipRow@ai-bar"] }, async (app) => {
+  await writeBody(app, ["We could maybe perhaps meet sometime on Friday if that works for you."]);
+  await selectInBody(app, "We could maybe perhaps meet sometime on Friday if that works for you.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  await app.press("tab");
+  const focused = async () => (await ai.chips(app)).findIndex((c) => c.focused);
+  assert.equal(await focused(), 0, "Tab: Shorten");
+  await app.press("right", "right");
+  assert.equal(await focused(), 2, "→ →: Fix grammar");
+  await app.press("left");
+  assert.equal(await focused(), 1, "←: Lengthen");
+  await app.press("shift+tab");
+  assert.ok((await ai.field(app)).focused, "⇧Tab: back to the field");
+  await app.press("tab");
+  await app.press("k");
+  assert.ok((await ai.field(app)).focused && (await ai.field(app)).value === "k", "a letter on a chip types into the field");
+  await app.press("backspace", "tab", "enter");
+  await app.until((s) => s.aiBar === "streaming:selection", "↵ ran the focused chip (Lengthen)");
+  await app.until((s) => s.aiBar === "result:selection", "result", 10000);
+  const st = await ai.status(app);
+  const [a, b] = st.match(/\d+ → \d+/)[0].split(" → ").map(Number);
+  assert.ok(b > a, `lengthened (${st})`);
+});
+
+test("Tones: ⌘4 opens the menu; ⌘1 Friendly, ↓↵ Formal; Custom… (⌘7) prefills 'Make it sound '; a typed tone + ↵; Esc closes the menu, then the card", { covers: ["aiBar.tones@ai-bar", "aiBar.chips@ai-bar", "aiBar.escape@ai-bar"] }, async (app) => {
+  await writeBody(app, ["We can meet on Friday."]);
+  await selectInBody(app, "We can meet on Friday.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  await app.press("mod+4");
+  assert.equal((await ai.tones(app))?.active, 0, "menu open, Friendly highlighted");
+  assert.ok((await ai.field(app)).focused, "the caret stays in the field");
+  await app.press("mod+1");
+  await app.until((s) => s.aiBar === "result:selection", "friendly", 10000);
+  assert.match(await ai.region(app), /Hope you're doing well/);
+  await app.press("mod+4");
+  await app.press("down");
+  assert.equal((await ai.tones(app)).active, 1);
+  await app.press("enter");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "formal", 10000);
+  assert.match(await ai.region(app), /I would like to follow up/);
+  await app.press("mod+4");
+  await app.press("mod+7");
+  assert.equal(await ai.tones(app), null, "Custom… closed the menu");
+  assert.equal((await ai.field(app)).value, "Make it sound ", "and started the instruction");
+  await app.press("mod+a", "backspace", "mod+4");
+  await app.type("pirate 2");
+  assert.ok(await ai.tones(app), "typing (a digit too) keeps the menu and types");
+  assert.equal((await ai.field(app)).value, "pirate 2");
+  await app.press("escape");
+  assert.equal(await ai.tones(app), null, "Esc closed the menu");
+  assert.equal((await app.state()).aiBar, "result:selection", "the card stays");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null && s.toasts.some((t) => /Kept AI text/.test(t)), "Esc in a result keeps and closes");
+});
+
+test("Tone menu: a held ⌘4 (auto-repeat) opens it and never picks; \"5th-grade level\" types (the 5 is no pick); an IME ↵ never starts a round", { covers: ["aiBar.tones@ai-bar", "aiBar.chips@ai-bar"] }, async (app) => {
+  await writeBody(app, ["We can meet on Friday."]);
+  await selectInBody(app, "We can meet on Friday.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  await app.press("mod+4");
+  assert.equal((await ai.tones(app))?.active, 0, "menu open");
+  for (let i = 0; i < 3; i++)
+    await app.eval(() => {
+      const t = document.activeElement ?? document.body;
+      t.dispatchEvent(new KeyboardEvent("keydown", { key: "4", code: "Digit4", metaKey: true, repeat: true, bubbles: true, cancelable: true }));
+    });
+  await sleep(150);
+  assert.equal((await app.state()).aiBar, "prompt:selection", "the repeats picked no tone");
+  assert.ok(await ai.tones(app), "the menu is still open");
+  await app.type("5th-grade level");
+  await sleep(100);
+  assert.equal((await app.state()).aiBar, "prompt:selection", "the 5 typed, no tone picked");
+  assert.equal((await ai.field(app)).value, "5th-grade level");
+  // An input method's commit Enter (WebKit: keyCode 229) is the field's.
+  await app.eval(() => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true })));
+  await sleep(150);
+  assert.equal((await app.state()).aiBar, "prompt:selection", "the IME Enter started nothing");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "↵ used the typed tone", 10000);
+});
+
+test("Result: ↵ with text refines, ⌘R retries the round (no new step), ⌥⌘Z discards all", { covers: ["aiBar.result@ai-bar", "aiBar.undo@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Pay $4,000 now."]);
+  const original = await ai.bodyHtml(app);
+  await selectInBody(app, "Pay $4,000 now.");
+  await app.press("mod+j");
+  await app.type("change now to today");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "round 1", 10000);
+  await app.type("change today to tomorrow");
+  await app.press("enter");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "round 2", 10000);
+  await app.press("mod+r");
+  await app.until((s) => s.aiBar === "streaming:selection", "⌘R retried");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "still round 2 after the retry", 10000);
+  assert.equal(await ai.region(app), "Pay $4,000 tomorrow.");
+  await app.press("mod+alt+z");
+  await app.until((s) => s.aiBar === null && s.toasts.some((t) => /AI changes discarded/.test(t)), "discarded");
+  assert.equal(await ai.bodyHtml(app), original, "the text from before round 1, exactly");
+});
+
+test("Esc: streaming stops (the region and the instruction come back, previous phase); a result keeps and closes; Esc in the body closes the card first, the composer stays", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Pay $4,000 now."]);
+  const original = await ai.bodyHtml(app);
+  await selectInBody(app, "Pay $4,000 now.");
+  await app.press("mod+j");
+  await app.type("change now to today");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:selection", "streaming");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === "prompt:selection", "back to the prompt");
+  assert.equal((await ai.field(app)).value, "change now to today", "the instruction is back");
+  assert.match(await dom.body(app), /^Pay \$4,000 now\. /, "the text is back");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "round 1", 10000);
+  await app.type("change today to tomorrow");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:selection", "streaming round 2");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === "result:selection", "stopping round 2 goes back to round 1's result");
+  assert.equal(await ai.region(app), "Pay $4,000 today.");
+  // Focus in the body: Esc keeps and closes the card; the next Esc is the composer's.
+  await app.page.click("section.composer .ed-body > div:first-child");
+  await app.press("escape");
+  const s = await app.until((x) => x.aiBar === null, "Esc from the body closed the card");
+  assert.ok(s.composer, "the composer stays");
+  assert.notEqual(await ai.bodyHtml(app), original);
+});
+
+test("AI card error: ↵ runs the card's next step (retry succeeds)", { covers: ["aiBar.errorEnter@ai-bar"] }, async (app) => {
+  await draftBar(app);
+  await app.eval(() => window.__peregrineMock.aiFailNext("rate-limited"));
+  await app.type("say thanks");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "error:draft", "error card", 10000);
+  assert.equal((await ai.field(app)).value, "say thanks", "the instruction stays");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:draft" || s.aiBar === "result:draft", "↵ retried");
+  await app.until((s) => s.aiBar === "result:draft", "written after retry", 10000);
+});
+
+test("⌘Z in the body: right after a round it undoes the round; after Keep it undoes the kept text in one step", { covers: ["aiBar.bodyUndo@composer"] }, async (app) => {
   await insertDraft(app);
   await app.press("enter"); // keep: focus back in the body
-  await app.until((s) => s.aiBar === null && s.focus?.label === "Message", "bar closed, focus in body");
-  assert.ok((await dom.firstPara(app)).trim().length > 0, "draft in the body");
+  await app.until((s) => s.aiBar === null && s.focus?.label === "Message", "kept, focus in body");
+  assert.ok((await dom.body(app)).length > 0, "draft in the body");
   await app.press("mod+z");
-  await app.until((s) => s.toasts.some((t) => /AI text removed/.test(t)), "toast 'AI text removed'");
-  assert.equal((await dom.firstPara(app)).trim(), "", "the whole insertion is gone in one ⌘Z");
+  await app.until((s) => s.toasts.some((t) => /AI text undone/.test(t)), "toast 'AI text undone'");
+  assert.equal((await dom.firstPara(app)).trim(), "", "the whole draft is gone in one ⌘Z");
+});
+
+/** The body's top-level structure: each child as {tag, text}, with bare text nodes as "#text",
+ *  and whether the signature is a direct child of the body. */
+const bodyShape = (app) =>
+  app.eval(() => {
+    const b = document.querySelector("section.composer .ed-body");
+    const kids = [...b.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim());
+    return {
+      lines: kids.filter((n) => !(n.nodeType === 1 && n.matches("[data-peregrine-signature], [data-peregrine-quote]"))).map((n) => (n.nodeType === 3 ? `#text:${n.textContent}` : n.textContent)),
+      sigTopLevel: [...b.children].some((n) => n.matches("[data-peregrine-signature]")),
+      sigNested: !!b.querySelector(":scope > :not([data-peregrine-signature]) [data-peregrine-signature]"),
+    };
+  });
+
+for (const how of ["undo-after-keep", "discard-all"]) {
+  test(`Typing after ${how === "discard-all" ? "⌥⌘Z (Discard all)" : "⌘Z of a kept result"}: the caret is at the end of the restored text, inside its line; Enter never nests the lines or the signature`, { covers: ["aiBar.bodyUndo@composer", "aiBar.undo@ai-bar"] }, async (app) => {
+    await writeBody(app, ["Hello Ana there", "second line of text"]);
+    await app.press("mod+j");
+    await app.until((s) => s.aiBar === "prompt:email", "whole email");
+    await app.type("shorter");
+    await app.press("enter");
+    await app.until((s) => s.aiBar === "result:email", "rewritten", 10000);
+    if (how === "discard-all") {
+      await app.press("mod+alt+z");
+      await app.until((s) => s.aiBar === null && s.toasts.some((t) => /AI changes discarded/.test(t)), "discarded");
+    } else {
+      await app.press("mod+enter");
+      await app.until((s) => s.aiBar === null && s.toasts.some((t) => /Kept AI text/.test(t)), "kept");
+      await app.press("mod+z");
+      await app.until((s) => s.toasts.some((t) => /AI text undone/.test(t)), "AI text undone");
+    }
+    const caret = await app.eval(() => {
+      const r = getSelection().getRangeAt(0);
+      return { onRoot: r.startContainer.classList?.contains("ed-body") ?? false, inBody: !!document.querySelector("section.composer .ed-body").contains(r.startContainer) };
+    });
+    assert.deepEqual(caret, { onRoot: false, inBody: true }, "the caret is inside a line, not on the body itself");
+    await app.type("XYZ");
+    await app.press("enter");
+    await app.type("Q");
+    const shape = await bodyShape(app);
+    assert.deepEqual(shape.lines, ["Hello Ana there", "second line of textXYZ", "Q"], `typing went on at the end of the text: ${JSON.stringify(shape)}`);
+    assert.equal(shape.sigTopLevel, true, "the signature is still its own block");
+    assert.equal(shape.sigNested, false, "the signature never ends up inside a typed line");
+  });
+}
+
+test("⌘Z in the body after a result, when something else changed since (⌘B elsewhere, a typed word), is the editor's own undo; the round stays", { covers: ["aiBar.bodyUndo@composer", "aiBar.result@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Keep this line.", "We could maybe perhaps meet sometime on Friday if that works for you."]);
+  await selectInBody(app, "We could maybe perhaps meet sometime on Friday if that works for you.");
+  await waitQuick(app);
+  await app.press("mod+1");
+  await app.until((s) => s.aiBar === "result:selection", "shortened", 10000);
+  const region = await ai.region(app);
+  // ⌘B on the other line, then ⌘Z in the body: the bold goes, the round stays.
+  await selectInBody(app, "Keep this");
+  await app.press("mod+b");
+  await waitDom(app, () => /<(b|strong)\b[^>]*>Keep this<\/(b|strong)>/.test(document.querySelector("section.composer .ed-body").innerHTML), "bold");
+  await app.press("mod+z");
+  await waitDom(app, () => !/<(b|strong)\b/.test(document.querySelector("section.composer .ed-body").innerHTML), "⌘Z undid the bold");
+  assert.equal((await app.state()).aiBar, "result:selection", "the round was not undone");
+  assert.equal(await ai.region(app), region, "the region still holds the round's text");
+  // Typed text outside the region: ⌘Z takes it out, the round stays.
+  await selectInBody(app, "Keep this line.");
+  await app.eval(() => getSelection().collapseToEnd());
+  await app.type(" oops");
+  await app.press("mod+z");
+  await waitDom(app, () => !/oops/.test(document.querySelector("section.composer .ed-body").textContent), "⌘Z undid the typing");
+  assert.equal((await app.state()).aiBar, "result:selection", "the round still stands");
+  assert.equal(await ai.region(app), region);
+  // Nothing else changed now: ⌘Z in the body undoes the round (prompt again, text back).
+  await app.press("mod+z");
+  await app.until((s) => s.aiBar === "prompt:selection", "⌘Z undid the round");
+  assert.match(await dom.body(app), /We could maybe perhaps meet sometime on Friday/);
+});
+
+test("Quick bar: a selection in the body shows Shorten · Lengthen · Fix grammar · Tone · Ask AI under it; ⌘1 shortens exactly that selection", { covers: ["aiBar.quickBar@composer"] }, async (app) => {
+  await writeBody(app, ["Keep this.", "We could maybe perhaps meet sometime on Friday if that works for you."]);
+  await selectInBody(app, "We could maybe perhaps meet sometime on Friday if that works for you.");
+  const q = await waitQuick(app);
+  assert.deepEqual(q.buttons, ["Shorten", "Lengthen", "Fix grammar", "Tone ▸", "Ask AI…"]);
+  const sel = await app.eval(() => getSelection().getRangeAt(0).getBoundingClientRect().toJSON());
+  assert.ok(q.rect.top >= sel.bottom - 1 || q.rect.bottom <= sel.top + 1, "under (or above) the selection, not over it");
+  assert.equal((await app.state()).focus?.label, "Message", "focus stays in the body");
+  await app.press("mod+1");
+  await app.until((s) => s.aiBar === "result:selection", "shortened", 10000);
+  assert.match(await dom.body(app), /^Keep this\. /, "the other paragraph is untouched");
+  assert.ok((await ai.region(app)).split(/\s+/).length < 13, "the selection got shorter");
+});
+
+test("Quick bar: Esc hides it (the composer stays); typing replaces the selection and hides it; never in the signature or quote; Ask AI opens the card", { covers: ["aiBar.quickBar@composer"] }, async (app) => {
+  await CTX.reply(app);
+  await app.type("Pay $4,000 now.");
+  await selectInBody(app, "$4,000");
+  await waitQuick(app);
+  await app.press("escape");
+  await waitDom(app, () => !document.querySelector(".ai-quick"), "Esc hid it");
+  assert.ok((await app.state()).composer, "Esc did not close the composer");
+  await selectInBody(app, "now");
+  await waitQuick(app);
+  await app.type("today");
+  await waitDom(app, () => !document.querySelector(".ai-quick"), "typing hid it");
+  assert.match(await dom.body(app), /^Pay \$4,000 today\./, "typing replaced the selection as normal");
+  await app.eval(() => {
+    const q = document.querySelector("section.composer [data-peregrine-quote] blockquote");
+    const r = document.createRange();
+    r.selectNodeContents(q);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await sleep(150);
+  assert.equal(await app.eval(() => !!document.querySelector(".ai-quick")), false, "no quick bar in the quoted history");
+  await selectInBody(app, "$4,000");
+  await waitQuick(app);
+  await app.page.click(".ai-quick .ai-quick-btn--ask");
+  await app.until((s) => s.aiBar === "prompt:selection", "Ask AI opened the card on that selection");
+  assert.equal(await ai.highlight(app), "$4,000");
+});
+
+/** Select from the start of `from` to the end of `to` (each the first occurrence, in text
+ *  nodes that may differ: across paragraphs or formatting), like a drag would. */
+async function selectAcross(app, from, to) {
+  await app.eval(([a, b]) => {
+    const body = document.querySelector("section.composer .ed-body");
+    body.focus();
+    const find = (n, after) => {
+      const w = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      for (let t = w.nextNode(); t; t = w.nextNode()) {
+        if (after && !(after.node === t || after.node.compareDocumentPosition(t) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+        const i = t.data.indexOf(n);
+        if (i >= 0) return { node: t, i };
+      }
+      throw new Error(`not in the body: ${n}`);
+    };
+    const s = find(a);
+    const e = find(b, s);
+    const r = document.createRange();
+    r.setStart(s.node, s.i);
+    r.setEnd(e.node, e.i + b.length);
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  }, [from, to]);
+  await app.settle(60);
+}
+
+const count = (hay, needle) => hay.split(needle).length - 1;
+
+test("A selection across two paragraphs is rewritten once (nothing left behind or doubled); undo and Esc give the body back byte for byte", { covers: ["aiBar.draftEnter@ai-bar", "aiBar.undo@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Alpha one two.", "Beta three four.", "Gamma five."]);
+  const original = await ai.bodyHtml(app);
+  await selectAcross(app, "one two.", "Beta three");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  assert.equal(await ai.scope(app), "Selection · 4 words");
+  await app.type("replace one with ONE");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "round 1", 10000);
+  const body = await dom.body(app);
+  assert.equal(count(body, "Beta three"), 1, `the second paragraph's part is not left behind (${body})`);
+  assert.match(body, /^Alpha ONE two\. ?Beta three four\. Gamma five\./);
+  assert.match(await ai.region(app), /ONE two\.\s*Beta three/);
+  // A second round on the merged region, then undo both.
+  await app.type("replace Beta with BETA");
+  await app.press("enter");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "round 2", 10000);
+  assert.equal(count(await dom.body(app), "BETA three"), 1);
+  await app.press("mod+z");
+  await waitDom(app, () => /Round 1 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "round 1 again");
+  await app.press("mod+z");
+  await app.until((s) => s.aiBar === "prompt:selection", "back to the prompt");
+  assert.equal(count(await dom.body(app), "Beta three"), 1, "undo does not add the paragraph a second time");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed");
+  assert.equal(await ai.bodyHtml(app), original, "byte for byte");
+  // ⌘1 on the same kind of selection, then Esc while it streams: the body is back too.
+  await selectAcross(app, "one two.", "Beta three");
+  await app.press("mod+j");
+  await app.press("mod+1");
+  await app.until((s) => s.aiBar === "streaming:selection", "streaming");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === "prompt:selection", "stopped");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed");
+  assert.equal(await ai.bodyHtml(app), original, "stop restores it byte for byte");
+});
+
+test("A selection across the edge of bold text: the old text is replaced, not kept next to the new; Discard all restores the formatting", { covers: ["aiBar.draftEnter@ai-bar", "aiBar.undo@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Alpha bold words then plain tail here."]);
+  await selectInBody(app, "bold words");
+  await app.press("mod+b");
+  await app.eval(() => getSelection().collapseToEnd());
+  const original = await ai.bodyHtml(app);
+  assert.match(original, /<(b|strong)>bold words<\/(b|strong)>/);
+  await selectAcross(app, "words", "plain tail");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  await app.type("replace plain with fancy");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "round 1", 10000);
+  const body = await dom.body(app);
+  assert.match(body, /^Alpha bold words then fancy tail here\. /, "rewritten in place");
+  assert.equal(count(body, "tail"), 1, `nothing left over (${body})`);
+  await app.press("mod+alt+z");
+  await app.until((s) => s.aiBar === null && s.toasts.some((t) => /AI changes discarded/.test(t)), "discarded");
+  assert.equal(await ai.bodyHtml(app), original, "byte for byte, bold included");
+});
+
+test("Enter inside a result splits the region (WebKit clones its span): the next round rewrites both parts once; undo restores each step", { covers: ["aiBar.result@ai-bar", "aiBar.undo@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Hello there.", "We could meet on Friday if that works for you."]);
+  const original = await ai.bodyHtml(app);
+  await selectInBody(app, "We could meet on Friday if that works for you.");
+  await app.press("mod+j");
+  await app.type("replace Friday with Monday");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "round 1", 10000);
+  // Click into the region after "Monday" and press Enter: the paragraph (and the region) splits.
+  await app.eval(() => {
+    const w = document.querySelector("section.composer [data-pg-ai-region]");
+    const t = [...w.childNodes].find((n) => n.nodeType === 3 && n.data.includes("Monday"));
+    const r = document.createRange();
+    r.setStart(t, t.data.indexOf("Monday") + "Monday".length);
+    r.collapse(true);
+    document.querySelector("section.composer .ed-body").focus();
+    getSelection().removeAllRanges();
+    getSelection().addRange(r);
+  });
+  await app.press("enter");
+  const split = await ai.bodyHtml(app);
+  assert.ok(count(split, "data-pg-ai-region") >= 1);
+  await app.press("mod+j");
+  assert.ok((await ai.field(app)).focused);
+  await app.type("replace Monday with Tuesday");
+  await app.press("enter");
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "round 2", 10000);
+  const body = await dom.body(app);
+  assert.equal(count(body, "if that works for you"), 1, `nothing doubled (${body})`);
+  assert.match(body, /We could meet on Tuesday/);
+  await app.press("mod+z");
+  await waitDom(app, () => /Round 1 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "round 1 again");
+  const back = await dom.body(app);
+  assert.equal(count(back, "if that works for you"), 1, `undo does not double it either (${back})`);
+  assert.match(back, /We could meet on Monday/);
+  await app.press("mod+z");
+  await app.until((s) => s.aiBar === "prompt:selection", "back to the prompt");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed");
+  assert.equal(await ai.bodyHtml(app), original, "the body from before round 1, byte for byte");
+});
+
+test("Error: a new instruction typed after a failed round runs (↵ is not stuck on the old retry); an unchanged field retries", { covers: ["aiBar.errorEnter@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Pay $4,000 now."]);
+  await selectInBody(app, "Pay $4,000 now.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  await app.eval(() => window.__peregrineMock.aiFailNext("rate-limited"));
+  await app.press("mod+3");
+  await app.until((s) => s.aiBar === "error:selection", "error", 10000);
+  await app.type("replace now with today");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "the typed instruction ran", 10000);
+  assert.equal(await ai.region(app), "Pay $4,000 today.", "not the failed chip");
+  await app.eval(() => window.__peregrineMock.aiFailNext("rate-limited"));
+  await app.type("replace today with tomorrow");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "error:selection", "error in a refine", 10000);
+  assert.equal(await ai.region(app), "Pay $4,000 today.", "the result is back while the error shows");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:selection" || s.aiBar === "result:selection", "unchanged field: ↵ retried", 10000);
+  await waitDom(app, () => /Round 2 ·/.test(document.querySelector(".ai-status-line")?.textContent ?? ""), "round 2", 10000);
+  assert.equal(await ai.region(app), "Pay $4,000 tomorrow.");
+});
+
+test("A refine that changes nothing says so in the result (no round added)", { covers: ["aiBar.result@ai-bar"] }, async (app) => {
+  await writeBody(app, ["The total is 100 dollars."]);
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:email", "whole email");
+  await app.type("replace 100 with 4,200");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:email", "round 1", 10000);
+  await app.type("replace zebra with lion");
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:email", "refining");
+  await app.until((s) => s.aiBar === "result:email", "back in the result", 10000);
+  assert.match(await ai.status(app), /No changes\. Try a more specific instruction\./);
+  assert.equal((await ai.field(app)).value, "replace zebra with lion", "the instruction stays to edit");
+  await app.type("!");
+  assert.match(await ai.status(app), /^Round 1 ·/, "typing clears the notice; still round 1");
+});
+
+test("⌘R then Esc while the retry streams: the result it was retrying stays (nothing lost); a failed retry keeps it too", { covers: ["aiBar.result@ai-bar"] }, async (app) => {
+  await insertDraft(app);
+  const r1 = await ai.region(app);
+  assert.ok(r1.trim().length > 0);
+  await app.press("mod+r");
+  await app.until((s) => s.aiBar === "streaming:draft", "retrying");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === "result:draft", "stopped: back in the result");
+  assert.equal(await ai.region(app), r1, "the written draft is still there");
+  assert.match(await ai.status(app), /^Written ·/);
+  await app.eval(() => window.__peregrineMock.aiFailNext("rate-limited"));
+  await app.press("mod+r");
+  await app.until((s) => s.aiBar === "error:draft", "the retry failed", 10000);
+  assert.equal(await ai.region(app), r1, "still there");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed (kept)");
+  assert.ok((await dom.body(app)).startsWith(r1.replace(/\s+/g, " ").trim()), "the kept text is the draft");
+});
+
+test("Switching From while an AI round streams is refused (it would rewrite the body under the stream)", { covers: ["aiBar.draftEnter@ai-bar"] }, async (app) => {
+  // A body long enough that the round is still streaming when From is clicked. Typed key by key
+  // it took 10 s here and over 20 s on CI (the case timed out mid-typing): one insertText puts
+  // the same text in (a real input event; the typing itself is covered elsewhere).
+  await writeBody(app, ["Item 0 costs 100 dollars."]);
+  await app.page.keyboard.insertText(Array.from({ length: 29 }, (_, i) => ` Item ${i + 1} costs 100 dollars.`).join(""));
+  await waitDom(app, () => /Item 29 costs 100 dollars\./.test(document.querySelector("section.composer .ed-body")?.textContent ?? ""), "the whole body is in");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:email", "whole email");
+  await app.type("replace 100 with 4,200");
+  const from0 = await app.eval(() => document.querySelector("section.composer .from-btn .from-email")?.textContent);
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "streaming:email", "streaming");
+  await app.page.click("section.composer .from-btn");
+  await app.press("down", "enter");
+  assert.match(await app.eval(() => document.querySelector("section.composer")?.textContent ?? ""), /AI is still writing/);
+  assert.equal(await app.eval(() => document.querySelector("section.composer .from-btn .from-email")?.textContent), from0, "From did not change");
+  await app.until((s) => s.aiBar === "result:email", "the round finished undisturbed", 10000);
+  assert.ok(!(await ai.region(app)).includes("100 dollars"), "every occurrence rewritten");
+});
+
+test("⌘J scrolls the selection into view above the card; the quick bar follows a scroll or hides", { covers: ["ai.compose@composer", "aiBar.quickBar@composer"] }, async (app) => {
+  await app.page.setViewportSize({ width: 1280, height: 700 });
+  await CTX.composer(app);
+  await app.eval(() => {
+    const b = document.querySelector("section.composer .ed-body");
+    b.innerHTML = Array.from({ length: 40 }, (_, i) => `<div>Line ${i + 1} has some words in it.</div>`).join("");
+    b.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // The selection, or (once focus is in the card's field) the scope the card shows.
+  const visible = () =>
+    app.eval(() => {
+      const h = globalThis.CSS?.highlights?.get("pg-ai-scope");
+      const range = h ? [...h][0] : getSelection().getRangeAt(0);
+      const r = range.getBoundingClientRect();
+      const v = document.querySelector("section.composer .ed-wrap").getBoundingClientRect();
+      return r.top >= v.top - 1 && r.bottom <= v.bottom + 1;
+    });
+  await app.eval(() => {
+    const w = document.querySelector("section.composer .ed-wrap");
+    w.scrollTop = w.scrollHeight;
+  });
+  await selectInBody(app, "Line 40 has");
+  assert.ok(await visible(), "the last line is on screen before ⌘J");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  await app.settle(30);
+  assert.ok(await visible(), "the selection is still on screen with the card open");
+  await app.press("escape");
+  await app.until((s) => s.aiBar === null, "closed");
+  // Quick bar: select line 3, scroll the body; the bar never floats over other lines.
+  await app.eval(() => (document.querySelector("section.composer .ed-wrap").scrollTop = 0));
+  await selectInBody(app, "Line 3 has some");
+  await waitQuick(app);
+  await app.eval(() => (document.querySelector("section.composer .ed-wrap").scrollTop = 120));
+  await app.settle(80);
+  const q = await ai.quick(app);
+  const sel = await app.eval(() => getSelection().getRangeAt(0).getBoundingClientRect().toJSON());
+  if (q) assert.ok(q.rect.top >= sel.bottom - 1 || q.rect.bottom <= sel.top + 1, `the bar moved with the selection (${JSON.stringify(q.rect)} vs ${JSON.stringify(sel)})`);
+  await app.eval(() => (document.querySelector("section.composer .ed-wrap").scrollTop = 600));
+  await waitDom(app, () => !document.querySelector(".ai-quick"), "scrolled out of view: hidden");
+});
+
+test("Tone menu with text already in the field: ↵ picks the highlighted tone and the text goes along as an instruction", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
+  await writeBody(app, ["We can meet on Friday."]);
+  await selectInBody(app, "We can meet on Friday.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  await app.type("keep the dates");
+  await app.press("mod+4");
+  assert.equal((await ai.tones(app))?.active, 0);
+  await app.press("enter");
+  await app.until((s) => s.aiBar === "result:selection", "toned", 10000);
+  assert.match(await ai.region(app), /Hope you're doing well/, "Friendly was applied, not a tone called 'keep the dates'");
+});
+
+test("Narrow window: the quick bar fits (Ask AI… reachable); the tone menu does not push the field out of the card", { covers: ["aiBar.quickBar@composer", "aiBar.tones@ai-bar"] }, async (app) => {
+  await app.page.setViewportSize({ width: 420, height: 760 });
+  await writeBody(app, ["We could maybe perhaps meet sometime on Friday if that works for you."]);
+  await selectInBody(app, "meet sometime");
+  const q = await waitQuick(app);
+  const vw = await app.eval(() => innerWidth);
+  assert.ok(q.rect.left >= 0 && q.rect.right <= vw, `inside the window (${JSON.stringify(q.rect)})`);
+  const ask = await app.eval(() => { const b = document.querySelector(".ai-quick .ai-quick-btn--ask").getBoundingClientRect(); const q = document.querySelector(".ai-quick").getBoundingClientRect(); return b.left >= q.left - 1 && b.right <= q.right + 1 && b.width > 20; });
+  assert.ok(ask, "Ask AI… is fully visible");
+  await app.page.click(".ai-quick .ai-quick-btn--ask");
+  await app.until((s) => s.aiBar === "prompt:selection", "card");
+  const field0 = await app.eval(() => document.querySelector(".ai-bar textarea.ai-input").getBoundingClientRect().toJSON());
+  await app.press("mod+4");
+  assert.ok(await ai.tones(app), "menu open");
+  const r = await app.eval(() => ({ f: document.querySelector(".ai-bar textarea.ai-input").getBoundingClientRect().toJSON(), c: document.querySelector(".ai-bar").getBoundingClientRect().toJSON(), m: document.querySelector(".ai-tone-menu").getBoundingClientRect().toJSON() }));
+  assert.equal(Math.round(r.f.top), Math.round(field0.top), "the field did not move");
+  assert.ok(r.f.top >= r.c.top && r.f.bottom <= r.c.bottom + 1, "the field is inside the card");
+  assert.ok(r.m.bottom <= r.c.top + 1 && r.m.top >= 0, `the menu is above the card, on screen (${JSON.stringify(r.m)})`);
+  await app.type("calm");
+  assert.equal((await ai.field(app)).value, "calm");
 });
 
 /** Poll a page-side predicate. */
-async function waitDom(app, fn, what, timeout = 4000) {
+async function waitDom(app, fn, what, timeout = 4000, arg) {
   const t0 = Date.now();
-  while (!(await app.eval(fn).catch(() => false))) {
+  while (!(await app.eval(fn, arg).catch(() => false))) {
     if (Date.now() - t0 > timeout) throw new Error(`Timed out waiting for: ${what}`);
     await sleep(25);
   }
 }
 
-/** The draft bar's instruction box: its text, size and the line under it. */
+async function waitQuick(app) {
+  await waitDom(app, () => { const q = document.querySelector(".ai-quick"); return !!q && q.style.visibility === "visible"; }, "the quick bar");
+  return ai.quick(app);
+}
+
+/** The instruction box: its text, size and the line under it. */
 const aiBox = (app) =>
   app.eval(() => {
     const t = document.querySelector(".ai-bar textarea.ai-input");
@@ -495,12 +1401,12 @@ const aiBox = (app) =>
     };
   });
 
-test("AI bar draft: long instructions wrap and the box grows; ⇧↵ is a new line; past 6 lines it scrolls; ↵ writes", { covers: ["aiBar.draftNewline@ai-bar", "aiBar.draftEnter@ai-bar"] }, async (app) => {
+test("Draft: long instructions wrap and the box grows; ⇧↵ is a new line; past 6 lines it scrolls; ↵ writes", { covers: ["aiBar.draftNewline@ai-bar", "aiBar.draftEnter@ai-bar"] }, async (app) => {
   await draftBar(app);
   let b = await aiBox(app);
   assert.equal(b.lines, 1, "one line when empty");
-  assert.equal(b.switches, 0, "no 'Use my writing style' switch in the bar");
-  assert.match(b.styleLine ?? "", /Using your writing style/, `the bar says the draft uses your style (${b.styleLine})`);
+  assert.equal(b.switches, 0, "no 'Use my writing style' switch in the card");
+  assert.match(b.styleLine ?? "", /Using your writing style/, `the card says the draft uses your style (${b.styleLine})`);
   const long = "Thank them for the detailed update on the shipment, confirm we can take delivery on Friday morning, and ask whether the customs paperwork has been filed";
   await app.type(long);
   b = await aiBox(app);
@@ -512,7 +1418,6 @@ test("AI bar draft: long instructions wrap and the box grows; ⇧↵ is a new li
   b = await aiBox(app);
   assert.equal((await app.state()).aiBar, "prompt:draft", "⇧↵ did not start the draft");
   assert.ok(b.value.endsWith("\nKeep it short."), "⇧↵ made a new line");
-  assert.ok(b.scrollHeight <= b.clientHeight + 1, "still all visible");
   for (let i = 0; i < 6; i++) {
     await app.press("shift+enter");
     await app.type(`Line ${i}`);
@@ -522,18 +1427,21 @@ test("AI bar draft: long instructions wrap and the box grows; ⇧↵ is a new li
   assert.ok(b.scrollHeight > b.clientHeight, "and scrolls past that");
   await app.press("enter");
   await app.until((s) => s.aiBar === "streaming:draft", "↵ writes");
-  await app.until((s) => s.aiBar === "inserted:draft", "inserted", 10000);
+  await app.until((s) => s.aiBar === "result:draft", "written", 10000);
 });
 
-test("AI bar draft: Esc with instructions typed closes the bar; the composer stays", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
+test("Draft: Esc with instructions typed closes the card; the composer stays; ⌘J brings the instruction back", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
   await draftBar(app);
-  await app.type("a two line\u0020instruction");
+  await app.type("a two line instruction");
   await app.press("shift+enter");
   await app.type("second line");
   await app.press("escape");
-  const s = await app.until((x) => x.aiBar === null, "Esc closed the bar");
+  const s = await app.until((x) => x.aiBar === null, "Esc closed the card");
   assert.ok(s.composer, "composer still open");
   assert.equal(s.focus?.label, "Message", "focus back in the body");
+  await app.press("mod+j");
+  await app.until((x) => x.aiBar === "prompt:draft", "reopened");
+  assert.equal((await ai.field(app)).value, "a two line instruction\nsecond line", "the typed instruction was remembered");
 });
 
 /** Tab from the instruction box to the style line's link (Settings → AI / Set up…). */
@@ -545,7 +1453,7 @@ async function tabToStyleLink(app) {
   assert.ok(await app.eval(() => document.activeElement?.classList.contains("ai-link")), "Tab reaches the style line's link");
 }
 
-test("AI bar: Enter on 'Set up your writing style' opens Settings, not the draft", { covers: ["aiBar.draftEnter@ai-bar"] }, async (app) => {
+test("AI card: Enter on 'Set up your writing style' opens Settings, not the draft", { covers: ["aiBar.draftEnter@ai-bar"] }, async (app) => {
   await draftBar(app);
   const b = await aiBox(app);
   assert.match(b.styleLine ?? "", /Set up your writing style/, `no profile yet (${b.styleLine})`);
@@ -555,10 +1463,10 @@ test("AI bar: Enter on 'Set up your writing style' opens Settings, not the draft
   await app.until((s) => s.dialogs.includes("Settings"), "Enter on the link opens Settings");
   const s = await app.state();
   assert.notEqual(s.aiBar, "streaming:draft", "the draft did not start");
-  assert.notEqual(s.aiBar, "inserted:draft", "nothing was written");
+  assert.notEqual(s.aiBar, "result:draft", "nothing was written");
 });
 
-test("AI bar: the instruction box re-fits when the window narrows (nothing clipped)", { covers: ["aiBar.draftNewline@ai-bar"] }, async (app) => {
+test("AI card: the instruction box re-fits when the window narrows (nothing clipped)", { covers: ["aiBar.draftNewline@ai-bar"] }, async (app) => {
   await draftBar(app);
   await app.type("Thank them for the detailed update on the shipment, confirm we can take delivery on Friday morning, and ask whether the customs paperwork has been filed already");
   let b = await aiBox(app);
@@ -579,56 +1487,73 @@ const composerRoom = (app) =>
     const send = c.querySelector(".cmp-send").getBoundingClientRect();
     const cr = c.getBoundingClientRect();
     const t = c.querySelector(".ai-bar textarea");
+    const go = c.querySelector(".ai-bar .ai-btn--go")?.getBoundingClientRect();
+    const tr = t?.getBoundingClientRect();
+    const inView = (r) => !!r && r.width > 0 && r.right <= innerWidth + 0.5 && r.left >= -0.5 && r.bottom <= innerHeight + 0.5;
     return {
-      // The body not covered by the bar, inside the composer and the window.
       bodyVisible: Math.max(0, Math.min(w.bottom, bar.top, cr.bottom, innerHeight) - Math.max(w.top, cr.top, 0)),
-      sendInView: send.bottom <= innerHeight && send.bottom <= cr.bottom + 0.5,
+      sendInView: send.bottom <= innerHeight && send.bottom <= cr.bottom + 0.5 && inView(send),
       barInside: bar.bottom <= cr.bottom + 0.5,
+      fieldInView: inView(tr) && tr.width >= 60,
+      goInView: inView(go),
+      hScroll: document.documentElement.scrollWidth > innerWidth + 1,
       shaved: t ? (t.clientHeight - 8) % 20 : 0,
     };
   });
 
-test("AI bar in a short window (720×480) with a long Cc: the body and Send stay in view", { covers: ["aiBar.draftNewline@ai-bar"], query: { bigcc: "130" } }, async (app) => {
+test("AI card in a short window (720×480) with a long Cc: the body, the field, its button and Send stay in view", { covers: ["aiBar.draftNewline@ai-bar"], query: { bigcc: "130" } }, async (app) => {
   await app.page.setViewportSize({ width: 720, height: 480 });
   await app.openThread();
   await app.press("enter");
   await app.until((s) => s.composer?.title === "Reply all", "Reply all composer");
-  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.page.click("section.composer .ed-body > div:first-child");
   await app.press("mod+j");
-  await app.until((s) => s.aiBar === "prompt:draft", "AI bar");
+  await app.until((s) => s.aiBar === "prompt:draft", "AI card");
   for (let i = 0; i < 8; i++) {
     await app.type(`Instruction line ${i} with a few words`);
     await app.press("shift+enter");
   }
   let r = await composerRoom(app);
-  assert.ok(r.sendInView && r.barInside, `Send and the bar inside the composer, in the window (${JSON.stringify(r)})`);
+  assert.ok(r.sendInView && r.barInside && r.fieldInView && r.goInView, `Send, field and button in view (${JSON.stringify(r)})`);
   assert.ok(r.bodyVisible >= 40, `the body keeps some room (${r.bodyVisible}px)`);
   assert.equal(r.shaved, 0, "the box shows whole lines");
   const b = await aiBox(app);
   assert.ok(b.scrollHeight > b.clientHeight, "the instructions scroll instead");
-  // Open the long Cc too: the box gives way again.
   await app.page.focus('section.composer input[aria-label="Cc"]');
   await app.settle(150);
   r = await composerRoom(app);
-  assert.ok(r.sendInView && r.barInside, `with Cc open: Send and the bar still inside (${JSON.stringify(r)})`);
+  assert.ok(r.sendInView && r.barInside, `with Cc open: Send and the card still inside (${JSON.stringify(r)})`);
   assert.ok(r.bodyVisible >= 16, `with Cc open: the body still shows (${r.bodyVisible}px)`);
-  // Fold Cc again (back to the instructions): the box grows back.
   await app.page.focus(".ai-bar textarea");
   await app.settle(150);
   r = await composerRoom(app);
   assert.ok(r.sendInView && r.barInside && r.bodyVisible >= 40, `Cc folded again (${JSON.stringify(r)})`);
-  assert.ok(await app.eval(() => !document.querySelector(".ed-tools")?.offsetParent), "the formatting toolbar steps aside in a short window while the bar is up");
+  assert.ok(await app.eval(() => !document.querySelector(".ed-tools")?.offsetParent), "the formatting toolbar steps aside in a short window while the card is up");
   await app.press("escape");
-  await app.until((s) => s.aiBar === null, "bar closed");
+  await app.until((s) => s.aiBar === null, "card closed");
   assert.ok(await app.eval(() => !!document.querySelector(".ed-tools")?.offsetParent), "and is back once it closes");
 });
 
-test("AI bar follows Settings → AI 'Write in my style'; the old per-bar switch's off migrates once", { covers: ["ai.compose@composer"], init: () => localStorage.setItem("pg.ai.useVoice", "0") }, async (app) => {
+test("AI card at 400px wide, in a result: field, button, chips row and Send all in view, no sideways scroll", { covers: ["aiBar.result@ai-bar"] }, async (app) => {
+  await app.page.setViewportSize({ width: 400, height: 760 });
+  await writeBody(app, ["We could maybe perhaps meet sometime on Friday if that works for you."]);
+  await selectInBody(app, "We could maybe perhaps meet sometime on Friday if that works for you.");
+  await app.press("mod+j");
+  await app.until((s) => s.aiBar === "prompt:selection", "selection");
+  let r = await composerRoom(app);
+  assert.ok(r.fieldInView && r.goInView && r.sendInView && !r.hScroll, `prompt at 400px (${JSON.stringify(r)})`);
+  await app.press("mod+1");
+  await app.until((s) => s.aiBar === "result:selection", "result", 10000);
+  r = await composerRoom(app);
+  assert.ok(r.fieldInView && r.goInView && r.sendInView && !r.hScroll, `result at 400px (${JSON.stringify(r)})`);
+  assert.ok(await app.eval(() => { const c = document.querySelector(".ai-chips").getBoundingClientRect(); return c.width > 0 && c.right <= innerWidth + 0.5; }), "the chip row fits (it scrolls inside itself)");
+});
+
+test("AI card follows Settings → AI 'Write in my style'; the old per-bar switch's off migrates once", { covers: ["ai.compose@composer"], init: () => localStorage.setItem("pg.ai.useVoice", "0") }, async (app) => {
   await draftBar(app);
-  let b = await aiBox(app);
+  const b = await aiBox(app);
   assert.match(b.styleLine ?? "", /Writing style off/, `migrated off (${b.styleLine})`);
   assert.equal(await app.eval(() => localStorage.getItem("pg.ai.useVoice")), null, "the old key is gone");
-  // The setting is what the bar follows: turn it back on in Settings → AI, from the keyboard.
   await tabToStyleLink(app);
   await app.press("enter");
   await app.until((s) => s.dialogs.includes("Settings"), "Enter on the link opens Settings");
@@ -636,195 +1561,6 @@ test("AI bar follows Settings → AI 'Write in my style'; the old per-bar switch
   assert.equal(await app.eval(() => document.querySelector('input[aria-label="Write in my style"]').checked), false, "shown off");
   await app.eval(() => document.querySelector('input[aria-label="Write in my style"]').click());
   await waitDom(app, () => document.querySelector('input[aria-label="Write in my style"]').checked, "on again");
-});
-
-test("AI bar Esc: while streaming cancels (body restored, bar back to the prompt); then closes", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
-  await draftBar(app);
-  await app.type("write a long reply");
-  await app.press("enter");
-  await app.until((s) => s.aiBar === "streaming:draft", "streaming");
-  await app.press("escape");
-  let s = await app.until((x) => x.aiBar === "prompt:draft", "cancelled back to the prompt");
-  assert.ok(s.composer, "the composer did not close");
-  assert.equal((await dom.firstPara(app)).trim(), "", "the half-written draft was taken out");
-  await app.press("escape");
-  s = await app.until((x) => x.aiBar === null, "second Esc closes the bar");
-  assert.ok(s.composer, "composer still open (Esc belonged to the bar)");
-});
-
-test("AI bar Esc: in the tone list goes back to the ops; again closes", { covers: ["aiBar.escape@ai-bar"] }, async (app) => {
-  await editBar(app);
-  await app.press("4");
-  let o = await dom.aiOps(app);
-  assert.ok(o.tones, "4 opened the tone list");
-  await app.press("escape");
-  o = await dom.aiOps(app);
-  assert.ok(o.ops && !o.tones, `Esc went back to the ops (${JSON.stringify(o)})`);
-  assert.equal((await app.state()).aiBar, "prompt:edit");
-  await app.press("escape");
-  await app.until((s) => s.aiBar === null, "closed");
-});
-
-const OPS = [
-  ["1", /Shorten/i],
-  ["2", /Lengthen|Expand|Longer/i],
-  ["3", /grammar/i],
-];
-for (const [key, label] of OPS) {
-  test(`AI bar edit: ${key} runs its op and shows the review`, { covers: ["aiBar.ops@ai-bar"] }, async (app) => {
-    await editBar(app);
-    await app.press(key);
-    await app.until((s) => s.aiBar === "streaming:edit", "rewriting");
-    await app.until((s) => s.aiBar === "review:edit", "review", 10000);
-    const o = await dom.aiOps(app);
-    assert.match(o.status ?? "", label, `review status names the op (${o.status})`);
-  });
-}
-
-test("AI bar edit: 4 opens the tone list", { covers: ["aiBar.ops@ai-bar"] }, async (app) => {
-  await editBar(app);
-  await app.press("4");
-  await sleep(100);
-  const o = await dom.aiOps(app);
-  assert.ok(o.tones && !o.ops, `tone list shown (${JSON.stringify(o)})`);
-});
-
-test("AI bar edit: →/↓/Tab and ←/↑/⇧Tab move between ops (wrapping); ↵ picks", { covers: ["aiBar.opCycle@ai-bar"] }, async (app) => {
-  await editBar(app);
-  const at = async () => (await dom.aiOps(app)).active;
-  const steps = [
-    ["right", 1],
-    ["down", 2],
-    ["tab", 3],
-    ["tab", 0],
-    ["left", 3],
-    ["up", 2],
-    ["shift+tab", 1],
-    ["shift+tab", 0],
-    ["up", 3],
-    ["down", 0],
-  ];
-  for (const [k, want] of steps) {
-    await app.press(k);
-    assert.equal(await at(), want, `after ${k}`);
-  }
-  await app.press("right", "right"); // Fix grammar
-  await app.press("enter");
-  await app.until((s) => s.aiBar === "streaming:edit", "↵ ran the active op");
-  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
-  assert.match((await dom.aiOps(app)).status ?? "", /grammar/i);
-});
-
-const toneValue = (app) => app.eval(() => document.querySelector(".ai-input--tone")?.value);
-const toneFocused = (app) => app.eval(() => document.activeElement === document.querySelector(".ai-input--tone"));
-
-test("AI bar tones: the list opens with the caret in the describe field; \"5th-grade level\" types (the 5 never picks)", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
-  await editBar(app);
-  await app.press("4");
-  await sleep(100);
-  assert.ok((await dom.aiOps(app)).tones, "4 opened the tone list");
-  assert.ok(await toneFocused(app), "the caret is in the describe field");
-  await app.press("5");
-  await sleep(150);
-  assert.equal((await app.state()).aiBar, "prompt:edit", "the 5 typed, no tone picked");
-  assert.equal(await toneValue(app), "5");
-  await app.type("th-grade level");
-  await app.press("enter");
-  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
-  assert.match((await dom.aiOps(app)).status ?? "", /New 5th-grade level version/i);
-});
-
-test("AI bar tones: ⇧1 / ⇧2 type ! and @ into the field (no tone picked)", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
-  await editBar(app);
-  await app.press("4");
-  await sleep(100);
-  await app.press("shift+2", "shift+1");
-  await sleep(150);
-  assert.equal((await app.state()).aiBar, "prompt:edit", "no tone picked");
-  assert.equal(await toneValue(app), "@!");
-});
-
-test("AI bar tones: a held 4 (auto-repeat) opens the list and does not pick a tone or type", { covers: ["aiBar.tones@ai-bar", "aiBar.ops@ai-bar"] }, async (app) => {
-  await editBar(app);
-  await app.press("4");
-  await sleep(100);
-  for (let i = 0; i < 3; i++) {
-    await app.eval(() => {
-      const t = document.activeElement ?? document.body;
-      t.dispatchEvent(new KeyboardEvent("keydown", { key: "4", code: "Digit4", repeat: true, bubbles: true, cancelable: true }));
-    });
-  }
-  await sleep(150);
-  const o = await dom.aiOps(app);
-  assert.ok(o.tones, `still on the tone list (${JSON.stringify(o)})`);
-  assert.equal((await app.state()).aiBar, "prompt:edit", "no tone picked");
-  assert.equal(await toneValue(app), "", "the repeats did not type");
-});
-
-test("AI bar tones: ↵ uses the typed tone; digits typed after text go into the field", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
-  await editBar(app);
-  await app.press("4");
-  await app.type("pirate 2");
-  await sleep(100);
-  assert.equal((await app.state()).aiBar, "prompt:edit", "the 2 after text was typed, not a pick");
-  assert.equal(await toneValue(app), "pirate 2");
-  await app.press("enter");
-  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
-  assert.match((await dom.aiOps(app)).status ?? "", /New pirate 2 version/i);
-});
-
-test("AI bar tones: with text in the describe field ⌘6 still picks Apologetic", { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
-  await editBar(app);
-  await app.press("4");
-  await sleep(100);
-  await app.press("2");
-  await sleep(150);
-  assert.equal((await app.state()).aiBar, "prompt:edit", "the 2 typed into the field, no tone picked");
-  assert.equal(await toneValue(app), "2");
-  await app.press("mod+6");
-  await app.until((s) => s.aiBar === "streaming:edit" || s.aiBar === "review:edit", "⌘6 picked a tone");
-  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
-  assert.match((await dom.aiOps(app)).status ?? "", /New apologetic version/i);
-});
-
-for (const [n, tone] of [["1", "friendly"], ["6", "apologetic"]]) {
-  test(`AI bar tones: ⌘${n} picks ${tone} from the tone list`, { covers: ["aiBar.tones@ai-bar"] }, async (app) => {
-    await editBar(app);
-    await app.press("4");
-    await app.press(`mod+${n}`);
-    await app.until((s) => s.aiBar === "streaming:edit" || s.aiBar === "review:edit", "rewriting");
-    await app.until((s) => s.aiBar === "review:edit", "review", 10000);
-    assert.match((await dom.aiOps(app)).status ?? "", new RegExp(`New ${tone} version`, "i"));
-  });
-}
-
-test("AI bar review: R retries, ↵ replaces the selection (toast with ⌘Z undo)", { covers: ["aiBar.review@ai-bar"] }, async (app) => {
-  await editBar(app);
-  const before = await dom.firstPara(app);
-  await app.press("1");
-  await app.until((s) => s.aiBar === "review:edit", "review", 10000);
-  await app.press("r");
-  await app.until((s) => s.aiBar === "streaming:edit", "R retried");
-  await app.until((s) => s.aiBar === "review:edit", "review again", 10000);
-  await app.press("enter");
-  const s = await app.until((x) => x.aiBar === null && x.toasts.some((t) => /Replaced with AI text/.test(t)), "replaced");
-  assert.notEqual(await dom.firstPara(app), before, "the selection was replaced");
-  assert.equal(s.focus?.label, "Message", "focus back in the body");
-  // ⌘Z right after restores the original.
-  await app.press("mod+z");
-  await app.until((x) => x.toasts.some((t) => /Original text restored/.test(t)), "⌘Z restored the original");
-  assert.equal(await dom.firstPara(app), before);
-});
-
-test("AI bar error: ↵ runs the card's next step (retry succeeds)", { covers: ["aiBar.errorEnter@ai-bar"] }, async (app) => {
-  await draftBar(app);
-  await app.eval(() => window.__peregrineMock.aiFailNext("rate-limited"));
-  await app.type("say thanks");
-  await app.press("enter");
-  await app.until((s) => s.aiBar === "error:draft", "error card", 10000);
-  await app.press("enter");
-  await app.until((s) => s.aiBar === "streaming:draft" || s.aiBar === "inserted:draft", "↵ retried");
-  await app.until((s) => s.aiBar === "inserted:draft", "inserted after retry", 10000);
 });
 
 test("AI bar error with no default model: ↵ opens Settings → AI (one dialog, cursor in the model search); Esc twice closes it, the composer stays", { covers: ["aiBar.errorEnter@ai-bar", "ai.settings@ai-card"], query: { ai: "key" } }, async (app) => {
@@ -921,15 +1657,284 @@ test("⇧S in the list: toast 'Open a conversation to summarise it', no card", {
   assert.equal(s.thread, null);
 });
 
-test("⇧S in a conversation streams a summary; ⇧S on the card asks again", { covers: ["ai.summarize@thread", "ai.summarize@ai-summary"] }, async (app) => {
+test("⇧S in a conversation streams a summary; ⇧S on the card keeps it (no new request); ↻ asks again", { covers: ["ai.summarize@thread", "ai.summarize@ai-summary"] }, async (app) => {
   await app.openThread();
   await app.press("shift+s");
   await app.until((s) => s.summary, "card");
   await app.until((s) => s.summary === "done", "done", 10000);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1);
   await app.press("shift+s");
-  let s = await app.until((x) => x.summary === "loading", "⇧S on the card re-asks (loading)", 3000);
+  let s = await app.until((x) => x.summary === "done", "the card stays");
+  await sleep(300);
+  s = await app.state();
+  assert.equal(s.summary, "done", "⇧S on a current summary does not re-ask");
   assert.ok(!s.toasts.some((t) => /Open a conversation/.test(t)));
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1, "no second request");
+  await app.click('section.ai-sum button[aria-label="Summarise again"]');
+  s = await app.until((x) => x.summary === "loading", "↻ re-asks (loading)", 3000);
   s = await app.until((x) => x.summary === "done", "done again", 10000);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 2);
+});
+
+test("Stored summary: leaving and opening the conversation again shows it with no request; Esc then leaves the conversation", { covers: ["ai.summarize@thread", "nav.back@thread"] }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "summary written", 10000);
+  const sent = (await aiLog(app)).length;
+  // Away (J to the next conversation, K back) and back: the card is there, nothing sent.
+  await app.press("j");
+  await app.until((x) => x.thread && x.thread.id !== tid, "next conversation");
+  await app.press("k");
+  s = await app.until((x) => x.thread?.id === tid && x.summary === "done", "back: the stored summary shows");
+  // Out to the list and in again.
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.press("enter");
+  s = await app.until((x) => x.thread?.id === tid && x.summary === "done", "reopened: the stored summary shows");
+  assert.equal((await aiLog(app)).length, sent, "showing a stored summary sends nothing");
+  assert.ok(await app.eval(() => /from earlier/.test(document.querySelector("section.ai-sum")?.textContent ?? "")), "marked as written earlier");
+  // ⇧S shows it, never re-spends.
+  await app.press("shift+s");
+  await sleep(300);
+  assert.equal((await app.state()).summary, "done");
+  assert.equal((await aiLog(app)).length, sent, "⇧S on a stored current summary sends nothing");
+  // A card that opened by itself does not hold Esc: after ⇧S it does (closes first).
+  await app.press("escape");
+  s = await app.until((x) => !x.summary, "Esc closes the summoned card first");
+  assert.equal(s.thread?.id, tid);
+  await app.press("escape");
+  await app.until((x) => !x.thread, "then the conversation");
+  // Reopened once more: shown, and this time Esc goes straight back to the list.
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid && x.summary === "done", "shown again");
+  await app.press("escape");
+  s = await app.until((x) => !x.thread, "Esc leaves the conversation (the card did not open on request)");
+  assert.equal((await aiLog(app)).length, sent);
+});
+
+test("Leaving a conversation while its summary is being written: it finishes, is kept, and shows on return with no second request", { covers: ["ai.summarize@thread"] }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "loading", "writing", 3000);
+  // Move on before it is done.
+  await app.press("j");
+  await app.until((x) => x.thread && x.thread.id !== tid, "next conversation");
+  await sleep(2500); // the stream ends meanwhile, with its card gone
+  await app.press("k");
+  s = await app.until((x) => x.thread?.id === tid && x.summary === "done", "back: the summary is there", 10000);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1, "paid for once");
+  // Out to the list, front caches cleared (as after a restart): the stored one shows.
+  await app.press("escape");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid && x.summary === "done", "stored and shown");
+  await app.press("shift+s");
+  await sleep(300);
+  assert.equal((await aiLog(app)).filter((r) => r.action === "summarize").length, 1, "⇧S does not ask again");
+});
+
+test("Stored summary after new mail: shown 'Before the latest message · Update'; Update asks again", { covers: ["ai.summarize@thread"] }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await app.press("shift+s");
+  await app.until((x) => x.summary === "done", "summary written", 10000);
+  await app.press("escape");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.eval((id) => window.__peregrineMock.reply(id), tid);
+  await sleep(300);
+  const sent = (await aiLog(app)).length;
+  s = await app.state();
+  const row = s.rows.findIndex((r) => r.id === tid);
+  assert.ok(row >= 0, "the conversation is still listed");
+  await app.page.click(`.tl [role=option][data-thread-id="${tid}"]`);
+  await app.until((x) => x.thread?.id === tid, "open");
+  await app.until((x) => x.summary === "done", "the older summary shows");
+  const meta = await app.eval(() => document.querySelector("section.ai-sum .ai-sum-stale")?.textContent ?? null);
+  assert.match(meta ?? "", /Before the latest message · Update/);
+  assert.equal((await aiLog(app)).length, sent, "nothing sent on open");
+  await app.click("section.ai-sum .ai-sum-stale");
+  await app.until((x) => x.summary === "loading", "Update asks again", 3000);
+  await app.until((x) => x.summary === "done", "updated", 10000);
+  assert.equal((await aiLog(app)).length, sent + 1);
+});
+
+// "Action for you" (owner request, 4 Dec 2026): every full summary ends with a verdict for the
+// owner, shown as the card's footer row (label, badge, detail), never as a line of text.
+const actionRow = (app) =>
+  app.eval(() => {
+    const card = document.querySelector("section.ai-sum");
+    const row = card?.querySelector(".ai-sum-action");
+    return {
+      row: !!row,
+      action: row?.getAttribute("data-action") ?? null,
+      badge: row?.querySelector(".ai-sum-badge")?.textContent ?? null,
+      badgeClass: row?.querySelector(".ai-sum-badge")?.className ?? null,
+      label: row?.querySelector(".ai-sum-action-label")?.textContent ?? null,
+      detail: row?.querySelector(".ai-sum-action-detail")?.textContent ?? null,
+      bodyHasLine: /Action for you:/.test(card?.querySelector(".ai-sum-body")?.textContent?.replace(row?.textContent ?? "", "") ?? ""),
+      badgeColor: row ? getComputedStyle(row.querySelector(".ai-sum-badge")).color : null,
+    };
+  });
+
+test("⇧S: the summary ends with 'Action for you' as a footer row — Yes, Waiting on you, None, markdown, and none at all", { covers: ["ai.summarize@thread"] }, async (app) => {
+  const forms = [
+    ["yes", "yes", "Yes", /asks: “can you confirm the plan for/],
+    ["waiting", "waiting", "Waiting on you", /waited on your decision/],
+    ["none", "none", "None", /^FYI; .+ owns the follow-up\.$/],
+    ["markdown", "yes", "Yes", /^.+: “send the signed copy”$/],
+  ];
+  let s = await app.openThread();
+  const colors = {};
+  for (const [form, action, badge, detail] of forms) {
+    await app.eval((f) => window.__peregrineMock.aiSummaryAction(f), form);
+    if (s.summary === "done") await app.click('section.ai-sum button[aria-label="Summarise again"]');
+    else await app.press("shift+s");
+    await app.until((x) => x.summary === "loading", `${form}: writing`, 3000);
+    s = await app.until((x) => x.summary === "done", `${form}: done`, 10000);
+    const r = await actionRow(app);
+    assert.equal(r.row, true, `${form}: footer row`);
+    assert.equal(r.label, "Action for you");
+    assert.equal(r.action, action, form);
+    assert.equal(r.badge, badge, form);
+    assert.match(r.badgeClass, new RegExp(`ai-sum-badge--${action}`));
+    assert.match(r.detail ?? "", detail, `${form}: detail ${JSON.stringify(r.detail)}`);
+    assert.equal(r.bodyHasLine, false, `${form}: the line is not in the summary text`);
+    colors[action] = r.badgeColor;
+  }
+  // The three badges look different (accent, amber, muted).
+  await app.eval((f) => window.__peregrineMock.aiSummaryAction(f), "waiting");
+  await app.click('section.ai-sum button[aria-label="Summarise again"]');
+  await app.until((x) => x.summary === "done", "waiting again", 10000);
+  colors.waiting = (await actionRow(app)).badgeColor;
+  assert.equal(new Set([colors.yes, colors.waiting, colors.none]).size, 3, JSON.stringify(colors));
+  // The model left the line out: no row, the summary as written.
+  await app.eval(() => window.__peregrineMock.aiSummaryAction("missing"));
+  await app.click('section.ai-sum button[aria-label="Summarise again"]');
+  await app.until((x) => x.summary === "done", "missing: done", 10000);
+  assert.equal((await actionRow(app)).row, false, "no line, no row");
+  // Kept: out and back in (front caches cleared, as after a restart) shows the stored action.
+  await app.eval(() => window.__peregrineMock.aiSummaryAction("waiting"));
+  await app.click('section.ai-sum button[aria-label="Summarise again"]');
+  await app.until((x) => x.summary === "done", "waiting: done", 10000);
+  const sent = (await aiLog(app)).length;
+  const tid = (await app.state()).thread.id;
+  await app.press("escape");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid && x.summary === "done", "stored and shown");
+  const r = await actionRow(app);
+  assert.equal(r.action, "waiting", "the stored action shows on reopen");
+  assert.equal((await aiLog(app)).length, sent, "nothing sent");
+  await app.eval(() => window.__peregrineMock.aiSummaryAction(null));
+});
+
+test("A summary stored before 'Action for you' shows as before (no row) and is not asked again", { covers: ["ai.summarize@thread"] }, async (app) => {
+  const s0 = await app.state();
+  const tid = s0.rows[2].id;
+  await app.eval((id) => window.__peregrineMock.storeLegacySummary(id, "Bob and Ana agreed the plan.\n- Next step: send the contract."), tid);
+  await app.page.click(`.tl [role=option][data-thread-id="${tid}"]`);
+  let s = await app.until((x) => x.thread?.id === tid && x.summary === "done", "the legacy summary shows");
+  const r = await actionRow(app);
+  assert.equal(r.row, false, "no action row for a summary stored before it");
+  assert.ok(await app.eval(() => /agreed the plan/.test(document.querySelector("section.ai-sum")?.textContent ?? "")));
+  assert.equal(await app.eval(() => !!document.querySelector("section.ai-sum .ai-sum-stale")), false, "not marked for an update");
+  // ⇧S on it shows it: no new request (never re-spent automatically).
+  await app.press("shift+s");
+  await sleep(400);
+  s = await app.state();
+  assert.equal(s.summary, "done");
+  assert.equal((await aiLog(app)).filter((x) => x.action === "summarize").length, 0, "nothing asked");
+});
+
+test("Automatic one-line summaries: rows that need the owner show a quiet marker; the card's footer shows the verdict", { covers: ["ai.summarize@thread"], query: { autosum: "1" } }, async (app) => {
+  const read = () =>
+    app.eval(() =>
+      [...document.querySelectorAll(".tl [role=option]")].map((el) => ({
+        id: el.getAttribute("data-thread-id"),
+        line: !!el.querySelector(".row-snippet--ai"),
+        act: el.querySelector(".row-ai-act")?.getAttribute("data-action") ?? null,
+        text: el.querySelector(".row-ai-act")?.textContent ?? null,
+      })),
+    );
+  let rows = [];
+  for (let i = 0; i < 40; i++) {
+    rows = await read();
+    if (rows.filter((r) => r.line).length >= 2) break;
+    await sleep(150);
+  }
+  const lined = rows.filter((r) => r.line);
+  assert.ok(lined.length >= 2, `one-line summaries on screen: ${JSON.stringify(rows.slice(0, 12))}`);
+  assert.ok(rows.every((r) => !r.act || r.line), "a marker only with a line");
+  // Each verdict on a row of its own (yes, waiting, none, stored before it).
+  const forms = ["yes", "waiting", "none", "legacy"];
+  const pick = Object.fromEntries(lined.slice(0, 4).map((r, i) => [r.id, forms[i]]));
+  if (lined.length < 4) Object.assign(pick, { [lined[0].id]: "yes", [lined[1].id]: "waiting" });
+  await app.eval((m) => window.__peregrineMock.aiAutoActions(m), pick);
+  const want = (id) => ({ yes: "yes", waiting: "waiting" })[pick[id]] ?? null;
+  for (let i = 0; i < 40; i++) {
+    rows = await read();
+    if (Object.keys(pick).every((id) => rows.find((r) => r.id === id)?.act === want(id))) break;
+    await sleep(100);
+  }
+  for (const id of Object.keys(pick)) assert.equal(rows.find((r) => r.id === id)?.act, want(id), `${id} (${pick[id]})`);
+  const yes = rows.find((r) => r.act === "yes");
+  const waiting = rows.find((r) => r.act === "waiting");
+  assert.equal(yes.text, "needs your reply");
+  assert.equal(waiting.text, "waiting on you");
+  for (const id of Object.keys(pick).filter((x) => !want(x))) assert.ok(rows.find((r) => r.id === id)?.line, `${pick[id]}: the line, no marker`);
+  // The marker is subtle: smaller than the line, no background.
+  const st = await app.eval((id) => {
+    const el = document.querySelector(`.tl [role=option][data-thread-id="${id}"] .row-ai-act`);
+    const cs = getComputedStyle(el);
+    return { bg: cs.backgroundColor, size: parseFloat(cs.fontSize), line: parseFloat(getComputedStyle(el.parentElement).fontSize) };
+  }, yes.id);
+  assert.ok(st.size <= st.line && /rgba\(0, 0, 0, 0\)|transparent/.test(st.bg), JSON.stringify(st));
+  // Yes and Waiting differ by more than hue: weight and a filled / hollow dot.
+  const look = await app.eval(
+    (ids) =>
+      ids.map((id) => {
+        const el = document.querySelector(`.tl [role=option][data-thread-id="${id}"] .row-ai-act`);
+        return { weight: getComputedStyle(el).fontWeight, dot: getComputedStyle(el, "::before").content };
+      }),
+    [yes.id, waiting.id],
+  );
+  assert.notEqual(look[0].weight, look[1].weight, JSON.stringify(look));
+  assert.notEqual(look[0].dot, look[1].dot, JSON.stringify(look));
+  // A full-length line (as a real one-liner can be): the sentence is cut, the marker stays in view.
+  await app.eval((id) => window.__peregrineMock.aiAutoActions({ [id]: "yes" }, [id]), yes.id);
+  let box = null;
+  for (let i = 0; i < 40; i++) {
+    box = await app.eval((id) => {
+      const row = document.querySelector(`.tl [role=option][data-thread-id="${id}"]`);
+      const line = row?.querySelector(".row-snippet--ai");
+      const act = row?.querySelector(".row-ai-act");
+      if (!line || !act) return null;
+      const l2 = row.querySelector(".row-line2").getBoundingClientRect();
+      const a = act.getBoundingClientRect();
+      return { long: line.textContent.length > 120, cut: line.scrollWidth > line.clientWidth, inside: a.width > 0 && a.left >= l2.left - 1 && a.right <= l2.right + 1, aw: a.width };
+    }, yes.id);
+    if (box?.long) break;
+    await sleep(100);
+  }
+  assert.ok(box?.long, `long line shown: ${JSON.stringify(box)}`);
+  assert.ok(box.cut, `the sentence is cut to fit: ${JSON.stringify(box)}`);
+  assert.ok(box.inside, `the marker is within the row: ${JSON.stringify(box)}`);
+  // Opening the conversation: the automatic summary card carries the verdict too (no detail).
+  // (Prefetched details read the verdicts from before they were set: forget them first.)
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.page.click(`.tl [role=option][data-thread-id="${yes.id}"]`);
+  await app.until((x) => x.thread?.id === yes.id && x.summary === "done", "automatic summary card");
+  const r = await actionRow(app);
+  assert.equal(r.action, "yes");
+  assert.equal(r.detail, null);
+  assert.equal((await aiLog(app)).length, 0, "nothing sent");
 });
 
 test("⇧S after J/K through conversations, palette and Settings opened and closed (order)", { covers: ["ai.summarize@thread"] }, async (app) => {
@@ -1014,6 +2019,186 @@ test("⇧S in the palette types into its input", { covers: ["ai.summarize@palett
   await CTX.palette(app);
   await inert(app, "shift+s", "the palette");
   assert.equal(await dom.palInput(app), "S");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// ai.translate (⇧T) — ?langs=1 puts a Nepali (top) and a Hindi conversation in the Inbox
+// ════════════════════════════════════════════════════════════════════════
+
+const LANGS = { langs: "1" };
+const trLine = (app) =>
+  app.eval(() => {
+    const el = document.querySelector(".ai-tr");
+    return el ? { state: el.getAttribute("data-state"), text: [...el.children].map((c) => c.textContent.trim()).filter(Boolean).join(" ") } : null;
+  });
+const translatedBodies = (app) => app.eval(() => [...document.querySelectorAll("article.tv [data-translated]")].map((e) => e.textContent.replace(/\s+/g, " ").trim()));
+/** Poll an async DOM check (app.until takes the shared state probe only). */
+async function waitFor(app, check, what, timeout = 4000) {
+  const t0 = Date.now();
+  for (;;) {
+    try {
+      if (await check()) return;
+    } catch {
+      /* not yet */
+    }
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out after ${timeout} ms waiting for: ${what} (line ${JSON.stringify(await trLine(app))})`);
+    await sleep(25);
+  }
+}
+
+/** inert() plus the translate line and translated bodies (not in the shared probe). */
+async function inertTr(app, key, what) {
+  const snap = async () => ({ line: await trLine(app), bodies: (await translatedBodies(app)).length });
+  const before = await snap();
+  const after = await inert(app, key, what);
+  await sleep(150);
+  assert.deepEqual(await snap(), before, `${key} in ${what} changed the translation`);
+  return after;
+}
+const translates = async (app) => (await aiLog(app)).filter((r) => r.action === "translate");
+
+test("⇧T translates a Nepali conversation in place, toggles the original, and reopens translated with no request", { covers: ["ai.translate@thread"], query: LANGS }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  assert.match(tid, /^lang-nepali-/, "the Nepali fixture is on top");
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "translate offered");
+  let line = await trLine(app);
+  assert.match(line.text, /Written in Nepali · Translate to English/);
+  assert.equal((await translates(app)).length, 0, "detection sends nothing");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated", 10000);
+  line = await trLine(app);
+  assert.match(line.text, /Translated from Nepali · Show original/);
+  const bodies = await translatedBodies(app);
+  assert.ok(bodies.some((b) => /room number 3/.test(b)), `the newest Nepali message shows in English: ${JSON.stringify(bodies)}`);
+  const sent = await translates(app);
+  assert.equal(sent.length, 2, `one request per Nepali message, none for the English reply: ${JSON.stringify(sent)}`);
+  assert.ok(sent.every((r) => !/:m1$/.test(r.messageId)), "the English message is not sent");
+  // ⇧T: originals; again: translations. No requests.
+  await app.press("shift+t");
+  await waitFor(app, async () => (await translatedBodies(app)).length === 0 && /Show translation/.test((await trLine(app))?.text ?? ""), "originals");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await translatedBodies(app)).length > 0 && (await trLine(app))?.state === "translated", "translations again");
+  assert.equal((await translates(app)).length, 2);
+  // Leave and come back: translated at once, nothing sent.
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid, "reopened");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated" && (await translatedBodies(app)).length > 0, "reopened translated");
+  assert.equal((await translates(app)).length, 2, "the stored translation is shown with no request");
+});
+
+test("⇧T: Hindi is offered too; an English conversation gets no line, and ⇧T still translates it on request", { covers: ["ai.translate@thread"], query: LANGS }, async (app) => {
+  await app.press("j");
+  let s = await app.openThread();
+  assert.match(s.thread.id, /^lang-hindi-/);
+  await waitFor(app, async () => /Written in Hindi/.test((await trLine(app))?.text ?? ""), "Hindi offered");
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  await app.press("j");
+  s = await app.openThread();
+  assert.ok(!/^lang-/.test(s.thread.id), "an English conversation");
+  await sleep(300);
+  assert.equal(await trLine(app), null, "no translate line for English mail (nothing offered on a guess)");
+  assert.equal((await translates(app)).length, 0);
+  // Romanised or code-mixed mail is detected as English: ⇧T translates what is on screen anyway.
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated on request", 10000);
+  const line = await trLine(app);
+  assert.match(line.text, /Translated into English · Show original/);
+  const sent = await translates(app);
+  assert.ok(sent.length >= 1 && sent.every((r) => r.threadId === s.thread.id), JSON.stringify(sent));
+  assert.equal((await translatedBodies(app)).length, sent.length, "one translated body per request");
+  // ⇧T toggles from here, with no request.
+  await app.press("shift+t");
+  await waitFor(app, async () => (await translatedBodies(app)).length === 0, "originals");
+  assert.equal((await translates(app)).length, sent.length);
+});
+
+test("Translate again redoes a stored translation (one request per message)", { covers: ["ai.translate@thread"], query: LANGS }, async (app) => {
+  await app.openThread();
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated", 10000);
+  const n = (await translates(app)).length;
+  assert.ok(/Translate again/.test((await trLine(app)).text));
+  await app.click(".ai-tr .ai-tr-again");
+  await waitFor(app, async () => (await translates(app)).length === n * 2, "asked again", 5000);
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated again", 10000);
+});
+
+test("An incomplete translation is shown with a note and not stored: reopening offers it again", { covers: ["ai.translate@thread"], query: { ...LANGS, trcut: "1" } }, async (app) => {
+  let s = await app.openThread();
+  const tid = s.thread.id;
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await app.press("shift+t");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated", 10000);
+  assert.match((await trLine(app)).text, /Only partly translated from Nepali/);
+  assert.ok(await app.eval(() => !!document.querySelector("article.tv [data-incomplete] .ai-tr-partial")), "the note under the text");
+  const n = (await translates(app)).length;
+  await app.press("escape");
+  await app.until((x) => !x.thread, "list");
+  // A new session's view of the stored state (front caches cleared): nothing was kept.
+  await app.eval(() => window.__peregrineMock.resetAiFront());
+  await app.press("enter");
+  await app.until((x) => x.thread?.id === tid, "reopened");
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered again (not stored)");
+  assert.equal((await translates(app)).length, n);
+});
+
+test("⇧T in the list does nothing", { covers: ["ai.translate@list"], query: LANGS }, async (app) => {
+  await inert(app, "shift+t", "the list");
+  assert.equal((await translates(app)).length, 0);
+});
+
+test("⇧T while typing in the search field types T", { covers: ["ai.translate@typing"], query: LANGS }, async (app) => {
+  await CTX.typing(app);
+  await inert(app, "shift+t", "the search field");
+  assert.equal((await app.state()).search.value, "T");
+});
+
+test("⇧T in a reply body types T; nothing is translated", { covers: ["ai.translate@composer"], query: LANGS }, async (app) => {
+  await CTX.reply(app);
+  await typesIntoBody(app, "shift+t", "T", "the reply body");
+  assert.equal((await translates(app)).length, 0);
+});
+
+test("⇧T with no AI key: no line, nothing happens", { covers: ["ai.translate@no-ai-key"], query: { ...LANGS, ai: null } }, async (app) => {
+  await app.openThread();
+  await sleep(300);
+  assert.equal(await trLine(app), null);
+  await inertTr(app, "shift+t", "a Nepali conversation without a key");
+});
+
+test("⇧T over the shortcut sheet does nothing", { covers: ["ai.translate@sheet"], query: LANGS }, async (app) => {
+  await app.openThread();
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await CTX.sheet(app);
+  await inertTr(app, "shift+t", "the sheet over a Nepali conversation");
+  assert.equal((await translates(app)).length, 0);
+});
+
+test("⇧T over Settings does nothing", { covers: ["ai.translate@settings"], query: LANGS }, async (app) => {
+  await app.openThread();
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await CTX.settings(app);
+  await inertTr(app, "shift+t", "Settings over a Nepali conversation");
+  assert.equal((await translates(app)).length, 0);
+});
+
+test("⇧T in the palette types into its input; the palette's Translate conversation translates", { covers: ["ai.translate@palette"], query: LANGS }, async (app) => {
+  await app.openThread();
+  await waitFor(app, async () => (await trLine(app))?.state === "offer", "offered");
+  await CTX.palette(app);
+  await inertTr(app, "shift+t", "the palette");
+  assert.equal(await dom.palInput(app), "T");
+  await app.press("mod+a", "backspace");
+  await app.type("translate conv");
+  await waitFor(app, async () => (await dom.palActive(app)).title === "Translate conversation", "palette entry");
+  await app.press("enter");
+  await waitFor(app, async () => (await trLine(app))?.state === "translated", "translated from the palette", 10000);
+  assert.equal((await translates(app)).length, 2);
 });
 
 // ════════════════════════════════════════════════════════════════════════

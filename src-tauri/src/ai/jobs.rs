@@ -17,10 +17,12 @@ pub enum Job {
     Style,
     AutoSummary,
     AutoCategory,
+    /// Translate a message (owner request, 4 Dec 2026).
+    Translate,
 }
 
 impl Job {
-    pub const ALL: [Job; 7] = [Job::Draft, Job::Edit, Job::Summarize, Job::Ask, Job::Style, Job::AutoSummary, Job::AutoCategory];
+    pub const ALL: [Job; 8] = [Job::Draft, Job::Edit, Job::Summarize, Job::Ask, Job::Style, Job::AutoSummary, Job::AutoCategory, Job::Translate];
 
     /// Stable id: the setting map's key and the spend log's `kind`.
     pub fn id(self) -> &'static str {
@@ -32,6 +34,7 @@ impl Job {
             Self::Style => spend::KIND_STYLE,
             Self::AutoSummary => spend::KIND_AUTO_SUMMARY,
             Self::AutoCategory => spend::KIND_AUTO_CATEGORY,
+            Self::Translate => spend::KIND_TRANSLATE,
         }
     }
 
@@ -53,6 +56,7 @@ mod tests {
             assert_eq!(Job::parse(j.id()), Some(j));
         }
         assert_eq!(Job::AutoSummary.id(), "auto-summary");
+        assert_eq!(Job::Translate.id(), "translate");
         assert_eq!(Job::parse("nope"), None);
     }
 }

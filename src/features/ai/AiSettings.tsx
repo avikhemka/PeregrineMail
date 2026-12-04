@@ -17,6 +17,8 @@ import { AutoAiSettings } from "./AutoAiSettings";
 import { StyleSettings } from "./style";
 import { SpendSettings } from "./SpendSettings";
 import { JobModels } from "./JobModels";
+import { LanguageSettings } from "./LanguageSettings";
+import "./translate.css";
 import "./ai.css";
 import { isImeKey } from "../../lib/keys";
 
@@ -300,6 +302,7 @@ export function AiSettings({
               )}
             </section>
             <StyleSettings accounts={accounts} status={status} provider={prov} autoFocus={focus === "style"} focusAccount={focusAccount} />
+            <LanguageSettings />
             <AutoAiSettings provider={prov} />
           </>
         )}

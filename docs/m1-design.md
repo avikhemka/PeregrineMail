@@ -1353,9 +1353,13 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_style_get` | `accountId` | `string` (the AI-6 writing-style profile, `""` when none); local |
 | `ai_style_set` | `accountId, text` | `string` stored (trimmed; blank deletes; > 2,000 chars → `too-long`); rewrites `settings.json`; local |
 | `ai_style_generate` | `accountId` | `AiStarted`; streams a style profile written from ~36 recent sent emails (logged in the spend log as kind `style`). Nothing is stored. Errors as drafts, plus `no-samples` (fewer than 3 usable sent emails) |
-| `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
+| `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` (kept for compatibility; the AI bar v3 calls `ai_rewrite`) |
+| `ai_rewrite` | `args: {accountId, origin: draft\|selection\|email, text, instruction?, op?, tone?, history?: string[], contextBefore?, contextAfter?, threadId?, draftId?, fromName?, useVoiceSamples?, recipients?, model?}` | `AiStarted`; AI bar v3: one edit / refine round over the region's current text (see "AI bar v3") |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
-| `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt} \| null` (local only; see "AI cache") |
+| `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt, current, newerMessages, auto, otherLanguage, action} \| null` (local only; see "AI cache") |
+| `ai_thread_extras` | `threadId`, `bodyIds?` (the detail's messages with a body: only those are read) | `AiThreadExtras {summary: AiCachedSummary \| null, languages: AiThreadLanguages}`: what a conversation shows from the AI cache on open, from one read of the thread; fetched with the thread detail (`threadCache` extras hook); local only |
+| `ai_translate` | `args: {threadId, messageId, model?}` | `AiStarted`; streams the message's own text (quoted history dropped, links kept as `text (url)`) translated into `ai.translateTo`; the finished text is stored in `ai_cache`; spend kind `translate` |
+| `ai_thread_languages` | `threadId` | `AiThreadLanguages {target, messages: [{messageId, code, name, english}], translations: [{messageId, lang, text, provider, model, createdAt}]}`; local only (see "Languages and Translate") |
 | `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}`; what the request had used is still logged |
 | `ai_spend` | `dayStart`, `monthStart` (unix s, local midnight) | `AiSpend {today, month, allTime: {costUsd, estimatedUsd, requests, tokens, unpriced}, byFeature, byModel: [{key, provider?, costUsd, estimatedUsd, requests, tokens, unpriced}] (last 30 days, top 8), since}`; local only |
 | `ai_spend_clear` | – | rows deleted |
@@ -1387,15 +1391,15 @@ setup (handed in via `AiService::new_default(appdb)`).
 
 Per-job models (owner request, 3 Dec 2026). Every request is one job (`ai/jobs.rs`; the ids are
 the spend log's kinds): `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summary`,
-`auto-category`. Each provider keeps a `{job: model id}` map (`ai.models`,
+`auto-category`, `translate`. Each provider keeps a `{job: model id}` map (`ai.models`,
 `ai.anthropic.models`; set with `ai_settings_set {jobModels, modelProvider}`, "" = back to the
 default). `AiService::model_for(provider, job, explicit)` is the one resolution: the request's
 own model, else the job's model when the provider still offers it (it is in the cached model
 list, or for the Claude API without a cache the built-in list; no list = trusted; a Claude API
 alias or snapshot of a listed model and an OpenRouter `:variant` of a listed model count as
 offered; the list's ids are parsed once per list), else the default model, else `no-model`. A stale choice is kept but not used, never failing a request;
-`ai_status` reports `providers[p].jobModels` and `staleJobs`. The AI cache stays keyed by
-provider + model: `ai_cached_summary` looks under the Summaries model, the automatic queue
+`ai_status` reports `providers[p].jobModels` and `staleJobs`. Summaries made by hand are not
+tied to the model (see "AI cache": the model is metadata); the automatic queue
 stores and reads one-line summaries under the Automatic summaries model and classifications
 under the Automatic categories model (a new model for either starts that feature over from its
 own cache; the other is untouched). The queue reports `no-model` when no feature that is on
@@ -1406,16 +1410,128 @@ million tokens), "Reset all to default", and a quiet warning on a stale row. Mod
 names appear only in Settings.
 
 AI cache (PRD §7.4; app-DB table `ai_cache`, migration 3). One row per `(thread_id, kind,
-provider, model)` with `version_key`, `text`, `message_count`, `created_at`; `kind` is
-`"summary"` today. `version_key` = `"<newest non-draft message id>:<non-draft count>"`. A
-summary that finishes (`ai:done`, non-empty) is upserted; failed or cancelled ones are not.
-`ai_cached_summary(threadId)` returns the row for the active provider and its Summaries model (per-job choice, else the default) only
-when its `version_key` matches the thread now (a new message invalidates it; a new draft does
-not), the provider has a key and the thread's account has AI on. Each write prunes rows older
-than 90 days and keeps the newest 20,000 (all kinds; was 5,000 before automatic AI). UI: ⇧S shows a stored summary at once, marked "from
-earlier", without sending anything (in-memory front cache in `store.ts`, keyed the same way and
-used only while the thread's non-draft message count is unchanged);
-↻ asks again.
+provider, model)` with `version_key`, `text`, `message_count`, `created_at`. Kinds: `summary`
+(by hand, ⇧S), `line` and `category` (automatic AI, below) and `translation:<language>:<message
+id>` (Translate; `version_key` = the message id). Summary `version_key` =
+`"<newest non-draft message id>:<non-draft count>"`. A summary or translation that finishes
+(`ai:done`, non-empty) is upserted; failed or cancelled ones are not, and neither is an
+incomplete translation (below). Each write prunes the automatic rows (`line`, `category`) older
+than 90 days and keeps the newest 20,000 of them; `summary` and `translation:*` rows, which the
+user paid for by hand, are never pruned by age or count (`appdb::ai_cache::is_kept`), only with
+their thread (account removal, ACC-6). Summary and line `version_key`s end in `|<language>`
+(`ai::summary_key`, `auto::line_key`): one written in another language than
+`ai.summaryLanguage` is not current (`otherLanguage`, "Not in English · Update"). Rows from
+before that rule carry no language: their text is detected on the Mac (`summary_key_matches`),
+so an English one stays current and a Nepali one does not (the automatic queue rewrites such a
+line within its daily caps).
+
+"Action for you" (owner request, 4 Dec 2026; `src-tauri/src/ai/action.rs`). Every full summary
+ends with one line, decided for the owner: `Action for you: Yes — <who asked, the ask quoted
+briefly, a deadline only if stated>`, `Waiting on you — <what is stalled on him>` or `None — <one
+short reason>`. The system prompt (`prompts::summarize_system`, `owner_block`, `action_rules`)
+names the owner by every account address and display name and every identity/alias with its
+name (`AiService::owner`, `Owner::from_parts`): account names add their first names, and an
+identity name is personal only when its first word is an account's first name; other identity
+names ("Accounts Team", "Sales Desk") are listed apart as alias names that address him only
+whole. A form of his name in the body (honorifics, initials, "Mr. <surname>", an @mention,
+Devanagari) addresses him whatever header he is on; so does a request with him on To (alone or the
+main recipient, others on Cc/To) unless it names someone else; Cc with no mention and no direct
+request is not Yes; a request he already answered is not open; a thread whose last message is his
+own promise to decide or act counts as Waiting whatever the time since; dates are never invented.
+Both summary prompts carry today's date. The keywords stay English (parsing); the detail follows
+`ai.summaryLanguage`. `action::split` takes the line out: the last line starting with the label
+(markdown, bullets and extra whitespace tolerated); lines right after it up to a blank line or a
+list item run on as the detail (capped at 300 chars), anything after that stays in the text; a
+labelled *first* line has no run-on (the text follows it); with no labelled line, a label at the
+end of the last line ("… by Friday. Action for you: Yes") is split off there; a missing or
+unreadable line is `None`/unknown. A summary stopped at max_tokens with no line parsed is shown
+but not cached (it would otherwise be current for good without its verdict); a one-liner that
+used its whole budget with no verdict is not cached either. It is stored as
+JSON `{"action":"yes"|"waiting"|"none","detail"}` in `ai_cache.action` (migration 6), the `text`
+column without it; `ai:done` still carries the text as written (the UI mirror is
+`src/features/ai/summaryAction.ts`). `AiCachedSummary.action` / `AiAutoSummary.action` are null for
+rows stored before it: they show no line and are never regenerated for it (the version keys did
+not change). The card shows a footer row "Action for you" + badge (Yes accent, Waiting on you
+amber, None muted; Yes is a filled pill with a filled dot, Waiting an outlined pill with a hollow
+dot, since the accent is itself amber) + detail; a stale summary (before the latest message) mutes
+the row and says "as of before the latest message". While streaming the line is held back until its
+verdict is whole ("Waiting on yo", "No", a bare "Yes" show no badge yet). Automatic one-line
+summaries carry the verdict on a second line of their output (no detail); list rows add a
+"needs your reply" (semibold, filled dot) / "waiting on you" (regular, hollow dot) marker in its
+own `flex: none` box after the ellipsised line, so a long line is cut and the marker stays.
+
+Stored summaries (owner request, 4 Dec 2026: "the moment I leave the email, it's gone … twice the
+amount of tokens"). Root cause of the lost summaries: the card rendered nothing until ⇧S (its
+state started hidden on every mount, so leaving the conversation dropped it), and the lookup
+behind ⇧S only accepted a row written by the active provider and the *current* Summaries model
+for the thread *exactly as it is now*; any per-job model change, provider switch or new message
+made it miss, and ⇧S then paid for a new summary. Now `ai_cached_summary(threadId)` returns the
+newest `summary` row of the thread whoever wrote it (provider and model are metadata, returned
+so Settings-free UI can say "written earlier"), else the newest automatic `line` row (`auto:
+true`), with `current` (its `version_key` matches the thread now; drafts don't count) and
+`newerMessages` (non-draft messages since, at least 1 when not current). It needs no key and
+sends nothing; an account with AI off gets null. For an automatic row the reported
+`messageCount` is the thread's non-draft count while it is current (the row stores the list
+row's count, drafts included), and the UI trusts `current` for it, so a draft never makes it
+"out of date". UI (`AiSummary.tsx`): the stored summary is read with the thread detail
+(`ai_thread_extras` through `threadCache.setThreadExtras`, `openExtras.ts`: prefetches carry it,
+and an open waits at most 25 ms for it; nothing is read without a key; it passes the ids of the
+bodies the detail has, and the backend reads only those whose language is not cached, never the
+whole thread: `ai.thread_extras.heavy_first_open` p95 ≤ 12 ms, ~7 ms measured against ~44 ms for
+the whole-thread read; UI `ui.open_cached_thread_j_ai`, `ui.open_thread_fast_j_ai`), so the card is there on
+the view's first frame instead of being inserted above the mail after it painted; a lookup on
+mount covers a read that took longer. It shows at once: "N messages · from earlier", the automatic one as "Automatic
+summary · One line" with "Full summary", an older one as "Before the latest N messages · Update".
+Only Update, ↻ "Summarise again" (uses the current Summaries model) or ⇧S on an older/automatic
+card asks the model; ⇧S on a current card pulses it and sends nothing. A card that opened by
+itself leaves Esc to the conversation; once summoned (⇧S, Update, ↻) Esc closes it first.
+A summary being written keeps going when the conversation is left (`summaryRuns.ts`, a module
+store by thread id): the backend stores it once finished, and the card re-attaches (still
+streaming, or done) when the conversation opens again. Only the card's dismiss (× / Esc) or a
+new request cancels it.
+
+Languages and Translate (owner request, 4 Dec 2026). Output language: summaries (⇧S), automatic
+one-line summaries and Ask-your-inbox answers are written in `ai.summaryLanguage` (default
+English) whatever the mail's language (`prompts::write_in`: "Write in English, whatever language
+the emails are written in … never answer in another language"); the old "use the thread's / the
+question's language" lines are gone. Detection (`ai/lang.rs`, local, no network): a message's own
+text (`html_to_text`, quoted history already dropped; signature after `-- `, `>` lines, links,
+addresses and numbers removed; at most 1,500 chars) → script mix: Devanagari is told apart with
+common Nepali / Hindi words, then `whatlang` (MIT) restricted to Nepali/Hindi/Marathi, else
+"Nepali or Hindi" (`nep+hin`). A non-Latin script that is a quarter of the letters or 20+
+letters decides even when Latin letters outnumber it (code-mixed "invoice पठाएको छु" mail is
+Nepali). Latin text: romanised Nepali / Hindi first (≥ 3 common romanised words, a fifth of the
+words, more than the English ones: "Nepali (romanised)", "Hindi (romanised)"); then English when
+≥ 25 % of its words are common English words, when ≥ 60 % of words are capitalised (a list of
+names), with fewer than 6 words, or when whatlang, restricted to English, Spanish, French,
+German, Portuguese, Italian, Dutch and Latin, is unsure (confidence < 0.5) or says English or
+Latin; else that language. An uncertain guess never offers a translation. Other scripts are
+named by whatlang. Fewer than 12 letters (short replies, numbers only) = unknown, no offer.
+Results are cached in memory per message id (`AiService::langs`, 4,096 entries); a message
+without a body is not cached. ~0.1 ms per message (bench `ai.lang_detect`, budget p95 2 ms).
+Translate: `ai_thread_extras` (read with the thread detail; `ai_thread_languages` when a new
+body arrives) returns each message's language and the stored translations into
+`ai.translateTo`, so a translated conversation opens translated on its first frame (no body
+frame is mounted for a translated message); `TranslateBar.tsx` shows "Written in Nepali ·
+Translate to English ⇧T" when `ai.offerTranslation` (default on) and a non-draft message is not
+in the target language. ⇧T (`ai.translate`, palette "Translate conversation") sends one
+`ai_translate` per such message (job/model "Translation", spend kind `translate`, effort low;
+prompt: faithful and complete, keep paragraphs, lists, names, numbers, amounts, dates, links;
+the email is quoted data), streams each into the reading view in place of its body
+(`TranslatedBody`), then ⇧T toggles "Show original / Show translation". Stored translations show
+on reopen with no request. ⇧T works in any conversation with text, not only when the line is
+offered: with nothing detected as foreign (romanised or code-mixed mail called English, a reply
+too short to tell) it translates the messages on screen (non-draft, body loaded); the command is
+live (and listed in the palette) only while such a conversation is open. "Translate again" on
+the line redoes the translations and replaces the stored ones. Translate's budget is worked out
+from the source first (`translate_budget`: up to one token per source character, the reply up to
+1.5 per character; a model whose context leaves under 400 characters is refused with
+`too-long`), and a translation whose source was cut to fit, or whose reply stopped at its length
+limit (OpenRouter `finish_reason: "length"`, Claude API `stop_reason: "max_tokens"`), comes back
+with `ai:done {incomplete: true}`: shown with "Only partly translated" and a note under the text,
+never stored. An AI draft in a translated conversation gets each translated
+message's text after its original ("[English translation]"), so the draft has it in English;
+nothing else in the composer changes.
 
 Context. Thread context comes from `Db::thread_get`: each non-draft message as
 `From/To/Cc/Date` + body text (sanitised HTML → text, `.pg-quoted` blocks dropped; snippet when
@@ -1432,7 +1548,8 @@ local part), reply to the latest message in the thread's language, no invented f
 (placeholders like `[time]`), temperature 0.7, max 1000 tokens. Edit: per-op instruction, keep
 voice/language/facts, the selection is the user message verbatim, temperature 0.3, max tokens
 `clamp(2 × est + 200, 256, 4000)`. Summary: one overview sentence + up to five `- ` lines
-(decisions, open questions, owners), temperature 0.2, max 500.
+(decisions, open questions, owners), then the "Action for you" line, temperature 0.2, max 900
+(`SUMMARY_MAX_TOKENS`: room for Devanagari and reasoning models before the final line).
 
 AI-6 "write in my voice" (`useVoiceSamples`, set from Settings → AI → "Write in my style",
 `ai.useWritingStyle`; the ⌘J bar has no switch, only a quiet "Using your writing style" /
@@ -1468,6 +1585,119 @@ punctuation/emoji, recurring phrases, languages, register by kind of recipient);
 the user to edit and Save. Temperatures and these `max_tokens` are what OpenRouter
 gets; the Claude API gets no temperature, 64k `max_tokens` and the per-feature effort instead
 (the reply budgets above still size the thread context).
+
+### AI bar v3 (owner request, 4 Dec 2026; `src/features/ai/{AiComposer.tsx,bar.ts,insert.ts}`, `ai_rewrite`)
+
+One card, one instruction field in every state (prompt, streaming, result, error); the card is
+docked between the body and the attachments, never over the text. Every result is written in
+place in the body, inside the session's **region**: `<span|div data-pg-ai-region="{sid}">`
+(`insert.ts`: `planRegion` splits the body from the first wrapper of the session to the last —
+WebKit clones the span when a paragraph is split inside it — `withRegion` rewrites only the
+region, `cleanBody` strips every region and live wrapper and any size / colour marker of `composer/format.ts` left in the own text, so autosave and send never store
+them). A **session** runs from the first round to Keep / Discard all / close and holds its
+rounds (`{spec, label, before, after, textBefore, textAfter}`, one undo step each) and one redo
+slot.
+
+Scope, decided on ⌘J from the live DOM with no backend call: empty own text → a draft (New
+email / Reply; `ai_draft` for round 1, written at the caret, replacing the empty paragraph, or
+before the signature); a selection → exactly that selection (clamped to the own text or to the
+signature when it starts there; wholly inside quoted history → "Quoted text can't be edited");
+otherwise **Whole email** (the own text only, never `[data-peregrine-signature]` or quoted
+history), with ⌘I switching to **Insert at cursor** (a draft). The user's selection is never
+changed: the card shows it with a CSS Custom Highlight (`::highlight(pg-ai-scope)`) and gives
+the exact range back on Esc; the body is first touched when a round starts. (The old bar
+inserted marker spans into the live selection on ⌘J and restored a range the insertion had
+invalidated, which in WebKit could leave everything — signature and quote included — selected.)
+
+A round sends the region's text as read from the DOM at submit time (`htmlToText`, so hand
+edits inside the region are part of it), the instruction or op, the session's earlier
+instructions, and for a selection the own text around it as context. The region keeps its old
+text (dimmed) until the first words arrive; chunks rewrite only the wrapper's `innerHTML`
+(one per animation frame); the body is `contenteditable=false` + `aria-busy` for every scope,
+Send is refused, switching From is refused (it rewrites the body) and close stops the round
+first (`AiComposerGuard`); a stopped or failed round puts the region back and saves the body. A
+result whose text equals the input pushes no round ("No changes. Try a more specific
+instruction.", shown in the prompt or the result the user is in). **Retry** (⌘R) runs the top
+round again on its own input and replaces it only when the retry finishes: a stopped or failed
+retry leaves the result it was retrying. **Errors**: the field keeps the instruction; ↵ with an
+unchanged field takes the card's next step (Retry, Settings, Choose a model), ↵ with a new
+instruction runs that. `no-change` (Shorten / Lengthen could not) is not an error card: the
+card goes back to where it was (prompt or result) with the message as a notice.
+
+**Regions that cross an element boundary** (a selection over two paragraphs or over the edge of
+bold text or a link, or a region WebKit split by cloning its span on ↵): one span cannot hold
+unbalanced markup (the parser would end it at the first boundary and leave the rest outside
+the region, to be duplicated). `wrapInitial` wraps each text run in its own span with the
+session id (an edge that is a tag gets an empty one), so the region — first wrapper to last —
+is exactly the selection. Rounds store that extent verbatim (`RegionPlan.middle`, wrappers and
+inner markup included) and undo / stop / discard put it back byte for byte. A round writes one
+wrapper (`replaceRegion`): a block boundary (`</div><div>`, an older draft's `</p><p>`) is merged away, like typing over the
+selection; other markup is kept after the new text and closed by an empty wrapper, so the body
+stays balanced and the text before and after the region never changes. After the first
+markup is written it is read back from the DOM and checked against the selection's text; a
+mismatch refuses the round and leaves the body as it was.
+
+Keys (focus in the field; `bar.ts` `cardKey`, unit-tested): every printable key types — bare
+digits and letters never act. ↵ write / rewrite / refine (empty field in a result: Keep);
+⇧↵ new line; ⌘↵ keep (never sends; from a result ⌘↵ then ⌘↵ sends); ⌘1–⌘4 Shorten, Lengthen,
+Fix grammar, Tone ▸ (the field's text goes along as "Also: …"); Tab field → chips (roving,
+←/→, ↵/Space) → actions → field; ⌘Z / ⇧⌘Z undo / redo a round (empty field, result); ⌘R retry
+the top round in place; ⌥⌘Z discard all; ⌘I whole email ↔ insert at cursor; Esc: tone menu →
+stop (region and instruction back, previous phase) → keep and close. Esc in the body goes to the
+card first (`guard.escape()` from the composer's `nav.back`). Tone menu (a popover above the
+card, its own scroll in short windows; the field row never moves): the caret stays in the
+field (the picker model of the When picker): ⌘1–⌘6 Friendly…Apologetic, ⌘7 Custom… (puts
+"Make it sound " in the field), ↑/↓ + ↵, a description typed while the menu is open + ↵ is the
+tone (text already in the field when it opened goes along as the extra instruction). ⌘J (and
+⌘I) scroll the editor so the selection's first line, or the caret, is not under the card. In the body:
+⌘Z right after a round undoes it only while nothing changed since (the whole cleaned body is what
+the round, or its undo / redo, left: `Session.bodyAfter`); an edit or a format step anywhere in
+the body since makes it the editor's own undo, so that edit can be undone. After Keep, while the
+body is what was kept, it removes the AI text in one step and puts the caret at the end of the
+restored text (an end marker, never the body root: WebKit types bare text there and nests the
+following lines in the next Enter's line); Discard all (⌥⌘Z) does the same. Otherwise it is the
+editor's own undo.
+
+**Quick bar** (addendum): a selection in the body (mouse up or keyboard; not in the signature
+or quoted history, not inside the current region) shows Shorten · Lengthen · Fix grammar ·
+Tone ▸ · Ask AI… just under it (above when there is no room), positioned `fixed` and clamped to
+the composer before paint, so nothing shifts. It never takes focus; ⌘1–⌘4 run on the selection
+while it shows; Esc hides it (the composer stays); typing replaces the selection and hides it;
+it is gone while the card streams or a menu has focus. It follows the selection when the body
+scrolls and hides while the selection is out of the editor's visible box; in a narrow window
+it is compact, never wider than the composer, and puts Ask AI… first.
+
+Backend (`ai_rewrite`, `AiRequest::Rewrite`): origin `draft` → `Job::Draft` / spend `draft`
+(the draft prompt and writing style, plus "You already wrote the draft in <draft>…"), else
+`Job::Edit` / `edit` (no new job or spend kind). System prompt per origin, the same every round;
+user message stable prefix first: data note, `<thread>`, `<before>`/`<after>`, "Earlier
+instructions", `<draft>`/`<text>`, `Instruction: …` (context blocks neutralised; the instruction
+is the user's). The text being rewritten is sent character for character (it comes back into
+the email): only a literal closing delimiter of its own block (`</text`, `</draft`) gets a
+zero-width space after its `<` (`prompts::defuse_close`), which the UI takes out of the result
+(`insert.ts fromModel`). Claude API: cache breakpoints after the system
+prompt and after `</thread>` (`anthropic::cache_user_prefix`); no temperature or top_p.
+OpenRouter temperature: ops 0.3, free instruction 0.4, draft refine 0.6. Limits: instruction
+≤ 4,000 chars; history ≤ 6 entries × 500; text ≤ 24,000 (`too-long`); context ≤ 1,500 each side;
+`max_tokens` edit `clamp(2·est + 200, 256, 4000)`, draft `max(1200, 2·est) ≤ 4000`.
+**Shorten / Lengthen are relative to the text now** ("about 50–70 % / 130–160 % of its current
+length (it is N words now)") and verified: a result not at most 90 % of the words (Lengthen: at
+least ~110 %) is retried once with "Your previous version was not shorter… return at most M
+words" appended (the stream restarts with an `ai:chunk {reset: true}`), and a second failure ends
+in `ai:error {code: "no-change", message: "Couldn't shorten this further."}` instead of an
+unchanged text. Both attempts are logged as spend.
+
+Known limit: the round trip is plain text, so links, emphasis, lists, quote blocks and text size,
+colour or font (the Aa menu's styled spans, WebKit's `<font>`) inside the region are simplified
+(the card warns before sending: `hasFormatting`; Undo / Discard all restore the original HTML).
+Inline elements a round leaves empty in the user's text are dropped from what is stored and sent
+(`cleanBody` → `dropEmptyInline`). The quick bar stays aside while the formatting toolbar's Aa
+menu is open, so it never covers a swatch or Clear formatting.
+
+Budgets (`scripts/bench.sh --ui`): `ui.ai_bar_open` (⌘J → card painted, scope decided,
+20,000-char body) p95 ≤ 50 ms; `ui.ai_bar_stream_start` ≤ 50; `ui.ai_bar_chunk_work` ≤ 4;
+`ui.ai_bar_action` (undo, keep, discard, Esc, tone menu) ≤ 16; `ui.ai_quick_bar` ≤ 33;
+`ai.rewrite_prepare` (Rust, thread fit + prompt) p95 ≤ 30 ms.
 
 Browser mock: `src/features/ai/mockAi.ts` (all `ai_*` commands, including `ai_ask` and
 `ai_cached_summary`; both providers: `?ai=claude` starts on the Claude API with a key, a
@@ -1576,7 +1806,7 @@ working, 2 min idle, 5 min off/paused, 15 min at the cap.
 
 Requests reuse the provider abstraction (`AiService::build`): effort `low` on the Claude API,
 temperature 0.2 on OpenRouter. Summary: `prompts::line_summary_system` (one sentence, ≤ 20
-words), thread context ≤ 6 000 tokens, reply ≤ 120 tokens; the reply is cleaned to one line
+words), thread context ≤ 6 000 tokens, reply ≤ 200 tokens (the sentence and its verdict line); the reply is cleaned to one line
 (≤ 160 chars). Classification: `prompts::categorize_system` lists `id: name — text`; context
 ≤ 1 500 tokens, reply ≤ 60; **structured output** — OpenRouter
 `response_format: {type: "json_schema", json_schema: {name, strict, schema}}`, Claude API
@@ -1690,13 +1920,37 @@ outbox state or `cancelled` (undo / discard). Error codes: `not-found`, `invalid
   `Re:`/`Fwd:`/`FW:`. `rthMsgId` / `fwdMsgId` = the parent's Message-ID (the engine writes
   In-Reply-To/References from that single id, engine-protocol §3.5). The engine `threadId` is the
   thread's id only while the draft is on the thread's account (thread ids are per account).
-- Quoting: reply = empty line, `<div data-peregrine-quote="reply">` with the attribution
-  ("On Mar 4 2026, at 3:07 pm, Name <addr> wrote:", local time) and a `gmail_quote` blockquote;
+- Quoting: reply = empty line, then Gmail's own quote shape, `<div class="gmail_quote
+  gmail_quote_container" data-peregrine-quote="reply"><div dir="ltr" class="gmail_attr">` with the
+  attribution ("On Mar 4 2026, at 3:07 pm, Name <addr> wrote:", local time) and a `gmail_quote`
+  blockquote, so every client collapses the attribution with the quote (up to 0.2.8 the attribution
+  was a `gmail_quote_attribution` div outside it; `db::sanitize` still collapses that shape);
   forward = `---------- Forwarded message ---------` block (From, Subject, Date, To, Cc) then the
   original. The original is cleaned by a compose ammonia policy, not `db::sanitize` (that one
   blanks remote images and adds read-view classes that would go out to recipients): scripts,
   forms, frames, `<style>`, handlers and `javascript:` go; inline styles and remote images stay;
   `cid:` images are dropped. A body not yet downloaded is quoted as its snippet.
+- Body format (what recipients see; one implementation: `compose::body_format` at send,
+  `src/features/composer/bodyFormat.ts` in the editor, golden bodies shared in
+  `tests/fixtures/compose/body-format.json`). No `<p>` in authored content: a bare `<p>` gets
+  the recipient's ~1em paragraph margins (Gmail, Apple Mail, Outlook), which turned
+  "hello ↵ ↵ content" into a three-line gap, and the engine's text/plain part adds a blank line
+  after each. The editor's lines are `<div>`s (`defaultParagraphSeparator` = div), a blank line
+  is `<div><br></div>`; drafts reopened (`prepareForEdit`), AI text (`ai/insert.ts`), the quote
+  toggle and pastes (`sanitizePaste`: paragraphs become `<div>` lines with a `<div><br></div>`
+  where the source had a paragraph gap, unless the source spaces with empty paragraphs; bold /
+  italic / underline kept, fonts, sizes and colours dropped) all come in as `<div>` lines. At
+  hand-off to the engine (so queued and scheduled sends get it too) the user's part (before the
+  signature / quote) is: `<p>` → `<div>`, trailing blank lines dropped, bare lists / quote blocks
+  given inline margins, wrapped in `<div data-pg-body style="font-family:…;font-size:…px;
+  line-height:1.4">` (`compose.font`, `compose.fontSize`; no colour); then one
+  `<div data-pg-gap><br></div>` before the signature (itself wrapped in
+  `<div data-pg-sigfont style>` with the same font, its own styles winning) and one before the
+  quote (never doubled). Quotes keep Gmail's shape (`div.gmail_quote > div.gmail_attr +
+  blockquote.gmail_quote`). Idempotent; signature and quote bytes untouched; the editor unwraps
+  the wrappers and gaps when a sent body is opened again. Formatting: ⌘B ⌘I ⌘U, ⌘⇧7/8/9, ⌘K,
+  ⌘⇧> / ⌘⇧< (px size steps on spans, `composer/format.ts`), ⌘⇧X or ⌘\ (body only) clear, and
+  the "Aa" menu for size, colour and clear.
 - Signatures (CMP-9): `identity::apply_signature` at create and on every From switch.
 - From switch (`fromIdentityId`) pins From (`fromReason {kind:"manual"}`); new mail re-runs
   `pick_new_from` on recipient changes until then (replies keep CMP-3's choice). Switching to an
@@ -2130,11 +2384,13 @@ counts in the composer footer and has no text field.
 
 **Text field + single-key menus (audit, 3 Dec 2026).** Rule: a plain printable key never acts
 while the caret is in a text field; menus that have one use ⌘-digits there. When picker: fixed
-(above). AI edit menu (⌘J on a selection): 1–4 have no field, unchanged (a held digit's auto-repeat
-does not pick again); its tone list keeps the caret in the "describe one" field, so every
-printable key types there ("5th-grade level", "@team voice"; paste and IME work), ⌘1–⌘6 pick a
-tone and Enter uses the typed one (`toneListKey`). Both pickers with a field ignore keys while
-an input method is composing. Send from (1–9) has no text field, unchanged. Move/label picker (L), Change signature (⌥⌘S), the
+(above). AI card (⌘J, AI bar v3): the caret is always in its instruction field, so digits and
+letters type there in every state and never act; the chips are ⌘1–⌘4 (`cardKey`), and the tone
+menu (⌘4) picks with ⌘1–⌘6, ⌘7 Custom…, ↑/↓ + ↵, or ↵ on a description typed in the field
+("5th-grade level", "@team voice"; paste and IME work) (`toneKey`, both in `bar.ts`). A held
+⌘-digit acts once (the held ⌘4 that opens the tone menu never picks). The quick bar under a body
+selection takes only ⌘1–⌘4 and Esc. Both pickers with a field ignore an input method's keys
+(`isImeKey`: composing, or WebKit's keyCode 229). Send from (1–9) has no text field, unchanged. Move/label picker (L), Change signature (⌥⌘S), the
 command palette, search, recipient autocomplete, the split editor and Settings → AI → Model
 pickers have no plain single-key actions in their fields (arrows, Enter, Tab, Esc only). Settings
 ⌘1–⌘0 are modified; the Shortcuts recorder captures every key by design while recording.
@@ -2680,6 +2936,8 @@ registered: it is never in the file and `settings_set` refuses it.
 | `undoSendSeconds` | int 0..30 | `10` | compose `undo_window` | SND-1 undo window; 0 sends at once |
 | `sendLateThresholdMinutes` | int 1..10080 | `60` | compose `late_threshold_secs` | SND-5: later than this a scheduled send waits for the user |
 | `compose.sendAndMarkDone` | bool | `true` | composer (`getSetting`) | CMP-8: replies start with "mark done" ticked |
+| `compose.font` | `"arial"` \| `"helvetica"` \| `"system"` \| `"verdana"` \| `"georgia"` \| `"mono"` (Menlo) | `"arial"` | composer (`useSettings`), `compose::body_format` at send | Message font: shown in the editor, put on the user's text and the signature of every sent mail (`<div data-pg-body style>`, `<div data-pg-sigfont style>`) |
+| `compose.fontSize` | int 12–20 (px) | `14` | same | Message font size |
 | `compose.defaultIdentityId` | identity id \| null | null (first Google identity) | compose `identities` | global default From (set via `identity_set_default`) |
 | `compose.snippets` | `[{id, name, trigger, body}]` | `[]` | `src/features/thread/snippets.ts` | CMP-11 (shape per "Reading") |
 | `internalDomains` | domain[] (lower-case, `@`/trailing dot stripped) | `["msinp.com","msi.com.np"]` | splits `internal_domains` | Team split, "from my organisation" rule |
@@ -2699,10 +2957,13 @@ registered: it is never in the file and `settings_set` refuses it.
 | `ai.provider` | `"openrouter"` \| `"anthropic"` | `"openrouter"` | ai | Active AI provider (OpenRouter or the Claude API) |
 | `ai.defaultModel` | string \| null | null | ai | OpenRouter default model |
 | `ai.anthropic.defaultModel` | string \| null | null (= `claude-opus-5-5`) | ai | Claude API default model |
-| `ai.models` | `{job: model id}` (jobs: `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summary`, `auto-category`; blank dropped) | `{}` | ai (`AiService::model_for`) | OpenRouter model per job; a job left out uses `ai.defaultModel`; a model no longer in the cached list falls back to the default (Settings shows a warning on that row) |
+| `ai.models` | `{job: model id}` (jobs: `draft`, `edit`, `summarize`, `ask`, `style`, `auto-summary`, `auto-category`, `translate`; blank dropped) | `{}` | ai (`AiService::model_for`) | OpenRouter model per job; a job left out uses `ai.defaultModel`; a model no longer in the cached list falls back to the default (Settings shows a warning on that row) |
 | `ai.anthropic.models` | same | `{}` | ai | Claude API model per job (falls back to `ai.anthropic.defaultModel`) |
 | `ai.accountEnabled` | `{accountId: bool}` | `{}` | ai | AI-5 (missing = on) |
 | `ai.styleProfiles` | `{accountId: text}` (each ≤ 2,000 chars, trimmed; blank dropped) | `{}` | ai (`ai_style_get` / `ai_style_set`) | AI-6 writing-style notes; sent with a draft only while "Write in my style" (`ai.useWritingStyle`) is on; dropped when the account is removed |
+| `ai.summaryLanguage` | language name (2–40 letters, spaces, `-`, `()`) | `"English"` | ai (prompts) | summaries, automatic one-line summaries and Ask answers are written in it, whatever the mail's language |
+| `ai.translateTo` | language name | `"English"` | ai, UI | Translate (⇧T) target; stored translations are per language |
+| `ai.offerTranslation` | bool | `true` | UI | show the "Written in … · Translate" line for mail not in `ai.translateTo` (detected locally) |
 | `ai.useWritingStyle` | bool | `true` | UI (composer AI bar sends `useVoiceSamples`) | AI-6 "Write in my style" (Settings → AI → Your writing style): drafts get the style notes and up to 12 sent emails. The bar shows "Using your writing style" (or "Writing style off") instead of a per-bar switch; the old per-bar `localStorage` `pg.ai.useVoice` = off migrates into it once |
 | `ai.auto.summaries` | bool | `false` | ai `auto` | AI-8 automatic one-line summaries (sends mail to the provider in the background) |
 | `ai.auto.categorize` | bool | `false` | ai `auto` | SPL-6 automatic AI categories (same) |

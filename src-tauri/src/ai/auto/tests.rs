@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::super::tests::MemKeys;
 use super::*;
 use crate::ai::provider::Provider;
-use crate::types::{AiSettingsInput, MessageView, Participant};
+use crate::types::{AiActionKind, AiSettingsInput, MessageView, Participant};
 
 const KEY: &str = "sk-or-v1-test-0123456789-SECRETKEY";
 const NOW: i64 = 1_800_000_000;
@@ -269,7 +269,7 @@ async fn summaries_long_threads_newest_first_cached_and_regenerated() {
     assert_eq!(e.fake.max_in_flight.load(Ordering::SeqCst), 2, "two requests ran together");
     // Low effort, short reply, the thread text in the prompt.
     let body = e.fake.sent.lock()[0].body.clone();
-    assert_eq!(body["max_tokens"], 120);
+    assert_eq!(body["max_tokens"], 200);
     assert!(user_text(&e.fake.sent.lock()[0]).contains("move the review to Friday"));
     assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
     assert_eq!(subject_of(&e.fake.sent.lock()[2]), "t4");
@@ -322,8 +322,10 @@ async fn daily_request_and_token_caps() {
 async fn token_cap_never_starts_a_request_that_would_cross_it() {
     let e = env();
     e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
-    e.set(reg::AUTO_MAX_TOKENS_KEY, json!(1000));
-    // t3 alone is estimated near 2 000 tokens: it never goes out today.
+    e.set(reg::AUTO_MAX_TOKENS_KEY, json!(2000));
+    // Each line request is billed 1 000 tokens; t3 alone is estimated near 2 500 tokens (its long
+    // text plus the prompt with the owner and the "Action for you" rules): it never goes out today.
+    e.fake.set(|req| default_reply(req).map(|(t, _)| (t, usage(1000))));
     let mut last = e.run(NOW).await;
     assert_eq!(last, Outcome::Worked(1), "t1 fits, t3 does not");
     for i in 1..5 {
@@ -674,7 +676,7 @@ fn claude_api_request_carries_effort_and_json_schema() {
     assert_eq!(req.body["output_config"]["format"]["schema"]["required"], json!(["category"]));
     assert!(req.body.get("temperature").is_none());
     // The one-line summary: low effort, no schema.
-    let p = auto.prepare_line(Provider::Anthropic, "claude-opus-5-5", &t);
+    let p = auto.prepare_line(Provider::Anthropic, "claude-opus-5-5", &t, &Default::default());
     let req = ai.build(&p, &ai.key(Provider::Anthropic).unwrap().unwrap());
     assert_eq!(req.body["output_config"], json!({"effort": "low"}));
 }
@@ -800,4 +802,87 @@ async fn a_model_only_for_the_feature_that_is_off_is_no_model() {
     only("auto-category");
     assert!(matches!(e.run(NOW).await, Outcome::Worked(_)));
     assert_eq!(e.auto.status(NOW).model.as_deref(), Some("fast/model"));
+}
+
+// ------------------------------------------------------------------ "Action for you" (owner request, 4 Dec 2026)
+
+#[tokio::test]
+async fn one_line_summaries_carry_the_action_verdict_and_legacy_lines_stay() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.fake.set(|req| {
+        let text = match subject_of(req).as_str() {
+            "t1" => "Ana asks you to move the review to Friday.\n**Action for you:** Yes",
+            "t3" => "The report is in; the team waits on your sign-off.\nAction for you: Waiting on you — sign-off",
+            _ => "Budget numbers shared with the team.\nAction for you: None",
+        };
+        Ok((text.into(), usage(400)))
+    });
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    // The owner and the rules are in the prompt; the verdict goes on a second line.
+    let sent = e.fake.sent.lock()[0].body.to_string();
+    assert!(sent.contains("me@example.com") && sent.contains("Action for you: Waiting on you") && sent.contains("second line"), "{sent}");
+    assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
+    let got = e.auto.summaries_for(&["t1".into(), "t3".into(), "t4".into()]);
+    let a = |id: &str| got[id].action.clone().map(|a| (a.action, a.detail));
+    assert_eq!(got["t1"].text, "Ana asks you to move the review to Friday.", "the verdict is not part of the line");
+    assert_eq!(a("t1"), Some((AiActionKind::Yes, String::new())));
+    assert_eq!(a("t3"), Some((AiActionKind::Waiting, String::new())), "no detail for a one-liner");
+    assert_eq!(a("t4"), Some((AiActionKind::None, String::new())));
+
+    // A line stored before "Action for you" (no verdict) is served as is and not redone.
+    let db = e.ai.appdb().unwrap();
+    db.write(|tx| Ok(tx.execute("UPDATE ai_cache SET action=NULL WHERE thread_id='t1'", [])?)).unwrap();
+    let auto2 = e.restart();
+    assert_eq!(auto2.run_once(e.mail.as_ref(), NOW + 2).await, Outcome::Idle);
+    assert_eq!(e.fake.count(), 3);
+    let got = auto2.summaries_for(&["t1".into()]);
+    assert_eq!((got["t1"].text.as_str(), got["t1"].action.clone()), ("Ana asks you to move the review to Friday.", None));
+}
+
+#[tokio::test]
+async fn one_line_verdicts_on_the_same_line_or_first_are_read() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.fake.set(|req| {
+        let text = match subject_of(req).as_str() {
+            // On one line with the sentence.
+            "t1" => "Ravi asks for the PO approval. Action for you: Yes",
+            // The verdict first, the sentence after it.
+            "t3" => "Action for you: Waiting on you\nThe team waits on your sign-off.",
+            _ => "Budget numbers shared.\nAction for you: None",
+        };
+        Ok((text.into(), usage(400)))
+    });
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
+    let got = e.auto.summaries_for(&["t1".into(), "t3".into()]);
+    assert_eq!(got["t1"].text, "Ravi asks for the PO approval.");
+    assert_eq!(got["t1"].action.clone().map(|a| a.action), Some(AiActionKind::Yes));
+    assert_eq!(got["t3"].text, "The team waits on your sign-off.");
+    assert_eq!(got["t3"].action.clone().map(|a| a.action), Some(AiActionKind::Waiting));
+}
+
+#[tokio::test]
+async fn a_one_liner_cut_at_its_limit_before_the_verdict_is_not_stored() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.fake.set(|req| {
+        if req.body.get("response_format").is_some() || req.body["output_config"].get("format").is_some() {
+            return default_reply(req);
+        }
+        let max = req.body["max_tokens"].as_u64().unwrap();
+        match subject_of(req).as_str() {
+            // Used the whole budget and no verdict: cut short.
+            "t1" => Ok(("बजेट बैठक भोलि बिहान १० बजे छ र सबैलाई".into(), Some(AiUsage { prompt_tokens: 300, completion_tokens: max, total_tokens: 300 + max, ..Default::default() }))),
+            // No verdict but well under the budget: the model left it out; kept as is.
+            _ => Ok(("Budget numbers shared.".into(), usage(400))),
+        }
+    });
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
+    assert_eq!(e.run(NOW + 2).await, Outcome::Idle, "not retried in the same session");
+    let got = e.auto.summaries_for(&["t1".into(), "t3".into()]);
+    assert!(!got.contains_key("t1"), "cut before the verdict: not stored");
+    assert_eq!((got["t3"].text.as_str(), got["t3"].action.clone()), ("Budget numbers shared.", None));
 }

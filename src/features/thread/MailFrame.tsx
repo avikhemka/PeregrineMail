@@ -82,17 +82,25 @@ body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif
 #pg-root{display:flow-root;overflow-x:auto}
 #pg-root:not(:has(table)){max-width:64em}
 #pg-root>:first-child{margin-top:0}
+#pg-root>:last-child{margin-bottom:0}
 p{margin:0 0 .8em}
+p.pg-line{margin:0}
+p.pg-line:has(+:not(p.pg-line,br)){margin-bottom:1em}
 img{max-width:100%;height:auto}
 img.pg-img-failed{visibility:hidden}
 table{max-width:100%!important}
 a{color:#335a86}
 pre,code{font:13px/1.45 ui-monospace,"SF Mono",Menlo,monospace;white-space:pre-wrap}
 blockquote{margin:.4em 0 .4em .2em;padding:0 0 0 .9em;border-left:2px solid #d6d0c2;color:#5b626c}
-.pg-quoted{color:#5b626c}
+.pg-quoted{color:#5b626c;margin-top:1em}
+.pg-quoted+.pg-quoted,.pg-quoted+br+.pg-quoted,.pg-quoted .pg-quoted{margin-top:.2em}
 hr{border:0;border-top:1px solid #e3ded2}
 `;
 const HIDE_QUOTED_CSS = ".pg-quoted{display:none!important}";
+
+// `p.pg-line` (db::sanitize::mark_lines): mail written one <p> per line with empty <p> as blank
+// lines reads with paragraph margins off on those paragraphs only, so "hello", a blank line and
+// "content" stay one line apart instead of three; a gap stays before a following non-line block.
 
 export function buildSrcDoc(html: string): string {
   return (

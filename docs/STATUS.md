@@ -16,7 +16,7 @@ Roadmap (what comes next and why): [docs/ROADMAP.md](ROADMAP.md).
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
 | M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`, the binding gate, run locally); CI runs tests and reports bench numbers (report-only on shared runners). |
 | M4 Workflow | Done | Split inbox, snooze, follow-up, send later, undo send, late-send hold, menu-bar helper, Dock badge. |
-| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J draft/edit, ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7). AI surfaces show no model, provider or token details; Settings → AI → Spend logs every request's tokens and cost locally (Claude API estimated at list price). |
+| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J AI bar v3 (one card: draft, edit a selection or the whole email, refine with free instructions round after round, each round one undo step; ⌘1–⌘4 quick edits; floating quick bar under a selection), ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7). AI surfaces show no model, provider or token details; Settings → AI → Spend logs every request's tokens and cost locally (Claude API estimated at list price). |
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |
 
 Also built (P1): remote-image load once / always for sender, attachments with
@@ -49,6 +49,21 @@ identity signature into the library (identical HTML shared). In the composer ⌥
 block (⌘Z undoes it). `settings.json` is version 3 (`signatures` list; identities name theirs).
 Not checked against a real Gmail account or in the packaged app yet.
 
+**AI bar v3 (owner request, 4 Dec 2026, branch `ai-bar-v3`).** ⌘J is one card with one
+instruction field in every state. Drafts, selection edits and whole-email edits ("change the
+amount to $4,200 everywhere") are all written in place in the body, inside a region the session
+owns; after a result the field takes the next instruction, round after round, each round one
+undo step (⌘Z / ⇧⌘Z in the card, ⌥⌘Z discards all, ⌘R retries, ↵ on an empty field keeps).
+⌘1–⌘4 Shorten · Lengthen · Fix grammar · Tone ▸ (bare digits and letters always type), Tab to
+the chip row. The user's selection is kept exactly (shown with a CSS highlight; the old bar
+could select the whole composer in WebKit); whole email never includes the signature or quoted
+history. Shorten / Lengthen are relative to the current text and verified (one firmer retry,
+else "Couldn't shorten this further"). A floating quick bar under any selection in the body
+runs the same edits. New backend command `ai_rewrite` (draft refine → draft job and spend,
+edits → edit job); Claude API caches the system prompt and the thread. Tested against the fake
+provider and the browser mock in Chromium and WebKit; not yet with a real key. Design and
+budgets: docs/m1-design.md "AI bar v3".
+
 **Model for each job (owner request, 3 Dec 2026, branch `ai-models`).** Settings → AI → Model
 for each job: drafts, edits, summaries, ask your inbox, the writing-style profile, automatic
 summaries and automatic categories can each use their own model (per provider: `ai.models`,
@@ -57,7 +72,7 @@ by every request and the automatic queue; a chosen model the provider no longer 
 to the default with a quiet warning on its row. Summary caches follow their own job's model.
 Tested against fakes and the browser mock (`?aijobs=demo`); not yet with a real key.
 
-**Write in my voice v2 (AI-6, branch `feat-voice-v2`).** The ⌘J "Use my writing style" switch
+**Write in my voice v2 (AI-6, branch `feat-voice-v2`).** The ⌘J "Write in my style" switch (Settings → AI since AI bar v3)
 now sends (a) a per-account **writing-style profile** (Settings → AI → Your writing style:
 plain text ≤ 2,000 chars in the app DB `ai.styleProfiles`, editable, mirrored to
 `settings.json`, dropped with the account; "Generate from my sent mail" streams one from ~36
@@ -225,9 +240,11 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   does not model this. A thread whose newest message has no body yet waits up to 10 minutes
   for it before its snippet is summarised or classified. Removing an account deletes its AI
   cache rows.
-- AI cache (PRD §7.4) holds finished thread summaries, automatic one-line summaries and AI
-  categories (per provider + model; summaries invalidated by a new message; pruned after
-  90 days / 20,000 rows). Draft, edit and ask results are not
+- AI cache (PRD §7.4) holds finished thread summaries, automatic one-line summaries, AI
+  categories and translations (automatic rows pruned after 90 days / 20,000 rows; summaries and
+  translations made by hand are kept until their thread's account is removed). A summary made by hand is
+  served whatever the model now (the model is metadata) and, after new mail, shown marked
+  "Before the latest N messages · Update"; automatic lines and categories stay per model. Draft, edit and ask results are not
   cached, by design. The AI-6 voice-sample toggle is still per-browser `localStorage`, not a
   setting.
 - Server search (SRC-4) is built (engine `search-remote` + patch 0007, docs/m1-design.md "Server
@@ -280,7 +297,7 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   count of unread conversations (not messages) and, for "inbox", of every account's inbox.
 - Shortcut sheet (`feat-shortcut-sheet`): `?` outside a text field opens every command with its
   effective keys (remaps included), grouped, filterable, with a composer section (formatting,
-  ⌘J AI bar and its 1–4 edit menu) and the search operators; commands that do nothing in the
+  ⌘J AI card with its ⌘1–⌘4 chips and ⌘4 tone menu, the quick bar) and the search operators; commands that do nothing in the
   current view are dimmed (a snapshot of live keymap handlers when it opens). `help.shortcuts`
   is a normal keymap command (palette, rebindable; the close key and hints follow the binding).
   While open the sheet owns the keyboard (window capture listener), so nothing fires behind it.
@@ -613,3 +630,67 @@ no shortcut worked until focus was moved out.
   split (a timer raced React's commit).
 - Not run in the real app here (it would share the owner's LaunchAgent and support folder);
   the Tauri window and handlers are covered by `cargo test` (build) and the WKWebView harness.
+
+## Stored summaries, English summaries and Translate (branch `summaries-translate`, owner request 4 Dec 2026)
+
+- **Root cause of the lost summaries:** the summary card started hidden on every mount and only
+  looked for a stored summary on ⇧S, so leaving a conversation dropped it; and that lookup only
+  accepted a row written by the active provider and the *current* Summaries model for the thread
+  exactly as it is now, so a per-job model change, a provider switch or one new message made ⇧S
+  pay for a new summary. Now the card shows the stored summary as soon as the conversation opens
+  (no request, no spend): the newest made by hand by any provider or model, else the automatic
+  one-line summary ("Automatic summary · Full summary"); an older one is marked "Before the
+  latest N messages · Update". ⇧S on a current summary pulses it and sends nothing; only Update,
+  ↻ "Summarise again" (current model) or ⇧S on an older/automatic one asks again. A card that
+  opened by itself leaves Esc to the conversation; once summoned, Esc closes it first.
+- **English always:** summaries, automatic one-line summaries and Ask-your-inbox answers are
+  written in Settings → AI → Languages → Summary language (default English), whatever the
+  mail's language (prompt rule tested with Nepali mail).
+- **Translate:** each message's language is detected on the Mac (`ai/lang.rs`: script mix, common
+  Nepali/Hindi words, `whatlang` (MIT); quoted history, signatures, links and numbers ignored;
+  cached per message id; bench `ai.lang_detect`, ~0.2 ms p50 in a debug build). Mail not in
+  "Translate to" (default English) shows "Written in Nepali · Translate to English ⇧T" (Offer
+  translation, on by default). ⇧T / the palette's "Translate conversation" sends one request per
+  foreign message (job and per-job model "Translation", spend kind `translate`), streams the
+  translation in place of the body, then ⇧T toggles Show original / Show translation.
+  Translations are stored in the app DB per message and language, so a reopened conversation
+  shows them with no request, and an AI draft in it gets the English text as context.
+- **Review fixes:** a summary being written keeps going when the conversation is left and is
+  stored (`summaryRuns.ts`); stored summaries and translations are read with the thread detail
+  (`ai_thread_extras`), so they are there on the first frame; hand-made summaries and
+  translations are exempt from the cache prune; a summary in another language than Summary
+  language (including ones from before the rule, checked locally) is offered "Not in English ·
+  Update"; an automatic summary is no longer "out of date" because of a draft; detection
+  handles code-mixed Devanagari, romanised Nepali/Hindi and name lists (no "Javanese"); ⇧T
+  translates any conversation on request; "Translate again"; incomplete translations (source
+  cut, or reply at its limit) are shown with a note and not stored.
+- Browser mock: `?langs=1` (default in plain `pnpm dev`) adds a Nepali and a Hindi conversation on
+  top of the Inbox; `__peregrineMock.aiLog` lists every request "sent" (the e2e cases assert no
+  re-spend); `?trcut=1` makes translations come back incomplete; `resetAiFront()` forgets the
+  UI's in-memory AI state, as after a restart. Not tried with a real provider or real Nepali mail.
+
+## Release 0.2.10: one outgoing body format, text size and colour, AI bar v3, Translate (branch `release-0.2.10`)
+
+- **One outgoing format** (`src-tauri/src/compose/body_format.rs` at hand-off to the engine,
+  `src/features/composer/bodyFormat.ts` in the editor, shared golden bodies in
+  `tests/fixtures/compose/body-format.json`): the user's lines are `<div>`s, a blank line is
+  `<div><br></div>`, never a `<p>` (typing, reopened drafts, the quote toggle, AI text, pastes).
+  At send the own text is wrapped in `<div data-pg-body style="font-family;font-size;line-height:1.4">`
+  (no colour), lists and the user's quote blocks get inline margins, trailing blank lines go, one
+  `<div data-pg-gap><br></div>` goes before the signature (wrapped in `data-pg-sigfont`) and one
+  before the quote (Gmail's `gmail_quote` container). Signature and quote bytes are untouched.
+- **Message font** (Settings → Sending: `compose.font` arial / helvetica / system / verdana /
+  georgia / mono, `compose.fontSize` 12–20 px): the editor shows what recipients get.
+- **Text size, colour, clear** (`composer/format.ts`): ⌘⇧> / ⌘⇧< step the selection or what is
+  typed next (also at a caret answering inline in the quote or in the signature); the Aa menu
+  in the toolbar has size −/+, seven colours and Clear formatting; ⌘⇧X (and ⌘\ inside the body)
+  clears. A size step on the user's text never rewrites the quoted mail's own size 7 /
+  `xxx-large` / colour. Paste keeps bold and links, drops fonts / sizes / colours.
+- **AI bar v3**, Stored summaries and **Translate** (⇧T): see their sections above. ⌘Z in the
+  body undoes an AI round only while nothing else changed since; after Keep / Discard all the
+  caret is at the end of the restored text. Opening a conversation with a key set reads the AI
+  extras for the bodies the view has only (bench `ai.thread_extras.heavy_first_open`,
+  `ui.open_cached_thread_j_ai`, `ui.open_thread_fast_j_ai`). Spend shows translations as
+  "Translation".
+- Tested: unit, Rust, the shortcut e2e suite in Chromium and WebKit (100 % coverage), the UI
+  bench; not yet in the packaged WKWebView app with real accounts.

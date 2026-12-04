@@ -14,6 +14,8 @@
 //   ?imap=1           add a third, IMAP/SMTP password account (ACC-9)
 //   ?bigcc=130        reply-all drafts get this many extra Cc recipients (long-list composer)
 //   ?contactsdelay=300 contacts_search answers that much later (palette / recipient races)
+//   ?langs=1          a Nepali and a Hindi conversation on top of the Inbox (Translate; on by
+//                     default without ?threads=, so plain `pnpm dev` shows them)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
 //                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
@@ -47,6 +49,7 @@ import type {
   View,
 } from "./api";
 import { installAiMock } from "../features/ai/mockAi";
+import { LANG_FIXTURES } from "./mockLangs";
 import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
@@ -68,6 +71,7 @@ const START_EMPTY = params.get("accounts") === "0";
 const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
 const BIG_CC = Math.max(0, Math.floor(numParam("bigcc", 0)));
+const LANG_FIXTURE_THREADS = params.has("langs") ? params.get("langs") === "1" : !params.has("threads");
 const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
 
 // ── deterministic randomness ───────────────────────────────────────────
@@ -172,6 +176,8 @@ interface MockThread {
   /** Chronological senders, one per message. */
   senders: Participant[];
   inSent: boolean;
+  /** Translate fixtures (mockLangs.ts): the bodies, one per message. */
+  fixture?: string[];
 }
 
 interface MockAccount extends AccountSummary {
@@ -404,6 +410,37 @@ function generate() {
     const meanGap = (span / Math.max(1, THREAD_COUNT)) * (0.3 + 1.4 * age);
     ts -= Math.max(20, Math.floor(meanGap * (0.2 + r() * 1.6)));
   }
+  if (LANG_FIXTURE_THREADS) {
+    // Newest in the first account's Inbox, Nepali on top.
+    const acc = accounts[0];
+    LANG_FIXTURES.forEach((f, i) => {
+      const id = `lang-${f.key}-${acc.id.slice(0, 4)}`;
+      const senders = f.messages.map((m) => (m.from === "me" ? me(acc) : f.sender));
+      const t: MockThread = {
+        row: {
+          id,
+          accountId: acc.id,
+          subject: f.messages.length > 1 ? `Re: ${f.subject}` : f.subject,
+          snippet: f.messages[f.messages.length - 1].html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160),
+          participants: [f.sender, me(acc)],
+          messageCount: f.messages.length,
+          unread: true,
+          starred: false,
+          hasAttachments: false,
+          lastMessageAt: now - 60 - i * 30,
+        },
+        role: "inbox",
+        kind: "personal",
+        seed: hash(id),
+        labels: [],
+        senders,
+        inSent: senders.some((x) => x.email === acc.email),
+        fixture: f.messages.map((m) => m.html),
+      };
+      threads.splice(i, 0, t);
+      byId.set(id, t);
+    });
+  }
   recount();
 }
 
@@ -523,6 +560,29 @@ function personalBody(r: Rng, from: Participant, to: Participant, quoted: { who:
   return { html, text: paras.join(" ") };
 }
 
+/** A reply sent from Peregrine before the body format fix (what the owner's Sent mail holds):
+ *  bare <p> lines, a blank <p><br></p>, the HTML signature table and the reply quote. The quote
+ *  wrapper carries `pg-quoted` as `db::sanitize` marks it (the whole wrapper, attribution too),
+ *  the lines `pg-line`. */
+function peregrineSentBody(r: Rng, from: Participant, to: Participant, quoted: { who: Participant; date: number; text: string } | null): { html: string; text: string } {
+  const paras = [0, 1].slice(0, int(r, 1, 2)).map(() => `${pick(r, SENTENCES)} ${pick(r, SENTENCES)}`);
+  const first = (to.name ?? to.email).split(" ")[0];
+  const sig =
+    `<div data-peregrine-signature="${esc(from.email)}"><div dir="ltr"><table style="border-collapse:collapse;font-family:Geist,Arial,Helvetica,sans-serif"><tbody>` +
+    `<tr><td style="font-size:15px;padding-bottom:15px;letter-spacing:0.5px">Best Regards,<br><br></td></tr>` +
+    `<tr><td style="font-size:14px;font-weight:600;color:#1a1a1a">${esc(from.name ?? from.email)}</td></tr>` +
+    `<tr><td style="font-size:13px;color:#666">Operations · Example Group</td></tr></tbody></table></div></div>`;
+  // `pg-line` as db::sanitize::mark_lines marks blank-line paragraph mail.
+  let html = `<p class="pg-line">Hi ${esc(first)},</p><p class="pg-line"><br></p>${paras.map((p) => `<p class="pg-line">${esc(p)}</p>`).join("")}${sig}`;
+  if (quoted) {
+    const when = new Date(quoted.date * 1000).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
+    html +=
+      `<div data-peregrine-quote="reply" class="pg-quoted"><div class="gmail_quote_attribution">On ${esc(when)}, ${esc(quoted.who.name ?? quoted.who.email)} &lt;${esc(quoted.who.email)}&gt; wrote:</div>` +
+      `<blockquote class="gmail_quote" style="margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex;">${quoted.text}</blockquote></div>`;
+  }
+  return { html, text: paras.join(" ") };
+}
+
 function bulkBody(t: MockThread, r: Rng): string {
   const s = t.senders[0];
   const host = s.email.split("@")[1];
@@ -564,6 +624,7 @@ function filesFor(r: Rng, msgId: string, kind: Kind): FileRef[] {
 
 /** Messages whose body hasn't been fetched by the engine yet (until requested). */
 function bodyMissing(msgId: string): boolean {
+  if (msgId.startsWith("lang-")) return false;
   return hash(msgId) % 11 === 0 && !arrivedBodies.has(msgId);
 }
 
@@ -589,8 +650,14 @@ function buildDetail(t: MockThread): ThreadDetail {
     let html: string;
     let text: string;
     let remote = false;
-    if (t.kind === "personal") {
-      const b = personalBody(r, from, to[0], prev);
+    if (t.fixture) {
+      html = t.fixture[k];
+      text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    } else if (t.kind === "personal") {
+      // Messages from me look like Peregrine's own sent mail; their own generator so the
+      // thread's other random draws (files, cc, …) stay what fixtures and tests expect.
+      const own: { html: string; text: string } = personalBody(r, from, to[0], prev);
+      const b: { html: string; text: string } = from.email === acc.email ? peregrineSentBody(mulberry32(hash(id) ^ 0x9e3779b9), from, to[0], prev) : own;
       html = b.html;
       text = b.text;
       prev = { who: from, date: dates[k], text: prev ? `<p>${esc(b.text)}</p><div class="pg-quoted">${prev.text}</div>` : `<p>${esc(b.text)}</p>` };
@@ -876,6 +943,9 @@ registerMockCommand("oauth_sign_in", async ({ provider }) => {
 const callCounts = new Map<string, number>();
 /** e2e: the arguments of each command's latest call (e.g. which message a reply targets). */
 const lastArgs = new Map<string, unknown>();
+/** e2e: the body of the last draft handed to draft_send, final patch applied (what the backend's
+ *  body_format would get). */
+let lastSentBody: string | null = null;
 
 export const mockBackend: Backend = {
   async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -908,6 +978,7 @@ if (typeof window !== "undefined") {
     syncStorm,
     calls: () => Object.fromEntries(callCounts),
     lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
+    lastSentBody: () => lastSentBody,
   };
 }
 
@@ -1318,7 +1389,7 @@ function syncStorm(hz: number) {
     let d: Draft;
     if (inp.kind === "new" || !inp.threadId) {
       const f = defaultIdent();
-      d = { ...base, kind: "new", accountId: f.accountId, from: f, to: inp.to ?? [], cc: [], subject: inp.subject ?? "", bodyHtml: `${inp.bodyHtml ?? "<p><br></p>"}${sig(f)}`, replyToMessageId: null, threadId: null, fromReason: { kind: "noRecipients" }, fromWarning: null, threadEmail: null, threadReason: null };
+      d = { ...base, kind: "new", accountId: f.accountId, from: f, to: inp.to ?? [], cc: [], subject: inp.subject ?? "", bodyHtml: `${inp.bodyHtml ?? "<div><br></div>"}${sig(f)}`, replyToMessageId: null, threadId: null, fromReason: { kind: "noRecipients" }, fromWarning: null, threadEmail: null, threadReason: null };
       autoFrom(d);
     } else {
       const det = threadDetail(inp.threadId);
@@ -1340,14 +1411,14 @@ function syncStorm(hz: number) {
       const who = last.from[0];
       const quoted =
         inp.kind === "forward"
-          ? `<div data-peregrine-quote="forward"><p>---------- Forwarded message ---------<br>From: ${esc(who?.name ?? "")} &lt;${esc(who?.email ?? "")}&gt;<br>Date: ${fmtDate(last.date)}<br>Subject: ${esc(det.subject)}</p><p>${esc(last.snippet)}</p></div>`
-          : `<div data-peregrine-quote="reply"><p>On ${fmtDate(last.date)}, ${esc(who?.name ?? "")} &lt;${esc(who?.email ?? "")}&gt; wrote:</p><blockquote class="gmail_quote"><p>${esc(last.snippet)}</p></blockquote></div>`;
+          ? `<div class="gmail_quote" data-peregrine-quote="forward">---------- Forwarded message ---------<br>From: ${esc(who?.name ?? "")} &lt;${esc(who?.email ?? "")}&gt;<br>Date: ${fmtDate(last.date)}<br>Subject: ${esc(det.subject)}<br><br>${esc(last.snippet)}</div>`
+          : `<div class="gmail_quote gmail_quote_container" data-peregrine-quote="reply"><div dir="ltr" class="gmail_attr">On ${fmtDate(last.date)}, ${esc(who?.name ?? "")} &lt;${esc(who?.email ?? "")}&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><p>${esc(last.snippet)}</p></blockquote></div>`;
       const pre = inp.kind === "forward" ? "Fwd" : "Re";
       const subject = `${pre}: ${det.subject.replace(/^(re|fwd?|fw):\s*/i, "")}`;
       const reason: Reason = inp.kind === "forward" ? { kind: "threadAccount", accountId: acc.id } : { kind: "addressedTo", messageId: last.id, field: "to", matched: f.email, viaPlusTag: false };
       d = {
         ...base, kind: inp.kind, accountId: f.accountId, from: f, to, cc, subject,
-        bodyHtml: `<p><br></p>${sig(f, inp.kind)}${quoted}`, replyToMessageId: last.id, threadId: det.id,
+        bodyHtml: `<div><br></div>${sig(f, inp.kind)}${quoted}`, replyToMessageId: last.id, threadId: det.id,
         fromReason: reason, fromWarning: null, threadEmail: f.email, threadReason: reason,
       };
     }
@@ -1475,6 +1546,7 @@ function syncStorm(hz: number) {
     const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number; followUpDays?: number; patch?: unknown };
     // The composer's final edits travel with the send (applied before anything is recorded).
     if (opts.patch) applyPatch(d, opts.patch);
+    lastSentBody = d.bodyHtml;
     if (!d.to.length && !d.cc.length && !d.bcc.length) throw { code: "invalid", message: "Add at least one recipient" };
     const bad = [...d.to, ...d.cc, ...d.bcc].find((p) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(p.email));
     if (bad) throw { code: "invalid", message: `“${bad.email}” isn’t a valid address` };

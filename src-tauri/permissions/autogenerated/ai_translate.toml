@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-translate"
+description = "Enables the ai_translate command without any pre-configured scope."
+commands.allow = ["ai_translate"]
+
+[[permission]]
+identifier = "deny-ai-translate"
+description = "Denies the ai_translate command without any pre-configured scope."
+commands.deny = ["ai_translate"]

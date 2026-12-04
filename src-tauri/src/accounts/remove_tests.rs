@@ -245,6 +245,7 @@ async fn removal_deletes_all_local_data_of_that_account_only() {
         text: "Text derived from the mail".into(),
         message_count: 1,
         created_at: crate::appdb::now_unix(),
+        action: None,
     };
     for (thread, kind, provider) in [
         ("t:ai-gone", "summary", "anthropic"),

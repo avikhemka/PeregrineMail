@@ -389,7 +389,7 @@ export interface AiProviderStatus {
 }
 
 /** What an AI request is for: the per-job model setting's keys and the spend log's kinds. */
-export type AiJob = "draft" | "edit" | "summarize" | "ask" | "style" | "auto-summary" | "auto-category";
+export type AiJob = "draft" | "edit" | "summarize" | "ask" | "style" | "auto-summary" | "auto-category" | "translate";
 
 export interface AiStatus {
   /** The active provider has a key (AI-1: everything AI is hidden when false). */
@@ -443,13 +443,71 @@ export interface AiKeySaved {
   message: string | null;
 }
 
-/** PRD §7.4: a summary kept in the app DB, valid for the thread as it is now. */
+/** PRD §7.4: the stored summary of a thread (any provider or model; the newest made by hand,
+ *  else the automatic one-line summary). Shown when the conversation opens, with no request. */
+/** "Action for you" (owner request, 4 Dec 2026): the verdict a summary ends with. */
+export type AiActionKind = "yes" | "waiting" | "none";
+export interface AiSummaryAction {
+  action: AiActionKind;
+  /** Who asked and what / what is stalled / why not. Empty for the one-line summaries. */
+  detail: string;
+}
+
 export interface AiCachedSummary {
   text: string;
   provider: AiProvider;
   model: string;
   messageCount: number;
   createdAt: number;
+  /** Written for the thread as it is now. False: `newerMessages` arrived since. */
+  current?: boolean;
+  newerMessages?: number;
+  /** The automatic one-line summary (AI-8). */
+  auto?: boolean;
+  /** Written in another language than the Summary language setting: not current. */
+  otherLanguage?: boolean;
+  /** The "Action for you" line; null for a summary stored before it. */
+  action?: AiSummaryAction | null;
+}
+
+/** `ai_thread_extras`: what a conversation shows from the AI cache when it opens, read with the
+ *  thread detail (local only). */
+export interface AiThreadExtras {
+  summary: AiCachedSummary | null;
+  languages: AiThreadLanguages;
+}
+
+/** A message's main language, detected on this Mac. */
+export interface AiMessageLanguage {
+  messageId: string;
+  /** ISO 639-3 (`eng`, `nep`, `hin`; `nep+hin`: Nepali or Hindi). */
+  code: string;
+  name: string;
+  english: boolean;
+}
+
+/** A stored translation of one message. */
+export interface AiStoredTranslation {
+  messageId: string;
+  lang: string;
+  text: string;
+  provider: string;
+  model: string;
+  createdAt: number;
+}
+
+/** `ai_thread_languages`: local only. */
+export interface AiThreadLanguages {
+  /** The "Translate to" language. */
+  target: string;
+  messages: AiMessageLanguage[];
+  translations: AiStoredTranslation[];
+}
+
+export interface AiTranslateArgs {
+  threadId: string;
+  messageId: string;
+  model?: string | null;
 }
 
 /** SPL-6: one user-defined AI category (setting `ai.categories`). */
@@ -465,6 +523,8 @@ export interface AiAutoSummary {
   text: string;
   messageCount: number;
   createdAt: number;
+  /** "Action for you" of the line (no detail); null for lines stored before it. */
+  action?: AiSummaryAction | null;
 }
 
 export interface AiAutoUsage {
@@ -520,6 +580,33 @@ export interface AiEditArgs {
   tone?: string | null;
   /** When set, refused if AI is off for this account. */
   accountId?: string | null;
+  model?: string | null;
+}
+
+/** AI bar v3: what a round rewrites (see AiRewriteArgs). */
+export type AiRewriteOrigin = "draft" | "selection" | "email";
+
+/** AI bar v3 (`ai_rewrite`): one edit or refine round over the region's current text. */
+export interface AiRewriteArgs {
+  accountId: string;
+  origin: AiRewriteOrigin;
+  /** The region's current plain text, read from the body when the round starts. */
+  text: string;
+  /** Free-form; required unless `op` is set (then it is sent as an extra instruction). */
+  instruction?: string | null;
+  op?: AiEditOp | null;
+  tone?: string | null;
+  /** Earlier instructions of this session, oldest first. */
+  history?: string[];
+  /** Own text just before / after a selection (context only). */
+  contextBefore?: string | null;
+  contextAfter?: string | null;
+  threadId?: string | null;
+  draftId?: string | null;
+  fromName?: string | null;
+  /** Honoured only for origin "draft". */
+  useVoiceSamples?: boolean;
+  recipients?: string[];
   model?: string | null;
 }
 
@@ -622,12 +709,17 @@ export interface AiOpenRouterUsage {
 export interface AiChunkEvent {
   requestId: string;
   delta: string;
+  /** The text so far is void: the request starts over (Shorten / Lengthen's second attempt). */
+  reset?: boolean;
 }
 
 export interface AiDoneEvent {
   requestId: string;
   text: string;
   usage: AiUsage | null;
+  /** A translation that is not the whole message (source cut to fit, or the reply hit its
+   *  length limit): shown with a note, not stored. */
+  incomplete?: boolean;
 }
 
 export interface AiErrorEvent {
@@ -912,7 +1004,7 @@ export const api = {
   // engine; invalid tasks are rejected, never written.
   tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),
 
-  // AI (M5). Nothing is sent to the AI provider except by aiDraft/aiEdit/aiSummarize/aiAsk/aiStyleGenerate,
+  // AI (M5). Nothing is sent to the AI provider except by aiDraft/aiEdit/aiRewrite/aiSummarize/aiAsk/aiStyleGenerate,
   // aiModels and (Claude API key check) aiKeySet.
   /** `provider` defaults to the active one; null/"" deletes. A Claude API key is checked first. */
   aiKeySet: (key: string | null, provider?: AiProvider) => call<AiKeySaved>("ai_key_set", { key, provider: provider ?? null }),
@@ -929,7 +1021,15 @@ export const api = {
   aiOpenrouterUsage: (refresh = false) => call<AiOpenRouterUsage | null>("ai_openrouter_usage", { refresh }),
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
   aiEdit: (args: AiEditArgs) => call<AiStarted>("ai_edit", { args }),
+  aiRewrite: (args: AiRewriteArgs) => call<AiStarted>("ai_rewrite", { args }),
   aiSummarize: (args: AiSummarizeArgs) => call<AiStarted>("ai_summarize", { args }),
+  /** Translate one message (user-triggered); streams like the other AI requests. */
+  aiTranslate: (args: AiTranslateArgs) => call<AiStarted>("ai_translate", { args }),
+  /** Each message's language and the stored translations. Local only. */
+  aiThreadLanguages: (threadId: string) => call<AiThreadLanguages>("ai_thread_languages", { threadId }),
+  /** `bodyIds`: the messages whose bodies the UI's detail has; only those not language-cached are
+   *  read (the open path never sanitises the collapsed bodies). */
+  aiThreadExtras: (threadId: string, bodyIds?: string[]) => call<AiThreadExtras>("ai_thread_extras", bodyIds ? { threadId, bodyIds } : { threadId }),
   /** Automatic AI (AI-5/AI-8/SPL-6): queue state, today's usage and caps. Local. */
   aiAutoStatus: () => call<AiAutoStatus>("ai_auto_status"),
   /** AI-8: cached one-line summaries of these threads (missing = none). Local. */

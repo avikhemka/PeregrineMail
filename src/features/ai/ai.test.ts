@@ -22,6 +22,32 @@ function streamInto(split: ReturnType<typeof planDraft>, chunks: string[]) {
   return { frames, final: composeBody(split, text) };
 }
 
+describe("cleanBody: what autosave and send store", () => {
+  const SIG = `<div data-peregrine-signature="a@b.c"><div>— Sam</div></div>`;
+  it("drops AI region wrappers (inline and block) and live wrappers, keeping <div> lines", () => {
+    const body = `<div>Hi <span data-pg-ai-region="s1" class="pg-ai-region">there</span></div><div data-pg-ai-region="s1" class="pg-ai-region pg-ai-region--live"><div>One</div><div><br></div><div>Two</div></div>${SIG}`;
+    expect(cleanBody(body)).toBe(`<div>Hi there</div><div>One</div><div><br></div><div>Two</div>${SIG}`);
+  });
+  it("drops a size / colour step's marker left in the user's text, never the signature's or the quote's", () => {
+    const quote = `<div class="gmail_quote" data-peregrine-quote="reply"><span style="font-size: xxx-large;">theirs</span></div>`;
+    const body = `<div><span style="font-size: -webkit-xxx-large;">a</span><span style="color: rgb(1, 2, 3); font-weight: 700;">b</span><font size="7">c</font></div>${SIG}${quote}`;
+    expect(cleanBody(body)).toBe(`<div><span>a</span><span style="font-weight: 700;">b</span><font>c</font></div>${SIG}${quote}`);
+  });
+  it("leaves a body with nothing to clean byte for byte", () => {
+    const body = `<div>Hi <b>Ana</b>,</div><div><br></div><div><span style="font-size: 16px;">big</span></div>${SIG}`;
+    expect(cleanBody(body)).toBe(body);
+  });
+  it("drops inline elements an AI round left empty in the user's text (nested too), never in the signature or the quote", () => {
+    const quote = `<div class="gmail_quote" data-peregrine-quote="reply"><span style="font-size: 20px;"></span><b></b>theirs</div>`;
+    const sig = `<div data-peregrine-signature="a@b.c"><div>— Sam<span></span></div></div>`;
+    const body = `<div>Short <span style="font-size: 16px;"><b></b></span>text<i></i></div><div><br></div>${sig}${quote}`;
+    expect(cleanBody(body)).toBe(`<div>Short text</div><div><br></div>${sig}${quote}`);
+    // An element holding a <br> or an image is not empty.
+    const kept = `<div><span style="font-size: 16px;"><br></span><b><img src="x"></b></div>${SIG}`;
+    expect(cleanBody(kept)).toBe(kept);
+  });
+});
+
 describe("draft insertion (AI-2)", () => {
   it("replaces an empty body and keeps signature and quote byte-for-byte", () => {
     const body = `<p>${A}<br></p>${SIG}${QUOTE}`;
@@ -29,7 +55,7 @@ describe("draft insertion (AI-2)", () => {
     expect(sp.mode).toBe("replace");
     const { frames, final } = streamInto(sp, ["Hi Ana,", "\n\nThat works", " for me.\n\nBest,\nSam"]);
     for (const f of frames) expect(f.endsWith(SIG + QUOTE)).toBe(true);
-    expect(final).toBe(`<p>Hi Ana,</p><p><br></p><p>That works for me.</p><p><br></p><p>Best,<br>Sam</p>${SIG}${QUOTE}`);
+    expect(final).toBe(`<div>Hi Ana,</div><div><br></div><div>That works for me.</div><div><br></div><div>Best,<br>Sam</div>${SIG}${QUOTE}`);
   });
 
   it("treats &nbsp; / <br> only as empty", () => {
@@ -48,7 +74,7 @@ describe("draft insertion (AI-2)", () => {
     const body = `<p>Hello there</p><div data-peregrine-signature="me@x.io"><p>— ${A}Sam</p></div>${QUOTE}`;
     const sp = planDraft(body);
     expect(sp.mode).toBe("block");
-    expect(composeBody(sp, "Extra line")).toBe(`<p>Hello there</p><p>Extra line</p>${SIG}${QUOTE}`);
+    expect(composeBody(sp, "Extra line")).toBe(`<p>Hello there</p><div>Extra line</div>${SIG}${QUOTE}`);
   });
 
   it("no caret in the body → block before the signature", () => {
@@ -67,16 +93,19 @@ describe("draft insertion (AI-2)", () => {
   it("live frames wrap the generated part; cleanBody strips wrappers and markers", () => {
     const sp = planDraft(`<p><br></p>${SIG}`);
     const live = composeBody(sp, "Hi", { live: true });
-    expect(live).toBe(`<div class="pg-ai-live"><p>Hi</p></div>${SIG}`);
-    expect(cleanBody(live)).toBe(`<p>Hi</p>${SIG}`);
+    expect(live).toBe(`<div class="pg-ai-live"><div>Hi</div></div>${SIG}`);
+    expect(cleanBody(live)).toBe(`<div>Hi</div>${SIG}`);
     const withEnd = composeBody(sp, "Hi\n\nBye", { endMarker: true });
-    expect(withEnd).toBe(`<p>Hi</p><p><br></p><p>Bye${markerHtml("end")}</p>${SIG}`);
-    expect(cleanBody(withEnd)).toBe(`<p>Hi</p><p><br></p><p>Bye</p>${SIG}`);
+    expect(withEnd).toBe(`<div>Hi</div><div><br></div><div>Bye${markerHtml("end")}</div>${SIG}`);
+    expect(cleanBody(withEnd)).toBe(`<div>Hi</div><div><br></div><div>Bye</div>${SIG}`);
+    // A live wrapper around several <div> lines comes off whole (balanced, not the first </div>).
+    const multi = composeBody(sp, "Hi\n\nThere\n\nBye", { live: true });
+    expect(cleanBody(multi)).toBe(`<div>Hi</div><div><br></div><div>There</div><div><br></div><div>Bye</div>${SIG}`);
   });
 
   it("escapes model text and handles CRLF", () => {
     expect(textToInline(`a & b\r\nc`)).toBe("a &amp; b<br>c");
-    expect(textToParagraphs("\n\nx\n\n\n\ny")).toBe("<p>x</p><p><br></p><p>y</p>");
+    expect(textToParagraphs("\n\nx\n\n\n\ny")).toBe("<div>x</div><div><br></div><div>y</div>");
     expect(textToParagraphs("")).toBe("");
     expect(wordCount("  one two\nthree ")).toBe(3);
   });
@@ -130,7 +159,7 @@ describe("AiBus", () => {
     cbs.chunk!({ requestId: "r1", delta: "late" });
     expect(seen).toEqual(["Hel", "Hello"]);
     expect(done).toHaveBeenCalledTimes(1);
-    expect(done).toHaveBeenCalledWith("Hello", null);
+    expect(done).toHaveBeenCalledWith("Hello", null, { incomplete: false });
   });
 
   it("replays events that arrived before the command resolved", async () => {
@@ -147,7 +176,7 @@ describe("AiBus", () => {
     resolve(started("r2"));
     await tick();
     expect(seen).toEqual(["a", "ab"]);
-    expect(done).toHaveBeenCalledWith("ab", null);
+    expect(done).toHaveBeenCalledWith("ab", null, { incomplete: false });
   });
 
   it("cancel stops delivery, calls ai_cancel and swallows the cancelled error", async () => {

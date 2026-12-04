@@ -34,6 +34,16 @@ const BLOCK: &[&str] = &[
 /// Sanitised HTML (from `db::sanitize`) → text. Elements with class `pg-quoted` (quoted
 /// history detected by the sanitiser) are dropped, as are `style`/`img`.
 pub fn html_to_text(html: &str) -> String {
+    to_text(html, false)
+}
+
+/// [`html_to_text`] keeping each link's address after its text, `text (https://…)`, when the
+/// text is not the address itself (Translate: links must survive the translation).
+pub fn html_to_text_links(html: &str) -> String {
+    to_text(html, true)
+}
+
+fn to_text(html: &str, links: bool) -> String {
     let dom: RcDom = parse_fragment(
         RcDom::default(),
         Default::default(),
@@ -44,11 +54,11 @@ pub fn html_to_text(html: &str) -> String {
     .one(html);
     let root = dom.document.children.borrow()[0].clone();
     let mut out = String::new();
-    walk(&root, false, &mut out);
+    walk(&root, false, links, &mut out);
     tidy(&out)
 }
 
-fn walk(h: &Handle, pre: bool, out: &mut String) {
+fn walk(h: &Handle, pre: bool, links: bool, out: &mut String) {
     match &h.data {
         NodeData::Text { contents } => {
             let t = contents.borrow();
@@ -88,8 +98,21 @@ fn walk(h: &Handle, pre: bool, out: &mut String) {
             if tag == "li" {
                 out.push_str("- ");
             }
+            let start = out.len();
             for c in h.children.borrow().iter() {
-                walk(c, pre, out);
+                walk(c, pre, links, out);
+            }
+            if links && tag == "a" {
+                let href = attrs.borrow().iter().find(|a| &*a.name.local == "href").map(|a| a.value.to_string()).unwrap_or_default();
+                let shown = out[start..].trim().to_string();
+                let href_l = href.to_ascii_lowercase();
+                if (href_l.starts_with("http://") || href_l.starts_with("https://") || href_l.starts_with("mailto:"))
+                    && !shown.is_empty()
+                    && shown != href
+                    && shown != href.trim_start_matches("mailto:")
+                {
+                    out.push_str(&format!(" ({href})"));
+                }
             }
             if tag == "br" {
                 out.push('\n');
@@ -102,7 +125,7 @@ fn walk(h: &Handle, pre: bool, out: &mut String) {
         }
         _ => {
             for c in h.children.borrow().iter() {
-                walk(c, pre, out);
+                walk(c, pre, links, out);
             }
         }
     }

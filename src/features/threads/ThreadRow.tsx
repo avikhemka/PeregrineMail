@@ -7,6 +7,7 @@ import { snoozeStore } from "../snooze/store";
 import { muteStore } from "../thread/mute";
 import { IconMute } from "../thread/ReadingParts";
 import { autoSummaryStore } from "../ai/autoSummary";
+import { ACTION_MARKER } from "../ai/summaryAction";
 import { warmExtra } from "../thread/threadCache";
 import { pointerMoved } from "../../lib/hoverIntent";
 import "../snooze/snooze.css";
@@ -55,6 +56,8 @@ export const ThreadRowView = memo(function ThreadRowView({
   const muted = useSyncExternalStore(muteStore.subscribe, () => (row ? muteStore.isMuted(row.accountId, row.id) : false));
   // AI-8: the automatic one-line summary replaces the snippet (same line, same height).
   const aiLine = useSyncExternalStore(autoSummaryStore.subscribe, () => (row ? autoSummaryStore.get(row.id, row.messageCount) : null));
+  // "Action for you" of that line: a quiet marker after it when the owner has to act.
+  const aiAct = useSyncExternalStore(autoSummaryStore.subscribe, () => (row ? autoSummaryStore.getAction(row.id, row.messageCount) : null));
   const hover = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unhover = () => {
     if (hover.current) clearTimeout(hover.current);
@@ -179,10 +182,18 @@ export const ThreadRowView = memo(function ThreadRowView({
         <div className="row-line2">
           <span className="row-subject">{row.subject || "(no subject)"}</span>
           {aiLine ? (
-            <span className="row-snippet row-snippet--ai" title={`AI summary (written automatically): ${aiLine}`}>
-              <span className="row-ai-mark" aria-label="AI summary">✦</span>
-              {aiLine}
-            </span>
+            <>
+              <span className="row-snippet row-snippet--ai" title={`AI summary (written automatically): ${aiLine}${aiAct ? ` · ${ACTION_MARKER[aiAct]}` : ""}`}>
+                <span className="row-ai-mark" aria-label="AI summary">✦</span>
+                {aiLine}
+              </span>
+              {/* Its own box after the ellipsised line: the sentence is cut, never the marker. */}
+              {aiAct && (
+                <span className={`row-ai-act row-ai-act--${aiAct}`} data-action={aiAct}>
+                  {ACTION_MARKER[aiAct]}
+                </span>
+              )}
+            </>
           ) : (
             row.snippet && <span className="row-snippet">{row.snippet}</span>
           )}

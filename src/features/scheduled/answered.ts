@@ -11,7 +11,9 @@ export function noteLateAnswer(): void {
   answeredAt = performance.now();
 }
 
-/** True while ⌘↵ should still be taken as part of answering the prompt. */
-export function justAnsweredLate(): boolean {
-  return performance.now() - answeredAt < LATE_ANSWER_REST_MS;
+/** True while ⌘↵ should still be taken as part of answering the prompt. `at`: when the key was
+ *  pressed (performance.now() clock); a press made before or just after the answer counts even
+ *  when a busy main thread handles it later. */
+export function justAnsweredLate(at: number = performance.now()): boolean {
+  return at - answeredAt < LATE_ANSWER_REST_MS;
 }

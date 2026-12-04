@@ -3,11 +3,11 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AiCachedSummary, AiModel, AiSpend, AiStarted, AiStatus, ThreadDetail } from "../../lib/api";
-import { findCachedSummary } from "./AiSummary";
+import { asDone, findCachedSummary } from "./AiSummary";
 import { describeAiError } from "./errors";
 import { CLAUDE_MODELS, installAiMock } from "./mockAi";
 import { activeProvider, checkKey, filterModels, isFree, perMillion, priceLabel, providerLabel, providerStatus } from "./settingsForm";
-import { summaryKey, type CachedSummary } from "./store";
+import type { CachedSummary } from "./store";
 
 const status = (over: Partial<AiStatus> = {}): AiStatus => ({
   configured: true,
@@ -82,38 +82,51 @@ describe("errors name the active provider", () => {
   });
 });
 
-describe("persisted summaries (PRD §7.4)", () => {
-  const row: AiCachedSummary = { text: "Ana wants a date.", provider: "anthropic", model: "claude-opus-5-5", messageCount: 3, createdAt: 1_700_000_000 };
+describe("persisted summaries (PRD §7.4; owner request 4 Dec 2026: no paying twice)", () => {
+  const row: AiCachedSummary = { text: "Ana wants a date.", provider: "anthropic", model: "claude-opus-5-5", messageCount: 3, createdAt: 1_700_000_000, current: true, newerMessages: 0, auto: false };
 
-  it("shows a stored summary from the app DB without asking the model, then keeps it in memory", async () => {
+  it("shows a stored summary from the app DB without asking the model, then keeps it in memory by thread", async () => {
     const memory = new Map<string, CachedSummary>();
     const load = vi.fn(async () => row);
-    const summarize = vi.fn();
-    const c = await findCachedSummary("t1", "anthropic", "claude-opus-5-5", 3, { memory, load });
-    expect(c).toMatchObject({ text: "Ana wants a date.", messageCount: 3, model: "claude-opus-5-5", provider: "anthropic", at: 1_700_000_000_000 });
+    const c = await findCachedSummary("t1", { memory, load });
+    expect(c).toMatchObject({ text: "Ana wants a date.", messageCount: 3, model: "claude-opus-5-5", provider: "anthropic", at: 1_700_000_000_000, current: true, auto: false });
     expect(load).toHaveBeenCalledWith("t1");
-    expect(summarize).not.toHaveBeenCalled();
-    // Second time: the in-memory front cache answers.
+    // Leave and come back: the in-memory front cache answers, still no request.
     load.mockClear();
-    expect((await findCachedSummary("t1", "anthropic", "claude-opus-5-5", 3, { memory, load }))?.text).toBe(row.text);
+    expect((await findCachedSummary("t1", { memory, load }))?.text).toBe(row.text);
     expect(load).not.toHaveBeenCalled();
-    // A message arrived since: the in-memory copy is dropped and the app DB decides.
-    const gone = vi.fn(async () => null);
-    expect(await findCachedSummary("t1", "anthropic", "claude-opus-5-5", 4, { memory, load: gone })).toBeNull();
-    expect(gone).toHaveBeenCalledWith("t1");
-    expect(memory.size).toBe(0);
   });
 
-  it("is keyed by provider and model; misses and failures mean 'ask again'", async () => {
+  it("a summary by another provider or model is still shown (the model is metadata)", async () => {
+    const other = { ...row, provider: "openrouter" as const, model: "google/gemini-2.5-flash" };
+    const c = await findCachedSummary("t1", { memory: new Map(), load: async () => other });
+    expect(c?.text).toBe(row.text);
+    expect(c?.model).toBe("google/gemini-2.5-flash");
+  });
+
+  it("marks one written before newer messages as not current (shown, with Update)", async () => {
     const memory = new Map<string, CachedSummary>();
-    memory.set(summaryKey("openrouter", "claude-opus-5-5", "t1"), { text: "old", provider: "openrouter", model: "claude-opus-5-5", messageCount: 1, at: 1 });
+    const c = (await findCachedSummary("t1", { memory, load: async () => row }))!;
+    expect(asDone(c, 3)).toMatchObject({ current: true, cached: true });
+    expect(asDone(c, 5)).toMatchObject({ current: false, messageCount: 3 });
+    const older = (await findCachedSummary("t2", { memory, load: async () => ({ ...row, current: false, newerMessages: 2 }) }))!;
+    expect(asDone(older, 3).current).toBe(false);
+  });
+
+  it("an automatic one-line summary is shown as such", async () => {
+    const c = (await findCachedSummary("t1", { memory: new Map(), load: async () => ({ ...row, auto: true }) }))!;
+    expect(asDone(c, 3)).toMatchObject({ auto: true });
+  });
+
+  it("misses and failures mean nothing stored", async () => {
+    const memory = new Map<string, CachedSummary>();
     const none = vi.fn(async () => null);
-    expect(await findCachedSummary("t1", "anthropic", "claude-opus-5-5", null, { memory, load: none })).toBeNull();
+    expect(await findCachedSummary("t1", { memory, load: none })).toBeNull();
     expect(none).toHaveBeenCalled();
     const boom = vi.fn(async () => {
       throw { code: "internal", message: "db" };
     });
-    expect(await findCachedSummary("t2", "anthropic", "claude-opus-5-5", null, { memory, load: boom })).toBeNull();
+    expect(await findCachedSummary("t2", { memory, load: boom })).toBeNull();
   });
 });
 
@@ -213,7 +226,7 @@ describe("AI mock: two providers", () => {
     expect((await call<AiSpend>("ai_spend", { dayStart: 0, monthStart: 0 })).allTime.requests).toBe(0);
   });
 
-  it("keeps finished summaries per provider + model until a new message arrives", async () => {
+  it("keeps finished summaries per thread, whatever the model; marks them once a new message arrives", async () => {
     vi.useFakeTimers();
     const { call, events, threads } = mockAi("ai=claude&aifail=0");
     expect(await call("ai_cached_summary", { threadId: "t1" })).toBeNull();
@@ -221,14 +234,13 @@ describe("AI mock: two providers", () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(events.some((e) => e.name === "ai:done")).toBe(true);
     const c = await call<AiCachedSummary>("ai_cached_summary", { threadId: "t1" });
-    expect(c).toMatchObject({ provider: "anthropic", model: "claude-opus-5-5", messageCount: 2 });
-    // Another model: nothing; back: there again.
+    expect(c).toMatchObject({ provider: "anthropic", model: "claude-opus-5-5", messageCount: 2, current: true, auto: false });
+    // Another model: still there (the model is metadata), no new request.
     await call("ai_settings_set", { settings: { defaultModel: "claude-sonnet-5-5" } });
-    expect(await call("ai_cached_summary", { threadId: "t1" })).toBeNull();
-    await call("ai_settings_set", { settings: { defaultModel: "claude-opus-5-5" } });
-    expect(await call("ai_cached_summary", { threadId: "t1" })).not.toBeNull();
+    expect(await call<AiCachedSummary>("ai_cached_summary", { threadId: "t1" })).toMatchObject({ model: "claude-opus-5-5", current: true });
+    // A new message: still shown, marked as older.
     threads.set("t1", thread("t1", 3));
-    expect(await call("ai_cached_summary", { threadId: "t1" })).toBeNull();
+    expect(await call<AiCachedSummary>("ai_cached_summary", { threadId: "t1" })).toMatchObject({ current: false, newerMessages: 1, messageCount: 2 });
   });
 
   it("a refusal arrives as ai:error refused", async () => {

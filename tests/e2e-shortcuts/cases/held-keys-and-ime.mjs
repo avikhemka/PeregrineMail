@@ -260,13 +260,21 @@ test("Scheduled: ↵ edits, then two quick ⌘↵ presses reschedule it; the nex
   const other = rows.find((x) => !x.active).subject;
   await app.press("enter");
   await app.until((s) => s.composer?.focused, "the send opened for editing");
+  // When each ⌘↵ reached the page (for the failure message).
+  await app.eval(() => {
+    window.__cmdEnter = [];
+    addEventListener("keydown", (e) => e.key === "Enter" && e.metaKey && window.__cmdEnter.push(Math.round(e.timeStamp)), true);
+  });
   await app.page.keyboard.press("Meta+Enter");
-  await sleep(250);
-  await app.page.keyboard.press("Meta+Enter");
+  // The second press lands on the list as soon as the composer has gone (the double press this
+  // guards). A fixed 250 ms pause plus four key round trips put it past the list's rest on a
+  // slow CI runner: a deliberate ⌘↵ by then, not a double press.
   await app.until((s) => !s.composer, "rescheduled");
+  await app.page.keyboard.press("Meta+Enter");
   await sleep(700);
   const s = await app.state();
-  assert.ok(!s.toasts.some((t) => /Sending now/.test(t)), `no 'Sending now' for ${other} (toasts: ${s.toasts})`);
+  const gap = await app.eval(() => window.__cmdEnter[1] - window.__cmdEnter[0]);
+  assert.ok(!s.toasts.some((t) => /Sending now/.test(t)), `no 'Sending now' for ${other} (toasts: ${s.toasts}; second ⌘↵ ${gap} ms after the first)`);
   const r = await schRows(app);
   assert.equal(r.find((x) => x.subject === other)?.state, "scheduled", `${other} is still scheduled (${JSON.stringify(r)})`);
   // Once the moment has passed, ⌘↵ is Send now again.
@@ -585,6 +593,22 @@ for (const how of ["composing", "229"]) {
     await app.page.waitForSelector('section.composer .token:not(.token--pending) .token-x[aria-label="Remove priya.n@larkhill.co"]', { timeout: 3000 });
   });
 
+  test(`IME (${how}): Esc cancelling a candidate in the body leaves the Aa menu open; a real Esc closes it (the composer stays)`, { covers: ["ime.keys@composer"] }, async (app) => {
+    await app.press("c");
+    await app.until((s) => s.composer?.focused, "composer open");
+    await app.eval(() => document.querySelector("section.composer .ed-body").focus());
+    await app.type("ka");
+    await app.click('section.composer button[aria-label="Text format"]');
+    const menu = () => app.eval(() => !!document.querySelector("section.composer .ed-aa-menu"));
+    assert.equal(await menu(), true, "Aa menu open");
+    await imeKey(app, "Escape", how, "section.composer .ed-body");
+    assert.equal(await menu(), true, "the input method's Esc left the Aa menu open");
+    assert.ok((await app.state()).composer, "the composer is still open");
+    await app.press("escape");
+    await app.page.waitForFunction(() => !document.querySelector("section.composer .ed-aa-menu"), null, { timeout: 3000 });
+    assert.ok((await app.state()).composer, "a real Esc closed the menu, not the composer");
+  });
+
   test(`IME (${how}): ↵ / Esc in the snooze time field snooze nothing and keep the picker open`, { covers: ["ime.keys@when-picker"] }, async (app) => {
     const a = (await app.until((s) => s.rows.length && s.cursor, "list")).rows[0];
     await app.press("h");
@@ -600,23 +624,28 @@ for (const how of ["composing", "229"]) {
     await app.until((s) => !s.dialogs.length && !ids(s).includes(a.id), "a real ↵ snoozes it");
   });
 
-  test(`IME (${how}): ↵ in the AI tone field asks for no rewrite; a real ↵ does`, { covers: ["ime.keys@ai-bar"] }, async (app) => {
+  test(`IME (${how}): ↵ in the AI tone menu asks for no rewrite and Esc keeps the menu; a real ↵ does`, { covers: ["ime.keys@ai-bar"] }, async (app) => {
     await app.press("c");
     await app.until((s) => s.composer?.focused, "composer open");
-    await app.page.click("section.composer .ed-body > p:first-child");
+    await app.page.click("section.composer .ed-body > div:first-child");
     await app.until((s) => s.focus?.label === "Message", "focus in the body");
     await app.type("This sentence is the one the AI will rewrite for us.");
     await app.press("shift+home");
     await app.press("mod+j");
-    await app.until((s) => s.aiBar === "prompt:edit", "AI bar in edit mode");
-    await app.press("4");
-    await app.page.waitForFunction(() => document.activeElement === document.querySelector(".ai-input--tone"), null, { timeout: 3000 });
+    await app.until((s) => s.aiBar === "prompt:selection", "AI card on the selection");
+    await app.press("mod+4");
+    await app.page.waitForSelector(".ai-tone-menu", { timeout: 3000 });
+    await app.page.waitForFunction(() => document.activeElement === document.querySelector(".ai-bar textarea.ai-input"), null, { timeout: 3000 });
     await app.type("pirate");
     await imeKey(app, "Enter", how);
     await sleep(200);
-    assert.equal((await app.state()).aiBar, "prompt:edit", "no tone asked for");
-    assert.equal(await app.eval(() => document.querySelector(".ai-input--tone")?.value), "pirate");
+    assert.equal((await app.state()).aiBar, "prompt:selection", "the IME ↵ asked for no tone");
+    await imeKey(app, "Escape", how);
+    await sleep(200);
+    assert.equal((await app.state()).aiBar, "prompt:selection", "the IME Esc closed nothing");
+    assert.ok(await app.eval(() => !!document.querySelector(".ai-tone-menu")), "the IME Esc left the tone menu open");
+    assert.equal(await app.eval(() => document.querySelector(".ai-bar textarea.ai-input")?.value), "pirate");
     await app.press("enter");
-    await app.until((s) => s.aiBar === "streaming:edit" || s.aiBar === "review:edit", "a real ↵ asks for the tone");
+    await app.until((s) => s.aiBar === "streaming:selection" || s.aiBar === "result:selection", "a real ↵ asks for the tone");
   });
 }

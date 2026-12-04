@@ -656,6 +656,20 @@
   color: var(--ink);
 }
 
+/* The count sits in the divider as a small pill: the one control there, nothing floats. */
+.tv-more-label {
+  flex: none;
+  padding: 1px 10px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  transition: border-color var(--dur-1) var(--ease-out);
+}
+
+.tv-more button:hover .tv-more-label {
+  border-color: var(--rule-strong);
+}
+
 .tv-more-line {
   flex: 1;
   height: 1px;

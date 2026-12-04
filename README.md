@@ -57,10 +57,19 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
    you write, or press **Generate from my sent mail** (sends the text of about 36 of your
    recent sent emails to the provider you chose, with quotes and signatures removed; names
    inside the emails are included), review the
-   result and **Save**. With **Use my writing style** on in the ⌘J bar, drafts get these notes
+   result and **Save**. With **Write in my style** on, ⌘J drafts get these notes
    plus up to 12 of your own sent emails, ones to the same people first.
+   In the composer, **⌘J** opens the AI bar: it writes a draft, rewrites what you selected or
+   the whole email ("change the amount to $4,200 everywhere"), and keeps taking instructions
+   to refine the result (⌘Z undoes one round, ⌥⌘Z all of them). ⌘1–⌘4 shorten, lengthen, fix
+   grammar or change the tone, also from the small bar that appears under selected text.
    The model, and what AI has cost (today, this month, all time), are in the same place;
-   **Model for each job** there lets drafts, summaries, automatic AI and so on each use their own model.
+   **Model for each job** there lets drafts, summaries, translation, automatic AI and so on each use their own model.
+   Summaries are kept: a conversation you summarised (or that has an automatic summary) shows it
+   again when you open it, with no new request; they and Ask answers are always written in English
+   (**Summary language**). Mail in another language shows **Translate** (⇧T): the language is
+   detected on your Mac, and the translation (sent only when you ask) is kept too. ⇧T also
+   translates mail it did not flag (romanised Nepali or Hindi, say) when you ask.
 
 4. **Run.** Build the app (engine included) and open it:
 

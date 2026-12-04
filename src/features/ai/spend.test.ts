@@ -23,6 +23,9 @@ describe("Settings → AI → Spend", () => {
     expect(featureLabel("ask")).toBe("Ask your inbox");
     expect(featureLabel("new-thing")).toBe("new-thing");
     expect(featureLabel("style")).toBe("Writing style");
+    // Every kind the backend logs (spend.rs KIND_*) has a label; Translate (⇧T) is "Translation".
+    expect(featureLabel("translate")).toBe("Translation");
+    for (const k of ["draft", "edit", "summarize", "ask", "style", "translate", "auto-summary", "auto-category"]) expect(featureLabel(k)).not.toBe(k);
     expect(requestsLabel(1)).toBe("1 request");
     expect(totalTitle({ costUsd: 1, estimatedUsd: 0.5, requests: 3, tokens: 1200, unpriced: 1 })).toBe(
       "3 requests · 1,200 tokens · $0.50 estimated at list price · 1 with no known price",

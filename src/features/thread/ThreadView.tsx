@@ -17,6 +17,7 @@ import { noteThreadSkeleton, StableTracker } from "./openTimings";
 import "./thread.css";
 import "./readingCommands";
 import { AiSummary } from "../ai/AiSummary";
+import { TranslateBar, TranslatedBody } from "../ai/TranslateBar";
 import { describeUnsubscribe, readingApi } from "./readingApi";
 import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, TrustedImagesMark, UnsubscribeButton } from "./ReadingParts";
 import { InviteCard } from "./InviteCard";
@@ -410,12 +411,14 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
             </header>
 
             <AiSummary key={tid} threadId={tid} detail={detail} keysActive={keysActive} />
+            <TranslateBar key={`tr-${tid}`} threadId={tid} detail={detail} keysActive={keysActive} />
 
             <ol className="tv-msgs">
               {items.map((it) =>
                 it.kind === "more" ? (
                   <li key="more" className="tv-more">
-                    <button onClick={() => setShowAll(true)} title="Show all messages">
+                    {/* No title: the label says it, and a tooltip floated over the message below. */}
+                    <button onClick={() => setShowAll(true)} aria-label={`Show ${it.count} earlier messages`}>
                       <span className="tv-more-line" />
                       <span className="tv-more-label">{it.count} earlier messages</span>
                       <span className="tv-more-line" />
@@ -569,7 +572,9 @@ function Message({
             <span className="body-skeleton-note">Downloading message…</span>
           </div>
         ) : (
-          <MailFrame html={m.bodyHtml} title={`Message from ${fromName}`} cidFiles={cidFiles} messageId={m.id} onStable={onStable} />
+          <TranslatedBody threadId={threadId} messageId={m.id} onStable={onStable}>
+            <MailFrame html={m.bodyHtml} title={`Message from ${fromName}`} cidFiles={cidFiles} messageId={m.id} onStable={onStable} />
+          </TranslatedBody>
         )}
       </div>
 

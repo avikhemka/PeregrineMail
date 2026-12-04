@@ -817,6 +817,29 @@ pub struct AiKeySaved {
     pub message: Option<String>,
 }
 
+/// "Action for you" (owner request, 4 Dec 2026): what a summary says the owner has to do.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiActionKind {
+    /// An explicit, still-open question or request addressed to the owner.
+    Yes,
+    /// Nobody asked directly, but the thread is stalled on the owner.
+    Waiting,
+    /// FYI, someone else owns it, or already handled.
+    None,
+}
+
+/// The final "Action for you" line of a summary, parsed out of the model's text and stored with
+/// it (`ai_cache.action`). Summaries stored before it have none and show no line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AiSummaryAction {
+    pub action: AiActionKind,
+    /// Who asked and what (Yes), what is stalled (Waiting), or why not (None). Empty for the
+    /// automatic one-line summaries.
+    #[serde(default)]
+    pub detail: String,
+}
+
 /// `ai_cached_summary` result (PRD §7.4 AI cache).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -827,6 +850,23 @@ pub struct AiCachedSummary {
     /// Non-draft messages in the thread when it was written.
     pub message_count: u32,
     pub created_at: i64,
+    /// Written for the thread as it is now (its newest message and count). False: messages
+    /// arrived since; it is still shown, marked, and only redone on the user's action.
+    #[serde(default = "yes")]
+    pub current: bool,
+    /// Messages that arrived since it was written (0 while current).
+    #[serde(default)]
+    pub newer_messages: u32,
+    /// The automatic one-line summary (AI-8), shown when there is no summary made by hand.
+    #[serde(default)]
+    pub auto: bool,
+    /// Written in another language than the Summary language setting (before the
+    /// "English always" rule, or before the setting changed): not current.
+    #[serde(default)]
+    pub other_language: bool,
+    /// The "Action for you" line (None: a summary stored before it, or the model left it out).
+    #[serde(default)]
+    pub action: Option<AiSummaryAction>,
 }
 
 /// One user-defined AI category (SPL-6), stored in the `ai.categories` setting.
@@ -849,6 +889,9 @@ pub struct AiAutoSummary {
     /// only while the row agrees.
     pub message_count: u32,
     pub created_at: i64,
+    /// "Action for you" of the line (no detail); None for lines stored before it.
+    #[serde(default)]
+    pub action: Option<AiSummaryAction>,
 }
 
 /// Today's automatic AI usage against the caps.
@@ -931,6 +974,56 @@ pub struct AiEditArgs {
     pub model: Option<String>,
 }
 
+/// What an `ai_rewrite` round rewrites: a draft the AI wrote (refined with the draft prompt and
+/// writing style), a selection, or the whole of the user's own text (signature and quoted
+/// history are never part of it).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiRewriteOrigin {
+    Draft,
+    Selection,
+    Email,
+}
+
+/// AI bar v3: one round of the refine loop (every edit and every refine after a draft's first
+/// round). `text` is the region's current plain text, read from the body when the round starts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRewriteArgs {
+    pub account_id: String,
+    pub origin: AiRewriteOrigin,
+    pub text: String,
+    /// Free-form; required unless `op` is set (then it is sent as an extra instruction).
+    #[serde(default)]
+    pub instruction: Option<String>,
+    #[serde(default)]
+    pub op: Option<AiEditOp>,
+    #[serde(default)]
+    pub tone: Option<String>,
+    /// Earlier instructions of this session, oldest first.
+    #[serde(default)]
+    pub history: Option<Vec<String>>,
+    /// Own text just before / after a selection (context only; selection origin).
+    #[serde(default)]
+    pub context_before: Option<String>,
+    #[serde(default)]
+    pub context_after: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    /// Composer draft the result is for (echoed back; not sent to the model).
+    #[serde(default)]
+    pub draft_id: Option<String>,
+    #[serde(default)]
+    pub from_name: Option<String>,
+    /// AI-6 writing style: honoured only for `origin: "draft"`.
+    #[serde(default)]
+    pub use_voice_samples: bool,
+    #[serde(default)]
+    pub recipients: Vec<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSummarizeArgs {
@@ -965,10 +1058,69 @@ pub struct AiAskArgs {
 pub enum AiRequest {
     Draft(AiDraftArgs),
     Edit(AiEditArgs),
+    /// AI bar v3: an edit or a refine round (`ai_rewrite`).
+    Rewrite(AiRewriteArgs),
     Summarize(AiSummarizeArgs),
     Ask(AiAskArgs),
     /// AI-6: generate a writing-style profile (`ai_style_generate`).
     Style(AiStyleArgs),
+    /// Translate one message (`ai_translate`).
+    Translate(AiTranslateArgs),
+}
+
+/// Translate one message of a thread into the "Translate to" language (`ai.translateTo`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiTranslateArgs {
+    pub thread_id: String,
+    pub message_id: String,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+/// A message's main language, detected on this Mac (`ai::lang`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiMessageLanguage {
+    pub message_id: String,
+    /// ISO 639-3 (`eng`, `nep`, `hin`; `nep+hin` when it can't tell the two apart).
+    pub code: String,
+    /// English name: "Nepali", "Nepali or Hindi".
+    pub name: String,
+    pub english: bool,
+}
+
+/// A stored translation of one message (app DB, any provider or model).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiStoredTranslation {
+    pub message_id: String,
+    /// The language it was translated into.
+    pub lang: String,
+    pub text: String,
+    pub provider: String,
+    pub model: String,
+    pub created_at: i64,
+}
+
+/// `ai_thread_languages`: each message's language and the stored translations into
+/// `target` (`ai.translateTo`). Local only, no request.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiThreadLanguages {
+    pub target: String,
+    /// Messages with text to tell from (others are left out).
+    pub messages: Vec<AiMessageLanguage>,
+    pub translations: Vec<AiStoredTranslation>,
+}
+
+/// `ai_thread_extras`: a conversation's stored summary and languages / stored translations,
+/// read together when it opens (local only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiThreadExtras {
+    pub summary: Option<AiCachedSummary>,
+    pub languages: AiThreadLanguages,
 }
 
 /// One thread an `ask` request carries, numbered as the model cites it (`[n]`).
@@ -1137,6 +1289,9 @@ pub struct AiOpenRouterUsage {
 pub struct AiChunkEvent {
     pub request_id: String,
     pub delta: String,
+    /// The text so far is void: the request starts over (Shorten / Lengthen's second attempt).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
 }
 
 /// `ai:done`
@@ -1146,6 +1301,10 @@ pub struct AiDoneEvent {
     pub request_id: String,
     pub text: String,
     pub usage: Option<AiUsage>,
+    /// A translation that is not the whole message: its source was cut to fit the model, or
+    /// the reply stopped at its length limit. Shown with a note and not stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub incomplete: bool,
 }
 
 /// `ai:error` (also sent with code `cancelled` after `ai_cancel`).

@@ -208,15 +208,28 @@ describe("shortcut sheet: contents", () => {
     expect(names).not.toContain("Snippets");
   });
 
-  it("has the composer-only keys (AI edit menu 1–4, ⌘J, ⌘↵)", () => {
+  it("has the composer-only keys (AI chips ⌘1–⌘4, ⌘J, ⌘↵)", () => {
     const rows = sheetRows(keymap.definitions(), {}, allLive).filter((r) => r.group === COMPOSER_GROUP);
     const by = (t: string) => rows.find((r) => r.title.startsWith(t));
-    expect(by("Shorten")?.keys).toEqual(["1"]);
-    expect(by("Lengthen")?.keys).toEqual(["2"]);
-    expect(by("Fix grammar")?.keys).toEqual(["3"]);
-    expect(by("Change tone")?.keys).toEqual(["4"]);
+    expect(by("Shorten")?.keys).toEqual(["mod+1"]);
+    expect(by("Lengthen")?.keys).toEqual(["mod+2"]);
+    expect(by("Fix grammar")?.keys).toEqual(["mod+3"]);
+    expect(by("Change tone")?.keys).toEqual(["mod+4"]);
+    expect(by("Undo one AI round")?.keys).toEqual(["mod+z", "mod+shift+z"]);
+    // No bare key acts in the AI bar: every AI row needs ⌘, Enter or Esc.
+    for (const r of rows.filter((x) => x.id.startsWith("composer:ai-"))) for (const k of r.keys) expect(k, r.id).toMatch(/^(mod\+|enter$|escape$)/);
     expect(by("Open the AI bar")?.keys).toEqual(["mod+j"]);
     expect(by("Send")?.keys).toEqual(["mod+enter"]);
+  });
+
+  it("lists the composer's text size and clear-formatting keys", () => {
+    const rows = sheetRows(keymap.definitions(), {}, allLive).filter((r) => r.group === COMPOSER_GROUP);
+    const by = (t: string) => rows.find((r) => r.title === t);
+    expect(by("Larger text")?.keys).toEqual(["mod+shift+>"]);
+    expect(by("Smaller text")?.keys).toEqual(["mod+shift+<"]);
+    expect(by("Clear formatting")?.keys).toEqual(["mod+shift+x", "mod+backslash"]);
+    expect(by("Clear formatting")?.note).toMatch(/in the body/);
+    expect(displayKeys("mod+shift+>")).toEqual(["⌘", "⇧", ">"]);
   });
 
   it("reflects the user's overrides, in the command list and the composer section", () => {

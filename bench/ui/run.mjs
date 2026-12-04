@@ -465,6 +465,124 @@ async function selectFirst(n) {
   await p2.close();
 }
 
+// AI bar v3 (⌘J card + quick bar) on a 20,000-character body, against the mock provider.
+{
+  const p3 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p3.goto(`${base}/?threads=2000&newmail=0&ai=configured&aifail=0&reject=0`);
+  await p3.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(400);
+  const hook3 = async (name, act, settle = 150) => {
+    const before = await p3.evaluate((n) => (window[n] = []).length, name);
+    await act();
+    await sleep(settle);
+    return p3.evaluate(([n, b]) => (window[n] ?? []).slice(b), [name, before]);
+  };
+  // Thread opens with a key set: every open and prefetch also reads ai_thread_extras (held for at
+  // most EXTRAS_WAIT_MS). The same J-in-a-thread and fast-J checks as above, on this page.
+  {
+    await p3.evaluate(() => document.activeElement?.blur?.());
+    const keys3 = async (key, n, settle) => {
+      const out = [];
+      for (let i = 0; i < n; i++) out.push(...(await hook3("__pgKeyTimings", () => p3.keyboard.press(key), settle)));
+      return out;
+    };
+    await keys3("Enter", 1, 400);
+    await sleep(300);
+    record("ui.open_cached_thread_j_ai", await keys3("j", 30, 250), 50);
+    await p3.keyboard.press("Escape");
+    await sleep(300);
+    await p3.evaluate(() => document.activeElement?.blur?.());
+    const skel = () => p3.evaluate(() => window.__pgThreadSkeletons ?? 0);
+    const before = await skel();
+    for (let i = 0; i < 20; i++) {
+      await p3.keyboard.press("j");
+      await sleep(10);
+      await p3.keyboard.press("j");
+      await sleep(30);
+      await keys3("Enter", 1, 200);
+      await p3.keyboard.press("Escape");
+      await sleep(150);
+      await p3.evaluate(() => document.activeElement?.blur?.());
+    }
+    const n = (await skel()) - before;
+    results.metrics["ui.open_thread_fast_j_ai"] = { value: n, budget_max: 0, note: "as ui.open_thread_fast_j, with an AI key (extras read with every open and prefetch)" };
+    console.error(`${"ui.open_thread_fast_j_ai".padEnd(30)} ${n} skeletons in 20 opens`);
+  }
+  await p3.evaluate(() => document.activeElement?.blur?.());
+  await p3.keyboard.press("c");
+  await p3.waitForSelector("section.composer .ed-body");
+  // 20,000 characters of own text (paragraphs) before the signature.
+  await p3.evaluate(() => {
+    const b = document.querySelector("section.composer .ed-body");
+    const para = "We can take delivery on Friday morning; the customs paperwork is with the broker and the invoice total is $4,000. ";
+    const own = Array.from({ length: 40 }, (_, i) => `<p>${para.repeat(4).slice(0, 500)} ${i}</p>`).join("");
+    b.insertAdjacentHTML("afterbegin", own);
+    b.dispatchEvent(new Event("input", { bubbles: true }));
+    b.focus();
+  });
+  const caretIn = (k) =>
+    p3.evaluate((i) => {
+      const b = document.querySelector("section.composer .ed-body");
+      const t = b.children[i].firstChild;
+      const r = document.createRange();
+      r.setStart(t, 10);
+      r.collapse(true);
+      getSelection().removeAllRanges();
+      getSelection().addRange(r);
+    }, k);
+  const selectIn = (k) =>
+    p3.evaluate((i) => {
+      const b = document.querySelector("section.composer .ed-body");
+      b.focus();
+      const t = b.children[i].firstChild;
+      const r = document.createRange();
+      r.setStart(t, 0);
+      r.setEnd(t, 120);
+      getSelection().removeAllRanges();
+      getSelection().addRange(r);
+    }, k);
+  const open = [];
+  for (let i = 0; i < 24; i++) {
+    if (i % 2) await selectIn(i);
+    else await caretIn(i);
+    await sleep(60);
+    open.push(...(await hook3("__pgAiOpen", () => p3.keyboard.press("Meta+j"), 120)));
+    await p3.keyboard.press("Escape");
+    await sleep(80);
+  }
+  record("ui.ai_bar_open", open.slice(2), 50);
+  const start = [];
+  const action = [];
+  const chunk = [];
+  for (let i = 0; i < 8; i++) {
+    await selectIn(i);
+    await sleep(60);
+    await p3.keyboard.press("Meta+j");
+    await sleep(80);
+    await p3.keyboard.type("change Friday to Monday everywhere");
+    await p3.evaluate(() => (window.__pgAiChunk = []));
+    start.push(...(await hook3("__pgAiStreamStart", () => p3.keyboard.press("Enter"), 60)));
+    await p3.waitForSelector(".ai-bar--result", { timeout: 10_000 });
+    chunk.push(...(await p3.evaluate(() => window.__pgAiChunk ?? [])));
+    action.push(...(await hook3("__pgAiAction", () => p3.keyboard.press("Meta+4"), 80))); // tone menu
+    await p3.keyboard.press("Escape"); // closes the menu
+    action.push(...(await hook3("__pgAiAction", () => p3.keyboard.press("Meta+z"), 80))); // undo
+    await p3.keyboard.press("Escape"); // close (prompt)
+    await sleep(100);
+  }
+  record("ui.ai_bar_stream_start", start, 50);
+  record("ui.ai_bar_chunk_work", chunk, 4);
+  record("ui.ai_bar_action", action, 16);
+  const quick = [];
+  for (let i = 0; i < 16; i++) {
+    await caretIn(i);
+    await sleep(80);
+    quick.push(...(await hook3("__pgAiQuick", () => selectIn(i + 1), 120)));
+  }
+  record("ui.ai_quick_bar", quick, 33);
+  await p3.close();
+}
+
 results.metrics["ui.js_heap_mb"] = { value: +((await page.evaluate(() => performance.memory?.usedJSHeapSize ?? 0)) / 1048576).toFixed(1), note: "includes the 100k-thread mock dataset" };
 if (errors.length) results.notes.push(...errors.slice(0, 5).map((e) => `page error: ${e}`));
 

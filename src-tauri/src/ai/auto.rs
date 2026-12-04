@@ -73,7 +73,8 @@ pub const WINDOW: usize = 300;
 /// Requests in flight at once.
 pub const CONCURRENCY: usize = 2;
 pub const EFFORT_AUTO: Effort = Effort::Low;
-const LINE_MAX_TOKENS: u32 = 120;
+/// The sentence and its "Action for you" verdict line, with room for Devanagari.
+const LINE_MAX_TOKENS: u32 = 200;
 const CATEGORY_MAX_TOKENS: u32 = 60;
 const LINE_THREAD_TOKENS: usize = 6_000;
 const CATEGORY_THREAD_TOKENS: usize = 1_500;
@@ -261,9 +262,10 @@ pub fn is_long(t: &ThreadDetail) -> bool {
     false
 }
 
-/// `version_key` of the one-line summary of `t` as it is now.
-pub fn line_key(t: &ThreadDetail) -> String {
-    format!("{LINE_PROMPT}:{}", super::summary_version(t).0)
+/// `version_key` of the one-line summary of `t` as it is now, written in `lang` (the Summary
+/// language setting; see `super::summary_key_matches` for rows from before it).
+pub fn line_key(t: &ThreadDetail, lang: &str) -> String {
+    super::with_lang(&format!("{LINE_PROMPT}:{}", super::summary_version(t).0), lang)
 }
 
 // ------------------------------------------------------------------ seams
@@ -605,7 +607,7 @@ impl AutoAi {
                 Ok((text, u)) => {
                     self.state.lock().rejects = 0;
                     usage.requests += 1;
-                    usage.tokens += u.map(|u| u.total_tokens).filter(|&t| t > 0).unwrap_or(job.est_tokens);
+                    usage.tokens += u.as_ref().map(|u| u.total_tokens).filter(|&t| t > 0).unwrap_or(job.est_tokens);
                     // ACC-6: the account was removed while the request was out. Its cache rows
                     // are gone (or about to go); the answer is dropped, not stored.
                     if !mail.account_active(&job.account_id) {
@@ -614,7 +616,16 @@ impl AutoAi {
                     }
                     match job.kind {
                         JobKind::Line { version_key, message_count, hint } => {
-                            if let Some(line) = clean_line(&text) {
+                            // The sentence, then its "Action for you" verdict (no detail).
+                            let (sentence, action) = super::action::split(&text);
+                            let action = action.map(|a| crate::types::AiSummaryAction { detail: String::new(), ..a });
+                            // Stopped at its limit before the verdict: not stored, so it is not
+                            // kept for good without one (tried again after a restart).
+                            let cut = action.is_none() && u.as_ref().is_some_and(|u| u.completion_tokens >= u64::from(job.prepared.preview.max_tokens));
+                            if cut {
+                                log::info!("ai auto: {} line cut short before its verdict; not cached", job.thread_id);
+                            }
+                            if let Some(line) = clean_line(&sentence).filter(|_| !cut) {
                                 let e = AiCacheEntry {
                                     thread_id: job.thread_id.clone(),
                                     kind: KIND_LINE.into(),
@@ -624,6 +635,7 @@ impl AutoAi {
                                     text: line,
                                     message_count,
                                     created_at: now,
+                                    action,
                                 };
                                 if let Err(er) = db.ai_cache_put(&e) {
                                     log::warn!("ai auto: summary not cached: {er}");
@@ -643,6 +655,7 @@ impl AutoAi {
                                 text: answer.clone(),
                                 message_count: 0,
                                 created_at: now,
+                                action: None,
                             };
                             if let Err(er) = db.ai_cache_put(&e) {
                                 log::warn!("ai auto: category not cached: {er}");
@@ -745,6 +758,8 @@ impl AutoAi {
             }
         };
         let in_window: HashSet<String> = recents.iter().map(|r| r.id.clone()).collect();
+        // "Action for you": who the owner is, read once per pass when a line is to be written.
+        let mut owner: Option<super::action::Owner> = None;
         let (labelled, seen_cat, seen_line, settling, body_wait) = {
             let s = self.state.lock();
             (s.labels.keys().cloned().collect::<HashSet<_>>(), s.seen_cat.clone(), s.seen_line.clone(), now < s.settle_until, s.body_wait.clone())
@@ -758,6 +773,7 @@ impl AutoAi {
         let mut jobs = Vec::new();
         let mut new_seen_line = Vec::new();
         let mut new_seen_cat = Vec::new();
+        let summary_lang = self.ai.summary_language();
         for r in recents {
             if jobs.len() >= slots {
                 break;
@@ -819,10 +835,11 @@ impl AutoAi {
                 if !has_mail || !is_long(&t) {
                     new_seen_line.push((r.id.clone(), hint));
                 } else {
-                    let vk = line_key(&t);
+                    let vk = line_key(&t, &summary_lang);
                     let model = line_model.unwrap_or_default();
                     let cached = db.ai_cache_get(&r.id, KIND_LINE, p.id(), model).ok().flatten();
-                    if let Some(c) = cached.filter(|c| c.version_key == vk) {
+                    let fits = |c: &AiCacheEntry| super::summary_key_matches(&c.version_key, &vk, &c.text, &summary_lang) == (true, true);
+                    if let Some(c) = cached.filter(fits) {
                         // Still the summary of this mail. The row shows it only while its
                         // message count agrees, and drafts count there: keep it in step.
                         if c.message_count != r.message_count {
@@ -833,7 +850,8 @@ impl AutoAi {
                         }
                         new_seen_line.push((r.id.clone(), hint));
                     } else {
-                        let prepared = self.prepare_line(p, model, &t);
+                        let owner = owner.get_or_insert_with(|| self.ai.owner(mail));
+                        let prepared = self.prepare_line(p, model, &t, owner);
                         // The list row's count (what the UI compares with), drafts included.
                         let kind = JobKind::Line { version_key: vk, message_count: r.message_count, hint };
                         jobs.push(job(&r, kind, prepared, LINE_MAX_TOKENS));
@@ -889,6 +907,8 @@ impl AutoAi {
             temperature: 0.2,
             effort: EFFORT_AUTO,
             cache_system: false,
+            cache_user_prefix: None,
+            length_check: None,
             cache: None,
             json_schema: schema,
             kind: spend::KIND_AUTO_SUMMARY,
@@ -900,8 +920,9 @@ impl AutoAi {
         AiService::thread_budget(self.ai.context_length(p, model), max_tokens, system).min(cap)
     }
 
-    fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail) -> Prepared {
-        let system = prompts::line_summary_system();
+    fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail, owner: &super::action::Owner) -> Prepared {
+        let today = super::context::fmt_date(crate::appdb::now_unix());
+        let system = prompts::line_summary_system(&self.ai.summary_language(), owner, &today[..10]);
         let fit = context::fit_thread(t, self.budget(p, model, LINE_MAX_TOKENS, &system, LINE_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
         let mut pr = self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None);
@@ -988,7 +1009,7 @@ impl AutoAi {
         db.ai_cache_get_many(&ids, KIND_LINE, p.id(), &model)
             .unwrap_or_default()
             .into_iter()
-            .map(|e| (e.thread_id, AiAutoSummary { text: e.text, message_count: e.message_count, created_at: e.created_at }))
+            .map(|e| (e.thread_id, AiAutoSummary { text: e.text, message_count: e.message_count, created_at: e.created_at, action: e.action }))
             .collect()
     }
 

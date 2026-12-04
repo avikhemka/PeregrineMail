@@ -17,7 +17,18 @@ export const BODY_WINDOW_CHOICES: [BodyWindow, string][] = [
 ];
 
 /** The per-job model keys of `ai.models` / `ai.anthropic.models` (mirrors `ai::jobs::Job`). */
-export const AI_JOB_IDS: string[] = ["draft", "edit", "summarize", "ask", "style", "auto-summary", "auto-category"];
+export const AI_JOB_IDS: string[] = ["draft", "edit", "summarize", "ask", "style", "auto-summary", "auto-category", "translate"];
+
+/** "Summary language" / "Translate to" choices in Settings → AI (any language name is valid,
+ *  e.g. from settings.json; mirrors registry.rs `language`). */
+export const AI_LANGUAGES: string[] = ["English", "Nepali", "Hindi", "Spanish", "French", "German", "Portuguese", "Italian", "Dutch", "Chinese", "Japanese", "Korean", "Arabic", "Russian"];
+
+/** A language name: 2–40 letters, spaces, hyphens or brackets. */
+export function validLanguage(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim().split(/\s+/).join(" ");
+  return [...s].length >= 2 && [...s].length <= 40 && /^[\p{L} ()-]+$/u.test(s) ? s : null;
+}
 
 /** SPL-6 AI category (mirrors `AiCategory` in lib/api). */
 export interface AiCategoryDef {
@@ -39,6 +50,10 @@ export interface SettingsValues {
   undoSendSeconds: number;
   sendLateThresholdMinutes: number;
   "compose.sendAndMarkDone": boolean;
+  /** The message font recipients see (and the composer shows): ids of `BODY_FONTS`. */
+  "compose.font": "arial" | "helvetica" | "system" | "verdana" | "georgia" | "mono";
+  /** Message font size in px, 12–20. */
+  "compose.fontSize": number;
   "compose.defaultIdentityId": string | null;
   internalDomains: string[];
   "reading.remoteImages": ImagePolicy;
@@ -72,6 +87,12 @@ export interface SettingsValues {
   "ai.styleProfiles": Record<string, string>;
   /** AI-6 "Write in my style": drafts use the notes and samples of your sent mail (default on). */
   "ai.useWritingStyle": boolean;
+  /** Summaries (by hand and automatic) and Ask answers are written in this language (default English). */
+  "ai.summaryLanguage": string;
+  /** Translate (⇧T) translates into this language (default English). */
+  "ai.translateTo": string;
+  /** Offer to translate mail that is not in "Translate to" (detected locally; default on). */
+  "ai.offerTranslation": boolean;
   /** AI-8 / SPL-6 automatic AI: off by default (AI-5). */
   "ai.auto.summaries": boolean;
   "ai.auto.categorize": boolean;
@@ -87,6 +108,8 @@ export const DEFAULTS: SettingsValues = {
   undoSendSeconds: 10,
   sendLateThresholdMinutes: 60,
   "compose.sendAndMarkDone": true,
+  "compose.font": "arial",
+  "compose.fontSize": 14,
   "compose.defaultIdentityId": null,
   internalDomains: ["msinp.com", "msi.com.np"],
   "reading.remoteImages": "trusted",
@@ -112,6 +135,9 @@ export const DEFAULTS: SettingsValues = {
   "ai.accountEnabled": {},
   "ai.styleProfiles": {},
   "ai.useWritingStyle": true,
+  "ai.summaryLanguage": "English",
+  "ai.translateTo": "English",
+  "ai.offerTranslation": true,
   "ai.auto.summaries": false,
   "ai.auto.categorize": false,
   "ai.auto.maxRequestsPerDay": 200,
@@ -196,6 +222,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "ai.auto.categorize":
     case "ai.auto.pauseOnLowBattery":
     case "ai.useWritingStyle":
+    case "ai.offerTranslation":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "compose.defaultIdentityId":
     case "ai.defaultModel":
@@ -209,10 +236,19 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return list(v, normalizeAddress, "email address");
     case "reading.trustFrequentMin":
       return intRange(v, 1, 10, "messages");
+    case "compose.font":
+      return ["arial", "helvetica", "system", "verdana", "georgia", "mono"].includes(v as string) ? ok(v) : bad("Arial, Helvetica, System sans, Verdana, Georgia or Menlo.");
+    case "compose.fontSize":
+      return intRange(v, 12, 20, "px");
     case "notify.splits":
       return list(v, (s) => (s.trim() ? s.trim() : null), "split");
     case "reading.remoteImages":
       return v === "trusted" || v === "block" || v === "allow" ? ok(v) : bad("People you know, block or allow.");
+    case "ai.summaryLanguage":
+    case "ai.translateTo": {
+      const l = validLanguage(v);
+      return l ? ok(l) : bad("A language name, such as English.");
+    }
     case "ai.provider":
       return v === "openrouter" || v === "anthropic" ? ok(v) : bad("OpenRouter or the Claude API (\"anthropic\").");
     case "appearance.theme":

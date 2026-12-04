@@ -22,6 +22,7 @@ const FEATURES: Record<string, string> = {
   edit: "Edit",
   summarize: "Summary",
   ask: "Ask your inbox",
+  translate: "Translation",
   style: "Writing style",
   "auto-summary": "Automatic summaries",
   "auto-category": "Automatic categories",

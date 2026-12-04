@@ -7,9 +7,10 @@
 //! internal: the UI shows no request details); the streaming commands send that preview.
 //! Settings live in the app DB (`ai.provider`, `ai.defaultModel`, `ai.anthropic.defaultModel`,
 //! the per-job models `ai.models` / `ai.anthropic.models` (`jobs.rs`), `ai.accountEnabled`, the
-//! model caches); finished summaries in the `ai_cache` table; every
+//! model caches); finished summaries and translations in the `ai_cache` table; every
 //! request's tokens and cost in `ai_usage` (`spend.rs`, shown in Settings → AI).
 
+pub mod action;
 pub mod anthropic;
 pub mod ask;
 pub mod auto;
@@ -17,6 +18,7 @@ pub mod client;
 pub mod commands;
 pub mod context;
 pub mod jobs;
+pub mod lang;
 pub mod prompts;
 pub mod provider;
 pub mod spend;
@@ -35,8 +37,8 @@ use serde::{Deserialize, Serialize};
 use crate::appdb::{AiCacheEntry, AppDb};
 use crate::types::{
     AiAskArgs, AiCachedSummary, AiChunkEvent, AiDoneEvent, AiErrorEvent, AiKeySaved, AiModel, AiOpenRouterUsage,
-    AiPreview, AiProviderStatus, AiRequest, AiSettingsInput, AiSource, AiSpend, AiStarted, AiStatus, CmdError,
-    CmdResult, ThreadDetail,
+    AiEditOp, AiMessageLanguage, AiPreview, AiProviderStatus, AiRequest, AiRewriteArgs, AiRewriteOrigin, AiSettingsInput, AiSource, AiSpend,
+    AiStarted, AiStatus, AiStoredTranslation, AiThreadExtras, AiThreadLanguages, CmdError, CmdResult, ThreadDetail,
 };
 use client::{ApiKey, ChatRequest, Meter};
 use spend::Recorder;
@@ -52,6 +54,8 @@ const KEY_USAGE_TTL_SECS: i64 = 600;
 const DEFAULT_CONTEXT: usize = 16_384;
 /// Cap on thread context regardless of model size (cost control).
 const MAX_THREAD_TOKENS: usize = 24_000;
+/// Cap on one message sent for translation (tokens).
+const MAX_TRANSLATE_TOKENS: usize = 12_000;
 /// AI-6: `{accountId: text}` writing-style profiles (registered setting, user-editable).
 pub const S_STYLE_PROFILES: &str = "ai.styleProfiles";
 /// Longest style profile kept (chars).
@@ -62,8 +66,26 @@ const STYLE_MAX_TOKENS: u32 = 900;
 const STYLE_MIN_SAMPLES: usize = 3;
 /// Reply budget for an answer from the inbox (AI-7).
 const ASK_MAX_TOKENS: u32 = 800;
+/// A summary's reply budget (OpenRouter sends it as is): the lead, five lines and the "Action for
+/// you" line, with room for Devanagari (several tokens a word) and models that reason by default.
+pub const SUMMARY_MAX_TOKENS: u32 = 900;
+/// AI bar v3 (`ai_rewrite`) limits.
+pub const REWRITE_INSTRUCTION_MAX: usize = 4_000;
+pub const REWRITE_TEXT_MAX: usize = 24_000;
+pub const REWRITE_HISTORY_MAX: usize = 6;
+pub const REWRITE_HISTORY_ENTRY_MAX: usize = 500;
+pub const REWRITE_CONTEXT_MAX: usize = 1_500;
 /// `ai_cache.kind` of a thread summary.
 pub const CACHE_SUMMARY: &str = "summary";
+/// `ai_cache.kind` prefix of a message translation: `translation:<language>:<message id>`.
+pub const CACHE_TRANSLATION: &str = "translation";
+/// Language detections kept in memory (by message id) before the map starts over.
+const LANG_CACHE_MAX: usize = 4096;
+
+/// `ai_cache.kind` of the translation of `message_id` into `lang`.
+pub fn translation_kind(lang: &str, message_id: &str) -> String {
+    format!("{CACHE_TRANSLATION}:{lang}:{message_id}")
+}
 
 pub const EV_CHUNK: &str = "ai:chunk";
 pub const EV_DONE: &str = "ai:done";
@@ -95,6 +117,12 @@ impl KeyStore for KeychainStore {
 /// Read-only mail access needed for context.
 pub trait MailSource: Send + Sync {
     fn thread(&self, thread_id: &str) -> anyhow::Result<Option<ThreadDetail>>;
+    /// The thread with bodies for `ids` and the ones a view always shows (unread, newest) only:
+    /// the open path's read (`ai_thread_extras`), which must not sanitise every collapsed body
+    /// of a long conversation. Sources without the choice read the whole thread.
+    fn thread_bodies(&self, thread_id: &str, _ids: &[String]) -> anyhow::Result<Option<ThreadDetail>> {
+        self.thread(thread_id)
+    }
     /// (email, display name) of an account.
     fn account(&self, account_id: &str) -> Option<(String, String)>;
     fn account_ids(&self) -> Vec<String>;
@@ -128,6 +156,10 @@ pub struct AppMail {
 impl MailSource for AppMail {
     fn thread(&self, thread_id: &str) -> anyhow::Result<Option<ThreadDetail>> {
         self.db.thread_get(thread_id)
+    }
+    fn thread_bodies(&self, thread_id: &str, ids: &[String]) -> anyhow::Result<Option<ThreadDetail>> {
+        let select = crate::db::queries::BodySelect { expanded_only: true, expand: ids.iter().cloned().collect() };
+        self.db.thread_get_with(thread_id, &crate::db::sanitize::RemotePolicy::default(), &select)
     }
     fn account(&self, account_id: &str) -> Option<(String, String)> {
         self.accounts.get(account_id).map(|a| (a.email, a.display_name))
@@ -215,6 +247,9 @@ pub struct AiService {
     offered: Mutex<HashMap<Provider, Option<Arc<HashSet<String>>>>>,
     /// Stale per-job choices already logged (provider, job, model): logged once, not per call.
     stale_logged: Mutex<HashSet<(Provider, &'static str, String)>>,
+    /// Translate: each message's detected language by message id (`None` = too short to tell).
+    /// Message text never changes, so an entry stays valid; capped at [`LANG_CACHE_MAX`].
+    langs: Mutex<HashMap<String, Option<lang::Detected>>>,
 }
 
 /// A running request: how to stop it, and how to log what it consumed if it is stopped.
@@ -224,10 +259,12 @@ struct Inflight {
     rec: Recorder,
 }
 
-/// Where a finished summary is cached (PRD §7.4).
+/// Where a finished summary or translation is cached (PRD §7.4).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CacheTarget {
     pub thread_id: String,
+    /// `ai_cache.kind`: [`CACHE_SUMMARY`] or a [`translation_kind`].
+    pub kind: String,
     pub version_key: String,
     pub message_count: u32,
 }
@@ -242,7 +279,10 @@ pub struct Prepared {
     pub effort: Effort,
     /// Mark the system prompt for prompt caching (a large stable prefix: AI-6 voice samples).
     pub cache_system: bool,
-    /// Summaries: store the finished text in `ai_cache`.
+    /// Claude API: a second cache breakpoint inside the user message, at this byte offset (the
+    /// end of the `<thread>` block, the same in every refine round of an AI bar session).
+    pub cache_user_prefix: Option<usize>,
+    /// Summaries and translations: store the finished text in `ai_cache`.
     pub cache: Option<CacheTarget>,
     /// Structured output: the reply must be JSON matching this schema (SPL-6 categories).
     /// OpenRouter `response_format: json_schema`, Claude API `output_config.format`.
@@ -251,10 +291,61 @@ pub struct Prepared {
     pub kind: &'static str,
     /// The account whose mail (or composer) the request is for, when there is exactly one.
     pub account_id: Option<String>,
+    /// AI bar Shorten / Lengthen: the result must be shorter (longer) than the text; if it is
+    /// not, `retry` is sent once (the stream restarts with a `reset` chunk), and if that fails
+    /// too the request ends with `no-change` instead of an unchanged text.
+    pub length_check: Option<LengthCheck>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LengthCheck {
+    pub op: crate::types::AiEditOp,
+    pub input_words: usize,
+    /// The same request with a firmer instruction (`prompts::firm_length`).
+    pub retry: Box<Prepared>,
 }
 
 fn err(code: &str, msg: impl Into<String>) -> CmdError {
     CmdError::new(code, msg)
+}
+
+/// The text of a message that Translate sends: its own text (quoted history dropped by the
+/// sanitiser), links kept as `text (address)`; the snippet when the body is not downloaded.
+pub fn translation_source(m: &crate::types::MessageView) -> String {
+    match &m.body_html {
+        Some(h) => context::html_to_text_links(h),
+        None => m.snippet.trim().to_string(),
+    }
+}
+
+/// Fewest characters of a message worth sending for translation when it has to be cut to fit
+/// the model: less is refused (`too-long`) rather than sent and stored as "the translation".
+const MIN_TRANSLATE_CHARS: usize = 400;
+
+/// Translate's input and reply budget for a model with `ctx` tokens of context: the source
+/// text to send (cut when it does not fit), the `max_tokens` to ask for, and whether it was cut.
+/// The budget is worked out from the source first and the reply from what is actually sent.
+/// Tokens are counted pessimistically: up to one per source character (Devanagari, CJK), and
+/// up to 1.5 per source character for the reply (a CJK character often becomes a word or
+/// two of English). Errors with `too-long` when the model's context leaves too little room.
+pub fn translate_budget(text: &str, ctx: usize, system_tokens: usize) -> CmdResult<(String, u32, bool)> {
+    const REPLY_MIN: usize = 1024;
+    const REPLY_MAX: usize = 16_000;
+    const OVERHEAD: usize = 512 + 400;
+    let room = ctx.saturating_sub(system_tokens + OVERHEAD);
+    // c chars in: up to c tokens of prompt and 1.5c of reply.
+    let fit_chars = (room * 2 / 5).min(MAX_TRANSLATE_TOKENS * 2);
+    let total = text.chars().count();
+    if total > fit_chars && fit_chars < MIN_TRANSLATE_CHARS {
+        return Err(err(
+            "too-long",
+            "This message is too long for the Translation model. Choose a model with a larger context under Settings \u{2192} AI \u{2192} Model for each job.",
+        ));
+    }
+    let (sent, cut) = context::truncate_chars(text, fit_chars);
+    let chars = sent.chars().count();
+    let reply = (chars * 3 / 2 + 400).clamp(REPLY_MIN, REPLY_MAX).min(room.saturating_sub(chars)).max(256);
+    Ok((sent, reply as u32, cut))
 }
 
 /// The thread state a summary describes: newest non-draft message id + message count.
@@ -262,6 +353,47 @@ pub fn summary_version(t: &ThreadDetail) -> (String, u32) {
     let msgs: Vec<_> = t.messages.iter().filter(|m| !m.draft).collect();
     let newest = msgs.iter().enumerate().max_by_key(|(i, m)| (m.date, *i)).map(|(_, m)| m.id.as_str()).unwrap_or("");
     (format!("{newest}:{}", msgs.len()), msgs.len() as u32)
+}
+
+/// `version_key` of a summary of `t` written in `lang`: the thread state, then `|lang`. A
+/// summary in another language than the Summary language setting is not current.
+pub fn summary_key(t: &ThreadDetail, lang: &str) -> String {
+    with_lang(&summary_version(t).0, lang)
+}
+
+/// `state|lang`.
+pub fn with_lang(state: &str, lang: &str) -> String {
+    format!("{state}|{lang}")
+}
+
+/// A stored summary's `version_key` against the one for the thread now (`now`, from
+/// [`summary_key`] / `auto::line_key`): (same thread state, written in `lang`). Rows from
+/// before the language rule carry no `|lang`: their text is checked on this Mac instead, so
+/// one already in `lang` stays current and one in the mail's language does not.
+pub fn summary_key_matches(stored: &str, now: &str, text: &str, lang: &str) -> (bool, bool) {
+    let (now_state, _) = split_lang(now);
+    let (state, l) = split_lang(stored);
+    let lang_ok = match l {
+        Some(l) => l == lang,
+        None => text_in_language(text, lang),
+    };
+    (state == now_state, lang_ok)
+}
+
+fn split_lang(key: &str) -> (&str, Option<&str>) {
+    match key.rsplit_once('|') {
+        Some((s, l)) => (s, Some(l)),
+        None => (key, None),
+    }
+}
+
+/// Is `text` written in `lang` (a language name, "English")? Too short to tell counts as yes.
+pub fn text_in_language(text: &str, lang: &str) -> bool {
+    match lang::detect_plain(text) {
+        None => true,
+        Some(d) if lang.trim().eq_ignore_ascii_case("english") => d.english,
+        Some(d) => d.name.eq_ignore_ascii_case(lang.trim()),
+    }
 }
 
 impl AiService {
@@ -288,6 +420,7 @@ impl AiService {
             key_gen: std::sync::atomic::AtomicU64::new(0),
             offered: Mutex::new(HashMap::new()),
             stale_logged: Mutex::new(HashSet::new()),
+            langs: Mutex::new(HashMap::new()),
         }
     }
 
@@ -309,6 +442,17 @@ impl AiService {
         );
         *g = Some(db.clone());
         Ok(db)
+    }
+
+    /// "Action for you": who the owner is: every account's address and display name, then every
+    /// identity (aliases) and its name. Local reads only.
+    pub fn owner(&self, mail: &dyn MailSource) -> action::Owner {
+        let accounts: Vec<(String, String)> = mail.account_ids().iter().filter_map(|id| mail.account(id)).collect();
+        let identities = self.appdb().ok().and_then(|db| db.identity_list(None).ok()).unwrap_or_default();
+        action::Owner::from_parts(
+            accounts.iter().map(|(e, n)| (e.as_str(), n.as_str())),
+            identities.iter().map(|i| (i.email.as_str(), i.name.as_str())),
+        )
     }
 
     fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> CmdResult<Option<T>> {
@@ -718,12 +862,160 @@ impl AiService {
         }
     }
 
+    /// Who is writing and with what: the From name, the thread (its account must have AI on),
+    /// and with `voice` the AI-6 writing style (profile + samples, recipient-matched first).
+    #[allow(clippy::type_complexity)]
+    fn writer(
+        &self,
+        account_id: &str,
+        from_name: Option<&String>,
+        thread_id: Option<&String>,
+        voice: bool,
+        recipients: &[String],
+        mail: &dyn MailSource,
+    ) -> CmdResult<(String, Option<ThreadDetail>, Option<String>, Vec<voice::VoiceSample>)> {
+        let (email, display) = mail.account(account_id).ok_or_else(|| err("not-found", format!("account {account_id}")))?;
+        let from_name = from_name
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| Some(display).filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string());
+        let thread = match thread_id {
+            Some(tid) => {
+                let t = mail.thread(tid).map_err(CmdError::from)?.ok_or_else(|| err("not-found", format!("thread {tid}")))?;
+                if t.account_id != account_id && !t.account_id.is_empty() {
+                    self.require_enabled(&t.account_id)?;
+                }
+                // Stored translations go in with their messages (as the summary and Ask see them).
+                Some(self.with_translations(t))
+            }
+            None => None,
+        };
+        // AI-6 "Use my writing style": the profile and examples of the user's own mail,
+        // preferring mail to this draft's recipients (To/Cc, plus a reply's participants).
+        let (profile, samples) = if voice {
+            let participants = thread.iter().flat_map(|t| {
+                t.messages.iter().filter(|m| !m.draft).flat_map(|m| m.from.iter().chain(&m.to).chain(&m.cc))
+            });
+            let recipients = voice::normalize_recipients(
+                recipients.iter().map(String::as_str).chain(participants.map(|p| p.email.as_str())),
+                &email,
+                10,
+            );
+            let q = voice::VoiceQuery::draft(account_id, &email, recipients, thread_id.is_some(), thread_id.cloned());
+            let samples = mail.voice_samples(&q).unwrap_or_else(|e| {
+                log::warn!("ai: voice samples unavailable: {e:#}");
+                Vec::new()
+            });
+            (Some(self.style_get(account_id)?).filter(|p| !p.is_empty()), samples)
+        } else {
+            (None, Vec::new())
+        };
+        Ok((from_name, thread, profile, samples))
+    }
+
+    /// AI bar v3: one edit / refine round. Draft origin uses the draft job (model, spend kind,
+    /// writing style); selection and whole-email edits the edit job.
+    fn prepare_rewrite(&self, p: Provider, a: &AiRewriteArgs, mail: &dyn MailSource) -> CmdResult<Prepared> {
+        let typed = a.instruction.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if a.text.trim().is_empty() || (typed.is_none() && a.op.is_none()) {
+            return Err(err("empty", "Type what to change first."));
+        }
+        if typed.is_some_and(|t| t.chars().count() > REWRITE_INSTRUCTION_MAX) {
+            return Err(err("too-long", "Keep the instruction under 4,000 characters."));
+        }
+        if a.text.chars().count() > REWRITE_TEXT_MAX {
+            return Err(err("too-long", "This is too long to rewrite in one go. Select a part of it."));
+        }
+        self.require_enabled(&a.account_id)?;
+        let draft = a.origin == AiRewriteOrigin::Draft;
+        let job = if draft { Job::Draft } else { Job::Edit };
+        let model = self.model_for(p, job, a.model.as_ref())?;
+        let (from_name, thread, profile, samples) =
+            self.writer(&a.account_id, a.from_name.as_ref(), a.thread_id.as_ref(), draft && a.use_voice_samples, &a.recipients, mail)?;
+        let system = prompts::rewrite_system(a.origin, &from_name, profile.as_deref(), &samples);
+        let in_words = prompts::words(&a.text);
+        let instruction = prompts::rewrite_instruction(a.op, a.tone.as_deref(), typed, Some(in_words));
+        // History: the newest six, each cut to 500 characters (the oldest go first).
+        let all: Vec<String> = a.history.iter().flatten().map(|h| h.trim()).filter(|h| !h.is_empty()).map(|h| h.chars().take(REWRITE_HISTORY_ENTRY_MAX).collect()).collect();
+        let history = &all[all.len().saturating_sub(REWRITE_HISTORY_MAX)..];
+        // Context around a selection: the nearest 1,500 characters on each side.
+        let near_end = |s: &str| {
+            let n = s.chars().count();
+            s.chars().skip(n.saturating_sub(REWRITE_CONTEXT_MAX)).collect::<String>()
+        };
+        let sel = a.origin == AiRewriteOrigin::Selection;
+        let before = a.context_before.as_deref().filter(|_| sel).map(near_end);
+        let after = a.context_after.as_deref().filter(|_| sel).map(|s| s.chars().take(REWRITE_CONTEXT_MAX).collect::<String>());
+        let est = context::estimate_tokens(&a.text);
+        let max_tokens = if draft { (est * 2).max(1200).min(4000) as u32 } else { (est * 2 + 200).clamp(256, 4000) as u32 };
+        let fixed = format!("{system}{}{instruction}{}{}{}", a.text, history.join("\n"), before.as_deref().unwrap_or(""), after.as_deref().unwrap_or(""));
+        let ctx = self.context_length(p, &model);
+        if context::estimate_tokens(&fixed) + max_tokens as usize + 256 > ctx {
+            return Err(err("too-long", "This is too long to rewrite in one go. Select a part of it."));
+        }
+        let fit = thread.as_ref().map(|t| context::fit_thread(t, Self::thread_budget(ctx, max_tokens, &fixed)));
+        let (user, cut) = prompts::rewrite_user(a.origin, &a.text, &instruction, history, before.as_deref(), after.as_deref(), fit.as_ref().map(|f| f.text.as_str()));
+        let messages = prompts::messages(system, user);
+        let est_prompt: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
+        let temperature = if draft {
+            0.6
+        } else if a.op.is_some() {
+            0.3
+        } else {
+            0.4
+        };
+        let mut prepared = Prepared {
+            preview: AiPreview {
+                provider: p,
+                max_tokens: self.sent_max_tokens(p, &model, max_tokens),
+                model,
+                messages,
+                estimated_prompt_tokens: est_prompt as u32,
+                truncated: fit.as_ref().is_some_and(|f| f.truncated),
+                omitted_messages: fit.as_ref().map(|f| f.omitted as u32).unwrap_or(0),
+                thread_messages: fit.as_ref().map(|f| f.included as u32).unwrap_or(0),
+                voice_samples: samples.len() as u32,
+                sources: Vec::new(),
+                search_queries: Vec::new(),
+                sources_left_out: 0,
+                style_profile: profile.is_some(),
+                voice_matched: samples.iter().filter(|s| s.to.is_some()).count() as u32,
+            },
+            temperature,
+            effort: if draft { provider::EFFORT_DRAFT } else { provider::EFFORT_EDIT },
+            // The system prompt is the same in every round of a session: worth a breakpoint.
+            cache_system: true,
+            cache_user_prefix: cut,
+            cache: None,
+            json_schema: None,
+            kind: if draft { spend::KIND_DRAFT } else { spend::KIND_EDIT },
+            account_id: Some(a.account_id.clone()),
+            length_check: None,
+        };
+        // Shorten / Lengthen are checked against the text's length; the second attempt says
+        // so firmly (appended last, so the cached prefix stays the same).
+        if let Some(op @ (AiEditOp::Shorten | AiEditOp::Lengthen)) = a.op {
+            let mut retry = prepared.clone();
+            if let Some(last) = retry.preview.messages.last_mut() {
+                let firm = prompts::firm_length(op, in_words);
+                retry.preview.estimated_prompt_tokens += context::estimate_tokens(&firm) as u32;
+                last.content.push_str(&firm);
+            }
+            prepared.length_check = Some(LengthCheck { op, input_words: in_words, retry: Box::new(retry) });
+        }
+        Ok(prepared)
+    }
+
     /// Build the exact request for an action. Refuses (`ai-disabled`) when the account has
     /// AI off, `not-found` for a missing thread, `no-model`, `empty`, `too-long`.
     pub fn prepare(&self, req: &AiRequest, mail: &dyn MailSource) -> CmdResult<Prepared> {
         let p = self.provider()?;
         if let AiRequest::Ask(a) = req {
             return self.prepare_ask(p, a, mail);
+        }
+        if let AiRequest::Rewrite(a) = req {
+            return self.prepare_rewrite(p, a, mail);
         }
         // (style profile included, recipient-matched samples): AI-6 drafts only.
         let mut style = (false, 0usize);
@@ -734,45 +1026,8 @@ impl AiService {
                 }
                 self.require_enabled(&a.account_id)?;
                 let model = self.model_for(p, Job::Draft, a.model.as_ref())?;
-                let (email, display) = mail
-                    .account(&a.account_id)
-                    .ok_or_else(|| err("not-found", format!("account {}", a.account_id)))?;
-                let from_name = a
-                    .from_name
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| Some(display).filter(|s| !s.trim().is_empty()))
-                    .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string());
-                let thread = match &a.thread_id {
-                    Some(tid) => {
-                        let t = mail.thread(tid).map_err(CmdError::from)?.ok_or_else(|| err("not-found", format!("thread {tid}")))?;
-                        if t.account_id != a.account_id && !t.account_id.is_empty() {
-                            self.require_enabled(&t.account_id)?;
-                        }
-                        Some(t)
-                    }
-                    None => None,
-                };
-                // AI-6 "Use my writing style": the profile and examples of the user's own mail,
-                // preferring mail to this draft's recipients (To/Cc, plus a reply's participants).
-                let (profile, samples) = if a.use_voice_samples {
-                    let participants = thread.iter().flat_map(|t| {
-                        t.messages.iter().filter(|m| !m.draft).flat_map(|m| m.from.iter().chain(&m.to).chain(&m.cc))
-                    });
-                    let recipients = voice::normalize_recipients(
-                        a.recipients.iter().map(String::as_str).chain(participants.map(|p| p.email.as_str())),
-                        &email,
-                        10,
-                    );
-                    let q = voice::VoiceQuery::draft(&a.account_id, &email, recipients, a.thread_id.is_some(), a.thread_id.clone());
-                    let samples = mail.voice_samples(&q).unwrap_or_else(|e| {
-                        log::warn!("ai: voice samples unavailable: {e:#}");
-                        Vec::new()
-                    });
-                    (Some(self.style_get(&a.account_id)?).filter(|p| !p.is_empty()), samples)
-                } else {
-                    (None, Vec::new())
-                };
+                let (from_name, thread, profile, samples) =
+                    self.writer(&a.account_id, a.from_name.as_ref(), a.thread_id.as_ref(), a.use_voice_samples, &a.recipients, mail)?;
                 let system = prompts::draft_system(&from_name, profile.as_deref(), &samples);
                 style = (profile.is_some(), samples.iter().filter(|s| s.to.is_some()).count());
                 let max_tokens = 1000;
@@ -815,12 +1070,14 @@ impl AiService {
                     .map_err(CmdError::from)?
                     .ok_or_else(|| err("not-found", format!("thread {}", a.thread_id)))?;
                 self.require_enabled(&t.account_id)?;
-                let system = prompts::summarize_system();
-                let max_tokens = 500;
+                let today = context::fmt_date(crate::appdb::now_unix());
+                let system = prompts::summarize_system(&self.summary_language(), &self.owner(mail), &today[..10]);
+                let max_tokens = SUMMARY_MAX_TOKENS;
                 let f = context::fit_thread(&t, Self::thread_budget(self.context_length(p, &model), max_tokens, &system));
                 let user = prompts::summarize_user(&f.text);
-                let (version_key, message_count) = summary_version(&t);
-                let cache = CacheTarget { thread_id: a.thread_id.clone(), version_key, message_count };
+                let message_count = summary_version(&t).1;
+                let version_key = summary_key(&t, &self.summary_language());
+                let cache = CacheTarget { thread_id: a.thread_id.clone(), kind: CACHE_SUMMARY.into(), version_key, message_count };
                 let acct = Some(t.account_id.clone());
                 (model, prompts::messages(system, user), max_tokens, 0.2, provider::EFFORT_SUMMARY, Some(f), 0, Some(cache), spend::KIND_SUMMARIZE, acct)
             }
@@ -845,7 +1102,37 @@ impl AiService {
                 let acct = Some(a.account_id.clone());
                 (model, prompts::messages(system, user), STYLE_MAX_TOKENS, 0.3, provider::EFFORT_STYLE, None, samples.len(), None, spend::KIND_STYLE, acct)
             }
-            AiRequest::Ask(_) => unreachable!("handled above"),
+            AiRequest::Translate(a) => {
+                let model = self.model_for(p, Job::Translate, a.model.as_ref())?;
+                let t = mail
+                    .thread(&a.thread_id)
+                    .map_err(CmdError::from)?
+                    .ok_or_else(|| err("not-found", format!("thread {}", a.thread_id)))?;
+                self.require_enabled(&t.account_id)?;
+                let m = t
+                    .messages
+                    .iter()
+                    .find(|m| m.id == a.message_id)
+                    .ok_or_else(|| err("not-found", format!("message {}", a.message_id)))?;
+                let text = translation_source(m);
+                if text.trim().is_empty() {
+                    return Err(err("empty", "This message has no text to translate."));
+                }
+                let target = self.translate_to();
+                let system = prompts::translate_system(&target);
+                let (text, max_tokens, cut) = translate_budget(&text, self.context_length(p, &model), context::estimate_tokens(&system))?;
+                let fit = context::FittedThread { text: String::new(), truncated: cut, omitted: 0, included: 1 };
+                let user = prompts::translate_user(&text);
+                let cache = CacheTarget {
+                    thread_id: a.thread_id.clone(),
+                    kind: translation_kind(&target, &a.message_id),
+                    version_key: a.message_id.clone(),
+                    message_count: 0,
+                };
+                let acct = Some(t.account_id.clone());
+                (model, prompts::messages(system, user), max_tokens, 0.2, provider::EFFORT_TRANSLATE, Some(fit), 0, Some(cache), spend::KIND_TRANSLATE, acct)
+            }
+            AiRequest::Ask(_) | AiRequest::Rewrite(_) => unreachable!("handled above"),
         };
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
         Ok(Prepared {
@@ -868,6 +1155,8 @@ impl AiService {
             temperature,
             effort,
             cache_system: voice > 0 || style.0,
+            cache_user_prefix: None,
+            length_check: None,
             cache,
             json_schema: None,
             kind,
@@ -928,7 +1217,7 @@ impl AiService {
             });
         }
         let today = context::fmt_date(crate::appdb::now_unix());
-        let system = prompts::ask_system(&today[..10]);
+        let system = prompts::ask_system(&today[..10], &self.summary_language());
         let budget = Self::thread_budget(self.context_length(p, &model), ASK_MAX_TOKENS, &format!("{system}{question}"));
         let (sources_text, sources, _) = ask::fit_sources(&threads, budget);
         if sources.is_empty() {
@@ -962,6 +1251,8 @@ impl AiService {
             temperature: 0.2,
             effort: provider::EFFORT_ASK,
             cache_system: false,
+            cache_user_prefix: None,
+            length_check: None,
             cache: None,
             json_schema: None,
             kind: spend::KIND_ASK,
@@ -971,31 +1262,178 @@ impl AiService {
 
     // ---------------------------------------------------------------- AI cache (§7.4)
 
-    /// The stored summary of `thread_id` for the active provider and the model summaries use
-    /// (per-job choice, else the default; a summary by another model is not served), only
-    /// when it was written for the thread as it is now (newest message and count). Local only.
+    /// The stored summary of `thread_id` (owner request, 4 Dec 2026: "if I have created a
+    /// summary, I'd like to see that"): the newest one written by hand, by whichever provider
+    /// and model (they are metadata: changing the model does not discard a summary), else the
+    /// automatic one-line summary (AI-8). `current` says whether it was written for the thread
+    /// as it is now (newest message id + count); an older one is still returned, with how many
+    /// messages arrived since, and is only redone when the user asks. Local only: never sends
+    /// anything. None for an account with AI off.
     pub fn cached_summary(&self, thread_id: &str, mail: &dyn MailSource) -> CmdResult<Option<AiCachedSummary>> {
-        let p = self.provider()?;
-        if self.key(p)?.is_none() {
-            return Ok(None);
-        }
-        let Some(model) = self.job_model(p, Job::Summarize)? else { return Ok(None) };
         let Some(t) = mail.thread(thread_id).map_err(CmdError::from)? else { return Ok(None) };
+        self.cached_summary_of(&t)
+    }
+
+    /// `ai_thread_extras`: what a conversation shows from the AI cache when it opens: its stored
+    /// summary and each message's language with the stored translations, from one read of the
+    /// thread. The UI fetches it with the thread detail so both are there on the first frame.
+    /// Local only: never sends anything.
+    ///
+    /// `body_ids`: the messages whose bodies the UI's detail has (its expanded-only read). Only
+    /// those not in the language cache are read and sanitised (with the ones a view always
+    /// shows), so a first open costs no more than the view's own read, and a re-open reads no
+    /// body at all (THREAD-open path: up to EXTRAS_WAIT_MS of it gates the first frame). Languages
+    /// of the other messages come from the cache or with `ai_thread_languages` once their
+    /// bodies are in (translate.ts `bodiesKey`). None: the whole thread, every body.
+    pub fn thread_extras(&self, thread_id: &str, body_ids: Option<&[String]>, mail: &dyn MailSource) -> CmdResult<AiThreadExtras> {
+        let read = match body_ids {
+            Some(ids) => {
+                let missing: Vec<String> = {
+                    let c = self.langs.lock();
+                    ids.iter().filter(|id| !c.contains_key(*id)).cloned().collect()
+                };
+                mail.thread_bodies(thread_id, &missing)
+            }
+            None => mail.thread(thread_id),
+        };
+        let Some(t) = read.map_err(CmdError::from)? else {
+            return Ok(AiThreadExtras { summary: None, languages: AiThreadLanguages { target: self.translate_to(), messages: Vec::new(), translations: Vec::new() } });
+        };
+        Ok(AiThreadExtras { summary: self.cached_summary_of(&t)?, languages: self.thread_languages_of(&t)? })
+    }
+
+    fn cached_summary_of(&self, t: &ThreadDetail) -> CmdResult<Option<AiCachedSummary>> {
+        let thread_id = t.id.as_str();
         if !self.account_enabled(&t.account_id)? {
             return Ok(None);
         }
-        let (version_key, _) = summary_version(&t);
-        let e = self
-            .appdb()?
-            .ai_cache_get(thread_id, CACHE_SUMMARY, p.id(), &model)
-            .map_err(|e| err("internal", format!("ai cache: {e}")))?;
-        Ok(e.filter(|e| e.version_key == version_key).map(|e| AiCachedSummary {
+        let db = self.appdb()?;
+        let ce = |e: crate::appdb::AppDbError| err("internal", format!("ai cache: {e}"));
+        let count = summary_version(t).1;
+        let lang = self.summary_language();
+        let (e, auto, now_key) = match db.ai_cache_latest(thread_id, CACHE_SUMMARY).map_err(ce)? {
+            Some(e) => (e, false, summary_key(t, &lang)),
+            None => match db.ai_cache_latest(thread_id, auto::KIND_LINE).map_err(ce)? {
+                Some(e) => (e, true, auto::line_key(t, &lang)),
+                None => return Ok(None),
+            },
+        };
+        let (same_state, lang_ok) = summary_key_matches(&e.version_key, &now_key, &e.text, &lang);
+        let current = same_state && lang_ok;
+        Ok(Some(AiCachedSummary {
+            provider: Provider::parse(&e.provider).unwrap_or_default(),
             text: e.text,
-            provider: p,
             model: e.model,
-            message_count: e.message_count,
+            // An automatic row keeps the list row's count (drafts included): report the
+            // thread's non-draft count while it still describes the thread.
+            message_count: if auto && same_state { count } else { e.message_count },
             created_at: e.created_at,
+            current,
+            newer_messages: if same_state { 0 } else { count.saturating_sub(e.message_count).max(1) },
+            auto,
+            other_language: !lang_ok,
+            action: e.action,
         }))
+    }
+
+    // ---------------------------------------------------------------- languages, Translate
+
+    /// `ai.summaryLanguage` (default English): what summaries and answers are written in.
+    pub fn summary_language(&self) -> String {
+        self.language_setting(crate::settings::registry::SUMMARY_LANGUAGE_KEY)
+    }
+
+    /// `ai.translateTo` (default English).
+    pub fn translate_to(&self) -> String {
+        self.language_setting(crate::settings::registry::TRANSLATE_TO_KEY)
+    }
+
+    fn language_setting(&self, key: &str) -> String {
+        self.setting::<String>(key)
+            .ok()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "English".to_string())
+    }
+
+    /// A message's main language, from the in-memory cache or detected now (< 2 ms). `None`:
+    /// no body yet (not cached, so it is looked at again once the body arrives) or too short.
+    pub fn message_language(&self, m: &crate::types::MessageView) -> Option<lang::Detected> {
+        if let Some(d) = self.langs.lock().get(&m.id) {
+            return d.clone();
+        }
+        let h = m.body_html.as_deref()?;
+        let d = lang::detect_plain(&context::html_to_text(h));
+        let mut c = self.langs.lock();
+        if c.len() >= LANG_CACHE_MAX {
+            c.clear();
+        }
+        c.insert(m.id.clone(), d.clone());
+        d
+    }
+
+    /// `ai_thread_languages`: the language of each non-draft message with text to tell from,
+    /// and the stored translations into the "Translate to" language. Local only.
+    pub fn thread_languages(&self, thread_id: &str, mail: &dyn MailSource) -> CmdResult<AiThreadLanguages> {
+        let Some(t) = mail.thread(thread_id).map_err(CmdError::from)? else {
+            return Ok(AiThreadLanguages { target: self.translate_to(), messages: Vec::new(), translations: Vec::new() });
+        };
+        self.thread_languages_of(&t)
+    }
+
+    fn thread_languages_of(&self, t: &ThreadDetail) -> CmdResult<AiThreadLanguages> {
+        let target = self.translate_to();
+        let messages = t
+            .messages
+            .iter()
+            .filter(|m| !m.draft)
+            .filter_map(|m| {
+                self.message_language(m).map(|d| AiMessageLanguage { message_id: m.id.clone(), code: d.code, name: d.name, english: d.english })
+            })
+            .collect();
+        let translations = self.stored_translations(t, &target)?;
+        Ok(AiThreadLanguages { target, messages, translations })
+    }
+
+    /// Stored translations of `t`'s messages into `target`, newest per message.
+    fn stored_translations(&self, t: &ThreadDetail, target: &str) -> CmdResult<Vec<AiStoredTranslation>> {
+        if !self.account_enabled(&t.account_id)? {
+            return Ok(Vec::new());
+        }
+        let prefix = format!("{CACHE_TRANSLATION}:{target}:");
+        let rows = self
+            .appdb()?
+            .ai_cache_kind_prefix(&t.id, &prefix, true)
+            .map_err(|e| err("internal", format!("ai cache: {e}")))?;
+        let mut seen = HashSet::new();
+        Ok(rows
+            .into_iter()
+            .filter(|e| t.messages.iter().any(|m| m.id == e.version_key) && seen.insert(e.version_key.clone()))
+            .map(|e| AiStoredTranslation {
+                message_id: e.version_key,
+                lang: target.to_string(),
+                text: e.text,
+                provider: e.provider,
+                model: e.model,
+                created_at: e.created_at,
+            })
+            .collect())
+    }
+
+    /// An AI draft's thread with each translated message's English (Translate-to) text added
+    /// after its original, so the draft has it as context. Nothing else changes.
+    fn with_translations(&self, mut t: ThreadDetail) -> ThreadDetail {
+        let target = self.translate_to();
+        let Ok(tr) = self.stored_translations(&t, &target) else { return t };
+        for x in tr {
+            if let Some(m) = t.messages.iter_mut().find(|m| m.id == x.message_id) {
+                let esc = x.text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\n', "<br>");
+                let orig = m.body_html.clone().unwrap_or_else(|| format!("<p>{}</p>", m.snippet));
+                m.body_html = Some(format!("{orig}<div><p>[{target} translation]</p><p>{esc}</p></div>"));
+            }
+        }
+        t
     }
 
     // ---------------------------------------------------------------- streaming
@@ -1030,7 +1468,7 @@ impl AiService {
             Provider::Anthropic => {
                 // Effort is always set, except for a model the list says has no effort control.
                 let no_effort = self.model_info(Provider::Anthropic, &pv.model).and_then(|m| m.supports_effort) == Some(false);
-                anthropic::build_request(
+                let mut req = anthropic::build_request(
                     &self.anthropic_base,
                     key,
                     &pv.model,
@@ -1038,7 +1476,11 @@ impl AiService {
                     pv.max_tokens,
                     (!no_effort).then_some(p.effort),
                     p.cache_system,
-                )
+                );
+                if let Some(n) = p.cache_user_prefix {
+                    anthropic::cache_user_prefix(&mut req.body, n);
+                }
+                req
             }
         }
     }
@@ -1079,18 +1521,23 @@ impl AiService {
             )
         })?;
         let req = self.build(p, &key);
-        // Summaries are kept in the AI cache once finished (§7.4).
+        // A translation of a cut source is not the message's translation: shown with a note,
+        // never stored (nor is one whose reply stopped at its length limit, below).
+        let is_translation = p.cache.as_ref().is_some_and(|c| c.kind.starts_with(CACHE_TRANSLATION));
+        let source_cut = is_translation && p.preview.truncated;
+        // Summaries and translations are kept in the AI cache once finished (§7.4).
         let cache = match &p.cache {
             Some(c) => self.appdb().ok().map(|db| {
                 (db, AiCacheEntry {
                     thread_id: c.thread_id.clone(),
-                    kind: CACHE_SUMMARY.into(),
+                    kind: c.kind.clone(),
                     provider: prov.id().into(),
                     model: p.preview.model.clone(),
                     version_key: c.version_key.clone(),
                     text: String::new(),
                     message_count: c.message_count,
                     created_at: 0,
+                    action: None,
                 })
             }),
             None => None,
@@ -1100,45 +1547,102 @@ impl AiService {
         let inflight = self.inflight.clone();
         let meter = Arc::new(Meter::new(p.preview.estimated_prompt_tokens as u64));
         let rec = self.recorder(p);
+        // Shorten / Lengthen: what to check, and the second attempt ready to send.
+        let check = p.length_check.as_ref().map(|c| (c.op, c.input_words));
+        let retry = p.length_check.as_ref().map(|c| (self.build(&c.retry, &key), self.recorder(&c.retry), c.retry.preview.estimated_prompt_tokens as u64));
         let mut map = self.inflight.lock();
         let rid = id.clone();
         let (meter2, rec2) = (meter.clone(), rec.clone());
         let task = tokio::spawn(async move {
-            let s2 = sink.clone();
-            let rid2 = rid.clone();
-            let result = client::stream_chat_metered(
-                &http,
-                &req,
-                move |d| s2.chunk(AiChunkEvent { request_id: rid2.clone(), delta: d.to_string() }),
-                &meter2,
-            )
-            .await;
-            // Cancelled meanwhile: ai_cancel already sent the terminal event and logged usage.
-            if inflight.lock().remove(&rid).is_none() {
-                return;
-            }
-            match result {
-                Ok((text, usage)) => {
-                    // A finished stream without a usage report still cost something.
-                    let billed = usage.clone().or_else(|| meter2.partial());
-                    if let Some((db, mut e)) = cache {
-                        if !text.trim().is_empty() {
-                            e.text = text.clone();
-                            e.created_at = crate::appdb::now_unix();
-                            if let Err(er) = db.ai_cache_put(&e) {
-                                log::warn!("ai: summary not cached: {er}");
+            let (mut req, mut meter2, mut rec2, mut retry, mut cache) = (req, meter2, rec2, retry, cache);
+            loop {
+                let s2 = sink.clone();
+                let rid2 = rid.clone();
+                let result = client::stream_chat_metered(
+                    &http,
+                    &req,
+                    move |d| s2.chunk(AiChunkEvent { request_id: rid2.clone(), delta: d.to_string(), reset: false }),
+                    &meter2,
+                )
+                .await;
+                // Shorten / Lengthen came back no shorter (longer): try once more, firmly, then
+                // say so rather than hand back an unchanged text.
+                if let (Ok((text, usage)), Some((op, input))) = (&result, check) {
+                    if !prompts::length_ok(op, input, text) {
+                        let billed = usage.clone().or_else(|| meter2.partial());
+                        if let Some((req3, rec3, est)) = retry.take() {
+                            let m3 = Arc::new(Meter::new(est));
+                            {
+                                // Cancelled meanwhile: ai_cancel sent the terminal event.
+                                let mut g = inflight.lock();
+                                let Some(f) = g.get_mut(&rid) else { return };
+                                f.meter = m3.clone();
+                                f.rec = rec3.clone();
+                            }
+                            rec2.record_later(billed, spend::OUTCOME_OK);
+                            log::info!("ai: {op:?} result not {} enough; retrying once", if op == AiEditOp::Shorten { "short" } else { "long" });
+                            sink.chunk(AiChunkEvent { request_id: rid.clone(), delta: String::new(), reset: true });
+                            (req, meter2, rec2) = (req3, m3, rec3);
+                            continue;
+                        }
+                        if inflight.lock().remove(&rid).is_none() {
+                            return;
+                        }
+                        rec2.record_later(billed, spend::OUTCOME_OK);
+                        let what = if op == AiEditOp::Shorten { "shorten" } else { "lengthen" };
+                        sink.error(AiErrorEvent {
+                            request_id: rid,
+                            code: "no-change".into(),
+                            message: format!("Couldn't {what} this further."),
+                            retry_after: None,
+                        });
+                        return;
+                    }
+                }
+                // Cancelled meanwhile: ai_cancel already sent the terminal event and logged usage.
+                if inflight.lock().remove(&rid).is_none() {
+                    return;
+                }
+                match result {
+                    Ok((text, usage)) => {
+                        // A finished stream without a usage report still cost something.
+                        let billed = usage.clone().or_else(|| meter2.partial());
+                        let incomplete = is_translation && (source_cut || meter2.cut_short());
+                        if let Some((db, mut e)) = cache.take() {
+                            if !text.trim().is_empty() && !incomplete {
+                                // A summary's "Action for you" line is kept as its own field.
+                                let mut keep = true;
+                                if e.kind == CACHE_SUMMARY {
+                                    (e.text, e.action) = action::split(&text);
+                                    // Stopped at max_tokens before its "Action for you" line (the
+                                    // last thing written): shown, but not stored as the thread's
+                                    // current summary, which would never be redone without it.
+                                    if e.action.is_none() && meter2.cut_short() {
+                                        log::info!("ai: summary cut short before its action line; not cached");
+                                        keep = false;
+                                    }
+                                } else {
+                                    e.text = text.clone();
+                                }
+                                e.created_at = crate::appdb::now_unix();
+                                if keep {
+                                    if let Err(er) = db.ai_cache_put(&e) {
+                                        log::warn!("ai: {} not cached: {er}", e.kind.split(':').next().unwrap_or("result"));
+                                    }
+                                }
                             }
                         }
+                        sink.done(AiDoneEvent { request_id: rid, text, usage, incomplete });
+                        rec2.record_later(billed, spend::OUTCOME_OK);
                     }
-                    sink.done(AiDoneEvent { request_id: rid, text, usage });
-                    rec2.record_later(billed, spend::OUTCOME_OK);
+                    Err(e) => {
+                        log::info!("ai: request failed: {}", e.code);
+                        let billed = e.usage.clone();
+                        sink.error(AiErrorEvent { request_id: rid, code: e.code, message: e.message, retry_after: e.retry_after });
+                        rec2.record_later(billed, spend::OUTCOME_ERROR);
+                    }
                 }
-                Err(e) => {
-                    log::info!("ai: request failed: {}", e.code);
-                    let billed = e.usage.clone();
-                    sink.error(AiErrorEvent { request_id: rid, code: e.code, message: e.message, retry_after: e.retry_after });
-                    rec2.record_later(billed, spend::OUTCOME_ERROR);
-                }
+                return;
             }
         });
         map.insert(id.clone(), Inflight { abort: task.abort_handle(), meter, rec });

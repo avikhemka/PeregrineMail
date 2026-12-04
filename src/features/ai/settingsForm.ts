@@ -147,6 +147,7 @@ export const AI_JOBS: AiJobInfo[] = [
   { id: "style", label: "Writing-style profile", tip: "Runs rarely, so a stronger model costs little." },
   { id: "auto-summary", label: "Automatic summaries", tip: CHEAP_TIP },
   { id: "auto-category", label: "Automatic categories", tip: CHEAP_TIP },
+  { id: "translate", label: "Translation", tip: "Translates a whole message: a model that writes the target language well matters more than speed." },
 ];
 
 /** The model chosen for `job` on `p`, as stored (null: the default model). */

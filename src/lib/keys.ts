@@ -38,6 +38,8 @@ export interface KeyLike {
   shiftKey?: boolean;
   /** An auto-repeat of a held key. */
   repeat?: boolean;
+  /** When the key was pressed (Event.timeStamp, on the performance.now() clock). */
+  timeStamp?: number;
 }
 
 /**
@@ -172,6 +174,14 @@ export class Keymap {
     return this.dispatching;
   }
 
+  /** While a handler runs from a key: when that key was pressed, on the performance.now() clock
+   *  (the event's timeStamp, never later than now), else null. A busy main thread can run a
+   *  handler well after the press; guards that ask "how soon after X was this pressed" use this. */
+  get currentPressAt(): number | null {
+    return this.dispatching === null ? null : this.pressAt;
+  }
+  private pressAt: number | null = null;
+
   define(def: CommandDef): void {
     this.defs.set(def.id, def);
     this.bind(def.id, def.keys ?? []);
@@ -303,6 +313,16 @@ export class Keymap {
    * should preventDefault).
    */
   handle(e: KeyLike, now: number = Date.now()): boolean {
+    const ts = e.timeStamp;
+    this.pressAt = typeof ts === "number" && ts > 0 ? Math.min(ts, performance.now()) : performance.now();
+    try {
+      return this.handleKey(e, now);
+    } finally {
+      this.pressAt = null;
+    }
+  }
+
+  private handleKey(e: KeyLike, now: number): boolean {
     this.lastHandled = null;
     const chord = chordFromEvent(e);
     if (!chord) return false;
@@ -381,12 +401,13 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
 ];
 
-/** M5: AI (AI-1..4, AI-7). ai.compose, ai.summarize and ai.ask only list once the active AI provider (OpenRouter or the Claude API) has a key. */
+/** M5: AI (AI-1..4, AI-7) and Translate. ai.compose, ai.summarize, ai.ask and ai.translate only list once the active AI provider (OpenRouter or the Claude API) has a key. */
 export const M5_COMMANDS: CommandDef[] = [
   { id: "ai.settings", title: "AI settings", group: "AI" },
   { id: "ai.compose", title: "Draft or edit with AI (in the composer)", keys: ["mod+j"], group: "AI" },
   { id: "ai.summarize", title: "Summarise conversation", keys: ["shift+s"], group: "AI" },
   { id: "ai.ask", title: "Ask your inbox…", keys: ["shift+a"], group: "AI" },
+  { id: "ai.translate", title: "Translate conversation", keys: ["shift+t"], group: "AI" },
 ];
 
 /** M4: snooze (SNZ-1/5/6), send later (SND-2/3), splits (SPL-1/4). */
