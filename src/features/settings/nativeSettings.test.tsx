@@ -18,8 +18,11 @@ describe("global New Email shortcut", () => {
     expect(DEFAULTS["app.newEmailHotkey"]).toBeNull();
     expect(validateSetting("app.newEmailHotkey", null)).toEqual({ ok: true, value: null });
     expect(validateHotkey("Alt+Mod+N")).toEqual({ ok: true, value: "mod+alt+n" });
-    expect(validateHotkey("ctrl+shift+space")).toEqual({ ok: true, value: "ctrl+shift+space" });
+    expect(validateHotkey("ctrl+alt+space")).toEqual({ ok: true, value: "ctrl+alt+space" });
     for (const bad of ["n", "shift+n", "g i", "mod+q", "mod+w", "hyper+n", "mod+enter", 3]) expect(validateHotkey(bad).ok, String(bad)).toBe(false);
+    // One modifier is never enough system-wide (⌘N/⌘S/⌘⇧N in other apps, ⌥N types ñ, ⌃N moves the caret).
+    for (const bad of ["mod+n", "mod+s", "mod+t", "mod+shift+n", "alt+n", "alt+shift+n", "ctrl+n", "ctrl+shift+space"])
+      expect(validateHotkey(bad).ok, bad).toBe(false);
   });
 
   it("records a chord, ignores bare modifiers, cancels on Esc and refuses typing keys", () => {
@@ -29,6 +32,8 @@ describe("global New Email shortcut", () => {
     expect(recordStep(key("n", "KeyN")).kind).toBe("reject");
     expect(recordStep(key("N", "KeyN", { shift: true })).kind).toBe("reject");
     expect(recordStep(key("q", "KeyQ", { meta: true })).kind).toBe("reject");
+    expect(recordStep(key("n", "KeyN", { meta: true })).kind).toBe("reject");
+    expect(recordStep(key("n", "KeyN", { ctrl: true, alt: true }))).toEqual({ kind: "set", chord: "ctrl+alt+n" });
   });
 
   it("shows the current shortcut and the right buttons", () => {

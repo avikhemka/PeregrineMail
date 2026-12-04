@@ -790,7 +790,7 @@ impl Reading {
                 _ => None,
             };
             let (app, db, engine) = (self.app.clone(), self.db.clone(), self.engine.clone());
-            let shown = crate::native::notify::show(&self.app.config().identifier, &title, &body, target, move |t, act| {
+            let shown = crate::native::notify::show(&self.app, &self.app.config().identifier, &title, &body, target, move |t, act| {
                 notification_action(&app, &db, &engine, t, act)
             });
             if !shown {

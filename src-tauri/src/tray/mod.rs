@@ -175,10 +175,8 @@ pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate
         .on_menu_event(move |app, e| match e.id().as_ref() {
             "tray.open" => show_main(app),
             "tray.compose" => cmd(app, "compose.new"),
-            "tray.check" => {
-                show_main(app);
-                crate::native::check_mail(app);
-            }
+            // A background action: syncs without raising the window.
+            "tray.check" => crate::native::check_mail(app),
             "tray.inbox" => cmd(app, "go.inbox"),
             "tray.scheduled" => cmd(app, "go.scheduled"),
             "tray.snoozed" => cmd(app, "go.snoozed"),

@@ -38,7 +38,7 @@ export function NewEmailHotkeyView({
   return (
     <Row
       title="New Email from anywhere"
-      help="A shortcut that works in every app: it opens Peregrine with a new email. Use ⌘, ⌃ or ⌥ with a letter or digit (for example ⌃⌥N). Off until you record one."
+      help="A shortcut that works in every app: it opens Peregrine with a new email. Use two of ⌘, ⌃ and ⌥ with a letter or digit (for example ⌃⌥N). Off until you record one."
       aside={<SaveNote state={state} />}
     >
       <span className="set-hotkey">

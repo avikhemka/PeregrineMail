@@ -4,7 +4,7 @@
 // and the keys can never disagree. The other way, the UI tells the menu bar which commands are
 // live (enabled items) and their current keys (titles, ⌘N), whenever the keymap changes.
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { api, type NativeIntent, type NativeMenuState, type Participant } from "../lib/api";
 import { keymap, type Keymap } from "../lib/keys";
 
@@ -35,13 +35,34 @@ export interface IntentDeps {
   /** Create the draft and open the composer on it. */
   compose: (i: Extract<NativeIntent, { kind: "compose" }>) => Promise<void>;
   dispatch: (event: string, detail: unknown) => void;
+  /** Close the dialogs that hold nothing unsaved; true when one was open and closed. */
+  dismissModals?: () => boolean;
+  /** Call `fn` again on later ticks until it returns true (or gives up). */
+  retry?: (fn: () => boolean) => void;
+}
+
+/** Retry for about half a second: the shell re-registers its commands once the dialog closes. */
+export function retryUntil(fn: () => boolean, tries = 30, every = 16): void {
+  let n = 0;
+  const tick = () => {
+    if (fn() || ++n >= tries) return;
+    setTimeout(tick, every);
+  };
+  setTimeout(tick, 0);
 }
 
 /** Act on one intent. True when something handled it. */
 export function handleIntent(i: NativeIntent, d: IntentDeps): boolean {
   switch (i.kind) {
-    case "command":
-      return i.id === "edit.find" ? runFind(d.keymap) : d.keymap.run(i.id);
+    case "command": {
+      const run = () => (i.id === "edit.find" ? runFind(d.keymap) : d.keymap.run(i.id));
+      if (run()) return true;
+      // The Dock menu, the menu-bar icon and the global hotkey cannot grey out: a command an
+      // open dialog declined (New Email over Settings) closes the dialog and runs.
+      if (!d.dismissModals?.()) return false;
+      (d.retry ?? retryUntil)(run);
+      return true;
+    }
     case "compose":
       void d.compose(i).catch((e) => console.warn("native compose:", e));
       return true;
@@ -105,7 +126,9 @@ export function menuReporter(km: Pick<Keymap, "commands" | "definitions" | "isLi
 }
 
 /** Mount once in the shell. */
-export function useNativeBridge(): void {
+export function useNativeBridge(dismissModals?: () => boolean): void {
+  const dismissRef = useRef(dismissModals);
+  dismissRef.current = dismissModals;
   useEffect(() => {
     let off: (() => void) | null = null;
     let dead = false;
@@ -113,6 +136,7 @@ export function useNativeBridge(): void {
       keymap,
       compose: composeFromIntent,
       dispatch: (event, detail) => window.dispatchEvent(new CustomEvent(event, { detail })),
+      dismissModals: () => dismissRef.current?.() ?? false,
     };
     void (async () => {
       const un = await api.onNativeIntent((i) => handleIntent(i, deps));

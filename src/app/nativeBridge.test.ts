@@ -35,6 +35,34 @@ describe("native intents", () => {
     expect(handleIntent({ kind: "command", id: "compose.reply" }, d)).toBe(false);
   });
 
+  it("a command a dialog declined (New Email over Settings) closes the dialog and runs", () => {
+    const k = km();
+    const ran = vi.fn();
+    let modal = true;
+    // The shell attaches compose.new only while no dialog is open.
+    const attach = () => k.on("compose.new", ran);
+    const { d } = deps(k);
+    const dismiss = vi.fn(() => {
+      if (!modal) return false;
+      modal = false;
+      return true;
+    });
+    let retried: (() => boolean) | null = null;
+    d.dismissModals = dismiss;
+    d.retry = (fn) => void (retried = fn);
+    expect(handleIntent({ kind: "command", id: "compose.new" }, d)).toBe(true);
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(ran).not.toHaveBeenCalled();
+    // The shell re-renders without the dialog and attaches the command: the retry runs it.
+    attach();
+    expect(retried!()).toBe(true);
+    expect(ran).toHaveBeenCalledTimes(1);
+    // Nothing to close (Reply with nothing selected): declined, no retry.
+    retried = null;
+    expect(handleIntent({ kind: "command", id: "compose.reply" }, d)).toBe(false);
+    expect(retried).toBeNull();
+  });
+
   it("Edit → Find runs what ⌘F runs, else search", () => {
     const k = km();
     const search = vi.fn();

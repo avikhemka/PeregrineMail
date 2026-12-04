@@ -204,7 +204,6 @@ function list(v: unknown, norm: (s: string) => string | null, what: string): Che
 
 const HOTKEY_MODS = ["mod", "ctrl", "alt", "shift"];
 /** ⌘-only chords every Mac app owns: a global one would break them everywhere. */
-const HOTKEY_OS = ["q", "w", "h", "m", "c", "v", "x", "a", "z", "space", "tab"];
 
 /** `app.newEmailHotkey` (same rules as src-tauri/src/native/hotkey.rs `validate`). */
 export function validateHotkey(v: unknown): Check<string | null> {
@@ -215,9 +214,11 @@ export function validateHotkey(v: unknown): Check<string | null> {
   const parts = s.split("+");
   const key = parts.pop() ?? "";
   if (parts.some((m) => !HOTKEY_MODS.includes(m))) return bad("Modifiers are ⌘, ⌃, ⌥ and ⇧.");
-  if (!parts.some((m) => m === "mod" || m === "ctrl" || m === "alt")) return bad("Needs ⌘, ⌃ or ⌥, so it never takes a key you type.");
+  // One modifier is never enough system-wide: ⌘N/⌘S/⌘⇧N are other apps' shortcuts, ⌥N types a
+  // character, ⌃A/⌃N move the caret in every text field.
+  if (parts.filter((m) => m === "mod" || m === "ctrl" || m === "alt").length < 2)
+    return bad("Needs two of ⌘, ⌃ and ⌥, so it never takes a key you type or another app's shortcut.");
   if (!(/^[a-z0-9]$/.test(key) || key === "space")) return bad("End it with a letter, a digit or Space.");
-  if (parts.length === 1 && parts[0] === "mod" && HOTKEY_OS.includes(key)) return bad("That shortcut belongs to macOS and every app.");
   const mods = HOTKEY_MODS.filter((m) => parts.includes(m));
   return ok([...mods, key].join("+"));
 }

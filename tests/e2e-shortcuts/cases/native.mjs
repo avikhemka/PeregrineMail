@@ -95,3 +95,27 @@ test("the UI reports which menu commands are live and their keys", {}, async (ap
   assert.equal(st.enabled["palette.open"], true);
   assert.deepEqual(st.keys["layout.toggleSidebar"], ["mod+backslash"]);
 });
+
+test("a mailto: link never replaces an open composer: the new draft waits in Drafts with an Open toast", {}, async (app) => {
+  await app.press("c");
+  await composerUntil(app, (c) => c?.title === "New message", "composer open");
+  await app.page.locator("#cmp-subject").fill("Half-written reply");
+  await intent(app, { kind: "compose", to: ["ana@example.com"], cc: [], bcc: [], subject: "From a web page", body: "hello" });
+  await app.until((s) => s.toasts.some((t) => t?.includes("From a web page")), "toast names the new draft");
+  const c = await app.page.evaluate(composerProbe);
+  assert.equal(c?.subject, "Half-written reply", "the open composer kept its edits");
+});
+
+test("Dock / menu-bar icon / hotkey New Email over Settings or the palette closes it and opens the composer", {}, async (app) => {
+  await app.press("mod+,");
+  await app.until((s) => s.dialogs.includes("Settings"), "Settings open");
+  await intent(app, { kind: "command", id: "compose.new" });
+  await composerUntil(app, (c) => c?.title === "New message", "New Email opened over Settings");
+  await app.until((s) => !s.dialogs.includes("Settings"), "Settings closed");
+  await app.press("escape");
+  await composerUntil(app, (c) => c === null, "composer closed");
+  await app.press("mod+k");
+  await app.until((s) => s.dialogs.length > 0, "palette open");
+  await intent(app, { kind: "command", id: "go.snoozed" });
+  await app.until((s) => s.title === "Snoozed" && s.dialogs.length === 0, "Open a view over the palette");
+});

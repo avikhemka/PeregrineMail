@@ -672,8 +672,15 @@ no shortcut worked until focus was moved out.
 - **⌘W black window, root cause**: closing hid the window with `orderOut:` in place. The
   owner runs Peregrine in full screen; hiding a full-screen window leaves its full-screen Space
   behind, empty and black, with no menu bar, until you swipe away. Now (`native/window.rs`) a
-  close in full screen leaves full screen first and hides when AppKit has finished; showing the
-  window again puts it back into full screen. Windowed close still just hides. Dock click /
+  close in full screen leaves full screen first and hides only when AppKit posts
+  `NSWindowDidExitFullScreenNotification` (tao's own flag flips before the exit even starts, so
+  it cannot be waited on); a 3 s fallback reads `NSWindow.styleMask` and never orders out a
+  window still in full screen. Showing the window again puts it back into full screen (toggling
+  the NSWindow directly when AppKit says it is not). Verified in a foreground debug test bundle
+  (`com.peregrine.app.test`, `PEREGRINE_SELFTEST=window`, which now asserts on AppKit's style
+  mask and that the hide came from the exit notification): 4 of 4 runs entered real full screen,
+  stayed visible during the exit animation, hid 714–862 ms after close, and came back in full
+  screen. Windowed close still just hides. Dock click /
   opening the app again / "Open Peregrine" / any menu, Dock, link or notification intent bring
   the same window back. Checked in a debug test bundle with `PEREGRINE_SELFTEST=window`
   (close in full screen → hidden and out of full screen; windowed close/show; reopen via
@@ -693,6 +700,13 @@ no shortcut worked until focus was moved out.
 - **Default mail app** (status + "Make default", only on click) and **mailto: / peregrine://**
   links (Info.plist URL types; strict parsing in `native/urls.rs`).
 - **Notification actions**: Mark Done, Mark Read, Reply; click opens the conversation.
+  The newest notification always has actions: past 4 unanswered, the oldest is removed from
+  Notification Center to end its wait.
+- **Fable review fixes**: ⌘W in full screen waits for AppKit's exit notification; Check Mail
+  Now from the Dock / menu-bar icon no longer raises the window; New Email / Open Inbox from the
+  Dock, menu-bar icon or hotkey close Settings, the palette and other unsaved-free dialogs first;
+  a mailto: / peregrine://compose link never replaces an open composer (the new draft waits in
+  Drafts with an Open toast); the global hotkey needs two of ⌘/⌃/⌥ and its handler is lock-free.
 - Tests: Rust `native::*` (URL parsing, menu spec and accelerators, close state machine, intent
   queue and JSON, hotkey validation, Dock tags, notification answers and the waiting cap),
   `tray::tests::labels`; vitest `nativeBridge.test.ts`, `nativeSettings.test.tsx`; e2e

@@ -2865,9 +2865,10 @@ after 3 KB of description, look-alike hosts, File row → invite and not-downloa
   addresses, subject ≤ 998 chars, body cut at 100k chars, thread ids `[A-Za-z0-9:_.-]{1,128}`,
   query ≤ 500 chars with no control characters; anything else is ignored (logged by scheme only).
 - **Global New Email hotkey** (`native/hotkey.rs`, tauri-plugin-global-shortcut): setting
-  `app.newEmailHotkey` (keymap chord or null, default null) must hold ⌘/⌃/⌥ and end in a letter,
-  digit or Space; ⌘Q/W/H/M/C/V/X/A/Z/Space/Tab alone are refused. `settings_set` registers it
-  first and stores only if macOS accepted it (else the old one stays).
+  `app.newEmailHotkey` (keymap chord or null, default null) must hold two of ⌘/⌃/⌥ and end in a
+  letter, digit or Space (one modifier would steal other apps' ⌘ shortcuts, ⌥ characters or ⌃
+  caret moves). The Carbon handler matches an atomic shortcut id, never the `apply` lock
+  (which is held across the plugin's main-thread calls). `settings_set` registers it first and stores only if macOS accepted it (else the old one stays).
 - **Default mail app** (`native/mailapp.rs`): `native_mail_app_status` (LSCopyDefaultHandler…)
   and `native_mail_app_make_default` (LSSetDefaultHandlerForURLScheme "mailto"; only from the
   Settings button; refused outside an app bundle).
@@ -2891,8 +2892,12 @@ Actions (`native::notify`): a notification about one message is sent with mac-no
 menu: Mark Done (the same inbox-removal task as a muted thread, `reading::archive_thread`),
 Mark Read (`ChangeUnreadTask {threadIds, unread: false}`), Reply (`Intent::Reply`); a click opens
 the conversation (`Intent::OpenThread`), or the app for an "N new messages" summary. Each such
-notification parks a thread until it is answered or cleared; at most 6 wait at once, past that a
-notification is plain (plugin, no actions), as before. Changes made from a notification reach
+notification parks a thread until it is answered or leaves Notification Center (a banner that
+slides into Notification Center keeps waiting). At most 4 wait at once and the newest always gets
+actions: past the cap the oldest waiting notification is removed from Notification Center
+(`removeDeliveredNotification:`, matched by title and text), which ends its wait. Only if 8
+threads are still parked (evictions not ending waits) is a notification plain (plugin, no
+actions). Changes made from a notification reach
 the UI through the engine's delta stream (no optimistic overlay).
 
 Mute (ACT-6, `src/features/thread/mute.ts`; commands registered in `Shell.tsx`):

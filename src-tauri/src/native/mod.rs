@@ -170,12 +170,11 @@ pub fn init(app: &AppHandle<Wry>) {
         dock::install(move |a| match a {
             dock::DockAction::NewEmail => deliver(&handle, Intent::Command { id: "compose.new".into() }),
             dock::DockAction::OpenInbox => deliver(&handle, Intent::Command { id: "go.inbox".into() }),
-            dock::DockAction::CheckMail => {
-                show_main(&handle);
-                check_mail(&handle);
-            }
+            // A background action: syncs without raising the window.
+            dock::DockAction::CheckMail => check_mail(&handle),
         });
     }
+    window::install(app);
     #[cfg(debug_assertions)]
     window::selftest(app);
     // Global "New Email" hotkey: only when the setting holds a chord (off by default).

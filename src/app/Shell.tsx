@@ -1132,11 +1132,24 @@ export function Shell() {
   useEffect(() => {
     if (openId && search.session?.text.trim()) addRecentSearch(search.session.text);
   }, [openId, search.session]);
-  // READ-6 mailto unsubscribe (src/features/thread/ThreadView.tsx): open the composer on a draft.
+  // READ-6 mailto unsubscribe (src/features/thread/ThreadView.tsx) and mailto: /
+  // peregrine://compose links (nativeBridge): open the composer on a draft. An open composer is
+  // never replaced (any web page can open a mailto: link): the new draft waits in Drafts.
   useEffect(() => {
     const on = (e: Event) => {
       const draft = (e as CustomEvent<DraftState>).detail;
-      if (draft) setComposer({ key: ++keySeq.current, kind: "new", reopen: draft, openedAt: performance.now() });
+      if (!draft) return;
+      if (composerOpen.current) {
+        showToast({
+          text: `“${draft.subject || "New message"}” is in Drafts`,
+          detail: "Finish or close the open draft, then open it.",
+          action: { label: "Open", run: () => resumeRef.current(draft) },
+          ttl: 8000,
+        });
+        document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
+        return;
+      }
+      setComposer({ key: ++keySeq.current, kind: "new", reopen: draft, openedAt: performance.now() });
     };
     window.addEventListener("pg:open-draft", on);
     return () => window.removeEventListener("pg:open-draft", on);
@@ -1163,7 +1176,23 @@ export function Shell() {
       window.removeEventListener(SEARCH_EVENT, find);
     };
   }, []);
-  useNativeBridge();
+  // A Dock / menu-bar icon / global-hotkey command (New Email, Open Inbox, a count) that a
+  // dialog declined: close the dialogs that hold nothing unsaved and run it again. Account
+  // sign-in, a password prompt and the split editor stay; the command then does nothing.
+  const dismissRef = useRef<() => boolean>(() => false);
+  dismissRef.current = () => {
+    const open = palette || !!sheet || asking || !!picker || !!snoozePick || settings !== false;
+    if (!open || adding || passwordPrompt || splitEditor !== false) return false;
+    setPalette(false);
+    setSheet(null);
+    setAsking(false);
+    setPicker(null);
+    setSnoozePick(null);
+    setSettings(false);
+    setAiFocus(null);
+    return true;
+  };
+  useNativeBridge(() => dismissRef.current());
   const composeTo = (to: Participant) => {
     if (composer && !composer.reopen) return openComposer("new");
     setComposer({ key: ++keySeq.current, kind: "new", to: [to], openedAt: performance.now() });
