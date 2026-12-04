@@ -319,7 +319,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const pickSig = (s: Signature | null) => {
     const el = editor.current?.el();
     const email = fromRef.current.id?.email ?? "";
-    if (el && swapSignature(el, email, s?.html ?? "", sigCaret.current)) edit("body", { bodyHtml: editor.current?.getHtml() ?? "" });
+    if (el && swapSignature(el, email, s?.html ?? "", sigCaret.current)) edit("body", { bodyHtml: cleanBody(editor.current?.getHtml() ?? "") });
     setSigPick(s?.id ?? null);
     closeSig();
   };
@@ -340,7 +340,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const send = (later?: { at: number; label: string }) => {
     if (finished.current) return true;
     if (aiGuard.current?.streaming()) {
-      setProblem("The AI draft is still being written. Wait for it to finish, or press Esc in the AI bar to stop it.");
+      setProblem("The AI is still writing. Wait for it to finish, or press Esc in the AI bar to stop it.");
       return true;
     }
     const p = fullPatch();
@@ -449,7 +449,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   });
   useCommand("composer.discard", discard);
   // Esc: with a summary card showing and focus outside the composer, the card closes first.
-  useCommand("nav.back", () => (composerTakesEsc() ? close() : false));
+  // Esc layering: the AI card first (keep and close, or stop a round), then the composer.
+  useCommand("nav.back", () => (composerTakesEsc() ? (aiGuard.current?.escape() ?? false) || close() : false));
 
   // ── attachments (CMP-6) ──
   // Drops and the file picker give paths (draft_attach copies them into the engine's files
@@ -686,7 +687,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         ref={editor}
         initialHtml={reopen?.bodyHtml ?? ""}
         placeholder={init.kind === "new" ? "Write your message…" : "Write your reply…"}
-        onInput={() => edit("body", { bodyHtml: editor.current?.getHtml() ?? "" })}
+        onInput={() => edit("body", { bodyHtml: cleanBody(editor.current?.getHtml() ?? "") })}
         onFiles={attachFiles}
       />
 

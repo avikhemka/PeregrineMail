@@ -113,11 +113,13 @@ export function renderGenerated(mode: InsertMode, text: string): string {
 /**
  * The body for `text` generated so far. `live` wraps the generated part so it
  * can be styled while streaming; the final body has no wrapper, only an "end"
- * marker the composer turns into the caret position and removes.
+ * marker the composer turns into the caret position and removes. `region` (AI bar v3) wraps it
+ * in the session's region wrapper instead (`live` adds the streaming look to it).
  */
-export function composeBody(split: Split, text: string, opts: { live?: boolean; endMarker?: boolean } = {}): string {
+export function composeBody(split: Split, text: string, opts: { live?: boolean; endMarker?: boolean; region?: string } = {}): string {
   const gen = renderGenerated(split.mode, text);
   const end = opts.endMarker ? markerHtml("end") : "";
+  if (opts.region !== undefined) return split.before + regionWrap(opts.region, split.mode === "inline" ? "inline" : "block", gen, opts.live ? "live" : "result") + split.after;
   if (opts.live) {
     const tag = split.mode === "inline" ? "span" : "div";
     return `${split.before}<${tag} class="pg-ai-live">${gen}${end}</${tag}>${split.after}`;
@@ -130,10 +132,137 @@ export function composeBody(split: Split, text: string, opts: { live?: boolean; 
   return split.before + gen + end + split.after;
 }
 
-/** Remove any leftover live wrappers / markers (what autosave must never store), and put
- *  proxied signature images back to their hosted URL (some callers read the DOM directly). */
+/** Remove any leftover live wrappers, AI regions and markers (what autosave must never store),
+ *  and put proxied signature images back to their hosted URL (some callers read the DOM directly). */
 export function cleanBody(html: string): string {
-  return strip(toStored(html), "a", "b", "end").replace(/<(span|div) class="pg-ai-live">([\s\S]*?)<\/\1>/g, "$2");
+  const s = strip(toStored(html), "a", "b", "end");
+  return s.includes("pg-ai-") ? unwrapTags(s, (open) => /\bdata-pg-ai-region=|\bclass="pg-ai-live"/.test(open)) : s;
+}
+
+// ── AI bar v3: the session's region in the body ─────────────────────────────────────────
+//
+// What an AI bar session owns is wrapped in `<span|div data-pg-ai-region="{sid}">`. Each round
+// rewrites the wrapper's content only, so edits elsewhere in the body (and the signature and
+// quoted history) are never touched. WebKit clones the span when a paragraph is split inside
+// it, so the region is everything from the first wrapper of the session to the last.
+
+export const REGION_ATTR = "data-pg-ai-region";
+export type RegionMode = "inline" | "block";
+export type RegionLook = "pending" | "live" | "result";
+
+export function regionOpenTag(sid: string, mode: RegionMode, look: RegionLook): string {
+  const cls = look === "result" ? "pg-ai-region" : `pg-ai-region pg-ai-region--${look}`;
+  return `<${mode === "inline" ? "span" : "div"} ${REGION_ATTR}="${sid}" class="${cls}">`;
+}
+
+export function regionWrap(sid: string, mode: RegionMode, inner: string, look: RegionLook = "result"): string {
+  return `${regionOpenTag(sid, mode, look)}${inner}</${mode === "inline" ? "span" : "div"}>`;
+}
+
+const TAG = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][\w-]*)\b[^>]*?(\/?)>/g;
+const VOID = new Set(["br", "img", "hr", "input", "meta", "link", "wbr", "col", "area", "base", "source", "track", "embed", "param"]);
+
+/** Remove every element whose open tag matches `drop` (its content stays), with its closing tag.
+ *  String-only: the HTML is the browser's own serialisation, so tags are balanced. */
+export function unwrapTags(html: string, drop: (openTag: string) => boolean): string {
+  const stack: boolean[] = [];
+  let out = "";
+  let last = 0;
+  TAG.lastIndex = 0;
+  for (let m = TAG.exec(html); m; m = TAG.exec(html)) {
+    if (!m[2]) continue; // comment
+    const name = m[2].toLowerCase();
+    if (VOID.has(name) || m[3]) continue;
+    let gone = false;
+    if (!m[1]) {
+      gone = drop(m[0]);
+      stack.push(gone);
+    } else gone = stack.pop() ?? false;
+    if (gone) {
+      out += html.slice(last, m.index);
+      last = m.index + m[0].length;
+    }
+  }
+  return out + html.slice(last);
+}
+
+export interface RegionPlan {
+  /** Body HTML before the first wrapper of the session. */
+  before: string;
+  /** What the region holds now, without its wrappers. */
+  inner: string;
+  /** Body HTML after the last wrapper. */
+  after: string;
+  mode: RegionMode;
+}
+
+/** Split the body around session `sid`'s region (null when the region is gone). */
+export function planRegion(html: string, sid: string): RegionPlan | null {
+  const attr = `${REGION_ATTR}="${sid}"`;
+  const stack: { name: string; mine: boolean; at: number }[] = [];
+  let first: { start: number; end: number; name: string } | null = null;
+  let lastEnd = -1;
+  TAG.lastIndex = 0;
+  for (let m = TAG.exec(html); m; m = TAG.exec(html)) {
+    if (!m[2]) continue;
+    const name = m[2].toLowerCase();
+    if (VOID.has(name) || m[3]) continue;
+    if (!m[1]) {
+      const mine = m[0].includes(attr);
+      if (mine && !first) first = { start: m.index, end: m.index + m[0].length, name };
+      stack.push({ name, mine, at: m.index });
+    } else {
+      const open = stack.pop();
+      if (open?.mine) lastEnd = m.index + m[0].length;
+    }
+  }
+  if (!first || lastEnd < first.end) return null;
+  const middle = html.slice(first.start, lastEnd);
+  return {
+    before: html.slice(0, first.start),
+    inner: unwrapTags(middle, (t) => t.includes(attr)),
+    after: html.slice(lastEnd),
+    mode: first.name === "span" ? "inline" : "block",
+  };
+}
+
+/** The body with the region holding `inner` (wrapped with `look`), or unwrapped (`look` null). */
+export function withRegion(p: RegionPlan, sid: string, inner: string, look: RegionLook | null): string {
+  return p.before + (look ? regionWrap(sid, p.mode, inner, look) : inner) + p.after;
+}
+
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+/** Body HTML → the plain text the model sees: paragraphs and <br> become line breaks, an empty
+ *  paragraph (`<p><br></p>`) a blank line, the rest of the markup goes. The inverse of
+ *  `textToParagraphs` for the composer's own markup. */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<br\b[^>]*>\s*(<\/(p|div|li|h[1-6]|blockquote)>)/gi, "$1")
+    .replace(/<br\b[^>]*>/gi, "\n")
+    .replace(/<\/(p|div|li|h[1-6]|blockquote|tr|pre)>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e: string) => {
+      if (e[0] === "#") {
+        const n = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+        return Number.isFinite(n) ? String.fromCodePoint(n) : m;
+      }
+      return ENTITIES[e.toLowerCase()] ?? m;
+    })
+    .replace(/\u00a0/g, " ")
+    .replace(/\n+$/, "");
+}
+
+/** Markup in an edited region that the plain-text round trip simplifies (links, emphasis,
+ *  lists, tables, images): the bar warns before sending. */
+export function hasFormatting(html: string): boolean {
+  return /<(a|b|strong|i|em|u|ul|ol|table|img)\b/i.test(html);
+}
+
+/** Same text, ignoring whitespace differences: "No changes" rather than a round. */
+export function sameText(a: string, b: string): boolean {
+  const n = (s: string) => s.replace(/\s+/g, " ").trim();
+  return n(a) === n(b);
 }
 
 export function wordCount(text: string): number {

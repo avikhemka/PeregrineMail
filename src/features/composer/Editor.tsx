@@ -20,6 +20,8 @@ export interface EditorHandle {
   setHtml(html: string): void;
   insertHtml(html: string): void;
   el(): HTMLDivElement | null;
+  /** The body was changed in place (not through setHtml): re-check the placeholder. */
+  refresh(): void;
 }
 
 interface Props {
@@ -141,6 +143,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
       checkEmpty();
     },
     el: () => el.current,
+    refresh: () => checkEmpty(),
   }));
 
   const changed = () => {

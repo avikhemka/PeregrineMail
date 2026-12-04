@@ -198,24 +198,9 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.ai-bar--prompt.ai-bar--draft .ai-bar-row {
-  align-items: flex-start;
-}
-.ai-bar--prompt.ai-bar--draft .ai-spacer {
-  display: none;
-}
 /* Short windows: the box stops growing sooner (fitTextarea honours max-height). */
 .ai-input--prompt {
   max-height: max(48px, 18vh);
-}
-.ai-bar--prompt.ai-bar--draft .ai-badge {
-  margin-top: 2px;
-}
-.ai-bar--prompt.ai-bar--draft .ai-btn {
-  margin-top: 1px;
-}
-.ai-bar--prompt.ai-bar--draft .ai-keys {
-  height: 28px;
 }
 /* "Using your writing style" (Settings → AI → Write in my style): quiet, under the box. */
 .ai-style-line {
@@ -228,50 +213,6 @@
   color: var(--ink-3);
   font-size: var(--text-xs);
 }
-.ai-input--tone {
-  flex: 1 1 120px;
-  min-width: 100px;
-  border-bottom: 1px dashed var(--rule-strong);
-  height: 24px;
-}
-
-.ai-ops,
-.ai-tones {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-}
-.ai-op {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 9px 0 5px;
-  border-radius: var(--r-2);
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  white-space: nowrap;
-}
-.ai-op kbd {
-  height: 15px;
-  min-width: 15px;
-}
-.ai-op:hover,
-.ai-op.is-active {
-  color: var(--ink);
-  background: var(--surface-raised);
-  border-color: var(--rule-strong);
-}
-.ai-op.is-active {
-  box-shadow: inset 0 0 0 1px var(--accent);
-  border-color: var(--accent);
-}
-
 .ai-status {
   display: inline-flex;
   align-items: baseline;
@@ -305,44 +246,6 @@
   }
 }
 
-.ai-keys {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--ink-3);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-}
-
-/* Edit preview: the original, quiet and struck; the new text in model ink. */
-.ai-diff {
-  display: grid;
-  gap: 6px;
-  margin: 0 var(--s-3) var(--s-2) 40px;
-  font-size: var(--text-md);
-  line-height: var(--leading-read);
-}
-.ai-diff-old {
-  color: var(--ink-3);
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--ink-3) 60%, transparent);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-.ai-diff-new {
-  color: var(--ink);
-  padding: 6px 10px;
-  border-left: 2px solid var(--link);
-  background: color-mix(in srgb, var(--link) 6%, transparent);
-  border-radius: 0 var(--r-2) var(--r-2) 0;
-  white-space: pre-wrap;
-  max-height: 180px;
-  overflow-y: auto;
-}
-
 .ai-caret {
   display: inline-block;
   width: 2px;
@@ -350,6 +253,297 @@
   margin-left: 1px;
   vertical-align: -2px;
   background: var(--link);
+}
+
+/* ── AI bar v3: one card (field row · chips + status · actions) ─────────── */
+
+.ai-bar .ai-bar-row {
+  align-items: flex-start;
+  min-height: 42px;
+}
+.ai-bar .ai-badge,
+.ai-bar .ai-btn--go {
+  margin-top: 2px;
+}
+.ai-bar .ai-input--prompt:disabled {
+  color: var(--ink-3);
+  -webkit-text-fill-color: var(--ink-3);
+}
+/* The scope: what this card works on. Quiet, truncates before the field does. */
+.ai-scope {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 34%;
+  margin-top: 7px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+.ai-seg {
+  display: inline-flex;
+  margin-top: 3px;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--r-2);
+  background: var(--sunken);
+}
+.ai-seg-btn {
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: calc(var(--r-2) - 1px);
+  background: transparent;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.ai-seg-btn.is-on {
+  background: var(--surface-raised);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--rule);
+}
+.ai-seg-btn:not(.is-on):hover {
+  color: var(--ink-2);
+}
+
+/* Rows 2 and 3: the chips on their own row, then the status line (left) and the actions
+ * (right). Rows appear only with content. */
+.ai-bar {
+  container-type: inline-size;
+}
+.ai-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--s-2);
+  row-gap: 4px;
+  padding: 0 var(--s-2) 6px 40px;
+}
+.ai-chips {
+  display: flex;
+  flex: 1 1 100%;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ai-chips::-webkit-scrollbar {
+  display: none;
+}
+.ai-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: var(--surface-raised);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.ai-chip:hover,
+.ai-chip.is-open {
+  color: var(--ink);
+  border-color: color-mix(in srgb, var(--link) 40%, var(--rule));
+}
+.ai-chip:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--link) 60%, transparent);
+  outline-offset: 1px;
+}
+.ai-chip kbd {
+  height: 14px;
+  min-width: 14px;
+  font-size: 10px;
+}
+.ai-status-line:empty {
+  display: none;
+}
+.ai-status-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+.ai-status-line kbd {
+  height: 14px;
+  min-width: 14px;
+  font-size: 10px;
+}
+.ai-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+}
+.ai-actions .ai-btn {
+  height: 24px;
+  padding: 0 6px;
+  font-size: var(--text-xs);
+}
+.ai-actions .ai-btn kbd {
+  font-size: 10px;
+}
+/* Narrow cards: key hints go first, then the scope label and the badge; the chips scroll
+ * sideways inside their row. */
+@container (max-width: 520px) {
+  .ai-chip kbd,
+  .ai-actions kbd {
+    display: none;
+  }
+}
+@container (max-width: 440px) {
+  .ai-bar .ai-scope,
+  .ai-bar .ai-badge {
+    display: none;
+  }
+  .ai-foot,
+  .ai-tone-menu,
+  .ai-style-line {
+    padding-left: 8px;
+    margin-left: var(--s-2);
+  }
+  .ai-foot {
+    margin-left: 0;
+  }
+}
+.ai-bar--error .ai-err {
+  margin: 0 var(--s-2) var(--s-2) 40px;
+}
+
+/* Tone menu: above the chip row, inside the card (never covers the body). */
+.ai-tone-menu {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 2px;
+  margin: 0 var(--s-2) 6px 40px;
+  padding: 4px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-2);
+  background: var(--surface-raised);
+  animation: pg-rise var(--dur-2) var(--ease-out);
+}
+.ai-tone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: calc(var(--r-2) - 1px);
+  color: var(--ink-2);
+  font-size: var(--text-sm);
+  cursor: default;
+}
+.ai-tone kbd {
+  height: 14px;
+  font-size: 10px;
+}
+.ai-tone.is-active {
+  background: color-mix(in srgb, var(--link) 10%, transparent);
+  color: var(--ink);
+}
+.ai-tone-hint {
+  grid-column: 1 / -1;
+  padding: 2px 8px 0;
+  color: var(--ink-4);
+  font-size: var(--text-xs);
+}
+
+/* Very short windows: chips, status and actions share one row, the status only while it
+ * says something (streaming, errors). */
+@media (max-height: 560px) {
+  .ai-bar--prompt .ai-status-line,
+  .ai-bar--result .ai-status-line {
+    display: none;
+  }
+  .ai-chips {
+    flex: 0 1 auto;
+  }
+  .ai-bar--prompt .ai-style-line {
+    display: none;
+  }
+}
+
+/* The region an AI bar session owns, in the body. */
+.ed-body .pg-ai-region {
+  background: color-mix(in srgb, var(--link) 5%, transparent);
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background 150ms var(--ease-out);
+}
+.ed-body .pg-ai-region--pending {
+  background: color-mix(in srgb, var(--link) 16%, transparent);
+}
+.ed-body .pg-ai-region--live {
+  color: var(--ink-2);
+  background: color-mix(in srgb, var(--link) 7%, transparent);
+}
+.ed-body .pg-ai-region--dim {
+  color: var(--ink-4);
+}
+.ed-body div.pg-ai-region--live {
+  box-shadow: -10px 0 0 color-mix(in srgb, var(--link) 7%, transparent);
+  border-left: 2px solid var(--link);
+  margin-left: -12px;
+  padding-left: 10px;
+  border-radius: 0;
+}
+/* The selection the card works on, shown without touching the document. */
+::highlight(pg-ai-scope) {
+  background-color: color-mix(in srgb, var(--link) 22%, transparent);
+}
+
+/* Floating quick bar under a selection in the body (Shorten · Lengthen · …). */
+.ai-quick {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 3px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-3);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.ai-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--ink-2);
+}
+.ai-quick-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.ai-quick-btn--ask {
+  color: var(--link);
+}
+.ai-quick-sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 2px;
+  background: var(--rule);
 }
 
 /* Streaming text inside the editor body. */
@@ -1418,7 +1612,7 @@
  * formatting toolbar steps aside so the message being replied to stays in view; it is back as
  * soon as the bar closes. ⌘B / ⌘I still work in the body. */
 @media (max-height: 600px) {
-  .composer:has(> .ai-bar--prompt.ai-bar--draft) > .ed > .ed-tools {
+  .composer:has(> .ai-bar:not(.ai-bar--closed)) > .ed > .ed-tools {
     display: none;
   }
 }
