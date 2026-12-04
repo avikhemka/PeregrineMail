@@ -146,7 +146,7 @@ export const COMMANDS = {
   "compose.reply": c("compose", ["list", "thread", "search"], ["typing", "composer", ...MODALS], "composer 'Reply' opens on the cursor row's / open conversation, focus in the body", "R"),
   "compose.replyAll": c("compose", ["thread"], ["list", "typing", "composer", ...MODALS], "composer 'Reply all' opens on the open conversation", "Enter inside a conversation (in the list Enter opens instead)"),
   "compose.forward": c("compose", ["list", "thread"], ["typing", "composer", ...MODALS], "composer 'Forward' opens", "F"),
-  "composer.send": c("compose", ["composer"], ["list", "thread", "typing"], "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays", "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS)."),
+  "composer.send": c("compose", ["composer"], ["list", "thread", "typing"], "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays; the wrong-From warning asks for a second, fresh ⌘↵ (a held key's repeat never confirms it)", "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS, never on a key repeat)."),
   "composer.sendLater": c("compose", ["composer"], ["list", "thread"], "the Send later time picker opens in the composer; picking a time schedules the send", "⌘⇧L"),
   "composer.followUp": c("compose", ["composer"], ["list", "thread"], "cycles 'Remind me if no reply' (off → N days → …) shown in the composer footer", "⌘⌥R"),
   "composer.from": c("compose", ["composer"], ["list", "thread"], "the From switcher opens (and closes on a second press)", "⌘⇧F"),
@@ -154,9 +154,9 @@ export const COMMANDS = {
     composer: "the 'Signature for this email' picker opens from any field (and closes on a second press); picking replaces only the signature",
     palette: "with a composer open, 'Change signature…' in the palette opens the same picker",
   }, "⌥⌘S. Signature library: the choice is for this email only; the From identity's defaults are set in Settings → Identities."),
-  "composer.discard": c("compose", ["composer"], ["list", "thread"], "the composer closes, the draft is deleted, toast 'Draft discarded'", "⌘⇧⌫"),
+  "composer.discard": c("compose", ["composer"], ["list", "thread"], "the composer closes, toast 'Draft discarded' with Undo / Z (brings the draft back in a composer); the draft is deleted when the undo window closes; a held ⌘⇧⌫ discards once", "⌘⇧⌫"),
   "scheduled.cancel": c("compose", ["scheduled"], ["list", "snoozed", "typing"], "the cursor send is cancelled: it leaves Scheduled, toast 'Send cancelled — it's in Drafts' with an Open action (no composer opens)", "⌫ in Scheduled"),
-  "scheduled.sendNow": c("compose", ["scheduled"], ["list", "snoozed"], "the cursor send goes now (failed / unknown ones ask to confirm a possible duplicate first)", "⌘↵ in Scheduled"),
+  "scheduled.sendNow": c("compose", ["scheduled"], ["list", "snoozed"], "the cursor send goes now (failed / unknown ones ask to confirm a possible duplicate first, and only a fresh press confirms); never on a key repeat, nor for 700 ms after a composer opened from Scheduled closes (its ⌘↵ must not send the next row)", "⌘↵ in Scheduled"),
 
   // ── AI, search, palette, sheet, settings ─────────────────────────────
   "ai.compose": c("ai-search-palette", ["composer", "ai-bar"], ["list", "thread", "no-ai-key"], {
@@ -222,13 +222,14 @@ export const LOCAL_KEYS = [
   k("composer.quote", "compose", "composer", ["mod+shift+9"], "quote block", "src/features/composer/Editor.tsx", "quote()"),
   k("composer.subjectEnter", "compose", "composer", ["enter"], "Enter in Subject moves focus to the body", "src/features/composer/Composer.tsx", 'e.key === "Enter" && !e.metaKey'),
   k("composer.listKeysBlocked", "compose", "composer", ["e", "s", "j", "#", "g i", "/", "?"], "typed into the composer; no list shortcut fires (the composer stops propagation)", "src/features/composer/Composer.tsx", "e.stopPropagation()"),
-  k("recipient.suggest", "compose", "composer", ["down", "up", "enter", "tab"], "To autocomplete: arrows move the suggestion, Enter / Tab accept it as a chip", "src/features/composer/RecipientField.tsx", 'open && e.key === "ArrowDown"'),
+  k("recipient.suggest", "compose", "composer", ["down", "up", "enter", "tab"], "To autocomplete: arrows move the suggestion, Enter / Tab accept it as a chip; a complete typed address that differs from the suggestion (x@acme.co vs x@acme.com), or a list answering an earlier prefix, commits what was typed unless the highlight was moved", "src/features/composer/RecipientField.tsx", 'open && e.key === "ArrowDown"'),
   k("recipient.commit", "compose", "composer", ["enter", "tab"], "a typed address becomes a chip", "src/features/composer/RecipientField.tsx", 'e.key === "Tab" && !e.shiftKey && text.trim()'),
   k("recipient.backspace", "compose", "composer", ["backspace"], "in an empty field, removes the last chip", "src/features/composer/RecipientField.tsx", 'e.key === "Backspace" && !text && value.length'),
   k("recipient.escape", "compose", "composer", ["escape"], "closes suggestions / clears the typed text first; the next Esc closes the composer", "src/features/composer/RecipientField.tsx", 'e.key === "Escape" && (open || text)'),
   k("recipient.expand", "compose", "composer", ["tab", "shift+tab"], "a long To / Cc / Bcc is one line + '+N more' until Tab (or a click) goes into it: then every chip, in a box of ~5 lines that scrolls; Tab out folds it again", "src/features/composer/RecipientField.tsx", "const collapsed = !focused && value.length > 0"),
   k("from.switcher", "compose", "composer", ["down", "up", "ctrl+n", "ctrl+p", "enter", "escape"], "From switcher: move, pick, close", "src/features/composer/FromSwitcher.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
   k("signature.picker", "compose", "composer", ["down", "up", "ctrl+n", "ctrl+p", "enter", "escape"], "Signature picker (⌥⌘S): move, pick for this email (the signature is replaced in place; ⌘Z puts the old one back), close", "src/features/composer/SignaturePicker.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
+  k("composer.bodyTab", "compose", "composer", ["tab", "shift+tab"], "Tab never leaves the body (it would reach Send): in a list Tab indents / ⇧Tab outdents the item, elsewhere Tab types a tab stop (⇧Tab goes back to Subject)", "src/features/composer/Editor.tsx", 'e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey'),
   k("snippet.expand", "compose", "composer", ["space", "tab"], "after ;trigger in the body, the snippet replaces the trigger", "src/features/thread/snippets.ts", 'e.key !== " " && e.key !== "Tab"'),
   // AI bar
   k("aiBar.escape", "ai-search-palette", "ai-bar", ["escape"], "streaming: cancel; tone list: back; else close the bar", "src/features/ai/AiComposer.tsx", 'if (k === "Escape")'),
@@ -263,7 +264,7 @@ export const LOCAL_KEYS = [
   k("whenPicker.keys", "triage", "when-picker", ["down", "up", "ctrl+n", "ctrl+p", "enter", "escape"], "move the active time; Enter snoozes / schedules; Esc closes", "src/features/snooze/WhenPicker.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
   k("splitEditor.keys", "reading-and-misc", "split-editor", ["mod+enter", "escape", "alt+up", "alt+down"], "⌘↵ saves, Esc closes, ⌥↑/⌥↓ reorder the split", "src/features/splits/SplitEditor.tsx", 'e.key === "Enter" && (e.metaKey || e.ctrlKey)'),
   k("confirmDialog.keys", "reading-and-misc", "confirm-dialog", ["enter", "escape"], "Enter confirms (sends the unsubscribe), Esc cancels; every other key is swallowed", "src/features/thread/ReadingParts.tsx", 'else if (e.key === "Enter") goRef.current()'),
-  k("latePrompt.keys", "reading-and-misc", "late-prompt", ["enter", "e", "escape"], "Enter sends now, E edits it, Esc keeps it scheduled", "src/features/scheduled/LatePrompt.tsx", 'e.key === "e" || e.key === "E"'),
+  k("latePrompt.keys", "reading-and-misc", "late-prompt", ["mod+enter", "e", "escape", "enter"], "⌘↵ sends now, E edits it (both only once the prompt has been up 600 ms, never on a key repeat), Esc keeps it scheduled; a bare Enter never sends; it never takes focus from a field or an open composer (a toast says a send is held; it asks when the owner leaves the field) and gives focus back when answered", "src/features/scheduled/LatePrompt.tsx", 'e.key === "e" || e.key === "E"'),
 ];
 
 /** Remapping (SET-4): proved by one test per binding kind. */

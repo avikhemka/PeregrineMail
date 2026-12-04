@@ -47,7 +47,7 @@ function readingProbe() {
     scrollTop: a ? Math.round(a.scrollTop) : null,
     scrollMax: a ? a.scrollHeight - a.clientHeight : null,
     confirm: confirm ? { title: txt(confirm.querySelector(".confirm-title")), focus: confirm.contains(document.activeElement) } : null,
-    late: late ? { subject: txt(late.querySelector(".late-subject")), kicker: txt(late.querySelector(".late-kicker")) } : null,
+    late: late ? { subject: txt(late.querySelector(".late-subject")), kicker: txt(late.querySelector(".late-kicker")), armed: late.hasAttribute("data-armed") } : null,
     splitEditor: spl
       ? {
           order: [...spl.querySelectorAll(".spl-order .spl-item:not(.is-fixed) .spl-item-name")].map(txt),
@@ -831,12 +831,21 @@ const LATE = { latesend: "1" };
 async function lateUp(app) {
   return rUntil(app, (x) => x.late, "late-send prompt", 6000);
 }
-
-test("Late prompt: Enter sends it now", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {
+/** The prompt answers keys only once it has been up a moment (a key already on its way is not an answer). */
+async function lateArmed(app) {
   await lateUp(app);
+  return rUntil(app, (x) => x.late?.armed, "late-send prompt armed");
+}
+
+test("Late prompt: ⌘↵ sends it now (a bare Enter does not)", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {
+  await lateArmed(app);
   // The prompt shows "A scheduled message" until the outbox row arrives, then its subject.
   await rUntil(app, (y) => y.late?.subject === "Board pack — final numbers", "prompt names the held send");
   await app.press("enter");
+  await sleep(200);
+  assert.ok((await r(app)).late, "a bare Enter leaves the prompt up");
+  assert.equal(await calls(app, "outbox_send_now"), 0, "a bare Enter sends nothing");
+  await app.press("mod+enter");
   await rUntil(app, (y) => !y.late, "prompt gone");
   await app.until((s) => s.toasts.some((t) => /Sending now/.test(t)), "'Sending now' toast");
   assert.equal(await calls(app, "outbox_send_now"), 1);
@@ -845,7 +854,7 @@ test("Late prompt: Enter sends it now", { covers: ["latePrompt.keys@late-prompt"
 });
 
 test("Late prompt: E opens it in the composer", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {
-  await lateUp(app);
+  await lateArmed(app);
   const rows0 = (await app.state()).rows.map((x) => x.id);
   await app.press("e");
   await rUntil(app, (y) => !y.late && /Hi Priya, attached are the final numbers/.test(y.editorText ?? ""), "composer on the held send");
@@ -891,7 +900,7 @@ test("Late prompt: E over an open conversation opens the composer and leaves the
   await openRow(app, PERSON_IMAGES);
   // The late send arrives once the conversation is open (not on a timer that can race it).
   await app.eval(() => window.__peregrineMock.lateSend());
-  await lateUp(app);
+  await lateArmed(app);
   await app.press("e");
   await rUntil(app, (y) => !y.late && /Hi Priya, attached are the final numbers/.test(y.editorText ?? ""), "composer on the held send");
   await app.press("mod+shift+backspace").catch(() => {});

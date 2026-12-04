@@ -1150,10 +1150,11 @@ test("Reply and summary card both open: a click on a non-focusable part of the r
   await app.press("r");
   await app.until((x) => x.composer?.focused, "reply open");
   await app.type("hello");
-  // The title takes no focus (like every button in WKWebView): focus falls to <body>.
+  // The title takes no focus (like every button in WKWebView): the composer puts focus back where
+  // the owner was typing, so the next keys (Esc included) are the reply’s.
   await app.page.click("section.composer .cmp-title");
   await app.settle(50);
-  assert.equal(await app.eval(() => document.activeElement?.tagName), "BODY", "focus left the composer");
+  assert.equal(await app.eval(() => !!document.activeElement?.closest("section.composer .ed-body")), true, "focus is back in the reply body");
   await app.press("escape");
   let s = await app.until((x) => !x.composer, "Esc closes the reply the owner was working in");
   assert.ok(s.summary, "the card stays");

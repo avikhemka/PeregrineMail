@@ -53,10 +53,10 @@
     },
     "compose": {
       "commands": 12,
-      "localKeys": 17,
-      "works": 38,
+      "localKeys": 18,
+      "works": 39,
       "inert": 59,
-      "cells": 97
+      "cells": 98
     },
     "ai-search-palette": {
       "commands": 12,
@@ -74,8 +74,8 @@
     },
     "total": {
       "commands": 63,
-      "localKeys": 44,
-      "cells": 590
+      "localKeys": 45,
+      "cells": 591
     }
   },
   "commands": [
@@ -447,7 +447,7 @@
         },
         {
           "at": "src/features/scheduled/LatePrompt.tsx",
-          "enabled": "!!head"
+          "enabled": "shown && !!head"
         },
         {
           "at": "src/features/settings/SettingsPanel.tsx",
@@ -1002,6 +1002,10 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
+          "enabled": "discardPending && !modal"
+        },
+        {
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -1338,8 +1342,8 @@
         "thread",
         "typing"
       ],
-      "effect": "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays",
-      "notes": "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS)."
+      "effect": "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays; the wrong-From warning asks for a second, fresh ⌘↵ (a held key's repeat never confirms it)",
+      "notes": "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS, never on a key repeat)."
     },
     {
       "id": "composer.from",
@@ -1417,7 +1421,7 @@
         "list",
         "thread"
       ],
-      "effect": "the composer closes, the draft is deleted, toast 'Draft discarded'",
+      "effect": "the composer closes, toast 'Draft discarded' with Undo / Z (brings the draft back in a composer); the draft is deleted when the undo window closes; a held ⌘⇧⌫ discards once",
       "notes": "⌘⇧⌫"
     },
     {
@@ -1732,7 +1736,7 @@
         "list",
         "snoozed"
       ],
-      "effect": "the cursor send goes now (failed / unknown ones ask to confirm a possible duplicate first)",
+      "effect": "the cursor send goes now (failed / unknown ones ask to confirm a possible duplicate first, and only a fresh press confirms); never on a key repeat, nor for 700 ms after a composer opened from Scheduled closes (its ⌘↵ must not send the next row)",
       "notes": "⌘↵ in Scheduled"
     },
     {
@@ -2288,7 +2292,7 @@
         "enter",
         "tab"
       ],
-      "effect": "To autocomplete: arrows move the suggestion, Enter / Tab accept it as a chip",
+      "effect": "To autocomplete: arrows move the suggestion, Enter / Tab accept it as a chip; a complete typed address that differs from the suggestion (x@acme.co vs x@acme.com), or a list answering an earlier prefix, commits what was typed unless the highlight was moved",
       "source": "src/features/composer/RecipientField.tsx",
       "works": [
         "composer"
@@ -2386,6 +2390,21 @@
       ],
       "effect": "Signature picker (⌥⌘S): move, pick for this email (the signature is replaced in place; ⌘Z puts the old one back), close",
       "source": "src/features/composer/SignaturePicker.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "composer.bodyTab",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "tab",
+        "shift+tab"
+      ],
+      "effect": "Tab never leaves the body (it would reach Send): in a list Tab indents / ⇧Tab outdents the item, elsewhere Tab types a tab stop (⇧Tab goes back to Subject)",
+      "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"
       ],
@@ -2840,11 +2859,12 @@
       "testGroup": "reading-and-misc",
       "scope": "late-prompt",
       "keys": [
-        "enter",
+        "mod+enter",
         "e",
-        "escape"
+        "escape",
+        "enter"
       ],
-      "effect": "Enter sends now, E edits it, Esc keeps it scheduled",
+      "effect": "⌘↵ sends now, E edits it (both only once the prompt has been up 600 ms, never on a key repeat), Esc keeps it scheduled; a bare Enter never sends; it never takes focus from a field or an open composer (a toast says a send is held; it asks when the owner leaves the field) and gives focus back when answered",
       "source": "src/features/scheduled/LatePrompt.tsx",
       "works": [
         "late-prompt"

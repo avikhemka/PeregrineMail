@@ -3,7 +3,7 @@
 // Enter edits (back to the composer), H reschedules, ⌘↵ sends now (or retries
 // a failed send), Backspace cancels (it stays in Drafts).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type AccountSummary, type DraftState } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import { nextFrame } from "../../lib/frame";
@@ -16,6 +16,9 @@ import { WhenPicker } from "../snooze/WhenPicker";
 import { cancelSend, editSend, rescheduleSend, retrySend, sendNow } from "./actions";
 import { canEdit, canReschedule, canSendNow, dueAt, duplicateWarning, flatOutbox, isLate, mayHaveBeenDelivered, outboxSections, recipientsText, stateText } from "./model";
 import "./scheduled.css";
+
+/** ⌘↵ (Send now) rests this long after the list gets the keyboard back (a composer closed). */
+export const SEND_NOW_ARM_MS = 700;
 
 interface Props {
   accounts: Map<string, AccountSummary>;
@@ -69,10 +72,17 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   }, [cursor]);
 
   const drop = (o: OutboxItemM4) => setItems((l) => l?.filter((x) => x.id !== o.id) ?? l);
+  // Edit takes the send out of the outbox before the composer shows it. Until it does, the
+  // list keys rest: a second Enter would take the next send out too (and only one can show).
+  const editing = useRef(false);
   const doEdit = (o: OutboxItemM4 | undefined) => {
+    if (editing.current) return true;
     if (!o || !canEdit(o)) return false;
     drop(o);
-    void editSend(o.id, onEdit).then(load);
+    editing.current = true;
+    void editSend(o.id, onEdit)
+      .finally(() => (editing.current = false))
+      .then(load);
     return true;
   };
   const doCancel = (o: OutboxItemM4 | undefined) => {
@@ -97,6 +107,22 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
     return true;
   };
 
+  // ⌘↵ is also the composer's Send: a send from a composer opened here hands the keyboard back
+  // to this list at once, so a second press (or the key's repeat) must not send the cursor row.
+  // Send now waits ARM_MS after the list becomes active again, and never acts on a repeat; the
+  // duplicate-retry confirmation (SND-6) needs a fresh press too.
+  const armedAt = useRef(0);
+  const wasActive = useRef(active);
+  useLayoutEffect(() => {
+    if (active && !wasActive.current) armedAt.current = performance.now() + SEND_NOW_ARM_MS;
+    wasActive.current = active;
+  }, [active]);
+  const keyNow = () => {
+    if (keymap.currentRepeat || performance.now() < armedAt.current) return true;
+    if (editing.current) return true;
+    return doNow(cur);
+  };
+
   const keys = active && !picking;
   const step = (d: number) => {
     setConfirmRetry(null);
@@ -107,10 +133,10 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   useCommand("nav.up", () => step(-1), keys);
   // Enter edits (which takes the send out of the outbox); Space, thread.open's other key, is a
   // look elsewhere and must never un-schedule a send by accident, so it is inert here.
-  useCommand("thread.open", () => (keymap.currentChord === "space" ? false : doEdit(cur)), keys);
+  useCommand("thread.open", () => (keymap.currentChord === "space" ? false : keymap.currentRepeat ? true : doEdit(cur)), keys);
   useCommand("snooze.open", () => (cur && canReschedule(cur) ? (setPicking(cur), true) : false), keys);
-  useCommand("scheduled.cancel", () => doCancel(cur), keys);
-  useCommand("scheduled.sendNow", () => doNow(cur), keys);
+  useCommand("scheduled.cancel", () => (editing.current ? true : doCancel(cur)), keys);
+  useCommand("scheduled.sendNow", keyNow, keys);
 
   if (error && !items) {
     return (

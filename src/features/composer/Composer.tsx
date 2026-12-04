@@ -3,9 +3,11 @@
 // backend's draft (From + reason, signature, quote) without touching anything
 // the user has typed meanwhile. Autosaves every 500 ms of quiet (CMP-7).
 //
-// Keyboard: Tab walks To → Cc → Bcc → Subject → Body; ⌘↵ send; Esc close (the
-// draft is kept); ⌘⇧F From; ⌥⌘S signature for this email; ⌘⇧⌫ discard. Keys typed
-// inside the composer never reach the list shortcuts.
+// Keyboard: Tab walks To → Cc → Bcc → Subject → Body (Tab in the body stays there: Editor.tsx);
+// ⌘↵ send; Esc close (the draft is kept); ⌘⇧F From; ⌥⌘S signature for this email; ⌘⇧⌫
+// discard (undoable: Shell). Keys typed inside the composer never reach the list shortcuts, a
+// held key's repeat runs no composer command, and focus comes back here after a popover or a
+// click on the composer's chrome.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { inTauri, type AccountSummary, type Participant, type ThreadDetail } from "../../lib/api";
@@ -76,12 +78,20 @@ export interface SendRequest {
   patch?: DraftPatch;
 }
 
+/** ⌘⇧⌫ on a draft with content: it is saved, and deleted only once the undo window closes. */
+export interface DiscardUndo {
+  /** The draft as it was on screen (resolves once saved). */
+  draft: Promise<DraftState>;
+  /** Delete it for good (the undo window closed). */
+  discard: () => void;
+}
+
 interface Props {
   init: ComposeInit;
   detail?: ThreadDetail;
   mine: Set<string>;
   accounts: Map<string, AccountSummary>;
-  onClose: (how: "kept" | "unscheduled" | "discarded" | "empty") => void;
+  onClose: (how: "kept" | "unscheduled" | "discarded" | "empty", undo?: DiscardUndo) => void;
   onSend: (req: SendRequest) => void;
 }
 
@@ -150,6 +160,37 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const finished = useRef(false);
   const fromRef = useRef(from);
   fromRef.current = from;
+
+  // Where the owner was working in the composer: the last field with focus, or the body and its
+  // caret. Popovers (From, Send later, a picker's input) give focus back here when they close,
+  // and so does a click on composer chrome that leaves focus nowhere (WKWebView focuses no
+  // button or checkbox on click): with focus on <body> the next letters would run list commands.
+  const lastField = useRef<HTMLElement | null>(null);
+  const lastCaret = useRef<Range | null>(null);
+  const refocus = () => {
+    const f = lastField.current;
+    const el = editor.current?.el();
+    if (f && f !== el && f.isConnected && rootRef.current?.contains(f)) f.focus({ preventScroll: true });
+    else if (el) focusEditorAt(el, lastCaret.current);
+  };
+  // The caret in the body, kept as it moves (WebKit has already dropped the selection when the
+  // body's blur fires).
+  useEffect(() => {
+    const on = () => {
+      const el = editor.current?.el();
+      const r = el && document.activeElement === el ? editorSelection(el) : null;
+      if (r) lastCaret.current = r;
+    };
+    document.addEventListener("selectionchange", on);
+    return () => document.removeEventListener("selectionchange", on);
+  }, []);
+  /** After a click in the composer: if focus ended up nowhere, put it back. */
+  const keepFocusIn = () =>
+    setTimeout(() => {
+      if (finished.current || !rootRef.current?.isConnected) return;
+      const a = document.activeElement;
+      if (!a || a === document.body || a === document.documentElement) refocus();
+    }, 0);
 
   // Draft creation starts on the keypress, in parallel with the first paint.
   // useState initialisers run once per mount (memos re-run on Fast Refresh and would create a second draft).
@@ -389,9 +430,20 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     return true;
   };
 
+  const closeLater = () => {
+    setLaterOpen(false);
+    refocus();
+  };
+  const toggleLater = () => (laterOpen ? closeLater() : setLaterOpen(true));
+  const closeSwitcher = () => {
+    setSwitcher(false);
+    refocus();
+  };
+  const toggleSwitcher = () => (switcher ? closeSwitcher() : setSwitcher(true));
+
   const close = () => {
     if (laterOpen) {
-      setLaterOpen(false);
+      closeLater();
       return true;
     }
     if (sigOpen) {
@@ -399,7 +451,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       return true;
     }
     if (switcher) {
-      setSwitcher(false);
+      closeSwitcher();
       return true;
     }
     if (finished.current) return true;
@@ -423,15 +475,41 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const discard = () => {
     if (finished.current) return true;
     finished.current = true;
-    autosave.cancel();
-    void draftPromise.then((d) => composeApi.draftDiscard(d.draftId)).catch(() => {});
-    onClose("discarded");
+    aiGuard.current?.stop();
+    const drop = () => void draftPromise.then((d) => composeApi.draftDiscard(d.draftId)).catch(() => {});
+    const p = fullPatch();
+    const worth = touched.current.size > 0 || hasOwnText(p.bodyHtml ?? "") || !!reopen || atts.length > 0;
+    if (!worth) {
+      autosave.cancel();
+      drop();
+      onClose("discarded");
+      return true;
+    }
+    // ⌘⇧⌫ is one key from ⌘⌫ (delete to the line start): the draft is saved as it is on screen
+    // and only deleted when the undo window closes, so Undo / Z can bring it back.
+    autosave.schedule(p);
+    const draft = autosave.flush().then(async () => {
+      const d = draftRef.current ?? (await draftPromise);
+      return {
+        ...d,
+        to: p.to ?? d.to,
+        cc: p.cc ?? d.cc,
+        bcc: p.bcc ?? d.bcc,
+        subject: p.subject ?? d.subject,
+        bodyHtml: p.bodyHtml ?? d.bodyHtml,
+        scheduledFor: scheduled?.at,
+        followUpDays: followUp ?? undefined,
+      } satisfies DraftState;
+    });
+    onClose("discarded", { draft, discard: drop });
     return true;
   };
 
-  useCommand("composer.send", () => send());
+  // Reached from the window too (focus on <body> after a click in the composer): never on a
+  // held key's repeat.
+  useCommand("composer.send", () => (keymap.currentRepeat ? true : send()));
   useCommand("composer.sendLater", () => {
-    setLaterOpen((o) => !o);
+    toggleLater();
     return true;
   });
   useCommand("composer.followUp", () => {
@@ -439,7 +517,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     return true;
   });
   useCommand("composer.from", () => {
-    setSwitcher((s) => !s);
+    toggleSwitcher();
     return true;
   });
   useCommand("composer.signature", () => {
@@ -447,7 +525,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     else openSig();
     return true;
   });
-  useCommand("composer.discard", discard);
+  useCommand("composer.discard", () => (keymap.currentRepeat ? true : discard()));
   // Esc: with a summary card showing and focus outside the composer, the card closes first.
   useCommand("nav.back", () => (composerTakesEsc() ? close() : false));
 
@@ -567,12 +645,28 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       ref={rootRef}
       className={`composer${dragging ? " is-dragging" : ""}`}
       aria-label={title}
+      onFocus={(e) => {
+        const t = e.target as HTMLElement;
+        if (t.matches("input:not([type=checkbox]), textarea, [contenteditable]") && !t.closest(".from-pop, .sig-pop, .when, .ed-link, .ai-bar")) lastField.current = t;
+      }}
+      onMouseDown={(e) => {
+        // Composer buttons and checkboxes keep focus (and the caret) where the owner was typing.
+        const t = e.target as Element;
+        if (t.closest(".from-pop, .sig-pop, .when, .ed-link, .ai-bar")) return;
+        if (t.closest(".cmp-head button, .cf-from button, .cmp-atts button, .cmp-foot button, .cmp-done")) e.preventDefault();
+      }}
+      onClick={(e) => {
+        // The AI bar runs its own focus.
+        if (!(e.target as Element).closest(".ai-bar")) keepFocusIn();
+      }}
       onKeyDown={(e) => {
         const chord = chordFromEvent(e.nativeEvent);
         const ids = chord ? keymap.commandsFor(chord).filter((id) => COMPOSER_COMMANDS.has(id)) : [];
         if (ids.length && !e.defaultPrevented) {
           e.preventDefault();
-          for (const id of ids) if (keymap.run(id)) break;
+          // A held key's auto-repeat never runs a composer command: it would confirm the
+          // wrong-From warning (CMP-10) unread, or send / discard twice.
+          if (!e.nativeEvent.repeat) for (const id of ids) if (keymap.run(id)) break;
         }
         // The composer is its own keyboard scope: list shortcuts never fire from here.
         e.stopPropagation();
@@ -603,7 +697,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         <span className="cf-label">From</span>
         <button
           className="from-btn"
-          onClick={() => setSwitcher((s) => !s)}
+          onClick={toggleSwitcher}
           title={`Change the From address (${fromKeys.join("")})`}
           aria-haspopup="listbox"
           aria-expanded={switcher}
@@ -621,7 +715,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         </button>
         {from.reason && <span className="from-reason" title="Why this address was picked">{from.reason}</span>}
         {switcher && (
-          <FromSwitcher identities={identities} current={from.id} accounts={accounts} onPick={pickFrom} onClose={() => setSwitcher(false)} />
+          <FromSwitcher identities={identities} current={from.id} accounts={accounts} onPick={pickFrom} onClose={(how) => (how === "escape" ? closeSwitcher() : setSwitcher(false))} />
         )}
       </div>
       {from.warning && (
@@ -728,7 +822,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         </button>
         <button
           className={`cmp-later${laterOpen ? " is-open" : ""}`}
-          onClick={() => setLaterOpen((o) => !o)}
+          onClick={toggleLater}
           title={`Send later (${displayKeys(keymap.keysFor("composer.sendLater")[0] ?? "mod+shift+l").join("")})`}
           aria-haspopup="dialog"
           aria-expanded={laterOpen}
@@ -743,7 +837,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             </button>
           </span>
         )}
-        <FollowUpControl days={followUp} onChange={setFollowUp} keys={displayKeys(keymap.keysFor("composer.followUp")[0] ?? "mod+alt+r")} />
+        <FollowUpControl days={followUp} onChange={(d) => { setFollowUp(d); keepFocusIn(); }} keys={displayKeys(keymap.keysFor("composer.followUp")[0] ?? "mod+alt+r")} />
         <button
           className={`cmp-sig${sigOpen ? " is-open" : ""}`}
           onClick={() => (sigOpen ? closeSig() : openSig())}
@@ -765,10 +859,11 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             inline
             title="Send later"
             verb="Schedule"
-            onClose={() => setLaterOpen(false)}
+            onClose={closeLater}
             onPick={(at, label) => {
               setLaterOpen(false);
               send({ at: Math.floor(at.getTime() / 1000), label });
+              if (!finished.current) refocus();
             }}
           />
         )}
