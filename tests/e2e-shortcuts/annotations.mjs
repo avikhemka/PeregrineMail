@@ -37,6 +37,7 @@ export const CONTEXTS = {
   "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
   "password-prompt": "The IMAP password prompt (ACC-9) open: ?imap=needsauth, palette 'Enter password again…'",
   "no-ai-key": "AI not configured (?ai= absent)",
+  find: "The find bar open in a conversation (⌘F; ?findthread=1 is the long fixture), focus in its field unless the case moves it back to the conversation",
 };
 
 /** The five test groups the suite is split into (one agent / one case file each). */
@@ -72,8 +73,9 @@ export const COMMANDS = {
     snoozed: "the snoozed conversation opens",
     scheduled: "Enter: the scheduled message opens in the composer for editing (no longer scheduled until re-sent); Space is inert there (never un-schedules a send)",
   }, "Enter and Space. In an open conversation thread.open declines: Enter becomes compose.replyAll and Space attachment.quicklook. Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."),
-  "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog"], ["list"], {
+  "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog", "find"], ["list"], {
     thread: "the conversation closes; the list shows with the cursor on that row",
+    find: "focus back in the conversation (after a click into a message): the find bar closes first (highlights cleared), the conversation stays; the next Esc closes it",
     search: "search closes; the view and cursor it was opened from come back",
     selection: "the selection clears (rows unchecked), nothing else",
     composer: "the composer closes and keeps the draft (no toast)",
@@ -182,7 +184,7 @@ export const COMMANDS = {
     palette: "Settings opens on the AI section",
     "ai-card": "Settings opens on the AI section with the cursor in the key / model field (one dialog, even over Settings); list keys stay inert behind it, Esc closes it",
   }, "ai-card runs openAiSettings (src/features/ai/store.ts), which the Shell routes to Settings → AI"),
-  "search.open": c("ai-search-palette", ["list", "thread", "selection", "split", "snoozed", "scheduled", "search"], ["typing", "composer", ...MODALS], "the search field shows in the bar with focus; an open conversation closes; the selection clears", "/"),
+  "search.open": c("ai-search-palette", ["list", "thread", "selection", "split", "snoozed", "scheduled", "search"], ["typing", "composer", ...MODALS], "the search field shows in the bar with focus; an open conversation closes; the selection clears", "/ (⌘F too where no conversation is open: thread.find's fallback in the shell)"),
   "palette.open": c("ai-search-palette", ["list", "thread", "search", "selection", "snoozed", "scheduled", "settings", "add-account"], ["typing", "composer", "sheet"], {
     list: "the command palette opens with focus in its input",
     settings: "Settings closes and the palette opens in its place (never two dialogs stacked)",
@@ -205,6 +207,14 @@ export const COMMANDS = {
   "thread.alwaysImages": c("reading-and-misc", ["palette"], [], "palette, in a conversation from someone else: images from that sender always load"),
   "thread.neverImages": c("reading-and-misc", ["palette"], [], "palette, in a conversation from someone else: images from that sender never load"),
   "thread.unsubscribe": c("reading-and-misc", ["thread"], ["list", "typing", "composer", "settings", "confirm-dialog"], "one-click: held with a Z-undo toast; mailto / web: a confirm dialog; no header: toast 'This conversation has no unsubscribe link'", "⇧U"),
+  "thread.find": c("reading-and-misc", ["thread", "list", "search", "find"], ["typing", "composer", "sheet", "settings", "palette"], {
+    thread: "the find bar opens at the top of the conversation with focus in its field (the text typed last time selected); typing searches every message: expanded bodies inside their frames, collapsed messages' stored bodies, folded quoted text, a translation on screen",
+    list: "the search field shows with focus (as /): outside a conversation only the shell's fallback handler is left, and it opens mail search",
+    search: "focus back in the search field (the same fallback)",
+    find: "focus back in the find field with its text selected",
+  }, "⌘F. A held ⌘F acts once."),
+  "find.next": c("reading-and-misc", ["find"], ["thread", "typing"], "the next match becomes current (wraps; '2 of 4'); onto a collapsed message it expands it, onto folded quoted text it unfolds it, and scrolls the match into view. The first press after typing reveals the current match when it is not on screen yet", "⌘G (and ↵ in the field, findBar.keys). Inert: no find bar (thread) or in another field (typing)."),
+  "find.prev": c("reading-and-misc", ["find"], ["thread", "typing"], "the previous match becomes current (wraps from the first to the last)", "⇧⌘G (and ⇧↵ in the field)"),
   "attachment.quicklook": c("reading-and-misc", ["thread"], ["typing", "composer", "settings"], "Quick Look opens the focused (else newest) attachment, once per press; with no attachment Space falls through to thread.pageDown", "Space. In a list Space is thread.open (opens the cursor row, never Quick Look). mock: file_quicklook resolves true with no visible effect, see the report's mock limits."),
   "thread.pageDown": c("reading-and-misc", ["thread"], ["typing", "composer", "settings"], "with no attachment to Quick Look, Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open); held, it keeps paging", "Space, tried after attachment.quicklook (marked repeat). A held Space that opened the conversation from the list never pages it."),
   "splits.edit": c("reading-and-misc", ["palette"], [], "palette only: Edit splits opens on the current split"),
@@ -286,7 +296,10 @@ export const LOCAL_KEYS = [
   k("passwordPrompt.keys", "reading-and-misc", "password-prompt", ["enter", "escape", "any"], "Enter checks the password with the server; the field keeps focus (read-only) while it checks, and every key typed meanwhile stays in the dialog (no list shortcut fires behind the scrim); a held Enter checks once (no resend of a refused password); Esc cancels", "src/features/accounts/PasswordPrompt.tsx", "readOnly={checking}"),
   // keys held down and input methods, everywhere
   k("heldKey.once", "triage", "list", ["#", "e", "!", "enter", "backspace", "mod+enter", "j"], "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat). A held Space in a conversation keeps paging (thread.pageDown repeats) but a held Space that opened it does not. In Scheduled, a ⌘↵ just after the composer closed (two quick presses) is the composer's, never Send now on the next row", "src/app/keyboard.ts", "MOVE_KEYS.has(e.key)", ["list", "thread", "scheduled", "snoozed", "palette", "move-picker", "composer"]),
-  k("ime.keys", "ai-search-palette", "typing", ["enter", "escape"], "an input method's Enter / Esc (isComposing, or WebKit's keyCode 229 after compositionend) only confirm or cancel its candidate: no palette command, folder pick, recipient chip, search submit, snooze / send-later time, AI tone, dialog close or list shortcut", "src/lib/keys.ts", "e.keyCode === 229", ["typing", "palette", "move-picker", "when-picker", "ai-bar", "split-editor", "password-prompt", "composer", "list"]),
+  k("ime.keys", "ai-search-palette", "typing", ["enter", "escape"], "an input method's Enter / Esc (isComposing, or WebKit's keyCode 229 after compositionend) only confirm or cancel its candidate: no palette command, folder pick, recipient chip, search submit, snooze / send-later time, AI tone, dialog close or list shortcut", "src/lib/keys.ts", "e.keyCode === 229", ["typing", "palette", "move-picker", "when-picker", "ai-bar", "split-editor", "password-prompt", "composer", "list", "find"]),
+  // find bar (⌘F in a conversation)
+  k("findBar.keys", "reading-and-misc", "find", ["enter", "shift+enter", "mod+g", "mod+shift+g", "mod+f", "escape"], "↵ / ⌘G next, ⇧↵ / ⇧⌘G previous (wrapping, expanding / unfolding as it goes), ⌘F selects the field's text, Esc closes the bar, clears every highlight and gives the keys back to the conversation (J / K at once)", "src/features/thread/FindBar.tsx", "step(e.shiftKey ? -1 : 1);"),
+  k("findBar.typing", "reading-and-misc", "find", ["e", "#", "s", "j", "!", "/", "?", "g i", "any"], "typed into the find field (the incremental search runs); no shortcut fires: nothing is marked done, trashed, starred, opened or navigated", "src/features/thread/FindBar.tsx", "Everything else is the field's"),
   k("latePrompt.keys", "reading-and-misc", "late-prompt", ["mod+enter", "e", "escape", "enter"], "⌘↵ sends now, E edits it, Esc keeps it scheduled (all three only once the prompt has been up 600 ms, never on a key repeat); a bare Enter never sends; it never takes focus from a field or an open composer (a toast says a send is held; it asks when the owner leaves the field, or on Review) and gives focus back to that field or composer when answered; after E the next held send waits behind the composer; ⌘↵ in Scheduled or a composer rests 700 ms after an answer", "src/features/scheduled/LatePrompt.tsx", 'e.key === "e" || e.key === "E"'),
 ];
 

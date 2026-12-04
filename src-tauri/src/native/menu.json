@@ -37,7 +37,9 @@
         { "native": "paste" },
         { "native": "selectAll" },
         { "sep": true },
-        { "action": "edit.find", "title": "Find…", "hint": "mod+f" }
+        { "action": "edit.find", "title": "Find…", "hint": "mod+f" },
+        { "command": "find.next", "title": "Find Next", "keys": ["mod+g"] },
+        { "command": "find.prev", "title": "Find Previous", "keys": ["mod+shift+g"] }
       ]
     },
     {

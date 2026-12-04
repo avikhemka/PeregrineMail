@@ -28,7 +28,8 @@
     "confirm-dialog": "A confirm dialog in a conversation (unsubscribe by email / web)",
     "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
     "password-prompt": "The IMAP password prompt (ACC-9) open: ?imap=needsauth, palette 'Enter password again…'",
-    "no-ai-key": "AI not configured (?ai= absent)"
+    "no-ai-key": "AI not configured (?ai= absent)",
+    "find": "The find bar open in a conversation (⌘F; ?findthread=1 is the long fixture), focus in its field unless the case moves it back to the conversation"
   },
   "groups": [
     "navigation",
@@ -41,9 +42,9 @@
     "navigation": {
       "commands": 16,
       "localKeys": 0,
-      "works": 70,
+      "works": 71,
       "inert": 84,
-      "cells": 154
+      "cells": 155
     },
     "triage": {
       "commands": 15,
@@ -62,21 +63,21 @@
     "ai-search-palette": {
       "commands": 13,
       "localKeys": 26,
-      "works": 79,
+      "works": 80,
       "inert": 49,
-      "cells": 128
+      "cells": 129
     },
     "reading-and-misc": {
-      "commands": 9,
-      "localKeys": 4,
-      "works": 14,
-      "inert": 17,
-      "cells": 31
+      "commands": 12,
+      "localKeys": 6,
+      "works": 22,
+      "inert": 26,
+      "cells": 48
     },
     "total": {
-      "commands": 65,
-      "localKeys": 62,
-      "cells": 634
+      "commands": 68,
+      "localKeys": 64,
+      "cells": 653
     }
   },
   "commands": [
@@ -492,6 +493,10 @@
           "enabled": "always"
         },
         {
+          "at": "src/features/thread/FindBar.tsx",
+          "enabled": "open && keysActive && !blocked"
+        },
+        {
           "at": "src/features/triage/MovePicker.tsx",
           "enabled": "always"
         }
@@ -514,13 +519,15 @@
         "split-editor",
         "add-account",
         "late-prompt",
-        "confirm-dialog"
+        "confirm-dialog",
+        "find"
       ],
       "inert": [
         "list"
       ],
       "effect": {
         "thread": "the conversation closes; the list shows with the cursor on that row",
+        "find": "focus back in the conversation (after a click into a message): the find bar closes first (highlights cleared), the conversation stays; the next Esc closes it",
         "search": "search closes; the view and cursor it was opened from come back",
         "selection": "the selection clears (rows unchecked), nothing else",
         "composer": "the composer closes and keeps the draft (no toast)",
@@ -1964,6 +1971,99 @@
       "effect": "palette only: Edit splits opens on a new split"
     },
     {
+      "id": "thread.find",
+      "title": "Find in conversation",
+      "keys": [
+        "mod+f"
+      ],
+      "paletteGroup": "Search",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "!modal",
+          "fallback": true
+        },
+        {
+          "at": "src/features/thread/FindBar.tsx",
+          "enabled": "keysActive"
+        }
+      ],
+      "works": [
+        "thread",
+        "list",
+        "search",
+        "find"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "sheet",
+        "settings",
+        "palette"
+      ],
+      "effect": {
+        "thread": "the find bar opens at the top of the conversation with focus in its field (the text typed last time selected); typing searches every message: expanded bodies inside their frames, collapsed messages' stored bodies, folded quoted text, a translation on screen",
+        "list": "the search field shows with focus (as /): outside a conversation only the shell's fallback handler is left, and it opens mail search",
+        "search": "focus back in the search field (the same fallback)",
+        "find": "focus back in the find field with its text selected"
+      },
+      "notes": "⌘F. A held ⌘F acts once."
+    },
+    {
+      "id": "find.next",
+      "title": "Next match (find in conversation)",
+      "keys": [
+        "mod+g"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Search",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/FindBar.tsx",
+          "enabled": "open && keysActive && !blocked"
+        }
+      ],
+      "works": [
+        "find"
+      ],
+      "inert": [
+        "thread",
+        "typing"
+      ],
+      "effect": "the next match becomes current (wraps; '2 of 4'); onto a collapsed message it expands it, onto folded quoted text it unfolds it, and scrolls the match into view. The first press after typing reveals the current match when it is not on screen yet",
+      "notes": "⌘G (and ↵ in the field, findBar.keys). Inert: no find bar (thread) or in another field (typing)."
+    },
+    {
+      "id": "find.prev",
+      "title": "Previous match (find in conversation)",
+      "keys": [
+        "mod+shift+g"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Search",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/FindBar.tsx",
+          "enabled": "open && keysActive && !blocked"
+        }
+      ],
+      "works": [
+        "find"
+      ],
+      "inert": [
+        "thread",
+        "typing"
+      ],
+      "effect": "the previous match becomes current (wraps from the first to the last)",
+      "notes": "⇧⌘G (and ⇧↵ in the field)"
+    },
+    {
       "id": "search.open",
       "title": "Search mail",
       "keys": [
@@ -2000,7 +2100,7 @@
         "add-account"
       ],
       "effect": "the search field shows in the bar with focus; an open conversation closes; the selection clears",
-      "notes": "/"
+      "notes": "/ (⌘F too where no conversation is open: thread.find's fallback in the shell)"
     },
     {
       "id": "settings.open",
@@ -3204,7 +3304,49 @@
         "split-editor",
         "password-prompt",
         "composer",
-        "list"
+        "list",
+        "find"
+      ],
+      "inert": []
+    },
+    {
+      "id": "findBar.keys",
+      "testGroup": "reading-and-misc",
+      "scope": "find",
+      "keys": [
+        "enter",
+        "shift+enter",
+        "mod+g",
+        "mod+shift+g",
+        "mod+f",
+        "escape"
+      ],
+      "effect": "↵ / ⌘G next, ⇧↵ / ⇧⌘G previous (wrapping, expanding / unfolding as it goes), ⌘F selects the field's text, Esc closes the bar, clears every highlight and gives the keys back to the conversation (J / K at once)",
+      "source": "src/features/thread/FindBar.tsx",
+      "works": [
+        "find"
+      ],
+      "inert": []
+    },
+    {
+      "id": "findBar.typing",
+      "testGroup": "reading-and-misc",
+      "scope": "find",
+      "keys": [
+        "e",
+        "#",
+        "s",
+        "j",
+        "!",
+        "/",
+        "?",
+        "g i",
+        "any"
+      ],
+      "effect": "typed into the find field (the incremental search runs); no shortcut fires: nothing is marked done, trashed, starred, opened or navigated",
+      "source": "src/features/thread/FindBar.tsx",
+      "works": [
+        "find"
       ],
       "inert": []
     },
@@ -3255,6 +3397,22 @@
         "mod+n"
       ],
       "accel": "mod+n"
+    },
+    {
+      "menu": "Edit",
+      "title": "Find Next",
+      "command": "find.next",
+      "keys": [
+        "mod+g"
+      ]
+    },
+    {
+      "menu": "Edit",
+      "title": "Find Previous",
+      "command": "find.prev",
+      "keys": [
+        "mod+shift+g"
+      ]
     },
     {
       "menu": "View",

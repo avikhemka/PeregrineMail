@@ -583,6 +583,42 @@ async function selectFirst(n) {
   await p3.close();
 }
 
+// ⌘F: find in a long conversation (?findthread=1: 24 messages, the newest open; the rest are
+// searched from their stored bodies, read once when the bar opens). ui.find_open: ⌘F keydown ->
+// bar committed, field focused (__pgFindOpen); ui.find_keystroke: input -> every match found,
+// highlights painted in the frames' registries, "N of M" committed (__pgFindKeystroke). Both
+// synchronous work, one frame.
+{
+  const p4 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p4.goto(`${base}/?threads=2000&newmail=0&findthread=1`);
+  await p4.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(400);
+  const hook4 = async (name, act, settle = 120) => {
+    const before = await p4.evaluate((n) => (window[n] = []).length, name);
+    await act();
+    await sleep(settle);
+    return p4.evaluate(([n, b]) => (window[n] ?? []).slice(b), [name, before]);
+  };
+  await p4.evaluate(() => document.activeElement?.blur?.());
+  await p4.keyboard.press("Enter");
+  await p4.waitForSelector("article.tv .tv-msgs .msg--open iframe");
+  await sleep(500);
+  const open = [];
+  const typed = [];
+  const words = ["kestrel", "the delivery", "invoice", "the", "बैठक", "creme brulee"];
+  for (let i = 0; i < 18; i++) {
+    open.push(...(await hook4("__pgFindOpen", () => p4.keyboard.press("Meta+f"), 150)));
+    if (i === 0) await sleep(300); // the stored bodies land and are indexed once
+    await p4.keyboard.press("Backspace");
+    for (const ch of words[i % words.length]) typed.push(...(await hook4("__pgFindKeystroke", () => p4.keyboard.type(ch), 40)));
+    await p4.keyboard.press("Escape");
+    await sleep(100);
+  }
+  record("ui.find_open", open.slice(1), 16);
+  record("ui.find_keystroke", typed, 16);
+  await p4.close();
+}
+
 results.metrics["ui.js_heap_mb"] = { value: +((await page.evaluate(() => performance.memory?.usedJSHeapSize ?? 0)) / 1048576).toFixed(1), note: "includes the 100k-thread mock dataset" };
 if (errors.length) results.notes.push(...errors.slice(0, 5).map((e) => `page error: ${e}`));
 
