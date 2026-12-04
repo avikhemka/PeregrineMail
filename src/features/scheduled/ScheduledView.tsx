@@ -75,17 +75,22 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   const drop = (o: OutboxItemM4) => setItems((l) => l?.filter((x) => x.id !== o.id) ?? l);
   // Edit takes the send out of the outbox before the composer shows it. Until it does, the
   // list keys rest: a second Enter would take the next send out too (and only one can show).
-  const editing = useRef(false);
+  // "shown": the draft was handed to the composer, but the render that makes this list
+  // inactive may not have committed yet; the keys rest until the next commit (below).
+  const editing = useRef<boolean | "shown">(false);
   const doEdit = (o: OutboxItemM4 | undefined) => {
     if (editing.current) return true;
     if (!o || !canEdit(o)) return false;
     drop(o);
     editing.current = true;
     void editSend(o.id, onEdit)
-      .finally(() => (editing.current = false))
+      .finally(() => (editing.current = "shown"))
       .then(load);
     return true;
   };
+  useLayoutEffect(() => {
+    if (editing.current === "shown") editing.current = false;
+  });
   const doCancel = (o: OutboxItemM4 | undefined) => {
     if (!o || !canEdit(o)) return false;
     drop(o);
