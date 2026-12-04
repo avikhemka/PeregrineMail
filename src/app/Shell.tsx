@@ -55,6 +55,7 @@ import { nextSnoozed } from "../features/snooze/model";
 import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import type { AiFocus, SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
+import { runUpdateNote } from "../features/settings/updateNote";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { activeProvider, jobModel } from "../features/ai/settingsForm";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth, useReauthAny } from "../features/accounts/reauth";
@@ -1087,6 +1088,10 @@ export function Shell() {
   useCommand("settings.identities", openSettings("identities"));
   useCommand("settings.accounts", openSettings("accounts"));
   useCommand("ai.settings", openSettings("ai"));
+  useCommand("settings.whatsNew", openSettings("whatsnew"));
+  // The first launch of a new version: a quiet "Updated to <v> · What’s new" toast, once.
+  const openWhatsNew = useRef(openSettings("whatsnew"));
+  useEffect(() => void runUpdateNote(() => openWhatsNew.current()), []);
 
   // ── M3: search (SRC-1..3, SRC-5) ──
   const openSearch = (text?: string) => {

@@ -1,5 +1,5 @@
 // M6 Settings (PRD §5.11 SET-1..5): one sheet over the app, sections on the left, ⌘1–⌘9 and
-// ⌘0 (the tenth) to jump, Esc to close. Every control writes through at once (no Save button); a quiet
+// ⌘0 (the tenth) to jump (What’s New, the eleventh, has no ⌘ key), Esc to close. Every control writes through at once (no Save button); a quiet
 // "Saved" confirms, and a backend refusal rolls the control back with the reason.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -20,12 +20,13 @@ import { Identities } from "./Identities";
 import { OfflineWindow } from "./OfflineWindow";
 import { Shortcuts } from "./Shortcuts";
 import { ImageSettings } from "./ImageSettings";
+import { WhatsNew } from "./WhatsNew";
 import { type Snippet, type Theme } from "./schema";
 import { dismissWarnings, useSettings } from "./store";
 import { Group, Row, SaveNote, Toggle, useSettingWriter } from "./ui";
 import "./settings.css";
 
-export type SectionId = "accounts" | "identities" | "sending" | "reading" | "notifications" | "appearance" | "shortcuts" | "splits" | "ai" | "general";
+export type SectionId = "accounts" | "identities" | "sending" | "reading" | "notifications" | "appearance" | "shortcuts" | "splits" | "ai" | "general" | "whatsnew";
 
 const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
   { id: "accounts", title: "Accounts", lede: "The mailboxes Peregrine syncs, and how much stays offline. Tokens live in your Keychain." },
@@ -38,6 +39,8 @@ const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
   { id: "splits", title: "Splits", lede: "The tabs your inbox is divided into." },
   { id: "ai", title: "AI", lede: "" },
   { id: "general", title: "General", lede: "How Peregrine starts." },
+  // Last: ⌘1–⌘0 keep jumping to the ten sections above; this one has no ⌘ key.
+  { id: "whatsnew", title: "What’s New", lede: "Every version of Peregrine, newest first." },
 ];
 
 /** ⌘1…⌘9, then ⌘0 for the tenth section. */
@@ -242,6 +245,8 @@ function Section({ id, accounts, aiFocus, onAddAccount, onClose }: { id: Section
       return <AiSettings key={aiFocus?.n ?? 0} accounts={accounts} focus={aiFocus?.focus} focusAccount={aiFocus?.accountId} />;
     case "general":
       return <General />;
+    case "whatsnew":
+      return <WhatsNew />;
   }
 }
 

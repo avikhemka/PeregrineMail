@@ -74,6 +74,10 @@ export interface SettingsValues {
   /** The sidebar collapsed to an icon rail (⌘\, palette "Toggle sidebar"). */
   "layout.sidebarCollapsed": boolean;
   "app.launchAtLogin": boolean;
+  /** The version whose What's New was last seen (null = never launched with this setting). */
+  "app.lastSeenVersion": string | null;
+  /** After an update, a quiet "Updated to <v> · What's new" toast (default on). */
+  "app.showWhatsNew": boolean;
   "sync.bodyWindowDays": BodyWindow;
   "keys.bindings": Record<string, string[]>;
   "ai.provider": "openrouter" | "anthropic";
@@ -125,6 +129,8 @@ export const DEFAULTS: SettingsValues = {
   "appearance.theme": "system",
   "layout.sidebarCollapsed": false,
   "app.launchAtLogin": false,
+  "app.lastSeenVersion": null,
+  "app.showWhatsNew": true,
   "sync.bodyWindowDays": "all",
   "keys.bindings": {},
   "ai.provider": "openrouter",
@@ -217,6 +223,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "reading.trustFrequent":
     case "notify.enabled":
     case "app.launchAtLogin":
+    case "app.showWhatsNew":
     case "layout.sidebarCollapsed":
     case "ai.auto.summaries":
     case "ai.auto.categorize":
@@ -224,6 +231,9 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "ai.useWritingStyle":
     case "ai.offerTranslation":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
+    case "app.lastSeenVersion":
+      if (v === null || (typeof v === "string" && !v.trim())) return ok(null);
+      return typeof v === "string" && v.trim().length <= 40 ? ok(v.trim()) : bad("A version number or nothing.");
     case "compose.defaultIdentityId":
     case "ai.defaultModel":
     case "ai.anthropic.defaultModel":

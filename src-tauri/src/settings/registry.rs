@@ -346,6 +346,18 @@ pub static KEYS: &[KeyDef] = &[
         validate: boolean,
     },
     KeyDef {
+        key: "app.lastSeenVersion",
+        doc: "The Peregrine version whose What's New was last seen; set by the app at launch (null = first run).",
+        default: || Value::Null,
+        validate: |v| opt_string(v, 40),
+    },
+    KeyDef {
+        key: "app.showWhatsNew",
+        doc: "After an update, show a quiet \"Updated to <version> · What's new\" note once (Settings › What's New).",
+        default: || json!(true),
+        validate: boolean,
+    },
+    KeyDef {
         key: SYNC_BODY_WINDOW_KEY,
         doc: "Offline mail (ACC-7): message bodies kept on this Mac. \"all\" (default) keeps every body offline; \
               a number of days (30, 90, 180, 365…) keeps only newer bodies and saves disk space, older ones are \

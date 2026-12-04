@@ -403,6 +403,7 @@ const PALETTE_SETTINGS = [
   ["settings.appearance", "appearance", "Settings: Appearance (light / dark)", "Appearance"],
   ["settings.identities", "identities", "Settings: Identities and signatures", "Identities"],
   ["settings.accounts", "settings accounts", "Settings: Accounts", "Accounts"],
+  ["settings.whatsNew", "what's new", "What's new in Peregrine", "What’s New"],
 ];
 for (const [id, query, title, section] of PALETTE_SETTINGS) {
   test(`Palette "${title}" opens Settings on ${section}`, { covers: [`${id}@palette`] }, async (app) => {
@@ -2444,7 +2445,9 @@ test("Settings: J / K / ↓ / ↑ move between sections with focus in the list",
     ["down", "Sending"],
     ["up", "Identities"],
     ["k", "Accounts"],
-    ["k", "General"], // wraps
+    ["k", "What’s New"], // wraps to the last section
+    ["k", "General"],
+    ["j", "What’s New"],
     ["j", "Accounts"],
   ];
   for (const [k, name] of steps) {
@@ -2454,6 +2457,80 @@ test("Settings: J / K / ↓ / ↑ move between sections with focus in the list",
   const s = await app.state();
   assert.equal(s.title, "Inbox", "J/K did not move anything behind Settings");
   assert.equal(s.thread, null);
+});
+
+// ── What’s New and the one-time note after an update ──────────────────────
+
+const WHATS_NEW = "What’s New";
+/** Seed the mock settings once (a reload keeps what the app wrote since). */
+const seedSettings = (values) => {
+  if (!localStorage.getItem("pg.mock.settings")) localStorage.setItem("pg.mock.settings", JSON.stringify({ values }));
+};
+const updateToasts = (s) => s.toasts.filter((t) => /^Updated to /.test(t));
+/** The What’s New page: versions listed, which is marked current, which are open. */
+const whatsNewPage = (app) =>
+  app.eval(() => {
+    const rels = [...document.querySelectorAll(".wn-rel")];
+    return {
+      versions: rels.map((r) => r.querySelector(".wn-version")?.textContent ?? ""),
+      current: rels.filter((r) => r.classList.contains("is-current")).map((r) => ({ version: r.querySelector(".wn-version")?.textContent, pill: r.querySelector(".wn-here")?.textContent ?? null, open: !!r.querySelector(".wn-body li") })),
+    };
+  });
+
+test("Update note: after a version change the 'Updated to' toast shows once; What’s new opens Settings → What’s New with this version marked", { covers: ["settings.whatsNew@update-note"], init: seedSettings, initArg: { "app.lastSeenVersion": "0.0.1" } }, async (app) => {
+  const s = await app.until((x) => updateToasts(x).length === 1, "the update toast");
+  const v = updateToasts(s)[0].replace(/^Updated to /, "");
+  assert.match(v, /^\d+\.\d+/, "toast names the running version");
+  await app.click(".toast-action");
+  await app.until((x) => only(x, SETTINGS) && x.settingsSection === WHATS_NEW && updateToasts(x).length === 0, "Settings on What’s New, the toast gone");
+  const page = await whatsNewPage(app);
+  assert.ok(page.versions.length > 1, `versions listed (${page.versions.join(", ")})`);
+  assert.equal(page.current.length, 1, "exactly one version marked current");
+  assert.equal(page.current[0].version, v, "the running version is the marked one");
+  assert.equal(page.current[0].pill, "You’re on this version");
+  assert.ok(page.current[0].open, "the current version starts open");
+  // Seen: a reload brings no toast back.
+  await app.page.reload();
+  await app.page.waitForSelector(".tl [role=option][data-thread-id]", { timeout: 15_000 });
+  await sleep(600);
+  assert.deepEqual(updateToasts(await app.state()), [], "no second update toast for the same version");
+});
+
+test("Update note: never on a first run, nor with 'Show what’s new after updates' off", { covers: ["settings.whatsNew@update-note"] }, async (app) => {
+  await sleep(600);
+  assert.deepEqual(updateToasts(await app.state()), [], "first run: no toast");
+  // Off, then a version change: still none.
+  await app.eval(() => localStorage.setItem("pg.mock.settings", JSON.stringify({ values: { "app.lastSeenVersion": "0.0.1", "app.showWhatsNew": false } })));
+  await app.page.reload();
+  await app.page.waitForSelector(".tl [role=option][data-thread-id]", { timeout: 15_000 });
+  await sleep(600);
+  assert.deepEqual(updateToasts(await app.state()), [], "setting off: no toast");
+});
+
+test("What’s New from the keyboard: ⌘, then K reaches it; the page lists versions, folds a version with ↵ and finds a change", { covers: ["settings.navKeys@settings", "settings.whatsNew@palette"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("k");
+  await app.until((s) => s.settingsSection === WHATS_NEW, "K wraps to What’s New");
+  const page = await whatsNewPage(app);
+  assert.ok(page.versions.length > 1, "versions listed");
+  assert.equal(page.current.length, 1, "one version marked current");
+  // ↵ on a version header folds it and opens it again.
+  const expanded = () => app.eval(() => document.querySelector(".wn-rel .wn-head")?.getAttribute("aria-expanded"));
+  assert.equal(await expanded(), "true", "the newest version starts open");
+  await app.eval(() => document.querySelector(".wn-rel .wn-head")?.focus());
+  await app.press("enter");
+  await app.page.waitForFunction(() => document.querySelector(".wn-rel .wn-head")?.getAttribute("aria-expanded") === "false", null, { timeout: 4000 });
+  await app.press("enter");
+  await app.page.waitForFunction(() => document.querySelector(".wn-rel .wn-head")?.getAttribute("aria-expanded") === "true", null, { timeout: 4000 });
+  // The find box filters the changes.
+  await app.click(".wn-bar .set-keys-search");
+  await app.type("palette");
+  await app.page.waitForFunction(() => [...document.querySelectorAll(".wn-group > .wn-list > li")].every((l) => /palette/i.test(l.textContent ?? "")), null, { timeout: 4000 });
+  const found = await app.eval(() => document.querySelectorAll(".wn-group > .wn-list > li").length);
+  assert.ok(found > 0, "find shows matching changes");
+  await app.press("escape");
+  await app.until((s) => s.focus?.label !== "Find a change", "Esc leaves the field");
+  assert.equal((await app.state()).settingsSection, WHATS_NEW, "Settings still open");
 });
 
 test("Settings → AI, Model for each job: ↵ picks from the search, ↓/↑ move, Esc closes only the list; then Esc closes Settings", { covers: ["settings.jobModelMenu@settings"] }, async (app) => {

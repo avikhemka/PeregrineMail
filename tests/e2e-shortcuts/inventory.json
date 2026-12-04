@@ -28,7 +28,8 @@
     "confirm-dialog": "A confirm dialog in a conversation (unsubscribe by email / web)",
     "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
     "password-prompt": "The IMAP password prompt (ACC-9) open: ?imap=needsauth, palette 'Enter password again…'",
-    "no-ai-key": "AI not configured (?ai= absent)"
+    "no-ai-key": "AI not configured (?ai= absent)",
+    "update-note": "The one-time 'Updated to <version>' toast at launch after a version change (stored app.lastSeenVersion differs); its 'What’s new' action"
   },
   "groups": [
     "navigation",
@@ -60,11 +61,11 @@
       "cells": 102
     },
     "ai-search-palette": {
-      "commands": 13,
+      "commands": 14,
       "localKeys": 26,
-      "works": 79,
+      "works": 81,
       "inert": 49,
-      "cells": 128
+      "cells": 130
     },
     "reading-and-misc": {
       "commands": 9,
@@ -74,9 +75,9 @@
       "cells": 31
     },
     "total": {
-      "commands": 65,
+      "commands": 66,
       "localKeys": 57,
-      "cells": 629
+      "cells": 631
     }
   },
   "commands": [
@@ -2155,6 +2156,30 @@
       ],
       "inert": [],
       "effect": "palette only: Settings opens on Accounts"
+    },
+    {
+      "id": "settings.whatsNew",
+      "title": "What's new in Peregrine",
+      "keys": [],
+      "paletteGroup": "Settings",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "palette",
+        "update-note"
+      ],
+      "inert": [],
+      "effect": {
+        "palette": "Settings opens on What’s New: every version from CHANGELOG.md, newest first, the running one marked 'You’re on this version'",
+        "update-note": "the toast's 'What’s new' opens Settings on What’s New; the toast shows once per version (a reload does not bring it back), never on a first run or with 'Show what’s new after updates' off"
+      },
+      "notes": "no key; What’s New is the last section (after General), so ⌘1–⌘0 still jump to the first ten"
     },
     {
       "id": "layout.toggleSidebar",

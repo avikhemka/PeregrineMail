@@ -439,6 +439,7 @@ export const M6_COMMANDS: CommandDef[] = [
   { id: "settings.appearance", title: "Settings: Appearance (light / dark)", group: "Settings" },
   { id: "settings.identities", title: "Settings: Identities and signatures", group: "Settings" },
   { id: "settings.accounts", title: "Settings: Accounts", group: "Settings" },
+  { id: "settings.whatsNew", title: "What's new in Peregrine", group: "Settings" },
 ];
 
 /** Layout: the sidebar collapses to an icon rail (setting `layout.sidebarCollapsed`). */

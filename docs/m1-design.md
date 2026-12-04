@@ -2952,6 +2952,8 @@ registered: it is never in the file and `settings_set` refuses it.
 | `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |
 | `layout.sidebarCollapsed` | bool | `false` | UI (`layout.ts`, cached in localStorage for the first paint) | Sidebar collapsed to an icon rail (⌘\\, palette "Toggle sidebar", the button at the top of the sidebar) |
 | `app.launchAtLogin` | bool | `false` | `autostart` (on change via `settings_set`, and at launch) | Open at login, hidden in the menu bar (LaunchAgent; see "Menu-bar helper") |
+| `app.lastSeenVersion` | string \| null | null | UI (`updateNote.ts`, written at launch and when What’s New opens) | The version whose What’s New was last seen; null = first run (recorded, no note) |
+| `app.showWhatsNew` | bool | `true` | UI (`updateNote.ts`) | After an update, a quiet "Updated to <v> · What’s new" toast once per version |
 | `sync.bodyWindowDays` | `"all"` \| int 1..73000 | `"all"` | engine supervisor (`BODY_SYNC_MAX_AGE_DAYS`, at launch and on change via `settings_set`, which restarts running engines) | ACC-7: bodies kept offline. `"all"` = every body (the app's override of the engine's 90-day default); N = only the last N days are prefetched; the engine's periodic cache clean-up drops older bodies (fetched > 14 days ago), which are fetched again on open. The UI offers All mail / 1 year / 6 months / 90 days / 30 days |
 | `keys.bindings` | `{commandId: string[]}` | `{}` | UI (`keymapEdit.ts` → `keymap.bind`) | SET-4 overrides only; `[]` unbinds; shortcuts in keymap syntax (`mod+k`, `g i`) |
 | `ai.provider` | `"openrouter"` \| `"anthropic"` | `"openrouter"` | ai | Active AI provider (OpenRouter or the Claude API) |
@@ -3082,8 +3084,11 @@ internal domains chips), Sending (undo slider 0–30 s, late threshold presets +
 mark done, snippets), Reading (Block / Load automatically, allow-list chips), Notifications
 (master switch, "Everything in the inbox" or per split), Appearance (Match macOS / Light / Dark
 swatches), Shortcuts, Splits (order + "Open split editor" → `splits.edit`), AI (`AiSettings
-embedded`), General ("Open at login" → `app.launchAtLogin`). ⌘1–⌘9 and ⌘0 (General) jump
-between sections, ↑/↓ or J/K in the section list, Esc leaves a text field
+embedded`), General ("Open at login" → `app.launchAtLogin`), What’s New (CHANGELOG.md bundled with `?raw`,
+parsed by `changelog.ts` into text runs, never HTML; newest first, the running `__APP_VERSION__`
+marked "You’re on this version", older versions folded, a find box; palette "What's new in
+Peregrine"). ⌘1–⌘9 and ⌘0 (General) jump between the first ten sections (What’s New, last, has
+no ⌘ key), ↑/↓ or J/K in the section list, Esc leaves a text field
 first and then closes. Every control writes through at once (`store.ts`: local validation →
 optimistic value → `settings_set` → roll back with the backend's sentence on refusal); a quiet
 "Saved" confirms. `main.tsx` calls `applyCachedTheme()` + `loadSettings()` before the first

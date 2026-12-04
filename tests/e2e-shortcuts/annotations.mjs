@@ -37,6 +37,7 @@ export const CONTEXTS = {
   "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
   "password-prompt": "The IMAP password prompt (ACC-9) open: ?imap=needsauth, palette 'Enter password again…'",
   "no-ai-key": "AI not configured (?ai= absent)",
+  "update-note": "The one-time 'Updated to <version>' toast at launch after a version change (stored app.lastSeenVersion differs); its 'What’s new' action",
 };
 
 /** The five test groups the suite is split into (one agent / one case file each). */
@@ -199,6 +200,10 @@ export const COMMANDS = {
   "settings.appearance": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Appearance"),
   "settings.identities": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Identities"),
   "settings.accounts": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Accounts"),
+  "settings.whatsNew": c("ai-search-palette", ["palette", "update-note"], [], {
+    palette: "Settings opens on What’s New: every version from CHANGELOG.md, newest first, the running one marked 'You’re on this version'",
+    "update-note": "the toast's 'What’s new' opens Settings on What’s New; the toast shows once per version (a reload does not bring it back), never on a first run or with 'Show what’s new after updates' off",
+  }, "no key; What’s New is the last section (after General), so ⌘1–⌘0 still jump to the first ten"),
 
   // ── reading and the rest ─────────────────────────────────────────────
   "thread.loadImages": c("reading-and-misc", ["thread"], ["list", "typing", "composer", "settings", "confirm-dialog"], "blocked remote images in the expanded messages load (the 'images blocked' bar goes); with none blocked ⇧I does nothing", "⇧I"),
