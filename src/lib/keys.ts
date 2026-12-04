@@ -32,6 +32,8 @@ export interface KeyLike {
   ctrlKey?: boolean;
   altKey?: boolean;
   shiftKey?: boolean;
+  /** An auto-repeat keydown (the key is being held). */
+  repeat?: boolean;
 }
 
 /** Return false to decline and let the next handler (or the browser) have it. */
@@ -154,6 +156,13 @@ export class Keymap {
     return this.dispatching;
   }
 
+  /** While a handler runs from a key: true when that keydown is an auto-repeat of a held key.
+   *  A command that confirms or sends must act only on a fresh press (SND-6, CMP-10). */
+  get currentRepeat(): boolean {
+    return this.dispatching !== null && this.repeating;
+  }
+  private repeating = false;
+
   define(def: CommandDef): void {
     this.defs.set(def.id, def);
     this.bind(def.id, def.keys ?? []);
@@ -273,6 +282,7 @@ export class Keymap {
    */
   handle(e: KeyLike, now: number = Date.now()): boolean {
     this.lastHandled = null;
+    this.repeating = !!e.repeat;
     const chord = chordFromEvent(e);
     if (!chord) return false;
     const pending = this.pending;

@@ -232,6 +232,25 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
           onKeyUp={refreshMarks}
           onMouseUp={refreshMarks}
           onKeyDown={(e) => {
+            // Tab never leaves the body (it would land on Send, and the next Space or Enter would
+            // send). In a list it indents / outdents the item; elsewhere Tab types a tab stop (four
+            // no-break spaces: a tab character collapses in mail HTML) and
+            // ⇧Tab goes back to Subject; ⌥Tab goes to the footer (Composer.tsx footerKey). A snippet
+            // trigger (;ty + Tab) expands first (snippets.ts).
+            if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.defaultPrevented && !e.nativeEvent.isComposing) {
+              const at = window.getSelection()?.anchorNode ?? null;
+              const atEl = at ? (at.nodeType === Node.ELEMENT_NODE ? (at as Element) : at.parentElement) : null;
+              const inList = !!atEl?.closest("li") && !!el.current?.contains(atEl);
+              if (inList) {
+                e.preventDefault();
+                cmd(e.shiftKey ? "outdent" : "indent");
+              } else if (!e.shiftKey) {
+                e.preventDefault();
+                exec("insertText", "\u00a0\u00a0\u00a0\u00a0");
+                changed();
+              }
+              return;
+            }
             if (!e.metaKey || e.altKey || e.ctrlKey) return;
             const k = e.key.toLowerCase();
             const shift = e.shiftKey;

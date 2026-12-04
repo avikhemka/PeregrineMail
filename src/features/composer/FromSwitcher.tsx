@@ -57,7 +57,8 @@ export function FromSwitcher({
   current: Identity | null;
   accounts: Map<string, AccountSummary>;
   onPick: (i: Identity) => void;
-  onClose: () => void;
+  /** "escape": the owner closed it (focus goes back); "blur": focus already went elsewhere. */
+  onClose: (how: "escape" | "blur") => void;
 }) {
   const list = identities ?? [];
   const popRef = useRef<HTMLDivElement>(null);
@@ -72,14 +73,14 @@ export function FromSwitcher({
       tabIndex={-1}
       ref={popRef}
       onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) onClose();
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) onClose("blur");
       }}
       onKeyDown={(e) => {
         if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) setActive((a) => Math.min(list.length - 1, a + 1));
         else if (e.key === "ArrowUp" || (e.ctrlKey && e.key === "p")) setActive((a) => Math.max(0, a - 1));
         else if (e.key === "Enter" && list[active]) onPick(list[active]);
         else if (/^[1-9]$/.test(e.key) && list[Number(e.key) - 1]) onPick(list[Number(e.key) - 1]);
-        else if (e.key === "Escape") onClose();
+        else if (e.key === "Escape") onClose("escape");
         else return;
         e.preventDefault();
         e.stopPropagation();

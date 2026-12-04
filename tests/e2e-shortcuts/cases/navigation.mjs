@@ -78,6 +78,8 @@ async function twoScheduled(app) {
   for (let i = 0; i < 2; i++) {
     await app.eval(() => window.__peregrineMock.lateSend());
     await waitFor(app, async () => (await alerts(app)).late, `late prompt ${i + 1}`);
+    // Esc answers it only once it is armed (600 ms after it appeared).
+    await waitFor(app, () => app.eval(() => !!document.querySelector(".late[data-armed]")), `late prompt ${i + 1} armed`);
     await app.blur();
     await app.press("escape");
     await waitFor(app, async () => !(await alerts(app)).late, `late prompt ${i + 1} answered`);
@@ -731,6 +733,8 @@ test("Unsubscribe confirm: Esc closes the dialog, nothing is sent, the conversat
 test("Late-send prompt: Esc keeps the send scheduled (it waits in Scheduled)", { covers: ["nav.back@late-prompt", "go.scheduled@list"] }, async (app) => {
   await app.eval(() => window.__peregrineMock.lateSend());
   await waitFor(app, async () => (await alerts(app)).late, "late prompt");
+  // Esc answers it only once it is armed (600 ms after it appeared).
+  await waitFor(app, () => app.eval(() => !!document.querySelector(".late[data-armed]")), "late prompt armed");
   await app.blur();
   await app.press("escape");
   await waitFor(app, async () => !(await alerts(app)).late, "prompt answered");
@@ -1151,10 +1155,11 @@ test("Reply and summary card both open: a click on a non-focusable part of the r
   await app.press("r");
   await app.until((x) => x.composer?.focused, "reply open");
   await app.type("hello");
-  // The title takes no focus (like every button in WKWebView): focus falls to <body>.
+  // The title takes no focus (like every button in WKWebView): the composer puts focus back where
+  // the owner was typing, so the next keys (Esc included) are the reply’s.
   await app.page.click("section.composer .cmp-title");
   await app.settle(50);
-  assert.equal(await app.eval(() => document.activeElement?.tagName), "BODY", "focus left the composer");
+  assert.equal(await app.eval(() => !!document.activeElement?.closest("section.composer .ed-body")), true, "focus is back in the reply body");
   await app.press("escape");
   let s = await app.until((x) => !x.composer, "Esc closes the reply the owner was working in");
   assert.ok(s.summary, "the card stays");

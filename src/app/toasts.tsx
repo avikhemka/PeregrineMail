@@ -164,11 +164,12 @@ function ToastView({ t }: { t: Toast }) {
         </span>
       )}
       {t.action && (
-        <button className="toast-action" onClick={() => t.action!.run()}>
+        // A click on a toast never takes focus from the field or composer the owner is in.
+        <button className="toast-action" onMouseDown={(e) => e.preventDefault()} onClick={() => t.action!.run()}>
           {t.action.label}
         </button>
       )}
-      <button className="toast-close" onClick={() => dismissToast(t.id)} title="Dismiss" aria-label="Dismiss">
+      <button className="toast-close" onMouseDown={(e) => e.preventDefault()} onClick={() => dismissToast(t.id)} title="Dismiss" aria-label="Dismiss">
         ×
       </button>
     </div>
