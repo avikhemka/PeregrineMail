@@ -346,6 +346,13 @@ pub static KEYS: &[KeyDef] = &[
         validate: boolean,
     },
     KeyDef {
+        key: crate::native::hotkey::SETTING_KEY,
+        doc: "Global \"New Email\" shortcut, in keymap syntax (\"mod+alt+n\"); null = none (default). Works from any app: \
+              opens Peregrine with a new composer. Needs ⌘, ⌃ or ⌥.",
+        default: || Value::Null,
+        validate: |v| crate::native::hotkey::validate(v).map(|c| c.map(Value::String).unwrap_or(Value::Null)),
+    },
+    KeyDef {
         key: SYNC_BODY_WINDOW_KEY,
         doc: "Offline mail (ACC-7): message bodies kept on this Mac. \"all\" (default) keeps every body offline; \
               a number of days (30, 90, 180, 365…) keeps only newer bodies and saves disk space, older ones are \

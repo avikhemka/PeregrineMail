@@ -14,6 +14,7 @@ mod gmailsig;
 mod identity;
 mod keychain;
 mod links;
+mod native;
 mod oauth;
 mod paths;
 mod reading;
@@ -46,6 +47,14 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        // Global "New Email" hotkey (Settings → General; nothing registered unless set).
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, s, e| {
+                    native::on_global_shortcut(app, s, e.state == tauri_plugin_global_shortcut::ShortcutState::Pressed)
+                })
+                .build(),
+        )
         .setup(move |app| {
             let setup_at = started.elapsed();
             // The main window (hidden until shown below): built here rather than by Tauri from
@@ -183,6 +192,8 @@ pub fn run() {
                     false
                 }
             };
+            // Menu bar, Dock menu, URL intents, global hotkey (native/mod.rs).
+            native::init(app.handle());
             // The window is created hidden (tauri.conf.json); a login launch (`--hidden`) leaves
             // it to the menu-bar helper, unless there is no helper to open it from.
             if !autostart::launched_hidden() || !tray_ok {
@@ -362,6 +373,10 @@ pub fn run() {
             settings::commands::signature_duplicate,
             settings::commands::signature_delete,
             settings::commands::identity_set_signatures,
+            native::native_ready,
+            native::native_menu_state,
+            native::native_mail_app_status,
+            native::native_mail_app_make_default,
             uilog::ui_log,
         ])
         .build(tauri::generate_context!())
@@ -376,9 +391,13 @@ pub fn run() {
         }
         // Cmd+Q / app menu Quit / tray Quit: a real quit, so window closes are not hidden.
         RunEvent::ExitRequested { .. } => tray::set_quitting(),
-        // Dock icon clicked while the window is hidden (SND-4 helper keeps the app alive).
+        // Dock icon clicked, or the app opened again (Finder, Spotlight, `open -a`), while the
+        // window is hidden (closing only hides it): bring the same window back.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_main(handle),
+        // mailto: and peregrine:// links (Info.plist CFBundleURLTypes).
+        #[cfg(target_os = "macos")]
+        RunEvent::Opened { urls } => native::open_urls(handle, &urls),
         _ => {}
     });
 }

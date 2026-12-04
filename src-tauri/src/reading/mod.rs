@@ -783,26 +783,68 @@ impl Reading {
             self.archive_muted(&ev.account_id, &t);
         }
         if let Some((title, body)) = notify::render(&to_notify) {
-            use tauri_plugin_notification::NotificationExt;
-            if let Err(e) = self.app.notification().builder().title(title).body(body).show() {
-                log::warn!("reading: notification: {e}");
+            // One message: Mark Done / Mark Read / Reply, and a click opens it. A summary of
+            // several: a click opens the app.
+            let target = match to_notify.as_slice() {
+                [m] => Some(crate::native::notify::Target { account_id: ev.account_id.clone(), thread_id: m.thread_id.clone() }),
+                _ => None,
+            };
+            let (app, db, engine) = (self.app.clone(), self.db.clone(), self.engine.clone());
+            let shown = crate::native::notify::show(&self.app.config().identifier, &title, &body, target, move |t, act| {
+                notification_action(&app, &db, &engine, t, act)
+            });
+            if !shown {
+                use tauri_plugin_notification::NotificationExt;
+                if let Err(e) = self.app.notification().builder().title(title).body(body).show() {
+                    log::warn!("reading: notification: {e}");
+                }
             }
         }
         Ok(())
     }
 
     fn archive_muted(&self, aid: &str, thread_id: &str) {
-        let task = self.db.with_conn(|c| {
+        archive_thread(&self.db, &self.engine, aid, thread_id);
+    }
+}
+
+/// NAV-7 notification actions (native::notify): run on the notification's thread.
+fn notification_action(app: &AppHandle, db: &Db, engine: &Supervisor, t: Option<crate::native::notify::Target>, act: crate::native::notify::Act) {
+    use crate::native::notify::Act;
+    use crate::native::{Intent, deliver, show_main};
+    match (act, t) {
+        (Act::Open, Some(t)) => deliver(app, Intent::OpenThread { thread_id: t.thread_id }),
+        (Act::Open, None) => show_main(app),
+        (Act::Reply, Some(t)) => deliver(app, Intent::Reply { thread_id: t.thread_id }),
+        (Act::MarkDone, Some(t)) => archive_thread(db, engine, &t.account_id, &t.thread_id),
+        (Act::MarkRead, Some(t)) => {
+            let task = crate::engine::protocol::Task::new(
+                &t.account_id,
+                crate::engine::protocol::TaskKind::ChangeUnreadTask { target: crate::engine::protocol::TaskTarget::Threads(vec![t.thread_id]), unread: false },
+            );
+            if let Err(e) = engine.send(&t.account_id, &OutPacket::QueueTask { task }) {
+                log::warn!("reading: mark read from a notification: {e:#}");
+            }
+        }
+        (_, None) => {}
+    }
+}
+
+/// Take a thread out of the inbox (Gmail: remove the inbox label; Microsoft 365: move to
+/// Archive): ACT-6 muting and the notification's Mark Done.
+fn archive_thread(db: &Db, engine: &Supervisor, aid: &str, thread_id: &str) {
+    {
+        let task = db.with_conn(|c| {
             Ok(notify::archive_task(aid, thread_id, notify::category(c, aid, "inbox")?, notify::category(c, aid, "archive")?))
         });
         match task {
             Ok(Some(Some(task))) => {
-                if let Err(e) = self.engine.send(aid, &OutPacket::QueueTask { task }) {
-                    log::warn!("reading: muted thread not archived: {e:#}");
+                if let Err(e) = engine.send(aid, &OutPacket::QueueTask { task }) {
+                    log::warn!("reading: thread not archived: {e:#}");
                 }
             }
-            Ok(_) => log::info!("reading: muted thread {thread_id}: no inbox/archive category"),
-            Err(e) => log::warn!("reading: muted thread lookup: {e:#}"),
+            Ok(_) => log::info!("reading: thread {thread_id}: no inbox/archive category"),
+            Err(e) => log::warn!("reading: archive lookup: {e:#}"),
         }
     }
 }

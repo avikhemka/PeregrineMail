@@ -1214,7 +1214,8 @@
       "id": "compose.new",
       "title": "Compose",
       "keys": [
-        "c"
+        "c",
+        "mod+n"
       ],
       "paletteGroup": "Compose",
       "testGroup": "compose",
@@ -1246,7 +1247,7 @@
         "add-account"
       ],
       "effect": "composer 'New message' opens with focus in To; a second C refocuses the open one",
-      "notes": "C"
+      "notes": "C, or ⌘N (File → New Email in the macOS menu bar; a real key equivalent there, so it also works from a field)"
     },
     {
       "id": "compose.reply",
@@ -3152,6 +3153,226 @@
       ],
       "inert": [],
       "effect": "Settings → Shortcuts: click Star's chip, press Y: Y stars, S no longer does; Reset brings S back. Also: a sequence (G X), a modified chord (⌘⇧Y), and Remove leaving a command keyless (gone from the sheet)."
+    }
+  ],
+  "menu": [
+    {
+      "menu": "Peregrine",
+      "title": "Settings…",
+      "command": "settings.open",
+      "keys": [
+        "mod+,"
+      ]
+    },
+    {
+      "menu": "File",
+      "title": "New Email",
+      "command": "compose.new",
+      "keys": [
+        "c",
+        "mod+n"
+      ],
+      "accel": "mod+n"
+    },
+    {
+      "menu": "View",
+      "title": "Toggle Sidebar",
+      "command": "layout.toggleSidebar",
+      "keys": [
+        "mod+backslash"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Command Palette",
+      "command": "palette.open",
+      "keys": [
+        "mod+k"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Search Mail",
+      "command": "search.open",
+      "keys": [
+        "/"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Keyboard Shortcuts",
+      "command": "help.shortcuts",
+      "keys": [
+        "?"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Go to Inbox",
+      "command": "go.inbox",
+      "keys": [
+        "g i"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Go to Starred",
+      "command": "go.starred",
+      "keys": [
+        "g s"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Go to Snoozed",
+      "command": "go.snoozed",
+      "keys": [
+        "g h"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Go to Scheduled",
+      "command": "go.scheduled",
+      "keys": [
+        "g o"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Go to Drafts",
+      "command": "go.drafts",
+      "keys": [
+        "g d"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Go to Sent",
+      "command": "go.sent",
+      "keys": [
+        "g t"
+      ]
+    },
+    {
+      "menu": "View",
+      "title": "Go to Done",
+      "command": "go.all",
+      "keys": [
+        "g a"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Reply",
+      "command": "compose.reply",
+      "keys": [
+        "r"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Reply All",
+      "command": "compose.replyAll",
+      "keys": [
+        "enter"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Forward",
+      "command": "compose.forward",
+      "keys": [
+        "f"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Mark Done",
+      "command": "triage.archive",
+      "keys": [
+        "e"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Snooze…",
+      "command": "snooze.open",
+      "keys": [
+        "h"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Star",
+      "command": "triage.star",
+      "keys": [
+        "s"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Mark Unread / Read",
+      "command": "triage.unread",
+      "keys": [
+        "u"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Move or Label…",
+      "command": "triage.move",
+      "keys": [
+        "l"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Trash",
+      "command": "triage.trash",
+      "keys": [
+        "#"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Mark as Spam",
+      "command": "triage.spam",
+      "keys": [
+        "!"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Undo Last Action",
+      "command": "triage.undo",
+      "keys": [
+        "z"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Summarise Conversation",
+      "command": "ai.summarize",
+      "keys": [
+        "shift+s"
+      ]
+    },
+    {
+      "menu": "Message",
+      "title": "Translate Conversation",
+      "command": "ai.translate",
+      "keys": [
+        "shift+t"
+      ]
+    },
+    {
+      "menu": "Help",
+      "title": "Keyboard Shortcuts",
+      "command": "help.shortcuts",
+      "keys": [
+        "?"
+      ]
     }
   ]
 }

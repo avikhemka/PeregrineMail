@@ -1,3 +1,4 @@
+import { OPEN_THREAD_EVENT, SEARCH_EVENT, useNativeBridge } from "./nativeBridge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
 import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
@@ -1140,6 +1141,29 @@ export function Shell() {
     window.addEventListener("pg:open-draft", on);
     return () => window.removeEventListener("pg:open-draft", on);
   }, []);
+  // Native macOS intents (src/app/nativeBridge.ts): a notification click or peregrine://open
+  // opens a conversation; peregrine://search searches.
+  const openFromAskRef = useRef(openFromAsk);
+  openFromAskRef.current = openFromAsk;
+  const openSearchRef = useRef(openSearch);
+  openSearchRef.current = openSearch;
+  useEffect(() => {
+    const open = (e: Event) => {
+      const id = (e as CustomEvent<{ threadId?: string }>).detail?.threadId;
+      if (id) openFromAskRef.current(id);
+    };
+    const find = (e: Event) => {
+      const q = (e as CustomEvent<{ q?: string }>).detail?.q;
+      if (q) openSearchRef.current(q);
+    };
+    window.addEventListener(OPEN_THREAD_EVENT, open);
+    window.addEventListener(SEARCH_EVENT, find);
+    return () => {
+      window.removeEventListener(OPEN_THREAD_EVENT, open);
+      window.removeEventListener(SEARCH_EVENT, find);
+    };
+  }, []);
+  useNativeBridge();
   const composeTo = (to: Participant) => {
     if (composer && !composer.reopen) return openComposer("new");
     setComposer({ key: ++keySeq.current, kind: "new", to: [to], openedAt: performance.now() });

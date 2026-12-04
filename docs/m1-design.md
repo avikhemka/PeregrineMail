@@ -2286,11 +2286,19 @@ the app was closed still goes, as before).
 
 ### Menu-bar helper and Dock badge (SND-4, NAV-7)
 
-- Tray icon (tauri `tray-icon` feature, app icon): "Open Peregrine", "N scheduled sends (k
-  waiting for you)" (refreshed on `outbox:update`; also opens the app), "Quit Peregrine" (⌘Q).
-- Closing the main window hides it; sync and the scheduler keep running. Dock click
-  (`RunEvent::Reopen`) shows it again. Quit from the tray, the app menu or ⌘Q sets the quitting
-  flag (`RunEvent::ExitRequested`) and exits; `RunEvent::Exit` shuts the engines down.
+- Tray icon (template image): "Open Peregrine", "New Email", "Check Mail Now"; "Inbox: N unread"
+  (refreshed with the Dock badge), "N scheduled sends (k waiting for you)" (on `outbox:update`),
+  "N snoozed return today" (on `snooze:changed` / `snooze:returned` and with the badge, for the
+  midnight rollover); "Settings…"; "Quit Peregrine" (⌘Q). The counts open Inbox / Scheduled /
+  Snoozed; everything but Open / Check / Quit is a keymap command delivered as a native intent
+  (below). No Pause/Resume sync: stopping engines mid-sync is not cheap to make safe.
+- Closing the main window hides it (`native::window`); sync and the scheduler keep running. In
+  full screen it first leaves full screen and hides once AppKit has finished the exit (hiding a
+  full-screen window in place left an empty black Space: the ⌘W "black window" bug), and goes
+  back into full screen when shown. Dock click / opening the app again (`RunEvent::Reopen`),
+  "Open Peregrine" and every native intent show it again. Quit from the tray, the app menu or
+  ⌘Q sets the quitting flag (`RunEvent::ExitRequested`) and exits; `RunEvent::Exit` shuts the
+  engines down.
 - Dock badge (NAV-7) = unread conversations in the splits chosen for notifications
   (`tray::Badge::count`, pure core `tray::badge_count`): `notify.enabled` false or
   `notify.splits` `[]` → no badge; `"inbox"` in the list → Σ `ThreadCounts.unread` over
@@ -2827,6 +2835,48 @@ deterministic byte mutations of the fixtures, BOM, 700 attendees before the titl
 after 3 KB of description, look-alike hosts, File row → invite and not-downloaded → none,
 `Cache::attach` gating on the body, caching and fallback) and `thread.test.tsx` "READ-7".
 
+### Native macOS (`src-tauri/src/native/`, `src/app/nativeBridge.ts`)
+
+- **Intents.** Everything native that should act in the UI becomes a `native::Intent`
+  (`command {id}` · `compose {to, cc, bcc, subject, body}` · `openThread {threadId}` ·
+  `reply {threadId}` · `search {q}`), emitted as `native:intent` after the window is shown.
+  Intents raised before the UI listens (a mailto: link that launched the app) queue (newest 16)
+  until the shell calls `native_ready`, which returns them; from then on they are emitted.
+  `nativeBridge.handleIntent` runs a command with `keymap.run(id)` (the shortcut's own handler;
+  `edit.find` runs whatever ⌘F is bound to, else `search.open`), creates a draft for compose
+  (`draftCreate` + `draftUpdate` for Cc/Bcc, then `pg:open-draft`), and dispatches
+  `pg:open-thread`, `pg:compose` (reply) and `pg:search` to the shell.
+- **Menu bar** (`native/menu.json` → `menu::install`). Item kinds: `native` (AppKit's own:
+  About, Services, Hide, Quit, Close Window ⌘W, Undo…Select All, Full Screen, Minimize, Zoom,
+  Bring All to Front), `command` (a keymap command: `keys` = its default keys, shown in the
+  title; `accel` = a real key equivalent, only ⌘N for New Email), `action` (Rust: Check Mail
+  Now, Find…, Peregrine Help → README). No single-key or webview chord (⌘C/V/X/A/Z, ⇧⌘Z, ⌘F,
+  ⌘\, ⌘K, ⌘J, ⌘,) is ever a key equivalent (`menu::WEBVIEW_CHORDS`), so typing and the
+  keymap's ⌘ shortcuts always reach the webview. The UI sends `native_menu_state {enabled,
+  keys}` (every command's `keymap.isLive` and current keys, coalesced 120 ms after
+  `Keymap.onChange`, only when changed): items grey out where the shortcut would do nothing and
+  titles / ⌘N follow remaps. `tests/e2e-shortcuts/inventory.mjs --check` fails when menu.json's
+  keys differ from the keymap defaults or an accel breaks those rules.
+- **Dock menu** (`native/dock.rs`): `applicationDockMenu:` added to tao's app delegate class at
+  launch (objc2 `class_addMethod`), returning New Email / Open Inbox / Check Mail Now.
+- **URLs** (`native/urls.rs`, Info.plist `CFBundleURLTypes` mailto + peregrine,
+  `RunEvent::Opened`): mailto (RFC 6068: `+` is literal; to/cc/bcc/subject/body; other headers
+  such as `attach` ignored), `peregrine://compose|open|search`. Strict limits: ≤ 50 valid
+  addresses, subject ≤ 998 chars, body cut at 100k chars, thread ids `[A-Za-z0-9:_.-]{1,128}`,
+  query ≤ 500 chars with no control characters; anything else is ignored (logged by scheme only).
+- **Global New Email hotkey** (`native/hotkey.rs`, tauri-plugin-global-shortcut): setting
+  `app.newEmailHotkey` (keymap chord or null, default null) must hold ⌘/⌃/⌥ and end in a letter,
+  digit or Space; ⌘Q/W/H/M/C/V/X/A/Z/Space/Tab alone are refused. `settings_set` registers it
+  first and stores only if macOS accepted it (else the old one stays).
+- **Default mail app** (`native/mailapp.rs`): `native_mail_app_status` (LSCopyDefaultHandler…)
+  and `native_mail_app_make_default` (LSSetDefaultHandlerForURLScheme "mailto"; only from the
+  Settings button; refused outside an app bundle).
+- **Check Mail Now**: `engine.wake_all()` + the compose scheduler's kick (as after a system wake).
+- **Test isolation**: `PEREGRINE_KEYCHAIN_SERVICE` overrides the Keychain service
+  (`paths::keychain_service()`), so a test bundle never reads or prompts for the real items.
+  Debug builds only: `PEREGRINE_SELFTEST=window` drives close / reopen / full screen against the
+  real window and logs `selftest:` lines plus the installed menu bar and Dock menu.
+
 ### NAV-7 notifications, ACT-6 mute
 
 `Reading::listen` subscribes to `mail:changed` and `account:state`. Decisions are pure
@@ -2835,6 +2885,15 @@ done" after its first `idle` since launch; messages are de-duplicated by id in m
 messages in one change become one "N new messages" notification; split membership comes from
 `SplitEngine::splits_of` (new, read-only). The Dock badge counts the same chosen splits (see
 "Menu-bar helper and Dock badge").
+
+Actions (`native::notify`): a notification about one message is sent with mac-notification-sys
+(`NSUserNotification`; tauri-plugin-notification has actions on mobile only) with an "Actions"
+menu: Mark Done (the same inbox-removal task as a muted thread, `reading::archive_thread`),
+Mark Read (`ChangeUnreadTask {threadIds, unread: false}`), Reply (`Intent::Reply`); a click opens
+the conversation (`Intent::OpenThread`), or the app for an "N new messages" summary. Each such
+notification parks a thread until it is answered or cleared; at most 6 wait at once, past that a
+notification is plain (plugin, no actions), as before. Changes made from a notification reach
+the UI through the engine's delta stream (no optimistic overlay).
 
 Mute (ACT-6, `src/features/thread/mute.ts`; commands registered in `Shell.tsx`):
 - `thread.mute` (M; palette "Mute conversation") acts on the shell's targets like every triage

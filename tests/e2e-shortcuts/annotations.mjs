@@ -143,7 +143,7 @@ export const COMMANDS = {
   "select.all": c("triage", ["list", "search", "split"], ["thread", "typing", "composer", ...MODALS], "every row is checked; the bar shows the view's total 'N selected' (beyond the loaded page)", "⌘A. In a text field ⌘A selects the text instead."),
 
   // ── compose ───────────────────────────────────────────────────────────
-  "compose.new": c("compose", ["list", "thread", "search", "selection", "snoozed", "scheduled"], ["typing", "composer", ...MODALS], "composer 'New message' opens with focus in To; a second C refocuses the open one", "C"),
+  "compose.new": c("compose", ["list", "thread", "search", "selection", "snoozed", "scheduled"], ["typing", "composer", ...MODALS], "composer 'New message' opens with focus in To; a second C refocuses the open one", "C, or ⌘N (File → New Email in the macOS menu bar; a real key equivalent there, so it also works from a field)"),
   "compose.reply": c("compose", ["list", "thread", "search"], ["typing", "composer", ...MODALS], "composer 'Reply' opens on the cursor row's / open conversation, focus in the body", "R"),
   "compose.replyAll": c("compose", ["thread"], ["list", "typing", "composer", ...MODALS], "composer 'Reply all' opens on the open conversation", "Enter inside a conversation (in the list Enter opens instead)"),
   "compose.forward": c("compose", ["list", "thread"], ["typing", "composer", ...MODALS], "composer 'Forward' opens", "F"),

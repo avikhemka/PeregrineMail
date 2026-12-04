@@ -74,6 +74,8 @@ export interface SettingsValues {
   /** The sidebar collapsed to an icon rail (⌘\, palette "Toggle sidebar"). */
   "layout.sidebarCollapsed": boolean;
   "app.launchAtLogin": boolean;
+  /** Global "New Email" shortcut (keymap syntax, e.g. "mod+alt+n"); null = none (default). */
+  "app.newEmailHotkey": string | null;
   "sync.bodyWindowDays": BodyWindow;
   "keys.bindings": Record<string, string[]>;
   "ai.provider": "openrouter" | "anthropic";
@@ -125,6 +127,7 @@ export const DEFAULTS: SettingsValues = {
   "appearance.theme": "system",
   "layout.sidebarCollapsed": false,
   "app.launchAtLogin": false,
+  "app.newEmailHotkey": null,
   "sync.bodyWindowDays": "all",
   "keys.bindings": {},
   "ai.provider": "openrouter",
@@ -199,6 +202,26 @@ function list(v: unknown, norm: (s: string) => string | null, what: string): Che
   return ok(out);
 }
 
+const HOTKEY_MODS = ["mod", "ctrl", "alt", "shift"];
+/** ⌘-only chords every Mac app owns: a global one would break them everywhere. */
+const HOTKEY_OS = ["q", "w", "h", "m", "c", "v", "x", "a", "z", "space", "tab"];
+
+/** `app.newEmailHotkey` (same rules as src-tauri/src/native/hotkey.rs `validate`). */
+export function validateHotkey(v: unknown): Check<string | null> {
+  if (v === null || (typeof v === "string" && !v.trim())) return ok(null);
+  if (typeof v !== "string") return bad("A shortcut like ⌘⌥N, or none.");
+  const s = v.trim().toLowerCase();
+  if (/\s/.test(s)) return bad("One key combination, not a sequence.");
+  const parts = s.split("+");
+  const key = parts.pop() ?? "";
+  if (parts.some((m) => !HOTKEY_MODS.includes(m))) return bad("Modifiers are ⌘, ⌃, ⌥ and ⇧.");
+  if (!parts.some((m) => m === "mod" || m === "ctrl" || m === "alt")) return bad("Needs ⌘, ⌃ or ⌥, so it never takes a key you type.");
+  if (!(/^[a-z0-9]$/.test(key) || key === "space")) return bad("End it with a letter, a digit or Space.");
+  if (parts.length === 1 && parts[0] === "mod" && HOTKEY_OS.includes(key)) return bad("That shortcut belongs to macOS and every app.");
+  const mods = HOTKEY_MODS.filter((m) => parts.includes(m));
+  return ok([...mods, key].join("+"));
+}
+
 /** Validate (and normalise) one value before it's sent. */
 export function validateSetting<K extends SettingKey>(key: K, v: unknown): Check<SettingsValues[K]> {
   const c = validateAny(key, v);
@@ -224,6 +247,8 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "ai.useWritingStyle":
     case "ai.offerTranslation":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
+    case "app.newEmailHotkey":
+      return validateHotkey(v);
     case "compose.defaultIdentityId":
     case "ai.defaultModel":
     case "ai.anthropic.defaultModel":

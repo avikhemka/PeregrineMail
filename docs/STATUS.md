@@ -667,6 +667,49 @@ no shortcut worked until focus was moved out.
   re-spend); `?trcut=1` makes translations come back incomplete; `resetAiFront()` forgets the
   UI's in-memory AI state, as after a restart. Not tried with a real provider or real Nepali mail.
 
+## Native macOS: ⌘W, menu bar, menu-bar icon, Dock, links, hotkey, notification actions (branch `native-mac`, owner request 4 Dec 2026)
+
+- **⌘W black window, root cause**: closing hid the window with `orderOut:` in place. The
+  owner runs Peregrine in full screen; hiding a full-screen window leaves its full-screen Space
+  behind, empty and black, with no menu bar, until you swipe away. Now (`native/window.rs`) a
+  close in full screen leaves full screen first and hides when AppKit has finished; showing the
+  window again puts it back into full screen. Windowed close still just hides. Dock click /
+  opening the app again / "Open Peregrine" / any menu, Dock, link or notification intent bring
+  the same window back. Checked in a debug test bundle with `PEREGRINE_SELFTEST=window`
+  (close in full screen → hidden and out of full screen; windowed close/show; reopen via
+  `open -b`). Re-entering full screen on show could not be confirmed there (the test app runs
+  in the background behind another app's full-screen Space, where AppKit refuses full screen);
+  manual check below.
+- **Menu bar** from `native/menu.json`: Peregrine · File · Edit · View · Message · Window · Help;
+  command items run keymap commands, grey out where the shortcut does nothing, show their keys
+  (single keys in the title), and the only key equivalents besides AppKit's own are ⌘N (New
+  Email, now also a keymap default of `compose.new`). Inventory check: menu keys = keymap
+  defaults; no accel on a single key or a webview chord.
+- **Menu-bar icon**: Open, New Email, Check Mail Now, Inbox unread, scheduled sends, snoozed
+  returning today, Settings…, Quit. No Pause/Resume sync (not cheap to make safe).
+- **Dock**: badge unchanged (verified in code and tests); right-click menu New Email / Open Inbox
+  / Check Mail Now (`applicationDockMenu:` added to tao's delegate).
+- **Global New Email hotkey** (Settings → General → macOS; off by default; recorder).
+- **Default mail app** (status + "Make default", only on click) and **mailto: / peregrine://**
+  links (Info.plist URL types; strict parsing in `native/urls.rs`).
+- **Notification actions**: Mark Done, Mark Read, Reply; click opens the conversation.
+- Tests: Rust `native::*` (URL parsing, menu spec and accelerators, close state machine, intent
+  queue and JSON, hotkey validation, Dock tags, notification answers and the waiting cap),
+  `tray::tests::labels`; vitest `nativeBridge.test.ts`, `nativeSettings.test.tsx`; e2e
+  `cases/native.mjs` (⌘N, menu commands, Find, mailto composer, notification open/reply, menu
+  state) in WebKit and Chromium.
+- **Manual checks for the owner** (the test bundle cannot take focus from your full-screen apps
+  or press keys without Accessibility access):
+  1. Full screen, ⌘W: the Space closes back to the desktop (no black screen); click the Dock
+     icon: Peregrine returns in full screen with the same view. Same with the red button.
+  2. Windowed ⌘W, then Spotlight "Peregrine": same window, same view. ⌘M minimises; ⌘Q quits.
+  3. Menu bar: Message → Reply with a conversation selected; items grey out with nothing to act
+     on; Edit → Copy/Paste in the composer; ⌘K / ⌘\ / ⌘, still work inside and outside fields.
+  4. Right-click the Dock icon: New Email / Open Inbox / Check Mail Now.
+  5. Settings → General → macOS: record ⌃⌥N, press it from another app → new email; Turn off.
+     "Make default" once you want mailto: links in Peregrine.
+  6. A new-mail notification: hover → Actions → Mark Done / Mark Read / Reply; click opens it.
+
 ## Release 0.2.10: one outgoing body format, text size and colour, AI bar v3, Translate (branch `release-0.2.10`)
 
 - **One outgoing format** (`src-tauri/src/compose/body_format.rs` at hand-off to the engine,

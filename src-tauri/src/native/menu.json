@@ -1,0 +1,101 @@
+{
+  "about": "The macOS menu bar (src-tauri/src/native/menu.rs builds it). A `command` item runs that keymap command in the UI (src/lib/keys.ts), the same code its shortcut runs; `keys` must equal the command's default keys there and are shown in the title. `accel` is a real macOS key equivalent: only a ⌘ chord that is one of the command's keys and that the webview never needs (not ⌘C/⌘V/⌘X/⌘A/⌘Z, ⌘F, ⌘\\, ⌘K, ⌘J, ⌘,); single keys are never accelerators, so typing in a field is never taken. `action` items are handled in Rust (never with a key equivalent); `native` items are AppKit's own (⌘W Close Window, ⌘Q, ⌘M, ⌘H, the Edit items that make text fields work). tests/e2e-shortcuts/inventory.mjs --check enforces all of this.",
+  "menus": [
+    {
+      "title": "Peregrine",
+      "items": [
+        { "native": "about" },
+        { "sep": true },
+        { "command": "settings.open", "title": "Settings…", "keys": ["mod+,"] },
+        { "sep": true },
+        { "native": "services" },
+        { "sep": true },
+        { "native": "hide" },
+        { "native": "hideOthers" },
+        { "native": "showAll" },
+        { "sep": true },
+        { "native": "quit" }
+      ]
+    },
+    {
+      "title": "File",
+      "items": [
+        { "command": "compose.new", "title": "New Email", "keys": ["c", "mod+n"], "accel": "mod+n" },
+        { "action": "mail.check", "title": "Check Mail Now" },
+        { "sep": true },
+        { "native": "closeWindow" }
+      ]
+    },
+    {
+      "title": "Edit",
+      "items": [
+        { "native": "undo" },
+        { "native": "redo" },
+        { "sep": true },
+        { "native": "cut" },
+        { "native": "copy" },
+        { "native": "paste" },
+        { "native": "selectAll" },
+        { "sep": true },
+        { "action": "edit.find", "title": "Find…", "hint": "mod+f" }
+      ]
+    },
+    {
+      "title": "View",
+      "items": [
+        { "command": "layout.toggleSidebar", "title": "Toggle Sidebar", "keys": ["mod+backslash"] },
+        { "command": "palette.open", "title": "Command Palette", "keys": ["mod+k"] },
+        { "command": "search.open", "title": "Search Mail", "keys": ["/"] },
+        { "command": "help.shortcuts", "title": "Keyboard Shortcuts", "keys": ["?"] },
+        { "sep": true },
+        { "command": "go.inbox", "title": "Go to Inbox", "keys": ["g i"] },
+        { "command": "go.starred", "title": "Go to Starred", "keys": ["g s"] },
+        { "command": "go.snoozed", "title": "Go to Snoozed", "keys": ["g h"] },
+        { "command": "go.scheduled", "title": "Go to Scheduled", "keys": ["g o"] },
+        { "command": "go.drafts", "title": "Go to Drafts", "keys": ["g d"] },
+        { "command": "go.sent", "title": "Go to Sent", "keys": ["g t"] },
+        { "command": "go.all", "title": "Go to Done", "keys": ["g a"] },
+        { "sep": true },
+        { "native": "fullscreen" }
+      ]
+    },
+    {
+      "title": "Message",
+      "items": [
+        { "command": "compose.reply", "title": "Reply", "keys": ["r"] },
+        { "command": "compose.replyAll", "title": "Reply All", "keys": ["enter"] },
+        { "command": "compose.forward", "title": "Forward", "keys": ["f"] },
+        { "sep": true },
+        { "command": "triage.archive", "title": "Mark Done", "keys": ["e"] },
+        { "command": "snooze.open", "title": "Snooze…", "keys": ["h"] },
+        { "command": "triage.star", "title": "Star", "keys": ["s"] },
+        { "command": "triage.unread", "title": "Mark Unread / Read", "keys": ["u"] },
+        { "command": "triage.move", "title": "Move or Label…", "keys": ["l"] },
+        { "command": "triage.trash", "title": "Trash", "keys": ["#"] },
+        { "command": "triage.spam", "title": "Mark as Spam", "keys": ["!"] },
+        { "command": "triage.undo", "title": "Undo Last Action", "keys": ["z"] },
+        { "sep": true },
+        { "command": "ai.summarize", "title": "Summarise Conversation", "keys": ["shift+s"] },
+        { "command": "ai.translate", "title": "Translate Conversation", "keys": ["shift+t"] }
+      ]
+    },
+    {
+      "title": "Window",
+      "role": "window",
+      "items": [
+        { "native": "minimize" },
+        { "native": "zoom" },
+        { "sep": true },
+        { "native": "bringAllToFront" }
+      ]
+    },
+    {
+      "title": "Help",
+      "role": "help",
+      "items": [
+        { "command": "help.shortcuts", "title": "Keyboard Shortcuts", "keys": ["?"] },
+        { "action": "help.docs", "title": "Peregrine Help" }
+      ]
+    }
+  ]
+}
