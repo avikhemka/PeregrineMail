@@ -55,7 +55,8 @@ describe("palette ranking", () => {
   it("matches aliases (keywords) when the title doesn't", () => {
     expect(titles("delete")[0]).toBe("Trash");
     expect(titles("new message")[0]).toBe("Compose");
-    expect(titles("find")[0]).toBe("Search mail");
+    expect(titles("find").slice(0, 3)).toContain("Search mail");
+    expect(titles("filter")[0]).toBe("Search mail");
   });
 
   it("'done' finds both Mark done and the Done go-to", () => {

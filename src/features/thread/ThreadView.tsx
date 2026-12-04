@@ -24,6 +24,7 @@ import { InviteCard } from "./InviteCard";
 import { muteStore } from "./mute";
 import { scheduleUnsubscribe } from "./unsubscribeUndo";
 import { MessageReplyButtons, ReplyBar, ThreadActionBar } from "./ThreadActions";
+import { useThreadFind } from "./FindBar";
 
 const toast = (text: string, detail?: string, danger?: boolean) =>
   showToast({ text, detail, tone: danger ? "danger" : "neutral" });
@@ -197,7 +198,14 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   // Bench (dev builds): keydown -> every open body loaded at its final height.
   const tracker = useRef(new StableTracker());
   tracker.current.expect(tid, detail ? detail.messages.filter((m) => expanded.has(m.id) && m.bodyHtml !== null).map((m) => m.id) : []);
-  const onStable = useCallback((mid: string | undefined) => tracker.current.loaded(mid), []);
+  // ⌘F: find in this conversation (FindBar.tsx). A body that loads joins an open search.
+  const find = useThreadFind({ tid, detail, expanded, setExpanded, scroller, keysActive, blocked: !!unsub });
+  const findLoaded = useRef(find.onBodyLoaded);
+  findLoaded.current = find.onBodyLoaded;
+  const onStable = useCallback((mid: string | undefined) => {
+    tracker.current.loaded(mid);
+    findLoaded.current();
+  }, []);
 
   const acc = detail ? accounts.get(detail.accountId) : undefined;
 
@@ -366,6 +374,8 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
           </span>
         </div>
 
+        {find.bar}
+
         {error && !detail ? (
           <div className="tv-state">
             <p className="tv-state-title">Couldn’t open this conversation.</p>
@@ -503,7 +513,7 @@ function Message({
   const fromName = from ? (mine.has(from.email.toLowerCase()) ? "me" : displayName(from)) : "(unknown sender)";
   if (!open) {
     return (
-      <li className={`msg msg--collapsed${m.unread ? " msg--unread" : ""}`}>
+      <li className={`msg msg--collapsed${m.unread ? " msg--unread" : ""}`} data-mid={m.id}>
         <button className="msg-collapsed" onClick={onToggle} title="Expand message">
           <span className="msg-from">{fromName}</span>
           <span className="msg-snippet">{m.draft ? "Draft · " : ""}{m.snippet}</span>
@@ -513,7 +523,7 @@ function Message({
     );
   }
   return (
-    <li className={`msg msg--open${m.unread ? " msg--unread" : ""}`}>
+    <li className={`msg msg--open${m.unread ? " msg--unread" : ""}`} data-mid={m.id}>
       <div className="msg-head" onClick={onToggle} title="Collapse message">
         <div className="msg-head-main">
           <div className="msg-from-line">

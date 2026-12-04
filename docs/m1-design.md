@@ -2827,6 +2827,59 @@ deterministic byte mutations of the fixtures, BOM, 700 attendees before the titl
 after 3 KB of description, look-alike hosts, File row → invite and not-downloaded → none,
 `Cache::attach` gating on the body, caching and fallback) and `thread.test.tsx` "READ-7".
 
+### ⌘F: find in the conversation (`src/features/thread/{FindBar.tsx,findDom.ts,findText.ts}`)
+
+- **Keys.** `thread.find` (⌘F) opens a compact bar stuck to the top of the open conversation,
+  focus in its field (the last search selected when it opens again; ⌘F in the open bar selects
+  it). `find.next` ⌘G / `find.prev` ⇧⌘G (and ↵ / ⇧↵ in the field) step, wrapping. Esc closes
+  it: in the field by its own key, with focus back in the conversation through a `nav.back`
+  handler registered while it is open (the newest layer closes first). Focus goes back where it
+  was before ⌘F, so J / K work at once. Outside a conversation the shell's fallback handler for
+  `thread.find` (it runs only when no conversation handled it) opens mail search, as `/`: the
+  list, search results, Snoozed and Scheduled.
+  In the composer ⌘F does nothing (the composer is its own key scope: no in-draft find), nor in
+  another text field, the sheet, Settings or the palette. Moving to another conversation closes
+  the bar.
+- **Typing safety.** The field is a text field, so `dispatchKey` leaves its keys alone; the bar
+  also stops propagation of every key it doesn't handle. ↵ / Esc from an input method
+  (`isImeKey`) only confirm or cancel the candidate. A held ↵ / ⌘G keeps stepping (they only
+  move); a held ⌘F acts once.
+- **What is searched, in order of the messages.** Expanded bodies: the frame's text nodes, walked
+  from the parent (`allow-same-origin`; no listener or script in the frame). Collapsed messages:
+  their stored body, parsed inert with `DOMParser`. The view fetches only expanded bodies (B5), so
+  opening the bar reads every body once in the background (`thread_get` without `expandedOnly`;
+  the cache and the view's detail are untouched); until it lands, and for bodies the engine hasn't
+  downloaded, the snippet. Quoted text (folded or not) is searched; a translation on screen is
+  searched instead of the original. Headers are not. Text the mail hides itself (inline
+  `display:none`, `visibility:hidden`, `mso-hide:all`, `max-height:0`, `opacity:0`, `hidden`; a
+  preheader) is never counted.
+- **Matching** (`findText.ts`, pure): one folded string per message with a map back to (text node,
+  offset). Case-insensitive; Latin accents ignored (U+0300–U+036F after NFD); Devanagari matched as
+  written (vowel signs, viramas and nuktas change the word; NFD on both sides); whitespace runs,
+  NBSP and newlines are one space; soft hyphens and zero-width spaces vanish; curly quotes match
+  straight ones; block boundaries are a separator a query never contains, inline tags are not.
+  Matches don't overlap. Frame indexes are cached per loaded document, stored-body indexes per HTML
+  string: a keystroke is an `indexOf` loop and the ranges around the current match.
+- **Highlights: the CSS Custom Highlight API**, in each frame's own registry
+  (`frame.contentWindow.CSS.highlights`, a `Highlight` from the frame's realm, styled by
+  `::highlight(pg-find)` / `::highlight(pg-find-current)` in `FRAME_BASE_CSS`; the page's registry
+  for a translation). Supported by WebKit since Safari 17.2 (the app's WKWebView on macOS 26/27)
+  and Chromium; checked to paint inside a script-less sandboxed same-origin frame in both. Chosen
+  over `<mark>` wrappers because it never touches the message DOM: nothing can leak into a reply's
+  quote, a draft, ⌘C or the stored HTML, frame heights don't change, and closing is emptying the
+  registries. At most 1,500 ranges are painted at once (around the current match); the count is
+  exact.
+- **Current match.** Typing makes the first match on screen current (not in a collapsed message or
+  a folded quote), else the first one, which the first ↵ / ⌘G then reveals instead of stepping:
+  typing never expands or unfolds anything. Stepping onto a collapsed message expands it (the
+  match is found again by message and ordinal once its frame loads); onto folded quoted text it
+  unfolds that message's quote; then the conversation scrolls the match to a third of the way
+  down under the bar (frame offset + the match's rect in the frame).
+- **Tests.** `findText.test.ts` (folding, accents, Devanagari, nukta, overlapping, inline vs block,
+  surrogate pairs, many matches); e2e `cases/find-in-conversation.mjs` in Chromium and WebKit on
+  the `?findthread=1` fixture (`mockFind.ts`: 24 messages, "kestrel" in three collapsed messages, a
+  folded quote and a hidden preheader); bench `ui.find_open`, `ui.find_keystroke` (p95 ≤ 16 ms).
+
 ### NAV-7 notifications, ACT-6 mute
 
 `Reading::listen` subscribes to `mail:changed` and `account:state`. Decisions are pure

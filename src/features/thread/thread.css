@@ -1038,3 +1038,83 @@
   border-radius: var(--r-3);
   background: var(--mail-paper);
 }
+
+/* ⌘F: find in conversation (FindBar.tsx). Sticks to the top of the conversation while it scrolls. */
+.tv-find {
+  position: sticky;
+  top: var(--s-2);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: min(420px, 100%);
+  margin: 0 0 var(--s-3) auto;
+  padding: 3px 4px 3px 10px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-2);
+  background: var(--surface-raised);
+  box-shadow: 0 6px 18px rgb(0 0 0 / 0.08);
+}
+
+.tv-find-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+.tv-find-input::placeholder {
+  color: var(--ink-3);
+}
+
+.tv-find-count {
+  padding: 0 6px;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tv-find-count[data-none] {
+  color: var(--state-danger);
+}
+
+.tv-find-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--r-1);
+  color: var(--ink-3);
+  transition: color var(--dur-1) var(--ease-out), background-color var(--dur-1) var(--ease-out);
+}
+
+.tv-find-btn:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.tv-find-btn:disabled {
+  opacity: 0.4;
+}
+
+.tv-find-prev svg {
+  transform: rotate(180deg);
+}
+
+/* Matches outside the message frames (a translation on screen); the frames style their own. */
+::highlight(pg-find) {
+  background-color: rgb(255 206 58 / 0.5);
+  color: inherit;
+}
+
+::highlight(pg-find-current) {
+  background-color: #ff9f1c;
+  color: #111;
+}

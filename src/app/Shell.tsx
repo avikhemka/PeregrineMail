@@ -1107,6 +1107,8 @@ export function Shell() {
     return true;
   };
   useCommand("search.open", () => openSearch(), !modal);
+  // ⌘F with no conversation open (the open one's find bar handles it first): mail search, as /.
+  useCommand("thread.find", () => openSearch(), !modal, { fallback: true });
   // ── M5 AI-7: ask your inbox. Without a key the feature stays hidden (AI-1): the key only says how to set it up. ──
   useCommand("ai.ask", () => {
     if (!aiStatus?.configured) {

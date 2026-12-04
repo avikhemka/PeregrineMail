@@ -16,6 +16,7 @@
 //   ?contactsdelay=300 contacts_search answers that much later (palette / recipient races)
 //   ?langs=1          a Nepali and a Hindi conversation on top of the Inbox (Translate; on by
 //                     default without ?threads=, so plain `pnpm dev` shows them)
+//   ?findthread=1     a long, read conversation on top of the Inbox for ⌘F (features/thread/mockFind.ts)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
 //                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
@@ -50,6 +51,7 @@ import type {
 } from "./api";
 import { installAiMock } from "../features/ai/mockAi";
 import { LANG_FIXTURES } from "./mockLangs";
+import { FIND_FIXTURE } from "../features/thread/mockFind";
 import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
@@ -72,6 +74,7 @@ const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
 const BIG_CC = Math.max(0, Math.floor(numParam("bigcc", 0)));
 const LANG_FIXTURE_THREADS = params.has("langs") ? params.get("langs") === "1" : !params.has("threads");
+const FIND_FIXTURE_THREAD = params.get("findthread") === "1";
 const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
 
 // ── deterministic randomness ───────────────────────────────────────────
@@ -441,6 +444,36 @@ function generate() {
       byId.set(id, t);
     });
   }
+  if (FIND_FIXTURE_THREAD) {
+    // ⌘F fixture: a long read conversation, newest in the first account's Inbox.
+    const acc = accounts[0];
+    const f = FIND_FIXTURE;
+    const id = `find-long-${acc.id.slice(0, 4)}`;
+    const senders = f.messages.map((m) => (m.from === "me" ? me(acc) : f.sender));
+    const t: MockThread = {
+      row: {
+        id,
+        accountId: acc.id,
+        subject: `Re: ${f.subject}`,
+        snippet: f.messages[f.messages.length - 1].html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160),
+        participants: [f.sender, me(acc)],
+        messageCount: f.messages.length,
+        unread: false,
+        starred: false,
+        hasAttachments: false,
+        lastMessageAt: now - 30,
+      },
+      role: "inbox",
+      kind: "personal",
+      seed: hash(id),
+      labels: [],
+      senders,
+      inSent: true,
+      fixture: f.messages.map((m) => m.html),
+    };
+    threads.unshift(t);
+    byId.set(id, t);
+  }
   recount();
 }
 
@@ -624,7 +657,7 @@ function filesFor(r: Rng, msgId: string, kind: Kind): FileRef[] {
 
 /** Messages whose body hasn't been fetched by the engine yet (until requested). */
 function bodyMissing(msgId: string): boolean {
-  if (msgId.startsWith("lang-")) return false;
+  if (msgId.startsWith("lang-") || msgId.startsWith("find-")) return false;
   return hash(msgId) % 11 === 0 && !arrivedBodies.has(msgId);
 }
 

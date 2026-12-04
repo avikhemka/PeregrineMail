@@ -406,8 +406,14 @@ export const M4_COMMANDS: CommandDef[] = [
   { id: "splits.new", title: "New split…", group: "Splits" },
 ];
 
-/** M3: search (SRC-1). NAV-4 go-tos: M1 + M4 (`go.snoozed`, `go.scheduled`); Done = `go.all`. */
+/** M3: search (SRC-1). NAV-4 go-tos: M1 + M4 (`go.snoozed`, `go.scheduled`); Done = `go.all`.
+ *  ⌘F: find in the open conversation (FindBar.tsx); with none open the shell's fallback handler
+ *  opens mail search instead (as /). ⌘G / ⇧⌘G step through the matches while the find bar is
+ *  open (↵ / ⇧↵ in its field). */
 export const M3_COMMANDS: CommandDef[] = [
+  { id: "thread.find", title: "Find in conversation", keys: ["mod+f"], group: "Search" },
+  { id: "find.next", title: "Next match (find in conversation)", keys: ["mod+g"], group: "Search", repeat: true },
+  { id: "find.prev", title: "Previous match (find in conversation)", keys: ["mod+shift+g"], group: "Search", repeat: true },
   { id: "search.open", title: "Search mail", keys: ["/"], group: "Search" },
 ];
 
