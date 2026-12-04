@@ -461,6 +461,137 @@ T("H opens 'Snooze until'; ↓ ↑ ⌃N ⌃P move the active time; Esc snoozes n
   assert.equal(x.snz[0].subject, a.subject);
 });
 
+/** The When picker: field value, the live line, preset labels. */
+const when = (app) =>
+  app.eval(() => {
+    const w = document.querySelector("[role=dialog].when");
+    const r = w?.querySelector(".when-resolved");
+    return w
+      ? {
+          value: w.querySelector("input")?.value ?? null,
+          focused: document.activeElement === w.querySelector("input"),
+          ok: !!r?.classList.contains("is-ok"),
+          bad: !!r?.classList.contains("is-bad"),
+          text: (r?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          label: (w.querySelector(".when-resolved-label")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          presets: [...w.querySelectorAll(".when-item .when-at")].map((e) => e.textContent.trim()),
+          hint: (w.querySelector(".picker-foot")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+        }
+      : null;
+  });
+
+T("Snooze: typing '2w' types (the 2 never picks preset 2); the row stays until ↵; the line shows '2w → <date>'; ↵ snoozes two weeks out", { covers: ["snooze.open@list", "whenPicker.typed@when-picker"] }, async (app) => {
+  let s = await app.state();
+  const a = s.rows[0];
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  let w = await when(app);
+  assert.ok(w.focused, "the caret is in the time field");
+  assert.match(w.text, /Type a time, or ⌘1–⌘\d/, `hint line: ${w.text}`);
+  assert.match(w.hint, /⌘1–⌘\d/, `footer: ${w.hint}`);
+  await app.type("2");
+  await sleep(250);
+  s = await app.state();
+  assert.ok(s.dialogs.includes("Snooze until"), "the 2 did not pick a preset: the picker is open");
+  assert.ok(ids(s).includes(a.id), "nothing snoozed");
+  w = await when(app);
+  assert.equal(w.value, "2");
+  assert.ok(w.bad && /Can.t read “2”/.test(w.text), `"2" alone: ${w.text}`);
+  await app.press("enter");
+  await sleep(200);
+  s = await app.state();
+  assert.ok(s.dialogs.includes("Snooze until") && ids(s).includes(a.id), "↵ on '2' does nothing (no preset)");
+  await app.type("w");
+  w = await when(app);
+  assert.equal(w.value, "2w");
+  // Two calendar weeks on, same clock time ("Thu, Dec 17, 10:24 AM", or "Dec 17, 2027, …" across a year).
+  const want = await app.eval(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 14);
+    return `${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d.getMonth()]} ${d.getDate()}`;
+  });
+  assert.ok(w.ok && w.label.startsWith("2w →") && w.label.includes(want), `preview ${w.label} names ${want}`);
+  assert.ok(ids(await app.state()).includes(a.id), "the row stays until ↵");
+  const label = w.label.replace(/^2w → /, "");
+  await app.press("enter");
+  s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "snoozed: the row left the Inbox");
+  assert.ok(s.toasts.some((t) => t === `Snoozed until ${label}`), `toast: ${s.toasts} (want ${label})`);
+});
+
+T("Snooze: every digit typed keeps the picker open (regression: a digit used to pick a preset and snooze)", { covers: ["whenPicker.typed@when-picker"] }, async (app) => {
+  const a = (await app.state()).rows[0];
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  for (const d of "123456789") {
+    await app.press(d);
+    const s = await app.state();
+    assert.ok(s.dialogs.includes("Snooze until") && ids(s).includes(a.id), `after ${d}: picker open, nothing snoozed`);
+  }
+  assert.equal((await when(app)).value, "123456789");
+  await app.press("escape");
+  const s = await app.until((x) => !x.dialogs.length, "Esc closed it");
+  await sleep(150);
+  assert.ok(ids(await app.state()).includes(a.id), "Esc snoozed nothing");
+});
+
+T("Snooze: while an input method is composing, ↵ / ↑↓ / Esc belong to it (no snooze, no highlight move, picker stays)", { covers: ["whenPicker.keys@when-picker"] }, async (app) => {
+  const a = (await app.state()).rows[0];
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  await app.type("2w");
+  assert.ok((await when(app)).ok, "2w parses");
+  const activeIdx = () => app.eval(() => [...document.querySelectorAll(".when-item")].findIndex((e) => e.classList.contains("is-active")));
+  const before = await activeIdx();
+  for (const key of ["ArrowDown", "Enter", "Escape"]) {
+    const prevented = await app.eval((k) => {
+      const el = document.querySelector("[role=dialog].when input");
+      const ev = new KeyboardEvent("keydown", { key: k, isComposing: true, bubbles: true, cancelable: true });
+      el.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    }, key);
+    assert.equal(prevented, false, `composing ${key} is left to the input method`);
+  }
+  await sleep(200);
+  const s = await app.state();
+  assert.ok(s.dialogs.includes("Snooze until") && ids(s).includes(a.id), "nothing snoozed, picker open");
+  assert.equal(await activeIdx(), before, "the highlight did not move");
+  assert.equal((await when(app)).value, "2w");
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "a real Esc closes it");
+});
+
+for (const n of [1, 2, 3]) {
+  T(`Snooze: ⌘${n} picks preset ${n}`, { covers: ["whenPicker.presets@when-picker"] }, async (app) => {
+    const a = (await app.state()).rows[0];
+    await app.press("h");
+    await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+    const presets = (await when(app)).presets;
+    assert.ok(presets.length >= n, `presets: ${presets}`);
+    await app.press(`mod+${n}`);
+    const s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "snoozed");
+    assert.ok(s.toasts.some((t) => t === `Snoozed until ${presets[n - 1]}`), `toast ${s.toasts} names preset ${n} (${presets[n - 1]})`);
+  });
+}
+
+T("Snooze: ⌘2 picks preset 2 even with text in the field; ↓↓ + ↵ picks the highlighted one", { covers: ["whenPicker.presets@when-picker", "whenPicker.keys@when-picker"] }, async (app) => {
+  let a = (await app.state()).rows[0];
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  const presets = (await when(app)).presets;
+  await app.type("fri");
+  await app.press("mod+2");
+  let s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "⌘2 snoozed");
+  assert.ok(s.toasts.some((t) => t === `Snoozed until ${presets[1]}`), `toast ${s.toasts}`);
+  a = s.rows[0];
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker again");
+  const p2 = (await when(app)).presets;
+  await app.press("down", "down");
+  await app.press("enter");
+  s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "↓↓↵ snoozed");
+  assert.ok(s.toasts.some((t) => t.endsWith(`until ${p2[2]}`)), `toast ${s.toasts} names preset 3 (${p2[2]})`);
+});
+
 T("⌫ in the list does nothing (snooze.cancel only exists in Snoozed)", { covers: ["snooze.cancel@list"] }, async (app) => {
   await app.press("j");
   await app.unchanged(() => app.press(key("snooze.cancel")), fp, "list after ⌫");

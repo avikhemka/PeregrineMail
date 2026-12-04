@@ -1,6 +1,6 @@
 // The AI bar's instruction box: wraps and grows with its text, to 6 lines, then scrolls.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fitPrompt, fitTextarea, PROMPT_MAX_LINES } from "./AiComposer";
+import { fitPrompt, fitTextarea, PROMPT_MAX_LINES, toneListKey, TONES } from "./AiComposer";
 
 function fakeBox(contentHeight: number, maxHeight = "none") {
   const style: Record<string, string> = {};
@@ -90,5 +90,45 @@ describe("fitPrompt", () => {
     const t = inComposer(128, () => 0, (box) => box - 68);
     fitPrompt(t);
     expect(t.style.height).toBe("68px");
+  });
+});
+
+describe("toneListKey: the caret is in the describe field, so printable keys type", () => {
+  it("plain digits and shifted digits are the field's, empty or not (\"5th-grade level\", \"@team voice\")", () => {
+    for (const tone of ["", "pirate "]) {
+      for (const d of ["1", "2", "5", "6"]) expect(toneListKey({ key: d, code: `Digit${d}` }, tone)).toBeNull();
+      expect(toneListKey({ key: "!", code: "Digit1", shiftKey: true }, tone)).toBeNull();
+      expect(toneListKey({ key: "@", code: "Digit2", shiftKey: true }, tone)).toBeNull();
+      expect(toneListKey({ key: "w", code: "KeyW" }, tone)).toBeNull();
+    }
+  });
+  it("⌘1–⌘6 pick a tone (by key or physical position), with or without text", () => {
+    expect(toneListKey({ key: "1", code: "Digit1", metaKey: true }, "")).toEqual({ kind: "pick", index: 0 });
+    expect(toneListKey({ key: "6", code: "Digit6", metaKey: true }, "warm")).toEqual({ kind: "pick", index: 5 });
+    expect(toneListKey({ key: "&", code: "Digit6", metaKey: true }, "")).toEqual({ kind: "pick", index: 5 });
+    expect(TONES[5]).toBe("Apologetic");
+  });
+  it("⌘7–⌘9, ⌘0, ⌘⇧digit, ⌃digit, ⌥digit and ⌘V are not picks (⌘V pastes into the field)", () => {
+    expect(toneListKey({ key: "7", code: "Digit7", metaKey: true }, "")).toBeNull();
+    expect(toneListKey({ key: "0", code: "Digit0", metaKey: true }, "")).toBeNull();
+    expect(toneListKey({ key: "2", code: "Digit2", metaKey: true, shiftKey: true }, "")).toBeNull();
+    expect(toneListKey({ key: "2", code: "Digit2", ctrlKey: true }, "")).toBeNull();
+    expect(toneListKey({ key: "™", code: "Digit2", altKey: true }, "")).toBeNull();
+    expect(toneListKey({ key: "v", code: "KeyV", metaKey: true }, "")).toBeNull();
+  });
+  it("↵ uses the typed tone; with nothing typed it does nothing; ⇧↵ is not a pick", () => {
+    expect(toneListKey({ key: "Enter" }, " warm but firm ")).toEqual({ kind: "describe" });
+    expect(toneListKey({ key: "Enter" }, "  ")).toBeNull();
+    expect(toneListKey({ key: "Enter", shiftKey: true }, "warm")).toBeNull();
+  });
+  it("while an input method is composing every key is the field's (↵ commits, not starts)", () => {
+    expect(toneListKey({ key: "Enter", isComposing: true }, "kawaii")).toBeNull();
+    expect(toneListKey({ key: "Enter", keyCode: 229 }, "kawaii")).toBeNull();
+    expect(toneListKey({ key: "1", code: "Digit1", metaKey: true, isComposing: true }, "")).toBeNull();
+  });
+  it("a held 4 auto-repeating into the empty field is swallowed; repeats after text type", () => {
+    expect(toneListKey({ key: "4", code: "Digit4", repeat: true }, "")).toEqual({ kind: "swallow" });
+    expect(toneListKey({ key: "o", code: "KeyO", repeat: true }, "so")).toBeNull();
+    expect(toneListKey({ key: "Backspace", repeat: true }, "")).toBeNull();
   });
 });

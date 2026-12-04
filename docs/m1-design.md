@@ -2130,11 +2130,28 @@ label test.
 
 ## M4 UI: snooze, send later, split inbox (`src/features/{snooze,scheduled,splits}/`)
 
-**Time picker** (`snooze/WhenPicker.tsx`, shared by H and ⌘⇧L): presets from `when.presets(now)`
-(1–5 pick instantly while the field is empty, ↑↓ + Enter), free text parsed live by `parseWhen`
-with the resolved time shown under the field; Enter applies the typed time when there is text
-(a miss shakes, nothing happens), else the highlighted preset. Modal for snooze/reschedule,
-inline (anchored above the footer) in the composer.
+**Time picker** (`snooze/WhenPicker.tsx`, shared by H and ⌘⇧L): the caret is always in the
+time field, so every printable key types into it: a digit is the start of "2w", "3d 9am" or
+"dec 24" and never picks a preset (it used to, while the field was empty: typing "2w" snoozed to
+preset 2 on the 2). Presets from `when.presets(now)` are ⌘1–⌘5 (from anywhere, text or not), or
+↑↓ + Enter while the field is empty. Free text is parsed live by `parseWhen`, with
+"2w → Thu, Dec 17, 10:24 AM" shown under the field; Enter applies the typed time when there is
+text (a miss shakes, nothing happens, and the line says it can't read it; a bare "2" is not a
+time), else the highlighted preset. The keys are `whenPickerKey` in `snooze/model.ts`; the hint
+line reads "Type a time, or ⌘1–⌘N". Modal for snooze/reschedule, inline (anchored above the
+footer) in the composer. "Remind me if no reply" (⌥⌘R) is not this picker: it cycles day
+counts in the composer footer and has no text field.
+
+**Text field + single-key menus (audit, 3 Dec 2026).** Rule: a plain printable key never acts
+while the caret is in a text field; menus that have one use ⌘-digits there. When picker: fixed
+(above). AI edit menu (⌘J on a selection): 1–4 have no field, unchanged (a held digit's auto-repeat
+does not pick again); its tone list keeps the caret in the "describe one" field, so every
+printable key types there ("5th-grade level", "@team voice"; paste and IME work), ⌘1–⌘6 pick a
+tone and Enter uses the typed one (`toneListKey`). Both pickers with a field ignore keys while
+an input method is composing. Send from (1–9) has no text field, unchanged. Move/label picker (L), Change signature (⌥⌘S), the
+command palette, search, recipient autocomplete, the split editor and Settings → AI → Model
+pickers have no plain single-key actions in their fields (arrows, Enter, Tab, Esc only). Settings
+⌘1–⌘0 are modified; the Shortcuts recorder captures every key by design while recording.
 
 **Snooze (SNZ-1/3/6).** H → picker → `snooze_set(items, until)`. Optimistic removal is a local
 hide set (`snooze/store.ts`) that `ProjectedRows` filters out of every view but Snoozed; an

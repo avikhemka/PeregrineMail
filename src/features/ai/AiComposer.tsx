@@ -58,7 +58,30 @@ const OPS: { op: AiEditOp; label: string; key: string; hint: string }[] = [
   { op: "fix-grammar", label: "Fix grammar", key: "3", hint: "Spelling and grammar only; wording stays yours" },
   { op: "tone", label: "Change tone…", key: "4", hint: "Pick a tone, or describe one" },
 ];
-const TONES = ["Friendly", "Formal", "Direct", "Warm", "Confident", "Apologetic"];
+export const TONES = ["Friendly", "Formal", "Direct", "Warm", "Confident", "Apologetic"];
+
+export type ToneKey = { kind: "pick"; index: number } | { kind: "describe" } | { kind: "swallow" } | null;
+
+/** Keys in the AI bar's tone list. The caret is in the "describe one" field, so a plain
+ *  printable key — a digit or a shifted one included — is the field's (null). ⌘1–⌘6 pick a
+ *  tone (by key or physical position); Enter with text uses it. While an input method is
+ *  composing every key is the field's. An auto-repeat into the empty field is swallowed: it is
+ *  the held 4 that opened the list, not a description. */
+export function toneListKey(
+  e: { key: string; code?: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; repeat?: boolean; isComposing?: boolean; keyCode?: number },
+  tone: string,
+  count = TONES.length,
+): ToneKey {
+  if (e.isComposing || e.keyCode === 229) return null;
+  if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    const d = /^Digit([1-9])$/.exec(e.code ?? "")?.[1] ?? (/^[1-9]$/.test(e.key) ? e.key : null);
+    const n = Number(d);
+    if (d && n <= count) return { kind: "pick", index: n - 1 };
+  }
+  if (e.repeat && !tone && e.key.length === 1 && !e.metaKey && !e.ctrlKey) return { kind: "swallow" };
+  if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && tone.trim()) return { kind: "describe" };
+  return null;
+}
 
 /** The instruction box grows with what you type up to this many lines, then scrolls. */
 export const PROMPT_MAX_LINES = 6;
@@ -302,7 +325,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   useLayoutEffect(() => {
     if (phase === "closed") return;
     if (phase === "prompt" && mode === "draft") inputRef.current?.focus();
-    else if (phase === "prompt" && tonePick) toneRef.current?.focus();
+    else if (phase === "prompt" && mode === "edit" && tonePick) toneRef.current?.focus();
     else barRef.current?.focus();
   }, [phase, mode, tonePick]);
 
@@ -517,25 +540,44 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     }
     if (phase === "prompt" && mode === "edit") {
       if (tonePick) {
-        const typing = (e.target as HTMLElement).tagName === "INPUT";
-        const n = Number(k);
-        if (!typing || !tone) {
-          if (n >= 1 && n <= TONES.length && !e.metaKey) {
-            stop();
-            startEdit("tone", TONES[n - 1].toLowerCase());
-            return;
-          }
-        }
-        if (k === "Enter" && tone.trim()) {
+        // Key model (as in the When picker): the caret is in the "describe one" field, so every
+        // printable key types (a description may start with a digit: "5th-grade level"); ⌘1–⌘6
+        // pick a tone; Enter uses the typed one. See toneListKey.
+        const t = toneListKey(
+          {
+            key: k,
+            code: e.nativeEvent.code,
+            metaKey: e.metaKey,
+            ctrlKey: e.ctrlKey,
+            altKey: e.altKey,
+            shiftKey: e.shiftKey,
+            repeat: e.repeat,
+            isComposing: e.nativeEvent.isComposing,
+            keyCode: e.keyCode,
+          },
+          tone,
+        );
+        if (t?.kind === "pick") {
+          stop();
+          startEdit("tone", TONES[t.index].toLowerCase());
+        } else if (t?.kind === "describe") {
           stop();
           startEdit("tone", tone.trim());
+        } else if (t?.kind === "swallow") {
+          stop();
+        } else if (e.target !== toneRef.current && !e.metaKey && !e.ctrlKey && !e.altKey && k.length === 1) {
+          // Focus strayed from the field (a click on the bar): the key still starts the description.
+          stop();
+          setTone((x) => x + k);
+          toneRef.current?.focus();
         }
         return;
       }
       const n = Number(k);
       if (n >= 1 && n <= OPS.length) {
         stop();
-        pickOp(n - 1);
+        // A held digit auto-repeats: only the first press picks (a held 4 must not also pick a tone).
+        if (!e.repeat) pickOp(n - 1);
       } else if (k === "ArrowRight" || k === "ArrowDown" || (k === "Tab" && !e.shiftKey)) {
         stop();
         setOpIdx((i) => (i + 1) % OPS.length);
@@ -631,8 +673,8 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
         {phase === "prompt" && mode === "edit" && tonePick && (
           <div className="ai-tones">
             {TONES.map((t, i) => (
-              <button key={t} className="ai-op" onClick={() => startEdit("tone", t.toLowerCase())} title={`${t} (${i + 1})`} tabIndex={-1}>
-                <kbd>{i + 1}</kbd>
+              <button key={t} className="ai-op" onClick={() => startEdit("tone", t.toLowerCase())} title={`${t} (⌘${i + 1})`} tabIndex={-1}>
+                <kbd>⌘{i + 1}</kbd>
                 {t}
               </button>
             ))}
@@ -640,7 +682,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
               ref={toneRef}
               className="ai-input ai-input--tone"
               value={tone}
-              placeholder="or describe one…"
+              placeholder="or type to describe one…"
               aria-label="Describe a tone"
               onChange={(e) => setTone(e.target.value)}
             />
@@ -674,7 +716,8 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
           {phase === "streaming" && <><kbd>Esc</kbd> stop</>}
           {phase === "inserted" && <><kbd>Z</kbd> undo · <kbd>↵</kbd> keep</>}
           {phase === "review" && <><kbd>↵</kbd> replace · <kbd>R</kbd> retry · <kbd>Esc</kbd> keep original</>}
-          {phase === "prompt" && mode === "edit" && <><kbd>1</kbd>–<kbd>{tonePick ? TONES.length : OPS.length}</kbd> · <kbd>Esc</kbd> {tonePick ? "back" : "close"}</>}
+          {phase === "prompt" && mode === "edit" && !tonePick && <><kbd>1</kbd>–<kbd>{OPS.length}</kbd> · <kbd>Esc</kbd> close</>}
+          {phase === "prompt" && mode === "edit" && tonePick && <><kbd>⌘1</kbd>–<kbd>⌘{TONES.length}</kbd> · <kbd>↵</kbd> typed tone · <kbd>Esc</kbd> back</>}
           {phase === "prompt" && mode === "draft" && <><kbd>Esc</kbd> close</>}
           {phase === "error" && <><kbd>Esc</kbd> close</>}
         </span>

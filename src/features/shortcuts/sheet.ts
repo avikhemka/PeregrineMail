@@ -56,7 +56,7 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true): Shee
     row("ai-shorten", "Shorten", ["1"], "AI edit menu"),
     row("ai-lengthen", "Lengthen", ["2"], "AI edit menu"),
     row("ai-grammar", "Fix grammar", ["3"], "AI edit menu"),
-    row("ai-tone", "Change tone (then 1–6 to pick one)", ["4"], "AI edit menu"),
+    row("ai-tone", "Change tone (then ⌘1–⌘6 to pick one, or type to describe one)", ["4"], "AI edit menu"),
     row("ai-accept", "Write / replace / keep", ["enter"], "AI bar"),
     row("ai-retry", "Retry the edit", ["r"], "AI review"),
     row("ai-undo", "Undo the AI text", ["z"], "after it is inserted"),
@@ -71,6 +71,20 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true): Shee
     row("recipient", "Accept the suggested address", ["tab", "enter"], "To / Cc / Bcc"),
     row("recipient-remove", "Remove the last address", ["backspace"], "To / Cc / Bcc"),
     row("snippet", "Insert a snippet: type ;trigger then Space", ["space"], "after ;trigger"),
+  ];
+}
+
+export const WHEN_GROUP = "In the time picker";
+
+/** Keys inside the When picker (Snooze H, Send later ⌘⇧L; WhenPicker.tsx): the caret is always in
+ *  the time field, so plain digits type ("2w"); presets are ⌘1–⌘5 or ↑/↓ + ↵. */
+export function whenPickerRows(): SheetRow[] {
+  const g = WHEN_GROUP;
+  const note = "Snooze / Send later";
+  return [
+    { id: "when:type", title: "Type a time (“2w”, “3d 9am”, “next fri”); ↵ uses it", keys: ["enter"], group: g, live: true, note },
+    { id: "when:preset", title: "Pick preset 1–5", keys: ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5"], group: g, live: true, note },
+    { id: "when:move", title: "Highlight a preset (↵ picks it while the field is empty)", keys: ["down", "up"], group: g, live: true, note },
   ];
 }
 
@@ -112,6 +126,7 @@ export function groupRows(rows: readonly SheetRow[]): SheetGroup[] {
   for (const r of rows) by.set(r.group, [...(by.get(r.group) ?? []), r]);
   const rank = (g: string) => {
     if (g === COMPOSER_GROUP) return 1000;
+    if (g === WHEN_GROUP) return 1000.5;
     if (g === "Search operators") return 1001;
     const i = GROUP_ORDER.indexOf(g);
     return i < 0 ? 500 : i;
@@ -123,7 +138,7 @@ export function groupRows(rows: readonly SheetRow[]): SheetGroup[] {
 export function sheetRows(defs: readonly CommandInfo[], overrides: Overrides, isLive: (id: string) => boolean, aiOn = true): SheetRow[] {
   const cmds = commandRows(defs, overrides, isLive);
   const keyOf = (id: string) => cmds.find((r) => r.id === id)?.keys ?? [];
-  return [...cmds, ...composerRows(keyOf, aiOn), ...operatorRows()];
+  return [...cmds, ...composerRows(keyOf, aiOn), ...whenPickerRows(), ...operatorRows()];
 }
 
 export const SHEET_COMMAND = "help.shortcuts";
