@@ -2,7 +2,9 @@
 // top of the first account's Inbox. Only the newest message opens; the rest are collapsed (most
 // behind the "N earlier messages" divider). "kestrel" is in collapsed messages only (one split
 // across an inline tag), in the newest message's folded quoted text, and in a preheader the
-// mail hides (never counted); "creme" / "cafe" find accented text, "बैठक" Devanagari. The e2e
+// mail hides (never counted; another copy in the newest message, hidden by a class rule, isn't
+// either); "creme" / "cafe" find accented text, "बैठक" Devanagari, "track your pallet" text
+// under `mso-hide:all` (shown everywhere but Outlook). The e2e
 // suite (reading-and-misc) and the UI bench (ui.find_*) open it.
 
 export interface FindFixtureMessage {
@@ -39,6 +41,13 @@ export const FIND_FIXTURE: { subject: string; sender: { name: string; email: str
     if (i === FIND_FIXTURE_SPECIAL.devanagari) html += "<p>नमस्ते, भोलि बिहान बैठक छ। कृपया समयमै आउनुहोला।</p>";
     if (i === FIND_FIXTURE_SPECIAL.kestrelSplit) html += "<p>Photos of the <b>Kes</b>trel box are in the shared folder.</p>";
     if (i === FIND_FIXTURE_SPECIAL.preheader) html = `<div style="display:none;max-height:0;overflow:hidden">kestrel preview text</div>${html}`;
+    if (i === FIND_FIXTURE_COUNT - 1) {
+      // Hidden by the mail's own stylesheet (a mobile-only copy, never counted), and an
+      // Outlook-only `mso-hide` that every other renderer shows (counted).
+      html +=
+        `<style>.mobile-dup{display:none}</style><div class="mobile-dup">Mobile copy: kestrel update</div>` +
+        `<div style="mso-hide:all"><p>Track your pallet online.</p></div>`;
+    }
     html += `<p>${from === "me" ? "Sam" : "Priya"}</p></div>`;
     if (i === FIND_FIXTURE_COUNT - 1) {
       html +=

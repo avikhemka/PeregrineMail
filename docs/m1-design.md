@@ -2829,7 +2829,9 @@ after 3 KB of description, look-alike hosts, File row → invite and not-downloa
 
 ### ⌘F: find in the conversation (`src/features/thread/{FindBar.tsx,findDom.ts,findText.ts}`)
 
-- **Keys.** `thread.find` (⌘F) opens a compact bar stuck to the top of the open conversation,
+- **Keys.** `thread.find` (⌘F) opens a compact bar floating over the top right of the open
+  conversation (a zero-height sticky dock with the bar absolute inside it: out of flow, so
+  opening and closing never moves the text being read; WebKit has no scroll anchoring),
   focus in its field (the last search selected when it opens again; ⌘F in the open bar selects
   it). `find.next` ⌘G / `find.prev` ⇧⌘G (and ↵ / ⇧↵ in the field) step, wrapping. Esc closes
   it: in the field by its own key, with focus back in the conversation through a `nav.back`
@@ -2848,18 +2850,25 @@ after 3 KB of description, look-alike hosts, File row → invite and not-downloa
   from the parent (`allow-same-origin`; no listener or script in the frame). Collapsed messages:
   their stored body, parsed inert with `DOMParser`. The view fetches only expanded bodies (B5), so
   opening the bar reads every body once in the background (`thread_get` without `expandedOnly`;
-  the cache and the view's detail are untouched); until it lands, and for bodies the engine hasn't
-  downloaded, the snippet. Quoted text (folded or not) is searched; a translation on screen is
-  searched instead of the original. Headers are not. Text the mail hides itself (inline
-  `display:none`, `visibility:hidden`, `mso-hide:all`, `max-height:0`, `opacity:0`, `hidden`; a
-  preheader) is never counted.
+  the cache and the view's detail are untouched) and parses them in ~8 ms slices, newest first,
+  yielding between slices and searching again after each; a body joins the search once parsed.
+  Until then, and for bodies the engine hasn't downloaded, the snippet. Quoted text (folded or
+  not) is searched; a translation on screen is searched instead of the original. Headers are
+  not. Text the mail hides itself is never counted: inline `display:none`, `visibility:hidden`,
+  `max-height:0`, `opacity:0`, `hidden` (a preheader); in a frame on screen also its computed
+  style, so the mail's own `<style>` rules count (`.preheader{display:none}`, mobile-only
+  copies), except our own quote folding. A stored body has no layout, so a class-hidden copy
+  counts until its message opens, then the count corrects. Not `mso-hide:all`: only Outlook
+  hides that.
 - **Matching** (`findText.ts`, pure): one folded string per message with a map back to (text node,
   offset). Case-insensitive; Latin accents ignored (U+0300–U+036F after NFD); Devanagari matched as
   written (vowel signs, viramas and nuktas change the word; NFD on both sides); whitespace runs,
   NBSP and newlines are one space; soft hyphens and zero-width spaces vanish; curly quotes match
   straight ones; block boundaries are a separator a query never contains, inline tags are not.
   Matches don't overlap. Frame indexes are cached per loaded document, stored-body indexes per HTML
-  string: a keystroke is an `indexOf` loop and the ranges around the current match.
+  string in a cache held per conversation (`StoredIndexCache`, unbounded within it and dropped
+  with it: a search touches every message every keystroke, so a smaller cap would re-parse
+  every body each time): a keystroke is an `indexOf` loop and the ranges around the current match.
 - **Highlights: the CSS Custom Highlight API**, in each frame's own registry
   (`frame.contentWindow.CSS.highlights`, a `Highlight` from the frame's realm, styled by
   `::highlight(pg-find)` / `::highlight(pg-find-current)` in `FRAME_BASE_CSS`; the page's registry
@@ -2869,16 +2878,27 @@ after 3 KB of description, look-alike hosts, File row → invite and not-downloa
   quote, a draft, ⌘C or the stored HTML, frame heights don't change, and closing is emptying the
   registries. At most 1,500 ranges are painted at once (around the current match); the count is
   exact.
-- **Current match.** Typing makes the first match on screen current (not in a collapsed message or
-  a folded quote), else the first one, which the first ↵ / ⌘G then reveals instead of stepping:
-  typing never expands or unfolds anything. Stepping onto a collapsed message expands it (the
+- **Current match.** Typing makes current the first match on screen at or below where the owner is
+  reading (under the bar; not in a collapsed message or a folded quote), as a browser's find does,
+  and scrolls only when it is outside the viewport; with none below, the first on screen (wrap);
+  with none on screen, the first one, which the first ↵ / ⌘G then reveals instead of stepping:
+  typing never expands or unfolds anything. Reopening with the last query (⌘F) counts and
+  highlights it the same way but never scrolls; if that match is off screen the first ↵ reveals it. Stepping onto a collapsed message expands it (the
   match is found again by message and ordinal once its frame loads); onto folded quoted text it
   unfolds that message's quote; then the conversation scrolls the match to a third of the way
-  down under the bar (frame offset + the match's rect in the frame).
+  down under the bar (frame offset + the match's rect in the frame). A just-revealed match is kept
+  in view for 1.5 s while the conversation settles under it (a quote unfolding, a body loading
+  above it): every search in that window scrolls it back if it moved out (found by message and
+  ordinal, never by object, since each search builds new matches). Closing sets the bar closed at
+  once, so a refresh queued in the same effect flush paints nothing.
 - **Tests.** `findText.test.ts` (folding, accents, Devanagari, nukta, overlapping, inline vs block,
   surrogate pairs, many matches); e2e `cases/find-in-conversation.mjs` in Chromium and WebKit on
   the `?findthread=1` fixture (`mockFind.ts`: 24 messages, "kestrel" in three collapsed messages, a
-  folded quote and a hidden preheader); bench `ui.find_open`, `ui.find_keystroke` (p95 ≤ 16 ms).
+  folded quote and a hidden preheader; a class-hidden copy and `mso-hide` text in the newest),
+  including: reopen and Esc scroll and shift nothing, typing starts at the reading position,
+  four fast ↵ end on screen; `findDom.test.ts` (hidden-style heuristic, the per-conversation
+  cache, sliced indexing, picking from the viewport); bench `ui.find_open`, `ui.find_keystroke`
+  (p95 ≤ 16 ms).
 
 ### NAV-7 notifications, ACT-6 mute
 

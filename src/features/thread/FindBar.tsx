@@ -21,7 +21,7 @@ import { useCommand } from "../../app/keyboard";
 import { IconChevron, IconClose } from "../../app/icons";
 import { useTranslateVersion } from "../ai/translate";
 import { foldQuery } from "./findText";
-import { clearHighlights, collectSources, paintHighlights, quoteFolded, scrollToMatch, search, visibleNow, type FindMessage, type Match } from "./findDom";
+import { clearHighlights, collectSources, paintHighlights, pickCurrent, quoteFolded, scrollToMatch, search, sliced, StoredIndexCache, type FindMessage, type Match } from "./findDom";
 
 declare global {
   interface Window {
@@ -95,6 +95,13 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
    *  bodies it shows expanded (B5), and a collapsed message must be searchable whole, not by
    *  its snippet. Read in the background; until it lands the search uses what the view has. */
   const stored = useRef<{ tid: string; n: number; bodies: Map<string, string> } | null>(null);
+  /** This conversation's parsed stored bodies: dropped with the conversation (never a global
+   *  cap: a search touches every message, every keystroke). */
+  const indexes = useRef<{ tid: string; cache: StoredIndexCache } | null>(null);
+  const cacheFor = (t: string) => {
+    if (indexes.current?.tid !== t) indexes.current = { tid: t, cache: new StoredIndexCache() };
+    return indexes.current.cache;
+  };
   const messagesOf = (d: ThreadDetail): FindMessage[] => {
     const b = stored.current?.tid === d.id ? stored.current.bodies : null;
     return b ? d.messages.map((m) => (m.bodyHtml === null && b.has(m.id) ? { ...m, bodyHtml: b.get(m.id)! } : m)) : d.messages;
@@ -103,12 +110,27 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
 
   const inset = () => (barRef.current?.offsetHeight ?? 0) + 8;
 
+  /** A match just revealed by ↵: kept in view for a moment while the conversation settles under
+   *  it (an unfolded quote growing its frame, a body loading above it). By (message, ordinal):
+   *  every search builds new match objects. */
+  const settling = useRef<{ mid: string; ord: number; until: number } | null>(null);
+  const isCurrent = (k: { mid: string; ord: number }) => {
+    const c = viewRef.current.matches[viewRef.current.cur];
+    return c && c.mid === k.mid && c.ord === k.ord ? c : null;
+  };
+  const settle = (m: Match) => {
+    settling.current = { mid: m.mid, ord: m.ord, until: performance.now() + 1500 };
+  };
+
   /** Scroll to a live match now, and again once a layout change it caused has landed (an
-   *  unfolded quote grows its frame a frame later). */
+   *  unfolded quote grows its frame a frame later). Finds it again by (message, ordinal), so a
+   *  search in between (a body loaded) does not drop the scroll. */
   const scrollSoon = useCallback((m: Match) => {
+    const key = { mid: m.mid, ord: m.ord };
     const go = () => {
       const el = scroller.current;
-      if (el && openRef.current && viewRef.current.matches[viewRef.current.cur] === m) scrollToMatch(el, m, inset());
+      const c = isCurrent(key);
+      if (el && openRef.current && c) scrollToMatch(el, c, inset());
     };
     requestAnimationFrame(go);
     setTimeout(go, 140);
@@ -125,6 +147,7 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
       return; // the body's load (onBodyLoaded) finds it again and scrolls
     }
     pending.current = null;
+    settle(m);
     if (quoteFolded(m)) {
       m.src.li?.querySelector<HTMLButtonElement>(".quoted-toggle")?.click();
       scrollSoon(m);
@@ -134,24 +157,28 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
   }, [scroller, setExpanded, scrollSoon]);
 
   /** Search again. `typed`: the query changed (the current match becomes the first one on
-   *  screen); else the conversation changed under the same query (a body loaded, a message
-   *  expanded, a translation): keep the current match where it was. */
-  const run = useCallback((q: string, typed: boolean) => {
+   *  screen at or below where the owner is reading); else the conversation changed under the
+   *  same query (a body loaded, a message expanded, a translation): keep the current match
+   *  where it was. `scroll` (typed only): bring that match into view; not when the bar opens
+   *  again with the last query (nothing moves until the owner types or presses ↵). */
+  const run = useCallback((q: string, typed: boolean, scroll = true) => {
     const el = scroller.current;
     const d = detailRef.current;
     const needle = foldQuery(q);
     if (!el || !d || !needle) {
       clearHighlights();
       pending.current = null;
+      settling.current = null;
       setView(EMPTY);
       return;
     }
-    const matches = search(collectSources(el, messagesOf(d)), needle);
+    const matches = search(collectSources(el, messagesOf(d), cacheFor(d.id)), needle);
     let next: View;
     if (typed) {
       pending.current = null;
-      const vis = matches.findIndex(visibleNow);
-      next = { matches, cur: vis >= 0 ? vis : 0, revealed: vis >= 0 };
+      settling.current = null;
+      const p = pickCurrent(el, matches, inset());
+      next = { matches, cur: p.i >= 0 ? p.i : 0, revealed: p.i >= 0 && (scroll || p.inView) };
     } else {
       const prev = viewRef.current;
       const was = prev.matches[prev.cur];
@@ -165,9 +192,14 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
     const m = matches[next.cur];
     if (!m) return;
     if (typed) {
-      if (next.revealed) scrollToMatch(el, m, inset());
+      if (scroll && next.revealed) scrollToMatch(el, m, inset());
     } else if (pending.current && m.mid === pending.current.mid && m.ord === pending.current.ord && m.src.kind === "live") {
       reveal(next, next.cur);
+    } else if (!pending.current && settling.current && m.src.kind === "live" && m.mid === settling.current.mid && m.ord === settling.current.ord) {
+      // Just revealed, and the conversation moved under it (a body loaded above, a quote
+      // grew): keep it in view (a no-op when it still is).
+      if (performance.now() < settling.current.until) scrollToMatch(el, m, inset());
+      else settling.current = null;
     }
   }, [scroller, reveal]);
 
@@ -192,7 +224,11 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
 
   const close = useCallback(() => {
     clearHighlights();
+    // Closed now, not at the next render: a refresh queued in the same effect flush (another
+    // conversation) must see the bar closed and paint nothing.
+    openRef.current = false;
     pending.current = null;
+    settling.current = null;
     const input = inputRef.current;
     const hadFocus = !!input && document.activeElement === input;
     setOpen(false);
@@ -224,7 +260,8 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
     const input = inputRef.current;
     input?.focus({ preventScroll: true });
     input?.select();
-    if (queryRef.current) run(queryRef.current, true);
+    // Count and highlights only: the view stays where the owner is reading.
+    if (queryRef.current) run(queryRef.current, true, false);
     if (openT0.current !== null) benchPush("__pgFindOpen", openT0.current);
     openT0.current = null;
   }, [open, run]);
@@ -257,7 +294,9 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
   useEffect(refresh, [expanded, detail, trVersion, refresh]);
 
   // The bar is open: read the bodies the view doesn't hold (once per conversation and message
-  // count), index them while the owner types, and search again when they land.
+  // count) and index them in slices while the owner types, newest first (a long conversation of
+  // heavy HTML must not freeze typing). A body joins the search once it is indexed; until then
+  // its snippet stands in. Each slice searches again.
   const msgCount = detail?.messages.length ?? 0;
   useEffect(() => {
     if (!open || !msgCount) return;
@@ -265,30 +304,32 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
     if (!d || d.id !== tid) return;
     if (!d.messages.some((m) => m.bodyHtml === null)) return;
     if (stored.current?.tid === tid && stored.current.n === msgCount) return;
-    stored.current = { tid, n: msgCount, bodies: stored.current?.tid === tid ? stored.current.bodies : new Map() };
+    const st = { tid, n: msgCount, bodies: stored.current?.tid === tid ? stored.current.bodies : new Map<string, string>() };
+    stored.current = st;
     let live = true;
     let done = false;
+    const cancelled = () => !live || stored.current !== st;
     api.threadGet(tid).then(
       (full) => {
-        done = true;
-        if (!live || stored.current?.tid !== tid) return;
-        for (const m of full.messages) if (m.bodyHtml !== null) stored.current.bodies.set(m.id, m.bodyHtml);
-        const el = scroller.current;
-        const cur = detailRef.current;
-        if (el && cur?.id === tid) collectSources(el, messagesOf(cur)); // index now, not on the next keystroke
-        refresh();
+        if (cancelled()) return;
+        const cache = cacheFor(tid);
+        const todo = full.messages.filter((m) => m.bodyHtml !== null && !st.bodies.has(m.id)).reverse();
+        sliced(todo, (m) => {
+          cache.get(m.bodyHtml, m.snippet);
+          st.bodies.set(m.id, m.bodyHtml!);
+        }, { budgetMs: 8, cancelled, onSlice: refresh, onDone: () => (done = true) });
       },
       () => {
         done = true;
-        if (stored.current?.tid === tid) stored.current.n = -1; // try again on the next open
+        if (stored.current === st) st.n = -1; // try again on the next open
       },
     );
     return () => {
       live = false;
-      // Closed (or another conversation) before the bodies came: read them again next time.
-      if (!done && stored.current?.tid === tid) stored.current.n = -1;
+      // Closed (or another conversation) before every body was indexed: the rest next time.
+      if (!done && stored.current === st) st.n = -1;
     };
-  }, [open, tid, msgCount, refresh, scroller]);
+  }, [open, tid, msgCount, refresh]);
 
   // ── keys ──
   useCommand("thread.find", () => {
@@ -347,41 +388,44 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
   };
 
   const n = view.matches.length;
+  // Out of flow (a zero-height sticky dock): opening and closing never moves the conversation.
   const bar = open ? (
-    <div className="tv-find" role="search" aria-label="Find in conversation" ref={barRef}>
-      <input
-        ref={inputRef}
-        className="tv-find-input"
-        type="text"
-        aria-label="Find in conversation"
-        placeholder="Find in conversation"
-        spellCheck={false}
-        autoComplete="off"
-        autoCorrect="off"
-        autoCapitalize="off"
-        value={query}
-        onChange={(e) => {
-          typeT0.current = eventTime();
-          const q = e.target.value;
-          queryRef.current = q;
-          setQuery(q);
-          run(q, true);
-        }}
-        onKeyDown={onKeyDown}
-      />
-      <span className="tv-find-count" aria-live="polite" data-none={query && foldQuery(query) && !n ? "" : undefined}>
-        {!foldQuery(query) ? "" : n ? `${view.cur + 1} of ${n}` : "No matches"}
-      </span>
-      {/* Buttons keep focus in the field (mousedown), so typing goes on after a click. */}
-      <button type="button" className="tv-find-btn tv-find-prev" title="Previous match (⇧↵, ⇧⌘G)" aria-label="Previous match" disabled={!n} onMouseDown={(e) => e.preventDefault()} onClick={() => step(-1)}>
-        <IconChevron open size={14} />
-      </button>
-      <button type="button" className="tv-find-btn" title="Next match (↵, ⌘G)" aria-label="Next match" disabled={!n} onMouseDown={(e) => e.preventDefault()} onClick={() => step(1)}>
-        <IconChevron open size={14} />
-      </button>
-      <button type="button" className="tv-find-btn" title="Close (Esc)" aria-label="Close find" onMouseDown={(e) => e.preventDefault()} onClick={close}>
-        <IconClose size={13} />
-      </button>
+    <div className="tv-find-dock">
+      <div className="tv-find" role="search" aria-label="Find in conversation" ref={barRef}>
+        <input
+          ref={inputRef}
+          className="tv-find-input"
+          type="text"
+          aria-label="Find in conversation"
+          placeholder="Find in conversation"
+          spellCheck={false}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          value={query}
+          onChange={(e) => {
+            typeT0.current = eventTime();
+            const q = e.target.value;
+            queryRef.current = q;
+            setQuery(q);
+            run(q, true);
+          }}
+          onKeyDown={onKeyDown}
+        />
+        <span className="tv-find-count" aria-live="polite" data-none={query && foldQuery(query) && !n ? "" : undefined}>
+          {!foldQuery(query) ? "" : n ? `${view.cur + 1} of ${n}` : "No matches"}
+        </span>
+        {/* Buttons keep focus in the field (mousedown), so typing goes on after a click. */}
+        <button type="button" className="tv-find-btn tv-find-prev" title="Previous match (⇧↵, ⇧⌘G)" aria-label="Previous match" disabled={!n} onMouseDown={(e) => e.preventDefault()} onClick={() => step(-1)}>
+          <IconChevron open size={14} />
+        </button>
+        <button type="button" className="tv-find-btn" title="Next match (↵, ⌘G)" aria-label="Next match" disabled={!n} onMouseDown={(e) => e.preventDefault()} onClick={() => step(1)}>
+          <IconChevron open size={14} />
+        </button>
+        <button type="button" className="tv-find-btn" title="Close (Esc)" aria-label="Close find" onMouseDown={(e) => e.preventDefault()} onClick={close}>
+          <IconClose size={13} />
+        </button>
+      </div>
     </div>
   ) : null;
 

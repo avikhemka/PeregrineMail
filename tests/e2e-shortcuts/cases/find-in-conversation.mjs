@@ -184,6 +184,104 @@ test("⌘F reopens with the last search selected and highlighted again", { query
   await funtil(app, (x) => x.count === "No matches" && x.all + x.cur === 0, "No matches, no highlights");
 });
 
+/** The conversation's scroll position, and where a message's top is on screen. */
+const scrollState = (app, mid = "m23") =>
+  app.eval((m) => {
+    const a = document.querySelector("article.tv[data-thread-id]");
+    const li = [...a.querySelectorAll(".tv-msgs:not(.tv-prerender) > li[data-mid]")].find((x) => x.getAttribute("data-mid").endsWith(`:${m}`));
+    return { top: a.scrollTop, max: a.scrollHeight - a.clientHeight, msgTop: li ? li.getBoundingClientRect().top : null };
+  }, mid);
+const scrollTo = (app, y) => app.eval((v) => (document.querySelector("article.tv[data-thread-id]").scrollTop = v), y);
+/** Scroll so message `mid` starts just under the top of the conversation. */
+const scrollToMsg = (app, mid) =>
+  app.eval((m) => {
+    const a = document.querySelector("article.tv[data-thread-id]");
+    const li = [...a.querySelectorAll(".tv-msgs:not(.tv-prerender) > li[data-mid]")].find((x) => x.getAttribute("data-mid").endsWith(`:${m}`));
+    a.scrollTop += li.getBoundingClientRect().top - a.getBoundingClientRect().top - 60;
+    return a.scrollTop;
+  }, mid);
+
+/** Step "kestrel" through every match, so m0, m6 and m12 are open and the quote unfolded; Esc. */
+async function openAllKestrel(app) {
+  await openFind(app);
+  await app.type("kestrel");
+  await funtil(app, (x) => x.count === "1 of 4", "1 of 4");
+  for (const n of [1, 2, 3, 4]) {
+    await app.press("enter");
+    await funtil(app, (x) => x.count === `${n} of 4` && x.curVisible, `${n} of 4 on screen`);
+  }
+  await app.press("escape");
+  await funtil(app, (x) => !x.open, "closed");
+  await app.settle(200);
+}
+
+test("⌘F reopened with the last search, and Esc, move nothing on screen", { query: FIND }, async (app) => {
+  await openFixture(app);
+  await openAllKestrel(app);
+  // Reading in the middle: ⌘F finds the old query again (count, highlights) without scrolling,
+  // and the bar floats over the conversation instead of pushing it down.
+  for (const where of ["middle", "top"]) {
+    const s0 = await scrollState(app);
+    await scrollTo(app, where === "top" ? 0 : Math.round(s0.max / 2));
+    await app.settle(100);
+    const before = await scrollState(app);
+    await app.press("mod+f");
+    const f = await funtil(app, (x) => x.open && x.focused && /of 4$/.test(x.count ?? ""), `${where}: found again on open`);
+    assert.ok(f.all + f.cur >= 4, "every match highlighted again");
+    await app.settle(300); // past any deferred scroll
+    const after = await scrollState(app);
+    assert.equal(after.top, before.top, `${where}: ⌘F does not scroll to the old query's match`);
+    assert.equal(after.msgTop, before.msgTop, `${where}: opening the bar shifts nothing`);
+    await app.press("escape");
+    await funtil(app, (x) => !x.open, "closed");
+    await app.settle(100);
+    const closed = await scrollState(app);
+    assert.equal(closed.top, before.top, `${where}: Esc does not scroll`);
+    assert.equal(closed.msgTop, before.msgTop, `${where}: closing the bar shifts nothing`);
+  }
+});
+
+test("Typing starts at the first match where the owner is reading, not at the top of the conversation", { query: FIND }, async (app) => {
+  await openFixture(app);
+  await openAllKestrel(app);
+  // m0, m6, m12 open. Reading m12: typing picks its match and the view stays there.
+  await scrollToMsg(app, "m12");
+  await app.settle(100);
+  const before = await scrollState(app, "m12");
+  await openFind(app);
+  await app.press("mod+a");
+  await app.type("kestrel");
+  const f = await funtil(app, (x) => x.count === "3 of 4" && x.curVisible, "3 of 4: the match in m12, on screen");
+  assert.equal(f.curText, "Kestrel");
+  const after = await scrollState(app, "m12");
+  assert.ok(Math.abs(after.top - before.top) < 2, `the view stays on m12 (scrollTop ${before.top} -> ${after.top})`);
+  // Nothing at or below the reading position: wraps to the first match on screen.
+  await app.press("escape");
+  await funtil(app, (x) => !x.open, "closed");
+  await scrollToMsg(app, "m23");
+  await openFind(app);
+  await app.type("roofer");
+  await funtil(app, (x) => x.count === "1 of 1" && x.curVisible && x.curText === "roofer", "wraps up to m0's match and shows it");
+});
+
+test("↵ pressed fast lands on screen; class-hidden text isn't counted, mso-hide text is", { query: FIND }, async (app) => {
+  await openFixture(app);
+  await openFind(app);
+  await app.type("kestrel");
+  await funtil(app, (x) => x.count === "1 of 4", "1 of 4 (the class-hidden copy in m23 is not a match)");
+  for (let i = 0; i < 4; i++) await app.page.keyboard.press("Enter");
+  await funtil(app, (x) => x.count === "4 of 4" && x.unfolded === 1 && x.curVisible, "4 of 4 in the unfolded quote, on screen", 5000);
+  await app.settle(400);
+  const f = await fstate(app);
+  assert.ok(f.curVisible, "still on screen once every body has settled");
+  await app.press("mod+a");
+  await app.type("mobile copy");
+  await funtil(app, (x) => x.count === "No matches", "text the mail's stylesheet hides is not counted");
+  await app.press("mod+a");
+  await app.type("track your pallet");
+  await funtil(app, (x) => x.count === "1 of 1" && x.curText === "Track your pallet" && x.curVisible, "mso-hide:all text (visible here) is found");
+});
+
 test("Find is accent-insensitive and finds Devanagari; ↵ opens the message", { query: FIND }, async (app) => {
   await openFixture(app);
   await openFind(app);

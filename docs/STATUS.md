@@ -695,7 +695,7 @@ no shortcut worked until focus was moved out.
 
 ## Find in the conversation: ⌘F (branch `find-in-conversation`, owner request 4 Dec 2026)
 
-- **⌘F in an open conversation** opens a find bar at its top: incremental (no debounce),
+- **⌘F in an open conversation** opens a find bar over its top right: incremental (no debounce),
   case- and accent-insensitive, Devanagari as written; "3 of 12"; ↵ / ⌘G next, ⇧↵ / ⇧⌘G
   previous, wrapping; Esc closes and clears, and J / K work at once. It searches every message:
   bodies on screen (inside their sandboxed frames, read from the app), collapsed messages (their
@@ -708,6 +708,11 @@ no shortcut worked until focus was moved out.
   the sheet, Settings or the palette it does nothing.
 - Shortcut sheet: "Find in conversation ⌘F", "Next match ⌘G", "Previous match ⇧⌘G"; all
   remappable in Settings → Shortcuts.
-- Tested: unit (matcher), the shortcut e2e suite in Chromium and WebKit (100 % coverage, new
-  `find` context and cases), UI bench `ui.find_open` / `ui.find_keystroke`. Not yet tried in the
-  packaged WKWebView app with real mail.
+- Review fixes: the bar floats over the conversation (out of flow), so opening and closing
+  never moves the text; reopening with the last query never scrolls; typing starts at the match
+  where the owner is reading, not the top of the conversation; fast ↵ presses end on screen;
+  text hidden by the mail's own stylesheet isn't counted, `mso-hide:all` text is; stored bodies
+  are parsed in slices into a per-conversation cache (no re-parse per keystroke in long threads).
+- Tested: unit (matcher, findDom helpers), the shortcut e2e suite in Chromium and WebKit (100 %
+  coverage, new `find` context and cases), UI bench `ui.find_open` / `ui.find_keystroke`. Not yet
+  tried in the packaged WKWebView app with real mail.

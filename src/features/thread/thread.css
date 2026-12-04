@@ -1039,16 +1039,25 @@
   background: var(--mail-paper);
 }
 
-/* ⌘F: find in conversation (FindBar.tsx). Sticks to the top of the conversation while it scrolls. */
-.tv-find {
+/* ⌘F: find in conversation (FindBar.tsx). Floats over the top right of the conversation and
+   sticks there while it scrolls. The dock is sticky and zero-height, the bar absolute inside
+   it: out of flow, so opening and closing never moves the text being read (WebKit has no
+   scroll anchoring to hide a shift). */
+.tv-find-dock {
   position: sticky;
   top: var(--s-2);
   z-index: 6;
+  height: 0;
+}
+
+.tv-find {
+  position: absolute;
+  top: 0;
+  right: 0;
   display: flex;
   align-items: center;
   gap: 2px;
   width: min(420px, 100%);
-  margin: 0 0 var(--s-3) auto;
   padding: 3px 4px 3px 10px;
   border: 1px solid var(--rule-strong);
   border-radius: var(--r-2);

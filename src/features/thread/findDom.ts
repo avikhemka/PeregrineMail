@@ -19,17 +19,35 @@ const INLINE = new Set([
   "A", "ABBR", "B", "BDI", "BDO", "BIG", "CITE", "CODE", "DATA", "DEL", "DFN", "EM", "FONT", "I", "INS", "KBD", "LABEL", "MARK",
   "NOBR", "Q", "S", "SAMP", "SMALL", "SPAN", "STRIKE", "STRONG", "SUB", "SUP", "TIME", "TT", "U", "VAR", "WBR", "O:P",
 ]);
-const HIDDEN_STYLE = /display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all|max-height\s*:\s*0(px)?\s*(;|!|$)|opacity\s*:\s*0(\.0*)?\s*(;|!|$)/i;
+// Not `mso-hide:all`: it only hides in Outlook's Word renderer; WebKit and Chromium show that text.
+const HIDDEN_STYLE = /display\s*:\s*none|visibility\s*:\s*hidden|max-height\s*:\s*0(px)?\s*(;|!|$)|opacity\s*:\s*0(\.0*)?\s*(;|!|$)/i;
 
-/** Hidden by the mail itself (a preheader, an Outlook-only block): never counted. */
-function hiddenByMail(el: Element): boolean {
-  if (el.hasAttribute("hidden")) return true;
-  const st = el.getAttribute("style");
-  return !!st && HIDDEN_STYLE.test(st);
+/** An inline style that hides its element (a preheader): what a stored body, which has no
+ *  layout, can tell. */
+export function inlineHidden(style: string | null): boolean {
+  return !!style && HIDDEN_STYLE.test(style);
 }
 
-/** Every visible text node under `root`, with block ids and whether it is in quoted text. */
-export function textParts(root: Element): Part<Text>[] {
+/** Hidden by the mail itself (a preheader, a mobile-only block): never counted. `live`: the
+ *  element is laid out (a frame on screen), so the mail's own <style> rules count too
+ *  (`.preheader{display:none}`). Folded quoted text is ours, not the mail's: still searched. */
+function hiddenByMail(el: Element, live: boolean): boolean {
+  if (el.hasAttribute("hidden")) return true;
+  if (inlineHidden(el.getAttribute("style"))) return true;
+  if (!live || el.classList.contains("pg-quoted")) return false;
+  const view = el.ownerDocument.defaultView;
+  if (!view) return false;
+  try {
+    const cs = view.getComputedStyle(el);
+    return cs.display === "none" || cs.visibility === "hidden" || cs.visibility === "collapse";
+  } catch {
+    return false;
+  }
+}
+
+/** Every visible text node under `root`, with block ids and whether it is in quoted text.
+ *  `live`: `root` is on screen, and what the mail's stylesheet hides is left out too. */
+export function textParts(root: Element, live = false): Part<Text>[] {
   const parts: Part<Text>[] = [];
   let block = 0;
   const walk = (el: Element, quoted: boolean) => {
@@ -45,7 +63,7 @@ export function textParts(root: Element): Part<Text>[] {
           block++;
           continue;
         }
-        if (hiddenByMail(c)) continue;
+        if (hiddenByMail(c, live)) continue;
         const inline = INLINE.has(tag);
         if (!inline) block++;
         walk(c, quoted || c.classList.contains("pg-quoted"));
@@ -83,31 +101,68 @@ export interface Match {
 }
 
 const frameIndexes = new WeakMap<Element, TextIndex<Text>>();
-const storedIndexes = new Map<string, TextIndex<Text | null>>();
 
 function frameIndex(root: Element): TextIndex<Text> {
   let idx = frameIndexes.get(root);
   if (!idx) {
-    idx = buildIndex(textParts(root));
+    idx = buildIndex(textParts(root, true));
     frameIndexes.set(root, idx);
   }
   return idx;
 }
 
-/** The stored HTML of a message not on screen, parsed inert (no images load, nothing runs). */
-function storedIndex(html: string | null, snippet: string): TextIndex<Text | null> {
-  const key = html ?? `\u0000${snippet}`;
-  let idx = storedIndexes.get(key);
-  if (!idx) {
-    if (html === null || typeof DOMParser === "undefined") idx = buildIndex<Text | null>([{ node: null, text: snippet, block: 0 }]);
-    else {
-      const doc = new DOMParser().parseFromString(`<div id="pg-root">${html}</div>`, "text/html");
-      idx = buildIndex<Text | null>(textParts(doc.getElementById("pg-root") ?? doc.body));
-    }
-    if (storedIndexes.size > 200) storedIndexes.delete(storedIndexes.keys().next().value as string);
-    storedIndexes.set(key, idx);
+/** The indexes of one conversation's stored bodies (and snippets), parsed inert (no images
+ *  load, nothing runs). One per conversation, unbounded within it: a search touches every
+ *  message of the conversation on every keystroke, so a cap below its size would evict what
+ *  the next keystroke needs and re-parse every body each time. The owner drops it with the
+ *  conversation. */
+export class StoredIndexCache {
+  private map = new Map<string, TextIndex<Text | null>>();
+  get size(): number {
+    return this.map.size;
   }
-  return idx;
+  has(html: string | null, snippet: string): boolean {
+    return this.map.has(html ?? `\u0000${snippet}`);
+  }
+  get(html: string | null, snippet: string): TextIndex<Text | null> {
+    const key = html ?? `\u0000${snippet}`;
+    let idx = this.map.get(key);
+    if (!idx) {
+      if (html === null || typeof DOMParser === "undefined") idx = buildIndex<Text | null>([{ node: null, text: snippet, block: 0 }]);
+      else {
+        const doc = new DOMParser().parseFromString(`<div id="pg-root">${html}</div>`, "text/html");
+        idx = buildIndex<Text | null>(textParts(doc.getElementById("pg-root") ?? doc.body));
+      }
+      this.map.set(key, idx);
+    }
+    return idx;
+  }
+}
+
+/** Run `work` over `items` in slices of about `budgetMs`, yielding to the page between slices
+ *  (typing stays responsive while a long conversation's bodies are parsed). `onSlice` after
+ *  each slice, `onDone` once all are done; `cancelled` stops it between items. */
+export function sliced<T>(
+  items: readonly T[],
+  work: (item: T) => void,
+  o: { budgetMs: number; onSlice?: () => void; onDone?: () => void; cancelled?: () => boolean; now?: () => number; schedule?: (f: () => void) => void },
+): void {
+  const now = o.now ?? (() => performance.now());
+  const schedule = o.schedule ?? ((f) => setTimeout(f, 0));
+  let i = 0;
+  const slice = () => {
+    if (o.cancelled?.()) return;
+    const t0 = now();
+    while (i < items.length) {
+      work(items[i++]);
+      if (o.cancelled?.()) return;
+      if (now() - t0 >= o.budgetMs) break;
+    }
+    o.onSlice?.();
+    if (i < items.length) schedule(slice);
+    else o.onDone?.();
+  };
+  schedule(slice);
 }
 
 export interface FindMessage {
@@ -119,7 +174,7 @@ export interface FindMessage {
 const esc = (s: string) => (typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : s.replace(/["\\]/g, "\\$&"));
 
 /** One source per message, in order: what is on screen where it is loaded, else the stored body. */
-export function collectSources(container: Element, messages: readonly FindMessage[]): Source[] {
+export function collectSources(container: Element, messages: readonly FindMessage[], stored: StoredIndexCache): Source[] {
   const out: Source[] = [];
   for (const m of messages) {
     const li = container.querySelector(`li[data-mid="${esc(m.id)}"]`);
@@ -128,7 +183,7 @@ export function collectSources(container: Element, messages: readonly FindMessag
       if (tr) {
         // A translation on screen: search what is visible (small, plain paragraphs: not cached,
         // it may still be streaming).
-        out.push({ mid: m.id, kind: "live", index: buildIndex(textParts(tr)), doc: tr.ownerDocument, win: tr.ownerDocument.defaultView ?? undefined, li });
+        out.push({ mid: m.id, kind: "live", index: buildIndex(textParts(tr, true)), doc: tr.ownerDocument, win: tr.ownerDocument.defaultView ?? undefined, li });
         continue;
       }
       const frame = li.querySelector<HTMLIFrameElement>(".msg-body iframe");
@@ -143,7 +198,7 @@ export function collectSources(container: Element, messages: readonly FindMessag
         continue;
       }
     }
-    out.push({ mid: m.id, kind: "virtual", index: storedIndex(m.bodyHtml, m.snippet), li });
+    out.push({ mid: m.id, kind: "virtual", index: stored.get(m.bodyHtml, m.snippet), li });
   }
   return out;
 }
@@ -260,27 +315,80 @@ export function paintedCounts(): { all: number; current: number } {
 
 // ── scrolling ──────────────────────────────────────────────────────────
 
-/** Scroll the conversation so the match is in view below the find bar (no-op when it already
- *  is). Frame-local rects are offset by the frame's own position. Returns false when the match
- *  has no box yet (folded quote, frame not laid out). */
-export function scrollToMatch(scroller: HTMLElement, m: Match, topInset: number): boolean {
+/** A live match's box in the page's coordinates (frame-local rects offset by the frame's own
+ *  position), or null when it has none (virtual, folded quote, frame not laid out). */
+function matchBox(m: Match): { top: number; bottom: number } | null {
   const r = rangeOf(m);
-  if (!r) return false;
-  const rects = r.getClientRects();
-  if (!rects.length) return false;
+  if (!r || !r.getClientRects().length) return null;
   const box = r.getBoundingClientRect();
-  let top = box.top;
-  let bottom = box.bottom;
-  if (m.src.frame) {
-    const fr = m.src.frame.getBoundingClientRect();
-    top += fr.top;
-    bottom += fr.top;
-  }
+  const off = m.src.frame ? m.src.frame.getBoundingClientRect().top : 0;
+  return { top: box.top + off, bottom: box.bottom + off };
+}
+
+/** The part of the conversation the owner can read: under the find bar, above the bottom edge. */
+function viewport(scroller: HTMLElement, topInset: number) {
   const sr = scroller.getBoundingClientRect();
-  const viewTop = sr.top + topInset + 8;
-  const viewBottom = sr.bottom - 24;
-  if (top >= viewTop && bottom <= viewBottom) return true;
+  return { sr, top: sr.top + topInset + 8, bottom: sr.bottom - 24 };
+}
+
+/** First of `n` candidates whose box ends below `top` (boxes in document order); `skip(i)`
+ *  answers cheaply for candidates whose whole message is above it. Falls back to the first
+ *  candidate with a box (wrapping, as a browser's find does), else -1. */
+export function firstFrom(
+  n: number,
+  candidate: (i: number) => boolean,
+  skip: (i: number) => boolean,
+  boxOf: (i: number) => { top: number; bottom: number } | null,
+  top: number,
+): { i: number; box: { top: number; bottom: number } | null } {
+  let first = -1;
+  for (let i = 0; i < n; i++) {
+    if (!candidate(i)) continue;
+    if (skip(i)) {
+      if (first < 0) first = i;
+      continue;
+    }
+    const b = boxOf(i);
+    if (!b) continue;
+    if (first < 0) first = i;
+    if (b.bottom > top) return { i, box: b };
+  }
+  return { i: first, box: null };
+}
+
+/** The match to make current when the query changes: the first one on screen at or below
+ *  where the owner is reading (not the first in the conversation), else the first one on
+ *  screen anywhere. `inView`: it is inside the viewport already (no scroll needed). */
+export function pickCurrent(scroller: HTMLElement, matches: readonly Match[], topInset: number): { i: number; inView: boolean } {
+  const vp = viewport(scroller, topInset);
+  const bottoms = new Map<Source, number>();
+  const msgBottom = (src: Source) => {
+    let b = bottoms.get(src);
+    if (b === undefined) {
+      const el = src.frame ?? src.li;
+      b = el ? el.getBoundingClientRect().bottom : Infinity;
+      bottoms.set(src, b);
+    }
+    return b;
+  };
+  const r = firstFrom(
+    matches.length,
+    (i) => visibleNow(matches[i]),
+    (i) => msgBottom(matches[i].src) <= vp.top,
+    (i) => matchBox(matches[i]),
+    vp.top,
+  );
+  return { i: r.i, inView: !!r.box && r.box.top >= vp.top && r.box.bottom <= vp.bottom };
+}
+
+/** Scroll the conversation so the match is in view below the find bar (no-op when it already
+ *  is). Returns false when the match has no box yet (folded quote, frame not laid out). */
+export function scrollToMatch(scroller: HTMLElement, m: Match, topInset: number): boolean {
+  const box = matchBox(m);
+  if (!box) return false;
+  const vp = viewport(scroller, topInset);
+  if (box.top >= vp.top && box.bottom <= vp.bottom) return true;
   // A third of the way down the space under the bar, as a browser's find does.
-  scroller.scrollTop += top - (sr.top + topInset + (sr.height - topInset) / 3);
+  scroller.scrollTop += box.top - (vp.sr.top + topInset + (vp.sr.height - topInset) / 3);
   return true;
 }
