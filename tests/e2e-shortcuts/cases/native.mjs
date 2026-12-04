@@ -46,13 +46,13 @@ test("⌘N opens 'New message' like C (File → New Email in the menu bar)", { c
   await composerUntil(app, (c) => c?.title === "New message", "⌘N in a conversation");
 });
 
-test("menu-bar commands run the keymap command: New Email, Go to Snoozed, Keyboard Shortcuts", {}, async (app) => {
+test("menu-bar commands run the keymap command: New Email, Go to Reminders, Keyboard Shortcuts", {}, async (app) => {
   await intent(app, { kind: "command", id: "compose.new" });
   await composerUntil(app, (c) => c?.title === "New message", "File → New Email");
   await app.press("escape");
   await composerUntil(app, (c) => c === null, "composer closed");
   await intent(app, { kind: "command", id: "go.snoozed" });
-  await app.until((s) => s.title === "Snoozed", "View → Go to Snoozed");
+  await app.until((s) => s.title === "Reminders", "View → Go to Reminders");
   await intent(app, { kind: "command", id: "go.inbox" });
   await app.until((s) => s.title === "Inbox", "Dock → Open Inbox");
   await intent(app, { kind: "command", id: "help.shortcuts" });
@@ -117,5 +117,5 @@ test("Dock / menu-bar icon / hotkey New Email over Settings or the palette close
   await app.press("mod+k");
   await app.until((s) => s.dialogs.length > 0, "palette open");
   await intent(app, { kind: "command", id: "go.snoozed" });
-  await app.until((s) => s.title === "Snoozed" && s.dialogs.length === 0, "Open a view over the palette");
+  await app.until((s) => s.title === "Reminders" && s.dialogs.length === 0, "Open a view over the palette");
 });

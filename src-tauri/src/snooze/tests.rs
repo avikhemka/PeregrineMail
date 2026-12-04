@@ -357,7 +357,7 @@ fn follow_up_cancels_on_reply_and_fires_otherwise() {
     let f = e.w.follow_up_set(G, &gt, NOW + 3 * 86_400, true, NOW).unwrap();
     assert_eq!(f.due, NOW + 3 * 86_400);
     e.w.follow_up_set(G, &other, NOW + 2 * 86_400, true, NOW).unwrap();
-    assert!(matches!(e.w.follow_up_set(G, &gt, NOW + 0 * 86_400, true, NOW), Err(WorkflowError::Invalid(_))));
+    assert!(matches!(e.w.follow_up_set(G, &gt, NOW, true, NOW), Err(WorkflowError::Invalid(_))));
     assert_eq!(e.w.follow_ups_list().unwrap().len(), 2);
 
     // Someone else replies on `other`: the reminder cancels itself.

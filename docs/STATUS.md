@@ -817,3 +817,26 @@ with three or four addresses, autocomplete gave no hint which one is in use.
 - Tested: unit (matcher, findDom helpers), the shortcut e2e suite in Chromium and WebKit (100 %
   coverage, new `find` context and cases), UI bench `ui.find_open` / `ui.find_keystroke`. Not yet
   tried in the packaged WKWebView app with real mail.
+
+## Release 0.2.11: recipients, native macOS, ⌘F, scheduling, What's New (branch `release-0.2.11`)
+
+Merged on top of 0.2.10 (main after PR #22): `recipients-move-recency`, `native-mac`,
+`find-in-conversation`, `nl-time-scheduling`, `whats-new` (each section above / in CHANGELOG.md).
+
+- **One menu bar.** native-mac's `native/menu.json` + `native::menu` is the only one;
+  scheduling's `appmenu.rs` is gone. What it added is kept: Peregrine › Quit ⌘Q is an ordinary
+  item (`menu::QUIT_ID`) calling `AppHandle::exit`, so ⌘Q (and the menu-bar icon's Quit) raise
+  `ExitRequested` and the R10 warning for sends due within 24 h runs; one `QUITTING` flag in
+  `native::window` (`clear_quitting` when the warning stops a quit). Edit gains Find Next ⌘G /
+  Find Previous ⇧⌘G (keymap commands, no key equivalent); View's `go.snoozed` is "Go to
+  Reminders".
+- **App DB.** v6 is 0.2.10's `ai_cache.action`; scheduling's migrations are v7 (outbox /
+  follow_ups columns) and v8 (`outbox.remind_started`). v6+ are idempotent (ADD COLUMN only
+  when missing, `CREATE INDEX IF NOT EXISTS`, data fix-ups only when their column was added) and
+  re-checked on every open, so a DB from a pre-release scheduling build (its own 6 / 7) is
+  repaired rather than left without `ai_cache.action`. Tests: upgrade from a 0.2.10 DB, re-run
+  safety, the other numbering.
+- **Tests:** e2e `cases/release-integration.mjs` (both engines) for the seams; the owner's time
+  examples ("tom", "tom morn sg time", "2d3pmgmt", "later", "td3p", "tom 10 EDT") run in Send
+  later and Remind (`compose.mjs`) and Snooze (`triage.mjs`). Not run in the packaged app with
+  real accounts.
