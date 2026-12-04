@@ -27,6 +27,7 @@
     "composer-summary": "A reply composer and a summary card both open in a conversation",
     "confirm-dialog": "A confirm dialog in a conversation (unsubscribe by email / web)",
     "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
+    "password-prompt": "The IMAP password prompt (ACC-9) open: ?imap=needsauth, palette 'Enter password again…'",
     "no-ai-key": "AI not configured (?ai= absent)"
   },
   "groups": [
@@ -46,10 +47,10 @@
     },
     "triage": {
       "commands": 15,
-      "localKeys": 2,
-      "works": 58,
+      "localKeys": 3,
+      "works": 65,
       "inert": 147,
-      "cells": 205
+      "cells": 212
     },
     "compose": {
       "commands": 12,
@@ -60,22 +61,22 @@
     },
     "ai-search-palette": {
       "commands": 12,
-      "localKeys": 22,
-      "works": 66,
+      "localKeys": 23,
+      "works": 73,
       "inert": 42,
-      "cells": 108
+      "cells": 115
     },
     "reading-and-misc": {
       "commands": 8,
-      "localKeys": 3,
-      "works": 12,
+      "localKeys": 4,
+      "works": 13,
       "inert": 14,
-      "cells": 26
+      "cells": 27
     },
     "total": {
       "commands": 63,
-      "localKeys": 44,
-      "cells": 590
+      "localKeys": 47,
+      "cells": 605
     }
   },
   "commands": [
@@ -263,6 +264,7 @@
         "j",
         "down"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -322,6 +324,7 @@
         "k",
         "up"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -1071,6 +1074,7 @@
         "shift+j",
         "shift+down"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Select",
       "testGroup": "triage",
       "definedIn": "src/lib/keys.ts",
@@ -1108,6 +1112,7 @@
         "shift+k",
         "shift+up"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Select",
       "testGroup": "triage",
       "definedIn": "src/lib/keys.ts",
@@ -1791,6 +1796,7 @@
       "keys": [
         "tab"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -1826,6 +1832,7 @@
       "keys": [
         "shift+tab"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -2619,7 +2626,7 @@
       "keys": [
         "enter"
       ],
-      "effect": "runs the active command (or opens the mailbox / split / contact / search) and closes",
+      "effect": "runs the active command (or opens the mailbox / split / contact / search) and closes. The active row is the one on screen: contacts that arrive after the keystroke rank in below it and never take ↵; a held ↵ runs one command (never confirms the picker it opens)",
       "source": "src/features/palette/Palette.tsx",
       "works": [
         "palette"
@@ -2651,7 +2658,7 @@
         "enter",
         "mod+enter"
       ],
-      "effect": "Enter runs the search (focus goes to the results); ⌘↵ also searches the server",
+      "effect": "Enter runs the search (focus goes to the results); ⌘↵ also searches the server. Until the results are on screen list keys do nothing (the list still shows the old rows); back from a result the cursor is in the results, not the field",
       "source": "src/features/search/SearchBar.tsx",
       "works": [
         "typing"
@@ -2758,7 +2765,7 @@
         "escape",
         "any"
       ],
-      "effect": "recording a binding: every key is captured (a sequence after 900 ms); Esc with nothing typed cancels",
+      "effect": "recording a binding: every key is captured (a sequence after 900 ms), a held key once; Esc with nothing typed cancels; a click elsewhere, focus in a text field (the search box) or 8 s with no key ends it with nothing bound",
       "source": "src/features/settings/Shortcuts.tsx",
       "works": [
         "settings"
@@ -2832,6 +2839,69 @@
       "source": "src/features/thread/ReadingParts.tsx",
       "works": [
         "confirm-dialog"
+      ],
+      "inert": []
+    },
+    {
+      "id": "passwordPrompt.keys",
+      "testGroup": "reading-and-misc",
+      "scope": "password-prompt",
+      "keys": [
+        "enter",
+        "escape",
+        "any"
+      ],
+      "effect": "Enter checks the password with the server; the field keeps focus (read-only) while it checks, and every key typed meanwhile stays in the dialog (no list shortcut fires behind the scrim); Esc cancels",
+      "source": "src/features/accounts/PasswordPrompt.tsx",
+      "works": [
+        "password-prompt"
+      ],
+      "inert": []
+    },
+    {
+      "id": "heldKey.once",
+      "testGroup": "triage",
+      "scope": "list",
+      "keys": [
+        "#",
+        "e",
+        "!",
+        "enter",
+        "backspace",
+        "mod+enter",
+        "j"
+      ],
+      "effect": "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat)",
+      "source": "src/app/keyboard.ts",
+      "works": [
+        "list",
+        "thread",
+        "scheduled",
+        "snoozed",
+        "palette",
+        "move-picker",
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "ime.keys",
+      "testGroup": "ai-search-palette",
+      "scope": "typing",
+      "keys": [
+        "enter",
+        "escape"
+      ],
+      "effect": "an input method's Enter / Esc (isComposing, or WebKit's keyCode 229 after compositionend) only confirm or cancel its candidate: no palette command, folder pick, recipient chip, search submit, dialog close or list shortcut",
+      "source": "src/lib/keys.ts",
+      "works": [
+        "typing",
+        "palette",
+        "move-picker",
+        "split-editor",
+        "password-prompt",
+        "composer",
+        "list"
       ],
       "inert": []
     },

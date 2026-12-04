@@ -15,6 +15,7 @@ import { invalidateSignatures, loadSignatures, onSignatures, peekSignatures } fr
 import { IdentitySignaturePickers, SignatureLibrary } from "./SignatureLibrary";
 import { useSettings } from "./store";
 import { ChipList, Group, SaveNote, useSaver, useSettingWriter } from "./ui";
+import { isImeKey } from "../../lib/keys";
 
 /** Gmail signature import status per Google account, kept current by `signatures:import`
  *  (automatic imports included). An import that finishes reloads the identities. */
@@ -331,7 +332,7 @@ function IdentityCard({
           placeholder="How recipients see you"
           onChange={(e) => setName(e.target.value)}
           onBlur={() => name.trim() !== ident.name && void saveName(name.trim())}
-          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+          onKeyDown={(e) => e.key === "Enter" && !isImeKey(e.nativeEvent) && (e.target as HTMLInputElement).blur()}
         />
       </label>
       <IdentitySignaturePickers ident={ident} signatures={signatures} onChanged={onChanged} onEdit={onEditSignature} />
@@ -364,7 +365,7 @@ function AddAlias({ accountId, onDone }: { accountId: string; onDone: (added: bo
         e.preventDefault();
         void submit();
       }}
-      onKeyDown={(e) => e.key === "Escape" && (e.stopPropagation(), onDone(false))}
+      onKeyDown={(e) => e.key === "Escape" && !isImeKey(e.nativeEvent) && (e.stopPropagation(), onDone(false))}
     >
       <input className={`set-field${err ? " is-bad" : ""}`} autoFocus placeholder="alias@example.com" aria-label="Alias address" value={email} onChange={(e) => (setEmail(e.target.value), setErr(null))} spellCheck={false} autoCapitalize="off" />
       <input className="set-field" placeholder="Name (optional)" aria-label="Alias name" value={name} onChange={(e) => setName(e.target.value)} />

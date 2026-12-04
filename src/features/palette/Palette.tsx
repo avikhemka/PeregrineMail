@@ -8,7 +8,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { pointerMoved } from "../../lib/hoverIntent";
 import { api, type AccountSummary, type Mailbox, type Participant, type View } from "../../lib/api";
-import { displayKeys, keymap } from "../../lib/keys";
+import { displayKeys, isImeKey, keymap } from "../../lib/keys";
 import { accountColor } from "../../lib/format";
 import { RoleIcon } from "../../app/icons";
 import { useCommand } from "../../app/keyboard";
@@ -55,7 +55,10 @@ interface Props {
 
 export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
   const [q, setQ] = useState("");
-  const [active, setActive] = useState(0);
+  // The active row is held by its item key, not its position: contacts arrive 40 ms+ after a
+  // keystroke and rank into the same list, and must never swap the row under ↵ for another.
+  // null = the top row of what is shown, which the layout effect below pins as soon as it shows.
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [people, setPeople] = useState<Participant[]>([]);
   const [recent, setRecent] = useState<string[]>(recentSearches);
   const [splits, setSplits] = useState(peekSplits);
@@ -114,7 +117,21 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
   }, [q, base, recentList, people, usage]);
 
   const selectable = useMemo(() => rows.flatMap((r, i) => ("r" in r ? [i] : [])), [rows]);
-  const activeRow = selectable[Math.min(active, selectable.length - 1)];
+  const keyOf = (i: number | undefined) => {
+    const row = i === undefined ? undefined : rows[i];
+    return row && "r" in row ? row.r.item.key : null;
+  };
+  const pinned = activeKey === null ? -1 : rows.findIndex((r) => "r" in r && r.r.item.key === activeKey);
+  const activeRow = pinned >= 0 ? pinned : selectable[0];
+  const activeIdx = Math.max(0, selectable.indexOf(activeRow));
+  const setActive = (f: (i: number) => number) => setActiveKey(keyOf(selectable[f(activeIdx)]));
+
+  // Pin the row the owner sees as active (the top hit until they move), so late results ranked
+  // above it move it down instead of taking ↵.
+  const shownKey = keyOf(activeRow);
+  useLayoutEffect(() => {
+    if (shownKey !== null && shownKey !== activeKey) setActiveKey(shownKey);
+  }, [shownKey, activeKey]);
 
   useLayoutEffect(() => {
     const el = listRef.current?.querySelector<HTMLElement>(`[data-row="${activeRow}"]`);
@@ -136,6 +153,8 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
   };
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    // An IME's Enter confirms its candidate; it never runs the active command.
+    if (isImeKey(e.nativeEvent)) return;
     const down = e.key === "ArrowDown" || (e.ctrlKey && e.key === "n");
     const up = e.key === "ArrowUp" || (e.ctrlKey && e.key === "p");
     if (down || up) {
@@ -148,6 +167,8 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
       setActive((a) => Math.max(0, Math.min(n - 1, a + (e.key === "PageDown" ? 8 : -8))));
     } else if (e.key === "Enter") {
       e.preventDefault();
+      // One press runs one command: a held ↵ never confirms what the command opens.
+      if (e.repeat) return;
       const row = rows[activeRow];
       if (row && "r" in row) run(row.r.item);
     }
@@ -171,7 +192,7 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
-              setActive(0);
+              setActiveKey(null);
             }}
             onKeyDown={onKey}
             role="combobox"
@@ -195,7 +216,7 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
                 index={i}
                 r={row.r}
                 active={i === activeRow}
-                onHover={() => setActive(selectable.indexOf(i))}
+                onHover={() => setActiveKey(row.r.item.key)}
                 onRun={() => run(row.r.item)}
               />
             ),

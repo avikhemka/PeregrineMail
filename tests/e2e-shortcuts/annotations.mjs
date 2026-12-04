@@ -35,6 +35,7 @@ export const CONTEXTS = {
   "composer-summary": "A reply composer and a summary card both open in a conversation",
   "confirm-dialog": "A confirm dialog in a conversation (unsubscribe by email / web)",
   "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
+  "password-prompt": "The IMAP password prompt (ACC-9) open: ?imap=needsauth, palette 'Enter password again…'",
   "no-ai-key": "AI not configured (?ai= absent)",
 };
 
@@ -246,10 +247,10 @@ export const LOCAL_KEYS = [
   k("ask.enter", "ai-search-palette", "ai-ask", ["enter", "shift+enter"], "Enter asks; ⇧Enter is a new line", "src/features/ai/AiAsk.tsx", 'e.key !== "Enter" || e.shiftKey'),
   // palette
   k("palette.nav", "ai-search-palette", "palette", ["down", "up", "ctrl+n", "ctrl+p", "pagedown", "pageup"], "moves the active item (wraps for arrows)", "src/features/palette/Palette.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
-  k("palette.enter", "ai-search-palette", "palette", ["enter"], "runs the active command (or opens the mailbox / split / contact / search) and closes", "src/features/palette/Palette.tsx", 'e.key === "Enter"'),
+  k("palette.enter", "ai-search-palette", "palette", ["enter"], "runs the active command (or opens the mailbox / split / contact / search) and closes. The active row is the one on screen: contacts that arrive after the keystroke rank in below it and never take ↵; a held ↵ runs one command (never confirms the picker it opens)", "src/features/palette/Palette.tsx", 'e.key === "Enter"'),
   // search field
   k("searchField.suggest", "ai-search-palette", "typing", ["down", "up", "tab", "right"], "moves through / accepts suggestions (operators, contacts, mailboxes, dates)", "src/features/search/SearchBar.tsx", 'case "ArrowDown":'),
-  k("searchField.enter", "ai-search-palette", "typing", ["enter", "mod+enter"], "Enter runs the search (focus goes to the results); ⌘↵ also searches the server", "src/features/search/SearchBar.tsx", "void s.searchServer();"),
+  k("searchField.enter", "ai-search-palette", "typing", ["enter", "mod+enter"], "Enter runs the search (focus goes to the results); ⌘↵ also searches the server. Until the results are on screen list keys do nothing (the list still shows the old rows); back from a result the cursor is in the results, not the field", "src/features/search/SearchBar.tsx", "void s.searchServer();"),
   k("searchField.escape", "ai-search-palette", "typing", ["escape"], "first Esc dismisses suggestions, the next leaves search", "src/features/search/SearchBar.tsx", "setDismissed(true)"),
   // sheet
   k("sheet.keys", "ai-search-palette", "sheet", ["escape", "?", "down", "up", "pagedown", "pageup", "a", "backspace"], "Esc / ? close; arrows / pages scroll; letters type into the filter; every other key is swallowed", "src/features/shortcuts/sheet.ts", 'if (e.key === "Escape") return { kind: "close" }'),
@@ -257,12 +258,16 @@ export const LOCAL_KEYS = [
   k("settings.sectionKeys", "ai-search-palette", "settings", ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9", "mod+0"], "⌘1…⌘9, ⌘0 jump to Accounts, Identities, Sending, Reading, Notifications, Appearance, Shortcuts, Splits, AI, General", "src/features/settings/SettingsPanel.tsx", "/^Digit[0-9]$/.test(e.code)"),
   k("settings.navKeys", "ai-search-palette", "settings", ["j", "k", "down", "up"], "with focus in the section list, J / K / arrows move between sections", "src/features/settings/SettingsPanel.tsx", 'e.key === "ArrowDown" || e.key === "j"'),
   k("settings.jobModelMenu", "ai-search-palette", "settings", ["down", "up", "enter", "escape"], "Settings → AI → Model for each job: a row's model list opens with the cursor in its search; ↓/↑ move, ↵ picks, Esc closes only the list (focus back on the row, Settings stays open)", "src/features/ai/JobModels.tsx", 'if (e.key === "Escape")'),
-  k("settings.recordShortcut", "ai-search-palette", "settings", ["escape", "any"], "recording a binding: every key is captured (a sequence after 900 ms); Esc with nothing typed cancels", "src/features/settings/Shortcuts.tsx", 'e.key === "Escape" && !r.chords.length'),
+  k("settings.recordShortcut", "ai-search-palette", "settings", ["escape", "any"], "recording a binding: every key is captured (a sequence after 900 ms), a held key once; Esc with nothing typed cancels; a click elsewhere, focus in a text field (the search box) or 8 s with no key ends it with nothing bound", "src/features/settings/Shortcuts.tsx", 'e.key === "Escape" && !r.chords.length'),
   // pickers and dialogs
   k("movePicker.keys", "triage", "move-picker", ["down", "up", "ctrl+n", "ctrl+p", "enter", "shift+enter"], "move the active mailbox; Enter moves there; ⇧Enter adds the Gmail label only", "src/features/triage/MovePicker.tsx", "onPick(cur, e.shiftKey && gmailLabel(cur))"),
   k("whenPicker.keys", "triage", "when-picker", ["down", "up", "ctrl+n", "ctrl+p", "enter", "escape"], "move the active time; Enter snoozes / schedules; Esc closes", "src/features/snooze/WhenPicker.tsx", 'e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")'),
   k("splitEditor.keys", "reading-and-misc", "split-editor", ["mod+enter", "escape", "alt+up", "alt+down"], "⌘↵ saves, Esc closes, ⌥↑/⌥↓ reorder the split", "src/features/splits/SplitEditor.tsx", 'e.key === "Enter" && (e.metaKey || e.ctrlKey)'),
   k("confirmDialog.keys", "reading-and-misc", "confirm-dialog", ["enter", "escape"], "Enter confirms (sends the unsubscribe), Esc cancels; every other key is swallowed", "src/features/thread/ReadingParts.tsx", 'else if (e.key === "Enter") goRef.current()'),
+  k("passwordPrompt.keys", "reading-and-misc", "password-prompt", ["enter", "escape", "any"], "Enter checks the password with the server; the field keeps focus (read-only) while it checks, and every key typed meanwhile stays in the dialog (no list shortcut fires behind the scrim); Esc cancels", "src/features/accounts/PasswordPrompt.tsx", "readOnly={checking}"),
+  // keys held down and input methods, everywhere
+  k("heldKey.once", "triage", "list", ["#", "e", "!", "enter", "backspace", "mod+enter", "j"], "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat)", "src/app/keyboard.ts", "MOVE_KEYS.has(e.key)", ["list", "thread", "scheduled", "snoozed", "palette", "move-picker", "composer"]),
+  k("ime.keys", "ai-search-palette", "typing", ["enter", "escape"], "an input method's Enter / Esc (isComposing, or WebKit's keyCode 229 after compositionend) only confirm or cancel its candidate: no palette command, folder pick, recipient chip, search submit, dialog close or list shortcut", "src/lib/keys.ts", "e.keyCode === 229", ["typing", "palette", "move-picker", "split-editor", "password-prompt", "composer", "list"]),
   k("latePrompt.keys", "reading-and-misc", "late-prompt", ["enter", "e", "escape"], "Enter sends now, E edits it, Esc keeps it scheduled", "src/features/scheduled/LatePrompt.tsx", 'e.key === "e" || e.key === "E"'),
 ];
 

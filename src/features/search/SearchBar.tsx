@@ -11,6 +11,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { api, type AccountSummary, type Mailbox, type Participant } from "../../lib/api";
 import { plural } from "../../lib/format";
+import { isImeKey } from "../../lib/keys";
 import { RoleIcon } from "../../app/icons";
 import { addRecentSearch, loadRecentSearches, onRecentSearches, recentSearches } from "./recent";
 import { serverLine } from "./serverStatus";
@@ -41,7 +42,7 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
   const [caret, setCaret] = useState(s.text.length);
-  const [focused, setFocused] = useState(true);
+  const [focused, setFocused] = useState(() => s.focusedTick !== mode.focusTick);
   const [dismissed, setDismissed] = useState(false);
   const [active, setActive] = useState(-1);
   const [people, setPeople] = useState<{ q: string; list: Participant[] } | null>(null);
@@ -53,13 +54,16 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
     return onRecentSearches(setRecent);
   }, []);
 
-  // `/` again (or the palette) focuses the input and selects the query.
+  // `/` (again) or the palette focuses the input and selects the query. Coming back from a
+  // result remounts the bar with the same tick: the cursor stays in the results, so the next
+  // J or E acts on them instead of typing over the query.
   useLayoutEffect(() => {
     const el = inputRef.current;
-    if (!el) return;
+    if (!el || s.focusedTick === mode.focusTick) return;
+    s.focusedTick = mode.focusTick;
     el.focus();
     el.select();
-  }, [mode.focusTick]);
+  }, [mode.focusTick, s]);
 
   const want = useMemo(() => wantAt(text, caret), [text, caret]);
   const accountEmail = (id: string) => accounts.find((a) => a.id === id)?.email ?? "";
@@ -141,6 +145,8 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
   };
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    // An IME's Enter / Esc / arrows belong to its candidate window.
+    if (isImeKey(e.nativeEvent)) return;
     const n = items.length;
     switch (e.key) {
       case "ArrowDown":

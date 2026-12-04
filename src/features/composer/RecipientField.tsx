@@ -12,6 +12,7 @@
 import type React from "react";
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Participant } from "../../lib/api";
+import { isImeKey } from "../../lib/keys";
 import { composeApi } from "./api-compose";
 import { addRecipients, chipsThatFit, COLLAPSED_MEASURE_MAX, formatRecipient, isValidEmail, looksLikeList, moreLabel, parseRecipients, splitRecipientList } from "./recipients";
 import { IconClose } from "../../app/icons";
@@ -308,6 +309,9 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
             setSugs([]);
           }}
           onKeyDown={(e) => {
+            // An IME's Enter / Tab / Esc confirm or cancel its candidate: no chip, no suggestion,
+            // and no composer shortcut (its Esc would close the composer).
+            if (isImeKey(e.nativeEvent)) return e.stopPropagation();
             if (open && e.key === "ArrowDown") {
               e.preventDefault();
               setActive((a) => (a + 1) % shown.length);

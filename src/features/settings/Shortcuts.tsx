@@ -3,12 +3,14 @@
 // the last key. Conflicts are shown inline with "Use here instead" (moves the key).
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { chordFromEvent, displayKeys, keymap, normalizeSequence } from "../../lib/keys";
+import { chordFromEvent, displayKeys, isEditableTarget, isImeKey, keymap, normalizeSequence } from "../../lib/keys";
 import { allConflicts, bindReplacing, bindingProblem, effectiveKeys, findConflicts, knownOverrides, resetCommand, withKeys, type Conflict, type Overrides } from "./keymapEdit";
 import { useSettings } from "./store";
 import { Kbd, SaveNote, useSettingWriter } from "./ui";
 
 const STEP_MS = 900;
+/** A recording nobody types into ends by itself (no key at all for this long). */
+const IDLE_MS = 8000;
 
 interface Recording {
   id: string;
@@ -57,16 +59,26 @@ export function Shortcuts() {
     void save(bindReplacing(defs, overrides, r.id, seq, r.replace));
   };
 
-  // Capture keys while recording, before the app keymap sees them.
+  const cancel = () => {
+    clearTimeout(timer.current);
+    setRec(null);
+  };
+
+  // Capture keys while recording, before the app keymap sees them. The recording ends (nothing
+  // bound) when the owner clicks anywhere but the row being recorded, when focus goes to a text
+  // field (the search box: its letters are typing, not a shortcut), or after IDLE_MS with no key.
   useEffect(() => {
     if (!rec) return;
+    timer.current = setTimeout(cancel, IDLE_MS);
     const onKey = (e: KeyboardEvent) => {
       const r = recRef.current;
       if (!r) return;
       e.preventDefault();
       e.stopPropagation();
+      // A held key records once (its auto-repeat is not a sequence); an IME key is not a chord.
+      if (e.repeat || isImeKey(e)) return;
       if (e.key === "Escape" && !r.chords.length) {
-        setRec(null);
+        cancel();
         return;
       }
       const chord = chordFromEvent(e);
@@ -78,8 +90,22 @@ export function Shortcuts() {
       setRec(next);
       timer.current = setTimeout(() => finish(next), /^(mod|ctrl|alt)\+/.test(chord) ? STEP_MS / 2 : STEP_MS);
     };
+    const onPointer = (e: PointerEvent) => {
+      const t = e.target as Element | null;
+      if (!t?.closest?.(".set-key-row.is-recording")) cancel();
+    };
+    const onFocus = (e: FocusEvent) => {
+      if (isEditableTarget(e.target)) cancel();
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onPointer, true);
+    window.addEventListener("focusin", onFocus, true);
+    return () => {
+      clearTimeout(timer.current);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("focusin", onFocus, true);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [!!rec]);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -172,7 +198,7 @@ export function Shortcuts() {
                       {recording ? (
                         <span className="set-key-rec" aria-live="polite">
                           {rec!.chords.length ? <Kbd seq={displayKeys(rec!.chords.join(" "))} /> : "Press keys…"}
-                          <button className="set-btn set-btn--quiet set-btn--tiny" onClick={() => setRec(null)} onMouseDown={(e) => e.preventDefault()}>
+                          <button className="set-btn set-btn--quiet set-btn--tiny" onClick={cancel} onMouseDown={(e) => e.preventDefault()}>
                             Cancel
                           </button>
                         </span>

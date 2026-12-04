@@ -75,15 +75,15 @@ function splitTop(s) {
 }
 const squash = (s) => s.replace(/\s+/g, " ").trim();
 
-// ── 1. command definitions: `{ id: "x", title: "…", keys: [...], group: "…" }` in CommandDef arrays ──
+// ── 1. command definitions: `{ id: "x", title: "…", keys: [...], group: "…", repeat: true }` in CommandDef arrays ──
 const defs = new Map();
-const DEF = /\{\s*id:\s*"([\w.]+)",\s*title:\s*"((?:[^"\\]|\\.)*)"(?:,\s*keys:\s*\[([^\]]*)\])?(?:,\s*group:\s*"([^"]*)")?\s*\}/g;
+const DEF = /\{\s*id:\s*"([\w.]+)",\s*title:\s*"((?:[^"\\]|\\.)*)"(?:,\s*keys:\s*\[([^\]]*)\])?(?:,\s*group:\s*"([^"]*)")?(?:,\s*repeat:\s*(true))?\s*\}/g;
 for (const f of files) {
   const src = readFileSync(f, "utf8");
   if (!/CommandDef\[\]/.test(src)) continue;
   for (const m of src.matchAll(DEF)) {
     const keys = m[3] ? [...m[3].matchAll(/"([^"]*)"/g)].map((x) => x[1]) : [];
-    defs.set(m[1], { id: m[1], title: m[2], keys, group: m[4] ?? null, definedIn: rel(f) });
+    defs.set(m[1], { id: m[1], title: m[2], keys, group: m[4] ?? null, ...(m[5] ? { repeat: true } : {}), definedIn: rel(f) });
   }
 }
 // Dynamic definitions (keymap.define with a computed id), e.g. snippets.
@@ -131,7 +131,7 @@ for (const d of [...defs.values(), ...dynamic.map((x) => ({ ...x, title: "Insert
   ctxOk([...a.works, ...a.inert], d.id);
   const h = handlers.get(d.id) ?? [];
   if (!h.length) problems.push(`${d.id} is defined but no handler is ever attached (dead shortcut)`);
-  commands.push({ id: d.id, title: d.title, keys: d.keys, paletteGroup: d.group, testGroup: a.testGroup, definedIn: d.definedIn, ...(d.dynamic ? { dynamic: true } : {}), handlers: h, works: a.works, inert: a.inert, effect: a.effect, ...(a.notes ? { notes: a.notes } : {}) });
+  commands.push({ id: d.id, title: d.title, keys: d.keys, ...(d.repeat ? { heldKeyRepeats: true } : {}), paletteGroup: d.group, testGroup: a.testGroup, definedIn: d.definedIn, ...(d.dynamic ? { dynamic: true } : {}), handlers: h, works: a.works, inert: a.inert, effect: a.effect, ...(a.notes ? { notes: a.notes } : {}) });
 }
 for (const id of Object.keys(COMMANDS)) if (!defs.has(id) && !dynamic.some((x) => x.id === id)) problems.push(`annotations.mjs names ${id}, which the code no longer defines`);
 for (const id of handlers.keys()) if (!defs.has(id) && !dynamic.some((x) => x.id === id)) problems.push(`a handler is attached to ${id}, which is never defined`);

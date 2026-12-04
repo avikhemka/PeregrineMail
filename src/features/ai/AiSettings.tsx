@@ -18,6 +18,7 @@ import { StyleSettings } from "./style";
 import { SpendSettings } from "./SpendSettings";
 import { JobModels } from "./JobModels";
 import "./ai.css";
+import { isImeKey } from "../../lib/keys";
 
 /** Settings → AI (M6). `focus` (from an AI card's "AI settings" / "Choose a model", or the
  *  composer's writing-style link) puts the cursor on that part when the section opens. */
@@ -394,6 +395,7 @@ function ModelPicker({ provider, current, searchRef, list }: { provider: AiProvi
             setActive(0);
           }}
           onKeyDown={(e) => {
+            if (isImeKey(e.nativeEvent)) return;
             if (e.key === "ArrowDown") {
               e.preventDefault();
               setActive((a) => Math.min(shown.length - 1, a + 1));

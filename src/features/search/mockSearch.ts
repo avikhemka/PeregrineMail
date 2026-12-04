@@ -2,6 +2,8 @@
 // by src/lib/mock.ts). The mock "server" (SRC-4) answers after ~0.6 s with up to 3 threads the
 // local query missed that share a word with it (subject or snippet, any case), so the
 // "On the server" section can be seen without engines. `?serverfail=1` makes it fail.
+// `?searchdelay=400` holds every local search answer that long (a slow search base: the gap
+// between ↵ in the field and the results replacing the list).
 
 import type { AccountSummary, Mailbox, Participant, RemoteStatus, ThreadPage, ThreadRow, View } from "../../lib/api";
 import { compileLocal, type LocalRecord } from "./localQuery";
@@ -116,6 +118,8 @@ export function installSearchMock<T extends MockThreadLike>(d: SearchMockDeps<T>
     const offset = Number(args.offset ?? 0);
     const limit = Math.max(1, Math.min(1000, Number(args.limit ?? 200)));
     await d.latency(2, 6);
+    const slow = Number(d.params?.get("searchdelay") ?? 0);
+    if (slow > 0) await new Promise((r) => setTimeout(r, slow));
     if (!query.trim()) return { total: 0, offset, rows: [] } satisfies ThreadPage;
     const now = Date.now();
     // the result list is reused for paging the same query (as the Rust result cache does)

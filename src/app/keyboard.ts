@@ -1,7 +1,7 @@
 // Glue between the DOM and the keymap (src/lib/keys.ts).
 
 import { useEffect, useRef } from "react";
-import { isEditableTarget, keymap, type Handler } from "../lib/keys";
+import { chordFromEvent, isEditableTarget, isImeKey, keymap, type Handler } from "../lib/keys";
 
 declare global {
   interface Window {
@@ -46,54 +46,92 @@ export function activatesFocusedControl(e: { key: string; target: EventTarget | 
   return !(e.key === " " && control.hasAttribute("data-keys-space"));
 }
 
-/** Set when Space opened a conversation; its key repeat must not then Quick Look or page the
- *  conversation that just opened. Cleared by the next fresh (non-repeat) keydown. */
-let swallowSpaceRepeat = false;
+/** Keys whose auto-repeat may follow focus wherever it goes: they only move (a list, a menu,
+ *  focus itself). See `guardHeldKey`. */
+const MOVE_KEYS = new Set(["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "PageDown", "PageUp", "Home", "End", "Tab", "j", "k", "J", "K"]);
+
+/** The element the current physical key press went to (its first, non-repeat keydown). */
+let pressTarget: EventTarget | null = null;
+
+/**
+ * Window capture listener, ahead of every other key handler. A held key's auto-repeat stays
+ * with the element its press went to: once that press closed a picker, the palette or the
+ * composer (focus fell back to the page or into the next dialog), the repeat is dropped before
+ * any handler or native button activation sees it, so one press of ↵ or ⌘↵ never runs a second
+ * command in the scope that opened under it (a Reply all, the next scheduled send, a picker's
+ * first row). Keys that only move (arrows, Tab, J/K) keep repeating.
+ * A held modifier chord bound to a command (⌘↵, ⌘⇧⌫, ⌘⇧L…) acts once even where its press stays,
+ * because scoped handlers such as the composer run the keymap's commands themselves: a held ⌘↵
+ * must not answer the composer's own "press ⌘↵ again to send from …" (CMP-10).
+ */
+export function guardHeldKey(e: Pick<KeyboardEvent, "repeat" | "target" | "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault" | "stopImmediatePropagation">): void {
+  if (!e.repeat) {
+    pressTarget = e.target;
+    return;
+  }
+  const modChord = (e.metaKey || e.ctrlKey || e.altKey) && keymap.actsOnce(chordFromEvent(e) ?? "");
+  if (!modChord && (e.target === pressTarget || MOVE_KEYS.has(e.key))) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+
+/** True when the keymap (or a field or dialog) consumed the current key press; its repeats are
+ *  then swallowed unless a `repeat` command takes them, instead of falling to the browser (a
+ *  held Space that opened a conversation must not page it). */
+let pressConsumed = false;
 
 /**
  * Feed a keydown into the keymap. Message iframes never keep focus (MailFrame's
  * installFrameFocus hands it back), so every key reaches the window listener.
+ * A held key's auto-repeat only runs commands marked `repeat` (J/K and friends, see
+ * Keymap.handle): everything else acts once per physical press.
  */
 export function dispatchKey(e: KeyboardEvent): void {
-  if (e.defaultPrevented || e.isComposing) return;
-  if (isEditableTarget(e.target) && e.key !== "Escape") return;
-  if (activatesFocusedControl(e)) return;
-  if (e.key === " " && e.repeat && swallowSpaceRepeat) {
-    e.preventDefault();
-    e.stopPropagation();
+  if (!e.repeat) pressConsumed = false;
+  if (isImeKey(e)) return;
+  if (e.defaultPrevented) {
+    if (!e.repeat) pressConsumed = true;
     return;
   }
-  if (!e.repeat) swallowSpaceRepeat = false;
+  if (isEditableTarget(e.target) && e.key !== "Escape") return;
+  if (activatesFocusedControl(e)) return;
   const t0 = performance.now();
-  if (keymap.handle(e)) {
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.key === " " && keymap.lastHandled === "thread.open") swallowSpaceRepeat = true;
-    if (recordTimings) {
-      if (typeof window !== "undefined") window.__pgLastKeyAt = t0;
-      // rAF runs before the next paint; the message posted from it runs right
-      // after that paint, which is the "visible result" moment.
-      requestAnimationFrame(() => {
-        const ch = new MessageChannel();
-        ch.port1.onmessage = () => {
-          const arr = (window.__pgKeyTimings ??= []);
-          arr.push(performance.now() - t0);
-          if (arr.length > 500) arr.shift();
-        };
-        ch.port2.postMessage(0);
-      });
+  if (!keymap.handle(e)) {
+    if (e.repeat && pressConsumed) {
+      e.preventDefault();
+      e.stopPropagation();
     }
+    return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  if (!e.repeat) pressConsumed = true;
+  if (recordTimings) {
+    if (typeof window !== "undefined") window.__pgLastKeyAt = t0;
+    // rAF runs before the next paint; the message posted from it runs right
+    // after that paint, which is the "visible result" moment.
+    requestAnimationFrame(() => {
+      const ch = new MessageChannel();
+      ch.port1.onmessage = () => {
+        const arr = (window.__pgKeyTimings ??= []);
+        arr.push(performance.now() - t0);
+        if (arr.length > 500) arr.shift();
+      };
+      ch.port2.postMessage(0);
+    });
   }
 }
 
 /** Install the window-level key listener once. */
 export function useGlobalKeys(): void {
   useEffect(() => {
+    window.addEventListener("keydown", guardHeldKey, true);
     window.addEventListener("keydown", onTabKey, true);
     window.addEventListener("pointerdown", onPointerDown, true);
     window.addEventListener("focusin", onFocusIn, true);
     window.addEventListener("keydown", dispatchKey);
     return () => {
+      window.removeEventListener("keydown", guardHeldKey, true);
       window.removeEventListener("keydown", onTabKey, true);
       window.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("focusin", onFocusIn, true);

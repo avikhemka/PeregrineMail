@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, providerLabel, type AccountSummary } from "../../lib/api";
 import { accountColor } from "../../lib/format";
-import { keymap } from "../../lib/keys";
+import { isImeKey, keymap } from "../../lib/keys";
 import { useAppData, type AccountLive } from "../../app/data";
 import { headerStatus, offlineStatus } from "../../lib/syncStatus";
 import { useCommand } from "../../app/keyboard";
@@ -484,7 +484,7 @@ function Sending() {
                   late.clear();
                 }}
                 onBlur={() => lateText !== String(values.sendLateThresholdMinutes) && void late.write("sendLateThresholdMinutes", Number(lateText))}
-                onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+                onKeyDown={(e) => e.key === "Enter" && !isImeKey(e.nativeEvent) && (e.target as HTMLInputElement).blur()}
                 aria-describedby="set-late-unit"
               />
               <span id="set-late-unit">min</span>
