@@ -39,6 +39,10 @@ export interface SettingsValues {
   undoSendSeconds: number;
   sendLateThresholdMinutes: number;
   "compose.sendAndMarkDone": boolean;
+  /** The message font recipients see (and the composer shows): ids of `BODY_FONTS`. */
+  "compose.font": "arial" | "helvetica" | "system" | "verdana" | "georgia";
+  /** Message font size in px, 12–20. */
+  "compose.fontSize": number;
   "compose.defaultIdentityId": string | null;
   internalDomains: string[];
   "reading.remoteImages": ImagePolicy;
@@ -87,6 +91,8 @@ export const DEFAULTS: SettingsValues = {
   undoSendSeconds: 10,
   sendLateThresholdMinutes: 60,
   "compose.sendAndMarkDone": true,
+  "compose.font": "arial",
+  "compose.fontSize": 14,
   "compose.defaultIdentityId": null,
   internalDomains: ["msinp.com", "msi.com.np"],
   "reading.remoteImages": "trusted",
@@ -209,6 +215,10 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return list(v, normalizeAddress, "email address");
     case "reading.trustFrequentMin":
       return intRange(v, 1, 10, "messages");
+    case "compose.font":
+      return ["arial", "helvetica", "system", "verdana", "georgia"].includes(v as string) ? ok(v) : bad("Arial, Helvetica, System sans, Verdana or Georgia.");
+    case "compose.fontSize":
+      return intRange(v, 12, 20, "px");
     case "notify.splits":
       return list(v, (s) => (s.trim() ? s.trim() : null), "split");
     case "reading.remoteImages":

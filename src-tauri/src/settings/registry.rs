@@ -243,6 +243,18 @@ pub static KEYS: &[KeyDef] = &[
         validate: boolean,
     },
     KeyDef {
+        key: "compose.font",
+        doc: "Message font recipients see: \"arial\" (default), \"helvetica\", \"system\", \"verdana\" or \"georgia\".",
+        default: || json!("arial"),
+        validate: |v| one_of(v, &["arial", "helvetica", "system", "verdana", "georgia"]),
+    },
+    KeyDef {
+        key: "compose.fontSize",
+        doc: "Message font size in px, 12–20 (default 14).",
+        default: || json!(14),
+        validate: |v| int_range(v, 12, 20, "px"),
+    },
+    KeyDef {
         key: "compose.defaultIdentityId",
         doc: "Identity used when no rule or thread picks one. null = first Google account.",
         default: || Value::Null,

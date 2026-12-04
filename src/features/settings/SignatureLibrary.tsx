@@ -11,6 +11,8 @@ import { signatureSizeWarning } from "./signatureImport";
 import { sourceLabel } from "./signatureCache";
 import { Group, SaveNote, useSaver } from "./ui";
 import { isImeKey } from "../../lib/keys";
+import { useSettings } from "./store";
+import { fontStack, type BodyFont } from "../composer/bodyFormat";
 
 /** Rich signature editor: paste rich HTML (Outlook, a website) or images; saves on blur. */
 export function SignatureEditor({
@@ -27,6 +29,8 @@ export function SignatureEditor({
   const ref = useRef<HTMLDivElement>(null);
   const last = useRef(html);
   const [live, setLive] = useState(html);
+  /** The signature before "Match message font", while its Undo is offered. */
+  const [undo, setUndo] = useState<string | null>(null);
   // Hosted images (e.g. a Gmail logo) are shown through the image proxy; the stored HTML keeps
   // their URL (hostedImages.ts).
   const display = useMemo(() => toDisplay(html), [html]);
@@ -38,6 +42,7 @@ export function SignatureEditor({
   useEffect(() => {
     if (autoFocus) ref.current?.focus();
   }, [autoFocus]);
+  const { values } = useSettings();
   const sizeWarning = signatureSizeWarning(live);
   const fmt = (cmd: string, arg?: string) => {
     ref.current?.focus();
@@ -78,6 +83,22 @@ export function SignatureEditor({
           <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("removeFormat")} title="Clear formatting" aria-label="Clear formatting">
             T<sub>×</sub>
           </button>
+          <button
+            className="set-sig-match"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              const el = ref.current;
+              if (!el) return;
+              const before = el.innerHTML;
+              if (matchMessageFont(el, { family: values["compose.font"], size: values["compose.fontSize"] })) {
+                save();
+                setUndo(before);
+              }
+            }}
+            title="Rewrite the signature's fonts to the message font (Settings → Sending), so a closing line like “Best regards,” matches the email above it. Sizes far from the message size (a name, a small print line) stay. Undo puts it back."
+          >
+            Match message font
+          </button>
         </div>
         <div
           ref={ref}
@@ -90,7 +111,10 @@ export function SignatureEditor({
           data-placeholder="Type or paste your signature — formatting and images are kept"
           dangerouslySetInnerHTML={{ __html: display }}
           onBlur={save}
-          onInput={(e) => setLive(toStored((e.target as HTMLDivElement).innerHTML))}
+          onInput={(e) => {
+            setUndo(null);
+            setLive(toStored((e.target as HTMLDivElement).innerHTML));
+          }}
           onKeyDown={(e) => {
             if (e.metaKey && ["b", "i", "u"].includes(e.key.toLowerCase())) {
               e.preventDefault();
@@ -99,6 +123,25 @@ export function SignatureEditor({
           }}
         />
       </div>
+      {undo !== null && (
+        <p className="set-help" role="status">
+          The signature now uses the message font.{" "}
+          <button
+            className="set-link"
+            onClick={() => {
+              const el = ref.current;
+              if (el) {
+                el.innerHTML = undo;
+                resolveHosted(el);
+                save();
+              }
+              setUndo(null);
+            }}
+          >
+            Undo
+          </button>
+        </p>
+      )}
       {sizeWarning && (
         <p className="set-help is-warn" role="note">
           {sizeWarning}
@@ -106,6 +149,38 @@ export function SignatureEditor({
       )}
     </>
   );
+}
+
+/**
+ * "Use message font": every font-family in the signature becomes the message font, letter
+ * spacing goes, and a font size within a pixel or two of the message size becomes the message
+ * size (the owner's "Best Regards," at 15px Geist next to a 14px Arial body). Sizes clearly
+ * different on purpose stay. Returns whether anything changed.
+ */
+export function matchMessageFont(root: HTMLElement, font: BodyFont): boolean {
+  let changed = false;
+  const stack = fontStack(font.family);
+  for (const el of root.querySelectorAll<HTMLElement>("[style], font[face], font[size]")) {
+    const st = el.style;
+    if (st.fontFamily && st.fontFamily !== stack) {
+      st.fontFamily = stack;
+      changed = true;
+    }
+    if (st.letterSpacing) {
+      st.removeProperty("letter-spacing");
+      changed = true;
+    }
+    const px = /^([\d.]+)px$/.exec(st.fontSize)?.[1];
+    if (px && Number(px) !== font.size && Math.abs(Number(px) - font.size) <= 2) {
+      st.fontSize = `${font.size}px`;
+      changed = true;
+    }
+    if (el.tagName === "FONT" && el.hasAttribute("face")) {
+      el.setAttribute("face", stack);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /** Read-only rendering of a saved signature (hosted images through the proxy). */

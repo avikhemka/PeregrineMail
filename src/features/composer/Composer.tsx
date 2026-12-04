@@ -36,7 +36,7 @@ import { composerTakesEsc } from "../ai/escOrder";
 import { WhenPicker } from "../snooze/WhenPicker";
 import { FollowUpControl } from "../snooze/FollowUp";
 import { nextFollowUp } from "../snooze/model";
-import { getSetting } from "../settings/store";
+import { getSetting, useSettings } from "../settings/store";
 import { IconClockSmall } from "../snooze/icons";
 import { MAX_ATTACH, uploadFiles, type LocalAtt } from "./attachments";
 import { closeKind, initialSchedule, sendTime } from "./schedule";
@@ -100,6 +100,7 @@ const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.s
 
 export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
   const reopen = init.reopen;
+  const settings = useSettings();
   const initial = useMemo(
     () => (reopen ? { to: reopen.to, cc: reopen.cc, bcc: reopen.bcc, subject: reopen.subject } : { ...provisionalFields(init.kind, detail, mine), ...(init.to ? { to: init.to } : {}) }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -674,6 +675,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     return true;
   };
 
+  const bodyFont = { family: settings.values["compose.font"], size: settings.values["compose.fontSize"] };
   const sendKeys = displayKeys(keymap.keysFor("composer.send")[0] ?? "mod+enter");
   const fromKeys = displayKeys(keymap.keysFor("composer.from")[0] ?? "mod+shift+f");
 
@@ -820,6 +822,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
 
       <Editor
         ref={editor}
+        font={bodyFont}
         initialHtml={reopen?.bodyHtml ?? ""}
         placeholder={init.kind === "new" ? "Write your message…" : "Write your reply…"}
         onInput={() => edit("body", { bodyHtml: editor.current?.getHtml() ?? "" })}

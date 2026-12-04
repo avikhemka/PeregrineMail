@@ -14,6 +14,7 @@
 //! Contract and decisions: docs/m1-design.md, "Compose".
 
 mod attach;
+pub mod body_format;
 pub mod commands;
 mod ids;
 mod inline;

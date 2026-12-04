@@ -95,11 +95,15 @@ pub fn attribution_line(m: &SourceMessage) -> String {
     format!("On {}, {who} wrote:", format_date(m.date))
 }
 
-/// An empty first line for the user's text, then the attribution and the quoted original.
+/// An empty first line for the user's text, then the attribution and the quoted original, in
+/// Gmail's own shape (`div.gmail_quote > div.gmail_attr + blockquote.gmail_quote`): every
+/// client that folds quoted history (Gmail, Peregrine's reader, Apple Mail) then folds the
+/// "On … wrote:" line with it instead of leaving it under the signature.
 pub fn reply_body(m: &SourceMessage) -> String {
     format!(
-        "<div><br></div><div {QUOTE_ATTR}=\"reply\"><div class=\"gmail_quote_attribution\">{}</div>\
-         <blockquote class=\"gmail_quote\" style=\"margin:0 0 0 .8ex;border-left:1px #ccc solid;padding-left:1ex;\">{}</blockquote></div>",
+        "<div><br></div><div class=\"gmail_quote gmail_quote_container\" {QUOTE_ATTR}=\"reply\">\
+         <div dir=\"ltr\" class=\"gmail_attr\">{}<br></div>\
+         <blockquote class=\"gmail_quote\" style=\"margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\">{}</blockquote></div>",
         escape(&attribution_line(m)),
         original_html(m)
     )

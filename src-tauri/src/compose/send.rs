@@ -13,7 +13,7 @@ use crate::types::{
 };
 
 use super::{
-    Compose, ComposeError, DraftRecord, Inbound, LATE_THRESHOLD_DEFAULT_MIN, LATE_THRESHOLD_KEY, Result,
+    Compose, ComposeError, body_format, DraftRecord, Inbound, LATE_THRESHOLD_DEFAULT_MIN, LATE_THRESHOLD_KEY, Result,
     UNDO_DEFAULT, UNDO_KEY, load, now_unix,
 };
 
@@ -351,6 +351,13 @@ impl Compose {
         Ok(())
     }
 
+    /// The message font's inline style (settings `compose.font`, `compose.fontSize`).
+    pub(crate) fn body_font_style(&self) -> String {
+        let font = self.appdb.setting_get::<String>(body_format::FONT_KEY).ok().flatten();
+        let size = self.appdb.setting_get::<i64>(body_format::FONT_SIZE_KEY).ok().flatten();
+        body_format::font_style(font.as_deref().unwrap_or(body_format::DEFAULT_FONT), size.unwrap_or(body_format::DEFAULT_SIZE))
+    }
+
     /// SND-5 threshold in seconds (setting `sendLateThresholdMinutes`, default 60, min 1).
     pub fn late_threshold_secs(&self) -> i64 {
         self.appdb
@@ -506,7 +513,7 @@ impl Compose {
         let task_id = uuid::Uuid::new_v4().to_string();
         let sending = self.appdb.outbox_mark_sending(&item.id, &task_id, now)?;
         self.emit(&sending);
-        let draft = match draft_from_json(&item.draft) {
+        let mut draft = match draft_from_json(&item.draft) {
             Ok(d) => d,
             Err(e) => {
                 let f = self.appdb.outbox_task_failed(&item.id, &format!("invalid draft: {e}"), now)?;
@@ -514,6 +521,11 @@ impl Compose {
                 return Ok(());
             }
         };
+        // What recipients get: the user's lines in the message font, no bare <p> (body_format.rs).
+        // Here rather than at queue time so sends queued or scheduled before it get it too.
+        if !draft.plaintext {
+            draft.body = body_format::prepare_outgoing(&draft.body, &self.body_font_style());
+        }
         let mut task = Task::new(
             &item.account_id,
             TaskKind::SendDraftTask {

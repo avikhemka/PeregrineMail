@@ -45,17 +45,18 @@ export function textToInline(text: string): string {
 }
 
 /**
- * Plain model text → paragraphs (single newline = <br>). The composer's
- * paragraphs have no margins (a blank line is an empty `<p><br></p>`, as when
- * typing ↵ twice), so a blank line between paragraphs becomes one too.
+ * Plain model text → lines (single newline = <br>). The composer's lines are
+ * <div>s, never <p> (recipients' clients put margins on a bare <p>;
+ * composer/bodyFormat.ts), and a blank line is an empty `<div><br></div>`, as
+ * when typing ↵ twice, so a blank line between paragraphs becomes one too.
  */
-export const PARA_GAP = "<p><br></p>";
+export const PARA_GAP = "<div><br></div>";
 export function textToParagraphs(text: string): string {
   const t = text.replace(/\r\n?/g, "\n").replace(/^\n+/, "");
   if (!t) return "";
   return t
     .split(/\n{2,}/)
-    .map((p) => `<p>${escapeHtml(p).replace(/\n/g, "<br>") || "<br>"}</p>`)
+    .map((p) => `<div>${escapeHtml(p).replace(/\n/g, "<br>") || "<br>"}</div>`)
     .join(PARA_GAP);
 }
 
@@ -123,8 +124,8 @@ export function composeBody(split: Split, text: string, opts: { live?: boolean; 
     return `${split.before}<${tag} class="pg-ai-live">${gen}${end}</${tag}>${split.after}`;
   }
   if (split.mode !== "inline" && end) {
-    // Put the caret at the end of the last generated paragraph.
-    const i = gen.lastIndexOf("</p>");
+    // Put the caret at the end of the last generated line.
+    const i = gen.lastIndexOf("</div>");
     return split.before + (i >= 0 ? gen.slice(0, i) + end + gen.slice(i) : gen + end) + split.after;
   }
   return split.before + gen + end + split.after;
@@ -133,7 +134,33 @@ export function composeBody(split: Split, text: string, opts: { live?: boolean; 
 /** Remove any leftover live wrappers / markers (what autosave must never store), and put
  *  proxied signature images back to their hosted URL (some callers read the DOM directly). */
 export function cleanBody(html: string): string {
-  return strip(toStored(html), "a", "b", "end").replace(/<(span|div) class="pg-ai-live">([\s\S]*?)<\/\1>/g, "$2");
+  return unwrapLive(strip(toStored(html), "a", "b", "end"));
+}
+
+/** Drop the live wrappers, keeping their content. Balanced: the generated lines inside a
+ *  `<div class="pg-ai-live">` are <div>s themselves. */
+function unwrapLive(html: string): string {
+  const open = /<(span|div) class="pg-ai-live">/;
+  let out = html;
+  for (let m = out.match(open); m && m.index !== undefined; m = out.match(open)) {
+    const tag = m[1];
+    const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, "gi");
+    re.lastIndex = m.index;
+    let depth = 0;
+    let end = -1;
+    let close = -1;
+    for (let t = re.exec(out); t; t = re.exec(out)) {
+      depth += t[1] ? -1 : 1;
+      if (depth === 0) {
+        close = t.index;
+        end = t.index + t[0].length;
+        break;
+      }
+    }
+    if (end < 0) break; // unbalanced: leave it
+    out = out.slice(0, m.index) + out.slice(m.index + m[0].length, close) + out.slice(end);
+  }
+  return out;
 }
 
 export function wordCount(text: string): number {

@@ -656,6 +656,11 @@
   grid-column: 2;
   margin: 0;
 }
+.set-help .set-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .set-help.is-warn {
   color: var(--state-warn);
 }
@@ -707,6 +712,10 @@
   border-radius: var(--r-1);
   font-size: var(--text-sm);
   color: var(--ink-2);
+}
+.set-sig-tools .set-sig-match {
+  margin-left: auto;
+  padding: 0 var(--s-2);
 }
 .set-sig-tools button:hover {
   background: var(--hover);
@@ -889,6 +898,18 @@
 }
 .set-seg button:focus-visible {
   outline: 2px solid var(--accent);
+}
+.set-fonts {
+  flex-wrap: wrap;
+}
+/* Message font: a few lines in the chosen font and size, on paper (mail is light-authored). */
+.set-font-sample {
+  margin: var(--s-2) 0 0;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-2);
+  background: #fff;
+  color: #1d232b;
 }
 .set-num {
   display: inline-flex;
