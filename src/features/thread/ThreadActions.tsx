@@ -1,18 +1,13 @@
 // Conversation buttons (owner feedback, Dec 2026): small, quiet click targets for what the keys
 // do. Every button runs the same keymap command as its shortcut (keymap.run), so a click and the
-// key can never drift apart, and its tooltip shows the key as currently bound (remaps included).
+// key can never drift apart, and its tooltip (data-tip + data-cmd, app/tooltip.ts) shows the key
+// as currently bound (remaps included).
 
 import type { MouseEvent, ReactNode } from "react";
 import type { MessageView, Participant } from "../../lib/api";
 import { displayKeys, keymap } from "../../lib/keys";
 import { IconCheck, IconFolder, IconForward, IconReply, IconReplyAll, IconStar, IconTrash } from "../../app/icons";
 import { IconSnooze } from "../snooze/icons";
-
-/** "Mark done (E)": the title with the command's first current shortcut. */
-export function withKey(title: string, id: string): string {
-  const k = keymap.keysFor(id)[0];
-  return k ? `${title} (${displayKeys(k).join(" ")})` : title;
-}
 
 /** After a mouse click, hand the keyboard back to the page so the shortcuts keep working. A
  *  button pressed from the keyboard (reached with Tab, Enter/Space: see activatesFocusedControl
@@ -65,7 +60,8 @@ export function ThreadActionBar({ starred }: { starred: boolean }) {
             data-command={a.id}
             aria-label={title}
             aria-pressed={a.id === "triage.star" ? starred : undefined}
-            title={withKey(title, a.id)}
+            data-tip={title}
+            data-cmd={a.id}
             onClick={(e) => runFromClick(e, a.id)}
           >
             {a.icon(starred)}
@@ -91,8 +87,9 @@ export function replyKinds(m: Pick<MessageView, "from" | "to" | "cc">, mine: Set
 }
 
 /**
- * Reply / Reply all / Forward for one message. `latest`: the conversation's newest message, whose
- * buttons are exactly R / Enter / F; an older one's open the composer on that message.
+ * Reply / Reply all / Forward for one message. `latest`: the message R / Enter / F act on (the
+ * newest, or the one the message keys made current), whose buttons are exactly those keys; any
+ * other's open the composer on that message.
  */
 export function startReply(kind: ReplyKind, threadId: string, messageId: string, latest: boolean) {
   if (latest) {
@@ -107,7 +104,7 @@ export function MessageReplyButtons({ m, threadId, latest, mine }: { m: MessageV
   return (
     <span className="msg-acts">
       {replyKinds(m, mine).map((k) => {
-        const title = latest ? withKey(REPLY_TITLE[k], REPLY_COMMAND[k]) : `${REPLY_TITLE[k]} to this message`;
+        const title = latest ? REPLY_TITLE[k] : `${REPLY_TITLE[k]} to this message`;
         return (
           <button
             key={k}
@@ -115,7 +112,8 @@ export function MessageReplyButtons({ m, threadId, latest, mine }: { m: MessageV
             className="msg-act"
             data-reply={k}
             aria-label={`${REPLY_TITLE[k]}${latest ? "" : " to this message"}`}
-            title={title}
+            data-tip={title}
+            data-cmd={latest ? REPLY_COMMAND[k] : undefined}
             onClick={(e) => {
               e.stopPropagation();
               releaseAfterClick(e);
@@ -130,8 +128,10 @@ export function MessageReplyButtons({ m, threadId, latest, mine }: { m: MessageV
   );
 }
 
-/** Under the newest message: labelled buttons with their keys. Reply all leads when several people are on it. */
-export function ReplyBar({ m, threadId, mine }: { m: MessageView; threadId: string; mine: Set<string> }) {
+/** Under the newest message: labelled buttons with their keys. Reply all leads when several people are on it.
+ *  `target` false: the keys act on another message (the current one, ⌥↑ / ⌥↓): these buttons
+ *  still answer the newest message, without showing keys that would do something else. */
+export function ReplyBar({ m, threadId, mine, target = true }: { m: MessageView; threadId: string; mine: Set<string>; target?: boolean }) {
   const kinds = replyKinds(m, mine);
   return (
     <div className="tv-replybar" role="group" aria-label="Reply">
@@ -143,15 +143,16 @@ export function ReplyBar({ m, threadId, mine }: { m: MessageView; threadId: stri
             type="button"
             className={`tv-reply${i === 0 ? " tv-reply--primary" : ""}`}
             data-reply={k}
-            title={withKey(REPLY_TITLE[k], REPLY_COMMAND[k])}
+            data-tip={REPLY_TITLE[k]}
+            data-cmd={target ? REPLY_COMMAND[k] : undefined}
             onClick={(e) => {
               releaseAfterClick(e);
-              startReply(k, threadId, m.id, true);
+              startReply(k, threadId, m.id, target);
             }}
           >
             {REPLY_ICON[k](14)}
             <span>{REPLY_TITLE[k]}</span>
-            {key && <kbd>{displayKeys(key).join(" ")}</kbd>}
+            {key && target && <kbd>{displayKeys(key).join(" ")}</kbd>}
           </button>
         );
       })}

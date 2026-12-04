@@ -827,12 +827,12 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     >
       <header className="cmp-head">
         <span className="cmp-title">{title}</span>
-        {init.kind !== "new" && detail && <span className="cmp-context" title={detail.subject}>{detail.subject}</span>}
+        {init.kind !== "new" && detail && <span className="cmp-context" data-tip={detail.subject}>{detail.subject}</span>}
         <span className="cmp-spacer" />
-        <span className={`cmp-save cmp-save--${save}`} title={syncError ? `Saved on this Mac. The server copy failed: ${syncError}` : "Drafts save automatically and sync to the server’s Drafts folder"}>
+        <span className={`cmp-save cmp-save--${save}`} data-tip={syncError ? `Saved on this Mac. The server copy failed: ${syncError}` : "Drafts save automatically and sync to the server’s Drafts folder"}>
           {createError ? "Couldn’t create draft" : save === "saving" ? "Saving…" : save === "error" ? "Not saved — will retry" : syncError ? "Saved here · not synced yet" : save === "saved" ? "Saved" : ""}
         </span>
-        <button className="cmp-x" onClick={close} title="Close and keep the draft (Esc)" aria-label="Close">
+        <button className="cmp-x" onClick={close} data-tip="Close and keep the draft" data-keys="escape" aria-label="Close">
           <kbd>Esc</kbd>
         </button>
       </header>
@@ -842,7 +842,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         <button
           className="from-btn"
           onClick={toggleSwitcher}
-          title={`Change the From address (${fromKeys.join("")})`}
+          data-tip="Change the From address"
+          data-cmd="composer.from"
           aria-haspopup="listbox"
           aria-expanded={switcher}
         >
@@ -857,7 +858,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           )}
           <span className="from-keys">{fromKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
         </button>
-        {from.reason && <span className="from-reason" title="Why this address was picked">{from.reason}</span>}
+        {from.reason && <span className="from-reason" data-tip="Why this address was picked">{from.reason}</span>}
         {switcher && (
           <FromSwitcher identities={identities} current={from.id} accounts={accounts} onPick={pickFrom} onClose={(how) => (how === "escape" ? closeSwitcher() : setSwitcher(false))} />
         )}
@@ -886,7 +887,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           onChange={setRcpt.to}
           trailing={
             !showCopies && (
-              <button className="cf-copies" tabIndex={-1} onClick={() => { setShowCopies(true); setTimeout(() => ccRef.current?.focus()); }} title="Add Cc and Bcc">
+              <button className="cf-copies" tabIndex={-1} onClick={() => { setShowCopies(true); setTimeout(() => ccRef.current?.focus()); }} data-tip="Add Cc and Bcc">
                 Cc Bcc
               </button>
             )
@@ -948,12 +949,12 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             <li
               key={a.id}
               className={`cmp-att cmp-att--${a.state}`}
-              title={a.state === "error" ? `${a.filename}: ${a.error}` : `${a.filename}${a.contentType ? ` · ${a.contentType}` : ""}`}
+              data-tip={a.state === "error" ? `${a.filename}: ${a.error}` : `${a.filename}${a.contentType ? ` · ${a.contentType}` : ""}`}
             >
               <IconFile size={14} />
               <span className="cmp-att-name">{a.filename}</span>
               <span className="cmp-att-size">{a.state === "uploading" ? "Attaching…" : a.state === "error" ? a.error : a.size ? formatBytes(a.size) : ""}</span>
-              <button className="cmp-att-x" onClick={() => removeAtt(a)} title="Remove attachment" aria-label={`Remove ${a.filename}`}>
+              <button className="cmp-att-x" onClick={() => removeAtt(a)} data-tip="Remove attachment" aria-label={`Remove ${a.filename}`}>
                 <IconClose size={10} />
               </button>
             </li>
@@ -962,22 +963,23 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       )}
 
       <footer className="cmp-foot">
-        <button className="cmp-send" onClick={() => send()} title={keeps ? `Schedule for ${scheduled!.label} (${sendKeys.join("")})` : `Send (${sendKeys.join("")}) — you can undo for 10 seconds`}>
+        <button className="cmp-send" onClick={() => send()} data-tip={keeps ? `Schedule for ${scheduled!.label}` : "Send — you can undo for 10 seconds"} data-cmd="composer.send">
           {keeps ? "Schedule" : "Send"} <span className="cmp-send-keys">{sendKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
         </button>
         <button
           className={`cmp-later${laterOpen ? " is-open" : ""}`}
           onClick={toggleLater}
-          title={`Send later (${displayKeys(keymap.keysFor("composer.sendLater")[0] ?? "mod+shift+l").join("")})`}
+          data-tip="Send later"
+          data-cmd="composer.sendLater"
           aria-haspopup="dialog"
           aria-expanded={laterOpen}
         >
           <IconClockSmall size={13} /> Later
         </button>
         {scheduled && (
-          <span className="cmp-scheduled" title={keeps ? "Sending puts it back in Scheduled for this time. Clear it to send now." : "That time has passed: it sends now."}>
+          <span className="cmp-scheduled" data-tip={keeps ? "Sending puts it back in Scheduled for this time. Clear it to send now." : "That time has passed: it sends now."}>
             <IconClockSmall size={12} /> {keeps ? `Scheduled for ${scheduled.label}` : `Was due ${scheduled.label}`}
-            <button className="cmp-scheduled-x" onClick={() => setScheduled(null)} aria-label="Clear the scheduled time (send now)" title="Clear: send now">
+            <button className="cmp-scheduled-x" onClick={() => setScheduled(null)} aria-label="Clear the scheduled time (send now)" data-tip="Clear: send now">
               <IconClose size={9} />
             </button>
           </span>
@@ -992,19 +994,19 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             setRemind(null);
             keepFocusIn();
           }}
-          keys={displayKeys(keymap.keysFor("composer.remind")[0] ?? "mod+shift+h")}
         />
         <button
           className={`cmp-sig${sigOpen ? " is-open" : ""}`}
           onClick={() => (sigOpen ? closeSig() : openSig())}
-          title={`Change the signature of this email (${displayKeys(keymap.keysFor("composer.signature")[0] ?? "mod+alt+s").join("")})`}
+          data-tip="Change the signature of this email"
+          data-cmd="composer.signature"
           aria-haspopup="listbox"
           aria-expanded={sigOpen}
         >
           Signature
         </button>
         {(init.kind === "reply" || init.kind === "replyAll") && (
-          <label className="cmp-done" title="Archive this conversation once the message has left the undo window">
+          <label className="cmp-done" data-tip="Archive this conversation once the message has left the undo window">
             <input type="checkbox" checked={markDone} onChange={(e) => setMarkDone(e.target.checked)} />
             Mark done after sending
           </label>
@@ -1030,8 +1032,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
               return false;
             }}
             options={[
-              { id: "ifNoReply", label: "If no reply", pressed: remindMode, onSelect: () => remindMode || toggleRemindMode() },
-              { id: "regardless", label: "Regardless", pressed: !remindMode, onSelect: () => remindMode && toggleRemindMode() },
+              { id: "ifNoReply", label: "If no reply", tip: "Only if nobody replies first — switch:", cmd: "composer.remind", pressed: remindMode, onSelect: () => remindMode || toggleRemindMode() },
+              { id: "regardless", label: "Regardless", tip: "At that time, replies or not — switch:", cmd: "composer.remind", pressed: !remindMode, onSelect: () => remindMode && toggleRemindMode() },
               ...(remind ? [{ id: "remove", label: "Remove reminder", onSelect: () => { setRemind(null); closeRemind(); } }] : []),
             ]}
             onClose={closeRemind}
@@ -1058,7 +1060,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           />
         )}
         <span className="cmp-spacer" />
-        <button className="cmp-icon" onClick={pickFiles} title="Attach files — or drop them here, or paste" aria-label="Attach files">
+        <button className="cmp-icon" onClick={pickFiles} data-tip="Attach files — or drop them here, or paste" aria-label="Attach files">
           <IconClip size={15} />
         </button>
         <input
@@ -1071,7 +1073,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             e.target.value = "";
           }}
         />
-        <button className="cmp-discard" onClick={discard} title="Discard draft (⌘⇧⌫)">
+        <button className="cmp-discard" onClick={discard} data-tip="Discard draft" data-cmd="composer.discard">
           Discard
         </button>
       </footer>

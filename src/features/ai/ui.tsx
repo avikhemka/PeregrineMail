@@ -50,7 +50,7 @@ export function AiErrorCard({ err, onRetry, onDismiss, compact }: { err: AiError
         </button>
       )}
       {onDismiss && (
-        <button className="ai-x" onClick={onDismiss} title="Dismiss (Esc)" aria-label="Dismiss">
+        <button className="ai-x" onClick={onDismiss} data-tip="Dismiss" data-keys="escape" aria-label="Dismiss">
           <kbd>Esc</kbd>
         </button>
       )}

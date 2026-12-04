@@ -69,6 +69,8 @@ export interface ThreadFind {
   /** Call when a message body (frame or translation) has loaded: the search covers it then. */
   onBodyLoaded: () => void;
   bar: React.ReactNode;
+  /** A message key moved the pane: stop holding the last revealed match in view. */
+  cancelSettle: () => void;
 }
 
 export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, keysActive, blocked = false }: Args): ThreadFind {
@@ -426,18 +428,25 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
           {!foldQuery(query) ? "" : n ? `${view.cur + 1} of ${n}` : "No matches"}
         </span>
         {/* Buttons keep focus in the field (mousedown), so typing goes on after a click. */}
-        <button type="button" className="tv-find-btn tv-find-prev" title="Previous match (⇧↵, ⇧⌘G)" aria-label="Previous match" disabled={!n} onMouseDown={(e) => e.preventDefault()} onClick={() => step(-1)}>
+        <button type="button" className="tv-find-btn tv-find-prev" data-tip="Previous match" data-keys="shift+enter" data-cmd="find.prev" aria-label="Previous match" disabled={!n} onMouseDown={(e) => e.preventDefault()} onClick={() => step(-1)}>
           <IconChevron open size={14} />
         </button>
-        <button type="button" className="tv-find-btn" title="Next match (↵, ⌘G)" aria-label="Next match" disabled={!n} onMouseDown={(e) => e.preventDefault()} onClick={() => step(1)}>
+        <button type="button" className="tv-find-btn" data-tip="Next match" data-keys="enter" data-cmd="find.next" aria-label="Next match" disabled={!n} onMouseDown={(e) => e.preventDefault()} onClick={() => step(1)}>
           <IconChevron open size={14} />
         </button>
-        <button type="button" className="tv-find-btn" title="Close (Esc)" aria-label="Close find" onMouseDown={(e) => e.preventDefault()} onClick={close}>
+        <button type="button" className="tv-find-btn" data-tip="Close" data-keys="escape" aria-label="Close find" onMouseDown={(e) => e.preventDefault()} onClick={close}>
           <IconClose size={13} />
         </button>
       </div>
     </div>
   ) : null;
 
-  return { open, onBodyLoaded: refresh, bar };
+  /** A message key took over the scroll (ThreadView's anchor): stop keeping the last revealed
+   *  match in view, so the two never pull the pane different ways. */
+  const cancelSettle = useCallback(() => {
+    settling.current = null;
+    pending.current = null;
+  }, []);
+
+  return { open, onBodyLoaded: refresh, bar, cancelSettle };
 }

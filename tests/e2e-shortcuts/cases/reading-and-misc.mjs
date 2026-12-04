@@ -42,7 +42,7 @@ function readingProbe() {
     banners: open.filter((m) => m.querySelector(".remote-banner")).length,
     notes: open.map((m) => txt(m.querySelector(".remote-note"))).filter(Boolean),
     blockedNote: !!a?.querySelector(".remote-note--blocked"),
-    unsubBtn: a?.querySelector(".unsub-btn")?.getAttribute("title") ?? null,
+    unsubBtn: a?.querySelector(".unsub-btn")?.getAttribute("data-tip") ?? null,
     files: a ? a.querySelectorAll(".tv-msgs:not(.tv-prerender) .files [data-file-id]").length : 0,
     scrollTop: a ? Math.round(a.scrollTop) : null,
     scrollMax: a ? a.scrollHeight - a.clientHeight : null,
@@ -296,7 +296,7 @@ test("Palette: the image commands do nothing without a conversation open, and Al
 test("⇧U one-click: 'Unsubscribing from …' toast, no dialog; Z undoes it and nothing is sent", { covers: ["thread.unsubscribe@thread"], timeout: 30_000 }, async (app) => {
   await openRow(app, ONE_CLICK);
   const x0 = await r(app);
-  assert.match(x0.unsubBtn ?? "", /^Unsubscribe \(⇧U\)/, "fixture: one-click unsubscribe");
+  assert.match(x0.unsubBtn ?? "", /^Unsubscribe — /, "fixture: one-click unsubscribe");
   await app.press("shift+u");
   let s = await app.until((x) => x.toasts.some((t) => /^Unsubscribing from /.test(t)), "unsubscribing toast");
   assert.equal((await r(app)).confirm, null, "no confirm dialog for one-click");

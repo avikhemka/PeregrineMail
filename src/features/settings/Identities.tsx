@@ -165,7 +165,7 @@ export function GmailImportView({
           className="set-btn set-btn--tiny"
           disabled={running || !!confirming}
           onClick={onRefresh}
-          title="Fetch the signatures (and verified “Send mail as” addresses) set in Gmail"
+          data-tip="Fetch the signatures (and verified “Send mail as” addresses) set in Gmail"
         >
           {running ? "Importing…" : "Refresh from Gmail"}
         </button>
@@ -258,7 +258,7 @@ function AccountIdentities({
       {adding ? (
         <AddAlias accountId={account.id} onDone={async (added) => { setAdding(false); if (added) await onChanged(); }} />
       ) : (
-        <button className="set-btn set-btn--quiet set-add" onClick={() => setAdding(true)} title="Another address this mailbox can send as (a Gmail “Send mail as” or an Exchange alias)">
+        <button className="set-btn set-btn--quiet set-add" onClick={() => setAdding(true)} data-tip="Another address this mailbox can send as (a Gmail “Send mail as” or an Exchange alias)">
           + Add alias
         </button>
       )}
@@ -293,15 +293,15 @@ function IdentityCard({
   return (
     <li className="set-id">
       <div className="set-id-head">
-        <span className="set-id-email" title={ident.email}>
+        <span className="set-id-email" data-tip={ident.email}>
           {ident.email}
         </span>
         {ident.isDefault ? (
-          <span className="set-pill set-pill--accent" title="Used for new mail when no From rule or conversation picks another address">
+          <span className="set-pill set-pill--accent" data-tip="Used for new mail when no From rule or conversation picks another address">
             Default
           </span>
         ) : (
-          <button className="set-hover-act" onClick={() => void saver.run(async () => { await settingsApi.identitySetDefault(ident.id); await onChanged(); })} title="Use this address for new mail by default">
+          <button className="set-hover-act" onClick={() => void saver.run(async () => { await settingsApi.identitySetDefault(ident.id); await onChanged(); })} data-tip="Use this address for new mail by default">
             Make default
           </button>
         )}
@@ -317,7 +317,7 @@ function IdentityCard({
               </button>
             </span>
           ) : (
-            <button className="set-hover-act set-hover-act--danger" onClick={() => setConfirmDel(true)} title="Remove this alias (its From rules go too)">
+            <button className="set-hover-act set-hover-act--danger" onClick={() => setConfirmDel(true)} data-tip="Remove this alias (its From rules go too)">
               Remove
             </button>
           ))}
@@ -437,7 +437,7 @@ function FromRules({ identities, rules, error, reload }: { identities: Identity[
                   </option>
                 ))}
               </select>
-              <button className="set-row-x" onClick={() => void saver.run(async () => { await settingsApi.fromRuleRemove(r.domain); await reload(); })} title={`Remove the rule for ${r.domain}`} aria-label={`Remove the rule for ${r.domain}`}>
+              <button className="set-row-x" onClick={() => void saver.run(async () => { await settingsApi.fromRuleRemove(r.domain); await reload(); })} data-tip={`Remove the rule for ${r.domain}`} aria-label={`Remove the rule for ${r.domain}`}>
                 ×
               </button>
             </li>

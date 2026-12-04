@@ -484,7 +484,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
               role="button"
               aria-haspopup="menu"
               aria-expanded={menu?.email === p.email}
-              title={valid ? formatRecipient(p) : `“${p.email}” doesn’t look like an email address`}
+              data-tip={valid ? formatRecipient(p) : `“${p.email}” doesn’t look like an email address`}
               // Clicking a chip keeps the field open (no blur → collapse under the pointer); on a
               // folded field it opens it, with the cursor in the field, like the +N chip.
               onMouseDown={(e) => {
@@ -518,7 +518,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
               <button
                 className="token-x"
                 tabIndex={-1}
-                title="Remove"
+                data-tip="Remove"
                 aria-label={`Remove ${p.email}`}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onChange(value.filter((x) => x !== p))}
@@ -535,7 +535,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
             className="token token--more"
             tabIndex={-1}
             aria-label={more?.aria}
-            title={more?.title}
+            data-tip={more?.title}
             onMouseDown={(e) => {
               e.preventDefault();
               inputRef.current?.focus();
@@ -545,7 +545,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
           </button>
         )}
         {resolving.map((q) => (
-          <span key={`r-${q}`} className="token token--pending" title={`Looking up “${q}”…`}>
+          <span key={`r-${q}`} className="token token--pending" data-tip={`Looking up “${q}”…`}>
             <span className="token-text">{q}…</span>
           </span>
         ))}

@@ -167,7 +167,7 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
                     {f.text}
                     {f.detail && <span className="sync-pop-detail">{f.detail}</span>}
                   </span>
-                  <button className="sync-pop-x" onClick={() => syncStore.dismiss(f.id)} aria-label="Dismiss" title="Dismiss">
+                  <button className="sync-pop-x" onClick={() => syncStore.dismiss(f.id)} aria-label="Dismiss" data-tip="Dismiss">
                     ×
                   </button>
                 </li>
@@ -190,7 +190,7 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
                 Retry
               </button>
               {v.canUndo && (
-                <button className="sync-pop-btn" onClick={() => syncStore.undo()} title="Undo the last change (Z)">
+                <button className="sync-pop-btn" onClick={() => syncStore.undo()} data-tip="Undo the last change" data-cmd="triage.undo">
                   Undo <kbd>Z</kbd>
                 </button>
               )}
@@ -206,7 +206,7 @@ export function SyncIndicator({ accounts }: { accounts: readonly SyncIndicatorAc
         aria-expanded={open && v.visible}
         aria-controls={open ? "sync-pop" : undefined}
         aria-haspopup="dialog"
-        title={open ? undefined : v.headline}
+        data-tip={open ? undefined : v.headline}
         onClick={() => {
           // Hover already opened it: a click pins it (so Retry can be reached); a click on a
           // pinned popover closes it.

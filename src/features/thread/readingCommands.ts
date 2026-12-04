@@ -13,6 +13,16 @@ export const READING_COMMANDS: CommandDef[] = [
   // After Quick Look on Space: with no attachment to preview, Space pages the conversation, and
   // a held Space keeps paging (Quick Look itself acts once per press).
   { id: "thread.pageDown", title: "Page down", keys: ["space"], group: "Conversation", repeat: true },
+  // Inside the open conversation (messageNav.ts). ↑/↓ and J/K move between conversations;
+  // ⌥ + the arrows move between the messages of this one (or N / P, single keys like Gmail's
+  // and Superhuman's), ⌘↑ / ⌘↓ to its first / latest (the Mac's top / bottom of a document).
+  // O and ⇧O open or close one / all (Gmail's keys).
+  { id: "thread.nextMessage", title: "Next message", keys: ["alt+down", "n"], group: "Conversation", repeat: true },
+  { id: "thread.prevMessage", title: "Previous message", keys: ["alt+up", "p"], group: "Conversation", repeat: true },
+  { id: "thread.firstMessage", title: "First message", keys: ["mod+up"], group: "Conversation" },
+  { id: "thread.lastMessage", title: "Latest message", keys: ["mod+down"], group: "Conversation" },
+  { id: "thread.toggleMessage", title: "Expand or collapse message", keys: ["o"], group: "Conversation" },
+  { id: "thread.toggleAll", title: "Expand or collapse all messages", keys: ["shift+o"], group: "Conversation" },
 ];
 
 let defined = false;

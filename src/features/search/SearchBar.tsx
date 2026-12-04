@@ -244,7 +244,7 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
             onBlur={() => setFocused(false)}
           />
         </div>
-        <span className={`sb-status${s.status === "error" ? " is-error" : ""}`} role="status" title={s.error ?? (s.lastMs !== null ? `Results in ${Math.round(s.lastMs)} ms` : undefined)}>
+        <span className={`sb-status${s.status === "error" ? " is-error" : ""}`} role="status" data-tip={s.error ?? (s.lastMs !== null ? `Results in ${Math.round(s.lastMs)} ms` : undefined)}>
           {s.status === "loading" && <span className="sb-spin" aria-hidden />}
           {status}
         </span>
@@ -252,7 +252,7 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
           (server.offer ? (
             <button
               className="sb-server sb-server--offer"
-              title={server.title}
+              data-tip={server.title}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void s.searchServer()}
             >
@@ -261,20 +261,20 @@ export function SearchBar({ mode, mailboxes, accounts, onSubmit }: Props) {
           ) : server.retry ? (
             <button
               className="sb-server sb-server--offer"
-              title={server.title}
+              data-tip={server.title}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void s.searchServer()}
             >
               {server.text} · retry <kbd>⌘↵</kbd>
             </button>
           ) : (
-            <span className="sb-server" role="status" title={server.title || undefined}>
+            <span className="sb-server" role="status" data-tip={server.title || undefined}>
               {server.busy && <span className="sb-spin sb-spin--now" aria-hidden />}
               {server.text}
               {server.title && !server.busy && <span className="sb-server-note" aria-hidden>ⓘ</span>}
             </span>
           ))}
-        <kbd className="sb-esc" title="Leave search and return to the previous view (Esc)">
+        <kbd className="sb-esc" data-tip="Leave search and return to the previous view">
           Esc
         </kbd>
       </div>

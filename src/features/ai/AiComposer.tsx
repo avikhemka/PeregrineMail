@@ -1524,7 +1524,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
               <IconQuill size={14} />
             </span>
             {sc?.kind === "email" && !s ? (
-              <span className="ai-scope ai-seg" role="group" aria-label="What the AI works on" title="⌘I switches">
+              <span className="ai-scope ai-seg" role="group" aria-label="What the AI works on" data-tip="Whole email or insert at the cursor — switch:" data-keys="mod+i">
                 <button type="button" className={`ai-seg-btn${!sc.insert ? " is-on" : ""}`} aria-pressed={!sc.insert} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => sc.insert && toggleInsert()}>
                   Whole email · {sc.words} words
                 </button>
@@ -1533,7 +1533,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
                 </button>
               </span>
             ) : (
-              scopeLabel && <span className="ai-scope" title={scopeLabel}>{scopeLabel}</span>
+              scopeLabel && <span className="ai-scope" data-tip={scopeLabel}>{scopeLabel}</span>
             )}
             <textarea
               ref={fieldRef}
@@ -1551,7 +1551,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
               spellCheck
             />
             {primary && (
-              <button className="ai-btn ai-btn--go" onMouseDown={(e) => e.preventDefault()} onClick={primary.run} disabled={primary.disabled} title={`${primary.label} (${primary.key})`} tabIndex={-1}>
+              <button className="ai-btn ai-btn--go" onMouseDown={(e) => e.preventDefault()} onClick={primary.run} disabled={primary.disabled} data-tip={primary.label} data-keys={primary.key === "Esc" ? "escape" : "enter"} tabIndex={-1}>
                 {primary.label} <kbd>{primary.key}</kbd>
               </button>
             )}
@@ -1587,7 +1587,8 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
                       type="button"
                       className={`ai-chip${c.op === "tone" && toneOpen ? " is-open" : ""}`}
                       tabIndex={i === chipIdx ? 0 : -1}
-                      title={`${c.hint} (⌘${i + 1})`}
+                      data-tip={c.hint}
+                      data-keys={`mod+${i + 1}`}
                       onMouseDown={(e) => e.preventDefault()}
                       onClick={() => runChip(i)}
                     >
@@ -1616,13 +1617,13 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
               </span>
               {phase === "result" && (
                 <span className="ai-actions">
-                  <button type="button" className="ai-btn ai-btn--quiet" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => undo()} title="Undo this round (⌘Z)">
+                  <button type="button" className="ai-btn ai-btn--quiet" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => undo()} data-tip="Undo this round" data-keys="mod+z">
                     Undo <kbd>⌘Z</kbd>
                   </button>
-                  <button type="button" className="ai-btn ai-btn--quiet" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={retryRound} title="Try this round again (⌘R)">
+                  <button type="button" className="ai-btn ai-btn--quiet" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={retryRound} data-tip="Try this round again" data-keys="mod+r">
                     Retry <kbd>⌘R</kbd>
                   </button>
-                  <button type="button" className="ai-btn ai-btn--quiet" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={discardAll} title="Put back the text from before the AI (⌥⌘Z)">
+                  <button type="button" className="ai-btn ai-btn--quiet" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={discardAll} data-tip="Put back the text from before the AI" data-keys="mod+alt+z">
                     Discard all <kbd>⌥⌘Z</kbd>
                   </button>
                 </span>
@@ -1640,13 +1641,13 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
         createPortal(
           <div ref={quickRef} className="ai-quick" role="toolbar" aria-label="AI quick edits" style={{ visibility: "hidden" }} onMouseDown={(e) => e.preventDefault()}>
             {CHIPS.map((c, i) => (
-              <button key={c.op} type="button" className="ai-quick-btn" tabIndex={-1} title={`${c.hint} (⌘${i + 1})`} onClick={() => quickAct(c.op)}>
+              <button key={c.op} type="button" className="ai-quick-btn" tabIndex={-1} data-tip={c.hint} data-keys={`mod+${i + 1}`} onClick={() => quickAct(c.op)}>
                 {c.label}
                 {c.op === "tone" && <span aria-hidden="true"> ▸</span>}
               </button>
             ))}
             <span className="ai-quick-sep" aria-hidden="true" />
-            <button type="button" className="ai-quick-btn ai-quick-btn--ask" tabIndex={-1} title="Tell the AI what to change (⌘J)" onClick={() => quickAct("ask")}>
+            <button type="button" className="ai-quick-btn ai-quick-btn--ask" tabIndex={-1} data-tip="Tell the AI what to change" data-cmd="ai.compose" onClick={() => quickAct("ask")}>
               <IconQuill size={12} /> Ask AI…
             </button>
           </div>,

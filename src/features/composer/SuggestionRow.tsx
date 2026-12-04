@@ -26,7 +26,7 @@ export function SuggestionRow({ id, s, active, recent, now, onHover, onPick }: P
       aria-selected={active}
       className={`sug${active ? " is-active" : ""}${detail?.threads.length ? " has-detail" : ""}`}
       data-email={s.email}
-      title={detail?.counts ?? undefined}
+      data-tip={detail?.counts ?? undefined}
       onMouseMove={onHover}
       onMouseDown={(e) => {
         e.preventDefault();
@@ -44,7 +44,7 @@ export function SuggestionRow({ id, s, active, recent, now, onHover, onPick }: P
           <span className="sug-email sug-email--only">{s.email}</span>
         )}
         {recent && (
-          <span className="sug-badge" title="The address of theirs you emailed last (or, if none lately, the one they last wrote from)">
+          <span className="sug-badge" data-tip="The address of theirs you emailed last (or, if none lately, the one they last wrote from)">
             Recent
           </span>
         )}

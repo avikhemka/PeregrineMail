@@ -1,6 +1,7 @@
 // "?" shortcut sheet: opens on ?, never while typing, lists every keymap command with its
 // effective keys (user overrides included), filters by title or key, closes on Esc / ?.
 import { describe, expect, it, vi, beforeAll } from "vitest";
+import { tipKeys } from "../../app/tooltip";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const set = vi.fn(async (_k: string, v: unknown) => v);
@@ -169,11 +170,14 @@ describe("shortcut sheet: keys", () => {
     await setSetting("keys.bindings", { "help.shortcuts": ["mod+/"] });
     expect(renderToStaticMarkup(<ShortcutsHint />)).toContain("<kbd>⌘/</kbd>");
     const html = renderToStaticMarkup(<ShortcutSheet live={null} onClose={() => {}} onOpenSettings={() => {}} />);
-    expect(html).toContain("Close (Esc or ⌘/)");
+    // The close button's tooltip: Esc and the sheet's own key, as bound now (app/tooltip.ts).
+    expect(html).toContain('data-tip="Close" data-keys="escape" data-cmd="help.shortcuts"');
+    const closeTip = { getAttribute: (a: string) => (a === "data-keys" ? "escape" : a === "data-cmd" ? "help.shortcuts" : null) };
+    expect(tipKeys(closeTip)).toEqual(["escape", "mod+/"]);
     expect(html).not.toContain("<kbd>?</kbd>");
     await setSetting("keys.bindings", { "help.shortcuts": [] });
     expect(renderToStaticMarkup(<ShortcutsHint />)).toBe("");
-    expect(renderToStaticMarkup(<ShortcutSheet live={null} onClose={() => {}} onOpenSettings={() => {}} />)).toContain("Close (Esc)");
+    expect(tipKeys(closeTip)).toEqual(["escape"]);
     await setSetting("keys.bindings", {});
   });
 });

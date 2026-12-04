@@ -122,7 +122,7 @@ export function MovePicker({
                 className={`palette-item picker-item${i === active ? " is-active" : ""}`}
                 onMouseMove={() => setActive(i)}
                 onClick={(e) => onPick(m, e.shiftKey && gmailLabel(m))}
-                title={`${m.path}${acc ? ` · ${acc.email}` : ""}`}
+                data-tip={`${m.path}${acc ? ` · ${acc.email}` : ""}`}
               >
                 <span className="picker-icon">
                   <RoleIcon role={m.role ?? m.kind} size={14} />
@@ -130,7 +130,7 @@ export function MovePicker({
                 <span className="palette-title">{m.path || m.name}</span>
                 <span className="picker-meta">
                   {multi && acc && (
-                    <span className="acc-dot" style={{ ["--acc" as string]: accountColor(acc.color) }} title={acc.email} />
+                    <span className="acc-dot" style={{ ["--acc" as string]: accountColor(acc.color) }} data-tip={acc.email} />
                   )}
                   {m.kind === "label" ? "label" : "folder"}
                 </span>

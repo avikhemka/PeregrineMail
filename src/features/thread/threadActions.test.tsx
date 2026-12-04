@@ -4,7 +4,7 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MessageView } from "../../lib/api";
 import { keymap } from "../../lib/keys";
-import { manyOn, MessageReplyButtons, othersOn, ReplyBar, replyKinds, startReply, ThreadActionBar, withKey } from "./ThreadActions";
+import { manyOn, MessageReplyButtons, othersOn, ReplyBar, replyKinds, startReply, ThreadActionBar } from "./ThreadActions";
 
 const msg = (over: Partial<MessageView> = {}): MessageView => ({
   id: "m1",
@@ -70,33 +70,15 @@ describe("who is on a message", () => {
   });
 });
 
-describe("tooltips carry the current key", () => {
-  it("uses the keymap's bindings, remaps included", () => {
-    expect(withKey("Mark done", "triage.archive")).toBe("Mark done (E)");
-    expect(withKey("Reply all", "compose.replyAll")).toBe("Reply all (↵)");
-    expect(withKey("Trash", "triage.trash")).toBe("Trash (#)");
-    keymap.bind("triage.archive", ["y"]);
-    try {
-      expect(withKey("Mark done", "triage.archive")).toBe("Mark done (Y)");
-    } finally {
-      keymap.bind("triage.archive", ["e"]);
-    }
-    keymap.bind("triage.archive", []);
-    try {
-      expect(withKey("Mark done", "triage.archive")).toBe("Mark done");
-    } finally {
-      keymap.bind("triage.archive", ["e"]);
-    }
-  });
-});
-
 describe("header triage row", () => {
-  it("renders Done, Snooze, Move, Star, Trash with keys in the tooltips", () => {
+  it("renders Done, Snooze, Move, Star, Trash with their commands in the tooltips (the keys follow remaps)", () => {
     const html = renderToStaticMarkup(<ThreadActionBar starred={false} />);
-    for (const t of ["Mark done (E)", "Snooze (H)", "Move or label (L)", "Star (S)", "Trash (#)"]) expect(html).toContain(`title="${t}"`);
+    for (const [t, id] of [["Mark done", "triage.archive"], ["Snooze", "snooze.open"], ["Move or label", "triage.move"], ["Star", "triage.star"], ["Trash", "triage.trash"]])
+      expect(html).toContain(`data-tip="${t}" data-cmd="${id}"`);
+    expect(html).not.toContain("title=");
     expect(html).toContain('aria-pressed="false"');
     const on = renderToStaticMarkup(<ThreadActionBar starred />);
-    expect(on).toContain('title="Unstar (S)"');
+    expect(on).toContain('data-tip="Unstar" data-cmd="triage.star"');
     expect(on).toContain("tv-act--on");
   });
   it("each button runs its key's command", () => {
@@ -125,7 +107,8 @@ describe("reply buttons", () => {
   });
   it("on an older message they open the composer on that message", () => {
     const html = renderToStaticMarkup(<MessageReplyButtons m={many} threadId="t1" latest={false} mine={mine} />);
-    expect(html).toContain('title="Reply all to this message"');
+    expect(html).toContain('data-tip="Reply all to this message"');
+    expect(html).not.toContain("data-cmd");
     for (const b of buttons(<MessageReplyButtons m={many} threadId="t1" latest={false} mine={mine} />)) b.props.onClick(click());
     expect(ran).toEqual([]);
     expect(events).toEqual([
@@ -135,6 +118,14 @@ describe("reply buttons", () => {
     ]);
     startReply("reply", "t2", "m9", false);
     expect(events[events.length - 1]).toEqual({ kind: "reply", threadId: "t2", messageId: "m9" });
+  });
+  it("the reply bar, while the keys act on another (current) message: no keys shown, answers the newest", () => {
+    const html = renderToStaticMarkup(<ReplyBar m={many} threadId="t1" mine={mine} target={false} />);
+    expect(html).not.toContain("data-cmd");
+    expect(html).not.toContain("<kbd>");
+    for (const b of buttons(<ReplyBar m={many} threadId="t1" mine={mine} target={false} />)) b.props.onClick(click());
+    expect(ran).toEqual([]);
+    expect(events.map((e) => (e as { messageId: string }).messageId)).toEqual(["m1", "m1", "m1"]);
   });
 });
 

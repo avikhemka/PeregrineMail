@@ -162,11 +162,11 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
             onKeyDown={onKeyDown}
           />
           {phase === "streaming" ? (
-            <button className="ai-btn" onClick={stop} title="Stop (Esc)">
+            <button className="ai-btn" onClick={stop} data-tip="Stop" data-keys="escape">
               Stop <kbd>Esc</kbd>
             </button>
           ) : (
-            <button className="ai-btn ai-btn--go" disabled={!question.trim()} onClick={send} title={asked ? "Ask again (↵)" : "Ask (↵)"}>
+            <button className="ai-btn ai-btn--go" disabled={!question.trim()} onClick={send} data-tip={asked ? "Ask again" : "Ask"} data-keys="enter">
               {asked ? "Ask again" : "Ask"} <kbd>↵</kbd>
             </button>
           )}
@@ -186,7 +186,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
                     p.t === "text" ? (
                       <span key={j}>{p.s}</span>
                     ) : (
-                      <button key={j} className="ai-cite" onClick={() => open(p.n)} title={`${sources[p.n - 1]?.subject ?? ""} — open (⌘${p.n})`} tabIndex={-1}>
+                      <button key={j} className="ai-cite" onClick={() => open(p.n)} data-tip={`${sources[p.n - 1]?.subject ?? ""} — open`} data-keys={`mod+${p.n}`} tabIndex={-1}>
                         {p.n}
                       </button>
                     ),
@@ -210,7 +210,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
               <div className="ai-ask-meta">
                 {stopped && <span className="ai-warn">Stopped</span>}
                 <span className="ai-spacer" />
-                <button className="ai-icon" onClick={copy} title={copied ? "Copied" : "Copy the answer with its sources"} aria-label="Copy answer">
+                <button className="ai-icon" onClick={copy} data-tip={copied ? "Copied" : "Copy the answer with its sources"} aria-label="Copy answer">
                   {copied ? <span className="ai-copied">Copied</span> : <IconCopy />}
                 </button>
               </div>
@@ -236,7 +236,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
           <ol className="ai-ask-sources" aria-label="Sources">
             {sources.map((s) => (
               <li key={s.threadId} className={`ai-src${answer && !cited.includes(s.n) ? " is-uncited" : ""}`}>
-                <button className="ai-src-open" onClick={() => open(s.n)} title={`Open this conversation (⌘${s.n})`} tabIndex={-1}>
+                <button className="ai-src-open" onClick={() => open(s.n)} data-tip="Open this conversation" data-keys={`mod+${s.n}`} tabIndex={-1}>
                   <span className="ai-src-n">{s.n}</span>
                   <span className="ai-src-dot" style={{ background: color(s.accountId) }} aria-hidden="true" />
                   <span className="ai-src-subject">{s.subject}</span>

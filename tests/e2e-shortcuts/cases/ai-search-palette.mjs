@@ -2609,7 +2609,7 @@ test("Settings: recording a shortcut, Esc with nothing typed cancels (Settings s
   await CTX.settings(app);
   await app.press("mod+7");
   await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
-  const row = '.set-key-row:has(.set-key-title[title="triage.star"])';
+  const row = '.set-key-row:has(.set-key-title[data-tip="triage.star"])';
   await app.click(`${row} .set-key-btn`);
   await app.page.waitForSelector(`${row}.is-recording`);
   await app.press("escape");
@@ -2623,7 +2623,7 @@ test("Settings: ⌘1 can be recorded as a shortcut (the section keys do not take
   await CTX.settings(app);
   await app.press("mod+7");
   await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
-  const row = '.set-key-row:has(.set-key-title[title="ai.settings"])';
+  const row = '.set-key-row:has(.set-key-title[data-tip="ai.settings"])';
   await app.click(`${row} .set-key-add`);
   await app.page.waitForSelector(`${row}.is-recording`);
   await app.press("mod+1");
@@ -2638,7 +2638,7 @@ test("Settings: while recording, every key is captured (Q J recorded; J does not
   await CTX.settings(app);
   await app.press("mod+7");
   await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
-  const row = '.set-key-row:has(.set-key-title[title="ai.settings"])';
+  const row = '.set-key-row:has(.set-key-title[data-tip="ai.settings"])';
   await app.click(`${row} .set-key-add`);
   await app.page.waitForSelector(`${row}.is-recording`);
   await app.press("q j");
@@ -2799,7 +2799,7 @@ test("Palette: ↵ on a typed command after moving with ↓ runs that one, not t
 // Rebinding (Settings → Shortcuts)
 // ════════════════════════════════════════════════════════════════════════
 
-const STAR = '.set-key-row:has(.set-key-title[title="triage.star"])';
+const STAR = '.set-key-row:has(.set-key-title[data-tip="triage.star"])';
 
 async function shortcutsSection(app) {
   await CTX.settings(app);
@@ -2867,7 +2867,7 @@ test("Rebind: Remove leaves Star keyless; S does nothing and the sheet shows no 
 
 test("Rebind ⇧S → ⇧Z: ⇧Z summarises in a conversation, ⇧S no longer does (survives J/K)", { covers: ["rebind@settings", "ai.summarize@thread"] }, async (app) => {
   await shortcutsSection(app);
-  const row = '.set-key-row:has(.set-key-title[title="ai.summarize"])';
+  const row = '.set-key-row:has(.set-key-title[data-tip="ai.summarize"])';
   await record(app, row, ".set-key-btn", "shift+z");
   await app.page.waitForSelector(`${row}.is-changed`);
   await leaveSettings(app);
@@ -2881,7 +2881,7 @@ test("Rebind ⇧S → ⇧Z: ⇧Z summarises in a conversation, ⇧S no longer do
 
 test("Rebind ⌘K → ⌘⇧P: the palette follows; ⌘K does nothing", { covers: ["rebind@settings", "palette.open@list"] }, async (app) => {
   await shortcutsSection(app);
-  const row = '.set-key-row:has(.set-key-title[title="palette.open"])';
+  const row = '.set-key-row:has(.set-key-title[data-tip="palette.open"])';
   await record(app, row, ".set-key-btn", "mod+shift+p");
   await app.page.waitForSelector(`${row}.is-changed`);
   await leaveSettings(app);

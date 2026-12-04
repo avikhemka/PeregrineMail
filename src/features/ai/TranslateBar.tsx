@@ -146,7 +146,7 @@ export function TranslateBar({ threadId, detail, keysActive = true }: { threadId
       {action && (
         <>
           <span className="ai-tr-dot" aria-hidden="true">·</span>
-          <button className="ai-tr-btn" onClick={run} title={`${action} (${keys})`}>
+          <button className="ai-tr-btn" onClick={run} data-tip={action} data-cmd="ai.translate">
             {action}
           </button>
           {kbd}
@@ -155,7 +155,7 @@ export function TranslateBar({ threadId, detail, keysActive = true }: { threadId
       {line.again && (
         <>
           <span className="ai-tr-dot" aria-hidden="true">·</span>
-          <button className="ai-tr-btn ai-tr-again" onClick={again} title="Translate again (asks the model; replaces the stored translation)">
+          <button className="ai-tr-btn ai-tr-again" onClick={again} data-tip="Translate again (asks the model; replaces the stored translation)">
             Translate again
           </button>
         </>

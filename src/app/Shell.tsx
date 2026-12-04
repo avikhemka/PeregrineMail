@@ -849,6 +849,13 @@ export function Shell() {
     return () => window.removeEventListener("pg:compose", on);
   }, []);
   const replyTarget = () => openId ?? rows.get(sel.index)?.id;
+  /** The open conversation's message R / Enter / F act on when not its latest (ThreadView:
+   *  the message ⌥↑ / ⌥↓ made current). */
+  const replyMsg = useRef<{ tid: string; id: string } | null>(null);
+  const onReplyTarget = useCallback((tid: string, id: string | null) => {
+    replyMsg.current = id ? { tid, id } : replyMsg.current?.tid === tid ? null : replyMsg.current;
+  }, []);
+  const replyMsgFor = (threadId: string) => (threadId === openId && replyMsg.current?.tid === threadId ? replyMsg.current.id : undefined);
 
   /** CMP-8: "mark done" means leaving the inbox, whatever view is open when the send is
    *  released (seconds or hours later): Gmail removes only the inbox label, M365 moves the
@@ -1428,12 +1435,12 @@ export function Shell() {
   useCommand("compose.new", () => openComposer("new"), !modal && !lateUp);
   useCommand("compose.reply", () => {
     const id = replyTarget();
-    return id ? openComposer("reply", id) : false;
+    return id ? openComposer("reply", id, replyMsgFor(id)) : false;
   }, listKeys);
-  useCommand("compose.replyAll", () => (openId ? openComposer("replyAll", openId) : false), listKeys);
+  useCommand("compose.replyAll", () => (openId ? openComposer("replyAll", openId, replyMsgFor(openId)) : false), listKeys);
   useCommand("compose.forward", () => {
     const id = replyTarget();
-    return id ? openComposer("forward", id) : false;
+    return id ? openComposer("forward", id, replyMsgFor(id)) : false;
   }, listKeys);
 
   const pickMove = (dest: Mailbox, labelOnly: boolean) => {
@@ -1508,7 +1515,7 @@ export function Shell() {
       <Sidebar
         view={baseView}
         onView={setView}
-        extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: panel === "scheduled", count: needsYouCount, onClick: goScheduled }]}
+        extras={[{ id: "scheduled", title: "Scheduled", cmd: "go.scheduled", after: "snoozed", active: panel === "scheduled", count: needsYouCount, onClick: goScheduled }]}
         accounts={accountsArr}
         mailboxes={sidebarMailboxes}
         onAddAccount={() => setAdding(true)}
@@ -1520,7 +1527,7 @@ export function Shell() {
             <SearchBar mode={search} mailboxes={mailboxes} accounts={accountsArr} onSubmit={() => setSel({ index: 0, id: rows.get(0)?.id ?? null })} />
           )}
           {!openId && search.active && checked.size > 0 && (
-            <span className="main-sub main-selected" title="Actions apply to the selection. Esc clears it.">
+            <span className="main-sub main-selected" data-tip="Actions apply to the selection. Esc clears it.">
               {plural(selectedCount, "conversation")} selected
               <kbd>Esc</kbd>
             </span>
@@ -1535,7 +1542,7 @@ export function Shell() {
                 </span>
               )}
               {checked.size > 0 ? (
-                <span className="main-sub main-selected" title="Actions apply to the selection. Esc clears it.">
+                <span className="main-sub main-selected" data-tip="Actions apply to the selection. Esc clears it.">
                   {plural(selectedCount, "conversation")} selected
                   <kbd>Esc</kbd>
                 </span>
@@ -1560,7 +1567,7 @@ export function Shell() {
               setSettings("accounts");
             }}
           />
-          <button className="main-k" onClick={() => setPalette(true)} title="Command palette (⌘K)">
+          <button className="main-k" onClick={() => setPalette(true)} data-tip="Command palette" data-cmd="palette.open" aria-label="Command palette">
             <kbd>⌘</kbd>
             <kbd>K</kbd>
           </button>
@@ -1631,6 +1638,7 @@ export function Shell() {
             rowUnread={openRow?.unread}
             onShown={onThreadShown}
             keysActive={!modal}
+            onReplyTarget={onReplyTarget}
           />
         )}
 
@@ -1665,8 +1673,8 @@ export function Shell() {
             return false;
           }}
           options={[
-            { id: "ifNoReply", label: "If no reply", pressed: remindPick.ifNoReply, onSelect: () => setRemindMode(true) },
-            { id: "regardless", label: "Regardless", pressed: !remindPick.ifNoReply, onSelect: () => setRemindMode(false) },
+            { id: "ifNoReply", label: "If no reply", tip: "Only if nobody replies first — switch:", cmd: "composer.remind", pressed: remindPick.ifNoReply, onSelect: () => setRemindMode(true) },
+            { id: "regardless", label: "Regardless", tip: "At that time, replies or not — switch:", cmd: "composer.remind", pressed: !remindPick.ifNoReply, onSelect: () => setRemindMode(false) },
             ...(remindStore.get(remindPick.row.id)
               ? [{ id: "remove", label: "Remove reminder", onSelect: () => { const id = remindPick.row.id; setRemindPick(null); void cancelThreadReminders([id]); } }]
               : []),
@@ -1766,7 +1774,7 @@ export function Shell() {
           <div className="modal" role="dialog" aria-label="Add account">
             <div className="modal-head">
               <h2>Add account</h2>
-              <button className="modal-close" onClick={() => setAdding(false)} title="Close (Esc)">
+              <button className="modal-close" onClick={() => setAdding(false)} data-tip="Close" data-keys="escape" aria-label="Close">
                 <kbd>Esc</kbd>
               </button>
             </div>
@@ -1815,7 +1823,7 @@ function SyncSummary({
     return (
       <button
         className={`sync-summary ${cls}`}
-        title={`${title}\n\n${one ? (waiting ? "Click to stop waiting for the browser sign-in" : `Click to sign in to ${one.email} again`) : "Click to open Settings › Accounts"}`}
+        data-tip={`${title}\n\n${one ? (waiting ? "Click to stop waiting for the browser sign-in" : `Click to sign in to ${one.email} again`) : "Click to open Settings › Accounts"}`}
         onClick={() => (one ? (waiting ? onCancelReauth() : onReauth(one)) : onOpenAccounts())}
       >
         <span className="sync-summary-dot" />
@@ -1830,7 +1838,7 @@ function SyncSummary({
     );
   }
   return (
-    <span className={`sync-summary ${cls}`} role="status" title={title}>
+    <span className={`sync-summary ${cls}`} role="status" data-tip={title}>
       <span className="sync-summary-dot" />
       {text}
     </span>

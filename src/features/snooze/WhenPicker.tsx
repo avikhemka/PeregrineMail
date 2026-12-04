@@ -25,6 +25,9 @@ export interface WhenOption {
   label: string;
   /** Shown pressed (a mode that is on). */
   pressed?: boolean;
+  /** Hover tooltip (app/tooltip.ts); `cmd`: the keymap command whose keys also pick it. */
+  tip?: string;
+  cmd?: string;
   onSelect: () => void;
 }
 
@@ -272,7 +275,8 @@ export function WhenPicker({ title, verb, current, headerNote, inline, presetInp
             className={`palette-item when-item${!typing && i === active ? " is-active" : ""}`}
             onMouseMove={() => setActive(i)}
             onClick={() => choosePreset(p)}
-            title={`${p.name}: ${p.at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })}`}
+            data-tip={`${p.name}: ${p.at.toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" })}`}
+            data-keys={i < 9 ? `mod+${i + 1}` : undefined}
           >
             <kbd className="when-num">⌘{i + 1}</kbd>
             <span className="palette-title">{p.name}</span>
@@ -289,6 +293,8 @@ export function WhenPicker({ title, verb, current, headerNote, inline, presetInp
               className={`when-opt${o.pressed ? " is-on" : ""}`}
               aria-pressed={o.pressed}
               data-opt={o.id}
+              data-tip={o.tip}
+              data-cmd={o.cmd}
               onClick={() => o.onSelect()}
             >
               {o.label}

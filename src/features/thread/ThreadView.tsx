@@ -29,6 +29,7 @@ import { muteStore } from "./mute";
 import { scheduleUnsubscribe } from "./unsubscribeUndo";
 import { MessageReplyButtons, ReplyBar, ThreadActionBar } from "./ThreadActions";
 import { useThreadFind } from "./FindBar";
+import { expandedAfterUpdate, moveTarget, resolveCurrent, revealPlan, threadItems, toggleAllPlan, type MessageMove, type MsgRect } from "./messageNav";
 
 const toast = (text: string, detail?: string, danger?: boolean) =>
   showToast({ text, detail, tone: danger ? "danger" : "neutral" });
@@ -81,6 +82,9 @@ interface Props {
   /** False while a shell modal (Settings, palette, a picker…) owns the screen: the reading keys
    *  (⇧U, ⇧I, Space, ⇧S…) must not act on the conversation hidden under it. Default true. */
   keysActive?: boolean;
+  /** The message R / Enter / F act on when it is not the latest: the one the message keys made
+   *  current (its accent bar). Null: the latest. Reported while the conversation is shown. */
+  onReplyTarget?: (threadId: string, messageId: string | null) => void;
 }
 
 function errText(e: unknown): string {
@@ -106,10 +110,14 @@ interface Shown {
   expanded: Set<string>;
   showAll: boolean;
   error: string | null;
+  /** The message ⌥↑/⌥↓, O and ⇧O act on (messageNav.ts); null: resolved from the scroll position. */
+  current: string | null;
+  /** Message keys were used in this conversation: the current message shows its accent bar. */
+  kbNav: boolean;
 }
-const shownFor = (id: string, d?: ThreadDetail): Shown => ({ id, detail: d, expanded: d ? initialExpanded(d) : new Set(), showAll: false, error: null });
+const shownFor = (id: string, d?: ThreadDetail): Shown => ({ id, detail: d, expanded: d ? initialExpanded(d) : new Set(), showAll: false, error: null, current: null, kbNav: false });
 
-export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack, rowStarred, rowUnread, onShown, keysActive = true }: Props) {
+export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, now, onBack, rowStarred, rowUnread, onShown, keysActive = true, onReplyTarget }: Props) {
   const [shown, setShown] = useState<Shown>(() => shownFor(threadId, peekThread(threadId)));
   // A cached next thread replaces the old one in this very render (no effect round trip).
   let cur = shown;
@@ -120,7 +128,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
       setShown(cur);
     }
   }
-  const { id: tid, detail: fetched, expanded, showAll, error } = cur;
+  const { id: tid, detail: fetched, expanded, showAll, error, current, kbNav } = cur;
   // What is drawn: the fetched detail with the row's thread-level flags (only once it is the
   // thread the row belongs to; the held previous one stays as fetched).
   const detail = useMemo(
@@ -140,8 +148,63 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
 
   // A new conversation starts at the top.
   useLayoutEffect(() => {
+    anchor.current = null;
     if (scroller.current) scroller.current.scrollTop = 0;
   }, [tid]);
+
+  // ── Message keys (messageNav.ts): where a message moved to by key should sit ──
+  const ANCHOR_MS = 3000;
+  // `anchor` keeps that message's header at `offset` px from the top of the pane while the
+  // layout settles (a divider opening, bodies loading at their final heights), until the owner
+  // scrolls, clicks or presses another key, or 3 s pass. Writes scrollTop directly: instant,
+  // never a smooth scroll (and so nothing to reduce for prefers-reduced-motion).
+  const anchor = useRef<{ id: string; offset: number; until: number } | null>(null);
+  const msgEl = (id: string) => scroller.current?.querySelector<HTMLElement>(`.tv-msgs:not(.tv-prerender) > li[data-mid="${CSS.escape(id)}"]`) ?? null;
+  const holdAnchor = () => {
+    const a = anchor.current;
+    const el = scroller.current;
+    if (!a || !el) return;
+    if (performance.now() > a.until) {
+      anchor.current = null;
+      return;
+    }
+    const li = msgEl(a.id);
+    if (!li) return;
+    const d = li.getBoundingClientRect().top - el.getBoundingClientRect().top - a.offset;
+    if (Math.abs(d) >= 1) el.scrollTop += d;
+  };
+  useLayoutEffect(() => {
+    if (anchor.current) holdAnchor();
+  });
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const drop = () => (anchor.current = null);
+    // A key press drops it in the capture phase, before any command runs: a message key sets
+    // a new one right after; Space, ⌘G, J… leave the scroll to themselves.
+    window.addEventListener("keydown", drop, true);
+    el.addEventListener("wheel", drop, { passive: true });
+    el.addEventListener("touchstart", drop, { passive: true });
+    el.addEventListener("pointerdown", drop);
+    // Bodies above the anchored message that load or grow later (frames sizing to their mail)
+    // would push it down: hold it in place on every size change of the column while anchored.
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => anchor.current && holdAnchor());
+    const col = el.firstElementChild;
+    if (ro && col) ro.observe(col);
+    // A click into a message's body: MailFrame hands focus back to the frame's wrapper and says
+    // so (no event from inside the sandboxed frame reaches us). Only that, not any focusin: a
+    // focus restored by the find bar, the composer or the window must not move the current one.
+    const picked = (e: Event) => pickRef.current(e.target);
+    el.addEventListener("pg:frame-picked", picked);
+    return () => {
+      el.removeEventListener("pg:frame-picked", picked);
+      ro?.disconnect();
+      window.removeEventListener("keydown", drop, true);
+      el.removeEventListener("wheel", drop);
+      el.removeEventListener("touchstart", drop);
+      el.removeEventListener("pointerdown", drop);
+    };
+  }, []);
 
   // Load (instant when pre-loaded) and follow live changes.
   useEffect(() => {
@@ -150,11 +213,11 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
       if (!live) return;
       setShown((prev) => {
         if (prev.id !== threadId) return shownFor(threadId, d);
-        // Newly arrived unread messages open themselves.
-        const next = prev.expanded.size === 0 ? initialExpanded(d) : new Set(prev.expanded);
-        for (const m of d.messages) if (m.unread && !prev.expanded.has(m.id)) next.add(m.id);
-        if (d.messages.length) next.add(d.messages[d.messages.length - 1].id);
-        return { ...prev, detail: d, error: null, expanded: next };
+        // First load: the opening layout. Later (a sync delta, the mark-read after opening):
+        // only messages new since the last detail open themselves (unread ones, and a new
+        // latest), so O / ⇧O / a click that collapsed one is not undone by the next delta.
+        if (!prev.detail) return { ...prev, detail: d, error: null, expanded: initialExpanded(d) };
+        return { ...prev, detail: d, error: null, expanded: expandedAfterUpdate(prev.detail.messages, prev.expanded, d.messages) };
       });
     };
     const fail = (e: unknown) => {
@@ -300,6 +363,10 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   useCommand("attachment.quicklook", () => {
     const focused = (document.activeElement as HTMLElement | null)?.closest?.("[data-file-id]")?.getAttribute("data-file-id");
     let fileId = focused ?? undefined;
+    // The message the keys are on (its accent bar): its first attachment.
+    const cm = !fileId && kbNav && current ? detail?.messages.find((m) => m.id === current) : undefined;
+    const cf = cm && expanded.has(cm.id) ? listedFiles(cm)[0] : undefined;
+    if (cf) fileId = cf.id;
     if (!fileId && detail) {
       for (const m of [...detail.messages].reverse()) {
         const f = expanded.has(m.id) ? listedFiles(m)[0] : undefined;
@@ -325,28 +392,14 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   }, !!detail && !unsub && keysActive);
 
   // Collapse long runs of read messages into one "N earlier" divider.
+  // The latest and the current message are never folded away (O collapsing either leaves it in place).
   const items = useMemo(() => {
     if (!detail) return [];
-    type Item = { kind: "msg"; m: MessageView; i: number } | { kind: "more"; count: number };
-    const out: Item[] = [];
-    const ms = detail.messages;
-    let run: { m: MessageView; i: number }[] = [];
-    const flush = () => {
-      if (!showAll && run.length >= 3) {
-        out.push({ kind: "msg", ...run[0] });
-        out.push({ kind: "more", count: run.length - 1 });
-      } else run.forEach((r) => out.push({ kind: "msg", ...r }));
-      run = [];
-    };
-    ms.forEach((m, i) => {
-      if (expanded.has(m.id)) {
-        flush();
-        out.push({ kind: "msg", m, i });
-      } else run.push({ m, i });
-    });
-    flush();
-    return out;
-  }, [detail, expanded, showAll]);
+    const keep = new Set<string>();
+    if (detail.messages.length) keep.add(detail.messages[detail.messages.length - 1].id);
+    if (current) keep.add(current);
+    return threadItems(detail.messages, expanded, showAll, keep);
+  }, [detail, expanded, showAll, current]);
 
   // The newest real message: its buttons are exactly R / Enter / F (drafts get none).
   const latestMsg = detail ? [...detail.messages].reverse().find((m) => !m.draft) : undefined;
@@ -360,18 +413,141 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
       return next;
     });
 
+  // ── Message keys: ⌥↓ / ⌥↑, ⌘↑ / ⌘↓, O, ⇧O (and ⌥-click on a header) ──
+  // The current message lives in a ref too: a held ⌥↓ can repeat before React renders.
+  const curRef = useRef<{ tid: string; id: string | null }>({ tid, id: null });
+  if (curRef.current.tid !== tid) curRef.current = { tid, id: null };
+  const setCurrent = (id: string | null, kb: boolean) => {
+    const same = curRef.current.id === id;
+    curRef.current = { tid, id };
+    if (same && (!kb || kbNav)) return;
+    setShown((p) => (p.id === tid ? { ...p, current: id, kbNav: p.kbNav || kb } : p));
+  };
+  /** Drawn messages' boxes relative to the pane (one layout read, no writes). */
+  const measure = (): { rects: MsgRect[]; pane: { top: number; bottom: number }; atTop: boolean } | null => {
+    const el = scroller.current;
+    if (!el) return null;
+    const box = el.getBoundingClientRect();
+    const rects: MsgRect[] = [];
+    for (const li of el.querySelectorAll<HTMLElement>(".tv-msgs:not(.tv-prerender) > li[data-mid]")) {
+      const r = li.getBoundingClientRect();
+      rects.push({ id: li.dataset.mid!, top: r.top - box.top, bottom: r.bottom - box.top });
+    }
+    return { rects, pane: { top: 0, bottom: box.height }, atTop: el.scrollTop <= 1 };
+  };
+  const lastId = detail?.messages[detail.messages.length - 1]?.id ?? null;
+  const resolve = (g = measure()) => (g ? resolveCurrent({ current: curRef.current.id, ...g, latestId: lastId, expanded }) : curRef.current.id ?? lastId);
+  /** Where `id`'s header is now, clamped into the pane (so it stays put through a re-layout). */
+  const offsetOf = (id: string, g = measure()) => {
+    const r = g?.rects.find((x) => x.id === id);
+    return r ? Math.min(Math.max(0, r.top), g!.pane.bottom - 40) : 0;
+  };
+  const moveMessage = (move: MessageMove): boolean => {
+    if (!detail) return false;
+    const ids = detail.messages.map((m) => m.id);
+    const from = move === "first" || move === "last" ? null : resolve();
+    const target = moveTarget(ids, from, move);
+    find.cancelSettle();
+    if (!target) {
+      // An end: nothing to move to (no wrap, no toast), but the bar shows where the keys are,
+      // so the first ⌥↓ on a conversation that opens at its latest is not a silent no-op.
+      if (from) setCurrent(from, true);
+      return true;
+    }
+    const plan = revealPlan(target, expanded, items, move === "next" || move === "prev");
+    curRef.current = { tid, id: target };
+    if (target === ids[0] && scroller.current) {
+      // The first message: the top of the conversation, subject and all (⌘↑ is the Mac's top
+      // of a document). Nothing above it can grow, so no anchor is needed.
+      anchor.current = null;
+      scroller.current.scrollTop = 0;
+    } else anchor.current = { id: target, offset: 0, until: performance.now() + ANCHOR_MS };
+    setShown((p) => {
+      if (p.id !== tid) return p;
+      const next = plan.expand && !p.expanded.has(target) ? new Set(p.expanded).add(target) : p.expanded;
+      return { ...p, current: target, kbNav: true, showAll: p.showAll || plan.showAll, expanded: next };
+    });
+    return true;
+  };
+  const toggleCurrent = (): boolean => {
+    const g = measure();
+    const id = resolve(g);
+    if (!id) return false;
+    find.cancelSettle();
+    curRef.current = { tid, id };
+    anchor.current = { id, offset: offsetOf(id, g), until: performance.now() + ANCHOR_MS };
+    setShown((p) => {
+      if (p.id !== tid) return p;
+      const next = new Set(p.expanded);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return { ...p, current: id, kbNav: true, expanded: next };
+    });
+    return true;
+  };
+  /** ⇧O, or ⌥-click on `clicked`'s header: everything open, or back to the opening layout. The
+   *  message in hand keeps its place on screen. */
+  const toggleAll = (clicked?: string): boolean => {
+    if (!detail) return false;
+    const g = measure();
+    const id = clicked ?? resolve(g);
+    const plan = toggleAllPlan(detail.messages.map((m) => m.id), expanded, initialExpanded(detail));
+    find.cancelSettle();
+    if (id) {
+      curRef.current = { tid, id };
+      anchor.current = { id, offset: offsetOf(id, g), until: performance.now() + ANCHOR_MS };
+    }
+    setShown((p) => (p.id === tid ? { ...p, ...plan, current: id ?? p.current, kbNav: p.kbNav || !clicked } : p));
+    return true;
+  };
+  const navOn = !!detail && !unsub && keysActive;
+  useCommand("thread.nextMessage", () => moveMessage("next"), navOn);
+  useCommand("thread.prevMessage", () => moveMessage("prev"), navOn);
+  useCommand("thread.firstMessage", () => moveMessage("first"), navOn);
+  useCommand("thread.lastMessage", () => moveMessage("last"), navOn);
+  useCommand("thread.toggleMessage", toggleCurrent, navOn);
+  useCommand("thread.toggleAll", () => toggleAll(), navOn);
+  /** A click, or focus handed back from a click into a message's frame (MailFrame
+   *  installFrameFocus: no event from inside the frame reaches us), makes that message current. */
+  const pickFrom = (t: EventTarget | null) => {
+    const li = (t as Element | null)?.closest?.("li[data-mid]") as HTMLElement | null;
+    if (li && !li.closest(".tv-prerender") && li.dataset.mid) setCurrent(li.dataset.mid, false);
+  };
+  const pickRef = useRef(pickFrom);
+  pickRef.current = pickFrom;
+
+  // R / Enter / F (and the keycaps on the reply buttons) follow the current message once the
+  // message keys have marked one; drafts are never replied to. Else the latest.
+  const kbMsg = kbNav && current ? detail?.messages.find((m) => m.id === current && !m.draft) : undefined;
+  const replyId = kbMsg?.id ?? latestId;
+  const replyOverride = kbMsg && kbMsg.id !== latestId ? kbMsg.id : null;
+  const onReplyTargetRef = useRef(onReplyTarget);
+  onReplyTargetRef.current = onReplyTarget;
+  useLayoutEffect(() => {
+    onReplyTargetRef.current?.(tid, replyOverride);
+  }, [tid, replyOverride]);
+  const allOpen = !!detail && detail.messages.every((m) => expanded.has(m.id));
+
   return (
-    <article className="tv scroll" aria-label={detail?.subject ?? "Conversation"} data-thread-id={tid} ref={scroller}>
+    <article
+      className="tv scroll"
+      aria-label={detail?.subject ?? "Conversation"}
+      data-thread-id={tid}
+      ref={scroller}
+      // On click, not press: a current message can change which rows are drawn, and moving the
+      // row under the pointer between press and release would lose the click.
+      onClickCapture={(e) => pickFrom(e.target)}
+    >
       <div className="tv-col">
         <div className="tv-top">
-          <button className="tv-back" onClick={onBack} title="Back to the list (Esc)">
+          <button className="tv-back" onClick={onBack} data-tip="Back to the list" data-cmd="nav.back">
             <IconBack size={14} />
             <span>{backLabel}</span>
             <kbd>Esc</kbd>
           </button>
           <span className="tv-top-end">
             {detail && <ThreadActionBar starred={detail.messages.some((m) => m.starred)} />}
-            <span className="tv-nav-hint" title="Next / previous conversation">
+            <span className="tv-nav-hint" data-tip="Next / previous conversation">
               <kbd>J</kbd>
               <kbd>K</kbd>
             </span>
@@ -393,7 +569,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
               <h1 className="tv-subject selectable">{detail.subject || "(no subject)"}</h1>
               <div className="tv-meta">
                 {acc && (
-                  <span className="acc-chip" title={`In ${acc.email}`}>
+                  <span className="acc-chip" data-tip={`In ${acc.email}`}>
                     <span className="acc-dot" style={{ ["--acc" as string]: accountColor(acc.color) }} />
                     {acc.email}
                   </span>
@@ -401,7 +577,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                 <span>{detail.messages.length === 1 ? "1 message" : `${detail.messages.length} messages`}</span>
                 <ThreadReminder threadId={detail.id} />
                 {detail.messages.some((m) => m.starred) && (
-                  <span className="tv-starred" title="Starred">
+                  <span className="tv-starred" data-tip="Starred">
                     <IconStar size={13} filled />
                   </span>
                 )}
@@ -410,14 +586,15 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                   <button
                     className="tv-meta-btn tv-meta-btn--on"
                     onClick={() => keymap.run("thread.unmute")}
-                    title="Muted: later replies skip the inbox and never notify. Click (or M) to unmute."
+                    data-tip="Muted: later replies skip the inbox and never notify. Click or press to unmute"
+                    data-cmd="thread.mute"
                     aria-pressed="true"
                   >
                     <IconMute size={13} />
                     <span>Muted</span>
                   </button>
                 ) : (
-                  <button className="tv-meta-btn" onClick={() => keymap.run("thread.mute")} title="Mute: later replies skip the inbox and never notify (M)">
+                  <button className="tv-meta-btn" onClick={() => keymap.run("thread.mute")} data-tip="Mute: later replies skip the inbox and never notify" data-cmd="thread.mute">
                     <IconMute size={13} />
                     <span>Mute</span>
                   </button>
@@ -432,8 +609,10 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
               {items.map((it) =>
                 it.kind === "more" ? (
                   <li key="more" className="tv-more">
-                    {/* No title: the label says it, and a tooltip floated over the message below. */}
-                    <button onClick={() => setShowAll(true)} aria-label={`Show ${it.count} earlier messages`}>
+                    {/* A click draws the hidden messages' headers, still collapsed (⇧O expands
+                        every body: a different action, so no keycap here). The tooltip sits above
+                        the divider so it never covers the header the pointer is heading for. */}
+                    <button onClick={() => setShowAll(true)} aria-label={`Show ${it.count} earlier messages`} data-tip="Show the hidden messages" data-tip-place="above">
                       <span className="tv-more-line" />
                       <span className="tv-more-label">{it.count} earlier messages</span>
                       <span className="tv-more-line" />
@@ -444,7 +623,9 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                     key={it.m.id}
                     m={it.m}
                     open={expanded.has(it.m.id)}
-                    onToggle={() => toggle(it.m.id)}
+                    onToggle={(all) => (all ? toggleAll(it.m.id) : toggle(it.m.id))}
+                    current={kbNav && current === it.m.id}
+                    allOpen={allOpen}
                     mine={mine}
                     now={now}
                     onLoadOnce={() => loadOnce([it.m.id])}
@@ -452,12 +633,12 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                     onBlockSender={blockSender}
                     onStable={onStable}
                     threadId={tid}
-                    latest={it.m.id === latestId}
+                    latest={it.m.id === replyId}
                   />
                 ),
               )}
             </ol>
-            {latestMsg && <ReplyBar m={latestMsg} threadId={tid} mine={mine} />}
+            {latestMsg && <ReplyBar m={latestMsg} threadId={tid} mine={mine} target={replyId === latestId} />}
             {/* B6: lay out the next conversation's open bodies hidden, so J lands at final heights. */}
             <Prerender id={neighbours[0]} after={tid} />
           </>
@@ -486,6 +667,7 @@ function Message({
   m,
   open,
   onToggle,
+  current,
   mine,
   now,
   onLoadOnce,
@@ -494,10 +676,14 @@ function Message({
   onStable,
   threadId,
   latest,
+  allOpen,
 }: {
   m: MessageView;
   open: boolean;
-  onToggle: () => void;
+  /** `all`: ⌥-click, every message (like a Finder disclosure triangle). */
+  onToggle: (all: boolean) => void;
+  /** The message keys act on (shown once they have been used in this conversation). */
+  current?: boolean;
   mine: Set<string>;
   now: Date;
   onLoadOnce: () => Promise<unknown>;
@@ -505,7 +691,10 @@ function Message({
   onBlockSender: (email: string, block: boolean) => Promise<unknown>;
   onStable?: (messageId: string | undefined) => void;
   threadId: string;
+  /** R / Enter / F act on this message: its reply buttons show those keys. */
   latest: boolean;
+  /** Every message in the conversation is expanded (what ⌥-click does next). */
+  allOpen?: boolean;
 }) {
   const from = m.from[0];
   const sender = from && !mine.has(from.email.toLowerCase()) ? from.email.toLowerCase() : null;
@@ -518,18 +707,25 @@ function Message({
   const fromName = from ? (mine.has(from.email.toLowerCase()) ? "me" : displayName(from)) : "(unknown sender)";
   if (!open) {
     return (
-      <li className={`msg msg--collapsed${m.unread ? " msg--unread" : ""}`} data-mid={m.id}>
-        <button className="msg-collapsed" onClick={onToggle} title="Expand message">
+      <li className={`msg msg--collapsed${m.unread ? " msg--unread" : ""}${current ? " msg--current" : ""}`} data-mid={m.id}>
+        {/* O acts on the current message only: the keycap shows on that one alone. */}
+        <button className="msg-collapsed" onClick={(e) => onToggle(e.altKey)} data-tip={"Expand message\n⌥-click expands all"} data-cmd={current ? "thread.toggleMessage" : undefined} data-tip-slow="">
           <span className="msg-from">{fromName}</span>
           <span className="msg-snippet">{m.draft ? "Draft · " : ""}{m.snippet}</span>
-          <time className="msg-date" title={formatFull(m.date)}>{formatRelative(m.date, now)}</time>
+          <time className="msg-date" data-tip={formatFull(m.date)} data-tip-slow="">{formatRelative(m.date, now)}</time>
         </button>
       </li>
     );
   }
   return (
-    <li className={`msg msg--open${m.unread ? " msg--unread" : ""}`} data-mid={m.id}>
-      <div className="msg-head" onClick={onToggle} title="Collapse message">
+    <li className={`msg msg--open${m.unread ? " msg--unread" : ""}${current ? " msg--current" : ""}`} data-mid={m.id}>
+      <div
+        className="msg-head"
+        onClick={(e) => onToggle(e.altKey)}
+        data-tip={allOpen ? "Collapse message\n⌥-click collapses all" : "Collapse message\n⌥-click expands all"}
+        data-cmd={current ? "thread.toggleMessage" : undefined}
+        data-tip-slow=""
+      >
         <div className="msg-head-main">
           <div className="msg-from-line">
             <span className="msg-from">{fromName}</span>
@@ -539,7 +735,7 @@ function Message({
               // CMP-7: resume this draft in the composer (the shell handles pg:resume-draft).
               <button
                 className="btn msg-edit-draft"
-                title="Continue this draft in the composer"
+                data-tip="Continue this draft in the composer"
                 onClick={(e) => {
                   e.stopPropagation();
                   window.dispatchEvent(new CustomEvent("pg:resume-draft", { detail: m.id }));
@@ -555,7 +751,7 @@ function Message({
           </div>
         </div>
         <TrustedImagesMark m={m} sender={sender} onBlockSender={(block) => onBlockSender(from!.email, block)} />
-        <time className="msg-date" title={formatFull(m.date)}>{formatFull(m.date)}</time>
+        <time className="msg-date" data-tip={formatFull(m.date)} data-tip-slow="">{formatFull(m.date)}</time>
         {!m.draft && <MessageReplyButtons m={m} threadId={threadId} latest={latest} mine={mine} />}
       </div>
 
@@ -677,7 +873,7 @@ function ThreadReminder({ threadId }: { threadId: string }) {
   const f = useSyncExternalStore(remindStore.subscribe, () => remindStore.get(threadId));
   if (!f) return null;
   return (
-    <span className="tv-remind" title="H changes or removes it">
+    <span className="tv-remind" data-tip="Change or remove the reminder" data-cmd="snooze.open">
       <IconBell /> Reminder {shortWhen(f.due)} · {modeText(f.cancelOnReply)}
     </span>
   );

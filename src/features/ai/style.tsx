@@ -69,18 +69,18 @@ export function StyleLine({ on, hasProfile, accountId }: { on: boolean; hasProfi
     return (
       <p className="ai-style-line" id="ai-style-line">
         <span>Writing style off —</span>
-        <button type="button" className="ai-link" onClick={() => openAiSettings("style", accountId)} title="Turn “Write in my style” back on in Settings → AI">
+        <button type="button" className="ai-link" onClick={() => openAiSettings("style", accountId)} data-tip="Turn “Write in my style” back on in Settings → AI">
           Settings → AI
         </button>
       </p>
     );
   return (
     <p className="ai-style-line" id="ai-style-line">
-      <span title={styleSwitchTitle(hasProfile)}>Using your writing style</span>
+      <span data-tip={styleSwitchTitle(hasProfile)}>Using your writing style</span>
       {!hasProfile && (
         <>
           <span aria-hidden="true">·</span>
-          <button type="button" className="ai-link" onClick={() => openAiSettings("style", accountId)} title="Describe how you write, or generate it from your sent mail">
+          <button type="button" className="ai-link" onClick={() => openAiSettings("style", accountId)} data-tip="Describe how you write, or generate it from your sent mail">
             Set up your writing style
           </button>
         </>
@@ -152,7 +152,7 @@ export function StyleSettings({
 export function WriteInMyStyle() {
   const on = useSettings().values["ai.useWritingStyle"];
   return (
-    <label className="ai-acc ai-auto-row" title={styleSwitchTitle(true)}>
+    <label className="ai-acc ai-auto-row" data-tip={styleSwitchTitle(true)}>
       <span className="ai-auto-label">
         Write in my style
         <span className="ai-auto-sub">AI drafts use your notes below and a few of your own sent emails. The composer shows “Using your writing style”.</span>
@@ -271,7 +271,7 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
         <span className="acc-dot" style={{ ["--acc" as string]: accountColor(account.color) }} />
         <span className="ai-acc-email">{account.email}</span>
         <span className="ai-spacer" />
-        <span className={`ai-style-count${over ? " is-bad" : ""}`} title={`At most ${STYLE_MAX} characters`}>
+        <span className={`ai-style-count${over ? " is-bad" : ""}`} data-tip={`At most ${STYLE_MAX} characters`}>
           {len.toLocaleString("en-US")} / {STYLE_MAX.toLocaleString("en-US")}
         </span>
       </label>
@@ -301,11 +301,11 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
         }}
       />
       <div className="ai-style-actions">
-        <button className="ai-btn ai-btn--go" onClick={() => void save()} disabled={!canSaveStyle(phase, over, dirty)} title="Save these notes (⌘↵)">
+        <button className="ai-btn ai-btn--go" onClick={() => void save()} disabled={!canSaveStyle(phase, over, dirty)} data-tip="Save these notes" data-keys="mod+enter">
           {phase === "saving" ? "Saving…" : "Save"}
         </button>
         {dirty && !busy && (
-          <button className="ai-btn ai-btn--quiet" onClick={() => setText(saved)} title="Go back to the saved notes">
+          <button className="ai-btn ai-btn--quiet" onClick={() => setText(saved)} data-tip="Go back to the saved notes">
             Revert
           </button>
         )}
@@ -316,7 +316,7 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
               <span className="ai-pulse" aria-hidden="true" />
               {text ? "Writing your style notes…" : "Reading your sent mail…"}
             </span>
-            <button className="ai-btn ai-btn--quiet" onClick={stop} title="Stop and keep what was there">
+            <button className="ai-btn ai-btn--quiet" onClick={stop} data-tip="Stop and keep what was there">
               Stop
             </button>
           </>
@@ -325,7 +325,7 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
             className="ai-btn"
             onClick={generate}
             disabled={!enabled || busy}
-            title={
+            data-tip={
               enabled
                 ? `Sends about 36 of your recent sent emails from ${account.email} (quoted text and signatures removed; names in the text included) to ${providerLabel(provider)}`
                 : `AI is off for ${account.email}: turn it on under Accounts to generate`

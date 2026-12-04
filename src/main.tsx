@@ -15,12 +15,15 @@ import { firstRows, installLaunchMark } from "./lib/launchMark";
 import { preloadAllAtIdle } from "./lib/lazy";
 import { installLogForwarding } from "./lib/logForward";
 import { installTimings } from "./lib/timings";
+import { installTooltips } from "./app/tooltip";
 
 // SET-3: theme (and sidebar layout) attributes before the first paint; then the real settings
 // (theme, layout, shortcut overrides) arrive with the boot reply and are applied before React mounts.
 installLogForwarding();
 applyCachedTheme();
 applyCachedLayout();
+// Hover tooltips with the shortcut (data-tip / data-cmd): delegated listeners, nothing per control.
+installTooltips();
 
 void bootReady()
   .catch(() => null)

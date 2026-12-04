@@ -234,7 +234,7 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
             aria-controls="pal-list"
             aria-activedescendant={activeRow !== undefined ? `pal-${activeRow}` : undefined}
           />
-          <kbd className="pal-esc" title="Close (Esc)">
+          <kbd className="pal-esc" data-tip="Close">
             Esc
           </kbd>
         </div>
@@ -324,7 +324,8 @@ function PaletteRow({ index, r, active, onHover, onRun }: { index: number; r: Ra
       className={`pal-row pal-row--${it.kind}${active ? " is-active" : ""}`}
       onMouseMove={active ? undefined : () => pointerMoved() && onHover()}
       onClick={onRun}
-      title={it.detail ? `${it.title} — ${it.detail}` : undefined}
+      data-tip={it.detail ? `${it.title} — ${it.detail}` : undefined}
+      data-tip-slow=""
     >
       <span className="pal-glyph">
         <Glyph item={it} />
@@ -341,7 +342,7 @@ function PaletteRow({ index, r, active, onHover, onRun }: { index: number; r: Ra
         )}
         <span className="pal-tag">{it.tag}</span>
         {keys && (
-          <span className="pal-keys" title={`Shortcut: ${displayKeys(keys).join(" ")}`}>
+          <span className="pal-keys" data-tip="Shortcut" data-keys={keys}>
             {displayKeys(keys).map((k, j) => (
               <kbd key={j}>{k}</kbd>
             ))}

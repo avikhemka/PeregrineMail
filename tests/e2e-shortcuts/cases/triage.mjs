@@ -64,8 +64,8 @@ const extras = (app) =>
       picker: dlg
         ? { label: dlg.getAttribute("aria-label"), head: txt(q(".picker-head > span", dlg)), active: input?.getAttribute("aria-activedescendant") ?? null, value: input?.value ?? null }
         : null,
-      snz: [...document.querySelectorAll(".snz-row")].map((e) => ({ subject: txt(q(".snz-subject", e)), due: q(".snz-due", e)?.getAttribute("title"), active: e.classList.contains("is-active") })),
-      sch: [...document.querySelectorAll(".sch-row")].map((e) => ({ subject: txt(q(".sch-subject", e)), due: q(".sch-state", e)?.getAttribute("title"), active: e.classList.contains("is-active") })),
+      snz: [...document.querySelectorAll(".snz-row")].map((e) => ({ subject: txt(q(".snz-subject", e)), due: q(".snz-due", e)?.getAttribute("data-tip"), active: e.classList.contains("is-active") })),
+      sch: [...document.querySelectorAll(".sch-row")].map((e) => ({ subject: txt(q(".sch-subject", e)), due: q(".sch-state", e)?.getAttribute("data-tip"), active: e.classList.contains("is-active") })),
     };
   });
 

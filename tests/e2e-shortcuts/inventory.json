@@ -69,16 +69,16 @@
       "cells": 132
     },
     "reading-and-misc": {
-      "commands": 12,
+      "commands": 18,
       "localKeys": 6,
-      "works": 22,
-      "inert": 26,
-      "cells": 48
+      "works": 28,
+      "inert": 62,
+      "cells": 90
     },
     "total": {
-      "commands": 71,
+      "commands": 77,
       "localKeys": 65,
-      "cells": 659
+      "cells": 701
     }
   },
   "commands": [
@@ -285,6 +285,184 @@
       ],
       "effect": "with no attachment to Quick Look, Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open); held, it keeps paging",
       "notes": "Space, tried after attachment.quicklook (marked repeat). A held Space that opened the conversation from the list never pages it."
+    },
+    {
+      "id": "thread.nextMessage",
+      "title": "Next message",
+      "keys": [
+        "alt+down",
+        "n"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "navOn"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer",
+        "find",
+        "sheet",
+        "settings"
+      ],
+      "effect": "the next message of the open conversation becomes current (2 px accent bar) with its header at the top of the pane; a collapsed one expands, the 'N earlier messages' divider opens onto the first hidden one; first press from a conversation still at its top (only the latest open) starts at the latest message; at the latest it only marks that message current (accent bar), nothing moves (no wrap, no toast). Held, it keeps moving. After a click into a message, from that message",
+      "notes": "⌥↓ or N. ↓ / J stay on conversations (nav.down)."
+    },
+    {
+      "id": "thread.prevMessage",
+      "title": "Previous message",
+      "keys": [
+        "alt+up",
+        "p"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "navOn"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer",
+        "find",
+        "sheet",
+        "settings"
+      ],
+      "effect": "mirror of thread.nextMessage: from the latest, ⌥↑ opens the divider and lands on the message just above; at the first it only marks that message current",
+      "notes": "⌥↑ or P"
+    },
+    {
+      "id": "thread.firstMessage",
+      "title": "First message",
+      "keys": [
+        "mod+up"
+      ],
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "navOn"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer",
+        "find",
+        "sheet",
+        "settings"
+      ],
+      "effect": "the first message becomes current, expanded, and the pane scrolls to the very top (the subject)",
+      "notes": "⌘↑. In the composer / a field ⌘↑ is the caret's (start of the text)."
+    },
+    {
+      "id": "thread.lastMessage",
+      "title": "Latest message",
+      "keys": [
+        "mod+down"
+      ],
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "navOn"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer",
+        "find",
+        "sheet",
+        "settings"
+      ],
+      "effect": "the latest message becomes current with its header at the top (as far as the pane scrolls)",
+      "notes": "⌘↓"
+    },
+    {
+      "id": "thread.toggleMessage",
+      "title": "Expand or collapse message",
+      "keys": [
+        "o"
+      ],
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "navOn"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer",
+        "find",
+        "sheet",
+        "settings"
+      ],
+      "effect": "the current message (else the latest) collapses, or expands; its header stays where it was",
+      "notes": "O"
+    },
+    {
+      "id": "thread.toggleAll",
+      "title": "Expand or collapse all messages",
+      "keys": [
+        "shift+o"
+      ],
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "navOn"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer",
+        "find",
+        "sheet",
+        "settings"
+      ],
+      "effect": "with anything collapsed or behind the divider: every message expands (no divider); again: back to the opening layout (first, divider, latest). ⌥-click on a message header does the same",
+      "notes": "⇧O"
     },
     {
       "id": "nav.down",

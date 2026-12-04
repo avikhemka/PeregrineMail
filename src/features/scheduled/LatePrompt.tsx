@@ -266,7 +266,7 @@ export function LatePrompt({ onEdit, composerOpen = false }: { onEdit: (d: Draft
           <button className="btn btn-primary" onClick={doSend}>
             Send now <kbd>⌘</kbd><kbd>↵</kbd>
           </button>
-          <button className="btn" onClick={keep} title="It stays held in Scheduled until you send, edit or reschedule it">
+          <button className="btn" onClick={keep} data-tip="It stays held in Scheduled until you send, edit or reschedule it">
             Keep scheduled <kbd>Esc</kbd>
           </button>
           <button className="btn" onClick={doEdit}>

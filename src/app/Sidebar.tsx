@@ -1,7 +1,6 @@
 import { Fragment, useMemo, useState } from "react";
 import type { Mailbox, View } from "../lib/api";
 import { accountColor, ROLE_VIEWS, viewKey } from "../lib/format";
-import { displayKeys, keymap } from "../lib/keys";
 import { sidebarCollapsedNow, toggleSidebar, useSettings } from "../features/settings/store";
 import { showToast } from "./toasts";
 import { useCommand } from "./keyboard";
@@ -14,7 +13,8 @@ import { headerStatus, offlineStatus } from "../lib/syncStatus";
 export interface SidebarExtra {
   id: string;
   title: string;
-  keys: string;
+  /** Keymap command that opens it (the tooltip shows its current keys). */
+  cmd: string;
   after: string;
   active: boolean;
   count?: number;
@@ -54,10 +54,10 @@ export function runToggleSidebar(): void {
   });
 }
 
-/** Tooltip for a rail/sidebar item: name, keys and, when there is one, the full count (the
- *  rail's badge is capped at "99+" and is not hoverable). */
-export function itemTitle(title: string, keys: string | null, count?: string): string {
-  return [title, keys ? displayKeys(keys).join(" then ") : null, count].filter(Boolean).join("  ·  ");
+/** Tooltip label for a rail/sidebar item: name and, when there is one, the full count (the
+ *  rail's badge is capped at "99+" and is not hoverable). The keys come from `data-cmd`. */
+export function itemTitle(title: string, count?: string): string {
+  return [title, count].filter(Boolean).join("  ·  ");
 }
 
 /** Unread badge text on the icon rail: three characters at most. */
@@ -68,8 +68,7 @@ export function railCount(n: number): string {
 export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extras = [], keysEnabled = true }: Props) {
   const collapsed = sidebarCollapsedNow(useSettings());
   useCommand("layout.toggleSidebar", runToggleSidebar, keysEnabled);
-  const toggleKeys = keymap.keysFor("layout.toggleSidebar")[0];
-  const toggleTitle = `${collapsed ? "Expand sidebar" : "Collapse sidebar"}${toggleKeys ? `  ·  ${displayKeys(toggleKeys).join("")}` : ""}`;
+  const toggleTitle = collapsed ? "Expand sidebar" : "Collapse sidebar";
   // A split is a tab of the inbox; an extra (Scheduled) replaces the view highlight.
   const current = extras.some((x) => x.active) ? "" : view.kind === "split" ? "role:inbox" : viewKey(view);
   const inboxUnread = useMemo(
@@ -80,7 +79,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
   return (
     <nav className="sb" aria-label="Mailboxes">
       <div className="sb-top" data-tauri-drag-region>
-        <span className="sb-brand" data-tauri-drag-region title="Peregrine">
+        <span className="sb-brand" data-tauri-drag-region data-tip="Peregrine">
           <Mark size={20} />
         </span>
         <button
@@ -88,7 +87,8 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
           // A pointer click must not leave focus here, or the next Space would toggle again.
           onMouseDown={(e) => e.preventDefault()}
           onClick={runToggleSidebar}
-          title={toggleTitle}
+          data-tip={toggleTitle}
+          data-cmd="layout.toggleSidebar"
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-expanded={!collapsed}
         >
@@ -107,13 +107,16 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
                 <button
                   className={`sb-item${current === key ? " is-active" : ""}`}
                   onClick={() => onView({ kind: "role", role: r.role })}
-                  title={itemTitle(r.title, r.keys, count > 0 ? `${count.toLocaleString()} unread` : undefined)}
+                  data-tip={itemTitle(r.title, count > 0 ? `${count.toLocaleString()} unread` : undefined)}
+                  data-cmd={r.cmd}
+                  // The rail hides the label: the accessible name must not depend on it.
+                  aria-label={itemTitle(r.title, count > 0 ? `${count.toLocaleString()} unread` : undefined)}
                   aria-current={current === key ? "page" : undefined}
                 >
                   <RoleIcon role={r.role} className="sb-icon" />
                   <span className="sb-label">{r.title}</span>
                   {count > 0 && (
-                    <span className="sb-count" data-short={railCount(count)} title={`${count.toLocaleString()} unread`}>
+                    <span className="sb-count" data-short={railCount(count)} data-tip={`${count.toLocaleString()} unread`}>
                       {count > 9999 ? "9999+" : count.toLocaleString()}
                     </span>
                   )}
@@ -124,13 +127,15 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
                   <button
                     className={`sb-item${x.active ? " is-active" : ""}`}
                     onClick={x.onClick}
-                    title={itemTitle(x.title, x.keys, x.count ? `${x.count.toLocaleString()} waiting` : undefined)}
+                    data-tip={itemTitle(x.title, x.count ? `${x.count.toLocaleString()} waiting` : undefined)}
+                    data-cmd={x.cmd}
+                    aria-label={itemTitle(x.title, x.count ? `${x.count.toLocaleString()} waiting` : undefined)}
                     aria-current={x.active ? "page" : undefined}
                   >
                     <RoleIcon role={x.id} className="sb-icon" />
                     <span className="sb-label">{x.title}</span>
                     {!!x.count && (
-                      <span className="sb-count" data-short={railCount(x.count)} title={`${x.count.toLocaleString()} waiting`}>
+                      <span className="sb-count" data-short={railCount(x.count)} data-tip={`${x.count.toLocaleString()} waiting`}>
                         {x.count.toLocaleString()}
                       </span>
                     )}
@@ -153,7 +158,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
               onView={onView}
             />
           ))}
-          <button className="sb-item sb-add" onClick={onAddAccount} title="Add a Google or Microsoft account">
+          <button className="sb-item sb-add" onClick={onAddAccount} data-tip="Add a Google or Microsoft account" aria-label="Add account">
             <IconPlus className="sb-icon" />
             <span className="sb-label">Add account</span>
           </button>
@@ -180,7 +185,7 @@ export function SyncIndicator({ account }: { account: AccountLive }) {
   const offline = offlineStatus(account.state, account.bodies);
   if (offline) text += `\n${offline}`;
   return (
-    <span className={`sync sync--${account.state}`} title={text} role="status" aria-label={text}>
+    <span className={`sync sync--${account.state}`} data-tip={text} role="status" aria-label={text}>
       <span className="sync-glyph" />
     </span>
   );
@@ -213,7 +218,8 @@ function AccountGroup({
         className="sb-item sb-acc-head"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        title={`${account.displayName} <${account.email}>`}
+        data-tip={`${account.displayName} <${account.email}>`}
+        aria-label={account.email}
       >
         <span className="sb-acc-dot" style={{ ["--acc" as string]: accountColor(account.color) }} />
         <span className="sb-label sb-acc-email">{account.email}</span>
@@ -234,7 +240,8 @@ function AccountGroup({
                   className={`sb-item sb-subitem${current === key ? " is-active" : ""}`}
                   style={{ paddingLeft: `calc(var(--s-5) + ${depth * 12}px)` }}
                   onClick={() => onView({ kind: "mailbox", id: m.id })}
-                  title={`${m.path} · ${m.total.toLocaleString()} conversations${m.unread > 0 && m.role !== "spam" && m.role !== "trash" ? ` · ${m.unread.toLocaleString()} unread` : ""}`}
+                  data-tip={`${m.path} · ${m.total.toLocaleString()} conversations${m.unread > 0 && m.role !== "spam" && m.role !== "trash" ? ` · ${m.unread.toLocaleString()} unread` : ""}`}
+                  aria-label={`${m.path}${m.unread > 0 && m.role !== "spam" && m.role !== "trash" ? `, ${m.unread.toLocaleString()} unread` : ""}`}
                   aria-current={current === key ? "page" : undefined}
                 >
                   {m.role ? <RoleIcon role={m.role} size={14} className="sb-icon" /> : <IconLabel size={14} className="sb-icon" />}

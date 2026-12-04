@@ -5,6 +5,18 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## 0.2.12 — 5 Dec 2026
+
+Get around a long conversation without the mouse, and see every button's shortcut when you hover it.
+
+### New
+- Move between the messages of an open conversation from the keyboard: `⌥↓` / `⌥↑` (or `N` / `P`) go to the next / previous message (`↓` / `↑` and `J` / `K` still change conversation), `⌘↑` goes to the top of the conversation and `⌘↓` to the latest message. A collapsed message expands as you land on it, the "N earlier messages" divider opens when you reach it, and the message's header lands at the top of the pane. A thin accent bar marks the message you're on, and `R`, `↵`, `F` and Space (Quick Look) act on that message. (#24)
+- `O` expands or collapses the current message and `⇧O` expands every message in the conversation (press again to collapse them back to the usual layout). `⌥`-click on a message header does the same as `⇧O`, like a Finder disclosure triangle. (#24)
+
+### Improved
+- Hover any button to see what it does and its shortcut, in Peregrine's own tooltip instead of the grey system one: the keys show as keycaps (`E`, `G` `I`, `⌘↵`) and always match your current bindings, including keys you've changed in Settings › Shortcuts. The first tooltip appears after a short pause and the next ones at once as you move along a toolbar; any key or click hides it, and so does moving onto the text of an email. While you work from the keyboard with the pointer resting, no tooltips pop up under it. (#24)
+- Every toolbar, sidebar, composer, AI bar, picker and find-bar button now has a tooltip. A key shows only where pressing it acts on that button's row or message (the list's cursor row, the current message). (#24)
+
 ## 0.2.11 — 5 Dec 2026
 
 Type times the way you say them, get reminded when nobody replies, find text inside a conversation, move recipients around, and a Peregrine that behaves like a proper Mac app.

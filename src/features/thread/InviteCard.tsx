@@ -36,7 +36,7 @@ export function InviteCard({ inv, onOpenLink, fmt }: { inv: InviteView; onOpenLi
           <p className="invite-when selectable">
             <span>{when.day}</span>
             {when.time && <span className="invite-time">{when.time}</span>}
-            {when.source && <span className="invite-src" title="In the invitation’s time zone">{when.source}</span>}
+            {when.source && <span className="invite-src" data-tip="In the invitation’s time zone">{when.source}</span>}
           </p>
         )}
         {inv.recurrence && (
@@ -56,7 +56,7 @@ export function InviteCard({ inv, onOpenLink, fmt }: { inv: InviteView; onOpenLi
             <IconVideo />
             <button
               className="invite-join"
-              title={`Open ${inv.videoUrl} in your browser`}
+              data-tip={`Open ${inv.videoUrl} in your browser`}
               onClick={() => onOpenLink(inv.videoUrl!)}
             >
               Join on {linkHost(inv.videoUrl) || "the web"}
@@ -74,7 +74,7 @@ export function InviteCard({ inv, onOpenLink, fmt }: { inv: InviteView; onOpenLi
         )}
         {inv.attendeeTotal > 0 && (
           <details className="invite-guests">
-            <summary title="Show the guest list">{guestSummary(inv)}</summary>
+            <summary data-tip="Show the guest list">{guestSummary(inv)}</summary>
             <ul>
               {inv.attendees.map((a, i) => (
                 <li key={`${a.email ?? ""}-${i}`} className="selectable">

@@ -18,8 +18,8 @@ function probe() {
     return inp ? [...inp.parentElement.querySelectorAll(".token:not(.token--pending) .token-x")].map((b) => b.getAttribute("aria-label").replace(/^Remove /, "")) : null;
   };
   return {
-    actions: a ? [...a.querySelectorAll(".tv-actions .tv-act")].map((b) => ({ id: b.getAttribute("data-command"), title: b.getAttribute("title"), pressed: b.getAttribute("aria-pressed") })) : [],
-    replyBar: a ? [...a.querySelectorAll(".tv-replybar .tv-reply")].map((b) => ({ kind: b.getAttribute("data-reply"), primary: b.classList.contains("tv-reply--primary"), title: b.getAttribute("title") })) : [],
+    actions: a ? [...a.querySelectorAll(".tv-actions .tv-act")].map((b) => ({ id: b.getAttribute("data-command"), title: `${b.getAttribute("data-tip")} [${b.getAttribute("data-cmd")}]`, pressed: b.getAttribute("aria-pressed") })) : [],
+    replyBar: a ? [...a.querySelectorAll(".tv-replybar .tv-reply")].map((b) => ({ kind: b.getAttribute("data-reply"), primary: b.classList.contains("tv-reply--primary"), title: `${b.getAttribute("data-tip")} [${b.getAttribute("data-cmd")}]` })) : [],
     composer: c ? { title: c.getAttribute("aria-label"), to: chips("To"), cc: chips("Cc") } : null,
     when: document.querySelector(".when[role=dialog]")?.getAttribute("aria-label") ?? null,
     focusTag: document.activeElement && document.activeElement !== document.body ? document.activeElement.tagName.toLowerCase() : null,
@@ -61,11 +61,11 @@ async function open(app, id) {
 const act = (app, id) => app.click(`article.tv .tv-actions .tv-act[data-command="${id}"]`);
 const reply = (app, kind) => app.click(`article.tv .tv-replybar .tv-reply[data-reply="${kind}"]`);
 
-test("Header buttons: Done, Snooze, Move, Star, Trash, each with its key in the tooltip", async (app) => {
+test("Header buttons: Done, Snooze, Move, Star, Trash, each with its command (its keys) in the tooltip", async (app) => {
   let s = await open(app, ONE_FILE);
   assert.deepEqual(
     s.actions.map((a) => a.title),
-    ["Mark done (E)", "Snooze (H)", "Move or label (L)", "Star (S)", "Trash (#)"],
+    ["Mark done [triage.archive]", "Snooze [snooze.open]", "Move or label [triage.move]", "Star [triage.star]", "Trash [triage.trash]"],
   );
   assert.equal(s.focusTag, null);
 });
@@ -75,7 +75,7 @@ test("Star button stars like S; S still works after the click (focus handed back
   await act(app, "triage.star");
   let st = await app.until((x) => x.openFlags?.headerStar, "starred by the button");
   let s = await pUntil(app, (x) => x.actions.find((a) => a.id === "triage.star").pressed === "true", "star pressed");
-  assert.equal(s.actions.find((a) => a.id === "triage.star").title, "Unstar (S)");
+  assert.equal(s.actions.find((a) => a.id === "triage.star").title, "Unstar [triage.star]");
   assert.equal(s.focusTag, null, "the button gave focus back");
   await app.press("s");
   st = await app.until((x) => x.openFlags && !x.openFlags.headerStar, "S unstars");
@@ -125,7 +125,7 @@ test("Reply bar on a one-sender conversation: Reply leads, no Reply all; Reply a
   let s = await open(app, ONE_FILE);
   assert.deepEqual(s.replyBar.map((b) => b.kind), ["reply", "forward"]);
   assert.equal(s.replyBar[0].primary, true);
-  assert.equal(s.replyBar[0].title, "Reply (R)");
+  assert.equal(s.replyBar[0].title, "Reply [compose.reply]");
   await reply(app, "reply");
   s = await pUntil(app, (x) => x.composer?.title === "Reply", "Reply composer");
   const viaButton = s.composer;
@@ -157,7 +157,7 @@ test("Reply bar with several people: Reply all leads and opens what Enter opens"
   }
   assert.ok(found, "a conversation with several people in the fixture");
   assert.deepEqual(found.replyBar.map((b) => b.kind), ["replyAll", "reply", "forward"]);
-  assert.equal(found.replyBar[0].title, "Reply all (↵)");
+  assert.equal(found.replyBar[0].title, "Reply all [compose.replyAll]");
   await reply(app, "replyAll");
   let s = await pUntil(app, (x) => x.composer?.title === "Reply all" && x.composer.to?.length, "Reply all composer");
   const viaButton = s.composer;
@@ -221,12 +221,12 @@ test("A header button reached with Tab: Enter / Space press it (nothing else run
 test("A list control reached with Tab: Space presses it instead of opening the cursor row", async (app) => {
   const s0 = await app.state();
   assert.equal(s0.title, "Inbox");
-  await tabTo(app, "nav .sb-item[title^='Starred']");
+  await tabTo(app, "nav .sb-item[data-tip^='Starred']");
   await app.press("space");
   const s = await app.until((x) => x.title === "Starred", "Space pressed the sidebar's Starred");
   assert.equal(s.thread, null, "no conversation opened");
   // After a mouse click the shortcuts still win: Space opens the cursor row.
-  await app.click("nav .sb-item[title^='Inbox']");
+  await app.click("nav .sb-item[data-tip^='Inbox']");
   await app.until((x) => x.title === "Inbox" && x.rows.length, "Inbox again");
   const id = (await app.state()).cursor?.id;
   await app.press("space");
@@ -235,10 +235,10 @@ test("A list control reached with Tab: Space presses it instead of opening the c
 
 test("A mouse click right after a Tab is a click: Space then opens the cursor row, not the clicked control", async (app) => {
   await app.until((x) => x.title === "Inbox" && x.rows.length, "Inbox");
-  await tabTo(app, "nav .sb-item[title^='Starred']");
+  await tabTo(app, "nav .sb-item[data-tip^='Starred']");
   // Tab and the click within a few ms of each other: focus that lands on the click is mouse focus.
   await app.page.keyboard.press("Tab");
-  await app.page.click("nav .sb-item[title^='Inbox']");
+  await app.page.click("nav .sb-item[data-tip^='Inbox']");
   await app.settle();
   const id = (await app.until((x) => x.title === "Inbox" && x.cursor, "Inbox cursor")).cursor.id;
   await app.press("space");

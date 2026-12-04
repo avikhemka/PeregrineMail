@@ -143,10 +143,10 @@ export function ChipList({
       <ul className="set-chips" aria-label={label}>
         {shown.map((v) => (
           <li key={v} className="set-chip">
-            <span className="set-chip-text" title={v}>
+            <span className="set-chip-text" data-tip={v}>
               {v}
             </span>
-            <button className="set-chip-x" onClick={() => onChange(values.filter((x) => x !== v))} title={`Remove ${v}`} aria-label={`Remove ${v}`}>
+            <button className="set-chip-x" onClick={() => onChange(values.filter((x) => x !== v))} data-tip={`Remove ${v}`} aria-label={`Remove ${v}`}>
               ×
             </button>
           </li>

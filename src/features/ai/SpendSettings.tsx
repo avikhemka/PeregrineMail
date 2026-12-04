@@ -73,7 +73,7 @@ export function SpendSettings({ openrouter, keyGen = 0 }: { /** OpenRouter is th
       <h3 id="ai-spend-h">
         Spend
         {orUsage && (
-          <span className="ai-h-aside" title="OpenRouter’s own count for this key, all apps that use it included">
+          <span className="ai-h-aside" data-tip="OpenRouter’s own count for this key, all apps that use it included">
             OpenRouter says: {usd(orUsage.usageUsd)} total for this key
           </span>
         )}
@@ -86,7 +86,7 @@ export function SpendSettings({ openrouter, keyGen = 0 }: { /** OpenRouter is th
             ["All time", spend?.allTime],
           ] as const
         ).map(([label, t]) => (
-          <div key={label} className="ai-spend-total" title={t ? totalTitle(t) : undefined}>
+          <div key={label} className="ai-spend-total" data-tip={t ? totalTitle(t) : undefined}>
             <span className="ai-spend-label">{label}</span>
             <span className="ai-spend-usd">{t ? amountLabel(t) : "—"}</span>
             <span className="ai-spend-sub">{t ? subLabel(t) : " "}</span>
@@ -106,7 +106,7 @@ export function SpendSettings({ openrouter, keyGen = 0 }: { /** OpenRouter is th
             ref={clearBtn}
             className={`ai-btn ${confirm ? "ai-btn--danger" : "ai-btn--quiet"}`}
             onClick={() => void clear()}
-            title="Forget the spend history on this Mac (nothing at the provider changes)"
+            data-tip="Forget the spend history on this Mac (nothing at the provider changes)"
           >
             {confirm ? "Clear — sure?" : "Clear history"}
           </button>
@@ -129,7 +129,7 @@ function Breakdown({ title, rows, label }: { title: string; rows: AiSpendRow[]; 
           return (
             <li
               key={`${r.provider ?? ""}|${r.key}`}
-              title={`${requestsLabel(r.requests)} · ${r.tokens.toLocaleString("en-US")} tokens${r.estimatedUsd > 0 ? " · estimated at list price" : ""}${unpriced > 0 ? ` · ${unpriced.toLocaleString("en-US")} with no known price` : ""}`}
+              data-tip={`${requestsLabel(r.requests)} · ${r.tokens.toLocaleString("en-US")} tokens${r.estimatedUsd > 0 ? " · estimated at list price" : ""}${unpriced > 0 ? ` · ${unpriced.toLocaleString("en-US")} with no known price` : ""}`}
             >
               <span className="ai-spend-key">{label(r)}</span>
               <span className="ai-spend-val">
