@@ -119,6 +119,14 @@ describe("reply buttons", () => {
     startReply("reply", "t2", "m9", false);
     expect(events[events.length - 1]).toEqual({ kind: "reply", threadId: "t2", messageId: "m9" });
   });
+  it("the reply bar, while the keys act on another (current) message: no keys shown, answers the newest", () => {
+    const html = renderToStaticMarkup(<ReplyBar m={many} threadId="t1" mine={mine} target={false} />);
+    expect(html).not.toContain("data-cmd");
+    expect(html).not.toContain("<kbd>");
+    for (const b of buttons(<ReplyBar m={many} threadId="t1" mine={mine} target={false} />)) b.props.onClick(click());
+    expect(ran).toEqual([]);
+    expect(events.map((e) => (e as { messageId: string }).messageId)).toEqual(["m1", "m1", "m1"]);
+  });
 });
 
 describe("Space opens from a list", () => {

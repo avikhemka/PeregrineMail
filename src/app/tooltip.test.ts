@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { keymap } from "../lib/keys";
 import "../features/thread/readingCommands";
-import { placeTip, SHOW_DELAY, showDelay, tipKeys, WARM_WINDOW } from "./tooltip";
+import { placeTip, SHOW_DELAY, showDelay, SLOW_DELAY, tipKeys, WARM_WINDOW } from "./tooltip";
 
 const vp = { width: 1000, height: 800 };
 const tip = { width: 120, height: 24 };
@@ -33,6 +33,11 @@ describe("placeTip", () => {
   it("a tooltip wider than the window starts at the margin", () => {
     expect(placeTip(box(10, 10), { width: 1200, height: 20 }, vp).x).toBe(8);
   });
+  it("centres on the given x (the pointer over a wide row) instead of the target's centre", () => {
+    const row = { left: 100, top: 100, right: 900, bottom: 140 };
+    expect(placeTip(row, tip, vp, "below", 200)).toEqual({ x: 140, y: 146, side: "below" });
+    expect(placeTip(row, tip, vp, "below", 990).x).toBe(1000 - 8 - 120);
+  });
 });
 
 describe("showDelay (macOS timing)", () => {
@@ -47,6 +52,11 @@ describe("showDelay (macOS timing)", () => {
   it("is instant just after one hid, and waits again once the window has passed", () => {
     expect(showDelay(10_000, false, 10_000 - WARM_WINDOW + 1)).toBe(0);
     expect(showDelay(10_000, false, 10_000 - WARM_WINDOW - 1)).toBe(SHOW_DELAY);
+  });
+  it("slow (informational) targets always wait the long delay, never warm", () => {
+    expect(showDelay(10_000, true, -Infinity, true)).toBe(SLOW_DELAY);
+    expect(showDelay(10_000, false, 10_000, true)).toBe(SLOW_DELAY);
+    expect(SLOW_DELAY).toBeGreaterThan(SHOW_DELAY);
   });
 });
 
@@ -134,10 +144,12 @@ describe("tooltip guard", () => {
     const used = new Set<string>();
     for (const { text } of files) {
       for (const m of text.matchAll(/data-cmd=(?:"([^"]+)"|\{"([^"]+)"\})/g)) used.add(m[1] ?? m[2]);
+      // Keys shown only where they act (the cursor row, the current message): {cond ? "id" : undefined}.
+      for (const m of text.matchAll(/data-cmd=\{[^{}?]*\?\s*"([^"]+)"/g)) used.add(m[1]);
       // Commands handed to data-cmd through data (sidebar items, picker options).
       for (const m of text.matchAll(/\bcmd: "([^"]+)"/g)) used.add(m[1]);
     }
-    for (const id of ["triage.archive", "composer.send", "go.inbox", "thread.toggleAll"]) expect(used, id).toContain(id);
+    for (const id of ["triage.archive", "composer.send", "go.inbox", "thread.toggleMessage", "triage.trash"]) expect(used, id).toContain(id);
     expect([...used].filter((id) => !defined.has(id))).toEqual([]);
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { moveTarget, resolveCurrent, revealPlan, threadItems, toggleAllPlan, type MsgRect } from "./messageNav";
+import { expandedAfterUpdate, moveTarget, resolveCurrent, revealPlan, threadItems, toggleAllPlan, type MsgRect } from "./messageNav";
 
 const ids = ["m0", "m1", "m2", "m3", "m4", "m5", "m6"];
 const msgs = ids.map((id) => ({ id }));
@@ -60,6 +60,21 @@ describe("resolveCurrent", () => {
     expect(resolveCurrent({ current: null, rects: [], pane, atTop: true, latestId: "m6" })).toBe("m6");
     expect(resolveCurrent({ current: "m2", rects: [], pane, atTop: true, latestId: "m6" })).toBe("m2");
   });
+  it("at the top with several messages open (unread replies): the first open one on screen, and 'next' from it is the second", () => {
+    const open = new Set(["m4", "m5", "m6"]);
+    const r: MsgRect[] = [
+      { id: "m0", top: 100, bottom: 140 },
+      { id: "m4", top: 150, bottom: 300 },
+      { id: "m5", top: 300, bottom: 450 },
+      { id: "m6", top: 450, bottom: 590 },
+    ];
+    const from = resolveCurrent({ current: null, rects: r, pane, atTop: true, latestId: "m6", expanded: open });
+    expect(from).toBe("m4");
+    expect(moveTarget(ids, from, "next")).toBe("m5");
+  });
+  it("at the top with only the latest open: the latest", () => {
+    expect(resolveCurrent({ current: null, rects, pane, atTop: true, latestId: "m6", expanded: latestOnly })).toBe("m6");
+  });
 });
 
 describe("moveTarget", () => {
@@ -108,5 +123,21 @@ describe("toggleAllPlan", () => {
     expect([...all.expanded].sort()).toEqual(ids);
     const back = toggleAllPlan(ids, all.expanded, latestOnly);
     expect(back).toEqual({ expanded: latestOnly, showAll: false });
+  });
+});
+
+describe("expandedAfterUpdate (a live update of the open conversation)", () => {
+  const read = ids.map((id) => ({ id, unread: false }));
+  it("keeps what O collapsed, the latest included, and an all-collapsed conversation", () => {
+    const collapsed = new Set<string>();
+    expect(expandedAfterUpdate(read, collapsed, read)).toBe(collapsed);
+    const some = new Set(["m3"]);
+    // m4 still flagged unread (the mark-read not landed yet) but already known: stays as the owner left it.
+    const withUnread = read.map((m) => (m.id === "m4" ? { ...m, unread: true } : m));
+    expect(expandedAfterUpdate(withUnread, some, withUnread)).toBe(some);
+  });
+  it("opens a newly arrived unread message, and a new latest", () => {
+    const next = [...read, { id: "m7", unread: true }, { id: "m8", unread: false }];
+    expect([...expandedAfterUpdate(read, new Set(), next)].sort()).toEqual(["m7", "m8"]);
   });
 });

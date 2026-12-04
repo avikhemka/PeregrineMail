@@ -253,10 +253,10 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
                 {dueLabel(s.until, now)}
               </span>
               <span className="snz-acts" onMouseDown={(e) => e.stopPropagation()}>
-                <button className="row-act" data-tip="Change time" data-cmd="snooze.open" aria-label="Change time" onClick={() => { setCursor(i); edit(s); }}>
+                <button className="row-act" data-tip="Change time" data-cmd={isCur ? "snooze.open" : undefined} aria-label="Change time" onClick={() => { setCursor(i); edit(s); }}>
                   <IconClockSmall />
                 </button>
-                <button className="row-act snz-act-text" data-tip={s.kind === "remind" ? "Remove the reminder" : "Unsnooze — back to the Inbox now"} data-cmd="snooze.cancel" onClick={() => unsnooze(s)}>
+                <button className="row-act snz-act-text" data-tip={s.kind === "remind" ? "Remove the reminder" : "Unsnooze — back to the Inbox now"} data-cmd={isCur ? "snooze.cancel" : undefined} onClick={() => unsnooze(s)}>
                   {s.kind === "remind" ? "Remove" : "Unsnooze"}
                 </button>
               </span>

@@ -217,21 +217,21 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
                     <button
                       className={`row-act sch-act${confirmRetry === o.id ? " is-confirm" : ""}`}
                       data-tip={bad ? (mayHaveBeenDelivered(o) ? "Send again — it may already have been delivered" : "Try again") : "Send now"}
-                      data-cmd="scheduled.sendNow"
+                      data-cmd={idx === cursor ? "scheduled.sendNow" : undefined}
                       onClick={() => doNow(o)}
                     >
                       {confirmRetry === o.id ? "Send again" : bad ? "Retry" : "Send now"}
                     </button>
                   )}
                   {canReschedule(o) && (
-                    <button className="row-act" data-tip="Reschedule" data-cmd="snooze.open" aria-label="Reschedule" onClick={() => { setCursor(idx); setPicking(o); }}>
+                    <button className="row-act" data-tip="Reschedule" data-cmd={idx === cursor ? "snooze.open" : undefined} aria-label="Reschedule" onClick={() => { setCursor(idx); setPicking(o); }}>
                       <IconClockSmall size={14} />
                     </button>
                   )}
                   {canEdit(o) && (
                     <>
-                      <button className="row-act sch-act" data-tip="Edit — back to the composer" data-keys="enter" onClick={() => doEdit(o)}>Edit</button>
-                      <button className="row-act sch-act" data-tip="Cancel the send; it stays in Drafts" data-cmd="scheduled.cancel" onClick={() => doCancel(o)}>Cancel</button>
+                      <button className="row-act sch-act" data-tip="Edit — back to the composer" data-keys={idx === cursor ? "enter" : undefined} onClick={() => doEdit(o)}>Edit</button>
+                      <button className="row-act sch-act" data-tip="Cancel the send; it stays in Drafts" data-cmd={idx === cursor ? "scheduled.cancel" : undefined} onClick={() => doCancel(o)}>Cancel</button>
                     </>
                   )}
                 </span>

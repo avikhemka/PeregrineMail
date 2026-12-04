@@ -147,3 +147,41 @@ test("Sidebar items show their go-to sequence; the composer's Send shows ⌘↵"
   s = await tipUntil(app, (x) => x?.label?.startsWith("Send"), "Send tooltip");
   assert.deepEqual(s.keys, ["⌘ ↵"]);
 });
+
+test("With the pointer resting on the list, J and E never bring a tooltip up under it", { covers: [] }, async (app) => {
+  const s0 = await app.state();
+  assert.ok(s0.cursor, "a cursor row");
+  const act = `.tl .row[data-thread-id="${s0.cursor.id}"] .row-act[aria-label^="Mark"]:not([aria-label="Mark done"])`;
+  await app.page.mouse.move(2, 400);
+  await sleep(350);
+  await hover(app, `.tl .row[data-thread-id="${s0.cursor.id}"] .row-time`);
+  await hover(app, act);
+  const s = await tipUntil(app, (x) => /^Mark (un)?read$/.test(x?.label ?? ""), "the row action's tooltip");
+  assert.deepEqual(s.keys, ["U"], "the cursor row's action shows its key");
+  await app.page.keyboard.press("j");
+  await tipUntil(app, (x) => x === null, "hidden by J");
+  const t0 = Date.now();
+  while (Date.now() - t0 < 700) {
+    assert.equal(await tip(app), null, `no tooltip under the parked pointer after J (${Date.now() - t0} ms)`);
+    await sleep(40);
+  }
+  await app.page.keyboard.press("e");
+  const t1 = Date.now();
+  while (Date.now() - t1 < 700) {
+    assert.equal(await tip(app), null, `no tooltip under the parked pointer after E (${Date.now() - t1} ms)`);
+    await sleep(40);
+  }
+  // A real move brings tooltips back.
+  await hover(app, 'nav .sb-item[data-cmd="go.inbox"]');
+  await tipUntil(app, (x) => /^Inbox/.test(x?.label ?? ""), "a tooltip after the pointer really moves");
+});
+
+test("A row other than the cursor row shows its actions' labels without keys (the keys act on the cursor row)", { covers: [] }, async (app) => {
+  const s0 = await app.state();
+  const other = s0.rows.find((r) => r.id !== s0.cursor.id && r.index > s0.cursor.index);
+  assert.ok(other, "another row");
+  await hover(app, `.tl .row[data-thread-id="${other.id}"] .row-time`);
+  await hover(app, `.tl .row[data-thread-id="${other.id}"] .row-act[aria-label="Mark done"]`);
+  const s = await tipUntil(app, (x) => x?.label === "Mark done", "Mark done on another row");
+  assert.deepEqual(s.keys, [], "no E keycap: E would archive the cursor row");
+});

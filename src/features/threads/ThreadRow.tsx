@@ -36,6 +36,9 @@ interface Props {
   onAction?: (index: number, action: RowAction) => void;
   /** SRC-4: the first server-search row (draws the section rule above it). */
   serverFirst?: boolean;
+  /** The list keys (E, S, U, #, X, M) act on this row: the cursor row with nothing checked. Only
+   *  its buttons show those keys; another row's show the label alone (the key would act elsewhere). */
+  keysHere?: boolean;
 }
 
 /** One fixed-height row. Positioned absolutely by the list (transform only). */
@@ -53,6 +56,7 @@ export const ThreadRowView = memo(function ThreadRowView({
   onToggleCheck,
   onAction,
   serverFirst = false,
+  keysHere = false,
 }: Props) {
   const style = { transform: `translateY(${top}px)` };
   // ACT-6 marker (the store changes without the row changing).
@@ -121,7 +125,7 @@ export const ThreadRowView = memo(function ThreadRowView({
         className="row-dot"
         style={{ ["--acc" as string]: accountColor(color) }}
         data-tip={`${accountLabel ?? "Account"}${row.unread ? " · unread" : ""} — click to ${checked ? "deselect" : "select"}`}
-        data-cmd="select.toggle"
+        data-cmd={keysHere ? "select.toggle" : undefined}
         role="checkbox"
         aria-checked={checked}
         onClick={(e) => {
@@ -134,7 +138,7 @@ export const ThreadRowView = memo(function ThreadRowView({
       </span>
       <div className="row-main">
         <div className="row-line1">
-          <span className="row-from" data-tip={row.participants.map((p) => p.name ? `${p.name} <${p.email}>` : p.email).join(", ")}>
+          <span className="row-from" data-tip-slow="" data-tip={row.participants.map((p) => p.name ? `${p.name} <${p.email}>` : p.email).join(", ")}>
             {from}
           </span>
           {row.messageCount > 1 && <span className="row-count" data-tip={`${row.messageCount} messages`}>{row.messageCount}</span>}
@@ -145,7 +149,7 @@ export const ThreadRowView = memo(function ThreadRowView({
             </span>
           )}
           {muted && (
-            <span className="row-glyph row-glyph--muted" data-tip="Muted: later replies skip the inbox. Unmute:" data-cmd="thread.mute">
+            <span className="row-glyph row-glyph--muted" data-tip={keysHere ? "Muted: later replies skip the inbox. Unmute:" : "Muted: later replies skip the inbox"} data-cmd={keysHere ? "thread.mute" : undefined}>
               <IconMute size={13} />
             </span>
           )}
@@ -177,21 +181,21 @@ export const ThreadRowView = memo(function ThreadRowView({
               On the server
             </span>
           )}
-          <time className="row-time" data-tip={formatFull(row.lastMessageAt)}>
+          <time className="row-time" data-tip-slow="" data-tip={formatFull(row.lastMessageAt)}>
             {formatRelative(row.lastMessageAt, now)}
           </time>
           {onAction && (
             <span className="row-actions" onClick={(e) => e.stopPropagation()}>
-              <button className="row-act" data-tip="Mark done" data-cmd="triage.archive" aria-label="Mark done" onClick={() => onAction(index, "archive")}>
+              <button className="row-act" data-tip="Mark done" data-cmd={keysHere ? "triage.archive" : undefined} aria-label="Mark done" onClick={() => onAction(index, "archive")}>
                 <IconCheck size={14} />
               </button>
-              <button className="row-act" data-tip={row.starred ? "Unstar" : "Star"} data-cmd="triage.star" aria-label={row.starred ? "Unstar" : "Star"} onClick={() => onAction(index, "star")}>
+              <button className="row-act" data-tip={row.starred ? "Unstar" : "Star"} data-cmd={keysHere ? "triage.star" : undefined} aria-label={row.starred ? "Unstar" : "Star"} onClick={() => onAction(index, "star")}>
                 <IconStar size={14} filled={row.starred} />
               </button>
-              <button className="row-act" data-tip={row.unread ? "Mark read" : "Mark unread"} data-cmd="triage.unread" aria-label={row.unread ? "Mark read" : "Mark unread"} onClick={() => onAction(index, "unread")}>
+              <button className="row-act" data-tip={row.unread ? "Mark read" : "Mark unread"} data-cmd={keysHere ? "triage.unread" : undefined} aria-label={row.unread ? "Mark read" : "Mark unread"} onClick={() => onAction(index, "unread")}>
                 <IconEnvelope size={14} />
               </button>
-              <button className="row-act" data-tip="Trash" data-cmd="triage.trash" aria-label="Trash" onClick={() => onAction(index, "trash")}>
+              <button className="row-act" data-tip="Trash" data-cmd={keysHere ? "triage.trash" : undefined} aria-label="Trash" onClick={() => onAction(index, "trash")}>
                 <IconTrash size={14} />
               </button>
             </span>
@@ -201,7 +205,7 @@ export const ThreadRowView = memo(function ThreadRowView({
           <span className="row-subject">{row.subject || "(no subject)"}</span>
           {aiLine ? (
             <>
-              <span className="row-snippet row-snippet--ai" data-tip={`AI summary (written automatically): ${aiLine}${aiAct ? ` · ${ACTION_MARKER[aiAct]}` : ""}`}>
+              <span className="row-snippet row-snippet--ai" data-tip-slow="" data-tip={`AI summary (written automatically): ${aiLine}${aiAct ? ` · ${ACTION_MARKER[aiAct]}` : ""}`}>
                 <span className="row-ai-mark" aria-label="AI summary">✦</span>
                 {aiLine}
               </span>

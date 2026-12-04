@@ -839,6 +839,13 @@ export function Shell() {
     return () => window.removeEventListener("pg:compose", on);
   }, []);
   const replyTarget = () => openId ?? rows.get(sel.index)?.id;
+  /** The open conversation's message R / Enter / F act on when not its latest (ThreadView:
+   *  the message ⌥↑ / ⌥↓ made current). */
+  const replyMsg = useRef<{ tid: string; id: string } | null>(null);
+  const onReplyTarget = useCallback((tid: string, id: string | null) => {
+    replyMsg.current = id ? { tid, id } : replyMsg.current?.tid === tid ? null : replyMsg.current;
+  }, []);
+  const replyMsgFor = (threadId: string) => (threadId === openId && replyMsg.current?.tid === threadId ? replyMsg.current.id : undefined);
 
   /** CMP-8: "mark done" means leaving the inbox, whatever view is open when the send is
    *  released (seconds or hours later): Gmail removes only the inbox label, M365 moves the
@@ -1405,12 +1412,12 @@ export function Shell() {
   useCommand("compose.new", () => openComposer("new"), !modal);
   useCommand("compose.reply", () => {
     const id = replyTarget();
-    return id ? openComposer("reply", id) : false;
+    return id ? openComposer("reply", id, replyMsgFor(id)) : false;
   }, listKeys);
-  useCommand("compose.replyAll", () => (openId ? openComposer("replyAll", openId) : false), listKeys);
+  useCommand("compose.replyAll", () => (openId ? openComposer("replyAll", openId, replyMsgFor(openId)) : false), listKeys);
   useCommand("compose.forward", () => {
     const id = replyTarget();
-    return id ? openComposer("forward", id) : false;
+    return id ? openComposer("forward", id, replyMsgFor(id)) : false;
   }, listKeys);
 
   const pickMove = (dest: Mailbox, labelOnly: boolean) => {
@@ -1608,6 +1615,7 @@ export function Shell() {
             rowUnread={openRow?.unread}
             onShown={onThreadShown}
             keysActive={!modal}
+            onReplyTarget={onReplyTarget}
           />
         )}
 

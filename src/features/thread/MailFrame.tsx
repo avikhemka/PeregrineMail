@@ -155,8 +155,12 @@ function reclaimFocus() {
   // drops the old one's highlight, so what looks selected is always what ⌘C copies.
   if (selectionFrame && selectionFrame !== el) clearFrameSelection(selectionFrame);
   selectionFrame = el;
-  el.closest<HTMLElement>(".mail-frame")?.focus({ preventScroll: true });
+  const wrapper = el.closest<HTMLElement>(".mail-frame");
+  wrapper?.focus({ preventScroll: true });
   if (document.activeElement === el) el.blur();
+  // The one place that knows a pointer put focus into this message: the conversation makes it
+  // the current message (ThreadView). A bare focusin can't say that (focus restores look the same).
+  wrapper?.dispatchEvent(new CustomEvent("pg:frame-picked", { bubbles: true }));
 }
 
 /** ⌘C (or Edit ▸ Copy) with focus back in the app: copy the message selection the user made. */

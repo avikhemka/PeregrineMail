@@ -11,7 +11,7 @@ import { test, assert } from "../lib/harness.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const LONG = { findthread: "1" };
-const ALL = ["alt+down", "alt+up", "mod+up", "mod+down", "o", "shift+o"];
+const ALL = ["alt+down", "alt+up", "n", "p", "mod+up", "mod+down", "o", "shift+o"];
 const covers = (ctx) => ["thread.nextMessage", "thread.prevMessage", "thread.firstMessage", "thread.lastMessage", "thread.toggleMessage", "thread.toggleAll"].map((id) => `${id}@${ctx}`);
 
 /** The open conversation's messages as drawn, the current one and where its header sits. */
@@ -52,8 +52,9 @@ async function nuntil(app, pred, what, timeout = 4000) {
     await sleep(25);
   }
 }
-/** `id` is current, open, and its header at the top of the pane (or the pane is scrolled as far as it goes). */
-const landed = (id) => (s) => s.current === id && s.open.includes(id) && (Math.abs(s.currentTop) <= 2 || s.scrollTop >= s.scrollMax - 1);
+/** `id` is current, open, and its header at the top of the pane (or the pane is scrolled as far as
+ *  it goes; the first message: the pane at its very top, subject and all). */
+const landed = (id) => (s) => s.current === id && s.open.includes(id) && (Math.abs(s.currentTop) <= 2 || s.scrollTop >= s.scrollMax - 1 || (id === "m0" && s.scrollTop === 0));
 
 async function openLong(app) {
   const s = await app.state();
@@ -77,11 +78,16 @@ async function navUnchanged(app, act, what, ms = 350) {
 
 test("⌥↑ from the latest opens the divider onto the message above; ⌥↓ back; held ⌥↑ keeps moving; nothing past the ends; ↓ still changes conversation", { query: LONG, covers: ["thread.nextMessage@thread", "thread.prevMessage@thread"] }, async (app) => {
   const id = await openLong(app);
-  // At the latest already (where the conversation opens): ⌥↓ does nothing, no toast.
-  await navUnchanged(app, () => app.press("alt+down"), "⌥↓ at the latest");
+  // At the latest already (where the conversation opens): ⌥↓ moves nothing and says nothing,
+  // but the accent bar appears on the latest, so the key visibly did something.
+  const pick = (s) => JSON.stringify([s.thread, s.drawn, s.open, s.scrollTop]);
+  const before = pick(await nstate(app));
+  await app.press("alt+down");
+  let n = await nuntil(app, (x) => x.current === "m23" && x.bar === "2px", "⌥↓ at the latest marks it current");
+  assert.equal(pick(n), before, "⌥↓ at the latest: nothing moved");
   assert.deepEqual((await app.state()).toasts, []);
   await app.press("alt+up");
-  let n = await nuntil(app, landed("m22"), "⌥↑ landed on m22");
+  n = await nuntil(app, landed("m22"), "⌥↑ landed on m22");
   assert.equal(n.drawn.length, 24, "the divider opened (every message drawn)");
   assert.equal(n.more, null);
   assert.equal(n.bar, "2px", "the current message shows the accent bar");
@@ -107,9 +113,16 @@ test("⌥↑ from the latest opens the divider onto the message above; ⌥↓ ba
 
 test("⌘↑ to the first message, ⌥↓ from it opens the divider onto the first hidden one; ⌥↑ at the first does nothing", { query: LONG, covers: ["thread.firstMessage@thread", "thread.lastMessage@thread", "thread.nextMessage@thread", "thread.prevMessage@thread"] }, async (app) => {
   await openLong(app);
+  await app.eval(() => {
+    const a = document.querySelector("article.tv");
+    a.scrollTop = a.scrollHeight;
+  });
   await app.press("mod+up");
   let n = await nuntil(app, landed("m0"), "⌘↑ landed on m0 (expanded)");
   assert.ok(n.more, "the divider stays: ⌘↑ only opened the first message");
+  await sleep(200);
+  n = await nstate(app);
+  assert.equal(n.scrollTop, 0, "⌘↑ is the top of the conversation: the subject is in view");
   await navUnchanged(app, () => app.press("alt+up"), "⌥↑ at the first");
   // m0 open, m1 is the first of the collapsed run, drawn just above the divider: ⌥↓ reaches
   // the divider, opens it and lands on m1.
@@ -188,9 +201,9 @@ test("In the composer the message keys are the editor's: ⌘↑ moves the caret 
   await app.type("X");
   let n = await nuntil(app, (x) => /^X/.test(x.editorText ?? ""), "⌘↑ put the caret at the start: X typed there");
   assert.ok(/abc/.test(n.editorText), "the typed text is still there");
-  await navUnchanged(app, () => app.press("o", "shift+o"), "O and ⇧O in the composer");
+  await navUnchanged(app, () => app.press("o", "shift+o", "n", "p"), "O, ⇧O, N and P in the composer");
   n = await nstate(app);
-  assert.ok(/oO/.test(n.editorText), `O and ⇧O typed into the body: ${n.editorText}`);
+  assert.ok(/oOnp/.test(n.editorText), `O, ⇧O, N and P typed into the body: ${n.editorText}`);
   assert.ok((await app.state()).composer?.focused, "focus stays in the composer");
 });
 
@@ -199,9 +212,9 @@ test("With the find bar's field focused the message keys are the field's: nothin
   await app.press("mod+f");
   await app.page.waitForFunction(() => document.activeElement?.classList.contains("tv-find-input"), null, { timeout: 3000 });
   await navUnchanged(app, () => app.press("alt+up", "alt+down", "mod+up", "mod+down"), "arrows in the find field");
-  await app.press("o", "shift+o");
+  await app.press("o", "shift+o", "n", "p");
   const v = await app.eval(() => document.querySelector(".tv-find-input")?.value);
-  assert.equal(v, "oO", "O and ⇧O typed into the find field");
+  assert.equal(v, "oOnp", "O, ⇧O, N and P typed into the find field");
   const n = await nstate(app);
   assert.equal(n.current, null, "no message became current");
   assert.notEqual(n.open.length, 24, "⇧O did not expand every message");
@@ -211,9 +224,9 @@ test("Typing in a field over a conversation (palette input, then mail search) ne
   await openLong(app);
   await app.press("mod+k");
   await app.until((s) => s.dialogs.includes("Command palette"), "palette open");
-  await navUnchanged(app, () => app.press("o", "shift+o", "alt+up", "mod+up", "mod+down", "alt+down"), "keys in the palette input");
+  await navUnchanged(app, () => app.press("o", "shift+o", "n", "p", "alt+up", "mod+up", "mod+down", "alt+down"), "keys in the palette input");
   const v = await app.eval(() => document.activeElement?.value ?? null);
-  assert.ok(/^oO/.test(v ?? ""), `typed into the palette input: ${v}`);
+  assert.ok(/^oOnp/.test(v ?? ""), `typed into the palette input: ${v}`);
   await app.press("escape");
   await app.until((s) => !s.dialogs.length, "palette closed");
   await app.press("/");
@@ -248,4 +261,91 @@ test("The shortcut sheet lists the message keys under Conversation", { query: LO
   for (const t of ["Next message", "Previous message", "First message", "Latest message", "Expand or collapse message", "Expand or collapse all messages"]) {
     assert.ok(text.includes(t), `sheet lists "${t}"`);
   }
+});
+
+test("N / P move between messages like ⌥↓ / ⌥↑ (single keys); J still changes conversation", { query: LONG, covers: ["thread.nextMessage@thread", "thread.prevMessage@thread"] }, async (app) => {
+  const id = await openLong(app);
+  await app.press("p");
+  await nuntil(app, landed("m22"), "P: m22");
+  await app.press("p");
+  await nuntil(app, landed("m21"), "P again: m21");
+  await app.press("n");
+  await nuntil(app, landed("m22"), "N: back to m22");
+  await app.press("mod+up");
+  await nuntil(app, landed("m0"), "⌘↑ on m0");
+  await app.press("n");
+  await nuntil(app, landed("m1"), "N from m0 opens the divider onto m1");
+  assert.equal((await app.state()).thread?.id, id, "same conversation");
+  await app.press("j");
+  await app.until((s) => s.thread && s.thread.id !== id, "J opened the next conversation");
+});
+
+test("A focus handed back by Esc in the find bar does not move the current message (only a click into a body does)", { query: LONG, covers: ["thread.prevMessage@thread"] }, async (app) => {
+  await openLong(app);
+  const frame = app.page.frameLocator('article.tv .tv-msgs:not(.tv-prerender) > li[data-mid$=":m23"] .mail-frame iframe');
+  await frame.locator("#pg-root p").first().click({ position: { x: 4, y: 4 } });
+  await app.page.waitForFunction(() => !(document.activeElement instanceof HTMLIFrameElement), null, { timeout: 2000 });
+  await app.press("alt+up");
+  await nuntil(app, landed("m22"), "m22");
+  await app.press("alt+up");
+  await nuntil(app, landed("m21"), "m21");
+  await app.press("mod+f");
+  await app.page.waitForFunction(() => document.activeElement?.classList.contains("tv-find-input"), null, { timeout: 3000 });
+  await app.press("escape");
+  await app.page.waitForFunction(() => !document.querySelector(".tv-find-input"), null, { timeout: 3000 });
+  await sleep(100);
+  assert.equal((await nstate(app)).current, "m21", "still on m21 after the find bar gave focus back to m23's body");
+  await app.press("alt+up");
+  await nuntil(app, landed("m20"), "⌥↑ moves on from m21, not from m23");
+});
+
+test("R replies to the message the keys are on (its accent bar), not the latest", { query: LONG, covers: ["thread.prevMessage@thread"] }, async (app) => {
+  await openLong(app);
+  // m21 is from me; the default reply target (the newest from someone else) is m22, Priya's.
+  await app.press("alt+up", "alt+up");
+  await nuntil(app, landed("m21"), "m21");
+  await app.press("r");
+  await nuntil(app, (x) => x.editorFocused, "reply composer");
+  const t0 = Date.now();
+  let text = "";
+  // The quote may be folded away (hidden): read the composer's text content, not what shows.
+  while (!/wrote:/.test(text) && Date.now() - t0 < 4000) {
+    text = await app.eval(() => document.querySelector(".composer [contenteditable]")?.textContent ?? "");
+    if (!/wrote:/.test(text)) await sleep(30);
+  }
+  const who = /<([^<>\s]+@[^<>\s]+)> wrote:/.exec(text)?.[1];
+  assert.ok(who && !/priya@/.test(who), `quotes m21 (from me), not Priya's m22: ${text.slice(-300)}`);
+});
+
+test("Only the current message's header advertises O; O acts on that one", { query: LONG, covers: ["thread.toggleMessage@thread"] }, async (app) => {
+  await openLong(app);
+  await app.press("alt+down"); // marks the latest (m23) current
+  await nuntil(app, (x) => x.current === "m23", "m23 current");
+  const tip = () => app.eval(() => {
+    const t = document.getElementById("pg-tooltip");
+    return !t || t.hidden ? null : { label: t.querySelector(".tip-label")?.textContent ?? "", keys: [...t.querySelectorAll(".tip-seq")].map((x) => x.textContent) };
+  });
+  const hoverOn = async (sel) => {
+    const box = await app.page.locator(sel).first().boundingBox();
+    assert.ok(box, sel);
+    await app.page.mouse.move(box.x + 6, box.y + box.height / 2, { steps: 3 });
+  };
+  const waitTip = async (pred, what) => {
+    const t0 = Date.now();
+    for (;;) {
+      const t = await tip();
+      if (t && pred(t)) return t;
+      if (Date.now() - t0 > 3000) throw new Error(`Timed out: ${what} (${JSON.stringify(t)})`);
+      await sleep(30);
+    }
+  };
+  await app.page.mouse.move(2, 400);
+  await hoverOn('article.tv .tv-msgs:not(.tv-prerender) > li[data-mid$=":m0"] .msg-collapsed .msg-from');
+  let t = await waitTip((x) => x.label.startsWith("Expand message"), "m0's tooltip");
+  assert.deepEqual(t.keys, [], "a message O does not act on shows no keycap");
+  await hoverOn('article.tv .tv-msgs:not(.tv-prerender) > li[data-mid$=":m23"] .msg-head .msg-from');
+  t = await waitTip((x) => x.label.startsWith("Collapse message"), "m23's tooltip");
+  assert.deepEqual(t.keys, ["O"], "the current message shows O");
+  await app.press("o");
+  await nuntil(app, (x) => x.current === "m23" && !x.open.includes("m23"), "O collapsed m23");
 });

@@ -290,7 +290,8 @@
       "id": "thread.nextMessage",
       "title": "Next message",
       "keys": [
-        "alt+down"
+        "alt+down",
+        "n"
       ],
       "heldKeyRepeats": true,
       "paletteGroup": "Conversation",
@@ -313,14 +314,15 @@
         "sheet",
         "settings"
       ],
-      "effect": "the next message of the open conversation becomes current (2 px accent bar) with its header at the top of the pane; a collapsed one expands, the 'N earlier messages' divider opens onto the first hidden one; first press from a conversation still at its top starts at the latest message; at the latest nothing happens (no wrap, no toast). Held, it keeps moving. After a click into a message, from that message",
-      "notes": "⌥↓. ↓ / J stay on conversations (nav.down)."
+      "effect": "the next message of the open conversation becomes current (2 px accent bar) with its header at the top of the pane; a collapsed one expands, the 'N earlier messages' divider opens onto the first hidden one; first press from a conversation still at its top (only the latest open) starts at the latest message; at the latest it only marks that message current (accent bar), nothing moves (no wrap, no toast). Held, it keeps moving. After a click into a message, from that message",
+      "notes": "⌥↓ or N. ↓ / J stay on conversations (nav.down)."
     },
     {
       "id": "thread.prevMessage",
       "title": "Previous message",
       "keys": [
-        "alt+up"
+        "alt+up",
+        "p"
       ],
       "heldKeyRepeats": true,
       "paletteGroup": "Conversation",
@@ -343,8 +345,8 @@
         "sheet",
         "settings"
       ],
-      "effect": "mirror of thread.nextMessage: from the latest, ⌥↑ opens the divider and lands on the message just above; at the first nothing happens",
-      "notes": "⌥↑"
+      "effect": "mirror of thread.nextMessage: from the latest, ⌥↑ opens the divider and lands on the message just above; at the first it only marks that message current",
+      "notes": "⌥↑ or P"
     },
     {
       "id": "thread.firstMessage",
@@ -372,7 +374,7 @@
         "sheet",
         "settings"
       ],
-      "effect": "the first message becomes current, expanded, its header at the top of the pane",
+      "effect": "the first message becomes current, expanded, and the pane scrolls to the very top (the subject)",
       "notes": "⌘↑. In the composer / a field ⌘↑ is the caret's (start of the text)."
     },
     {

@@ -30,7 +30,7 @@ declare global {
 interface Props {
   cache: RowSource;
   version: number;
-  checked?: { has(id: string): boolean };
+  checked?: { has(id: string): boolean; readonly size?: number };
   onToggleCheck?: (index: number) => void;
   onAction?: (index: number, action: RowAction) => void;
   viewKey: string;
@@ -184,6 +184,7 @@ export function ThreadList({
         onToggleCheck={onToggleCheck}
         onAction={onAction}
         serverFirst={!!row?.server && (i === 0 || !cache.get(i - 1)?.server)}
+        keysHere={i === selectedIndex && !checked?.size}
       />,
     );
   }

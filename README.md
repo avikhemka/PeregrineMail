@@ -128,8 +128,8 @@ command-line tools, Rust (rustup), Node and pnpm. Detailed console click-paths a
 
    **Shortcuts.** Press `?` for all shortcuts (anywhere outside a text field): every
    command with the keys that work now, filterable by name or key (one letter, like `e`,
-   finds what that key does). In a conversation `↑`/`↓` (or `J`/`K`) change conversation and
-   `⌥↑`/`⌥↓` move between its messages (`⌘↑`/`⌘↓` first / latest, `O` / `⇧O` expand one / all). `⌘K` is the command
+   finds what that key does). In a conversation `↓`/`↑` (or `J`/`K`) change conversation and
+   `⌥↓`/`⌥↑` (or `N`/`P`) move between its messages (`⌘↑`/`⌘↓` first / latest, `O` / `⇧O` expand one / all). `⌘K` is the command
    palette; change any shortcut in Settings → Keyboard shortcuts (`⌘,`).
 
    **Debugging.** To run with detailed logs (core, engine and UI errors in one file):

@@ -87,8 +87,9 @@ export function replyKinds(m: Pick<MessageView, "from" | "to" | "cc">, mine: Set
 }
 
 /**
- * Reply / Reply all / Forward for one message. `latest`: the conversation's newest message, whose
- * buttons are exactly R / Enter / F; an older one's open the composer on that message.
+ * Reply / Reply all / Forward for one message. `latest`: the message R / Enter / F act on (the
+ * newest, or the one the message keys made current), whose buttons are exactly those keys; any
+ * other's open the composer on that message.
  */
 export function startReply(kind: ReplyKind, threadId: string, messageId: string, latest: boolean) {
   if (latest) {
@@ -127,8 +128,10 @@ export function MessageReplyButtons({ m, threadId, latest, mine }: { m: MessageV
   );
 }
 
-/** Under the newest message: labelled buttons with their keys. Reply all leads when several people are on it. */
-export function ReplyBar({ m, threadId, mine }: { m: MessageView; threadId: string; mine: Set<string> }) {
+/** Under the newest message: labelled buttons with their keys. Reply all leads when several people are on it.
+ *  `target` false: the keys act on another message (the current one, ⌥↑ / ⌥↓): these buttons
+ *  still answer the newest message, without showing keys that would do something else. */
+export function ReplyBar({ m, threadId, mine, target = true }: { m: MessageView; threadId: string; mine: Set<string>; target?: boolean }) {
   const kinds = replyKinds(m, mine);
   return (
     <div className="tv-replybar" role="group" aria-label="Reply">
@@ -141,15 +144,15 @@ export function ReplyBar({ m, threadId, mine }: { m: MessageView; threadId: stri
             className={`tv-reply${i === 0 ? " tv-reply--primary" : ""}`}
             data-reply={k}
             data-tip={REPLY_TITLE[k]}
-            data-cmd={REPLY_COMMAND[k]}
+            data-cmd={target ? REPLY_COMMAND[k] : undefined}
             onClick={(e) => {
               releaseAfterClick(e);
-              startReply(k, threadId, m.id, true);
+              startReply(k, threadId, m.id, target);
             }}
           >
             {REPLY_ICON[k](14)}
             <span>{REPLY_TITLE[k]}</span>
-            {key && <kbd>{displayKeys(key).join(" ")}</kbd>}
+            {key && target && <kbd>{displayKeys(key).join(" ")}</kbd>}
           </button>
         );
       })}

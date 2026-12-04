@@ -9,12 +9,18 @@
 //                                   a field's own ↵): keymap syntax, sequences separated by " | ";
 //                                   shown before the data-cmd keys
 //   data-tip-place="above"          optional: prefer above the target (default below)
+//   data-tip-slow                   optional: informational text on rows (a date, a sender list,
+//                                   a palette row): always the long delay, never the instant
+//                                   hand-off, so moving down a list doesn't flash one per row
 //
 // One delegated pointerover / pointerout listener on the document and one reused element.
 // Hovering costs a `closest()`; showing costs one getBoundingClientRect and one measure.
 // Timing follows macOS: a first tooltip waits ~450 ms; moving straight to another target
 // (or back within 300 ms of one hiding) shows it at once. Any press, key, scroll, wheel or
 // window blur hides it, and it stays hidden over that target until the pointer leaves it.
+// Only a real pointer move shows one: content that moves under a parked pointer (J, E, a scroll)
+// makes the engine send pointerover with the same coordinates, and that never shows a tooltip.
+// A tooltip on a wide target (a row) sits under the pointer, not the row's centre.
 // Message bodies are sandboxed frames in their own document, so nothing inside them gets one;
 // entering a frame is a pointerout from the app and hides the current tooltip.
 
@@ -25,6 +31,10 @@ import "./tooltip.css";
 export const SHOW_DELAY = 450;
 /** Moving to another target this soon after one hid shows the next one at once. */
 export const WARM_WINDOW = 300;
+/** data-tip-slow targets. */
+export const SLOW_DELAY = 800;
+/** Targets wider than this get their tooltip at the pointer's x, not their centre. */
+const WIDE = 240;
 /** Gap between the target and the tooltip. */
 const GAP = 6;
 /** Minimum distance from the viewport edge. */
@@ -52,8 +62,10 @@ export function placeTip(
   tip: { width: number; height: number },
   vp: { width: number; height: number },
   prefer: Placement["side"] = "below",
+  /** Centre on this x instead of the target's centre (the pointer, over a wide target). */
+  anchorX?: number,
 ): Placement {
-  const cx = (target.left + target.right) / 2;
+  const cx = anchorX ?? (target.left + target.right) / 2;
   const maxX = Math.max(MARGIN, vp.width - MARGIN - tip.width);
   const x = Math.round(Math.min(Math.max(cx - tip.width / 2, MARGIN), maxX));
   const below = target.bottom + GAP;
@@ -74,8 +86,10 @@ export function placeTip(
   return { x, y: Math.round(y), side };
 }
 
-/** How long to wait before showing a tooltip: 0 while one is up or one just hid, else SHOW_DELAY. */
-export function showDelay(now: number, visible: boolean, lastHiddenAt: number): number {
+/** How long to wait before showing a tooltip: 0 while one is up or one just hid, else SHOW_DELAY
+ *  (`slow` targets: always SLOW_DELAY). */
+export function showDelay(now: number, visible: boolean, lastHiddenAt: number, slow = false): number {
+  if (slow) return SLOW_DELAY;
   if (visible) return 0;
   return now - lastHiddenAt <= WARM_WINDOW ? 0 : SHOW_DELAY;
 }
@@ -143,6 +157,16 @@ export function installTooltips(doc: Document = document): () => void {
   let watch: number | undefined;
   let lastHiddenAt = -Infinity;
   let prevDescribedBy: string | null = null;
+  // The pointer's last known position, and when it last really moved. Content moving under a
+  // parked pointer makes the engine send pointerover (and pointermove) at the same position.
+  let px = NaN;
+  let py = NaN;
+  let movedAt = -Infinity;
+  /** `current` came from a pointerover that was not a real move: show it on the first real one. */
+  let awaitingMove = false;
+  /** What the tooltip shows now (re-checked while up: a label changed or removed in place). */
+  let shownLabel = "";
+  let shownKeys = "";
 
   const clearTimer = () => {
     if (timer !== undefined) win.clearTimeout(timer);
@@ -162,6 +186,14 @@ export function installTooltips(doc: Document = document): () => void {
     lastHiddenAt = performance.now();
   };
 
+  const place = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    const anchorX = r.width > WIDE && px === px ? Math.min(Math.max(px, r.left), r.right) : undefined;
+    const p = placeTip(r, { width: tip.offsetWidth, height: tip.offsetHeight }, { width: win.innerWidth, height: win.innerHeight }, el.getAttribute("data-tip-place") === "above" ? "above" : "below", anchorX);
+    tip.style.transform = `translate(${p.x}px, ${p.y}px)`;
+    tip.dataset.side = p.side;
+  };
+
   const show = (el: HTMLElement) => {
     timer = undefined;
     if (!el.isConnected || el !== current || el === suppressed) return;
@@ -173,11 +205,10 @@ export function installTooltips(doc: Document = document): () => void {
       else shownFor.setAttribute("aria-describedby", prevDescribedBy);
     }
     render(tip, label, keys);
+    shownLabel = label;
+    shownKeys = keys.join("\n");
     tip.hidden = false;
-    const r = el.getBoundingClientRect();
-    const p = placeTip(r, { width: tip.offsetWidth, height: tip.offsetHeight }, { width: win.innerWidth, height: win.innerHeight }, el.getAttribute("data-tip-place") === "above" ? "above" : "below");
-    tip.style.transform = `translate(${p.x}px, ${p.y}px)`;
-    tip.dataset.side = p.side;
+    place(el);
     tip.classList.add("is-on");
     if (shownFor !== el) {
       prevDescribedBy = el.getAttribute("aria-describedby");
@@ -185,18 +216,37 @@ export function installTooltips(doc: Document = document): () => void {
       el.setAttribute("aria-describedby", ids);
     }
     shownFor = el;
-    // A target that unmounts (a row archived under the pointer) takes its tooltip with it.
+    // A target that unmounts (a row archived under the pointer) takes its tooltip with it; one
+    // whose label or keys change in place (a popover opening, "Copied") follows them.
     if (watch === undefined) watch = win.setInterval(() => {
-      if (shownFor && !shownFor.isConnected) {
+      const t = shownFor;
+      if (!t) return;
+      if (!t.isConnected) {
         current = null;
         hide();
+        return;
+      }
+      const label = t.getAttribute("data-tip") ?? "";
+      const keys = tipKeys(t);
+      if (!label && !keys.length) {
+        hide();
+        return;
+      }
+      if (label !== shownLabel || keys.join("\n") !== shownKeys) {
+        render(tip, label, keys);
+        shownLabel = label;
+        shownKeys = keys.join("\n");
+        place(t);
       }
     }, 200);
   };
 
   const schedule = (el: HTMLElement) => {
     clearTimer();
-    const wait = showDelay(performance.now(), !!shownFor, lastHiddenAt);
+    const slow = el.hasAttribute("data-tip-slow");
+    // A slow target never takes over a tooltip that is up: it waits like a first hover.
+    if (slow && shownFor) hide();
+    const wait = showDelay(performance.now(), !!shownFor, lastHiddenAt, slow);
     if (wait === 0) show(el);
     else timer = win.setTimeout(() => show(el), wait);
   };
@@ -205,15 +255,37 @@ export function installTooltips(doc: Document = document): () => void {
     const t = e.target as Element | null;
     // A message body is a sandboxed frame: never a tooltip over (or for) its content.
     const el = (t && t.tagName !== "IFRAME" && typeof t.closest === "function" ? t.closest(SELECTOR) : null) as HTMLElement | null;
+    const now = performance.now();
+    const moved = e.clientX !== px || e.clientY !== py || now - movedAt < 50;
+    if (moved && (e.clientX !== px || e.clientY !== py)) movedAt = now;
+    px = e.clientX;
+    py = e.clientY;
     if (el === current) return;
     current = el;
+    awaitingMove = false;
     if (suppressed && suppressed !== el) suppressed = null;
     if (!el || e.buttons) {
       hide();
       return;
     }
+    if (!moved) {
+      // Content moved under a still pointer (a key, a scroll, a live update): not hover intent.
+      hide();
+      awaitingMove = true;
+      return;
+    }
     if (el === suppressed) return;
     schedule(el);
+  };
+
+  const onMove = (e: PointerEvent) => {
+    if (e.clientX === px && e.clientY === py) return;
+    px = e.clientX;
+    py = e.clientY;
+    movedAt = performance.now();
+    if (!awaitingMove) return;
+    awaitingMove = false;
+    if (current && current !== suppressed && !e.buttons && !timer && shownFor !== current) schedule(current);
   };
 
   const onOut = (e: PointerEvent) => {
@@ -223,12 +295,17 @@ export function installTooltips(doc: Document = document): () => void {
     // Left the window, or into a message frame (another document).
     current = null;
     suppressed = null;
+    awaitingMove = false;
     hide();
   };
 
+  // A key, press, wheel or scroll: hidden, and cold (the warm hand-off is for pointer moves
+  // between targets, not for whatever lands under a parked pointer next).
   const dismiss = () => {
     if (current) suppressed = current;
+    awaitingMove = false;
     hide();
+    lastHiddenAt = -Infinity;
   };
   const onBlur = () => {
     current = null;
@@ -238,6 +315,7 @@ export function installTooltips(doc: Document = document): () => void {
   const opts = { capture: true, passive: true } as const;
   doc.addEventListener("pointerover", onOver, opts);
   doc.addEventListener("pointerout", onOut, opts);
+  doc.addEventListener("pointermove", onMove, opts);
   doc.addEventListener("pointerdown", dismiss, opts);
   doc.addEventListener("keydown", dismiss, opts);
   doc.addEventListener("wheel", dismiss, opts);
@@ -247,6 +325,7 @@ export function installTooltips(doc: Document = document): () => void {
     hide();
     doc.removeEventListener("pointerover", onOver, opts);
     doc.removeEventListener("pointerout", onOut, opts);
+    doc.removeEventListener("pointermove", onMove, opts);
     doc.removeEventListener("pointerdown", dismiss, opts);
     doc.removeEventListener("keydown", dismiss, opts);
     doc.removeEventListener("wheel", dismiss, opts);

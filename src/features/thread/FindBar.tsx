@@ -69,6 +69,8 @@ export interface ThreadFind {
   /** Call when a message body (frame or translation) has loaded: the search covers it then. */
   onBodyLoaded: () => void;
   bar: React.ReactNode;
+  /** A message key moved the pane: stop holding the last revealed match in view. */
+  cancelSettle: () => void;
 }
 
 export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, keysActive, blocked = false }: Args): ThreadFind {
@@ -429,5 +431,12 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
     </div>
   ) : null;
 
-  return { open, onBodyLoaded: refresh, bar };
+  /** A message key took over the scroll (ThreadView's anchor): stop keeping the last revealed
+   *  match in view, so the two never pull the pane different ways. */
+  const cancelSettle = useCallback(() => {
+    settling.current = null;
+    pending.current = null;
+  }, []);
+
+  return { open, onBodyLoaded: refresh, bar, cancelSettle };
 }

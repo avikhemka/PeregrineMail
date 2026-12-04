@@ -325,6 +325,7 @@ function PaletteRow({ index, r, active, onHover, onRun }: { index: number; r: Ra
       onMouseMove={active ? undefined : () => pointerMoved() && onHover()}
       onClick={onRun}
       data-tip={it.detail ? `${it.title} — ${it.detail}` : undefined}
+      data-tip-slow=""
     >
       <span className="pal-glyph">
         <Glyph item={it} />
