@@ -73,7 +73,8 @@ pub const WINDOW: usize = 300;
 /// Requests in flight at once.
 pub const CONCURRENCY: usize = 2;
 pub const EFFORT_AUTO: Effort = Effort::Low;
-const LINE_MAX_TOKENS: u32 = 140;
+/// The sentence and its "Action for you" verdict line, with room for Devanagari.
+const LINE_MAX_TOKENS: u32 = 200;
 const CATEGORY_MAX_TOKENS: u32 = 60;
 const LINE_THREAD_TOKENS: usize = 6_000;
 const CATEGORY_THREAD_TOKENS: usize = 1_500;
@@ -606,7 +607,7 @@ impl AutoAi {
                 Ok((text, u)) => {
                     self.state.lock().rejects = 0;
                     usage.requests += 1;
-                    usage.tokens += u.map(|u| u.total_tokens).filter(|&t| t > 0).unwrap_or(job.est_tokens);
+                    usage.tokens += u.as_ref().map(|u| u.total_tokens).filter(|&t| t > 0).unwrap_or(job.est_tokens);
                     // ACC-6: the account was removed while the request was out. Its cache rows
                     // are gone (or about to go); the answer is dropped, not stored.
                     if !mail.account_active(&job.account_id) {
@@ -618,7 +619,13 @@ impl AutoAi {
                             // The sentence, then its "Action for you" verdict (no detail).
                             let (sentence, action) = super::action::split(&text);
                             let action = action.map(|a| crate::types::AiSummaryAction { detail: String::new(), ..a });
-                            if let Some(line) = clean_line(&sentence) {
+                            // Stopped at its limit before the verdict: not stored, so it is not
+                            // kept for good without one (tried again after a restart).
+                            let cut = action.is_none() && u.as_ref().is_some_and(|u| u.completion_tokens >= u64::from(job.prepared.preview.max_tokens));
+                            if cut {
+                                log::info!("ai auto: {} line cut short before its verdict; not cached", job.thread_id);
+                            }
+                            if let Some(line) = clean_line(&sentence).filter(|_| !cut) {
                                 let e = AiCacheEntry {
                                     thread_id: job.thread_id.clone(),
                                     kind: KIND_LINE.into(),
@@ -914,7 +921,8 @@ impl AutoAi {
     }
 
     fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail, owner: &super::action::Owner) -> Prepared {
-        let system = prompts::line_summary_system(&self.ai.summary_language(), owner);
+        let today = super::context::fmt_date(crate::appdb::now_unix());
+        let system = prompts::line_summary_system(&self.ai.summary_language(), owner, &today[..10]);
         let fit = context::fit_thread(t, self.budget(p, model, LINE_MAX_TOKENS, &system, LINE_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
         let mut pr = self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None);

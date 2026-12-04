@@ -1881,8 +1881,8 @@ test("Automatic one-line summaries: rows that need the owner show a quiet marker
   for (const id of Object.keys(pick)) assert.equal(rows.find((r) => r.id === id)?.act, want(id), `${id} (${pick[id]})`);
   const yes = rows.find((r) => r.act === "yes");
   const waiting = rows.find((r) => r.act === "waiting");
-  assert.equal(yes.text, " · needs your reply");
-  assert.equal(waiting.text, " · waiting on you");
+  assert.equal(yes.text, "needs your reply");
+  assert.equal(waiting.text, "waiting on you");
   for (const id of Object.keys(pick).filter((x) => !want(x))) assert.ok(rows.find((r) => r.id === id)?.line, `${pick[id]}: the line, no marker`);
   // The marker is subtle: smaller than the line, no background.
   const st = await app.eval((id) => {
@@ -1891,6 +1891,36 @@ test("Automatic one-line summaries: rows that need the owner show a quiet marker
     return { bg: cs.backgroundColor, size: parseFloat(cs.fontSize), line: parseFloat(getComputedStyle(el.parentElement).fontSize) };
   }, yes.id);
   assert.ok(st.size <= st.line && /rgba\(0, 0, 0, 0\)|transparent/.test(st.bg), JSON.stringify(st));
+  // Yes and Waiting differ by more than hue: weight and a filled / hollow dot.
+  const look = await app.eval(
+    (ids) =>
+      ids.map((id) => {
+        const el = document.querySelector(`.tl [role=option][data-thread-id="${id}"] .row-ai-act`);
+        return { weight: getComputedStyle(el).fontWeight, dot: getComputedStyle(el, "::before").content };
+      }),
+    [yes.id, waiting.id],
+  );
+  assert.notEqual(look[0].weight, look[1].weight, JSON.stringify(look));
+  assert.notEqual(look[0].dot, look[1].dot, JSON.stringify(look));
+  // A full-length line (as a real one-liner can be): the sentence is cut, the marker stays in view.
+  await app.eval((id) => window.__peregrineMock.aiAutoActions({ [id]: "yes" }, [id]), yes.id);
+  let box = null;
+  for (let i = 0; i < 40; i++) {
+    box = await app.eval((id) => {
+      const row = document.querySelector(`.tl [role=option][data-thread-id="${id}"]`);
+      const line = row?.querySelector(".row-snippet--ai");
+      const act = row?.querySelector(".row-ai-act");
+      if (!line || !act) return null;
+      const l2 = row.querySelector(".row-line2").getBoundingClientRect();
+      const a = act.getBoundingClientRect();
+      return { long: line.textContent.length > 120, cut: line.scrollWidth > line.clientWidth, inside: a.width > 0 && a.left >= l2.left - 1 && a.right <= l2.right + 1, aw: a.width };
+    }, yes.id);
+    if (box?.long) break;
+    await sleep(100);
+  }
+  assert.ok(box?.long, `long line shown: ${JSON.stringify(box)}`);
+  assert.ok(box.cut, `the sentence is cut to fit: ${JSON.stringify(box)}`);
+  assert.ok(box.inside, `the marker is within the row: ${JSON.stringify(box)}`);
   // Opening the conversation: the automatic summary card carries the verdict too (no detail).
   // (Prefetched details read the verdicts from before they were set: forget them first.)
   await app.eval(() => window.__peregrineMock.resetAiFront());

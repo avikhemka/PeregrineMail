@@ -269,7 +269,7 @@ async fn summaries_long_threads_newest_first_cached_and_regenerated() {
     assert_eq!(e.fake.max_in_flight.load(Ordering::SeqCst), 2, "two requests ran together");
     // Low effort, short reply, the thread text in the prompt.
     let body = e.fake.sent.lock()[0].body.clone();
-    assert_eq!(body["max_tokens"], 140);
+    assert_eq!(body["max_tokens"], 200);
     assert!(user_text(&e.fake.sent.lock()[0]).contains("move the review to Friday"));
     assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
     assert_eq!(subject_of(&e.fake.sent.lock()[2]), "t4");
@@ -322,10 +322,10 @@ async fn daily_request_and_token_caps() {
 async fn token_cap_never_starts_a_request_that_would_cross_it() {
     let e = env();
     e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
-    e.set(reg::AUTO_MAX_TOKENS_KEY, json!(1600));
-    // Each line request is billed 800 tokens; t3 alone is estimated near 2 500 tokens (its long
+    e.set(reg::AUTO_MAX_TOKENS_KEY, json!(2000));
+    // Each line request is billed 1 000 tokens; t3 alone is estimated near 2 500 tokens (its long
     // text plus the prompt with the owner and the "Action for you" rules): it never goes out today.
-    e.fake.set(|req| default_reply(req).map(|(t, _)| (t, usage(800))));
+    e.fake.set(|req| default_reply(req).map(|(t, _)| (t, usage(1000))));
     let mut last = e.run(NOW).await;
     assert_eq!(last, Outcome::Worked(1), "t1 fits, t3 does not");
     for i in 1..5 {
@@ -838,4 +838,51 @@ async fn one_line_summaries_carry_the_action_verdict_and_legacy_lines_stay() {
     assert_eq!(e.fake.count(), 3);
     let got = auto2.summaries_for(&["t1".into()]);
     assert_eq!((got["t1"].text.as_str(), got["t1"].action.clone()), ("Ana asks you to move the review to Friday.", None));
+}
+
+#[tokio::test]
+async fn one_line_verdicts_on_the_same_line_or_first_are_read() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.fake.set(|req| {
+        let text = match subject_of(req).as_str() {
+            // On one line with the sentence.
+            "t1" => "Ravi asks for the PO approval. Action for you: Yes",
+            // The verdict first, the sentence after it.
+            "t3" => "Action for you: Waiting on you\nThe team waits on your sign-off.",
+            _ => "Budget numbers shared.\nAction for you: None",
+        };
+        Ok((text.into(), usage(400)))
+    });
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
+    let got = e.auto.summaries_for(&["t1".into(), "t3".into()]);
+    assert_eq!(got["t1"].text, "Ravi asks for the PO approval.");
+    assert_eq!(got["t1"].action.clone().map(|a| a.action), Some(AiActionKind::Yes));
+    assert_eq!(got["t3"].text, "The team waits on your sign-off.");
+    assert_eq!(got["t3"].action.clone().map(|a| a.action), Some(AiActionKind::Waiting));
+}
+
+#[tokio::test]
+async fn a_one_liner_cut_at_its_limit_before_the_verdict_is_not_stored() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.fake.set(|req| {
+        if req.body.get("response_format").is_some() || req.body["output_config"].get("format").is_some() {
+            return default_reply(req);
+        }
+        let max = req.body["max_tokens"].as_u64().unwrap();
+        match subject_of(req).as_str() {
+            // Used the whole budget and no verdict: cut short.
+            "t1" => Ok(("बजेट बैठक भोलि बिहान १० बजे छ र सबैलाई".into(), Some(AiUsage { prompt_tokens: 300, completion_tokens: max, total_tokens: 300 + max, ..Default::default() }))),
+            // No verdict but well under the budget: the model left it out; kept as is.
+            _ => Ok(("Budget numbers shared.".into(), usage(400))),
+        }
+    });
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
+    assert_eq!(e.run(NOW + 2).await, Outcome::Idle, "not retried in the same session");
+    let got = e.auto.summaries_for(&["t1".into(), "t3".into()]);
+    assert!(!got.contains_key("t1"), "cut before the verdict: not stored");
+    assert_eq!((got["t3"].text.as_str(), got["t3"].action.clone()), ("Budget numbers shared.", None));
 }

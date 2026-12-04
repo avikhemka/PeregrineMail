@@ -99,12 +99,14 @@ export function parseSummary(text: string): { lead: string; points: string[] } {
 
 /** The summary's "Action for you" footer: the label, a badge (Yes accent, Waiting on you amber,
  *  None muted) and the detail. */
-export function ActionRow({ action }: { action: AiSummaryAction }) {
+export function ActionRow({ action, stale = false }: { action: AiSummaryAction; stale?: boolean }) {
   return (
-    <div className={`ai-sum-action ai-sum-action--${action.action}`} data-action={action.action}>
+    <div className={`ai-sum-action ai-sum-action--${action.action}${stale ? " ai-sum-action--stale" : ""}`} data-action={action.action} data-stale={stale || undefined}>
       <span className="ai-sum-action-label">Action for you</span>
       <span className={`ai-sum-badge ai-sum-badge--${action.action}`}>{ACTION_WORD[action.action]}</span>
       {action.detail && <span className="ai-sum-action-detail">{action.detail}</span>}
+      {/* Stale: muted (the list row hides its marker by the same message-count rule). */}
+      {stale && <span className="ai-sum-action-stale">as of before the latest message</span>}
     </div>
   );
 }
@@ -305,7 +307,7 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
                   ))}
                 </ul>
               )}
-              {action && <ActionRow action={action} />}
+              {action && <ActionRow action={action} stale={stale} />}
             </>
           )}
         </div>

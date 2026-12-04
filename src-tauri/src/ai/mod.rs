@@ -66,6 +66,9 @@ const STYLE_MAX_TOKENS: u32 = 900;
 const STYLE_MIN_SAMPLES: usize = 3;
 /// Reply budget for an answer from the inbox (AI-7).
 const ASK_MAX_TOKENS: u32 = 800;
+/// A summary's reply budget (OpenRouter sends it as is): the lead, five lines and the "Action for
+/// you" line, with room for Devanagari (several tokens a word) and models that reason by default.
+pub const SUMMARY_MAX_TOKENS: u32 = 900;
 /// AI bar v3 (`ai_rewrite`) limits.
 pub const REWRITE_INSTRUCTION_MAX: usize = 4_000;
 pub const REWRITE_TEXT_MAX: usize = 24_000;
@@ -446,8 +449,10 @@ impl AiService {
     pub fn owner(&self, mail: &dyn MailSource) -> action::Owner {
         let accounts: Vec<(String, String)> = mail.account_ids().iter().filter_map(|id| mail.account(id)).collect();
         let identities = self.appdb().ok().and_then(|db| db.identity_list(None).ok()).unwrap_or_default();
-        let pairs = accounts.iter().map(|(e, n)| (e.as_str(), n.as_str())).chain(identities.iter().map(|i| (i.email.as_str(), i.name.as_str())));
-        action::Owner::from_pairs(pairs)
+        action::Owner::from_parts(
+            accounts.iter().map(|(e, n)| (e.as_str(), n.as_str())),
+            identities.iter().map(|i| (i.email.as_str(), i.name.as_str())),
+        )
     }
 
     fn setting<T: serde::de::DeserializeOwned>(&self, key: &str) -> CmdResult<Option<T>> {
@@ -1065,8 +1070,9 @@ impl AiService {
                     .map_err(CmdError::from)?
                     .ok_or_else(|| err("not-found", format!("thread {}", a.thread_id)))?;
                 self.require_enabled(&t.account_id)?;
-                let system = prompts::summarize_system(&self.summary_language(), &self.owner(mail));
-                let max_tokens = 600;
+                let today = context::fmt_date(crate::appdb::now_unix());
+                let system = prompts::summarize_system(&self.summary_language(), &self.owner(mail), &today[..10]);
+                let max_tokens = SUMMARY_MAX_TOKENS;
                 let f = context::fit_thread(&t, Self::thread_budget(self.context_length(p, &model), max_tokens, &system));
                 let user = prompts::summarize_user(&f.text);
                 let message_count = summary_version(&t).1;
@@ -1605,14 +1611,24 @@ impl AiService {
                         if let Some((db, mut e)) = cache.take() {
                             if !text.trim().is_empty() && !incomplete {
                                 // A summary's "Action for you" line is kept as its own field.
+                                let mut keep = true;
                                 if e.kind == CACHE_SUMMARY {
                                     (e.text, e.action) = action::split(&text);
+                                    // Stopped at max_tokens before its "Action for you" line (the
+                                    // last thing written): shown, but not stored as the thread's
+                                    // current summary, which would never be redone without it.
+                                    if e.action.is_none() && meter2.cut_short() {
+                                        log::info!("ai: summary cut short before its action line; not cached");
+                                        keep = false;
+                                    }
                                 } else {
                                     e.text = text.clone();
                                 }
                                 e.created_at = crate::appdb::now_unix();
-                                if let Err(er) = db.ai_cache_put(&e) {
-                                    log::warn!("ai: {} not cached: {er}", e.kind.split(':').next().unwrap_or("result"));
+                                if keep {
+                                    if let Err(er) = db.ai_cache_put(&e) {
+                                        log::warn!("ai: {} not cached: {er}", e.kind.split(':').next().unwrap_or("result"));
+                                    }
                                 }
                             }
                         }

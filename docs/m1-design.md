@@ -1430,19 +1430,35 @@ ends with one line, decided for the owner: `Action for you: Yes — <who asked, 
 briefly, a deadline only if stated>`, `Waiting on you — <what is stalled on him>` or `None — <one
 short reason>`. The system prompt (`prompts::summarize_system`, `owner_block`, `action_rules`)
 names the owner by every account address and display name and every identity/alias with its
-name (`AiService::owner`), plus first names; a form of his name in the body (honorifics, initials,
-"Mr. <surname>", an @mention, Devanagari) addresses him whatever header he is on; Cc with no
-mention and no direct request is not Yes; a request he already answered is not open; dates are
-never invented. The keywords stay English (parsing); the detail follows `ai.summaryLanguage`.
-`action::split` takes the line out (the last line starting with the label; markdown, bullets and
-extra whitespace tolerated; a missing or unreadable line is `None`/unknown) and it is stored as
+name (`AiService::owner`, `Owner::from_parts`): account names add their first names, and an
+identity name is personal only when its first word is an account's first name; other identity
+names ("Accounts Team", "Sales Desk") are listed apart as alias names that address him only
+whole. A form of his name in the body (honorifics, initials, "Mr. <surname>", an @mention,
+Devanagari) addresses him whatever header he is on; so does a request with him on To (alone or the
+main recipient, others on Cc/To) unless it names someone else; Cc with no mention and no direct
+request is not Yes; a request he already answered is not open; a thread whose last message is his
+own promise to decide or act counts as Waiting whatever the time since; dates are never invented.
+Both summary prompts carry today's date. The keywords stay English (parsing); the detail follows
+`ai.summaryLanguage`. `action::split` takes the line out: the last line starting with the label
+(markdown, bullets and extra whitespace tolerated); lines right after it up to a blank line or a
+list item run on as the detail (capped at 300 chars), anything after that stays in the text; a
+labelled *first* line has no run-on (the text follows it); with no labelled line, a label at the
+end of the last line ("… by Friday. Action for you: Yes") is split off there; a missing or
+unreadable line is `None`/unknown. A summary stopped at max_tokens with no line parsed is shown
+but not cached (it would otherwise be current for good without its verdict); a one-liner that
+used its whole budget with no verdict is not cached either. It is stored as
 JSON `{"action":"yes"|"waiting"|"none","detail"}` in `ai_cache.action` (migration 6), the `text`
 column without it; `ai:done` still carries the text as written (the UI mirror is
 `src/features/ai/summaryAction.ts`). `AiCachedSummary.action` / `AiAutoSummary.action` are null for
 rows stored before it: they show no line and are never regenerated for it (the version keys did
 not change). The card shows a footer row "Action for you" + badge (Yes accent, Waiting on you
-amber, None muted) + detail. Automatic one-line summaries carry the verdict on a second line of
-their output (no detail); list rows add " · needs your reply" / " · waiting on you" after the line.
+amber, None muted; Yes is a filled pill with a filled dot, Waiting an outlined pill with a hollow
+dot, since the accent is itself amber) + detail; a stale summary (before the latest message) mutes
+the row and says "as of before the latest message". While streaming the line is held back until its
+verdict is whole ("Waiting on yo", "No", a bare "Yes" show no badge yet). Automatic one-line
+summaries carry the verdict on a second line of their output (no detail); list rows add a
+"needs your reply" (semibold, filled dot) / "waiting on you" (regular, hollow dot) marker in its
+own `flex: none` box after the ellipsised line, so a long line is cut and the marker stays.
 
 Stored summaries (owner request, 4 Dec 2026: "the moment I leave the email, it's gone … twice the
 amount of tokens"). Root cause of the lost summaries: the card rendered nothing until ⇧S (its
@@ -1532,7 +1548,8 @@ local part), reply to the latest message in the thread's language, no invented f
 (placeholders like `[time]`), temperature 0.7, max 1000 tokens. Edit: per-op instruction, keep
 voice/language/facts, the selection is the user message verbatim, temperature 0.3, max tokens
 `clamp(2 × est + 200, 256, 4000)`. Summary: one overview sentence + up to five `- ` lines
-(decisions, open questions, owners), temperature 0.2, max 500.
+(decisions, open questions, owners), then the "Action for you" line, temperature 0.2, max 900
+(`SUMMARY_MAX_TOKENS`: room for Devanagari and reasoning models before the final line).
 
 AI-6 "write in my voice" (`useVoiceSamples`, set from Settings → AI → "Write in my style",
 `ai.useWritingStyle`; the ⌘J bar has no switch, only a quiet "Using your writing style" /
@@ -1789,7 +1806,7 @@ working, 2 min idle, 5 min off/paused, 15 min at the cap.
 
 Requests reuse the provider abstraction (`AiService::build`): effort `low` on the Claude API,
 temperature 0.2 on OpenRouter. Summary: `prompts::line_summary_system` (one sentence, ≤ 20
-words), thread context ≤ 6 000 tokens, reply ≤ 120 tokens; the reply is cleaned to one line
+words), thread context ≤ 6 000 tokens, reply ≤ 200 tokens (the sentence and its verdict line); the reply is cleaned to one line
 (≤ 160 chars). Classification: `prompts::categorize_system` lists `id: name — text`; context
 ≤ 1 500 tokens, reply ≤ 60; **structured output** — OpenRouter
 `response_format: {type: "json_schema", json_schema: {name, strict, schema}}`, Claude API

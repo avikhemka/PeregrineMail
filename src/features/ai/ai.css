@@ -1680,10 +1680,22 @@
   background: var(--accent);
   color: var(--surface);
 }
+/* Waiting: an outlined pill with a hollow dot, never a fill, so it reads apart from Yes (the
+   accent is itself amber) by shape as well as tone. */
 .ai-sum-badge--waiting {
-  background: var(--state-warn-wash);
+  background: transparent;
   color: var(--state-warn);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--state-warn) 35%, transparent);
+  box-shadow: inset 0 0 0 1px var(--state-warn);
+}
+.ai-sum-badge--waiting::before {
+  content: "○";
+  margin-right: 0.35em;
+  font-size: 0.85em;
+}
+.ai-sum-badge--yes::before {
+  content: "●";
+  margin-right: 0.35em;
+  font-size: 0.85em;
 }
 .ai-sum-badge--none {
   background: color-mix(in srgb, var(--ink-3) 10%, transparent);
@@ -1696,4 +1708,18 @@
 }
 .ai-sum-action--none .ai-sum-action-detail {
   color: var(--ink-3);
+}
+/* A summary from before the latest message: its verdict may no longer hold (he may have just
+   replied), so the row is muted like None and says so, until Update. */
+.ai-sum-action--stale .ai-sum-badge {
+  background: color-mix(in srgb, var(--ink-3) 10%, transparent);
+  color: var(--ink-3);
+  box-shadow: none;
+}
+.ai-sum-action--stale .ai-sum-action-detail,
+.ai-sum-action-stale {
+  color: var(--ink-3);
+}
+.ai-sum-action-stale {
+  font-size: var(--text-xs);
 }

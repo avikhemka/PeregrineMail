@@ -182,16 +182,18 @@ export const ThreadRowView = memo(function ThreadRowView({
         <div className="row-line2">
           <span className="row-subject">{row.subject || "(no subject)"}</span>
           {aiLine ? (
-            <span className="row-snippet row-snippet--ai" title={`AI summary (written automatically): ${aiLine}${aiAct ? ` · ${ACTION_MARKER[aiAct]}` : ""}`}>
-              <span className="row-ai-mark" aria-label="AI summary">✦</span>
-              {aiLine}
+            <>
+              <span className="row-snippet row-snippet--ai" title={`AI summary (written automatically): ${aiLine}${aiAct ? ` · ${ACTION_MARKER[aiAct]}` : ""}`}>
+                <span className="row-ai-mark" aria-label="AI summary">✦</span>
+                {aiLine}
+              </span>
+              {/* Its own box after the ellipsised line: the sentence is cut, never the marker. */}
               {aiAct && (
                 <span className={`row-ai-act row-ai-act--${aiAct}`} data-action={aiAct}>
-                  {" · "}
                   {ACTION_MARKER[aiAct]}
                 </span>
               )}
-            </span>
+            </>
           ) : (
             row.snippet && <span className="row-snippet">{row.snippet}</span>
           )}

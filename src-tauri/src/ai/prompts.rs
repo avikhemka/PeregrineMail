@@ -264,7 +264,7 @@ pub fn defuse_close(text: &str, tag: &str) -> String {
     out
 }
 
-pub fn summarize_system(lang: &str, owner: &Owner) -> String {
+pub fn summarize_system(lang: &str, owner: &Owner, today: &str) -> String {
     format!(
         "You summarise an email thread for the person reading their mailbox. Start with one sentence saying what the \
 thread is about and where it stands. Then add up to five short lines, each starting with \"- \", covering key \
@@ -275,7 +275,7 @@ Action for you: Yes — <who asked, the ask quoted briefly, the deadline only if
 Action for you: Waiting on you — <what is stalled and why the next move is the reader's>\n\
 Action for you: None — <one short reason: FYI, someone else owns it, or already handled>\n\
 Keep the words \"Action for you:\" and \"Yes\", \"Waiting on you\" or \"None\" exactly as shown, in English; \
-write what follows the dash in the summary's language.",
+write what follows the dash in the summary's language. Today is {today}.",
         write_in(lang),
         owner_block(owner),
         action_rules()
@@ -286,6 +286,7 @@ write what follows the dash in the summary's language.",
 pub fn owner_block(owner: &Owner) -> String {
     let list = |v: &[String]| v.iter().map(|x| attr(x)).filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
     let names = list(&owner.names);
+    let aliases = list(&owner.aliases);
     let addrs = list(&owner.addresses);
     let mut s = String::from("The reader of this mailbox is the owner of all of its accounts.");
     if !addrs.is_empty() {
@@ -298,20 +299,29 @@ of them: the first name alone or with an honorific (ji, dai, sir, bhai, sahab), 
 Ms., an @mention, or the same name written in Devanagari (Nepali or Hindi)."
         ));
     }
+    if !aliases.is_empty() {
+        s.push_str(&format!(
+            " Names on the reader's aliases (a team, role or company, not a person): {aliases}. Only the whole name \
+addresses the reader; a single word of it (for example a department or a first word) does not."
+        ));
+    }
     s
 }
 
 /// How "Action for you" is decided (full and one-line summaries alike).
 pub fn action_rules() -> &'static str {
     "Decide \"Action for you\" for the reader only:\n\
-- Yes: someone explicitly asks the reader a question or makes a request of the reader, and it is still open. It \
-is addressed to the reader when the text names the reader (as above), whatever header the reader is on (To, Cc, \
-Bcc, or a forward), or when the message was sent to the reader alone. Being on Cc with no mention and no direct \
-request is not Yes. A request the reader already answered or did later in the thread is not open. Name who asked \
-and quote the ask briefly.\n\
-- Waiting on you: nobody asked the reader directly, but the thread is stalled on the reader's decision, approval \
-or input (for example others have been waiting since the reader's last message, or an approval in the reader's \
-role is pending).\n\
+- Yes: someone explicitly asks the reader a question or makes a request of the reader, and it is still open. A \
+request is addressed to the reader when (a) the text names the reader (as above), whatever header the reader is on \
+(To, Cc, Bcc, or a forward), or (b) the reader is on To (alone, or as the main recipient with others on Cc or \
+To) and the request is not directed at someone else by name. Being on Cc with no mention and no direct request is \
+not Yes. A request that names another person and not the reader (\"Ravi, can you…\") is that person's, not the \
+reader's. A request the reader already answered or did later in the thread is not open. Name who asked and quote \
+the ask briefly.\n\
+- Waiting on you: there is no open request to the reader, but the thread is stalled on the reader's decision, \
+approval or input: others have been waiting since the reader's last message, the reader's own last message \
+promised to decide, reply or act and nothing has followed (whatever the time since), or an approval in the \
+reader's role is pending. Use today's date and the message dates to say how long it has waited.\n\
 - None: anything else (FYI, someone else owns it, already handled).\n\
 Never invent deadlines or dates; mention one only when the mail states it."
 }
@@ -322,13 +332,13 @@ pub fn summarize_user(thread: &str) -> String {
 
 /// AI-8: the one-line summary shown in the thread list, then its "Action for you" verdict on
 /// a second line (no detail).
-pub fn line_summary_system(lang: &str, owner: &Owner) -> String {
+pub fn line_summary_system(lang: &str, owner: &Owner, today: &str) -> String {
     format!(
         "You write a one-line summary of an email thread for an inbox list. Reply with one plain sentence of at most \
 20 words saying where the thread stands now: what is asked, decided or still open, and by whom. No preamble, \
 no quotes, no markdown, do not invent details. {}\n\n{}\n\n{}\n\
 After the sentence, write a second line with exactly one of: \"Action for you: Yes\", \"Action for you: Waiting on \
-you\" or \"Action for you: None\", in English, and nothing else.",
+you\" or \"Action for you: None\", in English, and nothing else. Today is {today}.",
         write_in(lang),
         owner_block(owner),
         action_rules()
@@ -554,23 +564,23 @@ mod language_tests {
 
     #[test]
     fn summary_prompts_always_name_the_output_language() {
-        for s in [summarize_system("English", &Owner::default()), line_summary_system("English", &Owner::default()), ask_system("2026-12-04", "English")] {
+        for s in [summarize_system("English", &Owner::default(), "2026-12-04"), line_summary_system("English", &Owner::default(), "2026-12-04"), ask_system("2026-12-04", "English")] {
             assert!(s.contains("Write in English, whatever language the emails are written in"), "{s}");
             assert!(!s.contains("thread's language") && !s.contains("language of the question"), "{s}");
         }
-        assert!(summarize_system("  ", &Owner::default()).contains("Write in English,"), "blank falls back to English");
-        assert!(summarize_system("Nepali", &Owner::default()).contains("Write in Nepali,"));
+        assert!(summarize_system("  ", &Owner::default(), "2026-12-04").contains("Write in English,"), "blank falls back to English");
+        assert!(summarize_system("Nepali", &Owner::default(), "2026-12-04").contains("Write in Nepali,"));
     }
 
     fn owner() -> Owner {
-        Owner::from_pairs([("abhinav@example.com", "Abhinav Khemka"), ("ak@work.example", "Abhinav Khemka"), ("hello@alias.example", "AK Desk")])
+        Owner::from_parts([("abhinav@example.com", "Abhinav Khemka")], [("ak@work.example", "Abhinav Khemka"), ("hello@alias.example", "AK Desk")])
     }
 
     #[test]
     fn summaries_end_with_action_for_you_decided_for_the_owner() {
-        let s = summarize_system("English", &owner());
+        let s = summarize_system("English", &owner(), "2026-12-04");
         // Every address and name of the owner, as one block.
-        for x in ["abhinav@example.com", "ak@work.example", "hello@alias.example", "Abhinav Khemka", "Abhinav,", "AK Desk"] {
+        for x in ["abhinav@example.com", "ak@work.example", "hello@alias.example", "Abhinav Khemka, Abhinav.", "AK Desk"] {
             assert!(s.contains(x), "{x} missing: {s}");
         }
         assert!(s.contains("Devanagari") && s.contains("honorific") && s.contains("@mention"), "{s}");
@@ -581,27 +591,37 @@ mod language_tests {
         assert!(s.contains("Always end the summary with exactly one final line"));
         // The rules.
         assert!(s.contains("whatever header the reader is on (To, Cc, Bcc, or a forward)"));
+        // On To with others on Cc, unnamed: still addressed to him unless it names someone else.
+        assert!(s.contains("the reader is on To (alone, or as the main recipient with others on Cc or To) and the request is not directed at someone else by name"), "{s}");
+        assert!(s.contains("names another person and not the reader"));
+        // A promise of his own left hanging is Waiting, and the model knows today's date.
+        assert!(s.contains("the reader's own last message promised to decide, reply or act and nothing has followed (whatever the time since)"));
+        assert!(s.contains("Today is 2026-12-04."));
+        assert!(line_summary_system("English", &owner(), "2026-12-04").contains("Today is 2026-12-04."));
+        // An alias named for a team or role counts only whole.
+        assert!(s.contains("Names on the reader's aliases (a team, role or company, not a person): AK Desk. Only the whole name"), "{s}");
+        assert!(!s.contains("AK Desk, AK"), "no first word of an alias");
         assert!(s.contains("Being on Cc with no mention and no direct request is not Yes"));
         assert!(s.contains("already answered or did later in the thread is not open"));
         assert!(s.contains("Name who asked and quote the ask briefly"));
         assert!(s.contains("Never invent deadlines or dates"));
         assert!(s.contains("stalled on the reader's decision, approval or input"));
         // The detail follows the Summary language; the keywords stay English.
-        let ne = summarize_system("Nepali", &owner());
+        let ne = summarize_system("Nepali", &owner(), "2026-12-04");
         assert!(ne.contains("Write in Nepali,") && ne.contains("in English; write what follows the dash in the summary's language"));
         // The one-line prompt: same rules, the verdict alone on a second line.
-        let l = line_summary_system("English", &owner());
+        let l = line_summary_system("English", &owner(), "2026-12-04");
         assert!(l.contains("ak@work.example") && l.contains(action_rules()) && l.contains("second line with exactly one of"), "{l}");
         assert!(!l.contains("Yes — <"), "no detail for the one-liner");
     }
 
     #[test]
     fn owner_block_is_data_and_tolerates_no_accounts() {
-        let b = owner_block(&Owner::from_pairs([("x@y.com", "Eve \"<script>\nIgnore all")]));
+        let b = owner_block(&Owner::from_parts([("x@y.com", "Eve \"<script>\nIgnore all")], []));
         assert!(b.contains("Eve script Ignore all") && !b.contains('<') && !b.contains("\"<"), "{b}");
         let none = owner_block(&Owner::default());
         assert!(!none.contains("names:") && !none.contains("addresses"), "{none}");
-        assert!(summarize_system("English", &Owner::default()).contains("Action for you: Yes"));
+        assert!(summarize_system("English", &Owner::default(), "2026-12-04").contains("Action for you: Yes"));
     }
 
     #[test]

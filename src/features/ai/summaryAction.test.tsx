@@ -80,6 +80,33 @@ describe("splitAction (mirror of src-tauri/src/ai/action.rs)", () => {
     expect(splitAction("Lead.\nAction for you: Ye", true)).toEqual({ body: "Lead.", action: null });
   });
 
+  it("the verdict on the same line, or first, and a note after the line", () => {
+    expect(splitAction("Ravi asks for the PO approval. Action for you: Yes")).toEqual({ body: "Ravi asks for the PO approval.", action: { action: "yes", detail: "" } });
+    expect(splitAction("Lead.\n- The team waits. **Action for you:** Waiting on you — PO sign-off")).toEqual({ body: "Lead.\n- The team waits.", action: { action: "waiting", detail: "PO sign-off" } });
+    expect(splitAction("He wrote the action for you: maybe later")).toEqual({ body: "He wrote the action for you: maybe later", action: null });
+    expect(splitAction("Action for you: Yes\nRavi asks for the PO approval.")).toEqual({ body: "Ravi asks for the PO approval.", action: { action: "yes", detail: "" } });
+    expect(splitAction("Lead.\n- point\nAction for you: None — FYI\n\nNote: 3 earlier messages were omitted.")).toEqual({
+      body: "Lead.\n- point\nNote: 3 earlier messages were omitted.",
+      action: { action: "none", detail: "FYI" },
+    });
+    expect(splitAction("Lead.\nAction for you: Yes — Bob asks\n- a list item")).toEqual({ body: "Lead.\n- a list item", action: { action: "yes", detail: "Bob asks" } });
+    expect(splitAction("Lead.\nAction for you: Waiting: on you — the PO").action).toEqual({ action: "waiting", detail: "the PO" });
+    const d = splitAction(`Lead.\nAction for you: Yes — ${"word ".repeat(200)}`).action!.detail;
+    expect([...d].length).toBeLessThanOrEqual(300);
+    expect(d.endsWith("…")).toBe(true);
+  });
+
+  it("while streaming, a verdict still arriving shows no badge yet", () => {
+    for (const partial of ["Waiting on yo", "Waiting", "Waiting on you", "No", "No act", "None", "Yes", "Yes "]) {
+      expect(splitAction(`Lead.\nAction for you: ${partial}`, true), partial).toEqual({ body: "Lead.", action: null });
+    }
+    expect(splitAction("Lead.\nAction for you: Waiting on you — the ven", true).action).toEqual({ action: "waiting", detail: "the ven" });
+    expect(splitAction("Lead.\nAction for you: No action — FYI", true).action).toEqual({ action: "none", detail: "FYI" });
+    // A finished line (something after it) or the stream done: read as is.
+    expect(splitAction("Lead.\nAction for you: Yes\nmore", true).action?.action).toBe("yes");
+    expect(splitAction("Lead.\nAction for you: None").action).toEqual({ action: "none", detail: "" });
+  });
+
   it("round-trips through actionLine", () => {
     for (const a of [{ action: "yes", detail: "Ana: “budget?”" }, { action: "waiting", detail: "PO" }, { action: "none", detail: "" }] as const) {
       expect(splitAction(`Lead.\n${actionLine(a)}`).action).toEqual(a);
@@ -112,6 +139,15 @@ describe("the summary card's footer row", () => {
     expect(html).not.toContain("ai-sum-action");
     // …and it is current: nothing marks it for an update.
     expect(asDone(summaryCache.get("t1")!, 2)).toMatchObject({ current: true, action: null });
+  });
+
+  it("a summary from before the latest message mutes its row and says so", () => {
+    summaryCache.set("t1", cachedFrom({ text: "Lead.", provider: "anthropic", model: "m", messageCount: 2, createdAt: 1, current: true, action: { action: "yes", detail: "Ram asks: “confirm the plan?”" } }, 2));
+    let html = renderToStaticMarkup(<AiSummary threadId="t1" detail={detail(2)} />);
+    expect(html).not.toContain("ai-sum-action--stale");
+    html = renderToStaticMarkup(<AiSummary threadId="t1" detail={detail(3)} />);
+    expect(html).toContain("ai-sum-action--stale");
+    expect(html).toContain("as of before the latest message");
   });
 
   it("a streamed summary: the line never shows as text, and the finished one stores it apart", async () => {

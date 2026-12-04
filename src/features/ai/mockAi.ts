@@ -27,7 +27,7 @@
 // "offline" is saved unverified.
 
 import { AI_JOBS } from "./settingsForm";
-import { mockAutoActions, mockAutoSummary } from "./mockAuto";
+import { mockAutoActions, mockAutoLong, mockAutoSummary } from "./mockAuto";
 import { splitAction } from "./summaryAction";
 import { settingsMock } from "../settings/mockSettings";
 import { detectMockLanguage, fixtureMessage } from "../../lib/mockLangs";
@@ -393,7 +393,7 @@ export function installAiMock(d: Deps): void {
       { role: "system", content: `Summarise the email thread: one overview sentence, then up to five lines starting with "- " for decisions, open questions and owners. Plain text only. Write in ${lang("ai.summaryLanguage")}, whatever language the emails are written in.\n\nThe reader's email addresses (accounts, identities and aliases): ${d.accounts().map((x) => x.email).join(", ")}.\nAlways end the summary with exactly one final line: "Action for you: Yes — …", "Action for you: Waiting on you — …" or "Action for you: None — …".` },
       { role: "user", content: `<thread>\n${c.text}\n</thread>` },
     ];
-    return { provider: st.provider, model, messages, maxTokens: sentMax(model, 500), estimatedPromptTokens: est(messages.map((m) => m.content).join("")), truncated: c.truncated, omittedMessages: c.omitted, threadMessages: c.included, voiceSamples: 0 };
+    return { provider: st.provider, model, messages, maxTokens: sentMax(model, 900), estimatedPromptTokens: est(messages.map((m) => m.content).join("")), truncated: c.truncated, omittedMessages: c.omitted, threadMessages: c.included, voiceSamples: 0 };
   }
 
   // AI-7: keyword retrieval over subjects, snippets and names (the real one uses local search).
@@ -912,8 +912,11 @@ export function installAiMock(d: Deps): void {
       mock.aiLog = aiLog;
       mock.aiSummaryAction = (form: typeof actionForm) => (actionForm = form);
       // e2e: the one-line summaries' verdicts of these rows; the list re-reads them (ai:auto).
-      mock.aiAutoActions = (m: Record<string, "yes" | "waiting" | "none" | "legacy">) => {
+      // `long`: these rows get a full-length line (as a real one-liner can be), to check the
+      // marker is not cut off with it.
+      mock.aiAutoActions = (m: Record<string, "yes" | "waiting" | "none" | "legacy">, long: string[] = []) => {
         for (const [id, a] of Object.entries(m)) mockAutoActions.set(id, a);
+        for (const id of long) mockAutoLong.add(id);
         d.emit("ai:auto", { kind: "summary", threadIds: Object.keys(m) });
       };
       // A summary stored before "Action for you" (no action field), current for the thread.

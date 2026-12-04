@@ -27,6 +27,9 @@ export function mockAiCategoryOf(row: ThreadRow): string | null {
 /** e2e: the verdict of chosen rows ("legacy": a line stored before "Action for you"). */
 export const mockAutoActions = new Map<string, "yes" | "waiting" | "none" | "legacy">();
 
+/** e2e: rows whose line is full length (LINE_MAX_CHARS, 160), as a real one-liner can be. */
+export const mockAutoLong = new Set<string>();
+
 export function mockAutoSummary(row: ThreadRow): AiAutoSummary | null {
   if (!settingsMock.value("ai.auto.summaries") || row.messageCount < MOCK_LONG_MESSAGES) return null;
   const who = row.participants[0]?.name?.split(" ")[0] ?? row.participants[0]?.email ?? "Someone";
@@ -37,7 +40,11 @@ export function mockAutoSummary(row: ThreadRow): AiAutoSummary | null {
   const forced = mockAutoActions.get(row.id);
   const kind = forced ? (forced === "legacy" ? null : forced) : n >= 9 ? null : (["yes", "waiting", "none"] as const)[n % 3];
   const action = kind ? { action: kind, detail: "" } : null;
-  return { text: `${who} and ${n - 1} replies on “${subj}”.`, messageCount: n, createdAt: Math.floor(Date.now() / 1000), action };
+  const short = `${who} and ${n - 1} replies on “${subj}”.`;
+  const text = mockAutoLong.has(row.id)
+    ? `${short} ${who} asks everyone to confirm the revised plan, the budget and the dates before the review on Friday, and is still waiting.`.slice(0, 159) + "…"
+    : short;
+  return { text, messageCount: n, createdAt: Math.floor(Date.now() / 1000), action };
 }
 
 export function installAutoMock(d: {
