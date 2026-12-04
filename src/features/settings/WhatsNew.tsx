@@ -1,4 +1,5 @@
-// Settings → What's New: every release in CHANGELOG.md, newest first. The version you are on
+// Settings → What's New: every release in CHANGELOG.md that this build contains, newest first
+// (an "Unreleased" section or a version newer than the build is left out). The version you are on
 // is marked "You're on this version"; it and anything newer start open, older ones fold. A find
 // box filters the bullets. Text is rendered from parsed runs, never as HTML.
 
@@ -7,7 +8,7 @@ import { inTauri } from "../../lib/api";
 import { useSettings } from "./store";
 import { Group, Row, SaveNote, Toggle, useSettingWriter } from "./ui";
 import { markVersionSeen, sameVersion } from "./updateNote";
-import { releases, type Bullet, type Inline, type Release } from "./changelog";
+import { releases, shippedReleases, type Bullet, type Inline, type Release } from "./changelog";
 
 /** Versions listed before "Show older versions". */
 const PAGE = 8;
@@ -20,7 +21,7 @@ async function openExternal(url: string) {
   } else window.open(url, "_blank", "noopener,noreferrer");
 }
 
-function Runs({ inl }: { inl: Inline[] }): ReactNode {
+export function Runs({ inl }: { inl: Inline[] }): ReactNode {
   return inl.map((x, i) => {
     switch (x.k) {
       case "text":
@@ -34,18 +35,12 @@ function Runs({ inl }: { inl: Inline[] }): ReactNode {
           </strong>
         );
       case "link":
+        // A button, not <a href>: no click of any kind (middle, ⌘, drag) can navigate the app's
+        // only webview away; it always opens in the browser.
         return (
-          <a
-            key={i}
-            href={x.href}
-            title={x.href}
-            onClick={(e) => {
-              e.preventDefault();
-              void openExternal(x.href);
-            }}
-          >
+          <button key={i} type="button" className="wn-link" title={x.href} onClick={() => void openExternal(x.href)}>
             <Runs inl={x.children} />
-          </a>
+          </button>
         );
       case "ref":
         return (
@@ -57,16 +52,29 @@ function Runs({ inl }: { inl: Inline[] }): ReactNode {
   });
 }
 
-function Bullets({ items }: { items: Bullet[] }) {
-  return (
-    <ul className="wn-list">
-      {items.map((b, i) => (
-        <li key={i}>
-          <Runs inl={b.inl} />
-          {b.children.length > 0 && <Bullets items={b.children} />}
-        </li>
-      ))}
-    </ul>
+export function Bullets({ items }: { items: Bullet[] }) {
+  // Notes (paragraphs) sit between runs of bullets, in file order.
+  const blocks: Bullet[][] = [];
+  for (const b of items) {
+    const run = blocks[blocks.length - 1];
+    if (!b.para && run && !run[0].para) run.push(b);
+    else blocks.push([b]);
+  }
+  return blocks.map((run, k) =>
+    run[0].para ? (
+      <p key={k} className="wn-note">
+        <Runs inl={run[0].inl} />
+      </p>
+    ) : (
+      <ul key={k} className="wn-list">
+        {run.map((b, i) => (
+          <li key={i}>
+            <Runs inl={b.inl} />
+            {b.children.length > 0 && <Bullets items={b.children} />}
+          </li>
+        ))}
+      </ul>
+    ),
   );
 }
 
@@ -83,7 +91,7 @@ function filtered(r: Release, q: string): Release | null {
 export function WhatsNew() {
   const { values } = useSettings();
   const w = useSettingWriter();
-  const all = useMemo(() => releases(), []);
+  const all = useMemo(() => shippedReleases(releases(), __APP_VERSION__), []);
   const currentIdx = all.findIndex((r) => sameVersion(r.version, __APP_VERSION__));
   // Open at first: this version and anything newer (or the newest, when this build isn't listed).
   const [open, setOpen] = useState<Set<number>>(() => new Set(Array.from({ length: Math.max(currentIdx, 0) + 1 }, (_, i) => i)));

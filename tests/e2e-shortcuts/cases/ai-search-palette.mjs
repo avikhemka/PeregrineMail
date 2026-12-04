@@ -2486,6 +2486,8 @@ test("Update note: after a version change the 'Updated to' toast shows once; Wha
   await app.until((x) => only(x, SETTINGS) && x.settingsSection === WHATS_NEW && updateToasts(x).length === 0, "Settings on What’s New, the toast gone");
   const page = await whatsNewPage(app);
   assert.ok(page.versions.length > 1, `versions listed (${page.versions.join(", ")})`);
+  assert.ok(!page.versions.some((t) => /unreleased/i.test(t)), `no Unreleased section in the app (${page.versions[0]})`);
+  assert.equal(page.versions[0], v, "nothing newer than the running version is listed, and it comes first");
   assert.equal(page.current.length, 1, "exactly one version marked current");
   assert.equal(page.current[0].version, v, "the running version is the marked one");
   assert.equal(page.current[0].pill, "You’re on this version");
@@ -2495,6 +2497,23 @@ test("Update note: after a version change the 'Updated to' toast shows once; Wha
   await app.page.waitForSelector(".tl [role=option][data-thread-id]", { timeout: 15_000 });
   await sleep(600);
   assert.deepEqual(updateToasts(await app.state()), [], "no second update toast for the same version");
+});
+
+test("Update note: launched in the background, the toast waits until Peregrine is in front, and only then counts as seen", { covers: ["settings.whatsNew@update-note"], init: (values) => {
+  if (!localStorage.getItem("pg.mock.settings")) localStorage.setItem("pg.mock.settings", JSON.stringify({ values }));
+  // The window starts behind another app: no focus until the test brings it forward.
+  window.__pgInFront = false;
+  Document.prototype.hasFocus = function () { return window.__pgInFront !== false; };
+}, initArg: { "app.lastSeenVersion": "0.0.1" } }, async (app) => {
+  await app.page.waitForSelector(".tl [role=option][data-thread-id]", { timeout: 15_000 });
+  await sleep(800);
+  assert.deepEqual(updateToasts(await app.state()), [], "no toast while Peregrine is behind another app");
+  const stored = () => app.eval(() => JSON.parse(localStorage.getItem("pg.mock.settings") ?? "{}").values?.["app.lastSeenVersion"] ?? null);
+  assert.equal(await stored(), "0.0.1", "not marked seen while unseen");
+  await app.eval(() => { window.__pgInFront = true; window.dispatchEvent(new Event("focus")); });
+  const s = await app.until((x) => updateToasts(x).length === 1, "the update toast once in front");
+  const v = updateToasts(s)[0].replace(/^Updated to /, "");
+  await app.page.waitForFunction((want) => JSON.parse(localStorage.getItem("pg.mock.settings") ?? "{}").values?.["app.lastSeenVersion"] === want, v, { timeout: 4000 });
 });
 
 test("Update note: never on a first run, nor with 'Show what’s new after updates' off", { covers: ["settings.whatsNew@update-note"] }, async (app) => {

@@ -6,9 +6,12 @@
 //   ### New | Improved | Fixed | Under the hood   (any title is kept)
 //   - a bullet, with `code`, **bold**, [links](https://…) and (#N) PR refs
 //     an indented line continues the bullet above; "  - " nests one level.
+//   A plain paragraph under a group (after a blank line, or with no bullet above it) is kept
+//   in place as a note between the bullets.
 // Nothing is rendered as HTML: the parser yields text runs that React escapes.
 
 import changelogText from "../../../CHANGELOG.md?raw";
+import { compareVersions, sameVersion } from "./updateNote";
 
 export type Inline =
   | { k: "text"; text: string }
@@ -22,6 +25,8 @@ export interface Bullet {
   /** Plain text of the bullet and its children (search). */
   plain: string;
   children: Bullet[];
+  /** A paragraph between the bullets of a group, not a bullet. */
+  para?: true;
 }
 
 export interface ChangeGroup {
@@ -117,6 +122,8 @@ export function parseChangelog(md: string): Release[] {
   let group: ChangeGroup | null = null;
   // The open bullet at each depth (0 = top level), for continuation lines and nesting.
   let open: Bullet[] = [];
+  // A blank line since the last text: an unindented line after it starts a new paragraph.
+  let blank = false;
   const finishBullet = (b: Bullet) => {
     b.plain = [plainText(b.inl), ...b.children.map((c) => c.plain)].join(" ");
   };
@@ -128,6 +135,7 @@ export function parseChangelog(md: string): Release[] {
     const line = raw.replace(/\s+$/, "");
     const h2 = /^##\s+(.+)$/.exec(line);
     if (h2) {
+      blank = false;
       closeBullets();
       rel = { ...parseHeading(h2[1]), intro: [], groups: [] };
       group = null;
@@ -137,6 +145,7 @@ export function parseChangelog(md: string): Release[] {
     if (!rel) continue; // the file's own title and preamble
     const h3 = /^###\s+(.+)$/.exec(line);
     if (h3) {
+      blank = false;
       closeBullets();
       group = { title: h3[1].trim(), items: [] };
       rel.groups.push(group);
@@ -145,6 +154,7 @@ export function parseChangelog(md: string): Release[] {
     if (/^#/.test(line)) continue;
     const bullet = /^(\s*)[-*]\s+(.*)$/.exec(line);
     if (bullet) {
+      blank = false;
       const depth = bullet[1].length >= 2 && open.length > 0 ? 1 : 0;
       if (!group) {
         group = { title: "", items: [] };
@@ -162,15 +172,27 @@ export function parseChangelog(md: string): Release[] {
       }
       continue;
     }
-    if (!line.trim()) continue;
+    if (!line.trim()) {
+      blank = true;
+      continue;
+    }
     const last = open[open.length - 1];
-    if (last && /^\s/.test(line)) {
-      // A wrapped bullet: join with a space.
+    const wasBlank = blank;
+    blank = false;
+    if (last && (/^\s/.test(line) || !wasBlank)) {
+      // A wrapped bullet (indented, or a lazy continuation right under it): join with a space.
       last.inl = parseInline(`${rawText(last.inl)} ${line.trim()}`);
       continue;
     }
     closeBullets();
     if (!group) rel.intro.push(parseInline(line.trim()));
+    else {
+      const prev = group.items[group.items.length - 1];
+      if (prev?.para && !wasBlank) prev.inl = parseInline(`${rawText(prev.inl)} ${line.trim()}`);
+      else group.items.push({ inl: parseInline(line.trim()), plain: "", children: [], para: true });
+      const note = group.items[group.items.length - 1];
+      note.plain = plainText(note.inl);
+    }
   }
   closeBullets();
   return out;
@@ -194,6 +216,12 @@ function rawText(inl: Inline[]): string {
       }
     })
     .join("");
+}
+
+/** The releases this build contains: drops "Unreleased" sections and versions newer than
+ *  `current` (the changelog runs ahead of a build made before the next release). */
+export function shippedReleases(all: Release[], current: string): Release[] {
+  return all.filter((r) => !/^unreleased\b/i.test(r.title) && (!r.version || sameVersion(r.version, current) || compareVersions(r.version, current) < 0));
 }
 
 let cached: Release[] | null = null;
