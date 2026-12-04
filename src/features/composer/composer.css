@@ -477,6 +477,21 @@
   color: var(--ink-3);
 }
 
+/* A hairline between the block tools and the size / clear-format group. */
+.ed-tool--sep {
+  margin-left: 7px;
+  position: relative;
+}
+
+.ed-tool--sep::before {
+  content: "";
+  position: absolute;
+  left: -4px;
+  top: 6px;
+  bottom: 6px;
+  border-left: 1px solid var(--rule);
+}
+
 .ed-tool:hover {
   background: var(--hover);
   color: var(--ink);
@@ -494,30 +509,31 @@
   overflow-y: auto;
 }
 
+/* The body shows what recipients get (bodyFormat.ts, compose/format.rs): the font and size come
+   from Settings as an inline style, line-height 1.5, <div> lines; the list and quote-block
+   styles are the ones the backend writes. No margin reset on <p>: a <p> in a signature or a
+   quoted mail keeps the margins it will have at the recipient. */
 .ed-body {
   min-height: 140px;
   padding: 4px var(--s-5) var(--s-4);
   outline: none;
-  font-size: var(--text-lg);
-  line-height: var(--leading-read);
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
   color: var(--ink);
   overflow-wrap: anywhere;
 }
 
-.ed-body p {
-  margin: 0;
-}
-
 .ed-body ul,
 .ed-body ol {
-  margin: 0.3em 0;
-  padding-left: 1.5em;
+  margin: 0.4em 0;
+  padding-left: 1.8em;
 }
 
 .ed-body blockquote {
-  margin: 0.5em 0;
-  padding-left: 12px;
-  border-left: 2px solid var(--rule-strong);
+  margin: 0 0 0 0.8ex;
+  padding-left: 1ex;
+  border-left: 1px solid var(--rule-strong);
   color: var(--ink-2);
 }
 
@@ -530,10 +546,9 @@
   border-radius: var(--r-1);
 }
 
+/* One blank line before the signature and before the quote, as sent (format.rs). */
 .ed-body [data-peregrine-signature] {
-  margin-top: 1em;
-  color: var(--ink-2);
-  font-size: var(--text-md);
+  margin-top: 1.5em;
 }
 
 /* Emptied by "No signature" (signatureSwap.ts): not shown, not stored. */
@@ -542,9 +557,8 @@
 }
 
 .ed-body [data-peregrine-quote] {
-  margin-top: 1.2em;
+  margin-top: 1.5em;
   color: var(--ink-3);
-  font-size: var(--text-md);
 }
 
 .ed-placeholder {
@@ -552,8 +566,8 @@
   top: 4px;
   left: var(--s-5);
   color: var(--ink-4);
-  font-size: var(--text-lg);
-  line-height: var(--leading-read);
+  font-size: 14px;
+  line-height: 1.5;
   pointer-events: none;
 }
 

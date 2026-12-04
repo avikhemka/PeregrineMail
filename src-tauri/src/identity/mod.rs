@@ -15,7 +15,7 @@
 
 mod address;
 mod pick;
-mod signature;
+pub(crate) mod signature;
 #[cfg(test)]
 mod tests;
 

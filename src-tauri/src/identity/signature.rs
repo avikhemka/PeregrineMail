@@ -70,7 +70,7 @@ fn find_block(body: &str) -> Option<(usize, usize)> {
 }
 
 /// End (exclusive) of the `</div>` closing the `<div` at `start`, counting nesting.
-fn matching_div_end(lower: &str, start: usize) -> Option<usize> {
+pub(crate) fn matching_div_end(lower: &str, start: usize) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = start;
     while i < lower.len() {

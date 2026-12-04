@@ -9,8 +9,20 @@
 // blocks in the same document, so they survive editing untouched.
 
 import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { IconBold, IconItalic, IconLink, IconListBullet, IconListNumber, IconQuote, IconUnderline } from "../../app/icons";
+import {
+  IconBold,
+  IconClearFormat,
+  IconItalic,
+  IconLink,
+  IconListBullet,
+  IconListNumber,
+  IconQuote,
+  IconTextLarger,
+  IconTextSmaller,
+  IconUnderline,
+} from "../../app/icons";
 import { splitPaste } from "./attachments";
+import { NORMAL_MARK, bodyFont, nextSize, normalizeOwn, sizeAt, unwrapNormalMarks } from "./bodyFormat";
 import { resolveHosted, toDisplay, toStored } from "./hostedImages";
 import { syncSignature, withoutEmptySignature } from "./signatureSwap";
 
@@ -34,11 +46,24 @@ const ALLOWED = new Set([
   "H1", "H2", "H3", "PRE", "CODE", "IMG", "TABLE", "TBODY", "THEAD", "TR", "TD", "TH", "HR",
 ]);
 
-/** Pasted HTML: keep structure and links, drop scripts, styles, classes and handlers. */
+/** Inline styles a paste keeps: emphasis only. Sizes, fonts and colours go, so pasted text
+ *  takes the body's font (bodyFormat.ts); Google Docs marks bold and italic this way. */
+const KEEP_STYLE = ["font-weight", "font-style", "text-decoration", "text-decoration-line"];
+
+/** Pasted HTML: keep structure and links, drop scripts, styles, classes and handlers.
+ *  <p> becomes a <div> line (a bare <p> gets paragraph margins at the recipient). */
 export function sanitizePaste(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const walk = (node: Element) => {
-    for (const child of [...node.children]) {
+    for (let child of [...node.children]) {
+      if (child.tagName === "P") {
+        const d = doc.createElement("div");
+        d.append(...child.childNodes);
+        if (!d.childNodes.length) d.append(doc.createElement("br"));
+        for (const a of child.attributes) if (a.name === "style") d.setAttribute("style", a.value);
+        child.replaceWith(d);
+        child = d;
+      }
       if (!ALLOWED.has(child.tagName)) {
         if (["SCRIPT", "STYLE", "META", "LINK", "TITLE", "IFRAME", "OBJECT", "EMBED"].includes(child.tagName)) child.remove();
         else {
@@ -47,12 +72,17 @@ export function sanitizePaste(html: string): string {
         }
         continue;
       }
+      const style = (child as HTMLElement).style;
+      const kept = style
+        ? KEEP_STYLE.map((p) => [p, style.getPropertyValue(p)] as const).filter(([, v]) => v && v !== "initial" && v !== "inherit")
+        : [];
       for (const attr of [...child.attributes]) {
         const keep =
           (child.tagName === "A" && attr.name === "href" && /^(https?:|mailto:)/i.test(attr.value)) ||
           (child.tagName === "IMG" && (attr.name === "alt" || (attr.name === "src" && /^(data:image\/|https?:)/i.test(attr.value))));
         if (!keep) child.removeAttribute(attr.name);
       }
+      if (kept.length) (child as HTMLElement).setAttribute("style", kept.map(([p, v]) => `${p}:${v}`).join(";"));
       walk(child);
     }
   };
@@ -94,7 +124,12 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
   const [marks, setMarks] = useState({ b: false, i: false, u: false });
 
   useLayoutEffect(() => {
-    if (el.current) el.current.innerHTML = toDisplay(initialHtml, true);
+    // ↵ makes <div> lines, never <p> (bodyFormat.ts).
+    document.execCommand("defaultParagraphSeparator", false, "div");
+    if (el.current) {
+      el.current.innerHTML = toDisplay(initialHtml, true);
+      normalizeOwn(el.current);
+    }
     resolveHosted(el.current);
     checkEmpty();
     // initial content only; later changes go through the handle
@@ -131,7 +166,10 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     // A signature emptied by "No signature" (hidden, signatureSwap.ts) is left out.
     getHtml: () => toStored(el.current ? withoutEmptySignature(el.current) : ""),
     setHtml(html) {
-      if (el.current) el.current.innerHTML = toDisplay(html, true);
+      if (el.current) {
+        el.current.innerHTML = toDisplay(html, true);
+        normalizeOwn(el.current);
+      }
       resolveHosted(el.current);
       checkEmpty();
     },
@@ -145,6 +183,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
 
   const changed = () => {
     stripCssVars(el.current);
+    if (el.current) unwrapNormalMarks(el.current);
     checkEmpty();
     onInput();
   };
@@ -159,8 +198,22 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
   };
   const quote = () => {
     const inQuote = !!window.getSelection()?.anchorNode?.parentElement?.closest("blockquote");
-    cmd("formatBlock", inQuote ? "p" : "blockquote");
+    cmd("formatBlock", inQuote ? "div" : "blockquote");
   };
+  /** ⌘⇧> / ⌘⇧<: one step larger / smaller (<font size>, bodyFormat.ts). Normal is no size. */
+  const size = (dir: 1 | -1) => {
+    const root = el.current;
+    if (!root) return;
+    root.focus();
+    const next = nextSize(sizeAt(root), dir);
+    if (next === null) return;
+    document.execCommand("styleWithCSS", false, "false");
+    exec("fontSize", next === 0 ? NORMAL_MARK : String(next));
+    changed();
+  };
+  /** ⌘\: clear formatting (bold, italic, underline, sizes, pasted styles); lists, quote blocks
+   *  and links stay. */
+  const clearFormat = () => cmd("removeFormat");
   const openLink = () => {
     const s = window.getSelection();
     if (!s || s.rangeCount === 0 || !el.current?.contains(s.anchorNode)) return;
@@ -183,7 +236,9 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     changed();
   };
 
-  const tools: { title: string; keys: string; icon: ReactNode; on: () => void; active?: boolean }[] = [
+  // TODO(ai-bar): the floating AI quick bar on a body selection (.claude/worktrees/aibar) can take
+  // these same entries (title, keys, icon, on) if formatting buttons are wanted on selection.
+  const tools: { title: string; keys: string; icon: ReactNode; on: () => void; active?: boolean; sep?: boolean }[] = [
     { title: "Bold", keys: "⌘B", icon: <IconBold size={14} />, on: () => cmd("bold"), active: marks.b },
     { title: "Italic", keys: "⌘I", icon: <IconItalic size={14} />, on: () => cmd("italic"), active: marks.i },
     { title: "Underline", keys: "⌘U", icon: <IconUnderline size={14} />, on: () => cmd("underline"), active: marks.u },
@@ -191,7 +246,12 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     { title: "Numbered list", keys: "⌘⇧7", icon: <IconListNumber size={14} />, on: () => cmd("insertOrderedList") },
     { title: "Quote", keys: "⌘⇧9", icon: <IconQuote size={14} />, on: quote },
     { title: "Link", keys: "⌘K", icon: <IconLink size={14} />, on: openLink },
+    { title: "Smaller text", keys: "⌘⇧<", icon: <IconTextSmaller size={14} />, on: () => size(-1), sep: true },
+    { title: "Larger text", keys: "⌘⇧>", icon: <IconTextLarger size={14} />, on: () => size(1) },
+    { title: "Clear formatting", keys: "⌘\\", icon: <IconClearFormat size={14} />, on: clearFormat },
   ];
+  // The body shows the font and size recipients get (the backend wraps the text in them at send).
+  const font = bodyFont();
 
   return (
     <div className="ed">
@@ -199,7 +259,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
         {tools.map((t) => (
           <button
             key={t.title}
-            className={`ed-tool${t.active ? " is-on" : ""}`}
+            className={`ed-tool${t.active ? " is-on" : ""}${t.sep ? " ed-tool--sep" : ""}`}
             title={`${t.title} (${t.keys})`}
             aria-label={t.title}
             aria-pressed={t.active}
@@ -214,10 +274,15 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
         ))}
       </div>
       <div className="ed-wrap">
-        {empty && placeholder && <div className="ed-placeholder" aria-hidden="true">{placeholder}</div>}
+        {empty && placeholder && (
+          <div className="ed-placeholder" aria-hidden="true" style={{ fontFamily: font.family, fontSize: `${font.size}px` }}>
+            {placeholder}
+          </div>
+        )}
         <div
           ref={el}
           className="ed-body selectable"
+          style={{ fontFamily: font.family, fontSize: `${font.size}px` }}
           contentEditable
           suppressContentEditableWarning
           role="textbox"
@@ -243,6 +308,10 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
             else if (shift && (e.code === "Digit8" || k === "*")) cmd("insertUnorderedList");
             else if (shift && (e.code === "Digit7" || k === "&")) cmd("insertOrderedList");
             else if (shift && (e.code === "Digit9" || k === "(")) quote();
+            // ⌘⇧> / ⌘⇧< by key position too (the shifted character differs per layout).
+            else if (shift && (e.code === "Period" || k === ">")) size(1);
+            else if (shift && (e.code === "Comma" || k === "<")) size(-1);
+            else if (!shift && (e.code === "Backslash" || k === "\\")) clearFormat();
             else done = false;
             if (done) {
               e.preventDefault();

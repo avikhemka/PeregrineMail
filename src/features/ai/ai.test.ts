@@ -29,7 +29,7 @@ describe("draft insertion (AI-2)", () => {
     expect(sp.mode).toBe("replace");
     const { frames, final } = streamInto(sp, ["Hi Ana,", "\n\nThat works", " for me.\n\nBest,\nSam"]);
     for (const f of frames) expect(f.endsWith(SIG + QUOTE)).toBe(true);
-    expect(final).toBe(`<p>Hi Ana,</p><p><br></p><p>That works for me.</p><p><br></p><p>Best,<br>Sam</p>${SIG}${QUOTE}`);
+    expect(final).toBe(`<div>Hi Ana,</div><div><br></div><div>That works for me.</div><div><br></div><div>Best,<br>Sam</div>${SIG}${QUOTE}`);
   });
 
   it("treats &nbsp; / <br> only as empty", () => {
@@ -48,7 +48,7 @@ describe("draft insertion (AI-2)", () => {
     const body = `<p>Hello there</p><div data-peregrine-signature="me@x.io"><p>— ${A}Sam</p></div>${QUOTE}`;
     const sp = planDraft(body);
     expect(sp.mode).toBe("block");
-    expect(composeBody(sp, "Extra line")).toBe(`<p>Hello there</p><p>Extra line</p>${SIG}${QUOTE}`);
+    expect(composeBody(sp, "Extra line")).toBe(`<p>Hello there</p><div>Extra line</div>${SIG}${QUOTE}`);
   });
 
   it("no caret in the body → block before the signature", () => {
@@ -67,16 +67,19 @@ describe("draft insertion (AI-2)", () => {
   it("live frames wrap the generated part; cleanBody strips wrappers and markers", () => {
     const sp = planDraft(`<p><br></p>${SIG}`);
     const live = composeBody(sp, "Hi", { live: true });
-    expect(live).toBe(`<div class="pg-ai-live"><p>Hi</p></div>${SIG}`);
-    expect(cleanBody(live)).toBe(`<p>Hi</p>${SIG}`);
+    expect(live).toBe(`<div class="pg-ai-live"><div>Hi</div></div>${SIG}`);
+    expect(cleanBody(live)).toBe(`<div>Hi</div>${SIG}`);
     const withEnd = composeBody(sp, "Hi\n\nBye", { endMarker: true });
-    expect(withEnd).toBe(`<p>Hi</p><p><br></p><p>Bye${markerHtml("end")}</p>${SIG}`);
-    expect(cleanBody(withEnd)).toBe(`<p>Hi</p><p><br></p><p>Bye</p>${SIG}`);
+    expect(withEnd).toBe(`<div>Hi</div><div><br></div><div>Bye${markerHtml("end")}</div>${SIG}`);
+    expect(cleanBody(withEnd)).toBe(`<div>Hi</div><div><br></div><div>Bye</div>${SIG}`);
+    // A live block wrapper around several <div> lines comes off whole (balanced).
+    const multi = composeBody(sp, "Hi\n\nBye", { live: true });
+    expect(cleanBody(multi)).toBe(`<div>Hi</div><div><br></div><div>Bye</div>${SIG}`);
   });
 
   it("escapes model text and handles CRLF", () => {
     expect(textToInline(`a & b\r\nc`)).toBe("a &amp; b<br>c");
-    expect(textToParagraphs("\n\nx\n\n\n\ny")).toBe("<p>x</p><p><br></p><p>y</p>");
+    expect(textToParagraphs("\n\nx\n\n\n\ny")).toBe("<div>x</div><div><br></div><div>y</div>");
     expect(textToParagraphs("")).toBe("");
     expect(wordCount("  one two\nthree ")).toBe(3);
   });

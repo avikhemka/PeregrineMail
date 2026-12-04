@@ -73,6 +73,13 @@ impl Compose {
             .min(30)
     }
 
+    /// The body font and size recipients see (Settings → Composing; `compose::format`).
+    pub(crate) fn body_style(&self) -> super::format::BodyStyle {
+        let font = self.appdb.setting_get::<String>(super::format::FONT_KEY).ok().flatten();
+        let size = self.appdb.setting_get::<u32>(super::format::SIZE_KEY).ok().flatten();
+        super::format::BodyStyle::new(font.as_deref(), size)
+    }
+
     /// Record the send in the outbox (before anything reaches the engine) and arm its release.
     pub fn draft_send(&self, draft_id: &str, mut opts: SendOptions) -> Result<SendResult> {
         let now = now_unix();
@@ -507,7 +514,11 @@ impl Compose {
         let sending = self.appdb.outbox_mark_sending(&item.id, &task_id, now)?;
         self.emit(&sending);
         let draft = match draft_from_json(&item.draft) {
-            Ok(d) => d,
+            // The outgoing format (font, lines, spacing): `compose::format`.
+            Ok(mut d) => {
+                d.body = super::format::for_send(&d.body, self.body_style());
+                d
+            }
             Err(e) => {
                 let f = self.appdb.outbox_task_failed(&item.id, &format!("invalid draft: {e}"), now)?;
                 self.emit(&f);

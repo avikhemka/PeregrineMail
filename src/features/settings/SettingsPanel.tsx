@@ -19,6 +19,7 @@ import { Identities } from "./Identities";
 import { OfflineWindow } from "./OfflineWindow";
 import { Shortcuts } from "./Shortcuts";
 import { ImageSettings } from "./ImageSettings";
+import { FONT_STACKS } from "../composer/bodyFormat";
 import { type Snippet, type Theme } from "./schema";
 import { dismissWarnings, useSettings } from "./store";
 import { Group, Row, SaveNote, Toggle, useSettingWriter } from "./ui";
@@ -492,6 +493,7 @@ function Sending() {
           </div>
         </Row>
       </Group>
+      <BodyFont />
       <Group title="Replies" id="set-done" aside={<SaveNote state={done.state} />}>
         <Row title="Send and mark done" help="Replies start with “mark done” ticked, so sending also clears the conversation from your inbox. You can untick it per reply.">
           <Toggle label="Send and mark done" checked={values["compose.sendAndMarkDone"]} onChange={(v) => void done.write("compose.sendAndMarkDone", v)} />
@@ -499,6 +501,49 @@ function Sending() {
       </Group>
       <Snippets />
     </>
+  );
+}
+
+const FONT_CHOICES: ["sans" | "serif" | "mono", string][] = [
+  ["sans", "Sans"],
+  ["serif", "Serif"],
+  ["mono", "Mono"],
+];
+const SIZE_CHOICES = [13, 14, 15, 16];
+
+/** The body font and size recipients see (composer/bodyFormat.ts). Two small choices, no picker. */
+function BodyFont() {
+  const { values } = useSettings();
+  const w = useSettingWriter();
+  const font = values["compose.font"];
+  const size = values["compose.fontSize"];
+  return (
+    <Group title="Text" id="set-font" aside={<SaveNote state={w.state} />}>
+      <Row title="Font" help="What recipients see, in every mail app. Arial, Georgia and Menlo are on every computer.">
+        <div className="set-seg" role="radiogroup" aria-label="Font">
+          {FONT_CHOICES.map(([f, label]) => (
+            <button key={f} role="radio" aria-checked={font === f} className={font === f ? "is-on" : undefined} style={{ fontFamily: FONT_STACKS[f] }} onClick={() => void w.write("compose.font", f)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row title="Size" help="⌘⇧> and ⌘⇧< make selected text larger or smaller.">
+        <div className="set-seg" role="radiogroup" aria-label="Size">
+          {SIZE_CHOICES.map((n) => (
+            <button key={n} role="radio" aria-checked={size === n} className={size === n ? "is-on" : undefined} onClick={() => void w.write("compose.fontSize", n)}>
+              {n} px
+            </button>
+          ))}
+        </div>
+      </Row>
+      <p className="set-font-sample" style={{ fontFamily: FONT_STACKS[font] ?? FONT_STACKS.sans, fontSize: `${size}px` }}>
+        Hello,
+        <br />
+        <br />
+        Here is how your emails read.
+      </p>
+    </Group>
   );
 }
 

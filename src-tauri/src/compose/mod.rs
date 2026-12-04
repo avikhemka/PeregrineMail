@@ -18,6 +18,7 @@ pub mod commands;
 mod ids;
 mod inline;
 mod load;
+mod format;
 mod quote;
 mod reply;
 mod send;

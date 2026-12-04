@@ -162,6 +162,23 @@ export const IconLink = (p: P) => (
     <path d="M9 7a2.5 2.5 0 0 0-3.6-.2l-2 2A2.5 2.5 0 0 0 7 12.4l.8-.8" />
   </Svg>
 );
+/** Text size down / up (composer ⌘⇧< / ⌘⇧>): a capital A with a small minus / plus. */
+export const IconTextSmaller = (p: P) => (
+  <Svg {...p}>
+    <path d="M1.8 13 5.3 3.5 8.8 13M3.1 9.8h4.4M10.6 7.2h3.8" />
+  </Svg>
+);
+export const IconTextLarger = (p: P) => (
+  <Svg {...p}>
+    <path d="M1.8 13 5.3 3.5 8.8 13M3.1 9.8h4.4M10.6 7.2h3.8M12.5 5.3v3.8" />
+  </Svg>
+);
+/** Clear formatting (⌘\): a T with a strike. */
+export const IconClearFormat = (p: P) => (
+  <Svg {...p}>
+    <path d="M3.5 3.5h8M7.5 3.5 6 12.5M3 13.5 13 3" />
+  </Svg>
+);
 export const IconClose = (p: P) => (
   <Svg {...p}>
     <path d="m4 4 8 8M12 4l-8 8" />

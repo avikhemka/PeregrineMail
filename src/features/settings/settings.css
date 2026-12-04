@@ -1482,3 +1482,14 @@
   flex: 1;
   min-width: 0;
 }
+
+/* Settings → Sending → Text: the body font and size, as recipients get them (not themed: it is
+   the mail's own text, black on the recipient's white). */
+.set-font-sample {
+  margin: var(--s-2) 0 0;
+  padding: 10px 14px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-2);
+  line-height: 1.5;
+  color: var(--ink);
+}

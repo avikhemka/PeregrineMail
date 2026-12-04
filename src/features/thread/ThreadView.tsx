@@ -412,7 +412,8 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
               {items.map((it) =>
                 it.kind === "more" ? (
                   <li key="more" className="tv-more">
-                    <button onClick={() => setShowAll(true)} title="Show all messages">
+                    {/* No title: the label says it, and a tooltip floated over the message below. */}
+                    <button onClick={() => setShowAll(true)} aria-label={`Show ${it.count} earlier messages`}>
                       <span className="tv-more-line" />
                       <span className="tv-more-label">{it.count} earlier messages</span>
                       <span className="tv-more-line" />

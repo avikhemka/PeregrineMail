@@ -39,6 +39,10 @@ export interface SettingsValues {
   undoSendSeconds: number;
   sendLateThresholdMinutes: number;
   "compose.sendAndMarkDone": boolean;
+  /** The body font recipients see (composer/bodyFormat.ts, compose/format.rs). */
+  "compose.font": "sans" | "serif" | "mono";
+  /** The body text size in px recipients see: 13–16. */
+  "compose.fontSize": number;
   "compose.defaultIdentityId": string | null;
   internalDomains: string[];
   "reading.remoteImages": ImagePolicy;
@@ -87,6 +91,8 @@ export const DEFAULTS: SettingsValues = {
   undoSendSeconds: 10,
   sendLateThresholdMinutes: 60,
   "compose.sendAndMarkDone": true,
+  "compose.font": "sans",
+  "compose.fontSize": 14,
   "compose.defaultIdentityId": null,
   internalDomains: ["msinp.com", "msi.com.np"],
   "reading.remoteImages": "trusted",
@@ -197,6 +203,10 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "ai.auto.pauseOnLowBattery":
     case "ai.useWritingStyle":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
+    case "compose.font":
+      return v === "sans" || v === "serif" || v === "mono" ? ok(v) : bad("Sans, serif or mono.");
+    case "compose.fontSize":
+      return v === 13 || v === 14 || v === 15 || v === 16 ? ok(v) : bad("13, 14, 15 or 16 px.");
     case "compose.defaultIdentityId":
     case "ai.defaultModel":
     case "ai.anthropic.defaultModel":

@@ -1068,6 +1068,45 @@ test("⌘⇧8 bullets, ⌘⇧7 numbers, ⌘⇧9 quotes (and again un-quotes)", {
   assert.ok(!/[*&(]/.test(c.bodyText.replace(/\(.*\)/g, "")), `no * & ( typed (${c.bodyText})`);
 });
 
+test("⌘⇧> / ⌘⇧< step the selection's size, ⌘\\ clears formatting (never the sidebar)", { covers: ["composer.textLarger@composer", "composer.textSmaller@composer", "composer.clearFormat@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("hello");
+  for (let i = 0; i < 5; i++) await app.page.keyboard.press("Shift+ArrowLeft");
+  const sidebar = () => app.eval(() => document.documentElement.dataset.sidebar ?? null);
+  const before = await sidebar();
+  await app.press("mod+shift+.");
+  await cmpUntil(app, (x) => /<font size="4">hello<\/font>/.test(x.bodyHtml), "⌘⇧> made it size 4");
+  await app.press("mod+shift+.");
+  await cmpUntil(app, (x) => /<font size="5">hello<\/font>/.test(x.bodyHtml), "⌘⇧> again: size 5");
+  await app.press("mod+shift+,");
+  await cmpUntil(app, (x) => /<font size="4">hello<\/font>/.test(x.bodyHtml), "⌘⇧< back to 4");
+  await app.press("mod+shift+,");
+  await cmpUntil(app, (x) => !/<font/.test(x.bodyHtml) && /hello/.test(x.bodyHtml), "⌘⇧< to normal: no <font> left");
+  await app.press("mod+shift+,");
+  await cmpUntil(app, (x) => /<font size="2">hello<\/font>/.test(x.bodyHtml), "⌘⇧< below normal: size 2");
+  let c = await cmp(app);
+  assert.ok(!/[<>,.]/.test(c.bodyText.replace(/On .* wrote:.*/, "")), `no < > typed (${c.bodyText})`);
+  // The selection survives every step: bold applies to the same word.
+  await app.press("mod+b");
+  await cmpUntil(app, (x) => /<(b|strong)>/.test(x.bodyHtml), "bold on the still-selected word");
+  await app.press("mod+backslash");
+  c = await cmpUntil(app, (x) => !/<(b|strong)>|<font/.test(x.bodyHtml) && /hello/.test(x.bodyHtml), "⌘\\ cleared bold and size");
+  assert.equal(await sidebar(), before, "⌘\\ in the body left the sidebar alone");
+  assert.equal(c.count, 1);
+});
+
+test("↵ makes <div> lines: hello ↵ ↵ content is one blank line, never <p>", { covers: [] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("hello");
+  await app.press("enter", "enter");
+  await app.type("content");
+  const c = await cmpUntil(app, (x) => /content/.test(x.bodyHtml), "typed");
+  assert.match(c.bodyHtml, /^<div>hello<\/div><div><br><\/div><div>content<\/div>/, c.bodyHtml);
+  assert.ok(!/<p[ >]/.test(c.bodyHtml.split("data-peregrine-signature")[0]), `no <p> in the user's text: ${c.bodyHtml}`);
+});
+
 test("⌘K in the body opens the link field, never the palette; Enter applies; Esc cancels back to the body", { covers: ["composer.link@composer"] }, async (app) => {
   await compose(app);
   await focusBody(app);
@@ -1306,7 +1345,7 @@ test("Long Cc folded: clicking a visible chip opens the field with the cursor in
 test("Long Cc: half-typed text keeps the field open on leaving it, readable and intact", { covers: ["recipient.expand@composer"], query: BIG }, async (app) => {
   await bigCcOpen(app);
   await app.type("zzqqxx partial name");
-  await app.click("section.composer .ed-body > p:first-child");
+  await app.click("section.composer .ed-body > div:first-child");
   const cc = await rcpt(app, "Cc");
   assert.equal(cc.focus, "body", "focus moved to the body");
   assert.equal(cc.inputValue, "zzqqxx partial name", "the text is still there");
@@ -1314,7 +1353,7 @@ test("Long Cc: half-typed text keeps the field open on leaving it, readable and 
   // Clear it: the field folds again on the next leave.
   await app.page.fill('section.composer input[aria-label="Cc"]', "");
   await app.settle();
-  await app.click("section.composer .ed-body > p:first-child");
+  await app.click("section.composer .ed-body > div:first-child");
   assert.ok((await rcpt(app, "Cc")).collapsed, "with the text gone it folds");
 });
 

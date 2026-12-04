@@ -243,6 +243,21 @@ pub static KEYS: &[KeyDef] = &[
         validate: boolean,
     },
     KeyDef {
+        key: "compose.font",
+        doc: "Body font recipients see: \"sans\" (Arial / Helvetica, default), \"serif\" (Georgia) or \"mono\" (Menlo).",
+        default: || json!("sans"),
+        validate: |v| one_of(v, &["sans", "serif", "mono"]),
+    },
+    KeyDef {
+        key: "compose.fontSize",
+        doc: "Body text size in px recipients see: 13, 14 (default), 15 or 16.",
+        default: || json!(14),
+        validate: |v| match v.as_i64() {
+            Some(n @ 13..=16) => Ok(json!(n)),
+            _ => Err("must be 13, 14, 15 or 16".into()),
+        },
+    },
+    KeyDef {
         key: "compose.defaultIdentityId",
         doc: "Identity used when no rule or thread picks one. null = first Google account.",
         default: || Value::Null,

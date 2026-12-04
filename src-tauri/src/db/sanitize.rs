@@ -456,6 +456,50 @@ fn find_marker(f: &Flat) -> Option<Handle> {
     None
 }
 
+/// Peregrine's own reply quote before the Gmail-shaped wrapper (mail sent up to 0.2.8):
+/// `<div data-peregrine-quote><div class="gmail_quote_attribution">On … wrote:</div><blockquote>`.
+/// The `data-` attribute does not survive ammonia, the attribution class does: the wrapper is the
+/// element whose first element child carries it, so the "On … wrote:" line collapses with the quote.
+fn opens_peregrine_quote(h: &Handle) -> bool {
+    tag(h) == Some("div")
+        && h
+            .children
+            .borrow()
+            .iter()
+            .find(|c| tag(c).is_some())
+            .is_some_and(|c| has_class(c, "gmail_quote_attribution", false))
+}
+
+/// Attribution endings ("On Mon, A wrote:"), a few common languages.
+const ATTRIBUTION_ENDS: &[&str] = &["wrote:", "schrieb:", "a écrit :", "a écrit:", "escribió:", "scritto:", "escreveu:", "schreef:"];
+
+/// A quoted block collapses with the "On … wrote:" line right before it (Apple Mail, Outlook
+/// for Mac, Thunderbird put it in a sibling element), so the line never sits alone below the
+/// signature or the attachments. Only an element sibling (blank text and `<br>` skipped) whose
+/// whole text is short and ends like an attribution.
+fn mark_attribution(quoted: &Handle) {
+    let Some(p) = parent(quoted) else { return };
+    let Some(i) = index_in_parent(&p, quoted) else { return };
+    let ch = p.children.borrow();
+    for prev in ch[..i].iter().rev() {
+        match &prev.data {
+            NodeData::Text { contents } if is_blank(&contents.borrow()) => continue,
+            NodeData::Element { name, .. } if &*name.local == "br" => continue,
+            NodeData::Element { .. } => {
+                let mut t = String::new();
+                text_content(prev, &mut t);
+                let t = t.trim();
+                let lower = t.to_lowercase();
+                if t.chars().count() <= 400 && ATTRIBUTION_ENDS.iter().any(|e| lower.ends_with(e)) {
+                    add_class(prev, QUOTED_CLASS);
+                }
+                return;
+            }
+            _ => return,
+        }
+    }
+}
+
 fn mark_quotes(root: &Handle) {
     let f = flatten(root);
     let n = f.nodes.len();
@@ -472,7 +516,11 @@ fn mark_quotes(root: &Handle) {
         if tag(h).is_none() || i == 0 {
             continue;
         }
-        if has_class(h, "gmail_quote", false) || has_class(h, "yahoo_quoted", true) || tag(h) == Some("blockquote") {
+        if has_class(h, "gmail_quote", false)
+            || has_class(h, "yahoo_quoted", true)
+            || tag(h) == Some("blockquote")
+            || opens_peregrine_quote(h)
+        {
             cands.push(i);
         }
     }
@@ -508,6 +556,7 @@ fn mark_quotes(root: &Handle) {
         // No meaningful unquoted node after this candidate (nodes inside it are covered).
         if last_meaningful.is_none_or(|lm| lm < f.end[c]) {
             add_class(&f.nodes[c], QUOTED_CLASS);
+            mark_attribution(&f.nodes[c]);
             covered_until = f.end[c];
         }
     }
@@ -946,6 +995,31 @@ mod tests {
              <blockquote class=\"gmail_quote\">old text</blockquote></div>",
         );
         assert!(s.contains("class=\"gmail_quote pg-quoted\""), "{s}");
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "{s}");
+    }
+
+    #[test]
+    fn peregrine_quote_collapses_with_its_attribution() {
+        // Mail sent by Peregrine up to 0.2.8: the attribution sat outside the blockquote.
+        let s = clean(
+            "<p>hello</p><p><br></p><p>content</p><div data-peregrine-signature=\"a@b.c\"><div dir=\"ltr\">Best Regards</div></div>\
+             <div data-peregrine-quote=\"reply\"><div class=\"gmail_quote_attribution\">On Dec 2 2026, at 3:07 pm, A &lt;a@b.c&gt; wrote:</div>\
+             <blockquote class=\"gmail_quote\" style=\"margin:0 0 0 .8ex\">old text</blockquote></div>",
+        );
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "{s}");
+        let at = s.find(QUOTED_CLASS).unwrap();
+        assert!(at < s.find("gmail_quote_attribution").unwrap(), "the wrapper (attribution included) is quoted: {s}");
+        assert!(!s[..at].contains("wrote:"), "{s}");
+    }
+
+    #[test]
+    fn attribution_line_before_a_trailing_quote_is_quoted() {
+        let s = clean("<div>Sounds good.</div><div><br></div><div>On 2 Dec 2026, at 15:07, A &lt;a@b.c&gt; wrote:</div><br><blockquote type=\"cite\">old</blockquote>");
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 2, "{s}");
+        assert!(s.contains("<div class=\"pg-quoted\">On 2 Dec"), "{s}");
+        // A long paragraph that happens to end in "wrote:" is not an attribution line.
+        let long = "x ".repeat(300);
+        let s = clean(&format!("<div>{long} wrote:</div><blockquote type=\"cite\">old</blockquote>"));
         assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "{s}");
     }
 
