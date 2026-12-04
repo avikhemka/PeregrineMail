@@ -13,6 +13,10 @@ Built and reviewed, waiting to be folded into the next release. The app's What's
 - Move between the messages of an open conversation from the keyboard: `⌥↓` / `⌥↑` go to the next / previous message (`↓` / `↑` and `J` / `K` still change conversation), `⌘↑` jumps to the first message and `⌘↓` to the latest. A collapsed message opens as you land on it, the "N earlier messages" divider opens when you reach it, and the message's header lands at the top of the pane. A thin accent bar marks the message you're on.
 - `O` expands or collapses the current message and `⇧O` expands every message in the conversation (press again to go back to the usual layout). `⌥`-click on a message header does the same as `⇧O`, like a Finder disclosure triangle.
 
+### Improved
+- Hover any button to see what it does and its shortcut, in Peregrine's own tooltip instead of the grey system one: the keys show as keycaps (`E`, `G` `I`, `⌘↵`) and always match your current bindings, including keys you've changed in Settings › Shortcuts. The first tooltip appears after a short pause and the next ones at once as you move along a toolbar; any key or click hides it, and so does moving onto the text of an email.
+- Every toolbar, sidebar, composer, AI bar, picker and find-bar button now has a tooltip, including the "N earlier messages" divider, which teaches `⇧O`.
+
 ## Unreleased (0.2.11)
 
 Built and reviewed, waiting to be folded into the next release; items marked (in progress) may not make it. The app's What's New page leaves this section out until it ships.
