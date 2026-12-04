@@ -11,7 +11,7 @@ import { api, type AccountSummary, type Mailbox, type Participant, type View } f
 import { displayKeys, isImeKey, keymap } from "../../lib/keys";
 import { accountColor } from "../../lib/format";
 import { RoleIcon } from "../../app/icons";
-import { useCommand } from "../../app/keyboard";
+import { quietEnter, useCommand } from "../../app/keyboard";
 import { peekSplits, refreshSplits } from "../splits/useSplits";
 import { loadRecentSearches, recentSearches } from "../search/recent";
 import { recordUse, type Ranked, type UsageMap } from "./fuzzy";
@@ -55,11 +55,15 @@ interface Props {
 
 export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
   const [q, setQ] = useState("");
-  // The active row is held by its item key, not its position: contacts arrive 40 ms+ after a
-  // keystroke and rank into the same list, and must never swap the row under ↵ for another.
-  // null = the top row of what is shown, which the layout effect below pins as soon as it shows.
+  // The active row: null = the top row of the list as it stands (contacts included once they
+  // land); an item key once the owner moves the highlight (arrows, hover), held by key so late
+  // contacts ranked above it move it down instead of taking ↵.
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [people, setPeople] = useState<Participant[]>([]);
+  // The term `people` answers; while it is not the current term a lookup is in flight.
+  const [peopleFor, setPeopleFor] = useState<string | null>(null);
+  // ↵ pressed on the top row while contacts were still on their way: the query it was for.
+  const enterWaiting = useRef<string | null>(null);
   const [recent, setRecent] = useState<string[]>(recentSearches);
   const [splits, setSplits] = useState(peekSplits);
   const [usage] = useState(loadUsage);
@@ -88,8 +92,12 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
     let live = true;
     const t = setTimeout(() => {
       api.contactsSearch(term, 5).then(
-        (ps) => live && setPeople(ps),
-        () => live && setPeople([]),
+        (ps) => {
+          if (live) (setPeople(ps), setPeopleFor(term));
+        },
+        () => {
+          if (live) (setPeople([]), setPeopleFor(term));
+        },
       );
     }, 40);
     return () => {
@@ -126,12 +134,27 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
   const activeIdx = Math.max(0, selectable.indexOf(activeRow));
   const setActive = (f: (i: number) => number) => setActiveKey(keyOf(selectable[f(activeIdx)]));
 
-  // Pin the row the owner sees as active (the top hit until they move), so late results ranked
-  // above it move it down instead of taking ↵.
-  const shownKey = keyOf(activeRow);
-  useLayoutEffect(() => {
-    if (shownKey !== null && shownKey !== activeKey) setActiveKey(shownKey);
-  }, [shownKey, activeKey]);
+  // Contacts for the current term still on their way (debounce + lookup, ~50 ms).
+  const term = q.trim();
+  const peoplePending = term.length >= 2 && !looksLikeQuery(term) && peopleFor !== term;
+  /** ↵: run the active row. A second ↵ right behind it never confirms the picker it opens. */
+  const runActive = () => {
+    const row = rows[activeRow];
+    if (!row || !("r" in row)) return;
+    quietEnter();
+    run(row.r.item);
+  };
+  const runActiveRef = useRef(runActive);
+  runActiveRef.current = runActive;
+  useEffect(() => () => void (enterWaiting.current = null), []);
+  // ↵ on the top row before the contacts landed runs the top row of the settled list, so
+  // "⌘K an ↵" does the same thing however fast ↵ follows the last letter (audit #28).
+  useEffect(() => {
+    if (enterWaiting.current !== null && enterWaiting.current === q && !peoplePending) {
+      enterWaiting.current = null;
+      runActiveRef.current();
+    }
+  }, [q, peoplePending, rows]);
 
   useLayoutEffect(() => {
     const el = listRef.current?.querySelector<HTMLElement>(`[data-row="${activeRow}"]`);
@@ -169,8 +192,18 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
       e.preventDefault();
       // One press runs one command: a held ↵ never confirms what the command opens.
       if (e.repeat) return;
-      const row = rows[activeRow];
-      if (row && "r" in row) run(row.r.item);
+      if (activeKey === null && peoplePending) {
+        // Wait for the contacts (they may rank above the top row), at most 300 ms.
+        const waitFor = q;
+        enterWaiting.current = waitFor;
+        setTimeout(() => {
+          if (enterWaiting.current !== waitFor) return;
+          enterWaiting.current = null;
+          runActiveRef.current();
+        }, 300);
+        return;
+      }
+      runActive();
     }
   };
 
@@ -192,6 +225,7 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
+              enterWaiting.current = null;
               setActiveKey(null);
             }}
             onKeyDown={onKey}

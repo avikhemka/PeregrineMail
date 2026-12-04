@@ -67,16 +67,16 @@
       "cells": 115
     },
     "reading-and-misc": {
-      "commands": 8,
+      "commands": 9,
       "localKeys": 4,
-      "works": 13,
-      "inert": 14,
-      "cells": 27
+      "works": 14,
+      "inert": 17,
+      "cells": 31
     },
     "total": {
-      "commands": 63,
+      "commands": 64,
       "localKeys": 47,
-      "cells": 605
+      "cells": 609
     }
   },
   "commands": [
@@ -254,8 +254,35 @@
         "composer",
         "settings"
       ],
-      "effect": "Quick Look opens the focused (else newest) attachment; with no attachment Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open)",
+      "effect": "Quick Look opens the focused (else newest) attachment, once per press; with no attachment Space falls through to thread.pageDown",
       "notes": "Space. In a list Space is thread.open (opens the cursor row, never Quick Look). mock: file_quicklook resolves true with no visible effect, see the report's mock limits."
+    },
+    {
+      "id": "thread.pageDown",
+      "title": "Page down",
+      "keys": [
+        "space"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "!!detail && !unsub && keysActive"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "settings"
+      ],
+      "effect": "with no attachment to Quick Look, Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open); held, it keeps paging",
+      "notes": "Space, tried after attachment.quicklook (marked repeat). A held Space that opened the conversation from the list never pages it."
     },
     {
       "id": "nav.down",
@@ -2626,7 +2653,7 @@
       "keys": [
         "enter"
       ],
-      "effect": "runs the active command (or opens the mailbox / split / contact / search) and closes. The active row is the one on screen: contacts that arrive after the keystroke rank in below it and never take ↵; a held ↵ runs one command (never confirms the picker it opens)",
+      "effect": "runs the active command (or opens the mailbox / split / contact / search) and closes. The top row is the settled list's: ↵ before the contacts for the query land waits for them (≤300 ms), so ↵ does the same however fast it follows the last letter; a row picked with ↓/↑ stays picked when contacts rank in above it. A held or double-tapped ↵ runs one command (never confirms the picker it opens)",
       "source": "src/features/palette/Palette.tsx",
       "works": [
         "palette"
@@ -2693,7 +2720,7 @@
         "a",
         "backspace"
       ],
-      "effect": "Esc / ? close; arrows / pages scroll; letters type into the filter; every other key is swallowed",
+      "effect": "Esc / ? close; arrows / pages scroll; letters type into the filter (from anywhere in the sheet, and on while held, ⌫ too); every other key is swallowed",
       "source": "src/features/shortcuts/sheet.ts",
       "works": [
         "sheet"
@@ -2851,7 +2878,7 @@
         "escape",
         "any"
       ],
-      "effect": "Enter checks the password with the server; the field keeps focus (read-only) while it checks, and every key typed meanwhile stays in the dialog (no list shortcut fires behind the scrim); Esc cancels",
+      "effect": "Enter checks the password with the server; the field keeps focus (read-only) while it checks, and every key typed meanwhile stays in the dialog (no list shortcut fires behind the scrim); a held Enter checks once (no resend of a refused password); Esc cancels",
       "source": "src/features/accounts/PasswordPrompt.tsx",
       "works": [
         "password-prompt"
@@ -2871,7 +2898,7 @@
         "mod+enter",
         "j"
       ],
-      "effect": "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat)",
+      "effect": "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat). A held Space in a conversation keeps paging (thread.pageDown repeats) but a held Space that opened it does not. In Scheduled, a ⌘↵ just after the composer closed (two quick presses) is the composer's, never Send now on the next row",
       "source": "src/app/keyboard.ts",
       "works": [
         "list",

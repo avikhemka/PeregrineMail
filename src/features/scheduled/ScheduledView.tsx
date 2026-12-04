@@ -24,6 +24,10 @@ interface Props {
   onEdit: (d: DraftState) => void;
 }
 
+/** How long after the view comes back to the front a ⌘↵ key press is taken as the composer's,
+ *  not Send now (the palette's Send now and the row button are not affected). */
+const SEND_NOW_QUIET_MS = 600;
+
 export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   const [items, setItems] = useState<OutboxItemM4[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,6 +36,15 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   // SND-6: a retry that may duplicate needs a second, explicit press.
   const [confirmRetry, setConfirmRetry] = useState<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  // When the view last came back to the front (a composer or dialog over it closed). ⌘↵ is the
+  // composer's Send too: the second of two quick presses (the composer's "press ⌘↵ again to
+  // send from …" trains exactly that) must not send the next, unopened message now (audit #9).
+  const backAt = useRef(-Infinity);
+  const wasActive = useRef(active);
+  if (active !== wasActive.current) {
+    wasActive.current = active;
+    if (active) backAt.current = performance.now();
+  }
 
   const load = useCallback(async () => {
     try {
@@ -110,7 +123,7 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
   useCommand("thread.open", () => (keymap.currentChord === "space" ? false : doEdit(cur)), keys);
   useCommand("snooze.open", () => (cur && canReschedule(cur) ? (setPicking(cur), true) : false), keys);
   useCommand("scheduled.cancel", () => doCancel(cur), keys);
-  useCommand("scheduled.sendNow", () => doNow(cur), keys);
+  useCommand("scheduled.sendNow", () => (keymap.currentChord !== null && performance.now() - backAt.current < SEND_NOW_QUIET_MS ? true : doNow(cur)), keys);
 
   if (error && !items) {
     return (

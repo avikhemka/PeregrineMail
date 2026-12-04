@@ -227,6 +227,67 @@ test("Move picker in a conversation, ↵ held: moved once, no Reply all on the n
   assert.equal((await app.state()).composer, null, "no composer from the held ↵");
 });
 
+test("Holding Space in a long conversation keeps paging; a held Space in the list opens it without paging", { covers: ["heldKey.once@list", "heldKey.once@thread", "thread.pageDown@thread"] }, async (app) => {
+  const LONG = "t1a-acc2"; // a newsletter with no attachment, several pages tall in a short window
+  await app.page.setViewportSize({ width: 1200, height: 320 });
+  const tv = () => app.eval(() => { const el = document.querySelector("article.tv"); return el ? { top: el.scrollTop, max: el.scrollHeight - el.clientHeight, step: el.clientHeight } : null; });
+  await app.until((s) => s.rows.some((r) => r.id === LONG), "the newsletter is listed");
+  for (let i = 0; i < 60; i++) {
+    const s = await app.state();
+    if (s.cursor?.id === LONG) break;
+    await app.press(s.rows.findIndex((r) => r.id === LONG) > s.rows.findIndex((r) => r.id === s.cursor?.id) ? "j" : "k");
+  }
+  await hold(app, "Space", 6, 60);
+  await app.until((s) => s.thread?.id === LONG, "the held Space opened the conversation");
+  await app.page.waitForSelector(`article.tv[data-thread-id="${LONG}"] .tv-msgs .msg--open`, { timeout: 4000 });
+  let t;
+  for (let i = 0; i < 120 && !((t = await tv()) && t.max > 2.5 * t.step); i++) await sleep(50);
+  assert.ok(t.max > 2.5 * t.step, `a conversation over three pages tall (${JSON.stringify(t)})`);
+  assert.equal(t.top, 0, "the Space that opened it did not page it");
+  await hold(app, "Space", 6, 60);
+  await sleep(200);
+  const after = await tv();
+  assert.ok(after.top > 1.5 * (t.step - 40), `a held Space paged more than once (scrollTop ${after.top}, page ${t.step - 40})`);
+  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0), 0, "no Quick Look");
+});
+
+test("Scheduled: ↵ edits, then two quick ⌘↵ presses reschedule it; the next, unopened send stays scheduled", { covers: ["heldKey.once@scheduled", "scheduled.sendNow@scheduled"] }, async (app) => {
+  await scheduleOne(app, "First");
+  await scheduleOne(app, "Second");
+  await app.press("g o");
+  await app.until((s) => s.title === "Scheduled", "Scheduled");
+  const rows = await schUntil(app, (r) => r.filter((x) => x.state === "scheduled").length === 2, "two scheduled");
+  const other = rows.find((x) => !x.active).subject;
+  await app.press("enter");
+  await app.until((s) => s.composer?.focused, "the send opened for editing");
+  await app.page.keyboard.press("Meta+Enter");
+  await sleep(250);
+  await app.page.keyboard.press("Meta+Enter");
+  await app.until((s) => !s.composer, "rescheduled");
+  await sleep(700);
+  const s = await app.state();
+  assert.ok(!s.toasts.some((t) => /Sending now/.test(t)), `no 'Sending now' for ${other} (toasts: ${s.toasts})`);
+  const r = await schRows(app);
+  assert.equal(r.find((x) => x.subject === other)?.state, "scheduled", `${other} is still scheduled (${JSON.stringify(r)})`);
+  // Once the moment has passed, ⌘↵ is Send now again.
+  await app.press("mod+enter");
+  await app.until((x) => x.toasts.some((t) => /Sending now/.test(t)), "a later ⌘↵ sends now");
+});
+
+test("Shortcut sheet: ⌫ held with focus off the filter keeps erasing it (letters too)", { covers: ["sheet.keys@sheet"] }, async (app) => {
+  await app.press("?");
+  await app.until((s) => has(s, "Keyboard shortcuts"), "sheet");
+  const filter = () => app.eval(() => document.querySelector('.sks-filter')?.value ?? null);
+  await app.type("archive");
+  assert.equal(await filter(), "archive");
+  await app.blur();
+  await hold(app, "Backspace", 4, 60);
+  assert.equal(await filter(), "ar", "each ⌫ repeat erased a letter");
+  await app.blur();
+  await hold(app, "x", 3, 60);
+  assert.equal(await filter(), "arxxxx", "a held letter typed on");
+});
+
 // ── input methods ───────────────────────────────────────────────────────
 
 for (const how of ["composing", "229"]) {
@@ -316,6 +377,26 @@ test("Password prompt: keys typed while the server checks stay in the dialog (E,
   assert.deepEqual(ids(end).slice(0, 6), before.slice(0, 6), "the list is untouched");
 });
 
+test("Password prompt: ↵ held with a refused password checks it once", { covers: ["passwordPrompt.keys@password-prompt"], query: { imap: "needsauth" } }, async (app) => {
+  await app.until((s) => s.rows.length && s.cursor, "list");
+  await openPasswordPrompt(app);
+  await app.eval(() => {
+    window.__pwChecks = 0;
+    const f = document.querySelector(".pw-modal");
+    let was = false;
+    new MutationObserver(() => {
+      const busy = f.getAttribute("aria-busy") === "true";
+      if (busy && !was) window.__pwChecks++;
+      was = busy;
+    }).observe(f, { attributes: true });
+  });
+  await app.type("wrong");
+  await hold(app, "Enter", 40, 50);
+  await sleep(1500);
+  const n = await app.eval(() => window.__pwChecks);
+  assert.equal(n, 1, `the server was asked ${n} times`);
+});
+
 test("Password prompt: Esc cancels; an IME Esc does not", { covers: ["passwordPrompt.keys@password-prompt", "ime.keys@password-prompt"], query: { imap: "needsauth" } }, async (app) => {
   await app.until((s) => s.rows.length && s.cursor, "list");
   await openPasswordPrompt(app);
@@ -327,18 +408,59 @@ test("Password prompt: Esc cancels; an IME Esc does not", { covers: ["passwordPr
 
 // ── palette: async contacts ─────────────────────────────────────────────
 
-test("Palette: contacts arriving after the keystroke never take the row under ↵", { covers: ["palette.enter@palette"] }, async (app) => {
+test("Palette: ↵ typed before the contacts land runs the settled top row (the contact), as it would after a wait", { covers: ["palette.enter@palette"], query: { contactsdelay: "150" } }, async (app) => {
   await openPalette(app);
-  await app.type("an");
-  const first = await palActive(app);
+  // Straight from the keyboard, no settling: ↵ goes down before the 40 ms contact lookup lands.
+  await app.page.keyboard.type("priya");
+  await app.page.keyboard.press("Enter");
+  await app.until((s) => !has(s, "Command palette") && s.composer, "a message to the top contact");
+  const to = await app.eval(() => [...document.querySelectorAll("section.composer .token:not(.token--pending) .token-x")].map((b) => b.getAttribute("aria-label")));
+  assert.ok(to.length === 1 && /priya/i.test(to[0]), `addressed to a Priya (To: ${JSON.stringify(to)})`);
+  const s = await app.state();
+  assert.equal(s.search?.value ?? "", "", "no full-text search for “priya” was run");
+});
+
+test("Palette: after the contacts land the top contact is the active row; ↵ opens a message to it", { covers: ["palette.enter@palette"] }, async (app) => {
+  await openPalette(app);
+  await app.type("priya");
   for (let i = 0; i < 40 && (await palActive(app)).contacts === 0; i++) await sleep(25);
+  await sleep(100);
+  const a = await palActive(app);
+  assert.ok(a.contacts > 0 && a.contact, `the top contact is active (${JSON.stringify(a)})`);
+  await app.press("enter");
+  await app.until((s) => !has(s, "Command palette") && s.composer, "a message to the contact");
+});
+
+test("Palette: a row picked with ↓ before the contacts land stays the row under ↵", { covers: ["palette.enter@palette", "palette.nav@palette"], query: { contactsdelay: "400" } }, async (app) => {
+  await openPalette(app);
+  await app.page.keyboard.type("an");
+  await app.page.keyboard.press("ArrowDown");
+  const picked = await palActive(app);
+  assert.ok(!picked.contact, `picked a synchronous row (${JSON.stringify(picked)})`);
+  for (let i = 0; i < 80 && (await palActive(app)).contacts === 0; i++) await sleep(25);
   const later = await palActive(app);
   assert.ok(later.contacts > 0, "contacts loaded");
-  assert.equal(later.title, first.title, `the active row stayed "${first.title}" (now "${later.title}")`);
-  assert.ok(!later.contact, "a contact did not become the active row");
-  await app.press("enter");
-  await app.until((s) => !has(s, "Command palette"), "ran");
-  assert.equal((await app.state()).composer, null, "no message to a contact was started");
+  assert.equal(later.title, picked.title, `the picked row stayed "${picked.title}" (now "${later.title}")`);
+});
+
+test("Palette: ↵ double-tapped on 'Move or label…' / 'Snooze…' opens the picker and leaves it open", { covers: ["palette.enter@palette", "heldKey.once@palette"] }, async (app) => {
+  for (const [q, title, dialog, done] of [
+    ["move or", "Move or label…", "Move or label", /Moved/],
+    ["snooze", "Snooze…", "Snooze until", /Snoozed until/],
+  ]) {
+    await app.until((s) => s.rows.length && s.cursor && !s.dialogs.length, "list");
+    await paletteTo(app, q, title);
+    await app.page.keyboard.press("Enter");
+    await sleep(70);
+    await app.page.keyboard.press("Enter");
+    await app.until((x) => has(x, dialog), `${dialog} open`);
+    await sleep(400);
+    const s = await app.state();
+    assert.ok(has(s, dialog), `${dialog} is still open after the double tap`);
+    assert.ok(!s.toasts.some((t) => done.test(t)), `nothing done (toasts: ${s.toasts})`);
+    await app.press("escape");
+    await app.until((x) => !x.dialogs.length, "closed");
+  }
 });
 
 // ── search ──────────────────────────────────────────────────────────────

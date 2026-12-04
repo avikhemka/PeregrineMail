@@ -47,6 +47,9 @@ export function PasswordPromptView({
         // (not while the server checks; an IME's Esc only cancels its candidate).
         onKeyDown={(e) => {
           e.stopPropagation();
+          // A held ↵ submits once: its repeats never send the same refused password again
+          // (several failed logins in a row can lock the account on some servers).
+          if (e.key === "Enter" && e.repeat) return e.preventDefault();
           if (e.key !== "Escape" || isImeKey(e.nativeEvent)) return;
           e.preventDefault();
           if (!checking) onCancel();

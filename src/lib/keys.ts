@@ -208,6 +208,11 @@ export class Keymap {
     return (this.bindings.get(chord) ?? []).some((id) => !this.defs.get(id)?.repeat);
   }
 
+  /** True when the command keeps acting while its key is held (marked `repeat`). */
+  repeats(id: string | null): boolean {
+    return !!id && !!this.defs.get(id)?.repeat;
+  }
+
   /** Run whichever command bound to `seq` handles it first (with `held`, only commands marked
    *  `repeat`). */
   private runSeq(seq: string, held = false): boolean {

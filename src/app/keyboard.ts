@@ -52,6 +52,37 @@ const MOVE_KEYS = new Set(["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "P
 
 /** The element the current physical key press went to (its first, non-repeat keydown). */
 let pressTarget: EventTarget | null = null;
+/** The topmost dialog open when the current press went down (null: none). */
+let pressDialog: Element | null = null;
+
+/** The topmost open dialog (the last in document order: portals and nested dialogs come later). */
+function topDialog(): Element | null {
+  if (typeof document === "undefined") return null;
+  const all = document.querySelectorAll("[role=dialog],[role=alertdialog]");
+  return all.length ? all[all.length - 1] : null;
+}
+
+/** Until when a fresh ↵ in an empty field is ignored (see `quietEnter`). */
+let enterQuietUntil = -Infinity;
+
+/**
+ * Called when ↵ in the palette runs a command: for `ms` a fresh ↵ in an empty text field (the
+ * Move or Snooze picker that command opened, its query still blank) or on the page is dropped,
+ * so a double-tapped ↵ never confirms a picker's first row before it can be read (audit #16).
+ * A query typed first, or ↵ in a field with text, acts as usual.
+ */
+export function quietEnter(ms = 250): void {
+  enterQuietUntil = performance.now() + ms;
+}
+
+/** A ↵ target that holds nothing typed yet: an empty text field, or the page itself (focus fell
+ *  back there before the picker mounted). A field with a query in it is a deliberate ↵. */
+function holdsNothingTyped(t: EventTarget | null): boolean {
+  const el = t as HTMLInputElement | null;
+  if (!el || typeof el.tagName !== "string") return true;
+  if (el.tagName === "INPUT" || el.tagName === "TEXTAREA") return el.value === "";
+  return !isEditableTarget(el);
+}
 
 /**
  * Window capture listener, ahead of every other key handler. A held key's auto-repeat stays
@@ -66,19 +97,39 @@ let pressTarget: EventTarget | null = null;
  */
 export function guardHeldKey(e: Pick<KeyboardEvent, "repeat" | "target" | "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "preventDefault" | "stopImmediatePropagation">): void {
   if (!e.repeat) {
+    if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && performance.now() < enterQuietUntil && holdsNothingTyped(e.target)) {
+      enterQuietUntil = -Infinity;
+      pressTarget = null;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return;
+    }
     pressTarget = e.target;
+    pressDialog = topDialog();
     return;
   }
   const modChord = (e.metaKey || e.ctrlKey || e.altKey) && keymap.actsOnce(chordFromEvent(e) ?? "");
-  if (!modChord && (e.target === pressTarget || MOVE_KEYS.has(e.key))) return;
+  if (!modChord && (e.target === pressTarget || MOVE_KEYS.has(e.key) || staysInDialog(e.target))) return;
   e.preventDefault();
   e.stopImmediatePropagation();
+}
+
+/** A repeat whose press moved focus within the dialog that was on top at the press (the shortcut
+ *  sheet's letters and ⌫ move focus into its filter and keep editing it) is still that press:
+ *  the dialog is open, still on top, and holds the new target. */
+function staysInDialog(target: EventTarget | null): boolean {
+  const d = pressDialog;
+  return !!d && d.isConnected && topDialog() === d && typeof Node !== "undefined" && target instanceof Node && d.contains(target);
 }
 
 /** True when the keymap (or a field or dialog) consumed the current key press; its repeats are
  *  then swallowed unless a `repeat` command takes them, instead of falling to the browser (a
  *  held Space that opened a conversation must not page it). */
 let pressConsumed = false;
+/** True when the current press ran a once-per-press command (thread.open, Quick Look, #…):
+ *  its repeats run nothing, not even a `repeat` command bound to the same key in the scope the
+ *  press opened (a held Space that opened a conversation must not page it with thread.pageDown). */
+let pressRanOnce = false;
 
 /**
  * Feed a keydown into the keymap. Message iframes never keep focus (MailFrame's
@@ -87,7 +138,7 @@ let pressConsumed = false;
  * Keymap.handle): everything else acts once per physical press.
  */
 export function dispatchKey(e: KeyboardEvent): void {
-  if (!e.repeat) pressConsumed = false;
+  if (!e.repeat) pressConsumed = pressRanOnce = false;
   if (isImeKey(e)) return;
   if (e.defaultPrevented) {
     if (!e.repeat) pressConsumed = true;
@@ -95,6 +146,11 @@ export function dispatchKey(e: KeyboardEvent): void {
   }
   if (isEditableTarget(e.target) && e.key !== "Escape") return;
   if (activatesFocusedControl(e)) return;
+  if (e.repeat && pressRanOnce) {
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
   const t0 = performance.now();
   if (!keymap.handle(e)) {
     if (e.repeat && pressConsumed) {
@@ -105,7 +161,10 @@ export function dispatchKey(e: KeyboardEvent): void {
   }
   e.preventDefault();
   e.stopPropagation();
-  if (!e.repeat) pressConsumed = true;
+  if (!e.repeat) {
+    pressConsumed = true;
+    pressRanOnce = !keymap.repeats(keymap.lastHandled);
+  }
   if (recordTimings) {
     if (typeof window !== "undefined") window.__pgLastKeyAt = t0;
     // rAF runs before the next paint; the message posted from it runs right
