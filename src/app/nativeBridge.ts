@@ -24,9 +24,11 @@ export function textToHtml(text: string): string {
 const people = (list: string[]): Participant[] => list.map((email) => ({ name: null, email }));
 
 /** "edit.find" (Edit → Find…): whatever ⌘F runs in the keymap (find in the conversation), else
- *  search. */
-export function runFind(km: Pick<Keymap, "commandsFor" | "run">): boolean {
+ *  search — but never mail search over an open composer (it would take the keys from the draft;
+ *  ⌘F typed in the composer does nothing either). */
+export function runFind(km: Pick<Keymap, "commandsFor" | "run">, composerOpen: () => boolean = () => typeof document !== "undefined" && !!document.querySelector("section.composer")): boolean {
   for (const id of km.commandsFor("mod+f")) if (km.run(id)) return true;
+  if (composerOpen()) return false;
   return km.run("search.open");
 }
 

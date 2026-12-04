@@ -159,3 +159,106 @@ test("Edit › Find…, Find Next and Find Previous (menu intents) drive the fin
   await intent(app, { kind: "command", id: "go.snoozed" });
   await app.until((x) => x.title === "Reminders" && !x.thread, "Go to Reminders");
 });
+
+// ── the late-send prompt over native-mac's ways into a composer ─────────
+
+/** The late prompt, the composer, focus and the mock's call counts. */
+function lateProbe() {
+  const late = document.querySelector(".modal.late[role=alertdialog]");
+  const c = document.querySelector("section.composer");
+  const a = document.activeElement;
+  return {
+    late: late ? { armed: late.hasAttribute("data-armed"), focused: late.contains(a) } : null,
+    composer: c ? { title: c.getAttribute("aria-label"), focused: c.contains(a), subject: c.querySelector("#cmp-subject")?.value ?? null } : null,
+    calls: window.__peregrineMock?.calls?.() ?? {},
+  };
+}
+const lp = (app) => app.eval(lateProbe);
+const lpUntil = (app, pred, what, timeout) => waitFor(app, async () => {
+  const s = await lp(app);
+  return pred(s) ? s : null;
+}, what, timeout);
+
+test("Late prompt up: ⌘N, a mailto: link and a notification's Reply open no composer under it; ⌘↵ answers the held send, never a new draft", {}, async (app) => {
+  const opened = await app.openThread();
+  await app.eval(() => window.__peregrineMock.lateSend());
+  await lpUntil(app, (s) => s.late?.armed && s.late.focused, "late prompt up and armed", 5000);
+
+  await app.press("mod+n");
+  await sleep(150);
+  let s = await lp(app);
+  assert.equal(s.composer, null, "⌘N opened no composer under the prompt");
+  assert.ok(s.late?.focused, "the prompt keeps the focus");
+
+  await intent(app, { kind: "compose", to: ["someone@example.com"], cc: [], bcc: [], subject: "From a web page", body: "hello" });
+  await app.until((x) => x.toasts.some((t) => t?.includes("From a web page")), "the mailto: draft waits in Drafts");
+  await intent(app, { kind: "reply", threadId: opened.thread.id });
+  await app.until((x) => x.toasts.some((t) => /Answer the held send first/.test(t ?? "")), "Reply asks to answer first");
+  await intent(app, { kind: "command", id: "compose.new" });
+  await sleep(150);
+  s = await lp(app);
+  assert.equal(s.composer, null, "no composer from the Dock / hotkey either");
+  assert.ok(s.late?.focused, "the prompt is still up, with the focus");
+
+  await app.press("mod+enter");
+  s = await lpUntil(app, (x) => !x.late, "⌘↵ answered the prompt");
+  assert.equal(s.calls.outbox_send_now ?? 0, 1, "the held send was sent");
+  assert.equal(s.calls.draft_send ?? 0, 0, "no other draft was sent");
+  assert.equal(s.composer, null);
+});
+
+test("Late prompt: a composer that opens anyway (Open on the Drafts toast) puts the prompt behind it, as the held toast", {}, async (app) => {
+  await app.eval(() => window.__peregrineMock.lateSend());
+  await lpUntil(app, (s) => s.late?.armed, "late prompt up", 5000);
+  await intent(app, { kind: "compose", to: ["someone@example.com"], cc: [], bcc: [], subject: "From a web page", body: "hello" });
+  await app.until((x) => x.toasts.some((t) => t?.includes("From a web page")), "the mailto: draft waits in Drafts");
+  await app.eval(() => {
+    const t = [...document.querySelectorAll(".toasts .toast")].find((x) => x.textContent.includes("From a web page"));
+    t?.querySelector(".toast-action")?.click();
+  });
+  const s = await lpUntil(app, (x) => !x.late && x.composer?.subject === "From a web page", "the composer opened and the prompt stepped back");
+  await app.until((x) => x.toasts.some((t) => /scheduled send is held/i.test(t ?? "")), "the held toast");
+  assert.equal(s.calls.outbox_send_now ?? 0, 0, "the held send was not answered");
+  // Closing the draft: the prompt asks again.
+  await app.page.focus("section.composer #cmp-subject");
+  await app.press("escape");
+  await lpUntil(app, (x) => !x.composer && x.late?.focused, "the prompt asks once the draft is closed", 5000);
+});
+
+// ── Edit › Find… while writing ──────────────────────────────────────
+
+test("Edit › Find… from a reply: Esc on the find bar puts the caret back in the reply, and the next letters are typed, not run", { query: FIND }, async (app) => {
+  const opened = await app.openThread();
+  await app.page.waitForSelector("article.tv .tv-msgs .msg--open iframe", { timeout: 4000 });
+  await app.press("r");
+  await seamUntil(app, (x) => x.focus === "body", "Reply, focus in the body");
+  await app.type("hello");
+  await intent(app, { kind: "command", id: "edit.find" });
+  await waitFor(app, async () => (await findBar(app))?.focused, "the find bar took the focus");
+  await app.type("kes");
+  await app.press("escape");
+  await waitFor(app, async () => !(await findBar(app)), "Esc closed the bar");
+  const s0 = await seamUntil(app, (x) => x.focus === "body", "focus back in the reply body");
+  assert.match(s0.body, /^hello/);
+  await app.type(" there");
+  const s = await seamUntil(app, (x) => /^hello there/.test(x.body), "the letters went into the body");
+  assert.equal(s.focus, "body");
+  const st = await app.state();
+  assert.equal(st.thread?.id, opened.thread.id, "the conversation was not archived or moved by a typed e");
+});
+
+test("Edit › Find… over a new message with no conversation open does nothing: no mail search over the draft", {}, async (app) => {
+  await app.press("c");
+  await seamUntil(app, (s) => s.focus === "input:to", "New message, focus in To");
+  await app.type("ana@one.example");
+  await intent(app, { kind: "command", id: "edit.find" });
+  await sleep(200);
+  const st = await app.state();
+  assert.ok(!st.search?.focused, "mail search did not take the focus");
+  const s = await seam(app);
+  assert.equal(s?.focus, "input:to", "focus stayed in To");
+  // Esc leaves the draft (the typed address first) with no search left behind it.
+  for (let i = 0; i < 3 && (await app.state()).composer; i++) await app.press("escape");
+  const after = await app.until((x) => !x.composer, "Esc closed the composer");
+  assert.ok(!after.search?.focused, "no mail search was waiting behind the draft");
+});

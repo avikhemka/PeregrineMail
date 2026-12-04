@@ -77,6 +77,22 @@ describe("native intents", () => {
     expect(search).toHaveBeenCalledTimes(1);
   });
 
+  it("Edit → Find never opens mail search over a composer", () => {
+    const k = km();
+    const search = vi.fn();
+    k.on("search.open", search);
+    // A new-message composer and no conversation: nothing handles ⌘F, and search stays shut.
+    expect(runFind(k, () => true)).toBe(false);
+    expect(search).not.toHaveBeenCalled();
+    // A conversation's find bar still takes it while a reply composer is open.
+    k.define({ id: "thread.find", title: "Find in conversation", keys: ["mod+f"] });
+    const find = vi.fn();
+    k.on("thread.find", find);
+    expect(runFind(k, () => true)).toBe(true);
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(search).not.toHaveBeenCalled();
+  });
+
   it("compose, open, reply and search go to the shell", () => {
     const { d, dispatched, composed } = deps(km());
     const c = { kind: "compose" as const, to: ["a@b.co"], cc: [], bcc: [], subject: "Hi", body: null };

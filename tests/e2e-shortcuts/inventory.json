@@ -1231,7 +1231,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal"
+          "enabled": "!modal && !lateUp"
         }
       ],
       "works": [
@@ -2026,7 +2026,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "!modal",
+          "enabled": "!modal && !composer",
           "fallback": true
         },
         {

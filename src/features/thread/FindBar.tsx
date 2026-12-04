@@ -234,11 +234,21 @@ export function useThreadFind({ tid, detail, expanded, setExpanded, scroller, ke
     setOpen(false);
     setView(EMPTY);
     if (hadFocus) {
-      // Keys go back to the conversation: to where focus was before ⌘F (a message's wrapper),
-      // else the page itself.
+      // Keys go back to where focus was before ⌘F: a message's wrapper, or (Edit › Find… from
+      // the menu while writing) the field the owner was typing in, else the page itself. Never
+      // <body> while a composer is open: the next letters typed would run list shortcuts.
       const p = prevFocus.current as HTMLElement | null;
-      if (p && p.isConnected && p !== document.body && !isEditableTarget(p) && typeof p.focus === "function") p.focus({ preventScroll: true });
-      else input!.blur();
+      const composer = document.querySelector("section.composer");
+      const live = !!p && p.isConnected && p !== document.body && typeof p.focus === "function";
+      if (live && !isEditableTarget(p)) p!.focus({ preventScroll: true });
+      else if (composer) {
+        // The composer's own refocus puts the caret back where it was in the body (or the field).
+        window.dispatchEvent(new Event("pg:composer-refocus"));
+        if (!composer.contains(document.activeElement)) {
+          if (live && composer.contains(p)) p!.focus({ preventScroll: true });
+          else if (document.activeElement === input) input!.blur();
+        }
+      } else input!.blur();
     }
     prevFocus.current = null;
   }, []);
