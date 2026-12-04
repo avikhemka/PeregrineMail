@@ -473,11 +473,68 @@ fn opens_peregrine_quote(h: &Handle) -> bool {
 /// Attribution endings ("On Mon, A wrote:"), a few common languages.
 const ATTRIBUTION_ENDS: &[&str] = &["wrote:", "schrieb:", "a écrit :", "a écrit:", "escribió:", "scritto:", "escreveu:", "schreef:"];
 
+/// Text with line breaks: `<br>` and the edges of block elements become '\n'.
+fn text_lines(h: &Handle, out: &mut String) {
+    match &h.data {
+        NodeData::Text { contents } => out.push_str(&contents.borrow()),
+        NodeData::Element { name, .. } => {
+            let block = matches!(
+                &*name.local,
+                "br" | "div" | "p" | "table" | "tr" | "ul" | "ol" | "li" | "blockquote" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "pre"
+            );
+            if block {
+                out.push('\n');
+            }
+            for c in h.children.borrow().iter() {
+                text_lines(c, out);
+            }
+            if block {
+                out.push('\n');
+            }
+        }
+        _ => {
+            for c in h.children.borrow().iter() {
+                text_lines(c, out);
+            }
+        }
+    }
+}
+
+/// Words an attribution line starts with ("On Mon, A wrote:", "Am …", "Le …", "El …").
+const ATTRIBUTION_STARTS: &[&str] = &["on ", "am ", "le ", "el ", "il ", "em ", "op ", "den ", "på ", "w dniu "];
+
+/// An element that is nothing but an "On … wrote:" line: one line, short, ending like an
+/// attribution, and shaped like one (a client's attribution class, a leading "On"/"Am"/…, or a
+/// date or an address in it). "See what the vendor wrote:" is the sender's own sentence.
+fn is_attribution_line(h: &Handle) -> bool {
+    let mut t = String::new();
+    text_lines(h, &mut t);
+    let t = t.trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}');
+    if t.contains('\n') || t.chars().count() > 200 {
+        return false;
+    }
+    let lower = t.to_lowercase();
+    // "… wrote:", or "Am …, schrieb A <a@b.c>:" (the address after the verb).
+    let ends = ATTRIBUTION_ENDS.iter().any(|e| lower.ends_with(e))
+        || (lower.ends_with(':') && ATTRIBUTION_ENDS.iter().any(|e| lower.contains(&format!(" {}", e.trim_end_matches(':').trim_end()))));
+    if !ends {
+        return false;
+    }
+    has_class(h, "gmail_attr", false)
+        || has_class(h, "moz-cite-prefix", false)
+        || has_class(h, "gmail_quote_attribution", false)
+        || ATTRIBUTION_STARTS.iter().any(|s| lower.starts_with(s))
+        || t.contains('@')
+        || t.chars().any(|c| c.is_ascii_digit())
+}
+
 /// A quoted block collapses with the "On … wrote:" line right before it (Apple Mail, Outlook
 /// for Mac, Thunderbird put it in a sibling element), so the line never sits alone below the
-/// signature or the attachments. Only an element sibling (blank text and `<br>` skipped) whose
-/// whole text is short and ends like an attribution.
-fn mark_attribution(quoted: &Handle) {
+/// signature or the attachments. Only an element sibling (blank text and `<br>` skipped) that is
+/// an attribution line and nothing else (`is_attribution_line`), and only when the message keeps
+/// visible text of its own before it (`has_text_before`): the reader never opens onto nothing
+/// but the quoted-text toggle.
+fn mark_attribution(quoted: &Handle, has_text_before: impl Fn(&Handle) -> bool) {
     let Some(p) = parent(quoted) else { return };
     let Some(i) = index_in_parent(&p, quoted) else { return };
     let ch = p.children.borrow();
@@ -486,11 +543,7 @@ fn mark_attribution(quoted: &Handle) {
             NodeData::Text { contents } if is_blank(&contents.borrow()) => continue,
             NodeData::Element { name, .. } if &*name.local == "br" => continue,
             NodeData::Element { .. } => {
-                let mut t = String::new();
-                text_content(prev, &mut t);
-                let t = t.trim();
-                let lower = t.to_lowercase();
-                if t.chars().count() <= 400 && ATTRIBUTION_ENDS.iter().any(|e| lower.ends_with(e)) {
+                if is_attribution_line(prev) && has_text_before(prev) {
                     add_class(prev, QUOTED_CLASS);
                 }
                 return;
@@ -530,6 +583,7 @@ fn mark_quotes(root: &Handle) {
         cover[f.end[c]] -= 1;
     }
     cover[marker_start.min(n)] += 1;
+    let mut first_meaningful: Option<usize> = None;
     let mut last_meaningful: Option<usize> = None;
     let mut depth = 0;
     for i in 0..n {
@@ -544,6 +598,7 @@ fn mark_quotes(root: &Handle) {
             _ => false,
         };
         if meaningful {
+            first_meaningful.get_or_insert(i);
             last_meaningful = Some(i);
         }
     }
@@ -556,7 +611,9 @@ fn mark_quotes(root: &Handle) {
         // No meaningful unquoted node after this candidate (nodes inside it are covered).
         if last_meaningful.is_none_or(|lm| lm < f.end[c]) {
             add_class(&f.nodes[c], QUOTED_CLASS);
-            mark_attribution(&f.nodes[c]);
+            mark_attribution(&f.nodes[c], |prev| {
+                pos.get(&Rc::as_ptr(prev)).is_some_and(|&at| first_meaningful.is_some_and(|fm| fm < at))
+            });
             covered_until = f.end[c];
         }
     }
@@ -595,6 +652,60 @@ fn mark_quotes(root: &Handle) {
                 }
             }
             node = gp;
+        }
+    }
+}
+
+/// `p.pg-line`: a paragraph of mail written as one `<p>` per line, with empty paragraphs
+/// (`<p><br></p>`, `<p>&nbsp;</p>`) as blank lines (Peregrine before 0.2.9, Outlook web, text
+/// pasted from Docs). The reading frame turns margins off on these, so "hello", a blank line and
+/// "content" stay one line apart instead of three. Decided per region (the unquoted text, and
+/// each collapsed quote on its own), and only where blank-line paragraphs are the writer's way of
+/// spacing: at least one per three text paragraphs, or one right after the opening line ("Hi
+/// Avi," then a blank). A stray `<p>&nbsp;</p>` in mail that spaces paragraphs by margins
+/// (TinyMCE, CKEditor, newsletters) leaves its margins alone.
+pub const LINE_CLASS: &str = "pg-line";
+
+fn is_spacer_p(h: &Handle) -> bool {
+    fn has_img(h: &Handle) -> bool {
+        h.children.borrow().iter().any(|c| tag(c) == Some("img") || has_img(c))
+    }
+    let mut t = String::new();
+    text_content(h, &mut t);
+    is_blank(&t) && !has_img(h)
+}
+
+fn mark_lines(root: &Handle) {
+    fn collect(h: &Handle, split: bool, cur: &mut Vec<Handle>, regions: &mut Vec<Vec<Handle>>) {
+        for c in h.children.borrow().iter() {
+            if tag(c).is_none() {
+                continue;
+            }
+            if split && has_class(c, QUOTED_CLASS, false) {
+                let mut r = Vec::new();
+                collect(c, false, &mut r, regions);
+                regions.push(r);
+                continue;
+            }
+            if tag(c) == Some("p") {
+                cur.push(c.clone());
+            }
+            collect(c, split, cur, regions);
+        }
+    }
+    let mut regions = Vec::new();
+    let mut own = Vec::new();
+    collect(root, true, &mut own, &mut regions);
+    regions.push(own);
+    for ps in regions {
+        let spacer: Vec<bool> = ps.iter().map(is_spacer_p).collect();
+        let spacers = spacer.iter().filter(|s| **s).count();
+        let text = ps.len() - spacers;
+        let after_opening = spacer.len() > 1 && !spacer[0] && spacer[1];
+        if spacers > 0 && (spacers * 3 >= text || after_opening) {
+            for p in &ps {
+                add_class(p, LINE_CLASS);
+            }
         }
     }
 }
@@ -655,6 +766,7 @@ fn post_process(cleaned: &str, remote: &mut bool, opts: RenderOpts, trackers: &m
     }
     drop(f);
     mark_quotes(&root);
+    mark_lines(&root);
     to_string(&root)
 }
 
@@ -1021,6 +1133,57 @@ mod tests {
         let long = "x ".repeat(300);
         let s = clean(&format!("<div>{long} wrote:</div><blockquote type=\"cite\">old</blockquote>"));
         assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "{s}");
+    }
+
+    #[test]
+    fn only_a_bare_attribution_line_collapses_with_the_quote() {
+        // Reply and attribution in one element (single-div composers, help desks): the reply stays.
+        let s = clean(
+            "<div>Sounds good, see you Friday.<br><br>On Tue, Dec 2, 2026 at 3:07 PM A &lt;a@b.c&gt; wrote:</div><blockquote>old</blockquote>",
+        );
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "{s}");
+        assert!(s.starts_with("<div>Sounds good"), "{s}");
+        // The sender's own sentence ending in "wrote:" is not an attribution.
+        let s = clean("<div>Hi team,</div><div>See what the vendor wrote:</div><blockquote>their text</blockquote>");
+        assert!(s.contains("<div>See what the vendor wrote:</div>"), "{s}");
+        let s = clean("<div>Hi,</div><div>Agreed. See what Ram wrote:</div><blockquote type=\"cite\">...</blockquote>");
+        assert!(s.contains("<div>Agreed. See what Ram wrote:</div>"), "{s}");
+        // Thunderbird's prefix and a German attribution still collapse.
+        let s = clean("<p>ok</p><div class=\"moz-cite-prefix\">Bob wrote:</div><blockquote type=\"cite\">old</blockquote>");
+        assert!(s.contains("class=\"moz-cite-prefix pg-quoted\""), "{s}");
+        let s = clean("<div>ja</div><div>Am 2. Dez. 2026 um 15:07 schrieb A &lt;a@b.c&gt;:</div><blockquote>alt</blockquote>");
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 2, "{s}");
+    }
+
+    #[test]
+    fn attribution_stays_when_it_is_all_the_message_shows() {
+        let s = clean("<div>On 2 Dec 2026, at 15:07, A &lt;a@b.c&gt; wrote:</div><blockquote type=\"cite\">old</blockquote>");
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "only the quote: {s}");
+        assert!(s.starts_with("<div>On 2 Dec"), "{s}");
+    }
+
+    #[test]
+    fn line_paragraphs_marked_only_where_blank_paragraphs_space_the_text() {
+        // Peregrine before 0.2.9: one <p> per line, <p><br></p> as the blank line.
+        let s = clean("<p>hello</p><p><br></p><p>content</p><p>more</p><p>and more</p>");
+        assert_eq!(s.matches(LINE_CLASS).count(), 5, "{s}");
+        // Margin-spaced paragraphs with one stray spacer (TinyMCE, CKEditor) keep their margins.
+        let s = clean("<p>Dear Avi,</p><p>First paragraph.</p><p>Second paragraph.</p><p>Third.</p><p>&nbsp;</p><p>Regards</p>");
+        assert!(!s.contains(LINE_CLASS), "{s}");
+        // Plain margin paragraphs: untouched.
+        let s = clean("<p>One</p><p>Two</p><p>Three</p>");
+        assert!(!s.contains(LINE_CLASS), "{s}");
+        // A collapsed quote of line-style mail does not switch the visible reply.
+        let s = clean(
+            "<p>Para one</p><p>Para two</p><p>Para three</p><p>Para four</p>\
+             <blockquote type=\"cite\"><p>hi</p><p><br></p><p>old</p></blockquote>",
+        );
+        let q = s.find(QUOTED_CLASS).expect(&s);
+        assert!(!s[..q].contains(LINE_CLASS), "{s}");
+        assert_eq!(s[q..].matches(LINE_CLASS).count(), 3, "the quote reads as lines on its own: {s}");
+        // Mostly-spacer mail with several paragraphs.
+        let s = clean("<p>a</p><p>b</p><p>&nbsp;</p><p>c</p><p>d</p><p>&nbsp;</p><p>e</p>");
+        assert_eq!(s.matches(LINE_CLASS).count(), 7, "{s}");
     }
 
     #[test]

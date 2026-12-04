@@ -1151,6 +1151,59 @@ test("⌘⇧> / ⌘⇧< step the selection's size, ⌘\\ clears formatting (neve
   assert.equal(c.count, 1);
 });
 
+test("⌘⇧> twice at a bare caret steps twice: the text typed next is size 5", { covers: [] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("a ");
+  await app.press("mod+shift+.");
+  await app.press("mod+shift+.");
+  await app.type("big");
+  await cmpUntil(app, (x) => /<font size="5">big<\/font>/.test(x.bodyHtml), "second press counted from the first (size 5)");
+});
+
+test("typing never touches a <font size=3> in the quoted mail (the normal-size marker is the user's text only)", { covers: [] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.eval(() => {
+    const body = document.querySelector("section.composer .ed-body");
+    const q = document.createElement("div");
+    q.setAttribute("data-peregrine-quote", "reply");
+    q.innerHTML = '<blockquote><font size="3" face="Calibri">quoted line</font></blockquote>';
+    body.append(q);
+  });
+  await app.type("x");
+  await app.press("mod+shift+.");
+  await app.press("mod+shift+,");
+  await app.type("y");
+  const c = await cmpUntil(app, (x) => /y/.test(x.bodyHtml), "typed");
+  assert.match(c.bodyHtml, /<font size="3" face="Calibri">quoted line<\/font>/, c.bodyHtml);
+});
+
+test("paste keeps a blank line between web paragraphs, none for Docs or blank-line sources", { covers: [] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  const paste = (html) =>
+    app.eval((h) => {
+      const body = document.querySelector("section.composer .ed-body");
+      body.innerHTML = "<div><br></div>";
+      body.focus();
+      const s = getSelection();
+      s.setBaseAndExtent(body.firstChild, 0, body.firstChild, 0);
+      const dt = new DataTransfer();
+      dt.setData("text/html", h);
+      dt.setData("text/plain", "x");
+      body.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      return body.innerHTML;
+    }, html);
+  const lines = (h) => h.replace(/<br>/g, "").match(/<div>[^<]*<\/div>/g)?.join("") ?? h;
+  let h = await paste("<p>One</p><p>Two</p><p>Three</p>");
+  assert.equal(lines(h), "<div>One</div><div></div><div>Two</div><div></div><div>Three</div>", h);
+  h = await paste('<p style="margin-top:0pt;margin-bottom:0pt">One</p><br><p style="margin-top:0pt;margin-bottom:0pt">Two</p>');
+  assert.ok(!/<div><br><\/div><div><br><\/div>/.test(h) && /One[\s\S]*Two/.test(h), `Docs keeps its own single gap: ${h}`);
+  h = await paste("<p>One</p><p>&nbsp;</p><p>Two</p><p>Three</p>");
+  assert.ok(/Two<\/div><div>Three/.test(h), `blank-line source: no gaps added: ${h}`);
+});
+
 test("↵ makes <div> lines: hello ↵ ↵ content is one blank line, never <p>", { covers: [] }, async (app) => {
   await compose(app);
   await focusBody(app);

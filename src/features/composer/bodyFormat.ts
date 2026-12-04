@@ -37,13 +37,16 @@ export function bodyFont(): { family: string; size: number } {
 /** Legacy <font size> steps, smallest first; 0 = normal (no <font>). */
 export const SIZE_LADDER = [1, 2, 0, 4, 5, 6] as const;
 export type SizeStep = (typeof SIZE_LADDER)[number];
-/** px of each legacy size (0 = the body's normal size, about 14). */
-const PX: Record<number, number> = { 1: 10, 2: 13, 0: 14, 3: 16, 4: 18, 5: 24, 6: 32, 7: 48 };
+/** px of each legacy size; 0 (normal) is the body size from Settings. */
+const PX: Record<number, number> = { 1: 10, 2: 13, 3: 16, 4: 18, 5: 24, 6: 32, 7: 48 };
 
-/** The step after `cur` going up (+1) or down (-1), or null at either end. */
-export function nextSize(cur: number, dir: 1 | -1): SizeStep | null {
-  const px = PX[cur] ?? PX[0];
-  const c = dir > 0 ? SIZE_LADDER.find((s) => PX[s] > px) : [...SIZE_LADDER].reverse().find((s) => PX[s] < px);
+/** The step after `cur` going up (+1) or down (-1), or null at either end. `body` is the body's
+ *  px size (13–16): a rung that renders at the body size is skipped, so every press shows. */
+export function nextSize(cur: number, dir: 1 | -1, body: number = DEFAULT_BODY_SIZE): SizeStep | null {
+  const px = (s: number) => (s === 0 ? body : (PX[s] ?? body));
+  const at = px(cur);
+  const rungs = SIZE_LADDER.filter((s) => s === 0 || PX[s] !== body);
+  const c = dir > 0 ? rungs.find((s) => px(s) > at) : [...rungs].reverse().find((s) => px(s) < at);
   return c ?? null;
 }
 
@@ -95,9 +98,14 @@ export function sizeAt(root: HTMLElement): number {
   return Number.isFinite(v) ? v : 0;
 }
 
-/** Unwrap the "normal size" markers (`<font size="3">`), keeping the selection where it was. */
+/** Unwrap the "normal size" markers (`<font size="3">`) in the user's own text, keeping the
+ *  selection where it was. The signature and the quoted mail are never touched: an older mail's
+ *  own <font size="3"> in the quote stays as it was sent. */
 export function unwrapNormalMarks(root: HTMLElement): boolean {
-  const marks = root.querySelectorAll<HTMLElement>(`font[size="${NORMAL_MARK}"]`);
+  const marks = ownBlocks(root).flatMap((b) => [
+    ...(b.matches(`font[size="${NORMAL_MARK}"]`) ? [b as HTMLElement] : []),
+    ...b.querySelectorAll<HTMLElement>(`font[size="${NORMAL_MARK}"]`),
+  ]);
   if (!marks.length) return false;
   const s = window.getSelection();
   const r = s && s.rangeCount ? s.getRangeAt(0) : null;

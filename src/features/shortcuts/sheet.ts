@@ -68,6 +68,10 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true): Shee
     row("bullets", "Bulleted list", ["mod+shift+8"]),
     row("numbers", "Numbered list", ["mod+shift+7"]),
     row("quote", "Quote", ["mod+shift+9"]),
+    // Shown by the shifted character (⌘⇧> / ⌘⇧<); the key is the . / , position on any layout.
+    row("larger", "Larger text", ["mod+shift+>"]),
+    row("smaller", "Smaller text", ["mod+shift+<"]),
+    row("clear", "Clear formatting", ["mod+backslash"], "in the message body (elsewhere ⌘\\ toggles the sidebar)"),
     row("recipient", "Accept the suggested address", ["tab", "enter"], "To / Cc / Bcc"),
     row("recipient-remove", "Remove the last address", ["backspace"], "To / Cc / Bcc"),
     row("snippet", "Insert a snippet: type ;trigger then Space", ["space"], "after ;trigger"),

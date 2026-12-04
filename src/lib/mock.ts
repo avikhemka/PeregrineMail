@@ -524,7 +524,8 @@ function personalBody(r: Rng, from: Participant, to: Participant, quoted: { who:
 
 /** A reply sent from Peregrine before the body format fix (what the owner's Sent mail holds):
  *  bare <p> lines, a blank <p><br></p>, the HTML signature table and the reply quote. The quote
- *  wrapper carries `pg-quoted` as `db::sanitize` marks it (the whole wrapper, attribution too). */
+ *  wrapper carries `pg-quoted` as `db::sanitize` marks it (the whole wrapper, attribution too),
+ *  the lines `pg-line`. */
 function peregrineSentBody(r: Rng, from: Participant, to: Participant, quoted: { who: Participant; date: number; text: string } | null): { html: string; text: string } {
   const paras = [0, 1].slice(0, int(r, 1, 2)).map(() => `${pick(r, SENTENCES)} ${pick(r, SENTENCES)}`);
   const first = (to.name ?? to.email).split(" ")[0];
@@ -533,7 +534,8 @@ function peregrineSentBody(r: Rng, from: Participant, to: Participant, quoted: {
     `<tr><td style="font-size:15px;padding-bottom:15px;letter-spacing:0.5px">Best Regards,<br><br></td></tr>` +
     `<tr><td style="font-size:14px;font-weight:600;color:#1a1a1a">${esc(from.name ?? from.email)}</td></tr>` +
     `<tr><td style="font-size:13px;color:#666">Operations · Example Group</td></tr></tbody></table></div></div>`;
-  let html = `<p>Hi ${esc(first)},</p><p><br></p>${paras.map((p) => `<p>${esc(p)}</p>`).join("")}${sig}`;
+  // `pg-line` as db::sanitize::mark_lines marks blank-line paragraph mail.
+  let html = `<p class="pg-line">Hi ${esc(first)},</p><p class="pg-line"><br></p>${paras.map((p) => `<p class="pg-line">${esc(p)}</p>`).join("")}${sig}`;
   if (quoted) {
     const when = new Date(quoted.date * 1000).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
     html +=

@@ -219,6 +219,16 @@ describe("shortcut sheet: contents", () => {
     expect(by("Send")?.keys).toEqual(["mod+enter"]);
   });
 
+  it("lists the composer's text size and clear-formatting keys", () => {
+    const rows = sheetRows(keymap.definitions(), {}, allLive).filter((r) => r.group === COMPOSER_GROUP);
+    const by = (t: string) => rows.find((r) => r.title === t);
+    expect(by("Larger text")?.keys).toEqual(["mod+shift+>"]);
+    expect(by("Smaller text")?.keys).toEqual(["mod+shift+<"]);
+    expect(by("Clear formatting")?.keys).toEqual(["mod+backslash"]);
+    expect(by("Clear formatting")?.note).toMatch(/message body/);
+    expect(displayKeys("mod+shift+>")).toEqual(["⌘", "⇧", ">"]);
+  });
+
   it("reflects the user's overrides, in the command list and the composer section", () => {
     const rows = sheetRows(keymap.definitions(), { "triage.archive": ["y"], "ai.compose": ["mod+shift+j"], "go.inbox": [], "no.such": ["q"] }, allLive);
     expect(rows.find((r) => r.id === "triage.archive")?.keys).toEqual(["y"]);

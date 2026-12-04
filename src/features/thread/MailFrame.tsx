@@ -84,8 +84,8 @@ body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif
 #pg-root>:first-child{margin-top:0}
 #pg-root>:last-child{margin-bottom:0}
 p{margin:0 0 .8em}
-.pg-lines p{margin:0}
-.pg-lines p:has(+:not(p,br)){margin-bottom:1em}
+p.pg-line{margin:0}
+p.pg-line:has(+:not(p.pg-line,br)){margin-bottom:1em}
 img{max-width:100%;height:auto}
 img.pg-img-failed{visibility:hidden}
 table{max-width:100%!important}
@@ -98,21 +98,17 @@ hr{border:0;border-top:1px solid #e3ded2}
 `;
 const HIDE_QUOTED_CSS = ".pg-quoted{display:none!important}";
 
-/** An empty paragraph (`<p><br></p>`, `<p>&nbsp;</p>`): the writer typed blank lines as
- *  paragraphs, so each <p> is one line (Peregrine before 0.2.9, Outlook web, text pasted from
- *  Docs). Such mail reads with paragraph margins off (`.pg-lines`): "hello", a blank line and
- *  "content" stay one line apart instead of three. Mail that separates paragraphs by margins
- *  (no empty <p>) keeps them. */
-const SPACER_P = /<p\b[^>]*>(?:\s|&nbsp;|&#160;|\u00a0|<br\s*\/?>|<span\b[^>]*>(?:\s|&nbsp;|<br\s*\/?>)*<\/span>)*<\/p>/i;
+// `p.pg-line` (db::sanitize::mark_lines): mail written one <p> per line with empty <p> as blank
+// lines reads with paragraph margins off on those paragraphs only, so "hello", a blank line and
+// "content" stay one line apart instead of three; a gap stays before a following non-line block.
 
 export function buildSrcDoc(html: string): string {
-  const root = SPACER_P.test(html) ? `<div id="pg-root" class="pg-lines">` : `<div id="pg-root">`;
   return (
     `<!doctype html><html><head><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${FRAME_CSP}">` +
     `<base target="_blank"><style>${FRAME_BASE_CSS}</style>` +
     `<style id="pg-quoted-style">${HIDE_QUOTED_CSS}</style>` +
-    `</head><body>${root}${html}</div></body></html>`
+    `</head><body><div id="pg-root">${html}</div></body></html>`
   );
 }
 

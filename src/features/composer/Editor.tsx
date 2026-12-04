@@ -50,10 +50,34 @@ const ALLOWED = new Set([
  *  takes the body's font (bodyFormat.ts); Google Docs marks bold and italic this way. */
 const KEEP_STYLE = ["font-weight", "font-style", "text-decoration", "text-decoration-line"];
 
+/** A web page, ChatGPT, Notion or Word separates paragraphs by <p> margins, which the <div>
+ *  lines a paste becomes do not have: put a blank line (<div><br></div>) between two sibling
+ *  paragraphs so the gap survives. Not when the source already writes blank lines as empty
+ *  paragraphs (Outlook, older Peregrine drafts), nor after a paragraph with no bottom margin
+ *  (Google Docs, Outlook web, Word's MsoNormal: their gaps are already in the markup). */
+function keepParagraphGaps(doc: Document): void {
+  const ps = [...doc.body.querySelectorAll("p")];
+  const blank = (p: Element) => !(p.textContent ?? "").replace(/[\s\u00a0\u200b]/g, "") && !p.querySelector("img");
+  if (ps.length < 2 || ps.some(blank)) return;
+  const tight = (p: HTMLElement) => p.classList.contains("MsoNormal") || (p.style.marginBottom !== "" && Number.parseFloat(p.style.marginBottom) === 0);
+  for (const p of ps) {
+    if (p.nextElementSibling?.tagName !== "P" || tight(p)) continue;
+    // Only text-free whitespace between the two (a <br> or text there is a gap already).
+    let n = p.nextSibling;
+    while (n && n.nodeType === Node.TEXT_NODE && !(n.textContent ?? "").trim()) n = n.nextSibling;
+    if (n !== p.nextElementSibling) continue;
+    const gap = doc.createElement("div");
+    gap.append(doc.createElement("br"));
+    p.after(gap);
+  }
+}
+
 /** Pasted HTML: keep structure and links, drop scripts, styles, classes and handlers.
- *  <p> becomes a <div> line (a bare <p> gets paragraph margins at the recipient). */
+ *  <p> becomes a <div> line (a bare <p> gets paragraph margins at the recipient); paragraph
+ *  gaps become a blank line (keepParagraphGaps). */
 export function sanitizePaste(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");
+  keepParagraphGaps(doc);
   const walk = (node: Element) => {
     for (let child of [...node.children]) {
       if (child.tagName === "P") {
@@ -122,6 +146,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
   const [link, setLink] = useState<{ range: Range; url: string } | null>(null);
   const [empty, setEmpty] = useState(true);
   const [marks, setMarks] = useState({ b: false, i: false, u: false });
+  /** The size the last ⌘⇧> / ⌘⇧< set at a bare caret (see `size`); cleared by typing. */
+  const pendingSize = useRef<{ node: Node; offset: number; step: number } | null>(null);
 
   useLayoutEffect(() => {
     // ↵ makes <div> lines, never <p> (bodyFormat.ts).
@@ -205,11 +231,19 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     const root = el.current;
     if (!root) return;
     root.focus();
-    const next = nextSize(sizeAt(root), dir);
+    const sel = window.getSelection();
+    const at = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    // A bare caret has no <font> in the DOM until the next keystroke: repeated presses step
+    // from the size the last press set (pendingSize), not from the DOM.
+    const p = pendingSize.current;
+    const cur = at?.collapsed && p && p.node === at.startContainer && p.offset === at.startOffset ? p.step : sizeAt(root);
+    const next = nextSize(cur, dir, bodyFont().size);
     if (next === null) return;
     document.execCommand("styleWithCSS", false, "false");
     exec("fontSize", next === 0 ? NORMAL_MARK : String(next));
     changed();
+    const after = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    pendingSize.current = after?.collapsed ? { node: after.startContainer, offset: after.startOffset, step: next } : null;
   };
   /** ⌘\: clear formatting (bold, italic, underline, sizes, pasted styles); lists, quote blocks
    *  and links stay. */
@@ -292,6 +326,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
           onInput={(e) => {
             // ⌘Z / redo may leave the signature empty (signatureSwap.ts): hide it again.
             if (el.current) syncSignature(el.current, (e.nativeEvent as InputEvent).inputType?.startsWith("history") ?? false);
+            pendingSize.current = null;
             changed();
           }}
           onKeyUp={refreshMarks}
