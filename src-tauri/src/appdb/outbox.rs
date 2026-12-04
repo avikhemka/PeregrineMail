@@ -91,6 +91,9 @@ impl OutboxState {
                 | (ConfirmPending, Failed)
                 | (Unknown, Sent)
                 | (Unknown, Queued)
+                // R7 marks a silent send unknown; the engine's late answer still settles it.
+                | (Unknown, Failed)
+                | (Unknown, ConfirmPending)
                 | (Failed, Queued)
         )
     }
@@ -496,6 +499,20 @@ impl AppDb {
         })
     }
 
+    /// `sent` rows whose reminder has not been started (or skipped) yet: a crash or a failed
+    /// mail-DB read between the confirmation and the follow-up (R12).
+    pub fn outbox_reminders_unstarted(&self) -> Result<Vec<OutboxItem>> {
+        self.read(|c| query(c, "state='sent' AND remind_if_no_reply IS NOT NULL AND remind_started=0", params![]))
+    }
+
+    /// The reminder of a sent row was dealt with without a follow-up (skipped or dropped).
+    pub fn outbox_mark_remind_started(&self, id: &str) -> Result<()> {
+        self.write(|tx| {
+            tx.execute("UPDATE outbox SET remind_started=1 WHERE id=?1", [id])?;
+            Ok(())
+        })
+    }
+
     /// Failed rows whose automatic retry is due.
     pub fn outbox_auto_retries_due(&self, now: i64) -> Result<Vec<OutboxItem>> {
         self.read(|c| query(c, "state='failed' AND auto_retry_at IS NOT NULL AND auto_retry_at <= ?1", [now]))
@@ -682,6 +699,8 @@ mod tests {
             (ConfirmPending, Failed),
             (Unknown, Sent),
             (Unknown, Queued),
+            (Unknown, Failed),
+            (Unknown, ConfirmPending),
             (Failed, Queued),
         ];
         let mut n = 0;

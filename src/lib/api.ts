@@ -804,7 +804,7 @@ export interface OutboxItem {
 export interface OutboxNoticeEvent {
   outboxId: string;
   accountId: string;
-  kind: "waiting-engine" | "still-sending" | "stuck-unknown" | "failed" | "remind-skipped" | "retrying";
+  kind: "waiting-engine" | "still-sending" | "stuck-unknown" | "failed" | "remind-skipped" | "remind-failed" | "retrying";
   subject: string;
   detail?: string;
   at?: number;
@@ -817,6 +817,8 @@ export interface OutboxUpdateEvent {
   /** An OutboxState, or "cancelled" after undo / discard. */
   state: OutboxState | "cancelled";
   error: string | null;
+  /** R9: a `failed` row is retried automatically at this time (unix s): not final yet. */
+  autoRetryAt?: number | null;
 }
 
 /** ACT-4 `bulk_select`: a Rust-side selection of every row of a view (src-tauri/src/db/bulk.rs). */

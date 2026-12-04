@@ -5,6 +5,7 @@ mod accounts;
 mod acl_guard;
 mod ai;
 mod appdb;
+mod appmenu;
 mod autostart;
 mod bootstrap;
 mod compose;
@@ -43,6 +44,9 @@ pub fn run() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
     let app = tauri::Builder::default()
+        // R10: ⌘Q goes through ExitRequested (and the quit warning), not `terminate:`.
+        .menu(appmenu::build)
+        .on_menu_event(appmenu::on_menu_event)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
@@ -376,7 +380,7 @@ pub fn run() {
                 state.engine.shutdown();
             }
         }
-        // Cmd+Q / app menu Quit / tray Quit: a real quit, so window closes are not hidden.
+        // ⌘Q / app menu Quit (appmenu.rs) / tray Quit: a real quit, so window closes are not hidden.
         // R10: the first quit with sends due in the next 24 h asks instead (once).
         RunEvent::ExitRequested { api, .. } => {
             if let Some(c) = handle.try_state::<Arc<compose::Compose>>()

@@ -721,6 +721,9 @@ pub struct OutboxUpdateEvent {
     pub header_message_id: String,
     pub state: String,
     pub error: Option<String>,
+    /// R9: a `failed` row with this set is retried automatically then (unix s): not final yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_retry_at: Option<i64>,
 }
 
 /// Error type returned by every command. Serialises to `{ code, message }`.

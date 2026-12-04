@@ -12,9 +12,11 @@
 // whenPickerKey in model.ts.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { formatWhen, isWhenOk, parseWhen, presets, type Preset, type WhenOk } from "../../lib/when";
+import { isWhenOk, parseWhen, presets, type Preset, type WhenOk, type WhenResult } from "../../lib/when";
 import { useCommand } from "../../app/keyboard";
+import { isImeKey } from "../../lib/keys";
 import { pickerChoice, whenPickerKey } from "./model";
+import { isRelativeInput, shortWhen } from "./remind";
 import { whenOptions } from "./whenSettings";
 import "./snooze.css";
 
@@ -39,8 +41,14 @@ export interface WhenPickerProps {
   inline?: boolean;
   /** Typed presets ("1d", "2d", …) instead of the Snooze / Send later ones. */
   presetInputs?: readonly { id: string; name: string; input: string }[];
-  /** What relative input counts from (Remind with Send later set: the send time). */
+  /**
+   * What relative input counts from (Remind with Send later set: the send time). Only
+   * durations ("2d", "in 3 days") and the presets count from it; anything else ("tom",
+   * "mon 9am", "3pm") is read against the real now.
+   */
   base?: Date;
+  /** A further check on a readable time (Remind: after the send, within a year); the reason, or null. */
+  validate?: (r: WhenOk) => string | null;
   /** The options row reached with Tab (Remind: mode, Remove reminder). */
   options?: WhenOption[];
   /** A key the picker's owner handles first (⌘⇧H toggles the Remind mode); true = handled. */
@@ -69,7 +77,7 @@ if (timing && typeof window !== "undefined") {
 
 const EXAMPLES = ["tom 9am", "2d", "tom morn sg time", "fri 5pm", "dec 24", "later", "tom 10 EDT", "td3p"];
 
-export function WhenPicker({ title, verb, current, headerNote, inline, presetInputs, base, options, onKey, onPick, onClose, now: nowProp }: WhenPickerProps) {
+export function WhenPicker({ title, verb, current, headerNote, inline, presetInputs, base, validate, options, onKey, onPick, onClose, now: nowProp }: WhenPickerProps) {
   const [now] = useState(() => nowProp ?? new Date());
   const from = base && base.getTime() > now.getTime() ? base : now;
   const opts = useMemo(() => whenOptions(), []);
@@ -83,12 +91,17 @@ export function WhenPicker({ title, verb, current, headerNote, inline, presetInp
     const out: (Preset & { input: string })[] = [];
     for (const p of presetInputs) {
       const r = parseWhen(p.input, from, opts);
-      if (isWhenOk(r)) out.push({ id: p.id, name: p.name, at: r.at, label: r.label, input: p.input });
+      if (isWhenOk(r) && !validate?.(r)) out.push({ id: p.id, name: p.name, at: r.at, label: r.label, input: p.input });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [now, opts, presetInputs, from.getTime()]);
-  const parsed = useMemo(() => (q.trim() ? parseWhen(q, from, opts) : null), [q, from.getTime(), opts]); // eslint-disable-line react-hooks/exhaustive-deps
+  const parsed: WhenResult | null = useMemo(() => {
+    if (!q.trim()) return null;
+    const r = parseWhen(q, isRelativeInput(q) ? from : now, opts);
+    const bad = isWhenOk(r) ? validate?.(r) : null;
+    return bad ? { error: bad } : r;
+  }, [q, from.getTime(), opts]); // eslint-disable-line react-hooks/exhaustive-deps
   const example = useMemo(() => EXAMPLES[Math.floor(now.getMinutes() / 8) % EXAMPLES.length], [now]);
 
   useCommand("nav.back", () => onClose());
@@ -113,6 +126,7 @@ export function WhenPicker({ title, verb, current, headerNote, inline, presetInp
   };
   const choosePreset = (p: Preset & { input?: string }) => {
     const r = p.input ? parseWhen(p.input, from, opts) : null;
+    if (isWhenOk(r) && validate?.(r)) return choose(null, "");
     choose(p, p.input ?? "", isWhenOk(r) ? r : undefined);
   };
 
@@ -122,7 +136,8 @@ export function WhenPicker({ title, verb, current, headerNote, inline, presetInp
       e.stopPropagation();
       return;
     }
-    if (options?.length && e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    // Not during an IME composition: Tab may pick a candidate there (WebKit reports keyCode 229).
+    if (options?.length && e.key === "Tab" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !isImeKey(e.nativeEvent)) {
       e.preventDefault();
       e.stopPropagation();
       optRow.current?.querySelector<HTMLButtonElement>("button")?.focus();
@@ -194,7 +209,7 @@ export function WhenPicker({ title, verb, current, headerNote, inline, presetInp
           {title}
           {headerNote ? <span className="when-mode"> · {headerNote}</span> : null}
         </span>
-        {current != null && <span className="picker-note">Now {formatWhen(new Date(current * 1000), now)}</span>}
+        {current != null && <span className="picker-note">Now {shortWhen(current, now)}</span>}
       </div>
       <input
         ref={input}

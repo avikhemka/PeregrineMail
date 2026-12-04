@@ -205,6 +205,13 @@ ALTER TABLE follow_ups ADD COLUMN hold_until INTEGER;
 ALTER TABLE follow_ups ADD COLUMN unchecked INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX follow_ups_sent_hmid ON follow_ups(sent_hmid) WHERE state = 'active';
 "#,
+    // 7: outbox `remind_started` is set in the same transaction that inserts the follow-up a
+    // confirmed send asked for (or when it is skipped), so a crash between "sent" and the
+    // follow-up is recovered at the next pass instead of losing the reminder.
+    r#"
+ALTER TABLE outbox ADD COLUMN remind_started INTEGER NOT NULL DEFAULT 0;
+UPDATE outbox SET remind_started = 1 WHERE state = 'sent';
+"#,
 ];
 
 pub(crate) fn latest() -> i64 {

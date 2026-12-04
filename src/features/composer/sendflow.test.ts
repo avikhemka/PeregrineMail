@@ -2,7 +2,9 @@
 // edits travel with the send; crash-recovered drafts are offered once; inline parts.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DraftState, SendOptions } from "../../lib/api";
+import type { DraftState, OutboxUpdateEvent, SendOptions } from "../../lib/api";
+
+let outboxCb: ((e: OutboxUpdateEvent) => void) | null = null;
 
 const draftSend = vi.fn<(id: string, o: SendOptions) => Promise<{ outboxId: string; releaseAt: number; archiveThreadId: string | null }>>();
 vi.mock("./api-compose", async (orig) => ({
@@ -10,11 +12,14 @@ vi.mock("./api-compose", async (orig) => ({
   composeApi: {
     draftSend: (id: string, o: SendOptions) => draftSend(id, o),
     sendUndo: vi.fn(),
-    onOutboxUpdate: () => Promise.resolve(() => {}),
+    onOutboxUpdate: (cb: (e: OutboxUpdateEvent) => void) => {
+      outboxCb = cb;
+      return Promise.resolve(() => {});
+    },
   },
 }));
 
-const updates: { id: number; patch: { action?: { label: string; run: () => void } } }[] = [];
+const updates: { id: number; patch: { text?: string; action?: { label: string; run: () => void } } }[] = [];
 vi.mock("../../app/toasts", () => ({
   showToast: () => 1,
   updateToast: (id: number, patch: never) => void updates.push({ id, patch }),
@@ -93,6 +98,27 @@ describe("send controller", () => {
     open!.run();
     expect(reopen).toHaveBeenCalledWith(expect.objectContaining({ subject: "New", bodyHtml: "<p>new</p>", to: [{ name: null, email: "carol@x.com" }] }));
     expect(withPatch(draft(), undefined).subject).toBe("Old");
+  });
+
+  it("a failed send that is retried automatically is not reported as failed (R9)", async () => {
+    draftSend.mockResolvedValue({ outboxId: "o9", releaseAt: Date.now() / 1000, archiveThreadId: null });
+    await sendDraft(req(), { reopen: () => {} }, 0);
+    updates.length = 0;
+    const ev = (state: OutboxUpdateEvent["state"], autoRetryAt?: number): OutboxUpdateEvent => ({ outboxId: "o9", accountId: "a", headerMessageId: "<h@x>", state, error: "not sent: engine not running", autoRetryAt });
+    outboxCb!(ev("failed", Date.now() / 1000 + 5));
+    expect(updates.map((u) => u.patch.text)).toEqual(["Sending…"]);
+    expect(updates.some((u) => u.patch.action?.label === "Open draft")).toBe(false);
+    expect(ownsOutbox("o9")).toBe(true);
+    // Handed over again but not out yet: still "Sending…".
+    outboxCb!(ev("queued"));
+    outboxCb!(ev("sending"));
+    expect(updates.map((u) => u.patch.text)).toEqual(["Sending…"]);
+    outboxCb!(ev("confirm-pending"));
+    expect(updates[updates.length - 1]?.patch.text).toBe("Sent");
+    // Out of retries: now it is a failure.
+    outboxCb!(ev("failed", Date.now() / 1000 + 15));
+    outboxCb!(ev("failed"));
+    expect(updates[updates.length - 1]?.patch.text).toBe("Couldn’t send your message");
   });
 });
 

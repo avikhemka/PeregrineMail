@@ -18,6 +18,8 @@ export function noticeToast(e: OutboxNoticeEvent): { text: string; detail?: stri
       return { text: "Still sending…", detail: `${subj(e.subject)} is taking longer than usual.`, ttl: 6000 };
     case "remind-skipped":
       return { text: "Reminder not set", detail: `Its time${e.at ? ` (${shortWhen(e.at)})` : ""} had passed by the time ${subj(e.subject)} was sent.`, ttl: 8000 };
+    case "remind-failed":
+      return { tone: "danger", text: "Reminder not set", detail: `${subj(e.subject)} was sent. ${e.detail ?? "The reminder could not be set."}`, ttl: null };
     default:
       return null;
   }

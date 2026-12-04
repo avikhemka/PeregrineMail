@@ -120,7 +120,20 @@ impl AppDb {
 
     /// Set (or replace: one active per thread) a reminder, in one transaction.
     pub fn follow_up_start(&self, n: NewFollowUp, now: i64) -> Result<FollowUp> {
+        self.follow_up_start_in(n, None, now)
+    }
+
+    /// The reminder a confirmed send asked for: inserted and its outbox row marked
+    /// `remind_started` in one transaction (a crash before it leaves the row to be retried).
+    pub fn follow_up_start_for_send(&self, n: NewFollowUp, outbox_id: &str, now: i64) -> Result<FollowUp> {
+        self.follow_up_start_in(n, Some(outbox_id), now)
+    }
+
+    fn follow_up_start_in(&self, n: NewFollowUp, outbox_id: Option<&str>, now: i64) -> Result<FollowUp> {
         self.write(|tx| {
+            if let Some(oid) = outbox_id {
+                tx.execute("UPDATE outbox SET remind_started=1 WHERE id=?1", [oid])?;
+            }
             tx.execute(
                 "UPDATE follow_ups SET state='cancelled', updated_at=?3 \
                  WHERE account_id=?1 AND thread_id=?2 AND state='active'",

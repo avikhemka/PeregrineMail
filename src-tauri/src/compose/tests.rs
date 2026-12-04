@@ -73,8 +73,16 @@ impl FakeEngine {
 }
 
 #[derive(Default)]
-struct FakeEvents(Mutex<Vec<OutboxUpdateEvent>>, Mutex<Vec<crate::types::OutboxNoticeEvent>>, Mutex<Vec<crate::types::OutboxLateEvent>>);
+struct FakeEvents(
+    Mutex<Vec<OutboxUpdateEvent>>,
+    Mutex<Vec<crate::types::OutboxNoticeEvent>>,
+    Mutex<Vec<crate::types::OutboxLateEvent>>,
+    std::sync::atomic::AtomicUsize,
+);
 impl ComposeEvents for FakeEvents {
+    fn follow_ups_changed(&self) {
+        self.3.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
     fn outbox_update(&self, ev: OutboxUpdateEvent) {
         self.0.lock().push(ev);
     }
@@ -1325,7 +1333,9 @@ fn remind_rides_on_the_send_and_starts_when_it_is_confirmed() {
         .unwrap();
     assert!(e.c.appdb.follow_up_list_active().unwrap().is_empty(), "nothing before the send is confirmed");
     let before = now_unix();
+    let changed = e.events.3.load(Ordering::SeqCst);
     deliver(&e, &r.outbox_id, &back.header_message_id);
+    assert_eq!(e.events.3.load(Ordering::SeqCst), changed + 1, "snooze:changed: the Reminders list refreshes");
     let f = e.c.appdb.follow_up_list_active().unwrap();
     assert_eq!(f.len(), 1);
     assert!(f[0].due >= before + 2 * 86_400 && f[0].due <= now_unix() + 2 * 86_400, "counts from the confirmed send");
@@ -1366,6 +1376,35 @@ fn absolute_remind_time_that_passed_before_confirmation_is_skipped() {
     deliver(&e, &r.outbox_id, &d.header_message_id);
     assert!(e.c.appdb.follow_up_list_active().unwrap().is_empty());
     assert_eq!(e.events.notices(), ["remind-skipped"]);
+}
+
+/// R12 review fix: a crash after the row became `sent` but before its follow-up was written
+/// does not lose the reminder: the next start (or pass) creates it, once.
+#[test]
+fn reminder_of_a_sent_row_is_recovered_after_a_crash() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let r = e
+        .c
+        .draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), remind: remind_after(3 * 86_400, true), ..Default::default() })
+        .unwrap();
+    // The confirmation commits; the app dies before the follow-up is inserted.
+    let now = now_unix();
+    e.c.appdb.outbox_mark_sending(&r.outbox_id, "task-x", now).unwrap();
+    let sent = e.c.appdb.outbox_confirm_sent(&r.outbox_id, now).unwrap();
+    file_sent_copy(&e.mail(), G, &d.header_message_id);
+    assert!(e.c.appdb.follow_up_list_active().unwrap().is_empty());
+    let changed = e.events.3.load(Ordering::SeqCst);
+    let c2 = e.restart();
+    let f = c2.appdb.follow_up_list_active().unwrap();
+    assert_eq!(f.len(), 1, "started at the next launch");
+    assert_eq!(f[0].due, sent.updated_at + 3 * 86_400, "from the confirmation, not the relaunch");
+    assert!(e.events.3.load(Ordering::SeqCst) > changed);
+    // Idempotent: further passes and launches do not add or replace it.
+    c2.tick(now_unix());
+    let c3 = e.restart();
+    let g = c3.appdb.follow_up_list_active().unwrap();
+    assert_eq!((g.len(), g[0].id.as_str()), (1, f[0].id.as_str()));
 }
 
 /// R12 migration: a reminder left in the pre-0.2.11 settings blob moves onto its row.
@@ -1449,10 +1488,14 @@ fn stuck_send_is_announced_then_unknown() {
     assert!(e.events.notices().is_empty());
     e.c.tick(t0 + 30);
     assert_eq!(e.events.notices(), ["still-sending"]);
-    e.c.tick(t0 + 120);
+    for t in (60..=120).step_by(30) {
+        e.c.tick(t0 + t);
+    }
     assert!(e.events.notices().is_empty(), "said once");
     assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending);
-    e.c.tick(t0 + 300);
+    for t in (150..=300).step_by(30) {
+        e.c.tick(t0 + t);
+    }
     assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Unknown);
     assert_eq!(e.events.notices(), ["stuck-unknown"]);
     // A retry now needs the duplicate confirmation (R1).
@@ -1464,7 +1507,9 @@ fn stuck_send_is_announced_then_unknown() {
     e.c.tick(now_unix());
     let t0 = e.c.appdb.outbox_get(&r.outbox_id).unwrap().updated_at;
     file_sent_copy(&e.mail(), G, &d.header_message_id);
-    e.c.tick(t0 + 300);
+    for t in (30..=300).step_by(30) {
+        e.c.tick(t0 + t);
+    }
     assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sent);
     e.engine.take();
 
@@ -1488,9 +1533,65 @@ fn stuck_send_is_announced_then_unknown() {
         t0 + 1,
     );
     e.events.notices();
-    e.c.tick(t0 + 400);
+    for t in (30..=400).step_by(30) {
+        e.c.tick(t0 + t);
+    }
     assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending);
     assert!(e.events.notices().is_empty());
+}
+
+fn send_task_event(id: &str, status: TaskStatus, error: Option<&str>) -> Inbound {
+    Inbound::Task(TaskUpdateEvent {
+        id: id.into(),
+        aid: G.into(),
+        account_id: G.into(),
+        cls: "SendDraftTask".into(),
+        status,
+        error: error.map(|k| crate::types::TaskError { key: Some(k.into()), what: Some("550 rejected".into()), ..Default::default() }),
+        undo_placements: None,
+        deleted: false,
+    })
+}
+
+/// R7 review fixes: sleep does not count towards the stuck timeout; a retried send (new task
+/// id) gets its own stuck clock; a late failure delta settles an `unknown` row.
+#[test]
+fn stuck_clock_counts_awake_time_and_retries_and_late_answers() {
+    let e = env();
+    let d = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let r = e.c.draft_send(&d.draft_id, SendOptions { undo_window_sec: Some(0), ..Default::default() }).unwrap();
+    e.c.tick(now_unix());
+    let t0 = e.c.appdb.outbox_get(&r.outbox_id).unwrap().updated_at;
+    e.c.tick(t0 + 10);
+    // The Mac sleeps for an hour: on wake the send is not stuck, only 10 s old.
+    e.c.tick(t0 + 3600);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Sending);
+    assert!(e.events.notices().is_empty());
+
+    // The first attempt fails with a provider error (a task delta for it)...
+    let task1 = e.engine.take().into_iter().find(|t| t["__cls"] == "SendDraftTask").unwrap();
+    e.c.handle_inbound(send_task_event(task1["id"].as_str().unwrap(), TaskStatus::Complete, Some("send-failed")), t0 + 3601);
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Failed);
+    e.events.notices();
+    // ...the user retries and the engine never answers: the new attempt is still watched.
+    e.c.outbox_retry(&r.outbox_id, false).unwrap();
+    let t1 = t0 + 3700;
+    e.c.tick(t1);
+    let task2 = e.engine.take().into_iter().find(|t| t["__cls"] == "SendDraftTask").unwrap();
+    assert_ne!(task1["id"], task2["id"]);
+    let start = e.c.appdb.outbox_get(&r.outbox_id).unwrap().updated_at;
+    for t in (30..=300).step_by(30) {
+        e.c.tick(start + t);
+    }
+    assert_eq!(e.c.appdb.outbox_get(&r.outbox_id).unwrap().state, OutboxState::Unknown);
+    assert!(e.events.notices().contains(&"stuck-unknown".to_string()));
+
+    // The engine answers late with a failure: the row is failed with the provider's reason.
+    e.c.handle_inbound(send_task_event(task2["id"].as_str().unwrap(), TaskStatus::Complete, Some("send-failed")), start + 400);
+    let row = e.c.appdb.outbox_get(&r.outbox_id).unwrap();
+    assert_eq!(row.state, OutboxState::Failed);
+    assert!(row.error.as_deref().unwrap_or("").contains("550 rejected"));
+    assert!(e.c.outbox_retry(&r.outbox_id, false).is_ok(), "certain non-delivery: no duplicate warning");
 }
 
 /// R8 / R9: a task line that was never written retries by itself (5, 15, 45 s); after that,

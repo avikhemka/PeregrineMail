@@ -35,7 +35,7 @@ import { cleanBody } from "../ai/insert";
 import { composerTakesEsc } from "../ai/escOrder";
 import { WhenPicker } from "../snooze/WhenPicker";
 import { RemindChip } from "../snooze/FollowUp";
-import { REMIND_PRESETS, autoRemind, modeText, remindConflicts, remindFrom, remindFromDraft, remindOptions, remindToastText, type RemindState } from "../snooze/remind";
+import { REMIND_PRESETS, autoRemind, modeText, remindConflictReason, remindConflicts, remindFrom, remindFromDraft, remindOptions, remindToastText, remindValidator, type RemindState } from "../snooze/remind";
 import { getSetting } from "../settings/store";
 import type { RemindOptions } from "../../lib/api";
 import { IconClockSmall } from "../snooze/icons";
@@ -156,25 +156,31 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     remindTouched.current = true;
     setRemindState(r);
   };
-  // E4: default reminders (Settings → Reminders, off by default): pre-filled while the owner
-  // has not touched the chip, so it is visible before sending and removed with the same key.
-  useEffect(() => {
-    if (remindTouched.current) return;
-    const auto = getSetting("remind.auto");
-    if (auto !== "external") return;
-    const r = autoRemind(
-      { auto, days: getSetting("remind.autoDays"), weekdaysOnly: getSetting("remind.weekdaysOnly"), ifNoReply: getSetting("remind.defaultMode") !== "regardless" },
-      [...to, ...cc, ...bcc],
-      getSetting("internalDomains"),
-      mine,
-      Math.floor(Date.now() / 1000),
-    );
-    setRemindState(r);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [to, cc, bcc]);
   // SND-3: a scheduled send opened for editing keeps its time: ⌘↵ re-queues it for then.
   // Clearing it sends now; picking a new time in Send later replaces it.
   const [scheduled, setScheduled] = useState(() => initialSchedule(reopen));
+  // E4: default reminders (Settings → Reminders, off by default): pre-filled while the owner
+  // has not touched the chip, so it is visible before sending and removed with the same key.
+  // "Weekdays only" depends on when it goes, so it is worked out from the send time (Send
+  // later, else now) here and again at ⌘↵.
+  const autoFor = (recipients: Participant[], sendAt: number): RemindState | null => {
+    const auto = getSetting("remind.auto");
+    if (auto !== "external") return null;
+    return autoRemind(
+      { auto, days: getSetting("remind.autoDays"), weekdaysOnly: getSetting("remind.weekdaysOnly"), ifNoReply: getSetting("remind.defaultMode") !== "regardless" },
+      recipients,
+      getSetting("internalDomains"),
+      mine,
+      sendAt,
+    );
+  };
+  const scheduledAt = scheduled && scheduled.at > Date.now() / 1000 ? scheduled.at : null;
+  useEffect(() => {
+    if (remindTouched.current) return;
+    if (getSetting("remind.auto") !== "external") return;
+    setRemindState(autoFor([...to, ...cc, ...bcc], scheduledAt ?? Math.floor(Date.now() / 1000)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [to, cc, bcc, scheduledAt]);
   const [dragging, setDragging] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -449,13 +455,16 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     // passed sends now (the undo window still applies).
     const when = sendTime(later, scheduled, Date.now() / 1000);
     // E2: a reminder that is not after the send time: ⌘↵ opens the Remind picker instead.
-    if (remindConflicts(remind, when?.at)) {
+    const conflict = remindConflictReason(remind, when?.at);
+    if (conflict) {
       if (later) setScheduled({ at: later.at, label: later.label });
-      setProblem("The reminder is not after the send time. Pick a new one.");
+      setProblem(conflict);
       openRemind();
       return true;
     }
     const sendAt = when?.at ?? Math.floor(Date.now() / 1000);
+    // E4: an untouched default reminder is worked out for the real send time (weekdays only).
+    const rem = !remindTouched.current && remind ? autoFor(all, sendAt) : remind;
     finished.current = true;
     autosave.schedule(p);
     onSend({
@@ -469,8 +478,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       subject: p.subject ?? "",
       sendAt: when?.at,
       sendAtLabel: when?.label,
-      remind: remindOptions(remind),
-      remindText: remind ? remindToastText(remind, sendAt) : undefined,
+      remind: remindOptions(rem),
+      remindText: rem ? remindToastText(rem, sendAt) : undefined,
       patch: p,
     });
     return true;
@@ -978,6 +987,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             current={remind ? (remind.at ?? (keeps ? scheduled!.at : Math.floor(Date.now() / 1000)) + (remind.afterSendSecs ?? 0)) : null}
             presetInputs={REMIND_PRESETS}
             base={keeps ? new Date(scheduled!.at * 1000) : undefined}
+            validate={remindValidator(keeps ? scheduled!.at : undefined)}
             onKey={(e) => {
               const c = chordFromEvent(e.nativeEvent);
               const ks = keymap.keysFor("composer.remind");

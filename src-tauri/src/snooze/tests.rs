@@ -633,6 +633,30 @@ fn follow_up_set_takes_a_time_and_a_mode() {
     assert_eq!((l.len(), l[0].due, l[0].cancel_on_reply), (1, NOW + 9000, true));
 }
 
+/// Review fix: a reminder set on a thread where someone already answered my last message
+/// counts replies from now on, so it fires (instead of resolving as replied at once).
+#[test]
+fn reminder_on_an_already_answered_thread_counts_replies_from_now() {
+    let e = env();
+    let gt = outside_inbox(&e, G, G_INBOX, 0);
+    e.insert_msg(G, &gt, "mine-1", NOW - 3 * 86_400, G_ME, false);
+    e.insert_msg(G, &gt, "theirs-1", NOW - 2 * 86_400, "dana@x.test", false);
+    e.w.follow_up_set(G, &gt, NOW + 3600, true, NOW).unwrap();
+    e.w.note_sync_state(G, SyncState::Idle);
+    e.w.on_mail_changed(&e.changed(G, &["theirs-1"]), NOW + 10);
+    assert_eq!(e.w.follow_ups_list().unwrap().len(), 1, "the old answer does not cancel it");
+    e.w.tick(NOW + 3600);
+    let ev = e.events.take();
+    assert_eq!(ev.len(), 1, "it fires");
+    // A reply after the reminder was set still cancels a new one.
+    e.w.follow_up_set(G, &gt, NOW + 7200, true, NOW + 3700).unwrap();
+    e.insert_msg(G, &gt, "theirs-2", NOW + 3800, "dana@x.test", false);
+    e.w.on_mail_changed(&e.changed(G, &["theirs-2"]), NOW + 3810);
+    e.w.tick(NOW + 7200);
+    assert!(e.events.take().is_empty());
+    assert!(e.w.follow_ups_list().unwrap().is_empty(), "resolved as replied");
+}
+
 /// "Regardless": a reply does not cancel it; it fires at its time.
 #[test]
 fn regardless_reminder_fires_even_after_a_reply() {
@@ -718,6 +742,25 @@ fn due_reminder_waits_for_a_sync_pass() {
     assert_eq!(ev.len(), 1);
     assert!(ev[0].items[0].unchecked);
     assert!(e.w.returned_list().iter().any(|r| r.thread_id == gt2 && r.unchecked));
+
+    // A sleep is seen by the pass itself (wall clock ahead of the sleep-excluding clock), so a
+    // reminder due during the sleep waits for a fresh sync even before the wake hook runs.
+    e.w.note_sync_state(G, SyncState::Idle);
+    let gt4 = outside_inbox(&e, G, G_INBOX, 3);
+    let due4 = t + 7200;
+    e.w.follow_up_set(G, &gt4, due4, true, NOW).unwrap();
+    let (wall, mono) = (std::time::SystemTime::now(), std::time::Instant::now());
+    e.w.detect_sleep(wall, mono);
+    e.w.detect_sleep(wall + std::time::Duration::from_secs(9 * 3600), mono + std::time::Duration::from_secs(2));
+    e.w.tick(due4 + 60);
+    assert!(e.events.take().is_empty(), "waits for the post-wake sync");
+    // The account syncs; the late wake hook does not undo that.
+    e.w.note_sync_state(G, SyncState::Idle);
+    e.w.on_wake();
+    e.w.tick(due4 + 70);
+    let ev = e.events.take();
+    assert_eq!(ev.len(), 1);
+    assert!(!ev[0].items[0].unchecked, "checked after the sync pass");
 
     // "Regardless" reminders do not wait: there is no reply to check.
     let gt3 = outside_inbox(&e, G, G_INBOX, 2);

@@ -40,7 +40,7 @@
 
 import { addMonthsDay, atDay, daysToNextWeekStart, dayIn, formatDayMonth, formatWall, formatWhen, hhmm, laterAt, MINUTE_MS, WEEKDAY_NAMES } from "./calc";
 import { resolveOptions, type ResolvedOptions, type WhenOptions } from "./options";
-import { dayNum, fixedZone, fromDayNum, isDst, offsetAt, wallOf, zoneAbbr, zoneCity, type ZoneId } from "./zone";
+import { dayNum, fixedZone, fromDayNum, isDst, offsetAt, offsetLabel, wallOf, zoneAbbr, zoneCity, type ZoneId } from "./zone";
 
 export interface WhenOk {
   at: Date;
@@ -189,7 +189,7 @@ type Tok =
   | { k: "off"; min: number } // +5:45, utc+8
   | { k: "clock"; h: number; m: number; raw: string } // 9:30
   | { k: "dec"; i: string; f: string } // 9.30 or 1.5
-  | { k: "num"; v: number; raw: string }
+  | { k: "num"; v: number; raw: string; ord?: boolean }
   | { k: "word"; w: string };
 
 const TOKEN_RE =
@@ -202,16 +202,31 @@ const fail = (reason: string): never => {
   throw new ParseError(reason);
 };
 
-/** Split a letter run that is not a word, longest prefix first; null if it cannot be split. */
+/**
+ * Split a letter run that is not a word, longest prefix first; null if it cannot be split.
+ * Memoised by start index (a suffix that cannot be split fails for every prefix), so a long
+ * run such as "amamam…x" is linear-ish, not exponential.
+ */
 function segment(w: string): string[] | null {
-  if (w === "") return [];
-  for (let n = w.length; n >= 1; n--) {
-    const head = w.slice(0, n);
-    if (!splittable(head)) continue;
-    const rest = segment(w.slice(n));
-    if (rest) return [head, ...rest];
-  }
-  return null;
+  const memo = new Map<number, string[] | null>();
+  const go = (i: number): string[] | null => {
+    if (i === w.length) return [];
+    const hit = memo.get(i);
+    if (hit !== undefined) return hit;
+    let res: string[] | null = null;
+    for (let n = w.length; n > i; n--) {
+      const head = w.slice(i, n);
+      if (!splittable(head)) continue;
+      const rest = go(n);
+      if (rest) {
+        res = [head, ...rest];
+        break;
+      }
+    }
+    memo.set(i, res);
+    return res;
+  };
+  return go(0);
 }
 
 function lex(s: string): Tok[] {
@@ -228,7 +243,11 @@ function lex(s: string): Tok[] {
       out.push({ k: "off", min: m[10] === "-" ? -v : v });
     } else if (m[13] !== undefined) out.push({ k: "clock", h: +m[13], m: +m[14], raw: m[0] });
     else if (m[15] !== undefined) out.push({ k: "dec", i: m[15], f: m[16] });
-    else if (m[17] !== undefined) out.push({ k: "num", v: +m[17], raw: m[17] });
+    else if (m[17] !== undefined) {
+      const ord = s[TOKEN_RE.lastIndex] === ORD;
+      if (ord) TOKEN_RE.lastIndex++;
+      out.push(ord ? { k: "num", v: +m[17], raw: m[17], ord } : { k: "num", v: +m[17], raw: m[17] });
+    }
     else if (m[18] !== undefined) {
       const w = m[18];
       if (isWord(w) || (w === "t" && out[out.length - 1]?.k === "iso")) out.push({ k: "word", w });
@@ -238,17 +257,22 @@ function lex(s: string): Tok[] {
         for (const p of parts as string[]) out.push({ k: "word", w: p });
       }
     } else if (m[19] !== undefined) continue;
+    else if (m[20] === ORD) fail("not a day of the month");
     else fail(m[20] === "-" || m[20] === "+" ? `stray ‘${m[20]}’` : `unknown character ‘${m[20]}’`);
   }
   return out;
 }
 
+/** Marks an ordinal ("15th") through lexing; never typed (control characters are stripped first). */
+const ORD = "\u0001";
+
 function normalize(input: string): string {
   return input
+    .replace(/[\u0000-\u001f]/g, " ")
     .toLowerCase()
     .replace(/\b([ap])\.\s?m\b\.?/g, "$1m")
     .replace(/([a-z])\./g, "$1") // "mon." "dec."
-    .replace(/(\d)(?:st|nd|rd|th)\b/g, "$1")
+    .replace(/(\d)(?:st|nd|rd|th)\b/g, `$1${ORD}`)
     .replace(/\bnew\s+york\b/g, "newyork")
     .replace(/\bhong\s+kong\b/g, "hongkong")
     .replace(/[,;@]+/g, " ")
@@ -268,10 +292,20 @@ type Day =
   | { k: "nextweek" }
   | { k: "nextmonth" }
   | { k: "weekend"; mod: "this" | "next" | null }
-  | { k: "date"; y?: number; mo: number; d: number; dow?: number; monthFirst?: boolean };
+  | { k: "date"; y?: number; mo: number; d: number; dow?: number; monthFirst?: boolean }
+  /** An ordinal with no month ("the 15th"): the next 15th. */
+  | { k: "dom"; d: number; dow?: number };
 
 /** Minutes after midnight: one exact value, or bare-hour candidates (h and h+12). */
-type Time = { k: "exact"; min: number } | { k: "bare"; cands: number[] };
+type Time = { k: "exact"; min: number; word?: boolean } | { k: "bare"; cands: number[] };
+
+/** Hours a part of day may qualify ("tom eve 8" = 20:00): [from, to) in minutes. */
+const PART_RANGE: Record<Part, [number, number]> = {
+  morning: [4 * 60, 12 * 60],
+  afternoon: [12 * 60, 18 * 60],
+  evening: [16 * 60, 24 * 60],
+  night: [18 * 60, 24 * 60],
+};
 
 interface Slots {
   dur: { min: number; day: number; month: number; sub: boolean; cal: boolean } | null;
@@ -280,6 +314,8 @@ interface Slots {
   later: boolean;
   mod: "this" | "next" | null;
   zone: (ZoneWord & { typed: string }) | null;
+  /** A part of day ("eve", "tonight"): the time, or which half of a bare hour. */
+  part: { kind: Part; tonight: boolean } | null;
 }
 
 const isMeridiem = (t: Tok | undefined): boolean => !!t && t.k === "word" && MERIDIEM.has(t.w);
@@ -305,12 +341,14 @@ function plausible(mo: number, d: number): boolean {
   return mo >= 1 && mo <= 12 && d >= 1 && d <= MAX_DAYS_IN_MONTH[mo - 1];
 }
 
-/** A 4-digit number in a year position. */
-const yearTok = (t: Tok | undefined): number | undefined =>
-  t && t.k === "num" && t.raw.length === 4 && t.v >= 2000 && t.v <= 2099 ? t.v : undefined;
+/** A 4-digit number in a year position: this year to 2099 (earlier is HHMM, "12 dec 2015" = 20:15). */
+const yearTok = (t: Tok | undefined, yearNow: number): number | undefined =>
+  t && t.k === "num" && !t.ord && t.raw.length === 4 && t.v >= yearNow && t.v <= 2099 ? t.v : undefined;
 
-function fill(toks: Tok[], o: ResolvedOptions): Slots {
-  const s: Slots = { dur: null, day: null, time: null, later: false, mod: null, zone: null };
+const isMonth = (t: Tok | undefined): boolean => !!t && t.k === "word" && t.w in MONTHS;
+
+function fill(toks: Tok[], o: ResolvedOptions, yearNow: number): Slots {
+  const s: Slots = { dur: null, day: null, time: null, later: false, mod: null, zone: null, part: null };
   let lastUnit = null as Unit | null;
 
   const addDur = (n: number, u: Unit) => {
@@ -323,14 +361,26 @@ function fill(toks: Tok[], o: ResolvedOptions): Slots {
     lastUnit = u;
   };
   const setTime = (t: Time) => {
-    if (s.time) fail("two times");
+    if (s.time) {
+      // "12 noon", "12 midnight": the word settles a bare 12.
+      const merge = (x: Time, y: Time): Time | null =>
+        x.k === "bare" && y.k === "exact" && y.word && x.cands.includes(y.min) ? y : null;
+      const m = merge(s.time, t) ?? merge(t, s.time);
+      if (!m) fail("two times");
+      s.time = m;
+      return;
+    }
     s.time = t;
+  };
+  const setPart = (kind: Part, tonight: boolean) => {
+    if (s.part) fail("two times");
+    s.part = { kind, tonight };
   };
   const setDay = (d: Day) => {
     if (!s.day) { s.day = d; return; }
-    // "thu dec 24": a plain weekday next to a date is a consistency check.
-    if (d.k === "date" && s.day.k === "weekday" && !s.day.mod && !s.day.nextWeek) { s.day = { ...d, dow: s.day.wd }; return; }
-    if (d.k === "weekday" && !d.mod && !d.nextWeek && s.day.k === "date" && s.day.dow === undefined) { s.day = { ...s.day, dow: d.wd }; return; }
+    // "thu dec 24", "sat the 5th": a plain weekday next to a date is a consistency check.
+    if ((d.k === "date" || d.k === "dom") && s.day.k === "weekday" && !s.day.mod && !s.day.nextWeek) { s.day = { ...d, dow: s.day.wd }; return; }
+    if (d.k === "weekday" && !d.mod && !d.nextWeek && (s.day.k === "date" || s.day.k === "dom") && s.day.dow === undefined) { s.day = { ...s.day, dow: d.wd }; return; }
     fail("two days");
   };
   const setZone = (z: ZoneWord, typed: string) => {
@@ -366,7 +416,7 @@ function fill(toks: Tok[], o: ResolvedOptions): Slots {
         break;
       case "off": {
         if (t.min < -12 * 60 || t.min > 14 * 60) fail("offset out of range");
-        setZone({ id: fixedZone(t.min) }, "offset");
+        setZone({ id: fixedZone(t.min) }, offsetLabel(t.min));
         break;
       }
       case "clock": {
@@ -387,6 +437,13 @@ function fill(toks: Tok[], o: ResolvedOptions): Slots {
       }
       case "num": {
         const u = unitOf(next);
+        if (t.ord && !isMonth(next)) {
+          // "the 15th", "sat the 5th": a day of the month, never a clock hour.
+          if (t.raw.length > 2 || t.v < 1 || t.v > 31) fail("no such date");
+          if (isMeridiem(next) || u) fail("not a time");
+          setDay({ k: "dom", d: t.v });
+          break;
+        }
         if (isMeridiem(next)) {
           if (t.raw.length >= 3 && t.raw.length <= 4) setTime({ k: "exact", min: meridiemMinutes(Math.floor(t.v / 100), t.v % 100, isPm(next)) });
           else if (t.raw.length <= 2) setTime({ k: "exact", min: meridiemMinutes(t.v, 0, isPm(next)) });
@@ -398,7 +455,7 @@ function fill(toks: Tok[], o: ResolvedOptions): Slots {
         } else if (next && next.k === "word" && next.w in MONTHS) {
           // "24 dec" [2027]
           if (t.raw.length > 2 || !plausible(MONTHS[next.w] + 1, t.v)) fail("no such date");
-          const y = yearTok(toks[i + 2]);
+          const y = yearTok(toks[i + 2], yearNow);
           setDay({ k: "date", y, mo: MONTHS[next.w], d: t.v });
           i += y !== undefined ? 2 : 1;
         } else if (lastUnit === "hour" && s.dur && !s.time && t.v < 60 && !next) {
@@ -441,7 +498,7 @@ function fill(toks: Tok[], o: ResolvedOptions): Slots {
           setDay({ k: "tomorrow" });
         } else if (w === "tonight" || w === "tonite") {
           setDay({ k: "today" });
-          setTime({ k: "exact", min: o.night });
+          setPart("night", true);
         } else if (w === "later") {
           if (s.later) fail("two times");
           s.later = true;
@@ -479,11 +536,11 @@ function fill(toks: Tok[], o: ResolvedOptions): Slots {
             setDay({ k: "today" });
             s.mod = null;
           }
-          setTime({ k: "exact", min: o[PARTS[w]] });
+          setPart(PARTS[w], false);
         } else if (w === "noon") {
-          setTime({ k: "exact", min: 12 * 60 });
+          setTime({ k: "exact", min: 12 * 60, word: true });
         } else if (w === "midnight") {
-          setTime({ k: "exact", min: 0 });
+          setTime({ k: "exact", min: 0, word: true });
         } else if (w in MONTHS) {
           // "dec 24" [2027]; a number followed by am/pm or a unit is a time or duration, not a day.
           const dn = next && next.k === "num" && next.raw.length <= 2 ? next : null;
@@ -491,10 +548,12 @@ function fill(toks: Tok[], o: ResolvedOptions): Slots {
           if (!dn || isMeridiem(after) || unitOf(after)) fail("incomplete date");
           const day = (dn as Extract<Tok, { k: "num" }>).v;
           if (!plausible(MONTHS[w] + 1, day)) fail("no such date");
-          const y = yearTok(after);
+          const y = yearTok(after, yearNow);
           setDay({ k: "date", y, mo: MONTHS[w], d: day });
           i += y !== undefined ? 2 : 1;
         } else if (w in ZONES) {
+          // "utc +8", "gmt -5": the offset that follows is the zone.
+          if ((w === "utc" || w === "gmt") && next && next.k === "off") break;
           setZone(ZONES[w], w);
         } else fail(`unknown word ‘${w}’`);
         break;
@@ -502,6 +561,22 @@ function fill(toks: Tok[], o: ResolvedOptions): Slots {
     }
   }
   if (s.mod) fail("incomplete");
+  if (s.part) {
+    // A part of day alone is its time; with a clock time it picks the half of a bare hour
+    // ("tonight 10" = 22:00, "tom morning 8" = 08:00) or must agree with it.
+    const p = s.part;
+    const [lo, hi] = PART_RANGE[p.kind];
+    const inR = (m: number) => m >= lo && m < hi;
+    const t = s.time;
+    if (!t) s.time = { k: "exact", min: o[p.kind] };
+    else if (t.k === "bare") {
+      const c = t.cands.find(inR);
+      if (c === undefined) fail(`${hhmm(t.cands[0])} is not in the ${p.kind}`);
+      s.time = { k: "exact", min: c as number };
+    } else if (t.min === 0 && p.tonight) {
+      s.day = { k: "tomorrow" }; // "midnight tonight": the coming midnight
+    } else if (!inR(t.min)) fail(`${hhmm(t.min)} is not in the ${p.kind}`);
+  }
   if (!s.dur && !s.day && !s.time && !s.later && !s.zone) fail("incomplete");
   return s;
 }
@@ -584,43 +659,71 @@ function resolveNext(c: Ctx, t: Time): number {
   }
   if (!best) fail("that time has passed");
   const b = best as { dn: number; min: number };
+  if (!cands.length) c.flags.push(`${hhmm(b.min)} is outside ${hhmm(c.o.workStart)}–${hhmm(c.o.workEnd)}`);
   return at(c, b.dn, b.min);
 }
 
+/**
+ * A named day (date, day of month, weekday) at `t`. When that day is today a bare hour
+ * follows the explicit-today rule ("4 dec 8" at 15:30 = 20:00); a time gone fails.
+ */
+function onDay(c: Ctx, dn: number, t: Time | null, fallback: number): number {
+  if (dn === c.today && t && t.k === "bare") return resolveToday(c, t);
+  const min = dayMinute(c, t, fallback);
+  const ms = atDay(c.Z, dn, min).ms;
+  if (ms <= c.nowMs) fail(dn === c.today ? `${formatDayMonth(dn)} ${hhmm(min)} has passed` : "in the past");
+  return at(c, dn, min);
+}
+
+function checkDow(dn: number, dow: number | undefined) {
+  if (dow === undefined) return;
+  const cd = fromDayNum(dn);
+  if (cd.dow !== dow) fail(`${formatDayMonth(dn)} ${cd.y} is a ${WEEKDAY_NAMES[cd.dow]}`);
+}
+
+/** "the 15th": the next 15th whose time is still ahead (today's, if so), flagged with its date. */
+function resolveDom(c: Ctx, day: Extract<Day, { k: "dom" }>, t: Time | null): number {
+  const cd = fromDayNum(c.today);
+  for (let k = 0; k <= 12; k++) {
+    const y = cd.y + Math.floor((cd.m + k) / 12);
+    const m = (cd.m + k) % 12;
+    if (new Date(Date.UTC(y, m + 1, 0)).getUTCDate() < day.d) continue;
+    const dn = dayNum(y, m, day.d);
+    if (dn < c.today) continue;
+    checkDow(dn, day.dow);
+    const ms = onDay(c, dn, t, c.o.morning);
+    c.flags.push(`the ${day.d}${ordSuffix(day.d)} = ${WEEKDAY_NAMES[fromDayNum(dn).dow].slice(0, 3)} ${formatDayMonth(dn)}${y !== cd.y ? ` ${y}` : ""}`);
+    return ms;
+  }
+  fail("no such date");
+  return 0;
+}
+
+const ordSuffix = (d: number) => (d % 10 === 1 && d !== 11 ? "st" : d % 10 === 2 && d !== 12 ? "nd" : d % 10 === 3 && d !== 13 ? "rd" : "th");
+
 function resolveDate(c: Ctx, day: Extract<Day, { k: "date" }>, t: Time | null): number {
-  const min = dayMinute(c, t, c.o.morning);
   const homeYear = fromDayNum(c.today).y;
   const valid = (y: number) => {
     const dt = new Date(Date.UTC(y, day.mo, day.d));
     return dt.getUTCFullYear() === y && dt.getUTCMonth() === day.mo && dt.getUTCDate() === day.d;
   };
-  const checkDow = (y: number) => {
-    if (day.dow === undefined) return;
-    const dn = dayNum(y, day.mo, day.d);
-    const real = fromDayNum(dn).dow;
-    if (real !== day.dow) fail(`${formatDayMonth(dn)} ${y} is a ${WEEKDAY_NAMES[real]}`);
-  };
   if (day.monthFirst) c.flags.push(`read month first: ${formatDayMonth(dayNum(2000, day.mo, day.d))}`);
   if (day.y !== undefined) {
     if (!valid(day.y)) fail("no such date");
-    checkDow(day.y);
     const dn = dayNum(day.y, day.mo, day.d);
-    const ms = atDay(c.Z, dn, min).ms;
-    if (ms <= c.nowMs) fail(dn === c.today ? `${formatDayMonth(dn)} ${hhmm(min)} has passed` : "in the past");
-    return at(c, dn, min);
+    checkDow(dn, day.dow);
+    if (dn < c.today) fail("in the past");
+    return onDay(c, dn, t, c.o.morning);
   }
   for (let y = homeYear; y <= homeYear + 8; y++) {
     if (!valid(y)) continue;
     const dn = dayNum(y, day.mo, day.d);
     if (dn < c.today) continue;
-    const ms = atDay(c.Z, dn, min).ms;
-    if (ms <= c.nowMs) {
-      // Today's date with the time already gone: never pushed a year.
-      fail(`${formatDayMonth(dn)} ${hhmm(min)} has passed`);
-    }
-    checkDow(y);
-    if (y !== homeYear) c.flags.push(`${y}: ${formatDayMonth(dn)} has passed this year`);
-    return at(c, dn, min);
+    // Today's date with the time already gone fails in onDay: never pushed a year.
+    checkDow(dn, day.dow);
+    const ms = onDay(c, dn, t, c.o.morning);
+    if (y !== homeYear) c.flags.push(valid(homeYear) ? `${y}: ${formatDayMonth(dn)} has passed this year` : `next ${formatDayMonth(dn)} is in ${y}`);
+    return ms;
   }
   fail("no such date");
   return 0;
@@ -633,7 +736,7 @@ function resolve(s: Slots, now: Date, o: ResolvedOptions, flags: string[]): numb
   const c: Ctx = { o, H, Z, nowMs, today: dayIn(H, nowMs), flags, zname: s.zone ? ` ${s.zone.abbr ?? zoneAbbr(Z, nowMs)}` : "" };
 
   if (s.later || (s.day?.k === "today" && !s.time && !s.dur)) {
-    if (s.zone) fail("‘later’ takes no zone");
+    if (s.zone) fail(s.later ? "‘later’ takes no zone" : "add a time");
     if (s.dur || s.time || (s.day && s.day.k !== "today") || (s.later && s.day && s.day.k !== "today")) fail("‘later’ takes no day or time");
     return laterAt(now, o).at.getTime();
   }
@@ -642,6 +745,10 @@ function resolve(s: Slots, now: Date, o: ResolvedOptions, flags: string[]): numb
     const { min, day, month, sub, cal } = s.dur;
     if (s.day) fail("a duration takes no day");
     if (min === 0 && day === 0 && month === 0) fail("zero duration");
+    // Bounded before any date math: "9999999999h" is refused, not overflowed.
+    if (!Number.isFinite(min + day + month) || min > o.maxDays * 1440 || day > o.maxDays || month > Math.ceil(o.maxDays / 28)) {
+      fail("more than 5 years ahead");
+    }
     if (sub && !cal) {
       if (s.time) fail("hours/minutes cannot take a clock time");
       if (s.zone) fail("a duration in hours takes no zone");
@@ -650,10 +757,11 @@ function resolve(s: Slots, now: Date, o: ResolvedOptions, flags: string[]): numb
     if (sub && (s.time || s.zone)) fail("hours/minutes cannot take a clock time");
     const nw = wallOf(H, nowMs);
     const dn = addMonthsDay(c.today, month) + day;
-    if (dn - c.today > o.maxDays) fail("more than 5 years ahead");
+    if (!Number.isFinite(dn) || dn - c.today > o.maxDays) fail("more than 5 years ahead");
     if (!s.time) {
       if (s.zone) fail(`add a time for ${s.zone.typed.toUpperCase()}`);
-      return atDay(H, dn, nw.min).ms + min * MINUTE_MS;
+      // In the home zone; a wall time moved by DST or met twice is flagged like any other.
+      return at(c, dn, nw.min) + min * MINUTE_MS;
     }
     return at(c, dn, dayMinute(c, s.time, o.morning));
   }
@@ -679,13 +787,20 @@ function resolve(s: Slots, now: Date, o: ResolvedOptions, flags: string[]): numb
       return at(c, dayNum(cd.y, cd.m + 1, 1), dayMinute(c, s.time, o.morning));
     }
     case "weekday": {
-      const min = dayMinute(c, s.time, o.morning);
       if (day.nextWeek) {
         const offset = (day.wd - o.weekStart + 7) % 7;
-        return at(c, c.today + daysToNextWeekStart(nowDow, o.weekStart) + offset, min);
+        return at(c, c.today + daysToNextWeekStart(nowDow, o.weekStart) + offset, dayMinute(c, s.time, o.morning));
       }
       let delta = (day.wd - nowDow + 7) % 7;
       if (day.mod === "next" && delta === 0) delta = 7;
+      const t = s.time;
+      if (delta === 0 && t && t.k === "bare") {
+        // Today is that weekday: today if a preferred reading of the hour is still ahead ("fri 8" = 20:00).
+        const ahead = [...t.cands].sort((a, b) => a - b).filter((m) => inWork(m, o) && atDay(Z, c.today, m).ms > nowMs);
+        if (ahead.length) return at(c, c.today, ahead[0]);
+        delta = 7;
+      }
+      const min = dayMinute(c, t, o.morning);
       if (atDay(Z, c.today + delta, min).ms <= nowMs) delta += 7;
       if (day.mod === "next") flags.push(`next ${WEEKDAY_NAMES[day.wd]} = the first after today`);
       return at(c, c.today + delta, min);
@@ -693,12 +808,21 @@ function resolve(s: Slots, now: Date, o: ResolvedOptions, flags: string[]): numb
     case "weekend": {
       const min = dayMinute(c, s.time, o.weekendTime);
       let delta = (o.weekendDay - nowDow + 7) % 7;
+      if (day.mod === "next") {
+        // During a weekend (its first or second day) "next weekend" is the coming one;
+        // on a weekday it is the one after this week's.
+        const inWeekend = nowDow === o.weekendDay || nowDow === (o.weekendDay + 1) % 7;
+        if (inWeekend) delta = delta === 0 ? 7 : delta;
+        else delta += 7;
+        return at(c, c.today + delta, min);
+      }
       if (atDay(Z, c.today + delta, min).ms <= nowMs) delta += 7;
-      if (day.mod === "next") delta += 7;
       return at(c, c.today + delta, min);
     }
     case "date":
       return resolveDate(c, day, s.time);
+    case "dom":
+      return resolveDom(c, day, s.time);
   }
 }
 
@@ -720,20 +844,23 @@ export function parseWhen(input: string, now: Date, opts?: WhenOptions): WhenRes
   const text = normalize(input);
   if (!text) return { error: "empty" };
   if (text.length > 80) return { error: "too long" };
-  const o = resolveOptions(opts);
-  const flags: string[] = [];
-  let ms: number;
-  let slots: Slots;
   try {
-    const toks = lex(text);
-    if (toks.length === 0) return { error: "incomplete" };
-    if (toks.length > 12) return { error: "too long" };
-    slots = fill(toks, o);
-    ms = resolve(slots, now, o, flags);
+    return parseText(text, now, resolveOptions(opts));
   } catch (e) {
+    // Never throws: a ParseError says why; anything else (an instant out of range) is "not a time".
     if (e instanceof ParseError) return { error: e.reason };
-    throw e;
+    return { error: "not a time" };
   }
+}
+
+function parseText(text: string, now: Date, o: ResolvedOptions): WhenResult {
+  const flags: string[] = [];
+  const all = lex(text);
+  if (all.length > 12) return { error: "too long" };
+  const toks = all.filter((t) => !(t.k === "word" && FILLER.has(t.w)));
+  if (toks.length === 0) return { error: "incomplete" };
+  const slots = fill(toks, o, fromDayNum(dayIn(o.homeZone, now.getTime())).y);
+  let ms = resolve(slots, now, o, flags);
   const nowMs = now.getTime();
   if (!Number.isFinite(ms)) return { error: "not a time" };
   ms = Math.floor(ms / MINUTE_MS) * MINUTE_MS;
@@ -748,7 +875,16 @@ export function parseWhen(input: string, now: Date, opts?: WhenOptions): WhenRes
   const atD = new Date(ms);
   const base = { at: atD, label: formatWhen(atD, now), home, flags };
   const z = slots.zone;
-  if (!z) return { ...base, preview: `${home} · ${relWord(dn - today)}` };
+  // The home zone is not the Mac's (Settings → Your time zone while travelling): the chip,
+  // toasts and rows show the Mac's time, so the preview names both.
+  const mac = offsetAt(o.systemZone, ms) !== offsetAt(H, ms) ? o.systemZone : null;
+  const onMac = (s: string) => {
+    if (!mac) return s;
+    const mw = wallOf(mac, ms);
+    const same = dayNum(mw.y, mw.m, mw.d) === dn;
+    return `${s} · ${same ? hhmm(mw.min) : formatWall(mac, ms, yearNow)} on this Mac`;
+  };
+  if (!z) return { ...base, preview: onMac(`${mac ? `${home} ${zoneAbbr(H, ms)}` : home} · ${relWord(dn - today)}`) };
 
   const abbr = z.abbr ?? zoneAbbr(z.id, ms);
   if (z.dst !== undefined && z.region && isDst(z.id, ms) !== z.dst) {

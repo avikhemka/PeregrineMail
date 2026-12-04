@@ -7,6 +7,7 @@ describe("send notices (R6, R7, R10, R13)", () => {
     expect(noticeToast({ ...base, kind: "waiting-engine" })?.text).toBe("Waiting to send — mail engine is restarting");
     expect(noticeToast({ ...base, kind: "still-sending" })?.text).toBe("Still sending…");
     expect(noticeToast({ ...base, kind: "remind-skipped", at: 1 })?.text).toBe("Reminder not set");
+    expect(noticeToast({ ...base, kind: "remind-failed", detail: "x" })).toMatchObject({ text: "Reminder not set", tone: "danger" });
     expect(noticeToast({ ...base, kind: "failed", detail: "550" })).toBeNull();
     expect(noticeToast({ ...base, kind: "stuck-unknown" })).toBeNull();
   });

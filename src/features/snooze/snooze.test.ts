@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { presets } from "../../lib/when";
 import { parseWhen } from "../../lib/when";
 import { dueBucket, dueLabel, nextSnoozed, pickerChoice, snoozedText, sortSnoozes, toUnix, whenPickerKey } from "./model";
-import { agoText, autoRemind, isRelativeInput, noReplyText, remindChipText, remindConflicts, remindDue, remindFrom, remindFromDraft, remindOptions, remindToastText } from "./remind";
+import { agoText, autoRemind, isRelativeInput, MAX_REMIND_SECS, noReplyText, remindChipText, remindConflictReason, remindConflicts, remindDue, remindFrom, remindFromDraft, remindOptions, remindToastText, remindValidator } from "./remind";
 import { SnoozeStore } from "./store";
 import { installWorkflowMock, type MockThreadLike } from "./mockWorkflow";
 
@@ -115,6 +115,25 @@ describe("Remind (SNZ-5, 0.2.11)", () => {
     expect(remindConflicts(r, 1000)).toBe(false);
     expect(remindConflicts(r, 2000)).toBe(true);
     expect(remindConflicts({ afterSendSecs: 60, ifNoReply: true }, 99999)).toBe(false);
+  });
+  it("the year limit is the backend's, checked before the composer closes (review fix)", () => {
+    expect(remindConflictReason({ at: 1000 + MAX_REMIND_SECS + 60, ifNoReply: true }, 1000)).toMatch(/more than a year/);
+    expect(remindConflictReason({ afterSendSecs: MAX_REMIND_SECS + 1, ifNoReply: true }, 1000)).toMatch(/more than a year/);
+    expect(remindConflictReason({ at: 1000 + MAX_REMIND_SECS, ifNoReply: true }, 1000)).toBeNull();
+  });
+  it("the Remind picker refuses a time before the send or over a year out (review fix)", () => {
+    const send = sec(new Date(2026, 11, 11, 9, 0));
+    const v = remindValidator(send);
+    const ok = (s: string, base = NOW) => {
+      const r = parseWhen(s, base);
+      if (!("at" in r)) throw new Error(r.error);
+      return r;
+    };
+    expect(v(ok("10 dec"))).toMatch(/^before it sends/);
+    expect(v(ok("12 dec"))).toBeNull();
+    expect(v(ok("12 dec 2028"))).toBe("reminders go up to a year after it sends");
+    expect(remindValidator()(ok("1 jan 2028"))).toBe("reminders go up to a year ahead");
+    expect(remindValidator()(ok("tom"))).toBeNull();
   });
   it("comes back from a reopened draft (R14), old followUpDays too", () => {
     expect(remindFromDraft({ remind: { afterSendSecs: 60, ifNoReply: false } })).toEqual({ at: undefined, afterSendSecs: 60, ifNoReply: false });

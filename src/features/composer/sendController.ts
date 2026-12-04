@@ -31,6 +31,8 @@ interface Live {
   /** The toast is the undo-window "Sent · Undo" one (it goes on release). False with an undo
    *  window of 0: then "Sent" keeps its own short ttl instead of flashing away on `queued`. */
   undoToast: boolean;
+  /** R9: the toast says "Sending… trying again" (an automatic retry is pending). */
+  retrying?: boolean;
 }
 
 const live = new Map<string, Live>();
@@ -65,15 +67,27 @@ function apply(l: Live, e: OutboxUpdateEvent) {
     case "confirm-pending":
       // Out of the undo window: the "Sent" toast has said all there is (failures still speak).
       release(l);
-      if (l.undoToast) dismissToast(l.toast);
+      if (l.retrying) {
+        // The retry is handed over (queued / sending): still "Sending…" until it is out.
+        if (e.state !== "confirm-pending") return;
+        l.retrying = false;
+        say(l, { text: "Sent", detail: undefined, ttl: 3000 });
+      } else if (l.undoToast) dismissToast(l.toast);
       return;
     case "sent":
       release(l);
-      if (l.undoToast) dismissToast(l.toast);
+      if (l.retrying) say(l, { text: "Sent", detail: undefined, ttl: 3000 });
+      else if (l.undoToast) dismissToast(l.toast);
       live.delete(l.outboxId);
       return;
     case "failed":
     case "unknown":
+      // R9: certain non-delivery, retried automatically: keep tracking the send.
+      if (e.state === "failed" && e.autoRetryAt) {
+        l.retrying = true;
+        say(l, { text: "Sending…", detail: "The mail engine wasn’t ready. Trying again.", keys: undefined, keysLabel: undefined, action: undefined, ttl: null });
+        return;
+      }
       say(l, {
         tone: "danger",
         text: e.state === "failed" ? "Couldn’t send your message" : "Not sure your message was sent",

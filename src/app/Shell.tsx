@@ -45,7 +45,7 @@ import { WhenPicker } from "../features/snooze/WhenPicker";
 import { SnoozedView } from "../features/snooze/SnoozedView";
 import { cancelThreadReminders, clearReturnedBadge, lastSnoozeAt, setThreadReminder, snoozeThreads, startSnoozeEvents, undoLastSnooze } from "../features/snooze/controller";
 import { remindStore } from "../features/snooze/remindStore";
-import { REMIND_PRESETS, modeText } from "../features/snooze/remind";
+import { REMIND_PRESETS, modeText, remindValidator } from "../features/snooze/remind";
 import { startSendNotices } from "../features/scheduled/notices";
 import { snoozeStore } from "../features/snooze/store";
 import { ScheduledView } from "../features/scheduled/ScheduledView";
@@ -224,6 +224,15 @@ export function Shell() {
   // E3: the Remind picker on a thread (H on a thread with a reminder, or one outside the inbox
   // whose last message is yours; palette "Remind me…").
   const [remindPick, setRemindPick] = useState<{ row: ThreadRow; ifNoReply: boolean } | null>(null);
+  /** ⌘⇧H / Tab → mode in the Remind picker. On a thread that already has a reminder it is
+   *  saved at once, at the same time (as the composer does); otherwise the next pick uses it. */
+  const setRemindMode = (ifNoReply: boolean) => {
+    const p = remindPick;
+    if (!p || p.ifNoReply === ifNoReply) return;
+    setRemindPick({ ...p, ifNoReply });
+    const cur = remindStore.get(p.row.id);
+    if (cur && cur.due * 1000 > Date.now()) void setThreadReminder(p.row, new Date(cur.due * 1000), ifNoReply);
+  };
   /** ACT-4: the snooze / move picker is for everything selected (the rows in the pickers are
    *  the loaded ones; the rest comes from Rust when the choice is made). */
   const pickAll = useRef<AllSelection | null>(null);
@@ -1563,17 +1572,18 @@ export function Shell() {
           headerNote={modeText(remindPick.ifNoReply)}
           current={remindStore.get(remindPick.row.id)?.due ?? null}
           presetInputs={REMIND_PRESETS}
+          validate={remindValidator()}
           onKey={(e) => {
             const c = chordFromEvent(e.nativeEvent);
             if (c && keymap.keysFor("composer.remind").includes(c)) {
-              setRemindPick((p) => (p ? { ...p, ifNoReply: !p.ifNoReply } : p));
+              setRemindMode(!remindPick.ifNoReply);
               return true;
             }
             return false;
           }}
           options={[
-            { id: "ifNoReply", label: "If no reply", pressed: remindPick.ifNoReply, onSelect: () => setRemindPick((p) => (p ? { ...p, ifNoReply: true } : p)) },
-            { id: "regardless", label: "Regardless", pressed: !remindPick.ifNoReply, onSelect: () => setRemindPick((p) => (p ? { ...p, ifNoReply: false } : p)) },
+            { id: "ifNoReply", label: "If no reply", pressed: remindPick.ifNoReply, onSelect: () => setRemindMode(true) },
+            { id: "regardless", label: "Regardless", pressed: !remindPick.ifNoReply, onSelect: () => setRemindMode(false) },
             ...(remindStore.get(remindPick.row.id)
               ? [{ id: "remove", label: "Remove reminder", onSelect: () => { const id = remindPick.row.id; setRemindPick(null); void cancelThreadReminders([id]); } }]
               : []),

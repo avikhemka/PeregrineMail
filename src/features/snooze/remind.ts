@@ -60,10 +60,38 @@ export function remindFromDraft(d: { remind?: RemindOptions; followUpDays?: numb
   return null;
 }
 
-/** E2: an absolute reminder that is not after the send time cannot be kept. */
+/** The backend's limit (compose MAX_REMIND_SECS, workflow MAX_FOLLOW_UP_DAYS): a year after the send. */
+export const MAX_REMIND_SECS = 365 * 86_400;
+
+/** Why a reminder cannot be kept with a send at `sendAt` (unix s, default now), or null. */
+export function remindConflictReason(r: RemindState | null, sendAt: number | undefined): string | null {
+  if (!r) return null;
+  const send = sendAt ?? Math.floor(Date.now() / 1000);
+  if (r.afterSendSecs != null) return r.afterSendSecs > MAX_REMIND_SECS ? "The reminder is more than a year after the send. Pick a new one." : null;
+  if (r.at == null) return null;
+  if (r.at <= send) return "The reminder is not after the send time. Pick a new one.";
+  if (r.at - send > MAX_REMIND_SECS) return "The reminder is more than a year after the send. Pick a new one.";
+  return null;
+}
+
+/** E2: a reminder that is not after the send time (or over a year after it) cannot be kept. */
 export function remindConflicts(r: RemindState | null, sendAt: number | undefined): boolean {
-  if (!r || r.at == null) return false;
-  return r.at <= (sendAt ?? Math.floor(Date.now() / 1000));
+  return remindConflictReason(r, sendAt) != null;
+}
+
+/**
+ * The Remind picker's check (WhenPicker `validate`): after the send (when Send later is set)
+ * and at most a year after it, the backend's limit, so Enter refuses with the reason instead
+ * of the send or the thread reminder failing after the picker closed.
+ */
+export function remindValidator(sendAt?: number): (r: WhenOk) => string | null {
+  return (r) => {
+    const at = Math.floor(r.at.getTime() / 1000);
+    const send = sendAt ?? Math.floor(Date.now() / 1000);
+    if (sendAt != null && at <= sendAt) return `before it sends (${shortWhen(sendAt)})`;
+    if (at - send > MAX_REMIND_SECS) return sendAt != null ? "reminders go up to a year after it sends" : "reminders go up to a year ahead";
+    return null;
+  };
 }
 
 export const modeText = (ifNoReply: boolean) => (ifNoReply ? "if no reply" : "regardless");

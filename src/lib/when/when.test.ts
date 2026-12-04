@@ -229,7 +229,8 @@ describe.each(ZONES)("grammar in %s", (zone) => {
     ["yesterday", null],
     ["2020-01-01", null],
     ["2026-11-30", null],
-    ["24 dec 2025", null],
+    ["24 dec 2025", "2026-12-24 20:25"], // 2025 is not a year now (A2.3): 20:25
+    ["24 dec 2024", "2026-12-24 20:24"],
     ["0h", null],
     ["0m", null],
     ["0d", null],

@@ -163,8 +163,15 @@ pub struct Workflow {
     synced: Mutex<HashMap<String, bool>>,
     /// Engines disabled (fixture dev): nothing will ever sync, so do not wait.
     assume_synced: std::sync::atomic::AtomicBool,
-    /// R16: follow-up id → when it started waiting for a sync pass (app time).
+    /// R16: follow-up id → when it started waiting for a sync pass (restarted on wake, so
+    /// time asleep does not count towards the 30-minute cap).
     waiting_since: Mutex<HashMap<String, i64>>,
+    /// Wall and monotonic (sleep-excluding) clocks at the last pass: a pass that finds the
+    /// wall clock ahead of the monotonic one by more than a minute saw a sleep (or a clock
+    /// change) and treats it as a wake itself, before firing anything.
+    last_pass: Mutex<Option<(std::time::SystemTime, std::time::Instant)>>,
+    /// When a wake was last handled (by a pass or the debounced wake hook).
+    wake_seen: Mutex<Option<std::time::Instant>>,
 }
 
 fn mail_err<T>(r: anyhow::Result<Option<T>>) -> Result<T> {
@@ -190,6 +197,8 @@ impl Workflow {
             synced: Mutex::new(HashMap::new()),
             assume_synced: std::sync::atomic::AtomicBool::new(false),
             waiting_since: Mutex::new(HashMap::new()),
+            last_pass: Mutex::new(None),
+            wake_seen: Mutex::new(None),
         })
     }
 
@@ -224,10 +233,35 @@ impl Workflow {
         }
     }
 
-    /// System wake: the mail DB may miss what arrived while asleep until each account syncs.
+    /// System wake (the debounced hook): the mail DB may miss what arrived while asleep until
+    /// each account syncs. Ignored when a pass already handled this wake (the hook runs
+    /// seconds later, possibly after an account's post-wake sync pass).
     pub fn on_wake(&self) {
+        if self.wake_seen.lock().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(120)) {
+            return;
+        }
+        self.mark_wake();
+    }
+
+    fn mark_wake(&self) {
         for v in self.synced.lock().values_mut() {
             *v = false;
+        }
+        self.waiting_since.lock().clear();
+        *self.wake_seen.lock() = Some(std::time::Instant::now());
+    }
+
+    /// R16: called at the start of every pass with the real clocks. A gap between the wall
+    /// clock and the sleep-excluding monotonic clock (macOS `Instant`) over a minute means
+    /// the Mac slept since the last pass: handle the wake now, before any reminder fires.
+    pub(crate) fn detect_sleep(&self, wall: std::time::SystemTime, mono: std::time::Instant) {
+        let prev = self.last_pass.lock().replace((wall, mono));
+        let Some((pw, pm)) = prev else { return };
+        let wall_d = wall.duration_since(pw).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let mono_d = mono.saturating_duration_since(pm).as_secs_f64();
+        if wall_d - mono_d > 60.0 {
+            log::info!("workflow: {:.0}s passed while asleep; waiting for fresh sync passes", wall_d - mono_d);
+            self.mark_wake();
         }
     }
 
@@ -626,15 +660,18 @@ impl Workflow {
         }))?;
         let info = info.ok_or_else(|| WorkflowError::NotFound(format!("thread {thread_id}")))?;
         let mine = msgs.iter().rev().find(|m| !m.draft && m.from.iter().any(|e| me.contains(e)));
+        // Someone already answered my last message: only a reply after now cancels this
+        // reminder (otherwise it would be resolved as replied at once and never fire).
+        let answered = mine.is_some_and(|m| msgs.iter().any(|x| x.is_human_reply_from_other(&me, m.date)));
         let f = self.appdb.follow_up_start(
             NewFollowUp {
                 account_id,
                 thread_id,
                 due,
                 cancel_on_reply,
-                sent_message_id: mine.map(|m| m.id.as_str()),
+                sent_message_id: mine.filter(|_| !answered).map(|m| m.id.as_str()),
                 sent_hmid: mine.map(|m| m.hmid.as_str()).filter(|h| !h.is_empty()),
-                sent_at: mine.map(|m| m.date),
+                sent_at: if answered { Some(now) } else { mine.map(|m| m.date) },
             },
             now,
         )?;
@@ -796,6 +833,7 @@ impl Workflow {
     }
 
     fn tick_inner(&self, now: i64) -> Result<()> {
+        self.detect_sleep(std::time::SystemTime::now(), std::time::Instant::now());
         let _g = self.op.lock();
         self.flush_pending();
         let due = self.appdb.due_items(now)?;

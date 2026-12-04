@@ -14,7 +14,7 @@ import { IconBell, IconClockSmall } from "./icons";
 import { workflowApi, type FollowUpItem, type SnoozeItem } from "./api";
 import { cancelSnoozes, cancelThreadReminders, editSnooze, setThreadReminder } from "./controller";
 import { remindStore, useReminders } from "./remindStore";
-import { REMIND_PRESETS, modeText } from "./remind";
+import { REMIND_PRESETS, modeText, remindValidator } from "./remind";
 import { keymap, chordFromEvent } from "../../lib/keys";
 import { dueBucket, dueLabel, sortSnoozes } from "./model";
 import { snoozeStore } from "./store";
@@ -104,7 +104,12 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
     };
   }, [items]);
 
-  useEffect(() => remindStore.start(), []);
+  // Started once for the app; refreshed whenever the view opens (a reminder a send started
+  // while it was closed is listed even if its change event was missed).
+  useEffect(() => {
+    remindStore.start();
+    void remindStore.refresh();
+  }, []);
   const shown = useMemo(() => {
     if (!items) return [];
     const all: Entry[] = [...items.map((s) => ({ ...s, kind: "snooze" as const })), ...remindStore.list().map(fromReminder)];
@@ -155,6 +160,16 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
   useCommand("nav.down", () => follow(1), following && !editing);
   useCommand("nav.up", () => follow(-1), following && !editing);
   useCommand("thread.open", () => (cur ? (onOpen(cur.threadId), true) : false), keys);
+  /** ⌘⇧H / Tab → mode on a reminder being edited: saved at once, at its current time. */
+  const applyEditMode = (m: boolean) => {
+    if (m === editMode) return;
+    setEditMode(m);
+    const t = editing;
+    if (t && t.kind === "remind" && t.until * 1000 > Date.now()) {
+      setEditing({ ...t, cancelOnReply: m });
+      void setThreadReminder({ id: t.threadId, accountId: t.accountId, subject: t.subject ?? "" }, new Date(t.until * 1000), m);
+    }
+  };
   const edit = (s: Entry) => {
     setEditMode(s.cancelOnReply !== false);
     setEditing(s);
@@ -256,17 +271,18 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
           headerNote={modeText(editMode)}
           current={editing.until}
           presetInputs={REMIND_PRESETS}
+          validate={remindValidator()}
           onKey={(e) => {
             const c = chordFromEvent(e.nativeEvent);
             if (c && keymap.keysFor("composer.remind").includes(c)) {
-              setEditMode((m) => !m);
+              applyEditMode(!editMode);
               return true;
             }
             return false;
           }}
           options={[
-            { id: "ifNoReply", label: "If no reply", pressed: editMode, onSelect: () => setEditMode(true) },
-            { id: "regardless", label: "Regardless", pressed: !editMode, onSelect: () => setEditMode(false) },
+            { id: "ifNoReply", label: "If no reply", pressed: editMode, onSelect: () => applyEditMode(true) },
+            { id: "regardless", label: "Regardless", pressed: !editMode, onSelect: () => applyEditMode(false) },
             { id: "remove", label: "Remove reminder", onSelect: () => { const t = editing; setEditing(null); void cancelThreadReminders([t.threadId]); } },
           ]}
           onClose={() => setEditing(null)}

@@ -43,11 +43,13 @@ export interface WhenOptions {
   dateOrder?: "dmy" | "mdy";
   /** The zone days are named in ("tom" is tomorrow here). Default: the system zone, read per call. */
   homeZone?: string;
+  /** The Mac's zone (list rows, chips and toasts show times in it). Default: read per call; tests pin it. */
+  systemZone?: string;
   /** Reject anything further out than this many days. Default 1827 (five years). */
   maxDays?: number;
 }
 
-export const DEFAULT_WHEN_OPTIONS: Readonly<Required<Omit<WhenOptions, "homeZone">>> = {
+export const DEFAULT_WHEN_OPTIONS: Readonly<Required<Omit<WhenOptions, "homeZone" | "systemZone">>> = {
   morning: "09:00",
   afternoon: "14:00",
   evening: "18:00",
@@ -80,6 +82,7 @@ export interface ResolvedOptions {
   laterLimit: number;
   dateOrder: "dmy" | "mdy";
   homeZone: ZoneId;
+  systemZone: ZoneId;
   maxDays: number;
 }
 
@@ -120,6 +123,7 @@ export function resolveOptions(o: WhenOptions = {}): ResolvedOptions {
     laterLimit: clock(o.laterLimit, d.laterLimit),
     dateOrder: o.dateOrder === "mdy" ? "mdy" : "dmy",
     homeZone: home,
+    systemZone: typeof o.systemZone === "string" && o.systemZone && validZone(o.systemZone) ? o.systemZone : systemZone(),
     maxDays: intIn(o.maxDays, 1, 36500, d.maxDays),
   };
 }
