@@ -7,23 +7,23 @@ the change shipped in.
 
 ## Unreleased (0.2.11)
 
-Built and reviewed, waiting to be folded into the next release. Scheduling is still being finished.
+Built and reviewed, waiting to be folded into the next release; items marked (in progress) may not make it. The app's What's New page leaves this section out until it ships.
 
 ### New
 - Drag recipients between To, Cc and Bcc (or reorder them within a field), with a ghost chip and a caret showing where it lands; `Esc` or dropping outside cancels. When Cc and Bcc are hidden, the To row offers them as drop targets.
 - Move recipients from the keyboard: `←` at the start of a field selects the last chip, `←`/`→` walk the chips, `⌥⌘T` / `⌥⌘C` / `⌥⌘B` move the selected chip to To / Cc / Bcc, `⌫` removes it and `⌘C` copies its address. `↵`, Space or a right-click opens a chip menu (Move, Copy address, Edit, Remove), and `⌘Z` undoes moves step by step.
 - Autocomplete now says which address you actually use: when a person has three or four addresses, the one you emailed most recently ranks first and carries a "Recent" badge, with hints like "You emailed yesterday" and that person's last conversations.
-- `⌘F` finds text inside an open conversation: incremental, case- and accent-insensitive (Devanagari matched as written), "3 of 12", `↵` / `⌘G` for next and `⇧↵` / `⇧⌘G` for previous. It searches every message, including collapsed ones, folded quoted text and translations, and opens and scrolls to each match. With no conversation open, `⌘F` focuses mail search.
+- `⌘F` finds text inside an open conversation: incremental, ignores case and accents (Hindi and Nepali text is matched exactly as written), "3 of 12", `↵` / `⌘G` for next and `⇧↵` / `⇧⌘G` for previous. It searches every message, including collapsed ones, folded quoted text and translations, and opens and scrolls to each match. With no conversation open, `⌘F` focuses mail search.
 - A proper Mac menu bar: every menu item runs the same command as its shortcut, shows its keys and greys out when it doesn't apply. `⌘N` starts a new email.
 - Menu-bar icon menu with New Email, Check Mail Now, Inbox unread, scheduled sends and snoozes coming back today, and Settings; the Dock icon's right-click menu has New Email, Open Inbox and Check Mail Now.
 - An optional global hotkey for New Email that works from any app (Settings › General, off by default).
 - Peregrine can be your default mail app: `mailto:` links and `peregrine://` links open a composer (never replacing one you already have open), with a "Make default" button in Settings.
 - New-mail notifications have Mark Done, Mark Read and Reply buttons; clicking a notification opens that conversation.
 - Natural-language times everywhere you pick a time: "tom 9", "td3p", "2d 3pm gmt", "next fri eve", "in 2w", with time zones and daylight-saving handled correctly and a clear reason when a time doesn't make sense (in progress).
-- Superhuman-style Remind: `⌘⇧H` (or `⌥⌘R`) sets "remind me if nobody replies" on a thread or a draft; any reply, on any of your accounts, cancels it, and Peregrine waits for a sync pass before nagging you. Threads show a bell and a "No reply · sent N days ago" marker, and `G` `H` opens a Reminders view (in progress).
+- Superhuman-style Remind: `⌘⇧H` (or `⌥⌘R`) sets "remind me if nobody replies" on a thread or a draft; any reply, on any of your accounts, cancels it, and Peregrine checks for new mail once more before reminding you. Threads show a bell and a "No reply · sent N days ago" marker, and `G` `H` opens a Reminders view (in progress).
 
 ### Improved
-- Send later is more dependable: a reminder set on a scheduled email starts only once it has actually sent, sends that failed to reach the engine are retried automatically, a send stuck for 30 seconds tells you so, failures raise a notification when Peregrine isn't in front, and quitting warns you about sends still waiting (in progress).
+- Send later is more dependable: a reminder set on a scheduled email starts only once it has actually sent, sends that didn't go out are retried automatically, a send stuck for 30 seconds tells you so, failures raise a notification when Peregrine isn't in front, and quitting warns you about sends still waiting (in progress).
 - Check Mail Now from the Dock or menu-bar icon no longer pulls the window to the front.
 
 ### Fixed
@@ -79,11 +79,16 @@ Typing never triggers an action by accident: 29 traps found in an app-wide audit
 
 The time picker types what you type.
 
+### Improved
+- Snooze and Send later presets are now `⌘1`–`⌘N` (digits type into the time field), or `↑`/`↓` and `↵` on an empty field; the `?` sheet has an "In the time picker" section. (#19)
+- AI tones are now `⌘1`–`⌘6`; digits type into the describe field. (#19)
+
 ### Fixed
 - Typing "2w" in Snooze picked preset 2 on the "2" and snoozed the email. In Snooze, Send later and rescheduling, every key now types into the time field with a live preview ("2w → Thu, Dec 17, 10:24 AM"); `↵` uses it only if it makes sense, otherwise the field shakes and nothing happens. (#19)
-- Presets moved to `⌘1`–`⌘N`, or `↑`/`↓` and `↵` on an empty field; the `?` sheet has an "In the time picker" section. (#19)
-- The AI bar's tone list had the same trap: digits now type into the describe field, and `⌘1`–`⌘6` pick a tone. (#19)
-- Every other picker with a text field (Move, signature, From, palette, search, recipients, split editor, model menus) was checked for the same problem. (#19)
+- The AI bar's tone list had the same trap: typing a digit picked a tone. (#19)
+
+### Under the hood
+- Every other picker with a text field (Move, signature, From, palette, search, recipients, split editor, model menus) was checked for the same problem; none had it. (#19)
 
 ## 0.2.7 — 4 Dec 2026
 
@@ -158,7 +163,7 @@ A different AI model for each job.
 Honest sync status, and every shortcut tested.
 
 ### New
-- Gmail sync status says what is happening: "Up to date" once headers are in, with "Downloading for offline · N%" shown separately while message bodies download in the background. (#12)
+- Gmail sync status says what is happening: "Up to date" once your message list has arrived, with "Downloading for offline · N%" shown separately while message bodies download in the background. (#12)
 
 ### Improved
 - The offline download runs in batches that give way to what you're doing, so it never slows the mail you are reading. (#12)
@@ -166,7 +171,7 @@ Honest sync status, and every shortcut tested.
 ### Fixed
 - 17 shortcut bugs found by a new test of every shortcut in every context, plus 3 `Esc` order bugs. (#12)
 - `⇧S` inside an open conversation said "Open a conversation" instead of summarising. (#12)
-- `J`, `K`, `E` and `#` in Snoozed; checked rows in a long bulk selection staying checked. (#12)
+- `J`, `K`, `E` and `#` now work in Snoozed. (#12)
 
 ### Under the hood
 - An end-to-end suite presses every shortcut in every context (575 combinations, 100% covered) and must pass before anything ships. (#12)
@@ -182,13 +187,14 @@ Everything feels instant, and Peregrine gets its logo.
 - Mark as read on open (a setting). (#12)
 
 ### Improved
-- Switching views (`Tab`, the `G` keys, `Esc`) shows rows in the same frame as the keypress; counts update optimistically and refreshes during sync touch only what changed. (#12)
-- Opening a thread is instant: neighbours are prefetched in the direction you're moving, cleaned bodies are cached, and nothing jumps as it loads. (#12)
-- Launch goes straight to your mail with no splash or skeleton. (#12)
-- Search has no typing delay; overlays fade in within 40 ms; fewer toasts, now bottom-left; unsubscribe can be undone; mail refreshes when the Mac wakes. (#12)
+- Switching views (`Tab`, the `G` keys, `Esc`) shows rows the instant you press the key; unread counts change the moment you act, and new mail arriving updates only the rows that changed. (#12)
+- Opening a thread is instant: the next and previous conversations are loaded ahead of time in the direction you're moving, opened messages are kept ready, and nothing jumps as it loads. (#12)
+- Launch goes straight to your mail with no loading screen. (#12)
+- Search has no typing delay; overlays fade in within 40 ms; fewer toasts, now bottom-left; unsubscribe can be undone; mail is checked as soon as you come back to Peregrine after a minute away. (#12)
 
 ### Fixed
 - The hidden sync spinner kept using CPU while idle. (#12)
+- Rows you checked in a long list stay checked after you scroll far away and back. (#12)
 
 ## 0.1.0 — 2 Dec 2026
 
@@ -196,6 +202,7 @@ The first build: the whole PRD, from the mail engine to AI.
 
 ### New
 - Gmail (Google Workspace) and Microsoft 365 accounts with sign-in kept in the Keychain, plus "Other (IMAP/SMTP)" accounts with a password. (#1, #4)
+- Sign in again for an account from the sidebar, title bar, palette or Settings; removing an account also removes its drafts, snoozes, reminders and files. (#3)
 - A unified inbox and conversation view that update live as mail arrives. (#1)
 - Archive, trash, star, move, mute and more, all instant with undo; `⌘A` selects a whole view for any action. (#1, #3)
 - Composer with From rules, signatures, attachments (drag, drop or paste), drafts synced to the server, undo send and an outbox that confirms each send really arrived in Sent. (#1, #3)
@@ -204,6 +211,7 @@ The first build: the whole PRD, from the mail engine to AI.
 - Split inbox, snooze, follow-up reminders, send later (editing keeps it scheduled), a menu-bar helper and a Dock badge that follows your splits. (#1, #3)
 - AI with OpenRouter or the Claude API: `⌘J` to draft or edit, `⇧S` to summarise, `⇧A` to ask your inbox with citations to the source threads. (#1, #2, #3)
 - Write in my voice: drafts use your writing-style profile and examples of your own sent mail. (#10)
+- Each account has its own AI switch; an account added while automatic AI is on starts with AI off. (#4)
 - Optional automatic AI (off by default): one-line summaries of long threads in the list, and AI categories you can split on, with daily caps. (#4)
 - AI spend in Settings › AI: today, this month and all time, by feature and model. (#11)
 - Gmail signatures and send-as aliases imported automatically. (#10)

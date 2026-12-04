@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { parseChangelog, parseHeading, parseInline, releases } from "./changelog";
-import { sameVersion, updateNote } from "./updateNote";
+import pkg from "../../../package.json";
+import { parseChangelog, parseHeading, parseInline, releases, shippedReleases } from "./changelog";
+import { compareVersions, sameVersion, updateNote } from "./updateNote";
 import { validateSetting } from "./schema";
 
 describe("parseInline", () => {
@@ -87,7 +88,43 @@ describe("parseChangelog", () => {
   });
 });
 
+describe("paragraphs under a group", () => {
+  it("keeps a note between bullets and a lazy continuation line, in order", () => {
+    const r = parseChangelog(["## 1.0.0 — 1 Jan 2027", "### Fixed", "- One", "continued (#1)", "", "These need a re-sign-in:", "still the note", "- Two (#2)"].join("\n"));
+    const items = r[0].groups[0].items;
+    expect(items.map((b) => [b.para ?? false, b.plain])).toEqual([
+      [false, "One continued#1"],
+      [true, "These need a re-sign-in: still the note"],
+      [false, "Two#2"],
+    ]);
+  });
+});
+
+describe("the bundled CHANGELOG.md and this build", () => {
+  const all = releases();
+  it("has a dated, finished entry for the package.json version", () => {
+    const mine = all.find((r) => sameVersion(r.version, pkg.version) && !/^unreleased/i.test(r.title));
+    expect(mine, `CHANGELOG.md needs "## ${pkg.version} — <date>"`).toBeTruthy();
+    expect(mine!.date).toMatch(/\d{4}/);
+    expect(mine!.groups.flatMap((g) => g.items).some((b) => /\(in progress\)/i.test(b.plain))).toBe(false);
+  });
+  it("What's New leaves out Unreleased sections and versions newer than the build", () => {
+    const md = ["## Unreleased (0.3.0)", "### New", "- Soon", "## 0.2.11 — 6 Dec 2026", "### New", "- Later", "## 0.2.10 — 5 Dec 2026", "### New", "- Now", "## 0.2.9 — 4 Dec 2026", "### New", "- Before"].join("\n");
+    expect(shippedReleases(parseChangelog(md), "0.2.10").map((r) => r.title)).toEqual(["0.2.10", "0.2.9"]);
+    expect(shippedReleases(all, pkg.version)[0].version).toBe(pkg.version);
+  });
+});
+
 describe("update note", () => {
+  it("compares versions numerically", () => {
+    expect(compareVersions("0.2.10", "0.2.9")).toBeGreaterThan(0);
+    expect(compareVersions("v0.2.9", "0.2.10")).toBeLessThan(0);
+    expect(compareVersions("1.0.0", "1.0")).toBe(0);
+    expect(compareVersions("1.0.0-beta", "1.0.0")).toBeLessThan(0);
+  });
+  it("an older build (rollback) neither toasts nor lowers the stored version", () => {
+    expect(updateNote("0.2.10", "0.2.11", true)).toEqual({ toast: false, markSeen: false });
+  });
   it("first run only records the version", () => {
     expect(updateNote("0.2.11", null, true)).toEqual({ toast: false, markSeen: true });
   });

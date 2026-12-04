@@ -22,6 +22,8 @@ let state: State = { values: { ...DEFAULTS }, loaded: false, path: "", warnings:
 const subs = new Set<() => void>();
 let loading: Promise<void> | null = null;
 let loadFailed = false;
+/** Bumped by each seed: a fetch that fails after a seed doesn't undo the seeded values. */
+let seeded = 0;
 
 function emit(next: State) {
   state = next;
@@ -37,6 +39,8 @@ function applyOwned(v: SettingsValues) {
 /** B4: take the snapshot `bootstrap` carried (src/lib/boot.ts) instead of a startup fetch. */
 export function seedSettings(snap: SettingsSnapshot): void {
   const values = { ...DEFAULTS, ...(snap.values as Partial<SettingsValues>) } as SettingsValues;
+  seeded++;
+  loadFailed = false;
   applyOwned(values);
   emit({ values, loaded: true, path: snap.path, warnings: snap.warnings ?? [] });
   loading = Promise.resolve();
@@ -44,6 +48,7 @@ export function seedSettings(snap: SettingsSnapshot): void {
 
 /** Load once (startup); later calls re-fetch. */
 export function loadSettings(): Promise<void> {
+  const seedAtStart = seeded;
   loading = settingsApi
     .getAll()
     .then((snap) => {
@@ -53,6 +58,8 @@ export function loadSettings(): Promise<void> {
       emit({ values, loaded: true, path: snap.path, warnings: snap.warnings ?? [] });
     })
     .catch((e) => {
+      // The stored values arrived another way (a seed) while this fetch was out: keep them.
+      if (seeded !== seedAtStart) return;
       loadFailed = true;
       // Defaults stay in force; the panel shows the problem. The sidebar keeps the layout that
       // was painted from the cache (main.tsx), so the store and the screen agree.
