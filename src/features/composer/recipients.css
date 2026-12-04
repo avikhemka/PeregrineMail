@@ -1,0 +1,218 @@
+/* Recipient chips that move (drag, ⌥⌘T/C/B, the chip menu) and suggestions that say how you use
+ * each address. Tokens only (tokens.css), so light and dark both follow the theme. */
+
+/* ── a selected chip (focus: ← from the field, a click) ── */
+.cf-rcpt .token:focus {
+  outline: none;
+}
+.cf-rcpt .token:focus-visible,
+.cf-rcpt .token:focus {
+  background: var(--accent-wash-strong);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.cf-rcpt .token:focus .token-x {
+  opacity: 1;
+}
+.cf-rcpt .token[data-email] {
+  cursor: grab;
+  touch-action: none;
+}
+.cf-rcpt .token--bad:focus {
+  box-shadow: inset 0 0 0 1.5px var(--state-danger);
+}
+
+/* ── dragging ── */
+:root.is-rcpt-dragging,
+:root.is-rcpt-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+.cf-rcpt .token.is-dragged {
+  opacity: 0.35;
+}
+.cf-rcpt.is-drop {
+  background: var(--accent-wash);
+}
+/* Dropping where the address already is: it only leaves the other field (no duplicate). */
+.cf-rcpt.is-drop-has .rcpt-caret {
+  display: none;
+}
+.rcpt-caret {
+  flex: none;
+  align-self: center;
+  width: 2px;
+  height: 20px;
+  margin: 0 -3px;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.rcpt-drop-pills {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  margin-top: 3px;
+}
+.rcpt-drop-pill {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-2);
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+.rcpt-drop-pill.is-over {
+  background: var(--accent-wash-strong);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  color: var(--accent-ink);
+}
+.rcpt-ghost {
+  position: fixed;
+  z-index: 1000;
+  max-width: 240px;
+  height: 24px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--surface-raised);
+  box-shadow: inset 0 0 0 1.5px var(--accent), var(--shadow-overlay);
+  color: var(--ink);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* ── the chip menu ── */
+.chip-menu {
+  position: absolute;
+  z-index: 4;
+  min-width: 200px;
+  padding: 4px;
+  background: var(--surface-raised);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-3);
+  box-shadow: var(--shadow-overlay);
+}
+.chip-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  width: 100%;
+  height: 28px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: var(--r-2);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: default;
+  outline: none;
+}
+.chip-menu-item.is-active {
+  background: var(--accent-wash);
+}
+.chip-menu-item.is-danger {
+  color: var(--state-danger);
+}
+.chip-menu-label {
+  flex: 1;
+}
+.chip-menu-keys {
+  display: inline-flex;
+  gap: 2px;
+  color: var(--ink-3);
+}
+.chip-menu-keys kbd {
+  font: inherit;
+  font-size: var(--text-xs);
+}
+
+/* ── suggestions with recency ── */
+.cf-rcpt .sugs {
+  width: min(520px, calc(100% - 100px));
+}
+.cf-rcpt .sug {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 1px;
+  height: auto;
+  min-height: 32px;
+  padding: 4px 10px;
+}
+.sug-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  min-width: 0;
+}
+.cf-rcpt .sug-email--only {
+  color: var(--ink);
+  font-size: inherit;
+}
+.sug-badge {
+  flex: none;
+  align-self: center;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--accent-wash);
+  color: var(--accent-ink);
+  font-size: 10.5px;
+  font-weight: var(--weight-medium);
+  line-height: 16px;
+  letter-spacing: 0.01em;
+}
+.sug-note {
+  flex: none;
+  margin-left: auto;
+  padding-left: var(--s-2);
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.sug-note--fresh {
+  color: var(--ink-2);
+}
+.sug-note--none,
+.sug-note--stale {
+  color: var(--ink-4);
+}
+.sug-detail {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-3);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+.sug-thread {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: 5px;
+  min-width: 0;
+}
+.sug-thread + .sug-thread::before {
+  content: "·";
+  margin-right: 4px;
+  color: var(--ink-4);
+}
+.sug-thread-subject {
+  min-width: 40px;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink-2);
+}
+.sug-thread-date {
+  flex: none;
+}

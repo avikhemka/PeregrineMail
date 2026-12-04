@@ -76,6 +76,12 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true): Shee
     row("clear", "Clear formatting", ["mod+shift+x", "mod+backslash"], "bold, italic, size and colour off (⌘\\ in the body; elsewhere it toggles the sidebar)"),
     row("recipient", "Accept the suggested address", ["tab", "enter"], "To / Cc / Bcc"),
     row("recipient-remove", "Remove the last address", ["backspace"], "To / Cc / Bcc"),
+    row("recipient-select", "Select an address (then ←/→ walk them)", ["left"], "at the start of To / Cc / Bcc"),
+    row("recipient-to", "Move the selected address to To", ["mod+alt+t"], "or drag it"),
+    row("recipient-cc", "Move the selected address to Cc", ["mod+alt+c"], "or drag it"),
+    row("recipient-bcc", "Move the selected address to Bcc", ["mod+alt+b"], "or drag it"),
+    row("recipient-menu", "Address menu: move, copy, edit, remove", ["enter", "space"], "selected address, or right-click"),
+    row("recipient-undo", "Undo moving an address", ["mod+z"], "right after the move"),
     row("snippet", "Insert a snippet: type ;trigger then Space", ["space"], "after ;trigger"),
   ];
 }

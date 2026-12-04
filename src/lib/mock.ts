@@ -56,6 +56,8 @@ import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
 import { installSyncMock } from "../features/sync/mock";
 import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
+import { MIRA, mockRecency, rankMock } from "../features/composer/mockContacts";
+import type { ContactSuggestion } from "./contacts";
 
 // ── knobs ──────────────────────────────────────────────────────────────
 
@@ -1714,6 +1716,7 @@ function syncStorm(hz: number) {
     };
     for (const t of threads) for (const p of t.row.participants) add(p);
     for (const [n, e] of [["Priya Natarajan", "priya.n@larkhill.co"], ["Oskar Lindqvist", "oskar@larkhill.co"], ["Hana Mensah", "hana.mensah@larkhill.co"]]) add({ name: n, email: e });
+    for (const m of MIRA) add(m.p); // one person, three addresses with distinct recency
     contacts = [...m.values()].sort((a, b) => b.n - a.n);
     return contacts;
   };
@@ -1724,17 +1727,18 @@ function syncStorm(hz: number) {
     const q = String(query ?? "").trim().toLowerCase();
     if (!q) return [];
     const words = q.split(/\s+/);
-    const out: Participant[] = [];
+    const out: ContactSuggestion[] = [];
     const max = Math.min(50, Number(limit ?? 8));
+    const now = Math.floor(Date.now() / 1000);
     for (const c of contactIndex()) {
       const ok = words.every((w) => {
         const i = c.key.indexOf(w);
         return i === 0 || (i > 0 && /[\s.@]/.test(c.key[i - 1]));
       });
-      if (ok) out.push({ ...c.p });
-      if (out.length >= max) break;
+      if (ok) out.push({ ...c.p, recency: mockRecency(c.p.email, c.n, now) });
+      if (out.length >= max * 6) break; // a pool, re-ranked like the core
     }
-    return out;
+    return rankMock(out, q, now).slice(0, max);
   });
 
   const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;

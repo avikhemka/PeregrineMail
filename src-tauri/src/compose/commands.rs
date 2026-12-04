@@ -6,7 +6,7 @@ use tauri::State;
 
 use super::Compose;
 use crate::types::{
-    CmdError, CmdResult, DraftCreateArgs, DraftPatch, DraftState, OutboxItemView, Participant,
+    CmdError, CmdResult, DraftCreateArgs, DraftPatch, DraftState, OutboxItemView,
     SendIdentity, SendOptions, SendResult,
 };
 
@@ -183,6 +183,6 @@ pub async fn contacts_search(
     c: State<'_, Arc<Compose>>,
     query: String,
     limit: Option<u32>,
-) -> CmdResult<Vec<Participant>> {
+) -> CmdResult<Vec<super::recency::ContactHit>> {
     blocking(&c, move |c| c.contacts_search(&query, limit.unwrap_or(8) as usize)).await
 }

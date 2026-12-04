@@ -5,6 +5,8 @@ local Dovecot server, the engine's fake IMAP server, and a synthetic 100k-thread
 mailbox. **Nothing has yet run against the owner's real Gmail or Microsoft 365
 accounts** — that needs the owner's OAuth clients (see "Your steps").
 
+Roadmap (what comes next and why): [docs/ROADMAP.md](ROADMAP.md).
+
 ## Milestones
 
 | Milestone | State | Notes |
@@ -692,3 +694,33 @@ no shortcut worked until focus was moved out.
   "Translation".
 - Tested: unit, Rust, the shortcut e2e suite in Chromium and WebKit (100 % coverage), the UI
   bench; not yet in the packaged WKWebView app with real accounts.
+## Recipients: move between To / Cc / Bcc, and which address to use (branch `recipients-move-recency`)
+
+Owner requests (4 Dec 2026): chips could not be dragged between To, Cc and Bcc; and for a person
+with three or four addresses, autocomplete gave no hint which one is in use.
+
+- Move chips: drag between fields or within one (caret where it lands, ghost chip, Esc cancels;
+  with Cc / Bcc hidden the To row offers Cc / Bcc drop targets), or select a chip (← from the
+  start of a field, or a click) and press ⌥⌘T / ⌥⌘C / ⌥⌘B, or open its menu (↵ / Space / click on
+  the selected chip / right-click: Move to…, Copy address, Edit, Remove). ⌘Z undoes moves. A move
+  never duplicates an address. Pointer events, so the drag works the same in WKWebView. Design:
+  docs/m1-design.md "Moving recipients".
+- Recency: `compose::recency`, an in-memory index of when you last wrote to each address and it
+  to you (counts in 90 days, last two threads), built from the mail DB in the background (~1.1 s
+  on the 100k fixture) and kept current from `mail:changed`. Autocomplete ranks by match, then real
+  two-way use (sending weighs most), and each row says "You emailed 2d ago" / "Wrote to you
+  yesterday" / "No mail in 6 months", with a "Recent" badge on the address of a person you
+  emailed last (within 180 days) and the last conversations on the highlighted row. Use beats a
+  mere prefix match (only the exact address is a hard first place); removing an account empties
+  the index at once, and account / identity changes rebuild it. A fully typed address still
+  commits as typed. Mock: "Mira Castell" has three addresses with distinct recency.
+- Tests: Rust (`compose::recency::tests`: both directions, Sent evidence, spam / drafts / stubs
+  skipped, one send stored twice, ranking among one person's addresses, use over a prefix match,
+  index-only candidates, incremental and rebuild, the worker, account changes, 100k build
+  timing; `compose::tests::removed_account_leaves_autocomplete_at_once`), vitest
+  (`recipients-move.test.tsx`), e2e `cases/recipients.mjs` (13 cases, incl. ⌘Z after typing or
+  leaving the fields, Tab from a chip, the window losing focus on a folded field; both engines: drag To→Cc→Bcc→To,
+  reorder, Esc, no duplicate, hidden Cc/Bcc targets, keys, ⌘Z, the menu, ⌫/Delete/⌘C, recency
+  rows, typed address wins).
+- Bench: `compose.contacts_search` p95 8.3 ms with the index (budget 15 ms).
+

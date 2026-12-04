@@ -20,6 +20,7 @@ mod ids;
 mod inline;
 mod load;
 mod quote;
+pub mod recency;
 mod reply;
 mod send;
 #[cfg(test)]
@@ -390,6 +391,8 @@ pub struct Compose {
     /// Runs after every scheduler pass (the workflow module's snooze / follow-up pass), so
     /// one loop and one timer serve sends, snoozes and follow-ups (m1-design "Workflow").
     tick_hook: Mutex<Option<TickHook>>,
+    /// Recipient recency for autocomplete (CMP-5), built in the background.
+    pub(crate) recency: Arc<recency::RecencyIndex>,
 }
 
 pub type TickHook = Arc<dyn Fn(i64) + Send + Sync>;
@@ -460,7 +463,20 @@ impl Compose {
         files_root: PathBuf,
     ) -> Arc<Self> {
         let (tx, rx) = mpsc::unbounded_channel();
+        let me_db = appdb.clone();
+        let me_accounts = accounts.clone();
+        let recency = recency::RecencyIndex::new(
+            mail.clone(),
+            Arc::new(move || {
+                let mut s: std::collections::HashSet<String> = me_accounts.accounts().into_iter().map(|a| a.email.trim().to_lowercase()).collect();
+                if let Ok(ids) = me_db.identity_list(None) {
+                    s.extend(ids.into_iter().map(|i| i.email.trim().to_lowercase()));
+                }
+                s
+            }),
+        );
         Arc::new(Self {
+            recency,
             appdb,
             mail,
             accounts,
@@ -508,6 +524,7 @@ impl Compose {
         let me = self.clone();
         app.listen_any(crate::engine::EVENT_MAIL_CHANGED, move |e| {
             if let Ok(u) = serde_json::from_str::<MailChangedEvent>(e.payload()) {
+                me.recency.changed(&u.message_ids, &u.classes);
                 me.push(Inbound::MailChanged(u));
             }
         });
@@ -1232,11 +1249,11 @@ impl Compose {
         }
     }
 
-    /// Contacts autocomplete (CMP-5).
-    pub fn contacts_search(&self, query: &str, limit: usize) -> Result<Vec<Participant>> {
-        Ok(self
-            .mail
-            .with_conn(|c| load::contacts_search(c, query, limit.clamp(1, 50)))?
-            .unwrap_or_default())
+    /// Contacts autocomplete (CMP-5): contact-list matches plus addresses you write to, ranked by
+    /// match and real use, each with its recency (`recency`).
+    pub fn contacts_search(&self, query: &str, limit: usize) -> Result<Vec<recency::ContactHit>> {
+        let limit = limit.clamp(1, 50);
+        let ix = self.recency.snapshot();
+        Ok(self.mail.with_conn(|c| load::contacts_ranked(c, query, limit, Some(&ix), now_unix()))?.unwrap_or_default())
     }
 }

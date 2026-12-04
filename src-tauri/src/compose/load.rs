@@ -6,6 +6,8 @@ use serde::Deserialize;
 
 use crate::types::Participant;
 
+use super::recency::{Candidate, ContactHit, Index};
+
 #[derive(Debug, Clone, Default)]
 pub struct SourceFile {
     pub id: String,
@@ -275,10 +277,11 @@ fn fts_query(q: &str) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
-/// Recipient autocomplete (CMP-5): word-prefix match on name/email through `ContactSearch`
-/// plus an exact address-prefix range on `ContactEmailIndex`; hidden contacts skipped; ranked
-/// by the engine's saturating `refs` (people the user wrote to first); one row per address.
-pub fn contacts_search(conn: &Connection, query: &str, limit: usize) -> Result<Vec<Participant>> {
+/// Recipient autocomplete candidates (CMP-5): word-prefix match on name/email through
+/// `ContactSearch` plus an exact address-prefix range on `ContactEmailIndex`; hidden contacts
+/// skipped; in the engine's saturating `refs` order (people the user wrote to first); one row
+/// per address; at most `pool`.
+pub fn contact_candidates(conn: &Connection, query: &str, pool: usize) -> Result<Vec<Candidate>> {
     let q = query.trim();
     let Some(fts) = fts_query(q) else { return Ok(Vec::new()) };
     let lo = q.to_lowercase();
@@ -294,7 +297,7 @@ pub fn contacts_search(conn: &Connection, query: &str, limit: usize) -> Result<V
           WHERE c.hidden = 0
           ORDER BY c.refs DESC, c.email ASC LIMIT ?4",
     )?;
-    let mut rows = stmt.query(params![fts, lo, hi, (limit.max(1) * 4) as i64])?;
+    let mut rows = stmt.query(params![fts, lo, hi, (pool.max(1) * 2) as i64])?;
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
     while let Some(r) = rows.next()? {
@@ -304,10 +307,25 @@ pub fn contacts_search(conn: &Connection, query: &str, limit: usize) -> Result<V
             continue;
         }
         let name: Option<String> = r.get(1).ok().flatten();
-        out.push(Participant { name: name.filter(|n| !n.trim().is_empty()), email });
-        if out.len() >= limit {
+        let refs: i64 = r.get::<_, Option<i64>>(2)?.unwrap_or(0);
+        out.push(Candidate { name: name.filter(|n| !n.trim().is_empty()), email, refs });
+        if out.len() >= pool {
             break;
         }
     }
     Ok(out)
+}
+
+/// Candidates fetched for re-ranking per row shown: a recently used address the engine counts
+/// few `refs` for still makes the cut (and `recency::rank` adds addresses you sent to besides).
+const POOL_PER_ROW: usize = 6;
+
+/// Recipient autocomplete (CMP-5): candidates ranked by match tier, then real use (`ix`, when
+/// built), then `refs`; each with its recency.
+pub fn contacts_ranked(conn: &Connection, query: &str, limit: usize, ix: Option<&Index>, now: i64) -> Result<Vec<ContactHit>> {
+    let cands = contact_candidates(conn, query, (limit.max(1) * POOL_PER_ROW).max(32))?;
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(super::recency::rank(ix, cands, query, limit, now))
 }

@@ -672,6 +672,8 @@ impl Compose {
             self.emit_cancelled(item);
         }
         drop(_g);
+        // Its addresses and conversations leave autocomplete now (the mail rows are gone).
+        self.recency.invalidate();
         self.kick();
         Ok(purge)
     }
@@ -828,6 +830,7 @@ impl Compose {
         if let Err(e) = self.startup(now_unix()) {
             log::error!("compose: startup failed: {e}");
         }
+        self.recency.start();
         let me = self.clone();
         tauri::async_runtime::spawn(async move { me.run().await });
     }

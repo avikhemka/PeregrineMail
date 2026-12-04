@@ -54,10 +54,10 @@
     },
     "compose": {
       "commands": 12,
-      "localKeys": 22,
-      "works": 43,
+      "localKeys": 27,
+      "works": 48,
       "inert": 59,
-      "cells": 102
+      "cells": 107
     },
     "ai-search-palette": {
       "commands": 13,
@@ -75,8 +75,8 @@
     },
     "total": {
       "commands": 65,
-      "localKeys": 57,
-      "cells": 629
+      "localKeys": 62,
+      "cells": 634
     }
   },
   "commands": [
@@ -2462,6 +2462,88 @@
       ],
       "effect": "a long To / Cc / Bcc is one line + '+N more' until Tab (or a click) goes into it: then every chip, in a box of ~5 lines that scrolls; Tab out folds it again",
       "source": "src/features/composer/RecipientField.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "recipient.chipSelect",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "left",
+        "right",
+        "home",
+        "end",
+        "escape"
+      ],
+      "effect": "← at the start of To / Cc / Bcc selects the last chip; on a selected chip ←/→ (Home) walk the chips, → past the last, End or Esc go back to typing (Esc never closes the composer from a chip); a click selects a chip in an open field",
+      "source": "src/features/composer/RecipientField.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "recipient.chipMove",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "mod+alt+t",
+        "mod+alt+c",
+        "mod+alt+b"
+      ],
+      "effect": "on a selected chip: moves it to To / Cc / Bcc (Cc and Bcc show if hidden), selected there; an address already in the target only leaves the source (no duplicate); dragging a chip does the same (and reorders), with a caret where it lands",
+      "source": "src/features/composer/recipientMoves.ts",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "recipient.moveUndo",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "mod+z"
+      ],
+      "effect": "on a selected chip, or in an empty recipient field, right after a move: the move is undone (the chip back where it was, selected); once the lists changed otherwise ⌘Z is the field's own undo",
+      "source": "src/features/composer/RecipientField.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "recipient.chipMenu",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "enter",
+        "space",
+        "down",
+        "up",
+        "escape"
+      ],
+      "effect": "↵ / Space (or a click on the selected chip, or a right-click) opens the chip menu: Move to (the other two fields), Copy address, Edit, Remove; ↑/↓ and ↵ pick, Esc closes back to the chip",
+      "source": "src/features/composer/ChipMenu.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "recipient.chipEdit",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "backspace",
+        "delete",
+        "mod+c"
+      ],
+      "effect": "on a selected chip: ⌫ removes it and selects the one before (Delete: the one after; none left: typing), ⌘C copies its address",
+      "source": "src/features/composer/ChipMenu.tsx",
       "works": [
         "composer"
       ],
