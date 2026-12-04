@@ -1,5 +1,6 @@
 // Pure helpers for the snooze UI (tested in snooze.test.ts).
 
+import { isImeKey } from "../../lib/keys";
 import { formatWhen, type Preset, type WhenResult } from "../../lib/when";
 import type { SnoozeItem } from "./api";
 
@@ -18,8 +19,8 @@ export type WhenKey = { kind: "preset"; index: number } | { kind: "move"; dir: 1
 export function whenPickerKey(e: { key: string; code?: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; isComposing?: boolean; keyCode?: number }): WhenKey {
   // While an input method is composing (Japanese, Chinese, …) every key belongs to it: the arrows
   // choose a candidate, Enter commits it, Esc cancels it. WebKit reports the committing Enter as
-  // keyCode 229 with isComposing already false.
-  if (e.isComposing || e.keyCode === 229) return null;
+  // keyCode 229 with isComposing already false (isImeKey).
+  if (isImeKey(e)) return null;
   if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
     // By position as well as by character (⌘ + a digit on layouts where the row types symbols).
     const d = /^Digit([1-9])$/.exec(e.code ?? "")?.[1] ?? (/^[1-9]$/.test(e.key) ? e.key : null);

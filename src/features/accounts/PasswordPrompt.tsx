@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { AccountSummary } from "../../lib/api";
+import { isImeKey } from "../../lib/keys";
 import { cancelReauth, submitReauthPassword, useReauthAny } from "./reauth";
 import "./accounts.css";
 
@@ -24,7 +25,9 @@ export function PasswordPromptView({
 }) {
   const [pw, setPw] = useState("");
   const input = useRef<HTMLInputElement>(null);
-  // The field is disabled while the server checks; after a refusal, back to it, selected.
+  // The field is read-only while the server checks (not disabled: a disabled field drops focus
+  // to the page, and keys typed while waiting would reach the list behind the scrim); after a
+  // refusal, back to it, selected.
   useEffect(() => {
     if (!checking) input.current?.select();
   }, [checking]);
@@ -34,7 +37,24 @@ export function PasswordPromptView({
   };
   return (
     <div className="modal-scrim pw-scrim" onMouseDown={(e) => e.target === e.currentTarget && !checking && onCancel()}>
-      <form className="modal pw-modal" role="dialog" aria-label={`Password for ${email}`} onSubmit={submit}>
+      <form
+        className="modal pw-modal"
+        role="dialog"
+        aria-label={`Password for ${email}`}
+        aria-busy={checking}
+        onSubmit={submit}
+        // Keys typed in the dialog are its own; none reaches the app's shortcuts. Esc cancels
+        // (not while the server checks; an IME's Esc only cancels its candidate).
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          // A held ↵ submits once: its repeats never send the same refused password again
+          // (several failed logins in a row can lock the account on some servers).
+          if (e.key === "Enter" && e.repeat) return e.preventDefault();
+          if (e.key !== "Escape" || isImeKey(e.nativeEvent)) return;
+          e.preventDefault();
+          if (!checking) onCancel();
+        }}
+      >
         <div className="modal-head">
           <h2>Password for {email}</h2>
         </div>
@@ -45,16 +65,10 @@ export function PasswordPromptView({
           type="password"
           value={pw}
           autoFocus
-          disabled={checking}
+          readOnly={checking}
           aria-label="Password"
           aria-invalid={!!error}
           onChange={(e) => setPw(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              if (!checking) onCancel();
-            }
-          }}
         />
         {error && (
           <p className="pw-error" role="alert">

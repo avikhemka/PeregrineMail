@@ -8,6 +8,7 @@ import { api, type AiAutoStatus, type AiProvider } from "../../lib/api";
 import { setSetting, useSettings } from "../settings/store";
 import { MAX_AI_CATEGORIES, newCategoryId, validateCategories, type AiCategoryDef } from "../settings/schema";
 import { PROVIDER_INFO } from "./settingsForm";
+import { isImeKey } from "../../lib/keys";
 
 const STATE_TEXT: Record<AiAutoStatus["state"], string> = {
   off: "Off.",
@@ -160,7 +161,7 @@ function NumberField({ label, value, min, max, onCommit }: { label: string; valu
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {
-          if (e.key === "Enter") {
+          if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
             e.preventDefault();
             commit();
           }
@@ -194,7 +195,7 @@ export function CategoryEditor({ categories }: { categories: AiCategoryDef[] }) 
   };
   const patch = (i: number, p: Partial<AiCategoryDef>) => setDraft((d) => d.map((c, j) => (j === i ? { ...c, ...p } : c)));
   const keyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !isImeKey(e.nativeEvent)) {
       e.preventDefault();
       void save(draft);
     }

@@ -50,7 +50,13 @@ Engine differences the harness deals with (not app behaviour):
   when a command has no entry, an entry is stale, or a local key's source text moved.
 - `lib/harness.mjs` — `test()`, the `App` driver and the state probe.
 - `cases/*.mjs` — the tests. One file per group: `navigation`, `triage`, `compose`,
-  `ai-search-palette`, `reading-and-misc`; plus `smoke` and `message-body` (links in a message,
+  `ai-search-palette`, `reading-and-misc`; plus `compose-safety` (compose group: keys typed while
+  writing never send, discard, re-address or triage by accident: the late-send prompt, ⌘↵ after
+  editing a scheduled send, key repeat on confirmations, Tab in the body, typed vs suggested
+  addresses, ⌘⇧⌫ undo, focus after a popover or a click on composer chrome), `held-keys-and-ime`
+  (a held key acts once, only moving keys repeat; an input method's ↵ / Esc only confirm or cancel
+  its candidate, in every field and picker; keys typed while a list or the palette is still
+  loading), `smoke` and `message-body` (links in a message,
   ⌘/middle-click, keys after a click into the body, drag-select + ⌘C, ⌘C in a field or after a click elsewhere, links Peregrine draws).
 
 ## Writing a case

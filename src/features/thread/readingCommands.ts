@@ -10,6 +10,9 @@ export const READING_COMMANDS: CommandDef[] = [
   { id: "thread.mute", title: "Mute conversation", keys: ["m"], group: "Triage" },
   { id: "thread.unmute", title: "Unmute conversation", group: "Triage" },
   { id: "attachment.quicklook", title: "Quick Look attachment", keys: ["space"], group: "Conversation" },
+  // After Quick Look on Space: with no attachment to preview, Space pages the conversation, and
+  // a held Space keeps paging (Quick Look itself acts once per press).
+  { id: "thread.pageDown", title: "Page down", keys: ["space"], group: "Conversation", repeat: true },
 ];
 
 let defined = false;

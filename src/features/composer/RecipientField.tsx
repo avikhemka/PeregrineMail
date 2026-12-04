@@ -12,6 +12,7 @@
 import type React from "react";
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Participant } from "../../lib/api";
+import { isImeKey } from "../../lib/keys";
 import { composeApi } from "./api-compose";
 import { addRecipients, chipsThatFit, COLLAPSED_MEASURE_MAX, formatRecipient, isValidEmail, looksLikeList, moreLabel, parseRecipients, splitRecipientList } from "./recipients";
 import { IconClose } from "../../app/icons";
@@ -49,7 +50,11 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
   const tokensRef = useRef<HTMLDivElement>(null);
   const [text, setText] = useState("");
   const [sugs, setSugs] = useState<Participant[]>([]);
+  // The text the suggestions on screen answer (they lag the typing by one search).
+  const [sugsFor, setSugsFor] = useState("");
   const [active, setActive] = useState(0);
+  // The owner moved the highlight (arrows, pointer): Enter / Tab take it whatever was typed.
+  const [chosen, setChosen] = useState(false);
   const [focused, setFocused] = useState(false);
   const valueRef = useRef(value);
   valueRef.current = value;
@@ -80,7 +85,9 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
         else if (my === p.seq || pend === q) {
           timing.current = { key: keyAt, result: performance.now() };
           setSugs(res);
+          setSugsFor(q);
           setActive(0);
+          setChosen(false);
         }
       },
       () => {
@@ -104,6 +111,15 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
   const excluded = new Set([...value, ...exclude].map((p) => p.email.toLowerCase()));
   const shown = sugs.filter((s) => !excluded.has(s.email.toLowerCase()));
   const open = focused && text.trim().length > 0 && shown.length > 0;
+  // Enter / Tab take the highlighted suggestion only when it answers what is typed now, and the
+  // typed text is not itself a complete address the suggestion would replace (x@acme.co is not
+  // the contact x@acme.com): then the typed address wins, unless the owner moved the highlight.
+  const typed = text.trim();
+  const fresh = sugsFor.trim() === typed;
+  const typedIsAddress = isValidEmail(typed) && shown[active]?.email.toLowerCase() !== typed.toLowerCase();
+  const takesSuggestion = open && !!shown[active] && (chosen || (fresh && !typedIsAddress));
+  // What the list shows as highlighted (no flicker while a newer search is on its way).
+  const highlight = open && (chosen || !typedIsAddress);
 
   // ── one line when unfocused: measure the first chips, keep those that fit, "+N more" ──
   // Uncommitted text keeps the field open: folded, it would be squeezed behind "+N more".
@@ -267,7 +283,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
           aria-autocomplete="list"
           aria-expanded={open}
           aria-controls={open ? `sug-${label}` : undefined}
-          aria-activedescendant={open && shown[active] ? `sug-${label}-${active}` : undefined}
+          aria-activedescendant={highlight && shown[active] ? `sug-${label}-${active}` : undefined}
           spellCheck={false}
           autoComplete="off"
           onFocus={() => setFocused(true)}
@@ -277,6 +293,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
           }}
           onChange={(e) => {
             const v = e.target.value;
+            setChosen(false);
             const keyAt = performance.now();
             if (looksLikeList(v)) {
               // A separator was typed: everything before the last one becomes tokens.
@@ -285,8 +302,10 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
               const done = endsWithSep ? parts : parts.slice(0, -1);
               const rest = endsWithSep ? "" : (parts[parts.length - 1] ?? "");
               if (done.length === 1 && shown[active] && !done[0].includes("@")) {
-                // "ana," with a suggestion up: take the suggestion.
-                take(shown[active]);
+                // "ana," with a suggestion up: take the suggestion (looked up again when the list
+                // on screen answers an earlier prefix).
+                if (chosen || sugsFor.trim() === done[0].trim()) take(shown[active]);
+                else resolve(done[0].trim());
                 setText(rest);
                 search(rest, keyAt);
                 return;
@@ -308,13 +327,18 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
             setSugs([]);
           }}
           onKeyDown={(e) => {
+            // An IME's Enter / Tab / Esc confirm or cancel its candidate: no chip, no suggestion,
+            // and no composer shortcut (its Esc would close the composer).
+            if (isImeKey(e.nativeEvent)) return e.stopPropagation();
             if (open && e.key === "ArrowDown") {
               e.preventDefault();
-              setActive((a) => (a + 1) % shown.length);
+              setChosen(true);
+              setActive((a) => (chosen || !typedIsAddress ? (a + 1) % shown.length : a));
             } else if (open && e.key === "ArrowUp") {
               e.preventDefault();
-              setActive((a) => (a - 1 + shown.length) % shown.length);
-            } else if ((e.key === "Enter" || e.key === "Tab") && !e.metaKey && !e.shiftKey && open && shown[active]) {
+              setChosen(true);
+              setActive((a) => (chosen || !typedIsAddress ? (a - 1 + shown.length) % shown.length : a));
+            } else if ((e.key === "Enter" || e.key === "Tab") && !e.metaKey && !e.shiftKey && takesSuggestion) {
               e.preventDefault();
               take(shown[active]);
             } else if (e.key === "Enter" && !e.metaKey && text.trim()) {
@@ -322,7 +346,9 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
               if (!isValidEmail(text.trim()) && !text.includes(",")) resolve(text.trim());
               else commitText();
             } else if (e.key === "Tab" && !e.shiftKey && text.trim()) {
-              commitText(); // and let Tab move on
+              // and let Tab move on
+              if (!isValidEmail(text.trim()) && !text.includes(",") && open) resolve(text.trim());
+              else commitText();
             } else if (e.key === "Backspace" && !text && value.length) {
               e.preventDefault();
               onChange(value.slice(0, -1));
@@ -345,9 +371,12 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
               key={s.email}
               id={`sug-${label}-${i}`}
               role="option"
-              aria-selected={i === active}
-              className={`sug${i === active ? " is-active" : ""}`}
-              onMouseMove={() => setActive(i)}
+              aria-selected={i === active && highlight}
+              className={`sug${i === active && highlight ? " is-active" : ""}`}
+              onMouseMove={() => {
+                setActive(i);
+                setChosen(true);
+              }}
               onMouseDown={(e) => {
                 e.preventDefault();
                 take(s);

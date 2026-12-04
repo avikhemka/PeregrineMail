@@ -20,7 +20,7 @@ import { allTargets, bulkSelection, startBulkSelectAll, startSelectAll, type All
 import { SyncIndicator } from "../features/sync/SyncIndicator";
 import { syncStore } from "../features/sync/store";
 import type { RowAction } from "../features/threads/ThreadRow";
-import { Composer, type ComposeInit, type SendRequest } from "../features/composer/Composer";
+import { Composer, type ComposeInit, type DiscardUndo, type SendRequest } from "../features/composer/Composer";
 import { loadIdentities, useIdentitiesFollowAccounts } from "../features/composer/FromSwitcher";
 import { offerRecoveredDrafts, resumeDraftInThread, resumeDraftMessage } from "../features/composer/resume";
 import { useOutboxAttention } from "../features/scheduled/attention";
@@ -57,7 +57,7 @@ import type { AiFocus, SectionId } from "../features/settings/SettingsPanel";
 import { useSettings } from "../features/settings/store";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { activeProvider, jobModel } from "../features/ai/settingsForm";
-import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth } from "../features/accounts/reauth";
+import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth, useReauthAny } from "../features/accounts/reauth";
 import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
 
 // P8: off the launch path; loaded at idle after launch (src/lib/lazy.tsx).
@@ -124,6 +124,12 @@ function rowFromDetail(id: string): ThreadRow | null {
 const INBOX_VIEW: View = { kind: "role", role: "inbox" };
 /** Search results quiet for this long before the top hit is prefetched (no prefetch per keystroke). */
 const SEARCH_WARM_QUIET_MS = 100;
+/** A discarded draft (⌘⇧⌫) can be brought back this long (Undo / Z); then it is deleted. */
+const DISCARD_UNDO_MS = 8000;
+/** While newer actions sit on top of a discard (Z would undo those first), its delete waits, up to this long. */
+const DISCARD_HOLD_MAX_MS = 60_000;
+/** The discard's own toast: routine triage clears the "undo" toast, never this one. */
+const DISCARD_TOAST = "discard-undo";
 
 /** The action the live "· Z to undo" toast is about (so a failure can retract it). */
 let undoToastAction: Action | null = null;
@@ -570,6 +576,7 @@ export function Shell() {
       return null;
     }
     lastTriageAt.current = Date.now();
+    pendingDiscard.current?.newer.add(action);
     clearReturnedBadge(targets.map((t) => t.id));
     const after = new ProjectedRows(cache, triage.overlay, view);
     // One pass over the loaded rows (a select-all target list can be the whole view).
@@ -622,7 +629,19 @@ export function Shell() {
 
   actRef.current = doAct;
 
+  const discardIsNewestRef = useRef<() => boolean>(() => false);
+  const restoreDiscardRef = useRef<() => boolean>(() => false);
+  const discardUncoveredRef = useRef<() => void>(() => {});
   const undo = () => {
+    const covered = !discardIsNewestRef.current();
+    const r = undoStep();
+    // Z took off the last action newer than a pending discard: the next Z brings the draft back.
+    if (covered) discardUncoveredRef.current();
+    return r;
+  };
+  const undoStep = () => {
+    // ⌘⇧⌫ discarded a draft and nothing newer is left to undo: bring it back.
+    if (discardIsNewestRef.current()) return restoreDiscardRef.current();
     // E right after ⌘A, not sent yet: cancel it.
     const pending = pendingAll.current;
     if (pending) {
@@ -676,7 +695,7 @@ export function Shell() {
       // The archive of the newest mute is no longer in the history (it failed): still unmute.
       if (mute && plan === "mute+archive") return unmuteOnly();
       if (held) void undoSend(held.outboxId);
-      else showToast({ key: "undo", text: "Nothing to undo", ttl: 1500 });
+      else if (!restoreDiscardRef.current()) showToast({ key: "undo", text: "Nothing to undo", ttl: 1500 });
       return true;
     }
     const unmuted = takeMuteOf(r.undone);
@@ -811,8 +830,10 @@ export function Shell() {
     const row = (i >= 0 ? r.get(i)! : null) ?? sentRow ?? rowFromDetail(threadId);
     if (!row) return;
     try {
-      triage.run(triage.actions.archive([row], INBOX_VIEW));
+      const done = triage.actions.archive([row], INBOX_VIEW);
+      triage.run(done);
       lastTriageAt.current = Date.now();
+      pendingDiscard.current?.newer.add(done);
       showToast({ key: "undo", text: "Sent and marked done", keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void undo() } });
       if (o === threadId) setOpenId(null);
     } catch {
@@ -838,6 +859,21 @@ export function Shell() {
   };
   const resumeRef = useRef(resumeDraft);
   resumeRef.current = resumeDraft;
+  // SND-3/5: Edit took a send out of the outbox and hands back its draft. An open composer is
+  // never replaced (its edits would be lost, and the send would vanish unseen): say where it is.
+  const reopenScheduled = (d: DraftState) => {
+    if (!composerOpen.current) {
+      reopenDraft(d);
+      return;
+    }
+    showToast({
+      tone: "danger",
+      text: `“${d.subject || "(no subject)"}” is no longer scheduled`,
+      detail: "It’s in Drafts. Finish the open draft, then open it to send or schedule it again.",
+      action: { label: "Open", run: () => resumeRef.current(d) },
+      ttl: 8000,
+    });
+  };
   useEffect(() => {
     void offerRecoveredDrafts((d) => resumeRef.current(d));
     const on = (e: Event) => {
@@ -859,8 +895,92 @@ export function Shell() {
       },
     });
   };
-  const onComposerClose = (how: "kept" | "unscheduled" | "discarded" | "empty") => {
+  // ⌘⇧⌫ discards undoably: the draft is deleted only when DISCARD_UNDO_MS have passed (or the
+  // next discard comes). Undo / Z (when it is the newest thing to undo) brings it back.
+  // `newer`: triage actions taken after the discard. While one of them is what Z undoes next, Z
+  // undoes that; once they are undone (or there is nothing else), Z brings the draft back.
+  const pendingDiscard = useRef<{ at: number; timer: ReturnType<typeof setTimeout>; undo: DiscardUndo; newer: Set<Action> } | null>(null);
+  const [discardPending, setDiscardPending] = useState(false);
+  const commitDiscard = () => {
+    const p = pendingDiscard.current;
+    if (!p) return;
+    clearTimeout(p.timer);
+    pendingDiscard.current = null;
+    setDiscardPending(false);
+    p.undo.discard();
+  };
+  /** The undo window closed: delete, unless newer actions still sit on top (then wait, up to a cap). */
+  const expireDiscard = () => {
+    const p = pendingDiscard.current;
+    if (!p) return;
+    if (!discardIsNewest() && Date.now() - p.at < DISCARD_HOLD_MAX_MS) {
+      p.timer = setTimeout(expireDiscard, DISCARD_UNDO_MS);
+      return;
+    }
+    commitDiscard();
+  };
+  const showDiscardToast = () =>
+    showToast({ key: DISCARD_TOAST, text: "Draft discarded", keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void restoreDiscard() }, ttl: DISCARD_UNDO_MS });
+  discardUncoveredRef.current = () => {
+    const p = pendingDiscard.current;
+    if (!p || !discardIsNewest()) return;
+    // A fresh window from here, and the toast again.
+    clearTimeout(p.timer);
+    p.timer = setTimeout(expireDiscard, DISCARD_UNDO_MS);
+    showDiscardToast();
+  };
+  const restoreDiscard = () => {
+    const p = pendingDiscard.current;
+    if (!p) return false;
+    clearTimeout(p.timer);
+    pendingDiscard.current = null;
+    setDiscardPending(false);
+    dismissToastKey(DISCARD_TOAST);
+    void p.undo.draft.then(
+      (d) => {
+        if (!composerOpen.current) reopenDraft(d);
+        else showToast({ text: "Draft kept in Drafts", detail: "Finish the open draft, then open it from Drafts.", action: { label: "Open", run: () => resumeRef.current(d) }, ttl: 6000 });
+      },
+      (e) => showToast({ tone: "danger", text: "Couldn’t bring the draft back", detail: errMsg(e) }),
+    );
+    return true;
+  };
+  useEffect(() => () => commitDiscard(), []); // eslint-disable-line react-hooks/exhaustive-deps
+  // The discarded draft opened again another way (Drafts, a recovered-draft offer) during the
+  // undo window: it is wanted, so it must not be deleted under the open composer.
+  const reopenedId = composer?.reopen?.draftId;
+  useEffect(() => {
+    const p = pendingDiscard.current;
+    if (!reopenedId || !p) return;
+    void p.undo.draft.then((d) => {
+      if (pendingDiscard.current !== p || d.draftId !== reopenedId) return;
+      clearTimeout(p.timer);
+      pendingDiscard.current = null;
+      setDiscardPending(false);
+      dismissToastKey(DISCARD_TOAST);
+    });
+  }, [reopenedId]);
+  discardIsNewestRef.current = () => discardIsNewest();
+  restoreDiscardRef.current = restoreDiscard;
+  /** Z restores the discarded draft only while that discard is the newest thing to undo. */
+  const discardIsNewest = () => {
+    const p = pendingDiscard.current;
+    if (!p || pendingAll.current) return false;
+    // A triage action taken after the discard and not yet undone is newer.
+    const top = triage.overlay.newestAction;
+    if (top && p.newer.has(top)) return false;
+    return p.at >= Math.max(lastSnoozeAt(), latestHeldSend()?.at ?? 0, lastMute()?.at ?? 0, latestPendingUnsubscribe()?.at ?? 0);
+  };
+
+  const onComposerClose = (how: "kept" | "unscheduled" | "discarded" | "empty", undo?: DiscardUndo) => {
     setComposer(null);
+    if (how === "discarded" && undo) {
+      commitDiscard();
+      pendingDiscard.current = { at: Date.now(), timer: setTimeout(expireDiscard, DISCARD_UNDO_MS), undo, newer: new Set() };
+      setDiscardPending(true);
+      showDiscardToast();
+      return;
+    }
     // SND-3: Edit took the message out of Scheduled; closing without sending leaves it unsent.
     if (how === "unscheduled") showToast({ tone: "danger", text: "No longer scheduled — it won’t be sent", detail: "It’s in Drafts. Open it there to send or schedule it again.", ttl: 8000 });
     // P4: no "Draft saved" (Esc keeping the draft is the expected, routine outcome).
@@ -869,10 +989,19 @@ export function Shell() {
 
   // List/thread keys are inert while a modal owns the screen.
   const snoozedView = view.kind === "role" && view.role === "snoozed";
-  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || splitEditor !== false || settings !== false;
+  // ACC-9's password prompt is a modal too: while the server checks the password, keys must not
+  // reach the list behind its scrim.
+  const passwordPrompt = useReauthAny()?.phase === "password";
+  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || splitEditor !== false || settings !== false || passwordPrompt;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
-  const listKeys = !modal && !ownList;
+  // Search submitted (↵ left the field) but its results are not on screen yet: the list still
+  // shows the previous rows (the Inbox, the last query's results), so a key pressed in that gap
+  // would open or trash a conversation that is not a result. List keys wait for the answer
+  // (onResults puts the cursor on the first result).
+  const searchGap = search.active && !openId && !!search.session?.pending;
+  const listKeys = !modal && !ownList && !searchGap;
+  useCommand("triage.undo", () => (discardIsNewest() ? restoreDiscard() : false), discardPending && !modal);
   // A conversation opened from Snoozed: SnoozedView steps J/K through its own list.
   const snoozedFollow = !modal && snoozedView && !!openId;
   useCommand("nav.down", () => move(1), listKeys && !snoozedFollow);
@@ -1311,7 +1440,7 @@ export function Shell() {
 
         <div className="main-body" hidden={!!openId}>
           {panel === "scheduled" ? (
-            <ScheduledView accounts={accounts} now={now} active={!modal && !openId && !composer} onEdit={reopenDraft} />
+            <ScheduledView accounts={accounts} now={now} active={!modal && !openId && !composer} onEdit={reopenScheduled} />
           ) : snoozedView ? (
             <SnoozedView
               accounts={accounts}
@@ -1433,7 +1562,7 @@ export function Shell() {
           }}
         />
       )}
-      <LatePrompt onEdit={reopenDraft} />
+      <LatePrompt onEdit={reopenScheduled} />
       <ToastHost top={!!composer} />
       <SyncIndicator accounts={accountsArr} />
       {asking && <AiAsk accounts={accountsArr} onClose={() => setAsking(false)} onOpenThread={openFromAsk} />}

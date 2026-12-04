@@ -13,6 +13,7 @@
 //   ?reauthwrong=1    re-auth of an account "picks another mailbox" (oauth-wrong-account)
 //   ?imap=1           add a third, IMAP/SMTP password account (ACC-9)
 //   ?bigcc=130        reply-all drafts get this many extra Cc recipients (long-list composer)
+//   ?contactsdelay=300 contacts_search answers that much later (palette / recipient races)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
 //                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
@@ -1646,6 +1647,8 @@ function syncStorm(hz: number) {
   };
   registerMockCommand("contacts_search", async ({ query, limit }) => {
     await latency(1, 4);
+    const slow = numParam("contactsdelay", 0);
+    if (slow > 0) await new Promise((r) => setTimeout(r, slow));
     const q = String(query ?? "").trim().toLowerCase();
     if (!q) return [];
     const words = q.split(/\s+/);

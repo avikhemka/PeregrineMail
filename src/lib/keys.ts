@@ -18,6 +18,10 @@ export interface CommandDef {
   keys?: string[];
   /** Palette grouping. */
   group?: string;
+  /** Keeps acting while its key is held (auto-repeat). Only for moving around (J/K, ⇧J/⇧K,
+   *  Tab between splits): every other command acts once per physical press, so a held #, E,
+   *  ⌫ or ↵ can never trash, archive, unschedule or reply to a run of conversations. */
+  repeat?: boolean;
 }
 
 export interface CommandInfo extends CommandDef {
@@ -32,6 +36,20 @@ export interface KeyLike {
   ctrlKey?: boolean;
   altKey?: boolean;
   shiftKey?: boolean;
+  /** An auto-repeat of a held key. */
+  repeat?: boolean;
+}
+
+/**
+ * True for a key event that belongs to an input method (IME) composition: Japanese, Chinese,
+ * Korean, Hindi or Nepali transliteration, the macOS accent popup. Its Enter confirms a
+ * candidate and its Esc cancels one; neither may run the field's own Enter / Esc action.
+ * `isComposing` alone is not enough in WebKit (WKWebView): it fires compositionend before the
+ * keydown of the Enter that commits the text, so that keydown has isComposing=false and
+ * keyCode 229. Pass the DOM event (`e.nativeEvent` for a React one).
+ */
+export function isImeKey(e: { isComposing?: boolean; keyCode?: number }): boolean {
+  return !!e.isComposing || e.keyCode === 229;
 }
 
 /** Return false to decline and let the next handler (or the browser) have it. */
@@ -184,11 +202,24 @@ export class Keymap {
     return this.bindings.get(chord) ?? [];
   }
 
-  /** Run whichever command bound to `seq` handles it first. */
-  private runSeq(seq: string): boolean {
+  /** True when `chord` is bound to a command that acts once per physical press (one not marked
+   *  `repeat`), wherever that command is run from. */
+  actsOnce(chord: string): boolean {
+    return (this.bindings.get(chord) ?? []).some((id) => !this.defs.get(id)?.repeat);
+  }
+
+  /** True when the command keeps acting while its key is held (marked `repeat`). */
+  repeats(id: string | null): boolean {
+    return !!id && !!this.defs.get(id)?.repeat;
+  }
+
+  /** Run whichever command bound to `seq` handles it first (with `held`, only commands marked
+   *  `repeat`). */
+  private runSeq(seq: string, held = false): boolean {
     this.dispatching = seq;
     try {
       for (const id of this.bindings.get(seq) ?? []) {
+        if (held && !this.defs.get(id)?.repeat) continue;
         if (this.run(id)) {
           this.lastHandled = id;
           return true;
@@ -275,6 +306,9 @@ export class Keymap {
     this.lastHandled = null;
     const chord = chordFromEvent(e);
     if (!chord) return false;
+    // A held key's auto-repeat runs only the commands marked `repeat` (moving around), and never
+    // starts or completes a sequence.
+    if (e.repeat) return this.runSeq(chord, true);
     const pending = this.pending;
     if (pending) {
       this.setPending(null);
@@ -310,8 +344,8 @@ export class Keymap {
 
 /** M1 command set. Titles are what the M3 palette will show. */
 export const M1_COMMANDS: CommandDef[] = [
-  { id: "nav.down", title: "Next conversation", keys: ["j", "down"], group: "Navigate" },
-  { id: "nav.up", title: "Previous conversation", keys: ["k", "up"], group: "Navigate" },
+  { id: "nav.down", title: "Next conversation", keys: ["j", "down"], group: "Navigate", repeat: true },
+  { id: "nav.up", title: "Previous conversation", keys: ["k", "up"], group: "Navigate", repeat: true },
   { id: "thread.open", title: "Open conversation", keys: ["enter", "space"], group: "Navigate" },
   { id: "nav.back", title: "Back", keys: ["escape"], group: "Navigate" },
   { id: "go.inbox", title: "Go to Inbox", keys: ["g i"], group: "Go to" },
@@ -334,8 +368,8 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "triage.move", title: "Move or label…", keys: ["l"], group: "Triage" },
   { id: "triage.undo", title: "Undo", keys: ["z"], group: "Triage" },
   { id: "select.toggle", title: "Select conversation", keys: ["x"], group: "Select" },
-  { id: "select.extendDown", title: "Extend selection down", keys: ["shift+j", "shift+down"], group: "Select" },
-  { id: "select.extendUp", title: "Extend selection up", keys: ["shift+k", "shift+up"], group: "Select" },
+  { id: "select.extendDown", title: "Extend selection down", keys: ["shift+j", "shift+down"], group: "Select", repeat: true },
+  { id: "select.extendUp", title: "Extend selection up", keys: ["shift+k", "shift+up"], group: "Select", repeat: true },
   { id: "select.all", title: "Select all", keys: ["mod+a"], group: "Select" },
   { id: "compose.new", title: "Compose", keys: ["c"], group: "Compose" },
   { id: "compose.reply", title: "Reply", keys: ["r"], group: "Compose" },
@@ -365,8 +399,8 @@ export const M4_COMMANDS: CommandDef[] = [
   { id: "scheduled.sendNow", title: "Send now (in Scheduled)", keys: ["mod+enter"], group: "Compose" },
   { id: "composer.sendLater", title: "Send later…", keys: ["mod+shift+l"], group: "Compose" },
   { id: "composer.followUp", title: "Remind me if no reply", keys: ["mod+alt+r"], group: "Compose" },
-  { id: "split.next", title: "Next split", keys: ["tab"], group: "Navigate" },
-  { id: "split.prev", title: "Previous split", keys: ["shift+tab"], group: "Navigate" },
+  { id: "split.next", title: "Next split", keys: ["tab"], group: "Navigate", repeat: true },
+  { id: "split.prev", title: "Previous split", keys: ["shift+tab"], group: "Navigate", repeat: true },
   { id: "splits.edit", title: "Edit splits…", group: "Splits" },
   { id: "splits.new", title: "New split…", group: "Splits" },
 ];

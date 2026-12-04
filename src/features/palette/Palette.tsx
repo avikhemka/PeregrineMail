@@ -8,10 +8,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { pointerMoved } from "../../lib/hoverIntent";
 import { api, type AccountSummary, type Mailbox, type Participant, type View } from "../../lib/api";
-import { displayKeys, keymap } from "../../lib/keys";
+import { displayKeys, isImeKey, keymap } from "../../lib/keys";
 import { accountColor } from "../../lib/format";
 import { RoleIcon } from "../../app/icons";
-import { useCommand } from "../../app/keyboard";
+import { quietEnter, useCommand } from "../../app/keyboard";
 import { peekSplits, refreshSplits } from "../splits/useSplits";
 import { loadRecentSearches, recentSearches } from "../search/recent";
 import { recordUse, type Ranked, type UsageMap } from "./fuzzy";
@@ -55,8 +55,15 @@ interface Props {
 
 export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
   const [q, setQ] = useState("");
-  const [active, setActive] = useState(0);
+  // The active row: null = the top row of the list as it stands (contacts included once they
+  // land); an item key once the owner moves the highlight (arrows, hover), held by key so late
+  // contacts ranked above it move it down instead of taking ↵.
+  const [activeKey, setActiveKey] = useState<string | null>(null);
   const [people, setPeople] = useState<Participant[]>([]);
+  // The term `people` answers; while it is not the current term a lookup is in flight.
+  const [peopleFor, setPeopleFor] = useState<string | null>(null);
+  // ↵ pressed on the top row while contacts were still on their way: the query it was for.
+  const enterWaiting = useRef<string | null>(null);
   const [recent, setRecent] = useState<string[]>(recentSearches);
   const [splits, setSplits] = useState(peekSplits);
   const [usage] = useState(loadUsage);
@@ -85,8 +92,12 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
     let live = true;
     const t = setTimeout(() => {
       api.contactsSearch(term, 5).then(
-        (ps) => live && setPeople(ps),
-        () => live && setPeople([]),
+        (ps) => {
+          if (live) (setPeople(ps), setPeopleFor(term));
+        },
+        () => {
+          if (live) (setPeople([]), setPeopleFor(term));
+        },
       );
     }, 40);
     return () => {
@@ -114,7 +125,36 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
   }, [q, base, recentList, people, usage]);
 
   const selectable = useMemo(() => rows.flatMap((r, i) => ("r" in r ? [i] : [])), [rows]);
-  const activeRow = selectable[Math.min(active, selectable.length - 1)];
+  const keyOf = (i: number | undefined) => {
+    const row = i === undefined ? undefined : rows[i];
+    return row && "r" in row ? row.r.item.key : null;
+  };
+  const pinned = activeKey === null ? -1 : rows.findIndex((r) => "r" in r && r.r.item.key === activeKey);
+  const activeRow = pinned >= 0 ? pinned : selectable[0];
+  const activeIdx = Math.max(0, selectable.indexOf(activeRow));
+  const setActive = (f: (i: number) => number) => setActiveKey(keyOf(selectable[f(activeIdx)]));
+
+  // Contacts for the current term still on their way (debounce + lookup, ~50 ms).
+  const term = q.trim();
+  const peoplePending = term.length >= 2 && !looksLikeQuery(term) && peopleFor !== term;
+  /** ↵: run the active row. A second ↵ right behind it never confirms the picker it opens. */
+  const runActive = () => {
+    const row = rows[activeRow];
+    if (!row || !("r" in row)) return;
+    quietEnter();
+    run(row.r.item);
+  };
+  const runActiveRef = useRef(runActive);
+  runActiveRef.current = runActive;
+  useEffect(() => () => void (enterWaiting.current = null), []);
+  // ↵ on the top row before the contacts landed runs the top row of the settled list, so
+  // "⌘K an ↵" does the same thing however fast ↵ follows the last letter (audit #28).
+  useEffect(() => {
+    if (enterWaiting.current !== null && enterWaiting.current === q && !peoplePending) {
+      enterWaiting.current = null;
+      runActiveRef.current();
+    }
+  }, [q, peoplePending, rows]);
 
   useLayoutEffect(() => {
     const el = listRef.current?.querySelector<HTMLElement>(`[data-row="${activeRow}"]`);
@@ -136,6 +176,8 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
   };
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    // An IME's Enter confirms its candidate; it never runs the active command.
+    if (isImeKey(e.nativeEvent)) return;
     const down = e.key === "ArrowDown" || (e.ctrlKey && e.key === "n");
     const up = e.key === "ArrowUp" || (e.ctrlKey && e.key === "p");
     if (down || up) {
@@ -148,8 +190,20 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
       setActive((a) => Math.max(0, Math.min(n - 1, a + (e.key === "PageDown" ? 8 : -8))));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      const row = rows[activeRow];
-      if (row && "r" in row) run(row.r.item);
+      // One press runs one command: a held ↵ never confirms what the command opens.
+      if (e.repeat) return;
+      if (activeKey === null && peoplePending) {
+        // Wait for the contacts (they may rank above the top row), at most 300 ms.
+        const waitFor = q;
+        enterWaiting.current = waitFor;
+        setTimeout(() => {
+          if (enterWaiting.current !== waitFor) return;
+          enterWaiting.current = null;
+          runActiveRef.current();
+        }, 300);
+        return;
+      }
+      runActive();
     }
   };
 
@@ -171,7 +225,8 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
-              setActive(0);
+              enterWaiting.current = null;
+              setActiveKey(null);
             }}
             onKeyDown={onKey}
             role="combobox"
@@ -195,7 +250,7 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
                 index={i}
                 r={row.r}
                 active={i === activeRow}
-                onHover={() => setActive(selectable.indexOf(i))}
+                onHover={() => setActiveKey(row.r.item.key)}
                 onRun={() => run(row.r.item)}
               />
             ),

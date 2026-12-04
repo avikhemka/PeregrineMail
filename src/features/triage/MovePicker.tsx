@@ -4,6 +4,7 @@
 
 import { useMemo, useState } from "react";
 import type { AccountSummary, Mailbox } from "../../lib/api";
+import { isImeKey } from "../../lib/keys";
 import { accountColor } from "../../lib/format";
 import { RoleIcon } from "../../app/icons";
 import { useCommand } from "../../app/keyboard";
@@ -89,6 +90,8 @@ export function MovePicker({
             setActive(0);
           }}
           onKeyDown={(e) => {
+            // An IME's Enter confirms its candidate in the field; it never moves the conversation.
+            if (isImeKey(e.nativeEvent)) return;
             if (e.key === "ArrowDown" || (e.ctrlKey && e.key === "n")) {
               e.preventDefault();
               setActive((a) => Math.min(shown.length - 1, a + 1));
@@ -97,6 +100,8 @@ export function MovePicker({
               setActive((a) => Math.max(0, a - 1));
             } else if (e.key === "Enter" && cur) {
               e.preventDefault();
+              // A held ↵ (from the palette row that opened the picker) never picks a folder unread.
+              if (e.repeat) return;
               onPick(cur, e.shiftKey && gmailLabel(cur));
             }
           }}

@@ -92,6 +92,9 @@ export class SearchSession {
 
   /** performance.now() of the last keystroke. */
   typedAt = 0;
+  /** The SearchMode focusTick the input last took focus for. The bar is remounted when a result
+   *  closes; only a new tick (`/` again, the palette) may focus it, never the remount. */
+  focusedTick = -1;
   private seq = 0;
   /** The newest query being fetched (old fetchers wait for it). */
   private inflight: { q: string; done: Promise<void> } | null = null;

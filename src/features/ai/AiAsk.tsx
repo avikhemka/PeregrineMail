@@ -12,6 +12,7 @@ import { api, type AccountSummary, type AiSource } from "../../lib/api";
 import { accountColor } from "../../lib/format";
 import { formatRelative } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
+import { isImeKey } from "../../lib/keys";
 import { answerForClipboard, askError, citedSources, lastAsk, parseAnswer, rememberAsk, sessionOnClose } from "./ask";
 import type { AiErrorView } from "./errors";
 import { aiBus } from "./store";
@@ -125,7 +126,7 @@ export function AiAsk({ accounts, onClose, onOpenThread }: Props) {
       open(Number(e.key));
       return;
     }
-    if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+    if (e.key !== "Enter" || e.shiftKey || isImeKey(e.nativeEvent)) return;
     e.preventDefault();
     if (phase === "streaming" || !question.trim()) return;
     send();

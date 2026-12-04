@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AiJob, type AiModel, type AiProvider, type AiStatus } from "../../lib/api";
 import { filterModels, isFree, jobModelInput, jobRows, modelTitle, PROVIDER_INFO, priceLabel, providerStatus, resetJobModelsInput, type JobRow } from "./settingsForm";
 import { refreshAiStatus } from "./store";
+import { isImeKey } from "../../lib/keys";
 
 /** Searching is offered once the list is longer than this. */
 const SEARCH_FROM = 8;
@@ -204,6 +205,7 @@ function JobModelMenu({
   }, [active]);
 
   const onKey = (e: React.KeyboardEvent) => {
+    if (isImeKey(e.nativeEvent)) return;
     if (e.key === "Escape") {
       // Closes the list only, not Settings.
       e.preventDefault();

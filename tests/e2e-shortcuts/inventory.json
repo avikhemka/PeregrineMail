@@ -27,6 +27,7 @@
     "composer-summary": "A reply composer and a summary card both open in a conversation",
     "confirm-dialog": "A confirm dialog in a conversation (unsubscribe by email / web)",
     "late-prompt": "A scheduled send the Mac slept through is waiting for an answer (?latesend=1)",
+    "password-prompt": "The IMAP password prompt (ACC-9) open: ?imap=needsauth, palette 'Enter password again…'",
     "no-ai-key": "AI not configured (?ai= absent)"
   },
   "groups": [
@@ -46,36 +47,36 @@
     },
     "triage": {
       "commands": 15,
-      "localKeys": 4,
-      "works": 60,
+      "localKeys": 5,
+      "works": 67,
       "inert": 147,
-      "cells": 207
+      "cells": 214
     },
     "compose": {
       "commands": 12,
-      "localKeys": 17,
-      "works": 38,
+      "localKeys": 19,
+      "works": 40,
       "inert": 59,
-      "cells": 97
+      "cells": 99
     },
     "ai-search-palette": {
       "commands": 12,
-      "localKeys": 22,
-      "works": 66,
+      "localKeys": 23,
+      "works": 75,
       "inert": 42,
-      "cells": 108
+      "cells": 117
     },
     "reading-and-misc": {
-      "commands": 8,
-      "localKeys": 3,
-      "works": 12,
-      "inert": 14,
-      "cells": 26
+      "commands": 9,
+      "localKeys": 4,
+      "works": 14,
+      "inert": 17,
+      "cells": 31
     },
     "total": {
-      "commands": 63,
-      "localKeys": 46,
-      "cells": 592
+      "commands": 64,
+      "localKeys": 51,
+      "cells": 615
     }
   },
   "commands": [
@@ -253,8 +254,35 @@
         "composer",
         "settings"
       ],
-      "effect": "Quick Look opens the focused (else newest) attachment; with no attachment Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open)",
+      "effect": "Quick Look opens the focused (else newest) attachment, once per press; with no attachment Space falls through to thread.pageDown",
       "notes": "Space. In a list Space is thread.open (opens the cursor row, never Quick Look). mock: file_quicklook resolves true with no visible effect, see the report's mock limits."
+    },
+    {
+      "id": "thread.pageDown",
+      "title": "Page down",
+      "keys": [
+        "space"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "!!detail && !unsub && keysActive"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "settings"
+      ],
+      "effect": "with no attachment to Quick Look, Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open); held, it keeps paging",
+      "notes": "Space, tried after attachment.quicklook (marked repeat). A held Space that opened the conversation from the list never pages it."
     },
     {
       "id": "nav.down",
@@ -263,6 +291,7 @@
         "j",
         "down"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -322,6 +351,7 @@
         "k",
         "up"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -447,7 +477,7 @@
         },
         {
           "at": "src/features/scheduled/LatePrompt.tsx",
-          "enabled": "!!head"
+          "enabled": "shown && !!head"
         },
         {
           "at": "src/features/settings/SettingsPanel.tsx",
@@ -506,7 +536,7 @@
         "when-picker": "picker closes, nothing snoozed",
         "ai-ask": "Ask closes",
         "split-editor": "editor closes, nothing saved",
-        "late-prompt": "keeps the late send scheduled",
+        "late-prompt": "keeps the late send scheduled (once the prompt has been up 600 ms)",
         "confirm-dialog": "dialog closes, nothing sent"
       },
       "notes": "Escape is the one key that passes through text fields (dispatchKey). Handlers stack: the newest open layer closes first."
@@ -1002,6 +1032,10 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
+          "enabled": "discardPending && !modal"
+        },
+        {
+          "at": "src/app/Shell.tsx",
           "enabled": "listKeys"
         }
       ],
@@ -1071,6 +1105,7 @@
         "shift+j",
         "shift+down"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Select",
       "testGroup": "triage",
       "definedIn": "src/lib/keys.ts",
@@ -1108,6 +1143,7 @@
         "shift+k",
         "shift+up"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Select",
       "testGroup": "triage",
       "definedIn": "src/lib/keys.ts",
@@ -1338,8 +1374,8 @@
         "thread",
         "typing"
       ],
-      "effect": "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays",
-      "notes": "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS)."
+      "effect": "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays; the wrong-From warning asks for a second, fresh ⌘↵ (a held key's repeat never confirms it)",
+      "notes": "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS, never on a key repeat)."
     },
     {
       "id": "composer.from",
@@ -1417,7 +1453,7 @@
         "list",
         "thread"
       ],
-      "effect": "the composer closes, the draft is deleted, toast 'Draft discarded'",
+      "effect": "the composer closes, toast 'Draft discarded' with Undo / Z (brings the draft back in a composer); its toast stays when triage keys typed afterwards act on the list, and Z undoes those first, then brings the draft back; the draft is deleted when the undo window closes (it waits while newer actions sit on top); a held ⌘⇧⌫ discards once",
       "notes": "⌘⇧⌫"
     },
     {
@@ -1732,7 +1768,7 @@
         "list",
         "snoozed"
       ],
-      "effect": "the cursor send goes now (failed / unknown ones ask to confirm a possible duplicate first)",
+      "effect": "the cursor send goes now (failed / unknown ones ask to confirm a possible duplicate first, and only a fresh press confirms); never on a key repeat, nor for 700 ms after a composer opened from Scheduled closes (its ⌘↵ must not send the next row)",
       "notes": "⌘↵ in Scheduled"
     },
     {
@@ -1791,6 +1827,7 @@
       "keys": [
         "tab"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -1826,6 +1863,7 @@
       "keys": [
         "shift+tab"
       ],
+      "heldKeyRepeats": true,
       "paletteGroup": "Navigate",
       "testGroup": "navigation",
       "definedIn": "src/lib/keys.ts",
@@ -2288,7 +2326,7 @@
         "enter",
         "tab"
       ],
-      "effect": "To autocomplete: arrows move the suggestion, Enter / Tab accept it as a chip",
+      "effect": "To autocomplete: arrows move the suggestion, Enter / Tab accept it as a chip; a complete typed address that differs from the suggestion (x@acme.co vs x@acme.com), or a list answering an earlier prefix, commits what was typed unless the highlight was moved",
       "source": "src/features/composer/RecipientField.tsx",
       "works": [
         "composer"
@@ -2386,6 +2424,38 @@
       ],
       "effect": "Signature picker (⌥⌘S): move, pick for this email (the signature is replaced in place; ⌘Z puts the old one back), close",
       "source": "src/features/composer/SignaturePicker.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "composer.bodyTab",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "tab",
+        "shift+tab"
+      ],
+      "effect": "Tab never leaves the body (it would reach Send): in a list Tab indents / ⇧Tab outdents the item, elsewhere Tab types a tab stop (⇧Tab goes back to Subject)",
+      "source": "src/features/composer/Editor.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "composer.footerKeys",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "alt+tab",
+        "tab",
+        "shift+tab",
+        "space"
+      ],
+      "effect": "⌥Tab from the body goes to the footer's other controls (Later, the scheduled time's ×, follow-up, Signature, Mark done, Attach, then each attachment's Remove; never Send); Tab / ⇧Tab step through them and past either end back to the body at its caret; Space presses / ticks the one with focus",
+      "source": "src/features/composer/Composer.tsx",
       "works": [
         "composer"
       ],
@@ -2619,7 +2689,7 @@
       "keys": [
         "enter"
       ],
-      "effect": "runs the active command (or opens the mailbox / split / contact / search) and closes",
+      "effect": "runs the active command (or opens the mailbox / split / contact / search) and closes. The top row is the settled list's: ↵ before the contacts for the query land waits for them (≤300 ms), so ↵ does the same however fast it follows the last letter; a row picked with ↓/↑ stays picked when contacts rank in above it. A held or double-tapped ↵ runs one command (never confirms the picker it opens)",
       "source": "src/features/palette/Palette.tsx",
       "works": [
         "palette"
@@ -2651,7 +2721,7 @@
         "enter",
         "mod+enter"
       ],
-      "effect": "Enter runs the search (focus goes to the results); ⌘↵ also searches the server",
+      "effect": "Enter runs the search (focus goes to the results); ⌘↵ also searches the server. Until the results are on screen list keys do nothing (the list still shows the old rows); back from a result the cursor is in the results, not the field",
       "source": "src/features/search/SearchBar.tsx",
       "works": [
         "typing"
@@ -2686,7 +2756,7 @@
         "a",
         "backspace"
       ],
-      "effect": "Esc / ? close; arrows / pages scroll; letters type into the filter; every other key is swallowed",
+      "effect": "Esc / ? close; arrows / pages scroll; letters type into the filter (from anywhere in the sheet, and on while held, ⌫ too); every other key is swallowed",
       "source": "src/features/shortcuts/sheet.ts",
       "works": [
         "sheet"
@@ -2758,7 +2828,7 @@
         "escape",
         "any"
       ],
-      "effect": "recording a binding: every key is captured (a sequence after 900 ms); Esc with nothing typed cancels",
+      "effect": "recording a binding: every key is captured (a sequence after 900 ms), a held key once; Esc with nothing typed cancels; a click elsewhere, focus in a text field (the search box) or 8 s with no key ends it with nothing bound",
       "source": "src/features/settings/Shortcuts.tsx",
       "works": [
         "settings"
@@ -2867,15 +2937,81 @@
       "inert": []
     },
     {
+      "id": "passwordPrompt.keys",
+      "testGroup": "reading-and-misc",
+      "scope": "password-prompt",
+      "keys": [
+        "enter",
+        "escape",
+        "any"
+      ],
+      "effect": "Enter checks the password with the server; the field keeps focus (read-only) while it checks, and every key typed meanwhile stays in the dialog (no list shortcut fires behind the scrim); a held Enter checks once (no resend of a refused password); Esc cancels",
+      "source": "src/features/accounts/PasswordPrompt.tsx",
+      "works": [
+        "password-prompt"
+      ],
+      "inert": []
+    },
+    {
+      "id": "heldKey.once",
+      "testGroup": "triage",
+      "scope": "list",
+      "keys": [
+        "#",
+        "e",
+        "!",
+        "enter",
+        "backspace",
+        "mod+enter",
+        "j"
+      ],
+      "effect": "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat). A held Space in a conversation keeps paging (thread.pageDown repeats) but a held Space that opened it does not. In Scheduled, a ⌘↵ just after the composer closed (two quick presses) is the composer's, never Send now on the next row",
+      "source": "src/app/keyboard.ts",
+      "works": [
+        "list",
+        "thread",
+        "scheduled",
+        "snoozed",
+        "palette",
+        "move-picker",
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "ime.keys",
+      "testGroup": "ai-search-palette",
+      "scope": "typing",
+      "keys": [
+        "enter",
+        "escape"
+      ],
+      "effect": "an input method's Enter / Esc (isComposing, or WebKit's keyCode 229 after compositionend) only confirm or cancel its candidate: no palette command, folder pick, recipient chip, search submit, snooze / send-later time, AI tone, dialog close or list shortcut",
+      "source": "src/lib/keys.ts",
+      "works": [
+        "typing",
+        "palette",
+        "move-picker",
+        "when-picker",
+        "ai-bar",
+        "split-editor",
+        "password-prompt",
+        "composer",
+        "list"
+      ],
+      "inert": []
+    },
+    {
       "id": "latePrompt.keys",
       "testGroup": "reading-and-misc",
       "scope": "late-prompt",
       "keys": [
-        "enter",
+        "mod+enter",
         "e",
-        "escape"
+        "escape",
+        "enter"
       ],
-      "effect": "Enter sends now, E edits it, Esc keeps it scheduled",
+      "effect": "⌘↵ sends now, E edits it, Esc keeps it scheduled (all three only once the prompt has been up 600 ms, never on a key repeat); a bare Enter never sends; it never takes focus from a field or an open composer (a toast says a send is held; it asks when the owner leaves the field, or on Review) and gives focus back to that field or composer when answered; after E the next held send waits behind the composer; ⌘↵ in Scheduled or a composer rests 700 ms after an answer",
       "source": "src/features/scheduled/LatePrompt.tsx",
       "works": [
         "late-prompt"
