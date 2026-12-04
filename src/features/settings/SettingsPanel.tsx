@@ -157,7 +157,8 @@ export function SettingsPanel({ section, aiFocus, onClose, onAddAccount }: { sec
                   className={`set-nav-item${cur === s.id ? " is-active" : ""}`}
                   aria-current={cur === s.id ? "page" : undefined}
                   onClick={() => setCur(s.id)}
-                  title={navKey(i) ? `⌘${navKey(i)}` : undefined}
+                  data-tip={navKey(i) ? s.title : undefined}
+                  data-keys={navKey(i) ? `mod+${navKey(i)}` : undefined}
                 >
                   <span>{s.title}</span>
                   {navKey(i) && <kbd className="set-nav-kbd">⌘{navKey(i)}</kbd>}
@@ -166,18 +167,18 @@ export function SettingsPanel({ section, aiFocus, onClose, onAddAccount }: { sec
             ))}
           </ul>
           <div className="set-file">
-            <span className="set-file-name" title={path || "settings.json"}>
+            <span className="set-file-name" data-tip={path || "settings.json"}>
               settings.json
             </span>
             <p>Every change is saved to a readable file you can back up or share. Secrets stay in the Keychain.</p>
             <button
               className="set-btn set-btn--quiet set-btn--tiny"
               onClick={() => void settingsApi.revealFile().catch((e) => showToast({ text: "Couldn’t show the file", detail: errorText(e), tone: "danger" }))}
-              title={path || undefined}
+              data-tip={path || undefined}
             >
               Show in Finder
             </button>
-            <p className="set-version" title={__APP_COMMIT__ ? `Built from commit ${__APP_COMMIT__}` : undefined}>
+            <p className="set-version" data-tip={__APP_COMMIT__ ? `Built from commit ${__APP_COMMIT__}` : undefined}>
               Peregrine {__APP_VERSION__}
               {__APP_COMMIT__ && <span> · {__APP_COMMIT__}</span>}
             </p>
@@ -186,7 +187,7 @@ export function SettingsPanel({ section, aiFocus, onClose, onAddAccount }: { sec
         <div className="set-main">
           <header className="set-head">
             <h2>{meta.title}</h2>
-            <button className="modal-close set-close" onClick={onClose} title="Close settings (Esc)">
+            <button className="modal-close set-close" onClick={onClose} data-tip="Close settings" data-keys="escape" aria-label="Close settings">
               <kbd>Esc</kbd>
             </button>
           </header>
@@ -341,7 +342,7 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                 <div className="set-account-line">
                   <span className="acc-dot set-account-dot" style={{ ["--acc" as string]: accountColor(a.color) }} />
                   <span className="set-account-id">
-                    <span className="set-account-email" title={a.email}>
+                    <span className="set-account-email" data-tip={a.email}>
                       {a.email}
                     </span>
                     <span className="set-account-meta">
@@ -350,13 +351,13 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                     {offline && a.bodies && (
                       <span
                         className="set-account-meta set-account-offline"
-                        title={`Keeping message bodies on this Mac for offline reading and search: ${a.bodies.have.toLocaleString("en-US")} of ${a.bodies.want.toLocaleString("en-US")}`}
+                        data-tip={`Keeping message bodies on this Mac for offline reading and search: ${a.bodies.have.toLocaleString("en-US")} of ${a.bodies.want.toLocaleString("en-US")}`}
                       >
                         {offline}
                       </span>
                     )}
                   </span>
-                  <span className={`set-state set-state--${a.state}`} title={a.detail ?? state}>
+                  <span className={`set-state set-state--${a.state}`} data-tip={a.detail ?? state}>
                     <span className="set-state-dot" aria-hidden="true" />
                     {state}
                   </span>
@@ -364,7 +365,7 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                     {reauthing?.accountId === a.id && reauthing.phase === "waiting" ? (
                       <>
                         <span className="set-help">Waiting for browser…</span>
-                        <button className="set-btn set-btn--quiet set-btn--tiny" onClick={() => void cancelReauth(deps)} title="Stop waiting for the browser sign-in">
+                        <button className="set-btn set-btn--quiet set-btn--tiny" onClick={() => void cancelReauth(deps)} data-tip="Stop waiting for the browser sign-in">
                           Cancel
                         </button>
                       </>
@@ -373,7 +374,7 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                         className={a.state === "needs-auth" ? "set-btn set-btn--go set-btn--tiny" : "set-hover-act"}
                         disabled={busy === a.id}
                         onClick={() => reauth(a)}
-                        title={
+                        data-tip={
                           a.provider === "imap"
                             ? `Asks for the password of ${a.email}, checks it with the server and replaces the one in the Keychain`
                             : `Opens the provider’s sign-in for ${a.email} in your browser and replaces the stored token`
@@ -382,7 +383,7 @@ function Accounts({ accounts, onAddAccount }: { accounts: AccountLive[]; onAddAc
                         {a.provider === "imap" ? "Update password" : "Sign in again"}
                       </button>
                     )}
-                    <button className="set-hover-act set-hover-act--danger" onClick={() => setConfirm(a.id)} title="Remove this account from Peregrine">
+                    <button className="set-hover-act set-hover-act--danger" onClick={() => setConfirm(a.id)} data-tip="Remove this account from Peregrine">
                       Remove…
                     </button>
                   </span>
@@ -590,12 +591,12 @@ function Snippets() {
         {list.map((x) =>
           draft?.id === x.id ? null : (
             <li key={x.id} className="set-snip">
-              <button className="set-snip-main" onClick={() => setDraft({ ...x })} title="Edit">
+              <button className="set-snip-main" onClick={() => setDraft({ ...x })} data-tip="Edit">
                 <span className="set-snip-trigger">;{x.trigger}</span>
                 <span className="set-snip-name">{x.name}</span>
                 <span className="set-snip-body">{x.body}</span>
               </button>
-              <button className="set-row-x" onClick={() => void save(list.filter((y) => y.id !== x.id))} title={`Delete ;${x.trigger}`} aria-label={`Delete snippet ${x.name}`}>
+              <button className="set-row-x" onClick={() => void save(list.filter((y) => y.id !== x.id))} data-tip={`Delete ;${x.trigger}`} aria-label={`Delete snippet ${x.name}`}>
                 ×
               </button>
             </li>
@@ -774,7 +775,7 @@ function Splits({ onClose }: { onClose: () => void }) {
               <span className="set-splits-n">{i + 1}</span>
               <span className="set-splits-name">{s.id === "other" ? "Other" : s.name}</span>
               {s.error && (
-                <span className="set-pill set-pill--warn" title={s.error}>
+                <span className="set-pill set-pill--warn" data-tip={s.error}>
                   Rule error
                 </span>
               )}

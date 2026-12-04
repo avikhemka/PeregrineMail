@@ -271,7 +271,7 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
       >
         <div className="modal-head">
           <h2>Splits</h2>
-          <button className="modal-close" onClick={close} title="Close (Esc)">
+          <button className="modal-close" onClick={close} data-tip="Close" data-keys="escape" aria-label="Close">
             <kbd>Esc</kbd>
           </button>
         </div>
@@ -327,13 +327,13 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
                         move(s.id, e.key === "ArrowUp" ? -1 : 1);
                       }
                     }}
-                    title={`${s.name} — drag or ⌥↑ ⌥↓ to reorder`}
+                    data-tip={`${s.name} — drag or ⌥↑ ⌥↓ to reorder`}
                   >
                     <IconGrip className="spl-grip" />
                     <span className="spl-pos">{i + 1}</span>
                     <span className="spl-item-name">{s.name}</span>
-                    {s.error && <span className="spl-item-err" title={s.error}>!</span>}
-                    <span className="spl-item-count" title={`${s.total.toLocaleString()} conversations`}>{s.total.toLocaleString()}</span>
+                    {s.error && <span className="spl-item-err" data-tip={s.error}>!</span>}
+                    <span className="spl-item-count" data-tip={`${s.total.toLocaleString()} conversations`}>{s.total.toLocaleString()}</span>
                   </button>
                 </li>
               ))}
@@ -347,7 +347,7 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
                 </li>
               )}
               {list && (
-                <li className="spl-item is-fixed" title="Other is always last and takes whatever no split matches">
+                <li className="spl-item is-fixed" data-tip="Other is always last and takes whatever no split matches">
                   <span className="spl-item-btn">
                     <span className="spl-grip" />
                     <span className="spl-pos">·</span>
@@ -414,7 +414,7 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
                       {preview.data.sample.length > 0 && (
                         <ul className="spl-sample">
                           {preview.data.sample.slice(0, 4).map((r) => (
-                            <li key={r.id} title={r.participants.map((p) => p.email).join(", ")}>
+                            <li key={r.id} data-tip={r.participants.map((p) => p.email).join(", ")}>
                               <span className="spl-sample-from">{r.participants[0]?.name || r.participants[0]?.email || ""}</span>
                               <span className="spl-sample-subj">{r.subject || "(no subject)"}</span>
                             </li>
@@ -462,7 +462,7 @@ export function SplitEditor({ accounts, mailboxes, initial, onClose, onChanged }
                         <button className="btn" onClick={() => setConfirmDelete(false)}>Keep</button>
                       </span>
                     ) : (
-                      <button className="btn btn-quiet" onClick={() => setConfirmDelete(true)} title="Delete this split">
+                      <button className="btn btn-quiet" onClick={() => setConfirmDelete(true)} data-tip="Delete this split">
                         Delete split
                       </button>
                     ))}
@@ -522,7 +522,7 @@ export function RuleBuilder({
               <select
                 className="spl-select spl-kind"
                 value={`${c.kind}:${c.negate ? 1 : 0}`}
-                title={info.hint}
+                data-tip={info.hint}
                 aria-label="Condition"
                 onChange={(e) => {
                   const [k, n] = e.target.value.split(":");
@@ -556,7 +556,7 @@ export function RuleBuilder({
                 )}
                 {c.kind === "account" &&
                   accounts.map((a) => (
-                    <label key={a.id} className="spl-check" title={a.email}>
+                    <label key={a.id} className="spl-check" data-tip={a.email}>
                       <input
                         type="checkbox"
                         checked={c.values.includes(a.id)}
@@ -569,9 +569,9 @@ export function RuleBuilder({
                 {c.kind === "mailbox" && (
                   <>
                     {c.values.map((id) => (
-                      <span key={id} className="spl-chip" title={mailboxName(id)}>
+                      <span key={id} className="spl-chip" data-tip={mailboxName(id)}>
                         {mailboxName(id)}
-                        <button onClick={() => setCond(c.key, { values: c.values.filter((v) => v !== id) })} aria-label={`Remove ${mailboxName(id)}`} title="Remove">
+                        <button onClick={() => setCond(c.key, { values: c.values.filter((v) => v !== id) })} aria-label={`Remove ${mailboxName(id)}`} data-tip="Remove">
                           ×
                         </button>
                       </span>
@@ -603,7 +603,7 @@ export function RuleBuilder({
                     <span className="spl-hint">No AI categories yet — add them in Settings → AI</span>
                   ) : (
                     aiCategories.map((cat) => (
-                      <label key={cat.id} className="spl-check" title={cat.description || cat.name}>
+                      <label key={cat.id} className="spl-check" data-tip={cat.description || cat.name}>
                         <input
                           type="checkbox"
                           checked={c.values.includes(cat.id)}
@@ -618,7 +618,7 @@ export function RuleBuilder({
               <button
                 className="spl-remove"
                 onClick={() => setBuilder((b) => ({ ...b, conds: b.conds.filter((x) => x.key !== c.key) }))}
-                title="Remove this condition"
+                data-tip="Remove this condition"
                 aria-label="Remove condition"
               >
                 ×

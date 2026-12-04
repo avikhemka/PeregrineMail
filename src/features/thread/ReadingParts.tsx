@@ -55,7 +55,7 @@ export function TrustedImagesMark({ m, sender, onBlockSender }: { m: MessageView
   const tip = trustTooltip(m, sender);
   return (
     <details className="img-trust" onClick={(e) => e.stopPropagation()}>
-      <summary className="img-trust-mark" title={tip} aria-label={tip}>
+      <summary className="img-trust-mark" data-tip={tip} aria-label={tip}>
         <IconImage size={12} />
       </summary>
       {sender && onBlockSender && (
@@ -113,12 +113,12 @@ export function RemoteImages({
         <IconImage size={13} />
         <span>{REASON_TEXT[m.remoteReason ?? "message"] ?? REASON_TEXT.message}</span>
         {trackers > 0 && (
-          <span className="remote-trackers" title="Invisible 1×1 images that report when you open a message. Peregrine never fetches them.">
+          <span className="remote-trackers" data-tip="Invisible 1×1 images that report when you open a message. Peregrine never fetches them.">
             · {trackers === 1 ? "1 tracker" : `${trackers} trackers`} blocked
           </span>
         )}
         {m.remoteReason === "sender" && sender && (
-          <button className="link-btn" disabled={busy !== null} onClick={() => run("sender", () => onAllowSender(false))} title={`Block remote images from ${sender} again`}>
+          <button className="link-btn" disabled={busy !== null} onClick={() => run("sender", () => onAllowSender(false))} data-tip={`Block remote images from ${sender} again`}>
             {busy === "sender" ? "Updating…" : "Stop"}
           </button>
         )}
@@ -128,7 +128,7 @@ export function RemoteImages({
   }
   if (!m.hasRemoteContent) return null;
   const loadBtn = (
-    <button className="banner-btn" disabled={busy !== null} onClick={() => run("once", onLoadOnce)} title="Load this message's images once, through Peregrine's private image proxy (⇧I)">
+    <button className="banner-btn" disabled={busy !== null} onClick={() => run("once", onLoadOnce)} data-tip="Load this message's images once, through Peregrine's private image proxy" data-cmd="thread.loadImages">
       {busy === "once" ? "Loading…" : "Load images"}
       <kbd>⇧I</kbd>
     </button>
@@ -139,11 +139,11 @@ export function RemoteImages({
       <div className="remote-note remote-note--blocked" role="note">
         <IconShield size={13} />
         <span>You never load images from {sender}.</span>
-        <button className="link-btn" disabled={busy !== null} onClick={() => run("once", onLoadOnce)} title="Load this message's images once (⇧I)">
+        <button className="link-btn" disabled={busy !== null} onClick={() => run("once", onLoadOnce)} data-tip="Load this message's images once" data-cmd="thread.loadImages">
           {busy === "once" ? "Loading…" : "Load once"}
         </button>
         {onBlockSender && (
-          <button className="link-btn" disabled={busy !== null} onClick={() => run("block", () => onBlockSender(false))} title={`Remove ${sender} from “Never load images from”`}>
+          <button className="link-btn" disabled={busy !== null} onClick={() => run("block", () => onBlockSender(false))} data-tip={`Remove ${sender} from “Never load images from”`}>
             {busy === "block" ? "Updating…" : "Undo"}
           </button>
         )}
@@ -158,13 +158,13 @@ export function RemoteImages({
       <span className="remote-banner-actions">
         {loadBtn}
         {sender && (
-          <button className="banner-btn banner-btn--quiet" disabled={busy !== null} onClick={() => run("sender", () => onAllowSender(true))} title={`Always load images in mail from ${sender}. Tracking pixels stay blocked.`}>
+          <button className="banner-btn banner-btn--quiet" disabled={busy !== null} onClick={() => run("sender", () => onAllowSender(true))} data-tip={`Always load images in mail from ${sender}. Tracking pixels stay blocked.`}>
             {busy === "sender" ? "Saving…" : `Always for ${sender}`}
           </button>
         )}
         {sender && onBlockSender && (
           <details className="banner-more">
-            <summary className="banner-btn banner-btn--quiet" title="More image options" aria-label="More image options">
+            <summary className="banner-btn banner-btn--quiet" data-tip="More image options" aria-label="More image options">
               ⋯
             </summary>
             <div className="img-trust-menu" role="menu">
@@ -185,7 +185,7 @@ export function RemoteImages({
 export function UnsubscribeButton({ u, onClick }: { u: Unsubscribe; onClick: () => void }) {
   const d = describeUnsubscribe(u);
   return (
-    <button className="unsub-btn" onClick={(e) => { e.stopPropagation(); onClick(); }} title={`${d.title} (⇧U) — ${d.detail}`}>
+    <button className="unsub-btn" onClick={(e) => { e.stopPropagation(); onClick(); }} data-tip={`${d.title} — ${d.detail}`} data-cmd="thread.unsubscribe">
       <IconUnsub size={13} />
       <span>Unsubscribe</span>
     </button>
@@ -314,21 +314,22 @@ export function Attachments({ files, onToast }: { files: FileRef[]; onToast: (te
               data-keys-space=""
               onClick={() => act(f, "open")}
               aria-busy={busy}
-              title={
+              data-tip={
                 s.phase === "error"
                   ? `${s.error} — click to try again`
-                  : `${f.filename} · ${f.contentType} — click to open, Space for Quick Look`
+                  : `${f.filename} · ${f.contentType} — click to open; Quick Look:`
               }
+              data-cmd={s.phase === "error" ? undefined : "attachment.quicklook"}
             >
               {busy ? <span className="file-spinner" aria-label="Downloading" /> : <IconFile size={15} />}
               <span className="file-name">{f.filename}</span>
               <span className="file-size">{busy ? (s.what === "save" ? "Saving…" : "Downloading…") : s.phase === "error" ? "Retry" : formatBytes(f.size)}</span>
             </button>
             <span className="file-actions">
-              <button className="file-act" onClick={() => act(f, "look")} disabled={busy} title="Quick Look (Space)" aria-label={`Quick Look ${f.filename}`}>
+              <button className="file-act" onClick={() => act(f, "look")} disabled={busy} data-tip="Quick Look" data-cmd="attachment.quicklook" aria-label={`Quick Look ${f.filename}`}>
                 <IconEye size={14} />
               </button>
-              <button className="file-act" onClick={() => act(f, "save")} disabled={busy} title="Save to…" aria-label={`Save ${f.filename}`}>
+              <button className="file-act" onClick={() => act(f, "save")} disabled={busy} data-tip="Save to…" aria-label={`Save ${f.filename}`}>
                 <IconDownload size={14} />
               </button>
             </span>

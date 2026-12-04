@@ -14,7 +14,6 @@ export function RemindChip({
   open,
   onOpen,
   onRemove,
-  keys,
 }: {
   remind: RemindState | null;
   /** The scheduled send time (unix s), when Send later is set. */
@@ -23,12 +22,11 @@ export function RemindChip({
   open: boolean;
   onOpen: () => void;
   onRemove: () => void;
-  keys?: string[];
 }) {
-  const k = keys?.length ? ` (${keys.join("")})` : "";
+  // The tooltips show composer.remind's current keys (data-cmd, app/tooltip.ts).
   if (!remind) {
     return (
-      <button type="button" className={`fu${open ? " is-open" : ""}`} onClick={onOpen} aria-haspopup="dialog" aria-expanded={open} title={`Get this conversation back at a time you pick, if nobody replies${k}`}>
+      <button type="button" className={`fu${open ? " is-open" : ""}`} onClick={onOpen} aria-haspopup="dialog" aria-expanded={open} data-tip="Get this conversation back at a time you pick, if nobody replies" data-cmd="composer.remind">
         <IconBell /> Remind me
       </button>
     );
@@ -42,11 +40,12 @@ export function RemindChip({
         onClick={onOpen}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={conflict ? "The reminder is not after the send time: pick a new one" : `Reminder ${text}${remind.afterSendSecs != null ? " (counts from when it is sent)" : ""}. Edit${k}`}
+        data-tip={conflict ? "The reminder is not after the send time: pick a new one" : `Reminder ${text}${remind.afterSendSecs != null ? " (counts from when it is sent)" : ""} — edit`}
+        data-cmd="composer.remind"
       >
         <IconBell /> <span className="fu-text">{text}</span>
       </button>
-      <button type="button" className="fu-x" onClick={onRemove} aria-label="Remove the reminder" title="Remove the reminder">
+      <button type="button" className="fu-x" onClick={onRemove} aria-label="Remove the reminder" data-tip="Remove the reminder">
         ×
       </button>
     </span>

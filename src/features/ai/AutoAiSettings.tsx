@@ -157,7 +157,7 @@ function NumberField({ label, value, min, max, onCommit }: { label: string; valu
         inputMode="numeric"
         value={text}
         aria-label={label}
-        title={`${min.toLocaleString("en-US")}–${max.toLocaleString("en-US")}`}
+        data-tip={`${min.toLocaleString("en-US")}–${max.toLocaleString("en-US")}`}
         onChange={(e) => setText(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {
@@ -235,7 +235,7 @@ export function CategoryEditor({ categories }: { categories: AiCategoryDef[] }) 
             <button
               className="ai-btn ai-btn--quiet"
               type="button"
-              title="Remove this category (splits that use it then match nothing for it)"
+              data-tip="Remove this category (splits that use it then match nothing for it)"
               aria-label={`Remove ${c.name || "category"}`}
               onClick={() => {
                 const next = draft.filter((_, j) => j !== i);

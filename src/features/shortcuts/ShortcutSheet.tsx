@@ -101,7 +101,6 @@ export function ShortcutSheet({ live, onClose, onOpenSettings }: Props) {
   );
   const groups = useMemo(() => groupRows(filterRows(rows, q)), [rows, q]);
   const settingsKey = rows.find((r) => r.id === "settings.open")?.keys[0];
-  const closeLabel = sheetKey ? `Esc or ${sheetKey}` : "Esc";
 
   return (
     <div className="modal-scrim sks-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -119,7 +118,7 @@ export function ShortcutSheet({ live, onClose, onOpenSettings }: Props) {
             ref={inputRef}
             onChange={(e) => setQ(e.target.value)}
           />
-          <button className="sks-close" onClick={onClose} title={`Close (${closeLabel})`}>
+          <button className="sks-close" onClick={onClose} data-tip="Close" data-keys="escape" data-cmd="help.shortcuts" aria-label="Close">
             <kbd>Esc</kbd>
           </button>
         </div>
@@ -174,7 +173,7 @@ export function ShortcutSheet({ live, onClose, onOpenSettings }: Props) {
 function SheetLine({ r }: { r: SheetRow }) {
   const operator = r.group === "Search operators";
   return (
-    <li className={`sks-row${r.live ? "" : " is-dim"}`} title={r.live ? undefined : "Not available in this view"} data-cmd={r.id}>
+    <li className={`sks-row${r.live ? "" : " is-dim"}`} data-tip={r.live ? undefined : "Not available in this view"} data-cmd={r.id}>
       <span className="sks-row-title">
         {operator && r.note ? <code className="sks-op">{r.note}</code> : null}
         {r.title}

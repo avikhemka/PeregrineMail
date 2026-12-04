@@ -90,7 +90,7 @@ export function DefaultMailAppView({ status, busy, error, onMakeDefault }: { sta
       {status?.isDefault ? (
         <span className="set-note">Peregrine is the default</span>
       ) : (
-        <button type="button" className="set-btn" disabled={!status || !status.canSet || busy} onClick={onMakeDefault} title={status && !status.canSet ? "Only the installed Peregrine.app can be the default." : undefined}>
+        <button type="button" className="set-btn" disabled={!status || !status.canSet || busy} onClick={onMakeDefault} data-tip={status && !status.canSet ? "Only the installed Peregrine.app can be the default." : undefined}>
           Make default
         </button>
       )}

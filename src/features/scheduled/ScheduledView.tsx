@@ -193,8 +193,8 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
                 onMouseDown={() => setCursor(idx)}
                 onDoubleClick={() => doEdit(o)}
               >
-                <span className="acc-dot" style={{ ["--acc" as string]: accountColor(acc?.color) }} title={acc?.email} />
-                <span className="sch-to" title={o.to.map((p) => p.email).join(", ")}>
+                <span className="acc-dot" style={{ ["--acc" as string]: accountColor(acc?.color) }} data-tip={acc?.email} />
+                <span className="sch-to" data-tip={o.to.map((p) => p.email).join(", ")}>
                   To {recipientsText(o)}
                 </span>
                 <span className="sch-text">
@@ -208,7 +208,7 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
                     </span>
                   )}
                 </span>
-                <span className={`sch-state sch-state--${late ? "late" : o.state}`} title={due ? `Scheduled for ${formatFull(due)}` : o.state}>
+                <span className={`sch-state sch-state--${late ? "late" : o.state}`} data-tip={due ? `Scheduled for ${formatFull(due)}` : o.state}>
                   {o.state === "scheduled" && !late && <IconClockSmall />}
                   {stateText(o, now)}
                 </span>
@@ -216,21 +216,22 @@ export function ScheduledView({ accounts, now, active, onEdit }: Props) {
                   {(canSendNow(o) || bad) && (
                     <button
                       className={`row-act sch-act${confirmRetry === o.id ? " is-confirm" : ""}`}
-                      title={bad ? (mayHaveBeenDelivered(o) ? "Send again — it may already have been delivered (⌘↵)" : "Try again (⌘↵)") : "Send now (⌘↵)"}
+                      data-tip={bad ? (mayHaveBeenDelivered(o) ? "Send again — it may already have been delivered" : "Try again") : "Send now"}
+                      data-cmd="scheduled.sendNow"
                       onClick={() => doNow(o)}
                     >
                       {confirmRetry === o.id ? "Send again" : bad ? "Retry" : "Send now"}
                     </button>
                   )}
                   {canReschedule(o) && (
-                    <button className="row-act" title="Reschedule (H)" aria-label="Reschedule" onClick={() => { setCursor(idx); setPicking(o); }}>
+                    <button className="row-act" data-tip="Reschedule" data-cmd="snooze.open" aria-label="Reschedule" onClick={() => { setCursor(idx); setPicking(o); }}>
                       <IconClockSmall size={14} />
                     </button>
                   )}
                   {canEdit(o) && (
                     <>
-                      <button className="row-act sch-act" title="Edit — back to the composer (↵)" onClick={() => doEdit(o)}>Edit</button>
-                      <button className="row-act sch-act" title="Cancel the send; it stays in Drafts (⌫)" onClick={() => doCancel(o)}>Cancel</button>
+                      <button className="row-act sch-act" data-tip="Edit — back to the composer" data-keys="enter" onClick={() => doEdit(o)}>Edit</button>
+                      <button className="row-act sch-act" data-tip="Cancel the send; it stays in Drafts" data-cmd="scheduled.cancel" onClick={() => doCancel(o)}>Cancel</button>
                     </>
                   )}
                 </span>

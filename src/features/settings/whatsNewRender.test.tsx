@@ -7,7 +7,7 @@ import { Bullets, Runs } from "./WhatsNew";
 describe("What's New rendering", () => {
   it("renders a changelog link as a button with no href (no middle-click navigation)", () => {
     const html = renderToStaticMarkup(<Runs inl={parseInline("See [the notes](https://example.com/n) (#3)")} />);
-    expect(html).toContain('<button type="button" class="wn-link" title="https://example.com/n">the notes</button>');
+    expect(html).toContain('<button type="button" class="wn-link" data-tip="https://example.com/n">the notes</button>');
     expect(html).not.toMatch(/<a\b|href=/);
   });
   it("renders a note between bullets as a paragraph, in order", () => {

@@ -157,7 +157,7 @@ function ToastView({ t }: { t: Toast }) {
         {t.detail && <span className="toast-detail">{t.detail}</span>}
       </div>
       {t.keys && (
-        <span className="toast-keys" title={t.keysLabel}>
+        <span className="toast-keys" data-tip={t.keysLabel}>
           {t.keys.map((k) => (
             <kbd key={k}>{k}</kbd>
           ))}
@@ -169,7 +169,7 @@ function ToastView({ t }: { t: Toast }) {
           {t.action.label}
         </button>
       )}
-      <button className="toast-close" onMouseDown={(e) => e.preventDefault()} onClick={() => dismissToast(t.id)} title="Dismiss" aria-label="Dismiss">
+      <button className="toast-close" onMouseDown={(e) => e.preventDefault()} onClick={() => dismissToast(t.id)} data-tip="Dismiss" aria-label="Dismiss">
         ×
       </button>
     </div>

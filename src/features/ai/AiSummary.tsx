@@ -251,35 +251,35 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
           {st.k === "checking" && "Looking for an earlier summary…"}
           {st.k === "loading" && (text ? "Writing…" : "Reading the conversation…")}
           {st.k === "done" && !stale && !auto && (
-            <span title={st.cached ? `Written earlier${st.model ? ` by ${st.model}` : ""} and kept on this Mac` : undefined}>
+            <span data-tip={st.cached ? `Written earlier${st.model ? ` by ${st.model}` : ""} and kept on this Mac` : undefined}>
               {st.messageCount} {st.messageCount === 1 ? "message" : "messages"}
               {st.cached && " · from earlier"}
             </span>
           )}
-          {st.k === "done" && !stale && auto && <span title="Written in the background (Automatic AI) and kept on this Mac">One line</span>}
+          {st.k === "done" && !stale && auto && <span data-tip="Written in the background (Automatic AI) and kept on this Mac">One line</span>}
         </span>
         {stale && (
-          <button className="ai-sum-stale" onClick={request} title={otherLang ? `Summarise again in ${summaryLang} (asks the model)` : "Summarise again with the newer messages (asks the model)"}>
+          <button className="ai-sum-stale" onClick={request} data-tip={otherLang ? `Summarise again in ${summaryLang} (asks the model)` : "Summarise again with the newer messages (asks the model)"}>
             {otherLang ? `Not in ${summaryLang}` : `Before the latest ${newer <= 1 ? "message" : `${newer} messages`}`} · Update
           </button>
         )}
         <span className="ai-spacer" />
         {st.k === "done" && auto && !stale && (
-          <button className="ai-sum-more" onClick={request} title="Write a full summary (asks the model)">
+          <button className="ai-sum-more" onClick={request} data-tip="Write a full summary (asks the model)">
             Full summary
           </button>
         )}
         {st.k === "done" && (
-          <button className="ai-icon" onClick={copy} title={copied ? "Copied" : "Copy summary"} aria-label="Copy summary">
+          <button className="ai-icon" onClick={copy} data-tip={copied ? "Copied" : "Copy summary"} aria-label="Copy summary">
             {copied ? <span className="ai-copied">Copied</span> : <IconCopy />}
           </button>
         )}
         {st.k !== "loading" && st.k !== "checking" && (
-          <button className="ai-icon" onClick={request} title="Summarise again (asks the model)" aria-label="Summarise again">
+          <button className="ai-icon" onClick={request} data-tip="Summarise again (asks the model)" aria-label="Summarise again">
             <IconRefresh />
           </button>
         )}
-        <button className="ai-x" onClick={dismiss} title={`Dismiss${takesEsc ? " (Esc)" : ""} · bring back with ${keys}`} aria-label="Dismiss summary">
+        <button className="ai-x" onClick={dismiss} data-tip={`Dismiss · bring back with ${keys}`} data-keys={takesEsc ? "escape" : undefined} aria-label="Dismiss summary">
           {takesEsc ? <kbd>Esc</kbd> : <span aria-hidden="true">×</span>}
         </button>
       </header>

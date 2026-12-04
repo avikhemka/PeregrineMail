@@ -103,13 +103,13 @@ export function FromSwitcher({
               e.preventDefault();
               onPick(i);
             }}
-            title={`${i.name} <${i.email}>${acc ? ` · ${providerLabel(acc.provider)} account ${acc.email}` : ""}`}
+            data-tip={`${i.name} <${i.email}>${acc ? ` · ${providerLabel(acc.provider)} account ${acc.email}` : ""}`}
           >
             <span className="acc-dot" style={{ ["--acc" as string]: accountColor(acc?.color) }} />
             <span className="from-opt-name">{i.name}</span>
             <span className="from-opt-email">{i.email}</span>
             {i.isDefault ? (
-              <span className="from-opt-tag" title="Used when no rule picks another address">default</span>
+              <span className="from-opt-tag" data-tip="Used when no rule picks another address">default</span>
             ) : (
               <span />
             )}

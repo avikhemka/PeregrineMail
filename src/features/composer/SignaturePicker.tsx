@@ -86,7 +86,7 @@ export function SignaturePicker({
               e.preventDefault();
               onPick(s);
             }}
-            title={s ? s.name : "Send this email without a signature"}
+            data-tip={s ? s.name : "Send this email without a signature"}
           >
             <span className="sig-opt-name">{s ? s.name : "No signature"}</span>
             <span className="sig-opt-preview">{s ? signaturePreview(s.html) || "Empty" : ""}</span>

@@ -102,9 +102,9 @@ test("Rebinding: Star moved from S to Y in Settings; Y stars, S does nothing", {
   await app.click('.set-nav-item:has-text("Shortcuts")');
   await app.until((x) => x.settingsSection === "Shortcuts", "shortcuts section");
   // The Star row's only chip: click, press Y, wait for the sequence timeout to commit it.
-  await app.click('.set-key-row:has(.set-key-title[title="triage.star"]) .set-key-btn');
+  await app.click('.set-key-row:has(.set-key-title[data-tip="triage.star"]) .set-key-btn');
   await app.press("y");
-  await app.page.waitForSelector('.set-key-row:has(.set-key-title[title="triage.star"]).is-changed', { timeout: 4000 });
+  await app.page.waitForSelector('.set-key-row:has(.set-key-title[data-tip="triage.star"]).is-changed', { timeout: 4000 });
   await app.press("escape");
   await app.until((x) => !x.dialogs.includes("Settings"), "settings closed");
   await app.blur();
@@ -122,8 +122,8 @@ test("Inventory matches the app: every command Settings → Shortcuts lists is i
   await app.press("mod+,");
   await app.until((x) => x.dialogs.includes("Settings"), "settings open");
   await app.click('.set-nav-item:has-text("Shortcuts")');
-  await app.page.waitForSelector(".set-key-title[title]");
-  const live = await app.eval(() => [...document.querySelectorAll(".set-key-title[title]")].map((e) => e.getAttribute("title")));
+  await app.page.waitForSelector(".set-key-title[data-tip]");
+  const live = await app.eval(() => [...document.querySelectorAll(".set-key-title[data-tip]")].map((e) => e.getAttribute("data-tip")));
   const inv = JSON.parse(readFileSync(new URL("../inventory.json", import.meta.url), "utf8"));
   const known = new Set(inv.commands.map((c) => c.id));
   const dynamic = (id) => inv.commands.some((c) => c.dynamic && id.startsWith(c.id.replace(/\*$/, "")));

@@ -84,7 +84,7 @@ export function JobModelsView({
         Model for each job
         {any && (
           <span className="ai-h-aside">
-            <button className="ai-link ai-jobs-reset" type="button" onClick={onReset} title="Every job uses the default model again">
+            <button className="ai-link ai-jobs-reset" type="button" onClick={onReset} data-tip="Every job uses the default model again">
               Reset all to default
             </button>
           </span>
@@ -130,7 +130,7 @@ function JobModelRow({
   };
   return (
     <li className={`ai-job${open ? " is-open" : ""}`}>
-      <span className="ai-job-label" title={row.tip}>
+      <span className="ai-job-label" data-tip={row.tip}>
         {row.label}
       </span>
       <button
@@ -140,7 +140,7 @@ function JobModelRow({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`${row.label}: ${shownName}`}
-        title={useDefault ? defaultModel ?? undefined : row.chosen ?? undefined}
+        data-tip={useDefault ? defaultModel ?? undefined : row.chosen ?? undefined}
         // While the list is open the button's mousedown would blur (and close) it and the
         // click reopen it: keep focus in the list so the click closes it instead.
         onMouseDown={(e) => open && e.preventDefault()}
@@ -268,7 +268,7 @@ function JobModelMenu({
                 // Keep focus in the menu so the click lands before the blur closes it.
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onPick(id)}
-                title={m?.id}
+                data-tip={m?.id}
               >
                 <span className="ai-job-opt-name">{m ? modelTitle(m, m.id) : `Default (${defaultName})`}</span>
                 {info && <span className={`ai-job-price${isFree(info) ? " is-free" : ""}`}>{priceLabel(info)}</span>}

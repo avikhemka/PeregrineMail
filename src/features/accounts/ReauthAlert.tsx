@@ -44,14 +44,14 @@ export function ReauthAlertView({
               : "Sync is paused until you sign in again."}
       </span>
       {waiting ? (
-        <button className="sb-acc-alert-btn" onClick={onCancel} title={password ? "Close the password prompt" : "Stop waiting for the browser sign-in"}>
+        <button className="sb-acc-alert-btn" onClick={onCancel} data-tip={password ? "Close the password prompt" : "Stop waiting for the browser sign-in"}>
           Cancel
         </button>
       ) : (
         <button
           className="sb-acc-alert-btn sb-acc-alert-btn--go"
           onClick={onStart}
-          title={password ? `Asks for the password of ${email} and checks it with the server` : `Opens the provider’s sign-in for ${email} in your browser`}
+          data-tip={password ? `Asks for the password of ${email} and checks it with the server` : `Opens the provider’s sign-in for ${email} in your browser`}
         >
           {password ? "Enter password" : "Sign in again"}
         </button>

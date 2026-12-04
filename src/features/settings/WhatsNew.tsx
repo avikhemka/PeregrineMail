@@ -38,13 +38,13 @@ export function Runs({ inl }: { inl: Inline[] }): ReactNode {
         // A button, not <a href>: no click of any kind (middle, ⌘, drag) can navigate the app's
         // only webview away; it always opens in the browser.
         return (
-          <button key={i} type="button" className="wn-link" title={x.href} onClick={() => void openExternal(x.href)}>
+          <button key={i} type="button" className="wn-link" data-tip={x.href} onClick={() => void openExternal(x.href)}>
             <Runs inl={x.children} />
           </button>
         );
       case "ref":
         return (
-          <span key={i} className="wn-ref" title={`Pull request ${x.text}`}>
+          <span key={i} className="wn-ref" data-tip={`Pull request ${x.text}`}>
             {x.text}
           </span>
         );

@@ -59,7 +59,7 @@ const render = () =>
       accounts={[account]}
       mailboxes={[mb("INBOX", "inbox", 1234), mb("Sent", "sent", 0)]}
       onAddAccount={() => {}}
-      extras={[{ id: "scheduled", title: "Scheduled", keys: "g o", after: "snoozed", active: false, count: 3, onClick: () => {} }]}
+      extras={[{ id: "scheduled", title: "Scheduled", cmd: "go.scheduled", after: "snoozed", active: false, count: 3, onClick: () => {} }]}
     />,
   );
 
@@ -157,26 +157,26 @@ describe("collapsible sidebar", () => {
   it("the toggle button says what it will do, with its shortcut", () => {
     seed(false);
     let html = render();
-    expect(html).toMatch(/<button class="sb-toggle"[^>]*title="Collapse sidebar  ·  ⌘\\"[^>]*aria-label="Collapse sidebar"[^>]*aria-expanded="true"/);
+    expect(html).toMatch(/<button class="sb-toggle"[^>]*data-tip="Collapse sidebar" data-cmd="layout.toggleSidebar"[^>]*aria-label="Collapse sidebar"[^>]*aria-expanded="true"/);
     seed(true);
     html = render();
-    expect(html).toMatch(/<button class="sb-toggle"[^>]*title="Expand sidebar  ·  ⌘\\"[^>]*aria-label="Expand sidebar"[^>]*aria-expanded="false"/);
+    expect(html).toMatch(/<button class="sb-toggle"[^>]*data-tip="Expand sidebar" data-cmd="layout.toggleSidebar"[^>]*aria-label="Expand sidebar"[^>]*aria-expanded="false"/);
   });
 
-  it("the rail keeps counts as short badges and names + g-keys as tooltips", () => {
+  it("the rail keeps counts as short badges and names + go-to commands (their keys) as tooltips", () => {
     seed(true);
     const html = render();
     // Inbox: the full count for the expanded sidebar and its tooltip, "99+" for the rail badge.
     expect(html).toContain(`data-short="99+"`);
-    expect(html).toContain(`title="1,234 unread"`);
+    expect(html).toContain(`data-tip="1,234 unread"`);
     expect(html).toContain(`data-short="3"`); // Scheduled waiting
     // The badge is not hoverable, so the item's own tooltip carries the full count.
-    expect(html).toContain(`title="Inbox  ·  G then I  ·  1,234 unread"`);
-    expect(html).toContain(`title="Scheduled  ·  G then O  ·  3 waiting"`);
-    expect(html).toContain(`title="Sent  ·  G then T"`);
+    expect(html).toContain(`data-tip="Inbox  ·  1,234 unread" data-cmd="go.inbox" aria-label="Inbox  ·  1,234 unread"`);
+    expect(html).toContain(`data-tip="Scheduled  ·  3 waiting" data-cmd="go.scheduled"`);
+    expect(html).toContain(`data-tip="Sent" data-cmd="go.sent" aria-label="Sent"`);
     // The account keeps its dot and a tooltip with the name and address.
     expect(html).toContain("sb-acc-dot");
-    expect(html).toContain(`title="Me &lt;me@example.test&gt;"`);
+    expect(html).toContain(`data-tip="Me &lt;me@example.test&gt;"`);
   });
 
   it("when settings fail to load, the store follows the layout painted from the cache", async () => {

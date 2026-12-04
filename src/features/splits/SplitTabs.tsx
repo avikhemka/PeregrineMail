@@ -31,7 +31,7 @@ export const SplitTabs = memo(function SplitTabs({ splits, active, onSelect, onE
             aria-selected={on}
             className={`spl-tab${on ? " is-active" : ""}${s.error ? " is-broken" : ""}`}
             onClick={() => onSelect(s.id)}
-            title={`${s.name} — ${rule}\n${s.unread.toLocaleString()} unread of ${s.total.toLocaleString()} · ${next} / ${prev} to switch`}
+            data-tip={`${s.name} — ${rule}\n${s.unread.toLocaleString()} unread of ${s.total.toLocaleString()} · ${next} / ${prev} to switch`}
           >
             <span className="spl-name">{s.name}</span>
             {s.unread > 0 && <span className="spl-count">{s.unread > 999 ? "999+" : s.unread.toLocaleString()}</span>}
@@ -39,7 +39,7 @@ export const SplitTabs = memo(function SplitTabs({ splits, active, onSelect, onE
         );
       })}
       <span className="spl-spacer" />
-      <button className="spl-edit" onClick={onEdit} title="Edit splits — add, rename, reorder or change rules">
+      <button className="spl-edit" onClick={onEdit} data-tip="Edit splits — add, rename, reorder or change rules">
         Edit splits
       </button>
     </div>

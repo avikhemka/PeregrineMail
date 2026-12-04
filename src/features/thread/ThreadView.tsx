@@ -501,14 +501,14 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
     >
       <div className="tv-col">
         <div className="tv-top">
-          <button className="tv-back" onClick={onBack} title="Back to the list (Esc)">
+          <button className="tv-back" onClick={onBack} data-tip="Back to the list" data-cmd="nav.back">
             <IconBack size={14} />
             <span>{backLabel}</span>
             <kbd>Esc</kbd>
           </button>
           <span className="tv-top-end">
             {detail && <ThreadActionBar starred={detail.messages.some((m) => m.starred)} />}
-            <span className="tv-nav-hint" title="Next / previous conversation">
+            <span className="tv-nav-hint" data-tip="Next / previous conversation">
               <kbd>J</kbd>
               <kbd>K</kbd>
             </span>
@@ -530,7 +530,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
               <h1 className="tv-subject selectable">{detail.subject || "(no subject)"}</h1>
               <div className="tv-meta">
                 {acc && (
-                  <span className="acc-chip" title={`In ${acc.email}`}>
+                  <span className="acc-chip" data-tip={`In ${acc.email}`}>
                     <span className="acc-dot" style={{ ["--acc" as string]: accountColor(acc.color) }} />
                     {acc.email}
                   </span>
@@ -538,7 +538,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                 <span>{detail.messages.length === 1 ? "1 message" : `${detail.messages.length} messages`}</span>
                 <ThreadReminder threadId={detail.id} />
                 {detail.messages.some((m) => m.starred) && (
-                  <span className="tv-starred" title="Starred">
+                  <span className="tv-starred" data-tip="Starred">
                     <IconStar size={13} filled />
                   </span>
                 )}
@@ -547,14 +547,15 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                   <button
                     className="tv-meta-btn tv-meta-btn--on"
                     onClick={() => keymap.run("thread.unmute")}
-                    title="Muted: later replies skip the inbox and never notify. Click (or M) to unmute."
+                    data-tip="Muted: later replies skip the inbox and never notify. Click or press to unmute"
+                    data-cmd="thread.mute"
                     aria-pressed="true"
                   >
                     <IconMute size={13} />
                     <span>Muted</span>
                   </button>
                 ) : (
-                  <button className="tv-meta-btn" onClick={() => keymap.run("thread.mute")} title="Mute: later replies skip the inbox and never notify (M)">
+                  <button className="tv-meta-btn" onClick={() => keymap.run("thread.mute")} data-tip="Mute: later replies skip the inbox and never notify" data-cmd="thread.mute">
                     <IconMute size={13} />
                     <span>Mute</span>
                   </button>
@@ -569,8 +570,9 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
               {items.map((it) =>
                 it.kind === "more" ? (
                   <li key="more" className="tv-more">
-                    {/* No title: the label says it, and a tooltip floated over the message below. */}
-                    <button onClick={() => setShowAll(true)} aria-label={`Show ${it.count} earlier messages`}>
+                    {/* The tooltip teaches the key (⇧O, expand all); it sits above the divider so it
+                        never covers the header of the message the pointer is heading for. */}
+                    <button onClick={() => setShowAll(true)} aria-label={`Show ${it.count} earlier messages`} data-tip="Show every message" data-cmd="thread.toggleAll" data-tip-place="above">
                       <span className="tv-more-line" />
                       <span className="tv-more-label">{it.count} earlier messages</span>
                       <span className="tv-more-line" />
@@ -661,17 +663,17 @@ function Message({
   if (!open) {
     return (
       <li className={`msg msg--collapsed${m.unread ? " msg--unread" : ""}${current ? " msg--current" : ""}`} data-mid={m.id}>
-        <button className="msg-collapsed" onClick={(e) => onToggle(e.altKey)} title="Expand message (O; ⌥-click: all)">
+        <button className="msg-collapsed" onClick={(e) => onToggle(e.altKey)} data-tip="Expand message (⌥-click: all)" data-cmd="thread.toggleMessage">
           <span className="msg-from">{fromName}</span>
           <span className="msg-snippet">{m.draft ? "Draft · " : ""}{m.snippet}</span>
-          <time className="msg-date" title={formatFull(m.date)}>{formatRelative(m.date, now)}</time>
+          <time className="msg-date" data-tip={formatFull(m.date)}>{formatRelative(m.date, now)}</time>
         </button>
       </li>
     );
   }
   return (
     <li className={`msg msg--open${m.unread ? " msg--unread" : ""}${current ? " msg--current" : ""}`} data-mid={m.id}>
-      <div className="msg-head" onClick={(e) => onToggle(e.altKey)} title="Collapse message (O; ⌥-click: all)">
+      <div className="msg-head" onClick={(e) => onToggle(e.altKey)} data-tip="Collapse message (⌥-click: all)" data-cmd="thread.toggleMessage">
         <div className="msg-head-main">
           <div className="msg-from-line">
             <span className="msg-from">{fromName}</span>
@@ -681,7 +683,7 @@ function Message({
               // CMP-7: resume this draft in the composer (the shell handles pg:resume-draft).
               <button
                 className="btn msg-edit-draft"
-                title="Continue this draft in the composer"
+                data-tip="Continue this draft in the composer"
                 onClick={(e) => {
                   e.stopPropagation();
                   window.dispatchEvent(new CustomEvent("pg:resume-draft", { detail: m.id }));
@@ -697,7 +699,7 @@ function Message({
           </div>
         </div>
         <TrustedImagesMark m={m} sender={sender} onBlockSender={(block) => onBlockSender(from!.email, block)} />
-        <time className="msg-date" title={formatFull(m.date)}>{formatFull(m.date)}</time>
+        <time className="msg-date" data-tip={formatFull(m.date)}>{formatFull(m.date)}</time>
         {!m.draft && <MessageReplyButtons m={m} threadId={threadId} latest={latest} mine={mine} />}
       </div>
 
@@ -819,7 +821,7 @@ function ThreadReminder({ threadId }: { threadId: string }) {
   const f = useSyncExternalStore(remindStore.subscribe, () => remindStore.get(threadId));
   if (!f) return null;
   return (
-    <span className="tv-remind" title="H changes or removes it">
+    <span className="tv-remind" data-tip="Change or remove the reminder" data-cmd="snooze.open">
       <IconBell /> Reminder {shortWhen(f.due)} · {modeText(f.cancelOnReply)}
     </span>
   );

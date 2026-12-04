@@ -240,14 +240,15 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     changed();
   };
 
+  // `keys`: keymap syntax, shown as keycaps by the tooltip (data-keys, app/tooltip.ts).
   const tools: { title: string; keys: string; icon: ReactNode; on: () => void; active?: boolean; sep?: boolean }[] = [
-    { title: "Bold", keys: "⌘B", icon: <IconBold size={14} />, on: () => run("bold"), active: marks.b },
-    { title: "Italic", keys: "⌘I", icon: <IconItalic size={14} />, on: () => run("italic"), active: marks.i },
-    { title: "Underline", keys: "⌘U", icon: <IconUnderline size={14} />, on: () => run("underline"), active: marks.u },
-    { title: "Bulleted list", keys: "⌘⇧8", icon: <IconListBullet size={14} />, on: () => run("bullets"), sep: true },
-    { title: "Numbered list", keys: "⌘⇧7", icon: <IconListNumber size={14} />, on: () => run("numbers") },
-    { title: "Quote", keys: "⌘⇧9", icon: <IconQuote size={14} />, on: () => run("quote") },
-    { title: "Link", keys: "⌘K", icon: <IconLink size={14} />, on: () => run("link"), sep: true },
+    { title: "Bold", keys: "mod+b", icon: <IconBold size={14} />, on: () => run("bold"), active: marks.b },
+    { title: "Italic", keys: "mod+i", icon: <IconItalic size={14} />, on: () => run("italic"), active: marks.i },
+    { title: "Underline", keys: "mod+u", icon: <IconUnderline size={14} />, on: () => run("underline"), active: marks.u },
+    { title: "Bulleted list", keys: "mod+shift+8", icon: <IconListBullet size={14} />, on: () => run("bullets"), sep: true },
+    { title: "Numbered list", keys: "mod+shift+7", icon: <IconListNumber size={14} />, on: () => run("numbers") },
+    { title: "Quote", keys: "mod+shift+9", icon: <IconQuote size={14} />, on: () => run("quote") },
+    { title: "Link", keys: "mod+k", icon: <IconLink size={14} />, on: () => run("link"), sep: true },
   ];
   const keep = (e: { preventDefault(): void }) => e.preventDefault(); // keep the selection in the body
 
@@ -283,7 +284,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
           <button
             key={t.title}
             className={`ed-tool${t.active ? " is-on" : ""}${t.sep ? " ed-tool--sep" : ""}`}
-            title={`${t.title} (${t.keys})`}
+            data-tip={t.title}
+            data-keys={t.keys}
             aria-label={t.title}
             aria-pressed={t.active}
             tabIndex={-1}
@@ -298,7 +300,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
         <div className="ed-aa-wrap" ref={menuRef}>
           <button
             className={`ed-tool ed-aa${menu ? " is-on" : ""}`}
-            title="Text size, colour and clear formatting"
+            data-tip="Text size, colour and clear formatting"
             aria-label="Text format"
             aria-haspopup="true"
             aria-expanded={menu}
@@ -317,14 +319,14 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
             <div className="ed-aa-menu" role="menu" aria-label="Text format">
               <div className="ed-aa-row">
                 <span className="ed-aa-label">Size</span>
-                <button role="menuitem" className="ed-aa-btn" title="Smaller (⌘⇧<)" aria-label="Smaller" tabIndex={-1} onMouseDown={(e) => {
+                <button role="menuitem" className="ed-aa-btn" data-tip="Smaller" data-keys="mod+shift+<" aria-label="Smaller" tabIndex={-1} onMouseDown={(e) => {
                     keep(e);
                     run("smaller");
                   }}>
                   <span className="ed-aa-small">A</span>
                 </button>
                 <output className="ed-aa-size" aria-label="Size">{size}</output>
-                <button role="menuitem" className="ed-aa-btn" title="Larger (⌘⇧>)" aria-label="Larger" tabIndex={-1} onMouseDown={(e) => {
+                <button role="menuitem" className="ed-aa-btn" data-tip="Larger" data-keys="mod+shift+>" aria-label="Larger" tabIndex={-1} onMouseDown={(e) => {
                     keep(e);
                     run("bigger");
                   }}>
@@ -339,7 +341,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
                     role="menuitem"
                     className={`ed-aa-swatch${c.value ? "" : " ed-aa-swatch--default"}`}
                     style={c.value ? { background: c.value } : undefined}
-                    title={c.name}
+                    data-tip={c.name}
                     aria-label={`${c.name} text`}
                     tabIndex={-1}
                     onMouseDown={(e) => {

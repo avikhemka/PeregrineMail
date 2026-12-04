@@ -176,7 +176,7 @@ export function AiSettings({
                   data-provider={p}
                   className={`ai-seg-opt${on ? " is-on" : ""}`}
                   onClick={() => switchTo(p)}
-                  title={p === "anthropic" ? "Anthropic’s own API: Claude models only, billed by Anthropic" : "One key for models from many providers, billed by OpenRouter"}
+                  data-tip={p === "anthropic" ? "Anthropic’s own API: Claude models only, billed by Anthropic" : "One key for models from many providers, billed by OpenRouter"}
                 >
                   {PROVIDER_INFO[p].label}
                   <span className={`ai-seg-dot${has ? " has-key" : ""}`} aria-label={has ? "key saved" : "no key"} />
@@ -251,7 +251,7 @@ export function AiSettings({
                 className={`ai-btn ${confirmRemove ? "ai-btn--danger" : "ai-btn--quiet"}`}
                 onClick={() => void removeKey()}
                 onBlur={() => setConfirmRemove(false)}
-                title={`Deletes the ${info.keyName} from the Keychain${prov === activeProvider(status) ? " and hides every AI feature" : ""}`}
+                data-tip={`Deletes the ${info.keyName} from the Keychain${prov === activeProvider(status) ? " and hides every AI feature" : ""}`}
               >
                 {confirmRemove ? "Remove — sure?" : "Remove"}
               </button>
@@ -281,7 +281,7 @@ export function AiSettings({
                     const on = status?.perAccountEnabled[a.id] !== false;
                     return (
                       <li key={a.id}>
-                        <label className="ai-acc" title={on ? `AI can use mail from ${a.email} when you ask` : `Nothing from ${a.email} is sent to ${info.label}`}>
+                        <label className="ai-acc" data-tip={on ? `AI can use mail from ${a.email} when you ask` : `Nothing from ${a.email} is sent to ${info.label}`}>
                           <span className="acc-dot" style={{ ["--acc" as string]: accountColor(a.color) }} />
                           <span className="ai-acc-email">{a.email}</span>
                           <span className="ai-spacer" />
@@ -379,7 +379,7 @@ function ModelPicker({ provider, current, searchRef, list }: { provider: AiProvi
         Default model
         <span className="ai-h-aside">
           {current ? (
-            <span title={current}>{cur?.name ?? current}</span>
+            <span data-tip={current}>{cur?.name ?? current}</span>
           ) : (
             <span className="ai-need">Pick one to start</span>
           )}
@@ -411,7 +411,7 @@ function ModelPicker({ provider, current, searchRef, list }: { provider: AiProvi
             }
           }}
         />
-        <button className="ai-icon" onClick={() => load(true)} disabled={refreshing} title={`Refresh the list from ${info.label} (cached for a day)`} aria-label="Refresh model list">
+        <button className="ai-icon" onClick={() => load(true)} disabled={refreshing} data-tip={`Refresh the list from ${info.label} (cached for a day)`} aria-label="Refresh model list">
           <span className={refreshing ? "ai-spin" : undefined}>
             <IconRefresh />
           </span>
@@ -419,8 +419,8 @@ function ModelPicker({ provider, current, searchRef, list }: { provider: AiProvi
       </div>
       <div className="ai-model-cols" aria-hidden="true">
         <span>Model</span>
-        <span title="Context window: how much text the model can read at once">Context</span>
-        <span title={provider === "anthropic" ? "List price in USD per million tokens, prompt (in) and reply (out); — when not known" : "USD per million tokens, prompt (in) and reply (out)"}>Price / M tokens</span>
+        <span data-tip="Context window: how much text the model can read at once">Context</span>
+        <span data-tip={provider === "anthropic" ? "List price in USD per million tokens, prompt (in) and reply (out); — when not known" : "USD per million tokens, prompt (in) and reply (out)"}>Price / M tokens</span>
       </div>
       {error && !models ? (
         <div className="ai-model-state">
@@ -454,7 +454,7 @@ function ModelPicker({ provider, current, searchRef, list }: { provider: AiProvi
               className={`ai-model${i === active ? " is-active" : ""}${m.id === current ? " is-current" : ""}`}
               onMouseMove={() => setActive(i)}
               onClick={() => void choose(m)}
-              title={m.id}
+              data-tip={m.id}
             >
               <span className="ai-model-name">
                 <span className="ai-model-title">{m.name.replace(/^[^:]+:\s*/, "")}</span>
@@ -464,8 +464,8 @@ function ModelPicker({ provider, current, searchRef, list }: { provider: AiProvi
                   {saving === m.id && " · saving…"}
                 </span>
               </span>
-              <span className="ai-model-ctx" title={`${m.contextLength.toLocaleString("en-US")} tokens`}>{formatContext(m.contextLength)}</span>
-              <span className={`ai-model-price${isFree(m) ? " is-free" : ""}`} title={provider === "anthropic" ? "Anthropic list price" : "Free models are often rate-limited and may log prompts"}>
+              <span className="ai-model-ctx" data-tip={`${m.contextLength.toLocaleString("en-US")} tokens`}>{formatContext(m.contextLength)}</span>
+              <span className={`ai-model-price${isFree(m) ? " is-free" : ""}`} data-tip={provider === "anthropic" ? "Anthropic list price" : "Free models are often rate-limited and may log prompts"}>
                 {priceLabel(m)}
               </span>
             </li>

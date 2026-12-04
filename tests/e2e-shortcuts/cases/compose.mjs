@@ -1501,7 +1501,7 @@ test("Settings signature editor: Match message font rewrites the fonts, and Undo
   await app.press("mod+,");
   await app.until((s) => s.dialogs.includes("Settings"), "settings");
   await app.page.click('.set-nav button:has-text("Identities")');
-  await app.page.click('button[title="Edit this signature"]');
+  await app.page.click('button[data-tip="Edit this signature"]');
   await app.page.waitForSelector(".set-sig-body");
   const before = '<span style="font-family: Geist, Arial; font-size: 15px; letter-spacing: 0.2px;">Best Regards,</span>';
   await app.eval((h) => {

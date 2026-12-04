@@ -147,7 +147,7 @@ export function Shortcuts() {
               </button>
             </span>
           ) : (
-            <button className="set-btn set-btn--quiet" onClick={() => setConfirmReset(true)} title="Every command back to its default shortcut">
+            <button className="set-btn set-btn--quiet" onClick={() => setConfirmReset(true)} data-tip="Every command back to its default shortcut">
               Reset to defaults
             </button>
           ))}
@@ -173,11 +173,11 @@ export function Shortcuts() {
               return (
                 <li key={d.id} className={`set-key-row${recording ? " is-recording" : ""}${changed ? " is-changed" : ""}`}>
                   <div className="set-key-line">
-                    <span className="set-key-title" title={d.id}>
-                      {changed && <span className="set-key-dot" title="Changed from the default" />}
+                    <span className="set-key-title" data-tip={d.id}>
+                      {changed && <span className="set-key-dot" data-tip="Changed from the default" />}
                       {d.title}
                       {warn && (
-                        <span className="set-key-warn" title={`Also bound: ${warn.map((c) => `${displayKeys(c.seq).join(" ")} → ${c.title}`).join("; ")}`}>
+                        <span className="set-key-warn" data-tip={`Also bound: ${warn.map((c) => `${displayKeys(c.seq).join(" ")} → ${c.title}`).join("; ")}`}>
                           clash
                         </span>
                       )}
@@ -186,10 +186,10 @@ export function Shortcuts() {
                       {keys.map((k) =>
                         recording && rec?.replace === k ? null : (
                           <span key={k} className="set-key-chip">
-                            <button className="set-key-btn" onClick={() => start(d.id, k)} title="Click, then press the new keys">
+                            <button className="set-key-btn" onClick={() => start(d.id, k)} data-tip="Click, then press the new keys">
                               <Kbd seq={displayKeys(k)} />
                             </button>
-                            <button className="set-key-x" onClick={() => void save(withKeys(defs, overrides, d.id, keys.filter((x) => x !== k)))} title={`Remove ${displayKeys(k).join(" ")}`} aria-label={`Remove ${displayKeys(k).join(" ")}`}>
+                            <button className="set-key-x" onClick={() => void save(withKeys(defs, overrides, d.id, keys.filter((x) => x !== k)))} data-tip={`Remove ${displayKeys(k).join(" ")}`} aria-label={`Remove ${displayKeys(k).join(" ")}`}>
                               ×
                             </button>
                           </span>
@@ -203,18 +203,18 @@ export function Shortcuts() {
                           </button>
                         </span>
                       ) : keys.length === 0 ? (
-                        <button className="set-key-add is-empty" onClick={() => start(d.id)} title="Add a shortcut">
+                        <button className="set-key-add is-empty" onClick={() => start(d.id)} data-tip="Add a shortcut">
                           Add shortcut
                         </button>
                       ) : (
                         keys.length < 4 && (
-                          <button className="set-key-add" onClick={() => start(d.id)} title="Add another shortcut" aria-label={`Add another shortcut for ${d.title}`}>
+                          <button className="set-key-add" onClick={() => start(d.id)} data-tip="Add another shortcut" aria-label={`Add another shortcut for ${d.title}`}>
                             +
                           </button>
                         )
                       )}
                       {changed && !recording && (
-                        <button className="set-key-reset" onClick={() => void save(resetCommand(defs, overrides, d.id))} title={`Back to ${d.keys.length ? d.keys.map((k) => displayKeys(k).join("")).join(", ") : "no shortcut"}`}>
+                        <button className="set-key-reset" onClick={() => void save(resetCommand(defs, overrides, d.id))} data-tip={`Back to ${d.keys.length ? d.keys.map((k) => displayKeys(k).join("")).join(", ") : "no shortcut"}`}>
                           Reset
                         </button>
                       )}

@@ -216,7 +216,7 @@ export function ClientSetup({ config, onSaved, submitLabel = "Save and continue"
           </button>
         ) : null}
         {onSkip ? (
-          <button type="button" className="ob-btn" onClick={onSkip} title="Add IMAP/SMTP mailboxes with a password; OAuth clients can be set up later">
+          <button type="button" className="ob-btn" onClick={onSkip} data-tip="Add IMAP/SMTP mailboxes with a password; OAuth clients can be set up later">
             Skip: IMAP/SMTP only
           </button>
         ) : null}
@@ -564,7 +564,7 @@ export function AddAccount({ onAdded, onEditClients, accounts: initial }: AddAcc
                   <span className="ob-account-email">{a.email}</span>
                   {a.displayName ? <span className="ob-account-name">{a.displayName}</span> : null}
                 </span>
-                <span className={`ob-state ob-tone-${stateTone(a.state)}`} title={a.detail ?? undefined}>
+                <span className={`ob-state ob-tone-${stateTone(a.state)}`} data-tip={a.detail ?? undefined}>
                   {stateLabel[a.state]}
                   {a.state === "syncing" && frac != null ? ` ${Math.round(frac * 100)}%` : ""}
                 </span>

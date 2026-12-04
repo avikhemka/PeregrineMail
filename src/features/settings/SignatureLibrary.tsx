@@ -60,13 +60,13 @@ export function SignatureEditor({
     <>
       <div className="set-sig">
         <div className="set-sig-tools" role="toolbar" aria-label="Signature formatting">
-          <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("bold")} title="Bold (⌘B)" aria-label="Bold">
+          <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("bold")} data-tip="Bold" data-keys="mod+b" aria-label="Bold">
             <b>B</b>
           </button>
-          <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("italic")} title="Italic (⌘I)" aria-label="Italic">
+          <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("italic")} data-tip="Italic" data-keys="mod+i" aria-label="Italic">
             <i>I</i>
           </button>
-          <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("underline")} title="Underline (⌘U)" aria-label="Underline">
+          <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("underline")} data-tip="Underline" data-keys="mod+u" aria-label="Underline">
             <u>U</u>
           </button>
           <button
@@ -75,12 +75,12 @@ export function SignatureEditor({
               const url = window.prompt("Link to", "https://");
               if (url && /^(https?:|mailto:)/i.test(url.trim())) fmt("createLink", url.trim());
             }}
-            title="Link"
+            data-tip="Link"
             aria-label="Link"
           >
             ↗
           </button>
-          <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("removeFormat")} title="Clear formatting" aria-label="Clear formatting">
+          <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("removeFormat")} data-tip="Clear formatting" aria-label="Clear formatting">
             T<sub>×</sub>
           </button>
           <button
@@ -95,7 +95,7 @@ export function SignatureEditor({
                 setUndo(before);
               }
             }}
-            title="Rewrite the signature's fonts to the message font (Settings → Sending), so a closing line like “Best regards,” matches the email above it. Sizes far from the message size (a name, a small print line) stay. Undo puts it back."
+            data-tip="Rewrite the signature's fonts to the message font (Settings → Sending), so a closing line like “Best regards,” matches the email above it. Sizes far from the message size (a name, a small print line) stay. Undo puts it back."
           >
             Match message font
           </button>
@@ -230,7 +230,7 @@ export function SignatureLibrary({
           ))}
         </ul>
       )}
-      <button className="set-btn set-btn--quiet set-add" onClick={() => void create()} title="A new saved signature (paste one from Outlook, or type it)">
+      <button className="set-btn set-btn--quiet set-add" onClick={() => void create()} data-tip="A new saved signature (paste one from Outlook, or type it)">
         + New signature
       </button>
     </Group>
@@ -291,20 +291,20 @@ function SignatureRow({
             }}
           />
         ) : (
-          <span className="set-id-email set-sigl-name" title={sig.name}>
+          <span className="set-id-email set-sigl-name" data-tip={sig.name}>
             {sig.name}
           </span>
         )}
-        <span className="set-pill" title={sig.source.startsWith("gmail:") ? "Imported from Gmail. Refresh from Gmail updates it unless you edit it here." : "Made here"}>
+        <span className="set-pill" data-tip={sig.source.startsWith("gmail:") ? "Imported from Gmail. Refresh from Gmail updates it unless you edit it here." : "Made here"}>
           {sourceLabel(sig.source)}
         </span>
-        <button className="set-hover-act" onClick={() => setEditing(!editing)} title={editing ? "Close the editor (changes are saved)" : "Edit this signature"}>
+        <button className="set-hover-act" onClick={() => setEditing(!editing)} data-tip={editing ? "Close the editor (changes are saved)" : "Edit this signature"}>
           {editing ? "Done" : "Edit"}
         </button>
-        <button className="set-hover-act" onClick={() => setRenaming(true)} title="Rename">
+        <button className="set-hover-act" onClick={() => setRenaming(true)} data-tip="Rename">
           Rename
         </button>
-        <button className="set-hover-act" onClick={() => void run(() => settingsApi.signatureDuplicate(sig.id))} title="Make a copy to change without touching this one">
+        <button className="set-hover-act" onClick={() => void run(() => settingsApi.signatureDuplicate(sig.id))} data-tip="Make a copy to change without touching this one">
           Duplicate
         </button>
         {confirmDel ? (
@@ -321,7 +321,7 @@ function SignatureRow({
           <button
             className="set-hover-act set-hover-act--danger"
             onClick={() => (users.length ? setConfirmDel(true) : del())}
-            title={sig.source.startsWith("gmail:") ? "Delete (a later Gmail import won’t bring it back)" : "Delete"}
+            data-tip={sig.source.startsWith("gmail:") ? "Delete (a later Gmail import won’t bring it back)" : "Delete"}
           >
             Delete
           </button>

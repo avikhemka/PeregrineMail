@@ -101,7 +101,7 @@ describe("READ-4 attachments", () => {
     const html = renderToStaticMarkup(<Attachments files={[f("a"), f("b")]} onToast={() => {}} />);
     expect(html.match(/class="file"/g)?.length).toBe(2);
     expect(html).toContain('data-file-id="a"');
-    expect(html).toContain("Quick Look (Space)");
+    expect(html).toContain('data-tip="Quick Look" data-cmd="attachment.quicklook"');
     expect(html).toContain("Save to…");
     expect(html).toContain("2 KB");
   });
@@ -120,7 +120,7 @@ describe("READ-6 unsubscribe", () => {
   it("button carries the shortcut in its tooltip", () => {
     const html = renderToStaticMarkup(<UnsubscribeButton u={{ method: "one-click", target: "https://l.example/u" }} onClick={() => {}} />);
     expect(html).toContain("Unsubscribe");
-    expect(html).toContain("⇧U");
+    expect(html).toContain('data-cmd="thread.unsubscribe"');
   });
 });
 

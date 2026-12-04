@@ -521,7 +521,7 @@ async function shortcutsSection(app) {
 
 test("Shortcut recorder: clicking the search box ends the recording; typing there types (nothing is bound)", { covers: ["settings.recordShortcut@settings"] }, async (app) => {
   await shortcutsSection(app);
-  const row = '.set-key-row:has(.set-key-title[title="triage.archive"])';
+  const row = '.set-key-row:has(.set-key-title[data-tip="triage.archive"])';
   await app.click(`${row} .set-key-btn`);
   await app.page.waitForSelector(`${row}.is-recording`);
   await app.click(".set-keys-search");
@@ -537,7 +537,7 @@ test("Shortcut recorder: clicking the search box ends the recording; typing ther
 
 test("Shortcut recorder: a held key records once (Y, not Y Y Y)", { covers: ["settings.recordShortcut@settings"] }, async (app) => {
   await shortcutsSection(app);
-  const row = '.set-key-row:has(.set-key-title[title="layout.toggleSidebar"])';
+  const row = '.set-key-row:has(.set-key-title[data-tip="layout.toggleSidebar"])';
   await app.click(`${row} .set-key-btn`);
   await app.page.waitForSelector(`${row}.is-recording`);
   await hold(app, "y", 4, 60);

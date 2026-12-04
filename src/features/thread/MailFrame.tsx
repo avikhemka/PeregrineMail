@@ -301,7 +301,7 @@ export const MailFrame = memo(function MailFrame({ html, title, cidFiles, messag
         <button
           className="quoted-toggle"
           onClick={() => setShowQuoted((v) => !v)}
-          title={showQuoted ? "Hide quoted text" : "Show quoted text"}
+          data-tip={showQuoted ? "Hide quoted text" : "Show quoted text"}
           aria-expanded={showQuoted}
         >
           •••

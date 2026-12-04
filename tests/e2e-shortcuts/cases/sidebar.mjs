@@ -178,11 +178,11 @@ test("Collapsed: G-keys still switch views and the active rail icon follows", { 
   await collapsedIs(app, true, "collapsed");
   await app.press("g t");
   await app.until((s) => s.title === "Sent", "G T: Sent");
-  let active = await app.eval((nav) => document.querySelector(`${nav} .sb-item[aria-current=page]`)?.getAttribute("title") ?? null, NAV);
+  let active = await app.eval((nav) => document.querySelector(`${nav} .sb-item[aria-current=page]`)?.getAttribute("data-tip") ?? null, NAV);
   assert.match(active ?? "", /^Sent/);
   await app.press("g i");
   await app.until((s) => s.title === "Inbox", "G I: Inbox");
-  active = await app.eval((nav) => document.querySelector(`${nav} .sb-item[aria-current=page]`)?.getAttribute("title") ?? null, NAV);
+  active = await app.eval((nav) => document.querySelector(`${nav} .sb-item[aria-current=page]`)?.getAttribute("data-tip") ?? null, NAV);
   assert.match(active ?? "", /^Inbox/);
   await app.press("g s");
   await app.until((s) => s.title === "Starred", "G S: Starred");
@@ -193,23 +193,27 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
   await collapsedIs(app, true, "collapsed");
   const info = await app.eval((nav) => {
     const n = document.querySelector(nav);
-    const inbox = n.querySelector(".sb-item[title^='Inbox']");
+    const inbox = n.querySelector(".sb-item[data-tip^='Inbox']");
     const badge = inbox?.querySelector(".sb-count");
     const r = (el) => el.getBoundingClientRect();
     const tb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--titlebar-h"));
     return {
-      inboxTitle: inbox?.getAttribute("title") ?? null,
-      badge: badge ? { short: badge.dataset.short, visible: r(badge).width > 0 && getComputedStyle(badge).display !== "none", fullTitle: badge.getAttribute("title") } : null,
+      inboxTitle: inbox?.getAttribute("data-tip") ?? null,
+      inboxCmd: inbox?.getAttribute("data-cmd") ?? null,
+      inboxName: inbox?.getAttribute("aria-label") ?? null,
+      badge: badge ? { short: badge.dataset.short, visible: r(badge).width > 0 && getComputedStyle(badge).display !== "none", fullTitle: badge.getAttribute("data-tip") } : null,
       labelsHidden: [...n.querySelectorAll(".sb-label")].every((l) => getComputedStyle(l).display === "none"),
       accountDot: !!n.querySelector(".sb-acc-head .sb-acc-dot") && r(n.querySelector(".sb-acc-dot")).width > 0,
-      accountTitle: n.querySelector(".sb-acc-head")?.getAttribute("title") ?? null,
+      accountTitle: n.querySelector(".sb-acc-head")?.getAttribute("data-tip") ?? null,
       toggleTop: Math.round(r(n.querySelector(".sb-toggle")).top),
       firstItemTop: Math.round(r(n.querySelector(".sb-item")).top),
       titlebar: tb,
       overflowX: n.scrollWidth > n.clientWidth + 1,
     };
   }, NAV);
-  assert.match(info.inboxTitle ?? "", /^Inbox {2}· {2}G then I {2}· {2}[\d,]+ unread$/, "Inbox tooltip with its keys and the full unread count");
+  assert.match(info.inboxTitle ?? "", /^Inbox {2}· {2}[\d,]+ unread$/, "Inbox tooltip with the full unread count");
+  assert.equal(info.inboxCmd, "go.inbox", "Inbox tooltip shows G I (go.inbox's keys)");
+  assert.equal(info.inboxName, info.inboxTitle, "the rail item keeps an accessible name with its label hidden");
   assert.ok(info.badge?.visible, `inbox unread badge visible (${JSON.stringify(info.badge)})`);
   assert.match(info.badge.short, /^(\d{1,2}|99\+)$/, "badge text is short");
   assert.match(info.badge.fullTitle ?? "", /unread$/, "badge tooltip has the full count");
@@ -220,16 +224,19 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
   assert.ok(info.firstItemTop >= info.titlebar, "rail items below the title bar");
   assert.ok(!info.overflowX, "nothing overflows the rail");
   // Click a rail icon: the view switches.
-  await app.click(`${NAV} .sb-item[title^='Sent']`);
+  await app.click(`${NAV} .sb-item[data-tip^='Sent']`);
   await app.until((s) => s.title === "Sent", "clicked Sent on the rail");
-  await app.click(`${NAV} .sb-item[title^='Inbox']`);
+  await app.click(`${NAV} .sb-item[data-tip^='Inbox']`);
   await app.until((s) => s.title === "Inbox" && s.rows.length, "clicked Inbox on the rail");
   // The rail's toggle expands; the sidebar's toggle collapses again.
   await app.click(`${NAV} .sb-toggle`);
   const open = await collapsedIs(app, false, "clicked Expand");
   assert.equal(open.toggle, "Collapse sidebar");
-  const tip = await app.eval((nav) => document.querySelector(`${nav} .sb-toggle`).getAttribute("title"), NAV);
-  assert.equal(tip, "Collapse sidebar  ·  ⌘\\");
+  const tip = await app.eval((nav) => {
+    const t = document.querySelector(`${nav} .sb-toggle`);
+    return [t.getAttribute("data-tip"), t.getAttribute("data-cmd")];
+  }, NAV);
+  assert.deepEqual(tip, ["Collapse sidebar", "layout.toggleSidebar"]);
   await app.click(`${NAV} .sb-toggle`);
   await collapsedIs(app, true, "clicked Collapse");
   // A pointer click leaves no focus on the toggle, so Space does not toggle it again.
@@ -250,7 +257,7 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
   assert.equal((await sb(app)).collapsed, true, "⌘⇧\\ did not toggle");
   // Sub-mailboxes on the rail carry their full unread count in the tooltip too.
   await app.click(`${NAV} .sb-acc-head`);
-  const subs = await app.eval((nav) => [...document.querySelectorAll(`${nav} .sb-subitem`)].filter((b) => b.querySelector(".sb-count")).map((b) => b.getAttribute("title")), NAV);
+  const subs = await app.eval((nav) => [...document.querySelectorAll(`${nav} .sb-subitem`)].filter((b) => b.querySelector(".sb-count")).map((b) => b.getAttribute("data-tip")), NAV);
   for (const t of subs) assert.match(t ?? "", / · [\d,]+ unread$/, `sub-mailbox tooltip has its count (${t})`);
 });
 

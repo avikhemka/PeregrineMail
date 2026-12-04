@@ -232,7 +232,7 @@ test("Links Peregrine draws outside the message open in the browser: an invitati
     await app.until((x) => !x.thread, "back to the list");
   }
   assert.ok(join, "a reminder with a Join button in the fixture");
-  const url = (await app.page.getAttribute("article.tv .invite-join", "title")).replace(/^Open (\S+) in your browser$/, "$1");
+  const url = (await app.page.getAttribute("article.tv .invite-join", "data-tip")).replace(/^Open (\S+) in your browser$/, "$1");
   const before = pageUrl(app);
   const popup = app.page.context().waitForEvent("page", { timeout: 5000 });
   await app.page.click("article.tv .invite-join");

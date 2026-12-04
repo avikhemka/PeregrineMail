@@ -29,15 +29,17 @@ export function participantsLabel(ps: Participant[], mine: Set<string>): string 
   return names.join(", ") + (ps.length > 3 ? ` +${ps.length - 3}` : "");
 }
 
-export const ROLE_VIEWS: { role: Role; title: string; keys: string }[] = [
-  { role: "inbox", title: "Inbox", keys: "g i" },
-  { role: "starred", title: "Starred", keys: "g s" },
-  { role: "snoozed", title: "Reminders", keys: "g h" },
-  { role: "sent", title: "Sent", keys: "g t" },
-  { role: "drafts", title: "Drafts", keys: "g d" },
-  { role: "all", title: "All mail", keys: "g a" },
-  { role: "trash", title: "Trash", keys: "g #" },
-  { role: "spam", title: "Spam", keys: "g !" },
+/** Role views in sidebar order; `cmd` is the keymap command that goes there (its tooltip shows
+ *  the command's current keys, remaps included). */
+export const ROLE_VIEWS: { role: Role; title: string; cmd: string }[] = [
+  { role: "inbox", title: "Inbox", cmd: "go.inbox" },
+  { role: "starred", title: "Starred", cmd: "go.starred" },
+  { role: "snoozed", title: "Reminders", cmd: "go.snoozed" },
+  { role: "sent", title: "Sent", cmd: "go.sent" },
+  { role: "drafts", title: "Drafts", cmd: "go.drafts" },
+  { role: "all", title: "All mail", cmd: "go.all" },
+  { role: "trash", title: "Trash", cmd: "go.trash" },
+  { role: "spam", title: "Spam", cmd: "go.spam" },
 ];
 
 export function viewKey(v: View): string {
