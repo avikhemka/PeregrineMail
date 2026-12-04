@@ -1353,7 +1353,8 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_style_get` | `accountId` | `string` (the AI-6 writing-style profile, `""` when none); local |
 | `ai_style_set` | `accountId, text` | `string` stored (trimmed; blank deletes; > 2,000 chars → `too-long`); rewrites `settings.json`; local |
 | `ai_style_generate` | `accountId` | `AiStarted`; streams a style profile written from ~36 recent sent emails (logged in the spend log as kind `style`). Nothing is stored. Errors as drafts, plus `no-samples` (fewer than 3 usable sent emails) |
-| `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` |
+| `ai_edit` | `args: {text, op: shorten\|lengthen\|fix-grammar\|tone, tone?, accountId?, model?}` | `AiStarted` (kept for compatibility; the AI bar v3 calls `ai_rewrite`) |
+| `ai_rewrite` | `args: {accountId, origin: draft\|selection\|email, text, instruction?, op?, tone?, history?: string[], contextBefore?, contextAfter?, threadId?, draftId?, fromName?, useVoiceSamples?, recipients?, model?}` | `AiStarted`; AI bar v3: one edit / refine round over the region's current text (see "AI bar v3") |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
 | `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt} \| null` (local only; see "AI cache") |
 | `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}`; what the request had used is still logged |
@@ -1468,6 +1469,110 @@ punctuation/emoji, recurring phrases, languages, register by kind of recipient);
 the user to edit and Save. Temperatures and these `max_tokens` are what OpenRouter
 gets; the Claude API gets no temperature, 64k `max_tokens` and the per-feature effort instead
 (the reply budgets above still size the thread context).
+
+### AI bar v3 (owner request, 4 Dec 2026; `src/features/ai/{AiComposer.tsx,bar.ts,insert.ts}`, `ai_rewrite`)
+
+One card, one instruction field in every state (prompt, streaming, result, error); the card is
+docked between the body and the attachments, never over the text. Every result is written in
+place in the body, inside the session's **region**: `<span|div data-pg-ai-region="{sid}">`
+(`insert.ts`: `planRegion` splits the body from the first wrapper of the session to the last —
+WebKit clones the span when a paragraph is split inside it — `withRegion` rewrites only the
+region, `cleanBody` strips every region and live wrapper, so autosave and send never store
+them). A **session** runs from the first round to Keep / Discard all / close and holds its
+rounds (`{spec, label, before, after, textBefore, textAfter}`, one undo step each) and one redo
+slot.
+
+Scope, decided on ⌘J from the live DOM with no backend call: empty own text → a draft (New
+email / Reply; `ai_draft` for round 1, written at the caret, replacing the empty paragraph, or
+before the signature); a selection → exactly that selection (clamped to the own text or to the
+signature when it starts there; wholly inside quoted history → "Quoted text can't be edited");
+otherwise **Whole email** (the own text only, never `[data-peregrine-signature]` or quoted
+history), with ⌘I switching to **Insert at cursor** (a draft). The user's selection is never
+changed: the card shows it with a CSS Custom Highlight (`::highlight(pg-ai-scope)`) and gives
+the exact range back on Esc; the body is first touched when a round starts. (The old bar
+inserted marker spans into the live selection on ⌘J and restored a range the insertion had
+invalidated, which in WebKit could leave everything — signature and quote included — selected.)
+
+A round sends the region's text as read from the DOM at submit time (`htmlToText`, so hand
+edits inside the region are part of it), the instruction or op, the session's earlier
+instructions, and for a selection the own text around it as context. The region keeps its old
+text (dimmed) until the first words arrive; chunks rewrite only the wrapper's `innerHTML`
+(one per animation frame); the body is `contenteditable=false` + `aria-busy` for every scope,
+Send is refused, switching From is refused (it rewrites the body) and close stops the round
+first (`AiComposerGuard`); a stopped or failed round puts the region back and saves the body. A
+result whose text equals the input pushes no round ("No changes. Try a more specific
+instruction.", shown in the prompt or the result the user is in). **Retry** (⌘R) runs the top
+round again on its own input and replaces it only when the retry finishes: a stopped or failed
+retry leaves the result it was retrying. **Errors**: the field keeps the instruction; ↵ with an
+unchanged field takes the card's next step (Retry, Settings, Choose a model), ↵ with a new
+instruction runs that. `no-change` (Shorten / Lengthen could not) is not an error card: the
+card goes back to where it was (prompt or result) with the message as a notice.
+
+**Regions that cross an element boundary** (a selection over two paragraphs or over the edge of
+bold text or a link, or a region WebKit split by cloning its span on ↵): one span cannot hold
+unbalanced markup (the parser would end it at the first boundary and leave the rest outside
+the region, to be duplicated). `wrapInitial` wraps each text run in its own span with the
+session id (an edge that is a tag gets an empty one), so the region — first wrapper to last —
+is exactly the selection. Rounds store that extent verbatim (`RegionPlan.middle`, wrappers and
+inner markup included) and undo / stop / discard put it back byte for byte. A round writes one
+wrapper (`replaceRegion`): a block boundary (`</p><p>`) is merged away, like typing over the
+selection; other markup is kept after the new text and closed by an empty wrapper, so the body
+stays balanced and the text before and after the region never changes. After the first
+markup is written it is read back from the DOM and checked against the selection's text; a
+mismatch refuses the round and leaves the body as it was.
+
+Keys (focus in the field; `bar.ts` `cardKey`, unit-tested): every printable key types — bare
+digits and letters never act. ↵ write / rewrite / refine (empty field in a result: Keep);
+⇧↵ new line; ⌘↵ keep (never sends; from a result ⌘↵ then ⌘↵ sends); ⌘1–⌘4 Shorten, Lengthen,
+Fix grammar, Tone ▸ (the field's text goes along as "Also: …"); Tab field → chips (roving,
+←/→, ↵/Space) → actions → field; ⌘Z / ⇧⌘Z undo / redo a round (empty field, result); ⌘R retry
+the top round in place; ⌥⌘Z discard all; ⌘I whole email ↔ insert at cursor; Esc: tone menu →
+stop (region and instruction back, previous phase) → keep and close. Esc in the body goes to the
+card first (`guard.escape()` from the composer's `nav.back`). Tone menu (a popover above the
+card, its own scroll in short windows; the field row never moves): the caret stays in the
+field (the picker model of the When picker): ⌘1–⌘6 Friendly…Apologetic, ⌘7 Custom… (puts
+"Make it sound " in the field), ↑/↓ + ↵, a description typed while the menu is open + ↵ is the
+tone (text already in the field when it opened goes along as the extra instruction). ⌘J (and
+⌘I) scroll the editor so the selection's first line, or the caret, is not under the card. In the body:
+⌘Z right after a round (region unchanged) undoes it; after Keep, while the body is what was
+kept, it removes the AI text in one step; otherwise it is the editor's own undo.
+
+**Quick bar** (addendum): a selection in the body (mouse up or keyboard; not in the signature
+or quoted history, not inside the current region) shows Shorten · Lengthen · Fix grammar ·
+Tone ▸ · Ask AI… just under it (above when there is no room), positioned `fixed` and clamped to
+the composer before paint, so nothing shifts. It never takes focus; ⌘1–⌘4 run on the selection
+while it shows; Esc hides it (the composer stays); typing replaces the selection and hides it;
+it is gone while the card streams or a menu has focus. It follows the selection when the body
+scrolls and hides while the selection is out of the editor's visible box; in a narrow window
+it is compact, never wider than the composer, and puts Ask AI… first.
+
+Backend (`ai_rewrite`, `AiRequest::Rewrite`): origin `draft` → `Job::Draft` / spend `draft`
+(the draft prompt and writing style, plus "You already wrote the draft in <draft>…"), else
+`Job::Edit` / `edit` (no new job or spend kind). System prompt per origin, the same every round;
+user message stable prefix first: data note, `<thread>`, `<before>`/`<after>`, "Earlier
+instructions", `<draft>`/`<text>`, `Instruction: …` (context blocks neutralised; the instruction
+is the user's). The text being rewritten is sent character for character (it comes back into
+the email): only a literal closing delimiter of its own block (`</text`, `</draft`) gets a
+zero-width space after its `<` (`prompts::defuse_close`), which the UI takes out of the result
+(`insert.ts fromModel`). Claude API: cache breakpoints after the system
+prompt and after `</thread>` (`anthropic::cache_user_prefix`); no temperature or top_p.
+OpenRouter temperature: ops 0.3, free instruction 0.4, draft refine 0.6. Limits: instruction
+≤ 4,000 chars; history ≤ 6 entries × 500; text ≤ 24,000 (`too-long`); context ≤ 1,500 each side;
+`max_tokens` edit `clamp(2·est + 200, 256, 4000)`, draft `max(1200, 2·est) ≤ 4000`.
+**Shorten / Lengthen are relative to the text now** ("about 50–70 % / 130–160 % of its current
+length (it is N words now)") and verified: a result not at most 90 % of the words (Lengthen: at
+least ~110 %) is retried once with "Your previous version was not shorter… return at most M
+words" appended (the stream restarts with an `ai:chunk {reset: true}`), and a second failure ends
+in `ai:error {code: "no-change", message: "Couldn't shorten this further."}` instead of an
+unchanged text. Both attempts are logged as spend.
+
+Known limit: the round trip is plain text, so links, emphasis and lists inside the region are
+simplified (the card warns before sending; Undo / Discard all restore the original HTML).
+
+Budgets (`scripts/bench.sh --ui`): `ui.ai_bar_open` (⌘J → card painted, scope decided,
+20,000-char body) p95 ≤ 50 ms; `ui.ai_bar_stream_start` ≤ 50; `ui.ai_bar_chunk_work` ≤ 4;
+`ui.ai_bar_action` (undo, keep, discard, Esc, tone menu) ≤ 16; `ui.ai_quick_bar` ≤ 33;
+`ai.rewrite_prepare` (Rust, thread fit + prompt) p95 ≤ 30 ms.
 
 Browser mock: `src/features/ai/mockAi.ts` (all `ai_*` commands, including `ai_ask` and
 `ai_cached_summary`; both providers: `?ai=claude` starts on the Claude API with a key, a

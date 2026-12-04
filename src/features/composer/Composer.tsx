@@ -208,18 +208,24 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     reopen ? Promise.resolve(reopen) : composeApi.draftCreate({ kind: init.kind, threadId: init.threadId, ...(init.messageId ? { messageId: init.messageId } : {}), ...(init.to ? { to: init.to } : {}) }),
   );
 
+  // M5: AI drafting state (a draft streaming into the body must never be sent or saved).
+  const aiGuard = useRef<AiComposerGuard | null>(null);
+
   /** Adopt the backend's view of From (CMP-3/4/10) unless the user chose one. */
   const adoptServer = useCallback((d: DraftState) => {
     draftRef.current = d;
     setSyncError(d.saveError);
     const cur = fromRef.current;
     if (!touched.current.has("from") && !d.fromPinned) {
-      if (cur.id && cur.id.email !== d.from.email && editor.current) {
+      // Not while an AI round streams into the body: rewriting the body would cut the stream
+      // off; the next save adopts it.
+      if (cur.id && cur.id.email !== d.from.email && editor.current && !aiGuard.current?.streaming()) {
         // The backend's rule picked another identity: swap the signature here too.
         const { bodyHtml } = switchFrom(editor.current.getHtml(), d.from, init.kind);
         editor.current.setHtml(bodyHtml);
         setSigPick(undefined);
-        autosave.schedule({ bodyHtml });
+        // cleanBody: an AI session's region markup never reaches the draft.
+        autosave.schedule({ bodyHtml: cleanBody(bodyHtml) });
       }
       setFrom({ id: d.from, reason: reasonText(d.fromReason), warning: warningText(d.fromWarning) });
     } else {
@@ -284,7 +290,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             cc: touched.current.has("cc") ? cc : undefined,
             bcc: touched.current.has("bcc") ? bcc : undefined,
             subject: touched.current.has("subject") ? subject : undefined,
-            bodyHtml: ed?.getHtml(),
+            bodyHtml: ed ? cleanBody(ed.getHtml()) : undefined,
           } as DraftPatch);
         }
       },
@@ -323,6 +329,11 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
 
   const pickFrom = (i: Identity) => {
     setSwitcher(false);
+    if (aiGuard.current?.streaming()) {
+      // Switching From rewrites the body (the signature): not under a half-written AI text.
+      setProblem("The AI is still writing. Wait for it to finish, or press Esc in the AI bar to stop it.");
+      return;
+    }
     touched.current.add("from");
     const html = editor.current?.getHtml() ?? "";
     const { bodyHtml, patch } = switchFrom(html, i, init.kind);
@@ -330,7 +341,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     setSigPick(undefined); // the new address's default signature
     setFrom((f) => ({ id: i, reason: "Chosen by you", warning: f.id?.email === i.email ? f.warning : f.warning }));
     setConfirmFrom(false);
-    autosave.schedule(patch);
+    autosave.schedule({ ...patch, bodyHtml: cleanBody(patch.bodyHtml) });
     void autosave.flush(); // the CMP-10 warning should show right away
     editor.current?.focus();
   };
@@ -370,16 +381,13 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const pickSig = (s: Signature | null) => {
     const el = editor.current?.el();
     const email = fromRef.current.id?.email ?? "";
-    if (el && swapSignature(el, email, s?.html ?? "", sigCaret.current)) edit("body", { bodyHtml: editor.current?.getHtml() ?? "" });
+    if (el && swapSignature(el, email, s?.html ?? "", sigCaret.current)) edit("body", { bodyHtml: cleanBody(editor.current?.getHtml() ?? "") });
     setSigPick(s?.id ?? null);
     closeSig();
   };
   // The check mark: what is in the body now (right after ⌘Z, and in a reopened draft).
   const sigEl = sigOpen ? editor.current?.el() : null;
   const sigCurrent = sigEl ? signatureInEditor(sigEl, library, [sigPick, from.id ? signatureIdFor(from.id, init.kind) : undefined]) : undefined;
-
-  // M5: AI drafting state (a draft streaming into the body must never be sent or saved).
-  const aiGuard = useRef<AiComposerGuard | null>(null);
 
   const fullPatch = (): DraftPatch => {
     // cleanBody: AI caret markers / live wrappers never reach the draft or the wire.
@@ -391,7 +399,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const send = (later?: { at: number; label: string }) => {
     if (finished.current) return true;
     if (aiGuard.current?.streaming()) {
-      setProblem("The AI draft is still being written. Wait for it to finish, or press Esc in the AI bar to stop it.");
+      setProblem("The AI is still writing. Wait for it to finish, or press Esc in the AI bar to stop it.");
       return true;
     }
     const p = fullPatch();
@@ -538,7 +546,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   });
   useCommand("composer.discard", discard);
   // Esc: with a summary card showing and focus outside the composer, the card closes first.
-  useCommand("nav.back", () => (composerTakesEsc() ? close() : false));
+  // Esc layering: the AI card first (keep and close, or stop a round), then the composer.
+  useCommand("nav.back", () => (composerTakesEsc() ? (aiGuard.current?.escape() ?? false) || close() : false));
 
   // ── attachments (CMP-6) ──
   // Drops and the file picker give paths (draft_attach copies them into the engine's files
@@ -825,7 +834,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         font={bodyFont}
         initialHtml={reopen?.bodyHtml ?? ""}
         placeholder={init.kind === "new" ? "Write your message…" : "Write your reply…"}
-        onInput={() => edit("body", { bodyHtml: editor.current?.getHtml() ?? "" })}
+        onInput={() => edit("body", { bodyHtml: cleanBody(editor.current?.getHtml() ?? "") })}
         onFiles={attachFiles}
       />
 

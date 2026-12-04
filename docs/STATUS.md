@@ -14,7 +14,7 @@ accounts** — that needs the owner's OAuth clients (see "Your steps").
 | M2 Actions and compose | Done | Optimistic actions + undo, composer, From rules, signatures, attachments, drafts synced to server (engine patch 0004), outbox with send confirmation. |
 | M3 Speed layer | Done | Full keymap, ⌘K palette, local search with operators, preloading, perf budgets as tests (`scripts/bench.sh`, the binding gate, run locally); CI runs tests and reports bench numbers (report-only on shared runners). |
 | M4 Workflow | Done | Split inbox, snooze, follow-up, send later, undo send, late-send hold, menu-bar helper, Dock badge. |
-| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J draft/edit, ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7). AI surfaces show no model, provider or token details; Settings → AI → Spend logs every request's tokens and cost locally (Claude API estimated at list price). |
+| M5 AI | Done (untested with a real key) | Two providers, OpenRouter or the Claude API (owner request, 2 Dec 2026), each with its own Keychain key and model picker; ⌘J AI bar v3 (one card: draft, edit a selection or the whole email, refine with free instructions round after round, each round one undo step; ⌘1–⌘4 quick edits; floating quick bar under a selection), ⇧S summary (kept in the app-DB AI cache, PRD §7.4), ⇧A ask your inbox (AI-7). AI surfaces show no model, provider or token details; Settings → AI → Spend logs every request's tokens and cost locally (Claude API estimated at list price). |
 | M6 Settings and polish | Settings done | All settings screens, remappable shortcuts, `settings.json`. "Two weeks of daily use" is yours. |
 
 Also built (P1): remote-image load once / always for sender, attachments with
@@ -46,6 +46,21 @@ identity signature into the library (identical HTML shared). In the composer ⌥
 "Change signature…") picks the signature for that email only, replacing just the signature
 block (⌘Z undoes it). `settings.json` is version 3 (`signatures` list; identities name theirs).
 Not checked against a real Gmail account or in the packaged app yet.
+
+**AI bar v3 (owner request, 4 Dec 2026, branch `ai-bar-v3`).** ⌘J is one card with one
+instruction field in every state. Drafts, selection edits and whole-email edits ("change the
+amount to $4,200 everywhere") are all written in place in the body, inside a region the session
+owns; after a result the field takes the next instruction, round after round, each round one
+undo step (⌘Z / ⇧⌘Z in the card, ⌥⌘Z discards all, ⌘R retries, ↵ on an empty field keeps).
+⌘1–⌘4 Shorten · Lengthen · Fix grammar · Tone ▸ (bare digits and letters always type), Tab to
+the chip row. The user's selection is kept exactly (shown with a CSS highlight; the old bar
+could select the whole composer in WebKit); whole email never includes the signature or quoted
+history. Shorten / Lengthen are relative to the current text and verified (one firmer retry,
+else "Couldn't shorten this further"). A floating quick bar under any selection in the body
+runs the same edits. New backend command `ai_rewrite` (draft refine → draft job and spend,
+edits → edit job); Claude API caches the system prompt and the thread. Tested against the fake
+provider and the browser mock in Chromium and WebKit; not yet with a real key. Design and
+budgets: docs/m1-design.md "AI bar v3".
 
 **Model for each job (owner request, 3 Dec 2026, branch `ai-models`).** Settings → AI → Model
 for each job: drafts, edits, summaries, ask your inbox, the writing-style profile, automatic

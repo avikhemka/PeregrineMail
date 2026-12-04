@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use crate::appdb::{AiCacheEntry, AppDb};
 use crate::types::{
     AiAskArgs, AiCachedSummary, AiChunkEvent, AiDoneEvent, AiErrorEvent, AiKeySaved, AiModel, AiOpenRouterUsage,
-    AiPreview, AiProviderStatus, AiRequest, AiSettingsInput, AiSource, AiSpend, AiStarted, AiStatus, CmdError,
+    AiEditOp, AiPreview, AiProviderStatus, AiRequest, AiRewriteArgs, AiRewriteOrigin, AiSettingsInput, AiSource, AiSpend, AiStarted, AiStatus, CmdError,
     CmdResult, ThreadDetail,
 };
 use client::{ApiKey, ChatRequest, Meter};
@@ -62,6 +62,12 @@ const STYLE_MAX_TOKENS: u32 = 900;
 const STYLE_MIN_SAMPLES: usize = 3;
 /// Reply budget for an answer from the inbox (AI-7).
 const ASK_MAX_TOKENS: u32 = 800;
+/// AI bar v3 (`ai_rewrite`) limits.
+pub const REWRITE_INSTRUCTION_MAX: usize = 4_000;
+pub const REWRITE_TEXT_MAX: usize = 24_000;
+pub const REWRITE_HISTORY_MAX: usize = 6;
+pub const REWRITE_HISTORY_ENTRY_MAX: usize = 500;
+pub const REWRITE_CONTEXT_MAX: usize = 1_500;
 /// `ai_cache.kind` of a thread summary.
 pub const CACHE_SUMMARY: &str = "summary";
 
@@ -242,6 +248,9 @@ pub struct Prepared {
     pub effort: Effort,
     /// Mark the system prompt for prompt caching (a large stable prefix: AI-6 voice samples).
     pub cache_system: bool,
+    /// Claude API: a second cache breakpoint inside the user message, at this byte offset (the
+    /// end of the `<thread>` block, the same in every refine round of an AI bar session).
+    pub cache_user_prefix: Option<usize>,
     /// Summaries: store the finished text in `ai_cache`.
     pub cache: Option<CacheTarget>,
     /// Structured output: the reply must be JSON matching this schema (SPL-6 categories).
@@ -251,6 +260,18 @@ pub struct Prepared {
     pub kind: &'static str,
     /// The account whose mail (or composer) the request is for, when there is exactly one.
     pub account_id: Option<String>,
+    /// AI bar Shorten / Lengthen: the result must be shorter (longer) than the text; if it is
+    /// not, `retry` is sent once (the stream restarts with a `reset` chunk), and if that fails
+    /// too the request ends with `no-change` instead of an unchanged text.
+    pub length_check: Option<LengthCheck>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LengthCheck {
+    pub op: crate::types::AiEditOp,
+    pub input_words: usize,
+    /// The same request with a firmer instruction (`prompts::firm_length`).
+    pub retry: Box<Prepared>,
 }
 
 fn err(code: &str, msg: impl Into<String>) -> CmdError {
@@ -718,12 +739,159 @@ impl AiService {
         }
     }
 
+    /// Who is writing and with what: the From name, the thread (its account must have AI on),
+    /// and with `voice` the AI-6 writing style (profile + samples, recipient-matched first).
+    #[allow(clippy::type_complexity)]
+    fn writer(
+        &self,
+        account_id: &str,
+        from_name: Option<&String>,
+        thread_id: Option<&String>,
+        voice: bool,
+        recipients: &[String],
+        mail: &dyn MailSource,
+    ) -> CmdResult<(String, Option<ThreadDetail>, Option<String>, Vec<voice::VoiceSample>)> {
+        let (email, display) = mail.account(account_id).ok_or_else(|| err("not-found", format!("account {account_id}")))?;
+        let from_name = from_name
+            .cloned()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| Some(display).filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string());
+        let thread = match thread_id {
+            Some(tid) => {
+                let t = mail.thread(tid).map_err(CmdError::from)?.ok_or_else(|| err("not-found", format!("thread {tid}")))?;
+                if t.account_id != account_id && !t.account_id.is_empty() {
+                    self.require_enabled(&t.account_id)?;
+                }
+                Some(t)
+            }
+            None => None,
+        };
+        // AI-6 "Use my writing style": the profile and examples of the user's own mail,
+        // preferring mail to this draft's recipients (To/Cc, plus a reply's participants).
+        let (profile, samples) = if voice {
+            let participants = thread.iter().flat_map(|t| {
+                t.messages.iter().filter(|m| !m.draft).flat_map(|m| m.from.iter().chain(&m.to).chain(&m.cc))
+            });
+            let recipients = voice::normalize_recipients(
+                recipients.iter().map(String::as_str).chain(participants.map(|p| p.email.as_str())),
+                &email,
+                10,
+            );
+            let q = voice::VoiceQuery::draft(account_id, &email, recipients, thread_id.is_some(), thread_id.cloned());
+            let samples = mail.voice_samples(&q).unwrap_or_else(|e| {
+                log::warn!("ai: voice samples unavailable: {e:#}");
+                Vec::new()
+            });
+            (Some(self.style_get(account_id)?).filter(|p| !p.is_empty()), samples)
+        } else {
+            (None, Vec::new())
+        };
+        Ok((from_name, thread, profile, samples))
+    }
+
+    /// AI bar v3: one edit / refine round. Draft origin uses the draft job (model, spend kind,
+    /// writing style); selection and whole-email edits the edit job.
+    fn prepare_rewrite(&self, p: Provider, a: &AiRewriteArgs, mail: &dyn MailSource) -> CmdResult<Prepared> {
+        let typed = a.instruction.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        if a.text.trim().is_empty() || (typed.is_none() && a.op.is_none()) {
+            return Err(err("empty", "Type what to change first."));
+        }
+        if typed.is_some_and(|t| t.chars().count() > REWRITE_INSTRUCTION_MAX) {
+            return Err(err("too-long", "Keep the instruction under 4,000 characters."));
+        }
+        if a.text.chars().count() > REWRITE_TEXT_MAX {
+            return Err(err("too-long", "This is too long to rewrite in one go. Select a part of it."));
+        }
+        self.require_enabled(&a.account_id)?;
+        let draft = a.origin == AiRewriteOrigin::Draft;
+        let job = if draft { Job::Draft } else { Job::Edit };
+        let model = self.model_for(p, job, a.model.as_ref())?;
+        let (from_name, thread, profile, samples) =
+            self.writer(&a.account_id, a.from_name.as_ref(), a.thread_id.as_ref(), draft && a.use_voice_samples, &a.recipients, mail)?;
+        let system = prompts::rewrite_system(a.origin, &from_name, profile.as_deref(), &samples);
+        let in_words = prompts::words(&a.text);
+        let instruction = prompts::rewrite_instruction(a.op, a.tone.as_deref(), typed, Some(in_words));
+        // History: the newest six, each cut to 500 characters (the oldest go first).
+        let all: Vec<String> = a.history.iter().flatten().map(|h| h.trim()).filter(|h| !h.is_empty()).map(|h| h.chars().take(REWRITE_HISTORY_ENTRY_MAX).collect()).collect();
+        let history = &all[all.len().saturating_sub(REWRITE_HISTORY_MAX)..];
+        // Context around a selection: the nearest 1,500 characters on each side.
+        let near_end = |s: &str| {
+            let n = s.chars().count();
+            s.chars().skip(n.saturating_sub(REWRITE_CONTEXT_MAX)).collect::<String>()
+        };
+        let sel = a.origin == AiRewriteOrigin::Selection;
+        let before = a.context_before.as_deref().filter(|_| sel).map(near_end);
+        let after = a.context_after.as_deref().filter(|_| sel).map(|s| s.chars().take(REWRITE_CONTEXT_MAX).collect::<String>());
+        let est = context::estimate_tokens(&a.text);
+        let max_tokens = if draft { (est * 2).max(1200).min(4000) as u32 } else { (est * 2 + 200).clamp(256, 4000) as u32 };
+        let fixed = format!("{system}{}{instruction}{}{}{}", a.text, history.join("\n"), before.as_deref().unwrap_or(""), after.as_deref().unwrap_or(""));
+        let ctx = self.context_length(p, &model);
+        if context::estimate_tokens(&fixed) + max_tokens as usize + 256 > ctx {
+            return Err(err("too-long", "This is too long to rewrite in one go. Select a part of it."));
+        }
+        let fit = thread.as_ref().map(|t| context::fit_thread(t, Self::thread_budget(ctx, max_tokens, &fixed)));
+        let (user, cut) = prompts::rewrite_user(a.origin, &a.text, &instruction, history, before.as_deref(), after.as_deref(), fit.as_ref().map(|f| f.text.as_str()));
+        let messages = prompts::messages(system, user);
+        let est_prompt: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
+        let temperature = if draft {
+            0.6
+        } else if a.op.is_some() {
+            0.3
+        } else {
+            0.4
+        };
+        let mut prepared = Prepared {
+            preview: AiPreview {
+                provider: p,
+                max_tokens: self.sent_max_tokens(p, &model, max_tokens),
+                model,
+                messages,
+                estimated_prompt_tokens: est_prompt as u32,
+                truncated: fit.as_ref().is_some_and(|f| f.truncated),
+                omitted_messages: fit.as_ref().map(|f| f.omitted as u32).unwrap_or(0),
+                thread_messages: fit.as_ref().map(|f| f.included as u32).unwrap_or(0),
+                voice_samples: samples.len() as u32,
+                sources: Vec::new(),
+                search_queries: Vec::new(),
+                sources_left_out: 0,
+                style_profile: profile.is_some(),
+                voice_matched: samples.iter().filter(|s| s.to.is_some()).count() as u32,
+            },
+            temperature,
+            effort: if draft { provider::EFFORT_DRAFT } else { provider::EFFORT_EDIT },
+            // The system prompt is the same in every round of a session: worth a breakpoint.
+            cache_system: true,
+            cache_user_prefix: cut,
+            cache: None,
+            json_schema: None,
+            kind: if draft { spend::KIND_DRAFT } else { spend::KIND_EDIT },
+            account_id: Some(a.account_id.clone()),
+            length_check: None,
+        };
+        // Shorten / Lengthen are checked against the text's length; the second attempt says
+        // so firmly (appended last, so the cached prefix stays the same).
+        if let Some(op @ (AiEditOp::Shorten | AiEditOp::Lengthen)) = a.op {
+            let mut retry = prepared.clone();
+            if let Some(last) = retry.preview.messages.last_mut() {
+                let firm = prompts::firm_length(op, in_words);
+                retry.preview.estimated_prompt_tokens += context::estimate_tokens(&firm) as u32;
+                last.content.push_str(&firm);
+            }
+            prepared.length_check = Some(LengthCheck { op, input_words: in_words, retry: Box::new(retry) });
+        }
+        Ok(prepared)
+    }
+
     /// Build the exact request for an action. Refuses (`ai-disabled`) when the account has
     /// AI off, `not-found` for a missing thread, `no-model`, `empty`, `too-long`.
     pub fn prepare(&self, req: &AiRequest, mail: &dyn MailSource) -> CmdResult<Prepared> {
         let p = self.provider()?;
         if let AiRequest::Ask(a) = req {
             return self.prepare_ask(p, a, mail);
+        }
+        if let AiRequest::Rewrite(a) = req {
+            return self.prepare_rewrite(p, a, mail);
         }
         // (style profile included, recipient-matched samples): AI-6 drafts only.
         let mut style = (false, 0usize);
@@ -734,45 +902,8 @@ impl AiService {
                 }
                 self.require_enabled(&a.account_id)?;
                 let model = self.model_for(p, Job::Draft, a.model.as_ref())?;
-                let (email, display) = mail
-                    .account(&a.account_id)
-                    .ok_or_else(|| err("not-found", format!("account {}", a.account_id)))?;
-                let from_name = a
-                    .from_name
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| Some(display).filter(|s| !s.trim().is_empty()))
-                    .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string());
-                let thread = match &a.thread_id {
-                    Some(tid) => {
-                        let t = mail.thread(tid).map_err(CmdError::from)?.ok_or_else(|| err("not-found", format!("thread {tid}")))?;
-                        if t.account_id != a.account_id && !t.account_id.is_empty() {
-                            self.require_enabled(&t.account_id)?;
-                        }
-                        Some(t)
-                    }
-                    None => None,
-                };
-                // AI-6 "Use my writing style": the profile and examples of the user's own mail,
-                // preferring mail to this draft's recipients (To/Cc, plus a reply's participants).
-                let (profile, samples) = if a.use_voice_samples {
-                    let participants = thread.iter().flat_map(|t| {
-                        t.messages.iter().filter(|m| !m.draft).flat_map(|m| m.from.iter().chain(&m.to).chain(&m.cc))
-                    });
-                    let recipients = voice::normalize_recipients(
-                        a.recipients.iter().map(String::as_str).chain(participants.map(|p| p.email.as_str())),
-                        &email,
-                        10,
-                    );
-                    let q = voice::VoiceQuery::draft(&a.account_id, &email, recipients, a.thread_id.is_some(), a.thread_id.clone());
-                    let samples = mail.voice_samples(&q).unwrap_or_else(|e| {
-                        log::warn!("ai: voice samples unavailable: {e:#}");
-                        Vec::new()
-                    });
-                    (Some(self.style_get(&a.account_id)?).filter(|p| !p.is_empty()), samples)
-                } else {
-                    (None, Vec::new())
-                };
+                let (from_name, thread, profile, samples) =
+                    self.writer(&a.account_id, a.from_name.as_ref(), a.thread_id.as_ref(), a.use_voice_samples, &a.recipients, mail)?;
                 let system = prompts::draft_system(&from_name, profile.as_deref(), &samples);
                 style = (profile.is_some(), samples.iter().filter(|s| s.to.is_some()).count());
                 let max_tokens = 1000;
@@ -845,7 +976,7 @@ impl AiService {
                 let acct = Some(a.account_id.clone());
                 (model, prompts::messages(system, user), STYLE_MAX_TOKENS, 0.3, provider::EFFORT_STYLE, None, samples.len(), None, spend::KIND_STYLE, acct)
             }
-            AiRequest::Ask(_) => unreachable!("handled above"),
+            AiRequest::Ask(_) | AiRequest::Rewrite(_) => unreachable!("handled above"),
         };
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
         Ok(Prepared {
@@ -868,6 +999,8 @@ impl AiService {
             temperature,
             effort,
             cache_system: voice > 0 || style.0,
+            cache_user_prefix: None,
+            length_check: None,
             cache,
             json_schema: None,
             kind,
@@ -962,6 +1095,8 @@ impl AiService {
             temperature: 0.2,
             effort: provider::EFFORT_ASK,
             cache_system: false,
+            cache_user_prefix: None,
+            length_check: None,
             cache: None,
             json_schema: None,
             kind: spend::KIND_ASK,
@@ -1030,7 +1165,7 @@ impl AiService {
             Provider::Anthropic => {
                 // Effort is always set, except for a model the list says has no effort control.
                 let no_effort = self.model_info(Provider::Anthropic, &pv.model).and_then(|m| m.supports_effort) == Some(false);
-                anthropic::build_request(
+                let mut req = anthropic::build_request(
                     &self.anthropic_base,
                     key,
                     &pv.model,
@@ -1038,7 +1173,11 @@ impl AiService {
                     pv.max_tokens,
                     (!no_effort).then_some(p.effort),
                     p.cache_system,
-                )
+                );
+                if let Some(n) = p.cache_user_prefix {
+                    anthropic::cache_user_prefix(&mut req.body, n);
+                }
+                req
             }
         }
     }
@@ -1100,45 +1239,86 @@ impl AiService {
         let inflight = self.inflight.clone();
         let meter = Arc::new(Meter::new(p.preview.estimated_prompt_tokens as u64));
         let rec = self.recorder(p);
+        // Shorten / Lengthen: what to check, and the second attempt ready to send.
+        let check = p.length_check.as_ref().map(|c| (c.op, c.input_words));
+        let retry = p.length_check.as_ref().map(|c| (self.build(&c.retry, &key), self.recorder(&c.retry), c.retry.preview.estimated_prompt_tokens as u64));
         let mut map = self.inflight.lock();
         let rid = id.clone();
         let (meter2, rec2) = (meter.clone(), rec.clone());
         let task = tokio::spawn(async move {
-            let s2 = sink.clone();
-            let rid2 = rid.clone();
-            let result = client::stream_chat_metered(
-                &http,
-                &req,
-                move |d| s2.chunk(AiChunkEvent { request_id: rid2.clone(), delta: d.to_string() }),
-                &meter2,
-            )
-            .await;
-            // Cancelled meanwhile: ai_cancel already sent the terminal event and logged usage.
-            if inflight.lock().remove(&rid).is_none() {
-                return;
-            }
-            match result {
-                Ok((text, usage)) => {
-                    // A finished stream without a usage report still cost something.
-                    let billed = usage.clone().or_else(|| meter2.partial());
-                    if let Some((db, mut e)) = cache {
-                        if !text.trim().is_empty() {
-                            e.text = text.clone();
-                            e.created_at = crate::appdb::now_unix();
-                            if let Err(er) = db.ai_cache_put(&e) {
-                                log::warn!("ai: summary not cached: {er}");
+            let (mut req, mut meter2, mut rec2, mut retry, mut cache) = (req, meter2, rec2, retry, cache);
+            loop {
+                let s2 = sink.clone();
+                let rid2 = rid.clone();
+                let result = client::stream_chat_metered(
+                    &http,
+                    &req,
+                    move |d| s2.chunk(AiChunkEvent { request_id: rid2.clone(), delta: d.to_string(), reset: false }),
+                    &meter2,
+                )
+                .await;
+                // Shorten / Lengthen came back no shorter (longer): try once more, firmly, then
+                // say so rather than hand back an unchanged text.
+                if let (Ok((text, usage)), Some((op, input))) = (&result, check) {
+                    if !prompts::length_ok(op, input, text) {
+                        let billed = usage.clone().or_else(|| meter2.partial());
+                        if let Some((req3, rec3, est)) = retry.take() {
+                            let m3 = Arc::new(Meter::new(est));
+                            {
+                                // Cancelled meanwhile: ai_cancel sent the terminal event.
+                                let mut g = inflight.lock();
+                                let Some(f) = g.get_mut(&rid) else { return };
+                                f.meter = m3.clone();
+                                f.rec = rec3.clone();
+                            }
+                            rec2.record_later(billed, spend::OUTCOME_OK);
+                            log::info!("ai: {op:?} result not {} enough; retrying once", if op == AiEditOp::Shorten { "short" } else { "long" });
+                            sink.chunk(AiChunkEvent { request_id: rid.clone(), delta: String::new(), reset: true });
+                            (req, meter2, rec2) = (req3, m3, rec3);
+                            continue;
+                        }
+                        if inflight.lock().remove(&rid).is_none() {
+                            return;
+                        }
+                        rec2.record_later(billed, spend::OUTCOME_OK);
+                        let what = if op == AiEditOp::Shorten { "shorten" } else { "lengthen" };
+                        sink.error(AiErrorEvent {
+                            request_id: rid,
+                            code: "no-change".into(),
+                            message: format!("Couldn't {what} this further."),
+                            retry_after: None,
+                        });
+                        return;
+                    }
+                }
+                // Cancelled meanwhile: ai_cancel already sent the terminal event and logged usage.
+                if inflight.lock().remove(&rid).is_none() {
+                    return;
+                }
+                match result {
+                    Ok((text, usage)) => {
+                        // A finished stream without a usage report still cost something.
+                        let billed = usage.clone().or_else(|| meter2.partial());
+                        if let Some((db, mut e)) = cache.take() {
+                            if !text.trim().is_empty() {
+                                e.text = text.clone();
+                                e.created_at = crate::appdb::now_unix();
+                                if let Err(er) = db.ai_cache_put(&e) {
+                                    log::warn!("ai: summary not cached: {er}");
+                                }
                             }
                         }
+                        sink.done(AiDoneEvent { request_id: rid, text, usage });
+                        rec2.record_later(billed, spend::OUTCOME_OK);
                     }
-                    sink.done(AiDoneEvent { request_id: rid, text, usage });
-                    rec2.record_later(billed, spend::OUTCOME_OK);
+                    Err(e) => {
+                        log::info!("ai: request failed: {}", e.code);
+                        let billed = e.usage.clone();
+                        sink.error(AiErrorEvent { request_id: rid, code: e.code, message: e.message, retry_after: e.retry_after });
+                        rec2.record_later(billed, spend::OUTCOME_ERROR);
+                    }
                 }
-                Err(e) => {
-                    log::info!("ai: request failed: {}", e.code);
-                    let billed = e.usage.clone();
-                    sink.error(AiErrorEvent { request_id: rid, code: e.code, message: e.message, retry_after: e.retry_after });
-                    rec2.record_later(billed, spend::OUTCOME_ERROR);
-                }
+                return;
             }
         });
         map.insert(id.clone(), Inflight { abort: task.abort_handle(), meter, rec });

@@ -13,7 +13,7 @@
 // The AI quick bar on a selection (.claude/worktrees/aibar) can offer the same actions by
 // calling `EditorHandle.format(action)` (Editor.tsx); nothing here depends on the toolbar.
 
-import { stepSize } from "./bodyFormat";
+import { stepSize, tailStart } from "./bodyFormat";
 
 export type FormatAction =
   | "bold"
@@ -177,4 +177,24 @@ export function clearFormatting(root: HTMLElement): void {
     if (el.closest("[data-peregrine-signature], [data-peregrine-quote]")) continue;
     cleanSpan(el);
   }
+}
+
+const MARK_DECL = /^(font-size:\s*(-webkit-)?xxx-large|color:\s*(rgb\(1,\s*2,\s*3\)|#010203))$/i;
+
+/**
+ * The body's HTML without a formatting marker left in the user's own text (a size or colour step
+ * read mid-way, before `fixMarks` gave the span its value): the marker declarations go, an
+ * emptied style attribute goes. String-based, for cleanBody (what autosave and send store); the
+ * signature and the quoted mail are never touched (an older mail's own xxx-large stays).
+ */
+export function stripFormatMarkers(html: string): string {
+  if (!/xxx-large|rgb\(1,\s*2,\s*3\)|#010203/i.test(html)) return html;
+  const at = tailStart(html);
+  const own = html.slice(0, at).replace(/\sstyle="([^"]*)"/gi, (m, st: string) => {
+    const decls = st.split(";").map((d) => d.trim()).filter(Boolean);
+    const kept = decls.filter((d) => !MARK_DECL.test(d));
+    if (kept.length === decls.length) return m;
+    return kept.length ? ` style="${kept.join("; ")};"` : "";
+  }).replace(/<font\b[^>]*>/gi, (t) => t.replace(/\ssize="7"/i, "").replace(/\scolor="#010203"/i, ""));
+  return own + html.slice(at);
 }

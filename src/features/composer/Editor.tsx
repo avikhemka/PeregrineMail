@@ -33,6 +33,8 @@ export interface EditorHandle {
   /** Run a formatting action on the body's selection (toolbar, keys, a selection bar). */
   format(action: FormatAction): void;
   el(): HTMLDivElement | null;
+  /** The body was changed in place (not through setHtml): re-check the placeholder. */
+  refresh(): void;
 }
 
 interface Props {
@@ -136,6 +138,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     },
     format: (a) => run(a),
     el: () => el.current,
+    refresh: () => checkEmpty(),
   }));
 
   const changed = () => {

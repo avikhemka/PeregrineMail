@@ -318,6 +318,7 @@ pub fn run() {
             ai::commands::ai_openrouter_usage,
             ai::commands::ai_draft,
             ai::commands::ai_edit,
+            ai::commands::ai_rewrite,
             ai::commands::ai_summarize,
             ai::commands::ai_ask,
             ai::commands::ai_cancel,

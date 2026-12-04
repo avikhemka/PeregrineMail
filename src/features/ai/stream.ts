@@ -21,6 +21,8 @@ export interface RunCallbacks {
   onChunk?: (text: string, delta: string) => void;
   onDone?: (text: string, usage: AiUsage | null) => void;
   onError?: (err: AiErr) => void;
+  /** The request starts over (Shorten / Lengthen's second attempt): the text so far is void. */
+  onReset?: () => void;
   /** The request started: its model, provider and (ask) sources. */
   onStarted?: (s: AiStarted) => void;
 }
@@ -88,6 +90,11 @@ export class AiBus {
   private deliver(id: string, l: Live, ev: Ev) {
     if (l.finished) return;
     if (ev.t === "chunk") {
+      if (ev.e.reset) {
+        l.text = "";
+        l.cb.onReset?.();
+        if (!ev.e.delta) return;
+      }
       l.text += ev.e.delta;
       l.cb.onChunk?.(l.text, ev.e.delta);
     } else if (ev.t === "done") {

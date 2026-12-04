@@ -1,24 +1,31 @@
-// AI-2 / AI-3 in the composer, on ⌘J.
+// The AI card in the composer (⌘J), AI bar v3 (docs/m1-design.md "AI bar").
 //
-//   no selection → Draft: an inline prompt bar ("Write a reply that…"); the
-//                  reply streams into the body at the caret (or replaces an
-//                  empty body), never touching the signature or quoted text.
-//   selection    → Edit: shorten / lengthen / fix grammar / change tone; the
-//                  replacement streams into a preview; ↵ replaces, Esc keeps.
+// One card, one instruction field in every state. Every result is written in place in the
+// body, inside the session's region (`data-pg-ai-region`, insert.ts): a draft at the caret, a
+// rewrite over the selection, or the user's whole own text (never the signature or the quoted
+// history). After a result the field takes the next instruction ("shorter", "mention Friday"):
+// each round rewrites the region as it is now, hand edits included, and is one undo step.
 //
-// The bar shows only what the action needs: the input, progress, the result,
-// errors and stop / retry / undo (model and spend live in Settings → AI). Esc
-// cancels a running request (ai_cancel). Z in the bar, or ⌘Z in the body,
-// undoes an insertion as one step.
+//   scope on ⌘J   empty own text → draft (New email / Reply)
+//                 a selection    → that selection, exactly (the user's range is never changed)
+//                 otherwise      → Whole email (⌘I: Insert at cursor)
+//   keys          ↵ write / rewrite / refine (empty field in a result: Keep) · ⇧↵ new line
+//                 ⌘1–⌘4 Shorten, Lengthen, Fix grammar, Tone · Tab to the chips
+//                 ⌘Z / ⇧⌘Z undo / redo a round · ⌘R retry · ⌥⌘Z discard all · ⌘↵ keep
+//                 Esc: tone menu → stop → keep and close
+// Bare digits and letters always type: nothing acts on a printable key while the field has
+// focus. A floating quick bar under a selection in the body runs the same edits (⌘1–⌘4).
 
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { api, type AiEditOp } from "../../lib/api";
 import { useCommand } from "../../app/keyboard";
 import { isImeKey } from "../../lib/keys";
 import { showToast } from "../../app/toasts";
 import type { EditorHandle } from "../composer/Editor";
 import { describeAiError, type AiErrorView } from "./errors";
-import { cleanBody, composeBody, markerHtml, planDraft, planEdit, wordCount, type Split } from "./insert";
+import { cleanBody, fromModel, hasFormatting, htmlToText, planRegion, REGION_ATTR, regionBody, renderGenerated, replaceRegion, sameRegion, sameText, simpleRegion, tailStart, wrapInitial, type RegionLook, type RegionMode, type RegionPlan } from "./insert";
+import { CHIPS, CUSTOM_TONE, TONES, cardKey, cmdDigit, draftPlan, emailPlan, resultStatus, roundLabel, selectionPlan, streamStatus, toneKey, words, type Origin, type Phase } from "./bar";
 import { accountEnabled, activeProvider, jobModel } from "./settingsForm";
 import { aiBus, useAiStatus } from "./store";
 import type { AiRun } from "./stream";
@@ -26,6 +33,17 @@ import { AiErrorCard, IconQuill } from "./ui";
 import { hasStyleProfile, migrateVoicePref, StyleLine } from "./style";
 import { setSetting, useSettings } from "../settings/store";
 import "./ai.css";
+
+declare global {
+  interface Window {
+    /** Dev-only bench hooks (bench/ui/run.mjs): ms per AI bar step. */
+    __pgAiOpen?: number[];
+    __pgAiStreamStart?: number[];
+    __pgAiAction?: number[];
+    __pgAiChunk?: number[];
+    __pgAiQuick?: number[];
+  }
+}
 
 interface Props {
   editor: RefObject<EditorHandle | null>;
@@ -38,50 +56,18 @@ interface Props {
   isReply: boolean;
   /** The body changed (autosave). */
   onBodyChange: (html: string) => void;
-  /** Filled in for the composer: is a draft streaming into the body, and stop it (the body
-   *  goes back to what it was). Send is refused and close stops it first, so a half-written
-   *  draft and its live markup never reach the draft or the wire. */
+  /** Filled in for the composer: Send is refused while a round streams, and close stops it
+   *  first (the region goes back), so a half-written text and its live markup never reach the
+   *  draft or the wire. Esc in the body goes to the card first. */
   guard?: MutableRefObject<AiComposerGuard | null>;
 }
 
 export interface AiComposerGuard {
   streaming(): boolean;
-  /** Cancel a running draft and put the body back as it was before it started. */
+  /** Cancel a running round and put the region back as it was before it started. */
   stop(): void;
-}
-
-type Mode = "draft" | "edit";
-type Phase = "closed" | "prompt" | "streaming" | "review" | "inserted" | "error";
-
-const OPS: { op: AiEditOp; label: string; key: string; hint: string }[] = [
-  { op: "shorten", label: "Shorten", key: "1", hint: "Say the same in fewer words" },
-  { op: "lengthen", label: "Lengthen", key: "2", hint: "Add a little detail and context" },
-  { op: "fix-grammar", label: "Fix grammar", key: "3", hint: "Spelling and grammar only; wording stays yours" },
-  { op: "tone", label: "Change tone…", key: "4", hint: "Pick a tone, or describe one" },
-];
-export const TONES = ["Friendly", "Formal", "Direct", "Warm", "Confident", "Apologetic"];
-
-export type ToneKey = { kind: "pick"; index: number } | { kind: "describe" } | { kind: "swallow" } | null;
-
-/** Keys in the AI bar's tone list. The caret is in the "describe one" field, so a plain
- *  printable key — a digit or a shifted one included — is the field's (null). ⌘1–⌘6 pick a
- *  tone (by key or physical position); Enter with text uses it. While an input method is
- *  composing every key is the field's. An auto-repeat into the empty field is swallowed: it is
- *  the held 4 that opened the list, not a description. */
-export function toneListKey(
-  e: { key: string; code?: string; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean; shiftKey?: boolean; repeat?: boolean; isComposing?: boolean; keyCode?: number },
-  tone: string,
-  count = TONES.length,
-): ToneKey {
-  if (isImeKey(e)) return null;
-  if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-    const d = /^Digit([1-9])$/.exec(e.code ?? "")?.[1] ?? (/^[1-9]$/.test(e.key) ? e.key : null);
-    const n = Number(d);
-    if (d && n <= count) return { kind: "pick", index: n - 1 };
-  }
-  if (e.repeat && !tone && e.key.length === 1 && !e.metaKey && !e.ctrlKey) return { kind: "swallow" };
-  if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && tone.trim()) return { kind: "describe" };
-  return null;
+  /** Esc from the body: the card takes it (keep and close, or stop) while it is open. */
+  escape(): boolean;
 }
 
 /** The instruction box grows with what you type up to this many lines, then scrolls. */
@@ -118,102 +104,259 @@ export function fitPrompt(el: HTMLTextAreaElement): void {
   if (over > 0) fitTextarea(el, PROMPT_MAX_LINES, el.offsetHeight - over);
 }
 
-function placeCaretAtMarker(root: HTMLElement): void {
-  const m = root.querySelector('[data-pg-ai-mark="end"]');
-  if (!m) return;
-  const r = document.createRange();
-  r.setStartBefore(m);
-  r.collapse(true);
-  m.remove();
-  const s = window.getSelection();
-  s?.removeAllRanges();
-  s?.addRange(r);
+// ── the body: where the user's own text ends ──────────────────────────────────────────────
+
+const SIG_SEL = "[data-peregrine-signature]";
+const QUOTE_SEL = '[data-peregrine-quote], .gmail_quote, #divRplyFwdMsg, .moz-cite-prefix, blockquote[type="cite"]';
+
+/** The first element in document order matching `sel` (top-level tail blocks come first). */
+function firstOf(root: HTMLElement, sel: string): Element | null {
+  let best: Element | null = null;
+  for (const el of root.querySelectorAll(sel)) {
+    if (!best || best.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING) best = el;
+    if (el.parentElement === root) break;
+  }
+  return best;
 }
 
-/** Read the body with markers at the current selection (then take them out again). */
-function snapshotWithMarkers(root: HTMLElement): { html: string; selected: string; collapsed: boolean } {
+/** Is the point (node, offset) inside `el` or after it? */
+function atOrAfter(el: Element, node: Node, offset: number): boolean {
+  if (el.contains(node)) return true;
+  const r = document.createRange();
+  r.setStartBefore(el);
+  return r.comparePoint(node, offset) >= 0;
+}
+
+interface Tails {
+  sig: Element | null;
+  quote: Element | null;
+  /** Whichever of the two comes first: where the user's own text ends. */
+  first: Element | null;
+}
+function tails(root: HTMLElement): Tails {
+  const sig = root.querySelector(SIG_SEL);
+  const quote = firstOf(root, QUOTE_SEL);
+  const first = sig && quote ? (sig.compareDocumentPosition(quote) & Node.DOCUMENT_POSITION_FOLLOWING ? sig : quote) : (sig ?? quote);
+  return { sig, quote, first };
+}
+
+/** The user's own text (before the signature / quote) as plain text, without layout. */
+function ownText(root: HTMLElement, t: Tails): string {
+  const r = document.createRange();
+  r.selectNodeContents(root);
+  if (t.first) r.setEndBefore(t.first);
+  return r.toString();
+}
+
+type Clamp = { range: Range } | { quoted: true } | null;
+
+/** The selection as the region: inside the user's own text, or inside the signature (asked
+ *  for). One reaching into the signature or the quote is cut there; one wholly in the quote is
+ *  refused. Nothing in the document changes. */
+function clampSelection(root: HTMLElement, range: Range, t: Tails): Clamp {
+  if (t.quote && atOrAfter(t.quote, range.startContainer, range.startOffset)) return { quoted: true };
+  const r = range.cloneRange();
+  const inSig = !!t.sig && atOrAfter(t.sig, r.startContainer, r.startOffset);
+  const limit = inSig ? t.quote : t.first;
+  if (limit && atOrAfter(limit, r.endContainer, r.endOffset)) r.setEndBefore(limit);
+  if (!root.contains(r.commonAncestorContainer) || !r.toString().trim()) return null;
+  return { range: r };
+}
+
+function rangeHtml(r: Range): string {
+  const d = document.createElement("div");
+  d.appendChild(r.cloneContents());
+  return d.innerHTML;
+}
+
+/** The current selection in the editor body, if any (and not collapsed). */
+function bodySelection(root: HTMLElement): Range | null {
   const s = window.getSelection();
-  const range = s && s.rangeCount ? s.getRangeAt(0) : null;
-  if (!range || !root.contains(range.commonAncestorContainer)) return { html: root.innerHTML, selected: "", collapsed: true };
+  if (!s || !s.rangeCount) return null;
+  const r = s.getRangeAt(0);
+  if (r.collapsed || !root.contains(r.commonAncestorContainer) || !r.toString().trim()) return null;
+  return r;
+}
+
+function caretIn(root: HTMLElement): Range | null {
+  const s = window.getSelection();
+  if (!s || !s.rangeCount) return null;
+  const r = s.getRangeAt(0);
+  return root.contains(r.startContainer) ? r.cloneRange() : null;
+}
+
+/** Insert zero-width markers at the range ends (the body is rewritten right after). */
+function markRange(r: Range, both: boolean): void {
   const mk = (n: "a" | "b") => {
     const el = document.createElement("span");
     el.setAttribute("data-pg-ai-mark", n);
     return el;
   };
-  const collapsed = range.collapsed || !range.toString().trim();
-  const selected = collapsed ? "" : range.toString();
-  const saved = range.cloneRange();
-  const a = mk("a");
-  const b = mk("b");
-  if (!collapsed) {
-    const end = range.cloneRange();
+  if (both) {
+    const end = r.cloneRange();
     end.collapse(false);
-    end.insertNode(b);
+    end.insertNode(mk("b"));
   }
-  const start = range.cloneRange();
+  const start = r.cloneRange();
   start.collapse(true);
-  start.insertNode(a);
-  const html = root.innerHTML;
-  a.remove();
-  b.remove();
-  try {
-    s?.removeAllRanges();
-    s?.addRange(saved);
-  } catch {
-    /* range invalidated: leave it */
-  }
-  return { html, selected, collapsed };
+  start.insertNode(mk("a"));
+}
+
+// The CSS Custom Highlight API shows the selection the card works on while focus is in the
+// field, without touching the document (and without changing the user's selection).
+type HighlightCtor = new (...r: Range[]) => unknown;
+const highlights = (): { set(k: string, v: unknown): void; delete(k: string): void } | null =>
+  (typeof CSS !== "undefined" && (CSS as unknown as { highlights?: { set(k: string, v: unknown): void; delete(k: string): void } }).highlights) || null;
+function showHighlight(r: Range | null): void {
+  const h = highlights();
+  const H = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
+  if (!h || !H) return;
+  if (r) h.set("pg-ai-scope", new H(r));
+  else h.delete("pg-ai-scope");
+}
+
+const after = (fn: () => void) =>
+  requestAnimationFrame(() => {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = fn;
+    ch.port2.postMessage(0);
+  });
+function benchMark(name: "__pgAiOpen" | "__pgAiStreamStart" | "__pgAiQuick", t0: number): void {
+  if (!import.meta.env.DEV) return;
+  after(() => {
+    const arr = (window[name] ??= []);
+    arr.push(performance.now() - t0);
+    if (arr.length > 500) arr.shift();
+  });
+}
+function benchSync(name: "__pgAiAction" | "__pgAiChunk", t0: number): void {
+  if (!import.meta.env.DEV) return;
+  const arr = (window[name] ??= []);
+  arr.push(performance.now() - t0);
+  if (arr.length > 500) arr.shift();
+}
+const eventTime = () => {
+  const e = (typeof window !== "undefined" ? (window as unknown as { event?: Event }).event : undefined);
+  return e && e.timeStamp > 0 && performance.now() - e.timeStamp < 1000 ? e.timeStamp : performance.now();
+};
+
+// ── session ──────────────────────────────────────────────────────────────────────────────
+
+interface Spec {
+  instruction?: string | null;
+  op?: AiEditOp | null;
+  tone?: string | null;
+}
+
+interface Round {
+  spec: Spec;
+  label: string;
+  /** The region before and after this round, exactly as it was in the body (wrappers and any
+   *  paragraph boundaries inside it included: `RegionPlan.middle`). */
+  before: string;
+  after: string;
+  textBefore: string;
+  textAfter: string;
+}
+
+interface Session {
+  sid: string;
+  origin: Origin;
+  mode: RegionMode;
+  rounds: Round[];
+  /** One redo slot: the round undone and the region's HTML at that moment (hand edits kept). */
+  redo: { round: Round; html: string } | null;
+  firstInstruction: string;
+}
+
+/** What ⌘J decided (before any round). */
+type Scope =
+  | { kind: "draft"; caret: Range | null }
+  | { kind: "selection"; range: Range; user: Range; words: number; formatted: boolean }
+  | { kind: "email"; caret: Range | null; words: number; insert: boolean; formatted: boolean }
+  | { kind: "quoted" };
+
+let sidSeq = 0;
+const newSid = () => `ai${Date.now().toString(36)}${(++sidSeq).toString(36)}`;
+
+interface QuickPos {
+  x: number;
+  y: number;
+  above: boolean;
 }
 
 export function AiComposer({ editor, accountId, fromName, threadId, draftId, recipients, isReply, onBodyChange, guard }: Props) {
   const status = useAiStatus();
   const hasProfile = hasStyleProfile(status, accountId);
   const usable = accountEnabled(status, accountId);
-  const [phase, setPhase] = useState<Phase>("closed");
-  const [mode, setMode] = useState<Mode>("draft");
-  const [instruction, setInstruction] = useState("");
-  // AI-6: Settings → AI → "Write in my style" (the bar shows it; it has no switch of its own).
   const voice = useSettings().values["ai.useWritingStyle"];
   useEffect(() => {
     migrateVoicePref((on) => setSetting("ai.useWritingStyle", on));
   }, []);
+
+  const [phase, setPhase] = useState<Phase>("closed");
+  const [instruction, setInstruction] = useState("");
   const [err, setErr] = useState<AiErrorView | null>(null);
-  const [text, setText] = useState("");
-  const [opIdx, setOpIdx] = useState(0);
-  const [tonePick, setTonePick] = useState(false);
-  const [tone, setTone] = useState("");
-  const [selText, setSelText] = useState("");
-  const [lastOp, setLastOp] = useState<{ op: AiEditOp; tone?: string } | null>(null);
+  const [streamText, setStreamText] = useState("");
+  const [slow, setSlow] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [toneOpen, setToneOpen] = useState(false);
+  const [toneIdx, setToneIdx] = useState(0);
+  /** The field's text when the tone menu opened: text typed after that describes a tone; text
+   *  that was already there is an extra instruction for the picked tone. */
+  const toneBase = useRef("");
+  const [chipIdx, setChipIdx] = useState(0);
+  const [tick, setTick] = useState(0);
+  const rerender = () => setTick((n) => n + 1);
+  const [quick, setQuick] = useState<QuickPos | null>(null);
 
-  const split = useRef<Split | null>(null);
-  const snapshot = useRef<string>("");
+  const scope = useRef<Scope | null>(null);
+  const session = useRef<Session | null>(null);
   const run = useRef<AiRun | null>(null);
-  const undoRef = useRef<{ before: string; after: string } | null>(null);
-  const barRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const toneRef = useRef<HTMLInputElement>(null);
-  const raf = useRef(0);
+  /** The running round. `before`: the region it rewrites (stored as the round's before);
+   *  `restore`: what the region goes back to if it is stopped or fails (a retry's is the result
+   *  it would replace); `replaces`: a retry, swapped for the top round only when it finishes. */
+  const roundCtx = useRef<{ spec: Spec; before: string; restore: string; textIn: string; prev: Phase; wrap: HTMLElement | null; mode: RegionMode; replaces: boolean } | null>(null);
+  /** The spec of the round that failed (error phase): ↵ with a different instruction runs that. */
+  const failedSpec = useRef<Spec | null>(null);
+  /** Scroll the scope into view once the card has laid out (open, ⌘I). */
+  const scrollPending = useRef(false);
+  const kept = useRef<{ before: string; after: string } | null>(null);
   const retryRef = useRef<() => void>(() => {});
-
-  const ed = () => editor.current;
-
-  // The composer asks before sending / closing (see Props.guard).
+  const cardRef = useRef<HTMLDivElement>(null);
+  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const quickRef = useRef<HTMLDivElement>(null);
+  const raf = useRef(0);
+  const slowTimer = useRef(0);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
+
+  const ed = () => editor.current;
+  const root = () => ed()?.el() ?? null;
+  const sess = () => session.current;
+  const origin: Origin = sess()?.origin ?? (scope.current?.kind === "selection" || scope.current?.kind === "quoted" ? "selection" : scope.current?.kind === "email" && !scope.current.insert ? "email" : "draft");
+
+  const commitBody = () => {
+    const e = ed();
+    if (e) onBodyChange(cleanBody(e.getHtml()));
+  };
+
+  // ── guards for the composer ──
   const stopRef = useRef<() => void>(() => {});
+  const escRef = useRef<() => boolean>(() => false);
   useEffect(() => {
     if (!guard) return;
-    guard.current = { streaming: () => phaseRef.current === "streaming" && modeRef.current === "draft", stop: () => stopRef.current() };
+    guard.current = { streaming: () => phaseRef.current === "streaming", stop: () => stopRef.current(), escape: () => escRef.current() };
     return () => {
       guard.current = null;
     };
   }, [guard]);
-  // A draft streams into the body: typing there would be overwritten by the next chunk.
+
+  // While a round streams the body is locked: a key typed there would be overwritten.
   useEffect(() => {
-    const el = ed()?.el();
-    if (!el || phase !== "streaming" || mode !== "draft") return;
+    const el = root();
+    if (!el || phase !== "streaming") return;
     const prev = el.getAttribute("contenteditable");
     el.setAttribute("contenteditable", "false");
     el.setAttribute("aria-busy", "true");
@@ -223,27 +366,564 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       el.removeAttribute("aria-busy");
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, mode]);
+  }, [phase]);
 
-  // Cancel on unmount (composer closed / sent).
   useEffect(
     () => () => {
       run.current?.cancel();
       cancelAnimationFrame(raf.current);
+      clearTimeout(slowTimer.current);
+      showHighlight(null);
     },
     [],
   );
 
-  // ⌘Z in the body undoes the last insertion as one step, while the body is
-  // still exactly what the insertion left.
+  // ── region helpers ──
+  const plan = (): RegionPlan | null => {
+    const s = sess();
+    const e = ed();
+    return s && e ? planRegion(e.getHtml(), s.sid) : null;
+  };
+  /** Rewrite the body with the region set to a stored `middle` (look null: unwrapped). */
+  const setRegion = (p: RegionPlan, middle: string, look: RegionLook | null) => {
+    const s = sess()!;
+    ed()?.setHtml(regionBody(p, s.sid, middle, look));
+  };
+  const wrappers = (): HTMLElement[] => {
+    const s = sess();
+    const el = root();
+    return s && el ? [...el.querySelectorAll<HTMLElement>(`[${REGION_ATTR}="${s.sid}"]`)] : [];
+  };
+  /** Take the wrappers out in place (the text, the caret and native undo stay). Returns a
+   *  range at the end of the region. */
+  const unwrapDom = (): Range | null => {
+    const ws = wrappers();
+    if (!ws.length) return null;
+    const last = ws[ws.length - 1];
+    const r = document.createRange();
+    r.selectNodeContents(last);
+    r.collapse(false);
+    const tailNode = last.lastChild;
+    for (const w of ws) w.replaceWith(...w.childNodes);
+    if (tailNode && tailNode.isConnected) {
+      // After a block wrapper's last paragraph: put the caret at that paragraph's end.
+      const end = tailNode.nodeType === Node.ELEMENT_NODE && /^(P|DIV|LI)$/.test((tailNode as Element).tagName) ? tailNode : null;
+      if (end) {
+        r.selectNodeContents(end);
+        r.collapse(false);
+        const br = (end as Element).lastChild;
+        if (br && br.nodeName === "BR") r.setEndBefore(br), r.collapse(false);
+      } else {
+        r.setStartAfter(tailNode);
+        r.collapse(true);
+      }
+    }
+    return r;
+  };
+
+  // ── open / close ──
+  const resetCard = () => {
+    setErr(null);
+    setNotice(null);
+    setStreamText("");
+    setToneOpen(false);
+    setChipIdx(0);
+  };
+
+  /** Decide the scope from the live DOM (no backend call) and open in `prompt`. */
+  const openFresh = (t0 = performance.now()): boolean => {
+    const el = root();
+    if (!el) return false;
+    resetCard();
+    session.current = null;
+    retryRef.current = () => {};
+    const t = tails(el);
+    const r = bodySelection(el);
+    let sc: Scope;
+    const c = r ? clampSelection(el, r, t) : null;
+    if (c && "quoted" in c) sc = { kind: "quoted" };
+    else if (c) {
+      const html = rangeHtml(c.range);
+      sc = { kind: "selection", range: c.range, user: r!.cloneRange(), words: words(htmlToText(html)), formatted: hasFormatting(html) };
+    } else {
+      const own = ownText(el, t);
+      const caret = caretIn(el);
+      if (!own.trim() && !(t.first ? false : el.querySelector("img"))) sc = { kind: "draft", caret };
+      else {
+        const ownHtml = (() => {
+          const rr = document.createRange();
+          rr.selectNodeContents(el);
+          if (t.first) rr.setEndBefore(t.first);
+          return rangeHtml(rr);
+        })();
+        sc = { kind: "email", caret, words: words(htmlToText(ownHtml)), insert: false, formatted: hasFormatting(ownHtml) };
+      }
+    }
+    scope.current = sc;
+    scrollPending.current = true;
+    failedSpec.current = null;
+    rerender();
+    showHighlight(sc.kind === "selection" ? sc.range : null);
+    if (sc.kind === "quoted") {
+      setErr({ title: "Quoted text can’t be edited", detail: "Select part of your own text.", next: null });
+      setPhase("error");
+      benchMark("__pgAiOpen", t0);
+      return true;
+    }
+    // Setup problems show at once, from the local status: the job's own model, else the default.
+    const job = sc.kind === "draft" ? "draft" : "edit";
+    if (!jobModel(status ?? null, activeProvider(status), job)) {
+      setErr(describeAiError("no-model", ""));
+      setPhase("error");
+      benchMark("__pgAiOpen", t0);
+      return true;
+    }
+    setPhase("prompt");
+    benchMark("__pgAiOpen", t0);
+    return true;
+  };
+
+  /** Close the card. With a session that has rounds, its text is kept. */
+  const close = (focusEditor = true) => {
+    const t0 = performance.now();
+    run.current?.cancel();
+    run.current = null;
+    cancelAnimationFrame(raf.current);
+    clearTimeout(slowTimer.current);
+    showHighlight(null);
+    const s = sess();
+    const sc = scope.current;
+    let caret: Range | null = null;
+    if (s) {
+      caret = unwrapDom();
+      commitBody();
+    }
+    session.current = null;
+    scope.current = null;
+    setPhase("closed");
+    resetCard();
+    const e = ed();
+    if (focusEditor && e) {
+      e.focus();
+      const sel = window.getSelection();
+      // The user's own selection comes back exactly as it was.
+      const back = !s && sc?.kind === "selection" ? sc.user : caret;
+      if (back && sel) {
+        try {
+          sel.removeAllRanges();
+          sel.addRange(back);
+        } catch {
+          /* detached */
+        }
+      }
+    }
+    benchSync("__pgAiAction", t0);
+  };
+
+  /** Keep the result: wrappers out, caret at the end of the region, focus in the body. */
+  const keep = () => {
+    const t0 = performance.now();
+    const s = sess();
+    const p = plan();
+    if (s && p && s.rounds.length) {
+      const top = s.rounds[s.rounds.length - 1];
+      kept.current = { before: regionBody(p, s.sid, top.before, null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
+      showToast({ key: "ai-undo", text: "Kept AI text", keys: ["⌘", "Z"], keysLabel: "to undo", ttl: 4000 });
+    }
+    close(true);
+    benchSync("__pgAiAction", t0);
+  };
+
+  const open = (): boolean => {
+    if (!usable) return false;
+    const t0 = eventTime();
+    const ph = phaseRef.current;
+    if (ph === "streaming") return true;
+    if (ph === "closed") return openFresh(t0);
+    const el = root();
+    const inCard = cardRef.current?.contains(document.activeElement);
+    if (inCard) {
+      if (ph === "result") keep();
+      else close();
+      return true;
+    }
+    // Focus is in the body (or the headers).
+    const r = el ? bodySelection(el) : null;
+    const inRegion = r && wrappers().some((w) => w.contains(r.commonAncestorContainer));
+    if (ph === "result" && !(r && !inRegion)) {
+      fieldRef.current?.focus();
+      return true;
+    }
+    // A new selection (or the card was left open): keep what there is and start over on it.
+    if (ph === "result") {
+      const s = sess()!;
+      const p = plan();
+      if (p && s.rounds.length) kept.current = { before: regionBody(p, s.sid, s.rounds[s.rounds.length - 1].before, null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
+      for (const w of wrappers()) w.replaceWith(...w.childNodes);
+      commitBody();
+      session.current = null;
+    } else if (sess()) {
+      for (const w of wrappers()) w.replaceWith(...w.childNodes);
+      session.current = null;
+    }
+    return openFresh(t0);
+  };
+  useCommand("ai.compose", open, usable);
+
+  // ── rounds ──
+  /** Where a round that did not produce a result goes back to: the result it started from,
+   *  or the prompt (never a result without rounds). */
+  const backPhase = (): Phase => (sess()?.rounds.length ? "result" : "prompt");
+
+  const fail = (er: { code: string; message: string }) => {
+    cancelAnimationFrame(raf.current);
+    clearTimeout(slowTimer.current);
+    run.current = null;
+    const ctx = roundCtx.current;
+    restoreRound();
+    const back = backPhase();
+    phaseRef.current = back;
+    const v = describeAiError(er.code, er.message);
+    if (!v) {
+      setPhase(back);
+      return;
+    }
+    if (er.code === "no-change") {
+      // Not a failure of the card: say so where the user is, and keep chips, Undo and the field.
+      setNotice(`${er.message || "Couldn’t change this further."} Nothing was changed.`);
+      if (ctx?.spec.instruction) setInstruction(ctx.spec.instruction);
+      setPhase(back);
+      return;
+    }
+    failedSpec.current = ctx?.spec ?? null;
+    setErr(v);
+    phaseRef.current = "error";
+    setPhase("error");
+  };
+
+  /** Put the region back as it was when the round started (a retry: the result it was to
+   *  replace), and save that (autosave may have stored the round's partial text). */
+  const restoreRound = () => {
+    const ctx = roundCtx.current;
+    const s = sess();
+    const p = plan();
+    roundCtx.current = null;
+    if (!ctx || !s || !p) return;
+    setRegion(p, ctx.restore, s.rounds.length ? "result" : "pending");
+    commitBody();
+  };
+
+  /** Start a round: create the session's region if there is none, lock the body, stream. */
+  const startRound = (spec: Spec, opts: { replaces?: boolean } = {}) => {
+    const t0 = eventTime();
+    const e = ed();
+    const el = root();
+    if (!e || !el || !accountId) return;
+    let s = sess();
+    let p: RegionPlan | null;
+    if (s) {
+      p = plan();
+      if (!p) {
+        // The region is gone (deleted by hand): the session ends; ⌘J's scope again.
+        session.current = null;
+        openFresh();
+        return;
+      }
+    } else {
+      const sc = scope.current;
+      if (!sc || sc.kind === "quoted") return;
+      let o: Origin;
+      if (sc.kind === "selection") {
+        markRange(sc.range, true);
+        p = selectionPlan(e.getHtml());
+        o = "selection";
+      } else if (sc.kind === "email" && !sc.insert) {
+        p = emailPlan(e.getHtml());
+        o = "email";
+      } else {
+        const caret = sc.caret && sc.caret.startContainer.isConnected && el.contains(sc.caret.startContainer) ? sc.caret : null;
+        if (caret && (!tails(el).first || !atOrAfter(tails(el).first!, caret.startContainer, caret.startOffset))) markRange(caret, false);
+        p = draftPlan(e.getHtml());
+        o = "draft";
+      }
+      if (!p) {
+        e.setHtml(e.getHtml().replace(/<span data-pg-ai-mark="[ab]"><\/span>/g, ""));
+        return;
+      }
+      // The region's first markup: one wrapper, or one per text run when the selection crosses
+      // a paragraph or a bold / link edge (insert.ts `wrapInitial`). Then read it back from the
+      // DOM, so every round works on what the browser holds, and check nothing moved.
+      const sid = newSid();
+      const original = p.before + p.inner + p.after;
+      const w0 = wrapInitial(p.inner, sid, p.mode, "pending");
+      e.setHtml(p.before + w0.html + p.after);
+      const back = planRegion(e.getHtml(), sid);
+      if (!back || htmlToText(back.inner).trim() !== htmlToText(p.inner).trim()) {
+        e.setHtml(original);
+        setErr({ title: "Couldn’t edit this part", detail: "Select text inside one paragraph, or less of it, and try again.", next: null });
+        phaseRef.current = "error";
+        setPhase("error");
+        return;
+      }
+      p = back;
+      s = { sid, origin: o, mode: w0.mode, rounds: [], redo: null, firstInstruction: spec.instruction ?? "" };
+      session.current = s;
+      showHighlight(null);
+    }
+    const prev: Phase = s.rounds.length ? "result" : "prompt";
+    const textIn = htmlToText(p.inner).trim();
+    const middle = p.middle!;
+    const restore = opts.replaces && roundCtx.current?.replaces ? roundCtx.current.restore : middle;
+    const simple = simpleRegion(p);
+    const mode: RegionMode = simple ? p.mode : "inline";
+    // The region keeps its text (quietly) until the first words arrive. One that spans a
+    // paragraph or formatting edge becomes one wrapper now (its old text, plain), so the
+    // stream writes into a single element; undo puts the stored structure back.
+    e.setHtml(simple ? regionBody(p, s.sid, middle, "live") : replaceRegion(p, s.sid, renderGenerated(mode, textIn), "live"));
+    const wrap = el.querySelector<HTMLElement>(`[${REGION_ATTR}="${s.sid}"]`);
+    if (textIn) wrap?.classList.add("pg-ai-region--dim");
+    wrap?.scrollIntoView?.({ block: "nearest" });
+    roundCtx.current = { spec, before: middle, restore, textIn, prev, wrap, mode, replaces: !!opts.replaces };
+    failedSpec.current = null;
+    retryRef.current = opts.replaces ? () => retryRound() : () => startRound(spec);
+    resetCard();
+    setRetrying(false);
+    setSlow(false);
+    clearTimeout(slowTimer.current);
+    slowTimer.current = window.setTimeout(() => setSlow(true), 8000);
+    phaseRef.current = "streaming";
+    setPhase("streaming");
+    benchMark("__pgAiStreamStart", t0);
+    const sx = s;
+    const history = (opts.replaces ? sx.rounds.slice(0, -1) : sx.rounds).map((r) => r.label).filter(Boolean);
+    const ownAfter = (h: string) => h.slice(0, tailStart(h));
+    // The session's first round of a draft (a retry of it too) writes from the instruction.
+    const firstDraft = sx.origin === "draft" && sx.rounds.length === (opts.replaces ? 1 : 0) && !textIn && !!spec.instruction?.trim();
+    const common = { threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, recipients: recipients?.() ?? [] };
+    run.current = aiBus.run(
+      () =>
+        firstDraft
+          ? api.aiDraft({ accountId, instruction: spec.instruction!.trim(), useVoiceSamples: voice, ...common })
+          : api.aiRewrite({
+              accountId,
+              origin: sx.origin,
+              text: textIn,
+              instruction: spec.instruction?.trim() || null,
+              op: spec.op ?? null,
+              tone: spec.tone ?? null,
+              history,
+              contextBefore: sx.origin === "selection" ? htmlToText(p!.before) : null,
+              contextAfter: sx.origin === "selection" ? htmlToText(ownAfter(p!.after)) : null,
+              useVoiceSamples: sx.origin === "draft" && voice,
+              ...common,
+            }),
+      {
+        onChunk: (t) => {
+          setStreamText(t);
+          cancelAnimationFrame(raf.current);
+          raf.current = requestAnimationFrame(() => {
+            const c0 = performance.now();
+            const w = roundCtx.current?.wrap;
+            if (!w) return;
+            w.innerHTML = renderGenerated(mode, fromModel(t));
+            if (w.classList.contains("pg-ai-region--dim")) w.classList.remove("pg-ai-region--dim");
+            ed()?.refresh();
+            benchSync("__pgAiChunk", c0);
+          });
+        },
+        onReset: () => {
+          setRetrying(true);
+          setStreamText("");
+        },
+        onDone: (t) => finish(t),
+        onError: (er) => fail(er),
+      },
+    );
+  };
+
+  const finish = (raw: string) => {
+    cancelAnimationFrame(raf.current);
+    clearTimeout(slowTimer.current);
+    run.current = null;
+    const ctx = roundCtx.current;
+    const s = sess();
+    const e = ed();
+    if (!ctx || !s || !e) return;
+    const out = fromModel(raw).replace(/^\s*\n/, "").replace(/\s+$/, "");
+    if (!out.trim() || (ctx.textIn && sameText(ctx.textIn, out))) {
+      restoreRound();
+      setNotice("No changes. Try a more specific instruction.");
+      setInstruction(ctx.spec.instruction ?? "");
+      const back = backPhase();
+      phaseRef.current = back;
+      setPhase(back);
+      return;
+    }
+    const w = ctx.wrap;
+    if (w && w.isConnected) {
+      w.innerHTML = renderGenerated(ctx.mode, out);
+      for (const x of wrappers()) x.className = "pg-ai-region";
+    } else {
+      const p = plan();
+      if (p) e.setHtml(replaceRegion(p, s.sid, renderGenerated(ctx.mode, out), "result"));
+    }
+    e.refresh();
+    const after = plan()?.middle ?? "";
+    // A retry replaces the round it re-ran (one undo step); the round it replaced is kept
+    // until now, so a stopped or failed retry loses nothing.
+    if (ctx.replaces) s.rounds.pop();
+    s.rounds.push({ spec: ctx.spec, label: roundLabel(ctx.spec), before: ctx.before, after, textBefore: ctx.textIn, textAfter: out });
+    s.redo = null;
+    if (s.rounds.length === 1) s.firstInstruction = ctx.spec.instruction ?? "";
+    roundCtx.current = null;
+    commitBody();
+    setStreamText(out);
+    setInstruction("");
+    setPhase("result");
+  };
+
+  /** Esc while streaming: the region goes back, the instruction back in the field. */
+  const cancelRound = () => {
+    const ctx = roundCtx.current;
+    const r = run.current;
+    run.current = null;
+    r?.cancel();
+    cancelAnimationFrame(raf.current);
+    clearTimeout(slowTimer.current);
+    restoreRound();
+    setStreamText("");
+    if (ctx?.spec.instruction) setInstruction(ctx.spec.instruction);
+    const next = backPhase();
+    phaseRef.current = next;
+    setPhase(next);
+  };
+  stopRef.current = () => {
+    if (phaseRef.current === "streaming") cancelRound();
+  };
+  escRef.current = () => {
+    const ph = phaseRef.current;
+    if (ph === "closed") return false;
+    if (ph === "streaming") cancelRound();
+    else if (ph === "result") keep();
+    else close();
+    return true;
+  };
+
+  const undo = (): boolean => {
+    const t0 = performance.now();
+    const s = sess();
+    const p = plan();
+    if (!s || !p || !s.rounds.length) return false;
+    const top = s.rounds.pop()!;
+    s.redo = { round: top, html: p.middle! };
+    if (s.rounds.length) {
+      setRegion(p, top.before, "result");
+      setPhase("result");
+    } else {
+      // Back to before round 1: the original text (formatting included), in the prompt with
+      // the first instruction again. The region stays as the scope until the card closes.
+      setRegion(p, top.before, "pending");
+      setInstruction(s.firstInstruction);
+      setPhase("prompt");
+    }
+    commitBody();
+    setNotice(null);
+    rerender();
+    benchSync("__pgAiAction", t0);
+    return true;
+  };
+
+  const redo = (): boolean => {
+    const t0 = performance.now();
+    const s = sess();
+    const p = plan();
+    if (!s?.redo || !p) return false;
+    s.rounds.push(s.redo.round);
+    setRegion(p, s.redo.html, "result");
+    s.redo = null;
+    commitBody();
+    setPhase("result");
+    rerender();
+    benchSync("__pgAiAction", t0);
+    return true;
+  };
+
+  const discardAll = () => {
+    const t0 = performance.now();
+    const s = sess();
+    const p = plan();
+    if (!s || !p || !s.rounds.length) return;
+    setRegion(p, s.rounds[0].before, null);
+    session.current = null;
+    scope.current = null;
+    commitBody();
+    setPhase("closed");
+    resetCard();
+    ed()?.focus();
+    showToast({ key: "ai-undo", text: "AI changes discarded", ttl: 3000 });
+    benchSync("__pgAiAction", t0);
+  };
+
+  /** ⌘R: run the top round again on the same input; it replaces that round (no new step). */
+  const retryRound = () => {
+    const s = sess();
+    const p = plan();
+    if (!s || !p || !s.rounds.length || phaseRef.current === "streaming") return;
+    const top = s.rounds[s.rounds.length - 1];
+    const current = p.middle!;
+    // Run it on the round's own input; the result stays on the stack until the retry finishes.
+    setRegion(p, top.before, "result");
+    roundCtx.current = { spec: top.spec, before: top.before, restore: current, textIn: top.textBefore, prev: "result", wrap: null, mode: s.mode, replaces: true };
+    startRound(top.spec, { replaces: true });
+  };
+
+  // ⌘Z in the body undoes the last round while the region is exactly what it left; after Keep,
+  // while the body is exactly what was kept. Otherwise it is the editor's own undo.
+  // With a selection and the card closed, ⌘1–⌘4 run the quick edits; Esc hides the quick bar.
   useEffect(() => {
-    const el = ed()?.el();
+    const el = root();
     if (!el) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.key.toLowerCase() !== "z") return;
-      if (undoInsertion()) {
+      // An input method's keys (its Esc cancels a candidate) are never the AI's.
+      if (isImeKey(e)) return;
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
+        const s = sess();
+        const p = plan();
+        if (s && p && s.rounds.length && sameRegion(p.middle!, s.rounds[s.rounds.length - 1].after, s.sid) && phaseRef.current === "result") {
+          e.preventDefault();
+          e.stopPropagation();
+          undo();
+          return;
+        }
+        const k = kept.current;
+        const ed0 = ed();
+        if (k && ed0) {
+          if (cleanBody(ed0.getHtml()) === k.after) {
+            e.preventDefault();
+            e.stopPropagation();
+            ed0.setHtml(k.before);
+            kept.current = null;
+            onBodyChange(cleanBody(k.before));
+            showToast({ key: "ai-undo", text: "AI text undone", ttl: 2000 });
+            return;
+          }
+          kept.current = null;
+        }
+        return;
+      }
+      const d = cmdDigit(e);
+      if (d !== null && d < CHIPS.length && quickVisible.current) {
         e.preventDefault();
         e.stopPropagation();
+        if (!e.repeat) quickAct(CHIPS[d].op);
+        return;
+      }
+      if (e.key === "Escape" && quickVisible.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        quickHide.current = true;
+        setQuick(null);
       }
     };
     el.addEventListener("keydown", onKey, true);
@@ -251,97 +931,200 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor.current]);
 
-  const undoInsertion = (): boolean => {
-    const u = undoRef.current;
-    const e = ed();
-    if (!u || !e) return false;
-    if (cleanBody(e.getHtml()) !== cleanBody(u.after)) {
-      undoRef.current = null;
-      return false;
+  // ── the floating quick bar under a selection in the body ──
+  const quickVisible = useRef(false);
+  const quickHide = useRef(false);
+  const quickRange = useRef<Range | null>(null);
+  const dragging = useRef(false);
+  const quickT0 = useRef(0);
+  const placeQuick = (ev?: Event) => {
+    const el = root();
+    const ph = phaseRef.current;
+    const r = el && !dragging.current && document.activeElement === el && (ph === "closed" || ph === "result") ? bodySelection(el) : null;
+    const t = r && el ? tails(el) : null;
+    const startsInTail = !!(r && t?.first && atOrAfter(t.first, r.startContainer, r.startOffset));
+    const inRegion = !!(r && wrappers().some((w) => w.contains(r.commonAncestorContainer)));
+    if (!r || startsInTail || inRegion) {
+      quickHide.current = false;
+      quickRange.current = null;
+      if (quickVisible.current) {
+        quickVisible.current = false;
+        setQuick(null);
+      }
+      return;
     }
-    e.setHtml(u.before);
-    undoRef.current = null;
-    onBodyChange(u.before);
-    showToast({ key: "ai-undo", text: mode === "edit" ? "Original text restored" : "AI text removed", ttl: 2000 });
-    close(true);
-    return true;
+    if (quickHide.current && quickRange.current && r.compareBoundaryPoints(Range.START_TO_START, quickRange.current) === 0 && r.compareBoundaryPoints(Range.END_TO_END, quickRange.current) === 0) return;
+    const rect = r.getBoundingClientRect();
+    const view = el!.closest(".ed-wrap")?.getBoundingClientRect();
+    if (view && (rect.bottom < view.top + 2 || rect.top > view.bottom - 2)) {
+      // Scrolled out of the editor's visible box: no bar floating over other lines.
+      if (quickVisible.current) {
+        quickVisible.current = false;
+        setQuick(null);
+      }
+      return;
+    }
+    quickHide.current = false;
+    quickRange.current = r.cloneRange();
+    const host = el!.closest(".composer")?.getBoundingClientRect();
+    const below = rect.bottom + 6;
+    const above = below + 40 > Math.min(window.innerHeight, host?.bottom ?? window.innerHeight);
+    quickT0.current = ev?.timeStamp && performance.now() - ev.timeStamp < 1000 ? ev.timeStamp : performance.now();
+    quickVisible.current = true;
+    setQuick({ x: rect.left + rect.width / 2, y: above ? rect.top - 6 : below, above });
+  };
+  useEffect(() => {
+    const el = root();
+    if (!el || !usable) return;
+    const onSel = (e: Event) => placeQuick(e);
+    const down = () => {
+      dragging.current = true;
+      if (quickVisible.current) {
+        quickVisible.current = false;
+        setQuick(null);
+      }
+    };
+    const up = (e: Event) => {
+      if (!dragging.current) return;
+      dragging.current = false;
+      setTimeout(() => placeQuick(e), 0);
+    };
+    const blur = () => setTimeout(() => placeQuick(), 0);
+    // Scrolling the body moves the selection: follow it (next frame), or hide when it leaves.
+    let scrollRaf = 0;
+    const scroller = el.closest(".ed-wrap");
+    const onScroll = () => {
+      if (!quickVisible.current && !quickRange.current) return;
+      cancelAnimationFrame(scrollRaf);
+      scrollRaf = requestAnimationFrame(() => placeQuick());
+    };
+    scroller?.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    document.addEventListener("selectionchange", onSel);
+    el.addEventListener("pointerdown", down);
+    window.addEventListener("pointerup", up, true);
+    el.addEventListener("blur", blur);
+    el.addEventListener("focus", blur);
+    window.addEventListener("resize", blur);
+    return () => {
+      document.removeEventListener("selectionchange", onSel);
+      el.removeEventListener("pointerdown", down);
+      window.removeEventListener("pointerup", up, true);
+      el.removeEventListener("blur", blur);
+      el.removeEventListener("focus", blur);
+      window.removeEventListener("resize", blur);
+      cancelAnimationFrame(scrollRaf);
+      scroller?.removeEventListener("scroll", onScroll);
+      window.removeEventListener("scroll", onScroll, { capture: true });
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor.current, usable]);
+  useEffect(() => {
+    if (phase !== "closed" && phase !== "result") {
+      quickVisible.current = false;
+      setQuick(null);
+    }
+  }, [phase]);
+  // Clamp into the window once its size is known (before paint: no jump, no layout shift).
+  useLayoutEffect(() => {
+    const q = quickRef.current;
+    if (!q || !quick) return;
+    const host = root()?.closest(".composer")?.getBoundingClientRect();
+    const minX = Math.max(8, (host?.left ?? 0) + 8);
+    const room = Math.min(window.innerWidth - 8, (host?.right ?? window.innerWidth) - 8) - minX;
+    // Narrow window: a compact bar, and never wider than the room (it scrolls sideways, so
+    // "Ask AI…" stays reachable).
+    q.style.maxWidth = `${Math.max(120, room)}px`;
+    q.classList.remove("ai-quick--narrow");
+    if (q.scrollWidth > room) q.classList.add("ai-quick--narrow");
+    const w = q.offsetWidth;
+    const h = q.offsetHeight;
+    const maxX = minX + room - w;
+    q.style.left = `${Math.round(Math.max(minX, Math.min(maxX, quick.x - w / 2)))}px`;
+    q.style.top = `${Math.round(quick.above ? quick.y - h : quick.y)}px`;
+    q.style.visibility = "visible";
+    benchMark("__pgAiQuick", quickT0.current);
+  }, [quick]);
+
+  /** A quick-bar action on the current selection: an op runs at once; Tone opens the card on
+   *  its tone menu; Ask AI opens the card for a free instruction. */
+  const quickAct = (what: AiEditOp | "ask") => {
+    if (phaseRef.current === "streaming") return;
+    quickVisible.current = false;
+    setQuick(null);
+    const ph = phaseRef.current;
+    if (ph === "result") {
+      // Keep the current result, then work on the new selection.
+      const s = sess();
+      const p = plan();
+      if (s && p && s.rounds.length) kept.current = { before: regionBody(p, s.sid, s.rounds[s.rounds.length - 1].before, null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
+      for (const w of wrappers()) w.replaceWith(...w.childNodes);
+      commitBody();
+      session.current = null;
+    }
+    if (!openFresh()) return;
+    if (scope.current?.kind !== "selection") return;
+    if (what === "ask") return;
+    if (what === "tone") {
+      toneBase.current = "";
+      setToneIdx(0);
+      setToneOpen(true);
+      return;
+    }
+    startRound({ op: what, instruction: null });
   };
 
-  const close = (focusEditor = true) => {
-    run.current?.cancel();
-    run.current = null;
-    setPhase("closed");
-    setErr(null);
-    setTonePick(false);
-    const e = ed();
-    const el = e?.el();
-    if (el?.querySelector('[data-pg-ai-mark="end"]')) {
-      if (focusEditor) e?.focus();
-      placeCaretAtMarker(el);
-      onBodyChange(cleanBody(e!.getHtml()));
-    } else if (focusEditor) e?.focus();
+  /** Bring the scope into the editor's visible box (the card took room at the bottom): the
+   *  selection's first line, or the caret. Only the editor's own scroller moves. */
+  const scrollToScope = () => {
+    const el = root();
+    const sc = scope.current;
+    if (!el || !sc || sess()) return;
+    const box = (el.closest<HTMLElement>(".ed-wrap") ?? el.parentElement)?.getBoundingClientRect();
+    const scroller = el.closest<HTMLElement>(".ed-wrap");
+    if (!box || !scroller) return;
+    let r: DOMRect | null = null;
+    if (sc.kind === "selection") {
+      const all = sc.range.getBoundingClientRect();
+      r = all.height <= box.height - 16 ? all : (sc.range.getClientRects()[0] ?? all);
+    } else if ((sc.kind === "email" || sc.kind === "draft") && sc.caret && sc.caret.startContainer.isConnected) {
+      r = sc.caret.getBoundingClientRect();
+      if (!r.height) {
+        const n = sc.caret.startContainer;
+        r = (n.nodeType === Node.ELEMENT_NODE ? (n as Element) : n.parentElement)?.getBoundingClientRect() ?? null;
+      }
+    }
+    if (!r || !r.height) return;
+    const pad = 8;
+    if (r.top < box.top + pad) scroller.scrollTop -= box.top + pad - r.top;
+    else if (r.bottom > box.bottom - pad) scroller.scrollTop += Math.min(r.bottom - (box.bottom - pad), r.top - (box.top + pad));
   };
 
-  // ── open on ⌘J ──
-  const open = (): boolean => {
-    if (!usable) return false;
-    if (phase === "streaming") return true;
-    if (phase !== "closed") {
-      close();
-      return true;
-    }
-    const root = ed()?.el();
-    if (!root) return false;
-    const snap = snapshotWithMarkers(root);
-    snapshot.current = cleanBody(root.innerHTML);
-    setErr(null);
-    setText("");
-    // Setup problems show at once, from the local status (nothing is asked of the backend):
-    // the job's own model (Settings → AI → Model for each job), else the default.
-    const sp = snap.collapsed ? null : planEdit(snap.html);
-    const job = sp ? "edit" : "draft";
-    if (!jobModel(status ?? null, activeProvider(status), job)) {
-      setMode(job);
-      setErr(describeAiError("no-model", ""));
-      setPhase("error");
-      return true;
-    }
-    if (sp) {
-      split.current = sp;
-      setSelText(snap.selected);
-      setMode("edit");
-      setOpIdx(0);
-      setTonePick(false);
-      setPhase("prompt");
-      return true;
-    }
-    split.current = planDraft(snap.html.includes(markerHtml("a")) ? snap.html : root.innerHTML);
-    setMode("draft");
-    setPhase("prompt");
-    return true;
-  };
-  useCommand("ai.compose", open, usable);
-
-  // Focus the bar's input / the bar itself as the phase changes.
+  // ── focus and the field's size ──
   useLayoutEffect(() => {
     if (phase === "closed") return;
-    if (phase === "prompt" && mode === "draft") inputRef.current?.focus();
-    else if (phase === "prompt" && mode === "edit" && tonePick) toneRef.current?.focus();
-    else barRef.current?.focus();
-  }, [phase, mode, tonePick]);
-
-  // The instruction box wraps and grows with its text (to PROMPT_MAX_LINES, then scrolls).
+    const a = document.activeElement;
+    if (phase === "streaming") cardRef.current?.focus();
+    // The field, unless the user is on a chip or a button of the card.
+    else if (a !== fieldRef.current && (a === cardRef.current || !cardRef.current?.contains(a))) fieldRef.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
   useLayoutEffect(() => {
-    const el = inputRef.current;
+    const el = fieldRef.current;
     if (el) fitPrompt(el);
-  }, [instruction, phase, mode]);
-  // …and again when it gets narrower or wider (text re-wraps), or the rest of the composer
-  // grows or shrinks (a long Cc opened or folded): the box gives way to keep the body in view.
-  const promptOpen = phase === "prompt" && mode === "draft";
+    // After the card is laid out (and the field fitted): the scope must not sit under it.
+    if (scrollPending.current && phase !== "closed") {
+      scrollPending.current = false;
+      scrollToScope();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instruction, phase, tick]);
+  const fieldUp = phase !== "closed";
   useEffect(() => {
-    const el = inputRef.current;
-    if (!promptOpen || !el || typeof ResizeObserver === "undefined") return;
+    const el = fieldRef.current;
+    if (!fieldUp || !el || typeof ResizeObserver === "undefined") return;
     let lastW = -1; // the box's own height changes (fitPrompt) don't count, only its width
+    let fitRaf = 0;
     const ro = new ResizeObserver((entries) => {
       let resized = false;
       for (const en of entries) {
@@ -351,392 +1134,411 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
           resized = true;
         }
       }
-      if (resized) fitPrompt(el);
+      // Next frame: re-fitting inside the callback can resize what it observes (a loop
+      // WebKit reports as an error when the scope label changes width).
+      if (resized) {
+        cancelAnimationFrame(fitRaf);
+        fitRaf = requestAnimationFrame(() => fitPrompt(el));
+      }
     });
     ro.observe(el);
     const c = el.closest(".composer");
     if (c) for (const ch of c.children) if (!ch.contains(el)) ro.observe(ch);
-    return () => ro.disconnect();
-  }, [promptOpen]);
+    return () => {
+      cancelAnimationFrame(fitRaf);
+      ro.disconnect();
+    };
+  }, [fieldUp]);
 
-  const paint = (html: string) => {
-    cancelAnimationFrame(raf.current);
-    raf.current = requestAnimationFrame(() => ed()?.setHtml(html));
-  };
-
-  const fail = (e: { code: string; message: string }, restore: boolean) => {
-    cancelAnimationFrame(raf.current);
-    run.current = null;
-    if (restore && mode === "draft") ed()?.setHtml(snapshot.current);
-    const v = describeAiError(e.code, e.message);
-    if (!v) {
-      // cancelled
-      setPhase("prompt");
-      return;
-    }
-    setErr(v);
-    setPhase("error");
-  };
-
-  // ── Draft (AI-2) ──
-  const startDraft = () => {
+  // ── actions ──
+  const submit = () => {
     const ins = instruction.trim();
-    if (!ins || !accountId) {
-      inputRef.current?.focus();
+    if (!ins) {
+      fieldRef.current?.focus();
       return;
     }
-    const e = ed();
-    if (!e) return;
-    // The body changed since ⌘J (it shouldn't, focus was here): insert before the signature.
-    if (cleanBody(e.getHtml()) !== snapshot.current) {
-      snapshot.current = cleanBody(e.getHtml());
-      split.current = planDraft(snapshot.current);
-    }
-    const sp = split.current ?? planDraft(snapshot.current);
-    retryRef.current = startDraft;
-    setErr(null);
-    setText("");
-    phaseRef.current = "streaming";
-    setPhase("streaming");
-    run.current = aiBus.run(
-      () => api.aiDraft({ accountId, instruction: ins, threadId: threadId ?? null, draftId: draftId() ?? null, fromName: fromName ?? null, useVoiceSamples: voice, recipients: recipients?.() ?? [] }),
-      {
-        onChunk: (t) => {
-          setText(t);
-          paint(composeBody(sp, t, { live: true }));
-        },
-        onDone: (t) => {
-          cancelAnimationFrame(raf.current);
-          run.current = null;
-          const html = composeBody(sp, t.replace(/\s+$/, ""), { endMarker: true });
-          e.setHtml(html);
-          undoRef.current = { before: snapshot.current, after: cleanBody(html) };
-          onBodyChange(cleanBody(html));
-          setText(t);
-          setPhase("inserted");
-        },
-        onError: (er) => fail(er, true),
-      },
-    );
+    startRound({ instruction: ins });
   };
-
-  // ── Edit (AI-3) ──
-  const startEdit = (op: AiEditOp, toneArg?: string) => {
-    const sp = split.current;
-    if (!sp) return;
-    setLastOp({ op, tone: toneArg });
-    retryRef.current = () => startEdit(op, toneArg);
-    setTonePick(false);
-    setErr(null);
-    setText("");
-    setPhase("streaming");
-    run.current = aiBus.run(() => api.aiEdit({ text: selText, op, tone: toneArg ?? null, accountId: accountId ?? null }), {
-      onChunk: (t) => setText(t),
-      onDone: (t) => {
-        run.current = null;
-        setText(t.trim());
-        setPhase("review");
-      },
-      onError: (er) => fail(er, false),
-    });
-  };
-
-  const acceptEdit = () => {
-    const e = ed();
-    const sp = split.current;
-    if (!e || !sp) return;
-    if (cleanBody(e.getHtml()) !== snapshot.current) {
-      setErr({ title: "The text changed", detail: "Select it again and press ⌘J.", next: null });
-      setPhase("error");
+  const runChip = (i: number) => {
+    const c = CHIPS[i];
+    if (!c || !chipsShown) return;
+    setChipIdx(i);
+    if (c.op === "tone") {
+      const t0 = performance.now();
+      toneBase.current = instruction;
+      setToneIdx(0);
+      setToneOpen(true);
+      fieldRef.current?.focus();
+      benchSync("__pgAiAction", t0);
       return;
     }
-    const html = composeBody(sp, text, { endMarker: true });
-    e.setHtml(html);
-    undoRef.current = { before: snapshot.current, after: cleanBody(html) };
-    e.focus();
-    placeCaretAtMarker(e.el()!);
-    onBodyChange(cleanBody(e.getHtml()));
-    setPhase("closed");
-    showToast({ key: "ai-undo", text: "Replaced with AI text", keys: ["⌘", "Z"], keysLabel: "to undo", ttl: 4000, action: { label: "Undo", run: () => void undoInsertion() } });
+    startRound({ op: c.op, instruction: instruction.trim() || null });
+  };
+  const pickTone = (i: number) => {
+    setToneOpen(false);
+    if (i >= TONES.length) {
+      setInstruction(CUSTOM_TONE);
+      requestAnimationFrame(() => {
+        const f = fieldRef.current;
+        if (f) {
+          f.focus();
+          f.setSelectionRange(f.value.length, f.value.length);
+        }
+      });
+      return;
+    }
+    startRound({ op: "tone", tone: TONES[i].toLowerCase(), instruction: instruction.trim() || null });
+  };
+  const toggleInsert = () => {
+    const sc = scope.current;
+    if (phaseRef.current !== "prompt" || sess() || sc?.kind !== "email") return;
+    scope.current = { ...sc, insert: !sc.insert };
+    scrollPending.current = true;
+    rerender();
   };
 
-  const cancelRun = () => {
-    const r = run.current;
-    run.current = null;
-    r?.cancel();
-    cancelAnimationFrame(raf.current);
-    if (mode === "draft") ed()?.setHtml(snapshot.current);
-    phaseRef.current = "prompt";
-    setText("");
-    setPhase("prompt");
-  };
-  stopRef.current = () => {
-    if (phaseRef.current === "streaming") cancelRun();
+  /** Tab order inside the card: field → chips → actions → field (and the style line's links). */
+  const tabMove = (back: boolean) => {
+    const card = cardRef.current;
+    if (!card) return;
+    const ring: HTMLElement[] = [fieldRef.current, card.querySelector<HTMLElement>('.ai-chips [tabindex="0"]'), ...card.querySelectorAll<HTMLElement>(".ai-actions button, .ai-style-line .ai-link, [data-ai-next]")].filter((x): x is HTMLElement => !!x);
+    if (!ring.length) return;
+    const at = ring.findIndex((x) => x === document.activeElement || x.contains(document.activeElement));
+    const next = ring[(Math.max(0, at) + (back ? ring.length - 1 : 1)) % ring.length];
+    next.focus();
   };
 
-  // ── keys inside the bar ──
   const onKeyDown = (e: React.KeyboardEvent) => {
-    const k = e.key;
     const stop = () => {
       e.preventDefault();
       e.stopPropagation();
     };
-    if (k === "Escape") {
-      stop();
-      if (phase === "streaming") cancelRun();
-      else if (tonePick) setTonePick(false);
-      else close();
-      return;
-    }
-    if ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "j") {
-      stop();
-      if (phase === "streaming") return;
-      close();
-      return;
-    }
-    if (phase === "streaming") {
-      // Nothing else while streaming (⌘↵ would send a half-written body).
-      if (e.metaKey || e.ctrlKey) stop();
-      return;
-    }
-    if (phase === "inserted") {
-      if (k === "z" || k === "Z" || ((e.metaKey || e.ctrlKey) && k.toLowerCase() === "z")) {
+    const target = e.target as HTMLElement;
+    const inField = target === fieldRef.current;
+    const ne = { key: e.key, code: e.nativeEvent.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, repeat: e.repeat, isComposing: e.nativeEvent.isComposing, keyCode: e.keyCode };
+    // The tone menu first (the caret stays in the field: printable keys describe a tone).
+    if (toneOpen && phase !== "streaming") {
+      const t = toneKey(ne);
+      if (t) {
         stop();
-        undoInsertion();
-      } else if (k === "Enter") {
-        stop();
-        close();
-      }
-      return;
-    }
-    if (phase === "review") {
-      if (k === "Enter") {
-        stop();
-        acceptEdit();
-      } else if (k === "r" || k === "R") {
-        stop();
-        retryRef.current();
-      }
-      return;
-    }
-    if (phase === "error") {
-      if (k === "Enter") {
-        stop();
-        const btn = barRef.current?.querySelector<HTMLButtonElement>("[data-ai-next]");
-        if (btn) btn.click();
-      }
-      return;
-    }
-    if (phase === "prompt" && mode === "draft") {
-      // ↵ writes; ⇧↵ is a new line in the instructions (the textarea's own key).
-      // Only from the box: Enter / Space on the style line's links open Settings.
-      if (e.target !== inputRef.current) return;
-      if (k === "Enter" && !e.shiftKey && !e.metaKey && !isImeKey(e.nativeEvent)) {
-        stop();
-        startDraft();
-      } else if (k === "Enter" && e.shiftKey) {
-        e.stopPropagation();
-      }
-      return;
-    }
-    if (phase === "prompt" && mode === "edit") {
-      if (tonePick) {
-        // Key model (as in the When picker): the caret is in the "describe one" field, so every
-        // printable key types (a description may start with a digit: "5th-grade level"); ⌘1–⌘6
-        // pick a tone; Enter uses the typed one. See toneListKey.
-        const t = toneListKey(
-          {
-            key: k,
-            code: e.nativeEvent.code,
-            metaKey: e.metaKey,
-            ctrlKey: e.ctrlKey,
-            altKey: e.altKey,
-            shiftKey: e.shiftKey,
-            repeat: e.repeat,
-            isComposing: e.nativeEvent.isComposing,
-            keyCode: e.keyCode,
-          },
-          tone,
-        );
-        if (t?.kind === "pick") {
-          stop();
-          startEdit("tone", TONES[t.index].toLowerCase());
-        } else if (t?.kind === "describe") {
-          stop();
-          startEdit("tone", tone.trim());
-        } else if (t?.kind === "swallow") {
-          stop();
-        } else if (e.target !== toneRef.current && !e.metaKey && !e.ctrlKey && !e.altKey && k.length === 1) {
-          // Focus strayed from the field (a click on the bar): the key still starts the description.
-          stop();
-          setTone((x) => x + k);
-          toneRef.current?.focus();
-        }
+        if (t.kind === "swallow") return;
+        if (t.kind === "close") {
+          setToneOpen(false);
+          fieldRef.current?.focus();
+        } else if (t.kind === "pick") pickTone(t.index);
+        else if (t.kind === "move") setToneIdx((i) => (i + t.by + TONES.length + 1) % (TONES.length + 1));
+        else if (toneIdx === 0 && inField && instruction !== toneBase.current && instruction.trim()) {
+          // ↵ with a description typed while the menu is open: that is the tone; text that was
+          // in the field before stays the extra instruction.
+          const base = toneBase.current;
+          const d = (instruction.startsWith(base) ? instruction.slice(base.length) : instruction).trim();
+          setToneOpen(false);
+          setInstruction("");
+          if (d) startRound({ op: "tone", tone: d, instruction: instruction.startsWith(base) ? base.trim() || null : null });
+          else pickTone(toneIdx);
+        } else pickTone(toneIdx);
         return;
       }
-      const n = Number(k);
-      if (n >= 1 && n <= OPS.length) {
+    }
+    const k = cardKey(ne, phase, !instruction);
+    // Keys on a chip: ←/→ move, ↵/Space run, a printable key goes back to the field and types.
+    if (target.classList.contains("ai-chip") && !k?.kind.match(/escape|toggle|keep|chip|tab|swallow/)) {
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
         stop();
-        // A held digit auto-repeats: only the first press picks (a held 4 must not also pick a tone).
-        if (!e.repeat) pickOp(n - 1);
-      } else if (k === "ArrowRight" || k === "ArrowDown" || (k === "Tab" && !e.shiftKey)) {
+        const n = (chipIdx + (e.key === "ArrowRight" ? 1 : CHIPS.length - 1)) % CHIPS.length;
+        setChipIdx(n);
+        cardRef.current?.querySelectorAll<HTMLElement>(".ai-chip")[n]?.focus();
+        return;
+      }
+      if (e.key === "Enter" || e.key === " ") {
         stop();
-        setOpIdx((i) => (i + 1) % OPS.length);
-      } else if (k === "ArrowLeft" || k === "ArrowUp" || (k === "Tab" && e.shiftKey)) {
+        runChip(chipIdx);
+        return;
+      }
+      if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
         stop();
-        setOpIdx((i) => (i + OPS.length - 1) % OPS.length);
-      } else if (k === "Enter") {
-        stop();
-        pickOp(opIdx);
+        setInstruction((x) => x + e.key);
+        fieldRef.current?.focus();
+        return;
       }
     }
-  };
-
-  const pickOp = (i: number) => {
-    setOpIdx(i);
-    const o = OPS[i];
-    if (o.op === "tone") {
-      setTone("");
-      setTonePick(true);
-    } else startEdit(o.op);
-  };
-
-  // Clicking back into the body after an insertion keeps it.
-  const onBlur = (e: React.FocusEvent) => {
-    if (phase !== "inserted") return;
-    if (barRef.current?.contains(e.relatedTarget as Node)) return;
-    const el = ed()?.el();
-    if (el?.querySelector('[data-pg-ai-mark="end"]')) {
-      el.querySelector('[data-pg-ai-mark="end"]')?.remove();
-      onBodyChange(cleanBody(el.innerHTML));
+    if (!k) {
+      if (e.key === "Enter" && e.shiftKey && inField) e.stopPropagation(); // a new line
+      return;
     }
-    setPhase("closed");
+    switch (k.kind) {
+      case "escape":
+        stop();
+        if (phase === "streaming") cancelRound();
+        else if (phase === "result") keep();
+        else close();
+        return;
+      case "toggle":
+        stop();
+        if (phase === "streaming") return;
+        if (phase === "result") keep();
+        else close();
+        return;
+      case "swallow":
+        stop();
+        return;
+      case "keep":
+        stop();
+        if (phase === "result") keep();
+        else if (phase === "prompt" && inField) submit();
+        return;
+      case "chip":
+        stop();
+        if ((phase === "prompt" || phase === "result") && !e.repeat) runChip(k.index);
+        return;
+      case "insertToggle":
+        stop();
+        toggleInsert();
+        return;
+      case "retry":
+        stop();
+        if (phase === "result") retryRound();
+        else if (phase === "error") retryRef.current();
+        return;
+      case "discard":
+        stop();
+        if (phase === "result") discardAll();
+        return;
+      case "undo":
+        if (!inField) return;
+        stop();
+        undo();
+        return;
+      case "redo":
+        if (!inField) return;
+        stop();
+        redo();
+        return;
+      case "tab":
+        stop();
+        tabMove(k.back);
+        return;
+      case "enter":
+        if (!inField) return; // buttons and links take their own Enter
+        stop();
+        if (phase === "prompt") submit();
+        else if (phase === "result") {
+          if (instruction.trim()) submit();
+          else keep();
+        } else if (phase === "error") {
+          // A new instruction typed after a failed round runs that; an unchanged (or empty)
+          // field takes the card's next step (Retry, Settings, Choose a model).
+          const typed = instruction.trim();
+          const f = failedSpec.current;
+          if (typed && f && typed !== (f.instruction ?? "").trim()) submit();
+          else cardRef.current?.querySelector<HTMLButtonElement>("[data-ai-next]")?.click();
+        }
+        return;
+    }
   };
 
-  if (!usable || phase === "closed") return null;
+  if (!usable) return null;
 
-  const kindLabel = mode === "draft" ? (isReply ? "Draft a reply" : "Draft") : tonePick ? "Change tone" : "Edit selection";
+  const s = sess();
+  const sc = scope.current;
+  const chipsShown = (phase === "prompt" && (s ? s.origin !== "draft" || !!s.rounds.length || !!htmlToText(plan()?.inner ?? "").trim() : sc?.kind === "selection" || (sc?.kind === "email" && !sc.insert))) || phase === "result";
+  const formatted = phase === "prompt" && !s && ((sc?.kind === "selection" && sc.formatted) || (sc?.kind === "email" && !sc.insert && sc.formatted));
+  const top = s?.rounds[s.rounds.length - 1];
+  const scopeLabel =
+    s && s.rounds.length
+      ? s.origin === "draft"
+        ? isReply
+          ? "Reply"
+          : "New email"
+        : s.origin === "selection"
+          ? `Selection · ${words(top?.textAfter ?? "")} words`
+          : `Whole email · ${words(top?.textAfter ?? "")} words`
+      : sc?.kind === "selection"
+        ? `Selection · ${sc.words} words`
+        : sc?.kind === "email"
+          ? null
+          : s?.origin === "selection"
+            ? "Selection"
+            : s?.origin === "email"
+              ? "Whole email"
+              : isReply
+                ? "Reply"
+                : "New email";
+  const placeholder =
+    phase === "result"
+      ? "Refine… e.g. “shorter”, “mention Friday”"
+      : origin === "draft" && !(s && htmlToText(plan()?.inner ?? "").trim())
+        ? isReply
+          ? "Write a reply that…"
+          : "Write an email that…"
+        : origin === "selection"
+          ? "Tell AI how to change the selection…"
+          : "Change this email… e.g. “change the amount to $4,200 everywhere”";
+  const primary =
+    phase === "streaming"
+      ? { label: "Stop", key: "Esc", run: cancelRound, disabled: false }
+      : phase === "result"
+        ? instruction.trim()
+          ? { label: "Refine", key: "↵", run: submit, disabled: false }
+          : { label: "Keep", key: "↵", run: keep, disabled: false }
+        : phase === "error"
+          ? null
+          : origin === "draft" && !(s && htmlToText(plan()?.inner ?? "").trim())
+            ? { label: "Write", key: "↵", run: submit, disabled: !instruction.trim() }
+            : { label: "Rewrite", key: "↵", run: submit, disabled: !instruction.trim() };
+  const cls = `ai-bar ai-bar--${phase} ai-bar--${origin}${toneOpen ? " ai-bar--tones" : ""}`;
 
   return (
-    <div
-      ref={barRef}
-      className={`ai-bar ai-bar--${phase} ai-bar--${mode}`}
-      role="region"
-      aria-label="AI"
-      tabIndex={-1}
-      onKeyDown={onKeyDown}
-      onBlur={onBlur}
-    >
-      <div className="ai-bar-row">
-        <span className="ai-badge" aria-hidden="true">
-          <IconQuill size={14} />
-        </span>
-
-        {phase === "prompt" && mode === "draft" && (
-          <>
+    <>
+      {phase !== "closed" && (
+        <div
+          ref={cardRef}
+          className={cls}
+          role="region"
+          aria-label="AI"
+          tabIndex={-1}
+          onKeyDown={onKeyDown}
+          onMouseDown={(e) => {
+            // A click on the card's chrome keeps the caret in the field.
+            if (e.target === e.currentTarget || (e.target as HTMLElement).classList.contains("ai-bar-row")) {
+              e.preventDefault();
+              fieldRef.current?.focus();
+            }
+          }}
+        >
+          <div className="ai-bar-row">
+            <span className="ai-badge" aria-hidden="true">
+              <IconQuill size={14} />
+            </span>
+            {sc?.kind === "email" && !s ? (
+              <span className="ai-scope ai-seg" role="group" aria-label="What the AI works on" title="⌘I switches">
+                <button type="button" className={`ai-seg-btn${!sc.insert ? " is-on" : ""}`} aria-pressed={!sc.insert} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => sc.insert && toggleInsert()}>
+                  Whole email · {sc.words} words
+                </button>
+                <button type="button" className={`ai-seg-btn${sc.insert ? " is-on" : ""}`} aria-pressed={sc.insert} tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => !sc.insert && toggleInsert()}>
+                  Insert at cursor
+                </button>
+              </span>
+            ) : (
+              scopeLabel && <span className="ai-scope" title={scopeLabel}>{scopeLabel}</span>
+            )}
             <textarea
-              ref={inputRef}
+              ref={fieldRef}
               className="ai-input ai-input--prompt"
               rows={1}
               value={instruction}
-              placeholder={isReply ? "Write a reply that…" : "Write an email that…"}
-              aria-label="What should the AI write?"
-              aria-describedby="ai-style-line"
-              onChange={(e) => setInstruction(e.target.value)}
+              placeholder={placeholder}
+              aria-label="Instruction for the AI"
+              aria-describedby="ai-status-line"
+              disabled={phase === "streaming"}
+              onChange={(e) => {
+                setInstruction(e.target.value);
+                if (notice) setNotice(null);
+              }}
               spellCheck
             />
-            <button className="ai-btn ai-btn--go" onClick={startDraft} disabled={!instruction.trim()} title="Write it (↵)">
-              Write <kbd>↵</kbd>
-            </button>
-          </>
-        )}
-
-        {phase === "prompt" && mode === "edit" && !tonePick && (
-          <div className="ai-ops" role="listbox" aria-label="Edit the selection">
-            {OPS.map((o, i) => (
-              <button
-                key={o.op}
-                role="option"
-                aria-selected={i === opIdx}
-                className={`ai-op${i === opIdx ? " is-active" : ""}`}
-                onClick={() => pickOp(i)}
-                onMouseMove={() => setOpIdx(i)}
-                title={`${o.hint} (${o.key})`}
-                tabIndex={-1}
-              >
-                <kbd>{o.key}</kbd>
-                {o.label}
+            {primary && (
+              <button className="ai-btn ai-btn--go" onMouseDown={(e) => e.preventDefault()} onClick={primary.run} disabled={primary.disabled} title={`${primary.label} (${primary.key})`} tabIndex={-1}>
+                {primary.label} <kbd>{primary.key}</kbd>
               </button>
-            ))}
+            )}
           </div>
-        )}
 
-        {phase === "prompt" && mode === "edit" && tonePick && (
-          <div className="ai-tones">
-            {TONES.map((t, i) => (
-              <button key={t} className="ai-op" onClick={() => startEdit("tone", t.toLowerCase())} title={`${t} (⌘${i + 1})`} tabIndex={-1}>
-                <kbd>⌘{i + 1}</kbd>
-                {t}
-              </button>
-            ))}
-            <input
-              ref={toneRef}
-              className="ai-input ai-input--tone"
-              value={tone}
-              placeholder="or type to describe one…"
-              aria-label="Describe a tone"
-              onChange={(e) => setTone(e.target.value)}
-            />
-          </div>
-        )}
+          {toneOpen && (phase === "prompt" || phase === "result") && (
+            <div className="ai-tone-menu" role="listbox" aria-label="Tone">
+              {[...TONES, "Custom…"].map((t, i) => (
+                <div
+                  key={t}
+                  role="option"
+                  aria-selected={i === toneIdx}
+                  className={`ai-tone${i === toneIdx ? " is-active" : ""}`}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseMove={() => setToneIdx(i)}
+                  onClick={() => pickTone(i)}
+                >
+                  <span>{t}</span>
+                  <kbd>⌘{i + 1}</kbd>
+                </div>
+              ))}
+              <div className="ai-tone-hint">Type to describe a tone · ↵</div>
+            </div>
+          )}
 
-        {phase === "streaming" && (
-          <span className="ai-status" role="status">
-            <span className="ai-pulse" aria-hidden="true" />
-            {mode === "draft" ? (text ? `Writing… ${wordCount(text)} words` : "Reading the conversation…") : text ? "Rewriting…" : "Thinking…"}
-          </span>
-        )}
+          {(chipsShown || phase === "streaming" || (phase === "prompt" && (!!notice || formatted || origin !== "draft"))) && (
+            <div className="ai-foot">
+              {chipsShown && (
+                <div className="ai-chips" role="toolbar" aria-label="Quick edits">
+                  {CHIPS.map((c, i) => (
+                    <button
+                      key={c.op}
+                      type="button"
+                      className={`ai-chip${c.op === "tone" && toneOpen ? " is-open" : ""}`}
+                      tabIndex={i === chipIdx ? 0 : -1}
+                      title={`${c.hint} (⌘${i + 1})`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => runChip(i)}
+                    >
+                      {c.label}
+                      {c.op === "tone" && <span aria-hidden="true"> ▸</span>}
+                      <kbd>⌘{i + 1}</kbd>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <span className="ai-status-line" id="ai-status-line" role="status">
+                {phase === "streaming" && (
+                  <>
+                    <span className="ai-pulse" aria-hidden="true" />
+                    {streamStatus(streamText, !!threadId, slow, retrying)}
+                  </>
+                )}
+                {phase === "result" && (notice ?? (top && resultStatus(s!.origin, s!.rounds.length, top.textBefore, top.textAfter)))}
+                {phase === "prompt" && notice}
+                {phase === "prompt" && !notice && formatted && "Formatting in this part will be simplified · Undo restores it"}
+                {phase === "prompt" && !notice && !formatted && origin !== "draft" && (
+                  <>
+                    <kbd>↵</kbd> rewrite · <kbd>Tab</kbd> for quick edits · <kbd>Esc</kbd> close
+                  </>
+                )}
+              </span>
+              {phase === "result" && (
+                <span className="ai-actions">
+                  <button type="button" className="ai-btn ai-btn--quiet" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={() => undo()} title="Undo this round (⌘Z)">
+                    Undo <kbd>⌘Z</kbd>
+                  </button>
+                  <button type="button" className="ai-btn ai-btn--quiet" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={retryRound} title="Try this round again (⌘R)">
+                    Retry <kbd>⌘R</kbd>
+                  </button>
+                  <button type="button" className="ai-btn ai-btn--quiet" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={discardAll} title="Put back the text from before the AI (⌥⌘Z)">
+                    Discard all <kbd>⌥⌘Z</kbd>
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
 
-        {phase === "inserted" && (
-          <span className="ai-status" role="status">
-            Inserted {wordCount(text)} words — read it through before sending.
-          </span>
-        )}
+          {phase === "prompt" && origin === "draft" && !(s && s.rounds.length) && <StyleLine on={voice} hasProfile={hasProfile} accountId={accountId} />}
 
-        {phase === "review" && (
-          <span className="ai-status" role="status">
-            {lastOp?.op === "tone" ? `New ${lastOp.tone} version` : OPS.find((o) => o.op === lastOp?.op)?.label ?? "Edited"} · {wordCount(selText)} → {wordCount(text)} words
-          </span>
-        )}
-
-        {phase === "error" && err && <span className="ai-status ai-status--muted">{kindLabel}</span>}
-
-        <span className="ai-spacer" />
-
-        <span className="ai-keys">
-          {phase === "streaming" && <><kbd>Esc</kbd> stop</>}
-          {phase === "inserted" && <><kbd>Z</kbd> undo · <kbd>↵</kbd> keep</>}
-          {phase === "review" && <><kbd>↵</kbd> replace · <kbd>R</kbd> retry · <kbd>Esc</kbd> keep original</>}
-          {phase === "prompt" && mode === "edit" && !tonePick && <><kbd>1</kbd>–<kbd>{OPS.length}</kbd> · <kbd>Esc</kbd> close</>}
-          {phase === "prompt" && mode === "edit" && tonePick && <><kbd>⌘1</kbd>–<kbd>⌘{TONES.length}</kbd> · <kbd>↵</kbd> typed tone · <kbd>Esc</kbd> back</>}
-          {phase === "prompt" && mode === "draft" && <><kbd>Esc</kbd> close</>}
-          {phase === "error" && <><kbd>Esc</kbd> close</>}
-        </span>
-      </div>
-
-      {phase === "prompt" && mode === "draft" && <StyleLine on={voice} hasProfile={hasProfile} accountId={accountId} />}
-
-      {mode === "edit" && (phase === "streaming" || phase === "review") && (
-        <div className="ai-diff">
-          <div className="ai-diff-old" title={selText}>{selText}</div>
-          <div className="ai-diff-new selectable">
-            {text}
-            {phase === "streaming" && <span className="ai-caret" aria-hidden="true" />}
-          </div>
+          {phase === "error" && err && <AiErrorCard err={err} onRetry={() => retryRef.current()} compact />}
         </div>
       )}
 
-      {phase === "error" && err && <AiErrorCard err={err} onRetry={() => retryRef.current()} compact />}
-    </div>
+      {quick &&
+        createPortal(
+          <div ref={quickRef} className="ai-quick" role="toolbar" aria-label="AI quick edits" style={{ visibility: "hidden" }} onMouseDown={(e) => e.preventDefault()}>
+            {CHIPS.map((c, i) => (
+              <button key={c.op} type="button" className="ai-quick-btn" tabIndex={-1} title={`${c.hint} (⌘${i + 1})`} onClick={() => quickAct(c.op)}>
+                {c.label}
+                {c.op === "tone" && <span aria-hidden="true"> ▸</span>}
+              </button>
+            ))}
+            <span className="ai-quick-sep" aria-hidden="true" />
+            <button type="button" className="ai-quick-btn ai-quick-btn--ask" tabIndex={-1} title="Tell the AI what to change (⌘J)" onClick={() => quickAct("ask")}>
+              <IconQuill size={12} /> Ask AI…
+            </button>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }

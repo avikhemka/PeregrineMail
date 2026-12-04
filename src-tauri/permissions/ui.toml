@@ -82,6 +82,7 @@ permissions = [
   "allow-ai-openrouter-usage",
   "allow-ai-draft",
   "allow-ai-edit",
+  "allow-ai-rewrite",
   "allow-ai-summarize",
   "allow-ai-cached-summary",
   "allow-ai-auto-status",

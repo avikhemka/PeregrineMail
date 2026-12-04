@@ -10,7 +10,7 @@ use super::{AiService, AiSink, AppMail, TauriSink};
 use crate::search::SearchService;
 use crate::state::AppState;
 use crate::types::{
-    AiAskArgs, AiAutoStatus, AiAutoSummary, AiCachedSummary, AiDraftArgs, AiEditArgs, AiKeySaved, AiModel, AiOpenRouterUsage, AiProvider,
+    AiAskArgs, AiAutoStatus, AiAutoSummary, AiCachedSummary, AiDraftArgs, AiEditArgs, AiRewriteArgs, AiKeySaved, AiModel, AiOpenRouterUsage, AiProvider,
     AiRequest, AiSettingsInput, AiSpend, AiStarted, AiStatus, AiStyleArgs, AiSummarizeArgs, CmdError, CmdResult,
 };
 
@@ -127,6 +127,12 @@ pub async fn ai_draft(ai: Ai<'_>, state: State<'_, AppState>, app: AppHandle, ar
 #[tauri::command]
 pub async fn ai_edit(ai: Ai<'_>, state: State<'_, AppState>, app: AppHandle, args: AiEditArgs) -> CmdResult<AiStarted> {
     run(ai.inner(), mail(&state, None), app, AiRequest::Edit(args)).await
+}
+
+/// AI bar v3: one edit or refine round over the region's current text.
+#[tauri::command]
+pub async fn ai_rewrite(ai: Ai<'_>, state: State<'_, AppState>, app: AppHandle, args: AiRewriteArgs) -> CmdResult<AiStarted> {
+    run(ai.inner(), mail(&state, None), app, AiRequest::Rewrite(args)).await
 }
 
 #[tauri::command]

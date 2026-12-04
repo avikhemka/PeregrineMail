@@ -80,7 +80,7 @@ export const COMMANDS = {
     "ai-summary": "the summary card closes first; the conversation stays open",
     "composer-summary": "focus in the composer: the composer closes, the card stays; focus elsewhere: the card closes first, then the composer (whichever opened first)",
     "add-account": "the Add-account modal closes first; a reply composer, a summary card and the conversation under it stay",
-    "ai-bar": "the AI bar closes (or cancels a streaming run); the composer stays",
+    "ai-bar": "the AI card closes (a result is kept, a streaming round stops); the composer stays",
     typing: "search field: first Esc dismisses suggestions, next leaves search; settings field: blurs the field first",
     palette: "palette closes", sheet: "sheet closes", settings: "settings closes", "move-picker": "picker closes, nothing moved",
     "when-picker": "picker closes, nothing snoozed", "ai-ask": "Ask closes", "split-editor": "editor closes, nothing saved",
@@ -161,8 +161,8 @@ export const COMMANDS = {
 
   // ── AI, search, palette, sheet, settings ─────────────────────────────
   "ai.compose": c("ai-search-palette", ["composer", "ai-bar"], ["list", "thread", "no-ai-key"], {
-    composer: "the AI bar opens: draft mode with an empty body / no selection, edit mode (1-4 ops) with a selection",
-    "ai-bar": "⌘J again closes the bar (ignored while streaming)",
+    composer: "the AI card opens on its scope, decided from the body: a draft (empty own text: New email / Reply), the selection exactly as selected (never widened; refused inside quoted history), or Whole email (own text only, never the signature or quote)",
+    "ai-bar": "⌘J from the card closes it (a result is kept; ignored while streaming); from the body with the card in a result it goes back to the field",
   }, "⌘J"),
   "ai.summarize": c("ai-search-palette", ["thread", "list", "ai-summary"], ["typing", "composer", "no-ai-key", "sheet", "settings", "palette"], {
     thread: "a summary card streams in (section.ai-sum: loading → done); never the 'open a conversation' toast (regression 5ccfe89)",
@@ -238,17 +238,20 @@ export const LOCAL_KEYS = [
   k("composer.footerKeys", "compose", "composer", ["alt+tab", "tab", "shift+tab", "space"], "⌥Tab from the body goes to the footer's other controls (Later, the scheduled time's ×, follow-up, Signature, Mark done, Attach, then each attachment's Remove; never Send); Tab / ⇧Tab step through them and past either end back to the body at its caret; Space presses / ticks the one with focus", "src/features/composer/Composer.tsx", "const footerKey = (e: React.KeyboardEvent)"),
   k("snippet.expand", "compose", "composer", ["space", "tab"], "after ;trigger in the body, the snippet replaces the trigger", "src/features/thread/snippets.ts", 'e.key !== " " && e.key !== "Tab"'),
   // AI bar
-  k("aiBar.escape", "ai-search-palette", "ai-bar", ["escape"], "streaming: cancel; tone list: back; else close the bar", "src/features/ai/AiComposer.tsx", 'if (k === "Escape")'),
-  k("aiBar.toggle", "ai-search-palette", "ai-bar", ["mod+j"], "closes the bar (not while streaming)", "src/features/ai/AiComposer.tsx", '(e.metaKey || e.ctrlKey) && k.toLowerCase() === "j"'),
-  k("aiBar.draftEnter", "ai-search-palette", "ai-bar", ["enter"], "draft mode: starts the draft from the instructions", "src/features/ai/AiComposer.tsx", "startDraft();"),
-  k("aiBar.draftNewline", "ai-search-palette", "ai-bar", ["shift+enter"], "draft mode: a new line in the instructions (the box wraps and grows to 6 lines, then scrolls)", "src/features/ai/AiComposer.tsx", 'k === "Enter" && e.shiftKey'),
-  k("aiBar.ops", "ai-search-palette", "ai-bar", ["1", "2", "3", "4"], "edit mode: 1 Shorten, 2 Lengthen, 3 Fix grammar, 4 Change tone…", "src/features/ai/AiComposer.tsx", "pickOp(n - 1)"),
-  k("aiBar.opCycle", "ai-search-palette", "ai-bar", ["right", "down", "tab", "left", "up", "shift+tab", "enter"], "edit mode: move between the ops, Enter picks", "src/features/ai/AiComposer.tsx", "setOpIdx((i) => (i + 1) % OPS.length)"),
-  k("aiBar.tones", "ai-search-palette", "ai-bar", ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "enter"], "tone list: the caret is in the describe field, so every printable key (digits included) types; ⌘1-⌘6 pick Friendly…Apologetic; Enter uses the typed tone", "src/features/ai/AiComposer.tsx", 'startEdit("tone", TONES[t.index].toLowerCase())'),
-  k("aiBar.review", "ai-search-palette", "ai-bar", ["enter", "r"], "review: Enter accepts the edit, R retries", "src/features/ai/AiComposer.tsx", "retryRef.current()"),
-  k("aiBar.inserted", "ai-search-palette", "ai-bar", ["z", "mod+z", "enter"], "after insertion: Z / ⌘Z undo it as one step, Enter closes", "src/features/ai/AiComposer.tsx", "undoInsertion();"),
+  k("aiBar.escape", "ai-search-palette", "ai-bar", ["escape"], "tone menu: closes it; streaming: stops (the region and the instruction come back, previous phase); result: keep and close; else close (the typed instruction is remembered)", "src/features/ai/AiComposer.tsx", 'case "escape":'),
+  k("aiBar.toggle", "ai-search-palette", "ai-bar", ["mod+j"], "closes the card (a result is kept; not while streaming)", "src/features/ai/AiComposer.tsx", 'case "toggle":'),
+  k("aiBar.draftEnter", "ai-search-palette", "ai-bar", ["enter"], "prompt: writes (draft) or rewrites (selection / whole email) from the instruction; nothing with an empty field", "src/features/ai/AiComposer.tsx", 'if (phase === "prompt") submit();'),
+  k("aiBar.draftNewline", "ai-search-palette", "ai-bar", ["shift+enter"], "a new line in the instruction (the box wraps and grows to 6 lines, then scrolls)", "src/features/ai/AiComposer.tsx", 'e.key === "Enter" && e.shiftKey && inField'),
+  k("aiBar.chips", "ai-search-palette", "ai-bar", ["mod+1", "mod+2", "mod+3", "mod+4"], "⌘1 Shorten, ⌘2 Lengthen, ⌘3 Fix grammar (a round, in place; the field's text goes along as an extra instruction), ⌘4 opens the tone menu", "src/features/ai/AiComposer.tsx", 'case "chip":'),
+  k("aiBar.chipRow", "ai-search-palette", "ai-bar", ["tab", "shift+tab", "right", "left", "enter", "any"], "Tab moves field → chips → actions → field; on a chip ←/→ move, Enter / Space run it, a printable key goes back to the field and types", "src/features/ai/AiComposer.tsx", 'target.classList.contains("ai-chip")'),
+  k("aiBar.tones", "ai-search-palette", "ai-bar", ["mod+1", "mod+2", "mod+6", "mod+7", "down", "up", "enter", "escape", "any"], "tone menu (the caret stays in the field): ⌘1–⌘6 pick Friendly…Apologetic, ⌘7 Custom… ('Make it sound ' in the field), ↑/↓ + Enter pick, typed text + Enter is the tone, Esc closes the menu", "src/features/ai/AiComposer.tsx", 'else if (t.kind === "pick") pickTone(t.index);'),
+  k("aiBar.result", "ai-search-palette", "ai-bar", ["enter", "mod+enter", "mod+r"], "result: Enter with text refines (another round), on an empty field keeps; ⌘↵ keeps (never sends); ⌘R retries the round in place", "src/features/ai/AiComposer.tsx", "if (instruction.trim()) submit();"),
+  k("aiBar.undo", "ai-search-palette", "ai-bar", ["mod+z", "mod+shift+z", "mod+alt+z"], "result, empty field: ⌘Z undoes one round (the last one: back to the prompt with the first instruction), ⇧⌘Z redoes it, ⌥⌘Z discards every round", "src/features/ai/AiComposer.tsx", 'case "undo":'),
+  k("aiBar.insertToggle", "ai-search-palette", "ai-bar", ["mod+i"], "whole email ↔ insert at cursor (prompt only)", "src/features/ai/AiComposer.tsx", 'case "insertToggle":'),
+  k("aiBar.typing", "ai-search-palette", "ai-bar", ["any"], "every printable key (digits, R, Z, I…) types into the instruction field in every state: nothing acts on a bare key", "src/features/ai/bar.ts", "every printable key — digits, letters, shifted keys — is the field's"),
   k("aiBar.errorEnter", "ai-search-palette", "ai-bar", ["enter"], "error: Enter runs the card's next step (retry / settings)", "src/features/ai/AiComposer.tsx", "[data-ai-next]"),
-  k("aiBar.bodyUndo", "ai-search-palette", "composer", ["mod+z"], "in the body right after an insertion, ⌘Z removes the whole insertion", "src/features/ai/AiComposer.tsx", "if (undoInsertion())"),
+  k("aiBar.bodyUndo", "ai-search-palette", "composer", ["mod+z"], "in the body: right after a round ⌘Z undoes that round; after Keep, while the body is what was kept, it removes the AI text in one step", "src/features/ai/AiComposer.tsx", "AI text undone"),
+  k("aiBar.quickBar", "ai-search-palette", "composer", ["mod+1", "mod+2", "mod+3", "mod+4", "escape"], "a selection in the body (not in the signature or quote) shows the quick bar under it: ⌘1–⌘3 run Shorten / Lengthen / Fix grammar on it, ⌘4 opens the card on the tone menu; Esc hides the bar (the composer stays); typing replaces the selection and hides it", "src/features/ai/AiComposer.tsx", "quickAct(CHIPS[d].op)"),
   // Ask
   k("ask.enter", "ai-search-palette", "ai-ask", ["enter", "shift+enter"], "Enter asks; ⇧Enter is a new line", "src/features/ai/AiAsk.tsx", 'e.key !== "Enter" || e.shiftKey'),
   // palette

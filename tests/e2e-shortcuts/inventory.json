@@ -61,10 +61,10 @@
     },
     "ai-search-palette": {
       "commands": 12,
-      "localKeys": 23,
-      "works": 75,
+      "localKeys": 26,
+      "works": 78,
       "inert": 42,
-      "cells": 117
+      "cells": 120
     },
     "reading-and-misc": {
       "commands": 9,
@@ -75,8 +75,8 @@
     },
     "total": {
       "commands": 64,
-      "localKeys": 54,
-      "cells": 618
+      "localKeys": 57,
+      "cells": 621
     }
   },
   "commands": [
@@ -527,7 +527,7 @@
         "ai-summary": "the summary card closes first; the conversation stays open",
         "composer-summary": "focus in the composer: the composer closes, the card stays; focus elsewhere: the card closes first, then the composer (whichever opened first)",
         "add-account": "the Add-account modal closes first; a reply composer, a summary card and the conversation under it stay",
-        "ai-bar": "the AI bar closes (or cancels a streaming run); the composer stays",
+        "ai-bar": "the AI card closes (a result is kept, a streaming round stops); the composer stays",
         "typing": "search field: first Esc dismisses suggestions, next leaves search; settings field: blurs the field first",
         "palette": "palette closes",
         "sheet": "sheet closes",
@@ -1505,8 +1505,8 @@
         "no-ai-key"
       ],
       "effect": {
-        "composer": "the AI bar opens: draft mode with an empty body / no selection, edit mode (1-4 ops) with a selection",
-        "ai-bar": "⌘J again closes the bar (ignored while streaming)"
+        "composer": "the AI card opens on its scope, decided from the body: a draft (empty own text: New email / Reply), the selection exactly as selected (never widened; refused inside quoted history), or Whole email (own text only, never the signature or quote)",
+        "ai-bar": "⌘J from the card closes it (a result is kept; ignored while streaming); from the body with the card in a result it goes back to the field"
       },
       "notes": "⌘J"
     },
@@ -2527,7 +2527,7 @@
       "keys": [
         "escape"
       ],
-      "effect": "streaming: cancel; tone list: back; else close the bar",
+      "effect": "tone menu: closes it; streaming: stops (the region and the instruction come back, previous phase); result: keep and close; else close (the typed instruction is remembered)",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
@@ -2541,7 +2541,7 @@
       "keys": [
         "mod+j"
       ],
-      "effect": "closes the bar (not while streaming)",
+      "effect": "closes the card (a result is kept; not while streaming)",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
@@ -2555,7 +2555,7 @@
       "keys": [
         "enter"
       ],
-      "effect": "draft mode: starts the draft from the instructions",
+      "effect": "prompt: writes (draft) or rewrites (selection / whole email) from the instruction; nothing with an empty field",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
@@ -2569,7 +2569,7 @@
       "keys": [
         "shift+enter"
       ],
-      "effect": "draft mode: a new line in the instructions (the box wraps and grows to 6 lines, then scrolls)",
+      "effect": "a new line in the instruction (the box wraps and grows to 6 lines, then scrolls)",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
@@ -2577,16 +2577,16 @@
       "inert": []
     },
     {
-      "id": "aiBar.ops",
+      "id": "aiBar.chips",
       "testGroup": "ai-search-palette",
       "scope": "ai-bar",
       "keys": [
-        "1",
-        "2",
-        "3",
-        "4"
+        "mod+1",
+        "mod+2",
+        "mod+3",
+        "mod+4"
       ],
-      "effect": "edit mode: 1 Shorten, 2 Lengthen, 3 Fix grammar, 4 Change tone…",
+      "effect": "⌘1 Shorten, ⌘2 Lengthen, ⌘3 Fix grammar (a round, in place; the field's text goes along as an extra instruction), ⌘4 opens the tone menu",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
@@ -2594,19 +2594,18 @@
       "inert": []
     },
     {
-      "id": "aiBar.opCycle",
+      "id": "aiBar.chipRow",
       "testGroup": "ai-search-palette",
       "scope": "ai-bar",
       "keys": [
-        "right",
-        "down",
         "tab",
-        "left",
-        "up",
         "shift+tab",
-        "enter"
+        "right",
+        "left",
+        "enter",
+        "any"
       ],
-      "effect": "edit mode: move between the ops, Enter picks",
+      "effect": "Tab moves field → chips → actions → field; on a chip ←/→ move, Enter / Space run it, a printable key goes back to the field and types",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
@@ -2620,13 +2619,15 @@
       "keys": [
         "mod+1",
         "mod+2",
-        "mod+3",
-        "mod+4",
-        "mod+5",
         "mod+6",
-        "enter"
+        "mod+7",
+        "down",
+        "up",
+        "enter",
+        "escape",
+        "any"
       ],
-      "effect": "tone list: the caret is in the describe field, so every printable key (digits included) types; ⌘1-⌘6 pick Friendly…Apologetic; Enter uses the typed tone",
+      "effect": "tone menu (the caret stays in the field): ⌘1–⌘6 pick Friendly…Apologetic, ⌘7 Custom… ('Make it sound ' in the field), ↑/↓ + Enter pick, typed text + Enter is the tone, Esc closes the menu",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
@@ -2634,14 +2635,15 @@
       "inert": []
     },
     {
-      "id": "aiBar.review",
+      "id": "aiBar.result",
       "testGroup": "ai-search-palette",
       "scope": "ai-bar",
       "keys": [
         "enter",
-        "r"
+        "mod+enter",
+        "mod+r"
       ],
-      "effect": "review: Enter accepts the edit, R retries",
+      "effect": "result: Enter with text refines (another round), on an empty field keeps; ⌘↵ keeps (never sends); ⌘R retries the round in place",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "ai-bar"
@@ -2649,16 +2651,44 @@
       "inert": []
     },
     {
-      "id": "aiBar.inserted",
+      "id": "aiBar.undo",
       "testGroup": "ai-search-palette",
       "scope": "ai-bar",
       "keys": [
-        "z",
         "mod+z",
-        "enter"
+        "mod+shift+z",
+        "mod+alt+z"
       ],
-      "effect": "after insertion: Z / ⌘Z undo it as one step, Enter closes",
+      "effect": "result, empty field: ⌘Z undoes one round (the last one: back to the prompt with the first instruction), ⇧⌘Z redoes it, ⌥⌘Z discards every round",
       "source": "src/features/ai/AiComposer.tsx",
+      "works": [
+        "ai-bar"
+      ],
+      "inert": []
+    },
+    {
+      "id": "aiBar.insertToggle",
+      "testGroup": "ai-search-palette",
+      "scope": "ai-bar",
+      "keys": [
+        "mod+i"
+      ],
+      "effect": "whole email ↔ insert at cursor (prompt only)",
+      "source": "src/features/ai/AiComposer.tsx",
+      "works": [
+        "ai-bar"
+      ],
+      "inert": []
+    },
+    {
+      "id": "aiBar.typing",
+      "testGroup": "ai-search-palette",
+      "scope": "ai-bar",
+      "keys": [
+        "any"
+      ],
+      "effect": "every printable key (digits, R, Z, I…) types into the instruction field in every state: nothing acts on a bare key",
+      "source": "src/features/ai/bar.ts",
       "works": [
         "ai-bar"
       ],
@@ -2685,7 +2715,25 @@
       "keys": [
         "mod+z"
       ],
-      "effect": "in the body right after an insertion, ⌘Z removes the whole insertion",
+      "effect": "in the body: right after a round ⌘Z undoes that round; after Keep, while the body is what was kept, it removes the AI text in one step",
+      "source": "src/features/ai/AiComposer.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "aiBar.quickBar",
+      "testGroup": "ai-search-palette",
+      "scope": "composer",
+      "keys": [
+        "mod+1",
+        "mod+2",
+        "mod+3",
+        "mod+4",
+        "escape"
+      ],
+      "effect": "a selection in the body (not in the signature or quote) shows the quick bar under it: ⌘1–⌘3 run Shorten / Lengthen / Fix grammar on it, ⌘4 opens the card on the tone menu; Esc hides the bar (the composer stays); typing replaces the selection and hides it",
       "source": "src/features/ai/AiComposer.tsx",
       "works": [
         "composer"

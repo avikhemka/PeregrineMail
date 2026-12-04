@@ -523,6 +523,33 @@ export interface AiEditArgs {
   model?: string | null;
 }
 
+/** AI bar v3: what a round rewrites (see AiRewriteArgs). */
+export type AiRewriteOrigin = "draft" | "selection" | "email";
+
+/** AI bar v3 (`ai_rewrite`): one edit or refine round over the region's current text. */
+export interface AiRewriteArgs {
+  accountId: string;
+  origin: AiRewriteOrigin;
+  /** The region's current plain text, read from the body when the round starts. */
+  text: string;
+  /** Free-form; required unless `op` is set (then it is sent as an extra instruction). */
+  instruction?: string | null;
+  op?: AiEditOp | null;
+  tone?: string | null;
+  /** Earlier instructions of this session, oldest first. */
+  history?: string[];
+  /** Own text just before / after a selection (context only). */
+  contextBefore?: string | null;
+  contextAfter?: string | null;
+  threadId?: string | null;
+  draftId?: string | null;
+  fromName?: string | null;
+  /** Honoured only for origin "draft". */
+  useVoiceSamples?: boolean;
+  recipients?: string[];
+  model?: string | null;
+}
+
 export interface AiSummarizeArgs {
   threadId: string;
   model?: string | null;
@@ -622,6 +649,8 @@ export interface AiOpenRouterUsage {
 export interface AiChunkEvent {
   requestId: string;
   delta: string;
+  /** The text so far is void: the request starts over (Shorten / Lengthen's second attempt). */
+  reset?: boolean;
 }
 
 export interface AiDoneEvent {
@@ -912,7 +941,7 @@ export const api = {
   // engine; invalid tasks are rejected, never written.
   tasksQueue: (tasks: TaskPayload[]) => call<TaskQueueResult[]>("tasks_queue", { tasks }),
 
-  // AI (M5). Nothing is sent to the AI provider except by aiDraft/aiEdit/aiSummarize/aiAsk/aiStyleGenerate,
+  // AI (M5). Nothing is sent to the AI provider except by aiDraft/aiEdit/aiRewrite/aiSummarize/aiAsk/aiStyleGenerate,
   // aiModels and (Claude API key check) aiKeySet.
   /** `provider` defaults to the active one; null/"" deletes. A Claude API key is checked first. */
   aiKeySet: (key: string | null, provider?: AiProvider) => call<AiKeySaved>("ai_key_set", { key, provider: provider ?? null }),
@@ -929,6 +958,7 @@ export const api = {
   aiOpenrouterUsage: (refresh = false) => call<AiOpenRouterUsage | null>("ai_openrouter_usage", { refresh }),
   aiDraft: (args: AiDraftArgs) => call<AiStarted>("ai_draft", { args }),
   aiEdit: (args: AiEditArgs) => call<AiStarted>("ai_edit", { args }),
+  aiRewrite: (args: AiRewriteArgs) => call<AiStarted>("ai_rewrite", { args }),
   aiSummarize: (args: AiSummarizeArgs) => call<AiStarted>("ai_summarize", { args }),
   /** Automatic AI (AI-5/AI-8/SPL-6): queue state, today's usage and caps. Local. */
   aiAutoStatus: () => call<AiAutoStatus>("ai_auto_status"),

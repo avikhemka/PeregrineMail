@@ -22,6 +22,23 @@ function streamInto(split: ReturnType<typeof planDraft>, chunks: string[]) {
   return { frames, final: composeBody(split, text) };
 }
 
+describe("cleanBody: what autosave and send store", () => {
+  const SIG = `<div data-peregrine-signature="a@b.c"><div>— Sam</div></div>`;
+  it("drops AI region wrappers (inline and block) and live wrappers, keeping <div> lines", () => {
+    const body = `<div>Hi <span data-pg-ai-region="s1" class="pg-ai-region">there</span></div><div data-pg-ai-region="s1" class="pg-ai-region pg-ai-region--live"><div>One</div><div><br></div><div>Two</div></div>${SIG}`;
+    expect(cleanBody(body)).toBe(`<div>Hi there</div><div>One</div><div><br></div><div>Two</div>${SIG}`);
+  });
+  it("drops a size / colour step's marker left in the user's text, never the signature's or the quote's", () => {
+    const quote = `<div class="gmail_quote" data-peregrine-quote="reply"><span style="font-size: xxx-large;">theirs</span></div>`;
+    const body = `<div><span style="font-size: -webkit-xxx-large;">a</span><span style="color: rgb(1, 2, 3); font-weight: 700;">b</span><font size="7">c</font></div>${SIG}${quote}`;
+    expect(cleanBody(body)).toBe(`<div><span>a</span><span style="font-weight: 700;">b</span><font>c</font></div>${SIG}${quote}`);
+  });
+  it("leaves a body with nothing to clean byte for byte", () => {
+    const body = `<div>Hi <b>Ana</b>,</div><div><br></div><div><span style="font-size: 16px;">big</span></div>${SIG}`;
+    expect(cleanBody(body)).toBe(body);
+  });
+});
+
 describe("draft insertion (AI-2)", () => {
   it("replaces an empty body and keeps signature and quote byte-for-byte", () => {
     const body = `<p>${A}<br></p>${SIG}${QUOTE}`;

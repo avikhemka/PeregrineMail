@@ -299,6 +299,21 @@ pub fn build_request(
     }
 }
 
+/// Split the first user turn at byte `at` into two text blocks, the first marked
+/// `cache_control: ephemeral`: a stable prefix (the thread) that the next request of the same
+/// session reuses. Nothing changes when `at` is not inside the text.
+pub fn cache_user_prefix(body: &mut Value, at: usize) {
+    let Some(turn) = body["messages"].as_array_mut().and_then(|t| t.iter_mut().find(|t| t["role"] == "user")) else { return };
+    let Some(text) = turn["content"].as_str().map(str::to_string) else { return };
+    if at == 0 || at >= text.len() || !text.is_char_boundary(at) {
+        return;
+    }
+    turn["content"] = json!([
+        { "type": "text", "text": &text[..at], "cache_control": { "type": "ephemeral" } },
+        { "type": "text", "text": &text[at..] },
+    ]);
+}
+
 // ------------------------------------------------------------------ errors
 
 /// `{"type":"error","error":{"type","message"}}` → (type, message).

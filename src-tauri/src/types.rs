@@ -931,6 +931,56 @@ pub struct AiEditArgs {
     pub model: Option<String>,
 }
 
+/// What an `ai_rewrite` round rewrites: a draft the AI wrote (refined with the draft prompt and
+/// writing style), a selection, or the whole of the user's own text (signature and quoted
+/// history are never part of it).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AiRewriteOrigin {
+    Draft,
+    Selection,
+    Email,
+}
+
+/// AI bar v3: one round of the refine loop (every edit and every refine after a draft's first
+/// round). `text` is the region's current plain text, read from the body when the round starts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiRewriteArgs {
+    pub account_id: String,
+    pub origin: AiRewriteOrigin,
+    pub text: String,
+    /// Free-form; required unless `op` is set (then it is sent as an extra instruction).
+    #[serde(default)]
+    pub instruction: Option<String>,
+    #[serde(default)]
+    pub op: Option<AiEditOp>,
+    #[serde(default)]
+    pub tone: Option<String>,
+    /// Earlier instructions of this session, oldest first.
+    #[serde(default)]
+    pub history: Option<Vec<String>>,
+    /// Own text just before / after a selection (context only; selection origin).
+    #[serde(default)]
+    pub context_before: Option<String>,
+    #[serde(default)]
+    pub context_after: Option<String>,
+    #[serde(default)]
+    pub thread_id: Option<String>,
+    /// Composer draft the result is for (echoed back; not sent to the model).
+    #[serde(default)]
+    pub draft_id: Option<String>,
+    #[serde(default)]
+    pub from_name: Option<String>,
+    /// AI-6 writing style: honoured only for `origin: "draft"`.
+    #[serde(default)]
+    pub use_voice_samples: bool,
+    #[serde(default)]
+    pub recipients: Vec<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSummarizeArgs {
@@ -965,6 +1015,8 @@ pub struct AiAskArgs {
 pub enum AiRequest {
     Draft(AiDraftArgs),
     Edit(AiEditArgs),
+    /// AI bar v3: an edit or a refine round (`ai_rewrite`).
+    Rewrite(AiRewriteArgs),
     Summarize(AiSummarizeArgs),
     Ask(AiAskArgs),
     /// AI-6: generate a writing-style profile (`ai_style_generate`).
@@ -1137,6 +1189,9 @@ pub struct AiOpenRouterUsage {
 pub struct AiChunkEvent {
     pub request_id: String,
     pub delta: String,
+    /// The text so far is void: the request starts over (Shorten / Lengthen's second attempt).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reset: bool,
 }
 
 /// `ai:done`
