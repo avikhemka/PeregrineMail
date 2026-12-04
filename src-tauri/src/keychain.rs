@@ -1,4 +1,4 @@
-//! macOS Keychain access (generic passwords under `paths::KEYCHAIN_SERVICE`). Owner: W1.
+//! macOS Keychain access (generic passwords under `paths::keychain_service()`). Owner: W1.
 //! Item keys (the Keychain "account" attribute): `<accountId>:refresh_token`,
 //! `<accountId>:password` (ACC-9 IMAP/SMTP password accounts),
 //! `google:client_secret:<clientId>` (one per Google OAuth client, so an account keeps working
@@ -15,7 +15,7 @@
 use anyhow::{Context, Result};
 use security_framework::passwords;
 
-use crate::paths::KEYCHAIN_SERVICE;
+use crate::paths::keychain_service;
 
 /// `errSecItemNotFound`.
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
@@ -39,20 +39,20 @@ pub fn google_client_secret_key(client_id: &str) -> String {
 /// The Google client secret stored for `client_id` (after migrating the legacy item to the
 /// client configured now, `configured_id`). Empty values count as missing.
 pub fn google_client_secret(client_id: &str, configured_id: Option<&str>) -> Result<Option<String>> {
-    google_client_secret_in(KEYCHAIN_SERVICE, client_id, configured_id)
+    google_client_secret_in(keychain_service(), client_id, configured_id)
 }
 
 /// Store the secret of Google client `client_id` (and drop the legacy item).
 pub fn set_google_client_secret(client_id: &str, secret: &str) -> Result<()> {
-    set_in(KEYCHAIN_SERVICE, &google_client_secret_key(client_id), secret)?;
-    delete_in(KEYCHAIN_SERVICE, LEGACY_GOOGLE_CLIENT_SECRET_KEY)
+    set_in(keychain_service(), &google_client_secret_key(client_id), secret)?;
+    delete_in(keychain_service(), LEGACY_GOOGLE_CLIENT_SECRET_KEY)
 }
 
 /// Moves the legacy `google:client_secret` item to `google:client_secret:<configured_id>`: the
 /// legacy secret was entered for the client configured in oauth-clients.json. An existing
 /// per-client item wins. Call with the configuration as it was before any change.
 pub fn migrate_legacy_google_secret(configured_id: Option<&str>) -> Result<()> {
-    migrate_legacy_google_secret_in(KEYCHAIN_SERVICE, configured_id)
+    migrate_legacy_google_secret_in(keychain_service(), configured_id)
 }
 
 pub(crate) fn migrate_legacy_google_secret_in(service: &str, configured_id: Option<&str>) -> Result<()> {
@@ -79,16 +79,16 @@ pub(crate) fn google_client_secret_in(
 }
 
 pub fn set(key: &str, secret: &str) -> Result<()> {
-    set_in(KEYCHAIN_SERVICE, key, secret)
+    set_in(keychain_service(), key, secret)
 }
 
 pub fn get(key: &str) -> Result<Option<String>> {
-    get_in(KEYCHAIN_SERVICE, key)
+    get_in(keychain_service(), key)
 }
 
 /// Deleting a missing item is not an error.
 pub fn delete(key: &str) -> Result<()> {
-    delete_in(KEYCHAIN_SERVICE, key)
+    delete_in(keychain_service(), key)
 }
 
 pub(crate) fn set_in(service: &str, key: &str, secret: &str) -> Result<()> {

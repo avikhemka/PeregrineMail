@@ -78,5 +78,9 @@ Status and hand-off: docs/STATUS.md. Contracts: docs/m1-design.md.
 - Do not depend on Mailspring's identity server (id.getmailspring.com).
 - After every app build, install it: `scripts/build-app.sh --install` (quits the running
   Peregrine, replaces /Applications/Peregrine.app, reopens it). The build stays in build/app too.
+- Every version bump adds a dated `## X — D Mon YYYY` section to `CHANGELOG.md` in the
+  documented format (`### New` / `### Improved` / `### Fixed` / `### Under the hood`, each
+  bullet in plain user terms ending in `(#N)`). Rename `## Unreleased (X)` when X ships and drop
+  anything not in it. Settings → What's New shows this file; a vitest case fails without it.
 - Keep upstream engine changes as small, documented patches; don't edit
   `third_party/` directly.

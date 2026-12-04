@@ -75,6 +75,10 @@ pub struct Msg {
     pub from: Vec<String>,
     /// Bounce, out-of-office or other machine-sent message (see [`is_automated`]).
     pub automated: bool,
+    /// Its own Message-ID.
+    pub hmid: String,
+    /// In-Reply-To (the engine's `rthMsgId`, set for received mail too).
+    pub rth: Option<String>,
 }
 
 /// Senders that are never a person answering.
@@ -183,6 +187,10 @@ struct MsgJson {
     h_prec: Option<String>,
     #[serde(rename = "extraHeaders")]
     extra_headers: Option<serde_json::Value>,
+    #[serde(rename = "hMsgId")]
+    hmid: Option<String>,
+    #[serde(rename = "rthMsgId")]
+    rth: Option<String>,
 }
 
 fn cats(v: Vec<CatJson>, cls: &str) -> Vec<Cat> {
@@ -243,7 +251,28 @@ fn msg_row(r: &rusqlite::Row) -> rusqlite::Result<Msg> {
         date: m.date.or(col_date).unwrap_or(0.0) as i64,
         from,
         automated,
+        hmid: m.hmid.unwrap_or_default(),
+        rth: m.rth.filter(|s| !s.is_empty()),
     })
+}
+
+/// D3 clause 5: threads on any account that reference the Message-ID (In-Reply-To or
+/// References, the engine's `ThreadReference`), as (accountId, threadId).
+pub fn threads_referencing(c: &Connection, hmid: &str) -> Result<Vec<(String, String)>> {
+    let mut s = c.prepare_cached(
+        "SELECT DISTINCT accountId, threadId FROM ThreadReference WHERE headerMessageId = ?1",
+    )?;
+    Ok(s.query_map([hmid], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// True when the thread on that account references the Message-ID.
+pub fn thread_references(c: &Connection, account_id: &str, thread_id: &str, hmid: &str) -> Result<bool> {
+    Ok(c.prepare_cached(
+        "SELECT 1 FROM ThreadReference WHERE accountId = ?1 AND threadId = ?2 AND headerMessageId = ?3 LIMIT 1",
+    )?
+    .query_row(params![account_id, thread_id, hmid], |_| Ok(()))
+    .optional()?
+    .is_some())
 }
 
 /// Messages by id (one account), for `mail:changed` deltas.

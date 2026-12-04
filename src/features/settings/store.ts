@@ -21,6 +21,9 @@ interface State {
 let state: State = { values: { ...DEFAULTS }, loaded: false, path: "", warnings: [] };
 const subs = new Set<() => void>();
 let loading: Promise<void> | null = null;
+let loadFailed = false;
+/** Bumped by each seed: a fetch that fails after a seed doesn't undo the seeded values. */
+let seeded = 0;
 
 function emit(next: State) {
   state = next;
@@ -36,6 +39,8 @@ function applyOwned(v: SettingsValues) {
 /** B4: take the snapshot `bootstrap` carried (src/lib/boot.ts) instead of a startup fetch. */
 export function seedSettings(snap: SettingsSnapshot): void {
   const values = { ...DEFAULTS, ...(snap.values as Partial<SettingsValues>) } as SettingsValues;
+  seeded++;
+  loadFailed = false;
   applyOwned(values);
   emit({ values, loaded: true, path: snap.path, warnings: snap.warnings ?? [] });
   loading = Promise.resolve();
@@ -43,14 +48,19 @@ export function seedSettings(snap: SettingsSnapshot): void {
 
 /** Load once (startup); later calls re-fetch. */
 export function loadSettings(): Promise<void> {
+  const seedAtStart = seeded;
   loading = settingsApi
     .getAll()
     .then((snap) => {
+      loadFailed = false;
       const values = { ...DEFAULTS, ...(snap.values as Partial<SettingsValues>) } as SettingsValues;
       applyOwned(values);
       emit({ values, loaded: true, path: snap.path, warnings: snap.warnings ?? [] });
     })
     .catch((e) => {
+      // The stored values arrived another way (a seed) while this fetch was out: keep them.
+      if (seeded !== seedAtStart) return;
+      loadFailed = true;
       // Defaults stay in force; the panel shows the problem. The sidebar keeps the layout that
       // was painted from the cache (main.tsx), so the store and the screen agree.
       const values = { ...state.values, "layout.sidebarCollapsed": isSidebarCollapsed() };
@@ -61,6 +71,11 @@ export function loadSettings(): Promise<void> {
 
 export function settingsReady(): Promise<void> {
   return loading ?? loadSettings();
+}
+
+/** The last load fell back to defaults (the values are not what is stored). */
+export function settingsLoadFailed(): boolean {
+  return loadFailed;
 }
 
 export function getSetting<K extends SettingKey>(key: K): SettingsValues[K] {
@@ -110,6 +125,7 @@ export function useSettings(): State {
 export function __resetSettingsStore(): void {
   state = { values: { ...DEFAULTS }, loaded: false, path: "", warnings: [] };
   loading = null;
+  loadFailed = false;
 }
 
 /** ⌘\ / palette "Toggle sidebar" / the sidebar's button: collapse to the icon rail or expand. */

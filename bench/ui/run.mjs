@@ -129,6 +129,21 @@ record("ui.key_s_star", await keys("s", 30), 50);
 // E (mark done): removes the row; the next becomes the cursor.
 record("ui.key_e_done", await keys("e", 30, { settle: 150 }), 50);
 
+// H opens the When picker (Snooze); typing a time paints its preview (0.2.11 parser with zones).
+{
+  const opens = [];
+  const typed = [];
+  for (let i = 0; i < 12; i++) {
+    opens.push(...(await hook("__pgKeyTimings", () => page.keyboard.press("h"), 150)));
+    for (const ch of "tom 10 edt") typed.push(...(await hook("__pgWhenPreview", () => page.keyboard.press(ch === " " ? "Space" : ch), 30)));
+    await page.keyboard.press("Escape");
+    await sleep(120);
+    await focusList();
+  }
+  record("ui.key_h_picker_open", opens, 50);
+  record("ui.when_keystroke_preview", typed, 16);
+}
+
 // Open a thread (Enter), then J inside it = open the next (pre-loaded, cached) thread.
 const enter = await keys("Enter", 1, { settle: 400 });
 await sleep(300);
@@ -581,6 +596,42 @@ async function selectFirst(n) {
   }
   record("ui.ai_quick_bar", quick, 33);
   await p3.close();
+}
+
+// ⌘F: find in a long conversation (?findthread=1: 24 messages, the newest open; the rest are
+// searched from their stored bodies, read once when the bar opens). ui.find_open: ⌘F keydown ->
+// bar committed, field focused (__pgFindOpen); ui.find_keystroke: input -> every match found,
+// highlights painted in the frames' registries, "N of M" committed (__pgFindKeystroke). Both
+// synchronous work, one frame.
+{
+  const p4 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p4.goto(`${base}/?threads=2000&newmail=0&findthread=1`);
+  await p4.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(400);
+  const hook4 = async (name, act, settle = 120) => {
+    const before = await p4.evaluate((n) => (window[n] = []).length, name);
+    await act();
+    await sleep(settle);
+    return p4.evaluate(([n, b]) => (window[n] ?? []).slice(b), [name, before]);
+  };
+  await p4.evaluate(() => document.activeElement?.blur?.());
+  await p4.keyboard.press("Enter");
+  await p4.waitForSelector("article.tv .tv-msgs .msg--open iframe");
+  await sleep(500);
+  const open = [];
+  const typed = [];
+  const words = ["kestrel", "the delivery", "invoice", "the", "बैठक", "creme brulee"];
+  for (let i = 0; i < 18; i++) {
+    open.push(...(await hook4("__pgFindOpen", () => p4.keyboard.press("Meta+f"), 150)));
+    if (i === 0) await sleep(300); // the stored bodies land and are indexed once
+    await p4.keyboard.press("Backspace");
+    for (const ch of words[i % words.length]) typed.push(...(await hook4("__pgFindKeystroke", () => p4.keyboard.type(ch), 40)));
+    await p4.keyboard.press("Escape");
+    await sleep(100);
+  }
+  record("ui.find_open", open.slice(1), 16);
+  record("ui.find_keystroke", typed, 16);
+  await p4.close();
 }
 
 results.metrics["ui.js_heap_mb"] = { value: +((await page.evaluate(() => performance.memory?.usedJSHeapSize ?? 0)) / 1048576).toFixed(1), note: "includes the 100k-thread mock dataset" };

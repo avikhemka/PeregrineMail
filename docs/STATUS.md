@@ -1,4 +1,4 @@
-# Peregrine status — 3 December 2026
+# Peregrine status — 4 December 2026
 
 Branch `peregrine-dev`. Everything below is built and tested locally against a
 local Dovecot server, the engine's fake IMAP server, and a synthetic 100k-thread
@@ -35,6 +35,19 @@ imported, plus "Refresh from Gmail" in Settings → Identities. Local edits are 
 overwritten automatically. Needs the **Gmail API** enabled in the Google Cloud project
 (README Setup step 1); untested against a real Gmail account. Microsoft 365 / IMAP accounts get
 a paste-your-Outlook-signature hint; signatures over 50 KB get a size warning.
+
+**Natural-language scheduling, reliable Send later and Remind (owner request, 4 Dec 2026,
+branch `nl-time-scheduling`, 0.2.11).** Snooze / Send later / Remind read `tom`, `td3p`,
+`later`, `2d3pmgmt`, `tom morn sg time`, `tom 10 EDT`, … with time zones and DST (310-row
+corpus test: 259 from the spec, 51 from review); the preview shows their clock and yours and flags every guess. ⌘⇧H (⌥⌘R) sets a
+reminder in the composer (if no reply / regardless, presets 1d–1w, chip, Remove), H on a thread
+with a reminder edits it, G H lists snoozes and reminders. The reminder is written with the send
+(no side blob), starts at the confirmed send, waits for a sync pass before firing, and is cancelled
+by a reply on any account. Sends: engine-down wait notice and late rule re-applied, stuck-send
+timeout, automatic retry of unwritten tasks, failure notifications, quit warning. Settings →
+Sending → Scheduling / Reminders. docs/m1-design.md "Send later and Remind (0.2.11)".
+Untested against real accounts. Its app-DB migrations are v7 (outbox / follow_ups columns) and v8
+(`outbox.remind_started`), after 0.2.10's v6; v6–v8 are idempotent and re-checked on every open.
 
 **Signature library (owner request, 3 Dec 2026, branch `signature-library`).** Signatures are
 saved locally and shared by every identity: Settings → Identities → Saved signatures (New, Edit
@@ -669,6 +682,63 @@ no shortcut worked until focus was moved out.
   re-spend); `?trcut=1` makes translations come back incomplete; `resetAiFront()` forgets the
   UI's in-memory AI state, as after a restart. Not tried with a real provider or real Nepali mail.
 
+## Native macOS: ⌘W, menu bar, menu-bar icon, Dock, links, hotkey, notification actions (branch `native-mac`, owner request 4 Dec 2026)
+
+- **⌘W black window, root cause**: closing hid the window with `orderOut:` in place. The
+  owner runs Peregrine in full screen; hiding a full-screen window leaves its full-screen Space
+  behind, empty and black, with no menu bar, until you swipe away. Now (`native/window.rs`) a
+  close in full screen leaves full screen first and hides only when AppKit posts
+  `NSWindowDidExitFullScreenNotification` (tao's own flag flips before the exit even starts, so
+  it cannot be waited on); a 3 s fallback reads `NSWindow.styleMask` and never orders out a
+  window still in full screen. Showing the window again puts it back into full screen (toggling
+  the NSWindow directly when AppKit says it is not). Verified in a foreground debug test bundle
+  (`com.peregrine.app.test`, `PEREGRINE_SELFTEST=window`, which now asserts on AppKit's style
+  mask and that the hide came from the exit notification): 4 of 4 runs entered real full screen,
+  stayed visible during the exit animation, hid 714–862 ms after close, and came back in full
+  screen. Windowed close still just hides. Dock click /
+  opening the app again / "Open Peregrine" / any menu, Dock, link or notification intent bring
+  the same window back. Checked in a debug test bundle with `PEREGRINE_SELFTEST=window`
+  (close in full screen → hidden and out of full screen; windowed close/show; reopen via
+  `open -b`). Re-entering full screen on show could not be confirmed there (the test app runs
+  in the background behind another app's full-screen Space, where AppKit refuses full screen);
+  manual check below.
+- **Menu bar** from `native/menu.json`: Peregrine · File · Edit · View · Message · Window · Help;
+  command items run keymap commands, grey out where the shortcut does nothing, show their keys
+  (single keys in the title), and the only key equivalents besides AppKit's own are ⌘N (New
+  Email, now also a keymap default of `compose.new`). Inventory check: menu keys = keymap
+  defaults; no accel on a single key or a webview chord.
+- **Menu-bar icon**: Open, New Email, Check Mail Now, Inbox unread, scheduled sends, snoozed
+  returning today, Settings…, Quit. No Pause/Resume sync (not cheap to make safe).
+- **Dock**: badge unchanged (verified in code and tests); right-click menu New Email / Open Inbox
+  / Check Mail Now (`applicationDockMenu:` added to tao's delegate).
+- **Global New Email hotkey** (Settings → General → macOS; off by default; recorder).
+- **Default mail app** (status + "Make default", only on click) and **mailto: / peregrine://**
+  links (Info.plist URL types; strict parsing in `native/urls.rs`).
+- **Notification actions**: Mark Done, Mark Read, Reply; click opens the conversation.
+  The newest notification always has actions: past 4 unanswered, the oldest is removed from
+  Notification Center to end its wait.
+- **Fable review fixes**: ⌘W in full screen waits for AppKit's exit notification; Check Mail
+  Now from the Dock / menu-bar icon no longer raises the window; New Email / Open Inbox from the
+  Dock, menu-bar icon or hotkey close Settings, the palette and other unsaved-free dialogs first;
+  a mailto: / peregrine://compose link never replaces an open composer (the new draft waits in
+  Drafts with an Open toast); the global hotkey needs two of ⌘/⌃/⌥ and its handler is lock-free.
+- Tests: Rust `native::*` (URL parsing, menu spec and accelerators, close state machine, intent
+  queue and JSON, hotkey validation, Dock tags, notification answers and the waiting cap),
+  `tray::tests::labels`; vitest `nativeBridge.test.ts`, `nativeSettings.test.tsx`; e2e
+  `cases/native.mjs` (⌘N, menu commands, Find, mailto composer, notification open/reply, menu
+  state) in WebKit and Chromium.
+- **Manual checks for the owner** (the test bundle cannot take focus from your full-screen apps
+  or press keys without Accessibility access):
+  1. Full screen, ⌘W: the Space closes back to the desktop (no black screen); click the Dock
+     icon: Peregrine returns in full screen with the same view. Same with the red button.
+  2. Windowed ⌘W, then Spotlight "Peregrine": same window, same view. ⌘M minimises; ⌘Q quits.
+  3. Menu bar: Message → Reply with a conversation selected; items grey out with nothing to act
+     on; Edit → Copy/Paste in the composer; ⌘K / ⌘\ / ⌘, still work inside and outside fields.
+  4. Right-click the Dock icon: New Email / Open Inbox / Check Mail Now.
+  5. Settings → General → macOS: record ⌃⌥N, press it from another app → new email; Turn off.
+     "Make default" once you want mailto: links in Peregrine.
+  6. A new-mail notification: hover → Actions → Mark Done / Mark Read / Reply; click opens it.
+
 ## Release 0.2.10: one outgoing body format, text size and colour, AI bar v3, Translate (branch `release-0.2.10`)
 
 - **One outgoing format** (`src-tauri/src/compose/body_format.rs` at hand-off to the engine,
@@ -694,3 +764,94 @@ no shortcut worked until focus was moved out.
   "Translation".
 - Tested: unit, Rust, the shortcut e2e suite in Chromium and WebKit (100 % coverage), the UI
   bench; not yet in the packaged WKWebView app with real accounts.
+## Recipients: move between To / Cc / Bcc, and which address to use (branch `recipients-move-recency`)
+
+Owner requests (4 Dec 2026): chips could not be dragged between To, Cc and Bcc; and for a person
+with three or four addresses, autocomplete gave no hint which one is in use.
+
+- Move chips: drag between fields or within one (caret where it lands, ghost chip, Esc cancels;
+  with Cc / Bcc hidden the To row offers Cc / Bcc drop targets), or select a chip (← from the
+  start of a field, or a click) and press ⌥⌘T / ⌥⌘C / ⌥⌘B, or open its menu (↵ / Space / click on
+  the selected chip / right-click: Move to…, Copy address, Edit, Remove). ⌘Z undoes moves. A move
+  never duplicates an address. Pointer events, so the drag works the same in WKWebView. Design:
+  docs/m1-design.md "Moving recipients".
+- Recency: `compose::recency`, an in-memory index of when you last wrote to each address and it
+  to you (counts in 90 days, last two threads), built from the mail DB in the background (~1.1 s
+  on the 100k fixture) and kept current from `mail:changed`. Autocomplete ranks by match, then real
+  two-way use (sending weighs most), and each row says "You emailed 2d ago" / "Wrote to you
+  yesterday" / "No mail in 6 months", with a "Recent" badge on the address of a person you
+  emailed last (within 180 days) and the last conversations on the highlighted row. Use beats a
+  mere prefix match (only the exact address is a hard first place); removing an account empties
+  the index at once, and account / identity changes rebuild it. A fully typed address still
+  commits as typed. Mock: "Mira Castell" has three addresses with distinct recency.
+- Tests: Rust (`compose::recency::tests`: both directions, Sent evidence, spam / drafts / stubs
+  skipped, one send stored twice, ranking among one person's addresses, use over a prefix match,
+  index-only candidates, incremental and rebuild, the worker, account changes, 100k build
+  timing; `compose::tests::removed_account_leaves_autocomplete_at_once`), vitest
+  (`recipients-move.test.tsx`), e2e `cases/recipients.mjs` (13 cases, incl. ⌘Z after typing or
+  leaving the fields, Tab from a chip, the window losing focus on a folded field; both engines: drag To→Cc→Bcc→To,
+  reorder, Esc, no duplicate, hidden Cc/Bcc targets, keys, ⌘Z, the menu, ⌫/Delete/⌘C, recency
+  rows, typed address wins).
+- Bench: `compose.contacts_search` p95 8.3 ms with the index (budget 15 ms).
+
+
+## Find in the conversation: ⌘F (branch `find-in-conversation`, owner request 4 Dec 2026)
+
+- **⌘F in an open conversation** opens a find bar over its top right: incremental (no debounce),
+  case- and accent-insensitive, Devanagari as written; "3 of 12"; ↵ / ⌘G next, ⇧↵ / ⇧⌘G
+  previous, wrapping; Esc closes and clears, and J / K work at once. It searches every message:
+  bodies on screen (inside their sandboxed frames, read from the app), collapsed messages (their
+  stored bodies, read once in the background when the bar opens; snippet until then), folded
+  quoted text and a translation on screen. Stepping onto a collapsed message expands it, onto
+  quoted text unfolds it, and scrolls to the match. Highlights use the CSS Custom Highlight API
+  in each frame's own registry: the message DOM is never changed, so nothing can reach a reply,
+  a draft or the stored HTML. Design: m1-design.md, "⌘F: find in the conversation".
+- **⌘F with no conversation open** focuses mail search (as /). In the composer, another field,
+  the sheet, Settings or the palette it does nothing.
+- Shortcut sheet: "Find in conversation ⌘F", "Next match ⌘G", "Previous match ⇧⌘G"; all
+  remappable in Settings → Shortcuts.
+- Review fixes: the bar floats over the conversation (out of flow), so opening and closing
+  never moves the text; reopening with the last query never scrolls; typing starts at the match
+  where the owner is reading, not the top of the conversation; fast ↵ presses end on screen;
+  text hidden by the mail's own stylesheet isn't counted, `mso-hide:all` text is; stored bodies
+  are parsed in slices into a per-conversation cache (no re-parse per keystroke in long threads).
+- Tested: unit (matcher, findDom helpers), the shortcut e2e suite in Chromium and WebKit (100 %
+  coverage, new `find` context and cases), UI bench `ui.find_open` / `ui.find_keystroke`. Not yet
+  tried in the packaged WKWebView app with real mail.
+
+## Release 0.2.11: recipients, native macOS, ⌘F, scheduling, What's New (branch `release-0.2.11`)
+
+Merged on top of 0.2.10 (main after PR #22): `recipients-move-recency`, `native-mac`,
+`find-in-conversation`, `nl-time-scheduling`, `whats-new` (each section above / in CHANGELOG.md).
+
+- **One menu bar.** native-mac's `native/menu.json` + `native::menu` is the only one;
+  scheduling's `appmenu.rs` is gone. What it added is kept: Peregrine › Quit ⌘Q is an ordinary
+  item (`menu::QUIT_ID`) calling `AppHandle::exit`, so ⌘Q (and the menu-bar icon's Quit) raise
+  `ExitRequested` and the R10 warning for sends due within 24 h runs; one `QUITTING` flag in
+  `native::window` (`clear_quitting` when the warning stops a quit). Edit gains Find Next ⌘G /
+  Find Previous ⇧⌘G (keymap commands, no key equivalent); View's `go.snoozed` is "Go to
+  Reminders".
+- **App DB.** v6 is 0.2.10's `ai_cache.action`; scheduling's migrations are v7 (outbox /
+  follow_ups columns) and v8 (`outbox.remind_started`). v6+ are idempotent (ADD COLUMN only
+  when missing, `CREATE INDEX IF NOT EXISTS`, data fix-ups only when their column was added) and
+  re-checked on every open, so a DB from a pre-release scheduling build (its own 6 / 7) is
+  repaired rather than left without `ai_cache.action`. Tests: upgrade from a 0.2.10 DB, re-run
+  safety, the other numbering.
+- **Tests:** e2e `cases/release-integration.mjs` (both engines) for the seams; the owner's time
+  examples ("tom", "tom morn sg time", "2d3pmgmt", "later", "td3p", "tom 10 EDT") run in Send
+  later and Remind (`compose.mjs`) and Snooze (`triage.mjs`). Not run in the packaged app with
+  real accounts.
+- **Integration review fixes.**
+  - The late-send prompt publishes whether it is up (`scheduled/lateShown.ts`). While it is,
+    `compose.new` is not live (⌘N, C, File › New Email greyed, Dock / hotkey dropped),
+    `openComposer` / `composeTo` (a notification's Reply) show "Answer the held send first", and
+    a mailto: / peregrine:// draft waits in Drafts with an Open toast. A composer that opens
+    anyway (that toast's Open, a race with the window reopening) sends the prompt back behind it
+    as the "held" toast, so ⌘↵ never sends a draft focused under the dialog.
+  - The native dismiss list closes the Remind picker like the Snooze picker.
+  - The menu-bar icon's third item counts snoozes and reminders due today ("Reminders: N
+    today"), matching the Reminders view it opens.
+  - Edit › Find… while writing: closing the find bar refocuses the composer (its caret), never
+    `<body>`. With a composer open and no conversation, Edit › Find… does nothing (the
+    `thread.find` fallback and `runFind`'s mail search both decline).
+  - Version 0.2.11; CHANGELOG dated.

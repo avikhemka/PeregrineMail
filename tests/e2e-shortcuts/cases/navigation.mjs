@@ -16,7 +16,7 @@ const GO = [
   ["go.all", "g a", "All mail"],
   ["go.trash", "g #", "Trash"],
   ["go.spam", "g !", "Spam"],
-  ["go.snoozed", "g h", "Snoozed"],
+  ["go.snoozed", "g h", "Reminders"],
   ["go.scheduled", "g o", "Scheduled"],
 ];
 
@@ -363,7 +363,7 @@ test("G I / G S / G H / G O work after async loads, modals, and J/K in a convers
   await app.until((x) => x.title === "Inbox" && !x.thread, "G I from a conversation");
   await app.openThread();
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed" && !x.thread, "G H from a conversation");
+  await app.until((x) => x.title === "Reminders" && !x.thread, "G H from a conversation");
   await app.press("g i");
   await app.until((x) => x.title === "Inbox" && x.rows.length, "Inbox");
   await app.openThread();
@@ -613,8 +613,8 @@ test("Snooze picker: J/K/↓/↑/Tab stay in the picker; Esc closes it and nothi
   assert.deepEqual(s.rows.slice(0, 8).map((r) => r.id), before.rows.slice(0, 8).map((r) => r.id), "nothing was snoozed");
   assert.equal(s.cursor.id, before.cursor.id);
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed");
-  await waitFor(app, async () => (await app.eval(() => document.body.textContent.includes("Nothing snoozed."))), "Snoozed is empty");
+  await app.until((x) => x.title === "Reminders", "Snoozed");
+  await waitFor(app, async () => (await app.eval(() => document.body.textContent.includes("Nothing snoozed, no reminders."))), "Snoozed is empty");
 });
 
 test("Composer: J, K, Enter, G-sequences, Tab never reach the list or switch views (focus in a field or on a button); Esc closes it keeping the draft", { covers: ["nav.down@composer", "nav.up@composer", "nav.back@composer", ...GO.map(([id]) => `${id}@composer`), "split.next@composer", "split.prev@composer"], query: { splits: null } }, async (app) => {
@@ -759,7 +759,7 @@ test("Snoozed: J/K move its own cursor, Enter opens the snoozed conversation, G 
   await app.press("escape");
   await app.until((x) => !x.thread, "list");
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  await app.until((x) => x.title === "Reminders", "Snoozed");
   let l = await waitFor(app, async () => {
     const v = await ownList(app, "snoozed");
     return v.count === 3 && v.subjects.every((x) => x && x !== "Loading…") ? v : null;
@@ -783,11 +783,11 @@ test("Snoozed: J/K move its own cursor, Enter opens the snoozed conversation, G 
   let s = await app.until((x) => x.thread, "Enter opens it");
   assert.equal(s.thread.subject, l.subject, "the snoozed conversation under the cursor opened");
   await app.press("escape");
-  await app.until((x) => !x.thread && x.title === "Snoozed", "back to Snoozed");
+  await app.until((x) => !x.thread && x.title === "Reminders", "back to Snoozed");
   await app.press("g o");
   await app.until((x) => x.title === "Scheduled", "G O from Snoozed");
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "G H from Scheduled");
+  await app.until((x) => x.title === "Reminders", "G H from Scheduled");
   await app.press("g i");
   s = await app.until((x) => x.title === "Inbox" && x.rows.length, "G I from Snoozed");
   assert.ok(!s.rows.some((r) => snoozed.some((z) => z.id === r.id)), "the snoozed rows are not in the Inbox");
@@ -800,7 +800,7 @@ test("A conversation opened from Snoozed: J/K step through the Snoozed list (not
   // Different times, so Snoozed's order (soonest first) is not the Inbox's (newest first).
   const snoozed = await snoozeTop(app, 3, ["3", "1", "2"]);
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  await app.until((x) => x.title === "Reminders", "Snoozed");
   const l = await waitFor(app, async () => {
     const v = await ownList(app, "snoozed");
     return v.count === 3 && v.subjects.every((x) => x && x !== "Loading…") ? v : null;
@@ -818,7 +818,7 @@ test("A conversation opened from Snoozed: J/K step through the Snoozed list (not
   await app.press("k");
   s = await app.until((x) => x.thread?.subject === l.subjects[1], "K back to Snoozed row 1");
   await app.press("escape");
-  await app.until((x) => !x.thread && x.title === "Snoozed", "Esc: back to Snoozed");
+  await app.until((x) => !x.thread && x.title === "Reminders", "Esc: back to Snoozed");
   assert.equal((await ownList(app, "snoozed")).active, 1, "the Snoozed cursor is on the row last open");
   await app.press("k");
   await waitFor(app, async () => (await ownList(app, "snoozed")).active === 0, "K in Snoozed after the conversation");
@@ -847,7 +847,7 @@ test("Scheduled: J/K move its own cursor, Enter opens the send in the composer, 
   await app.press("up");
   await waitFor(app, async () => (await ownList(app, "scheduled")).active === 0, "↑: row 0");
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "G H from Scheduled");
+  await app.until((x) => x.title === "Reminders", "G H from Scheduled");
   await app.press("g o");
   await app.until((x) => x.title === "Scheduled", "G O again");
   await waitFor(app, async () => (await ownList(app, "scheduled")).count >= 2, "rows");
@@ -1012,7 +1012,7 @@ test("Space opens the cursor row inside a split", { covers: ["thread.open@split"
 test("Space in Snoozed opens the snoozed conversation", { covers: ["thread.open@snoozed"], query: { reject: "0" }, timeout: 30_000 }, async (app) => {
   await snoozeTop(app, 1);
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  await app.until((x) => x.title === "Reminders", "Snoozed");
   await waitFor(app, async () => ((await ownList(app, "snoozed")).count >= 1 ? true : null), "a snoozed row", 8000);
   await app.press("space");
   await app.until((x) => x.thread, "Space opened the snoozed conversation");
@@ -1193,7 +1193,7 @@ test("Add account over split tabs: Tab / ⇧Tab do not switch splits behind it",
 test("E and # in a conversation opened from Snoozed open the next snoozed conversation (Snoozed's order), like J", { covers: ["triage.archive@snoozed-thread", "triage.trash@snoozed-thread"], query: { reject: "0" }, timeout: 40_000 }, async (app) => {
   const snoozed = await snoozeTop(app, 4, ["3", "1", "2", "1"]);
   await app.press("g h");
-  await app.until((x) => x.title === "Snoozed", "Snoozed");
+  await app.until((x) => x.title === "Reminders", "Snoozed");
   const l = await waitFor(app, async () => {
     const v = await ownList(app, "snoozed");
     return v.count === 4 && v.subjects.every((x) => x && x !== "Loading…") ? v : null;
@@ -1207,7 +1207,7 @@ test("E and # in a conversation opened from Snoozed open the next snoozed conver
   await app.press("#");
   await app.until((x) => x.thread?.subject === l.subjects[2], `# opens Snoozed row 2 (${l.subjects[2]})`);
   await app.press("escape");
-  await app.until((x) => !x.thread && x.title === "Snoozed", "Esc: back to Snoozed");
+  await app.until((x) => !x.thread && x.title === "Reminders", "Esc: back to Snoozed");
   const after = await ownList(app, "snoozed");
   assert.equal(after.subjects[after.active], l.subjects[2], "the Snoozed cursor is on the conversation last open");
 });

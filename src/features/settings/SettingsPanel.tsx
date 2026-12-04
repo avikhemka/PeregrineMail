@@ -1,7 +1,9 @@
 // M6 Settings (PRD §5.11 SET-1..5): one sheet over the app, sections on the left, ⌘1–⌘9 and
-// ⌘0 (the tenth) to jump, Esc to close. Every control writes through at once (no Save button); a quiet
+// ⌘0 (the tenth) to jump (What’s New, the eleventh, has no ⌘ key), Esc to close. Every control writes through at once (no Save button); a quiet
 // "Saved" confirms, and a backend refusal rolls the control back with the reason.
 
+import { DefaultMailApp, NewEmailHotkey } from "./NativeSettings";
+import { SchedulingSettings } from "./Scheduling";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, providerLabel, type AccountSummary } from "../../lib/api";
 import { accountColor } from "../../lib/format";
@@ -20,24 +22,27 @@ import { Identities } from "./Identities";
 import { OfflineWindow } from "./OfflineWindow";
 import { Shortcuts } from "./Shortcuts";
 import { ImageSettings } from "./ImageSettings";
+import { WhatsNew } from "./WhatsNew";
 import { type Snippet, type Theme } from "./schema";
 import { dismissWarnings, useSettings } from "./store";
 import { Group, Row, SaveNote, Toggle, useSettingWriter } from "./ui";
 import "./settings.css";
 
-export type SectionId = "accounts" | "identities" | "sending" | "reading" | "notifications" | "appearance" | "shortcuts" | "splits" | "ai" | "general";
+export type SectionId = "accounts" | "identities" | "sending" | "reading" | "notifications" | "appearance" | "shortcuts" | "splits" | "ai" | "general" | "whatsnew";
 
 const SECTIONS: { id: SectionId; title: string; lede: string }[] = [
   { id: "accounts", title: "Accounts", lede: "The mailboxes Peregrine syncs, and how much stays offline. Tokens live in your Keychain." },
   { id: "identities", title: "Identities", lede: "Who you send as: names, signatures, aliases, and which address new mail starts from." },
-  { id: "sending", title: "Sending", lede: "A moment to take a send back, and what happens to sends the Mac slept through." },
+  { id: "sending", title: "Sending", lede: "A moment to take a send back, what happens to sends the Mac slept through, how typed times are read, and reminders." },
   { id: "reading", title: "Reading", lede: "Remote images can tell senders when and where you opened their mail." },
   { id: "notifications", title: "Notifications", lede: "Only the splits you choose can interrupt you." },
   { id: "appearance", title: "Appearance", lede: "Peregrine follows macOS unless you pick a side." },
   { id: "shortcuts", title: "Shortcuts", lede: "Every command, its keys, and yours." },
   { id: "splits", title: "Splits", lede: "The tabs your inbox is divided into." },
   { id: "ai", title: "AI", lede: "" },
-  { id: "general", title: "General", lede: "How Peregrine starts." },
+  { id: "general", title: "General", lede: "How Peregrine starts, and how it fits into macOS." },
+  // Last: ⌘1–⌘0 keep jumping to the ten sections above; this one has no ⌘ key.
+  { id: "whatsnew", title: "What’s New", lede: "Every version of Peregrine, newest first." },
 ];
 
 /** ⌘1…⌘9, then ⌘0 for the tenth section. */
@@ -242,6 +247,8 @@ function Section({ id, accounts, aiFocus, onAddAccount, onClose }: { id: Section
       return <AiSettings key={aiFocus?.n ?? 0} accounts={accounts} focus={aiFocus?.focus} focusAccount={aiFocus?.accountId} />;
     case "general":
       return <General />;
+    case "whatsnew":
+      return <WhatsNew />;
   }
 }
 
@@ -250,15 +257,27 @@ function Section({ id, accounts, aiFocus, onAddAccount, onClose }: { id: Section
 function General() {
   const { values } = useSettings();
   const w = useSettingWriter();
+  const hk = useSettingWriter();
   return (
-    <Group title="Startup" id="set-general" aside={<SaveNote state={w.state} />}>
-      <Row
-        title="Open at login"
-        help="Peregrine starts when you log in to your Mac, without opening its window: mail syncs and scheduled sends go out in the background. Open it from the menu bar or the Dock. You can also turn this off in System Settings › General › Login Items."
-      >
-        <Toggle label="Open at login" checked={values["app.launchAtLogin"]} onChange={(v) => void w.write("app.launchAtLogin", v)} />
-      </Row>
-    </Group>
+    <>
+      <Group title="Startup" id="set-general" aside={<SaveNote state={w.state} />}>
+        <Row
+          title="Open at login"
+          help="Peregrine starts when you log in to your Mac, without opening its window: mail syncs and scheduled sends go out in the background. Open it from the menu bar or the Dock. You can also turn this off in System Settings › General › Login Items."
+        >
+          <Toggle label="Open at login" checked={values["app.launchAtLogin"]} onChange={(v) => void w.write("app.launchAtLogin", v)} />
+        </Row>
+      </Group>
+      <Group title="macOS" id="set-general-mac">
+        <NewEmailHotkey
+          value={values["app.newEmailHotkey"]}
+          state={hk.state}
+          write={(v) => hk.write("app.newEmailHotkey", v)}
+          fail={(reason) => void hk.run(async () => ({ ok: false as const, reason }))}
+        />
+        <DefaultMailApp />
+      </Group>
+    </>
   );
 }
 
@@ -499,6 +518,7 @@ function Sending() {
         </Row>
       </Group>
       <MessageFont />
+      <SchedulingSettings />
       <Snippets />
     </>
   );

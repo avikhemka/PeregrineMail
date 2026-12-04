@@ -269,15 +269,139 @@
   color: var(--accent);
 }
 
-.fu-select {
-  appearance: none;
-  border: 0;
-  background: transparent;
+.fu.is-open {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.fu-chip {
+  padding: 0 2px 0 0;
+  gap: 0;
+}
+
+.fu-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 6px 0 var(--s-2);
   color: inherit;
   font: inherit;
-  padding: 0;
-  outline: none;
-  cursor: default;
+  border-radius: var(--r-2);
+}
+
+.fu-text {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fu-x {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-1);
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+  line-height: 1;
+}
+
+.fu-x:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.fu.is-warn {
+  background: var(--state-warn-wash);
+  color: var(--state-warn);
+}
+
+.fu.is-warn svg {
+  color: var(--state-warn);
+}
+
+/* ── Remind marks on threads (bell on the row, chip in the header) ───── */
+
+.row-remind {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-3);
+}
+
+.tv-remind {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-pill);
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.tv-remind svg {
+  color: var(--accent);
+}
+
+/* ── When picker: flags, options row ─────────────────────────────────── */
+
+.when-mode {
+  color: var(--ink-2);
+  font-weight: var(--weight-regular);
+}
+
+.when-flags {
+  list-style: none;
+  margin: 0;
+  padding: 0 var(--s-3) var(--s-2);
+  display: grid;
+  gap: 2px;
+}
+
+.when-flag {
+  color: var(--state-warn);
+  font-size: var(--text-xs);
+}
+
+.when-flag::before {
+  content: "⚑ ";
+  opacity: 0.7;
+}
+
+.when-preview {
+  font-variant-numeric: tabular-nums;
+}
+
+.when-options {
+  display: flex;
+  gap: var(--s-1);
+  padding: var(--s-2) var(--s-3);
+  border-top: 1px solid var(--rule);
+}
+
+.when-opt {
+  height: 26px;
+  padding: 0 var(--s-2);
+  border-radius: var(--r-2);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+}
+
+.when-opt:hover,
+.when-opt:focus-visible {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.when-opt.is-on {
+  background: var(--accent-wash);
+  color: var(--accent);
+}
+
+.when-opt[data-opt="remove"] {
+  margin-left: auto;
+  color: var(--state-danger);
 }
 
 /* ── "Returned" badge on thread rows (SNZ-3) ─────────────────────────── */
@@ -314,4 +438,24 @@
 .cmp-later.is-open {
   background: var(--hover);
   color: var(--ink);
+}
+
+/* Reminders view: the kind of each row (G H lists snoozes and reminders together). */
+.snz-kind {
+  flex: none;
+  color: var(--ink-3);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.snz-row--remind .snz-due svg {
+  color: var(--accent);
+}
+
+.row-noreply {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

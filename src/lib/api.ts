@@ -5,6 +5,7 @@ import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import type { BulkAccount, BulkFilter, TaskPayload } from "./overlay/types";
 import type { SettingsSnapshot } from "../features/settings/schema";
+import type { ContactSuggestion } from "./contacts";
 
 export type Provider = "google" | "microsoft" | "imap";
 
@@ -812,6 +813,16 @@ export interface DraftState {
   scheduledFor?: number;
   /** SND-3: the follow-up reminder (days) the cancelled send carried. */
   followUpDays?: number;
+  /** R14: the reminder the cancelled send carried. */
+  remind?: RemindOptions;
+}
+
+/** SNZ-5 "remind me" on a send: exactly one of `at` (unix s) or `afterSendSecs`. */
+export interface RemindOptions {
+  at?: number;
+  afterSendSecs?: number;
+  /** "if no reply" (default) vs "regardless". */
+  ifNoReply: boolean;
 }
 
 export interface DraftPatch {
@@ -831,8 +842,10 @@ export interface SendOptions {
   undoWindowSec?: number;
   /** "Send and mark done" (CMP-8): result carries the thread id to archive. */
   archiveThread?: boolean;
-  /** SNZ-5: remind if no reply in N days (1..365); starts once the message is confirmed in Sent. */
+  /** SNZ-5 (before 0.2.11): remind if no reply in N days. Prefer `remind`. */
   followUpDays?: number;
+  /** SNZ-5: the reminder, stored with the send; it starts once the message is confirmed in Sent. */
+  remind?: RemindOptions;
   /** The composer's final edits, applied atomically before the send is recorded (a failed
    *  last autosave can never send stale content or the wrong From). */
   patch?: DraftPatch;
@@ -872,6 +885,22 @@ export interface OutboxItem {
   /** SND-5: held because it was found too late (the Mac was off); `sendAt` is null, `lateSendAt` keeps the time. */
   needsConfirmation?: boolean;
   lateSendAt?: number | null;
+  /** R6: queued 30 s+ while its engine is down ("Waiting to send — mail engine is restarting"). */
+  waitingEngine?: boolean;
+  /** R9: an automatic retry is scheduled (unix s). */
+  autoRetryAt?: number | null;
+  /** The reminder the send carries. */
+  remind?: RemindOptions | null;
+}
+
+/** `outbox:notice` (R6–R9, R13). */
+export interface OutboxNoticeEvent {
+  outboxId: string;
+  accountId: string;
+  kind: "waiting-engine" | "still-sending" | "stuck-unknown" | "failed" | "remind-skipped" | "remind-failed" | "retrying";
+  subject: string;
+  detail?: string;
+  at?: number;
 }
 
 export interface OutboxUpdateEvent {
@@ -881,6 +910,8 @@ export interface OutboxUpdateEvent {
   /** An OutboxState, or "cancelled" after undo / discard. */
   state: OutboxState | "cancelled";
   error: string | null;
+  /** R9: a `failed` row is retried automatically at this time (unix s): not final yet. */
+  autoRetryAt?: number | null;
 }
 
 /** ACT-4 `bulk_select`: a Rust-side selection of every row of a view (src-tauri/src/db/bulk.rs). */
@@ -1083,8 +1114,9 @@ export const api = {
     call<OutboxItem>("outbox_retry", { outboxId, confirmDuplicate }),
   /** CMP-7: open an engine draft message (Drafts view, a draft in a thread) for editing. */
   draftResume: (messageId: string) => call<DraftState>("draft_resume", { messageId }),
+  /** CMP-5: ranked by match, then how you use each address; each with its recency. */
   contactsSearch: (query: string, limit = 8) =>
-    call<Participant[]>("contacts_search", { query, limit }),
+    call<ContactSuggestion[]>("contacts_search", { query, limit }),
 
   // Search (M3, SRC-1..5). Rows are shaped like threads_pages rows, newest first. A call whose
   // query text differs from the previous call's supersedes it: the older one rejects with
@@ -1125,4 +1157,36 @@ export const api = {
     (await backend()).listen<AiErrorEvent>("ai:error", cb),
   onAiAuto: async (cb: (e: AiAutoEvent) => void) =>
     (await backend()).listen<AiAutoEvent>("ai:auto", cb),
+
+  // Native macOS (src-tauri/src/native): menu bar, Dock menu, menu-bar icon, mailto: /
+  // peregrine:// links, global hotkey and notification actions all arrive as intents.
+  onNativeIntent: async (cb: (e: NativeIntent) => void) => (await backend()).listen<NativeIntent>("native:intent", cb),
+  /** Call once listening: the intents that arrived before (the link that launched the app). */
+  nativeReady: () => call<NativeIntent[]>("native_ready"),
+  /** Which keymap commands are live and their current keys (enables / titles the menu bar). */
+  nativeMenuState: (state: NativeMenuState) => call<void>("native_menu_state", { state }),
+  nativeMailAppStatus: () => call<MailAppStatus>("native_mail_app_status"),
+  /** Only on the user's click ("Make default" in Settings → General). */
+  nativeMailAppMakeDefault: () => call<MailAppStatus>("native_mail_app_make_default"),
 };
+
+/** `native:intent` (src-tauri/src/native/mod.rs `Intent`). */
+export type NativeIntent =
+  | { kind: "command"; id: string }
+  | { kind: "compose"; to: string[]; cc: string[]; bcc: string[]; subject: string | null; body: string | null }
+  | { kind: "openThread"; threadId: string }
+  | { kind: "reply"; threadId: string }
+  | { kind: "search"; q: string };
+
+export interface NativeMenuState {
+  enabled: Record<string, boolean>;
+  keys: Record<string, string[]>;
+}
+
+export interface MailAppStatus {
+  isDefault: boolean;
+  /** Bundle id of the current mailto: handler. */
+  current: string | null;
+  /** False outside the installed app bundle (dev builds). */
+  canSet: boolean;
+}

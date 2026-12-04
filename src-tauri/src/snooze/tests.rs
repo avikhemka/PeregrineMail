@@ -115,6 +115,9 @@ fn env() -> Env {
     let events = Arc::new(FakeEvents::default());
     let w = Workflow::new(appdb.clone(), mail.clone(), Arc::new(FakeAccounts), engine.clone(), events.clone());
     mail.set_pin_source(w.clone());
+    // Both accounts have finished a sync pass (R16 is tested on its own).
+    w.note_sync_state(G, SyncState::Idle);
+    w.note_sync_state(M, SyncState::Idle);
     Env { w, appdb, mail, engine, events, dir }
 }
 
@@ -351,10 +354,10 @@ fn follow_up_cancels_on_reply_and_fires_otherwise() {
     let other = e.one(&format!(
         "SELECT id FROM Thread WHERE accountId = '{G}' AND id NOT IN (SELECT id FROM ThreadCategory WHERE value = '{G_INBOX}') AND id != '{gt}' LIMIT 1"
     ));
-    let f = e.w.follow_up_set(G, &gt, 3, NOW).unwrap();
+    let f = e.w.follow_up_set(G, &gt, NOW + 3 * 86_400, true, NOW).unwrap();
     assert_eq!(f.due, NOW + 3 * 86_400);
-    e.w.follow_up_set(G, &other, 2, NOW).unwrap();
-    assert!(matches!(e.w.follow_up_set(G, &gt, 0, NOW), Err(WorkflowError::Invalid(_))));
+    e.w.follow_up_set(G, &other, NOW + 2 * 86_400, true, NOW).unwrap();
+    assert!(matches!(e.w.follow_up_set(G, &gt, NOW, true, NOW), Err(WorkflowError::Invalid(_))));
     assert_eq!(e.w.follow_ups_list().unwrap().len(), 2);
 
     // Someone else replies on `other`: the reminder cancels itself.
@@ -384,7 +387,7 @@ fn follow_up_survives_auto_replies_and_bounces() {
     let gt = e.one(&format!(
         "SELECT id FROM Thread WHERE accountId = '{G}' AND id NOT IN (SELECT id FROM ThreadCategory WHERE value = '{G_INBOX}') LIMIT 1"
     ));
-    e.w.follow_up_set(G, &gt, 2, NOW).unwrap();
+    e.w.follow_up_set(G, &gt, NOW + 2 * 86_400, true, NOW).unwrap();
     // Exchange-style OOO (Auto-Submitted header), a Gmail bounce, a Precedence auto_reply,
     // and a subject-only OOO.
     e.insert_msg_with(G, &gt, "ooo", NOW + 10, "erin@x.test", false,
@@ -405,7 +408,7 @@ fn follow_up_survives_auto_replies_and_bounces() {
 fn a_real_reply_after_an_auto_reply_still_cancels() {
     let e = env();
     let mt = e.inbox_thread(M_INBOX);
-    e.w.follow_up_set(M, &mt, 1, NOW).unwrap();
+    e.w.follow_up_set(M, &mt, NOW + 1 * 86_400, true, NOW).unwrap();
     e.insert_msg_with(M, &mt, "ooo", NOW + 10, "erin@x.test", false, json!({"subject": "Automatic reply: hi", "extraHeaders": {"X-Autoreply": "yes"}}));
     e.w.on_mail_changed(&e.changed(M, &["ooo"]), NOW + 20);
     assert_eq!(e.w.follow_ups_list().unwrap().len(), 1);
@@ -439,7 +442,7 @@ fn automated_message_detection() {
 fn follow_up_reply_found_at_due_time_resolves_without_resurfacing() {
     let e = env();
     let mt = e.inbox_thread(M_INBOX);
-    e.w.follow_up_set(M, &mt, 1, NOW).unwrap();
+    e.w.follow_up_set(M, &mt, NOW + 1 * 86_400, true, NOW).unwrap();
     e.insert_msg(M, &mt, "late-r", NOW + 50, "erin@x.test", false); // missed by mail:changed
     e.w.tick(NOW + 86_400);
     assert!(e.engine.take().is_empty());
@@ -459,8 +462,8 @@ fn follow_up_on_microsoft_moves_from_archive_or_lifts_locally() {
     e.conn()
         .execute("INSERT INTO Thread (id, accountId, subject, data) VALUES (?1, ?2, 'Proposal', ?3)", params![sent_only, M, data.to_string()])
         .unwrap();
-    e.w.follow_up_set(M, &archived, 1, NOW).unwrap();
-    e.w.follow_up_set(M, &sent_only, 1, NOW).unwrap();
+    e.w.follow_up_set(M, &archived, NOW + 1 * 86_400, true, NOW).unwrap();
+    e.w.follow_up_set(M, &sent_only, NOW + 1 * 86_400, true, NOW).unwrap();
     e.w.tick(NOW + 86_400);
     let t = e.engine.take();
     assert_eq!(t.len(), 1, "only the archived thread has a copy to move");
@@ -503,7 +506,7 @@ fn one_scheduler_for_sends_snoozes_and_follow_ups() {
             now,
         )
         .unwrap();
-    e.w.follow_up_set(G, &gt, 1, now).unwrap();
+    e.w.follow_up_set(G, &gt, now + 1 * 86_400, true, now).unwrap();
     assert_eq!(e.appdb.next_due_at().unwrap(), Some(now + 300));
     e.w.snooze_set(&[target(G, &gt)], now + 100, now).unwrap();
     assert_eq!(e.appdb.next_due_at().unwrap(), Some(now + 100), "earliest of all three");
@@ -584,4 +587,185 @@ fn late_scheduled_sends_are_held_past_the_threshold() {
     assert_eq!(e.appdb.outbox_get(&late2.id).unwrap().send_at, None);
     let r = compose.outbox_reschedule(&late2.id, crate::appdb::now_unix() + 600).unwrap();
     assert!(!r.needs_confirmation && r.send_at.is_some());
+}
+
+// ---- 0.2.11: Remind (docs/m1-design.md "Send later and Remind") ------------------------------
+
+fn outside_inbox(e: &Env, acct: &str, inbox: &str, n: usize) -> String {
+    e.one(&format!(
+        "SELECT id FROM Thread WHERE accountId = '{acct}' AND id NOT IN (SELECT id FROM ThreadCategory WHERE value = '{inbox}') ORDER BY id LIMIT 1 OFFSET {n}"
+    ))
+}
+
+fn start(e: &Env, acct: &str, thread: &str, due: i64, if_no_reply: bool, hmid: Option<&str>) -> crate::appdb::FollowUp {
+    e.appdb
+        .follow_up_start(
+            NewFollowUp {
+                account_id: acct,
+                thread_id: thread,
+                due,
+                cancel_on_reply: if_no_reply,
+                sent_message_id: None,
+                sent_hmid: hmid,
+                sent_at: Some(NOW),
+            },
+            NOW,
+        )
+        .unwrap()
+}
+
+/// E3: follow_up_set takes a due time and a mode, and refuses a time that has passed.
+#[test]
+fn follow_up_set_takes_a_time_and_a_mode() {
+    let e = env();
+    let gt = outside_inbox(&e, G, G_INBOX, 0);
+    assert!(matches!(e.w.follow_up_set(G, &gt, NOW - 1, true, NOW), Err(WorkflowError::Invalid(_))));
+    assert!(matches!(e.w.follow_up_set(G, &gt, NOW + 400 * 86_400, true, NOW), Err(WorkflowError::Invalid(_))));
+    let v = e.w.follow_up_set(G, &gt, NOW + 7200, false, NOW).unwrap();
+    assert_eq!((v.due, v.cancel_on_reply), (NOW + 7200, false));
+    let l = e.w.follow_ups_list().unwrap();
+    assert_eq!(l.len(), 1);
+    assert!(!l[0].cancel_on_reply);
+    assert!(l[0].sent_at.is_some());
+    // A new time replaces it (one active per thread).
+    e.w.follow_up_set(G, &gt, NOW + 9000, true, NOW).unwrap();
+    let l = e.w.follow_ups_list().unwrap();
+    assert_eq!((l.len(), l[0].due, l[0].cancel_on_reply), (1, NOW + 9000, true));
+}
+
+/// Review fix: a reminder set on a thread where someone already answered my last message
+/// counts replies from now on, so it fires (instead of resolving as replied at once).
+#[test]
+fn reminder_on_an_already_answered_thread_counts_replies_from_now() {
+    let e = env();
+    let gt = outside_inbox(&e, G, G_INBOX, 0);
+    e.insert_msg(G, &gt, "mine-1", NOW - 3 * 86_400, G_ME, false);
+    e.insert_msg(G, &gt, "theirs-1", NOW - 2 * 86_400, "dana@x.test", false);
+    e.w.follow_up_set(G, &gt, NOW + 3600, true, NOW).unwrap();
+    e.w.note_sync_state(G, SyncState::Idle);
+    e.w.on_mail_changed(&e.changed(G, &["theirs-1"]), NOW + 10);
+    assert_eq!(e.w.follow_ups_list().unwrap().len(), 1, "the old answer does not cancel it");
+    e.w.tick(NOW + 3600);
+    let ev = e.events.take();
+    assert_eq!(ev.len(), 1, "it fires");
+    // A reply after the reminder was set still cancels a new one.
+    e.w.follow_up_set(G, &gt, NOW + 7200, true, NOW + 3700).unwrap();
+    e.insert_msg(G, &gt, "theirs-2", NOW + 3800, "dana@x.test", false);
+    e.w.on_mail_changed(&e.changed(G, &["theirs-2"]), NOW + 3810);
+    e.w.tick(NOW + 7200);
+    assert!(e.events.take().is_empty());
+    assert!(e.w.follow_ups_list().unwrap().is_empty(), "resolved as replied");
+}
+
+/// "Regardless": a reply does not cancel it; it fires at its time.
+#[test]
+fn regardless_reminder_fires_even_after_a_reply() {
+    let e = env();
+    let gt = outside_inbox(&e, G, G_INBOX, 0);
+    e.w.follow_up_set(G, &gt, NOW + 3600, false, NOW).unwrap();
+    e.insert_msg(G, &gt, "rg-r", NOW + 100, "dana@x.test", false);
+    e.w.on_mail_changed(&e.changed(G, &["rg-r"]), NOW + 110);
+    assert_eq!(e.w.follow_ups_list().unwrap().len(), 1);
+    e.w.tick(NOW + 3600);
+    let ev = e.events.take();
+    assert_eq!(ev[0].items[0].reason, REASON_FOLLOW_UP);
+    assert_eq!(ev[0].items[0].sent_at, Some(NOW), "R19: 'sent 3 days ago'");
+}
+
+/// D3 clause 5 (G4): a reply that lands on another account, naming the sent message in
+/// In-Reply-To, cancels the reminder; so does one found at fire time through References.
+#[test]
+fn a_reply_on_another_account_cancels_the_reminder() {
+    let e = env();
+    let gt = outside_inbox(&e, G, G_INBOX, 0);
+    start(&e, G, &gt, NOW + 86_400, true, Some("orig-1@acme-workspace.test"));
+    // Dana answers to the Microsoft address (she had both); the reply carries In-Reply-To.
+    let mt = e.inbox_thread(M_INBOX);
+    e.insert_msg_with(M, &mt, "x-acct", NOW + 50, "dana@x.test", false, json!({"rthMsgId": "orig-1@acme-workspace.test"}));
+    e.w.on_mail_changed(&e.changed(M, &["x-acct"]), NOW + 60);
+    assert!(e.w.follow_ups_list().unwrap().is_empty(), "cancelled by a reply on the other account");
+
+    // Missed by mail:changed; found at fire time through the engine's ThreadReference.
+    let gt2 = outside_inbox(&e, G, G_INBOX, 1);
+    start(&e, G, &gt2, NOW + 86_400, true, Some("orig-2@acme-workspace.test"));
+    let mt2 = "t:m-other";
+    e.conn()
+        .execute("INSERT INTO ThreadReference (threadId, accountId, headerMessageId) VALUES (?1, ?2, ?3)", params![mt2, M, "orig-2@acme-workspace.test"])
+        .unwrap();
+    e.insert_msg(M, mt2, "x-acct2", NOW + 70, "erin@x.test", false);
+    // My own message on the other account does not count.
+    let gt3 = outside_inbox(&e, G, G_INBOX, 2);
+    start(&e, G, &gt3, NOW + 86_400, true, Some("orig-3@acme-workspace.test"));
+    e.conn()
+        .execute("INSERT INTO ThreadReference (threadId, accountId, headerMessageId) VALUES ('t:m3', ?1, 'orig-3@acme-workspace.test')", params![M])
+        .unwrap();
+    e.insert_msg(M, "t:m3", "x-own", NOW + 80, M_ME, false);
+    e.w.tick(NOW + 86_400);
+    let ev = e.events.take();
+    let back: Vec<&str> = ev.iter().flat_map(|x| x.items.iter().map(|i| i.thread_id.as_str())).collect();
+    assert_eq!(back, [gt3.as_str()], "only the one nobody answered returns");
+}
+
+/// R16 (G8): a due reminder waits for its account's sync pass; an Idle state releases it at
+/// once; without one it fires after 30 minutes of app time, marked unchecked.
+#[test]
+fn due_reminder_waits_for_a_sync_pass() {
+    let e = env();
+    let gt = outside_inbox(&e, G, G_INBOX, 0);
+    let due = NOW + 3600;
+    e.w.follow_up_set(G, &gt, due, true, NOW).unwrap();
+    // Relaunch: the account has not synced yet.
+    e.w.note_sync_state(G, SyncState::Starting);
+    e.w.tick(due);
+    assert!(e.events.take().is_empty(), "waits for the sync");
+    assert_eq!(e.appdb.next_due_at().unwrap(), Some(due + SYNC_RECHECK_SECS), "re-armed, no spin");
+    // The sync pass brings the reply that was on the server.
+    e.insert_msg(G, &gt, "srv-r", NOW + 500, "dana@x.test", false);
+    e.w.note_sync_state(G, SyncState::Idle);
+    assert_eq!(e.appdb.next_due_at().unwrap(), Some(due), "released by the sync pass");
+    e.w.tick(due + 5);
+    assert!(e.events.take().is_empty());
+    assert!(e.w.follow_ups_list().unwrap().is_empty(), "resolved as replied");
+
+    // No sync within 30 minutes: it fires anyway, marked "couldn't check for replies".
+    let gt2 = outside_inbox(&e, G, G_INBOX, 1);
+    e.w.follow_up_set(G, &gt2, due, true, NOW).unwrap();
+    e.w.on_wake();
+    let mut t = due;
+    while t < due + SYNC_WAIT_MAX_SECS {
+        e.w.tick(t);
+        assert!(e.events.take().is_empty(), "still waiting at {}", t - due);
+        t = e.appdb.next_due_at().unwrap().unwrap();
+    }
+    e.w.tick(t);
+    let ev = e.events.take();
+    assert_eq!(ev.len(), 1);
+    assert!(ev[0].items[0].unchecked);
+    assert!(e.w.returned_list().iter().any(|r| r.thread_id == gt2 && r.unchecked));
+
+    // A sleep is seen by the pass itself (wall clock ahead of the sleep-excluding clock), so a
+    // reminder due during the sleep waits for a fresh sync even before the wake hook runs.
+    e.w.note_sync_state(G, SyncState::Idle);
+    let gt4 = outside_inbox(&e, G, G_INBOX, 3);
+    let due4 = t + 7200;
+    e.w.follow_up_set(G, &gt4, due4, true, NOW).unwrap();
+    let (wall, mono) = (std::time::SystemTime::now(), std::time::Instant::now());
+    e.w.detect_sleep(wall, mono);
+    e.w.detect_sleep(wall + std::time::Duration::from_secs(9 * 3600), mono + std::time::Duration::from_secs(2));
+    e.w.tick(due4 + 60);
+    assert!(e.events.take().is_empty(), "waits for the post-wake sync");
+    // The account syncs; the late wake hook does not undo that.
+    e.w.note_sync_state(G, SyncState::Idle);
+    e.w.on_wake();
+    e.w.tick(due4 + 70);
+    let ev = e.events.take();
+    assert_eq!(ev.len(), 1);
+    assert!(!ev[0].items[0].unchecked, "checked after the sync pass");
+
+    // "Regardless" reminders do not wait: there is no reply to check.
+    let gt3 = outside_inbox(&e, G, G_INBOX, 2);
+    e.w.follow_up_set(G, &gt3, due, false, NOW).unwrap();
+    e.w.note_sync_state(G, SyncState::Starting);
+    e.w.tick(due);
+    assert_eq!(e.events.take().len(), 1);
 }

@@ -17,7 +17,8 @@ const NOTICE_KEY = "outbox-attention";
 /** failed / unknown rows to announce: not owned by a composer toast, not announced yet. */
 export function toAnnounce(items: OutboxItemM4[], announced: Set<string>, owned: (id: string) => boolean): OutboxItemM4[] {
   return items.filter(
-    (o) => (o.state === "failed" || o.state === "unknown") && !owned(o.id) && !announced.has(`${o.id}:${o.state}:${o.attempts}`),
+    // A failed send with an automatic retry pending (R9) is not announced until the retries are used up.
+    (o) => (o.state === "failed" || o.state === "unknown") && !(o.state === "failed" && o.autoRetryAt) && !owned(o.id) && !announced.has(`${o.id}:${o.state}:${o.attempts}`),
   );
 }
 

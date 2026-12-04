@@ -28,15 +28,17 @@ import { editorSelection, focusEditorAt, signatureInEditor, swapSignature } from
 import { invalidateSignatures, loadSignatures, peekSignatures } from "../settings/signatureCache";
 import type { Signature } from "../settings/api";
 import { RecipientField, type RecipientFieldHandle } from "./RecipientField";
+import { MovesContext, useRecipientMoves } from "./recipientMoves";
 import { isValidEmail } from "./recipients";
 import "./composer.css";
 import { AiComposer, type AiComposerGuard } from "../ai/AiComposer";
 import { cleanBody } from "../ai/insert";
 import { composerTakesEsc } from "../ai/escOrder";
 import { WhenPicker } from "../snooze/WhenPicker";
-import { FollowUpControl } from "../snooze/FollowUp";
-import { nextFollowUp } from "../snooze/model";
+import { RemindChip } from "../snooze/FollowUp";
+import { REMIND_PRESETS, autoRemind, modeText, remindConflictReason, remindConflicts, remindFrom, remindFromDraft, remindOptions, remindToastText, remindValidator, type RemindState } from "../snooze/remind";
 import { getSetting, useSettings } from "../settings/store";
+import type { RemindOptions } from "../../lib/api";
 import { IconClockSmall } from "../snooze/icons";
 import { MAX_ATTACH, uploadFiles, type LocalAtt } from "./attachments";
 import { closeKind, initialSchedule, sendTime } from "./schedule";
@@ -73,8 +75,10 @@ export interface SendRequest {
   /** M4 send later (SND-2): unix seconds + its label for the toast. */
   sendAt?: number;
   sendAtLabel?: string;
-  /** M4 follow-up (SNZ-5): remind if no reply in N days. */
-  followUpDays?: number | null;
+  /** SNZ-5 "remind me": stored with the send (R12). */
+  remind?: RemindOptions;
+  /** The send toast's reminder line ("Reminder Mon 7 Dec, 09:00 if no reply."). */
+  remindText?: string;
   /** Everything on screen; the backend applies it atomically with the send. */
   patch?: DraftPatch;
 }
@@ -96,7 +100,7 @@ interface Props {
   onSend: (req: SendRequest) => void;
 }
 
-const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.signature", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.followUp"]);
+const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.signature", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.remind"]);
 
 export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
   const reopen = init.reopen;
@@ -142,12 +146,43 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const [confirmFrom, setConfirmFrom] = useState(false);
   // CMP-8 default comes from settings (`compose.sendAndMarkDone`, M6).
   const [markDone, setMarkDone] = useState((init.kind === "reply" || init.kind === "replyAll") && getSetting("compose.sendAndMarkDone"));
-  // M4: send later picker (⌘⇧L) and follow-up reminder (⌥⌘R).
+  // M4: send later picker (⌘⇧L) and the Remind picker (⌘⇧H, ⌥⌘R; SNZ-5).
   const [laterOpen, setLaterOpen] = useState(false);
-  const [followUp, setFollowUp] = useState<number | null>(reopen?.followUpDays ?? null);
+  const [remind, setRemindState] = useState<RemindState | null>(() => remindFromDraft(reopen));
+  const [remindOpen, setRemindOpen] = useState(false);
+  // The mode the picker sets: the reminder's, else the default (Settings → Reminders).
+  const [remindMode, setRemindMode] = useState<boolean>(() => remindFromDraft(reopen)?.ifNoReply ?? getSetting("remind.defaultMode") !== "regardless");
+  // E4: a default reminder fills the chip until the owner changes or removes it.
+  const remindTouched = useRef(!!reopen);
+  const setRemind = (r: RemindState | null) => {
+    remindTouched.current = true;
+    setRemindState(r);
+  };
   // SND-3: a scheduled send opened for editing keeps its time: ⌘↵ re-queues it for then.
   // Clearing it sends now; picking a new time in Send later replaces it.
   const [scheduled, setScheduled] = useState(() => initialSchedule(reopen));
+  // E4: default reminders (Settings → Reminders, off by default): pre-filled while the owner
+  // has not touched the chip, so it is visible before sending and removed with the same key.
+  // "Weekdays only" depends on when it goes, so it is worked out from the send time (Send
+  // later, else now) here and again at ⌘↵.
+  const autoFor = (recipients: Participant[], sendAt: number): RemindState | null => {
+    const auto = getSetting("remind.auto");
+    if (auto !== "external") return null;
+    return autoRemind(
+      { auto, days: getSetting("remind.autoDays"), weekdaysOnly: getSetting("remind.weekdaysOnly"), ifNoReply: getSetting("remind.defaultMode") !== "regardless" },
+      recipients,
+      getSetting("internalDomains"),
+      mine,
+      sendAt,
+    );
+  };
+  const scheduledAt = scheduled && scheduled.at > Date.now() / 1000 ? scheduled.at : null;
+  useEffect(() => {
+    if (remindTouched.current) return;
+    if (getSetting("remind.auto") !== "external") return;
+    setRemindState(autoFor([...to, ...cc, ...bcc], scheduledAt ?? Math.floor(Date.now() / 1000)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [to, cc, bcc, scheduledAt]);
   const [dragging, setDragging] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
@@ -157,6 +192,23 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const toRef = useRef<RecipientFieldHandle>(null);
   const ccRef = useRef<RecipientFieldHandle>(null);
   const bccRef = useRef<RecipientFieldHandle>(null);
+  // To / Cc / Bcc: each field's change marks the draft edited; chips move between them (drag,
+  // ⌥⌘T / ⌥⌘C / ⌥⌘B, the chip menu; recipientMoves.ts).
+  const setRcpt = {
+    to: (v: Participant[]) => {
+      setTo(v);
+      edit("to", { to: v });
+    },
+    cc: (v: Participant[]) => {
+      setCc(v);
+      edit("cc", { cc: v });
+    },
+    bcc: (v: Participant[]) => {
+      setBcc(v);
+      edit("bcc", { bcc: v });
+    },
+  };
+  const moves = useRecipientMoves({ to, cc, bcc }, setRcpt, showCopies, setShowCopies);
   const subjectRef = useRef<HTMLInputElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const finished = useRef(false);
@@ -429,6 +481,17 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     // SND-3: keep the original schedule unless a new time was picked. A time that has already
     // passed sends now (the undo window still applies).
     const when = sendTime(later, scheduled, Date.now() / 1000);
+    // E2: a reminder that is not after the send time: ⌘↵ opens the Remind picker instead.
+    const conflict = remindConflictReason(remind, when?.at);
+    if (conflict) {
+      if (later) setScheduled({ at: later.at, label: later.label });
+      setProblem(conflict);
+      openRemind();
+      return true;
+    }
+    const sendAt = when?.at ?? Math.floor(Date.now() / 1000);
+    // E4: an untouched default reminder is worked out for the real send time (weekdays only).
+    const rem = !remindTouched.current && remind ? autoFor(all, sendAt) : remind;
     finished.current = true;
     autosave.schedule(p);
     onSend({
@@ -442,7 +505,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       subject: p.subject ?? "",
       sendAt: when?.at,
       sendAtLabel: when?.label,
-      followUpDays: followUp,
+      remind: remindOptions(rem),
+      remindText: rem ? remindToastText(rem, sendAt) : undefined,
       patch: p,
     });
     return true;
@@ -459,7 +523,35 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   };
   const toggleSwitcher = () => (switcher ? closeSwitcher() : setSwitcher(true));
 
+  const closeRemind = () => {
+    setRemindOpen(false);
+    refocus();
+  };
+  const openRemind = () => {
+    setLaterOpen(false);
+    setSwitcher(false);
+    setSigOpen(false);
+    setRemindMode(remind?.ifNoReply ?? getSetting("remind.defaultMode") !== "regardless");
+    setRemindOpen(true);
+  };
+  /** ⌘⇧H / ⌥⌘R: open the picker; again with it open: toggle "if no reply" / "regardless". */
+  const remindKey = () => {
+    if (!remindOpen) openRemind();
+    else toggleRemindMode();
+    return true;
+  };
+  const toggleRemindMode = () => {
+    setRemindMode((m) => {
+      const next = !m;
+      if (remind) setRemind({ ...remind, ifNoReply: next });
+      return next;
+    });
+  };
   const close = () => {
+    if (remindOpen) {
+      closeRemind();
+      return true;
+    }
     if (laterOpen) {
       closeLater();
       return true;
@@ -516,7 +608,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         subject: p.subject ?? d.subject,
         bodyHtml: p.bodyHtml ?? d.bodyHtml,
         scheduledFor: scheduled?.at,
-        followUpDays: followUp ?? undefined,
+        remind: remindOptions(remind),
       } satisfies DraftState;
     });
     onClose("discarded", { draft, discard: drop });
@@ -531,10 +623,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     toggleLater();
     return true;
   });
-  useCommand("composer.followUp", () => {
-    setFollowUp((d) => nextFollowUp(d));
-    return true;
-  });
+  useCommand("composer.remind", remindKey);
   useCommand("composer.from", () => {
     toggleSwitcher();
     return true;
@@ -787,29 +876,29 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         </div>
       )}
 
-      <RecipientField
-        ref={toRef}
-        label="To"
-        value={to}
-        exclude={[...cc, ...bcc]}
-        onChange={(v) => {
-          setTo(v);
-          edit("to", { to: v });
-        }}
-        trailing={
-          !showCopies && (
-            <button className="cf-copies" tabIndex={-1} onClick={() => { setShowCopies(true); setTimeout(() => ccRef.current?.focus()); }} title="Add Cc and Bcc">
-              Cc Bcc
-            </button>
-          )
-        }
-      />
-      {showCopies && (
-        <>
-          <RecipientField ref={ccRef} label="Cc" value={cc} exclude={[...to, ...bcc]} onChange={(v) => { setCc(v); edit("cc", { cc: v }); }} />
-          <RecipientField ref={bccRef} label="Bcc" value={bcc} exclude={[...to, ...cc]} onChange={(v) => { setBcc(v); edit("bcc", { bcc: v }); }} />
-        </>
-      )}
+      <MovesContext.Provider value={moves}>
+        <RecipientField
+          ref={toRef}
+          label="To"
+          field="to"
+          value={to}
+          exclude={[...cc, ...bcc]}
+          onChange={setRcpt.to}
+          trailing={
+            !showCopies && (
+              <button className="cf-copies" tabIndex={-1} onClick={() => { setShowCopies(true); setTimeout(() => ccRef.current?.focus()); }} title="Add Cc and Bcc">
+                Cc Bcc
+              </button>
+            )
+          }
+        />
+        {showCopies && (
+          <>
+            <RecipientField ref={ccRef} label="Cc" field="cc" value={cc} exclude={[...to, ...bcc]} onChange={setRcpt.cc} />
+            <RecipientField ref={bccRef} label="Bcc" field="bcc" value={bcc} exclude={[...to, ...cc]} onChange={setRcpt.bcc} />
+          </>
+        )}
+      </MovesContext.Provider>
       <div className="cf-row">
         <label className="cf-label" htmlFor="cmp-subject">Subject</label>
         <input
@@ -893,7 +982,18 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             </button>
           </span>
         )}
-        <FollowUpControl days={followUp} onChange={(d) => { setFollowUp(d); keepFocusIn(); }} keys={displayKeys(keymap.keysFor("composer.followUp")[0] ?? "mod+alt+r")} />
+        <RemindChip
+          remind={remind}
+          sendAt={keeps ? scheduled!.at : undefined}
+          conflict={remindConflicts(remind, keeps ? scheduled!.at : undefined)}
+          open={remindOpen}
+          onOpen={() => (remindOpen ? closeRemind() : openRemind())}
+          onRemove={() => {
+            setRemind(null);
+            keepFocusIn();
+          }}
+          keys={displayKeys(keymap.keysFor("composer.remind")[0] ?? "mod+shift+h")}
+        />
         <button
           className={`cmp-sig${sigOpen ? " is-open" : ""}`}
           onClick={() => (sigOpen ? closeSig() : openSig())}
@@ -910,6 +1010,40 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           </label>
         )}
         {problem && <span className="cmp-problem" role="alert">{problem}</span>}
+        {remindOpen && (
+          <WhenPicker
+            inline
+            title="Remind me"
+            verb="Remind"
+            headerNote={`${modeText(remindMode)}${keeps ? " · after it sends" : ""}`}
+            current={remind ? (remind.at ?? (keeps ? scheduled!.at : Math.floor(Date.now() / 1000)) + (remind.afterSendSecs ?? 0)) : null}
+            presetInputs={REMIND_PRESETS}
+            base={keeps ? new Date(scheduled!.at * 1000) : undefined}
+            validate={remindValidator(keeps ? scheduled!.at : undefined)}
+            onKey={(e) => {
+              const c = chordFromEvent(e.nativeEvent);
+              const ks = keymap.keysFor("composer.remind");
+              if (c && ks.includes(c)) {
+                toggleRemindMode();
+                return true;
+              }
+              return false;
+            }}
+            options={[
+              { id: "ifNoReply", label: "If no reply", pressed: remindMode, onSelect: () => remindMode || toggleRemindMode() },
+              { id: "regardless", label: "Regardless", pressed: !remindMode, onSelect: () => remindMode && toggleRemindMode() },
+              ...(remind ? [{ id: "remove", label: "Remove reminder", onSelect: () => { setRemind(null); closeRemind(); } }] : []),
+            ]}
+            onClose={closeRemind}
+            onPick={(at, _label, input, result) => {
+              const base = keeps ? new Date(scheduled!.at * 1000) : new Date();
+              const r = result ? remindFrom(input, result, base, remindMode) : { at: Math.floor(at.getTime() / 1000), ifNoReply: remindMode };
+              setRemind(r);
+              setProblem(null);
+              closeRemind();
+            }}
+          />
+        )}
         {laterOpen && (
           <WhenPicker
             inline

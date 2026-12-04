@@ -105,7 +105,7 @@ struct AccountsFile {
 pub struct AccountStore {
     path: PathBuf,
     records: Mutex<Vec<AccountRecord>>,
-    /// Keychain service of the token items (`paths::KEYCHAIN_SERVICE`; a throwaway one in tests).
+    /// Keychain service of the token items (`paths::keychain_service()`; a throwaway one in tests).
     service: String,
     /// Accounts whose local data is being deleted (ACC-6): hidden from `active()` so compose
     /// and workflow stop using them before the record itself goes.
@@ -130,7 +130,7 @@ impl AccountStore {
         Ok(Self {
             path,
             records: Mutex::new(records),
-            service: crate::paths::KEYCHAIN_SERVICE.to_string(),
+            service: crate::paths::keychain_service().to_string(),
             purging: Mutex::new(Default::default()),
         })
     }

@@ -1,8 +1,11 @@
 //! Menu-bar helper (PRD SND-4) and Dock badge (NAV-7).
 //!
-//! - A tray icon with "Open Peregrine", the number of scheduled sends, and "Quit Peregrine".
-//! - Closing the main window hides it; the process (engines, compose/snooze scheduler) keeps
-//!   running. Quit (tray, app menu or Cmd+Q) really exits; `RunEvent::Exit` stops the engines.
+//! - A menu-bar icon (template image) whose menu has: Open Peregrine, New Email, Check Mail Now;
+//!   the Inbox's unread count, scheduled sends (SND-5) and snoozes and reminders due today
+//!   (each opens its view); Settings…; Quit Peregrine.
+//! - Closing the main window hides it (native::window); the process (engines, compose/snooze
+//!   scheduler) keeps running. Quit (tray, app menu or Cmd+Q) really exits; `RunEvent::Exit`
+//!   stops the engines.
 //! - Dock badge (NAV-7) = unread conversations in the splits chosen for notifications
 //!   (`notify.splits`; "inbox" = the whole inbox), none when notifications are off. Refreshed on
 //!   `mail:changed`, on `settings:changed` for the notify keys and on `splits:changed`.
@@ -12,40 +15,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Listener, Manager, Runtime, Window, WindowEvent};
+use tauri::{AppHandle, Listener, Manager, Runtime};
 
 use crate::appdb::{AppDb, OutboxState};
 use crate::db::Db;
+use crate::native::Intent;
 
-pub const MAIN_WINDOW: &str = "main";
-static QUITTING: AtomicBool = AtomicBool::new(false);
+pub use crate::native::window::{MAIN_WINDOW, clear_quitting, on_window_event, set_quitting, show_main};
+
 static BADGE_PENDING: AtomicBool = AtomicBool::new(false);
-
-/// The app is exiting for real (window close must not be intercepted any more).
-pub fn set_quitting() {
-    QUITTING.store(true, Ordering::SeqCst);
-}
-
-/// `Builder::on_window_event`: closing the main window hides it instead of quitting.
-pub fn on_window_event<R: Runtime>(w: &Window<R>, e: &WindowEvent) {
-    if let WindowEvent::CloseRequested { api, .. } = e
-        && w.label() == MAIN_WINDOW
-        && !QUITTING.load(Ordering::SeqCst)
-    {
-        api.prevent_close();
-        if let Err(err) = w.hide() {
-            log::warn!("tray: hide main window: {err}");
-        }
-    }
-}
-
-pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
-    if let Some(w) = app.get_webview_window(MAIN_WINDOW) {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
-    }
-}
 
 /// Label of the count item: scheduled sends, including ones held as late (SND-5).
 pub fn scheduled_label(n: usize, late: usize) -> String {
@@ -55,6 +33,45 @@ pub fn scheduled_label(n: usize, late: usize) -> String {
         n => format!("{n} scheduled sends"),
     };
     if late > 0 { format!("{base} ({late} waiting for you)") } else { base }
+}
+
+/// Label of the Inbox item.
+pub fn unread_label(n: i64) -> String {
+    match n {
+        n if n <= 0 => "Inbox: no unread".to_string(),
+        1 => "Inbox: 1 unread".to_string(),
+        n => format!("Inbox: {n} unread"),
+    }
+}
+
+/// Label of the Reminders item: snoozes that come back and reminders that come due before
+/// midnight (its click opens the Reminders view, which lists both).
+pub fn reminders_label(n: usize) -> String {
+    match n {
+        0 => "Reminders: none today".to_string(),
+        n => format!("Reminders: {n} today"),
+    }
+}
+
+/// Active snoozes that wake, and active reminders ("remind me", "if no reply") that come due,
+/// before the end of the local day.
+pub fn reminders_today(appdb: &AppDb, now: i64) -> usize {
+    let end = crate::search::dates::end_of_day(now, crate::search::dates::Tz::Local);
+    let snoozes = match appdb.snooze_list_active() {
+        Ok(v) => v.iter().filter(|s| s.until < end).count(),
+        Err(e) => {
+            log::warn!("tray: snooze count: {e}");
+            0
+        }
+    };
+    let reminders = match appdb.follow_up_list_active() {
+        Ok(v) => v.iter().filter(|f| f.due < end).count(),
+        Err(e) => {
+            log::warn!("tray: reminder count: {e}");
+            0
+        }
+    };
+    snoozes + reminders
 }
 
 fn scheduled_counts(appdb: &AppDb) -> (usize, usize) {
@@ -106,6 +123,8 @@ pub struct Badge {
     pub appdb: Arc<AppDb>,
     pub mail: Arc<Db>,
     pub splits: Arc<crate::splits::SplitEngine>,
+    /// Also run on every refresh (the menu-bar counts), off the main thread.
+    pub on_refresh: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl Badge {
@@ -128,6 +147,9 @@ impl Badge {
 }
 
 fn set_badge<R: Runtime>(app: &AppHandle<R>, badge: &Badge) {
+    if let Some(f) = &badge.on_refresh {
+        f();
+    }
     let n = badge.count();
     if let Some(w) = app.get_webview_window(MAIN_WINDOW)
         && let Err(e) = w.set_badge_count((n > 0).then_some(n))
@@ -137,20 +159,38 @@ fn set_badge<R: Runtime>(app: &AppHandle<R>, badge: &Badge) {
 }
 
 pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate::splits::SplitEngine>) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Open Peregrine", true, None::<&str>)?;
+    let item = |id: &str, text: String| MenuItem::with_id(app, id, text, true, None::<&str>);
+    let open = item("tray.open", "Open Peregrine".into())?;
+    let compose = item("tray.compose", "New Email".into())?;
+    let check = item("tray.check", "Check Mail Now".into())?;
+    // Counts start empty and fill in off the main thread (setup must not wait on the mail DB).
+    let inbox = item("tray.inbox", "Inbox".into())?;
     let (n, late) = scheduled_counts(&appdb);
-    let count = MenuItem::with_id(app, "scheduled", scheduled_label(n, late), true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Peregrine", true, Some("CmdOrCtrl+Q"))?;
-    let menu = Menu::with_items(app, &[&open, &count, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let count = item("tray.scheduled", scheduled_label(n, late))?;
+    let snoozed = item("tray.snoozed", reminders_label(reminders_today(&appdb, crate::appdb::now_unix())))?;
+    let settings = item("tray.settings", "Settings…".into())?;
+    let quit = MenuItem::with_id(app, "tray.quit", "Quit Peregrine", true, Some("CmdOrCtrl+Q"))?;
+    let sep = || PredefinedMenuItem::separator(app);
+    let menu = Menu::with_items(
+        app,
+        &[&open, &compose, &check, &sep()?, &inbox, &count, &snoozed, &sep()?, &settings, &sep()?, &quit],
+    )?;
 
+    let cmd = |app: &AppHandle, id: &str| crate::native::deliver(app, Intent::Command { id: id.into() });
     let mut b = TrayIconBuilder::with_id("peregrine")
         .tooltip("Peregrine")
         .menu(&menu)
         .show_menu_on_left_click(true)
-        .on_menu_event(|app, e| match e.id().as_ref() {
-            // The count item opens the app too (the Scheduled view lives there).
-            "open" | "scheduled" => show_main(app),
-            "quit" => {
+        .on_menu_event(move |app, e| match e.id().as_ref() {
+            "tray.open" => show_main(app),
+            "tray.compose" => cmd(app, "compose.new"),
+            // A background action: syncs without raising the window.
+            "tray.check" => crate::native::check_mail(app),
+            "tray.inbox" => cmd(app, "go.inbox"),
+            "tray.scheduled" => cmd(app, "go.scheduled"),
+            "tray.snoozed" => cmd(app, "go.snoozed"),
+            "tray.settings" => cmd(app, "settings.open"),
+            "tray.quit" => {
                 set_quitting();
                 app.exit(0);
             }
@@ -169,7 +209,7 @@ pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate
     }
     b.build(app)?;
 
-    // Keep the count current.
+    // Keep the counts current.
     let db = appdb.clone();
     let item = count.clone();
     app.listen_any(crate::compose::EVENT_OUTBOX_UPDATE, move |_| {
@@ -182,9 +222,29 @@ pub fn init(app: &AppHandle, appdb: Arc<AppDb>, mail: Arc<Db>, splits: Arc<crate
             }
         });
     });
+    let refresh_snoozed = {
+        let (db, item) = (appdb.clone(), snoozed.clone());
+        move || {
+            let (db, item) = (db.clone(), item.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = item.set_text(reminders_label(reminders_today(&db, crate::appdb::now_unix())));
+            });
+        }
+    };
+    for ev in [crate::snooze::EVENT_SNOOZE_CHANGED, crate::snooze::EVENT_SNOOZE_RETURNED] {
+        let r = refresh_snoozed.clone();
+        app.listen_any(ev, move |_| r());
+    }
 
     // Dock badge (NAV-7): at launch, on every mail change and when the chosen splits change.
-    let badge = Arc::new(Badge { appdb: appdb.clone(), mail, splits });
+    let on_refresh: Box<dyn Fn() + Send + Sync> = {
+        let (mail, inbox) = (mail.clone(), inbox.clone());
+        Box::new(move || {
+            let _ = inbox.set_text(unread_label(unread_inbox(&mail)));
+            refresh_snoozed();
+        })
+    };
+    let badge = Arc::new(Badge { appdb: appdb.clone(), mail, splits, on_refresh: Some(on_refresh) });
     // Off the main thread: with splits chosen the count needs split membership (tens to
     // hundreds of ms on a large mailbox), and `setup` blocks the window's first load (B4).
     {
@@ -229,7 +289,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use super::{Badge, badge_count, scheduled_label, unread_inbox};
+    use super::{Badge, badge_count, reminders_label, reminders_today, scheduled_label, unread_inbox, unread_label};
     use crate::appdb::AppDb;
     use crate::db::Db;
     use crate::splits::{SplitEngine, SplitSummary};
@@ -269,7 +329,7 @@ mod tests {
         let splits = Arc::new(SplitEngine::new(appdb.clone(), Box::new(me)));
         let db = Arc::new(Db::new(mail));
         db.set_split_source(splits.clone());
-        let b = Badge { appdb: appdb.clone(), mail: db.clone(), splits: splits.clone() };
+        let b = Badge { appdb: appdb.clone(), mail: db.clone(), splits: splits.clone(), on_refresh: None };
         let list = splits.list(&db).unwrap();
         let unread = |name: &str| list.iter().find(|x| x.name == name).unwrap().unread as i64;
         let set = |v: serde_json::Value| appdb.setting_set(crate::reading::KEY_NOTIFY_SPLITS, &v).unwrap();
@@ -296,5 +356,51 @@ mod tests {
         assert_eq!(scheduled_label(0, 0), "No scheduled sends");
         assert_eq!(scheduled_label(1, 0), "1 scheduled send");
         assert_eq!(scheduled_label(3, 1), "3 scheduled sends (1 waiting for you)");
+        assert_eq!(unread_label(0), "Inbox: no unread");
+        assert_eq!(unread_label(1), "Inbox: 1 unread");
+        assert_eq!(unread_label(42), "Inbox: 42 unread");
+        assert_eq!(reminders_label(0), "Reminders: none today");
+        assert_eq!(reminders_label(1), "Reminders: 1 today");
+        assert_eq!(reminders_label(3), "Reminders: 3 today");
+    }
+
+    /// The Reminders item opens the Reminders view (snoozes and reminders): it counts both.
+    #[test]
+    fn reminders_today_counts_snoozes_and_reminders() {
+        use crate::appdb::{NewFollowUp, NewSnooze};
+        let dir = tempfile::tempdir().unwrap();
+        let appdb = AppDb::open(&dir.path().join("peregrine.db")).unwrap();
+        let now = crate::appdb::now_unix();
+        let end = crate::search::dates::end_of_day(now, crate::search::dates::Tz::Local);
+        assert_eq!(reminders_today(&appdb, now), 0);
+        // A reminder due today and nothing snoozed: counted.
+        let fu = |thread: &'static str, due: i64| NewFollowUp {
+            account_id: "a",
+            thread_id: thread,
+            due,
+            cancel_on_reply: true,
+            sent_message_id: None,
+            sent_hmid: None,
+            sent_at: None,
+        };
+        let today = appdb.follow_up_start(fu("t1", end - 1), now).unwrap();
+        assert_eq!(reminders_today(&appdb, now), 1);
+        // One due tomorrow is not.
+        appdb.follow_up_start(fu("t2", end + 3600), now).unwrap();
+        assert_eq!(reminders_today(&appdb, now), 1);
+        // A snooze back today adds to it; one back tomorrow does not.
+        let sz = |thread: &str, until: i64| NewSnooze {
+            account_id: "a".into(),
+            thread_id: thread.into(),
+            until,
+            original_folder_ids: vec![],
+            original_label_ids: vec![],
+        };
+        appdb.snooze_create(sz("t3", end - 1), now).unwrap();
+        appdb.snooze_create(sz("t4", end + 3600), now).unwrap();
+        assert_eq!(reminders_today(&appdb, now), 2);
+        // A cancelled reminder no longer counts.
+        appdb.follow_up_cancel(&today.id, now).unwrap();
+        assert_eq!(reminders_today(&appdb, now), 1);
     }
 }

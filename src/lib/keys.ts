@@ -163,6 +163,9 @@ export class Keymap {
   private availability = new Map<string, () => boolean>();
   private pending: { seq: string; at: number } | null = null;
   private pendingListeners = new Set<(seq: string | null) => void>();
+  /** Told (synchronously) whenever bindings, handlers or availability change: the macOS menu
+   *  bar mirrors which commands are live and their keys (src/app/nativeBridge.ts). */
+  private changeListeners = new Set<() => void>();
   /** The chord sequence being dispatched by `handle` (null outside it, e.g. a palette or click run). */
   private dispatching: string | null = null;
   /** The command that handled the last key `handle` consumed (null if none ran). */
@@ -181,6 +184,16 @@ export class Keymap {
     return this.dispatching === null ? null : this.pressAt;
   }
   private pressAt: number | null = null;
+
+  /** Listen for changes to bindings, handlers or availability; returns an unsubscribe. */
+  onChange(fn: () => void): () => void {
+    this.changeListeners.add(fn);
+    return () => this.changeListeners.delete(fn);
+  }
+
+  private changed(): void {
+    for (const fn of this.changeListeners) fn();
+  }
 
   define(def: CommandDef): void {
     this.defs.set(def.id, def);
@@ -201,6 +214,7 @@ export class Keymap {
       this.bindings.set(seq, ids);
     }
     this.rebuildPrefixes();
+    this.changed();
   }
 
   keysFor(id: string): string[] {
@@ -244,6 +258,7 @@ export class Keymap {
   /** Hide a command from `commands()` while `fn()` is false (e.g. AI commands without a key). */
   setAvailability(id: string, fn: () => boolean): void {
     this.availability.set(id, fn);
+    this.changed();
   }
 
   /** Every defined command with its *default* keys, regardless of availability (settings, SET-4). */
@@ -278,11 +293,13 @@ export class Keymap {
     const list = map.get(id) ?? [];
     list.push(handler);
     map.set(id, list);
+    this.changed();
     return () => {
       const cur = map.get(id);
       if (!cur) return;
       const i = cur.lastIndexOf(handler);
       if (i >= 0) cur.splice(i, 1);
+      this.changed();
     };
   }
 
@@ -391,7 +408,7 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "select.extendDown", title: "Extend selection down", keys: ["shift+j", "shift+down"], group: "Select", repeat: true },
   { id: "select.extendUp", title: "Extend selection up", keys: ["shift+k", "shift+up"], group: "Select", repeat: true },
   { id: "select.all", title: "Select all", keys: ["mod+a"], group: "Select" },
-  { id: "compose.new", title: "Compose", keys: ["c"], group: "Compose" },
+  { id: "compose.new", title: "Compose", keys: ["c", "mod+n"], group: "Compose" },
   { id: "compose.reply", title: "Reply", keys: ["r"], group: "Compose" },
   { id: "compose.replyAll", title: "Reply all (in a conversation)", keys: ["enter"], group: "Compose" },
   { id: "compose.forward", title: "Forward", keys: ["f"], group: "Compose" },
@@ -414,20 +431,28 @@ export const M5_COMMANDS: CommandDef[] = [
 export const M4_COMMANDS: CommandDef[] = [
   { id: "snooze.open", title: "Snooze…", keys: ["h"], group: "Triage" },
   { id: "snooze.cancel", title: "Unsnooze (in Snoozed)", keys: ["backspace"], group: "Triage" },
-  { id: "go.snoozed", title: "Go to Snoozed", keys: ["g h"], group: "Go to" },
+  { id: "go.snoozed", title: "Go to Reminders (snoozed and reminders)", keys: ["g h"], group: "Go to" },
   { id: "go.scheduled", title: "Go to Scheduled", keys: ["g o"], group: "Go to" },
   { id: "scheduled.cancel", title: "Cancel scheduled send (in Scheduled)", keys: ["backspace"], group: "Compose" },
   { id: "scheduled.sendNow", title: "Send now (in Scheduled)", keys: ["mod+enter"], group: "Compose" },
   { id: "composer.sendLater", title: "Send later…", keys: ["mod+shift+l"], group: "Compose" },
-  { id: "composer.followUp", title: "Remind me if no reply", keys: ["mod+alt+r"], group: "Compose" },
+  { id: "composer.remind", title: "Remind me… (again: if no reply / regardless)", keys: ["mod+shift+h", "mod+alt+r"], group: "Compose" },
+  { id: "remind.open", title: "Remind me…", group: "Triage" },
+  { id: "settings.reminders", title: "Reminder settings", group: "Settings" },
   { id: "split.next", title: "Next split", keys: ["tab"], group: "Navigate", repeat: true },
   { id: "split.prev", title: "Previous split", keys: ["shift+tab"], group: "Navigate", repeat: true },
   { id: "splits.edit", title: "Edit splits…", group: "Splits" },
   { id: "splits.new", title: "New split…", group: "Splits" },
 ];
 
-/** M3: search (SRC-1). NAV-4 go-tos: M1 + M4 (`go.snoozed`, `go.scheduled`); Done = `go.all`. */
+/** M3: search (SRC-1). NAV-4 go-tos: M1 + M4 (`go.snoozed`, `go.scheduled`); Done = `go.all`.
+ *  ⌘F: find in the open conversation (FindBar.tsx); with none open the shell's fallback handler
+ *  opens mail search instead (as /). ⌘G / ⇧⌘G step through the matches while the find bar is
+ *  open (↵ / ⇧↵ in its field). */
 export const M3_COMMANDS: CommandDef[] = [
+  { id: "thread.find", title: "Find in conversation", keys: ["mod+f"], group: "Search" },
+  { id: "find.next", title: "Next match (find in conversation)", keys: ["mod+g"], group: "Search", repeat: true },
+  { id: "find.prev", title: "Previous match (find in conversation)", keys: ["mod+shift+g"], group: "Search", repeat: true },
   { id: "search.open", title: "Search mail", keys: ["/"], group: "Search" },
 ];
 
@@ -439,6 +464,7 @@ export const M6_COMMANDS: CommandDef[] = [
   { id: "settings.appearance", title: "Settings: Appearance (light / dark)", group: "Settings" },
   { id: "settings.identities", title: "Settings: Identities and signatures", group: "Settings" },
   { id: "settings.accounts", title: "Settings: Accounts", group: "Settings" },
+  { id: "settings.whatsNew", title: "What's new in Peregrine", group: "Settings" },
 ];
 
 /** Layout: the sidebar collapses to an icon rail (setting `layout.sidebarCollapsed`). */

@@ -40,7 +40,11 @@ impl AppDb {
                     )?,
                     sends_ready: outbox::query(c, "state = 'queued' ORDER BY updated_at, created_at", [])?,
                     snoozes: snoozes::query(c, "state='active' AND until <= ?1 ORDER BY until", [now])?,
-                    follow_ups: followups::query(c, "state='active' AND due <= ?1 ORDER BY due", [now])?,
+                    follow_ups: followups::query(
+                        c,
+                        "state='active' AND COALESCE(hold_until, due) <= ?1 ORDER BY due",
+                        [now],
+                    )?,
                 })
             })();
             c.execute_batch("COMMIT")?;
@@ -55,8 +59,9 @@ impl AppDb {
             Ok(c.query_row(
                 "SELECT MIN(t) FROM ( \
                    SELECT MIN(send_at) AS t FROM outbox WHERE state IN ('held','scheduled') \
+                   UNION ALL SELECT MIN(auto_retry_at) FROM outbox WHERE state='failed' \
                    UNION ALL SELECT MIN(until) FROM snoozes WHERE state='active' \
-                   UNION ALL SELECT MIN(due) FROM follow_ups WHERE state='active')",
+                   UNION ALL SELECT MIN(COALESCE(hold_until, due)) FROM follow_ups WHERE state='active')",
                 [],
                 |r| r.get(0),
             )?)

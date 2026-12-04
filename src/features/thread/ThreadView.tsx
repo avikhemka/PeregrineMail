@@ -1,5 +1,9 @@
 // READ-1..7 (+ ACT-6 mute): conversation view.
 
+import { remindStore } from "../snooze/remindStore";
+import { IconBell } from "../snooze/icons";
+import { modeText, shortWhen } from "../snooze/remind";
+import "../snooze/snooze.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, inTauri, type MessageView, type ThreadDetail, type Unsubscribe } from "../../lib/api";
 import { accountColor, displayName } from "../../lib/format";
@@ -24,6 +28,7 @@ import { InviteCard } from "./InviteCard";
 import { muteStore } from "./mute";
 import { scheduleUnsubscribe } from "./unsubscribeUndo";
 import { MessageReplyButtons, ReplyBar, ThreadActionBar } from "./ThreadActions";
+import { useThreadFind } from "./FindBar";
 
 const toast = (text: string, detail?: string, danger?: boolean) =>
   showToast({ text, detail, tone: danger ? "danger" : "neutral" });
@@ -197,7 +202,14 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   // Bench (dev builds): keydown -> every open body loaded at its final height.
   const tracker = useRef(new StableTracker());
   tracker.current.expect(tid, detail ? detail.messages.filter((m) => expanded.has(m.id) && m.bodyHtml !== null).map((m) => m.id) : []);
-  const onStable = useCallback((mid: string | undefined) => tracker.current.loaded(mid), []);
+  // ⌘F: find in this conversation (FindBar.tsx). A body that loads joins an open search.
+  const find = useThreadFind({ tid, detail, expanded, setExpanded, scroller, keysActive, blocked: !!unsub });
+  const findLoaded = useRef(find.onBodyLoaded);
+  findLoaded.current = find.onBodyLoaded;
+  const onStable = useCallback((mid: string | undefined) => {
+    tracker.current.loaded(mid);
+    findLoaded.current();
+  }, []);
 
   const acc = detail ? accounts.get(detail.accountId) : undefined;
 
@@ -366,6 +378,8 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
           </span>
         </div>
 
+        {find.bar}
+
         {error && !detail ? (
           <div className="tv-state">
             <p className="tv-state-title">Couldn’t open this conversation.</p>
@@ -385,6 +399,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                   </span>
                 )}
                 <span>{detail.messages.length === 1 ? "1 message" : `${detail.messages.length} messages`}</span>
+                <ThreadReminder threadId={detail.id} />
                 {detail.messages.some((m) => m.starred) && (
                   <span className="tv-starred" title="Starred">
                     <IconStar size={13} filled />
@@ -503,7 +518,7 @@ function Message({
   const fromName = from ? (mine.has(from.email.toLowerCase()) ? "me" : displayName(from)) : "(unknown sender)";
   if (!open) {
     return (
-      <li className={`msg msg--collapsed${m.unread ? " msg--unread" : ""}`}>
+      <li className={`msg msg--collapsed${m.unread ? " msg--unread" : ""}`} data-mid={m.id}>
         <button className="msg-collapsed" onClick={onToggle} title="Expand message">
           <span className="msg-from">{fromName}</span>
           <span className="msg-snippet">{m.draft ? "Draft · " : ""}{m.snippet}</span>
@@ -513,7 +528,7 @@ function Message({
     );
   }
   return (
-    <li className={`msg msg--open${m.unread ? " msg--unread" : ""}`}>
+    <li className={`msg msg--open${m.unread ? " msg--unread" : ""}`} data-mid={m.id}>
       <div className="msg-head" onClick={onToggle} title="Collapse message">
         <div className="msg-head-main">
           <div className="msg-from-line">
@@ -654,5 +669,16 @@ function ThreadSkeleton() {
       <span className="skel" style={{ width: "90%" }} />
       <span className="skel" style={{ width: "80%" }} />
     </div>
+  );
+}
+
+/** E2: "Reminder Mon 7 Dec, 09:00 · if no reply" on a conversation with an active reminder (H edits it). */
+function ThreadReminder({ threadId }: { threadId: string }) {
+  const f = useSyncExternalStore(remindStore.subscribe, () => remindStore.get(threadId));
+  if (!f) return null;
+  return (
+    <span className="tv-remind" title="H changes or removes it">
+      <IconBell /> Reminder {shortWhen(f.due)} · {modeText(f.cancelOnReply)}
+    </span>
   );
 }

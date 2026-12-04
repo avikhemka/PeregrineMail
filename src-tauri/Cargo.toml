@@ -1,6 +1,6 @@
 [package]
 name = "peregrine"
-version = "0.2.10"
+version = "0.2.11"
 description = "Peregrine mail client"
 authors = ["Abhinav Khemka"]
 edition = "2024"
@@ -46,6 +46,7 @@ markup5ever_rcdom = "0.40"
 whatlang = "0.18"
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -60,3 +61,11 @@ strip = true
 tempfile = "3.27.0"
 # acl_guard: drives the real capability/ACL through tauri::test::MockRuntime.
 tauri = { version = "2", features = ["tray-icon", "image-png", "test"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Native macOS integration (src/native): Dock menu, default mail app, notification actions.
+core-foundation = "0.10"
+mac-notification-sys = "0.6"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSWindow"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSNotification", "NSObject", "NSString", "NSThread", "NSUserNotification"] }

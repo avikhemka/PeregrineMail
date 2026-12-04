@@ -2,7 +2,7 @@
 // Typed wrappers for the commands the M4 backend adds (src-tauri/src/types.rs "Workflow (M4)",
 // compose::commands outbox_send_now / outbox_reschedule). Times are unix seconds.
 
-import { inTauri, type OutboxItem, type Participant } from "../../lib/api";
+import { inTauri, type OutboxItem, type OutboxNoticeEvent, type Participant } from "../../lib/api";
 
 export interface SnoozeTarget {
   accountId: string;
@@ -30,6 +30,25 @@ export interface ReturnedItem {
   returnedAt: number;
   /** "snooze" (due) | "reply" (SNZ-4) | "followUp" (SNZ-5) */
   reason: string;
+  /** followUp: when the unanswered message was sent ("No reply · sent 3 days ago"). */
+  sentAt?: number;
+  /** followUp fired without a sync pass (R16). */
+  unchecked?: boolean;
+}
+
+/** `follow_ups_list` row (Rust `FollowUpView`). */
+export interface FollowUpItem {
+  id: string;
+  accountId: string;
+  threadId: string;
+  /** Unix seconds. */
+  due: number;
+  createdAt: number;
+  subject: string;
+  /** "if no reply" (true) or "regardless". */
+  cancelOnReply: boolean;
+  sentAt?: number | null;
+  recipients?: Participant[];
 }
 
 export interface SnoozeReturnedEvent {
@@ -73,7 +92,14 @@ export const workflowApi = {
   snoozeReturnedList: () => call<ReturnedItem[]>("snooze_returned_list"),
   /** Drops the "returned" badge (the backend keeps it until then). */
   snoozeReturnedClear: (threadIds: string[]) => call<unknown>("snooze_returned_clear", { threadIds }),
-  followUpSet: (threadId: string, accountId: string, days: number) => call<unknown>("follow_up_set", { threadId, accountId, days }),
+  followUpSet: (threadId: string, accountId: string, due: number, cancelOnReply: boolean) =>
+    call<FollowUpItem>("follow_up_set", { threadId, accountId, due, cancelOnReply }),
+  followUpsList: () => call<FollowUpItem[]>("follow_ups_list"),
+  followUpCancel: (threadIds: string[]) => call<unknown>("follow_up_cancel", { threadIds }),
+  onSnoozeChanged: (cb: () => void) => listen("snooze:changed", cb),
+  onOutboxNotice: (cb: (e: OutboxNoticeEvent) => void) => listen("outbox:notice", cb),
+  onQuitWarning: (cb: (e: { count: number; nextAt?: number | null }) => void) => listen("app:quit-warning", cb),
+  appQuit: () => call<unknown>("app_quit"),
   outboxSendNow: (outboxId: string) => call<OutboxItemM4>("outbox_send_now", { outboxId }),
   outboxReschedule: (outboxId: string, sendAt: number) => call<OutboxItemM4>("outbox_reschedule", { outboxId, sendAt }),
   outboxList: () => call<OutboxItemM4[]>("outbox_list"),

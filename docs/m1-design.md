@@ -1891,7 +1891,7 @@ and starts its runner (one tokio task: debounced saves, outbox scheduler, Sent p
 | `outbox_list` | – | `OutboxItem[]` (sent rows kept 7 days) |
 | `outbox_retry` | `outboxId` | `OutboxItem` (failed / unknown → queued; UI warns about duplicates for unknown) |
 | `draft_discard` | `draftId` | – |
-| `contacts_search` | `query, limit? (8, max 50)` | `Participant[]` |
+| `contacts_search` | `query, limit? (8, max 50)` | `ContactHit[]`: `{name, email, recency?}` (Contacts below) |
 
 Event `outbox:update` `{outboxId, accountId, headerMessageId, state, error}`; `state` is an
 outbox state or `cancelled` (undo / discard). Error codes: `not-found`, `invalid`, `conflict`
@@ -2003,6 +2003,75 @@ one-letter queries matching ~2,400 contacts). Measure: `cargo test --lib
 compose::tests::contacts_search_timing -- --ignored --nocapture` (`PEREGRINE_FIXTURE_DB` overrides
 the path). `draft_create` (debug): new 0.3 ms; reply-all / forward quoting a 100 KB body 5 ms p50
 (`compose::tests::draft_create_timing`, ignored).
+
+**Recency and ranking (`compose::recency`).** Several addresses for one person ("Ana Ruiz"
+at work, at home, at an old job) are told apart by how you use them. A background index, never a
+scan per keystroke: one read of `Message` (read-only, `draft = 0`, no `deleted-` stubs) shortly
+after launch (3 s), then incremental passes over `mail:changed` message ids on one coalescing
+worker, and a full rebuild at most every 30 min or when more than 5,000 ids queue (deletes
+settle). Account changes rebuild at once: removing an account empties the index before the
+rebuild (`Compose::forget_account` → `RecencyIndex::invalidate`; none of its addresses or
+subjects is suggested meanwhile), a `mail:changed` for Messages with no ids (the removal
+announce) rebuilds, and an incremental pass that finds your addresses changed (an account or
+send-as identity added) rebuilds instead, since sends are told from receipts by them. Per lower-cased address: the newest 24 dates **you sent to it** (To / Cc / Bcc of a
+message from one of your addresses with Sent evidence: Gmail `\Sent` or a copy in a Sent
+mailbox; a From of yours alone is unauthenticated, as in READ-3), the newest 24 dates **it
+wrote to you** (From, not you, not only in Spam / Trash), totals, the newest display name seen,
+and its two most recent threads (subject, date). One send stored twice (two accounts, Exchange)
+counts once (row id and RFC Message-ID, hashed). The index is an `Arc` snapshot swapped or
+copied-on-write; a search takes the pointer. 90-day counts are computed from the kept dates at
+query time, so they never drift. 100k fixture: built in ~1.1 s (9,367 addresses).
+
+Ranking (`recency::rank`): candidates are the contact query above (now up to 48, in `refs`
+order) plus addresses you have sent to whose "name email" matches every typed word as a word
+prefix (the contact list may rank them too low to fetch). Score = 100 for the exact address
+typed + use (3 × freshness of your last send + freshness of their last message, freshness =
+1 / (1 + days/14), + 0.8 ln(1 + sends in 90 d) + 0.3 ln(1 + received in 90 d) + 0.2 ln(1 + all
+sends), below 10) + 1 when the name or the address starts with the query (vs. a later word:
+surname, domain) + 0.05 ln(1 + refs); ties keep the contact order. So the exact address always
+wins, the person you write to beats an unused address that merely starts with what you typed
+("ruiz" finds Ana Ruiz you emailed yesterday before ruiz.b@… you never mailed; sent to two days
+ago alone scores about 2.6), the prefix bonus orders addresses with little or no use, and among
+one person's addresses the one you write to now comes first. Each hit carries
+`recency` once the index is built (`lastSent`, `lastReceived`, `sent90`, `received90`,
+`threads[{threadId, subject, date}]`; absent before the first build: no note shown).
+
+UI (`SuggestionRow.tsx`, `recency.ts`): name, address, a quiet note ("You emailed 2d ago",
+"Wrote to you yesterday", "No mail in 6 months", "No mail in over a year", "No mail yet"); a
+"Recent" badge, when the list holds two or more addresses with the same display name, on the one
+you emailed last, or when you emailed none of them in 180 days the one they last wrote from in
+that window (the signal the ranking weighs most; no badge when none is in use, so it never sits
+beside "No mail in over a year"); the highlighted row (arrows or pointer) adds its last two conversations
+(subject without Re/Fwd, date), and the 90-day counts as its tooltip. The top row is
+pre-highlighted; a complete typed address still commits as typed (0.2.9 rule). Timing: `contacts_search` p95 8.3 ms on the 100k fixture (release, with
+the index; budget 15 ms).
+
+### Moving recipients (To / Cc / Bcc)
+
+`recipientMoves.ts` (shared by the three `RecipientField`s through `MovesContext`; the composer
+owns the lists). A move never duplicates: an address already in the target only leaves the
+source. Undo: ⌘Z on a selected chip, or in an empty recipient field, undoes the last move (back
+to its old index, the chip selected there), step by step, until anything else changes the lists,
+anything is typed in a recipient field, or focus leaves the recipient fields (then ⌘Z is the
+field's own text undo). Tab / ⇧Tab on a selected chip move on as from its field. The window
+losing focus never folds a field to one line (a selected chip beyond the cut would unmount and
+focus would return to the page, where keys run mail shortcuts).
+
+- **Drag** (pointer events, not HTML5 drag-and-drop: identical in WKWebView and Chromium, no
+  Tauri drop handler involved): 4 px to start; a ghost chip follows the pointer (portal to
+  `body`, the composer is transformed); the target row is washed with an accent caret where the
+  chip lands (before the chip whose left half is under the pointer, or the end); dropped within
+  its own field it reorders; Esc or a drop outside the fields cancels. With Cc / Bcc hidden
+  (replies) the To row offers "Cc" and "Bcc" drop targets instead of making the rows appear:
+  the composer is bottom-anchored, so new rows would slide the fields under the pointer.
+- **Keyboard**: ← at the start of a field selects its last chip; ←/→ (Home) walk the chips, → past
+  the last / End / Esc return to typing (Esc on a chip never closes the composer); ⌥⌘T / ⌥⌘C /
+  ⌥⌘B move the selected chip (free in the keymap, macOS and the app menu; chip-local, not
+  keymap commands); ⌫ / Delete remove it and select the neighbour; ⌘C copies the address
+  (through a `copy` event, so WKWebView needs no clipboard permission).
+- **Menu** (`ChipMenu.tsx`): ↵ / Space on a selected chip, a click on the selected chip, or a
+  right-click: Move to (the other two fields, with their keys), Copy address, Edit (as a
+  double-click: back to text), Remove. ↑/↓ Home/End, ↵ / Space, Esc back to the chip.
 
 ### Not done here
 
@@ -2244,11 +2313,11 @@ small additions to compose (`followUpDays`, SND-5, send now / reschedule) and db
 | `snooze_edit` | `id, until` | `SnoozeView` |
 | `snooze_returned_list` | – | `ReturnedView[] {accountId, threadId, returnedAt, reason: "snooze"\|"reply"\|"followUp"}` (badges after reload) |
 | `snooze_returned_clear` | `threadIds` | – (drop badge + inbox lift; call when the user opens/archives/dones a returned thread) |
-| `follow_up_set` | `accountId, threadId, days (1..365)` | `FollowUpView {id, accountId, threadId, due, createdAt, subject}` |
+| `follow_up_set` | `accountId, threadId, due, cancelOnReply?` (0.2.11; was `days`) | `FollowUpView {id, accountId, threadId, due, createdAt, subject, cancelOnReply, sentAt, recipients}`; a due not in the future or over 365 days out → `invalid` |
 | `follow_up_cancel` / `follow_ups_list` | `threadIds` / – | – / `FollowUpView[]` |
 | `outbox_send_now` | `outboxId` | `OutboxItem` (held/scheduled/late-held → queued) |
 | `outbox_reschedule` | `outboxId, sendAt` | `OutboxItem` (held/scheduled/late-held; a past time sends now) |
-| `draft_send` | `options.followUpDays?` (new) | as before |
+| `draft_send` | `options.remind? {at? \| afterSendSecs?, ifNoReply}` (0.2.11; `followUpDays` still accepted) | as before |
 
 Events: `snooze:returned {threadIds, items: ReturnedView[]}`; `snooze:changed {}` (any snooze /
 follow-up list change, refresh lists); `outbox:late {outboxId, accountId, sendAt, lateBySec}`.
@@ -2289,10 +2358,13 @@ list (setting `workflow.returned`) is kept until `snooze_returned_clear` or 14 d
 
 ### Follow-up (SNZ-5)
 
-- At send: `draft_send({followUpDays})` stores a pending entry (setting
-  `compose.pendingFollowUps`, keyed by Message-ID). When the send is confirmed in Sent, compose
-  creates the follow-up on the thread of the sent copy, due `confirmation + days`, baseline =
-  the sent message. Undo/cancel drops it. A send that ends `failed`/`unknown` starts none.
+- At send (0.2.11, R12): `draft_send({remind})` stores the reminder **on the outbox row, in the
+  same transaction** (`remind_at` / `remind_after_send_secs` / `remind_if_no_reply` /
+  `remind_thread_id`). The old `compose.pendingFollowUps` blob is migrated onto the rows at
+  startup and deleted. When the send is confirmed in Sent (R13), compose starts the follow-up on
+  the sent copy's thread: relative → confirmation + offset; absolute → its own time, or none
+  (notice `remind-skipped`) when that time passed first. `sent_hmid` / `sent_at` are stored.
+  Undo/edit returns it in `DraftState.remind` (R14). A send that ends `failed`/`unknown` starts none.
 - `follow_up_set` on an existing thread: baseline = the user's latest message in it.
 - Cancels itself (`replied`) on a message from someone else dated after the baseline (live via
   `mail:changed`, at launch, and re-checked at the due time).
@@ -2322,11 +2394,20 @@ the app was closed still goes, as before).
 
 ### Menu-bar helper and Dock badge (SND-4, NAV-7)
 
-- Tray icon (tauri `tray-icon` feature, app icon): "Open Peregrine", "N scheduled sends (k
-  waiting for you)" (refreshed on `outbox:update`; also opens the app), "Quit Peregrine" (⌘Q).
-- Closing the main window hides it; sync and the scheduler keep running. Dock click
-  (`RunEvent::Reopen`) shows it again. Quit from the tray, the app menu or ⌘Q sets the quitting
-  flag (`RunEvent::ExitRequested`) and exits; `RunEvent::Exit` shuts the engines down.
+- Tray icon (template image): "Open Peregrine", "New Email", "Check Mail Now"; "Inbox: N unread"
+  (refreshed with the Dock badge), "N scheduled sends (k waiting for you)" (on `outbox:update`),
+  "Reminders: N today" (snoozes that wake plus reminders that come due before midnight; on
+  `snooze:changed`, which follow-up changes also emit, / `snooze:returned` and with the badge, for
+  the midnight rollover); "Settings…"; "Quit Peregrine" (⌘Q). The counts open Inbox / Scheduled /
+  Reminders; everything but Open / Check / Quit is a keymap command delivered as a native intent
+  (below). No Pause/Resume sync: stopping engines mid-sync is not cheap to make safe.
+- Closing the main window hides it (`native::window`); sync and the scheduler keep running. In
+  full screen it first leaves full screen and hides once AppKit has finished the exit (hiding a
+  full-screen window in place left an empty black Space: the ⌘W "black window" bug), and goes
+  back into full screen when shown. Dock click / opening the app again (`RunEvent::Reopen`),
+  "Open Peregrine" and every native intent show it again. Quit from the tray, the app menu or
+  ⌘Q sets the quitting flag (`RunEvent::ExitRequested`) and exits; `RunEvent::Exit` shuts the
+  engines down.
 - Dock badge (NAV-7) = unread conversations in the splits chosen for notifications
   (`tray::Badge::count`, pure core `tray::badge_count`): `notify.enabled` false or
   `notify.splits` `[]` → no badge; `"inbox"` in the list → Σ `ThreadCounts.unread` over
@@ -2367,6 +2448,81 @@ replies found at launch, tasks waiting for the engine without timer spin, follow
 cancel / resolve-at-due, Microsoft 365 archive move vs local lift, one scheduler through
 compose's pass with `next_due_at` ordering, late-send threshold and its resolution; `tray`
 label test.
+
+## Send later and Remind (0.2.11): natural-language times, reliability
+
+Spec: owner request "reliable send-later and remind-me-if-no-reply, natural-language scheduling".
+
+**Parser** (`src/lib/when/`, pure, no dependency). `parseWhen(input, now, opts)` →
+`{at, label, zone?: {iana, abbr, wall}, home, flags[], preview}` or `{error}`. Days are named in
+the home zone (`when.homeZone`, default the system zone); a typed zone sets the clock ("the day is
+the one you would name at home; the clock is theirs"). `zone.ts` does the IANA math with
+`Intl.DateTimeFormat#formatToParts` (`offsetAt`, two-pass `wallToUtc` with gap/overlap flags,
+fixed-table abbreviations). Grammar, bare-hour rule (candidates h / h+12, prefer
+`when.workStart`–`when.workEnd`), `later` rule (+3 h to the quarter; 18:00 when sooner and ≥60
+min away; raised to the morning; past 22:00 → tomorrow morning) and zone vocabulary: the header
+of `parse.ts`. `corpus.test.ts` runs the corpus: the spec's 259 rows plus 51 from the 0.2.11
+review (`corpus.data.ts`, generated by `tools/when/corpus.py` with Python zoneinfo). The preview is
+24-hour (`Sat 5 Dec, 09:00 SGT · 06:45 your time (Kathmandu)`); when the home zone is not the
+Mac's it names both (`Sat 5 Dec, 09:00 EST · tomorrow · 19:45 on this Mac`); list rows keep
+`formatWhen`. Review additions: `parseWhen` never throws (durations are bounded before any date
+math; anything else is `{error: "not a time"}`); an ordinal with no month is a day of the month
+(`15th` = the next 15th, flagged with its date, weekday checked: `sat the 5th`); fillers (`the`,
+`of`, …) are dropped before reading, so `12th of dec` / `dec the 12th` are dates; a year after a
+date is this year to 2099 (`12 dec 2015` = 20:15); a date or weekday that is today follows the
+explicit-today bare-hour rule (`fri 8` on a Friday afternoon = 20:00 today); a part of day with a
+clock time picks the half of a bare hour or must agree (`tonight 10` = 22:00, `tom eve 9am` is
+refused); `12 noon`, `12 midnight`, `midnight tonight`; `utc +8` with a space; `next weekend`
+during a weekend is the coming one; letter-run splitting is memoised.
+
+**Settings** (`when.*`, `remind.*`; registry.rs + schema.ts; UI: Settings → Sending → Scheduling
+and Reminders): morning 09:00, afternoon 14:00, evening 18:00, night 21:00, work hours
+07:00–20:00, later 3 h / 15 min / 22:00, date order dmy, week start Mon, weekend Sat 09:00, home
+zone; remind default mode, default reminders (off | outside my domains), wait 1–7 days,
+weekdays only.
+
+**Outbox** (migrations 7 and 8, after 0.2.10's migration 6; idempotent, re-checked below the
+stored version, see `IDEMPOTENT_FROM` in `appdb/migrations.rs`). New columns `scheduled_for` (send-later time, kept after release),
+`remind_*`, `auto_retries`, `auto_retry_at`. New transitions: `sending → unknown` (R7) and a late
+hold of a `queued` row with `scheduled_for` (R6). Scheduler pass additions (`send.rs tick_inner`):
+
+| Req | Rule |
+|---|---|
+| R6 | queued + engine down ≥30 s → `outbox:notice {kind: "waiting-engine"}` once, `OutboxItem.waitingEngine`; when the engine is back and `now − scheduled_for > sendLateThresholdMinutes` → late hold + `outbox:late`. "Send now" clears `scheduled_for`. |
+| R7 | `sending` with no SendDraftTask delta for its current task id: 30 s → `still-sending`; 300 s → look in Sent, else `unknown` + `stuck-unknown`. Counted in awake time (a gap of more than 60 s between passes is sleep or a clock change and is not counted) and restarted while the engine is down. A late task delta still settles an `unknown` row (`unknown → failed / confirm-pending`). |
+| R8 | task error → `failed` + notice with the provider's reason; macOS notification when no window has focus. |
+| R9 | task line not written (certain non-delivery) → `failed` with `auto_retry_at` at 5, 15, 45 s (`AUTO_RETRY_DELAYS`), then the user's; `next_due_at` includes it. |
+| R10 | `RunEvent::ExitRequested` with sends due within 24 h (or queued) → prevented once, `app:quit-warning {count, nextAt}`; the toast's "Quit anyway" calls `app_quit`. The menu bar (`native/menu.rs`, `QUIT_ID`) builds Peregrine › Quit as an ordinary item on ⌘Q that calls `AppHandle::exit`, not AppKit's predefined Quit (which calls `terminate:` and never raises ExitRequested). Dock › Quit and AppleScript `quit` still bypass it (tao has no `applicationShouldTerminate:`). |
+| R12 | Migration 8: `outbox.remind_started`, set in the transaction that inserts the follow-up (or when it is skipped). Every pass and launch starts the reminder of a `sent` row without one (counting a relative reminder from the confirmation, `updated_at`); a row failing for 10 min raises `remind-failed`. Starting one emits `snooze:changed`. |
+
+**Follow-ups** (columns `sent_hmid`, `sent_at`, `hold_until`, `unchecked`). R16: an "if no
+reply" reminder fires only after its account has finished a sync pass since launch, wake or an
+engine restart (Idle state event); meanwhile `hold_until = now + 60 s` (the timer never spins),
+and after 30 min of app time it fires anyway with `unchecked` ("couldn't check for replies").
+Each pass detects a sleep itself (wall clock ahead of the sleep-excluding `Instant` by over a
+minute) before firing anything, so it does not depend on the debounced wake hook; a wake restarts
+the 30-minute wait. `follow_up_set` on a thread where someone already answered my last message
+counts replies from now (else the reminder resolved as replied at once).
+Engines disabled → assumed synced. D3 clause 5: a reply on **any account** cancels it when its
+In-Reply-To (`rthMsgId`, set by the engine for received mail too) or its thread's References
+(`ThreadReference`) names `sent_hmid`. `ReturnedView` gains `sentAt` and `unchecked` (the row
+shows "No reply · sent 3 days ago").
+
+**UI.** One `WhenPicker` for Snooze, Send later and Remind: live preview, flags, `{error}` text,
+typed presets (`presetInputs`), base time, options row (Tab / ⇧Tab). Composer: ⌘⇧H (alias ⌥⌘R)
+opens Remind inline; again toggles if-no-reply / regardless; ⌘1–⌘4 = 1d / 2d / 3d / 1w (they keep
+the clock time, like typing them); durations count from the send (`afterSendSecs`), anything
+else is absolute; footer chip with ×; a reminder not after the Send later time turns the chip to a
+warning and ⌘↵ opens the picker. Toast "Sent. Reminder Mon 7 Dec, 09:00 if no reply." Threads: H
+on a thread with a reminder, or outside the inbox with your message last, opens Remind; palette
+"Remind me…", "Reminder settings". G H is **Reminders** (snoozes and follow-ups together, marked
+by kind; H edits, ⌫ removes a reminder). A bell marks rows with a reminder (`remindStore`).
+Review fixes: with Send later set only durations and presets count from the send time; anything
+else is read against now and must be after the send (`validate`: "before it sends (…)"); every
+Remind picker refuses a time more than a year out (the backend limit) before it closes, and ⌘↵
+checks the same; the mode toggle on an existing thread reminder is saved at once; the default
+reminder's "weekdays only" is worked out from the real send time; a `failed` send with an
+automatic retry pending shows "Sending… trying again", not a failure (`OutboxUpdateEvent.autoRetryAt`).
 
 ## M4 UI: snooze, send later, split inbox (`src/features/{snooze,scheduled,splits}/`)
 
@@ -2863,6 +3019,122 @@ deterministic byte mutations of the fixtures, BOM, 700 attendees before the titl
 after 3 KB of description, look-alike hosts, File row → invite and not-downloaded → none,
 `Cache::attach` gating on the body, caching and fallback) and `thread.test.tsx` "READ-7".
 
+### Native macOS (`src-tauri/src/native/`, `src/app/nativeBridge.ts`)
+
+- **Intents.** Everything native that should act in the UI becomes a `native::Intent`
+  (`command {id}` · `compose {to, cc, bcc, subject, body}` · `openThread {threadId}` ·
+  `reply {threadId}` · `search {q}`), emitted as `native:intent` after the window is shown.
+  Intents raised before the UI listens (a mailto: link that launched the app) queue (newest 16)
+  until the shell calls `native_ready`, which returns them; from then on they are emitted.
+  `nativeBridge.handleIntent` runs a command with `keymap.run(id)` (the shortcut's own handler;
+  `edit.find` runs whatever ⌘F is bound to, else `search.open`), creates a draft for compose
+  (`draftCreate` + `draftUpdate` for Cc/Bcc, then `pg:open-draft`), and dispatches
+  `pg:open-thread`, `pg:compose` (reply) and `pg:search` to the shell.
+- **Menu bar** (`native/menu.json` → `menu::install`). Item kinds: `native` (AppKit's own:
+  About, Services, Hide, Close Window ⌘W, Undo…Select All, Full Screen, Minimize, Zoom,
+  Bring All to Front; Quit ⌘Q is the one exception, an ordinary item that calls
+  `AppHandle::exit` so ⌘Q raises `ExitRequested` and the R10 quit warning runs), `command` (a keymap command: `keys` = its default keys, shown in the
+  title; `accel` = a real key equivalent, only ⌘N for New Email), `action` (Rust: Check Mail
+  Now, Find…, Peregrine Help → README). No single-key or webview chord (⌘C/V/X/A/Z, ⇧⌘Z, ⌘F,
+  ⌘\, ⌘K, ⌘J, ⌘,) is ever a key equivalent (`menu::WEBVIEW_CHORDS`), so typing and the
+  keymap's ⌘ shortcuts always reach the webview. The UI sends `native_menu_state {enabled,
+  keys}` (every command's `keymap.isLive` and current keys, coalesced 120 ms after
+  `Keymap.onChange`, only when changed): items grey out where the shortcut would do nothing and
+  titles / ⌘N follow remaps. `tests/e2e-shortcuts/inventory.mjs --check` fails when menu.json's
+  keys differ from the keymap defaults or an accel breaks those rules.
+- **Dock menu** (`native/dock.rs`): `applicationDockMenu:` added to tao's app delegate class at
+  launch (objc2 `class_addMethod`), returning New Email / Open Inbox / Check Mail Now.
+- **URLs** (`native/urls.rs`, Info.plist `CFBundleURLTypes` mailto + peregrine,
+  `RunEvent::Opened`): mailto (RFC 6068: `+` is literal; to/cc/bcc/subject/body; other headers
+  such as `attach` ignored), `peregrine://compose|open|search`. Strict limits: ≤ 50 valid
+  addresses, subject ≤ 998 chars, body cut at 100k chars, thread ids `[A-Za-z0-9:_.-]{1,128}`,
+  query ≤ 500 chars with no control characters; anything else is ignored (logged by scheme only).
+- **Global New Email hotkey** (`native/hotkey.rs`, tauri-plugin-global-shortcut): setting
+  `app.newEmailHotkey` (keymap chord or null, default null) must hold two of ⌘/⌃/⌥ and end in a
+  letter, digit or Space (one modifier would steal other apps' ⌘ shortcuts, ⌥ characters or ⌃
+  caret moves). The Carbon handler matches an atomic shortcut id, never the `apply` lock
+  (which is held across the plugin's main-thread calls). `settings_set` registers it first and stores only if macOS accepted it (else the old one stays).
+- **Default mail app** (`native/mailapp.rs`): `native_mail_app_status` (LSCopyDefaultHandler…)
+  and `native_mail_app_make_default` (LSSetDefaultHandlerForURLScheme "mailto"; only from the
+  Settings button; refused outside an app bundle).
+- **Check Mail Now**: `engine.wake_all()` + the compose scheduler's kick (as after a system wake).
+- **Test isolation**: `PEREGRINE_KEYCHAIN_SERVICE` overrides the Keychain service
+  (`paths::keychain_service()`), so a test bundle never reads or prompts for the real items.
+  Debug builds only: `PEREGRINE_SELFTEST=window` drives close / reopen / full screen against the
+  real window and logs `selftest:` lines plus the installed menu bar and Dock menu.
+### ⌘F: find in the conversation (`src/features/thread/{FindBar.tsx,findDom.ts,findText.ts}`)
+
+- **Keys.** `thread.find` (⌘F) opens a compact bar floating over the top right of the open
+  conversation (a zero-height sticky dock with the bar absolute inside it: out of flow, so
+  opening and closing never moves the text being read; WebKit has no scroll anchoring),
+  focus in its field (the last search selected when it opens again; ⌘F in the open bar selects
+  it). `find.next` ⌘G / `find.prev` ⇧⌘G (and ↵ / ⇧↵ in the field) step, wrapping. Esc closes
+  it: in the field by its own key, with focus back in the conversation through a `nav.back`
+  handler registered while it is open (the newest layer closes first). Focus goes back where it
+  was before ⌘F, so J / K work at once. Outside a conversation the shell's fallback handler for
+  `thread.find` (it runs only when no conversation handled it) opens mail search, as `/`: the
+  list, search results, Snoozed and Scheduled.
+  In the composer ⌘F does nothing (the composer is its own key scope: no in-draft find), nor in
+  another text field, the sheet, Settings or the palette. Moving to another conversation closes
+  the bar.
+- **Typing safety.** The field is a text field, so `dispatchKey` leaves its keys alone; the bar
+  also stops propagation of every key it doesn't handle. ↵ / Esc from an input method
+  (`isImeKey`) only confirm or cancel the candidate. A held ↵ / ⌘G keeps stepping (they only
+  move); a held ⌘F acts once.
+- **What is searched, in order of the messages.** Expanded bodies: the frame's text nodes, walked
+  from the parent (`allow-same-origin`; no listener or script in the frame). Collapsed messages:
+  their stored body, parsed inert with `DOMParser`. The view fetches only expanded bodies (B5), so
+  opening the bar reads every body once in the background (`thread_get` without `expandedOnly`;
+  the cache and the view's detail are untouched) and parses them in ~8 ms slices, newest first,
+  yielding between slices and searching again after each; a body joins the search once parsed.
+  Until then, and for bodies the engine hasn't downloaded, the snippet. Quoted text (folded or
+  not) is searched; a translation on screen is searched instead of the original. Headers are
+  not. Text the mail hides itself is never counted: inline `display:none`, `visibility:hidden`,
+  `max-height:0`, `opacity:0`, `hidden` (a preheader); in a frame on screen also its computed
+  style, so the mail's own `<style>` rules count (`.preheader{display:none}`, mobile-only
+  copies), except our own quote folding. A stored body has no layout, so a class-hidden copy
+  counts until its message opens, then the count corrects. Not `mso-hide:all`: only Outlook
+  hides that.
+- **Matching** (`findText.ts`, pure): one folded string per message with a map back to (text node,
+  offset). Case-insensitive; Latin accents ignored (U+0300–U+036F after NFD); Devanagari matched as
+  written (vowel signs, viramas and nuktas change the word; NFD on both sides); whitespace runs,
+  NBSP and newlines are one space; soft hyphens and zero-width spaces vanish; curly quotes match
+  straight ones; block boundaries are a separator a query never contains, inline tags are not.
+  Matches don't overlap. Frame indexes are cached per loaded document, stored-body indexes per HTML
+  string in a cache held per conversation (`StoredIndexCache`, unbounded within it and dropped
+  with it: a search touches every message every keystroke, so a smaller cap would re-parse
+  every body each time): a keystroke is an `indexOf` loop and the ranges around the current match.
+- **Highlights: the CSS Custom Highlight API**, in each frame's own registry
+  (`frame.contentWindow.CSS.highlights`, a `Highlight` from the frame's realm, styled by
+  `::highlight(pg-find)` / `::highlight(pg-find-current)` in `FRAME_BASE_CSS`; the page's registry
+  for a translation). Supported by WebKit since Safari 17.2 (the app's WKWebView on macOS 26/27)
+  and Chromium; checked to paint inside a script-less sandboxed same-origin frame in both. Chosen
+  over `<mark>` wrappers because it never touches the message DOM: nothing can leak into a reply's
+  quote, a draft, ⌘C or the stored HTML, frame heights don't change, and closing is emptying the
+  registries. At most 1,500 ranges are painted at once (around the current match); the count is
+  exact.
+- **Current match.** Typing makes current the first match on screen at or below where the owner is
+  reading (under the bar; not in a collapsed message or a folded quote), as a browser's find does,
+  and scrolls only when it is outside the viewport; with none below, the first on screen (wrap);
+  with none on screen, the first one, which the first ↵ / ⌘G then reveals instead of stepping:
+  typing never expands or unfolds anything. Reopening with the last query (⌘F) counts and
+  highlights it the same way but never scrolls; if that match is off screen the first ↵ reveals it. Stepping onto a collapsed message expands it (the
+  match is found again by message and ordinal once its frame loads); onto folded quoted text it
+  unfolds that message's quote; then the conversation scrolls the match to a third of the way
+  down under the bar (frame offset + the match's rect in the frame). A just-revealed match is kept
+  in view for 1.5 s while the conversation settles under it (a quote unfolding, a body loading
+  above it): every search in that window scrolls it back if it moved out (found by message and
+  ordinal, never by object, since each search builds new matches). Closing sets the bar closed at
+  once, so a refresh queued in the same effect flush paints nothing.
+- **Tests.** `findText.test.ts` (folding, accents, Devanagari, nukta, overlapping, inline vs block,
+  surrogate pairs, many matches); e2e `cases/find-in-conversation.mjs` in Chromium and WebKit on
+  the `?findthread=1` fixture (`mockFind.ts`: 24 messages, "kestrel" in three collapsed messages, a
+  folded quote and a hidden preheader; a class-hidden copy and `mso-hide` text in the newest),
+  including: reopen and Esc scroll and shift nothing, typing starts at the reading position,
+  four fast ↵ end on screen; `findDom.test.ts` (hidden-style heuristic, the per-conversation
+  cache, sliced indexing, picking from the viewport); bench `ui.find_open`, `ui.find_keystroke`
+  (p95 ≤ 16 ms).
+
 ### NAV-7 notifications, ACT-6 mute
 
 `Reading::listen` subscribes to `mail:changed` and `account:state`. Decisions are pure
@@ -2871,6 +3143,19 @@ done" after its first `idle` since launch; messages are de-duplicated by id in m
 messages in one change become one "N new messages" notification; split membership comes from
 `SplitEngine::splits_of` (new, read-only). The Dock badge counts the same chosen splits (see
 "Menu-bar helper and Dock badge").
+
+Actions (`native::notify`): a notification about one message is sent with mac-notification-sys
+(`NSUserNotification`; tauri-plugin-notification has actions on mobile only) with an "Actions"
+menu: Mark Done (the same inbox-removal task as a muted thread, `reading::archive_thread`),
+Mark Read (`ChangeUnreadTask {threadIds, unread: false}`), Reply (`Intent::Reply`); a click opens
+the conversation (`Intent::OpenThread`), or the app for an "N new messages" summary. Each such
+notification parks a thread until it is answered or leaves Notification Center (a banner that
+slides into Notification Center keeps waiting). At most 4 wait at once and the newest always gets
+actions: past the cap the oldest waiting notification is removed from Notification Center
+(`removeDeliveredNotification:`, matched by title and text), which ends its wait. Only if 8
+threads are still parked (evictions not ending waits) is a notification plain (plugin, no
+actions). Changes made from a notification reach
+the UI through the engine's delta stream (no optimistic overlay).
 
 Mute (ACT-6, `src/features/thread/mute.ts`; commands registered in `Shell.tsx`):
 - `thread.mute` (M; palette "Mute conversation") acts on the shell's targets like every triage
@@ -2952,6 +3237,8 @@ registered: it is never in the file and `settings_set` refuses it.
 | `appearance.theme` | `"system"` \| `"light"` \| `"dark"` | `"system"` | UI (`theme.ts`) | SET-3 |
 | `layout.sidebarCollapsed` | bool | `false` | UI (`layout.ts`, cached in localStorage for the first paint) | Sidebar collapsed to an icon rail (⌘\\, palette "Toggle sidebar", the button at the top of the sidebar) |
 | `app.launchAtLogin` | bool | `false` | `autostart` (on change via `settings_set`, and at launch) | Open at login, hidden in the menu bar (LaunchAgent; see "Menu-bar helper") |
+| `app.lastSeenVersion` | string \| null | null | UI (`updateNote.ts`, written at launch and when What’s New opens) | The version whose What’s New was last seen; null = first run (recorded, no note) |
+| `app.showWhatsNew` | bool | `true` | UI (`updateNote.ts`) | After an update, a quiet "Updated to <v> · What’s new" toast once per version |
 | `sync.bodyWindowDays` | `"all"` \| int 1..73000 | `"all"` | engine supervisor (`BODY_SYNC_MAX_AGE_DAYS`, at launch and on change via `settings_set`, which restarts running engines) | ACC-7: bodies kept offline. `"all"` = every body (the app's override of the engine's 90-day default); N = only the last N days are prefetched; the engine's periodic cache clean-up drops older bodies (fetched > 14 days ago), which are fetched again on open. The UI offers All mail / 1 year / 6 months / 90 days / 30 days |
 | `keys.bindings` | `{commandId: string[]}` | `{}` | UI (`keymapEdit.ts` → `keymap.bind`) | SET-4 overrides only; `[]` unbinds; shortcuts in keymap syntax (`mod+k`, `g i`) |
 | `ai.provider` | `"openrouter"` \| `"anthropic"` | `"openrouter"` | ai | Active AI provider (OpenRouter or the Claude API) |
@@ -3082,8 +3369,11 @@ internal domains chips), Sending (undo slider 0–30 s, late threshold presets +
 mark done, snippets), Reading (Block / Load automatically, allow-list chips), Notifications
 (master switch, "Everything in the inbox" or per split), Appearance (Match macOS / Light / Dark
 swatches), Shortcuts, Splits (order + "Open split editor" → `splits.edit`), AI (`AiSettings
-embedded`), General ("Open at login" → `app.launchAtLogin`). ⌘1–⌘9 and ⌘0 (General) jump
-between sections, ↑/↓ or J/K in the section list, Esc leaves a text field
+embedded`), General ("Open at login" → `app.launchAtLogin`), What’s New (CHANGELOG.md bundled with `?raw`,
+parsed by `changelog.ts` into text runs, never HTML; newest first, the running `__APP_VERSION__`
+marked "You’re on this version", older versions folded, a find box; palette "What's new in
+Peregrine"). ⌘1–⌘9 and ⌘0 (General) jump between the first ten sections (What’s New, last, has
+no ⌘ key), ↑/↓ or J/K in the section list, Esc leaves a text field
 first and then closes. Every control writes through at once (`store.ts`: local validation →
 optimistic value → `settings_set` → roll back with the backend's sentence on refusal); a quiet
 "Saved" confirms. `main.tsx` calls `applyCachedTheme()` + `loadSettings()` before the first

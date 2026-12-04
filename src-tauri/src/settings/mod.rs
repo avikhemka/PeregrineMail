@@ -221,6 +221,21 @@ impl Settings {
         crate::engine::process::body_window_env(v.as_ref())
     }
 
+    /// One stored value (None when unset or no longer valid).
+    pub fn get_value(&self, key: &str) -> Option<Value> {
+        let def = registry::get(key)?;
+        self.appdb.setting_get::<Value>(key).ok().flatten().and_then(|v| (def.validate)(&v).ok())
+    }
+
+    /// `app.newEmailHotkey`: validate, register the global shortcut (`apply`), then store. If
+    /// macOS refuses the shortcut nothing is stored and the old one stays.
+    pub fn set_new_email_hotkey(&self, value: &Value, apply: impl FnOnce(Option<&str>) -> std::result::Result<(), String>) -> Result<Value> {
+        let key = crate::native::hotkey::SETTING_KEY;
+        let chord = crate::native::hotkey::validate(value).map_err(|why| SettingsError::Invalid(format!("{key} {why}")))?;
+        apply(chord.as_deref()).map_err(SettingsError::Invalid)?;
+        self.set(key, &chord.map(Value::String).unwrap_or(Value::Null))
+    }
+
     /// `app.launchAtLogin` (default off).
     pub fn launch_at_login(&self) -> bool {
         self.appdb

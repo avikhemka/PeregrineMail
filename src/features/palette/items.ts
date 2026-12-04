@@ -47,6 +47,7 @@ const ALIASES: Record<string, string> = {
   "compose.replyAll": "respond",
   "compose.reply": "respond answer",
   "search.open": "find filter",
+  "thread.find": "search page text",
   "select.all": "everything",
   "nav.back": "close escape",
   "ai.ask": "question answer ai search",

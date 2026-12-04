@@ -26,6 +26,9 @@
 //     resolved here to data: URLs — remote ones through the Rust image proxy, inline ones from
 //     the local attachment file — so the CSP above never needs a network source.
 //   The HTML has already been sanitised in Rust (W3); this is defence in depth.
+//   - ⌘F (FindBar.tsx, findDom.ts) reads the frame's text nodes from the parent and paints its
+//     matches through the frame's own CSS highlight registry (::highlight(pg-find) below): no
+//     node is added to the message, nothing runs in it.
 
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isEditableTarget } from "../../lib/keys";
@@ -95,6 +98,8 @@ blockquote{margin:.4em 0 .4em .2em;padding:0 0 0 .9em;border-left:2px solid #d6d
 .pg-quoted{color:#5b626c;margin-top:1em}
 .pg-quoted+.pg-quoted,.pg-quoted+br+.pg-quoted,.pg-quoted .pg-quoted{margin-top:.2em}
 hr{border:0;border-top:1px solid #e3ded2}
+::highlight(pg-find){background-color:rgba(255,206,58,.5);color:inherit}
+::highlight(pg-find-current){background-color:#ff9f1c;color:#111}
 `;
 const HIDE_QUOTED_CSS = ".pg-quoted{display:none!important}";
 

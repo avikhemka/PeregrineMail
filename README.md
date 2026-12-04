@@ -13,9 +13,41 @@ Milestones M0 to M6 are built and tested against local fakes; nothing has yet ru
 against real Gmail or Microsoft 365 accounts. Current state and known limits:
 [`docs/STATUS.md`](docs/STATUS.md).
 
+Snooze (H), Send later (⌘⇧L) and Remind me (⌘⇧H) read natural-language times with time
+zones: `tom`, `td3p`, `later`, `2d3pmgmt`, `tom morn sg time`, `tom 10 EDT`; the preview shows
+their clock and yours, and every guess it made. Scheduled sends go out only while Peregrine is
+running and the Mac is awake.
+
 Remote images load only for people you know by default (your organisation, people you
 email often, your allow list), always through a private proxy with trackers removed;
 Settings → Reading changes it.
+
+## On the Mac
+
+Peregrine is a native macOS app, not a browser tab:
+
+- **⌘W** (or the red button) hides the window; mail keeps syncing and scheduled sends go out.
+  The Dock icon, "Open Peregrine" in the menu-bar menu or opening the app again brings the same
+  window back (into full screen if it was closed from there). **⌘Q** quits.
+- **Menu bar**: Peregrine, File (New Email ⌘N, Check Mail Now, Close Window ⌘W), Edit (the usual
+  editing items, Find… ⌘F), View (sidebar, command palette, search, shortcuts, Go to…, full
+  screen), Message (Reply, Reply All, Forward, Mark Done, Snooze, Star, Unread, Move, Trash,
+  Spam, Undo, Summarise, Translate), Window, Help. Each item runs the same command as its
+  shortcut, is greyed out where the shortcut would do nothing, and shows the shortcut (single
+  keys in the title, so they never take a key you type).
+- **Menu-bar icon**: Open Peregrine, New Email, Check Mail Now, the Inbox's unread count,
+  scheduled sends, snoozes returning today (each opens its view), Settings…, Quit.
+- **Dock**: the unread badge (the splits chosen in Settings → Notifications), and a right-click
+  menu with New Email, Open Inbox, Check Mail Now.
+- **Notifications** for one new message offer Mark Done, Mark Read and Reply; clicking one opens
+  the conversation. (Hover a banner for the actions, or choose Alerts for Peregrine in System
+  Settings → Notifications to always see them.)
+- **Settings → General → macOS**: a global "New Email" shortcut that works from any app (off
+  until you record one) and "Make default" to open mailto: links in Peregrine.
+- **Links**: `mailto:` links (once Peregrine is the default mail app) and `peregrine://` links
+  open a composer, a conversation or a search: `peregrine://compose?to=&cc=&bcc=&subject=&body=`,
+  `peregrine://open?thread=<id>`, `peregrine://search?q=<text>`. A link only ever fills in a
+  composer for you to review; it never sends, attaches files or runs anything.
 
 ## Setup
 

@@ -2,7 +2,16 @@
 
 use std::path::PathBuf;
 
-pub const KEYCHAIN_SERVICE: &str = "com.peregrine.app";
+const DEFAULT_KEYCHAIN_SERVICE: &str = "com.peregrine.app";
+
+/// Keychain service of every Peregrine item: "com.peregrine.app", or `$PEREGRINE_KEYCHAIN_SERVICE`
+/// (a throwaway service for a test bundle, so it never reads or prompts for the real items).
+pub fn keychain_service() -> &'static str {
+    static S: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        std::env::var("PEREGRINE_KEYCHAIN_SERVICE").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| DEFAULT_KEYCHAIN_SERVICE.to_string())
+    })
+}
 
 /// `~/Library/Application Support/Peregrine`, or `$PEREGRINE_HOME`.
 pub fn support_dir() -> PathBuf {

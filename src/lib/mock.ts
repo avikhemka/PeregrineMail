@@ -16,6 +16,7 @@
 //   ?contactsdelay=300 contacts_search answers that much later (palette / recipient races)
 //   ?langs=1          a Nepali and a Hindi conversation on top of the Inbox (Translate; on by
 //                     default without ?threads=, so plain `pnpm dev` shows them)
+//   ?findthread=1     a long, read conversation on top of the Inbox for ⌘F (features/thread/mockFind.ts)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
 //                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
@@ -50,12 +51,15 @@ import type {
 } from "./api";
 import { installAiMock } from "../features/ai/mockAi";
 import { LANG_FIXTURES } from "./mockLangs";
+import { FIND_FIXTURE } from "../features/thread/mockFind";
 import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
 import { installSyncMock } from "../features/sync/mock";
 import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
+import { MIRA, mockRecency, rankMock } from "../features/composer/mockContacts";
+import type { ContactSuggestion } from "./contacts";
 
 // ── knobs ──────────────────────────────────────────────────────────────
 
@@ -72,6 +76,7 @@ const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
 const BIG_CC = Math.max(0, Math.floor(numParam("bigcc", 0)));
 const LANG_FIXTURE_THREADS = params.has("langs") ? params.get("langs") === "1" : !params.has("threads");
+const FIND_FIXTURE_THREAD = params.get("findthread") === "1";
 const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
 
 // ── deterministic randomness ───────────────────────────────────────────
@@ -441,6 +446,36 @@ function generate() {
       byId.set(id, t);
     });
   }
+  if (FIND_FIXTURE_THREAD) {
+    // ⌘F fixture: a long read conversation, newest in the first account's Inbox.
+    const acc = accounts[0];
+    const f = FIND_FIXTURE;
+    const id = `find-long-${acc.id.slice(0, 4)}`;
+    const senders = f.messages.map((m) => (m.from === "me" ? me(acc) : f.sender));
+    const t: MockThread = {
+      row: {
+        id,
+        accountId: acc.id,
+        subject: `Re: ${f.subject}`,
+        snippet: f.messages[f.messages.length - 1].html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160),
+        participants: [f.sender, me(acc)],
+        messageCount: f.messages.length,
+        unread: false,
+        starred: false,
+        hasAttachments: false,
+        lastMessageAt: now - 30,
+      },
+      role: "inbox",
+      kind: "personal",
+      seed: hash(id),
+      labels: [],
+      senders,
+      inSent: true,
+      fixture: f.messages.map((m) => m.html),
+    };
+    threads.unshift(t);
+    byId.set(id, t);
+  }
   recount();
 }
 
@@ -624,7 +659,7 @@ function filesFor(r: Rng, msgId: string, kind: Kind): FileRef[] {
 
 /** Messages whose body hasn't been fetched by the engine yet (until requested). */
 function bodyMissing(msgId: string): boolean {
-  if (msgId.startsWith("lang-")) return false;
+  if (msgId.startsWith("lang-") || msgId.startsWith("find-")) return false;
   return hash(msgId) % 11 === 0 && !arrivedBodies.has(msgId);
 }
 
@@ -819,6 +854,9 @@ type CommandHandler = (args: Record<string, unknown>) => unknown | Promise<unkno
 const commands = new Map<string, CommandHandler>();
 
 /** Add or override a mock command (for other workstreams' mocks). */
+/** Set once the workflow mock is installed (the outbox mock starts reminders through it). */
+const mockFollowUps: { start?: (f: { accountId: string; threadId: string; due: number; subject: string; cancelOnReply: boolean; sentAt: number; recipients: Participant[] }) => void } = {};
+
 export function registerMockCommand(cmd: string, handler: CommandHandler): void {
   commands.set(cmd, handler);
 }
@@ -979,8 +1017,26 @@ if (typeof window !== "undefined") {
     calls: () => Object.fromEntries(callCounts),
     lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
     lastSentBody: () => lastSentBody,
+    // Native macOS intents as the menu bar / Dock / a mailto: link would send them.
+    nativeIntent: (i: unknown) => emitMock("native:intent", i),
+    menuState: () => lastMenuState,
   };
 }
+
+// Native macOS (src-tauri/src/native): nothing queued before the UI listens in the browser.
+// ?mailapp=default: Peregrine is already the default mail app.
+let lastMenuState: unknown = null;
+let mockDefaultMailApp = typeof location !== "undefined" && new URLSearchParams(location.search).get("mailapp") === "default";
+const mailAppStatus = () => ({ isDefault: mockDefaultMailApp, current: mockDefaultMailApp ? "com.peregrine.app" : "com.apple.mail", canSet: true });
+registerMockCommand("native_ready", async () => []);
+registerMockCommand("native_menu_state", async ({ state }) => {
+  lastMenuState = state;
+});
+registerMockCommand("native_mail_app_status", async () => mailAppStatus());
+registerMockCommand("native_mail_app_make_default", async () => {
+  mockDefaultMailApp = true;
+  return mailAppStatus();
+});
 
 // Bench (ui.key_j_during_sync): a sync storm. `hz` mail:changed events a second, rotating
 // through what a real initial sync sends: thread commits naming threads near the top of the
@@ -1298,7 +1354,7 @@ function syncStorm(hz: number) {
     threadEmail: string | null;
     threadReason: Reason | null;
   };
-  type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout>; followUpDays?: number | null; lateSendAt?: number | null };
+  type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout>; followUpDays?: number | null; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean } | null; lateSendAt?: number | null };
   const SEND_FAIL = params.get("sendfail") === "1";
   let failNext = false;
   // Review fixes: __peregrineMock.unknownNextSend() ends the next send "unknown" (never seen
@@ -1543,7 +1599,7 @@ function syncStorm(hz: number) {
     await latency(3, 10);
     const d = drafts.get(String(draftId));
     if (!d) throw notFound();
-    const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number; followUpDays?: number; patch?: unknown };
+    const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number; followUpDays?: number; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean }; patch?: unknown };
     // The composer's final edits travel with the send (applied before anything is recorded).
     if (opts.patch) applyPatch(d, opts.patch);
     lastSentBody = d.bodyHtml;
@@ -1554,7 +1610,9 @@ function syncStorm(hz: number) {
     const id = `out-${++seq}`;
     // M4 (SND-2): sendAt → "scheduled" until then.
     const later = opts.sendAt != null && opts.sendAt > nowSec();
-    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: later ? "scheduled" : "held", sendAt: later ? Number(opts.sendAt) : null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId, followUpDays: opts.followUpDays ?? null };
+    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: later ? "scheduled" : "held", sendAt: later ? Number(opts.sendAt) : null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId, followUpDays: opts.followUpDays ?? null, remind: opts.remind ?? (opts.followUpDays ? { afterSendSecs: opts.followUpDays * 86400, ifNoReply: true } : null) };
+    // Same rule as the backend (send.rs remind_from_options): an absolute reminder must be after the send time.
+    if (o.remind?.at != null && o.remind.at <= (later ? Number(opts.sendAt) : nowSec())) throw { code: "invalid", message: "the reminder must be after the send time" };
     const releaseAt = later ? Number(opts.sendAt) : nowSec() + win;
     d.outboxId = id;
     outbox.set(id, o);
@@ -1603,6 +1661,13 @@ function syncStorm(hz: number) {
         setTimeout(() => {
           setOut(o, "sent");
           emitChanged({ accountId: d.accountId, classes: ["Thread", "Message"], threadIds: th ? [th.row.id] : [], messageIds: [] });
+          // SNZ-5: the reminder starts at the confirmed send (R13), on the sent copy's thread.
+          const r = o.remind;
+          if (r && th) {
+            const due = r.afterSendSecs != null ? nowSec() + r.afterSendSecs : (r.at ?? 0);
+            if (due > nowSec()) mockFollowUps.start?.({ accountId: d.accountId, threadId: th.row.id, due, subject: th.row.subject, cancelOnReply: r.ifNoReply, sentAt: nowSec(), recipients: d.to });
+            else emitMock("outbox:notice", { outboxId: o.id, accountId: d.accountId, kind: "remind-skipped", subject: d.subject, at: due });
+          }
         }, 300);
       }, 600 + Math.random() * 500);
     }, Math.max(0, ms));
@@ -1670,6 +1735,7 @@ function syncStorm(hz: number) {
     // SND-3: a scheduled send (or a late hold) gives back its time and follow-up.
     const scheduledFor = o.state === "scheduled" ? (o.sendAt ?? o.lateSendAt ?? null) : null;
     const followUpDays = o.followUpDays ?? null;
+    const remind = o.remind ?? null;
     setOut(o, "cancelled");
     outbox.delete(o.id);
     const d = drafts.get(o.draftId);
@@ -1677,7 +1743,7 @@ function syncStorm(hz: number) {
     d.outboxId = null;
     // A re-edited failed / unknown send gets a fresh Message-ID (the old copy may still land in Sent).
     if (attempted) d.headerMessageId = `<${crypto.randomUUID()}@mock>`;
-    return { ...pub(d), ...(scheduledFor != null ? { scheduledFor } : {}), ...(followUpDays != null ? { followUpDays } : {}) };
+    return { ...pub(d), ...(scheduledFor != null ? { scheduledFor } : {}), ...(followUpDays != null ? { followUpDays } : {}), ...(remind ? { remind } : {}) };
   });
 
   registerMockCommand("outbox_retry", async ({ outboxId, confirmDuplicate }) => {
@@ -1714,6 +1780,7 @@ function syncStorm(hz: number) {
     };
     for (const t of threads) for (const p of t.row.participants) add(p);
     for (const [n, e] of [["Priya Natarajan", "priya.n@larkhill.co"], ["Oskar Lindqvist", "oskar@larkhill.co"], ["Hana Mensah", "hana.mensah@larkhill.co"]]) add({ name: n, email: e });
+    for (const m of MIRA) add(m.p); // one person, three addresses with distinct recency
     contacts = [...m.values()].sort((a, b) => b.n - a.n);
     return contacts;
   };
@@ -1724,17 +1791,18 @@ function syncStorm(hz: number) {
     const q = String(query ?? "").trim().toLowerCase();
     if (!q) return [];
     const words = q.split(/\s+/);
-    const out: Participant[] = [];
+    const out: ContactSuggestion[] = [];
     const max = Math.min(50, Number(limit ?? 8));
+    const now = Math.floor(Date.now() / 1000);
     for (const c of contactIndex()) {
       const ok = words.every((w) => {
         const i = c.key.indexOf(w);
         return i === 0 || (i > 0 && /[\s.@]/.test(c.key[i - 1]));
       });
-      if (ok) out.push({ ...c.p });
-      if (out.length >= max) break;
+      if (ok) out.push({ ...c.p, recency: mockRecency(c.p.email, c.n, now) });
+      if (out.length >= max * 6) break; // a pool, re-ranked like the core
     }
-    return out;
+    return rankMock(out, q, now).slice(0, max);
   });
 
   const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
@@ -1806,7 +1874,12 @@ installSearchMock({ register: registerMockCommand, threads: () => threads, mailb
     params,
   });
   const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
-  if (mock) mock.wakeSnoozes = wf.wakeSnoozes;
+  if (mock) {
+    mock.wakeSnoozes = wf.wakeSnoozes;
+    mock.fireFollowUps = wf.fireFollowUps;
+    mock.followUps = wf.followUps;
+  }
+  mockFollowUps.start = wf.startFollowUp;
   // Automatic AI settings change what the mock "classifier" and "summariser" return.
   const inner = commands.get("settings_set");
   if (inner)
@@ -1827,8 +1900,7 @@ installSearchMock({ register: registerMockCommand, threads: () => threads, mailb
 // snooze_returned_list (badges after a reload), follow_ups_list / follow_up_cancel. Kept minimal:
 // the mock keeps no follow-up rows and no persisted returned list.
 registerMockCommand("snooze_returned_list", async () => []);
-registerMockCommand("follow_ups_list", async () => []);
-registerMockCommand("follow_up_cancel", async () => null);
+registerMockCommand("app_quit", async () => null);
 
 // ── Reading (src/features/thread/mockReading.ts): READ-3/4/6, ACT-6, CMP-11 ──
 installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency, accountEmails: () => accounts.map((a) => a.email) });

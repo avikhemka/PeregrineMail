@@ -1,8 +1,9 @@
+import { OPEN_THREAD_EVENT, SEARCH_EVENT, useNativeBridge } from "./nativeBridge";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
+import { api, inTauri, type Mailbox, type Participant, type Role, type ThreadRow, type View } from "../lib/api";
 import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
-import { keymap } from "../lib/keys";
+import { chordFromEvent, keymap } from "../lib/keys";
 import { msUntilMidnight } from "../lib/time";
 import { lazyPreload } from "../lib/lazy";
 import { ThreadList } from "../features/threads/ThreadList";
@@ -43,10 +44,14 @@ import { Sidebar } from "./Sidebar";
 // M4 workflow: snooze, scheduled sends, split inbox.
 import { WhenPicker } from "../features/snooze/WhenPicker";
 import { SnoozedView } from "../features/snooze/SnoozedView";
-import { clearReturnedBadge, lastSnoozeAt, snoozeThreads, startSnoozeEvents, undoLastSnooze } from "../features/snooze/controller";
+import { cancelThreadReminders, clearReturnedBadge, lastSnoozeAt, setThreadReminder, snoozeThreads, startSnoozeEvents, undoLastSnooze } from "../features/snooze/controller";
+import { remindStore } from "../features/snooze/remindStore";
+import { REMIND_PRESETS, modeText, remindValidator } from "../features/snooze/remind";
+import { startSendNotices } from "../features/scheduled/notices";
 import { snoozeStore } from "../features/snooze/store";
 import { ScheduledView } from "../features/scheduled/ScheduledView";
 import { LatePrompt } from "../features/scheduled/LatePrompt";
+import { lateShown, useLateShown } from "../features/scheduled/lateShown";
 import { SplitTabs } from "../features/splits/SplitTabs";
 import { SplitEmpty } from "../features/splits/SplitEmpty";
 import { effectiveView, splitsAsOf, splitsEnabled, stepSplit, useSplits } from "../features/splits/useSplits";
@@ -54,7 +59,8 @@ import { AiHost } from "../features/ai/AiHost";
 import { nextSnoozed } from "../features/snooze/model";
 import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import type { AiFocus, SectionId } from "../features/settings/SettingsPanel";
-import { useSettings } from "../features/settings/store";
+import { getSetting, useSettings } from "../features/settings/store";
+import { runUpdateNote } from "../features/settings/updateNote";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { activeProvider, jobModel } from "../features/ai/settingsForm";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth, useReauthAny } from "../features/accounts/reauth";
@@ -218,6 +224,18 @@ export function Shell() {
   const baseView = useMemo(() => effectiveView(chosenView, splits), [chosenView, splits]);
   const [panel, setPanel] = useState<"scheduled" | null>(null);
   const [snoozePick, setSnoozePick] = useState<ThreadRow[] | null>(null);
+  // E3: the Remind picker on a thread (H on a thread with a reminder, or one outside the inbox
+  // whose last message is yours; palette "Remind me…").
+  const [remindPick, setRemindPick] = useState<{ row: ThreadRow; ifNoReply: boolean } | null>(null);
+  /** ⌘⇧H / Tab → mode in the Remind picker. On a thread that already has a reminder it is
+   *  saved at once, at the same time (as the composer does); otherwise the next pick uses it. */
+  const setRemindMode = (ifNoReply: boolean) => {
+    const p = remindPick;
+    if (!p || p.ifNoReply === ifNoReply) return;
+    setRemindPick({ ...p, ifNoReply });
+    const cur = remindStore.get(p.row.id);
+    if (cur && cur.due * 1000 > Date.now()) void setThreadReminder(p.row, new Date(cur.due * 1000), ifNoReply);
+  };
   /** ACT-4: the snooze / move picker is for everything selected (the rows in the pickers are
    *  the loaded ones; the rest comes from Rust when the choice is made). */
   const pickAll = useRef<AllSelection | null>(null);
@@ -227,6 +245,8 @@ export function Shell() {
   const [, setSnoozeV] = useState(0);
   useEffect(() => snoozeStore.subscribe(() => setSnoozeV((n) => n + 1)), []);
   useEffect(() => startSnoozeEvents(), []);
+  useEffect(() => remindStore.start(), []);
+  useEffect(() => startSendNotices(), []);
   // ACT-6: muted markers in the list and the conversation header.
   useEffect(() => void muteStore.load(), []);
   const vkey = viewKey(baseView);
@@ -796,7 +816,16 @@ export function Shell() {
 
   // ── compose (CMP-1) ──
   const keySeq = useRef(0);
+  // The late-send prompt is up: no composer opens under it (⌘↵ there would send the wrong
+  // message). The prompt is answered first; a mailto: draft waits in Drafts.
+  const lateUp = useLateShown();
+  const lateBlocks = () => {
+    if (!lateShown.get()) return false;
+    showToast({ key: "late-first", text: "Answer the held send first", detail: "Send it now, keep it scheduled or edit it.", ttl: 3000 });
+    return true;
+  };
   const openComposer = (kind: ComposeKind, threadId?: string, messageId?: string) => {
+    if (lateBlocks()) return true;
     if (composer && !composer.reopen) {
       // One composer at a time: bring the open one back into focus.
       document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
@@ -992,7 +1021,7 @@ export function Shell() {
   // ACC-9's password prompt is a modal too: while the server checks the password, keys must not
   // reach the list behind its scrim.
   const passwordPrompt = useReauthAny()?.phase === "password";
-  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || splitEditor !== false || settings !== false || passwordPrompt;
+  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || !!remindPick || splitEditor !== false || settings !== false || passwordPrompt;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   // Search submitted (↵ left the field) but its results are not on screen yet: the list still
@@ -1087,6 +1116,18 @@ export function Shell() {
   useCommand("settings.identities", openSettings("identities"));
   useCommand("settings.accounts", openSettings("accounts"));
   useCommand("ai.settings", openSettings("ai"));
+  useCommand("settings.whatsNew", openSettings("whatsnew"));
+  // The first launch of a new version: a quiet "Updated to <v> · What’s new" toast, once.
+  const openWhatsNew = useRef(openSettings("whatsnew"));
+  // Once the account list is in: with accounts already set up, a missing last-seen version is
+  // an update from before What's New existed, not a first run. (The browser mock always has
+  // fixture accounts, so there a missing version stays a first run.)
+  const updateNoteRan = useRef(false);
+  useEffect(() => {
+    if (accountList == null || updateNoteRan.current) return;
+    updateNoteRan.current = true;
+    void runUpdateNote(() => openWhatsNew.current(), inTauri && accountList.length > 0);
+  }, [accountList]);
 
   // ── M3: search (SRC-1..3, SRC-5) ──
   const openSearch = (text?: string) => {
@@ -1107,6 +1148,10 @@ export function Shell() {
     return true;
   };
   useCommand("search.open", () => openSearch(), !modal);
+  // ⌘F with no conversation open (the open one's find bar handles it first): mail search, as /.
+  // Not over a composer (Edit › Find… while writing a new message): search would take the
+  // keys from the draft, and Esc would then close the draft before the search.
+  useCommand("thread.find", () => openSearch(), !modal && !composer, { fallback: true });
   // ── M5 AI-7: ask your inbox. Without a key the feature stays hidden (AI-1): the key only says how to set it up. ──
   useCommand("ai.ask", () => {
     if (!aiStatus?.configured) {
@@ -1131,23 +1176,106 @@ export function Shell() {
   useEffect(() => {
     if (openId && search.session?.text.trim()) addRecentSearch(search.session.text);
   }, [openId, search.session]);
-  // READ-6 mailto unsubscribe (src/features/thread/ThreadView.tsx): open the composer on a draft.
+  // READ-6 mailto unsubscribe (src/features/thread/ThreadView.tsx) and mailto: /
+  // peregrine://compose links (nativeBridge): open the composer on a draft. An open composer is
+  // never replaced (any web page can open a mailto: link): the new draft waits in Drafts.
   useEffect(() => {
     const on = (e: Event) => {
       const draft = (e as CustomEvent<DraftState>).detail;
-      if (draft) setComposer({ key: ++keySeq.current, kind: "new", reopen: draft, openedAt: performance.now() });
+      if (!draft) return;
+      const late = lateShown.get();
+      if (composerOpen.current || late) {
+        showToast({
+          text: `“${draft.subject || "New message"}” is in Drafts`,
+          detail: late ? "Answer the held send first, then open it." : "Finish or close the open draft, then open it.",
+          action: { label: "Open", run: () => resumeRef.current(draft) },
+          ttl: 8000,
+        });
+        if (!late) document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
+        return;
+      }
+      setComposer({ key: ++keySeq.current, kind: "new", reopen: draft, openedAt: performance.now() });
     };
     window.addEventListener("pg:open-draft", on);
     return () => window.removeEventListener("pg:open-draft", on);
   }, []);
+  // Native macOS intents (src/app/nativeBridge.ts): a notification click or peregrine://open
+  // opens a conversation; peregrine://search searches.
+  const openFromAskRef = useRef(openFromAsk);
+  openFromAskRef.current = openFromAsk;
+  const openSearchRef = useRef(openSearch);
+  openSearchRef.current = openSearch;
+  useEffect(() => {
+    const open = (e: Event) => {
+      const id = (e as CustomEvent<{ threadId?: string }>).detail?.threadId;
+      if (id) openFromAskRef.current(id);
+    };
+    const find = (e: Event) => {
+      const q = (e as CustomEvent<{ q?: string }>).detail?.q;
+      if (q) openSearchRef.current(q);
+    };
+    window.addEventListener(OPEN_THREAD_EVENT, open);
+    window.addEventListener(SEARCH_EVENT, find);
+    return () => {
+      window.removeEventListener(OPEN_THREAD_EVENT, open);
+      window.removeEventListener(SEARCH_EVENT, find);
+    };
+  }, []);
+  // A Dock / menu-bar icon / global-hotkey command (New Email, Open Inbox, a count) that a
+  // dialog declined: close the dialogs that hold nothing unsaved and run it again. Account
+  // sign-in, a password prompt and the split editor stay; the command then does nothing.
+  const dismissRef = useRef<() => boolean>(() => false);
+  dismissRef.current = () => {
+    const open = palette || !!sheet || asking || !!picker || !!snoozePick || !!remindPick || settings !== false;
+    if (!open || adding || passwordPrompt || splitEditor !== false) return false;
+    setPalette(false);
+    setSheet(null);
+    setAsking(false);
+    setPicker(null);
+    setSnoozePick(null);
+    setRemindPick(null);
+    setSettings(false);
+    setAiFocus(null);
+    return true;
+  };
+  useNativeBridge(() => dismissRef.current());
   const composeTo = (to: Participant) => {
+    if (lateBlocks()) return true;
     if (composer && !composer.reopen) return openComposer("new");
     setComposer({ key: ++keySeq.current, kind: "new", to: [to], openedAt: performance.now() });
     return true;
   };
 
   // ── M4: snooze (SNZ-1), Snoozed / Scheduled views, splits (SPL-1/4) ──
+  /** E3: H on one conversation that has a reminder, or that is outside the inbox with your
+   *  message last, opens Remind; an inbox conversation is snoozed as before. */
+  const remindTarget = (): ThreadRow | null => {
+    if (allActive() || checked.size) return null;
+    const t = targetRows();
+    if (t.length !== 1) return null;
+    const row = t[0];
+    if (remindStore.get(row.id)) return row;
+    const inbox = view.kind === "split" || (view.kind === "role" && view.role === "inbox");
+    if (inbox) return null;
+    if (view.kind === "role" && view.role === "sent") return row;
+    const d = peekThread(row.id);
+    const sent = d?.messages.filter((m) => !m.draft) ?? [];
+    const last = sent[sent.length - 1];
+    return last && last.from.some((p: Participant) => myEmails.has(p.email.toLowerCase())) ? row : null;
+  };
+  const openRemindFor = (row: ThreadRow) => {
+    const f = remindStore.get(row.id);
+    setRemindPick({ row, ifNoReply: f ? f.cancelOnReply : getSetting("remind.defaultMode") !== "regardless" });
+    return true;
+  };
+  useCommand("remind.open", () => {
+    const t = targetRows();
+    return t.length === 1 ? openRemindFor(t[0]) : false;
+  }, listKeys);
+  useCommand("settings.reminders", openSettings("sending"));
   useCommand("snooze.open", () => {
+    const rt = remindTarget();
+    if (rt) return openRemindFor(rt);
     if (!allRef.current && !targetRows().length) return false;
     const all = allActive();
     pickAll.current = all;
@@ -1297,7 +1425,7 @@ export function Shell() {
 
   // Compose (CMP-1)
   // C needs no row: it works in Snoozed and Scheduled too (their own list keys are J/K/Enter/H/⌫).
-  useCommand("compose.new", () => openComposer("new"), !modal);
+  useCommand("compose.new", () => openComposer("new"), !modal && !lateUp);
   useCommand("compose.reply", () => {
     const id = replyTarget();
     return id ? openComposer("reply", id) : false;
@@ -1520,6 +1648,37 @@ export function Shell() {
       </main>
 
       <ChordHint />
+      {remindPick && (
+        <WhenPicker
+          title="Remind me"
+          verb="Remind"
+          headerNote={modeText(remindPick.ifNoReply)}
+          current={remindStore.get(remindPick.row.id)?.due ?? null}
+          presetInputs={REMIND_PRESETS}
+          validate={remindValidator()}
+          onKey={(e) => {
+            const c = chordFromEvent(e.nativeEvent);
+            if (c && keymap.keysFor("composer.remind").includes(c)) {
+              setRemindMode(!remindPick.ifNoReply);
+              return true;
+            }
+            return false;
+          }}
+          options={[
+            { id: "ifNoReply", label: "If no reply", pressed: remindPick.ifNoReply, onSelect: () => setRemindMode(true) },
+            { id: "regardless", label: "Regardless", pressed: !remindPick.ifNoReply, onSelect: () => setRemindMode(false) },
+            ...(remindStore.get(remindPick.row.id)
+              ? [{ id: "remove", label: "Remove reminder", onSelect: () => { const id = remindPick.row.id; setRemindPick(null); void cancelThreadReminders([id]); } }]
+              : []),
+          ]}
+          onPick={(at) => {
+            const p = remindPick;
+            setRemindPick(null);
+            void setThreadReminder(p.row, at, p.ifNoReply);
+          }}
+          onClose={() => setRemindPick(null)}
+        />
+      )}
       {snoozePick && (
         <WhenPicker
           title={(() => {
@@ -1562,7 +1721,7 @@ export function Shell() {
           }}
         />
       )}
-      <LatePrompt onEdit={reopenScheduled} />
+      <LatePrompt onEdit={reopenScheduled} composerOpen={!!composer} />
       <ToastHost top={!!composer} />
       <SyncIndicator accounts={accountsArr} />
       {asking && <AiAsk accounts={accountsArr} onClose={() => setAsking(false)} onOpenThread={openFromAsk} />}
