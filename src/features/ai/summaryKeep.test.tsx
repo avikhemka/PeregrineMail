@@ -130,6 +130,13 @@ describe("read with the thread detail", () => {
     expect(calls).toEqual([]);
   });
 
+  it("asks only for the bodies the detail has (the backend sanitises no collapsed body on open)", async () => {
+    const load = vi.fn(async (_id: string, _ids?: string[]) => extras);
+    const d = detail(2, [msg("m2", { bodyHtml: null }), msg("d1", { draft: true })]);
+    await readExtras(d, load);
+    expect(load).toHaveBeenCalledWith("t1", ["m0", "m1"]);
+  });
+
   it("reads nothing for an account with AI off", () => {
     const load = vi.fn(async () => extras);
     expect(readExtras({ ...detail(2), accountId: "off" }, load)).toBeDefined();

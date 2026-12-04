@@ -86,10 +86,10 @@ pub async fn ai_thread_languages(ai: Ai<'_>, state: State<'_, AppState>, thread_
 /// A conversation's stored summary and languages / stored translations in one local read: the
 /// UI fetches it with the thread detail, so both show on the first frame. Never sends anything.
 #[tauri::command]
-pub async fn ai_thread_extras(ai: Ai<'_>, state: State<'_, AppState>, thread_id: String) -> CmdResult<AiThreadExtras> {
+pub async fn ai_thread_extras(ai: Ai<'_>, state: State<'_, AppState>, thread_id: String, body_ids: Option<Vec<String>>) -> CmdResult<AiThreadExtras> {
     let ai = ai.inner().clone();
     let m = mail(&state, None);
-    blocking(move || ai.thread_extras(&thread_id, &m)).await
+    blocking(move || ai.thread_extras(&thread_id, body_ids.as_deref(), &m)).await
 }
 
 /// Translate one message into the "Translate to" language (user-triggered only). The finished

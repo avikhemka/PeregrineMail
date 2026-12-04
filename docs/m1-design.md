@@ -1357,7 +1357,7 @@ nothing is saved; offline / 429 / 5xx → saved with `verified: false`; success 
 | `ai_rewrite` | `args: {accountId, origin: draft\|selection\|email, text, instruction?, op?, tone?, history?: string[], contextBefore?, contextAfter?, threadId?, draftId?, fromName?, useVoiceSamples?, recipients?, model?}` | `AiStarted`; AI bar v3: one edit / refine round over the region's current text (see "AI bar v3") |
 | `ai_summarize` | `args: {threadId, model?}` | `AiStarted`; the finished text is stored in `ai_cache` |
 | `ai_cached_summary` | `threadId` | `AiCachedSummary {text, provider, model, messageCount, createdAt, current, newerMessages, auto, otherLanguage} \| null` (local only; see "AI cache") |
-| `ai_thread_extras` | `threadId` | `AiThreadExtras {summary: AiCachedSummary \| null, languages: AiThreadLanguages}`: what a conversation shows from the AI cache on open, from one read of the thread; fetched with the thread detail (`threadCache` extras hook); local only |
+| `ai_thread_extras` | `threadId`, `bodyIds?` (the detail's messages with a body: only those are read) | `AiThreadExtras {summary: AiCachedSummary \| null, languages: AiThreadLanguages}`: what a conversation shows from the AI cache on open, from one read of the thread; fetched with the thread detail (`threadCache` extras hook); local only |
 | `ai_translate` | `args: {threadId, messageId, model?}` | `AiStarted`; streams the message's own text (quoted history dropped, links kept as `text (url)`) translated into `ai.translateTo`; the finished text is stored in `ai_cache`; spend kind `translate` |
 | `ai_thread_languages` | `threadId` | `AiThreadLanguages {target, messages: [{messageId, code, name, english}], translations: [{messageId, lang, text, provider, model, createdAt}]}`; local only (see "Languages and Translate") |
 | `ai_cancel` | `requestId` | `bool` (false if already finished); aborts the task, which drops the HTTP stream, then emits `ai:error {code: "cancelled"}`; what the request had used is still logged |
@@ -1440,7 +1440,10 @@ sends nothing; an account with AI off gets null. For an automatic row the report
 row's count, drafts included), and the UI trusts `current` for it, so a draft never makes it
 "out of date". UI (`AiSummary.tsx`): the stored summary is read with the thread detail
 (`ai_thread_extras` through `threadCache.setThreadExtras`, `openExtras.ts`: prefetches carry it,
-and an open waits at most 25 ms for it; nothing is read without a key), so the card is there on
+and an open waits at most 25 ms for it; nothing is read without a key; it passes the ids of the
+bodies the detail has, and the backend reads only those whose language is not cached, never the
+whole thread: `ai.thread_extras.heavy_first_open` p95 ≤ 12 ms, ~7 ms measured against ~44 ms for
+the whole-thread read; UI `ui.open_cached_thread_j_ai`, `ui.open_thread_fast_j_ai`), so the card is there on
 the view's first frame instead of being inserted above the mail after it painted; a lookup on
 mount covers a read that took longer. It shows at once: "N messages · from earlier", the automatic one as "Automatic
 summary · One line" with "Full summary", an older one as "Before the latest N messages · Update".
@@ -1611,8 +1614,13 @@ field (the picker model of the When picker): ⌘1–⌘6 Friendly…Apologetic, 
 "Make it sound " in the field), ↑/↓ + ↵, a description typed while the menu is open + ↵ is the
 tone (text already in the field when it opened goes along as the extra instruction). ⌘J (and
 ⌘I) scroll the editor so the selection's first line, or the caret, is not under the card. In the body:
-⌘Z right after a round (region unchanged) undoes it; after Keep, while the body is what was
-kept, it removes the AI text in one step; otherwise it is the editor's own undo.
+⌘Z right after a round undoes it only while nothing changed since (the whole cleaned body is what
+the round, or its undo / redo, left: `Session.bodyAfter`); an edit or a format step anywhere in
+the body since makes it the editor's own undo, so that edit can be undone. After Keep, while the
+body is what was kept, it removes the AI text in one step and puts the caret at the end of the
+restored text (an end marker, never the body root: WebKit types bare text there and nests the
+following lines in the next Enter's line); Discard all (⌥⌘Z) does the same. Otherwise it is the
+editor's own undo.
 
 **Quick bar** (addendum): a selection in the body (mouse up or keyboard; not in the signature
 or quoted history, not inside the current region) shows Shorten · Lengthen · Fix grammar ·
@@ -1643,8 +1651,12 @@ words" appended (the stream restarts with an `ai:chunk {reset: true}`), and a se
 in `ai:error {code: "no-change", message: "Couldn't shorten this further."}` instead of an
 unchanged text. Both attempts are logged as spend.
 
-Known limit: the round trip is plain text, so links, emphasis and lists inside the region are
-simplified (the card warns before sending; Undo / Discard all restore the original HTML).
+Known limit: the round trip is plain text, so links, emphasis, lists, quote blocks and text size,
+colour or font (the Aa menu's styled spans, WebKit's `<font>`) inside the region are simplified
+(the card warns before sending: `hasFormatting`; Undo / Discard all restore the original HTML).
+Inline elements a round leaves empty in the user's text are dropped from what is stored and sent
+(`cleanBody` → `dropEmptyInline`). The quick bar stays aside while the formatting toolbar's Aa
+menu is open, so it never covers a swatch or Clear formatting.
 
 Budgets (`scripts/bench.sh --ui`): `ui.ai_bar_open` (⌘J → card painted, scope decided,
 20,000-char body) p95 ≤ 50 ms; `ui.ai_bar_stream_start` ≤ 50; `ui.ai_bar_chunk_work` ≤ 4;
@@ -2336,11 +2348,13 @@ counts in the composer footer and has no text field.
 
 **Text field + single-key menus (audit, 3 Dec 2026).** Rule: a plain printable key never acts
 while the caret is in a text field; menus that have one use ⌘-digits there. When picker: fixed
-(above). AI edit menu (⌘J on a selection): 1–4 have no field, unchanged (a held digit's auto-repeat
-does not pick again); its tone list keeps the caret in the "describe one" field, so every
-printable key types there ("5th-grade level", "@team voice"; paste and IME work), ⌘1–⌘6 pick a
-tone and Enter uses the typed one (`toneListKey`). Both pickers with a field ignore keys while
-an input method is composing. Send from (1–9) has no text field, unchanged. Move/label picker (L), Change signature (⌥⌘S), the
+(above). AI card (⌘J, AI bar v3): the caret is always in its instruction field, so digits and
+letters type there in every state and never act; the chips are ⌘1–⌘4 (`cardKey`), and the tone
+menu (⌘4) picks with ⌘1–⌘6, ⌘7 Custom…, ↑/↓ + ↵, or ↵ on a description typed in the field
+("5th-grade level", "@team voice"; paste and IME work) (`toneKey`, both in `bar.ts`). A held
+⌘-digit acts once (the held ⌘4 that opens the tone menu never picks). The quick bar under a body
+selection takes only ⌘1–⌘4 and Esc. Both pickers with a field ignore an input method's keys
+(`isImeKey`: composing, or WebKit's keyCode 229). Send from (1–9) has no text field, unchanged. Move/label picker (L), Change signature (⌥⌘S), the
 command palette, search, recipient autocomplete, the split editor and Settings → AI → Model
 pickers have no plain single-key actions in their fields (arrows, Enter, Tab, Esc only). Settings
 ⌘1–⌘0 are modified; the Shortcuts recorder captures every key by design while recording.

@@ -606,6 +606,10 @@ impl MailSource for FixtureMail {
     fn thread(&self, id: &str) -> anyhow::Result<Option<ThreadDetail>> {
         self.db.thread_get(id)
     }
+    fn thread_bodies(&self, id: &str, ids: &[String]) -> anyhow::Result<Option<ThreadDetail>> {
+        let select = crate::db::queries::BodySelect { expanded_only: true, expand: ids.iter().cloned().collect() };
+        self.db.thread_get_with(id, &crate::db::sanitize::RemotePolicy::default(), &select)
+    }
     fn account(&self, _: &str) -> Option<(String, String)> {
         None
     }
@@ -2485,11 +2489,121 @@ fn thread_extras_reads_summary_and_languages_together_locally() {
             created_at: crate::appdb::now_unix(),
         })
         .unwrap();
-    let x = s.ai.thread_extras("t1", &m).unwrap();
+    let x = s.ai.thread_extras("t1", None, &m).unwrap();
     assert_eq!(x.summary.as_ref().map(|c| (c.text.as_str(), c.current)), Some(("A meeting tomorrow at ten.", true)));
     assert!(x.languages.messages.iter().any(|l| l.message_id == "mne" && l.name == "Nepali"));
     assert_eq!(x.languages, s.ai.thread_languages("t1", &m).unwrap());
     assert_eq!(x.summary, s.ai.cached_summary("t1", &m).unwrap());
-    let none = s.ai.thread_extras("missing", &m).unwrap();
+    let none = s.ai.thread_extras("missing", None, &m).unwrap();
     assert!(none.summary.is_none() && none.languages.messages.is_empty());
+}
+
+/// The open path (`ai_thread_extras` with the UI's body ids) never reads the whole thread: it
+/// asks for the bodies whose language is not cached yet, and on a re-open for none.
+#[test]
+fn thread_extras_on_open_reads_only_uncached_bodies() {
+    struct Rec {
+        inner: MemMail,
+        full: Mutex<usize>,
+        asked: Mutex<Vec<Vec<String>>>,
+    }
+    impl MailSource for Rec {
+        fn thread(&self, id: &str) -> anyhow::Result<Option<ThreadDetail>> {
+            *self.full.lock() += 1;
+            self.inner.thread(id)
+        }
+        fn thread_bodies(&self, id: &str, ids: &[String]) -> anyhow::Result<Option<ThreadDetail>> {
+            self.asked.lock().push(ids.to_vec());
+            // Like the DB's expanded-only read: bodies only for the ids asked (the newest is shown too).
+            let mut t = self.inner.thread(id)?;
+            if let Some(t) = t.as_mut() {
+                let last = t.messages.len().saturating_sub(1);
+                for (i, m) in t.messages.iter_mut().enumerate() {
+                    if i != last && !ids.contains(&m.id) {
+                        m.body_html = None;
+                    }
+                }
+            }
+            Ok(t)
+        }
+        fn account(&self, id: &str) -> Option<(String, String)> {
+            self.inner.account(id)
+        }
+        fn account_ids(&self) -> Vec<String> {
+            self.inner.account_ids()
+        }
+    }
+    let s = configured("http://127.0.0.1:9");
+    let m = Rec { inner: nepali_mail(), full: Mutex::new(0), asked: Mutex::new(Vec::new()) };
+    let ids: Vec<String> = m.inner.threads["t1"].messages.iter().map(|x| x.id.clone()).collect();
+    let newest = vec![ids[ids.len() - 1].clone()];
+    // First open: the UI's detail has the newest body only.
+    let x = s.ai.thread_extras("t1", Some(&newest), &m).unwrap();
+    assert_eq!(*m.full.lock(), 0, "no whole-thread read on the open path");
+    assert_eq!(m.asked.lock().as_slice(), &[newest.clone()]);
+    assert!(x.languages.messages.iter().any(|l| l.message_id == "mne" && l.name == "Nepali"));
+    // Re-open: its language is cached, so no body is asked for.
+    let again = s.ai.thread_extras("t1", Some(&newest), &m).unwrap();
+    assert_eq!(m.asked.lock().last().unwrap(), &Vec::<String>::new());
+    assert_eq!(again.languages, x.languages);
+    // The full form (no ids) still reads the whole thread, and agrees on what both saw.
+    let full = s.ai.thread_extras("t1", None, &m).unwrap();
+    assert_eq!(*m.full.lock(), 1);
+    assert!(full.languages.messages.iter().any(|l| l.message_id == "mne" && l.name == "Nepali"));
+    assert_eq!(full.summary, x.summary);
+}
+
+/// Bench (scripts/bench.sh): `ai_thread_extras` on the open path of a heavy conversation (10
+/// messages of ~100 KB HTML), with an empty body cache and language cache, given the bodies the
+/// UI's expanded-only read has. It gates a thread's first frame (threadCache EXTRAS_WAIT_MS).
+#[test]
+#[ignore]
+fn thread_extras_open_timing() {
+    use crate::db::queries::BodySelect;
+    let path = std::env::var_os("PEREGRINE_FIXTURE_DB")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../build/fixtures/edgehill.db"));
+    assert!(path.exists(), "generate {} first", path.display());
+    let m = FixtureMail::at(path);
+    let ids: Vec<String> = m
+        .db
+        .with_conn(|c| {
+            let mut st = c.prepare(
+                "SELECT M.threadId FROM Message M JOIN MessageBody B ON B.id = M.id
+                  WHERE length(B.value) BETWEEN 95000 AND 110000
+                  GROUP BY M.threadId HAVING count(*) = 10 LIMIT 20",
+            )?;
+            let v = st.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(v)
+        })
+        .unwrap()
+        .unwrap();
+    assert!(ids.len() >= 5, "heavy threads missing from the fixture ({})", ids.len());
+    let lean = BodySelect { expanded_only: true, ..Default::default() };
+    let policy = crate::db::sanitize::RemotePolicy::default();
+    let (mut times, mut whole) = (Vec::new(), Vec::new());
+    for _ in 0..3 {
+        for id in &ids {
+            // Before: the whole thread, every body sanitised (report only, for comparison).
+            let s = configured("http://unused");
+            m.db.clear_body_cache();
+            m.db.thread_get_with(id, &policy, &lean).unwrap().unwrap();
+            let t0 = std::time::Instant::now();
+            s.ai.thread_extras(id, None, &m).unwrap();
+            whole.push(t0.elapsed().as_secs_f64() * 1e3);
+            let s = configured("http://unused");
+            m.db.clear_body_cache();
+            // What the UI's own read gave it (paid before; the extras call runs after it).
+            let d = m.db.thread_get_with(id, &policy, &lean).unwrap().unwrap();
+            let with_body: Vec<String> = d.messages.iter().filter(|x| x.body_html.is_some()).map(|x| x.id.clone()).collect();
+            let t0 = std::time::Instant::now();
+            s.ai.thread_extras(id, Some(&with_body), &m).unwrap();
+            times.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    for (name, mut v) in [("ai.thread_extras.heavy_first_open", times), ("ai.thread_extras.heavy_whole", whole)] {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let p = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+        println!("BENCH {name} p50 {:.2} ms p95 {:.2} ms max {:.2} ms", p(0.5), p(0.95), v[v.len() - 1]);
+    }
 }

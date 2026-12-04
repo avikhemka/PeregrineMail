@@ -1417,6 +1417,113 @@ test("size steps and typing never touch the quoted mail's own <font size> or spa
   assert.match(c.bodyHtml, /<font size="3" face="Calibri">quoted line<\/font> <span style="font-size: 32px;">big<\/span>/, c.bodyHtml);
 });
 
+test("a size step on the user's text never rewrites the quoted mail's own size 7, xxx-large or marker colour", { covers: ["composer.fontSize@composer", "composer.formatMenu@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  const QUOTED = '<blockquote><font size="7">LOUD</font> <span style="font-size: xxx-large;">HUGE</span> <span style="color: rgb(1, 2, 3);">ink</span></blockquote>';
+  await app.eval((q) => {
+    const body = document.querySelector("section.composer .ed-body");
+    const d = document.createElement("div");
+    d.setAttribute("data-peregrine-quote", "reply");
+    d.innerHTML = q;
+    body.append(d);
+  }, QUOTED);
+  await app.type("mine words");
+  await selectText(app, "mine");
+  await app.press("mod+shift+.");
+  let c = await cmpUntil(app, (x) => sizeSpan(16, "mine").test(x.bodyHtml), "own text 16px");
+  // Default colour on own text too (its marker colour is the quote's exact colour).
+  await selectText(app, "words");
+  await app.click('section.composer button[aria-label="Text format"]');
+  await app.click('section.composer .ed-aa-menu button[aria-label="Default text"]');
+  c = await cmp(app);
+  const quote = await app.eval(() => document.querySelector("section.composer [data-peregrine-quote]").innerHTML);
+  assert.equal(quote, QUOTED, "the quoted mail is byte for byte what it was");
+});
+
+test("⌘⇧> at a caret inside the quoted mail or the signature: the text typed there is 16px, and no size 7 is ever sent", { covers: ["composer.fontSize@composer"], timeout: 30_000 }, async (app) => {
+  await listReady(app);
+  await app.press("r");
+  await cmpUntil(app, (x) => x?.title === "Reply" && x.focus === "body" && x.sig, "Reply with a signature and a quote");
+  await app.type("Answers inline.");
+  /** Collapsed caret after the first 3 characters of the first text in `sel`. */
+  const caretIn = (sel) =>
+    app.eval((q) => {
+      const host = document.querySelector(`section.composer ${q}`);
+      const w = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+      let t = w.nextNode();
+      while (t && t.data.trim().length < 4) t = w.nextNode();
+      const r = document.createRange();
+      r.setStart(t, 3);
+      r.collapse(true);
+      document.querySelector("section.composer .ed-body").focus();
+      getSelection().removeAllRanges();
+      getSelection().addRange(r);
+    }, sel);
+  const sizeOf = (word) =>
+    app.eval((wd) => {
+      const b = document.querySelector("section.composer .ed-body");
+      const w = document.createTreeWalker(b, NodeFilter.SHOW_TEXT);
+      for (let t = w.nextNode(); t; t = w.nextNode()) if (t.data.includes(wd)) return getComputedStyle(t.parentElement).fontSize;
+      return null;
+    }, word);
+  await caretIn("[data-peregrine-quote] blockquote");
+  await app.press("mod+shift+.");
+  await app.type(" INLINE");
+  await cmpUntil(app, (x) => /INLINE/.test(x.bodyHtml), "typed in the quote");
+  assert.equal(await sizeOf("INLINE"), "16px", "one step: 16px in the quote");
+  await caretIn("[data-peregrine-signature]");
+  await app.press("mod+shift+.");
+  await app.type("ZZ");
+  const c = await cmpUntil(app, (x) => /ZZ/.test(x.bodyHtml), "typed in the signature");
+  assert.equal(await sizeOf("ZZ"), "16px", "one step: 16px in the signature");
+  assert.ok(!/xxx-large|size="7"/.test(c.bodyHtml), `no size-7 marker in the body: ${c.bodyHtml}`);
+  await app.press("mod+enter");
+  await waitDom(app, () => !!window.__peregrineMock.lastSentBody(), "draft_send called", 6000);
+  const html = await app.eval(() => window.__peregrineMock.lastSentBody());
+  assert.match(html, /INLINE/);
+  assert.match(html, /ZZ/);
+  assert.ok(!/xxx-large|size="7"/.test(html), `no size-7 marker sent: ${html}`);
+});
+
+test("Aa menu over the AI quick bar: after Larger the bar stays aside, so a colour swatch and Clear formatting take the click", { covers: ["composer.formatMenu@composer", "aiBar.quickBar@composer"] }, async (app) => {
+  await compose(app);
+  await focusBody(app);
+  await app.type("first line here");
+  await app.press("enter");
+  await app.type("second line here");
+  await app.press("enter");
+  await app.type("third line here");
+  const quickShown = () => app.eval(() => { const q = document.querySelector(".ai-quick"); return !!q && getComputedStyle(q).visibility !== "hidden"; });
+  for (const [needle, last] of [["first line here", "Red text"], ["third line here", null]]) {
+    await selectText(app, needle);
+    await waitQuick(app);
+    await app.click('section.composer button[aria-label="Text format"]');
+    await app.click('section.composer .ed-aa-menu button[aria-label="Larger"]');
+    await cmpUntil(app, (x) => sizeSpan(16, needle).test(x.bodyHtml), `Larger on "${needle}"`);
+    await sleep(150);
+    assert.equal(await quickShown(), false, "the quick bar stays aside while the Aa menu is open");
+    // Every control in the menu takes its own click (nothing on top of it).
+    const covered = await app.eval(() =>
+      [...document.querySelectorAll("section.composer .ed-aa-menu button")].filter((b) => {
+        const r = b.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return !(hit && b.contains(hit));
+      }).map((b) => b.getAttribute("aria-label") || b.textContent),
+    );
+    assert.deepEqual(covered, [], "no Aa control is covered");
+    if (last) {
+      await app.click(`section.composer .ed-aa-menu button[aria-label="${last}"]`);
+      await cmpUntil(app, (x) => /color: rgb\(217, 48, 37\)/.test(x.bodyHtml), "red");
+    } else {
+      await app.click("section.composer .ed-aa-clear");
+      await cmpUntil(app, (x) => !new RegExp(`font-size[^>]*>${needle}`).test(x.bodyHtml), "cleared");
+    }
+    const s = await app.state();
+    assert.equal(s.aiBar, null, "no AI card opened, no AI round started");
+  }
+});
+
 test("paste keeps a blank line between web paragraphs, none for Docs or blank-line sources", { covers: [] }, async (app) => {
   await compose(app);
   await focusBody(app);

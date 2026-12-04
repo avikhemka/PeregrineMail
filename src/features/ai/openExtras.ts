@@ -36,9 +36,11 @@ export function seedExtras(d: ThreadDetail, x: AiThreadExtras): void {
 }
 
 /** The hook: read the extras when AI can be used for the thread's account. */
-export function readExtras(d: ThreadDetail, load: (id: string) => Promise<AiThreadExtras> = api.aiThreadExtras): Promise<void> | undefined {
+export function readExtras(d: ThreadDetail, load: (id: string, bodyIds?: string[]) => Promise<AiThreadExtras> = api.aiThreadExtras): Promise<void> | undefined {
   if (!accountEnabled(peekAiStatus(), d.accountId)) return undefined;
-  return load(d.id).then(
+  // Only the bodies this detail has (its `bodiesKey`): the backend reads no other body, so the
+  // call stays a few ms on a long conversation's first open (ai.thread_extras.heavy_first_open).
+  return load(d.id, bodiesKey(d.messages) ? bodiesKey(d.messages).split(",") : []).then(
     (x) => seedExtras(d, x),
     () => {},
   );

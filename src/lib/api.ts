@@ -1015,7 +1015,9 @@ export const api = {
   aiTranslate: (args: AiTranslateArgs) => call<AiStarted>("ai_translate", { args }),
   /** Each message's language and the stored translations. Local only. */
   aiThreadLanguages: (threadId: string) => call<AiThreadLanguages>("ai_thread_languages", { threadId }),
-  aiThreadExtras: (threadId: string) => call<AiThreadExtras>("ai_thread_extras", { threadId }),
+  /** `bodyIds`: the messages whose bodies the UI's detail has; only those not language-cached are
+   *  read (the open path never sanitises the collapsed bodies). */
+  aiThreadExtras: (threadId: string, bodyIds?: string[]) => call<AiThreadExtras>("ai_thread_extras", bodyIds ? { threadId, bodyIds } : { threadId }),
   /** Automatic AI (AI-5/AI-8/SPL-6): queue state, today's usage and caps. Local. */
   aiAutoStatus: () => call<AiAutoStatus>("ai_auto_status"),
   /** AI-8: cached one-line summaries of these threads (missing = none). Local. */

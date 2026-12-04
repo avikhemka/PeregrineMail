@@ -241,6 +241,14 @@ describe("status and labels", () => {
   it("formatting warning and sameText", () => {
     expect(hasFormatting("<p>plain</p><p><br></p>")).toBe(false);
     expect(hasFormatting('<p>a <a href="x">link</a></p>')).toBe(true);
+    // Size, colour and font from the Aa menu / ⌘⇧> (styled spans; WebKit's <font>), a quote block.
+    expect(hasFormatting('<div>a <span style="font-size: 16px;">big</span></div>')).toBe(true);
+    expect(hasFormatting('<div><span style="color: rgb(26, 115, 232);">blue</span></div>')).toBe(true);
+    expect(hasFormatting('<div><font style="font-size: 16px;">big</font></div>')).toBe(true);
+    expect(hasFormatting('<div><font color="#d93025">red</font></div>')).toBe(true);
+    expect(hasFormatting("<blockquote><div>mine</div></blockquote>")).toBe(true);
+    // A plain span (WebKit's leftovers, the region wrapper) is not formatting.
+    expect(hasFormatting('<div><span>plain</span> <span data-pg-ai-region="s1" class="pg-ai-region">x</span></div>')).toBe(false);
     expect(sameText("a  b\n", " a b")).toBe(true);
   });
 });

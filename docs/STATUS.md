@@ -70,7 +70,7 @@ by every request and the automatic queue; a chosen model the provider no longer 
 to the default with a quiet warning on its row. Summary caches follow their own job's model.
 Tested against fakes and the browser mock (`?aijobs=demo`); not yet with a real key.
 
-**Write in my voice v2 (AI-6, branch `feat-voice-v2`).** The ⌘J "Use my writing style" switch
+**Write in my voice v2 (AI-6, branch `feat-voice-v2`).** The ⌘J "Write in my style" switch (Settings → AI since AI bar v3)
 now sends (a) a per-account **writing-style profile** (Settings → AI → Your writing style:
 plain text ≤ 2,000 chars in the app DB `ai.styleProfiles`, editable, mirrored to
 `settings.json`, dropped with the account; "Generate from my sent mail" streams one from ~36
@@ -295,7 +295,7 @@ The same steps, written up per PRD §10, are in `README.md` → Setup (onboardin
   count of unread conversations (not messages) and, for "inbox", of every account's inbox.
 - Shortcut sheet (`feat-shortcut-sheet`): `?` outside a text field opens every command with its
   effective keys (remaps included), grouped, filterable, with a composer section (formatting,
-  ⌘J AI bar and its 1–4 edit menu) and the search operators; commands that do nothing in the
+  ⌘J AI card with its ⌘1–⌘4 chips and ⌘4 tone menu, the quick bar) and the search operators; commands that do nothing in the
   current view are dimmed (a snapshot of live keymap handlers when it opens). `help.shortcuts`
   is a normal keymap command (palette, rebindable; the close key and hints follow the binding).
   While open the sheet owns the keyboard (window capture listener), so nothing fires behind it.
@@ -667,3 +667,28 @@ no shortcut worked until focus was moved out.
   re-spend); `?trcut=1` makes translations come back incomplete; `resetAiFront()` forgets the
   UI's in-memory AI state, as after a restart. Not tried with a real provider or real Nepali mail.
 
+## Release 0.2.10: one outgoing body format, text size and colour, AI bar v3, Translate (branch `release-0.2.10`)
+
+- **One outgoing format** (`src-tauri/src/compose/body_format.rs` at hand-off to the engine,
+  `src/features/composer/bodyFormat.ts` in the editor, shared golden bodies in
+  `tests/fixtures/compose/body-format.json`): the user's lines are `<div>`s, a blank line is
+  `<div><br></div>`, never a `<p>` (typing, reopened drafts, the quote toggle, AI text, pastes).
+  At send the own text is wrapped in `<div data-pg-body style="font-family;font-size;line-height:1.4">`
+  (no colour), lists and the user's quote blocks get inline margins, trailing blank lines go, one
+  `<div data-pg-gap><br></div>` goes before the signature (wrapped in `data-pg-sigfont`) and one
+  before the quote (Gmail's `gmail_quote` container). Signature and quote bytes are untouched.
+- **Message font** (Settings → Sending: `compose.font` arial / helvetica / system / verdana /
+  georgia / mono, `compose.fontSize` 12–20 px): the editor shows what recipients get.
+- **Text size, colour, clear** (`composer/format.ts`): ⌘⇧> / ⌘⇧< step the selection or what is
+  typed next (also at a caret answering inline in the quote or in the signature); the Aa menu
+  in the toolbar has size −/+, seven colours and Clear formatting; ⌘⇧X (and ⌘\ inside the body)
+  clears. A size step on the user's text never rewrites the quoted mail's own size 7 /
+  `xxx-large` / colour. Paste keeps bold and links, drops fonts / sizes / colours.
+- **AI bar v3**, Stored summaries and **Translate** (⇧T): see their sections above. ⌘Z in the
+  body undoes an AI round only while nothing else changed since; after Keep / Discard all the
+  caret is at the end of the restored text. Opening a conversation with a key set reads the AI
+  extras for the bodies the view has only (bench `ai.thread_extras.heavy_first_open`,
+  `ui.open_cached_thread_j_ai`, `ui.open_thread_fast_j_ai`). Spend shows translations as
+  "Translation".
+- Tested: unit, Rust, the shortcut e2e suite in Chromium and WebKit (100 % coverage), the UI
+  bench; not yet in the packaged WKWebView app with real accounts.

@@ -77,7 +77,7 @@ if [[ $RUST == 1 ]]; then
     --ignored --nocapture --test-threads=1 --exact \
     db::tests::timing_100k db::tests::timing_thread_get_heavy search::eval_tests::timing_100k splits::tests::timing_100k \
     compose::tests::contacts_search_timing compose::tests::draft_create_timing \
-    ai::voice::tests::timing_100k ai::tests::rewrite_prepare_timing reading::trust::tests::timing_100k \
+    ai::voice::tests::timing_100k ai::tests::rewrite_prepare_timing ai::tests::thread_extras_open_timing reading::trust::tests::timing_100k \
     appdb::ai_usage::tests::spend_timing ai::lang::tests::timing_bench \
     engine::sup_tests::timing_engine \
     db::bulk::tests::timing_100k \

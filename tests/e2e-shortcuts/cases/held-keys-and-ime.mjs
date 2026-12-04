@@ -585,6 +585,22 @@ for (const how of ["composing", "229"]) {
     await app.page.waitForSelector('section.composer .token:not(.token--pending) .token-x[aria-label="Remove priya.n@larkhill.co"]', { timeout: 3000 });
   });
 
+  test(`IME (${how}): Esc cancelling a candidate in the body leaves the Aa menu open; a real Esc closes it (the composer stays)`, { covers: ["ime.keys@composer"] }, async (app) => {
+    await app.press("c");
+    await app.until((s) => s.composer?.focused, "composer open");
+    await app.eval(() => document.querySelector("section.composer .ed-body").focus());
+    await app.type("ka");
+    await app.click('section.composer button[aria-label="Text format"]');
+    const menu = () => app.eval(() => !!document.querySelector("section.composer .ed-aa-menu"));
+    assert.equal(await menu(), true, "Aa menu open");
+    await imeKey(app, "Escape", how, "section.composer .ed-body");
+    assert.equal(await menu(), true, "the input method's Esc left the Aa menu open");
+    assert.ok((await app.state()).composer, "the composer is still open");
+    await app.press("escape");
+    await app.page.waitForFunction(() => !document.querySelector("section.composer .ed-aa-menu"), null, { timeout: 3000 });
+    assert.ok((await app.state()).composer, "a real Esc closed the menu, not the composer");
+  });
+
   test(`IME (${how}): ↵ / Esc in the snooze time field snooze nothing and keep the picker open`, { covers: ["ime.keys@when-picker"] }, async (app) => {
     const a = (await app.until((s) => s.rows.length && s.cursor, "list")).rows[0];
     await app.press("h");

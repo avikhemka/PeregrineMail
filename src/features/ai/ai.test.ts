@@ -37,6 +37,15 @@ describe("cleanBody: what autosave and send store", () => {
     const body = `<div>Hi <b>Ana</b>,</div><div><br></div><div><span style="font-size: 16px;">big</span></div>${SIG}`;
     expect(cleanBody(body)).toBe(body);
   });
+  it("drops inline elements an AI round left empty in the user's text (nested too), never in the signature or the quote", () => {
+    const quote = `<div class="gmail_quote" data-peregrine-quote="reply"><span style="font-size: 20px;"></span><b></b>theirs</div>`;
+    const sig = `<div data-peregrine-signature="a@b.c"><div>— Sam<span></span></div></div>`;
+    const body = `<div>Short <span style="font-size: 16px;"><b></b></span>text<i></i></div><div><br></div>${sig}${quote}`;
+    expect(cleanBody(body)).toBe(`<div>Short text</div><div><br></div>${sig}${quote}`);
+    // An element holding a <br> or an image is not empty.
+    const kept = `<div><span style="font-size: 16px;"><br></span><b><img src="x"></b></div>${SIG}`;
+    expect(cleanBody(kept)).toBe(kept);
+  });
 });
 
 describe("draft insertion (AI-2)", () => {

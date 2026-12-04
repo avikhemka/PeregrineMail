@@ -64,16 +64,32 @@ function cleanSpan(el: HTMLElement) {
 /** The signature and the quoted mail: carried byte for byte, never restyled from here. */
 export const PROTECTED = "[data-peregrine-signature], [data-peregrine-quote], .gmail_quote";
 
+const SIZE_MARKS = '[style*="xxx-large"], font[size="7"]';
+const COLOR_MARKS = `[style*="${MARK_COLOR}"], font[color="${MARK_COLOR_HEX}"]`;
+
+/** What already looks like a marker in the signature and the quoted mail: the sender's own
+ *  `<font size="7">`, `xxx-large` or that exact colour. A step's own markers are the ones that
+ *  appear after it; these are never rewritten (taken before the step's execCommand). */
+export function protectedMarks(root: HTMLElement): Set<Element> {
+  const out = new Set<Element>();
+  for (const el of root.querySelectorAll(`${SIZE_MARKS}, ${COLOR_MARKS}`)) if (el.closest(PROTECTED)) out.add(el);
+  return out;
+}
+
 /**
  * Give marker spans their real value: size markers → `px` (none when it is the body size),
  * the default-colour marker → no colour. Returns whether a size marker was found.
  * `ownOnly`: leave the signature and the quote alone (the pass that runs on every input, where
- * a `<font size="7">` in quoted mail is the sender's and not a marker).
+ * a `<font size="7">` in quoted mail is the sender's and not a marker), except the size marker
+ * holding `at` (the caret, where a size step's typed text just landed inside the quote or the
+ * signature). `skip`: elements that were there before the step (`protectedMarks`), never rewritten.
  */
-export function fixMarks(root: HTMLElement, px: number | null, base: number, ownOnly = false): boolean {
+export function fixMarks(root: HTMLElement, px: number | null, base: number, ownOnly = false, opts: { skip?: ReadonlySet<Element>; at?: Node | null } = {}): boolean {
   let sized = false;
-  for (const el of root.querySelectorAll<HTMLElement>('[style*="xxx-large"], font[size="7"]')) {
-    if (px == null || (ownOnly && el.closest(PROTECTED))) continue;
+  const { skip, at } = opts;
+  for (const el of root.querySelectorAll<HTMLElement>(SIZE_MARKS)) {
+    if (px == null || skip?.has(el)) continue;
+    if (ownOnly && el.closest(PROTECTED) && !(at && el.contains(at))) continue;
     sized = true;
     if (el.tagName === "FONT") el.removeAttribute("size");
     if (isSizeMark(el.style.fontSize) || el.tagName === "FONT") {
@@ -82,8 +98,8 @@ export function fixMarks(root: HTMLElement, px: number | null, base: number, own
     }
     cleanSpan(el);
   }
-  for (const el of root.querySelectorAll<HTMLElement>(`[style*="${MARK_COLOR}"], font[color="${MARK_COLOR_HEX}"]`)) {
-    if (ownOnly && el.closest(PROTECTED)) continue;
+  for (const el of root.querySelectorAll<HTMLElement>(COLOR_MARKS)) {
+    if (skip?.has(el) || (ownOnly && el.closest(PROTECTED))) continue;
     if (el.tagName === "FONT") el.removeAttribute("color");
     el.style.removeProperty("color");
     cleanSpan(el);
@@ -137,6 +153,8 @@ export interface SizeState {
   /** The size chosen with a collapsed caret, not typed yet (the browser's typing style). */
   pending: number | null;
   at: { node: Node; offset: number } | null;
+  /** The signature's and quote's marker-looking elements before the pending step (`protectedMarks`). */
+  skip?: Set<Element>;
 }
 
 /** One step bigger / smaller for the selection, or for what is typed next at the caret. */
@@ -149,14 +167,17 @@ export function stepFontSize(root: HTMLElement, dir: 1 | -1, base: number, st: S
   const cur = same ? (st.pending as number) : sizeAtSelection(root);
   const next = stepSize(cur, dir, base);
   if (next === cur && !same) return;
+  const skip = protectedMarks(root);
   withCss(() => exec("fontSize", "7"));
-  const applied = fixMarks(root, next, base);
+  const applied = fixMarks(root, next, base, false, { skip });
   if (collapsed && !applied) {
     st.pending = next;
     st.at = s.anchorNode ? { node: s.anchorNode, offset: s.anchorOffset } : null;
+    st.skip = skip;
   } else {
     st.pending = null;
     st.at = null;
+    st.skip = undefined;
   }
 }
 
@@ -165,8 +186,9 @@ export function stepFontSize(root: HTMLElement, dir: 1 | -1, base: number, st: S
  *  fixMarks on every input, so the marker never reaches the mail. */
 export function setColor(root: HTMLElement, color: string | null): void {
   clampToOwn(root);
+  const skip = protectedMarks(root);
   withCss(() => exec("foreColor", color ?? MARK_COLOR_HEX));
-  if (!color) fixMarks(root, null, 0);
+  if (!color) fixMarks(root, null, 0, false, { skip });
 }
 
 /** Bold, italic, underline, sizes and colours off (links and lists stay). */

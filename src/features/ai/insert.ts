@@ -124,7 +124,24 @@ export function composeBody(split: Split, text: string, opts: { live?: boolean; 
  *  put proxied signature images back to their hosted URL (some callers read the DOM directly). */
 export function cleanBody(html: string): string {
   const s = stripFormatMarkers(strip(toStored(html), "a", "b", "end"));
-  return s.includes("pg-ai-") ? unwrapTags(s, (open) => /\bdata-pg-ai-region=|\bclass="pg-ai-live"/.test(open)) : s;
+  return dropEmptyInline(s.includes("pg-ai-") ? unwrapTags(s, (open) => /\bdata-pg-ai-region=|\bclass="pg-ai-live"/.test(open)) : s);
+}
+
+const EMPTY_INLINE = /<(span|b|strong|i|em|u|s|font)\b(?![^>]*data-pg-ai-)[^>]*><\/\1>/gi;
+
+/** The user's own text without inline elements that hold nothing (an AI round that rewrote all
+ *  of a sized or bold run leaves `<span style="font-size: 16px"><b></b></span>` behind): they
+ *  would only be sent. The signature and the quoted mail are never touched. */
+export function dropEmptyInline(html: string): string {
+  EMPTY_INLINE.lastIndex = 0;
+  if (!EMPTY_INLINE.test(html)) return html;
+  const at = tailStart(html);
+  let own = html.slice(0, at);
+  for (let prev = ""; prev !== own; ) {
+    prev = own;
+    own = own.replace(EMPTY_INLINE, "");
+  }
+  return own + html.slice(at);
 }
 
 // ── AI bar v3: the session's region in the body ─────────────────────────────────────────
@@ -355,9 +372,10 @@ export function htmlToText(html: string): string {
 }
 
 /** Markup in an edited region that the plain-text round trip simplifies (links, emphasis,
- *  lists, tables, images): the bar warns before sending. */
+ *  lists, tables, images, a quote block, and the text size, colour and font the composer's
+ *  Aa menu and ⌘⇧> / ⌘⇧< write as styled spans or WebKit's <font>): the bar warns before sending. */
 export function hasFormatting(html: string): boolean {
-  return /<(a|b|strong|i|em|u|ul|ol|table|img)\b/i.test(html);
+  return /<(a|b|strong|i|em|u|s|ul|ol|table|img|blockquote|h[1-6])\b/i.test(html) || /<(span|font)\b[^>]*\b(style|size|color|face)\s*=/i.test(html);
 }
 
 /** A rewrite's text as the model returned it → as it goes into the body. The backend defuses a

@@ -477,6 +477,37 @@ async function selectFirst(n) {
     await sleep(settle);
     return p3.evaluate(([n, b]) => (window[n] ?? []).slice(b), [name, before]);
   };
+  // Thread opens with a key set: every open and prefetch also reads ai_thread_extras (held for at
+  // most EXTRAS_WAIT_MS). The same J-in-a-thread and fast-J checks as above, on this page.
+  {
+    await p3.evaluate(() => document.activeElement?.blur?.());
+    const keys3 = async (key, n, settle) => {
+      const out = [];
+      for (let i = 0; i < n; i++) out.push(...(await hook3("__pgKeyTimings", () => p3.keyboard.press(key), settle)));
+      return out;
+    };
+    await keys3("Enter", 1, 400);
+    await sleep(300);
+    record("ui.open_cached_thread_j_ai", await keys3("j", 30, 250), 50);
+    await p3.keyboard.press("Escape");
+    await sleep(300);
+    await p3.evaluate(() => document.activeElement?.blur?.());
+    const skel = () => p3.evaluate(() => window.__pgThreadSkeletons ?? 0);
+    const before = await skel();
+    for (let i = 0; i < 20; i++) {
+      await p3.keyboard.press("j");
+      await sleep(10);
+      await p3.keyboard.press("j");
+      await sleep(30);
+      await keys3("Enter", 1, 200);
+      await p3.keyboard.press("Escape");
+      await sleep(150);
+      await p3.evaluate(() => document.activeElement?.blur?.());
+    }
+    const n = (await skel()) - before;
+    results.metrics["ui.open_thread_fast_j_ai"] = { value: n, budget_max: 0, note: "as ui.open_thread_fast_j, with an AI key (extras read with every open and prefetch)" };
+    console.error(`${"ui.open_thread_fast_j_ai".padEnd(30)} ${n} skeletons in 20 opens`);
+  }
   await p3.evaluate(() => document.activeElement?.blur?.());
   await p3.keyboard.press("c");
   await p3.waitForSelector("section.composer .ed-body");

@@ -965,6 +965,80 @@ test("⌘Z in the body: right after a round it undoes the round; after Keep it u
   assert.equal((await dom.firstPara(app)).trim(), "", "the whole draft is gone in one ⌘Z");
 });
 
+/** The body's top-level structure: each child as {tag, text}, with bare text nodes as "#text",
+ *  and whether the signature is a direct child of the body. */
+const bodyShape = (app) =>
+  app.eval(() => {
+    const b = document.querySelector("section.composer .ed-body");
+    const kids = [...b.childNodes].filter((n) => n.nodeType === 1 || n.textContent.trim());
+    return {
+      lines: kids.filter((n) => !(n.nodeType === 1 && n.matches("[data-peregrine-signature], [data-peregrine-quote]"))).map((n) => (n.nodeType === 3 ? `#text:${n.textContent}` : n.textContent)),
+      sigTopLevel: [...b.children].some((n) => n.matches("[data-peregrine-signature]")),
+      sigNested: !!b.querySelector(":scope > :not([data-peregrine-signature]) [data-peregrine-signature]"),
+    };
+  });
+
+for (const how of ["undo-after-keep", "discard-all"]) {
+  test(`Typing after ${how === "discard-all" ? "⌥⌘Z (Discard all)" : "⌘Z of a kept result"}: the caret is at the end of the restored text, inside its line; Enter never nests the lines or the signature`, { covers: ["aiBar.bodyUndo@composer", "aiBar.undo@ai-bar"] }, async (app) => {
+    await writeBody(app, ["Hello Ana there", "second line of text"]);
+    await app.press("mod+j");
+    await app.until((s) => s.aiBar === "prompt:email", "whole email");
+    await app.type("shorter");
+    await app.press("enter");
+    await app.until((s) => s.aiBar === "result:email", "rewritten", 10000);
+    if (how === "discard-all") {
+      await app.press("mod+alt+z");
+      await app.until((s) => s.aiBar === null && s.toasts.some((t) => /AI changes discarded/.test(t)), "discarded");
+    } else {
+      await app.press("mod+enter");
+      await app.until((s) => s.aiBar === null && s.toasts.some((t) => /Kept AI text/.test(t)), "kept");
+      await app.press("mod+z");
+      await app.until((s) => s.toasts.some((t) => /AI text undone/.test(t)), "AI text undone");
+    }
+    const caret = await app.eval(() => {
+      const r = getSelection().getRangeAt(0);
+      return { onRoot: r.startContainer.classList?.contains("ed-body") ?? false, inBody: !!document.querySelector("section.composer .ed-body").contains(r.startContainer) };
+    });
+    assert.deepEqual(caret, { onRoot: false, inBody: true }, "the caret is inside a line, not on the body itself");
+    await app.type("XYZ");
+    await app.press("enter");
+    await app.type("Q");
+    const shape = await bodyShape(app);
+    assert.deepEqual(shape.lines, ["Hello Ana there", "second line of textXYZ", "Q"], `typing went on at the end of the text: ${JSON.stringify(shape)}`);
+    assert.equal(shape.sigTopLevel, true, "the signature is still its own block");
+    assert.equal(shape.sigNested, false, "the signature never ends up inside a typed line");
+  });
+}
+
+test("⌘Z in the body after a result, when something else changed since (⌘B elsewhere, a typed word), is the editor's own undo; the round stays", { covers: ["aiBar.bodyUndo@composer", "aiBar.result@ai-bar"] }, async (app) => {
+  await writeBody(app, ["Keep this line.", "We could maybe perhaps meet sometime on Friday if that works for you."]);
+  await selectInBody(app, "We could maybe perhaps meet sometime on Friday if that works for you.");
+  await waitQuick(app);
+  await app.press("mod+1");
+  await app.until((s) => s.aiBar === "result:selection", "shortened", 10000);
+  const region = await ai.region(app);
+  // ⌘B on the other line, then ⌘Z in the body: the bold goes, the round stays.
+  await selectInBody(app, "Keep this");
+  await app.press("mod+b");
+  await waitDom(app, () => /<(b|strong)\b[^>]*>Keep this<\/(b|strong)>/.test(document.querySelector("section.composer .ed-body").innerHTML), "bold");
+  await app.press("mod+z");
+  await waitDom(app, () => !/<(b|strong)\b/.test(document.querySelector("section.composer .ed-body").innerHTML), "⌘Z undid the bold");
+  assert.equal((await app.state()).aiBar, "result:selection", "the round was not undone");
+  assert.equal(await ai.region(app), region, "the region still holds the round's text");
+  // Typed text outside the region: ⌘Z takes it out, the round stays.
+  await selectInBody(app, "Keep this line.");
+  await app.eval(() => getSelection().collapseToEnd());
+  await app.type(" oops");
+  await app.press("mod+z");
+  await waitDom(app, () => !/oops/.test(document.querySelector("section.composer .ed-body").textContent), "⌘Z undid the typing");
+  assert.equal((await app.state()).aiBar, "result:selection", "the round still stands");
+  assert.equal(await ai.region(app), region);
+  // Nothing else changed now: ⌘Z in the body undoes the round (prompt again, text back).
+  await app.press("mod+z");
+  await app.until((s) => s.aiBar === "prompt:selection", "⌘Z undid the round");
+  assert.match(await dom.body(app), /We could maybe perhaps meet sometime on Friday/);
+});
+
 test("Quick bar: a selection in the body shows Shorten · Lengthen · Fix grammar · Tone · Ask AI under it; ⌘1 shortens exactly that selection", { covers: ["aiBar.quickBar@composer"] }, async (app) => {
   await writeBody(app, ["Keep this.", "We could maybe perhaps meet sometime on Friday if that works for you."]);
   await selectInBody(app, "We could maybe perhaps meet sometime on Friday if that works for you.");

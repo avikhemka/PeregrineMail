@@ -24,7 +24,7 @@ import { isImeKey } from "../../lib/keys";
 import { showToast } from "../../app/toasts";
 import type { EditorHandle } from "../composer/Editor";
 import { describeAiError, type AiErrorView } from "./errors";
-import { cleanBody, fromModel, hasFormatting, htmlToText, planRegion, REGION_ATTR, regionBody, renderGenerated, replaceRegion, sameRegion, sameText, simpleRegion, tailStart, wrapInitial, type RegionLook, type RegionMode, type RegionPlan } from "./insert";
+import { cleanBody, fromModel, markerHtml, hasFormatting, htmlToText, planRegion, REGION_ATTR, regionBody, renderGenerated, replaceRegion, sameRegion, sameText, simpleRegion, tailStart, wrapInitial, type RegionLook, type RegionMode, type RegionPlan } from "./insert";
 import { CHIPS, CUSTOM_TONE, TONES, cardKey, cmdDigit, draftPlan, emailPlan, resultStatus, roundLabel, selectionPlan, streamStatus, toneKey, words, type Origin, type Phase } from "./bar";
 import { accountEnabled, activeProvider, jobModel } from "./settingsForm";
 import { aiBus, useAiStatus } from "./store";
@@ -163,6 +163,79 @@ function clampSelection(root: HTMLElement, range: Range, t: Tails): Clamp {
   return { range: r };
 }
 
+/** Take session `sid`'s wrappers out of `root` in place (text, caret and native undo stay).
+ *  Returns a collapsed range at the end of the region: the end of its last line when it ends
+ *  with one, so typing goes on there (never on the body root). */
+function unwrapRegionIn(root: HTMLElement, sid: string): Range | null {
+  const ws = [...root.querySelectorAll<HTMLElement>(`[${REGION_ATTR}="${sid}"]`)];
+  if (!ws.length) return null;
+  const last = ws[ws.length - 1];
+  const r = document.createRange();
+  r.selectNodeContents(last);
+  r.collapse(false);
+  const tailNode = last.lastChild;
+  for (const w of ws) w.replaceWith(...w.childNodes);
+  if (tailNode && tailNode.isConnected) {
+    // After a block wrapper's last paragraph: put the caret at that paragraph's end.
+    const end = tailNode.nodeType === Node.ELEMENT_NODE && /^(P|DIV|LI)$/.test((tailNode as Element).tagName) ? tailNode : null;
+    if (end) {
+      r.selectNodeContents(end);
+      r.collapse(false);
+      const br = (end as Element).lastChild;
+      if (br && br.nodeName === "BR") r.setEndBefore(br), r.collapse(false);
+    } else {
+      r.setStartAfter(tailNode);
+      r.collapse(true);
+    }
+  }
+  return offRoot(root, r);
+}
+
+/** A caret on the body element itself (between two lines) goes into a line: the end of the
+ *  user's line before it, else the start of the line after. Typing on the root makes WebKit
+ *  put bare text there and nest the following lines in the next Enter's line. */
+function offRoot(root: HTMLElement, r: Range): Range {
+  if (r.startContainer !== root) return r;
+  const line = (n: Node | null | undefined) =>
+    n && n.nodeType === Node.ELEMENT_NODE && /^(P|DIV|LI|UL|OL|BLOCKQUOTE)$/.test((n as Element).tagName) && !(n as Element).matches(`${SIG_SEL}, ${QUOTE_SEL}`) ? (n as Element) : null;
+  const before = line(root.childNodes[r.startOffset - 1]);
+  const after = line(root.childNodes[r.startOffset]);
+  if (before) {
+    let end: Element = before;
+    while (end.lastElementChild && /^(DIV|P|LI|UL|OL|BLOCKQUOTE)$/.test(end.lastElementChild.tagName)) end = end.lastElementChild;
+    r.selectNodeContents(end);
+    r.collapse(false);
+    if (end.lastChild?.nodeName === "BR") r.setEndBefore(end.lastChild), r.collapse(false);
+  } else if (after) {
+    r.setStart(after, 0);
+    r.collapse(true);
+  }
+  return r;
+}
+
+/** The caret where the "end" marker (insert.ts markerHtml) is, the marker removed. */
+function caretAtEndMark(root: HTMLElement): Range | null {
+  const m = root.querySelector('[data-pg-ai-mark="end"]');
+  if (!m) return null;
+  const r = document.createRange();
+  r.setStartBefore(m);
+  r.collapse(true);
+  m.remove();
+  return offRoot(root, r);
+}
+
+/** Put the caret at `r` (ignored when detached). */
+function selectRange(r: Range | null): void {
+  const sel = window.getSelection();
+  if (!r || !sel) return;
+  try {
+    sel.removeAllRanges();
+    sel.addRange(r);
+  } catch {
+    /* detached */
+  }
+}
+
 function rangeHtml(r: Range): string {
   const d = document.createElement("div");
   d.appendChild(r.cloneContents());
@@ -267,6 +340,9 @@ interface Session {
   /** One redo slot: the round undone and the region's HTML at that moment (hand edits kept). */
   redo: { round: Round; html: string } | null;
   firstInstruction: string;
+  /** The whole body (cleaned) as the last round, undo or redo left it: ⌘Z in the body is the
+   *  AI's only while nothing else changed since (any other edit is the editor's own undo). */
+  bodyAfter?: string;
 }
 
 /** What ⌘J decided (before any round). */
@@ -322,7 +398,9 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   const failedSpec = useRef<Spec | null>(null);
   /** Scroll the scope into view once the card has laid out (open, ⌘I). */
   const scrollPending = useRef(false);
-  const kept = useRef<{ before: string; after: string } | null>(null);
+  /** After Keep: the body before the kept round (`before`; `marked` is the same with an end
+   *  marker after that text, so ⌘Z can put the caret there), and the kept body (`after`). */
+  const kept = useRef<{ before: string; marked: string; after: string } | null>(null);
   const retryRef = useRef<() => void>(() => {});
   const cardRef = useRef<HTMLDivElement>(null);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
@@ -397,28 +475,20 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
   /** Take the wrappers out in place (the text, the caret and native undo stay). Returns a
    *  range at the end of the region. */
   const unwrapDom = (): Range | null => {
-    const ws = wrappers();
-    if (!ws.length) return null;
-    const last = ws[ws.length - 1];
-    const r = document.createRange();
-    r.selectNodeContents(last);
-    r.collapse(false);
-    const tailNode = last.lastChild;
-    for (const w of ws) w.replaceWith(...w.childNodes);
-    if (tailNode && tailNode.isConnected) {
-      // After a block wrapper's last paragraph: put the caret at that paragraph's end.
-      const end = tailNode.nodeType === Node.ELEMENT_NODE && /^(P|DIV|LI)$/.test((tailNode as Element).tagName) ? tailNode : null;
-      if (end) {
-        r.selectNodeContents(end);
-        r.collapse(false);
-        const br = (end as Element).lastChild;
-        if (br && br.nodeName === "BR") r.setEndBefore(br), r.collapse(false);
-      } else {
-        r.setStartAfter(tailNode);
-        r.collapse(true);
-      }
-    }
-    return r;
+    const s = sess();
+    const el = root();
+    return s && el ? unwrapRegionIn(el, s.sid) : null;
+  };
+  /** What Keep (or starting over on a new selection) remembers for ⌘Z in the body. */
+  const keptFrom = (p: RegionPlan, s: Session) => {
+    const top = s.rounds[s.rounds.length - 1];
+    return { before: regionBody(p, s.sid, top.before, null), marked: regionBody(p, s.sid, top.before + markerHtml("end"), null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
+  };
+  /** The body as a round, undo or redo left it (see Session.bodyAfter). */
+  const markBody = () => {
+    const s = sess();
+    const e = ed();
+    if (s && e) s.bodyAfter = cleanBody(e.getHtml());
   };
 
   // ── open / close ──
@@ -526,8 +596,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     const s = sess();
     const p = plan();
     if (s && p && s.rounds.length) {
-      const top = s.rounds[s.rounds.length - 1];
-      kept.current = { before: regionBody(p, s.sid, top.before, null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
+      kept.current = keptFrom(p, s);
       showToast({ key: "ai-undo", text: "Kept AI text", keys: ["⌘", "Z"], keysLabel: "to undo", ttl: 4000 });
     }
     close(true);
@@ -558,7 +627,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     if (ph === "result") {
       const s = sess()!;
       const p = plan();
-      if (p && s.rounds.length) kept.current = { before: regionBody(p, s.sid, s.rounds[s.rounds.length - 1].before, null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
+      if (p && s.rounds.length) kept.current = keptFrom(p, s);
       for (const w of wrappers()) w.replaceWith(...w.childNodes);
       commitBody();
       session.current = null;
@@ -777,6 +846,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     if (s.rounds.length === 1) s.firstInstruction = ctx.spec.instruction ?? "";
     roundCtx.current = null;
     commitBody();
+    markBody();
     setStreamText(out);
     setInstruction("");
     setPhase("result");
@@ -818,6 +888,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     s.redo = { round: top, html: p.middle! };
     if (s.rounds.length) {
       setRegion(p, top.before, "result");
+      markBody();
       setPhase("result");
     } else {
       // Back to before round 1: the original text (formatting included), in the prompt with
@@ -842,6 +913,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     setRegion(p, s.redo.html, "result");
     s.redo = null;
     commitBody();
+    markBody();
     setPhase("result");
     rerender();
     benchSync("__pgAiAction", t0);
@@ -853,13 +925,18 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     const s = sess();
     const p = plan();
     if (!s || !p || !s.rounds.length) return;
-    setRegion(p, s.rounds[0].before, null);
+    // With an end marker, so the caret can go to the end of the restored text (setHtml leaves it on
+    // the body root, where WebKit would type above the first line).
+    ed()?.setHtml(regionBody(p, s.sid, s.rounds[0].before + markerHtml("end"), null));
+    const el = root();
+    const caret = el ? caretAtEndMark(el) : null;
     session.current = null;
     scope.current = null;
     commitBody();
     setPhase("closed");
     resetCard();
     ed()?.focus();
+    selectRange(caret);
     showToast({ key: "ai-undo", text: "AI changes discarded", ttl: 3000 });
     benchSync("__pgAiAction", t0);
   };
@@ -890,7 +967,10 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") {
         const s = sess();
         const p = plan();
-        if (s && p && s.rounds.length && sameRegion(p.middle!, s.rounds[s.rounds.length - 1].after, s.sid) && phaseRef.current === "result") {
+        const e0 = ed();
+        // Only while nothing changed since the round (or its undo / redo): an edit or a format
+        // step anywhere in the body is the editor's own ⌘Z.
+        if (s && p && e0 && s.rounds.length && phaseRef.current === "result" && sameRegion(p.middle!, s.rounds[s.rounds.length - 1].after, s.sid) && (s.bodyAfter === undefined || cleanBody(e0.getHtml()) === s.bodyAfter)) {
           e.preventDefault();
           e.stopPropagation();
           undo();
@@ -902,9 +982,15 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
           if (cleanBody(ed0.getHtml()) === k.after) {
             e.preventDefault();
             e.stopPropagation();
-            ed0.setHtml(k.before);
+            // With an end marker: the caret goes to the end of the restored text
+            // (setHtml alone leaves it on the body root, where WebKit types above every line).
+            ed0.setHtml(k.marked);
+            const el = root();
+            const caret = el ? caretAtEndMark(el) : null;
+            ed0.focus();
+            selectRange(caret);
             kept.current = null;
-            onBodyChange(cleanBody(k.before));
+            onBodyChange(cleanBody(ed0.getHtml()));
             showToast({ key: "ai-undo", text: "AI text undone", ttl: 2000 });
             return;
           }
@@ -947,6 +1033,18 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     if (!r || startsInTail || inRegion) {
       quickHide.current = false;
       quickRange.current = null;
+      if (quickVisible.current) {
+        quickVisible.current = false;
+        setQuick(null);
+      }
+      return;
+    }
+    // The formatting toolbar's Aa menu is open: the bar would sit over its swatches and buttons
+    // (a size step rewraps the selection, so the range below no longer matches). It stays
+    // aside, on the range as it is now, until the selection really changes.
+    if (el!.closest(".ed")?.querySelector(".ed-aa-menu")) {
+      quickHide.current = true;
+      quickRange.current = r.cloneRange();
       if (quickVisible.current) {
         quickVisible.current = false;
         setQuick(null);
@@ -1072,7 +1170,7 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
       // Keep the current result, then work on the new selection.
       const s = sess();
       const p = plan();
-      if (s && p && s.rounds.length) kept.current = { before: regionBody(p, s.sid, s.rounds[s.rounds.length - 1].before, null), after: cleanBody(regionBody(p, s.sid, p.middle!, null)) };
+      if (s && p && s.rounds.length) kept.current = keptFrom(p, s);
       for (const w of wrappers()) w.replaceWith(...w.childNodes);
       commitBody();
       session.current = null;

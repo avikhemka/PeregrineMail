@@ -179,7 +179,7 @@ export function installAiMock(d: Deps): void {
   const spendLog: SpendEntry[] = [];
   if (params.get("aispend") === "demo") {
     const now = Date.now() / 1000;
-    const kinds = ["draft", "summarize", "edit", "ask", "auto-summary", "auto-category", "style"];
+    const kinds = ["draft", "summarize", "edit", "ask", "translate", "auto-summary", "auto-category", "style"];
     for (let i = 0; i < 160; i++) {
       const claudeRow = i % 3 === 0;
       const tokens = 800 + ((i * 7919) % 6000);

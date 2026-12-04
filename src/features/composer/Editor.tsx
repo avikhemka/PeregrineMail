@@ -148,8 +148,12 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     // lands with the first character typed; with none pending (cleared, caret moved away) a
     // leftover size-7 typing style becomes the body size, and the "Default" colour marker goes.
     if (d && !formatting.current) {
-      const pending = sizeState.current.pending;
-      if (fixMarks(d, pending ?? base.current, base.current, true) && pending != null) sizeState.current = { pending: null, at: null };
+      const st = sizeState.current;
+      const pending = st.pending;
+      // A size chosen at a caret inside the quote or the signature (answering inline): the marker
+      // that holds the caret is that step's, so it gets the size too (never left as size 7).
+      const at = pending != null ? window.getSelection()?.anchorNode ?? null : null;
+      if (fixMarks(d, pending ?? base.current, base.current, true, { at, skip: st.skip }) && pending != null) sizeState.current = { pending: null, at: null };
     }
     checkEmpty();
     onInput();
@@ -256,7 +260,8 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
       if (!menuRef.current?.contains(e.target as Node)) setMenu(false);
     };
     const esc = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
+      // An input method's Esc (WebKit: keyCode 229, isComposing may be false) cancels its candidate.
+      if (e.key !== "Escape" || isImeKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       setMenu(false);

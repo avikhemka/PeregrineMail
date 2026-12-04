@@ -113,6 +113,12 @@ impl KeyStore for KeychainStore {
 /// Read-only mail access needed for context.
 pub trait MailSource: Send + Sync {
     fn thread(&self, thread_id: &str) -> anyhow::Result<Option<ThreadDetail>>;
+    /// The thread with bodies for `ids` and the ones a view always shows (unread, newest) only:
+    /// the open path's read (`ai_thread_extras`), which must not sanitise every collapsed body
+    /// of a long conversation. Sources without the choice read the whole thread.
+    fn thread_bodies(&self, thread_id: &str, _ids: &[String]) -> anyhow::Result<Option<ThreadDetail>> {
+        self.thread(thread_id)
+    }
     /// (email, display name) of an account.
     fn account(&self, account_id: &str) -> Option<(String, String)>;
     fn account_ids(&self) -> Vec<String>;
@@ -146,6 +152,10 @@ pub struct AppMail {
 impl MailSource for AppMail {
     fn thread(&self, thread_id: &str) -> anyhow::Result<Option<ThreadDetail>> {
         self.db.thread_get(thread_id)
+    }
+    fn thread_bodies(&self, thread_id: &str, ids: &[String]) -> anyhow::Result<Option<ThreadDetail>> {
+        let select = crate::db::queries::BodySelect { expanded_only: true, expand: ids.iter().cloned().collect() };
+        self.db.thread_get_with(thread_id, &crate::db::sanitize::RemotePolicy::default(), &select)
     }
     fn account(&self, account_id: &str) -> Option<(String, String)> {
         self.accounts.get(account_id).map(|a| (a.email, a.display_name))
@@ -1252,8 +1262,25 @@ impl AiService {
     /// summary and each message's language with the stored translations, from one read of the
     /// thread. The UI fetches it with the thread detail so both are there on the first frame.
     /// Local only: never sends anything.
-    pub fn thread_extras(&self, thread_id: &str, mail: &dyn MailSource) -> CmdResult<AiThreadExtras> {
-        let Some(t) = mail.thread(thread_id).map_err(CmdError::from)? else {
+    ///
+    /// `body_ids`: the messages whose bodies the UI's detail has (its expanded-only read). Only
+    /// those not in the language cache are read and sanitised (with the ones a view always
+    /// shows), so a first open costs no more than the view's own read, and a re-open reads no
+    /// body at all (THREAD-open path: up to EXTRAS_WAIT_MS of it gates the first frame). Languages
+    /// of the other messages come from the cache or with `ai_thread_languages` once their
+    /// bodies are in (translate.ts `bodiesKey`). None: the whole thread, every body.
+    pub fn thread_extras(&self, thread_id: &str, body_ids: Option<&[String]>, mail: &dyn MailSource) -> CmdResult<AiThreadExtras> {
+        let read = match body_ids {
+            Some(ids) => {
+                let missing: Vec<String> = {
+                    let c = self.langs.lock();
+                    ids.iter().filter(|id| !c.contains_key(*id)).cloned().collect()
+                };
+                mail.thread_bodies(thread_id, &missing)
+            }
+            None => mail.thread(thread_id),
+        };
+        let Some(t) = read.map_err(CmdError::from)? else {
             return Ok(AiThreadExtras { summary: None, languages: AiThreadLanguages { target: self.translate_to(), messages: Vec::new(), translations: Vec::new() } });
         };
         Ok(AiThreadExtras { summary: self.cached_summary_of(&t)?, languages: self.thread_languages_of(&t)? })
