@@ -186,6 +186,65 @@
   box-shadow: inset 0 0 0 1px var(--state-danger);
 }
 
+/* ── long recipient lists (130 Cc on a reply-all) ──
+ * Unfocused: one line of chips + "+N more". Focused: every chip, in a box of at most
+ * ~5 lines that scrolls, so the body always keeps its room. */
+.cf-rcpt {
+  align-items: flex-start;
+}
+.cf-rcpt > .cf-label {
+  line-height: 32px;
+}
+.cf-rcpt > .cf-copies {
+  margin-top: 5px;
+}
+.cf-rcpt:not(.is-collapsed) .cf-tokens {
+  max-height: min(150px, 24vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* An empty recipient input keeps one width (the 120px it needs before wrapping, as flex: 1 with
+   min-width 120px): WebKit (the app's engine) scrolls a box to reveal its focused text field
+   whenever that field is resized, so a flex: 1 input that grows or shrinks as a chip's × reflows
+   the last line would yank the box to the end, away from the pointer. The line's free space is
+   .cf-tokens, whose mousedown focuses the input. With text (or no chips, for the placeholder)
+   it takes the line again. */
+.cf-rcpt:not(.is-collapsed) .cf-input.is-empty {
+  flex: 0 0 120px;
+}
+.cf-rcpt.is-collapsed .cf-tokens {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.cf-rcpt.is-collapsed .token {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.cf-rcpt.is-measuring .token {
+  flex-shrink: 0;
+}
+.cf-rcpt.is-collapsed .cf-input {
+  flex: 1 1 24px;
+  min-width: 24px;
+}
+.token.token--more,
+.cf-rcpt.is-collapsed .token.token--more {
+  flex: none;
+  padding: 0 9px;
+  border: 0;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--rule-strong);
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.token.token--more:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
 /* ── autocomplete ── */
 
 .sugs {
@@ -431,7 +490,7 @@
 .ed-wrap {
   position: relative;
   flex: 1;
-  min-height: 140px;
+  min-height: min(140px, 18vh);
   overflow-y: auto;
 }
 
@@ -750,6 +809,14 @@
   padding: 1px 8px;
   font-size: var(--text-xs);
   line-height: 1.5;
+}
+
+/* Short windows (the app's minimum is 720×480): an open long recipient list gets ~2 lines, not
+ * ~5, so the body, the AI bar and Send all keep a place in the composer. */
+@media (max-height: 600px) {
+  .cf-rcpt:not(.is-collapsed) .cf-tokens {
+    max-height: min(150px, 12vh);
+  }
 }
 
 /* ── signature for this email (⌥⌘S) ── */

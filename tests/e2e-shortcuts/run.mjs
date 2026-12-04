@@ -65,8 +65,46 @@ if (!tests.length) {
 build(repo, DIST, { force: flag("--build") });
 const server = await serve(DIST);
 const playwright = createRequire(join(repo, "bench/ui/package.json"))("playwright-core");
-let browser;
 let ENGINE;
+
+// Playwright's WebKit (webkit-2215 on macOS 27) stops loading pages in a browser after 63
+// contexts: the 64th context's first navigation never commits, with nothing leaked (no extra
+// processes, no open sockets; reproduced with a one-line page and no app code). Every test is a
+// fresh context, so the browser is relaunched every CONTEXTS_PER_BROWSER contexts; a retired
+// browser closes once the tests still running in it finish. Harness only: the app has one
+// document in one WKWebView for its whole life. Chromium has no such limit but takes the same path.
+const CONTEXTS_PER_BROWSER = 48;
+let pool = null; // { browser, made, live, retired }
+let launching = null;
+const launch = () => playwright[ENGINE].launch({ headless: !flag("--headed") });
+async function newContext(options) {
+  while (!pool || pool.made >= CONTEXTS_PER_BROWSER) {
+    if (pool && !pool.retired) {
+      pool.retired = true;
+      if (!pool.live) void pool.browser.close().catch(() => {});
+    }
+    launching ??= launch().then((browser) => {
+      pool = { browser, made: 0, live: 0, retired: false };
+      launching = null;
+    });
+    await launching;
+  }
+  const p = pool;
+  p.made++;
+  p.live++;
+  let context;
+  try {
+    context = await p.browser.newContext(options);
+  } catch (e) {
+    release(p);
+    throw e;
+  }
+  return { context, close: () => context.close().catch(() => {}).finally(() => release(p)) };
+}
+function release(p) {
+  p.live--;
+  if (p.retired && !p.live) void p.browser.close().catch(() => {});
+}
 let OUT;
 
 // Every test starts at the same wall-clock moment, in the same time zone: the When picker's
@@ -94,7 +132,7 @@ function startClockAt(startMs) {
 
 async function runOne(t) {
   if (t.opts.skip) return { status: "skip", ms: 0, error: t.opts.skip };
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", timezoneId: TZ });
+  const { context, close } = await newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce", timezoneId: TZ });
   // Clipboard cases read the clipboard back: Chromium needs the grant (WebKit has no such permission).
   if (ENGINE === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const page = await context.newPage();
@@ -128,7 +166,7 @@ async function runOne(t) {
     writeFileSync(join(OUT, `${slug}.json`), JSON.stringify({ error: String(e?.stack ?? e), keys: app.log, pageErrors: app.errors, state }, null, 2));
     return { status: "fail", ms: Date.now() - t0, error: e?.message ?? String(e), keys: app.log.join(" "), artifact: join(OUT, `${slug}.json`) };
   } finally {
-    await context.close().catch(() => {});
+    await close();
   }
 }
 
@@ -139,7 +177,7 @@ for (const engine of ENGINES) {
   OUT = join(OUT_ROOT, engine);
   mkdirSync(OUT, { recursive: true });
   if (ENGINES.length > 1) console.log(`\n== ${engine} ==`);
-  browser = await playwright[engine].launch({ headless: !flag("--headed") });
+  pool = null;
   const results = new Array(tests.length);
   let next = 0;
   const tStart = Date.now();
@@ -155,7 +193,8 @@ for (const engine of ENGINES) {
     }),
   );
   process.stderr.write("\n");
-  await browser.close();
+  if (pool) await pool.browser.close().catch(() => {});
+  pool = null;
 
   // ── report ─────────────────────────────────────────────────────────────
   const w = Math.min(90, Math.max(...tests.map((t) => label(t).length)));

@@ -55,7 +55,9 @@
   --sidebar-w: 236px;
   --sidebar-rail-w: 78px; /* = traffic-lights-w, so the window controls never overlap the sheet */
   --row-h: 60px;            /* thread list row; fixed for virtualisation */
-  --content-max: 900px;     /* list + reading column measure */
+  /* List and conversation use the pane's full width (owner, Dec 2026: no centred column). Side
+     padding grows a little with the window, never into gutters. */
+  --pane-x: clamp(var(--s-5), 2.4vw, 40px);
 
   /* ── Radius ─────────────────────────────────────────────────────────── */
   --r-1: 4px;

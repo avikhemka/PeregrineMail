@@ -49,6 +49,8 @@ declare global {
 export interface ComposeInit {
   kind: ComposeKind;
   threadId?: string;
+  /** Reply / forward to this message of the thread (a message header's buttons); unset = the newest. */
+  messageId?: string;
   /** Account of the thread (only used to guess From before the draft exists). */
   accountId?: string;
   /** Reopen an existing draft (undo send, failed send). */
@@ -152,7 +154,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   // Draft creation starts on the keypress, in parallel with the first paint.
   // useState initialisers run once per mount (memos re-run on Fast Refresh and would create a second draft).
   const [draftPromise] = useState<Promise<DraftState>>(() =>
-    reopen ? Promise.resolve(reopen) : composeApi.draftCreate({ kind: init.kind, threadId: init.threadId, ...(init.to ? { to: init.to } : {}) }),
+    reopen ? Promise.resolve(reopen) : composeApi.draftCreate({ kind: init.kind, threadId: init.threadId, ...(init.messageId ? { messageId: init.messageId } : {}), ...(init.to ? { to: init.to } : {}) }),
   );
 
   /** Adopt the backend's view of From (CMP-3/4/10) unless the user chose one. */

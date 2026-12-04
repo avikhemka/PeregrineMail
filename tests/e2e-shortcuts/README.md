@@ -31,6 +31,9 @@ Engine differences the harness deals with (not app behaviour):
 - Playwright's WebKit loads a ⌘-click window outside request routing, so a link to a host that
   does not resolve never commits there; the ⌘/middle-click case points its link at the test server.
 - The clipboard is read off the `copy` event, never the system clipboard.
+- Playwright's WebKit stops loading pages after 63 contexts in one browser (the 64th never
+  commits a navigation, even for a one-line page), so `run.mjs` relaunches the browser every 48
+  contexts (each test is a fresh context).
 - One ⌘Z undoes one step (`oneUndoStepPerKey` in `lib/harness.mjs`): Playwright's WebKit injects keys
   outside the event loop, so its undo manager often never closes a group and one ⌘Z undoes
   every edit since (typing in two places included); a WKWebView driven by real key events, like
@@ -90,3 +93,5 @@ test("S stars the cursor row; S again unstars", { covers: ["triage.star@list"] }
   key in `annotations.mjs` needs a case before it can merge.
 - Rows carry `data-thread-id` (`.tl [role=option][data-thread-id]`); the open conversation is
   `article.tv[data-thread-id]`.
+
+**macOS Keyboard navigation.** WebKit only moves Tab focus to buttons and links when macOS "Keyboard navigation" is on (`AppleKeyboardUIMode` = 2; System Settings → Keyboard). The owner's Mac has it on, and CI turns it on before the WebKit run; the Tab-to-button cases fail with it off.

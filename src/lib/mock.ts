@@ -12,6 +12,7 @@
 //   ?needsauth=1      put the second account into needs-auth
 //   ?reauthwrong=1    re-auth of an account "picks another mailbox" (oauth-wrong-account)
 //   ?imap=1           add a third, IMAP/SMTP password account (ACC-9)
+//   ?bigcc=130        reply-all drafts get this many extra Cc recipients (long-list composer)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
 //                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
@@ -65,6 +66,7 @@ const THREAD_COUNT = Math.max(0, Math.floor(numParam("threads", 12000)));
 const START_EMPTY = params.get("accounts") === "0";
 const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
+const BIG_CC = Math.max(0, Math.floor(numParam("bigcc", 0)));
 const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
 
 // ── deterministic randomness ───────────────────────────────────────────
@@ -871,10 +873,13 @@ registerMockCommand("oauth_sign_in", async ({ provider }) => {
 
 /** Bench: calls per command since load (ui.sync_storm_reads). */
 const callCounts = new Map<string, number>();
+/** e2e: the arguments of each command's latest call (e.g. which message a reply targets). */
+const lastArgs = new Map<string, unknown>();
 
 export const mockBackend: Backend = {
   async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
     callCounts.set(cmd, (callCounts.get(cmd) ?? 0) + 1);
+    lastArgs.set(cmd, args ?? {});
     const h = commands.get(cmd);
     if (!h) throw { code: "not-implemented", message: `mock: ${cmd}` };
     return (await h(args ?? {})) as T;
@@ -901,6 +906,7 @@ if (typeof window !== "undefined") {
     threadCount: () => threads.length,
     syncStorm,
     calls: () => Object.fromEntries(callCounts),
+    lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
   };
 }
 
@@ -1305,7 +1311,7 @@ function syncStorm(hz: number) {
 
   registerMockCommand("draft_create", async ({ args }) => {
     await latency(8, 30);
-    const inp = args as { kind: Draft["kind"]; threadId?: string; to?: Participant[]; subject?: string; bodyHtml?: string };
+    const inp = args as { kind: Draft["kind"]; threadId?: string; messageId?: string; to?: Participant[]; subject?: string; bodyHtml?: string };
     const draftId = crypto.randomUUID();
     const base = { draftId, headerMessageId: `<${draftId}@mock>`, attachments: [], bcc: [], fromPinned: false, saveError: null, outboxId: null, updatedAt: nowSec() };
     let d: Draft;
@@ -1319,13 +1325,16 @@ function syncStorm(hz: number) {
       const f = identFor(acc.email) ?? defaultIdent();
       const msgs = det.messages.filter((m) => !m.draft);
       const isMe = (p: Participant) => p.email === acc.email;
-      const last = [...msgs].reverse().find((m) => !m.from.some(isMe)) ?? msgs[msgs.length - 1];
+      // A message header's Reply / Forward names its message; else the newest from someone else.
+      const last = msgs.find((m) => m.id === inp.messageId) ?? [...msgs].reverse().find((m) => !m.from.some(isMe)) ?? msgs[msgs.length - 1];
       const fromMe = last.from.some(isMe);
       let to: Participant[] = [];
       let cc: Participant[] = [];
       if (inp.kind !== "forward") {
         to = fromMe ? last.to : last.from;
         if (inp.kind === "replyAll") cc = [...(fromMe ? [] : last.to), ...last.cc].filter((p) => !isMe(p) && !to.some((x) => x.email === p.email));
+        if (inp.kind === "replyAll" && BIG_CC)
+          cc = [...cc, ...Array.from({ length: BIG_CC }, (_, i) => ({ name: `Colleague ${i + 1}`, email: `colleague${i + 1}@partners.test` }))];
       }
       const who = last.from[0];
       const quoted =

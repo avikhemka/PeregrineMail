@@ -80,6 +80,7 @@ html{color-scheme:light;-webkit-text-size-adjust:100%}
 html,body{margin:0;padding:0;background:transparent}
 body{font:15px/1.55 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;color:#1d232b;overflow-wrap:anywhere;word-break:normal}
 #pg-root{display:flow-root;overflow-x:auto}
+#pg-root:not(:has(table)){max-width:64em}
 #pg-root>:first-child{margin-top:0}
 p{margin:0 0 .8em}
 img{max-width:100%;height:auto}

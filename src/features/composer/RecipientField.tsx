@@ -3,12 +3,17 @@
 // flight plus the newest pending), and results render in the same frame they
 // arrive. ↑/↓ choose, Enter/Tab take the highlighted contact, comma/semicolon
 // or paste of a list make tokens, Backspace on an empty field removes the last.
+//
+// A long list never takes the composer over: unfocused, a field is one line of chips plus
+// "+N more" (N exact); focusing it (Tab in, a click on a chip, the +N chip or a gap) shows them
+// all in a box of at most ~5 lines that scrolls; Tab / a click away folds it back to one line,
+// unless half-typed text is still in it.
 
 import type React from "react";
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import type { Participant } from "../../lib/api";
 import { composeApi } from "./api-compose";
-import { addRecipients, formatRecipient, isValidEmail, looksLikeList, parseRecipients, splitRecipientList } from "./recipients";
+import { addRecipients, chipsThatFit, COLLAPSED_MEASURE_MAX, formatRecipient, isValidEmail, looksLikeList, moreLabel, parseRecipients, splitRecipientList } from "./recipients";
 import { IconClose } from "../../app/icons";
 
 declare global {
@@ -41,6 +46,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
   ref,
 ) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const tokensRef = useRef<HTMLDivElement>(null);
   const [text, setText] = useState("");
   const [sugs, setSugs] = useState<Participant[]>([]);
   const [active, setActive] = useState(0);
@@ -99,6 +105,51 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
   const shown = sugs.filter((s) => !excluded.has(s.email.toLowerCase()));
   const open = focused && text.trim().length > 0 && shown.length > 0;
 
+  // ── one line when unfocused: measure the first chips, keep those that fit, "+N more" ──
+  // Uncommitted text keeps the field open: folded, it would be squeezed behind "+N more".
+  const collapsed = !focused && value.length > 0 && !text.trim();
+  const [width, setWidth] = useState(0);
+  const [fit, setFit] = useState<{ key: string; n: number } | null>(null);
+  const fitKey = collapsed ? `${width}|${value.map((p) => p.email).join(",")}` : "";
+  const measured = collapsed && fit?.key === fitKey;
+  const shownCount = !collapsed ? value.length : measured ? fit!.n : Math.min(value.length, COLLAPSED_MEASURE_MAX);
+  useEffect(() => {
+    const el = tokensRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(([e]) => setWidth(Math.round(e.contentRect.width)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (!collapsed || measured) return;
+    const box = tokensRef.current;
+    if (!box) return;
+    // Fractional widths, rounded up, and a little slack: a chip that "just fits" must not get
+    // squeezed into an ellipsis by sub-pixel rounding.
+    const w = (el: Element) => Math.ceil(el.getBoundingClientRect().width);
+    const chips = [...box.querySelectorAll(":scope > .token:not(.token--more)")].map(w);
+    const moreEl = box.querySelector(":scope > .token--more");
+    const more = moreEl ? w(moreEl) : 80;
+    const gap = parseFloat(getComputedStyle(box).columnGap) || 4;
+    const avail = box.clientWidth - 2;
+    const n = avail > 0 ? chipsThatFit(chips, value.length, gap, avail, more, 24) : Math.min(value.length, 3);
+    setFit({ key: fitKey, n });
+  });
+  // Expanded: on focus, or when a chip is added, show the end, where the input (and the caret)
+  // is. Removing a chip (its x, a double-click edit) leaves the scroll where it was.
+  const prevLen = useRef(value.length);
+  const prevFocused = useRef(focused);
+  useLayoutEffect(() => {
+    const box = tokensRef.current;
+    const grew = value.length > prevLen.current;
+    const gained = focused && !prevFocused.current;
+    prevLen.current = value.length;
+    prevFocused.current = focused;
+    if (focused && box && (grew || gained)) box.scrollTop = box.scrollHeight;
+  }, [focused, value.length]);
+  const hidden = collapsed ? value.slice(shownCount) : [];
+  const more = hidden.length ? moreLabel(hidden) : null;
+
   const add = (ps: Participant[]) => {
     if (!ps.length) return valueRef.current;
     const next = addRecipients(valueRef.current, ps);
@@ -138,26 +189,35 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
   }, [text]);
 
   return (
-    <div className={`cf-row cf-rcpt${focused ? " is-focused" : ""}`} onMouseDown={(e) => {
+    <div className={`cf-row cf-rcpt${focused ? " is-focused" : ""}${collapsed ? " is-collapsed" : ""}${collapsed && !measured ? " is-measuring" : ""}`} onMouseDown={(e) => {
       if (e.target === e.currentTarget) {
         e.preventDefault();
         inputRef.current?.focus();
       }
     }}>
       <label className="cf-label" onClick={() => inputRef.current?.focus()}>{label}</label>
-      <div className="cf-tokens" onMouseDown={(e) => {
+      <div ref={tokensRef} className="cf-tokens" onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
           e.preventDefault();
           inputRef.current?.focus();
         }
       }}>
-        {value.map((p) => {
+        {(shownCount < value.length ? value.slice(0, shownCount) : value).map((p) => {
           const valid = isValidEmail(p.email);
           return (
             <span
               key={p.email}
               className={`token${valid ? "" : " token--bad"}`}
               title={valid ? formatRecipient(p) : `“${p.email}” doesn’t look like an email address`}
+              // Clicking a chip keeps the field open (no blur → collapse under the pointer); on a
+              // folded field it opens it, with the cursor in the field, like the +N chip.
+              onMouseDown={(e) => {
+                if (focused) e.preventDefault();
+                else if (!(e.target as Element).closest(".token-x")) {
+                  e.preventDefault();
+                  inputRef.current?.focus();
+                }
+              }}
               onDoubleClick={() => {
                 onChange(value.filter((x) => x !== p));
                 setText(formatRecipient(p));
@@ -178,6 +238,21 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
             </span>
           );
         })}
+        {collapsed && (more || !measured) && (
+          <button
+            type="button"
+            className="token token--more"
+            tabIndex={-1}
+            aria-label={more?.aria}
+            title={more?.title}
+            onMouseDown={(e) => {
+              e.preventDefault();
+              inputRef.current?.focus();
+            }}
+          >
+            {more?.text ?? `+${value.length} more`}
+          </button>
+        )}
         {resolving.map((q) => (
           <span key={`r-${q}`} className="token token--pending" title={`Looking up “${q}”…`}>
             <span className="token-text">{q}…</span>
@@ -185,7 +260,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
         ))}
         <input
           ref={inputRef}
-          className="cf-input"
+          className={`cf-input${!text && value.length ? " is-empty" : ""}`}
           value={text}
           placeholder={value.length ? "" : placeholder}
           aria-label={label}

@@ -70,6 +70,8 @@ export interface SettingsValues {
   "ai.accountEnabled": Record<string, boolean>;
   /** AI-6: writing-style notes per account (≤ 2,000 characters each). */
   "ai.styleProfiles": Record<string, string>;
+  /** AI-6 "Write in my style": drafts use the notes and samples of your sent mail (default on). */
+  "ai.useWritingStyle": boolean;
   /** AI-8 / SPL-6 automatic AI: off by default (AI-5). */
   "ai.auto.summaries": boolean;
   "ai.auto.categorize": boolean;
@@ -109,6 +111,7 @@ export const DEFAULTS: SettingsValues = {
   "ai.anthropic.models": {},
   "ai.accountEnabled": {},
   "ai.styleProfiles": {},
+  "ai.useWritingStyle": true,
   "ai.auto.summaries": false,
   "ai.auto.categorize": false,
   "ai.auto.maxRequestsPerDay": 200,
@@ -192,6 +195,7 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
     case "ai.auto.summaries":
     case "ai.auto.categorize":
     case "ai.auto.pauseOnLowBattery":
+    case "ai.useWritingStyle":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "compose.defaultIdentityId":
     case "ai.defaultModel":

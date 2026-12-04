@@ -506,7 +506,7 @@ export interface AiDraftArgs {
   draftId?: string | null;
   /** Name of the chosen From identity; defaults to the account's display name. */
   fromName?: string | null;
-  /** AI-6 "Use my writing style": the account's style profile plus examples of the user's
+  /** AI-6 "Write in my style" (`ai.useWritingStyle`): the account's style profile plus examples of the user's
    *  own sent mail. */
   useVoiceSamples?: boolean;
   /** AI-6: the draft's To/Cc addresses; examples sent to them come first. */

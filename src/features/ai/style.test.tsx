@@ -1,5 +1,5 @@
 // AI-6 "write in my voice" in the UI: the Settings → AI "Your writing style" section, the
-// composer bar's switch + "Set up your writing style" link, and the browser mock's commands.
+// composer bar's "Using your writing style" line + "Set up your writing style" link, and the browser mock's commands.
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AiStarted, AiStatus } from "../../lib/api";
@@ -18,7 +18,7 @@ vi.mock("./store", async (orig) => {
   };
 });
 
-const { STYLE_MAX, StyleAccount, StyleSettings, StyleSwitch, canSaveStyle, hasStyleProfile, styleBoxId, styleLength, styleSwitchTitle } = await import("./style");
+const { LEGACY_VOICE_KEY, STYLE_MAX, StyleAccount, StyleLine, StyleSettings, WriteInMyStyle, canSaveStyle, hasStyleProfile, migrateVoicePref, styleBoxId, styleLength, styleSwitchTitle } = await import("./style");
 const { describeAiError } = await import("./errors");
 const { DEFAULTS, validateSetting } = await import("../settings/schema");
 
@@ -26,37 +26,89 @@ const acc = (id: string, email: string): AccountLive =>
   ({ id, email, displayName: "Alex", provider: "google", color: 1, progress: null }) as unknown as AccountLive;
 const status = (over: Partial<AiStatus> = {}): AiStatus => ({ configured: true, defaultModel: "m", perAccountEnabled: { a1: true, a2: false }, provider: "anthropic", ...over });
 
-describe("writing style switch (composer bar)", () => {
-  it("links to the setup when the account has no profile", () => {
-    const html = renderToStaticMarkup(<StyleSwitch checked onChange={() => {}} hasProfile={false} />);
-    expect(html).toContain("Use my writing style");
+describe("writing style line (composer bar)", () => {
+  it("says the draft uses your style and links to the setup when the account has no profile", () => {
+    const html = renderToStaticMarkup(<StyleLine on hasProfile={false} />);
+    expect(html).toContain("Using your writing style");
+    expect(html).not.toContain("Use my writing style");
+    expect(html).not.toContain('type="checkbox"'); // no switch in the bar any more
     expect(html).toContain("Set up your writing style");
     expect(html).toContain("up to 12 of your own sent emails");
     expect(html).toContain("Add writing-style notes in Settings → AI");
   });
 
   it("no link once a profile exists; the tooltip says the notes are sent", () => {
-    const html = renderToStaticMarkup(<StyleSwitch checked={false} onChange={() => {}} hasProfile />);
+    const html = renderToStaticMarkup(<StyleLine on hasProfile />);
+    expect(html).toContain("Using your writing style");
     expect(html).not.toContain("Set up your writing style");
     expect(html).toContain("Sends your writing-style notes from Settings → AI and up to 12");
     expect(styleSwitchTitle(true)).toContain("ones to these recipients first");
   });
 
+  it("with the setting off: says so and links to Settings → AI", () => {
+    const html = renderToStaticMarkup(<StyleLine on={false} hasProfile />);
+    expect(html).toContain("Writing style off");
+    expect(html).toContain("Settings → AI");
+    expect(html).not.toContain("Using your writing style");
+  });
+
+  // No DOM here: find the link's onClick in the element tree and call it.
+  type El = { props?: { onClick?: () => void; className?: string; children?: unknown } };
+  const find = (n: unknown): El | null => {
+    if (!n || typeof n !== "object") return null;
+    if (Array.isArray(n)) return n.map(find).find(Boolean) ?? null;
+    const e = n as El;
+    if (e.props?.className === "ai-link") return e;
+    return find(e.props?.children);
+  };
+
   it("the setup link opens Settings on the composer's account", () => {
-    // No DOM here: find the link's onClick in the element tree and call it.
-    type El = { props?: { onClick?: () => void; className?: string; children?: unknown } };
-    const find = (n: unknown): El | null => {
-      if (!n || typeof n !== "object") return null;
-      if (Array.isArray(n)) return n.map(find).find(Boolean) ?? null;
-      const e = n as El;
-      if (e.props?.className === "ai-link") return e;
-      return find(e.props?.children);
-    };
     opened.length = 0;
-    find(StyleSwitch({ checked: true, onChange: () => {}, hasProfile: false, accountId: "a2" }))?.props?.onClick?.();
+    openedAccounts.length = 0;
+    find(StyleLine({ on: true, hasProfile: false, accountId: "a2" }))?.props?.onClick?.();
     expect(opened).toEqual(["style"]);
     expect(openedAccounts).toEqual(["a2"]);
     expect(styleBoxId("a2")).toBe("ai-style-a2");
+  });
+
+  it("the off link opens Settings → AI on the style section", () => {
+    opened.length = 0;
+    find(StyleLine({ on: false, hasProfile: true, accountId: "a1" }))?.props?.onClick?.();
+    expect(opened).toEqual(["style"]);
+  });
+
+  it("the setting is on by default and validated as a bool", () => {
+    expect(DEFAULTS["ai.useWritingStyle"]).toBe(true);
+    expect(validateSetting("ai.useWritingStyle", false)).toEqual({ ok: true, value: false });
+    expect(validateSetting("ai.useWritingStyle", "no").ok).toBe(false);
+  });
+
+  it("migrates the old per-bar switch's off into the setting once, then drops the key", () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+      removeItem: (k: string) => void store.delete(k),
+    });
+    const writes: boolean[] = [];
+    const w = (on: boolean) => writes.push(on);
+    expect(migrateVoicePref(w)).toBeNull(); // nothing stored
+    store.set(LEGACY_VOICE_KEY, "1");
+    expect(migrateVoicePref(w)).toBeNull(); // the default: nothing to carry
+    expect(store.has(LEGACY_VOICE_KEY)).toBe(false);
+    store.set(LEGACY_VOICE_KEY, "0");
+    expect(migrateVoicePref(w)).toBe(false);
+    expect(writes).toEqual([false]);
+    expect(store.has(LEGACY_VOICE_KEY)).toBe(false);
+    expect(migrateVoicePref(w)).toBeNull(); // once
+    expect(writes).toEqual([false]);
+    vi.unstubAllGlobals();
+  });
+
+  it("Settings → AI shows the Write in my style switch, on by default", () => {
+    const html = renderToStaticMarkup(<WriteInMyStyle />);
+    expect(html).toContain("Write in my style");
+    expect(html).toMatch(/type="checkbox"[^>]*checked/);
   });
 
   it("reads profiles from the status per account", () => {

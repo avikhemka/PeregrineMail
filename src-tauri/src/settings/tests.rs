@@ -224,6 +224,14 @@ fn style_profiles_validate() {
 }
 
 #[test]
+fn use_writing_style_is_a_bool_on_by_default() {
+    let t = open_with(None);
+    assert_eq!(t.s.snapshot().unwrap().values["ai.useWritingStyle"], json!(true));
+    assert_eq!(t.s.set("ai.useWritingStyle", &json!(false)).unwrap(), json!(false));
+    assert!(t.s.set("ai.useWritingStyle", &json!("no")).is_err());
+}
+
+#[test]
 fn every_default_validates() {
     for k in registry::KEYS {
         assert_eq!((k.validate)(&(k.default)()).unwrap(), (k.default)(), "{}", k.key);
