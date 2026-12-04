@@ -1,6 +1,6 @@
 // What a recipient suggestion says about how you use the address (CMP-5): a quiet note
 // ("You emailed 2d ago", "Wrote to you yesterday", "No mail in 6 months"), a "Recent" badge on the
-// address of a person you use most recently when several of theirs are listed, and the detail
+// address of a person you are using now when several of theirs are listed, and the detail
 // line of the highlighted row (the last conversations). Pure: RecipientField renders them.
 
 import type { ContactRecency, ContactSuggestion } from "../../lib/contacts";
@@ -70,11 +70,29 @@ function personKey(s: ContactSuggestion): string | null {
   return n && !n.includes("@") ? n : null;
 }
 
+/** A badge only for use within this window (older reads "No mail in 6 months": not current). */
+export const BADGE_WINDOW_DAYS = 180;
+
 /**
  * The addresses that get a "Recent" badge: for each person (same display name) listed with two or
- * more addresses, the one used most recently, when it was used at all.
+ * more addresses, the one you emailed last; when you emailed none of them lately, the one they
+ * last wrote from. Only use within `BADGE_WINDOW_DAYS` counts (the same signal the ranking weighs
+ * most: sending), so the badge never sits on a dead address or argues with the order.
  */
-export function recentBadges(list: readonly ContactSuggestion[]): Set<string> {
+export function recentBadges(list: readonly ContactSuggestion[], now: number): Set<string> {
+  const since = now - BADGE_WINDOW_DAYS * DAY;
+  const latest = (g: ContactSuggestion[], at: (r: ContactRecency) => number | undefined): ContactSuggestion | null => {
+    let best: ContactSuggestion | null = null;
+    let bestAt = since;
+    for (const s of g) {
+      const t = s.recency ? at(s.recency) ?? 0 : 0;
+      if (t >= bestAt && (!best || t > bestAt)) {
+        best = s;
+        bestAt = t;
+      }
+    }
+    return best;
+  };
   const groups = new Map<string, ContactSuggestion[]>();
   for (const s of list) {
     const k = personKey(s);
@@ -83,8 +101,7 @@ export function recentBadges(list: readonly ContactSuggestion[]): Set<string> {
   const out = new Set<string>();
   for (const g of groups.values()) {
     if (g.length < 2) continue;
-    let best: ContactSuggestion | null = null;
-    for (const s of g) if (lastUsed(s.recency) > lastUsed(best?.recency)) best = s;
+    const best = latest(g, (r) => r.lastSent) ?? latest(g, (r) => r.lastReceived);
     if (best) out.add(best.email.toLowerCase());
   }
   return out;

@@ -4,7 +4,8 @@
 //   mira@castell.studio      you emailed her 2 days ago (and often), she wrote 4 days ago
 //   mira.castell@fastmail.example  she wrote to you 3 weeks ago
 //   mcastell@oldagency.example     you last emailed it 8 months ago
-// Ranking mirrors `recency::rank`: match tier, then use (sending weighs most), then frequency.
+// Ranking mirrors `recency::rank`: the exact address first, then use (sending weighs most) plus a
+// small bonus for a name or address that starts with the query, then frequency.
 
 import type { Participant } from "../../lib/api";
 import type { ContactRecency, ContactSuggestion } from "../../lib/contacts";
@@ -57,18 +58,19 @@ function useScore(r: ContactRecency | undefined, now: number): number {
   return 3 * fresh(r.lastSent) + fresh(r.lastReceived) + 0.8 * Math.log(1 + r.sent90) + 0.3 * Math.log(1 + r.received90);
 }
 
-function tier(p: Participant, q: string): number {
+/** recency::rank's EXACT and PREFIX_BONUS. */
+function matchBonus(p: Participant, q: string): number {
   const e = p.email.toLowerCase();
-  if (e === q) return 3;
-  if (e.startsWith(q) || (p.name ?? "").toLowerCase().startsWith(q)) return 2;
-  return 1;
+  if (e === q) return 100;
+  if (e.startsWith(q) || (p.name ?? "").toLowerCase().startsWith(q)) return 1;
+  return 0;
 }
 
-/** Order matches like the core: tier, then use, then the mock's frequency order (stable). */
+/** Order matches like the core: exact address, use plus prefix bonus, then the mock's frequency order. */
 export function rankMock(rows: ContactSuggestion[], query: string, now: number): ContactSuggestion[] {
   const q = query.trim().toLowerCase();
   return rows
-    .map((s, i) => ({ s, i, k: 10 * tier(s, q) + useScore(s.recency, now) }))
+    .map((s, i) => ({ s, i, k: matchBonus(s, q) + useScore(s.recency, now) }))
     .sort((a, b) => b.k - a.k || a.i - b.i)
     .map((x) => x.s);
 }

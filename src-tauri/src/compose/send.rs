@@ -660,6 +660,8 @@ impl Compose {
             self.emit_cancelled(item);
         }
         drop(_g);
+        // Its addresses and conversations leave autocomplete now (the mail rows are gone).
+        self.recency.invalidate();
         self.kick();
         Ok(purge)
     }

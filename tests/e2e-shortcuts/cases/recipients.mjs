@@ -259,6 +259,89 @@ test("⌘Z in an empty field right after a drag undoes it; once the fields chang
   assert.equal(s.bcc.chips.length, 1, "the move is not undone after another change");
 });
 
+test("⌘Z is a move's only right after it: typing in the field, or leaving the recipient fields, gives ⌘Z back to the text", { covers: ["recipient.moveUndo@composer"] }, async (app) => {
+  await composeTo(app, ["ana@one.example", "bo@two.example"]);
+  await app.drag(await center(app, chipSel("to", "ana@one.example")), await fieldEnd(app, "cc"));
+  await rcUntil(app, (x) => x.cc.chips.includes("ana@one.example"), "dragged to Cc");
+  // Typed and erased in Cc: the field is empty again and the lists unchanged, yet ⌘Z is the text's.
+  await app.page.focus('section.composer input[aria-label="Cc"]');
+  await app.type("x");
+  await app.press("backspace", "mod+z");
+  await sleep(150);
+  let s = await rc(app);
+  assert.deepEqual([s.to.chips, s.cc.chips], [["bo@two.example"], ["ana@one.example"]], "the move stays");
+  assert.equal(s.focus, "input:cc", "focus stays in Cc");
+  assert.ok(["", "x"].includes(s.cc.text), "the input's own undo (WebKit may have nothing to undo)");
+  if (s.cc.text) await app.press("backspace");
+  await rcUntil(app, (x) => x.cc.text === "", "Cc empty again");
+  // A move, then the Subject, then back to an empty field: ⌘Z does not move a recipient.
+  await app.press("left", "mod+alt+b");
+  await rcUntil(app, (x) => x.bcc.chips.includes("ana@one.example"), "⌥⌘B moved it to Bcc");
+  await app.page.focus("section.composer #cmp-subject");
+  await app.page.focus('section.composer input[aria-label="Cc"]');
+  await app.press("mod+z");
+  await sleep(150);
+  s = await rc(app);
+  assert.deepEqual(s.bcc.chips, ["ana@one.example"], "not undone after leaving the recipient fields");
+});
+
+test("Tab / ⇧Tab on a selected chip move on like Tab from its field", { covers: ["recipient.chipSelect@composer"] }, async (app) => {
+  await composeTo(app, ["ana@one.example", "bo@two.example"]);
+  const where = () => app.eval(() => {
+    const a = document.activeElement;
+    return a ? `${a.tagName}#${a.id}[${a.getAttribute("aria-label") ?? ""}]${a.dataset?.email ?? ""}` : "none";
+  });
+  // From the field itself: where Tab and ⇧Tab go.
+  await app.press("tab");
+  await app.settle();
+  const next = await where();
+  await app.page.focus('section.composer input[aria-label="To"]');
+  await app.press("shift+tab");
+  await app.settle();
+  const prev = await where();
+  assert.notEqual(next, prev);
+  // From a selected chip: the same places, not this field's own input.
+  await app.page.focus('section.composer input[aria-label="To"]');
+  await app.press("left");
+  await rcUntil(app, (x) => x.focus === "chip:to:bo@two.example", "chip selected");
+  await app.press("tab");
+  await app.settle();
+  assert.equal(await where(), next, "Tab from a chip");
+  await app.page.focus('section.composer input[aria-label="To"]');
+  await app.press("left", "left");
+  await rcUntil(app, (x) => x.focus === "chip:to:ana@one.example", "first chip selected");
+  await app.press("shift+tab");
+  await app.settle();
+  assert.equal(await where(), prev, "⇧Tab from a chip");
+});
+
+test("A selected chip beyond the one-line cut survives the window losing focus (no fold, focus never drops to the page)", { covers: ["recipient.chipSelect@composer"] }, async (app) => {
+  const many = Array.from({ length: 14 }, (_, i) => `person${i}@long-domain-name.example`);
+  await composeTo(app, many);
+  await app.press("left");
+  await rcUntil(app, (x) => x.focus === `chip:to:${many.at(-1)}`, "last chip selected");
+  // ⌘Tab away: the window deactivates (hasFocus false) and the chip gets a focusout with no
+  // relatedTarget.
+  const after = await app.eval((last) => {
+    const chip = document.querySelector(`section.composer .cf-rcpt[data-field="to"] .token[data-email="${last}"]`);
+    const real = Document.prototype.hasFocus;
+    document.hasFocus = () => false;
+    chip.dispatchEvent(new FocusEvent("blur", { relatedTarget: null }));
+    chip.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: null }));
+    return new Promise((r) =>
+      setTimeout(() => {
+        document.hasFocus = real;
+        const row = document.querySelector('section.composer .cf-rcpt[data-field="to"]');
+        r({ collapsed: row.classList.contains("is-collapsed"), mounted: chip.isConnected, active: document.activeElement === chip });
+      }, 100),
+    );
+  }, many.at(-1));
+  assert.deepEqual(after, { collapsed: false, mounted: true, active: true });
+  // Back in the window: the chip's keys still work.
+  await app.press("right");
+  await rcUntil(app, (x) => x.focus === "input:to", "→ back to typing");
+});
+
 test("Chip menu: ↵ opens it (Move to the other fields, Copy address, Edit, Remove); ↓ ↵ picks; Esc closes back to the chip", { covers: ["recipient.chipMenu@composer", "recipient.chipMove@composer"] }, async (app) => {
   await composeTo(app, ["ana@one.example", "bo@two.example"]);
   await app.press("left", "enter");

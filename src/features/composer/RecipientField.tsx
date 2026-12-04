@@ -261,12 +261,24 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
     else if (a.kind === "remove") removeChip(p, i, true);
   };
 
+  /** Focus left this row for `to` (null: nowhere). */
+  const leave = (to: Node | null) => {
+    // The window lost focus (⌘Tab away): keep the field open. Folding it would unmount a
+    // selected chip beyond the one-line cut, and on return focus would land on <body>, where
+    // keys run mail shortcuts behind the composer.
+    if (!to && !document.hasFocus()) return;
+    setFocused(false);
+    // ⌘Z undoes a move only while the owner stays in the recipient fields.
+    const mine = rowRef.current?.closest("section.composer");
+    if (!(to instanceof Element && mine && to.closest(".cf-rcpt[data-field]") && to.closest("section.composer") === mine)) movesRef.current?.forget();
+  };
+
   // A focused chip that moves away is removed from the DOM without a blur: notice focus
   // landing anywhere else.
   useEffect(() => {
     if (!focused) return;
     const on = (e: FocusEvent) => {
-      if (!rowRef.current?.contains(e.target as Node)) setFocused(false);
+      if (!rowRef.current?.contains(e.target as Node)) leave(e.target as Node);
     };
     document.addEventListener("focusin", on);
     return () => document.removeEventListener("focusin", on);
@@ -403,6 +415,12 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
         stop();
         inputRef.current?.focus();
         return;
+      case "tab":
+      case "shift+tab":
+        // Like Tab from the field: its input first, then the browser's Tab moves on from there
+        // (chips are not in the Tab order, so from a chip it would land on this field's input).
+        inputRef.current?.focus();
+        return;
     }
     // A typed character goes to the field (the chip is not editable).
     if (chord && chord.length === 1 && !e.metaKey && !e.ctrlKey) inputRef.current?.focus();
@@ -423,7 +441,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
   const visible = shownCount < value.length ? value.slice(0, shownCount) : value;
   const caret = <span key="drop-caret" className="rcpt-caret" aria-hidden="true" />;
   const now = Date.now() / 1000;
-  const badges = open ? recentBadges(shown) : null;
+  const badges = open ? recentBadges(shown, now) : null;
 
   return (
     <div
@@ -438,7 +456,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
       }}
       onFocus={() => setFocused(true)}
       onBlur={(e) => {
-        if (!rowRef.current?.contains(e.relatedTarget as Node | null)) setFocused(false);
+        if (!rowRef.current?.contains(e.relatedTarget as Node | null)) leave(e.relatedTarget as Node | null);
       }}
     >
       <label className="cf-label" onClick={() => inputRef.current?.focus()}>{label}</label>
@@ -549,6 +567,7 @@ export const RecipientField = forwardRef<RecipientFieldHandle, Props>(function R
           onChange={(e) => {
             const v = e.target.value;
             setChosen(false);
+            moves?.forget(); // typed: ⌘Z is the text's again
             const keyAt = performance.now();
             if (looksLikeList(v)) {
               // A separator was typed: everything before the last one becomes tokens.

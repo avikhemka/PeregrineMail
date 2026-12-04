@@ -93,6 +93,8 @@ export interface Moves {
   /** ⌘Z: undo the last move if nothing else changed the lists since. */
   undo(): boolean;
   canUndo(): boolean;
+  /** Something else happened (typing in a recipient field, focus left them): ⌘Z is no longer a move's. */
+  forget(): void;
   drag: DragState | null;
   setDrag(d: DragState | null | ((d: DragState | null) => DragState | null)): void;
   /** Cc and Bcc are shown (hidden, a drag offers them as drop targets in the To row). */
@@ -161,5 +163,9 @@ export function useRecipientMoves(lists: Lists, set: Record<Field, (v: Participa
     return true;
   }, [apply, canUndo, requestFocus]);
 
-  return useMemo(() => ({ lists, move, undo, canUndo, drag, setDrag, copies, focusReq, requestFocus }), [lists, move, undo, canUndo, drag, copies, focusReq, requestFocus]);
+  const forget = useCallback(() => {
+    undoStack.current = [];
+  }, []);
+
+  return useMemo(() => ({ lists, move, undo, canUndo, forget, drag, setDrag, copies, focusReq, requestFocus }), [lists, move, undo, canUndo, forget, drag, copies, focusReq, requestFocus]);
 }

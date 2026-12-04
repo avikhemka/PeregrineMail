@@ -629,13 +629,17 @@ with three or four addresses, autocomplete gave no hint which one is in use.
   to you (counts in 90 days, last two threads), built from the mail DB in the background (~1.1 s
   on the 100k fixture) and kept current from `mail:changed`. Autocomplete ranks by match, then real
   two-way use (sending weighs most), and each row says "You emailed 2d ago" / "Wrote to you
-  yesterday" / "No mail in 6 months", with a "Recent" badge on a person's most recently used
-  address and the last conversations on the highlighted row. A fully typed address still
+  yesterday" / "No mail in 6 months", with a "Recent" badge on the address of a person you
+  emailed last (within 180 days) and the last conversations on the highlighted row. Use beats a
+  mere prefix match (only the exact address is a hard first place); removing an account empties
+  the index at once, and account / identity changes rebuild it. A fully typed address still
   commits as typed. Mock: "Mira Castell" has three addresses with distinct recency.
 - Tests: Rust (`compose::recency::tests`: both directions, Sent evidence, spam / drafts / stubs
-  skipped, one send stored twice, ranking among one person's addresses, tier over use, index-only
-  candidates, incremental and rebuild, the worker, 100k build timing), vitest
-  (`recipients-move.test.tsx`), e2e `cases/recipients.mjs` (10 cases, both engines: drag To→Cc→Bcc→To,
+  skipped, one send stored twice, ranking among one person's addresses, use over a prefix match,
+  index-only candidates, incremental and rebuild, the worker, account changes, 100k build
+  timing; `compose::tests::removed_account_leaves_autocomplete_at_once`), vitest
+  (`recipients-move.test.tsx`), e2e `cases/recipients.mjs` (13 cases, incl. ⌘Z after typing or
+  leaving the fields, Tab from a chip, the window losing focus on a folded field; both engines: drag To→Cc→Bcc→To,
   reorder, Esc, no duplicate, hidden Cc/Bcc targets, keys, ⌘Z, the menu, ⌫/Delete/⌘C, recency
   rows, typed address wins).
 - Bench: `compose.contacts_search` p95 8.3 ms with the index (budget 15 ms).

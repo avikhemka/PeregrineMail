@@ -153,14 +153,24 @@ fn same_name_addresses_rank_by_real_use() {
 }
 
 #[test]
-fn match_tier_beats_use() {
+fn use_beats_a_prefix_match() {
     let t = T::new();
     let c = t.conn();
     ana(&c);
     let ix = build(&c, &me()).unwrap();
-    // "ruiz": nobody's name or address starts with it except ruiz.b; use orders the rest.
-    let r = rank(Some(&ix), vec![cand("Ana Ruiz", "ana@larkhill.test", 5), cand("Bo Ruiz", "ruiz.b@x.test", 0)], "ruiz", 8, NOW);
-    assert_eq!(r[0].email, "ruiz.b@x.test", "an address that starts with what was typed stays first");
+    // "ruiz": Ana matches on her second name only, ruiz.b and nine others start with it but are
+    // never mailed. The address you write to stays first (and in the list).
+    let mut cands = vec![cand("Bo Ruiz", "ruiz.b@x.test", 0)];
+    cands.extend((0..9).map(|i| cand(&format!("Ruiz {i}"), &format!("ruiz{i}@x.test"), 50)));
+    cands.push(cand("Ana Ruiz", "ana@larkhill.test", 5));
+    let r = rank(Some(&ix), cands, "ruiz", 8, NOW);
+    assert_eq!(r[0].email, "ana@larkhill.test", "real use beats a prefix match");
+    // A domain: the person at that company you write to beats an unused address starting with it.
+    let r = rank(Some(&ix), vec![cand("", "larkhill-billing@x.test", 30), cand("Ana Ruiz", "ana@larkhill.test", 5)], "larkhill", 8, NOW);
+    assert_eq!(r[0].email, "ana@larkhill.test");
+    // Among addresses never used, the one that starts with what was typed comes first.
+    let r = rank(Some(&ix), vec![cand("Cy Ruiz", "cy@x.test", 40), cand("Bo Ruiz", "ruiz.b@x.test", 0)], "ruiz", 8, NOW);
+    assert_eq!(r[0].email, "ruiz.b@x.test", "the prefix bonus orders unused addresses");
     // The exact address typed is first whatever the use.
     let r = rank(Some(&ix), vec![cand("Ana Ruiz", "ana@larkhill.test", 5), cand("", "ana@larkhill.tes", 0)], "ana@larkhill.tes", 8, NOW);
     assert_eq!(r[0].email, "ana@larkhill.tes");
@@ -242,27 +252,88 @@ fn worker_coalesces_changes() {
     ana(&c);
     let ix = RecencyIndex::new(Arc::new(crate::db::Db::new(t.path())), Arc::new(me));
     // Not started: changes are ignored (the first build reads everything anyway).
-    ix.changed(&["s1".into()]);
+    ix.changed(&["s1".into()], &msgs());
     assert!(!ix.snapshot().built);
     ix.started.store(true, Ordering::Release);
     // During the launch delay a change only queues.
-    ix.changed(&["s1".into()]);
+    ix.changed(&["s1".into()], &msgs());
     std::thread::sleep(Duration::from_millis(50));
     assert!(!ix.snapshot().built, "nothing runs before the delay is over");
     ix.ready.store(true, Ordering::Release);
     // Before a build, a change schedules a full one on the worker.
-    ix.changed(&["s1".into()]);
+    ix.changed(&["s1".into()], &msgs());
     let t0 = Instant::now();
     while !ix.snapshot().built {
         assert!(t0.elapsed() < Duration::from_secs(10), "worker built the index");
         std::thread::sleep(Duration::from_millis(10));
     }
     sent(&c, "s7", "t-7", "Hi", NOW, &[("", "dee@x.test")]);
-    ix.changed(&["s7".into()]);
+    ix.changed(&["s7".into()], &msgs());
     while !ix.snapshot().map.contains_key("dee@x.test") {
         assert!(t0.elapsed() < Duration::from_secs(10), "worker applied the change");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+fn msgs() -> Vec<String> {
+    vec!["Message".into(), "Thread".into()]
+}
+
+fn wait(what: &str, ok: impl Fn() -> bool) {
+    let t0 = Instant::now();
+    while !ok() {
+        assert!(t0.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn account_changes_rebuild() {
+    let t = T::new();
+    let c = t.conn();
+    ana(&c);
+    // "me" can change at run time (an account or a send-as identity added or removed).
+    let mine = Arc::new(parking_lot::Mutex::new(me()));
+    let m2 = mine.clone();
+    let ix = RecencyIndex::new(Arc::new(crate::db::Db::new(t.path())), Arc::new(move || m2.lock().clone()));
+    ix.started.store(true, Ordering::Release);
+    ix.ready.store(true, Ordering::Release);
+    ix.build_now().unwrap();
+    assert!(ix.snapshot().map.contains_key("ana@larkhill.test"));
+    let hits = |q: &str| rank(Some(&ix.snapshot()), vec![], q, 8, NOW).into_iter().map(|h| h.email).collect::<Vec<_>>();
+    assert_eq!(hits("ana")[0], "ana@larkhill.test");
+
+    // Removing an account: its rows leave the mail DB, then compose forgets it. Nothing of it is
+    // suggested from that moment (not after the next rebuild).
+    c.execute("DELETE FROM Message", []).unwrap();
+    ix.invalidate();
+    assert!(hits("ana").is_empty(), "no address of the removed account is suggested");
+    wait("rebuilt after invalidate", || ix.snapshot().built);
+    assert!(ix.snapshot().map.is_empty() && hits("ana").is_empty());
+
+    // The engine's announce (Message changed, no ids) also rebuilds.
+    sent(&c, "s20", "t-20", "Hello", NOW, &[("Fay", "fay@x.test")]);
+    ix.changed(&[], &["Folder".into()]);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!ix.snapshot().map.contains_key("fay@x.test"), "a folder change with no ids is not a rebuild");
+    ix.changed(&[], &msgs());
+    wait("rebuilt on a wholesale change", || ix.snapshot().map.contains_key("fay@x.test"));
+
+    // A new account's address: its sent mail was counted as mail from a stranger; once "me"
+    // knows it, the next change rebuilds and counts it as yours.
+    const NEW: &str = "alex@new-account.test";
+    msg(&c, "n1", "t-n1", "From the new account", NOW, ("Alex", NEW), &[("Gus", "gus@x.test")], json!({"labels": ["\\Sent"]}));
+    ix.changed(&["n1".into()], &msgs());
+    wait("counted", || ix.snapshot().map.contains_key(NEW));
+    assert!(!ix.snapshot().map.contains_key("gus@x.test"));
+    mine.lock().insert(NEW.into());
+    sent(&c, "s21", "t-21", "Later", NOW + 10, &[("", "hal@x.test")]);
+    ix.changed(&["s21".into()], &msgs());
+    wait("rebuilt with the new address", || ix.snapshot().map.contains_key("gus@x.test"));
+    let s = ix.snapshot();
+    assert!(!s.map.contains_key(NEW), "your own address is not a suggestion");
+    assert_eq!(s.map["gus@x.test"].last_sent(), Some(NOW));
+    assert!(s.map.contains_key("hal@x.test") && s.me.contains(NEW));
 }
 
 /// The full build on the 100k fixture (background; logged by the bench).

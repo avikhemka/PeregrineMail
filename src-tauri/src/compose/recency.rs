@@ -10,9 +10,10 @@
 //! (coalesced on one worker), and a full rebuild at most every `REBUILD_EVERY` to settle deletes.
 //! Autocomplete takes the read lock for a few hash lookups.
 //!
-//! Ranking (`rank`): the match tier first (the exact address, then a name or address that starts
-//! with what was typed, then any word prefix), then real two-way use, where sending to an address
-//! weighs about three times its writing to you, then the engine's `refs`.
+//! Ranking (`rank`): the exact address typed first; then real two-way use, where sending to an
+//! address weighs about three times its writing to you, plus a small bonus (`PREFIX_BONUS`) when
+//! the name or the address starts with what was typed; then the engine's `refs`. The bonus orders
+//! addresses you barely use; it never lifts an unused one above the person you write to.
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
@@ -38,6 +39,11 @@ const BACKLOG_FULL: usize = 5000;
 /// The first build waits this long after `start` (launch warm-up first).
 const FIRST_BUILD_DELAY: Duration = Duration::from_secs(3);
 const DAY: f64 = 86_400.0;
+/// The exact address typed: always first.
+const EXACT: f64 = 100.0;
+/// The name or the address starts with what was typed (vs. a later word): a tie-break among
+/// addresses with little or no use (sent to two days ago alone scores about 2.6).
+pub const PREFIX_BONUS: f64 = 1.0;
 
 /// One recent conversation with an address.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -144,8 +150,8 @@ impl AddrUse {
         }
     }
 
-    /// Real use, 0 for none. Sending weighs most: an address you write to is the one you use.
-    /// Bounded below 10 (a match tier is worth 10), so use orders within a tier only.
+    /// Real use, 0 for none (below 10). Sending weighs most: an address you write to is the one
+    /// you use.
     pub fn use_score(&self, now: i64) -> f64 {
         let fresh = |d: Option<i64>| d.map_or(0.0, |d| 1.0 / (1.0 + ((now - d).max(0) as f64 / DAY) / 14.0));
         let r = self.recency(now);
@@ -402,7 +408,12 @@ pub fn rank(ix: Option<&Index>, cands: Vec<Candidate>, q: &str, limit: usize, no
         .map(|(pos, c)| {
             let u = ix.and_then(|ix| ix.map.get(&c.email.to_lowercase()));
             let name = c.name.or_else(|| u.and_then(|u| u.name.clone()));
-            let score = 10.0 * tier(name.as_deref(), &c.email, &ql) as f64 + u.map_or(0.0, |u| u.use_score(now)) + 0.05 * (1.0 + c.refs.max(0) as f64).ln();
+            let bonus = match tier(name.as_deref(), &c.email, &ql) {
+                3 => EXACT,
+                2 => PREFIX_BONUS,
+                _ => 0.0,
+            };
+            let score = bonus + u.map_or(0.0, |u| u.use_score(now)) + 0.05 * (1.0 + c.refs.max(0) as f64).ln();
             let recency = built.then(|| u.map(|u| u.recency(now)).unwrap_or_default());
             (score, pos, ContactHit { name, email: c.email, recency })
         })
@@ -467,14 +478,31 @@ impl RecencyIndex {
         });
     }
 
-    /// Changed message ids (`mail:changed`).
-    pub fn changed(self: &Arc<Self>, ids: &[String]) {
-        if ids.is_empty() || !self.started.load(Ordering::Acquire) {
+    /// Forget everything now and rebuild from the mail DB (an account was removed: none of its
+    /// addresses or conversations may be suggested meanwhile). Until the rebuild lands,
+    /// autocomplete ranks without recency.
+    pub fn invalidate(self: &Arc<Self>) {
+        *self.ix.write() = Arc::new(Index::default());
+        self.pending.lock().full = true;
+        if self.ready.load(Ordering::Acquire) {
+            self.kick();
+        }
+    }
+
+    /// `mail:changed`: its message ids and classes. Messages changed with no ids (an account's
+    /// rows were deleted, see `Supervisor::announce_removed`) rebuild the index.
+    pub fn changed(self: &Arc<Self>, ids: &[String], classes: &[String]) {
+        if !self.started.load(Ordering::Acquire) {
+            return;
+        }
+        let wholesale = ids.is_empty() && classes.iter().any(|c| c == "Message");
+        if ids.is_empty() && !wholesale {
             return;
         }
         {
             let mut p = self.pending.lock();
             p.ids.extend(ids.iter().cloned());
+            p.full |= wholesale;
             let stale = self.last_full.lock().is_some_and(|t| t.elapsed() >= REBUILD_EVERY);
             if p.ids.len() > BACKLOG_FULL || stale || !self.ix.read().built {
                 p.full = true;
@@ -537,13 +565,19 @@ impl RecencyIndex {
         Ok(())
     }
 
-    /// Incremental pass over changed message ids (copy-on-write of the snapshot).
+    /// Incremental pass over changed message ids (copy-on-write of the snapshot). When your
+    /// addresses changed since the build (an account or send-as identity added or removed), a
+    /// full rebuild instead: sends are told from receipts by them.
     pub fn apply(&self, ids: &[String]) -> anyhow::Result<()> {
         let fresh: Vec<String> = {
             // Dropped before the write below (a held snapshot makes the update copy the index).
             let cur = self.snapshot();
             if !cur.built {
                 return Ok(());
+            }
+            if (self.me)() != cur.me {
+                drop(cur);
+                return self.build_now();
             }
             ids.iter().filter(|id| !cur.counted.contains(&h(id))).cloned().collect()
         };

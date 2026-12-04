@@ -523,7 +523,7 @@ impl Compose {
         let me = self.clone();
         app.listen_any(crate::engine::EVENT_MAIL_CHANGED, move |e| {
             if let Ok(u) = serde_json::from_str::<MailChangedEvent>(e.payload()) {
-                me.recency.changed(&u.message_ids);
+                me.recency.changed(&u.message_ids, &u.classes);
                 me.push(Inbound::MailChanged(u));
             }
         });

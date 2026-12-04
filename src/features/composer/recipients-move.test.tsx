@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Participant } from "../../lib/api";
-import type { ContactSuggestion } from "../../lib/contacts";
+import type { ContactRecency, ContactSuggestion } from "../../lib/contacts";
 import { moveRecipient, undoMove, type Lists } from "./recipientMoves";
 import { chipChordAction, chipMenuItems } from "./ChipMenu";
 import { ago, cleanSubject, detailParts, recencyNote, recentBadges } from "./recency";
@@ -101,12 +101,26 @@ describe("recency words", () => {
     expect(detailParts({ sent90: 0, received90: 0, threads: [] }, NOW)).toBeNull();
   });
 
-  it("a Recent badge goes on the person's most recently used address, only when they have several", () => {
+  it("a Recent badge goes on the person's address in current use, only when they have several", () => {
     const list: ContactSuggestion[] = MIRA.map((m) => ({ ...m.p, recency: m.r(NOW) }));
-    expect([...recentBadges(list)]).toEqual(["mira@castell.studio"]);
-    expect(recentBadges(list.slice(1, 2)).size).toBe(0);
-    expect(recentBadges([{ ...list[1] }, { ...list[2], recency: undefined }])).toEqual(new Set(["mira.castell@fastmail.example"]));
-    expect(recentBadges([P("a@x"), P("b@x")]).size).toBe(0); // no names: no person to group by
+    expect([...recentBadges(list, NOW)]).toEqual(["mira@castell.studio"]);
+    expect(recentBadges(list.slice(1, 2), NOW).size).toBe(0);
+    expect(recentBadges([{ ...list[1] }, { ...list[2], recency: undefined }], NOW)).toEqual(new Set(["mira.castell@fastmail.example"]));
+    expect(recentBadges([P("a@x"), P("b@x")], NOW).size).toBe(0); // no names: no person to group by
+  });
+
+  it("the badge follows sending (like the ranking), and never marks an address out of use", () => {
+    const ana = (email: string, r: Partial<ContactRecency>): ContactSuggestion => ({ name: "Ana Ruiz", email, recency: { sent90: 0, received90: 0, threads: [], ...r } });
+    // You email work (5 days ago); personal wrote to you yesterday: the badge is on work.
+    const work = ana("ana@work.test", { lastSent: NOW - 5 * D, sent90: 6 });
+    const personal = ana("ana@home.test", { lastReceived: NOW - D, received90: 1 });
+    expect([...recentBadges([personal, work], NOW)]).toEqual(["ana@work.test"]);
+    // Emailed 400 days ago and a new address with no mail: nothing is current, no badge.
+    const old = ana("aruiz@oldco.test", { lastSent: NOW - 400 * D });
+    expect(recentBadges([old, ana("ana@new.test", {})], NOW).size).toBe(0);
+    // None emailed lately: the one they wrote from last (within the window).
+    expect([...recentBadges([old, personal], NOW)]).toEqual(["ana@home.test"]);
+    expect(recentBadges([old, ana("a2@x.test", { lastReceived: NOW - 300 * D })], NOW).size).toBe(0);
   });
 });
 
@@ -134,8 +148,14 @@ describe("suggestion rows", () => {
   it("the mock ranks a name with three addresses like the core: the one you use first", () => {
     const shuffled = [rows[2], rows[1], rows[0]];
     expect(rankMock(shuffled, "mira", NOW).map((s) => s.email)).toEqual(["mira@castell.studio", "mira.castell@fastmail.example", "mcastell@oldagency.example"]);
-    // An address that starts with what was typed stays ahead of a better-used one.
-    expect(rankMock(shuffled, "mcas", NOW)[0].email).toBe("mcastell@oldagency.example");
+    // Like the core: real use beats a name or address that merely starts with what was typed.
+    const ruiz: ContactSuggestion[] = [
+      { name: "Bo Ruiz", email: "ruiz.b@x.test", recency: { sent90: 0, received90: 0, threads: [] } },
+      { name: "Ana Ruiz", email: "ana@larkhill.test", recency: { lastSent: NOW - 2 * D, sent90: 3, received90: 0, threads: [] } },
+      { name: "Cy Ruiz", email: "cy@x.test", recency: { sent90: 0, received90: 0, threads: [] } },
+    ];
+    expect(rankMock(ruiz, "ruiz", NOW).map((s) => s.email)).toEqual(["ana@larkhill.test", "ruiz.b@x.test", "cy@x.test"]);
+    expect(rankMock(ruiz, "cy@x.test", NOW)[0].email).toBe("cy@x.test");
     expect(mockRecency("someone@else.example", 3, NOW)).toEqual(mockRecency("someone@else.example", 3, NOW));
   });
 });

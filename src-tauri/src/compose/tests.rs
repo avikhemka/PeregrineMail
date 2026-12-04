@@ -835,6 +835,23 @@ fn contacts_search_small_fixture() {
     e.c.contacts_search("\"*)( AND OR", 5).expect("no FTS syntax error");
 }
 
+#[test]
+fn removed_account_leaves_autocomplete_at_once() {
+    let e = env();
+    let conn = e.mail();
+    // You wrote from the Microsoft account to an address nobody else knows.
+    let now = now_unix();
+    insert_msg(&conn, M, "t-rm", "m-rm", now - 3600, &[("Alex Rivera", M_ME)], &[("Quinn Vale", "quinn@removed-only.test")], &[], json!({"labels": ["\\Sent"]}), None);
+    e.c.recency.build_now().unwrap();
+    let r = e.c.contacts_search("quinn", 5).unwrap();
+    assert_eq!(r.first().map(|h| h.email.as_str()), Some("quinn@removed-only.test"), "suggested from the index");
+    assert!(r[0].recency.as_ref().unwrap().last_sent.is_some());
+    // Removal: the engine reset deletes the account's mail rows, then compose forgets it.
+    conn.execute("DELETE FROM Message WHERE accountId = ?1", params![M]).unwrap();
+    e.c.forget_account(M).unwrap();
+    assert!(e.c.contacts_search("quinn", 5).unwrap().iter().all(|h| h.email != "quinn@removed-only.test"), "gone before any rebuild");
+}
+
 /// CMP-5 timing on the 100k fixture (build/fixtures/edgehill.db or PEREGRINE_FIXTURE_DB).
 /// `cargo test --lib compose::tests::contacts_search_timing -- --ignored --nocapture`
 #[test]
