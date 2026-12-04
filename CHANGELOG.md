@@ -5,6 +5,14 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased (0.2.12)
+
+Built and reviewed, waiting to be folded into the next release. The app's What's New page leaves this section out until it ships.
+
+### New
+- Move between the messages of an open conversation from the keyboard: `⌥↓` / `⌥↑` go to the next / previous message (`↓` / `↑` and `J` / `K` still change conversation), `⌘↑` jumps to the first message and `⌘↓` to the latest. A collapsed message opens as you land on it, the "N earlier messages" divider opens when you reach it, and the message's header lands at the top of the pane. A thin accent bar marks the message you're on.
+- `O` expands or collapses the current message and `⇧O` expands every message in the conversation (press again to go back to the usual layout). `⌥`-click on a message header does the same as `⇧O`, like a Finder disclosure triangle.
+
 ## Unreleased (0.2.11)
 
 Built and reviewed, waiting to be folded into the next release; items marked (in progress) may not make it. The app's What's New page leaves this section out until it ships.

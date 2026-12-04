@@ -186,6 +186,24 @@
   border-top: 1px solid var(--rule);
 }
 
+/* The message ⌥↑/⌥↓, O and ⇧O act on: a 2 px accent bar in the pane's gutter, only once those
+   keys were used in this conversation (ThreadView `kbNav`). --accent is set per theme. */
+.msg {
+  position: relative;
+}
+
+.msg--current::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: calc(-1 * min(var(--pane-x) - 4px, 14px));
+  width: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
 .msg-collapsed {
   display: flex;
   align-items: baseline;

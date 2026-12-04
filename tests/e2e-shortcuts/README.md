@@ -59,7 +59,8 @@ Engine differences the harness deals with (not app behaviour):
   loading), `recipients` (compose group: chips dragged and moved between To / Cc / Bcc, the chip
   menu and keys, ⌘Z, autocomplete recency), `find-in-conversation` (⌘F: find bar, matches in
   collapsed / quoted text, highlights in the frames' registries, ⌘G, typing and IME safety;
-  `?findthread=1`), `release-integration` (0.2.11's seams: chip moves, Remind and the AI card in one
+  `?findthread=1`), `message-nav` (⌥↑/⌥↓, ⌘↑/⌘↓, O, ⇧O between the messages of a conversation, on
+the same long fixture), `release-integration` (0.2.11's seams: chip moves, Remind and the AI card in one
   composer; ⌘F over a translation; the Edit / View menu intents over ⌘F and Reminders), `smoke` and `message-body` (links in a message,
   ⌘/middle-click, keys after a click into the body, drag-select + ⌘C, ⌘C in a field or after a click elsewhere, links Peregrine draws).
 
