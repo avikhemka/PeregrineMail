@@ -5,6 +5,8 @@ local Dovecot server, the engine's fake IMAP server, and a synthetic 100k-thread
 mailbox. **Nothing has yet run against the owner's real Gmail or Microsoft 365
 accounts** — that needs the owner's OAuth clients (see "Your steps").
 
+Roadmap (what comes next and why): [docs/ROADMAP.md](ROADMAP.md).
+
 ## Milestones
 
 | Milestone | State | Notes |
