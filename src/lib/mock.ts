@@ -1317,7 +1317,7 @@ function syncStorm(hz: number) {
     let d: Draft;
     if (inp.kind === "new" || !inp.threadId) {
       const f = defaultIdent();
-      d = { ...base, kind: "new", accountId: f.accountId, from: f, to: inp.to ?? [], cc: [], subject: inp.subject ?? "", bodyHtml: `${inp.bodyHtml ?? "<p><br></p>"}${sig(f)}`, replyToMessageId: null, threadId: null, fromReason: { kind: "noRecipients" }, fromWarning: null, threadEmail: null, threadReason: null };
+      d = { ...base, kind: "new", accountId: f.accountId, from: f, to: inp.to ?? [], cc: [], subject: inp.subject ?? "", bodyHtml: `${inp.bodyHtml ?? "<div><br></div>"}${sig(f)}`, replyToMessageId: null, threadId: null, fromReason: { kind: "noRecipients" }, fromWarning: null, threadEmail: null, threadReason: null };
       autoFrom(d);
     } else {
       const det = threadDetail(inp.threadId);
@@ -1339,14 +1339,14 @@ function syncStorm(hz: number) {
       const who = last.from[0];
       const quoted =
         inp.kind === "forward"
-          ? `<div data-peregrine-quote="forward"><p>---------- Forwarded message ---------<br>From: ${esc(who?.name ?? "")} &lt;${esc(who?.email ?? "")}&gt;<br>Date: ${fmtDate(last.date)}<br>Subject: ${esc(det.subject)}</p><p>${esc(last.snippet)}</p></div>`
-          : `<div data-peregrine-quote="reply"><p>On ${fmtDate(last.date)}, ${esc(who?.name ?? "")} &lt;${esc(who?.email ?? "")}&gt; wrote:</p><blockquote class="gmail_quote"><p>${esc(last.snippet)}</p></blockquote></div>`;
+          ? `<div class="gmail_quote" data-peregrine-quote="forward">---------- Forwarded message ---------<br>From: ${esc(who?.name ?? "")} &lt;${esc(who?.email ?? "")}&gt;<br>Date: ${fmtDate(last.date)}<br>Subject: ${esc(det.subject)}<br><br>${esc(last.snippet)}</div>`
+          : `<div class="gmail_quote gmail_quote_container" data-peregrine-quote="reply"><div dir="ltr" class="gmail_attr">On ${fmtDate(last.date)}, ${esc(who?.name ?? "")} &lt;${esc(who?.email ?? "")}&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><p>${esc(last.snippet)}</p></blockquote></div>`;
       const pre = inp.kind === "forward" ? "Fwd" : "Re";
       const subject = `${pre}: ${det.subject.replace(/^(re|fwd?|fw):\s*/i, "")}`;
       const reason: Reason = inp.kind === "forward" ? { kind: "threadAccount", accountId: acc.id } : { kind: "addressedTo", messageId: last.id, field: "to", matched: f.email, viaPlusTag: false };
       d = {
         ...base, kind: inp.kind, accountId: f.accountId, from: f, to, cc, subject,
-        bodyHtml: `<p><br></p>${sig(f, inp.kind)}${quoted}`, replyToMessageId: last.id, threadId: det.id,
+        bodyHtml: `<div><br></div>${sig(f, inp.kind)}${quoted}`, replyToMessageId: last.id, threadId: det.id,
         fromReason: reason, fromWarning: null, threadEmail: f.email, threadReason: reason,
       };
     }

@@ -53,10 +53,10 @@
     },
     "compose": {
       "commands": 12,
-      "localKeys": 17,
-      "works": 38,
+      "localKeys": 20,
+      "works": 41,
       "inert": 59,
-      "cells": 97
+      "cells": 100
     },
     "ai-search-palette": {
       "commands": 12,
@@ -74,8 +74,8 @@
     },
     "total": {
       "commands": 63,
-      "localKeys": 44,
-      "cells": 590
+      "localKeys": 47,
+      "cells": 593
     }
   },
   "commands": [
@@ -2238,6 +2238,49 @@
         "mod+shift+9"
       ],
       "effect": "quote block",
+      "source": "src/features/composer/Editor.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "composer.fontSize",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "mod+shift+.",
+        "mod+shift+,"
+      ],
+      "effect": "⌘⇧> larger / ⌘⇧< smaller text, in steps (10…36 px): the selection, or what is typed next at the caret; back at the message size the size span goes",
+      "source": "src/features/composer/Editor.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "composer.clearFormat",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "mod+shift+x"
+      ],
+      "effect": "clear formatting: bold, italic, underline, size and colour off the selection (links and lists stay)",
+      "source": "src/features/composer/Editor.tsx",
+      "works": [
+        "composer"
+      ],
+      "inert": []
+    },
+    {
+      "id": "composer.formatMenu",
+      "testGroup": "compose",
+      "scope": "composer",
+      "keys": [
+        "escape"
+      ],
+      "effect": "the Aa menu (size −/+, colour, clear formatting): Esc closes the menu, not the composer",
       "source": "src/features/composer/Editor.tsx",
       "works": [
         "composer"

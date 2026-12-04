@@ -456,6 +456,31 @@ fn find_marker(f: &Flat) -> Option<Handle> {
     None
 }
 
+/// An "On …, X wrote:" line (a short block ending like an attribution) whose next sibling,
+/// past blank text and `<br>`, is a blockquote: it folds with the quote (Apple Mail, Outlook
+/// for Mac, older Peregrine replies put it in its own element next to the blockquote).
+fn attribution_before_quote(h: &Handle) -> bool {
+    if !matches!(tag(h), Some("div" | "p" | "span")) {
+        return false;
+    }
+    let mut t = String::new();
+    text_content(h, &mut t);
+    let t = t.trim();
+    if t.is_empty() || t.len() > 400 || !is_attribution(t) {
+        return false;
+    }
+    let Some(p) = parent(h) else { return false };
+    let Some(i) = index_in_parent(&p, h) else { return false };
+    for c in p.children.borrow().iter().skip(i + 1) {
+        match &c.data {
+            NodeData::Text { contents } if is_blank(&contents.borrow()) => continue,
+            NodeData::Element { .. } if tag(c) == Some("br") => continue,
+            _ => return tag(c) == Some("blockquote"),
+        }
+    }
+    false
+}
+
 fn mark_quotes(root: &Handle) {
     let f = flatten(root);
     let n = f.nodes.len();
@@ -472,7 +497,13 @@ fn mark_quotes(root: &Handle) {
         if tag(h).is_none() || i == 0 {
             continue;
         }
-        if has_class(h, "gmail_quote", false) || has_class(h, "yahoo_quoted", true) || tag(h) == Some("blockquote") {
+        if has_class(h, "gmail_quote", false)
+            || has_class(h, "yahoo_quoted", true)
+            || tag(h) == Some("blockquote")
+            || has_class(h, "gmail_attr", false)
+            || has_class(h, "gmail_quote_attribution", false)
+            || attribution_before_quote(h)
+        {
             cands.push(i);
         }
     }
@@ -946,6 +977,32 @@ mod tests {
              <blockquote class=\"gmail_quote\">old text</blockquote></div>",
         );
         assert!(s.contains("class=\"gmail_quote pg-quoted\""), "{s}");
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "{s}");
+    }
+
+    #[test]
+    fn attribution_line_folds_with_the_quote() {
+        // Older Peregrine replies: the attribution in its own div next to the blockquote, under
+        // the signature. It must fold with the quote, not stay visible below the signature.
+        let s = clean(
+            "<p>Hi</p><div><table><tr><td>Best Regards,</td></tr></table></div>\
+             <div><div class=\"gmail_quote_attribution\">On Dec 2 2026, at 3:07 pm, A &lt;a@x.com&gt; wrote:</div>\
+             <blockquote class=\"gmail_quote\">old</blockquote></div>",
+        );
+        assert!(s.contains("class=\"gmail_quote_attribution pg-quoted\""), "{s}");
+        assert_eq!(s.matches(QUOTED_CLASS).count(), 2, "{s}");
+        // Apple Mail style: a plain "… wrote:" div before a cite blockquote.
+        let s = clean("<div>Thanks!</div><div><br><div>On 2 Dec 2026, at 10:00, B wrote:</div><br><blockquote type=\"cite\">old</blockquote></div>");
+        assert!(s.contains("<div class=\"pg-quoted\">On 2 Dec 2026, at 10:00, B wrote:</div>"), "{s}");
+        // Not a trailing quote (an inline reply follows): nothing folds.
+        let s = clean("<div>On Mon, B wrote:</div><blockquote>q?</blockquote><div>answer</div>");
+        assert!(!s.contains(QUOTED_CLASS), "{s}");
+        // The new reply shape (Gmail's) folds whole.
+        let s = clean(
+            "<div>Hi</div><div class=\"gmail_quote gmail_quote_container\"><div dir=\"ltr\" class=\"gmail_attr\">On Mon, A wrote:<br></div>\
+             <blockquote class=\"gmail_quote\">old</blockquote></div>",
+        );
+        assert!(s.contains("class=\"gmail_quote gmail_quote_container pg-quoted\""), "{s}");
         assert_eq!(s.matches(QUOTED_CLASS).count(), 1, "{s}");
     }
 

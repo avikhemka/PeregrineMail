@@ -11,6 +11,7 @@ import { headerStatus, offlineStatus } from "../../lib/syncStatus";
 import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import { AiSettings } from "../ai/AiSettings";
+import { BODY_FONTS, BODY_LINE_HEIGHT, BODY_SIZES, fontStack } from "../composer/bodyFormat";
 import type { SettingsFocus } from "../ai/store";
 import { useSplits } from "../splits/useSplits";
 import { cancelReauth, reauthDeps, startReauth, useReauthAny } from "../accounts/reauth";
@@ -497,8 +498,46 @@ function Sending() {
           <Toggle label="Send and mark done" checked={values["compose.sendAndMarkDone"]} onChange={(v) => void done.write("compose.sendAndMarkDone", v)} />
         </Row>
       </Group>
+      <MessageFont />
       <Snippets />
     </>
+  );
+}
+
+/** The font and size recipients see, and the composer shows (body_format.rs puts it on the
+ *  mail). The signature keeps its own styling. */
+function MessageFont() {
+  const { values } = useSettings();
+  const w = useSettingWriter();
+  const family = values["compose.font"];
+  const size = values["compose.fontSize"];
+  return (
+    <Group title="Message font" id="set-font" aside={<SaveNote state={w.state} />}>
+      <Row title="Font" help="What recipients see in Gmail, Outlook and Apple Mail, and what the composer shows. Your signature keeps its own styling.">
+        <div className="set-seg set-fonts" role="radiogroup" aria-label="Message font">
+          {BODY_FONTS.map((f) => (
+            <button key={f.id} role="radio" aria-checked={family === f.id} className={family === f.id ? "is-on" : undefined} style={{ fontFamily: f.stack }} onClick={() => void w.write("compose.font", f.id)}>
+              {f.label}
+            </button>
+          ))}
+        </div>
+      </Row>
+      <Row title="Size" htmlFor="set-font-size">
+        <select id="set-font-size" className="set-field set-select" value={size} onChange={(e) => void w.write("compose.fontSize", Number(e.target.value))}>
+          {BODY_SIZES.map((n) => (
+            <option key={n} value={n}>
+              {n} px{n === 14 ? " (default)" : ""}
+            </option>
+          ))}
+        </select>
+      </Row>
+      <p className="set-font-sample" style={{ fontFamily: fontStack(family), fontSize: `${size}px`, lineHeight: BODY_LINE_HEIGHT }} aria-label="Sample">
+        Hello Ana,
+        <br />
+        <br />
+        Thanks for the notes. One line per Enter, one blank line between paragraphs.
+      </p>
+    </Group>
   );
 }
 

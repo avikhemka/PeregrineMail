@@ -58,7 +58,7 @@ const dom = {
   askPhase: (app) => app.eval(() => /ai-ask--(\w+)/.exec(document.querySelector(".ai-ask")?.className ?? "")?.[1] ?? null),
   askInput: (app) => app.eval(() => document.querySelector(".ai-ask-input")?.value ?? null),
   body: (app) => app.eval(() => document.querySelector("section.composer .ed-body")?.innerText.replace(/\s+/g, " ").trim() ?? null),
-  firstPara: (app) => app.eval(() => document.querySelector("section.composer .ed-body > p")?.textContent ?? null),
+  firstPara: (app) => app.eval(() => document.querySelector("section.composer .ed-body > div:first-child")?.textContent ?? null),
   aiOps: (app) => app.eval(() => ({ ops: !!document.querySelector(".ai-ops"), tones: !!document.querySelector(".ai-tones"), active: [...document.querySelectorAll(".ai-ops .ai-op")].findIndex((b) => b.classList.contains("is-active")), status: document.querySelector(".ai-bar .ai-status")?.textContent ?? null })),
   aiInput: (app) => app.eval(() => document.activeElement?.classList.contains("ai-input") ?? false),
   sheetScroll: (app) => app.eval(() => document.querySelector(".sks-body")?.scrollTop ?? null),
@@ -112,7 +112,7 @@ async function scheduleOne(app) {
   await app.until((s) => s.composer?.focused, "composer open");
   await app.type("bob@example.com");
   await app.press("enter");
-  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.page.click("section.composer .ed-body > div:first-child");
   await app.type("Body text");
   await app.press("mod+shift+l");
   await app.until((s) => has(s, "Send later"), "send-later picker");
@@ -154,7 +154,7 @@ const CTX = {
   composer: async (app) => {
     await app.press("c");
     await app.until((s) => s.composer?.focused, "composer open");
-    await app.page.click("section.composer .ed-body > p:first-child");
+    await app.page.click("section.composer .ed-body > div:first-child");
     return app.until((s) => s.focus?.label === "Message", "focus in the body");
   },
   /** Reply in an open conversation, focus in the body. */
@@ -162,7 +162,7 @@ const CTX = {
     await app.openThread();
     await app.press("r");
     await app.until((s) => s.composer?.focused, "reply composer open");
-    await app.page.click("section.composer .ed-body > p:first-child");
+    await app.page.click("section.composer .ed-body > div:first-child");
     return app.until((s) => s.focus?.label === "Message" && s.thread, "focus in the reply body");
   },
   typing: async (app) => {
@@ -386,7 +386,7 @@ test("⌘J in a reply (inside a conversation, after J/K moves) opens the draft b
   await app.until((s) => s.thread, "conversation");
   await app.press("r");
   await app.until((s) => s.composer?.focused, "reply open");
-  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.page.click("section.composer .ed-body > div:first-child");
   await app.press("mod+j");
   await app.until((s) => s.aiBar === "prompt:draft", "AI bar in draft mode in the reply");
 });
@@ -593,7 +593,7 @@ test("AI bar in a short window (720×480) with a long Cc: the body and Send stay
   await app.openThread();
   await app.press("enter");
   await app.until((s) => s.composer?.title === "Reply all", "Reply all composer");
-  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.page.click("section.composer .ed-body > div:first-child");
   await app.press("mod+j");
   await app.until((s) => s.aiBar === "prompt:draft", "AI bar");
   for (let i = 0; i < 8; i++) {

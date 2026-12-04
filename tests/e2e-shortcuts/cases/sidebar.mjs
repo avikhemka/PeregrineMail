@@ -125,7 +125,7 @@ test("⌘\\ while typing in the search field does nothing (the field keeps focus
 test("⌘\\ in the composer body does nothing", { covers: ["layout.toggleSidebar@composer"] }, async (app) => {
   await app.press("c");
   await app.until((s) => s.composer?.focused, "composer open");
-  await app.page.click("section.composer .ed-body > p:first-child");
+  await app.page.click("section.composer .ed-body > div:first-child");
   await app.until((s) => s.focus?.label === "Message", "focus in the body");
   await inertHere(app, "in the composer");
 });

@@ -10,6 +10,8 @@ import { settingsApi, type ReplyChoice, type Signature } from "./api";
 import { signatureSizeWarning } from "./signatureImport";
 import { sourceLabel } from "./signatureCache";
 import { Group, SaveNote, useSaver } from "./ui";
+import { useSettings } from "./store";
+import { fontStack, type BodyFont } from "../composer/bodyFormat";
 
 /** Rich signature editor: paste rich HTML (Outlook, a website) or images; saves on blur. */
 export function SignatureEditor({
@@ -37,6 +39,7 @@ export function SignatureEditor({
   useEffect(() => {
     if (autoFocus) ref.current?.focus();
   }, [autoFocus]);
+  const { values } = useSettings();
   const sizeWarning = signatureSizeWarning(live);
   const fmt = (cmd: string, arg?: string) => {
     ref.current?.focus();
@@ -77,6 +80,16 @@ export function SignatureEditor({
           <button onMouseDown={(e) => e.preventDefault()} onClick={() => fmt("removeFormat")} title="Clear formatting" aria-label="Clear formatting">
             T<sub>×</sub>
           </button>
+          <button
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (ref.current && matchMessageFont(ref.current, { family: values["compose.font"], size: values["compose.fontSize"] })) save();
+            }}
+            title="Use the message font (Settings → Sending) for the signature's text, so a closing line like “Best regards,” matches the email above it. Sizes far from the message size (a name, a small print line) stay."
+            aria-label="Use message font"
+          >
+            Aa
+          </button>
         </div>
         <div
           ref={ref}
@@ -105,6 +118,38 @@ export function SignatureEditor({
       )}
     </>
   );
+}
+
+/**
+ * "Use message font": every font-family in the signature becomes the message font, letter
+ * spacing goes, and a font size within a pixel or two of the message size becomes the message
+ * size (the owner's "Best Regards," at 15px Geist next to a 14px Arial body). Sizes clearly
+ * different on purpose stay. Returns whether anything changed.
+ */
+export function matchMessageFont(root: HTMLElement, font: BodyFont): boolean {
+  let changed = false;
+  const stack = fontStack(font.family);
+  for (const el of root.querySelectorAll<HTMLElement>("[style], font[face], font[size]")) {
+    const st = el.style;
+    if (st.fontFamily && st.fontFamily !== stack) {
+      st.fontFamily = stack;
+      changed = true;
+    }
+    if (st.letterSpacing) {
+      st.removeProperty("letter-spacing");
+      changed = true;
+    }
+    const px = /^([\d.]+)px$/.exec(st.fontSize)?.[1];
+    if (px && Number(px) !== font.size && Math.abs(Number(px) - font.size) <= 2) {
+      st.fontSize = `${font.size}px`;
+      changed = true;
+    }
+    if (el.tagName === "FONT" && el.hasAttribute("face")) {
+      el.setAttribute("face", stack);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /** Read-only rendering of a saved signature (hosted images through the proxy). */

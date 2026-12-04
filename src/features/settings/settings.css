@@ -890,6 +890,18 @@
 .set-seg button:focus-visible {
   outline: 2px solid var(--accent);
 }
+.set-fonts {
+  flex-wrap: wrap;
+}
+/* Message font: a few lines in the chosen font and size, on paper (mail is light-authored). */
+.set-font-sample {
+  margin: var(--s-2) 0 0;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-2);
+  background: #fff;
+  color: #1d232b;
+}
 .set-num {
   display: inline-flex;
   align-items: center;

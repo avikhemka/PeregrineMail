@@ -295,7 +295,10 @@ fn quote_cleaning() {
         ..Default::default()
     };
     let r = quote::reply_body(&m);
-    assert!(r.starts_with("<div><br></div><div data-peregrine-quote=\"reply\">"), "{r}");
+    assert!(
+        r.starts_with("<div><br></div><div class=\"gmail_quote gmail_quote_container\" data-peregrine-quote=\"reply\"><div dir=\"ltr\" class=\"gmail_attr\">On "),
+        "{r}"
+    );
     // Local time zone: Nov 14 or 15 2023.
     assert!(r.contains("On Nov 1") && r.contains(" 2023, at "), "{r}");
     assert!(r.contains("Bob &lt;B&gt; &lt;bob@ext.test&gt; wrote:"), "{r}");

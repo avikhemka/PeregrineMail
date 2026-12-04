@@ -35,7 +35,7 @@ export function editorSelection(editor: HTMLElement): Range | null {
   return sel && sel.rangeCount && editor.contains(sel.getRangeAt(0).startContainer) ? sel.getRangeAt(0).cloneRange() : null;
 }
 
-/** No text and nothing visible (an emptied wrapper keeps a `<p><br></p>`). */
+/** No text and nothing visible (an emptied wrapper keeps a `<div><br></div>`). */
 export function signatureIsEmpty(w: Element): boolean {
   return !(w.textContent ?? "").trim() && !w.querySelector("img, hr, table, svg");
 }
@@ -121,7 +121,7 @@ export function swapSignature(editor: HTMLElement, email: string, html: string, 
   if (!wrapper) {
     wrapper = document.createElement("div");
     wrapper.setAttribute("data-peregrine-signature", email);
-    wrapper.innerHTML = "<p><br></p>";
+    wrapper.innerHTML = "<div><br></div>";
     const quote = [...editor.children].find((c) => c.matches(QUOTE) || c.querySelector(QUOTE));
     editor.insertBefore(wrapper, quote ?? null);
   }
@@ -132,7 +132,7 @@ export function swapSignature(editor: HTMLElement, email: string, html: string, 
   select(r);
   if (!html) {
     const done = canExec() && document.execCommand("delete") && editor.contains(wrapper);
-    if (!done) wrapper.innerHTML = "<p><br></p>";
+    if (!done) wrapper.innerHTML = "<div><br></div>";
     wrapper.setAttribute(EMPTY, "");
   } else {
     const done = canExec() && document.execCommand("insertHTML", false, shown) && editor.contains(wrapper);

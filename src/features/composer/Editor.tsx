@@ -7,18 +7,30 @@
 // schema round-trip, and the HTML it produces is what the backend sends.
 // The signature (data-peregrine-signature) and quoted text are ordinary
 // blocks in the same document, so they survive editing untouched.
+//
+// Lines are <div>s, never <p> (bodyFormat.ts): recipients' clients give a bare <p> a margin,
+// so every Enter would look like a paragraph break. The body shows the message font and size
+// (Settings → Sending) that body_format.rs puts on the mail, so what is on screen is what
+// recipients see. Formatting is keyboard-first (⌘B ⌘I ⌘U, ⌘⇧7/8/9, ⌘K, ⌘⇧> ⌘⇧< sizes,
+// ⌘⇧X clear) with one small "Aa" menu for size, colour and clear (format.ts).
 
-import { forwardRef, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { IconBold, IconItalic, IconLink, IconListBullet, IconListNumber, IconQuote, IconUnderline } from "../../app/icons";
 import { splitPaste } from "./attachments";
+import { BODY_LINE_HEIGHT, DEFAULT_BODY_FONT, fontStack, prepareForEdit, sanitizePaste, type BodyFont } from "./bodyFormat";
+import { TEXT_COLORS, clearFormatting, fixMarks, setColor, sizeAtSelection, stepFontSize, type FormatAction, type SizeState } from "./format";
 import { resolveHosted, toDisplay, toStored } from "./hostedImages";
 import { syncSignature, withoutEmptySignature } from "./signatureSwap";
+
+export { sanitizePaste };
 
 export interface EditorHandle {
   focus(atStart?: boolean): void;
   getHtml(): string;
   setHtml(html: string): void;
   insertHtml(html: string): void;
+  /** Run a formatting action on the body's selection (toolbar, keys, a selection bar). */
+  format(action: FormatAction): void;
   el(): HTMLDivElement | null;
 }
 
@@ -27,37 +39,8 @@ interface Props {
   onInput: () => void;
   onFiles: (files: File[]) => void;
   placeholder?: string;
-}
-
-const ALLOWED = new Set([
-  "A", "B", "STRONG", "I", "EM", "U", "S", "P", "DIV", "BR", "SPAN", "UL", "OL", "LI", "BLOCKQUOTE",
-  "H1", "H2", "H3", "PRE", "CODE", "IMG", "TABLE", "TBODY", "THEAD", "TR", "TD", "TH", "HR",
-]);
-
-/** Pasted HTML: keep structure and links, drop scripts, styles, classes and handlers. */
-export function sanitizePaste(html: string): string {
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const walk = (node: Element) => {
-    for (const child of [...node.children]) {
-      if (!ALLOWED.has(child.tagName)) {
-        if (["SCRIPT", "STYLE", "META", "LINK", "TITLE", "IFRAME", "OBJECT", "EMBED"].includes(child.tagName)) child.remove();
-        else {
-          walk(child);
-          child.replaceWith(...child.childNodes);
-        }
-        continue;
-      }
-      for (const attr of [...child.attributes]) {
-        const keep =
-          (child.tagName === "A" && attr.name === "href" && /^(https?:|mailto:)/i.test(attr.value)) ||
-          (child.tagName === "IMG" && (attr.name === "alt" || (attr.name === "src" && /^(data:image\/|https?:)/i.test(attr.value))));
-        if (!keep) child.removeAttribute(attr.name);
-      }
-      walk(child);
-    }
-  };
-  walk(doc.body);
-  return doc.body.innerHTML;
+  /** The message font (Settings → Sending); the default when not given. */
+  font?: BodyFont;
 }
 
 function readAsDataUrl(f: File): Promise<string> {
@@ -87,14 +70,21 @@ export function stripCssVars(root: HTMLElement | null): void {
   }
 }
 
-export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialHtml, onInput, onFiles, placeholder }, ref) {
+export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialHtml, onInput, onFiles, placeholder, font = DEFAULT_BODY_FONT }, ref) {
   const el = useRef<HTMLDivElement>(null);
   const [link, setLink] = useState<{ range: Range; url: string } | null>(null);
   const [empty, setEmpty] = useState(true);
   const [marks, setMarks] = useState({ b: false, i: false, u: false });
+  const [menu, setMenu] = useState(false);
+  const [size, setSize] = useState(font.size);
+  const sizeState = useRef<SizeState>({ pending: null, at: null });
+  const base = useRef(font.size);
+  base.current = font.size;
 
   useLayoutEffect(() => {
-    if (el.current) el.current.innerHTML = toDisplay(initialHtml, true);
+    // Enter makes <div> lines (WebKit's default too; Chromium's is <div> unless set to "p").
+    document.execCommand("defaultParagraphSeparator", false, "div");
+    if (el.current) el.current.innerHTML = toDisplay(prepareForEdit(initialHtml), true);
     resolveHosted(el.current);
     checkEmpty();
     // initial content only; later changes go through the handle
@@ -131,7 +121,7 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     // A signature emptied by "No signature" (hidden, signatureSwap.ts) is left out.
     getHtml: () => toStored(el.current ? withoutEmptySignature(el.current) : ""),
     setHtml(html) {
-      if (el.current) el.current.innerHTML = toDisplay(html, true);
+      if (el.current) el.current.innerHTML = toDisplay(prepareForEdit(html), true);
       resolveHosted(el.current);
       checkEmpty();
     },
@@ -140,16 +130,24 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
       exec("insertHTML", html);
       checkEmpty();
     },
+    format: (a) => run(a),
     el: () => el.current,
   }));
 
   const changed = () => {
-    stripCssVars(el.current);
+    const d = el.current;
+    stripCssVars(d);
+    // A size chosen at the caret (format.ts) lands with the first character typed.
+    if (d && sizeState.current.pending != null && fixMarks(d, sizeState.current.pending, base.current)) sizeState.current = { pending: null, at: null };
     checkEmpty();
     onInput();
   };
-  const refreshMarks = () =>
+  const refreshMarks = () => {
     setMarks({ b: document.queryCommandState("bold"), i: document.queryCommandState("italic"), u: document.queryCommandState("underline") });
+    const d = el.current;
+    const s = window.getSelection();
+    if (d && s && s.rangeCount && d.contains(s.anchorNode)) setSize(sizeState.current.pending ?? Math.round(sizeAtSelection(d)));
+  };
 
   const cmd = (name: string, value?: string) => {
     el.current?.focus();
@@ -159,7 +157,41 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
   };
   const quote = () => {
     const inQuote = !!window.getSelection()?.anchorNode?.parentElement?.closest("blockquote");
-    cmd("formatBlock", inQuote ? "p" : "blockquote");
+    cmd("formatBlock", inQuote ? "div" : "blockquote");
+  };
+  const withBody = (fn: (d: HTMLDivElement) => void) => {
+    const d = el.current;
+    if (!d) return;
+    d.focus();
+    fn(d);
+    refreshMarks();
+    changed();
+  };
+  const run = (a: FormatAction) => {
+    if (typeof a === "object") return withBody((d) => setColor(d, a.color));
+    switch (a) {
+      case "bold":
+      case "italic":
+      case "underline":
+        return cmd(a);
+      case "bullets":
+        return cmd("insertUnorderedList");
+      case "numbers":
+        return cmd("insertOrderedList");
+      case "quote":
+        return quote();
+      case "link":
+        return openLink();
+      case "bigger":
+      case "smaller":
+        return withBody((d) => {
+          stepFontSize(d, a === "bigger" ? 1 : -1, base.current, sizeState.current);
+          if (sizeState.current.pending != null) setSize(sizeState.current.pending);
+        });
+      case "clear":
+        sizeState.current = { pending: null, at: null };
+        return withBody(clearFormatting);
+    }
   };
   const openLink = () => {
     const s = window.getSelection();
@@ -183,15 +215,29 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
     changed();
   };
 
-  const tools: { title: string; keys: string; icon: ReactNode; on: () => void; active?: boolean }[] = [
-    { title: "Bold", keys: "⌘B", icon: <IconBold size={14} />, on: () => cmd("bold"), active: marks.b },
-    { title: "Italic", keys: "⌘I", icon: <IconItalic size={14} />, on: () => cmd("italic"), active: marks.i },
-    { title: "Underline", keys: "⌘U", icon: <IconUnderline size={14} />, on: () => cmd("underline"), active: marks.u },
-    { title: "Bulleted list", keys: "⌘⇧8", icon: <IconListBullet size={14} />, on: () => cmd("insertUnorderedList") },
-    { title: "Numbered list", keys: "⌘⇧7", icon: <IconListNumber size={14} />, on: () => cmd("insertOrderedList") },
-    { title: "Quote", keys: "⌘⇧9", icon: <IconQuote size={14} />, on: quote },
-    { title: "Link", keys: "⌘K", icon: <IconLink size={14} />, on: openLink },
+  const tools: { title: string; keys: string; icon: ReactNode; on: () => void; active?: boolean; sep?: boolean }[] = [
+    { title: "Bold", keys: "⌘B", icon: <IconBold size={14} />, on: () => run("bold"), active: marks.b },
+    { title: "Italic", keys: "⌘I", icon: <IconItalic size={14} />, on: () => run("italic"), active: marks.i },
+    { title: "Underline", keys: "⌘U", icon: <IconUnderline size={14} />, on: () => run("underline"), active: marks.u },
+    { title: "Bulleted list", keys: "⌘⇧8", icon: <IconListBullet size={14} />, on: () => run("bullets"), sep: true },
+    { title: "Numbered list", keys: "⌘⇧7", icon: <IconListNumber size={14} />, on: () => run("numbers") },
+    { title: "Quote", keys: "⌘⇧9", icon: <IconQuote size={14} />, on: () => run("quote") },
+    { title: "Link", keys: "⌘K", icon: <IconLink size={14} />, on: () => run("link"), sep: true },
   ];
+  const keep = (e: { preventDefault(): void }) => e.preventDefault(); // keep the selection in the body
+
+  // The Aa menu closes on a click anywhere else.
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const off = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenu(false);
+    };
+    document.addEventListener("mousedown", off, true);
+    return () => document.removeEventListener("mousedown", off, true);
+  }, [menu]);
+
+  const bodyStyle: CSSProperties = { fontFamily: fontStack(font.family), fontSize: `${font.size}px`, lineHeight: BODY_LINE_HEIGHT };
 
   return (
     <div className="ed">
@@ -199,25 +245,101 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
         {tools.map((t) => (
           <button
             key={t.title}
-            className={`ed-tool${t.active ? " is-on" : ""}`}
+            className={`ed-tool${t.active ? " is-on" : ""}${t.sep ? " ed-tool--sep" : ""}`}
             title={`${t.title} (${t.keys})`}
             aria-label={t.title}
             aria-pressed={t.active}
             tabIndex={-1}
             onMouseDown={(e) => {
-              e.preventDefault(); // keep the selection in the body
+              keep(e);
               t.on();
             }}
           >
             {t.icon}
           </button>
         ))}
+        <div className="ed-aa-wrap" ref={menuRef}>
+          <button
+            className={`ed-tool ed-aa${menu ? " is-on" : ""}`}
+            title="Text size, colour and clear formatting"
+            aria-label="Text format"
+            aria-haspopup="true"
+            aria-expanded={menu}
+            tabIndex={-1}
+            onMouseDown={(e) => {
+              keep(e);
+              refreshMarks();
+              setMenu((m) => !m);
+            }}
+          >
+            <span aria-hidden="true">
+              A<small>a</small>
+            </span>
+          </button>
+          {menu && (
+            <div className="ed-aa-menu" role="menu" aria-label="Text format">
+              <div className="ed-aa-row">
+                <span className="ed-aa-label">Size</span>
+                <button role="menuitem" className="ed-aa-btn" title="Smaller (⌘⇧<)" aria-label="Smaller" tabIndex={-1} onMouseDown={(e) => {
+                    keep(e);
+                    run("smaller");
+                  }}>
+                  <span className="ed-aa-small">A</span>
+                </button>
+                <output className="ed-aa-size" aria-label="Size">{size}</output>
+                <button role="menuitem" className="ed-aa-btn" title="Larger (⌘⇧>)" aria-label="Larger" tabIndex={-1} onMouseDown={(e) => {
+                    keep(e);
+                    run("bigger");
+                  }}>
+                  <span className="ed-aa-big">A</span>
+                </button>
+              </div>
+              <div className="ed-aa-row" role="group" aria-label="Text colour">
+                <span className="ed-aa-label">Colour</span>
+                {TEXT_COLORS.map((c) => (
+                  <button
+                    key={c.name}
+                    role="menuitem"
+                    className={`ed-aa-swatch${c.value ? "" : " ed-aa-swatch--default"}`}
+                    style={c.value ? { background: c.value } : undefined}
+                    title={c.name}
+                    aria-label={`${c.name} text`}
+                    tabIndex={-1}
+                    onMouseDown={(e) => {
+                      keep(e);
+                      run({ color: c.value });
+                      setMenu(false);
+                    }}
+                  />
+                ))}
+              </div>
+              <button
+                role="menuitem"
+                className="ed-aa-clear"
+                tabIndex={-1}
+                onMouseDown={(e) => {
+                  keep(e);
+                  run("clear");
+                  setMenu(false);
+                }}
+              >
+                <span>Clear formatting</span>
+                <kbd>⌘⇧X</kbd>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
       <div className="ed-wrap">
-        {empty && placeholder && <div className="ed-placeholder" aria-hidden="true">{placeholder}</div>}
+        {empty && placeholder && (
+          <div className="ed-placeholder" aria-hidden="true" style={bodyStyle}>
+            {placeholder}
+          </div>
+        )}
         <div
           ref={el}
           className="ed-body selectable"
+          style={bodyStyle}
           contentEditable
           suppressContentEditableWarning
           role="textbox"
@@ -232,6 +354,12 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
           onKeyUp={refreshMarks}
           onMouseUp={refreshMarks}
           onKeyDown={(e) => {
+            if (e.key === "Escape" && menu) {
+              e.preventDefault(); // the Aa menu closes first, the composer stays
+              e.stopPropagation();
+              setMenu(false);
+              return;
+            }
             if (!e.metaKey || e.altKey || e.ctrlKey) return;
             const k = e.key.toLowerCase();
             const shift = e.shiftKey;
@@ -243,6 +371,9 @@ export const Editor = forwardRef<EditorHandle, Props>(function Editor({ initialH
             else if (shift && (e.code === "Digit8" || k === "*")) cmd("insertUnorderedList");
             else if (shift && (e.code === "Digit7" || k === "&")) cmd("insertOrderedList");
             else if (shift && (e.code === "Digit9" || k === "(")) quote();
+            else if (shift && (e.code === "Period" || k === ">")) run("bigger");
+            else if (shift && (e.code === "Comma" || k === "<")) run("smaller");
+            else if (shift && (e.code === "KeyX" || k === "x")) run("clear");
             else done = false;
             if (done) {
               e.preventDefault();
