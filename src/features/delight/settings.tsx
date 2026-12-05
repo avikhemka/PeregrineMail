@@ -76,8 +76,8 @@ function DelightSettings() {
           onChange={(v) => void base.set(v)}
           options={[
             { value: "mouse", label: "The mouse" },
-            { value: "shortcuts", label: "Keyboard shortcuts" },
-            { value: "none", label: "Don’t estimate time" },
+            { value: "shortcuts", label: "Shortcuts" },
+            { value: "none", label: "No estimate" },
           ]}
         />
       </Row>

@@ -215,8 +215,15 @@ await sleep(300);
   await page.keyboard.press("f");
   await sleep(1200);
   await keys("j", 3, { settle: 250 });
-  record("ui.focus_decide", await keys("e", 20, { settle: 250 }), 50);
-  record("ui.focus_skip", await keys("j", 20, { settle: 250 }), 50);
+  // Smart's checkpoint after this week's sections takes no decision keys: ↵ carries on.
+  const pastCheckpoint = async () => {
+    if (await page.$(".fx-card--checkpoint")) {
+      await page.keyboard.press("Enter");
+      await sleep(300);
+    }
+  };
+  record("ui.focus_decide", await keys("e", 20, { settle: 250, between: pastCheckpoint }), 50);
+  record("ui.focus_skip", await keys("j", 20, { settle: 250, between: pastCheckpoint }), 50);
   await page.keyboard.press("Escape");
   await sleep(300);
   await focusList();
