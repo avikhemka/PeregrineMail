@@ -271,6 +271,7 @@ pub static KEYS: &[KeyDef] = &[
     KeyDef { key: "remind.auto", doc: "Default reminders: off, or on every message to someone outside my domains.", default: || json!("off"), validate: |v| one_of(v, &["off", "external"]) },
     KeyDef { key: "remind.autoDays", doc: "Default reminders wait this many days.", default: || json!(3), validate: |v| int_range(v, 1, 7, "days") },
     KeyDef { key: "remind.weekdaysOnly", doc: "A default reminder due on Saturday or Sunday moves to Monday.", default: || json!(true), validate: boolean },
+    KeyDef { key: "attachments.saveFolder", doc: "Folder ⌘S and ⇧⌘S save attachments into; null = Downloads.", default: || Value::Null, validate: |v| opt_string(v, 1024) },
     KeyDef { key: "focus.order", doc: "Focus mode's order: smart (people writing to you and waiting on you first), newest or oldest first.", default: || json!("smart"), validate: |v| one_of(v, &["smart", "newest", "oldest"]) },
     KeyDef {
         key: "undoSendSeconds",

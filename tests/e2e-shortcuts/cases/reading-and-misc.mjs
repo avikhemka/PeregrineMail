@@ -387,7 +387,7 @@ test("⇧U in the list does nothing (no toast, no dialog, nothing sent)", { cove
 
 test("⇧U typed into the palette or search field over a conversation goes into the field", { covers: ["thread.unsubscribe@typing", "attachment.quicklook@typing", "thread.pageDown@typing"] }, async (app) => {
   await openRow(app, ONE_FILE);
-  const q0 = await calls(app, "file_quicklook");
+  const q0 = await calls(app, "file_preview");
   await app.press("mod+k");
   await app.until((s) => s.dialogs.includes("Command palette"), "palette");
   await app.press("shift+u", "space", "shift+i");
@@ -399,7 +399,7 @@ test("⇧U typed into the palette or search field over a conversation goes into 
   const s = await app.state();
   assert.equal(s.thread?.id, ONE_FILE);
   assert.deepEqual(s.toasts, [], "no unsubscribe toast");
-  assert.equal(await calls(app, "file_quicklook"), q0, "Space in the palette did not Quick Look");
+  assert.equal(await calls(app, "file_preview"), q0, "Space in the palette did not Quick Look");
 });
 
 test("⇧U, ⇧I and Space typed in the search field (list) go into the field", { covers: ["thread.unsubscribe@typing", "thread.loadImages@typing", "attachment.quicklook@typing", "thread.pageDown@typing"] }, async (app) => {
@@ -410,7 +410,7 @@ test("⇧U, ⇧I and Space typed in the search field (list) go into the field", 
   const s = await app.state();
   assert.equal(s.search.value, "U I", "typed into the search field");
   assert.deepEqual(s.toasts, []);
-  assert.equal(await calls(app, "file_quicklook"), 0);
+  assert.equal(await calls(app, "file_preview"), 0);
   assert.equal((await r(app)).confirm, null);
 });
 
@@ -459,7 +459,7 @@ test("Confirm dialog swallows every other key: J, K, E, S, #, ⇧S, ⇧I, ⇧U, 
   const x = await r(app);
   assert.ok(x.confirm, "dialog still open");
   assert.equal(x.banners, 1, "⇧I under the dialog did not load images");
-  assert.equal(await calls(app, "file_quicklook"), 0);
+  assert.equal(await calls(app, "file_preview"), 0);
   await app.press("escape");
   await rUntil(app, (s) => !s.confirm, "Esc closes it");
   const s = await app.state();
@@ -482,29 +482,33 @@ test("Space in the confirm dialog does not Quick Look an attachment underneath",
   const x = await r(app);
   assert.ok(x.confirm, "still open");
   assert.equal(x.opened.length, 0, "Space did not confirm");
-  assert.equal(await calls(app, "file_quicklook"), 0);
+  assert.equal(await calls(app, "file_preview"), 0);
 });
 
 // ── Space: Quick Look ─────────────────────────────────────────────────
 
-test("Space Quick Looks the newest attachment; with an attachment focused, that one (and not Open)", { covers: ["attachment.quicklook@thread"] }, async (app) => {
+test("Space Quick Looks the marked attachment; with an attachment focused, that one (and not Open)", { covers: ["attachment.quicklook@thread"] }, async (app) => {
   await openRow(app, ONE_FILE);
   await rUntil(app, (s) => s.files === 1, "one attachment");
   await app.press("space");
-  await rUntil(app, (s) => (s.calls.file_quicklook ?? 0) === 1, "file_quicklook called");
+  await rUntil(app, (s) => (s.calls.file_preview ?? 0) === 1, "file_preview called");
   const st = await app.state();
   assert.equal(st.thread?.id, ONE_FILE);
   assert.ok(!st.toasts.some((t) => /Couldn/.test(t)), `error toast: ${JSON.stringify(st.toasts)}`);
+  // The panel takes the keys while it is open: Esc closes it first.
+  await app.press("escape");
+  await app.page.waitForFunction(() => !window.__peregrineMock.preview().open, null, { timeout: 3000 });
   // Focused attachment (Tab-reachable button): Space previews it rather than clicking (Open).
   await openRowFromThread(app, TWO_FILES);
   await rUntil(app, (s) => s.files === 2, "two attachments");
   await app.page.focus('article.tv .tv-msgs:not(.tv-prerender) .files [data-file-id] >> nth=1');
   const open0 = await calls(app, "file_open");
   await app.press("space");
-  await rUntil(app, (s) => (s.calls.file_quicklook ?? 0) === 2, "second file_quicklook");
+  await rUntil(app, (s) => (s.calls.file_preview ?? 0) === 2, "second file_preview");
   await sleep(300);
   assert.equal(await calls(app, "file_open"), open0, "Space on a focused attachment did not also click it (Open)");
-  // Note: the mock only counts calls, so which file id was previewed is not observable here.
+  const last = await app.eval(() => window.__peregrineMock.previews().at(-1));
+  assert.deepEqual(last, { keys: [`${TWO_FILES}:m6:f0`, `${TWO_FILES}:m6:f1`], index: 1 }, "the focused (second) file, with the conversation's files in the panel");
 });
 
 /** From inside a conversation: Esc to the list, then open `id`. */
@@ -522,7 +526,7 @@ test("Space with no attachment scrolls the conversation (no Quick Look)", { cove
   assert.equal(x0.scrollTop, 0);
   await app.press("space");
   await rUntil(app, (s) => s.scrollTop > 40, "Space scrolled the conversation");
-  assert.equal(await calls(app, "file_quicklook"), 0, "no Quick Look");
+  assert.equal(await calls(app, "file_preview"), 0, "no Quick Look");
 });
 
 test("Space after J/K, modal round trips and a late AI status previews the conversation on screen's attachment", { covers: ["attachment.quicklook@thread", "thread.pageDown@thread"], query: { aistatusdelay: "1200" } }, async (app) => {
@@ -534,21 +538,21 @@ test("Space after J/K, modal round trips and a late AI status previews the conve
   await modalRoundTrip(app);
   await sleep(1300);
   await app.press("space");
-  await rUntil(app, (s) => (s.calls.file_quicklook ?? 0) === 1, "Quick Look on t4's attachment");
+  await rUntil(app, (s) => (s.calls.file_preview ?? 0) === 1, "Quick Look on t4's attachment");
   // Now to a conversation without attachments (J J J → tb, td... use K back to t0 instead).
   await app.press("k", "k");
   await app.until((s) => s.thread?.id === URL_UNSUB, "on t0 (no attachment)");
   await rUntil(app, (s) => s.thread === URL_UNSUB && s.files === 0, "t0 drawn");
   await app.press("space");
   await sleep(300);
-  assert.equal(await calls(app, "file_quicklook"), 1, "no Quick Look of the previous conversation's file");
+  assert.equal(await calls(app, "file_preview"), 1, "no Quick Look of the previous conversation's file");
 });
 
 test("Space in the list opens the cursor row, never Quick Look (also after a conversation was open)", { covers: ["thread.open@list"] }, async (app) => {
   await cursorTo(app, ONE_FILE);
   await app.press("space");
   await app.until((s) => s.thread?.id === ONE_FILE, "Space opened the row with the attachment");
-  assert.equal(await calls(app, "file_quicklook"), 0, "opening is not a Quick Look");
+  assert.equal(await calls(app, "file_preview"), 0, "opening is not a Quick Look");
   // Back in the list (the conversation just closed): Space opens again, still no Quick Look.
   await app.press("escape");
   await app.until((x) => !x.thread && x.rows.length, "list");
@@ -556,12 +560,12 @@ test("Space in the list opens the cursor row, never Quick Look (also after a con
   await app.press("space");
   await app.until((s) => s.thread?.id === TWO_FILES, "Space opened the next row");
   await sleep(200);
-  assert.equal(await calls(app, "file_quicklook"), 0, "no Quick Look from the list");
+  assert.equal(await calls(app, "file_preview"), 0, "no Quick Look from the list");
   // Inside, Space is Quick Look again.
   await app.page.waitForSelector(`article.tv[data-thread-id="${TWO_FILES}"] .tv-msgs .msg--open`, { timeout: 4000 });
   await rUntil(app, (x) => x.thread === TWO_FILES && x.files > 0, "attachments drawn");
   await app.press("space");
-  await rUntil(app, (x) => (x.calls.file_quicklook ?? 0) === 1, "Space in the conversation Quick Looks");
+  await rUntil(app, (x) => (x.calls.file_preview ?? 0) === 1, "Space in the conversation Quick Looks");
 });
 
 test("Space in the composer types a space (reply on a conversation with an attachment)", { covers: ["attachment.quicklook@composer", "thread.pageDown@composer"] }, async (app) => {
@@ -572,7 +576,7 @@ test("Space in the composer types a space (reply on a conversation with an attac
   await app.press("space");
   await app.type("b");
   await rUntil(app, (s) => /a b/.test(s.editorText ?? ""), "'a b' in the body");
-  assert.equal(await calls(app, "file_quicklook"), 0, "no Quick Look from the composer");
+  assert.equal(await calls(app, "file_preview"), 0, "no Quick Look from the composer");
 });
 
 // ── Modals over a conversation (not text fields): reading keys must not act underneath ──
@@ -616,7 +620,7 @@ test("Over a conversation, with Settings or the shortcut sheet open (focus not i
   await openRowFromThread(app, ONE_FILE);
   let q = 0;
   await tryKey(ONE_FILE, "space", (x) => {
-    const n = x.calls.file_quicklook ?? 0;
+    const n = x.calls.file_preview ?? 0;
     const bad = n > q ? "Quick Looked the attachment" : null;
     q = n;
     return bad;

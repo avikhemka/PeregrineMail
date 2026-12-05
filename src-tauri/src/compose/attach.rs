@@ -3,8 +3,11 @@
 
 use std::path::Path;
 
+use sha2::{Digest, Sha256};
+
 use super::ids::{engine_filename_on_disk, file_path, new_id, safe_filename};
-use super::load::SourceFile;
+use super::inline::CID_SUFFIX;
+use super::load::{SourceFile, SourceMessage};
 use super::{ComposeError, MAX_ATTACHMENT_BYTES, Result, StoredFile};
 
 pub fn guess_content_type(name: &str) -> &'static str {
@@ -179,4 +182,101 @@ pub fn remove_owned(files_root: &Path, f: &StoredFile) {
     {
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// Forward (§3.5 step 2): a body image of the original stays in the quote as an inline part;
+/// any other part with a Content-ID is forwarded as a normal attachment (no unreferenced
+/// inline part is ever sent). A referenced image copy gets the Content-ID the editor's own
+/// pasted images use (`<hash>@peregrine.inline`), so it shows in the editor (`inline::for_ui`),
+/// leaves the draft when deleted from the body (`inline::extract`), and the editor's next save
+/// maps to the same part. Returns the body with the `cid:` references renamed.
+pub fn forward_inline(body: &str, files: &mut [StoredFile]) -> String {
+    let mut out = body.to_string();
+    for f in files.iter_mut() {
+        let Some(cid) = f.content_id.clone() else { continue };
+        let needle = format!("cid:{cid}");
+        let image = f.content_type.to_ascii_lowercase().starts_with("image/");
+        let bytes = (f.owned && image && out.contains(&needle)).then(|| f.path.as_deref().and_then(|p| std::fs::read(p).ok())).flatten();
+        match bytes {
+            Some(b) => {
+                let hash = Sha256::digest(&b);
+                let hex: String = hash[..16].iter().map(|x| format!("{x:02x}")).collect();
+                let new = format!("{hex}{CID_SUFFIX}");
+                out = out.replace(&needle, &format!("cid:{new}"));
+                f.content_id = Some(new);
+            }
+            None => f.content_id = None,
+        }
+    }
+    // References to parts we don't have (not downloaded, or not an image) can't render.
+    strip_dangling_cid(&out, files)
+}
+
+/// Remove `<img src="cid:…">` whose part isn't in `files`.
+fn strip_dangling_cid(body: &str, files: &[StoredFile]) -> String {
+    static IMG: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?is)<img\b[^>]*\bsrc\s*=\s*["']?\s*cid:([^"'\s>]+)[^>]*>"#).expect("regex")
+    });
+    IMG.replace_all(body, |c: &regex::Captures| {
+        let cid = &c[1];
+        if files.iter().any(|f| f.content_id.as_deref() == Some(cid)) { c[0].to_string() } else { String::new() }
+    })
+    .into_owned()
+}
+
+/// A body image of its own message, not a file the sender attached: an image with a
+/// Content-ID (signature logos, pasted screenshots).
+pub fn looks_inline(f: &SourceFile) -> bool {
+    f.content_id.is_some() && f.content_type.to_ascii_lowercase().starts_with("image/")
+}
+
+/// The files on messages other than `except`, newest copy of each name first, body images
+/// left out (§3.5 step 4).
+pub fn earlier_files<'a>(messages: &'a [SourceMessage], except: &str) -> Vec<&'a SourceFile> {
+    let mut seen = std::collections::HashSet::new();
+    let mut groups = Vec::new();
+    for m in messages.iter().rev().filter(|m| m.id != except && !m.draft) {
+        let g: Vec<&SourceFile> = m.files.iter().filter(|f| !looks_inline(f) && seen.insert(f.filename.to_lowercase())).collect();
+        groups.push(g);
+    }
+    // Message order, then file order.
+    groups.into_iter().rev().flatten().collect()
+}
+
+/// What the "+ N from earlier messages" chip says; None when there is nothing to offer.
+pub fn earlier_summary(messages: &[SourceMessage], except: &str) -> Option<crate::types::EarlierFiles> {
+    let fs = earlier_files(messages, except);
+    (!fs.is_empty()).then(|| crate::types::EarlierFiles {
+        count: fs.len() as u32,
+        names: fs.iter().map(|f| f.filename.clone()).collect(),
+        size: fs.iter().map(|f| f.size).sum(),
+    })
+}
+
+/// The file the engine reads for `f` at send: our copy, or the engine's own file for a
+/// forwarded original carried as-is.
+pub fn on_disk(files_root: &Path, f: &StoredFile) -> bool {
+    if f.owned {
+        return f.path.as_deref().is_some_and(|p| Path::new(p).is_file());
+    }
+    let name = f.local_filename.clone().unwrap_or_else(|| engine_filename_on_disk(&f.filename));
+    file_path(files_root, &f.id, &name).is_file()
+}
+
+/// A carried original that is on disk now: give the draft its own copy (as at creation).
+pub fn adopt_downloaded(files_root: &Path, f: &StoredFile) -> Option<StoredFile> {
+    if f.owned || !on_disk(files_root, f) {
+        return None;
+    }
+    let src = SourceFile {
+        id: f.id.clone(),
+        filename: f.filename.clone(),
+        size: f.size,
+        content_type: f.content_type.clone(),
+        content_id: f.content_id.clone(),
+        local_filename: f.local_filename.clone(),
+        part_id: f.part_id.clone(),
+        message_id: f.message_id.clone(),
+    };
+    copy_for_forward(files_root, std::slice::from_ref(&src)).into_iter().find(|c| c.owned)
 }

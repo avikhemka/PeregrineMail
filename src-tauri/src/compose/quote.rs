@@ -30,6 +30,8 @@ thread_local! {
             .add_tag_attributes("img", ["src", "alt", "width", "height"])
             .add_tag_attributes("font", ["color", "face", "size"])
             .add_tags(["font", "center"])
+            // Forwarded body images (`cid:` parts); a reply strips them before cleaning.
+            .add_url_schemes(["cid"])
             .link_rel(Some("noopener noreferrer"));
         b
     };
@@ -43,17 +45,26 @@ pub fn escape(s: &str) -> String {
 
 /// Clean an original body (HTML, or text when `plaintext`) for quoting.
 pub fn clean_for_quote(body: &str, plaintext: bool) -> String {
+    clean(body, plaintext, false)
+}
+
+/// `keep_cid`: a forward keeps its body images (`cid:` parts travel with it, §3.5 step 2);
+/// a reply drops them (the parts are not carried).
+fn clean(body: &str, plaintext: bool, keep_cid: bool) -> String {
     if plaintext {
         return body.lines().map(escape).collect::<Vec<_>>().join("<br>");
+    }
+    if keep_cid {
+        return POLICY.with(|p| p.clean(body).to_string());
     }
     let without_cid = CID_IMG.replace_all(body, "");
     POLICY.with(|p| p.clean(&without_cid).to_string())
 }
 
 /// The quoted body for `m`: its body when downloaded, else its snippet.
-fn original_html(m: &SourceMessage) -> String {
+fn original_html(m: &SourceMessage, keep_cid: bool) -> String {
     match &m.body {
-        Some(b) => clean_for_quote(b, m.plaintext),
+        Some(b) => clean(b, m.plaintext, keep_cid),
         None => escape(&m.snippet),
     }
 }
@@ -105,7 +116,7 @@ pub fn reply_body(m: &SourceMessage) -> String {
          <div dir=\"ltr\" class=\"gmail_attr\">{}<br></div>\
          <blockquote class=\"gmail_quote\" style=\"margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\">{}</blockquote></div>",
         escape(&attribution_line(m)),
-        original_html(m)
+        original_html(m, false)
     )
 }
 
@@ -130,7 +141,7 @@ pub fn forward_body(m: &SourceMessage) -> String {
     format!(
         "<div><br></div><div class=\"gmail_quote\" {QUOTE_ATTR}=\"forward\">---------- Forwarded message ---------<br>{}<br><br>{}</div>",
         fields.join("<br>"),
-        original_html(m)
+        original_html(m, true)
     )
 }
 

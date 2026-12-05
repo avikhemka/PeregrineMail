@@ -10,6 +10,24 @@ export interface FileProgressEvent {
   error: string | null;
 }
 
+/** One file of a Quick Look set (docs/attachments.md §3.1). The webview never passes a path. */
+export type PreviewItem = { kind: "file"; id: string } | { kind: "draft"; draftId: string; attachmentId: string };
+
+/** `file_open`: a program waits for a yes (§3.4). */
+export interface OpenResult {
+  needsConfirm: boolean;
+  filename: string;
+}
+
+/** `file_save_to`: ⌘S / ⇧⌘S into the save folder. */
+export interface SavedFiles {
+  folder: string;
+  /** "Downloads", or the folder's name. */
+  folderName: string;
+  paths: string[];
+  failed: { fileId: string; error: string }[];
+}
+
 export interface MutedThread {
   accountId: string;
   threadId: string;
@@ -68,11 +86,23 @@ export const readingApi = {
   remoteImage: (url: string) => call<string>("remote_image", { url }),
   /** READ-4. Local path (downloads through the engine first if needed). */
   fileEnsure: (fileId: string) => call<string>("file_ensure", { fileId }),
-  fileOpen: (fileId: string) => call<void>("file_open", { fileId }),
+  /** Opens a read-only, quarantined copy in its app. A program answers `needsConfirm` (and
+   *  opens nothing) until `confirmed`. */
+  fileOpen: (fileId: string, confirmed = false) => call<OpenResult | null>("file_open", { fileId, confirmed }),
+  /** ⌘S / ⇧⌘S: into the save folder (Settings → General), never overwriting. */
+  fileSaveTo: (fileIds: string[]) => call<SavedFiles>("file_save_to", { fileIds }),
+  /** "Show in Finder" for a path `fileSaveTo` returned. */
+  fileReveal: (path: string) => call<void>("file_reveal", { path }),
   /** Without `path` the system Save dialog asks; null = cancelled. */
   fileSave: (fileId: string, path?: string) => call<string | null>("file_save", path ? { fileId, path } : { fileId }),
-  /** Toggles Quick Look; true while a preview is showing. */
-  fileQuicklook: (fileId: string) => call<boolean>("file_quicklook", { fileId }),
+  /** Quick Look over a set, opened at `index` (its own ← / → step through it). The item
+   *  showing closes it (toggle). `token` ties a preview waiting on a download to whoever asked:
+   *  `filePreviewClose` drops it. True while a preview is showing. */
+  filePreview: (items: PreviewItem[], index: number, token: string) => call<boolean>("file_preview", { items, index, token }),
+  filePreviewClose: () => call<void>("file_preview_close"),
+  /** The panel moved to another item (the native panel and the mock's stub). */
+  onPreviewCurrent: async (cb: (e: { key: string }) => void) => (await backend()).listen<{ key: string }>("preview:current", cb),
+  onPreviewClosed: async (cb: (e: { key: string }) => void) => (await backend()).listen<{ key: string }>("preview:closed", cb),
   fileDataUrl: (fileId: string) => call<string>("file_data_url", { fileId }),
   /** READ-6 */
   unsubscribeOneClick: (messageId: string) => call<number>("unsubscribe_one_click", { messageId }),

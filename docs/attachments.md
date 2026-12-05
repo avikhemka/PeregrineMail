@@ -1,6 +1,7 @@
 # Attachments: forwarding, Quick Look, keys, safety
 
-Status: design, 6 Dec 2026. Branch `attachments` (based on `sidebar-redo`, 0.2.17). No code yet.
+Status: P1 built on branch `attachments` (based on `sidebar-redo`, 0.2.17), 6 Dec 2026; not run
+against real accounts or in the installed app. See "Implementation status" at the end.
 Sources: three read-only audits of this branch at `eff1092` (sending side, reading side,
 search/list/speed), checked against the code and `tests/e2e-shortcuts/inventory.json`.
 
@@ -441,3 +442,53 @@ a forward to the owner's own second account.
 
 ### Under the hood
 - Quick Look uses the system preview panel inside Peregrine, which opens faster than before and adds nothing to the app's size.
+
+## 7. Implementation status (P1, branch `attachments`)
+
+Built:
+
+- **Forward** (§3.5): chips adopted on create and removable; body images stay inline (renamed to
+  the editor's own `<hash>@peregrine.inline` parts, so the editor shows them and deleting one takes
+  it out of the draft); unreferenced `cid` parts become normal attachments; dangling `cid:`
+  references are dropped from the quote. Originals not on disk are `fetching` chips
+  (`Downloading…`), the engine is asked (`need-bodies`), the composer calls `draft_refresh_files`
+  every 1.5 s and gives up after 90 s (chip: `Couldn't download — Retry`). A forward of a
+  message whose body isn't downloaded (`sourcePending`) gets its files when the body arrives; the
+  quote stays the snippet (not swapped: the editor owns the body by then). `+ N from earlier
+  messages` chip and `draft_add_thread_files`. Send holds: uploading, fetching, pending original
+  (two-step `⌘↵`), over 25 MB (refused, same sentence in the strip), failed files (two-step `⌘↵`,
+  the failed ones are detached first). `draft_send` pre-flight: every file on disk and the total
+  within 25,000,000 bytes, in plain words. The UI limit is the same 25,000,000.
+- **Reading** (§3.2, §3.3): attachment cursor as real focus, `A`, `←` `→` (answer chips decline
+  while an attachment chip has focus), the Space rule with the on-screen check, `⇧Space`, Enter on
+  a chip opens, `⌘S` / `⇧⌘S` / palette "Save attachment as…" and "Open attachment", File menu
+  items, the Space keycap on exactly one chip, middle truncation, seven type icons
+  (`lib/fileKind.ts`, `FileIcon.tsx`), plain tooltips, hover Quick Look and Save (⌥-click: Save
+  as…), strip footer with Save all, collapsed-message paperclip, one file state store
+  (`fileStore.ts`) fed by `file:progress`, pending previews cancelled when the conversation
+  changes, offline answered at once from the account's sync state. `.ics` hidden next to an
+  invitation card; image parts with a Content-ID not listed until the body has loaded.
+- **Safe opening** (§3.4): `reading/export.rs` (`materialize`, quarantine, read-only, collision-free
+  save, program list incl. the executable bit, 7-day sweep at launch); `file_open(confirmed)`
+  asks for programs with Cancel as the default.
+- **Composer keys** (§3.6): `⇧⌘A`, `⌥⌘A`, chip `←` `→` Space `⌫` Esc, chips are the `⌥Tab` stops.
+- **Settings**: `attachments.saveFolder` (Settings → General, text field, `~/` allowed).
+- **Tests**: Rust (export, forward inline / pending / fetching / size / earlier files), vitest
+  (`attachments.test.ts`), e2e `cases/attachments.mjs` in both engines; mock Quick Look stub.
+- **Bench**: `reading.export.materialize`, `reading.preview_prepare`,
+  `compose.draft_create.forward`, `ui.attachment_cursor` (post-paint, so 50 ms, not 16).
+
+Not done in this pass:
+
+- **Native `QLPreviewPanel`** (§3.1): not built. The spike needs the running app, which this pass
+  could not drive. `file_preview` runs `qlmanage -p` with **every** local file of the set, the
+  current one first, so its own `←` `→` step through them; the rest of the IPC (`items`, `index`,
+  `token`, `preview:current` / `preview:closed` events) is in place for the native panel, which
+  only has to emit the events. `preview:current` therefore only fires in the mock today.
+- Clicking a body image opens it in Quick Look (§3.3 "Body images"): not built.
+- The quote of a forward made before the original downloaded is not swapped for the full text.
+- Patch 0004's own wording: unchanged. The text is upstream context in the patch, not ours, and the
+  `draft_send` pre-flight now refuses before the engine could say it.
+- The cloud-off icon on a chip for an offline, not-downloaded file (needs a per-file "on disk"
+  flag in `FileRef`): offline is reported by toast when the action runs.
+- P2 / P3 items (§2 rows 17–20, 22) as planned.

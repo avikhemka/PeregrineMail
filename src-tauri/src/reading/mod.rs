@@ -11,6 +11,7 @@
 //! - CMP-11: snippets in `compose.snippets`.
 
 pub mod commands;
+pub mod export;
 pub mod files;
 pub mod images;
 pub mod invite;
@@ -59,6 +60,58 @@ pub const KEY_NOTIFY_ENABLED: &str = "notify.enabled";
 pub const KEY_NOTIFY_SPLITS: &str = "notify.splits";
 pub const KEY_SNIPPETS: &str = "compose.snippets";
 pub const EVENT_FILE_PROGRESS: &str = "file:progress";
+/// Settings → General → "Save attachments to" (null: Downloads).
+pub const KEY_SAVE_FOLDER: &str = "attachments.saveFolder";
+
+/// `file_open`: a program waits for the owner's yes (§3.4).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenResult {
+    pub needs_confirm: bool,
+    pub filename: String,
+}
+
+/// `file_save_to`: where the files went.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFiles {
+    pub folder: String,
+    /// "Downloads", or the folder's own name.
+    pub folder_name: String,
+    pub paths: Vec<String>,
+    pub failed: Vec<FailedFile>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailedFile {
+    pub file_id: String,
+    pub error: String,
+}
+
+/// One file of a Quick Look set, resolved by the command layer: a stored attachment by id, or
+/// a draft's own staged copy (always under `files/`).
+#[derive(Debug, Clone)]
+pub enum PreviewSource {
+    File { id: String },
+    Path { key: String, path: String },
+}
+
+impl PreviewSource {
+    fn key(&self) -> String {
+        match self {
+            PreviewSource::File { id } => id.clone(),
+            PreviewSource::Path { key, .. } => key.clone(),
+        }
+    }
+}
+
+fn folder_label(dir: &std::path::Path) -> String {
+    if dirs::download_dir().as_deref() == Some(dir) {
+        return "Downloads".into();
+    }
+    dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| dir.display().to_string())
+}
 
 /// How long `file_ensure` waits for the engine to write a file.
 const ENSURE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -101,8 +154,10 @@ pub struct Reading {
     /// Accounts that reached `idle` since launch (first sync done).
     ready: Mutex<HashSet<String>>,
     seen: Mutex<HashSet<String>>,
-    /// Running `qlmanage -p` (file id, child).
+    /// Running `qlmanage -p` (current item key, child).
     quicklook: Mutex<Option<(String, std::process::Child)>>,
+    /// The token of the preview being prepared (§3.1); None once closed.
+    preview_token: Mutex<Option<String>>,
     /// Files being fetched (one waiter per file).
     inflight: Mutex<HashSet<String>>,
     /// READ-7: parsed invitation per calendar file id.
@@ -166,6 +221,7 @@ impl Reading {
             ready: Mutex::new(HashSet::new()),
             seen: Mutex::new(HashSet::new()),
             quicklook: Mutex::new(None),
+            preview_token: Mutex::new(None),
             inflight: Mutex::new(HashSet::new()),
             invites: invite::Cache::default(),
             mute_lock: Mutex::new(()),
@@ -574,9 +630,66 @@ impl Reading {
         tokio::task::spawn_blocking(move || files::read_data_url(&path, &info)).await?
     }
 
-    pub async fn open(&self, file_id: &str) -> Result<()> {
-        let (_, path) = self.ensure(file_id).await?;
-        tauri_plugin_opener::open_path(&path, None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))
+    /// Where the read-only, quarantined copies for preview and open live (§3.4).
+    pub fn cache_root(&self) -> PathBuf {
+        use tauri::Manager;
+        self.app
+            .path()
+            .app_cache_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("Peregrine"))
+            .join("Attachments")
+    }
+
+    /// Drop cached copies older than a week (once, at launch, in the background).
+    pub fn sweep_cache(&self) {
+        let root = self.cache_root();
+        std::thread::spawn(move || {
+            let n = export::sweep(&root, export::CACHE_MAX_AGE);
+            if n > 0 {
+                log::info!("reading: removed {n} old attachment copies");
+            }
+        });
+    }
+
+    /// Offline and not on disk: say so at once instead of waiting for the download timeout.
+    fn check_reachable(&self, info: &files::FileInfo, path: &std::path::Path) -> Result<()> {
+        if files::is_present(path, info) {
+            return Ok(());
+        }
+        if self.engine.state_of(&info.account_id).0 == SyncState::Offline {
+            bail!("You're offline. \"{}\" hasn't been downloaded yet.", info.filename);
+        }
+        Ok(())
+    }
+
+    /// The engine's file, downloaded if needed, as a read-only quarantined copy.
+    async fn local_copy(&self, file_id: &str) -> Result<(files::FileInfo, PathBuf)> {
+        let info = self.file_info(file_id)?;
+        let path = files::local_path(&self.files_root, &info).context("bad attachment id")?;
+        self.check_reachable(&info, &path)?;
+        let (info, src) = self.ensure(file_id).await?;
+        let root = self.cache_root();
+        let i2 = info.clone();
+        let copy = tokio::task::spawn_blocking(move || export::materialize(&root, &i2, &src)).await??;
+        Ok((info, copy))
+    }
+
+    /// Open in its app (§3.4): the copy, never the engine's file. A program asks first: until
+    /// `confirmed`, returns `needs_confirm` and opens nothing.
+    pub async fn open(&self, file_id: &str, confirmed: bool) -> Result<OpenResult> {
+        let info = self.file_info(file_id)?;
+        let engine_path = files::local_path(&self.files_root, &info).context("bad attachment id")?;
+        let present = files::is_present(&engine_path, &info);
+        if !confirmed && export::is_program(&info.filename, present.then_some(engine_path.as_path())) {
+            return Ok(OpenResult { needs_confirm: true, filename: info.filename });
+        }
+        let (info, copy) = self.local_copy(file_id).await?;
+        // A program learnt only now (executable bit after the download): ask.
+        if !confirmed && export::is_program(&info.filename, Some(&engine_path)) {
+            return Ok(OpenResult { needs_confirm: true, filename: info.filename });
+        }
+        tauri_plugin_opener::open_path(&copy, None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))?;
+        Ok(OpenResult { needs_confirm: false, filename: info.filename })
     }
 
     /// Save a copy. Without `dest`, asks with the system Save dialog; None when cancelled.
@@ -588,12 +701,9 @@ impl Reading {
                 use tauri_plugin_dialog::DialogExt;
                 let name = files::save_name(&info);
                 let app = self.app.clone();
+                let dir = self.save_folder();
                 let picked = tokio::task::spawn_blocking(move || {
-                    let mut b = app.dialog().file().set_file_name(&name);
-                    if let Some(dl) = dirs::download_dir() {
-                        b = b.set_directory(dl);
-                    }
-                    b.blocking_save_file()
+                    app.dialog().file().set_file_name(&name).set_directory(dir).blocking_save_file()
                 })
                 .await?;
                 match picked.and_then(|p| p.into_path().ok()) {
@@ -606,39 +716,142 @@ impl Reading {
             bail!("choose a file name, not a folder");
         }
         let to = dest.clone();
-        tokio::task::spawn_blocking(move || std::fs::copy(&path, &to)).await??;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            std::fs::copy(&path, &to)?;
+            export::quarantine(&to)
+        })
+        .await??;
         Ok(Some(dest.display().to_string()))
     }
 
-    /// Quick Look (macOS `qlmanage -p`). A second call for the same file closes the preview.
-    /// Returns whether a preview is now showing.
-    pub async fn quicklook(&self, file_id: &str) -> Result<bool> {
+    /// Settings → General → "Save attachments to" (`attachments.saveFolder`), else Downloads.
+    pub fn save_folder(&self) -> PathBuf {
+        let set: Option<String> = self.get(KEY_SAVE_FOLDER);
+        set.filter(|s| !s.trim().is_empty())
+            .map(|s| match s.strip_prefix("~/") {
+                Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+                None => PathBuf::from(s),
+            })
+            .or_else(dirs::download_dir)
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Downloads"))
+    }
+
+    /// ⌘S / ⇧⌘S: each file into the save folder, never overwriting (`Invoice (1).pdf`).
+    /// Files that can't be saved are reported by name; the others are saved.
+    pub async fn save_to_folder(&self, file_ids: &[String]) -> Result<SavedFiles> {
+        let dir = self.save_folder();
+        let mut out = SavedFiles { folder: dir.display().to_string(), folder_name: folder_label(&dir), paths: vec![], failed: vec![] };
+        for id in file_ids {
+            let r = async {
+                let info = self.file_info(id)?;
+                let p = files::local_path(&self.files_root, &info).context("bad attachment id")?;
+                self.check_reachable(&info, &p)?;
+                let (info, src) = self.ensure(id).await?;
+                let d = dir.clone();
+                tokio::task::spawn_blocking(move || export::save_into(&d, &info, &src)).await?
+            }
+            .await;
+            match r {
+                Ok(p) => out.paths.push(p.display().to_string()),
+                Err(e) => out.failed.push(FailedFile { file_id: id.clone(), error: e.to_string() }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// "Show in Finder" after a save: only paths inside the save folder.
+    pub fn reveal(&self, path: &str) -> Result<()> {
+        let p = PathBuf::from(path);
+        let dir = self.save_folder();
+        if !p.starts_with(&dir) || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
+            bail!("not a saved attachment");
+        }
+        tauri_plugin_opener::reveal_item_in_dir(&p).map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    /// Quick Look over a set of files (§3.1), opened at `index`. Calling it again for the file
+    /// that is showing closes the preview. Waits only for the current file's download; other
+    /// files not on disk yet are left out of this preview. `token` ties a waiting preview to
+    /// the conversation that asked: `preview_close` (or a newer call) drops it, so nothing pops
+    /// up after the owner moved on. Returns whether a preview is now showing.
+    pub async fn preview(&self, items: Vec<PreviewSource>, index: usize, token: String) -> Result<bool> {
+        let Some(cur) = items.get(index).cloned() else { bail!("nothing to preview") };
         {
-            let mut cur = self.quicklook.lock();
-            if let Some((id, mut child)) = cur.take() {
+            let mut q = self.quicklook.lock();
+            if let Some((id, mut child)) = q.take() {
                 let running = matches!(child.try_wait(), Ok(None));
                 let _ = child.kill();
                 let _ = child.wait();
-                if running && id == file_id {
+                if running && id == cur.key() {
+                    *self.preview_token.lock() = None;
                     return Ok(false);
                 }
             }
         }
-        let (_, path) = self.ensure(file_id).await?;
+        *self.preview_token.lock() = Some(token.clone());
+        // The current file first (downloading if needed), then every other one already local.
+        let first = self.preview_path(&cur, true).await?;
+        let mut paths = vec![first];
+        let n = items.len();
+        for k in 1..n {
+            let it = &items[(index + k) % n];
+            if let Ok(p) = self.preview_path(it, false).await {
+                paths.push(p);
+            }
+        }
+        if self.preview_token.lock().as_deref() != Some(token.as_str()) {
+            return Ok(false); // cancelled while downloading
+        }
         if !cfg!(target_os = "macos") {
-            self.open(file_id).await?;
+            tauri_plugin_opener::open_path(&paths[0], None::<&str>).map_err(|e| anyhow::anyhow!("{e}"))?;
             return Ok(false);
         }
+        // `qlmanage -p` with every path: its own ← / → step through them ("n of m").
         let child = std::process::Command::new("/usr/bin/qlmanage")
             .arg("-p")
-            .arg(&path)
+            .args(&paths)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
             .context("Quick Look is not available")?;
-        *self.quicklook.lock() = Some((file_id.to_string(), child));
+        *self.quicklook.lock() = Some((cur.key(), child));
         Ok(true)
+    }
+
+    /// Resolve one preview item to a local path. `wait`: download it if needed (the current
+    /// item); otherwise only a file already on disk.
+    async fn preview_path(&self, it: &PreviewSource, wait: bool) -> Result<PathBuf> {
+        match it {
+            PreviewSource::Path { path, .. } => {
+                let p = PathBuf::from(path);
+                if !p.starts_with(&self.files_root) || !p.is_file() {
+                    bail!("the attachment is not on disk");
+                }
+                Ok(p)
+            }
+            PreviewSource::File { id } => {
+                if wait {
+                    return Ok(self.local_copy(id).await?.1);
+                }
+                let info = self.file_info(id)?;
+                let src = files::local_path(&self.files_root, &info).context("bad attachment id")?;
+                if !files::is_present(&src, &info) {
+                    bail!("not downloaded");
+                }
+                let root = self.cache_root();
+                tokio::task::spawn_blocking(move || export::materialize(&root, &info, &src)).await?
+            }
+        }
+    }
+
+    /// Close Quick Look, and drop a preview still waiting on a download.
+    pub fn preview_close(&self) {
+        *self.preview_token.lock() = None;
+        if let Some((_, mut child)) = self.quicklook.lock().take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     // ---- READ-7 invitations -----------------------------------------------------------------
