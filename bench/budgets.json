@@ -55,7 +55,8 @@
     "reply.stream_filter": { "stat": "p95", "max": 0.05, "why": "answer chips: tag and citation filter, per streamed chunk." },
     "reply.verify_local": { "stat": "p95", "max": 5, "why": "answer chips: V1 on a 600-word draft against a heavy thread." },
     "reply.feedback_sent": { "stat": "p95", "max": 10, "why": "answer chips: diff + lessons + priors on a sent event (async, after the send)." },
-    "reply.local_chips": { "stat": "p95", "max": 20, "why": "answer chips: §6.7 local chips (offline fallback)." }
+    "reply.local_chips": { "stat": "p95", "max": 20, "why": "answer chips: §6.7 local chips (offline fallback)." },
+    "reply.draft_prepare": { "stat": "p95", "max": 45, "why": "answer chips: pick -> request ready to send (thread facts from the LRU, voice samples, the stored blocks, prompt assembly), docs/answer-chips.md §14." }
   },
   "ui": {
     "ui.key_j_list": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms (keydown -> post-paint, __pgKeyTimings)." },
@@ -80,6 +81,10 @@
     "ui.chip_question_open": { "stat": "p95", "max": 16, "why": "Answer chips §14: digit keydown -> the one question committed, focus in its field (one frame)." },
     "ui.chip_combine_open": { "stat": "p95", "max": 16, "why": "Answer chips §14: digit keydown -> the answer-each sheet committed, focus in it (one frame)." },
     "ui.chip_next_flag": { "stat": "p95", "max": 16, "why": "Answer chips §14: ⌘' -> the next blank or flag in the chip draft selected (synchronous work)." },
+    "ui.chips_first_frame_delta": { "stat": "value", "max": 2, "gate": false, "required": false, "why": "Answer chips §14: open with chips vs without (same thread). Not measured yet: report only until bench/ui has the hook." },
+    "ui.chip_chunk_work": { "stat": "p95", "max": 4, "gate": false, "required": false, "why": "Answer chips §14: work per streamed chunk (region innerHTML). Not measured yet: report only until bench/ui has the hook." },
+    "ui.chip_verify_apply": { "stat": "p95", "max": 16, "gate": false, "required": false, "why": "Answer chips §14: ai:verify with 3 edits and 2 flags on a 600-word draft. Not measured yet: report only until bench/ui has the hook." },
+    "ui.chips_arrive": { "stat": "p95", "max": 16, "gate": false, "required": false, "why": "Answer chips §14: ai:chips -> row committed, no layout shift below the card. Not measured yet: report only until bench/ui has the hook." },
     "ui.palette_open": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms." },
     "ui.shortcuts_open": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms (? -> shortcut sheet painted)." },
     "ui.composer_open": { "stat": "p95", "max": 50, "why": "PRD composer 50 ms (C -> composer painted, __pgComposerOpen)." },

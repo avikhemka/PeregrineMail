@@ -67,12 +67,30 @@ const RETRY_CAP_SECS: u64 = 8;
 const CHIPS_FAILED: &str = "chipsfail:";
 /// How long after a failed chips call local chips stand in.
 const CHIPS_FAILED_TTL: i64 = 30 * 60;
+/// `quiet.why` when he sent the newest message (the UI keys on `repliedAt`, not this text).
+pub const QUIET_REPLIED: &str = "You replied.";
 
 /// Preparations running and warm-ups sent.
 #[derive(Default)]
 pub struct Runtime {
     pub runs: prepare::Runs,
     warmed: Mutex<HashMap<String, i64>>,
+    /// Thread facts per thread version (§6.5: small LRU, newest first): one pass per version
+    /// for the chips call, the pick, the lite line and the local chips.
+    facts: Mutex<std::collections::VecDeque<(String, Arc<ThreadFacts>)>>,
+}
+
+/// How many threads' facts the LRU keeps.
+const FACTS_LRU: usize = 16;
+
+/// The facts cache key: thread, message ids and body sizes (a translation or a fetched body
+/// changes it), owner addresses.
+fn facts_key(t: &ThreadDetail, owner: &Owner) -> String {
+    let mut k = format!("{}|{}|", t.id, owner.addresses.join(","));
+    for m in t.messages.iter().filter(|m| !m.draft) {
+        k.push_str(&format!("{}:{}:{};", m.id, m.date, m.body_html.as_ref().map(|b| b.len()).unwrap_or(m.snippet.len())));
+    }
+    short_hash(&k, 16)
 }
 
 fn err(code: &str, msg: impl Into<String>) -> CmdError {
@@ -123,7 +141,10 @@ pub struct Base {
 struct DraftJob {
     stored: StoredChipSet,
     chip: AiChip,
+    /// The effective brief: his answer-each choices and left-out asks resolved.
     brief: Brief,
+    /// The memory items the request carries (the set's, or a lite draft's fresh pack).
+    memory: Vec<pack::MemItem>,
     facts: ThreadFacts,
     draft: Prepared,
     /// The judge's model and the request prefix it shares.
@@ -165,6 +186,25 @@ fn today() -> String {
 }
 
 impl AiService {
+    /// [`facts::build`] through the per-version LRU.
+    pub(crate) fn facts_of(&self, t: &ThreadDetail, owner: &Owner) -> ThreadFacts {
+        let k = facts_key(t, owner);
+        {
+            let mut c = self.reply.facts.lock();
+            if let Some(i) = c.iter().position(|(x, _)| *x == k) {
+                let e = c.remove(i).expect("present");
+                let f = (*e.1).clone();
+                c.push_front(e);
+                return f;
+            }
+        }
+        let f = facts::build(t, owner);
+        let mut c = self.reply.facts.lock();
+        c.push_front((k, Arc::new(f.clone())));
+        c.truncate(FACTS_LRU);
+        f
+    }
+
     // ---------------------------------------------------------------- settings
 
     /// `ai.chips.*` (defaults: on, prepare on, automatic off at 10 a day, learn on).
@@ -213,7 +253,7 @@ impl AiService {
         }
         let t = self.with_translations(t);
         let owner = self.owner(mail);
-        let f = facts::build(&t, &owner);
+        let f = self.facts_of(&t, &owner);
         let from_name = from_name
             .cloned()
             .filter(|s| !s.trim().is_empty())
@@ -223,16 +263,37 @@ impl AiService {
         Ok(Base { t, f, owner, owner_first, from_name })
     }
 
-    fn risk_for(&self, db: &AppDb, f: &ThreadFacts) -> RiskFlags {
+    fn risk_for(&self, db: &AppDb, f: &ThreadFacts, mail: &dyn MailSource) -> RiskFlags {
         let cp = f.msgs.iter().rev().find(|m| !m.from_owner).and_then(|m| m.from.as_ref()).map(|p| p.email.to_ascii_lowercase());
         let earlier = cp.as_deref().map(|c| db.reply_pairs_with(&f.account_id, Some(c), None, 50).unwrap_or_default()).unwrap_or_default();
+        // Mail from this sender outside this thread, as the mail DB counts it (he need never have
+        // answered it: a vendor's accounts@ that sends an invoice every month is no stranger).
+        let in_thread = cp.as_deref().map(|c| f.msgs.iter().filter(|m| m.from.as_ref().is_some_and(|p| p.email.eq_ignore_ascii_case(c))).count() as u32).unwrap_or(0);
+        let prior = cp.as_deref().and_then(|c| mail.messages_from(&f.account_id, c)).map(|n| n.saturating_sub(in_thread));
         let h = SenderHistory {
             earlier_texts: earlier.into_iter().filter(|p| p.thread_id != f.thread_id).map(|p| p.in_text).collect(),
             known_domains: db.reply_pair_domains(&f.account_id).unwrap_or_default(),
             has_card: cp.as_deref().is_some_and(|c| db.contact_card_get(&f.account_id, c).ok().flatten().is_some()),
-            prior_messages: None,
+            prior_messages: prior,
         };
         risk::assess(f, &h)
+    }
+
+    /// The language a set without a model's word on it (lite, local) is written in: his card's
+    /// language with the counterpart, else the newest message from someone else, else English.
+    fn local_language(&self, db: &AppDb, f: &ThreadFacts) -> String {
+        let cp = f.counterpart.as_ref().map(|p| p.email.to_ascii_lowercase());
+        if let Some(l) = cp.as_deref().and_then(|c| db.contact_card_get(&f.account_id, c).ok().flatten()).and_then(|c| c.lang).filter(|l| !l.trim().is_empty()) {
+            return l;
+        }
+        f.msgs
+            .iter()
+            .rev()
+            .find(|m| !m.from_owner)
+            .and_then(|m| crate::ai::lang::detect_plain(&m.text))
+            .filter(|d| d.code != "und")
+            .map(|d| d.name)
+            .unwrap_or_else(|| "English".into())
     }
 
     fn learned_for(&self, db: &AppDb, f: &ThreadFacts) -> Learned {
@@ -322,20 +383,37 @@ impl AiService {
             return None;
         }
         let db = self.appdb().ok()?;
-        let stored = self.stored_set(&db, &t.id)?;
+        let stored = self.stored_set(&db, &t.id, Some(&super::summary_version(t).0))?;
         Some(self.dress(&db, stored, t, &self.owner(mail)))
     }
 
-    /// The newest stored full set, else the lite set on the line row.
-    fn stored_set(&self, db: &AppDb, thread_id: &str) -> Option<StoredChipSet> {
-        if let Some((_, meta)) = db.ai_cache_latest_meta(thread_id, CACHE_CHIPS).ok().flatten()
-            && let Some(s) = meta.and_then(|m| serde_json::from_str::<StoredChipSet>(&m).ok())
+    /// The stored set for the thread as it is now (`now`: its `summary_version` state): the full
+    /// set for this version, else the lite one riding on the automatic line for it; with neither
+    /// current (or `now` unknown), the newest of the two.
+    fn stored_set(&self, db: &AppDb, thread_id: &str, now: Option<&str>) -> Option<StoredChipSet> {
+        let full = db
+            .ai_cache_latest_meta(thread_id, CACHE_CHIPS)
+            .ok()
+            .flatten()
+            .and_then(|(_, meta)| meta.and_then(|m| serde_json::from_str::<StoredChipSet>(&m).ok()));
+        if let (Some(st), Some(f)) = (now, &full)
+            && f.set.version == st
         {
-            return Some(s);
+            return full;
         }
-        let (_, meta) = db.ai_cache_latest_meta(thread_id, super::auto::KIND_LINE).ok().flatten()?;
-        let v: serde_json::Value = serde_json::from_str(&meta?).ok()?;
-        serde_json::from_value::<StoredChipSet>(v.get("lite")?.clone()).ok()
+        let lite = db.ai_cache_latest_meta(thread_id, super::auto::KIND_LINE).ok().flatten().and_then(|(_, meta)| {
+            let v: serde_json::Value = serde_json::from_str(&meta?).ok()?;
+            serde_json::from_value::<StoredChipSet>(v.get("lite")?.clone()).ok()
+        });
+        if let (Some(st), Some(l)) = (now, &lite)
+            && l.set.version == st
+        {
+            return lite;
+        }
+        match (full, lite) {
+            (Some(a), Some(b)) => Some(if b.set.created_at > a.set.created_at { b } else { a }),
+            (a, b) => a.or(b),
+        }
     }
 
     /// A stored set as the UI gets it now.
@@ -346,15 +424,18 @@ impl AiService {
         let stored_count: u32 = set.version.rsplit(':').next().and_then(|n| n.parse().ok()).unwrap_or(count);
         set.newer_messages = if set.current { 0 } else { count.saturating_sub(stored_count).max(1) };
         // He replied since (or last): quiet, and prepared drafts die.
+        let rows = db.ai_cache_prefix_meta(&t.id, CACHE_REPLY).unwrap_or_default();
         let newest = t.messages.iter().filter(|m| !m.draft).max_by_key(|m| m.date);
         if let Some(m) = newest.filter(|m| m.from.first().is_some_and(|p| owner.addresses.iter().any(|a| a.eq_ignore_ascii_case(&p.email)))) {
-            set.quiet = Some(AiChipQuiet { why: "You replied.".into(), replied_at: Some(m.date) });
-            let _ = db.ai_cache_delete_prefix(&t.id, CACHE_REPLY);
+            set.quiet = Some(AiChipQuiet { why: QUIET_REPLIED.into(), replied_at: Some(m.date) });
+            if !rows.is_empty() {
+                let _ = db.ai_cache_delete_prefix(&t.id, CACHE_REPLY);
+            }
         }
         // Prepared drafts for this version and voice.
         let vh = voice_hash(&self.style_get(&set.account_id).unwrap_or_default());
         if set.current && set.quiet.is_none() {
-            for (e, meta) in db.ai_cache_prefix_meta(&t.id, CACHE_REPLY).unwrap_or_default() {
+            for (e, meta) in rows {
                 let Some(m) = meta.and_then(|m| serde_json::from_str::<PreparedMeta>(&m).ok()) else { continue };
                 let chip_id = e.kind.trim_start_matches(CACHE_REPLY);
                 if m.voice_hash != vh || !e.version_key.contains(&set.version) || m.blocked {
@@ -394,6 +475,13 @@ impl AiService {
     /// `ai_chips_request`: the chips call (user-triggered: ⇧S / ↻ with chips on). Emits
     /// `ai:chips` (again when a preparation finishes) or `ai:error`.
     pub fn chips_request(self: &Arc<Self>, args: &AiChipsArgs, mail: Arc<dyn MailSource>, sink: Arc<dyn AiSink>) -> CmdResult<AiStarted> {
+        self.chips_request_with(args, mail, sink, false)
+    }
+
+    /// [`chips_request`](Self::chips_request); `auto`: from the automatic queue (`ai.chips.auto`):
+    /// slot 2 is never prepared there (§9.1), and a request that fails gives its place in the
+    /// day's allowance back.
+    pub fn chips_request_with(self: &Arc<Self>, args: &AiChipsArgs, mail: Arc<dyn MailSource>, sink: Arc<dyn AiSink>, auto: bool) -> CmdResult<AiStarted> {
         let cfg = self.chips_settings();
         if !cfg.enabled {
             return Err(err("chips-off", "Answer chips are turned off in Settings."));
@@ -405,7 +493,7 @@ impl AiService {
         let db = self.appdb()?;
         let now = crate::appdb::now_unix();
         let pk = pack::build(&db, &b.f, now);
-        let risk = self.risk_for(&db, &b.f);
+        let risk = self.risk_for(&db, &b.f, mail.as_ref());
         let learned = self.learned_for(&db, &b.f);
         let contacts: HashSet<String> = db.contact_card_addrs(&b.f.account_id).unwrap_or_default().into_iter().collect();
         let (thread_text, _, _) = draft::thread_block(&b.f, THREAD_TOKENS);
@@ -425,6 +513,7 @@ impl AiService {
             Some(prompts::chips_schema()),
         );
         let req = self.build(&pr, &key);
+        let _ = self.note_prefix(&b.f.thread_id, &b.f.version, &pr.preview.model);
         let version_key = chips_key(&b.f.version, &self.summary_language(), &b.owner);
         let rid = uuid::Uuid::new_v4().to_string();
         let meter = Arc::new(Meter::new(pr.preview.estimated_prompt_tokens as u64));
@@ -443,6 +532,9 @@ impl AiService {
                 Err(e) => {
                     log::info!("ai chips: request failed: {}", e.code);
                     me.note_chips_failed(&b.f.thread_id);
+                    if auto {
+                        me.refund_auto_chips();
+                    }
                     rec2.record_later(e.usage.clone(), spend::OUTCOME_ERROR);
                     sink.error(AiErrorEvent { request_id: rid2, code: e.code, message: e.message, retry_after: e.retry_after });
                     return;
@@ -481,9 +573,17 @@ impl AiService {
             stored.from_name = b.from_name.clone();
             me.store_set(&stored, &version_key, &b.f);
             let thread_id = stored.set.thread_id.clone();
-            sink.chips(AiChipsEvent { request_id: Some(rid2.clone()), thread_id: thread_id.clone(), chips: stored.set.clone() });
-            if me.chips_settings().prepare {
-                me.clone().prepare_set(stored, b, version_key, risk, sink, mail, false).await;
+            // Dressed against the thread as it is now: a message that came in during the call
+            // makes the set stale on arrival, and nothing is prepared for a stale plan.
+            let fresh = mail.thread(&thread_id).ok().flatten().unwrap_or_else(|| b.t.clone());
+            let shown = match me.appdb() {
+                Ok(db) => me.dress(&db, stored.clone(), &fresh, &b.owner),
+                Err(_) => stored.set.clone(),
+            };
+            let current = shown.current;
+            sink.chips(AiChipsEvent { request_id: Some(rid2.clone()), thread_id: thread_id.clone(), chips: shown });
+            if current && me.chips_settings().prepare {
+                me.clone().prepare_set(stored, b, version_key, risk, sink, mail, auto).await;
             }
         });
         inflight.insert(rid.clone(), Inflight { abort: task.abort_handle(), meter, rec });
@@ -524,8 +624,8 @@ impl AiService {
         }
         let db = self.appdb().ok()?;
         let owner = self.owner(mail);
-        let f = facts::build(t, &owner);
-        let risk = self.risk_for(&db, &f);
+        let f = self.facts_of(t, &owner);
+        let risk = self.risk_for(&db, &f, mail);
         let learned = self.learned_for(&db, &f);
         let contacts = HashSet::new();
         let ctx = ValidateCtx {
@@ -538,7 +638,8 @@ impl AiService {
             learned: &learned,
             source: AiChipSource::Lite,
         };
-        let s = chips::validate_lite(&lite, &ctx, crate::appdb::now_unix());
+        let language = self.local_language(&db, &f);
+        let s = chips::validate_lite(&lite, &ctx, crate::appdb::now_unix(), &language);
         if s.set.chips.is_empty() {
             return None;
         }
@@ -549,8 +650,8 @@ impl AiService {
 
     /// The chip a draft is for, from the stored set that must match `version`.
     fn chip_for(&self, db: &AppDb, thread_id: &str, version: &str, chip_id: &str, t: &ThreadDetail) -> CmdResult<(StoredChipSet, AiChip, Brief)> {
-        let stored = self.stored_set(db, thread_id).ok_or_else(|| err("not-found", "No suggestions for this conversation."))?;
         let now_state = super::summary_version(t).0;
+        let stored = self.stored_set(db, thread_id, Some(&now_state)).ok_or_else(|| err("not-found", "No suggestions for this conversation."))?;
         if stored.set.version != version || stored.set.version != now_state {
             return Err(err("stale", "The conversation changed since these suggestions."));
         }
@@ -559,8 +660,11 @@ impl AiService {
         Ok((stored, chip, brief))
     }
 
-    /// The brief as the draft prompt sends it, with answer-each overrides and left-out asks.
-    fn brief_json(stored: &StoredChipSet, chip: &AiChip, brief: &Brief, answers: Option<&[AiAskAnswer]>, skip: &[String]) -> String {
+    /// The brief this draft follows: the chip's, with his answer-each choices (`answers`) and
+    /// the asks he left out (`skip`) resolved once. The draft prompt, V1, the judge and the
+    /// repair all read this one, so nothing downstream can bring back a predicted answer he
+    /// changed or an ask he left out.
+    pub(crate) fn effective_brief(stored: &StoredChipSet, brief: &Brief, answers: Option<&[AiAskAnswer]>, skip: &[String]) -> Brief {
         let mut b = brief.clone();
         if let Some(over) = answers {
             b.answers = over
@@ -582,14 +686,19 @@ impl AiService {
         } else {
             b.answers.retain(|a| !skip.contains(&a.ask));
         }
-        let left_out: Vec<&str> = stored.set.asks.iter().filter(|a| skip.contains(&a.id)).map(|a| a.quote.as_str()).collect();
+        b.left_out = stored.set.asks.iter().filter(|a| skip.contains(&a.id)).map(|a| a.quote.clone()).collect();
+        b
+    }
+
+    /// The brief as the prompts send it (draft, judge, repair).
+    fn brief_json(chip: &AiChip, b: &Brief) -> String {
         serde_json::json!({
             "decision": chip.label,
             "stance": b.stance,
             "points": b.points.iter().map(|p| serde_json::json!({ "text": p.text, "cites": p.cites, "placeholder": p.placeholder })).collect::<Vec<_>>(),
             "commitments": b.commitments,
             "answers": b.answers.iter().map(|a| serde_json::json!({ "ask": a.quote, "from": a.from, "answer": a.option_label })).collect::<Vec<_>>(),
-            "left_out": left_out,
+            "left_out": b.left_out,
         })
         .to_string()
     }
@@ -618,8 +727,10 @@ impl AiService {
         let key = self.key_for(p)?;
         let db = self.appdb()?;
         let f = &base.f;
-        let to: Vec<String> = if to.is_empty() { chip.to.iter().map(|x| x.email.clone()).collect() } else { to.to_vec() };
-        let cc: Vec<String> = if to.is_empty() && cc.is_empty() { chip.cc.iter().map(|x| x.email.clone()).collect() } else { cc.to_vec() };
+        // Empty lists (a preparation, the warm-up): the chip's own recipients, To and Cc both.
+        let use_chip = to.is_empty() && cc.is_empty();
+        let to: Vec<String> = if use_chip { chip.to.iter().map(|x| x.email.clone()).collect() } else { to.to_vec() };
+        let cc: Vec<String> = if use_chip { chip.cc.iter().map(|x| x.email.clone()).collect() } else { cc.to_vec() };
         let main = to.first().cloned().unwrap_or_default();
         let card = db.contact_card_get(&f.account_id, &main.to_ascii_lowercase()).ok().flatten().filter(|c| c.n_replies >= pack::STRONG_CARD);
         let profile = Some(self.style_get(&f.account_id)?).filter(|s| !s.is_empty());
@@ -628,7 +739,16 @@ impl AiService {
         let recips = super::voice::normalize_recipients(to.iter().chain(&cc).map(String::as_str), &email, 10);
         let q = super::voice::VoiceQuery::draft(&f.account_id, &email, recips, true, Some(f.thread_id.clone()));
         let samples = mail.voice_samples(&q).unwrap_or_default();
-        let past: Vec<String> = stored.memory.iter().filter_map(|m| m.reply.clone()).collect();
+        // The thread and memory blocks: the chips call's, byte for byte (cache reads); a lite set
+        // has none, so the pack is built now and its items ground the draft like any other
+        // (citations, V1, "what was sent", style examples, avoided phrases).
+        let (thread_text, memory_text, memory, banned) = if stored.thread_text.is_empty() {
+            let pk = pack::build(&db, f, crate::appdb::now_unix());
+            (draft::thread_block(f, THREAD_TOKENS).0, pk.text, pk.items, pk.banned)
+        } else {
+            (stored.thread_text.clone(), stored.memory_text.clone(), stored.memory.clone(), stored.banned.clone())
+        };
+        let past: Vec<String> = memory.iter().filter_map(|m| m.reply.clone()).collect();
         let first = |e: &str| {
             f.roster
                 .iter()
@@ -641,7 +761,8 @@ impl AiService {
         let median = card.as_ref().and_then(|c| c.median_words.map(|w| ((w as f64) * c.length_bias).round().max(5.0) as u32));
         let lite = brief.lite;
         let plan = lite || stored.set.asks.len() >= 2 || chip.risk >= AiChipRisk::Med;
-        let bj = Self::brief_json(stored, chip, brief, answers, skip);
+        let eff = Self::effective_brief(stored, brief, answers, skip);
+        let bj = Self::brief_json(chip, &eff);
         let dp = prompts::DraftPrompt {
             from_name: &base.from_name,
             brief_json: &bj,
@@ -653,7 +774,7 @@ impl AiService {
             signoff: card.as_ref().and_then(|c| c.signoff.as_deref()),
             language: &stored.set.language,
             median_words: median,
-            banned: &stored.banned,
+            banned: &banned,
             delegate_first: delegate.as_deref(),
             to: &to,
             cc: &cc,
@@ -663,11 +784,6 @@ impl AiService {
         // The prefix is the chips call's, byte for byte (cache reads).
         let owner_first = if stored.owner_first.is_empty() { base.owner_first.clone() } else { stored.owner_first.clone() };
         let system = prompts::mail_core(&owner_first, &base.owner, &today());
-        let (thread_text, memory_text) = if stored.thread_text.is_empty() {
-            (draft::thread_block(f, THREAD_TOKENS).0, pack::build(&db, f, crate::appdb::now_unix()).text)
-        } else {
-            (stored.thread_text.clone(), stored.memory_text.clone())
-        };
         let kind = if ahead { spend::KIND_REPLY_PREPARE } else { spend::KIND_REPLY_DRAFT };
         let dpr = self.reply_request(
             p,
@@ -695,13 +811,14 @@ impl AiService {
             Some(prompts::judge_schema()),
         );
         let mut names: Vec<String> = f.roster.iter().map(|r| first_word(&r.name)).filter(|n| n.chars().count() >= 3).collect();
-        names.extend(stored.memory.iter().filter(|m| m.kind == AiSourceKind::Org).filter_map(|m| m.label.split_whitespace().next().map(String::from)));
+        names.extend(memory.iter().filter(|m| m.kind == AiSourceKind::Org).filter_map(|m| m.label.split_whitespace().next().map(String::from)));
         names.sort();
         names.dedup();
         Ok(DraftJob {
             stored: stored.clone(),
             chip: chip.clone(),
-            brief: brief.clone(),
+            brief: eff,
+            memory,
             facts: f.clone(),
             draft: dpr,
             judge: jpr,
@@ -711,7 +828,7 @@ impl AiService {
             names,
             recipient_first: to.first().map(|e| first(e)),
             card,
-            banned: stored.banned.clone(),
+            banned,
             request_id,
             draft_id,
             voice_hash: vh,
@@ -730,8 +847,12 @@ impl AiService {
         let db = self.appdb()?;
         let (stored, chip, brief) = self.chip_for(&db, &args.thread_id, &args.version, &args.chip_id, &base.t)?;
         let p = self.provider()?;
+        let skip: &[String] = args.skip_asks.as_deref().unwrap_or(&[]);
+        // The question his answer is to: with answer-each choices, the one the kept value
+        // option asks (§3.5), not necessarily the chip's own.
+        let need = chips::question_for(&stored.set, &chip, args.answers.as_deref(), skip);
         let answer: Option<(String, String)> =
-            args.answer.as_ref().map(|a| (chip.needs.as_ref().map(|n| n.question.clone()).unwrap_or_default(), a.value.trim().to_string()));
+            args.answer.as_ref().map(|a| (need.as_ref().or(chip.needs.as_ref()).map(|n| n.question.clone()).unwrap_or_default(), a.value.trim().to_string()));
         let card_greeting = chip
             .to
             .first()
@@ -739,7 +860,18 @@ impl AiService {
             .filter(|c| c.n_replies >= pack::STRONG_CARD)
             .and_then(|c| c.greeting);
         let rid = uuid::Uuid::new_v4().to_string();
-        let plain = args.answers.is_none() && args.skip_asks.as_ref().is_none_or(|s| s.is_empty());
+        // An answer-each sheet sent back unchanged is the chip as planned: its preparation fits.
+        let same_answers = |a: &[AiAskAnswer]| {
+            let mut x: Vec<(String, String)> = a.iter().map(|y| (y.ask.clone(), y.option.clone())).collect();
+            let mut y: Vec<(String, String)> = chip.answers.iter().map(|y| (y.ask.clone(), y.option.clone())).collect();
+            x.sort();
+            y.sort();
+            x == y
+        };
+        let plain = skip.is_empty() && args.answers.as_deref().is_none_or(same_answers);
+        // A preparation counts only for the thread and voice as they are now (§9.3).
+        let vh_now = voice_hash(&self.style_get(&base.f.account_id).unwrap_or_default());
+        let key_now = format!("{}|{vh_now}", chips_key(&super::summary_version(&base.t).0, &self.summary_language(), &base.owner));
         let wants = answer.as_ref().map(|a| a.1.to_lowercase());
         // A running preparation for this chip (same answer): attach.
         if let Some(run) = self.reply.runs.get(&args.thread_id, &args.chip_id).filter(|_| plain) {
@@ -755,6 +887,8 @@ impl AiService {
                 let rid2 = rid.clone();
                 let (thread_id, chip_id, draft_id) = (args.thread_id.clone(), args.chip_id.clone(), args.draft_id.clone());
                 let sink2 = sink.clone();
+                let key2 = key_now.clone();
+                let vh_attach = vh_now.clone();
                 let task = tokio::spawn(async move {
                     sink2.chunk(AiChunkEvent { request_id: rid2.clone(), delta: String::new(), reset: true });
                     if !so_far.is_empty() {
@@ -764,8 +898,9 @@ impl AiService {
                         sink2.chunk(AiChunkEvent { request_id: rid2.clone(), delta: c, reset: false });
                     }
                     me.inflight.lock().remove(&rid2);
-                    // The preparation stored its result: replay done + final verify from it.
-                    if let Some(pd) = me.prepared_row(&thread_id, &chip_id) {
+                    // The preparation stored its result: replay done + final verify from it (only
+                    // while it is for the thread and voice as they are).
+                    if let Some(pd) = me.prepared_row(&thread_id, &chip_id).filter(|p| p.2 == key2 && p.1.voice_hash == vh_attach) {
                         sink2.done(AiDoneEvent { request_id: rid2.clone(), text: pd.0.clone(), usage: None, incomplete: false });
                         sink2.verify(AiVerifyEvent {
                             request_id: rid2,
@@ -804,8 +939,15 @@ impl AiService {
             }
         }
         // A prepared draft for this answer: replay it, no request.
-        if let Some((body, meta)) =
-            self.prepared_row(&args.thread_id, &args.chip_id).filter(|(_, m)| plain && !m.blocked && m.answer.as_ref().map(|a| a.to_lowercase()) == wants)
+        let row = self.prepared_row(&args.thread_id, &args.chip_id);
+        if let Some((_, m, k)) = &row
+            && (m.voice_hash != vh_now || *k != key_now)
+        {
+            // Written for an older message list or another voice: it dies, never shown.
+            let _ = db.ai_cache_delete_prefix(&args.thread_id, &format!("{CACHE_REPLY}{}", args.chip_id));
+        }
+        if let Some((body, meta, _)) =
+            row.filter(|(_, m, k)| plain && !m.blocked && m.answer.as_ref().map(|a| a.to_lowercase()) == wants && m.voice_hash == vh_now && *k == key_now)
         {
             let s2 = sink.clone();
             let rid2 = rid.clone();
@@ -858,14 +1000,14 @@ impl AiService {
         Ok(AiReplyStarted { request_id: rid, model, provider: p, attached: false, greeting: card_greeting })
     }
 
-    /// The stored prepared draft of a chip (body, meta), if any.
-    fn prepared_row(&self, thread_id: &str, chip_id: &str) -> Option<(String, PreparedMeta)> {
+    /// The stored prepared draft of a chip (body, meta, version key), if any.
+    fn prepared_row(&self, thread_id: &str, chip_id: &str) -> Option<(String, PreparedMeta, String)> {
         let db = self.appdb().ok()?;
         db.ai_cache_prefix_meta(thread_id, &format!("{CACHE_REPLY}{chip_id}"))
             .ok()?
             .into_iter()
             .find(|(e, _)| e.kind == format!("{CACHE_REPLY}{chip_id}"))
-            .and_then(|(e, m)| Some((e.text, serde_json::from_str::<PreparedMeta>(&m?).ok()?)))
+            .and_then(|(e, m)| Some((e.text, serde_json::from_str::<PreparedMeta>(&m?).ok()?, e.version_key)))
     }
 
     /// One non-streamed call (judge, repair, prepared draft): its text, usage and cost; logged.
@@ -899,6 +1041,7 @@ impl AiService {
     ) -> Option<DraftOutcome> {
         let rid = job.request_id.clone();
         let req = self.build(&job.draft, &job.key);
+        let _ = self.note_prefix(&job.facts.thread_id, &job.stored.set.version, &job.draft.preview.model);
         let rec = self.recorder(&job.draft);
         let filter = Mutex::new(StreamFilter::new());
         let forwarded = std::sync::atomic::AtomicBool::new(false);
@@ -968,7 +1111,7 @@ impl AiService {
         let answer_text = job.answer.as_ref().map(|a| a.1.clone()).filter(|a| !a.is_empty());
         let vctx = VerifyCtx {
             facts: &job.facts,
-            memory: &job.stored.memory,
+            memory: &job.memory,
             answer: answer_text.as_deref(),
             brief: &job.brief,
             language: &job.stored.set.language,
@@ -988,7 +1131,7 @@ impl AiService {
             facts_checked: v1.facts_checked,
             flags: v1.flags.clone(),
             fixed: 0,
-            sources: verify::source_refs(&job.facts, &job.stored.memory, answer_text.as_deref(), &sources_used),
+            sources: verify::source_refs(&job.facts, &job.memory, answer_text.as_deref(), &sources_used),
             cost_usd: cost,
         };
         if let Some(s) = &sink {
@@ -1008,10 +1151,11 @@ impl AiService {
         let mut judge_flags: Vec<AiFlag> = Vec::new();
         let mut judge_edits: Vec<AiEdit> = Vec::new();
         let mut state_unchecked = false;
+        let mut judged = false;
         if verify::should_judge(&v1, job.chip.risk >= AiChipRisk::Med, job.lite, words, job.ahead) {
             let mut jp = job.judge.clone();
             let instr = prompts::reply_judge_instruction(
-                &Self::brief_json(&job.stored, &job.chip, &job.brief, None, &[]),
+                &Self::brief_json(&job.chip, &job.brief),
                 job.answer.as_ref().map(|(q, a)| (q.as_str(), a.as_str())),
                 &raw,
                 &v1.unresolved,
@@ -1028,6 +1172,9 @@ impl AiService {
                             let (f, e) = verify::validate_judge(&out, &body, &vctx, 0);
                             judge_flags = f;
                             judge_edits = e;
+                            judged = true;
+                            // An ask he left out is not "missed", whatever the judge says.
+                            verify::drop_left_out(&mut judge_flags, &job.brief, &v1);
                         }
                         None => state_unchecked = true,
                     }
@@ -1044,7 +1191,7 @@ impl AiService {
         if verify::needs_repair(&judge_flags) {
             let mut rp = job.draft.clone();
             let issues: Vec<String> = judge_flags.iter().map(|f| format!("{:?} ({:?}): \"{}\" {}", f.kind, f.severity, f.text, f.note)).collect();
-            let instr = prompts::reply_repair_instruction(&Self::brief_json(&job.stored, &job.chip, &job.brief, None, &[]), &raw, &issues);
+            let instr = prompts::reply_repair_instruction(&Self::brief_json(&job.chip, &job.brief), &raw, &issues);
             if let Some(last) = rp.preview.messages.last_mut() {
                 // Same prefix (thread + memory), the repair instruction instead of the draft's.
                 let cut = job.draft.cache_user_second.unwrap_or(0).min(last.content.len());
@@ -1067,7 +1214,8 @@ impl AiService {
             }
         }
         let mut body_out = rewrite.clone().unwrap_or_else(|| body.clone());
-        let mut flags: Vec<AiFlag> = final_v1.flags.clone();
+        // V1's missed-ask and language flags are candidates the judge settles (§8.1).
+        let mut flags: Vec<AiFlag> = verify::settle(final_v1.flags.clone(), &judge_flags, judged);
         flags.extend(judge_flags.iter().cloned());
         let mut fixed = 0;
         if job.ahead {
@@ -1078,7 +1226,7 @@ impl AiService {
             body_out = b2;
             fixed = n;
             let again = verify::check(&body_out, &[], &vctx);
-            flags = again.flags;
+            flags = verify::settle(again.flags, &judge_flags, judged);
             flags.extend(judge_flags.into_iter().filter(|f| f.fix.is_none() && body_out.contains(&f.text)));
         }
         let blocked = flags.iter().any(|f| f.severity == AiFlagSeverity::High && f.kind != AiFlagKind::Placeholder);
@@ -1136,7 +1284,7 @@ impl AiService {
                     .chip_events(&["answered"], 0, 400)
                     .unwrap_or_default()
                     .into_iter()
-                    .filter(|e| e.slot.as_deref() == Some(n.slot.as_str()) && e.counterpart == stored.counterpart)
+                    .filter(|e| e.slot.as_deref() == Some(chips::canon_slot(n.kind, &n.slot, &n.question).as_str()) && e.counterpart == stored.counterpart)
                     .filter_map(|e| e.answer)
                     .collect();
                 prepare::answer_prior(&hist)
@@ -1167,10 +1315,17 @@ impl AiService {
             let meter = Arc::new(Meter::new(job.draft.preview.estimated_prompt_tokens as u64));
             let vh = job.voice_hash.clone();
             let out = self.clone().run_draft(job, None, Some(run.clone()), meter).await;
+            // Stored only while the set is still the thread's: a message that arrived meanwhile
+            // kills the preparation (its plan never saw that message), and the rest are not run.
+            let fresh_state = mail.thread(&base.f.thread_id).ok().flatten().map(|t| super::summary_version(&t).0);
+            let still = fresh_state.as_deref().is_none_or(|st| st == stored.set.version)
+                && self.stored_set(&db, &base.f.thread_id, Some(&stored.set.version)).is_some_and(|s| s.set.version == stored.set.version);
+            if !still {
+                self.reply.runs.finish(&base.f.thread_id, &chip.id);
+                break;
+            }
             if let Some(o) = out {
-                // Stored only while the set is still the thread's (a new message kills it).
-                let still = self.stored_set(&db, &base.f.thread_id).is_some_and(|s| s.set.version == stored.set.version);
-                if still {
+                {
                     let meta = PreparedMeta {
                         verify: o.verify.clone(),
                         answer: answer.as_ref().map(|a| a.1.clone()),
@@ -1207,9 +1362,10 @@ impl AiService {
             }
             self.reply.runs.finish(&base.f.thread_id, &chip.id);
         }
-        // Re-emit the set with `prepared` attached.
-        if let Some(s) = self.stored_set(&db, &base.f.thread_id) {
-            let set = self.dress(&db, s, &base.t, &base.owner);
+        // Re-emit the set with `prepared` attached, dressed against the thread as it is now.
+        let fresh = mail.thread(&base.f.thread_id).ok().flatten().unwrap_or_else(|| base.t.clone());
+        if let Some(s) = self.stored_set(&db, &base.f.thread_id, Some(&super::summary_version(&fresh).0)) {
+            let set = self.dress(&db, s, &fresh, &base.owner);
             sink.chips(AiChipsEvent { request_id: None, thread_id: base.f.thread_id.clone(), chips: set });
         }
     }
@@ -1235,14 +1391,9 @@ impl AiService {
         if p != Provider::Anthropic || !self.chips_settings().enabled {
             return;
         }
-        let k = format!("{thread_id}|{version}");
-        let now = crate::appdb::now_unix();
-        {
-            let mut w = self.reply.warmed.lock();
-            if w.get(&k).is_some_and(|t| now - t < WARM_SKIP_SECS) {
-                return;
-            }
-            w.insert(k, now);
+        let Ok(model) = self.model_for(p, Job::ReplyDraft, None) else { return };
+        if !self.note_prefix(thread_id, version, &model) {
+            return;
         }
         let Ok(base) = self.reply_base(account_id, thread_id, None, mail) else { return };
         let Ok(db) = self.appdb() else { return };
@@ -1254,13 +1405,28 @@ impl AiService {
             last.content.truncate(cut);
             last.content.push_str("Reply with OK.");
         }
+        // Both breakpoints stay (the second sits at the end of `<memory>`, before the suffix):
+        // the draft that follows reads thread and memory from the cache.
         job.draft.preview.max_tokens = 1;
-        job.draft.cache_user_second = None;
         let me = self.clone();
         tokio::spawn(async move {
             let req = me.build(&job.draft, &job.key);
             let _ = me.call(&req, &job.draft, |_| {}).await;
         });
+    }
+
+    /// A request with this thread's prefix (thread + memory of `version`) goes to `model` now.
+    /// False when one went in the last [`WARM_SKIP_SECS`] (the provider still has it cached).
+    fn note_prefix(&self, thread_id: &str, version: &str, model: &str) -> bool {
+        let k = format!("{thread_id}|{version}|{model}");
+        let now = crate::appdb::now_unix();
+        let mut w = self.reply.warmed.lock();
+        w.retain(|_, t| now - *t < WARM_SKIP_SECS);
+        if w.contains_key(&k) {
+            return false;
+        }
+        w.insert(k, now);
+        true
     }
 
     // ---------------------------------------------------------------- feedback, kept drafts, local chips
@@ -1271,7 +1437,7 @@ impl AiService {
             return Ok(());
         }
         let db = self.appdb()?;
-        let stored = self.stored_set(&db, &ev.thread_id);
+        let stored = self.stored_set(&db, &ev.thread_id, None).filter(|s| s.set.version == ev.version).or_else(|| self.stored_set(&db, &ev.thread_id, Some(&ev.version)));
         let now = crate::appdb::now_unix();
         let ctx_row = |kind: &str| ChipEventRow {
             at: now,
@@ -1312,7 +1478,14 @@ impl AiService {
             AiReplyEventKind::Answered => {
                 let mut r = ctx_row("answered");
                 r.chip_id = ev.chip_id.clone();
-                r.slot = ev.slot.clone();
+                // Remembered under the canonical slot (kind + noun), so the next call's
+                // differently worded slot still finds his earlier answers.
+                let c = chip(&ev.chip_id);
+                let need = c.as_ref().and_then(|c| c.needs.as_ref());
+                r.slot = match need {
+                    Some(n) => Some(chips::canon_slot(n.kind, ev.slot.as_deref().unwrap_or(&n.slot), &n.question)),
+                    None => ev.slot.clone(),
+                };
                 r.answer = ev.answer.clone().map(|a| a.chars().take(200).collect());
                 db.chip_event_add(&r).map_err(ce)?;
             }
@@ -1357,10 +1530,22 @@ impl AiService {
         Ok(())
     }
 
+    /// A background chips call failed: its place in the day's allowance comes back.
+    fn refund_auto_chips(&self) {
+        let Ok(db) = self.appdb() else { return };
+        let key = super::auto::chips_quota_key(crate::appdb::now_unix());
+        let used: u32 = db.reply_state_get(&key).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
+        if used > 0 {
+            let _ = db.reply_state_set(&key, &(used - 1).to_string());
+        }
+    }
+
     /// A chips call for the thread failed: local chips may stand in for a while (§6.7, §18).
     pub fn note_chips_failed(&self, thread_id: &str) {
         if let Ok(db) = self.appdb() {
-            let _ = db.reply_state_set(&format!("{CHIPS_FAILED}{thread_id}"), &crate::appdb::now_unix().to_string());
+            let now = crate::appdb::now_unix();
+            let _ = db.reply_state_prune_before(CHIPS_FAILED, now - CHIPS_FAILED_TTL);
+            let _ = db.reply_state_set(&format!("{CHIPS_FAILED}{thread_id}"), &now.to_string());
         }
     }
 
@@ -1368,6 +1553,12 @@ impl AiService {
     pub fn reply_keep(&self, thread_id: &str, version: &str, chip_id: &str, draft_id: Option<&str>) -> CmdResult<()> {
         let db = self.appdb()?;
         let k = format!("kept:{thread_id}:{chip_id}");
+        // Kept drafts of an older version of this thread are dead links: dropped on write.
+        for (key, v) in db.reply_state_prefix(&format!("kept:{thread_id}:")).unwrap_or_default() {
+            if serde_json::from_str::<(String, String)>(&v).is_ok_and(|(ver, _)| ver != version) {
+                let _ = db.reply_state_delete_prefix(&key);
+            }
+        }
         let r = match draft_id {
             Some(id) => db.reply_state_set(&k, &serde_json::to_string(&(version, id)).unwrap_or_default()),
             None => db.reply_state_delete_prefix(&k).map(|_| ()),
@@ -1397,7 +1588,7 @@ impl AiService {
             return Ok(None);
         }
         let owner = self.owner(mail);
-        let f = facts::build(&t, &owner);
+        let f = self.facts_of(&t, &owner);
         if !(f.owner_role == facts::HeaderRole::To || f.named_owner) || f.sent_last {
             return Ok(None);
         }
@@ -1467,7 +1658,7 @@ impl AiService {
             current: true,
             newer_messages: 0,
             quiet: None,
-            language: "English".into(),
+            language: self.local_language(&db, &f),
             asks: vec![],
             chips: out,
             risk_note: None,
@@ -1527,7 +1718,13 @@ impl AiService {
     }
 
     pub fn reply_memory_forget(&self) -> CmdResult<()> {
-        self.appdb()?.reply_forget_learned().map_err(|e| err("internal", e.to_string()))
+        let db = self.appdb()?;
+        db.reply_forget_learned().map_err(|e| err("internal", e.to_string()))?;
+        // Cards again from his replies alone (greetings and sign-offs he corrected were lessons).
+        for (acct, addr, name) in db.contact_card_all().unwrap_or_default() {
+            memory::cards::rebuild(&db, &acct, &addr, name.as_deref());
+        }
+        Ok(())
     }
 
     /// `ai_reply_lesson_set`: remove an avoided phrase; accept a proposed note (appended to the

@@ -87,16 +87,6 @@
               "source": null,
               "start": 60,
               "text": "Friday"
-            },
-            {
-              "fix": null,
-              "id": "f4",
-              "kind": "missedAsk",
-              "note": "Doesn't answer: 'please approve PO-4471'",
-              "severity": "high",
-              "source": null,
-              "start": 0,
-              "text": ""
             }
           ],
           "sources": [
@@ -207,7 +197,7 @@
   "provider": "openrouter",
   "quiet": {
     "repliedAt": 1796464900,
-    "why": "You replied"
+    "why": "You replied."
   },
   "riskNote": "Bank details differ from Ravi's earlier invoices",
   "source": "full",

@@ -2600,6 +2600,9 @@ fn thread_extras_open_timing() {
             m.db.clear_body_cache();
             // What the UI's own read gave it (paid before; the extras call runs after it).
             let d = m.db.thread_get_with(id, &policy, &lean).unwrap().unwrap();
+            // With answer chips stored as production stores them (thread and memory blocks,
+            // a prepared draft): the open path reads, parses and dresses them too.
+            store_chip_set(&s.ai, &d, &m);
             let with_body: Vec<String> = d.messages.iter().filter(|x| x.body_html.is_some()).map(|x| x.id.clone()).collect();
             let t0 = std::time::Instant::now();
             s.ai.thread_extras(id, Some(&with_body), &m).unwrap();
@@ -2611,6 +2614,33 @@ fn thread_extras_open_timing() {
         let p = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
         println!("BENCH {name} p50 {:.2} ms p95 {:.2} ms max {:.2} ms", p(0.5), p(0.95), v[v.len() - 1]);
     }
+}
+
+/// A full chip set for `t` (with the blocks a chips call stores) and a prepared draft for its
+/// first chip, written to `ai`'s app DB: the open-path bench reads them like the app does.
+fn store_chip_set(ai: &AiService, t: &ThreadDetail, m: &dyn MailSource) {
+    use crate::ai::reply::{chips, draft, facts};
+    let owner = ai.owner(m);
+    let f = facts::build(t, &owner);
+    let wire = chips::parse(&crate::ai::reply::tests::chips_reply()).unwrap();
+    let (contacts, risk, learned) = (Default::default(), Default::default(), chips::Learned::default());
+    let ctx = chips::ValidateCtx { facts: &f, memory: &[], org_people: &[], contacts: &contacts, owner: &owner, risk: &risk, learned: &learned, source: AiChipSource::Full };
+    let mut stored = chips::validate(&wire, &ctx, 1_796_464_800);
+    stored.thread_text = draft::thread_block(&f, crate::ai::reply::THREAD_TOKENS).0;
+    stored.memory_text = "<memory>\n<card who=\"x\">Warm, brief.</card>\n</memory>".into();
+    let db = ai.appdb().unwrap();
+    let e = crate::appdb::AiCacheEntry {
+        thread_id: t.id.clone(),
+        kind: crate::ai::reply::CACHE_CHIPS.into(),
+        provider: "openrouter".into(),
+        model: "m".into(),
+        version_key: "c1".into(),
+        text: String::new(),
+        message_count: t.messages.len() as u32,
+        created_at: 1_796_464_800,
+        action: None,
+    };
+    db.ai_cache_put_meta(&e, Some(&serde_json::to_string(&stored).unwrap())).unwrap();
 }
 
 // ------------------------------------------------------------------ "Action for you" (owner request, 4 Dec 2026)

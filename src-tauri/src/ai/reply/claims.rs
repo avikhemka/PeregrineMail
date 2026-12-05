@@ -106,13 +106,15 @@ fn re(cell: &'static OnceLock<Regex>, pat: &str) -> &'static Regex {
 
 const CUR: &str = r"(?:₹|rs\.?|inr|npr|nrs\.?|रू\.?|रु\.?|\$|usd|us\$|€|eur|£|gbp)";
 const UNIT: &str = r"(?:lakhs?|lacs?|lakh|crores?|cr\.?|k|m|mn|million|billion|bn|l)";
+/// Units written in Devanagari (no ASCII word boundary after them).
+const UNIT_DEV: &str = r"(?:लाख|करोड़|करोड)";
 
 fn amount_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(
         &R,
         &format!(
-            r"(?i)(?P<pre>{CUR})?\s?(?P<num>\d{{1,3}}(?:,\d{{2,3}})+(?:\.\d+)?|\d+(?:\.\d+)?)\s?(?P<unit>{UNIT})?(?-u:\b)(?:\s?(?P<post>inr|npr|usd|eur|gbp|rupees|rs))?"
+            r"(?i)(?P<pre>{CUR})?\s?(?P<num>\d{{1,3}}(?:,\d{{2,3}})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?(?P<unit>{UNIT})(?-u:\b)|\s?(?P<unitd>{UNIT_DEV})|\s?(?-u:\b))(?:\s?(?P<post>inr|npr|usd|eur|gbp|rupees|rs))?"
         ),
     )
 }
@@ -183,7 +185,7 @@ fn promise_re() -> &'static Regex {
 }
 
 /// Nouns that name what a number is (looked for in the few words before or after it).
-const NOUNS: &[&str] = &[
+pub const NOUNS: &[&str] = &[
     "cap",
     "limit",
     "rate",
@@ -251,8 +253,8 @@ fn parse_num(s: &str) -> Option<f64> {
 
 fn unit_mult(u: &str) -> f64 {
     match u.trim_end_matches('.').to_ascii_lowercase().as_str() {
-        "l" | "lakh" | "lakhs" | "lac" | "lacs" => 100_000.0,
-        "cr" | "crore" | "crores" => 10_000_000.0,
+        "l" | "lakh" | "lakhs" | "lac" | "lacs" | "लाख" => 100_000.0,
+        "cr" | "crore" | "crores" | "करोड" | "करोड़" => 10_000_000.0,
         "k" => 1_000.0,
         "m" | "mn" | "million" => 1_000_000.0,
         "billion" | "bn" => 1_000_000_000.0,
@@ -282,7 +284,7 @@ fn fmt_val(v: f64) -> String {
 pub fn amount_value(s: &str) -> Option<f64> {
     let c = amount_re().captures(s)?;
     let v = parse_num(c.name("num")?.as_str())?;
-    Some(v * c.name("unit").map(|u| unit_mult(u.as_str())).unwrap_or(1.0))
+    Some(v * c.name("unit").or(c.name("unitd")).map(|u| unit_mult(u.as_str())).unwrap_or(1.0))
 }
 
 /// `days_from_civil` (Howard Hinnant): days since 1970-01-01.
@@ -359,8 +361,52 @@ fn push(
     out.push(Claim { kind, text: text[start..end].to_string(), start, end, norms, noun });
 }
 
-/// Every claim in `text`, ordered by position.
+/// ASCII value of a decimal digit of another script (Devanagari, Bengali, Arabic-Indic,
+/// Extended Arabic-Indic, Fullwidth), or None.
+fn other_digit(c: char) -> Option<char> {
+    let u = c as u32;
+    let base = [0x0966, 0x09E6, 0x0660, 0x06F0, 0xFF10].into_iter().find(|b| (*b..*b + 10).contains(&u))?;
+    char::from_digit(u - base, 10)
+}
+
+/// `text` with every other-script digit as its ASCII digit, and for each byte of the result
+/// the byte offset in `text` it came from (one more entry for the end).
+fn fold_digits(text: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(text.len());
+    let mut map = Vec::with_capacity(text.len() + 1);
+    for (o, c) in text.char_indices() {
+        match other_digit(c) {
+            Some(d) => {
+                out.push(d);
+                map.push(o);
+            }
+            None => {
+                out.push(c);
+                map.extend((0..c.len_utf8()).map(|k| o + k));
+            }
+        }
+    }
+    map.push(text.len());
+    (out, map)
+}
+
+/// Every claim in `text`, ordered by position. Figures written in Devanagari (or another
+/// script's) digits are read as their values: "रू ४.२ लाख" is ₹4,20,000.
 pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
+    if !text.chars().any(|c| !c.is_ascii() && other_digit(c).is_some()) {
+        return extract_ascii(text, ctx);
+    }
+    let (folded, map) = fold_digits(text);
+    let mut v = extract_ascii(&folded, ctx);
+    for c in v.iter_mut() {
+        c.start = map[c.start];
+        c.end = map[c.end];
+        c.text = text[c.start..c.end].to_string();
+    }
+    v
+}
+
+fn extract_ascii(text: &str, ctx: &Ctx) -> Vec<Claim> {
     let mut out: Vec<Claim> = Vec::new();
     let mut taken: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
     let ref_days = ctx.reference.div_euclid(86_400);
@@ -504,7 +550,7 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
             continue;
         }
         let Some(v) = parse_num(num.as_str()) else { continue };
-        let unit = c.name("unit").map(|u| u.as_str()).unwrap_or("");
+        let unit = c.name("unit").or(c.name("unitd")).map(|u| u.as_str()).unwrap_or("");
         let cur = c.name("pre").or(c.name("post")).and_then(|x| currency(x.as_str()));
         let digits = num.as_str().chars().filter(|ch| ch.is_ascii_digit()).count();
         // Long digit strings with no grouping and no currency: an account number.

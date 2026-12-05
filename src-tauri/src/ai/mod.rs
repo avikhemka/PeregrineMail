@@ -137,6 +137,11 @@ pub trait MailSource: Send + Sync {
     fn account_active(&self, account_id: &str) -> bool {
         self.account(account_id).is_some()
     }
+    /// Answer chips' risk checks: how many messages from `address` the account has received
+    /// (the mail DB's own count, capped), or None when the source cannot tell.
+    fn messages_from(&self, _account_id: &str, _address: &str) -> Option<u32> {
+        None
+    }
     /// Answer chips' reply memory: a page of the account's sent threads, newest first.
     fn sent_threads(&self, _account_id: &str, _offset: usize, _limit: usize) -> anyhow::Result<Vec<String>> {
         Ok(Vec::new())
@@ -182,6 +187,24 @@ impl MailSource for AppMail {
     }
     fn voice_samples(&self, q: &voice::VoiceQuery) -> anyhow::Result<Vec<voice::VoiceSample>> {
         Ok(self.db.with_conn(|c| voice::select(c, q))?.unwrap_or_default())
+    }
+    fn messages_from(&self, account_id: &str, address: &str) -> Option<u32> {
+        // The engine's contact row counts received mail (1 per message, saturating at 9) and
+        // sent mail (10 per message); indexed by (accountId, email). Read-only.
+        let addr = address.trim().to_ascii_lowercase();
+        let refs = self
+            .db
+            .with_conn(|c| {
+                let r: Option<i64> = c
+                    .query_row("SELECT MAX(refs) FROM Contact WHERE accountId = ?1 AND email = ?2", rusqlite::params![account_id, addr], |r| r.get(0))
+                    .ok()
+                    .flatten();
+                Ok(r)
+            })
+            .ok()
+            .flatten()
+            .flatten()?;
+        Some(((refs % 10) + (refs / 10)).clamp(0, 1_000) as u32)
     }
     fn sent_threads(&self, account_id: &str, offset: usize, limit: usize) -> anyhow::Result<Vec<String>> {
         let Some((email, _)) = self.account(account_id) else { return Ok(Vec::new()) };

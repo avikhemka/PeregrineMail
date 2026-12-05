@@ -40,7 +40,7 @@ fn fx() -> Fx {
             option_label: "Approve".into(),
             stance: "yes".into(),
         }],
-        lite: false,
+        ..Default::default()
     };
     Fx { f, memory, brief, _owner: o }
 }
@@ -211,4 +211,141 @@ fn judge_issues_validated_and_repair_conditions() {
     assert!(!should_judge(&clean, false, false, 40, false), "a clean, short, low-risk live draft: one call");
     assert!(should_judge(&clean, false, false, 40, true), "written ahead: always");
     assert!(should_judge(&clean, true, false, 40, false) && should_judge(&clean, false, true, 40, false) && should_judge(&clean, false, false, 121, false));
+}
+
+// ------------------------------------------------------------------ review fixes
+
+fn thread_of(bodies: &[(&str, &str)]) -> ThreadDetail {
+    use crate::ai::reply::tests::{p, view};
+    ThreadDetail {
+        id: "t-x".into(),
+        account_id: "a1".into(),
+        subject: "Rates".into(),
+        messages: bodies
+            .iter()
+            .enumerate()
+            .map(|(i, (who, b))| {
+                view(&format!("m{}", i + 1), p(who, &format!("{}@himalagro.example", who.to_lowercase())), vec![p("Abhi Khem", "abhi@peregrine.example")], vec![], 1_796_000_000 + i as i64 * 3_600, b)
+            })
+            .collect(),
+    }
+}
+
+use crate::types::ThreadDetail;
+
+#[test]
+fn missed_ask_matches_ids_and_stems_and_skips_other_languages() {
+    let mut x = fx();
+    x.brief.answers = vec![BriefAnswer {
+        ask: "a1".into(),
+        option: "y".into(),
+        quote: "Please approve INV-560 for ₹50,000".into(),
+        from: "Ravi".into(),
+        option_label: "Approve".into(),
+        stance: "yes".into(),
+    }];
+    let c = ctx(&x, None, &[], None);
+    // "approved" meets "approve" by its stem; INV-560 by its id.
+    let (_, v) = v1("INV-560 is approved.", &c);
+    assert!(!kinds(&v).contains(&K::MissedAsk), "{:?}", v.flags);
+    let (_, v) = v1("Ravi ji,\nAll approved from my side.", &c);
+    assert!(!kinds(&v).contains(&K::MissedAsk), "{:?}", v.flags);
+    // A reply in Nepali to an English ask: the words cannot match, so no lexical verdict.
+    let mut c = ctx(&x, None, &[], None);
+    c.language = "Nepali";
+    let (_, v) = v1("रवि जी, यो बिल अहिलेलाई स्वीकृत गरिएको छ। भोलि भुक्तानी हुन्छ। धन्यवाद।", &c);
+    assert!(!kinds(&v).contains(&K::MissedAsk), "{:?}", v.flags);
+    assert!(!kinds(&v).contains(&K::Language), "{:?}", v.flags);
+}
+
+#[test]
+fn language_names_are_compared_by_family() {
+    use crate::ai::lang::detect_plain;
+    let en = detect_plain("Thanks Ravi, the order is approved and Sita will release it today.").unwrap();
+    for w in ["English", "en", "English (UK)", "british english"] {
+        assert_eq!(language_matches(w, &en), Some(true), "{w}");
+    }
+    assert_eq!(language_matches("Nepali", &en), Some(false));
+    let rom = detect_plain("Ravi dai, bholi baithak cha, tapai aaunu hola. Ma pani aaunchu, dhanyabad.").unwrap();
+    for w in ["Nepali (Romanized)", "Nepali (romanised)", "Nepali", "ne"] {
+        assert_eq!(language_matches(w, &rom), Some(true), "{w}: {}", rom.name);
+    }
+    assert_eq!(language_matches("Klingon", &en), None, "a name it does not know is not judged");
+}
+
+#[test]
+fn judge_settles_missed_ask_and_language_candidates() {
+    let mk = |kind| AiFlag { id: "f".into(), kind, severity: AiFlagSeverity::High, text: String::new(), start: 0, fix: None, note: String::new(), source: None };
+    let v1f = vec![mk(K::MissedAsk), mk(K::Language), mk(K::Unsupported)];
+    assert_eq!(settle(v1f.clone(), &[], false).len(), 3, "no judge: they stand");
+    let kept: Vec<K> = settle(v1f.clone(), &[], true).iter().map(|f| f.kind).collect();
+    assert_eq!(kept, [K::Unsupported], "the judge read it and found nothing missing");
+    assert_eq!(settle(v1f, &[mk(K::MissedAsk)], true).len(), 2, "the judge agrees: kept");
+    // An ask he left out is never "missed".
+    let mut x = fx();
+    x.brief.left_out = vec!["Can you share the head count for the dinner?".into()];
+    let mut flags = vec![mk(K::MissedAsk), AiFlag { text: "head count for the dinner".into(), ..mk(K::MissedAsk) }, mk(K::Tone)];
+    drop_left_out(&mut flags, &x.brief, &V1::default());
+    assert_eq!(flags.iter().map(|f| f.kind).collect::<Vec<_>>(), [K::Tone]);
+}
+
+#[test]
+fn contradiction_fixes_only_unambiguous_values_in_the_drafts_notation() {
+    // A revised figure: the sources disagree on the rate, nothing is fixed automatically.
+    let o = owner();
+    let f = facts::build(&thread_of(&[("Ravi", "Our rate is 450 per bag."), ("Ravi", "Revised: the rate is now 430 per bag.")]), &o);
+    let mut x = fx();
+    x.f = f;
+    x.memory.clear();
+    let c = ctx(&x, None, &[], None);
+    let (_, v) = v1("Ravi ji,\nAgreed, rate 440 [t2].", &c);
+    let con = v.flags.iter().find(|f| f.text == "440").expect("flagged");
+    assert_eq!(con.fix, None, "sources differ: {con:?}");
+    assert!(con.note.contains("430") && con.note.contains("450"), "{}", con.note);
+    // A derived figure is not a slip of the source's total.
+    let f = facts::build(&thread_of(&[("Ravi", "The total for the order is ₹2,40,000.")]), &o);
+    x.f = f;
+    let c = ctx(&x, None, &[], None);
+    let (_, v) = v1("Ravi ji,\nHalf now, ₹1,20,000 [t1], the rest on delivery.", &c);
+    let d = v.flags.iter().find(|f| f.text == "₹1,20,000").expect("flagged");
+    assert_eq!(d.fix, None, "never rewritten to ₹2,40,000: {d:?}");
+    // The fix keeps the draft's own notation.
+    assert_eq!(in_notation("₹2,60,000", "Rs 2,40,000"), "₹2,40,000");
+    assert_eq!(in_notation("Rs. 2,60,000", "₹2,40,000"), "Rs. 2,40,000");
+    assert_eq!(in_notation("₹4.6L", "₹4,82,000"), "₹4,82,000", "different units: the source's text");
+}
+
+#[test]
+fn contact_strings_from_a_past_reply_count_only_from_his_own_half() {
+    let mut x = fx();
+    x.memory = vec![MemItem {
+        id: "m1".into(),
+        kind: AiSourceKind::PastReply,
+        label: "your mail to Ravi, 12 Nov".into(),
+        text: "[they wrote] Please pay to account 00998877665544 [you replied] Approved, call me on +977 98510 11111.".into(),
+        date: 1_794_000_000,
+        reply: Some("Approved, call me on +977 98510 11111.".into()),
+        addr: None,
+    }];
+    let c = ctx(&x, None, &[], None);
+    let (_, v) = v1("Ravi ji,\nPlease pay to 00998877665544 [m1]. Approve.", &c);
+    assert!(v.flags.iter().any(|f| f.kind == K::Unsupported && f.text == "00998877665544" && f.fix.as_deref() == Some("[account details]")), "{:?}", v.flags);
+    let (_, v) = v1("Ravi ji,\nCall me on +977 98510 11111 [m1]. Approve.", &c);
+    assert!(!v.flags.iter().any(|f| f.kind == K::Unsupported), "his own number: {:?}", v.flags);
+}
+
+#[test]
+fn devanagari_digits_are_checked() {
+    let cx = claims::Ctx::default();
+    let a = claims::extract("रू ४.२ लाख", &cx);
+    let b = claims::extract("₹4,20,000", &cx);
+    assert!(a.len() == 1 && a[0].agrees(&b[0]), "{a:?} {b:?}");
+    assert_eq!(a[0].text, "रू ४.२ लाख");
+    let x = fx();
+    let mut c = ctx(&x, None, &[], None);
+    c.language = "Nepali";
+    let (_, v) = v1("रवि जी, PO-4471 रू ९,९९,००० मा स्वीकृत छ।", &c);
+    assert!(v.flags.iter().any(|f| matches!(f.kind, K::Unsupported | K::Contradicted) && f.text.contains("९,९९,०००")), "{:?}", v.flags);
+    let (_, v) = v1("रवि जी, PO-4471 रू ४,८२,००० मा स्वीकृत छ [t1]।", &c);
+    assert!(!v.flags.iter().any(|f| matches!(f.kind, K::Unsupported | K::Contradicted)), "{:?}", v.flags);
 }

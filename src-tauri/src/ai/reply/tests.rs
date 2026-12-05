@@ -504,10 +504,18 @@ async fn preparation_writes_ahead_and_a_pick_replays_without_a_request() {
     let evs = until(&mut rx, |e| matches!(e, Ev::Verify(_))).await;
     assert!(evs.iter().any(|e| matches!(e, Ev::Done(t) if t == &pd.body)));
     assert_eq!(f.seen.lock().len(), n, "no request");
-    // A style profile edit kills it.
+    // The preparation was written for the chip's own recipients, Cc included (reply all).
+    let prep = f.seen.lock().iter().find(|x| stage(&x.body) == "draft").map(|x| user_of(&x.body)).unwrap();
+    assert!(prep.contains("Recipients are fixed: To ravi@himalagro.example; Cc sita@peregrine.example."), "{prep}");
+    // A style profile edit kills it: extras show none, and a pick writes a fresh draft.
     s.ai.style_set("a1", "Short and warm.").unwrap();
     let c = s.ai.thread_extras("t-po", None, m.as_ref()).unwrap().chips.unwrap();
     assert!(c.chips[0].prepared.is_none(), "voice hash changed");
+    let n = f.seen.lock().len();
+    let st = s.ai.reply_draft(&args, m.as_ref(), Arc::new(Chan(tx.clone()))).unwrap();
+    assert!(!st.attached, "the old voice's draft is never replayed");
+    let _ = until(&mut rx, |e| matches!(e, Ev::Verify(v) if v.stage == AiVerifyStage::Final)).await;
+    assert!(f.seen.lock()[n..].iter().any(|x| stage(&x.body) == "draft"), "a draft request went");
     // Spend logs the preparation under reply-prepare.
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(s.ai.spend(0, 0).unwrap().by_feature.iter().any(|r| r.key == "reply-prepare"));
@@ -608,14 +616,20 @@ async fn feedback_logs_events_learns_and_respects_the_switch() {
     s.ai.chips_settings_set(&AiChipsSettingsInput { learn: Some(false), ..Default::default() }).unwrap();
     s.ai.reply_feedback(&ev(AiReplyEventKind::Picked)).unwrap();
     assert_eq!(db.chip_events(&["picked"], 0, 10).unwrap().len(), 1);
-    // Forget everything learned.
-    s.ai.reply_memory_forget().unwrap();
-    assert_eq!(db.reply_memory_counts().unwrap().events, 0);
     // Kept drafts.
     s.ai.reply_keep("t-po", &set.version, &set.chips[0].id, Some("draft-9")).unwrap();
     assert_eq!(s.ai.thread_extras("t-po", None, m.as_ref()).unwrap().chips.unwrap().chips[0].draft_id.as_deref(), Some("draft-9"));
     s.ai.reply_keep("t-po", &set.version, &set.chips[0].id, None).unwrap();
     assert_eq!(s.ai.thread_extras("t-po", None, m.as_ref()).unwrap().chips.unwrap().chips[0].draft_id, None);
+    // Forget everything learned: events, lessons, the card's learned length, and the stored
+    // sets whose order and why-lines came from them.
+    let mut card = crate::appdb::ContactCard { account_id: "a1".into(), addr: "ravi@himalagro.example".into(), length_bias: 0.5, ..Default::default() };
+    card.domain = "himalagro.example".into();
+    db.contact_card_put(&card).unwrap();
+    s.ai.reply_memory_forget().unwrap();
+    assert_eq!(db.reply_memory_counts().unwrap().events, 0);
+    assert!(db.contact_card_get("a1", "ravi@himalagro.example").unwrap().is_none_or(|c| c.length_bias == 1.0));
+    assert!(s.ai.thread_extras("t-po", None, m.as_ref()).unwrap().chips.is_none(), "stored sets go too");
 }
 
 #[test]
@@ -741,7 +755,16 @@ async fn contract_fixtures_match_the_serde_shapes() {
     });
     full.chips[0].draft_id = Some("d1".into());
     full.chips[0].why = Some("you approved 6 of 7 like this from Ravi".into());
-    full.quiet = Some(AiChipQuiet { why: "You replied".into(), replied_at: Some(1_796_464_900) });
+    // The quiet block as the core writes it (he sent the newest message), not hand-set.
+    {
+        let mut t = po_thread();
+        t.messages.push(view("m9", p("Abhi Khem", "abhi@peregrine.example"), vec![p("Ravi Shah", "ravi@himalagro.example")], vec![], 1_796_464_900, "Approved."));
+        m.threads.lock().insert("t-po".into(), t);
+        full.quiet = s.ai.thread_extras("t-po", None, m.as_ref()).unwrap().chips.unwrap().quiet;
+        assert_eq!(full.quiet.as_ref().and_then(|q| q.replied_at), Some(1_796_464_900));
+        m.threads.lock().insert("t-po".into(), po_thread());
+    }
+    let _ = AiChipQuiet { why: String::new(), replied_at: None };
     full.risk_note = Some("Bank details differ from Ravi's earlier invoices".into());
     write("chip-set-full.json", serde_json::to_value(&full).unwrap());
     // What the UI sends parses (api.ts wrappers: optional fields left out, nulls where typed).
@@ -823,4 +846,196 @@ async fn cancelling_a_chip_draft_stops_it_and_logs_what_it_used() {
     assert!(!evs.iter().any(|e| matches!(e, Ev::Done(_))));
     let sp = s.ai.spend(0, 0).unwrap();
     assert!(sp.by_feature.iter().any(|r| r.key == "reply-draft"), "the cancelled request is still logged");
+}
+
+// ------------------------------------------------------------------ review fixes
+
+/// A two-ask reply: approve PO-4471 (a1) and the delivery date (a2), answered all at once.
+fn chips_two_asks() -> String {
+    json!({
+      "language": "English",
+      "no_reply": { "p": 0.05, "why": "" },
+      "asks": [
+        { "id": "a1", "from": "Ravi", "quote": "please approve PO-4471", "kind": "approval", "msg": "t1", "due": null,
+          "options": [{"id":"y","label":"Approve","stance":"yes"},{"id":"h","label":"Hold","stance":"defer"}], "predicted": "y" },
+        { "id": "a2", "from": "Ravi", "quote": "Delivery by 12 Dec", "kind": "request", "msg": "t1", "due": null,
+          "options": [{"id":"ok","label":"Fine","stance":"yes"},{"id":"no","label":"Too late","stance":"no"}], "predicted": "ok" }
+      ],
+      "chips": [
+        { "label": "Answer both", "intent": "answer_all", "p": 0.8, "mode": "reply", "to": [], "add_cc": [], "drop_cc": [],
+          "answers": [{"ask":"a1","option":"y"},{"ask":"a2","option":"ok"}],
+          "brief": { "stance": "Approves and accepts the date.", "points": [], "commitments": [] }, "needs": null, "risk": "med" },
+        { "label": "Hold, need the GRN", "intent": "defer", "p": 0.1, "mode": "reply", "to": [], "add_cc": [], "drop_cc": [],
+          "answers": [{"ask":"a1","option":"h"}],
+          "brief": { "stance": "Holds.", "points": [], "commitments": [] }, "needs": null, "risk": "low" }
+      ]
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn answer_each_choices_reach_the_draft_the_check_the_judge_and_never_get_repaired_back() {
+    const HOLD: &str = "<email>Ravi ji,\n\nI am holding PO-4471 for now [t1].\n\nRegards</email>";
+    let judge = r#"{"ok": false, "issues": [{"span": "", "kind": "missed_ask", "severity": "high", "fix": null, "source": null}]}"#;
+    let f = fake(Arc::new(move |b: &serde_json::Value| match stage(b) {
+        "chips" => chips_two_asks(),
+        "judge" => judge.to_string(),
+        "repair" => DRAFT_OK.to_string(),
+        _ => HOLD.to_string(),
+    }))
+    .await;
+    let s = svc(&f.base);
+    s.ai.chips_settings_set(&AiChipsSettingsInput { prepare: Some(false), ..Default::default() }).unwrap();
+    let m = mail();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let set = chips_set(&s, &m, &mut rx, &tx).await;
+    let all = set.chips.iter().find(|c| c.combine).expect("answer each");
+    // He changes Approve → Hold and leaves the delivery date out.
+    let args = AiReplyDraftArgs {
+        account_id: "a1".into(),
+        thread_id: "t-po".into(),
+        version: set.version.clone(),
+        chip_id: all.id.clone(),
+        draft_id: "d1".into(),
+        answers: Some(vec![AiAskAnswer { ask: "a1".into(), option: "h".into() }, AiAskAnswer { ask: "a2".into(), option: "ok".into() }]),
+        skip_asks: Some(vec!["a2".into()]),
+        ..Default::default()
+    };
+    s.ai.reply_draft(&args, m.as_ref(), Arc::new(Chan(tx.clone()))).unwrap();
+    let evs = until(&mut rx, |e| matches!(e, Ev::Verify(v) if v.stage == AiVerifyStage::Final)).await;
+    let fin = evs.iter().find_map(|e| if let Ev::Verify(v) = e { (v.stage == AiVerifyStage::Final).then(|| v.clone()) } else { None }).unwrap();
+    assert!(!fin.verify.flags.iter().any(|f| f.kind == AiFlagKind::MissedAsk), "{:?}", fin.verify.flags);
+    assert!(fin.rewrite.is_none(), "never rewritten back to the predicted answers");
+    let seen = f.seen.lock().clone();
+    let stages: Vec<&str> = seen.iter().map(|x| stage(&x.body)).collect();
+    assert_eq!(stages, ["chips", "draft", "judge"], "no repair");
+    // Draft and judge read the same brief: his Hold, the date left out.
+    for st in ["draft", "judge"] {
+        let u = user_of(&seen.iter().find(|x| stage(&x.body) == st).unwrap().body);
+        assert!(u.contains("\"answer\":\"Hold\"") && !u.contains("\"answer\":\"Approve\""), "{st}: {u}");
+        assert!(u.contains("\"left_out\":[\"Delivery by 12 Dec\"]"), "{st}: {u}");
+    }
+}
+
+#[tokio::test]
+async fn an_unchanged_answer_each_sheet_uses_the_prepared_draft() {
+    let f = fake(Arc::new(|b: &serde_json::Value| match stage(b) {
+        "chips" => chips_two_asks(),
+        "judge" => JUDGE_OK.to_string(),
+        _ => DRAFT_OK.to_string(),
+    }))
+    .await;
+    let s = svc(&f.base);
+    let m = mail();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let _ = chips_set(&s, &m, &mut rx, &tx).await;
+    let again = match until(&mut rx, |e| matches!(e, Ev::Chips(_))).await.pop().unwrap() {
+        Ev::Chips(c) => *c,
+        _ => unreachable!(),
+    };
+    let all = again.chips.iter().find(|c| c.combine).unwrap();
+    assert!(all.prepared.is_some(), "slot 1 prepared");
+    let n = f.seen.lock().len();
+    let args = AiReplyDraftArgs {
+        account_id: "a1".into(),
+        thread_id: "t-po".into(),
+        version: again.version.clone(),
+        chip_id: all.id.clone(),
+        draft_id: "d1".into(),
+        // The sheet sends its choices back unchanged (another order).
+        answers: Some(vec![AiAskAnswer { ask: "a2".into(), option: "ok".into() }, AiAskAnswer { ask: "a1".into(), option: "y".into() }]),
+        skip_asks: Some(vec![]),
+        ..Default::default()
+    };
+    let st = s.ai.reply_draft(&args, m.as_ref(), Arc::new(Chan(tx.clone()))).unwrap();
+    assert!(st.attached);
+    let _ = until(&mut rx, |e| matches!(e, Ev::Verify(_))).await;
+    assert_eq!(f.seen.lock().len(), n, "no request");
+}
+
+#[tokio::test]
+async fn a_message_during_preparation_makes_the_set_stale_and_nothing_is_prepared() {
+    let f = fake_slow(default_router(DRAFT_OK, JUDGE_OK), "draft", 30).await;
+    let s = svc(&f.base);
+    let m = mail();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let first = chips_set(&s, &m, &mut rx, &tx).await;
+    assert!(first.current);
+    // A new message lands while slot 1 is being written.
+    let mut t = po_thread();
+    t.messages.push(view("m2", p("Ravi Shah", "ravi@himalagro.example"), vec![p("Abhi Khem", "abhi@peregrine.example")], vec![], 1_796_100_000, "Any update?"));
+    m.threads.lock().insert("t-po".into(), t);
+    let again = match until(&mut rx, |e| matches!(e, Ev::Chips(_))).await.pop().unwrap() {
+        Ev::Chips(c) => *c,
+        _ => unreachable!(),
+    };
+    assert!(!again.current, "dressed against the thread as it is now");
+    assert!(again.chips.iter().all(|c| c.prepared.is_none()));
+    let db = s.ai.appdb().unwrap();
+    assert!(db.ai_cache_prefix_meta("t-po", CACHE_REPLY).unwrap().is_empty(), "the preparation was not stored");
+}
+
+#[tokio::test]
+async fn lite_chips_draft_grounded_in_memory_and_current_lite_beats_a_stale_full_set() {
+    const CAP: &str = "<email>Ravi ji,\n\nApproved, keep the cap at 4.5 lakh [m1].\n\nRegards</email>";
+    let f = fake(default_router(CAP, JUDGE_OK)).await;
+    let s = svc(&f.base);
+    s.ai.chips_settings_set(&AiChipsSettingsInput { prepare: Some(false), ..Default::default() }).unwrap();
+    let m = mail();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    // A full set for the first message.
+    let _ = chips_set(&s, &m, &mut rx, &tx).await;
+    // His earlier reply to Ravi: "cap at 4.5 lakh".
+    let db = s.ai.appdb().unwrap();
+    db.reply_pair_put(&crate::appdb::ReplyPair {
+        account_id: "a1".into(),
+        thread_id: "old".into(),
+        in_msg: "i0".into(),
+        out_msg: "o0".into(),
+        counterpart: "ravi@himalagro.example".into(),
+        domain: "himalagro.example".into(),
+        in_text: "Please approve the urea PO.".into(),
+        out_text: "Approved. Please keep the cap at 4.5 lakh for Q4.".into(),
+        intent: "approve".into(),
+        thread_kind: "approval".into(),
+        out_words: 10,
+        sent_at: 1_795_000_000,
+        ..Default::default()
+    })
+    .unwrap();
+    // A new message, and an automatic line with lite chips for it.
+    let mut t = po_thread();
+    t.messages.push(view("m2", p("Ravi Shah", "ravi@himalagro.example"), vec![p("Abhi Khem", "abhi@peregrine.example")], vec![], 1_796_100_000, "Please approve the PO today."));
+    m.threads.lock().insert("t-po".into(), t.clone());
+    let meta = s.ai.lite_meta(&t, r#"[{"l":"Approve PO-4471","i":"approve","g":"Approves it.","m":"reply","q":false},{"l":"Hold, need GRN","i":"defer","g":"Holds.","m":"reply","q":false}]"#, m.as_ref()).unwrap();
+    let e = crate::appdb::AiCacheEntry {
+        thread_id: "t-po".into(),
+        kind: crate::ai::auto::KIND_LINE.into(),
+        provider: "openrouter".into(),
+        model: "test/model".into(),
+        version_key: "x".into(),
+        text: "Ravi asks again.".into(),
+        message_count: 2,
+        created_at: 1_796_100_100,
+        action: None,
+    };
+    db.ai_cache_put_meta(&e, Some(&meta)).unwrap();
+    let c = s.ai.thread_extras("t-po", None, m.as_ref()).unwrap().chips.unwrap();
+    assert_eq!((c.source, c.current), (AiChipSource::Lite, true), "the current lite set, not the stale full one");
+    assert_eq!(c.language, "English");
+    let args = AiReplyDraftArgs {
+        account_id: "a1".into(),
+        thread_id: "t-po".into(),
+        version: c.version.clone(),
+        chip_id: c.chips[0].id.clone(),
+        draft_id: "d1".into(),
+        ..Default::default()
+    };
+    s.ai.reply_draft(&args, m.as_ref(), Arc::new(Chan(tx.clone()))).unwrap();
+    let evs = until(&mut rx, |e| matches!(e, Ev::Verify(v) if v.stage == AiVerifyStage::Final) || matches!(e, Ev::Error(_))).await;
+    let fin = evs.iter().find_map(|e| if let Ev::Verify(v) = e { (v.stage == AiVerifyStage::Final).then(|| v.clone()) } else { None }).expect("final");
+    assert!(!fin.verify.flags.iter().any(|f| matches!(f.kind, AiFlagKind::Unsupported | AiFlagKind::Contradicted)), "his own figure is a source: {:?}", fin.verify.flags);
+    assert!(fin.verify.sources.iter().any(|x| x.id.starts_with('m')), "{:?}", fin.verify.sources);
+    let du = user_of(&f.seen.lock().iter().rev().find(|x| stage(&x.body) == "draft").unwrap().body);
+    assert!(du.contains("cap at 4.5 lakh") && du.contains("Write in English"), "memory and language reach the draft");
 }

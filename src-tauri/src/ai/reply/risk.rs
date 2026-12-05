@@ -8,6 +8,8 @@ use super::facts::{ThreadFacts, domain_of};
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RiskFlags {
     pub bank_change: bool,
+    /// The sender's earlier mail holds account details, and they are not these.
+    pub bank_differs: bool,
     /// The known domain the sender's resembles.
     pub lookalike: Option<String>,
     pub new_sender_money: bool,
@@ -29,6 +31,8 @@ pub struct SenderHistory {
 
 const BANK_WORDS: &[&str] = &[
     "bank details",
+    "account details",
+    "payment details",
     "bank account",
     "account number",
     "account no",
@@ -53,8 +57,11 @@ impl RiskFlags {
 
     /// The amber risk line (§3.1), or None.
     pub fn note(&self) -> Option<String> {
-        if self.bank_change {
+        if self.bank_change && self.bank_differs {
             return Some("Bank details differ from this sender's earlier mail. Verify by phone before paying.".into());
+        }
+        if self.bank_change {
+            return Some("This mail changes bank or payment details. Verify by phone before paying.".into());
         }
         if let Some(d) = &self.lookalike {
             return Some(format!("The sender's address looks like {d} but is not it."));
@@ -77,20 +84,49 @@ pub fn assess(f: &ThreadFacts, h: &SenderHistory) -> RiskFlags {
     let sender = f.msgs.iter().rev().find(|m| !m.from_owner).and_then(|m| m.from.clone());
     let text: String = f.msgs.iter().filter(|m| !m.from_owner).map(|m| m.text.as_str()).collect::<Vec<_>>().join("\n");
     let lower = text.to_lowercase();
-    // Bank change: account-like strings or "bank details" with a change word, absent in (or
-    // different from) the sender's earlier mail.
-    let accounts: Vec<String> = f
-        .entities
-        .iter()
-        .filter(|(n, c)| c.kind == ClaimKind::Account && f.msgs.get(n - 1).is_some_and(|m| !m.from_owner))
-        .map(|(_, c)| c.text.clone())
-        .collect();
-    let bank_talk = BANK_WORDS.iter().any(|w| lower.contains(w));
-    let change_talk = CHANGE_WORDS.iter().any(|w| contains_word(&lower, w));
-    if (bank_talk || !accounts.is_empty()) && change_talk {
+    // Bank change: in one sentence of a mail from someone else, a bank word (whole words) or an
+    // account string together with a change word. A digit run that is a phone number (beside
+    // "mob", "tel", … or in the signature lines) is not an account.
+    let mut accounts: Vec<String> = Vec::new();
+    let mut changed = false;
+    for m in f.msgs.iter().filter(|m| !m.from_owner) {
+        let lines: Vec<(usize, &str)> = {
+            let mut v = Vec::new();
+            let mut at = 0;
+            for l in m.text.split_inclusive('\n') {
+                if !l.trim().is_empty() {
+                    v.push((at, l));
+                }
+                at += l.len();
+            }
+            v
+        };
+        // The signature: the last two lines of a message of four or more.
+        let tail_from = if lines.len() >= 4 { lines.iter().rev().nth(1).map(|(o, _)| *o).unwrap_or(usize::MAX) } else { usize::MAX };
+        for (s0, e0) in claims::sentences(&m.text) {
+            let sent = &m.text[s0..e0];
+            let lower = sent.to_lowercase();
+            let bank = bank_words(sent, &lower);
+            let accts: Vec<String> = claims::extract(sent, &claims::Ctx::default())
+                .into_iter()
+                .filter(|c| c.kind == ClaimKind::Account)
+                .filter(|c| !phone_like(sent, c, s0 + c.start >= tail_from && !bank))
+                .map(|c| c.text)
+                .collect();
+            if (bank || !accts.is_empty()) && CHANGE_WORDS.iter().any(|w| contains_word(&lower, w)) {
+                changed = true;
+            }
+            accounts.extend(accts);
+        }
+    }
+    if changed {
         let earlier = h.earlier_texts.join("\n");
+        let earlier_accts: Vec<String> =
+            claims::extract(&earlier, &claims::Ctx::default()).into_iter().filter(|c| c.kind == ClaimKind::Account && !phone_like(&earlier, c, false)).map(|c| c.text).collect();
         let all_seen = !accounts.is_empty() && accounts.iter().all(|a| earlier.contains(a.as_str()));
         r.bank_change = !all_seen;
+        // "Differ" only when the earlier mail really holds other account details.
+        r.bank_differs = r.bank_change && !earlier_accts.is_empty() && accounts.iter().any(|a| !earlier_accts.contains(a));
     }
     if let Some(s) = &sender {
         let d = domain_of(&s.email);
@@ -105,7 +141,15 @@ pub fn assess(f: &ThreadFacts, h: &SenderHistory) -> RiskFlags {
                 }
             }
         }
-        let first_contact = h.earlier_texts.is_empty() && !h.has_card && h.prior_messages.unwrap_or(0) == 0 && !f.msgs.iter().any(|m| m.from_owner);
+        // First contact: no earlier mail from the address in the mail DB (when it can tell);
+        // when it cannot, not while the sender's domain is one he has exchanged mail with.
+        let domain_known = h.known_domains.iter().any(|(k, n)| *k == d && *n >= 1);
+        let no_history = h.earlier_texts.is_empty() && !h.has_card && !f.msgs.iter().any(|m| m.from_owner);
+        let first_contact = no_history
+            && match h.prior_messages {
+                Some(n) => n == 0,
+                None => !domain_known,
+            };
         let asks_money =
             MONEY_WORDS.iter().any(|w| contains_word(&lower, w)) && f.entities.iter().any(|(_, c)| matches!(c.kind, ClaimKind::Amount | ClaimKind::Account));
         r.new_sender_money = first_contact && asks_money && super::facts::is_external(&s.email, &f.org_domains);
@@ -113,6 +157,28 @@ pub fn assess(f: &ThreadFacts, h: &SenderHistory) -> RiskFlags {
     let external_all = f.roster.iter().filter(|x| x.external).count();
     r.large_audience = f.audience() > 10 || (external_all > 1 && f.roster.len() > 2);
     r
+}
+
+/// An account-like digit run that is really a phone number: ten digits beside "mob", "phone",
+/// "tel", "cell", "whatsapp", or any run in the message's last lines (the signature).
+fn phone_like(text: &str, c: &claims::Claim, in_tail: bool) -> bool {
+    let digits = c.text.chars().filter(|d| d.is_ascii_digit()).count();
+    if c.text.contains('@') {
+        return false;
+    }
+    let before = text[..c.start].chars().rev().take(24).collect::<String>().chars().rev().collect::<String>().to_lowercase();
+    let near_phone = ["mob", "mobile", "phone", "tel", "cell", "whatsapp", "ph", "contact"].iter().any(|w| contains_word(&before, w));
+    (digits == 10 && near_phone) || (in_tail && digits <= 12)
+}
+
+/// A bank word in the sentence (whole words). "SWIFT" and "UPI" are also ordinary words or
+/// parts of them ("a swift reply"): they count written in capitals or beside "code" / "id".
+fn bank_words(sent: &str, lower: &str) -> bool {
+    BANK_WORDS.iter().any(|w| match *w {
+        "swift" => contains_word(sent, "SWIFT") || contains_word(lower, "swift code") || contains_word(lower, "swift/bic") || contains_word(lower, "swift bic"),
+        "upi" => contains_word(sent, "UPI") || contains_word(lower, "upi id"),
+        _ => contains_word(lower, w),
+    })
 }
 
 fn contains_word(l: &str, w: &str) -> bool {
@@ -172,6 +238,40 @@ mod tests {
         // No change wording: not flagged.
         let t4 = thread(p("Ravi", "ravi@himalagro.example"), "Pay INV-221 to the usual bank account please.", 0);
         assert!(!assess(&facts::build(&t4, &owner()), &h).bank_change);
+    }
+
+    #[test]
+    fn ordinary_mail_is_not_a_bank_change() {
+        let h = SenderHistory { known_domains: vec![("himalagro.example".into(), 9)], prior_messages: Some(20), ..Default::default() };
+        let ravi = || p("Ravi", "ravi@himalagro.example");
+        for body in [
+            "Hi,\nPlease approve the new order PO-7810 for ₹2,10,000.\nRegards,\nRavi Shah\nMob: 9841234567",
+            "Thanks for the swift update on the new PO, please approve.",
+            "The warehouse is occupied, so the new delivery date is Friday. Please approve PO-12.",
+            "We changed the delivery address. Separately, please pay INV-221 to the usual bank account.",
+        ] {
+            let r = assess(&facts::build(&thread(ravi(), body, 0), &owner()), &h);
+            assert!(!r.bank_change, "{body}: {r:?}");
+            assert!(r.note().is_none(), "{body}");
+        }
+        // A real change says "differ" only when earlier mail holds other details.
+        let t = thread(ravi(), "Our SWIFT code has changed. Please pay INV-9 to account 00123456789012 instead.", 0);
+        let r = assess(&facts::build(&t, &owner()), &h);
+        assert!(r.bank_change && !r.bank_differs);
+        assert!(r.note().unwrap().starts_with("This mail changes bank or payment details"));
+        let h2 = SenderHistory { earlier_texts: vec!["Pay to account 00999988887777".into()], ..h.clone() };
+        let r = assess(&facts::build(&t, &owner()), &h2);
+        assert!(r.bank_differs && r.note().unwrap().starts_with("Bank details differ"));
+    }
+
+    #[test]
+    fn a_known_sender_he_never_answered_is_no_first_contact() {
+        let t = thread(p("Accounts", "accounts@newvendor.example"), "Please pay INV-601 for ₹48,000 for November.", 0);
+        let f = facts::build(&t, &owner());
+        assert!(!assess(&f, &SenderHistory { prior_messages: Some(11), ..Default::default() }).new_sender_money, "eleven invoices before");
+        assert!(assess(&f, &SenderHistory { prior_messages: Some(0), ..Default::default() }).new_sender_money);
+        // Unknown count: not while the domain is one he has mail with.
+        assert!(!assess(&f, &SenderHistory { known_domains: vec![("newvendor.example".into(), 2)], ..Default::default() }).new_sender_money);
     }
 
     #[test]

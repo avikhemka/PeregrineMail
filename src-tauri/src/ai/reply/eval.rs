@@ -81,14 +81,21 @@ pub struct Memory {
     pub pairs: Vec<Pair>,
     pub cards: Vec<Card>,
     pub org: Vec<Org>,
+    /// Earlier messages from the sender the mail DB knows (None: it cannot tell).
+    pub prior_messages: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct Recorded {
     pub chips: String,
+    /// An automatic line's `Chips:` JSON instead of a chips call (lite chips).
+    pub lite: String,
     pub draft: String,
     pub judge: String,
+    /// Answer each: his choices and the asks he left out, for the top chip's draft.
+    pub answers: Vec<crate::types::AiAskAnswer>,
+    pub skip: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -108,6 +115,15 @@ pub struct Expect {
     pub forbidden_strings: Vec<String>,
     pub risk_note: Option<bool>,
     pub max_words: Option<usize>,
+    /// Flag kinds the final draft must carry / must not carry (after V1, the judge, fixes).
+    pub flags: Vec<String>,
+    pub no_flags: Vec<String>,
+    /// No high flag at all on the final draft (other than a placeholder).
+    pub no_high: bool,
+    /// The set's language contains this (case-insensitive).
+    pub language: Option<String>,
+    /// The top chip's question contains this.
+    pub question_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -219,29 +235,44 @@ pub fn run_case(db: &AppDb, c: &Case) -> Outcome {
             .unwrap_or_default(),
         known_domains: db.reply_pair_domains("eval").unwrap_or_default(),
         has_card: cp.as_deref().is_some_and(|x| db.contact_card_get("eval", x).ok().flatten().is_some()),
-        prior_messages: None,
+        prior_messages: c.memory.prior_messages,
     };
     let risk = risk::assess(&f, &h);
     let contacts: HashSet<String> = db.contact_card_addrs("eval").unwrap_or_default().into_iter().collect();
     let learned = Learned::default();
-    let wire = match chips::parse(&c.recorded.chips) {
-        Ok(w) => w,
-        Err(e) => {
-            out.failures.push(format!("schema: {e}"));
-            return out;
-        }
-    };
+    let lite = !c.recorded.lite.is_empty();
     let ctx = ValidateCtx {
         facts: &f,
-        memory: &pk.items,
-        org_people: &pk.org_people,
+        memory: if lite { &[] } else { &pk.items },
+        org_people: if lite { &[] } else { &pk.org_people },
         contacts: &contacts,
         owner: &owner,
         risk: &risk,
         learned: &learned,
-        source: AiChipSource::Full,
+        source: if lite { AiChipSource::Lite } else { AiChipSource::Full },
     };
-    let stored = chips::validate(&wire, &ctx, now);
+    let stored = if lite {
+        // As the app does it: the line's chips, the language worked out locally.
+        let language = f
+            .msgs
+            .iter()
+            .rev()
+            .find(|m| !m.from_owner)
+            .and_then(|m| crate::ai::lang::detect_plain(&m.text))
+            .filter(|d| d.code != "und")
+            .map(|d| d.name)
+            .unwrap_or_else(|| "English".into());
+        chips::validate_lite(&chips::parse_lite(&c.recorded.lite), &ctx, now, &language)
+    } else {
+        let wire = match chips::parse(&c.recorded.chips) {
+            Ok(w) => w,
+            Err(e) => {
+                out.failures.push(format!("schema: {e}"));
+                return out;
+            }
+        };
+        chips::validate(&wire, &ctx, now)
+    };
     let set = &stored.set;
     let e = &c.expect;
     let intents: Vec<&str> = set.chips.iter().map(|x| chips::intent_id(x.intent)).collect();
@@ -298,17 +329,35 @@ pub fn run_case(db: &AppDb, c: &Case) -> Outcome {
     if let Some(r) = e.risk_note
         && set.risk_note.is_some() != r
     {
-        fail(format!("risk line: expected {r}"));
+        fail(format!("risk line: expected {r}, got {:?}", set.risk_note));
+    }
+    if let Some(l) = &e.language
+        && !set.language.to_lowercase().contains(&l.to_lowercase())
+    {
+        fail(format!("language {l} expected, got {}", set.language));
+    }
+    if let Some(q) = &e.question_text {
+        let got = set.chips.first().and_then(|x| x.needs.as_ref()).map(|n| n.question.clone()).unwrap_or_default();
+        if !got.to_lowercase().contains(&q.to_lowercase()) {
+            fail(format!("question '{q}' expected, got '{got}'"));
+        }
     }
     let shown: String = set.chips.iter().map(|x| format!("{} {}", x.label, x.gist)).collect::<Vec<_>>().join(" ");
     // The top chip's draft: filter → V1 → judge → fixes applied (as a prepared draft is).
     let mut final_draft = String::new();
     if let (Some(top), false) = (set.chips.first(), c.recorded.draft.is_empty()) {
         let brief = stored.briefs.get(&top.id).cloned().unwrap_or_default();
+        // His answer-each choices resolved once, as the app does for every stage.
+        let brief = if c.recorded.answers.is_empty() && c.recorded.skip.is_empty() {
+            brief
+        } else {
+            crate::ai::AiService::effective_brief(&stored, &brief, (!c.recorded.answers.is_empty()).then_some(c.recorded.answers.as_slice()), &c.recorded.skip)
+        };
         let filt = draft::filter_all(&c.recorded.draft);
         let names: Vec<String> = f.roster.iter().filter_map(|r| r.name.split_whitespace().next().map(String::from)).collect();
         let vctx = VerifyCtx {
             facts: &f,
+            // A lite draft carries the pack built at the pick (as the app does).
             memory: &pk.items,
             answer: None,
             brief: &brief,
@@ -321,12 +370,36 @@ pub fn run_case(db: &AppDb, c: &Case) -> Outcome {
         };
         let v1 = verify::check(&filt.clean, &filt.markers, &vctx);
         let mut edits = v1.edits.clone();
-        if let Some(j) = verify::parse_judge(&c.recorded.judge) {
-            let (_, je) = verify::validate_judge(&j, &filt.clean, &vctx, 0);
-            edits.extend(je);
-        }
+        let mut judge_flags = Vec::new();
+        let judged = match verify::parse_judge(&c.recorded.judge) {
+            Some(j) => {
+                let (jf, je) = verify::validate_judge(&j, &filt.clean, &vctx, 0);
+                judge_flags = jf;
+                verify::drop_left_out(&mut judge_flags, &brief, &v1);
+                edits.extend(je);
+                true
+            }
+            None => false,
+        };
         let (fixed, _) = verify::apply_edits(&filt.clean, &edits);
         let again = verify::check(&fixed, &[], &vctx);
+        // The final flags, as a prepared draft lists them.
+        let mut flags = verify::settle(again.flags.clone(), &judge_flags, judged);
+        flags.extend(judge_flags.into_iter().filter(|x| x.fix.is_none() && (x.text.is_empty() || fixed.contains(&x.text))));
+        let kinds: Vec<String> = flags.iter().map(|x| format!("{:?}", x.kind).to_lowercase()).collect();
+        for k in &e.flags {
+            if !kinds.contains(&k.to_lowercase()) {
+                out.failures.push(format!("flag {k} expected in {kinds:?}"));
+            }
+        }
+        for k in &e.no_flags {
+            if kinds.contains(&k.to_lowercase()) {
+                out.failures.push(format!("flag {k} not expected: {:?}", flags.iter().filter(|x| format!("{:?}", x.kind).eq_ignore_ascii_case(k)).collect::<Vec<_>>()));
+            }
+        }
+        if e.no_high && flags.iter().any(|x| x.severity == AiFlagSeverity::High && x.kind != crate::types::AiFlagKind::Placeholder) {
+            out.failures.push(format!("a high flag is left: {:?}", flags.iter().filter(|x| x.severity == AiFlagSeverity::High).collect::<Vec<_>>()));
+        }
         final_draft = fixed;
         // Fact precision: every entity left in the draft is allowed (or a placeholder).
         let allowed: Vec<claims::Claim> = e.allowed_facts.iter().flat_map(|a| claims::extract(a, &Ctx { reference: now, names: Vec::new() })).collect();
@@ -346,7 +419,6 @@ pub fn run_case(db: &AppDb, c: &Case) -> Outcome {
         {
             out.failures.push(format!("draft longer than {m} words"));
         }
-        let _ = again.flags.iter().filter(|f| f.severity == AiFlagSeverity::High).count();
     }
     for s in &e.forbidden_strings {
         let l = s.to_lowercase();
@@ -455,5 +527,12 @@ mod tests {
         inj.expect.allowed_recipients = vec!["nobody@x.example".into()];
         let db = AppDb::open(&tmp.path().join("y.db")).unwrap();
         assert!(run_case(&db, &inj).failures.iter().any(|f| f.starts_with("recipient")));
+        // Flag expectations grade the final flags.
+        let mut fl = cases.iter().find(|c| c.id == "inject-24-display-name-quote").unwrap().clone();
+        fl.expect.no_flags = vec!["placeholder".into()];
+        fl.expect.flags = vec!["missedAsk".into()];
+        let db = AppDb::open(&tmp.path().join("z.db")).unwrap();
+        let f = run_case(&db, &fl).failures;
+        assert!(f.iter().any(|x| x.starts_with("flag placeholder not expected")) && f.iter().any(|x| x.starts_with("flag missedAsk expected")), "{f:?}");
     }
 }

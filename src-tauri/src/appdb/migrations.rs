@@ -345,6 +345,12 @@ fn run_idempotent(c: &Connection, sql: &str, schema_only: bool) -> rusqlite::Res
             if !has_table(c, t)? {
                 c.execute_batch(st)?;
                 created = true;
+                // An external-content FTS index created over a table that may already hold rows
+                // (a repair pass): fill it, or every search over it would come back empty.
+                let l = st.to_ascii_lowercase();
+                if l.contains("using fts5") && l.contains("content=") {
+                    c.execute_batch(&format!("INSERT INTO {t} ({t}) VALUES ('rebuild')"))?;
+                }
             }
         } else if st.to_ascii_uppercase().starts_with("CREATE INDEX IF NOT EXISTS") {
             c.execute_batch(st)?;

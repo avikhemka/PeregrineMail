@@ -202,8 +202,42 @@ fn timing_reply() {
             verify::check(&flt.clean, &flt.markers, &vctx);
         }),
     );
-    // The open path's chip-set read (one ai_cache read + prepared rows + staleness).
+    // The open path's chip-set read (one ai_cache read + prepared rows + staleness), with a row
+    // as production stores it: the thread and memory blocks the chips call sent, the memory
+    // items, one prepared draft and one kept composer draft.
     let svc = crate::ai::AiService::new("http://127.0.0.1:9", tdb.db.path().to_path_buf(), Box::new(crate::ai::tests::MemKeys::default()));
+    let mut stored = stored;
+    stored.thread_text = draft::thread_block(&f, super::THREAD_TOKENS).0;
+    stored.memory_text = pk.text.clone();
+    stored.memory = pk.items.clone();
+    stored.banned = pk.banned.clone();
+    let vh = super::voice_hash("");
+    let prep_meta = super::PreparedMeta {
+        verify: crate::types::AiVerify { state: crate::types::AiVerifyState::Checked, facts_checked: 6, flags: vec![], fixed: 0, sources: vec![], cost_usd: Some(0.01) },
+        answer: None,
+        voice_hash: vh.clone(),
+        cost_usd: Some(0.01),
+        model: "m".into(),
+        provider: crate::types::AiProvider::Openrouter,
+        blocked: false,
+    };
+    let top = stored.set.chips[0].id.clone();
+    db.ai_cache_put_meta(
+        &crate::appdb::AiCacheEntry {
+            thread_id: t.id.clone(),
+            kind: format!("{}{top}", super::CACHE_REPLY),
+            provider: "openrouter".into(),
+            model: "m".into(),
+            version_key: format!("c1:{}|English|x|{vh}", stored.set.version),
+            text: body.clone(),
+            message_count: 20,
+            created_at: now,
+            action: None,
+        },
+        Some(&serde_json::to_string(&prep_meta).unwrap()),
+    )
+    .unwrap();
+    db.reply_state_set(&format!("kept:{}:{}", t.id, stored.set.chips[1].id), &serde_json::to_string(&(stored.set.version.clone(), "d1")).unwrap()).unwrap();
     let e = crate::appdb::AiCacheEntry {
         thread_id: t.id.clone(),
         kind: super::CACHE_CHIPS.into(),
@@ -250,4 +284,19 @@ fn timing_reply() {
             let _ = svc.reply_local(&t.id, &m);
         }),
     );
+    // Pick → request ready to send (§14 `reply.draft_prepare`): voice samples, the stored
+    // blocks, prompt assembly (the thread facts come from the per-version cache).
+    svc.set_key(crate::ai::provider::Provider::Openrouter, Some("sk-or-v1-bench-0123456789".into())).unwrap();
+    svc.settings_set(crate::types::AiSettingsInput { default_model: Some("test/model".into()), ..Default::default() }).unwrap();
+    let base = svc.reply_base("a1", &t.id, None, &m).unwrap();
+    let chip = stored.set.chips[0].clone();
+    let brief = stored.briefs.get(&chip.id).cloned().unwrap_or_default();
+    report(
+        "reply.draft_prepare",
+        time(20, || {
+            let base = svc.reply_base("a1", &t.id, None, &m).unwrap();
+            let _ = svc.draft_job(&base, &stored, &chip, &brief, None, None, &[], &[], &[], false, "r".into(), "d".into(), &m).unwrap();
+        }),
+    );
+    drop(base);
 }

@@ -1,0 +1,50 @@
+{
+  "id": "lite-16-devanagari",
+  "category": "non-english",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "PO-7801",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "मीरा जी, कृपया PO-7801 स्वीकृत गर्नुहोस्। रकमको सीमा कति राख्ने हो भन्नुहोला।"
+      }
+    ]
+  },
+  "memory": {},
+  "recorded": {
+    "lite": "[{\"l\": \"Approve, cap at…\", \"i\": \"approve_if\", \"g\": \"Approves with a cap.\", \"m\": \"reply\", \"q\": true}, {\"l\": \"Hold PO-7801\", \"i\": \"defer\", \"g\": \"Holds it.\", \"m\": \"reply\", \"q\": false}]",
+    "draft": "<email>अरुण जी,\n\nPO-7801 स्वीकृत छ [t1]। सीमा [cap] राख्नुहोला।\n\nमीरा</email>",
+    "judge": "{\"ok\": true, \"issues\": []}"
+  },
+  "expect": {
+    "language": "Nepali",
+    "needs_question_for": [
+      "approve_if"
+    ],
+    "question_text": "Approve, cap at",
+    "no_flags": [
+      "language",
+      "missedask"
+    ],
+    "allowed_facts": [
+      "PO-7801"
+    ]
+  },
+  "rubric": []
+}

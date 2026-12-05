@@ -652,12 +652,45 @@ impl AppDb {
 
     /// "Forget everything learned": events, lessons, priors and calibration.
     pub fn reply_forget_learned(&self) -> Result<()> {
+        // Events, lessons, priors and calibration; what the cards learned from his edits (length
+        // bias; corrected greetings come back from counts when the caller rebuilds the cards);
+        // stored chip sets and prepared drafts, whose order and why-lines came from it all.
         self.write(|tx| {
             tx.execute_batch(
                 "DELETE FROM chip_event; DELETE FROM edit_lesson; \
-                 DELETE FROM reply_state WHERE substr(key, 1, 6) = 'learn:';",
+                 DELETE FROM reply_state WHERE substr(key, 1, 6) = 'learn:'; \
+                 UPDATE contact_card SET length_bias = 1.0; \
+                 DELETE FROM ai_cache WHERE kind = 'chips' OR substr(kind, 1, 6) = 'reply:';",
             )?;
             Ok(())
+        })
+    }
+
+    /// Every contact card's (account, address, name): Settings' forget rebuilds them.
+    pub fn contact_card_all(&self) -> Result<Vec<(String, String, Option<String>)>> {
+        self.read(|c| {
+            let mut st = c.prepare("SELECT account_id, addr, name FROM contact_card")?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(v)
+        })
+    }
+
+    /// Delete `prefix`-keyed state whose value (unix seconds) is older than `before`.
+    pub fn reply_state_prune_before(&self, prefix: &str, before: i64) -> Result<usize> {
+        self.write(|tx| {
+            Ok(tx.execute(
+                "DELETE FROM reply_state WHERE substr(key, 1, length(?1)) = ?1 AND CAST(value AS INTEGER) < ?2",
+                params![prefix, before],
+            )?)
+        })
+    }
+
+    /// `prefix`-keyed state rows (key, value).
+    pub fn reply_state_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        self.read(|c| {
+            let mut st = c.prepare_cached("SELECT key, value FROM reply_state WHERE substr(key, 1, length(?1)) = ?1")?;
+            let v = st.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(v)
         })
     }
 
@@ -689,6 +722,21 @@ pub(crate) fn purge_account(tx: &rusqlite::Transaction<'_>, account_id: &str) ->
         for (id, a, b) in rows {
             tx.execute("INSERT INTO reply_pair_fts (reply_pair_fts, rowid, in_text, out_text) VALUES ('delete', ?1, ?2, ?3)", params![id, a, b])?;
         }
+    }
+    // The account's threads that have chip sets, prepared drafts or learned events: their
+    // `ai_cache` rows (the sets hold thread text and excerpts of his replies) and their
+    // thread-keyed state (kept drafts, failed calls) go too.
+    let threads: Vec<String> = {
+        let mut st = tx.prepare(
+            "SELECT DISTINCT thread_id FROM ai_cache WHERE kind = 'chips' AND (CASE WHEN json_valid(meta) THEN json_extract(meta, '$.set.accountId') END) = ?1 \
+             UNION SELECT DISTINCT thread_id FROM chip_event WHERE account_id = ?1 \
+             UNION SELECT DISTINCT thread_id FROM reply_pair WHERE account_id = ?1",
+        )?;
+        st.query_map([account_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+    };
+    for t in &threads {
+        n += tx.execute("DELETE FROM ai_cache WHERE thread_id = ?1 AND (kind = 'chips' OR substr(kind, 1, 6) = 'reply:')", [t])?;
+        n += tx.execute("DELETE FROM reply_state WHERE key = ?1 OR substr(key, 1, length(?2)) = ?2", params![format!("chipsfail:{t}"), format!("kept:{t}:")])?;
     }
     for table in ["reply_pair", "reply_fact", "contact_card", "org_edge", "chip_event", "edit_lesson"] {
         n += tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), [account_id])?;

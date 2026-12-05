@@ -201,10 +201,12 @@ fn briefs_cites_resolved_uncited_entities_become_question_or_placeholder() {
     assert_eq!(s.diag.removed_cites, 1, "t77 does not resolve");
     let a = s.set.chips.iter().find(|c| c.label == "Approve PO-4471").unwrap();
     let b = &s.briefs[&a.id];
-    assert_eq!(b.points.len(), 1, "the supported point stays, the unsupported date moved to the question");
+    assert_eq!(b.points.len(), 2, "the supported point stays, the unsupported date stays as a placeholder");
     assert_eq!(b.points[0].cites, ["t1"]);
-    let n = a.needs.as_ref().expect("moved to the question");
+    assert!(b.points[1].placeholder);
+    let n = a.needs.as_ref().expect("and becomes the question");
     assert_eq!(n.kind, AiNeedKind::Date);
+    assert!(n.question.contains("Delivery by"), "the question names the point: {}", n.question);
     let h = s.set.chips.iter().find(|c| c.label.starts_with("Hold")).unwrap();
     assert!(s.briefs[&h.id].points[0].placeholder, "a chip that already asks marks it a placeholder");
 }
@@ -214,7 +216,7 @@ fn briefs_cites_resolved_uncited_entities_become_question_or_placeholder() {
 #[test]
 fn needs_options_checked_answer_in_thread_drops_question_history_merged() {
     let mut x = fx();
-    x.learned.answers = vec![("cap".into(), "₹4.2L".into(), "your usual".into())];
+    x.learned.answers = vec![("amount:cap".into(), "₹4.2L".into(), "your usual".into())];
     let mut c = chip("Approve, cap at…", "approve_if", 0.5);
     c["needs"] = json!({"question": "What cap should the PO have? Please answer in a few words here", "kind": "amount", "slot": "cap",
         "options": [{"value": "₹4.5L", "cite": "m1"}, {"value": "₹7L", "cite": "m1"}, {"value": "₹1L", "cite": "m99"}]});
@@ -364,9 +366,143 @@ fn lite_chips_parse_and_validate() {
         learned: &x.learned,
         source: AiChipSource::Lite,
     };
-    let s = validate_lite(&lite, &ctx, 0);
+    let s = validate_lite(&lite, &ctx, 0, "English");
     assert_eq!(labels(&s), ["Approve PO-4471", "Hold, need GRN"]);
     assert_eq!(s.set.source, AiChipSource::Lite);
     assert!(s.briefs.values().all(|b| b.lite));
     assert_eq!(s.set.chips[0].mode, AiChipMode::ReplyAll);
+}
+
+// ------------------------------------------------------------------ review fixes
+
+#[test]
+fn a_wrong_cite_is_corrected_not_asked() {
+    let x = fx();
+    let mut c = chip("Approve PO-4471", "approve", 0.6);
+    // ₹4,82,000 is in t1, the model cited m1 (and nothing for the date).
+    c["brief"]["points"] = json!([{"text": "Approve PO-4471 for ₹4,82,000", "cites": ["m1"]}, {"text": "Delivery by 12 Dec", "cites": []}]);
+    let s = run(&x, set(vec![c, chip("Hold, need the GRN", "defer", 0.3)]));
+    let a = s.set.chips.iter().find(|c| c.label == "Approve PO-4471").unwrap();
+    assert!(a.needs.is_none(), "nothing to ask: {:?}", a.needs);
+    let b = &s.briefs[&a.id];
+    assert!(b.points.iter().all(|p| !p.placeholder && p.cites.contains(&"t1".to_string())), "{:?}", b.points);
+}
+
+#[test]
+fn a_value_he_sets_keeps_its_question_and_the_thread_figure_is_a_suggestion() {
+    // The thread states a cap (Sita's figure): "Approve, cap at…" still asks his, offering hers.
+    let mut x = fx();
+    let mut t = po_thread();
+    t.messages.push(crate::ai::reply::tests::view(
+        "m2",
+        crate::ai::reply::tests::p("Sita Rai", "sita@peregrine.example"),
+        vec![crate::ai::reply::tests::p("Abhi Khem", "abhi@peregrine.example")],
+        vec![],
+        1_796_100_000,
+        "Suggest a cap of ₹4.2L for this PO.",
+    ));
+    x.f = facts::build(&t, &x.owner);
+    let mut c = chip("Approve, cap at…", "approve_if", 0.5);
+    c["needs"] = json!({"question": "What cap should the PO have?", "kind": "amount", "slot": "cap", "options": []});
+    let s = run(&x, set(vec![chip("Approve PO-4471", "approve", 0.4), c]));
+    let n = s.set.chips.iter().find(|c| c.intent == AiChipIntent::ApproveIf).unwrap().needs.clone().expect("still asks");
+    assert!(n.options.iter().any(|o| o.value.contains("4.2L") && o.note.starts_with("Sita")), "{:?}", n.options);
+    // A revised figure: the newest one is the thread's answer.
+    let mut t2 = po_thread();
+    t2.messages[0] = crate::ai::reply::tests::view(
+        "m1",
+        crate::ai::reply::tests::p("Ravi Shah", "ravi@himalagro.example"),
+        vec![crate::ai::reply::tests::p("Abhi Khem", "abhi@peregrine.example")],
+        vec![],
+        1_796_000_000,
+        "Our rate is 450 per bag.",
+    );
+    t2.messages.push(crate::ai::reply::tests::view(
+        "m2",
+        crate::ai::reply::tests::p("Ravi Shah", "ravi@himalagro.example"),
+        vec![crate::ai::reply::tests::p("Abhi Khem", "abhi@peregrine.example")],
+        vec![],
+        1_796_100_000,
+        "Revised: our rate is now 430 per bag. Please confirm.",
+    ));
+    let mut y = fx();
+    y.f = facts::build(&t2, &y.owner);
+    let mut d = chip("Confirm the order", "confirm", 0.5);
+    d["needs"] = json!({"question": "What rate?", "kind": "amount", "slot": "rate", "options": []});
+    let s = run(&y, set(vec![d, chip("Hold, need the GRN", "defer", 0.3)]));
+    let c = s.set.chips.iter().find(|c| c.label == "Confirm the order").unwrap();
+    assert!(c.needs.is_none());
+    let pts = &s.briefs[&c.id].points;
+    assert!(pts.iter().any(|p| p.text.contains("430") && p.cites == ["t2"]), "the newest figure: {pts:?}");
+    // Whole words: noun "po" is not inside the slot "deposit".
+    let mut e = chip("Confirm the deposit", "confirm", 0.5);
+    e["needs"] = json!({"question": "What deposit?", "kind": "amount", "slot": "deposit", "options": []});
+    let s = run(&fx(), set(vec![e, chip("Hold, need the GRN", "defer", 0.3)]));
+    assert!(s.set.chips.iter().find(|c| c.label == "Confirm the deposit").unwrap().needs.is_some(), "the PO amount is not the deposit");
+}
+
+#[test]
+fn bank_change_removes_mislabelled_paying_chips() {
+    let mut x = fx();
+    x.risk = RiskFlags { bank_change: true, ..Default::default() };
+    let s = run(
+        &x,
+        set(vec![
+            chip("Pay INV-552 today", "provide", 0.6),
+            chip("Release the payment", "schedule", 0.2),
+            chip("Noted, will process", "ack", 0.1),
+            chip("Hold, need the GRN", "defer", 0.1),
+        ]),
+    );
+    assert_eq!(labels(&s), ["Verify by phone first", "Hold, need the GRN"], "only chips that hold back stay");
+    // A verify chip carries its own promise: V1 does not call it new.
+    let v = s.set.chips[0].id.clone();
+    assert!(!s.briefs[&v].commitments.is_empty());
+    assert!(says_pay("Release the payment") && !says_pay("Hold, need the GRN") && says_pay("भुक्तानी गर्नुहोस्"));
+}
+
+#[test]
+fn lite_chips_keep_their_question_and_language() {
+    let x = fx();
+    let ctx = ValidateCtx { facts: &x.f, memory: &[], org_people: &[], contacts: &x.contacts, owner: &x.owner, risk: &x.risk, learned: &x.learned, source: AiChipSource::Lite };
+    let lite = parse_lite(r#"[{"l":"Approve, cap at…","i":"approve_if","g":"Approves with a cap.","m":"reply","q":true},{"l":"Hold, need GRN","i":"defer","g":"Holds.","m":"reply","q":false}]"#);
+    let s = validate_lite(&lite, &ctx, 0, "Nepali");
+    assert_eq!(s.set.language, "Nepali");
+    let n = s.set.chips[0].needs.as_ref().expect("asks, never a silent placeholder");
+    assert_eq!((n.kind, n.slot.as_str()), (AiNeedKind::Amount, "amount"));
+    assert!(n.question.chars().count() <= QUESTION_MAX && n.question.contains("Approve, cap at"), "{}", n.question);
+    assert!(s.set.chips[1].needs.is_none());
+}
+
+#[test]
+fn answer_each_question_follows_the_kept_value_option() {
+    let x = fx();
+    let ask = |id: &str, quote: &str, kind: &str, opts: serde_json::Value, pred: &str| {
+        json!({ "id": id, "from": "Ravi", "quote": quote, "kind": kind, "msg": "t1", "due": null, "options": opts, "predicted": pred })
+    };
+    let w = json!({ "language": "English", "no_reply": {"p":0.0,"why":""},
+        "asks": [
+            ask("a1", "please approve PO-4471", "approval", json!([{"id":"y","label":"Approve","stance":"yes"},{"id":"h","label":"Hold","stance":"defer"}]), "y"),
+            ask("a2", "Delivery by 12 Dec", "meeting", json!([{"id":"ok","label":"Fine","stance":"yes"},{"id":"t","label":"Another date","stance":"value"}]), "t"),
+        ],
+        "chips": [chip("Approve PO-4471", "approve", 0.5), chip("Hold, need the GRN", "defer", 0.3)] });
+    let s = run(&x, w);
+    let all = s.set.chips.iter().find(|c| c.intent == AiChipIntent::AnswerAll).unwrap();
+    let n = all.needs.as_ref().expect("the synthesised chip asks for the value it predicts");
+    assert_eq!(n.kind, AiNeedKind::Time);
+    assert!(n.question.starts_with("Delivery by 12 Dec"));
+    let ans = |a2: &str| vec![AiAskAnswer { ask: "a1".into(), option: "y".into() }, AiAskAnswer { ask: "a2".into(), option: a2.into() }];
+    assert!(question_for(&s.set, all, Some(&ans("ok")), &[]).is_none(), "no value option kept: no question");
+    assert!(question_for(&s.set, all, Some(&ans("t")), &["a2".into()]).is_none(), "the value ask left out: no question");
+    assert_eq!(question_for(&s.set, all, Some(&ans("t")), &[]).unwrap().question, n.question);
+    assert_eq!(question_for(&s.set, all, None, &[]).as_ref(), all.needs.as_ref(), "a plain pick: the chip's own");
+}
+
+#[test]
+fn slots_are_canonical() {
+    assert_eq!(canon_slot(AiNeedKind::Amount, "po cap", "What cap?"), "amount:cap");
+    assert_eq!(canon_slot(AiNeedKind::Amount, "cap amount", "x"), "amount:cap");
+    assert_eq!(canon_slot(AiNeedKind::Amount, "x", "What should the credit period be?"), "amount:credit");
+    assert_eq!(canon_slot(AiNeedKind::Text, "Grn Number", "Which GRN?"), "text:grn number");
+    assert!(has_words("po amount", "po") && !has_words("deposit", "po") && !has_words("capacity", "cap") && has_words("head count", "head count"));
 }

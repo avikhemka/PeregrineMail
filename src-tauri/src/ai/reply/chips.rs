@@ -250,6 +250,10 @@ pub struct Brief {
     /// Lite chips: no plan yet; the draft call plans (§5.2).
     #[serde(default)]
     pub lite: bool,
+    /// Asks he left out in "answer each" (their quotes): the email says nothing about them, and
+    /// neither V1 nor the judge may ask for them.
+    #[serde(default)]
+    pub left_out: Vec<String>,
 }
 
 /// Counters for the eval (§7.4 step 7) and logs (no mail content).
@@ -564,9 +568,61 @@ pub fn dissents(i: AiChipIntent) -> bool {
     )
 }
 
+/// Word stems (and Nepali / Hindi forms) of approving or paying (§6.6): matched on a chip's
+/// label, its stance and its commitments, whatever intent the model gave it.
+const PAY_STEMS: &[&str] = &["pay", "paid", "releas", "transfer", "remit", "approv", "process", "settl", "confirm", "wire", "disburs", "sanction"];
+const PAY_FORMS: &[&str] = &[
+    "भुक्तानी",
+    "भुगतान",
+    "तिर्",
+    "स्वीकृत",
+    "मंजूर",
+    "मञ्जुर",
+    "पठाउ",
+    "bhuktani",
+    "bhugtan",
+    "tirchu",
+    "tirnu",
+    "manjur",
+    "swikrit",
+    "pathau",
+];
+
+/// Does `text` approve or pay (a verb stem as a word start, or a Nepali / Hindi form)?
+pub fn says_pay(text: &str) -> bool {
+    let l = text.to_lowercase();
+    l.split(|c: char| !c.is_alphanumeric()).any(|w| !w.is_empty() && PAY_STEMS.iter().any(|s| w.starts_with(s))) || PAY_FORMS.iter().any(|f| l.contains(f))
+}
+
+/// A label that holds back ("Hold payment", "Don't pay yet", "Verify before paying").
+fn holds_back(label: &str) -> bool {
+    const NO: &[&str] = &["hold", "don't", "dont", "decline", "not", "never", "verify", "query", "wait", "check", "defer", "delay", "pause", "stop", "reject", "refuse", "question", "ask", "confirm"];
+    let l = label.trim().to_lowercase().replace('’', "'");
+    let first = l.split(|c: char| c.is_whitespace() || c == ',').next().unwrap_or("");
+    NO.contains(&first) && !(first == "confirm" && !l.contains("before")) || l.contains("before pay") || l.contains("not pay") || l.contains("n't pay")
+}
+
 /// Chips that approve or pay: removed when bank details changed, never first on a look-alike.
-pub fn approves_or_pays(c: &AiChip) -> bool {
-    matches!(c.intent, AiChipIntent::Approve | AiChipIntent::ApproveIf | AiChipIntent::Confirm) || (c.intent == AiChipIntent::AnswerAll && c.combine)
+/// Decided locally (§6.6: "the model never sets these"): the intent, any answer that says yes /
+/// partial to a payment or approval ask, or a label / stance / commitment that approves or pays,
+/// whatever intent the model (or the mail steering it) chose.
+pub fn approves_or_pays(c: &AiChip, brief: Option<&Brief>, asks: &[AiAsk]) -> bool {
+    if matches!(c.intent, AiChipIntent::VerifyFirst) {
+        return false;
+    }
+    if matches!(c.intent, AiChipIntent::Approve | AiChipIntent::ApproveIf | AiChipIntent::Confirm) || (c.intent == AiChipIntent::AnswerAll && c.combine) {
+        return true;
+    }
+    let yes_to_money = c.answers.iter().any(|x| {
+        asks.iter().find(|a| a.id == x.ask).is_some_and(|a| {
+            matches!(a.kind, AiAskKind::Payment | AiAskKind::Approval)
+                && a.options.iter().find(|o| o.id == x.option).is_some_and(|o| matches!(o.stance, AiStance::Yes | AiStance::Partial))
+        })
+    });
+    if yes_to_money || says_pay(&c.label) && !holds_back(&c.label) {
+        return true;
+    }
+    brief.is_some_and(|b| (says_pay(&b.stance) && !dissents(c.intent)) || b.commitments.iter().any(|x| says_pay(x)))
 }
 
 /// `base32(sha256(intent | normalised label | sorted answers))[..8]` (RFC 4648 alphabet,
@@ -661,6 +717,83 @@ fn need_kind_of(k: ClaimKind) -> AiNeedKind {
         ClaimKind::Name => AiNeedKind::Person,
         _ => AiNeedKind::Text,
     }
+}
+
+/// The one question built locally for an ask whose chosen option is a value only he has
+/// (answer each, §3.5): the ask's own words, its kind from the ask's kind.
+pub fn ask_question(a: &AiAsk) -> AiChipNeed {
+    let kind = match a.kind {
+        AiAskKind::Meeting => AiNeedKind::Time,
+        AiAskKind::Payment | AiAskKind::Approval => AiNeedKind::Amount,
+        _ => AiNeedKind::Text,
+    };
+    let noun = claims::NOUNS.iter().find(|n| has_words(&a.quote, n)).map(|n| n.to_string());
+    let slot = noun.unwrap_or_else(|| match kind {
+        AiNeedKind::Time => "time".into(),
+        AiNeedKind::Amount => "amount".into(),
+        _ => "answer".into(),
+    });
+    let q = clean_text(&a.quote);
+    let q = if q.ends_with('?') { q } else { format!("{}?", q.trim_end_matches(['.', '!', ',', ';', ':'])) };
+    AiChipNeed { question: clip_words(&q, QUESTION_MAX), kind, slot, options: Vec::new() }
+}
+
+/// The ask (thread order) whose chosen option has stance `value`, among `answers` minus `skip`.
+fn value_ask<'a>(asks: &'a [AiAsk], answers: &[AiAskAnswer], skip: &[String]) -> Option<&'a AiAsk> {
+    asks.iter().find(|a| {
+        !skip.contains(&a.id)
+            && answers.iter().any(|x| x.ask == a.id && a.options.iter().any(|o| o.id == x.option && o.stance == AiStance::Value))
+    })
+}
+
+/// The one question a pick asks (§3.4, §3.5). A plain pick: the chip's own. With answer-each
+/// choices: the first kept ask (thread order) whose chosen option is a value only he has; the
+/// chip's question when it was written for that ask, else one built from the ask; none when no
+/// kept option needs a value. The UI derives the same (`questionFor` in pickChip.ts).
+pub fn question_for(set: &AiChipSet, chip: &AiChip, answers: Option<&[AiAskAnswer]>, skip: &[String]) -> Option<AiChipNeed> {
+    let Some(answers) = answers else { return chip.needs.clone() };
+    let target = value_ask(&set.asks, answers, skip)?;
+    let chips_own = value_ask(&set.asks, &chip.answers, &[]).map(|a| a.id.as_str());
+    match &chip.needs {
+        Some(n) if chips_own == Some(target.id.as_str()) => Some(n.clone()),
+        _ => Some(ask_question(target)),
+    }
+}
+
+/// Does `hay` hold `needle` as whole words ("po amount" holds "po"; "deposit" does not)?
+pub fn has_words(hay: &str, needle: &str) -> bool {
+    let h: Vec<String> = hay.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    let n: Vec<String> = needle.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(String::from).collect();
+    !n.is_empty() && h.windows(n.len()).any(|w| w == n.as_slice())
+}
+
+fn need_kind_id(k: AiNeedKind) -> &'static str {
+    match k {
+        AiNeedKind::Text => "text",
+        AiNeedKind::Amount => "amount",
+        AiNeedKind::Date => "date",
+        AiNeedKind::Time => "time",
+        AiNeedKind::Person => "person",
+        AiNeedKind::Choice => "choice",
+    }
+}
+
+/// The slot as his answers are remembered and matched (§10.2 answer priors): the model names a
+/// slot afresh on every call ("cap", "po cap", "cap amount"), so it is reduced locally to the
+/// need's kind and the first known noun of the slot, else of the question ("amount:cap"), else
+/// its sorted content words.
+pub fn canon_slot(kind: AiNeedKind, slot: &str, question: &str) -> String {
+    let noun = [slot, question].iter().find_map(|t| claims::NOUNS.iter().find(|n| has_words(t, n)).copied());
+    let key = match noun {
+        Some(n) => n.replace(' ', ""),
+        None => {
+            let mut w: Vec<String> = slot.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(String::from).collect();
+            w.sort();
+            w.dedup();
+            if w.is_empty() { "answer".into() } else { w.join(" ") }
+        }
+    };
+    format!("{}:{key}", need_kind_id(kind))
 }
 
 fn claim_fits_need(k: ClaimKind, need: AiNeedKind) -> bool {
@@ -805,6 +938,8 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
         score: f64,
     }
     let src_claims = source_claims(f, ctx.memory);
+    // Sources' normalised text, made on first use (a heavy thread's bodies are long).
+    let norm_src: std::cell::RefCell<HashMap<String, String>> = Default::default();
     let no_claims: Vec<claims::Claim> = Vec::new();
     let mut pre: Vec<Pre> = Vec::new();
     let mut seen_labels: HashSet<String> = HashSet::new();
@@ -837,29 +972,56 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
                 a.options.iter().any(|o| o.id == x.option.trim()).then(|| AiAskAnswer { ask: a.id.clone(), option: x.option.trim().to_string() })
             })
             .collect();
-        // Step 5: briefs.
+        // Step 5: briefs. An entity the cited sources lack is looked for in every source (a
+        // wrong or missing cite is corrected, never turned into a question about something the
+        // thread already says); only an entity no source has becomes the question or a
+        // placeholder.
         let mut points: Vec<BriefPoint> = Vec::new();
-        let mut moved: Option<(ClaimKind, Option<String>)> = None;
+        let mut moved: Option<(ClaimKind, Option<String>, String)> = None;
         for pt in &wc.brief.points {
             let text = clean_text(&pt.text);
             if text.is_empty() {
                 continue;
             }
             let before = pt.cites.len();
-            let cites: Vec<String> = pt.cites.iter().map(|c| c.trim().to_ascii_lowercase()).filter(|c| source_text(c, f, ctx.memory).is_some()).collect();
+            let mut cites: Vec<String> = pt.cites.iter().map(|c| c.trim().to_ascii_lowercase()).filter(|c| source_text(c, f, ctx.memory).is_some()).collect();
             diag.removed_cites += (before - cites.len()) as u32;
-            let srcs: Vec<(&str, &Vec<claims::Claim>)> =
-                cites.iter().filter_map(|c| Some((source_text(c, f, ctx.memory)?, src_claims.get(c).unwrap_or(&no_claims)))).collect();
             let ents: Vec<claims::Claim> =
                 claims::extract(&text, &Ctx { reference, names: Vec::new() }).into_iter().filter(|c| c.kind != ClaimKind::Promise).collect();
-            let unsupported = ents.iter().find(|e| !srcs.iter().any(|(s, sc)| norm_ws(s).contains(&norm_ws(&e.text)) || sc.iter().any(|c| c.agrees(e))));
-            match unsupported {
-                Some(e) if wc.needs.is_none() && moved.is_none() => {
-                    moved = Some((e.kind, e.noun.clone()));
-                    diag.placeholders += 1;
+            let has = |id: &str, e: &claims::Claim| {
+                src_claims.get(id).is_some_and(|sc| sc.iter().any(|c| c.agrees(e))) || {
+                    let mut cache = norm_src.borrow_mut();
+                    let n = cache.entry(id.to_string()).or_insert_with(|| source_text(id, f, ctx.memory).map(norm_ws).unwrap_or_default());
+                    n.contains(&norm_ws(&e.text))
                 }
-                Some(_) => {
+            };
+            let mut unsupported: Option<&claims::Claim> = None;
+            for e in &ents {
+                if cites.iter().any(|c| has(c, e)) {
+                    continue;
+                }
+                // Newest source first: a revised figure is the one meant.
+                let mut ids: Vec<&String> = src_claims.keys().collect();
+                ids.sort_by_key(|id| std::cmp::Reverse((id.starts_with('t'), id[1..].parse::<usize>().unwrap_or(0))));
+                match ids.into_iter().find(|id| has(id, e)) {
+                    Some(id) => {
+                        if !cites.contains(id) {
+                            cites.push(id.clone());
+                        }
+                    }
+                    None => {
+                        unsupported.get_or_insert(e);
+                    }
+                }
+            }
+            match unsupported {
+                Some(e) => {
                     diag.placeholders += 1;
+                    if wc.needs.is_none() && moved.is_none() {
+                        // The question names the point, so he knows which figure is meant.
+                        let q = format!("{}?", clip_words(&text.replace(&e.text, "…"), QUESTION_MAX - 1).trim_end_matches(['.', '?', '!']));
+                        moved = Some((e.kind, e.noun.clone(), q));
+                    }
                     points.push(BriefPoint { text, cites, placeholder: true });
                 }
                 None => points.push(BriefPoint { text, cites, placeholder: false }),
@@ -872,40 +1034,53 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
             let slot = clean_text(&n.slot).to_lowercase().chars().filter(|c| c.is_alphanumeric() || *c == ' ').collect::<String>().trim().to_string();
             let slot = if slot.is_empty() { "answer".to_string() } else { clip_words(&slot, 24) };
             let question = clip_words(&clean_text(&n.question), QUESTION_MAX);
-            // Already answered in the thread: an entity of the same type beside the slot noun.
-            let in_thread = f.entities.iter().find(|(_, c)| claim_fits_need(c.kind, kind) && c.noun.as_deref().is_some_and(|x| x == slot || slot.contains(x)));
-            if let Some((mn, c)) = in_thread {
-                diag.questions_dropped += 1;
-                points.push(BriefPoint { text: format!("{slot}: {}", c.text), cites: vec![format!("t{mn}")], placeholder: false });
-            } else if !question.is_empty() {
-                let mut options: Vec<AiNeedOption> = Vec::new();
-                for o in &n.options {
-                    let cite = o.cite.trim().to_ascii_lowercase();
-                    let value = clean_text(&o.value);
-                    match source_text(&cite, f, ctx.memory) {
-                        Some(src) if !value.is_empty() && stated_in(&value, src, src_claims.get(&cite).unwrap_or(&no_claims), reference) => {
-                            if !options.iter().any(|x| norm_ws(&x.value) == norm_ws(&value)) {
-                                options.push(AiNeedOption { value: clip_words(&value, 40), note: source_note(&cite, f, ctx.memory), prepared_for: false });
+            // A value he sets himself (a cap, a counter-offer, another time, a partial answer):
+            // the thread's figure is someone else's proposal, a suggestion at most.
+            let own_value = matches!(intent, AiChipIntent::ApproveIf | AiChipIntent::Negotiate | AiChipIntent::ProposeTime | AiChipIntent::Decline)
+                || answers.iter().any(|x| {
+                    ask_by_id.get(&x.ask).and_then(|a| a.options.iter().find(|o| o.id == x.option)).is_some_and(|o| matches!(o.stance, AiStance::Value | AiStance::Partial))
+                });
+            // Already answered in the thread: the newest entity of the same type beside a noun
+            // the slot names (whole words).
+            let in_thread = f.entities.iter().rev().find(|(_, c)| claim_fits_need(c.kind, kind) && c.noun.as_deref().is_some_and(|x| has_words(&slot, x)));
+            match in_thread {
+                Some((mn, c)) if !own_value => {
+                    diag.questions_dropped += 1;
+                    points.push(BriefPoint { text: format!("{slot}: {}", c.text), cites: vec![format!("t{mn}")], placeholder: false });
+                }
+                _ if !question.is_empty() => {
+                    let mut options: Vec<AiNeedOption> = Vec::new();
+                    for o in &n.options {
+                        let cite = o.cite.trim().to_ascii_lowercase();
+                        let value = clean_text(&o.value);
+                        match source_text(&cite, f, ctx.memory) {
+                            Some(src) if !value.is_empty() && stated_in(&value, src, src_claims.get(&cite).unwrap_or(&no_claims), reference) => {
+                                if !options.iter().any(|x| norm_ws(&x.value) == norm_ws(&value)) {
+                                    options.push(AiNeedOption { value: clip_words(&value, 40), note: source_note(&cite, f, ctx.memory), prepared_for: false });
+                                }
                             }
+                            _ => diag.options_dropped += 1,
                         }
-                        _ => diag.options_dropped += 1,
                     }
-                }
-                for (s, v, note) in &ctx.learned.answers {
-                    if *s == slot && !options.iter().any(|x| norm_ws(&x.value) == norm_ws(v)) {
-                        options.push(AiNeedOption { value: clip_words(v, 40), note: note.clone(), prepared_for: false });
+                    // The thread's figure, offered (never adopted) for a value he sets.
+                    if let Some((mn, c)) = in_thread
+                        && !options.iter().any(|x| stated_in(&x.value, &c.text, std::slice::from_ref(c), reference))
+                    {
+                        options.push(AiNeedOption { value: clip_words(&c.text, 40), note: source_note(&format!("t{mn}"), f, ctx.memory), prepared_for: false });
                     }
+                    let canon = canon_slot(kind, &slot, &question);
+                    for (s, v, note) in &ctx.learned.answers {
+                        if *s == canon && !options.iter().any(|x| norm_ws(&x.value) == norm_ws(v)) {
+                            options.push(AiNeedOption { value: clip_words(v, 40), note: note.clone(), prepared_for: false });
+                        }
+                    }
+                    options.truncate(3);
+                    needs = Some(AiChipNeed { question, kind, slot, options });
                 }
-                options.truncate(3);
-                needs = Some(AiChipNeed { question, kind, slot, options });
+                _ => {}
             }
-        } else if let Some((k, noun)) = moved {
+        } else if let Some((k, noun, q)) = moved {
             let slot = noun.clone().unwrap_or_else(|| k.id().to_string());
-            let q = match k {
-                ClaimKind::Date => "Which date should the reply give?".to_string(),
-                ClaimKind::Time => "Which time should the reply give?".to_string(),
-                _ => format!("What {} should the reply state?", noun.as_deref().unwrap_or("figure")),
-            };
             needs = Some(AiChipNeed { question: clip_words(&q, QUESTION_MAX), kind: need_kind_of(k), slot, options: Vec::new() });
         }
         let model_risk = parse_risk(&wc.risk);
@@ -945,7 +1120,7 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
             prepared: None,
             draft_id: None,
         };
-        pre.push(Pre { chip, brief: Brief { stance, points, commitments, answers: brief_answers, lite: false }, model_p: wc.p.clamp(0.0, 1.0), score: 0.0 });
+        pre.push(Pre { chip, brief: Brief { stance, points, commitments, answers: brief_answers, ..Default::default() }, model_p: wc.p.clamp(0.0, 1.0), score: 0.0 });
     }
     pre.truncate(MAX_CHIPS);
 
@@ -1019,8 +1194,8 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
                         cc: r.cc.iter().map(|e| person(e, f, ctx.org_people)).collect(),
                         gist: clip_words(&gist, 160),
                         why: None,
+                        needs: value_ask(&asks, &answers, &[]).map(ask_question),
                         answers,
-                        needs: None,
                         combine: true,
                         risk: AiChipRisk::Low,
                         prepared: None,
@@ -1031,7 +1206,7 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
                         points: Vec::new(),
                         commitments: Vec::new(),
                         answers: brief_answers,
-                        lite: false,
+                        ..Default::default()
                     },
                     model_p: top_p.max(0.3),
                     score: 0.0,
@@ -1049,7 +1224,9 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
     let risk = ctx.risk;
     if risk.bank_change {
         let before = pre.len();
-        pre.retain(|p| !approves_or_pays(&p.chip));
+        // Only chips that hold back stay (plus the local verify chip below): nothing that
+        // approves or pays, however the model labelled it.
+        pre.retain(|p| dissents(p.chip.intent) && !approves_or_pays(&p.chip, Some(&p.brief), &asks));
         diag.dropped_risk += (before - pre.len()) as u32;
     }
     let needs_verify = risk.bank_change || risk.lookalike.is_some() || risk.new_sender_money;
@@ -1080,9 +1257,9 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
                     brief: Brief {
                         stance: "Say nothing will be paid or changed until the request is confirmed by phone on a number already on record.".into(),
                         points: Vec::new(),
-                        commitments: Vec::new(),
-                        answers: Vec::new(),
-                        lite: false,
+                        // The email is this promise: chosen, so V1 does not flag it as a new one.
+                        commitments: vec!["confirm the change by phone on a number already on record before any payment or change".into()],
+                        ..Default::default()
                     },
                     model_p: 1.0,
                     score: 0.0,
@@ -1126,8 +1303,8 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
             let v = pre.remove(k);
             pre.insert(0, v);
         }
-        if pre.first().is_some_and(|p| approves_or_pays(&p.chip))
-            && let Some(k) = pre.iter().position(|p| !approves_or_pays(&p.chip))
+        if pre.first().is_some_and(|p| approves_or_pays(&p.chip, Some(&p.brief), &asks))
+            && let Some(k) = pre.iter().position(|p| !approves_or_pays(&p.chip, Some(&p.brief), &asks))
         {
             let v = pre.remove(k);
             pre.insert(0, v);
@@ -1258,11 +1435,28 @@ pub fn parse_lite(json: &str) -> Vec<WireLite> {
     serde_json::from_str::<Vec<WireLite>>(&fixed).unwrap_or_default().into_iter().take(3).collect()
 }
 
+/// The one question of a lite chip that needs a fact only he has (`"q": true`): the line
+/// carries no question text, so it is built locally from the intent and the label.
+fn lite_need(l: &WireLite) -> WireNeeds {
+    let intent = parse_intent(&l.i);
+    let (kind, slot) = match intent {
+        AiChipIntent::ProposeTime | AiChipIntent::Schedule => ("time", "time"),
+        AiChipIntent::ApproveIf | AiChipIntent::Negotiate => ("amount", "amount"),
+        AiChipIntent::Delegate => ("person", "person"),
+        _ => ("text", "answer"),
+    };
+    let label = clip_words(&clean_text(&l.l), LABEL_MAX).trim_end_matches(['…', '.', ' ']).to_string();
+    let q = format!("What should it say for “{label}”?");
+    WireNeeds { question: clip_words(&q, QUESTION_MAX), kind: kind.into(), slot: slot.into(), options: Vec::new() }
+}
+
 /// Lite chips into a set (§7.6: steps 2 and 7 only; `p` from the local prior with the model's
-/// order as tie-break; mode-derived recipients; risk from §6.6 only).
-pub fn validate_lite(lite: &[WireLite], ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
+/// order as tie-break; mode-derived recipients; risk from §6.6 only). `language` is the set's
+/// language worked out locally (the line carries none): the draft is written in it and V1
+/// checks against it.
+pub fn validate_lite(lite: &[WireLite], ctx: &ValidateCtx<'_>, now: i64, language: &str) -> StoredChipSet {
     let wire = WireSet {
-        language: String::new(),
+        language: language.to_string(),
         no_reply: WireNoReply::default(),
         asks: Vec::new(),
         chips: lite
@@ -1274,7 +1468,8 @@ pub fn validate_lite(lite: &[WireLite], ctx: &ValidateCtx<'_>, now: i64) -> Stor
                 p: 0.5 - k as f64 * 0.1,
                 mode: l.m.clone(),
                 brief: WireBrief { stance: l.g.clone(), ..Default::default() },
-                needs: l.q.then(|| WireNeeds { question: String::new(), kind: "text".into(), slot: "answer".into(), options: Vec::new() }),
+                // "Ask, don't guess": a lite chip that needs his fact asks before it drafts.
+                needs: l.q.then(|| lite_need(l)),
                 risk: "low".into(),
                 ..Default::default()
             })
@@ -1284,12 +1479,6 @@ pub fn validate_lite(lite: &[WireLite], ctx: &ValidateCtx<'_>, now: i64) -> Stor
     for b in s.briefs.values_mut() {
         b.lite = true;
         b.points.clear();
-    }
-    // A lite chip that needs his fact asks once the draft call plans; it carries no question yet.
-    for c in s.set.chips.iter_mut() {
-        if c.needs.as_ref().is_some_and(|n| n.question.is_empty()) {
-            c.needs = None;
-        }
     }
     s
 }

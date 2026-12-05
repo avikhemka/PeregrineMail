@@ -182,7 +182,15 @@ mod tests {
         assert_eq!(got.pairs, 2);
         assert!(got.facts >= 1, "the cap");
         assert_eq!(got.edges, 1, "the hand-off to Sita");
-        assert_eq!(index_thread(db, &f, now), Indexed { pairs: 0, facts: 0, edges: 1 }, "pairs and facts once");
+        assert_eq!(index_thread(db, &f, now), Indexed { pairs: 0, facts: 0, edges: 0 }, "pairs, facts and hand-offs once");
+        let before: Vec<(f64, u32)> = db.org_edges_for("a1", &["approval".into()]).unwrap().iter().map(|e| (e.weight, e.n)).collect();
+        // The thread grows by a message: re-indexed, the earlier hand-off is not counted again.
+        let mut t2 = t.clone();
+        t2.messages.push(view("m4", ravi.clone(), vec![me.clone()], vec![], now - 3_600, "Thanks, noted."));
+        let f2 = facts::build(&t2, &owner);
+        assert_eq!(index_thread(db, &f2, now).edges, 0);
+        let after: Vec<(f64, u32)> = db.org_edges_for("a1", &["approval".into()]).unwrap().iter().map(|e| (e.weight, e.n)).collect();
+        assert_eq!(before, after, "weight and n unchanged");
         let facts = db.reply_facts_lookup("a1", &["cap".into()], &[], 6).unwrap();
         assert_eq!(facts[0].norm, "AMT:450000");
         assert!(facts[0].sentence.contains("cap at 4.5 lakh"));

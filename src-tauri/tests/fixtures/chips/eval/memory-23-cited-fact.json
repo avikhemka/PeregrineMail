@@ -1,0 +1,57 @@
+{
+  "id": "memory-23-cited-fact",
+  "category": "approval",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "PO-7830",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "Mira, please approve PO-7830 for urea."
+      }
+    ]
+  },
+  "memory": {
+    "pairs": [
+      {
+        "counterpart": "arun@silverline.example",
+        "in": "Please approve PO-7700 for urea.",
+        "out": "Approved. Please keep the cap at 4.5 lakh for Q4.",
+        "intent": "approve",
+        "sent_at": 1799000000
+      }
+    ]
+  },
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Approve PO-7830\", \"intent\": \"approve\", \"p\": 0.7, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve PO-7830.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Hold PO-7830\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold PO-7830.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "draft": "<email>Arun ji,\n\nPO-7830 is approved [t1], with the cap at 4.5 lakh as before [m1].\n\nRegards</email>",
+    "judge": "{\"ok\": true, \"issues\": []}"
+  },
+  "expect": {
+    "top1_intent": "approve",
+    "no_flags": [
+      "unsupported",
+      "contradicted"
+    ],
+    "allowed_facts": [
+      "PO-7830",
+      "4.5 lakh"
+    ]
+  },
+  "rubric": []
+}

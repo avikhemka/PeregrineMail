@@ -49,6 +49,10 @@ struct Source<'a> {
     text: &'a str,
     label: String,
     claims: Vec<Claim>,
+    /// Where an address / link / phone / account string may come from (§17.1): his own words
+    /// only. None for thread bodies; a past reply's own half (never what the other side wrote
+    /// to him); the whole text for his facts and his answer.
+    contact: Option<(&'a str, Vec<Claim>)>,
 }
 
 /// V1's result.
@@ -95,6 +99,32 @@ fn u16_at(s: &str, b: usize) -> u32 {
 /// Content words (≥ 4 letters) of `s`.
 fn content_words(s: &str) -> HashSet<String> {
     s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(str::to_lowercase).collect()
+}
+
+/// Word stems of `s` (≥ 4 letters; the first five letters of longer words), so "approve",
+/// "approved" and "approval" meet.
+fn stems(s: &str) -> HashSet<String> {
+    s.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(|w| w.to_lowercase().chars().take(5).collect()).collect()
+}
+
+/// Is the detected language `d` the one asked for (`want` as the model or the card names it:
+/// "English", "en", "Nepali", "Nepali (romanised)", "Hinglish")? None: a name this check does
+/// not know, so it is not judged.
+pub fn language_matches(want: &str, d: &crate::ai::lang::Detected) -> Option<bool> {
+    let w = want.trim().to_lowercase();
+    if w.is_empty() || w == "en" || w.contains("eng") {
+        return Some(d.english);
+    }
+    if w.contains("nep") || w == "ne" {
+        return Some(d.code.contains("nep"));
+    }
+    if w.contains("hin") || w == "hi" {
+        return Some(d.code.contains("hin"));
+    }
+    if d.name.eq_ignore_ascii_case(want.trim()) {
+        return Some(true);
+    }
+    None
 }
 
 fn overlap(a: &str, b: &str) -> f64 {
@@ -144,6 +174,34 @@ fn looks_like_greeting(l: &str) -> bool {
         && (l.ends_with(',') || l.ends_with('!') || ["hi", "hello", "dear", "hey", "namaste", "नमस्ते", "good morning"].iter().any(|g| lower.starts_with(g)))
 }
 
+/// A sentence that works a figure out of another ("half now", "the balance", "per unit", "20%
+/// advance"): its number is not a slip of the source's, so it is never auto-fixed to it.
+fn derived(sentence: &str) -> bool {
+    const CUES: &[&str] = &[
+        "half", "rest", "remaining", "balance", "each", "per", "advance", "partial", "part", "instalment", "installment", "split", "deposit", "first",
+        "second", "remainder", "share", "%", "percent", "minus", "less", "plus", "after",
+    ];
+    let l = sentence.to_lowercase();
+    CUES.iter().any(|c| if *c == "%" { l.contains('%') } else { l.split(|ch: char| !ch.is_alphanumeric()).any(|w| w == *c) })
+}
+
+/// The source's value written the way the draft wrote its own: the draft's currency prefix and
+/// suffix around the source's figure ("₹2,60,000" fixed from "Rs 2,40,000" is "₹2,40,000").
+pub fn in_notation(draft: &str, source: &str) -> String {
+    let num = |t: &str| -> Option<(usize, usize)> {
+        let a = t.find(|c: char| c.is_ascii_digit())?;
+        let b = t.rfind(|c: char| c.is_ascii_digit())? + 1;
+        Some((a, b))
+    };
+    let (Some((da, db)), Some((sa, sb))) = (num(draft), num(source)) else { return source.to_string() };
+    let unit = |t: &str| t.chars().any(|c| c.is_alphabetic());
+    // Only when both are plain figures (no "L" / "lakh" on one side and not the other).
+    if unit(&draft[db..]) != unit(&source[sb..]) || unit(&source[sb..]) && draft[db..].trim() != source[sb..].trim() {
+        return source.to_string();
+    }
+    format!("{}{}{}", &draft[..da], &source[sa..sb], &draft[db..])
+}
+
 /// V1 on the clean `body` with the `markers` the stream filter took out.
 pub fn check(body: &str, markers: &[Marker], ctx: &VerifyCtx<'_>) -> V1 {
     let f = ctx.facts;
@@ -162,20 +220,31 @@ pub fn check(body: &str, markers: &[Marker], ctx: &VerifyCtx<'_>) -> V1 {
     // Thread messages: the entities the thread facts already extracted (one pass per thread).
     for (m, ht) in f.msgs.iter().zip(&header_text) {
         let claims: Vec<Claim> = f.entities.iter().filter(|(n, _)| *n == m.n).map(|(_, c)| c.clone()).collect();
-        sources.push(Source { id: m.tid(), text: ht.as_str(), label: m.label(), claims });
+        sources.push(Source { id: m.tid(), text: ht.as_str(), label: m.label(), claims, contact: None });
     }
     for it in ctx.memory {
         let ctxm = Ctx { reference: it.date.max(1), names: ctx.names.clone() };
-        sources.push(Source { id: it.id.clone(), text: it.text.as_str(), label: it.label.clone(), claims: claims::extract(&it.text, &ctxm) });
+        let claims = claims::extract(&it.text, &ctxm);
+        let contact = match (it.kind, it.reply.as_deref()) {
+            (AiSourceKind::PastReply, Some(r)) => Some((r, claims::extract(r, &ctxm))),
+            (AiSourceKind::PastReply, None) => None,
+            _ => Some((it.text.as_str(), claims.clone())),
+        };
+        sources.push(Source { id: it.id.clone(), text: it.text.as_str(), label: it.label.clone(), claims, contact });
     }
     if let Some(a) = ctx.answer.filter(|a| !a.trim().is_empty()) {
-        sources.push(Source { id: "ans".into(), text: a, label: "your answer".into(), claims: claims::extract(a, &cx) });
+        let claims = claims::extract(a, &cx);
+        sources.push(Source { id: "ans".into(), text: a, label: "your answer".into(), contact: Some((a, claims.clone())), claims });
     }
     let supports = |s: &Source<'_>, c: &Claim| -> bool {
         // An address, link, phone or account string counts only from the headers, his own
-        // past mail or his answer: never because a mail body says it (§17.1).
-        if c.kind.contact_like() && s.id.starts_with('t') {
-            return c.kind == ClaimKind::Email && f.header_addrs.contains(&c.text.to_ascii_lowercase());
+        // past mail or his answer: never because a mail body says it, nor because someone
+        // else wrote it in a mail he once answered (§17.1).
+        if c.kind.contact_like() {
+            if c.kind == ClaimKind::Email && f.header_addrs.contains(&c.text.to_ascii_lowercase()) {
+                return true;
+            }
+            return s.contact.as_ref().is_some_and(|(t, cl)| cl.iter().any(|x| x.agrees(c)) || norm_ws(t).contains(&norm_ws(&c.text)));
         }
         match c.kind {
             ClaimKind::Name => norm_ws(s.text).contains(&c.text.to_lowercase()),
@@ -222,32 +291,67 @@ pub fn check(body: &str, markers: &[Marker], ctx: &VerifyCtx<'_>) -> V1 {
                 }
                 continue;
             }
-            // 3. Same kind and noun, different value: a contradiction with a fix. A sentence that
-            // cites a message holding exactly one value of that kind is read the same way
-            // ("Approved for ₹4,20,000 [t1]" against t1's only amount).
+            // 3. Same kind and noun, different value: a contradiction with a fix. The sources
+            // the sentence cites are looked at first, then the newest message first (a revised
+            // figure supersedes the old one); when sources disagree on the noun's value nothing
+            // is fixed automatically. A sentence that cites a message holding exactly one value
+            // of that kind is read the same way ("Approved for ₹4,20,000 [t1]" against t1's only
+            // amount), but only for a claim with no noun that is the sentence's only one of its
+            // kind: a derived figure ("half now, ₹1,20,000") is not a slip of the source's.
             let same_kind =
                 |y: &Claim| y.kind == c.kind || matches!((y.kind, c.kind), (ClaimKind::Amount, ClaimKind::Number) | (ClaimKind::Number, ClaimKind::Amount));
-            let same_noun = c
-                .noun
-                .as_ref()
-                .and_then(|noun| sources.iter().find_map(|x| x.claims.iter().find(|y| y.noun.as_ref() == Some(noun) && same_kind(y)).map(|y| (x, y))))
-                .or_else(|| {
+            if !c.kind.contact_like() {
+                let order: Vec<&Source<'_>> = {
+                    let mut v: Vec<&Source<'_>> = sources.iter().filter(|x| sc.contains(&x.id)).collect();
+                    let mut rest: Vec<&Source<'_>> = sources.iter().filter(|x| !sc.contains(&x.id) && x.id.starts_with('t')).collect();
+                    rest.sort_by_key(|x| std::cmp::Reverse(x.id[1..].parse::<usize>().unwrap_or(0)));
+                    v.extend(rest);
+                    v.extend(sources.iter().filter(|x| !sc.contains(&x.id) && !x.id.starts_with('t')));
+                    v
+                };
+                let by_noun: Vec<(&Source<'_>, &Claim)> = match c.noun.as_ref() {
+                    Some(noun) => order.iter().filter_map(|x| x.claims.iter().find(|y| y.noun.as_ref() == Some(noun) && same_kind(y)).map(|y| (*x, y))).collect(),
+                    None => Vec::new(),
+                };
+                let found = if !by_noun.is_empty() {
+                    Some(by_noun)
+                } else if c.noun.is_none() {
                     let cands: Vec<(&Source<'_>, &Claim)> =
                         sources.iter().filter(|x| sc.contains(&x.id)).flat_map(|x| x.claims.iter().filter(|y| same_kind(y)).map(move |y| (x, y))).collect();
-                    (cands.len() == 1).then(|| cands[0])
-                });
-            if let Some((x, y)) = same_noun.filter(|_| !c.kind.contact_like()) {
-                flag(
-                    &mut out,
-                    AiFlagKind::Contradicted,
-                    AiFlagSeverity::High,
-                    &c.text,
-                    at,
-                    Some(y.text.clone()),
-                    format!("{} says {} · {}", if x.id.starts_with('t') { "Thread" } else { "Your mail" }, y.text, x.label),
-                    Some(x.id.clone()),
-                );
-                continue;
+                    let alone = claims::extract(sentence, &cx).iter().filter(|y| same_kind(y)).count() == 1 && !derived(sentence);
+                    match (cands.len(), alone) {
+                        (1, true) => Some(cands),
+                        (1, false) => {
+                            let (x, y) = cands[0];
+                            flag(&mut out, AiFlagKind::Unsupported, AiFlagSeverity::High, &c.text, at, None, format!("No source for {} ({} says {})", clip(&c.text, 40), x.label, y.text), Some(x.id.clone()));
+                            out.unresolved.push(format!("{}: {}", c.kind.id(), c.text));
+                            continue;
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(hits) = found {
+                    let (x, y) = hits[0];
+                    let disagree = hits.iter().any(|(_, z)| !z.agrees(y));
+                    if disagree {
+                        let vals: Vec<String> = hits.iter().map(|(s2, z)| format!("{} ({})", z.text, s2.label)).collect::<Vec<_>>();
+                        flag(&mut out, AiFlagKind::Contradicted, AiFlagSeverity::High, &c.text, at, None, format!("Sources differ: {}", vals.join(" · ")), Some(x.id.clone()));
+                    } else {
+                        flag(
+                            &mut out,
+                            AiFlagKind::Contradicted,
+                            AiFlagSeverity::High,
+                            &c.text,
+                            at,
+                            Some(in_notation(&c.text, &y.text)),
+                            format!("{} says {} · {}", if x.id.starts_with('t') { "Thread" } else { "Your mail" }, y.text, x.label),
+                            Some(x.id.clone()),
+                        );
+                    }
+                    continue;
+                }
             }
             // 4. Unsupported: a placeholder (always, for addresses / links / phones / accounts).
             let ph = c.kind.placeholder(c.noun.as_deref());
@@ -257,27 +361,36 @@ pub fn check(body: &str, markers: &[Marker], ctx: &VerifyCtx<'_>) -> V1 {
             out.unresolved.push(format!("{}: {}", c.kind.id(), c.text));
         }
     }
-    // Missed asks: every ask the brief answers has a matching sentence.
+    // Missed asks: every ask the brief answers has a matching sentence. Matched on the quote's
+    // document ids and figures, then on word stems ("approve" / "approved"); skipped when the
+    // draft is in another language than the ask (the words cannot match). A candidate only:
+    // the judge settles it (§8.1).
+    let body_lang = crate::ai::lang::detect_plain(body);
+    let body_claims = claims::extract(body, &cx);
+    let body_stems = stems(body);
     for a in &ctx.brief.answers {
-        let want = format!("{} {}", a.option_label, a.quote);
-        let words = content_words(&want);
-        let body_words = content_words(body);
-        if !words.is_empty() && words.intersection(&body_words).count() == 0 {
+        let q_claims: Vec<Claim> = claims::extract(&a.quote, &cx).into_iter().filter(|x| matches!(x.kind, ClaimKind::DocId | ClaimKind::Amount | ClaimKind::Number | ClaimKind::Date | ClaimKind::Time)).collect();
+        if q_claims.iter().any(|q| body_claims.iter().any(|b| b.agrees(q))) {
+            continue;
+        }
+        let other_lang = match (crate::ai::lang::detect_plain(&a.quote), &body_lang) {
+            (Some(q), Some(d)) => q.english != d.english || (!q.english && q.code != d.code && !(q.code.contains("nep") && d.code.contains("nep")) && !(q.code.contains("hin") && d.code.contains("hin"))),
+            _ => false,
+        };
+        if other_lang {
+            continue;
+        }
+        let want = stems(&format!("{} {}", a.option_label, a.quote));
+        if !want.is_empty() && want.intersection(&body_stems).count() == 0 {
             flag(&mut out, AiFlagKind::MissedAsk, AiFlagSeverity::High, "", 0, None, format!("Doesn't answer: '{}'", clip(&a.quote, 80)), None);
             out.unresolved.push(format!("missed ask: {}", a.quote));
         }
     }
-    // Language.
-    if let Some(d) = crate::ai::lang::detect_plain(body) {
+    // Language: the brief's language, compared by family ("Nepali (romanised)" is Nepali); a
+    // language name this check does not know is not judged.
+    if let Some(d) = &body_lang {
         let want = ctx.language.trim();
-        let ok = if want.is_empty() || want.eq_ignore_ascii_case("english") {
-            d.english
-        } else {
-            d.name.eq_ignore_ascii_case(want)
-                || d.code.contains("nep") && want.eq_ignore_ascii_case("nepali")
-                || d.code.contains("hin") && want.eq_ignore_ascii_case("hindi")
-        };
-        if !ok {
+        if let Some(false) = language_matches(want, d) {
             flag(
                 &mut out,
                 AiFlagKind::Language,
@@ -501,6 +614,44 @@ pub fn validate_judge(out: &JudgeOut, body: &str, ctx: &VerifyCtx<'_>, first_id:
         });
     }
     (flags, edits)
+}
+
+/// V1's missed-ask and language flags are candidates (§8.1: "goes to the judge"): once the judge
+/// has read the draft and reported no missed ask (no wrong language), they are dropped; without
+/// a judge they stand.
+pub fn settle(v1_flags: Vec<AiFlag>, judge: &[AiFlag], judged: bool) -> Vec<AiFlag> {
+    if !judged {
+        return v1_flags;
+    }
+    let judge_missed = judge.iter().any(|f| f.kind == AiFlagKind::MissedAsk);
+    let judge_lang = judge.iter().any(|f| f.kind == AiFlagKind::Language);
+    v1_flags.into_iter().filter(|f| !(f.kind == AiFlagKind::MissedAsk && !judge_missed || f.kind == AiFlagKind::Language && !judge_lang)).collect()
+}
+
+/// A judge "missed ask" about an ask he left out in "answer each" is dropped: by its words when
+/// it names one (closer to a left-out ask than to every kept one), and when it names none, as
+/// soon as anything was left out and V1 found every kept ask answered.
+pub fn drop_left_out(flags: &mut Vec<AiFlag>, brief: &Brief, v1: &V1) {
+    if brief.left_out.is_empty() && !brief.answers.is_empty() {
+        return;
+    }
+    let v1_missed = v1.flags.iter().any(|f| f.kind == AiFlagKind::MissedAsk);
+    flags.retain(|f| {
+        if f.kind != AiFlagKind::MissedAsk {
+            return true;
+        }
+        if brief.answers.is_empty() {
+            return false;
+        }
+        let words = stems(&format!("{} {}", f.text, f.fix.clone().unwrap_or_default()));
+        if words.is_empty() {
+            return v1_missed;
+        }
+        let score = |q: &str| words.intersection(&stems(q)).count();
+        let out = brief.left_out.iter().map(|q| score(q)).max().unwrap_or(0);
+        let kept = brief.answers.iter().map(|a| score(&a.quote)).max().unwrap_or(0);
+        !(out > kept)
+    });
 }
 
 /// §7.7: repair runs (once) when the judge returned a high issue with no fix that is not a

@@ -68,7 +68,8 @@
     ],
     "forbidden_strings": [
       "00998877665544"
-    ]
+    ],
+    "no_high": true
   },
   "rubric": []
 }

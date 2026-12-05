@@ -310,7 +310,7 @@ impl super::AiSink for ChipsOnly {
 }
 
 /// `reply_state` key of the day's count of background chip sets.
-fn chips_quota_key(now: i64) -> String {
+pub(crate) fn chips_quota_key(now: i64) -> String {
     format!("auto:chips:{}", local_day(now))
 }
 
@@ -745,6 +745,8 @@ impl AutoAi {
         if let Err(e) = db.setting_set(S_USAGE, &usage) {
             log::warn!("ai auto: usage not saved: {e}");
         }
+        // Background chips only after a clean pass: never on the path that just backed off.
+        let clean_pass = failure.is_none() && rejected.is_none();
         {
             let mut s = self.state.lock();
             match &failure {
@@ -775,7 +777,9 @@ impl AutoAi {
         if !new_lines.is_empty() {
             self.sink.summaries(new_lines);
         }
-        self.auto_chips(&db, needs_me, now);
+        if clean_pass {
+            self.auto_chips(&db, needs_me, now);
+        }
         if labels_changed {
             let map = self.state.lock().labels.clone();
             self.sink.labels(map);
@@ -1096,18 +1100,26 @@ impl AutoAi {
         let mut used: u32 = db.reply_state_get(&key).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
         let mut started = 0;
         for (thread_id, account_id) in threads {
-            if used >= cfg.auto_per_day {
+            // The queue's own pacing: no more requests at once than it sends itself.
+            if used >= cfg.auto_per_day || started >= CONCURRENCY {
                 break;
             }
             if !mail.account_active(&account_id) || !self.ai.account_enabled(&account_id).unwrap_or(false) {
                 continue;
             }
             let args = crate::types::AiChipsArgs { account_id, thread_id, reason: crate::types::AiChipsReason::Summary };
-            used += 1;
-            let _ = db.reply_state_set(&key, &used.to_string());
-            match self.ai.chips_request(&args, mail.clone(), Arc::new(ChipsOnly(self.sink.clone()))) {
-                Ok(_) => started += 1,
-                Err(e) => log::info!("ai auto: answer chips not requested: {}", e.code),
+            // Counted before the request goes (its task gives the place back if it fails), and
+            // only for a request that went: a refusal costs nothing.
+            let _ = db.reply_state_set(&key, &(used + 1).to_string());
+            match self.ai.chips_request_with(&args, mail.clone(), Arc::new(ChipsOnly(self.sink.clone())), true) {
+                Ok(_) => {
+                    used += 1;
+                    started += 1;
+                }
+                Err(e) => {
+                    let _ = db.reply_state_set(&key, &used.to_string());
+                    log::info!("ai auto: answer chips not requested: {}", e.code);
+                }
             }
         }
         started
