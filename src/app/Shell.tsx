@@ -4,6 +4,7 @@ import { api, inTauri, type Mailbox, type Participant, type Role, type ThreadRow
 import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
 import { chordFromEvent, keymap } from "../lib/keys";
+import { chordOptions } from "./chordHint";
 import { msUntilMidnight } from "../lib/time";
 import { lazyPreload } from "../lib/lazy";
 import { ThreadList } from "../features/threads/ThreadList";
@@ -1387,7 +1388,7 @@ export function Shell() {
   useCommand("go.scheduled", goScheduled, !modal);
   // Failed / unknown / late-held sends: Scheduled badge + a persistent notice. A click works
   // whatever is open (it is not a key), so it calls the handler, not the gated command.
-  const needsYouCount = useOutboxAttention(goScheduled);
+  const outbox = useOutboxAttention(goScheduled);
   const splitKeys = !modal && !ownList && !openId && !focusOn && view.kind === "split" && splitsEnabled(splits);
   const switchSplit = (dir: 1 | -1) => {
     const id = splitsEnabled(splits) ? stepSplit(splits, view.kind === "split" ? view.id : null, dir) : null;
@@ -1731,12 +1732,28 @@ export function Shell() {
       <Sidebar
         view={baseView}
         onView={setView}
-        extras={[{ id: "scheduled", title: "Scheduled", cmd: "go.scheduled", after: "snoozed", active: panel === "scheduled", count: needsYouCount, onClick: goScheduled }]}
+        extras={[
+          {
+            id: "scheduled",
+            title: "Scheduled",
+            cmd: "go.scheduled",
+            group: "records",
+            // Promoted out of More only while a send waits for its time or needs the user; an
+            // ordinary send in its undo window is neither.
+            present: outbox.scheduled + outbox.needsYou > 0,
+            active: panel === "scheduled",
+            count: outbox.scheduled + outbox.needsYou,
+            danger: outbox.needsYou > 0,
+            note: "Sends at the time you picked.",
+            onClick: goScheduled,
+          },
+        ]}
         accounts={accountsArr}
         mailboxes={sidebarMailboxes}
         onAddAccount={() => setAdding(true)}
+        onOpenAccounts={openSettings("accounts")}
         keysEnabled={!modal}
-        thinkLater={{ count: thinkLaterStore.count(), parkedUnread: thinkLaterStore.parkedUnread() }}
+        thinkLater={{ count: thinkLaterStore.count(), parkedUnread: thinkLaterStore.parkedUnread(), parkedUnreadBy: (id) => thinkLaterStore.parkedUnreadBy(id) }}
       />
       <main className="main">
         {focus && (
@@ -1882,7 +1899,7 @@ export function Shell() {
         )}
       </main>
 
-      <ChordHint />
+      <ChordHint sidebar={!focusOn} />
       {remindPick && (
         <WhenPicker
           title="Remind me"
@@ -2113,7 +2130,7 @@ function EmptyView({ view, syncing }: { view: View; syncing: boolean }) {
   );
 }
 
-function ChordHint() {
+function ChordHint({ sidebar }: { sidebar: boolean }) {
   const [seq, setSeq] = useState<string | null>(null);
   useEffect(() => keymap.onPendingChange(setSeq), []);
   useEffect(() => {
@@ -2122,21 +2139,17 @@ function ChordHint() {
     return () => clearTimeout(t);
   }, [seq]);
   if (!seq) return null;
-  const goto = seq === "g";
+  const opts = seq === "g" ? chordOptions(sidebar) : null;
   return (
     <div className="chord-hint" role="status">
       <kbd>{seq.toUpperCase()}</kbd>
-      {goto ? (
+      {opts ? (
         <span className="chord-hint-opts">
-          <span><kbd>I</kbd> Inbox</span>
-          <span><kbd>S</kbd> Starred</span>
-          <span><kbd>T</kbd> Sent</span>
-          <span><kbd>D</kbd> Drafts</span>
-          <span><kbd>A</kbd> All mail</span>
-          <span><kbd>H</kbd> Snoozed</span>
-          <span><kbd>O</kbd> Scheduled</span>
-          <span><kbd>L</kbd> Think later</span>
-          <span><kbd>F</kbd> Focus</span>
+          {opts.map((o) => (
+            <span key={o.key + o.title}>
+              <kbd>{o.key}</kbd> {o.title}
+            </span>
+          ))}
         </span>
       ) : (
         <span>…</span>

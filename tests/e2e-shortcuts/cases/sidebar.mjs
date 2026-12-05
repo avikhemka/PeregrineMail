@@ -255,10 +255,31 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
   await app.press("mod+shift+backslash");
   await sleep(250);
   assert.equal((await sb(app)).collapsed, true, "⌘⇧\\ did not toggle");
-  // Sub-mailboxes on the rail carry their full unread count in the tooltip too.
+  // An account disc opens its flyout; the folders there carry their path and counts in the tooltip.
   await app.click(`${NAV} .sb-acc-head`);
-  const subs = await app.eval((nav) => [...document.querySelectorAll(`${nav} .sb-subitem`)].filter((b) => b.querySelector(".sb-count")).map((b) => b.getAttribute("data-tip")), NAV);
-  for (const t of subs) assert.match(t ?? "", / · [\d,]+ unread$/, `sub-mailbox tooltip has its count (${t})`);
+  await app.page.waitForSelector(".sb-flyout[data-for^='acc:'] .sb-subitem");
+  const subs = await app.eval(() => [...document.querySelectorAll(".sb-flyout .sb-subitem")].map((b) => b.getAttribute("data-tip")));
+  assert.ok(subs.length >= 3, `account folders in the flyout (${subs.length})`);
+  for (const t of subs) assert.match(t ?? "", / · [\d,]+ conversations/, `folder tooltip has its path and size (${t})`);
+  await app.press("escape");
+  await app.page.waitForSelector(".sb-flyout", { state: "detached" });
+  // No sub-list ever renders on the rail; the footer is the mark alone, at the bottom.
+  const foot = await app.eval((nav) => {
+    const n = document.querySelector(nav);
+    const vis = (s) => [...n.querySelectorAll(s)].some((e) => e.getClientRects().length > 0);
+    const nb = n.getBoundingClientRect();
+    const t = n.querySelector(".sb-toggle").getBoundingClientRect();
+    return {
+      subs: vis(".sb-subitem") || vis(".sb-tree") || vis(".sb-fold-body"),
+      mark: Math.round(n.querySelector(".sb-brand svg").getBoundingClientRect().width),
+      wordmark: getComputedStyle(n.querySelector(".sb-wordmark")).display,
+      fromBottom: Math.round(nb.bottom - t.bottom),
+    };
+  }, NAV);
+  assert.equal(foot.subs, false, "no sub-lists on the rail");
+  assert.ok(foot.mark > 10, `the mark is visible on the rail (${foot.mark})`);
+  assert.equal(foot.wordmark, "none", "the wordmark is hidden on the rail");
+  assert.ok(foot.fromBottom <= 60, `the toggle sits at the bottom (${foot.fromBottom} px up)`);
 });
 
 test("Narrow window: the rail is automatic and looks the same either way; ⌘\\ declines with a toast and keeps the setting", { covers: [] }, async (app) => {
@@ -278,6 +299,8 @@ test("Narrow window: the rail is automatic and looks the same either way; ⌘\\ 
   assert.ok(!s.collapsed && s.width <= 80, `auto rail at 800 px (${JSON.stringify(s)})`);
   const before = await layout();
   assert.equal(before.toggle, false, "no toggle on the automatic rail");
+  const mark = await app.eval((nav) => Math.round(document.querySelector(`${nav} .sb-foot-mark svg`).getBoundingClientRect().width), NAV);
+  assert.ok(mark > 10, `the static mark stands in for the toggle (${mark})`);
   await app.press("mod+backslash");
   await sleep(250);
   s = await sb(app);
@@ -299,4 +322,211 @@ test("Narrow window: the rail is automatic and looks the same either way; ⌘\\ 
   assert.equal((await sb(app)).collapsed, true, "still collapsed by choice");
   await app.page.setViewportSize({ width: 1280, height: 800 });
   await collapsedIs(app, true, "still collapsed when wide");
+});
+
+// ── The redesign (docs/sidebar-redesign.md): footer brand, G hints, More, keys inside the nav,
+// Labels, accounts and rail flyouts. Every step waits for the UI to settle (CI is slow).
+
+const navState = (app) =>
+  app.eval((nav) => {
+    const n = document.querySelector(nav);
+    const a = document.activeElement;
+    return {
+      chord: n.getAttribute("data-chord"),
+      focusInNav: n.contains(a),
+      focusLabel: a?.getAttribute("aria-label") ?? null,
+      focusTip: a?.getAttribute("data-tip") ?? null,
+      moreOpen: n.querySelector("[data-fold=more] > .sb-fold-head")?.getAttribute("aria-expanded") ?? null,
+      moreLabel: n.querySelector("[data-fold=more] > .sb-fold-head")?.getAttribute("aria-label") ?? null,
+      moreCurrent: n.querySelector("[data-fold=more] > .sb-fold-head")?.getAttribute("aria-current") ?? null,
+      current: n.querySelector("[aria-current=page]")?.getAttribute("aria-label") ?? null,
+      keys: [...n.querySelectorAll(".sb-item.has-key .sb-key")].filter((k) => getComputedStyle(k).visibility === "visible").map((k) => k.textContent),
+      flyout: document.querySelector(".sb-flyout")?.getAttribute("data-for") ?? null,
+    };
+  }, NAV);
+
+async function navUntil(app, pred, what, timeout = 4000) {
+  const t0 = Date.now();
+  for (;;) {
+    const s = await navState(app);
+    if (pred(s)) return s;
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(s)}`);
+    await sleep(25);
+  }
+}
+
+/** Put keyboard focus on a sidebar row (the "sidebar" context). */
+const focusRow = (app, sel) => app.eval((s) => document.querySelector(s).focus(), `${NAV} ${sel}`);
+
+test("The footer brand collapses and expands; Space afterwards does not toggle again; ⌘\\ does the same", { covers: ["layout.toggleSidebar@list"] }, async (app) => {
+  const foot = () => app.eval((nav) => ({ word: getComputedStyle(document.querySelector(`${nav} .sb-wordmark`)).display, mark: Math.round(document.querySelector(`${nav} .sb-brand svg`).getBoundingClientRect().width) }), NAV);
+  let f = await foot();
+  assert.notEqual(f.word, "none", "Peregrine beside the mark when expanded");
+  await app.click(`${NAV} .sb-toggle`);
+  await collapsedIs(app, true, "clicked the brand");
+  f = await foot();
+  assert.equal(f.word, "none", "the mark alone on the rail");
+  assert.ok(f.mark > 10, "the mark stays");
+  await app.press("space");
+  await app.until((s) => !!s.thread, "Space opens the cursor row, not the toggle");
+  assert.equal((await sb(app)).collapsed, true, "still collapsed");
+  await app.press("escape");
+  await app.until((s) => !s.thread, "back to the list");
+  await app.click(`${NAV} .sb-toggle`);
+  await collapsedIs(app, false, "clicked the brand again");
+  await app.press("mod+backslash");
+  await collapsedIs(app, true, "⌘\\ collapses too");
+});
+
+test("G shows each row's second key in the sidebar (remaps too); they clear on completion and after the timeout", { covers: ["sidebar.chordHints@list", "go.trash@list"] }, async (app) => {
+  await app.press("g");
+  let s = await navUntil(app, (x) => x.chord === "g" && x.keys.length >= 7, "G hints");
+  for (const k of ["I", "L", "H", "S", "D", "T", "A"]) assert.ok(s.keys.includes(k), `key ${k} shown (${s.keys})`);
+  assert.ok(s.keys.some((k) => k.includes("#") && k.includes("!")), `closed More shows # ! (${s.keys})`);
+  await app.press("i");
+  await navUntil(app, (x) => !x.chord, "hints clear on completion");
+  await app.press("g");
+  await navUntil(app, (x) => x.chord === "g", "G hints again");
+  await navUntil(app, (x) => !x.chord, "hints clear after the sequence timeout", 5000);
+});
+
+test("G hints follow a remap (Trash on G X)", { covers: ["sidebar.chordHints@list"], init: (v) => localStorage.setItem("pg.mock.settings", JSON.stringify({ values: v })), initArg: { "keys.bindings": { "go.trash": ["g x"] } } }, async (app) => {
+  await app.press("g");
+  const s = await navUntil(app, (x) => x.chord === "g", "G hints");
+  assert.ok(s.keys.some((k) => k.startsWith("X") && k.includes("!")), `closed More shows the remapped key (${s.keys})`);
+  await app.press("x");
+  await app.until((x) => x.title === "Trash", "G X opens Trash");
+});
+
+test("G # / G ! / G A / G O with More closed open the view; a folded one names itself on the More head", { covers: ["go.trash@list", "go.spam@list", "go.all@list", "go.scheduled@list"] }, async (app) => {
+  await app.press("g #");
+  await app.until((s) => s.title === "Trash", "G #: Trash");
+  let n = await navUntil(app, (x) => x.moreCurrent === "page", "More head current");
+  assert.equal(n.moreOpen, "false", "More stays closed");
+  assert.equal(n.moreLabel, "More, Trash");
+  await app.press("g !");
+  await app.until((s) => s.title === "Spam", "G !: Spam");
+  n = await navUntil(app, (x) => x.moreLabel === "More, Spam", "More, Spam");
+  await app.press("g a");
+  await app.until((s) => s.title === "All mail", "G A: All mail");
+  n = await navUntil(app, (x) => x.current === "All mail" && !x.moreCurrent, "All mail row current");
+  await app.press("g o");
+  await app.until((s) => s.title === "Scheduled", "G O: Scheduled");
+  n = await navUntil(app, (x) => x.moreLabel === "More, Scheduled", "Scheduled is under More while empty");
+});
+
+test("More opens by click and by →, closes by ←, and stays as left after a reload", { covers: ["sidebar.navKeys@sidebar"] }, async (app) => {
+  await app.click(`${NAV} [data-fold=more] > .sb-fold-head`);
+  await navUntil(app, (x) => x.moreOpen === "true", "More open by click");
+  await app.page.waitForSelector(`${NAV} .sb-item[data-cmd="go.trash"]`);
+  await app.click(`${NAV} [data-fold=more] > .sb-fold-head`);
+  await navUntil(app, (x) => x.moreOpen === "false", "More closed by click");
+  await focusRow(app, "[data-fold=more] > .sb-fold-head");
+  await app.press("right");
+  await navUntil(app, (x) => x.moreOpen === "true" && x.focusInNav, "→ opens More");
+  await app.press("right");
+  await navUntil(app, (x) => /^Trash/.test(x.focusTip ?? ""), "→ again: its first row");
+  await app.press("left");
+  await navUntil(app, (x) => x.focusLabel === "More", "← from a child: its head");
+  await app.press("left");
+  await navUntil(app, (x) => x.moreOpen === "false", "← closes More");
+  await app.press("right");
+  await navUntil(app, (x) => x.moreOpen === "true", "open again");
+  await app.page.reload();
+  await app.page.waitForSelector(".tl [role=option][data-thread-id]", { timeout: 15_000 });
+  await navUntil(app, (x) => x.moreOpen === "true", "More still open after a reload");
+});
+
+test("Keys inside the sidebar: ↑ ↓ Home End move, ↵ opens, Esc gives focus back with the view unchanged; J still moves the list", { covers: ["sidebar.navKeys@sidebar"] }, async (app) => {
+  await focusRow(app, ".sb-item[data-cmd='go.inbox']");
+  await app.press("down");
+  await navUntil(app, (x) => /^Think later/.test(x.focusTip ?? ""), "↓ to Think later");
+  await app.press("down", "down");
+  await navUntil(app, (x) => x.focusLabel === "Starred", "↓↓ to Starred (past the gap)");
+  await app.press("up");
+  await navUntil(app, (x) => /^Reminders/.test(x.focusTip ?? ""), "↑ to Reminders");
+  await app.press("end");
+  await navUntil(app, (x) => /sidebar$/.test(x.focusLabel ?? ""), "End: the footer toggle");
+  await app.press("home");
+  await navUntil(app, (x) => /^Inbox/.test(x.focusLabel ?? ""), "Home: Inbox");
+  await app.press("down", "down", "down", "down");
+  await navUntil(app, (x) => x.focusLabel === "Drafts", "on Drafts");
+  await app.press("enter");
+  await app.until((s) => s.title === "Drafts", "↵ opens Drafts");
+  await app.press("escape");
+  await navUntil(app, (x) => !x.focusInNav, "Esc: focus out of the sidebar");
+  assert.equal((await app.state()).title, "Drafts", "Esc did not change the view");
+  await app.press("g i");
+  await app.until((s) => s.title === "Inbox" && s.rows.length, "back to Inbox");
+  // J with focus on a sidebar row still moves the list.
+  await focusRow(app, ".sb-item[data-cmd='go.starred']");
+  const c0 = (await app.state()).cursor?.index ?? 0;
+  await app.press("j");
+  await app.until((s) => s.cursor?.index === c0 + 1, "J moved the list cursor");
+  // After a mouse click on a row, ↓ moves the list, not the sidebar.
+  await app.click(`${NAV} .sb-item[data-cmd='go.inbox']`);
+  const c1 = (await app.state()).cursor?.index ?? 0;
+  await app.press("down");
+  await app.until((s) => s.cursor?.index === c1 + 1, "↓ after a click moves the list cursor");
+  assert.equal((await navState(app)).focusInNav, false, "a click left no focus in the sidebar");
+});
+
+test("Labels: → opens a parent, ↵ on a leaf opens it; a label in two accounts shows one child per account", { covers: ["sidebar.navKeys@sidebar"], query: { sharedlabel: "1" } }, async (app) => {
+  await focusRow(app, "[data-fold=labels] .sb-fold-head");
+  await app.press("right");
+  await app.page.waitForSelector(`${NAV} .sb-tree`);
+  // Projects is synthesised (Projects/Atlas, Projects/Kestrel): → opens it, → again goes in.
+  await focusRow(app, ".sb-labelrow[data-path='Projects']");
+  await app.press("right");
+  await app.page.waitForSelector(`${NAV} .sb-labelrow[data-path='Projects/Atlas']`);
+  await app.press("right");
+  await navUntil(app, (x) => x.focusLabel === "Atlas", "→ again: first child");
+  await app.press("enter");
+  await app.until((s) => s.title === "Atlas", "↵ on a leaf opens it");
+  await app.press("left");
+  await navUntil(app, (x) => x.focusLabel === "Projects", "← to the parent");
+  // Receipts is in both accounts: one row, opening to one child per account.
+  await focusRow(app, ".sb-labelrow[data-path='Receipts']");
+  await app.press("enter");
+  await app.page.waitForSelector(`${NAV} .sb-labelrow--acc`);
+  const kids = await app.eval((nav) => [...document.querySelectorAll(`${nav} .sb-labelrow--acc .sb-label`)].map((e) => e.textContent), NAV);
+  assert.deepEqual(kids, ["northwind.dev", "larkhill.co"]);
+  await app.click(`${NAV} .sb-labelrow--acc`);
+  await app.until((s) => s.title === "Receipts", "a child opens that account's Receipts");
+});
+
+test("Clicking an account opens that account's inbox; its chevron shows its folders", { covers: [] }, async (app) => {
+  await app.click(`${NAV} [data-fold=accounts] .sb-fold-head`);
+  await app.page.waitForSelector(`${NAV} .sb-acc-head`);
+  await app.click(`${NAV} .sb-acc-head`);
+  await app.until((s) => s.title === "Inbox" && s.rows.length, "account inbox");
+  const cur = await app.eval((nav) => document.querySelector(`${nav} .sb-acc-head`).getAttribute("aria-current"), NAV);
+  assert.equal(cur, "page", "the account row is current");
+  await app.click(`${NAV} .sb-acc-fold`);
+  await app.page.waitForSelector(`${NAV} .sb-subitem`);
+  const tips = await app.eval((nav) => [...document.querySelectorAll(`${nav} .sb-subitem`)].map((b) => b.getAttribute("data-tip")), NAV);
+  for (const t of tips) assert.match(t ?? "", / · [\d,]+ conversations/, `folder tooltip (${t})`);
+});
+
+test("Rail flyouts: More (Esc returns focus, Trash opens Trash), an account (↵ opens its inbox), Labels (the tree)", { covers: ["sidebar.flyout@sidebar"] }, async (app) => {
+  await app.press("mod+backslash");
+  await collapsedIs(app, true, "collapsed");
+  await app.click(`${NAV} [data-flyout=more]`);
+  await navUntil(app, (x) => x.flyout === "more", "More flyout");
+  await app.press("escape");
+  await navUntil(app, (x) => !x.flyout && x.focusLabel === "More", "Esc closes, focus on More");
+  await app.press("enter");
+  await navUntil(app, (x) => x.flyout === "more", "↵ opens it again");
+  await app.click(".sb-flyout .sb-item[data-cmd='go.trash']");
+  await app.until((s) => s.title === "Trash", "Trash from the flyout");
+  await navUntil(app, (x) => !x.flyout, "choosing a row closes it");
+  await focusRow(app, "[data-flyout^='acc:']");
+  await app.press("right");
+  await navUntil(app, (x) => x.flyout?.startsWith("acc:"), "→ opens the account flyout");
+  await app.press("enter");
+  await app.until((s) => s.title === "Inbox" && s.rows.length, "↵ on its first row: that account's inbox");
+  await app.click(`${NAV} [data-flyout=labels]`);
+  await app.page.waitForSelector(".sb-flyout[data-for=labels] .sb-tree");
+  await app.press("left");
+  await navUntil(app, (x) => !x.flyout, "← closes it");
 });

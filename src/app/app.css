@@ -7,7 +7,7 @@
   background: var(--paper);
 }
 
-/* ── Sidebar ─────────────────────────────────────────────────────────── */
+/* ── Sidebar (docs/sidebar-redesign.md) ──────────────────────────────── */
 
 .sb {
   display: flex;
@@ -16,48 +16,40 @@
   min-width: 0;
 }
 
+/* The title bar row: a drag region for the traffic lights, nothing else. */
 .sb-top {
   height: var(--titlebar-h);
   flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  padding: 0 var(--s-4) 0 var(--traffic-lights-w);
-}
-
-.sb-brand {
-  display: inline-flex;
-  opacity: 0.85;
-}
-
-/* Collapse / expand (⌘\\). Top right of the sidebar; on the rail, under the traffic lights. */
-.sb-toggle {
-  display: grid;
-  place-items: center;
-  flex: none;
-  width: 26px;
-  height: 26px;
-  margin-left: var(--s-2);
-  border-radius: var(--r-2);
-  color: var(--ink-3);
-  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
-}
-
-.sb-toggle:hover {
-  background: var(--hover);
-  color: var(--ink);
 }
 
 .sb-scroll {
   flex: 1;
   min-height: 0;
-  padding: var(--s-2) var(--s-2) var(--s-5) var(--s-3);
+  padding: var(--s-2) var(--s-2) var(--s-3) var(--s-3);
+  overflow-x: hidden;
+}
+
+.sb-scroll-end {
+  height: 1px;
 }
 
 .sb-list {
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+/* Groups are separated by gaps: no headings, no rules (the rail draws a short hairline). */
+.sb-sep {
+  height: var(--s-3);
+}
+
+.sb-sep--wide {
+  height: 20px;
+}
+
+.sb-group[data-group="places"] > li + li {
+  margin-top: var(--s-1);
 }
 
 .sb-item {
@@ -71,7 +63,7 @@
   color: var(--ink-2);
   font-size: var(--text-md);
   text-align: left;
-  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), opacity var(--dur-1) var(--ease-out);
 }
 
 .sb-item:hover {
@@ -79,10 +71,23 @@
   color: var(--ink);
 }
 
+.sb-item:hover .sb-icon {
+  color: var(--ink);
+}
+
 .sb-item.is-active {
   background: var(--accent-wash);
   color: var(--ink);
   font-weight: var(--weight-medium);
+}
+
+.sb-item:focus-visible,
+.sb-toggle:focus-visible,
+.sb-acc-fold:focus-visible,
+.sb-add:focus-visible,
+.sb-attn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .sb-icon {
@@ -102,29 +107,229 @@
   white-space: nowrap;
 }
 
-.sb-count {
+/* The count slot: the count, or the key while G is held, in the same place (no shift). */
+.sb-end {
   flex: none;
-  font-size: var(--text-xs);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-3);
+  display: inline-grid;
+  justify-items: end;
+  align-items: center;
+  min-width: 16px;
 }
 
-.sb-item.is-active .sb-count {
+.sb-end > * {
+  grid-area: 1 / 1;
+}
+
+.sb-count {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-regular);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-3);
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+
+.sb-count--accent {
+  color: var(--ink-2);
+  font-weight: var(--weight-medium);
+}
+
+.sb-count--deep {
+  color: var(--ink-4);
+}
+
+.sb-count--danger {
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--state-danger-wash);
+  color: var(--state-danger);
+  font-weight: var(--weight-medium);
+}
+
+.sb-item.is-active .sb-count:not(.sb-count--danger) {
   color: var(--accent-ink);
   font-weight: var(--weight-semibold);
 }
 
-.sb-section {
-  margin-top: var(--s-5);
+/* G held: every row's second key in its count slot; rows with no key dim. */
+.sb-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-1);
+  background: var(--surface);
+  color: var(--ink-2);
+  font: var(--weight-medium) var(--text-2xs) / 1 var(--font-ui);
+  white-space: nowrap;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity var(--dur-1) var(--ease-out);
 }
 
-.sb-heading {
-  padding: 0 10px var(--s-2);
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold);
-  letter-spacing: var(--tracking-caps);
-  text-transform: uppercase;
+nav.sb[data-chord] .sb-key {
+  opacity: 1;
+  visibility: visible;
+}
+
+nav.sb[data-chord] .sb-item.has-key .sb-count {
+  opacity: 0;
+}
+
+nav.sb[data-chord] .sb-item:not(.has-key) {
+  opacity: 0.45;
+}
+
+/* Fold heads (Labels, Accounts): quieter than a view, sentence case, a chevron in the icon
+   column. More keeps the row style with its ⋯ icon. */
+.sb-fold-row {
+  position: relative;
+}
+
+.sb-fold-head:not(.sb-more) {
+  height: 26px;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   color: var(--ink-3);
+}
+
+.sb-fold-head.is-active:not(.sb-more) {
+  color: var(--ink);
+}
+
+.sb-fold-active {
+  color: var(--ink-3);
+  font-weight: var(--weight-regular);
+}
+
+.sb-twisty {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--ink-4);
+}
+
+.sb-twisty svg {
+  transition: transform var(--dur-1) var(--ease-out);
+}
+
+.sb-fold-head[aria-expanded="true"] .sb-twisty svg,
+li[aria-expanded="true"] > .sb-labelrow > .sb-twisty svg {
+  transform: rotate(90deg);
+}
+
+.sb-fold-body,
+.sb-tree ul {
+  animation: pg-fade var(--dur-2) var(--ease-out);
+}
+
+/* The + on the Accounts head: there for the pointer and for Tab, quiet until then. */
+.sb-fold-row > .sb-add {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-1);
+  color: var(--ink-3);
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-out), background-color var(--dur-1) var(--ease-out);
+}
+
+.sb-fold-row:hover > .sb-add,
+.sb-fold-row:focus-within > .sb-add {
+  opacity: 1;
+}
+
+.sb-fold-row > .sb-add:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.sb-add--row {
+  color: var(--ink-3);
+  font-size: var(--text-sm);
+}
+
+/* Sub-rows: an account's folders, labels. */
+.sb-subitem,
+.sb-labelrow {
+  height: 26px;
+  font-size: var(--text-sm);
+}
+
+.sb-subitem .sb-icon {
+  color: var(--ink-4);
+}
+
+.sb-sub .sb-subitem {
+  padding-left: 32px;
+}
+
+.sb-labelrow {
+  gap: 8px;
+}
+
+.sb-label-dots {
+  flex: none;
+  display: inline-flex;
+  gap: 3px;
+}
+
+.sb-label-dots .sb-acc-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.sb-empty {
+  padding: var(--s-1) 32px;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+/* Accounts: the row opens that account's inbox; the chevron beside it opens its folders. */
+.sb-acc-row {
+  position: relative;
+}
+
+.sb-acc-head {
+  height: 26px;
+  padding-right: 30px;
+  font-size: var(--text-sm);
+}
+
+.sb-acc-head .sb-acc-dot {
+  margin: 0 4px;
+}
+
+.sb-acc-fold {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--r-1);
+  color: var(--ink-4);
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-out), transform var(--dur-1) var(--ease-out);
+}
+
+.sb-acc-row:hover > .sb-acc-fold,
+.sb-acc-fold:focus-visible,
+.sb-acc.is-open .sb-acc-fold {
+  opacity: 1;
+}
+
+.sb-acc-fold:hover {
+  background: var(--hover);
+  color: var(--ink);
 }
 
 .sb-acc-dot,
@@ -136,39 +341,74 @@
   background: var(--acc);
 }
 
-.sb-acc-head {
-  padding-left: 14px;
-  gap: 12px;
+.sb-acc-initial {
+  display: none;
 }
 
-.sb-acc-email {
-  font-size: var(--text-sm);
-}
-
-.sb-chev {
+/* The attention slot: 0 px when all is well; a problem is never hidden in a fold. */
+nav.sb .sb-status {
   flex: none;
-  color: var(--ink-4);
-}
-
-.sb-sub {
-  margin: 2px 0 var(--s-2);
-}
-
-.sb-subitem {
-  height: 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s-1);
+  margin: 0 var(--s-2) var(--s-1);
   font-size: var(--text-sm);
+  color: var(--ink-2);
+  white-space: normal;
 }
 
-.sb-empty {
-  padding: var(--s-1) var(--s-5);
-  font-size: var(--text-xs);
+.sb-status-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--r-2);
+  font-size: var(--text-sm);
+  text-align: left;
+  color: var(--ink-2);
+}
+
+.sb-status-line.is-danger {
+  background: var(--state-danger-wash);
+  color: var(--state-danger);
+}
+
+.sb-status-line.is-muted {
+  color: var(--ink-3);
+}
+
+button.sb-status-line:hover {
+  background: var(--hover);
+}
+
+button.sb-status-line.is-danger:hover {
+  background: color-mix(in srgb, var(--state-danger) 16%, transparent);
+}
+
+.sb-status-progress {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.sb-status-bar {
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(to right, var(--accent) var(--pct), var(--rule) var(--pct));
+}
+
+.sb-status-more {
   color: var(--ink-3);
 }
 
 .sb-acc-alert {
-  margin: 2px var(--s-2) var(--s-2) 34px;
-  font-size: var(--text-xs);
-  color: var(--state-warn);
+  padding: 6px 10px;
+  border-radius: var(--r-2);
+  background: var(--state-danger-wash);
+  color: var(--state-danger);
+  font-size: var(--text-sm);
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -178,6 +418,7 @@
 /* ACC-5: one click from the alert to the browser sign-in. */
 .sb-acc-alert-btn {
   font: inherit;
+  font-size: var(--text-xs);
   padding: 1px 6px;
   border-radius: var(--r-pill);
   border: 1px solid currentColor;
@@ -187,7 +428,7 @@
 }
 
 .sb-acc-alert-btn--go {
-  color: var(--state-warn);
+  color: var(--state-danger);
 }
 
 .sb-acc-alert-btn:hover {
@@ -214,13 +455,125 @@ button.sync-summary:hover {
   text-decoration: underline;
 }
 
-.sb-add {
-  margin-top: var(--s-1);
-  color: var(--ink-3);
-  font-size: var(--text-sm);
+/* Footer: the brand is the collapse toggle, bottom-left in both states. */
+.sb-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 var(--s-2) 0 var(--s-3);
+  transition: box-shadow var(--dur-1) var(--ease-out);
 }
 
-/* Sync state glyph (account:state). Quiet when idle. */
+nav.sb[data-overflow] .sb-foot {
+  box-shadow: inset 0 1px 0 var(--rule);
+}
+
+.sb-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  height: 32px;
+  padding: 0 var(--s-2) 0 10px;
+  border-radius: var(--r-2);
+  color: var(--ink-2);
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.sb-toggle:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.sb-brand {
+  flex: none;
+  display: inline-flex;
+}
+
+.sb-brand svg,
+.sb-foot-mark svg {
+  height: 18px;
+  width: auto;
+}
+
+.sb-wordmark {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.01em;
+  animation: pg-fade var(--dur-1) var(--ease-out);
+}
+
+.sb-toggle-glyph {
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--ink-4);
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+
+.sb-toggle:hover .sb-toggle-glyph,
+.sb-toggle:focus-visible .sb-toggle-glyph {
+  opacity: 1;
+}
+
+.sb-foot-mark {
+  display: none;
+}
+
+/* The rail's attention icon (the slot's text does not fit there). */
+.sb-attn {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 32px;
+  margin: 0 auto var(--s-1);
+  border-radius: var(--r-2);
+  color: var(--state-warn);
+}
+
+.sb-attn.is-danger {
+  color: var(--state-danger);
+}
+
+.sb-attn:hover {
+  background: var(--hover);
+}
+
+/* Rail flyouts: More, Labels and each account. Rendered in a portal beside the rail. */
+.sb-flyout {
+  position: fixed;
+  z-index: 50;
+  width: 220px;
+  max-height: 70vh;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: var(--r-3);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
+  animation: sb-fly-in var(--dur-3) var(--ease-out);
+}
+
+.sb-flyout-title {
+  padding: 4px 10px 6px;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  color: var(--ink-3);
+}
+
+@keyframes sb-fly-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+}
+
+/* Sync state glyph: only when something is wrong, or on an account's first sync. */
 .sync {
   flex: none;
   display: inline-flex;
@@ -236,15 +589,7 @@ button.sync-summary:hover {
   border-radius: var(--r-pill);
 }
 
-.sync--idle .sync-glyph {
-  width: 4px;
-  height: 4px;
-  background: var(--state-ok);
-  opacity: 0.55;
-}
-
-.sync--syncing .sync-glyph,
-.sync--starting .sync-glyph {
+.sync--first .sync-glyph {
   width: 9px;
   height: 9px;
   border: 1.5px solid var(--state-busy);
@@ -252,20 +597,12 @@ button.sync-summary:hover {
   animation: pg-spin 900ms linear infinite;
 }
 
-.sync--starting .sync-glyph {
-  border-color: var(--state-muted);
-  border-top-color: transparent;
-}
-
 .sync--offline .sync-glyph,
 .sync--stopped .sync-glyph {
-  border: 1.5px solid var(--state-muted);
+  border: 1.5px solid var(--ink-3);
 }
 
-.sync--needs-auth .sync-glyph {
-  background: var(--state-warn);
-}
-
+.sync--needs-auth .sync-glyph,
 .sync--error .sync-glyph {
   background: var(--state-danger);
 }
@@ -277,8 +614,7 @@ button.sync-summary:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sync--syncing .sync-glyph,
-  .sync--starting .sync-glyph {
+  .sync--first .sync-glyph {
     animation: none;
   }
 }
@@ -685,139 +1021,154 @@ button.sync-summary:hover {
   }
 }
 
-/* ── Icon rail: the sidebar collapsed (⌘\\, layout.sidebarCollapsed) or a narrow window ─ */
-
-/* Narrow windows always get the rail, whatever the setting, and no toggle (⌘\\ there declines
-   with a toast): the rail looks the same whether or not it is also the user's choice. */
-@media (max-width: 860px) {
-  .shell {
-    grid-template-columns: var(--sidebar-rail-w) minmax(0, 1fr);
-  }
-  .sb-top {
-    padding: 0;
-    justify-content: center;
-  }
-  .sb-brand,
-  .sb-toggle {
-    display: none;
-  }
-  .sb-scroll {
-    padding: var(--s-2) var(--s-2) var(--s-4);
-    scrollbar-width: none;
-  }
-  .sb-item {
-    justify-content: center;
-    padding: 0;
-    position: relative;
-  }
-  .sb-label,
-  .sb-heading,
-  .sb-chev,
-  .sb-acc-alert {
-    display: none;
-  }
-  /* Unread count as a small badge on the icon's corner (data-short: "7", "42", "99+"). */
-  .sb-count {
-    position: absolute;
-    top: 1px;
-    left: calc(50% + 3px);
-    min-width: 14px;
-    height: 14px;
-    padding: 0 3px;
-    border-radius: var(--r-pill);
-    background: var(--accent);
-    font-size: 0;
-    text-align: center;
-    pointer-events: none;
-  }
-  .sb-count::after {
-    content: attr(data-short);
-    font-size: 9px;
-    line-height: 14px;
-    font-weight: var(--weight-semibold);
-    color: #1d1606;
-  }
-  .sb-acc-head {
-    gap: 4px;
-  }
-  .sb-subitem {
-    padding-left: 0 !important;
-  }
-  .chord-hint-opts {
-    display: none;
-  }
-}
-
-/* Collapsed by choice: the same rail at any width, instantly (no width animation, so the list
-   and the open conversation re-measure once). The title bar row stays empty for the traffic
-   lights (the rail is as wide as they are); the expand button sits just under it. */
-:root[data-sidebar="collapsed"] .shell {
+/* ── Icon rail: collapsed by choice (⌘\\) or a window too narrow for the sidebar ────────────
+   One block for both: features/settings/layout.ts sets :root[data-rail] ("collapsed" or
+   "narrow"). Instant (no width animation, so the list and the open conversation re-measure
+   once). The title bar row stays empty for the traffic lights (the rail is as wide as they are). */
+:root[data-rail] .shell {
   grid-template-columns: var(--sidebar-rail-w) minmax(0, 1fr);
 }
-:root[data-sidebar="collapsed"] .sb-top {
-  height: auto;
-  padding: var(--titlebar-h) 0 0;
-  flex-direction: column;
-  justify-content: center;
-}
-:root[data-sidebar="collapsed"] .sb-brand {
-  display: none;
-}
-:root[data-sidebar="collapsed"] .sb-scroll {
-  padding: var(--s-2) var(--s-2) var(--s-4);
+:root[data-rail] nav.sb .sb-scroll {
+  padding: var(--s-2);
   scrollbar-width: none;
 }
-:root[data-sidebar="collapsed"] .sb-item {
+:root[data-rail] nav.sb .sb-scroll::-webkit-scrollbar {
+  display: none;
+}
+:root[data-rail] nav.sb .sb-item {
   justify-content: center;
+  gap: 0;
+  width: 36px;
+  height: 32px;
+  margin: 0 auto;
   padding: 0;
   position: relative;
 }
-:root[data-sidebar="collapsed"] .sb-label,
-:root[data-sidebar="collapsed"] .sb-heading,
-:root[data-sidebar="collapsed"] .sb-chev,
-:root[data-sidebar="collapsed"] .sb-acc-alert {
+:root[data-rail] nav.sb .sb-item .sb-icon {
+  width: 18px;
+  height: 18px;
+}
+:root[data-rail] nav.sb .sb-label,
+:root[data-rail] nav.sb .sb-twisty,
+:root[data-rail] nav.sb .sb-label-dots {
   display: none;
 }
-/* Unread count as a small badge on the icon's corner (data-short: "7", "42", "99+"). */
-:root[data-sidebar="collapsed"] .sb-count {
+:root[data-rail] nav.sb .sb-sep {
+  width: 16px;
+  height: 1px;
+  margin: var(--s-2) auto;
+  background: var(--rule);
+}
+:root[data-rail] nav.sb .sb-group[data-group="places"] > li + li {
+  margin-top: 2px;
+}
+/* Counts as small badges on the icon's corner (data-short: "7", "42", "99+"); three at most:
+   Inbox (accent), Think later (neutral), Scheduled (neutral, or danger after a failed send). */
+:root[data-rail] nav.sb .sb-end {
   position: absolute;
   top: 1px;
   left: calc(50% + 3px);
+  min-width: 0;
+  justify-items: start;
+  pointer-events: none;
+}
+:root[data-rail] nav.sb .sb-count {
   min-width: 14px;
   height: 14px;
   padding: 0 3px;
   border-radius: var(--r-pill);
-  background: var(--accent);
+  background: var(--sunken);
   font-size: 0;
   text-align: center;
-  pointer-events: none;
 }
-:root[data-sidebar="collapsed"] .sb-count::after {
+:root[data-rail] nav.sb .sb-count::after {
   content: attr(data-short);
-  font-size: 9px;
+  font-size: 9.5px;
   line-height: 14px;
   font-weight: var(--weight-semibold);
-  color: #1d1606;
+  color: var(--ink-2);
 }
-:root[data-sidebar="collapsed"] .sb-acc-head {
-  gap: 4px;
+:root[data-rail] nav.sb .sb-count--accent {
+  background: var(--accent);
 }
-:root[data-sidebar="collapsed"] .sb-subitem {
-  padding-left: 0 !important;
+:root[data-rail] nav.sb .sb-count--accent::after {
+  color: var(--on-accent);
 }
-:root[data-sidebar="collapsed"] .sb-toggle {
+:root[data-rail] nav.sb .sb-count--danger {
+  background: var(--state-danger);
+}
+:root[data-rail] nav.sb .sb-count--danger::after {
+  color: #fff;
+}
+:root[data-rail] nav.sb .sb-count--deep {
+  display: none;
+}
+:root[data-rail] nav.sb .sb-key {
+  height: 14px;
+  min-width: 14px;
+  padding: 0 2px;
+  font-size: 9.5px;
+}
+/* Accounts: a disc with the short name's initial; a ring when something is wrong. */
+:root[data-rail] nav.sb .sb-acc-head .sb-acc-dot {
   display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
   margin: 0;
+  background: color-mix(in oklab, var(--acc) 18%, var(--paper));
 }
-@media (max-width: 860px) {
-  :root[data-sidebar="collapsed"] .sb-top {
-    height: var(--titlebar-h);
-    padding: 0;
-    flex-direction: row;
-  }
-  :root[data-sidebar="collapsed"] .sb-toggle {
-    display: none;
-  }
+:root[data-rail][data-theme="dark"] nav.sb .sb-acc-head .sb-acc-dot {
+  background: color-mix(in oklab, var(--acc) 24%, var(--paper));
+}
+:root[data-rail] nav.sb .sb-acc-initial {
+  display: block;
+  font-size: 11px;
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+  color: var(--acc);
+}
+:root[data-rail] nav.sb .sb-acc-head--danger .sb-acc-dot {
+  box-shadow: 0 0 0 2px var(--state-danger);
+}
+:root[data-rail] nav.sb .sb-acc-head--ring .sb-acc-dot {
+  outline: 2px dashed var(--ink-3);
+  outline-offset: 0;
+}
+/* The footer: the mark alone, centred; the same place as expanded. */
+:root[data-rail] nav.sb .sb-foot {
+  justify-content: center;
+  height: 52px;
+  padding: 0;
+}
+:root[data-rail] nav.sb .sb-toggle {
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+}
+:root[data-rail] nav.sb .sb-wordmark,
+:root[data-rail] nav.sb .sb-toggle-glyph {
+  display: none;
+}
+:root[data-rail] nav.sb .sb-brand svg,
+:root[data-rail] nav.sb .sb-foot-mark svg {
+  height: 22px;
+}
+/* A narrow window keeps the rail whatever the setting, so the toggle has nothing to change
+   (⌘\\ declines with a toast): a static mark stands in its place, so the logo never goes. */
+:root[data-rail="narrow"] nav.sb .sb-toggle {
+  display: none;
+}
+:root[data-rail="narrow"] nav.sb .sb-foot-mark {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--ink-2);
+}
+:root[data-rail="narrow"] .chord-hint-opts {
+  display: none;
 }
 
 /* ── M2: selection count, toasts, move picker ─────────────────────────── */
@@ -842,13 +1193,7 @@ button.sync-summary:hover {
   pointer-events: none;
 }
 
-@media (max-width: 860px) {
-  .toasts {
-    left: calc(var(--sidebar-rail-w) + var(--s-3));
-  }
-}
-
-:root[data-sidebar="collapsed"] .toasts {
+:root[data-rail] .toasts {
   left: calc(var(--sidebar-rail-w) + var(--s-3));
 }
 

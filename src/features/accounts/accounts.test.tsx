@@ -150,5 +150,8 @@ describe("ACC-5 re-auth", () => {
     expect(bad.match(/Sign in again/g)?.length).toBe(1);
     expect(bad).toContain("Opens the provider’s sign-in for owner@example.com");
     expect(render([acct({ state: "idle" })])).not.toContain("Sign in again");
+    // In the attention slot above the footer, named by the account's short name (the local part: the domain is shared), whatever is
+    // folded (the Accounts fold is closed by default).
+    expect(bad).toMatch(/<div class="sb-status"><div class="sb-acc-alert" role="alert"><span class="sb-acc-alert-text">owner needs sign-in/);
   });
 });

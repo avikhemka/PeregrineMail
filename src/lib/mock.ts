@@ -16,6 +16,7 @@
 //   ?contactsdelay=300 contacts_search answers that much later (palette / recipient races)
 //   ?langs=1          a Nepali and a Hindi conversation on top of the Inbox (Translate; on by
 //                     default without ?threads=, so plain `pnpm dev` shows them)
+//   ?sharedlabel=1    the Microsoft account also has a "Receipts" folder (one label in two accounts)
 //   ?findthread=1     a long, read conversation on top of the Inbox for ⌘F (features/thread/mockFind.ts)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
@@ -285,7 +286,7 @@ function mailboxesFor(acc: MockAccount): Mailbox[] {
   ];
   const custom = g
     ? [mk("l-receipts", "Receipts", null), mk("l-travel", "Travel", null), mk("l-atlas", "Projects/Atlas", null), mk("l-kestrel", "Projects/Kestrel", null)]
-    : [mk("f-clients", "Clients", null), mk("f-finance", "Finance", null), mk("f-newsletters", "Newsletters", null)];
+    : [mk("f-clients", "Clients", null), mk("f-finance", "Finance", null), mk("f-newsletters", "Newsletters", null), ...(params.get("sharedlabel") === "1" ? [mk("f-receipts", "Receipts", null)] : [])];
   return [...base, ...custom];
 }
 

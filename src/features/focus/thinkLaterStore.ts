@@ -78,6 +78,13 @@ export class ThinkLaterStore {
     return n;
   }
 
+  /** `parkedUnread()` for one account (the sidebar's per-account count). */
+  parkedUnreadBy(accountId: string): number {
+    let n = 0;
+    for (const e of this.entries.values()) if (e.backAt === null && e.unread && e.accountId === accountId) n++;
+    return n;
+  }
+
   isLoaded(): boolean {
     return this.loaded;
   }

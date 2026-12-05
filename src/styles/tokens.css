@@ -94,6 +94,7 @@
   --accent-ink: #8a5c05;     /* accent as text on paper */
   --accent-wash: rgba(196, 134, 15, 0.11);
   --accent-wash-strong: rgba(196, 134, 15, 0.18);
+  --on-accent: #1d1606;      /* text on an accent fill (rail badges) */
   --link: #335a86;           /* slate blue */
 
   --hover: rgba(29, 35, 43, 0.045);
@@ -151,6 +152,7 @@
   --accent-ink: #e9b862;
   --accent-wash: rgba(227, 170, 69, 0.1);
   --accent-wash-strong: rgba(227, 170, 69, 0.17);
+  --on-accent: #1d1606;
   --link: #93b2d6;
 
   --hover: rgba(236, 230, 218, 0.045);

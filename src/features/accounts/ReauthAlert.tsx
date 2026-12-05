@@ -1,4 +1,5 @@
-// ACC-5: the "Sign in again" control under an account that needs sign-in (sidebar), and the
+// ACC-5: the "Sign in again" control for an account that needs sign-in (the sidebar's attention
+// slot, docs/sidebar-redesign.md §2.6), and the
 // hook that wires it to the shared re-auth state.
 
 import type { AccountSummary } from "../../lib/api";
@@ -23,6 +24,7 @@ export function ReauthAlertView({
   onStart,
   onCancel,
   password = false,
+  name,
 }: {
   email: string;
   state: ReauthState;
@@ -30,6 +32,8 @@ export function ReauthAlertView({
   onCancel: () => void;
   /** ACC-9: an IMAP/SMTP password account (re-auth = enter the password again). */
   password?: boolean;
+  /** The account's short name: the sidebar's attention slot says whose sign-in it is. */
+  name?: string;
 }) {
   const waiting = state?.phase === "waiting" || state?.phase === "password";
   return (
@@ -39,9 +43,13 @@ export function ReauthAlertView({
           ? "Enter the password…"
           : waiting
             ? "Finish signing in in your browser…"
-            : password
-              ? "Sync is paused: the server refused the password."
-              : "Sync is paused until you sign in again."}
+            : name
+              ? password
+                ? `${name}: the server refused the password`
+                : `${name} needs sign-in`
+              : password
+                ? "Sync is paused: the server refused the password."
+                : "Sync is paused until you sign in again."}
       </span>
       {waiting ? (
         <button className="sb-acc-alert-btn" onClick={onCancel} data-tip={password ? "Close the password prompt" : "Stop waiting for the browser sign-in"}>
@@ -61,7 +69,7 @@ export function ReauthAlertView({
   );
 }
 
-export function ReauthAlert({ account }: { account: Pick<AccountSummary, "id" | "provider" | "email"> }) {
+export function ReauthAlert({ account, name }: { account: Pick<AccountSummary, "id" | "provider" | "email">; name?: string }) {
   const { state, start, cancel } = useReauthActions(account);
-  return <ReauthAlertView email={account.email} state={state} onStart={start} onCancel={cancel} password={account.provider === "imap"} />;
+  return <ReauthAlertView email={account.email} state={state} onStart={start} onCancel={cancel} password={account.provider === "imap"} name={name} />;
 }

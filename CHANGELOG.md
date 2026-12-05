@@ -5,6 +5,27 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased
+
+### New
+- The Peregrine logo and name now sit at the bottom of the sidebar. Click it, or press `⌘\`, to collapse the sidebar to its icons, and the logo stays. (#N)
+- Press `G` and the sidebar shows the second key for every place you can jump to. (#N)
+- Labels from all your accounts are in one Labels list, as a tree you can fold. A label you have in more than one account opens to show each. (#N)
+- Click an account to see just that account's inbox. (#N)
+- Once you have tabbed into the sidebar, the arrow keys move through it: `←` and `→` fold and unfold, `Esc` takes you back to your mail. (#N)
+
+### Improved
+- The sidebar is calmer and grouped. Inbox, Think later and Reminders come first, then Starred, Drafts, Sent and All mail. Trash and Spam are tucked under More, and Scheduled appears only when something is scheduled. (#N)
+- Only places that need you show a number. (#N)
+- Hovering Think later, Reminders or Scheduled says in a line how each one differs. (#N)
+- Accounts are folded away under a short name. Sync marks only appear when something needs you, and a sign-in problem shows at the bottom of the sidebar where you can't miss it. (#N)
+- In the collapsed sidebar, More, Labels and each account open a small menu instead of a long column of icons, and accounts show their initial. (#N)
+- The sidebar remembers what you had open after a restart. (#N)
+
+### Fixed
+- Nested labels no longer appear under the wrong parent. (#N)
+- The key hint shown after `G` now includes Trash and Spam and says Reminders. (#N)
+
 ## 0.2.14 — 5 Dec 2026
 
 Lock in and get to inbox zero one conversation at a time, and give the mail you need to think about a place of its own.
