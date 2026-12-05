@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-reply-warm"
+description = "Enables the ai_reply_warm command without any pre-configured scope."
+commands.allow = ["ai_reply_warm"]
+
+[[permission]]
+identifier = "deny-ai-reply-warm"
+description = "Denies the ai_reply_warm command without any pre-configured scope."
+commands.deny = ["ai_reply_warm"]

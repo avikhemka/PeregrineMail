@@ -75,6 +75,8 @@ pub const CONCURRENCY: usize = 2;
 pub const EFFORT_AUTO: Effort = Effort::Low;
 /// The sentence and its "Action for you" verdict line, with room for Devanagari.
 const LINE_MAX_TOKENS: u32 = 200;
+/// Answer chips' lite chips on the line (§7.6): the reply budget rises by this much.
+const LINE_CHIPS_TOKENS: u32 = 160;
 const CATEGORY_MAX_TOKENS: u32 = 60;
 const LINE_THREAD_TOKENS: usize = 6_000;
 const CATEGORY_THREAD_TOKENS: usize = 1_500;
@@ -398,7 +400,8 @@ struct State {
 }
 
 enum JobKind {
-    Line { version_key: String, message_count: u32, hint: (u32, i64) },
+    /// `chips`: the thread, kept when the line also asks for lite chips (§5.2).
+    Line { version_key: String, message_count: u32, hint: (u32, i64), chips: Option<Box<ThreadDetail>> },
     Category,
 }
 
@@ -615,7 +618,13 @@ impl AutoAi {
                         continue;
                     }
                     match job.kind {
-                        JobKind::Line { version_key, message_count, hint } => {
+                        JobKind::Line { version_key, message_count, hint, chips } => {
+                            // Answer chips: the `Chips:` line comes out first (§7.6).
+                            let (text, lite) = super::action::split_chips(&text);
+                            let lite_meta = match (lite, &chips) {
+                                (Some(j), Some(t)) => self.ai.lite_meta(t, &j, mail),
+                                _ => None,
+                            };
                             // The sentence, then its "Action for you" verdict (no detail).
                             let (sentence, action) = super::action::split(&text);
                             let action = action.map(|a| crate::types::AiSummaryAction { detail: String::new(), ..a });
@@ -637,7 +646,7 @@ impl AutoAi {
                                     created_at: now,
                                     action,
                                 };
-                                if let Err(er) = db.ai_cache_put(&e) {
+                                if let Err(er) = db.ai_cache_put_meta(&e, lite_meta.as_deref()) {
                                     log::warn!("ai auto: summary not cached: {er}");
                                 }
                                 new_lines.push(job.thread_id.clone());
@@ -851,10 +860,11 @@ impl AutoAi {
                         new_seen_line.push((r.id.clone(), hint));
                     } else {
                         let owner = owner.get_or_insert_with(|| self.ai.owner(mail));
-                        let prepared = self.prepare_line(p, model, &t, owner);
+                        let chips_on = self.ai.chips_settings().enabled;
+                        let prepared = self.prepare_line(p, model, &t, owner, chips_on);
                         // The list row's count (what the UI compares with), drafts included.
-                        let kind = JobKind::Line { version_key: vk, message_count: r.message_count, hint };
-                        jobs.push(job(&r, kind, prepared, LINE_MAX_TOKENS));
+                        let kind = JobKind::Line { version_key: vk, message_count: r.message_count, hint, chips: chips_on.then(|| Box::new(t.clone())) };
+                        jobs.push(job(&r, kind, prepared, LINE_MAX_TOKENS + if chips_on { LINE_CHIPS_TOKENS } else { 0 }));
                     }
                 }
             }
@@ -908,6 +918,7 @@ impl AutoAi {
             effort: EFFORT_AUTO,
             cache_system: false,
             cache_user_prefix: None,
+            cache_user_second: None,
             length_check: None,
             cache: None,
             json_schema: schema,
@@ -920,12 +931,14 @@ impl AutoAi {
         AiService::thread_budget(self.ai.context_length(p, model), max_tokens, system).min(cap)
     }
 
-    fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail, owner: &super::action::Owner) -> Prepared {
+    fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail, owner: &super::action::Owner, chips: bool) -> Prepared {
         let today = super::context::fmt_date(crate::appdb::now_unix());
-        let system = prompts::line_summary_system(&self.ai.summary_language(), owner, &today[..10]);
-        let fit = context::fit_thread(t, self.budget(p, model, LINE_MAX_TOKENS, &system, LINE_THREAD_TOKENS));
+        let system = prompts::line_summary_system_with(&self.ai.summary_language(), owner, &today[..10], chips);
+        // Lite chips (§7.6): ≈ 80 more output tokens; the budget rises by 160.
+        let max_tokens = LINE_MAX_TOKENS + if chips { LINE_CHIPS_TOKENS } else { 0 };
+        let fit = context::fit_thread(t, self.budget(p, model, max_tokens, &system, LINE_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
-        let mut pr = self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None);
+        let mut pr = self.prepared(p, model, system, user, &fit, max_tokens, None);
         pr.kind = spend::KIND_AUTO_SUMMARY;
         pr.account_id = Some(t.account_id.clone());
         pr

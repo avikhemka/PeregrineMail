@@ -16,6 +16,7 @@ pub(crate) mod identities;
 mod migrations;
 mod outbox;
 mod purge;
+pub(crate) mod reply;
 mod scheduler;
 mod settings;
 mod signatures;
@@ -41,6 +42,7 @@ pub use signatures::{Signature, SOURCE_GMAIL_PREFIX, SOURCE_MANUAL};
 pub use outbox::{AUTO_RETRY_DELAYS, NewOutboxItem, OutboxItem, OutboxState, Remind, SendMode};
 #[allow(unused_imports)]
 pub use purge::AccountPurge;
+pub use reply::{ChipEventRow, ContactCard, EditLesson, MemoryCounts, OrgEdge, ReplyFact, ReplyPair};
 #[allow(unused_imports)]
 pub use scheduler::DueItems;
 #[allow(unused_imports)]

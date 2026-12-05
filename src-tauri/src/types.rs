@@ -782,6 +782,9 @@ pub struct AiStatus {
     /// AI-6: accounts with a saved writing-style profile (`ai.styleProfiles`), by account id.
     #[serde(default)]
     pub style_profiles: std::collections::BTreeMap<String, bool>,
+    /// Answer chips settings (`ai.chips.*`).
+    #[serde(default)]
+    pub chips: AiChipsSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -838,6 +841,9 @@ pub struct AiSettingsInput {
     /// Per-job models to change, `{job id: model id}`; "" puts the job back on the default.
     #[serde(default)]
     pub job_models: Option<std::collections::BTreeMap<String, String>>,
+    /// Answer chips settings to change.
+    #[serde(default)]
+    pub chips: Option<AiChipsSettingsInput>,
 }
 
 /// `ai_key_set` result: saved, and whether the provider accepted it (the Claude API key is
@@ -1154,6 +1160,9 @@ pub struct AiThreadLanguages {
 pub struct AiThreadExtras {
     pub summary: Option<AiCachedSummary>,
     pub languages: AiThreadLanguages,
+    /// Answer chips (docs/answer-chips.md §12): the stored set, first frame, local read only.
+    #[serde(default)]
+    pub chips: Option<AiChipSet>,
 }
 
 /// One thread an `ask` request carries, numbered as the model cites it (`[n]`).
@@ -1458,4 +1467,520 @@ pub struct OutboxLateEvent {
     /// The original scheduled time.
     pub send_at: i64,
     pub late_by_sec: i64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Answer chips (docs/answer-chips.md §12.1). Mirrored in `src/lib/api.ts`; the two sides change
+// together or not at all.
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub enum AiChipIntent {
+    Approve,
+    ApproveIf,
+    Decline,
+    Confirm,
+    Provide,
+    Schedule,
+    ProposeTime,
+    Ack,
+    Delegate,
+    Ask,
+    Defer,
+    Negotiate,
+    VerifyFirst,
+    AnswerAll,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AiChipMode {
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AiChipRisk {
+    #[default]
+    Low,
+    Med,
+    High,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AiChipSource {
+    Full,
+    Lite,
+    Local,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AiNeedKind {
+    Text,
+    Amount,
+    Date,
+    Time,
+    Person,
+    Choice,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipPerson {
+    pub email: String,
+    pub name: String,
+    /// Outside the owner's organisation.
+    pub external: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiNeedOption {
+    pub value: String,
+    /// Where it came from, in 3–6 words.
+    pub note: String,
+    /// A prepared draft assumed this answer.
+    pub prepared_for: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipNeed {
+    /// ≤ 60 characters.
+    pub question: String,
+    pub kind: AiNeedKind,
+    /// Placeholder name when left blank, e.g. "cap".
+    pub slot: String,
+    /// ≤ 3.
+    pub options: Vec<AiNeedOption>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AiStance {
+    Yes,
+    No,
+    Partial,
+    Defer,
+    Delegate,
+    Value,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AiAskKind {
+    Approval,
+    Question,
+    Request,
+    Meeting,
+    Payment,
+    Info,
+    Document,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAskOption {
+    pub id: String,
+    pub label: String,
+    pub stance: AiStance,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAsk {
+    pub id: String,
+    pub from: String,
+    pub quote: String,
+    pub kind: AiAskKind,
+    pub message_id: String,
+    pub due: Option<String>,
+    pub options: Vec<AiAskOption>,
+    pub predicted: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AiFlagKind {
+    Unsupported,
+    Contradicted,
+    Commitment,
+    MissedAsk,
+    Placeholder,
+    Recipient,
+    Language,
+    Phrase,
+    Tone,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(rename_all = "camelCase")]
+pub enum AiFlagSeverity {
+    Info,
+    Low,
+    High,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiFlag {
+    pub id: String,
+    pub kind: AiFlagKind,
+    pub severity: AiFlagSeverity,
+    /// Exact substring of the clean body ("" for `missedAsk`).
+    pub text: String,
+    /// UTF-16 offset of `text` in the clean body (a hint: locate by text nearest to it).
+    pub start: u32,
+    /// Replacement; "" deletes; None needs the reader.
+    pub fix: Option<String>,
+    /// ≤ 120 characters.
+    pub note: String,
+    /// An [`AiSourceRef`] id.
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AiSourceKind {
+    Thread,
+    PastReply,
+    Fact,
+    Answer,
+    Card,
+    Org,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSourceRef {
+    /// "t3" | "m2" | "ans".
+    pub id: String,
+    pub kind: AiSourceKind,
+    /// "Suresh, 3 Dec" / "your mail to Ravi, 12 Nov".
+    pub label: String,
+    /// ≤ 200 characters: what was sent.
+    pub snippet: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiEdit {
+    pub flag_id: String,
+    pub find: String,
+    pub replace: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AiVerifyState {
+    Checked,
+    Flags,
+    Unchecked,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiVerify {
+    pub state: AiVerifyState,
+    pub facts_checked: u32,
+    /// Remaining after applied fixes.
+    pub flags: Vec<AiFlag>,
+    /// Fixes already applied (prepared drafts).
+    pub fixed: u32,
+    pub sources: Vec<AiSourceRef>,
+    /// Whole reply (draft + judge + repair; the chips call's share excluded).
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPreparedDraft {
+    /// Clean plain text, ready to insert.
+    pub body: String,
+    pub verify: AiVerify,
+    /// The answer it assumed, when the chip has a question.
+    pub answer: Option<String>,
+    pub model: String,
+    pub provider: AiProvider,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAskAnswer {
+    pub ask: String,
+    pub option: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChip {
+    pub id: String,
+    pub label: String,
+    pub intent: AiChipIntent,
+    /// Calibrated pick probability.
+    pub p: f64,
+    pub mode: AiChipMode,
+    pub to: Vec<AiChipPerson>,
+    pub cc: Vec<AiChipPerson>,
+    /// One sentence, UI language.
+    pub gist: String,
+    pub why: Option<String>,
+    pub answers: Vec<AiAskAnswer>,
+    pub needs: Option<AiChipNeed>,
+    /// Opens "answer each".
+    pub combine: bool,
+    pub risk: AiChipRisk,
+    pub prepared: Option<AiPreparedDraft>,
+    /// A kept composer draft written from this chip.
+    pub draft_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipQuiet {
+    pub why: String,
+    pub replied_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipSet {
+    pub thread_id: String,
+    pub account_id: String,
+    /// Opaque; echoed back in every call.
+    pub version: String,
+    pub source: AiChipSource,
+    /// False: stale (a new message since).
+    pub current: bool,
+    pub newer_messages: u32,
+    pub quiet: Option<AiChipQuiet>,
+    pub language: String,
+    pub asks: Vec<AiAsk>,
+    /// ≤ 4, final order.
+    pub chips: Vec<AiChip>,
+    /// The local risk line.
+    pub risk_note: Option<String>,
+    pub provider: Option<AiProvider>,
+    pub model: Option<String>,
+    pub created_at: i64,
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AiChipsReason {
+    Summary,
+    Manual,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipsArgs {
+    pub account_id: String,
+    pub thread_id: String,
+    pub reason: AiChipsReason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReplyAnswer {
+    /// "" = left blank.
+    pub value: String,
+    pub option: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReplyDraftArgs {
+    pub account_id: String,
+    pub thread_id: String,
+    pub version: String,
+    pub chip_id: String,
+    /// The composer draft the text is for (echoed, never sent to the model).
+    pub draft_id: String,
+    #[serde(default)]
+    pub from_name: Option<String>,
+    #[serde(default)]
+    pub answer: Option<AiReplyAnswer>,
+    /// Answer-each overrides.
+    #[serde(default)]
+    pub answers: Option<Vec<AiAskAnswer>>,
+    #[serde(default)]
+    pub skip_asks: Option<Vec<String>>,
+    /// Recipients as they are in the composer.
+    #[serde(default)]
+    pub to: Vec<String>,
+    #[serde(default)]
+    pub cc: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReplyStarted {
+    pub request_id: String,
+    pub model: String,
+    pub provider: AiProvider,
+    /// Joined a running preparation.
+    pub attached: bool,
+    /// Local guess from the contact card, for the ghost text.
+    pub greeting: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum AiReplyEventKind {
+    Shown,
+    Picked,
+    Answered,
+    Other,
+    RepliedPlain,
+    Discarded,
+    Sent,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReplyEvent {
+    pub kind: AiReplyEventKind,
+    pub account_id: String,
+    pub thread_id: String,
+    pub version: String,
+    #[serde(default)]
+    pub chip_id: Option<String>,
+    #[serde(default)]
+    pub rank: Option<u32>,
+    #[serde(default)]
+    pub prepared_hit: Option<bool>,
+    #[serde(default)]
+    pub slot: Option<String>,
+    #[serde(default)]
+    pub answer: Option<String>,
+    #[serde(default)]
+    pub option: Option<u32>,
+    #[serde(default)]
+    pub draft_text: Option<String>,
+    #[serde(default)]
+    pub sent_text: Option<String>,
+    #[serde(default)]
+    pub ms_pick_to_send: Option<u64>,
+}
+
+/// `ai:chips`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipsEvent {
+    pub request_id: Option<String>,
+    pub thread_id: String,
+    pub chips: AiChipSet,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AiVerifyStage {
+    Local,
+    Final,
+}
+
+/// `ai:verify`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiVerifyEvent {
+    pub request_id: String,
+    pub thread_id: String,
+    pub chip_id: String,
+    pub draft_id: String,
+    pub stage: AiVerifyStage,
+    pub verify: AiVerify,
+    pub edits: Vec<AiEdit>,
+    pub rewrite: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AiMemoryState {
+    Building,
+    Ready,
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiLearnedPhrase {
+    pub id: i64,
+    pub phrase: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiLearnedNote {
+    pub id: i64,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiReplyMemoryStatus {
+    pub state: AiMemoryState,
+    pub pairs: u32,
+    pub contacts: u32,
+    pub facts: u32,
+    pub events: u32,
+    pub built_at: Option<i64>,
+    pub top1_pick_rate: Option<f64>,
+    pub sent_unedited: Option<f64>,
+    pub cost_per_sent_usd: Option<f64>,
+    pub prepared_used: u32,
+    pub prepared_unused: u32,
+    pub avoided: Vec<AiLearnedPhrase>,
+    pub proposed_notes: Vec<AiLearnedNote>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipsSettings {
+    pub enabled: bool,
+    pub prepare: bool,
+    pub auto: bool,
+    pub auto_per_day: u32,
+    pub learn: bool,
+}
+
+impl Default for AiChipsSettings {
+    fn default() -> Self {
+        Self { enabled: true, prepare: true, auto: false, auto_per_day: 10, learn: true }
+    }
+}
+
+/// `Partial<AiChipsSettings>` (`AiSettingsInput.chips`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipsSettingsInput {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub prepare: Option<bool>,
+    #[serde(default)]
+    pub auto: Option<bool>,
+    #[serde(default)]
+    pub auto_per_day: Option<u32>,
+    #[serde(default)]
+    pub learn: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AiLessonState {
+    Active,
+    Removed,
+    Accepted,
 }

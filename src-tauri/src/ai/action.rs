@@ -196,6 +196,27 @@ fn split_inline(lines: &[&str]) -> Option<(String, Option<AiSummaryAction>)> {
     Some((body.join("\n").trim().to_string(), Some(finish(kind, &detail))))
 }
 
+/// Answer chips (§7.6): take an automatic line's `Chips: [...]` line out of the model's reply
+/// before [`split`] reads the verdict. Only a line after the "Action for you" line counts (the
+/// model's own output; a `Chips:` line can never come from mail, which is not in the reply).
+/// Returns the text without it and the JSON after the label.
+pub fn split_chips(text: &str) -> (String, Option<String>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(action_at) = lines.iter().rposition(|l| after_label(l).is_some()) else { return (text.to_string(), None) };
+    let found = lines.iter().enumerate().skip(action_at + 1).rev().find_map(|(i, l)| {
+        let u = unmark(l);
+        let head = u.get(..6)?;
+        head.eq_ignore_ascii_case("chips:").then(|| (i, u[6..].trim().to_string()))
+    });
+    match found {
+        Some((i, json)) => {
+            let rest: Vec<&str> = lines.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, l)| *l).collect();
+            (rest.join("\n"), Some(json).filter(|j| !j.is_empty()))
+        }
+        None => (text.to_string(), None),
+    }
+}
+
 /// The line as a summary writes it: `Action for you: Yes — …` (tests; the UI's mirror is
 /// `actionLine` in src/features/ai/summaryAction.ts).
 #[cfg(test)]

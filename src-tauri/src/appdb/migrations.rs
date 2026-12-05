@@ -222,6 +222,58 @@ CREATE INDEX IF NOT EXISTS follow_ups_sent_hmid ON follow_ups(sent_hmid) WHERE s
 ALTER TABLE outbox ADD COLUMN remind_started INTEGER NOT NULL DEFAULT 0;
 UPDATE outbox SET remind_started = 1 WHERE state = 'sent';
 "#,
+    // 9: answer chips (docs/answer-chips.md §11). `ai_cache.meta` (JSON beside a row's text: a
+    // chip set's source and cost, a line's lite chips, a prepared draft's verification) and the
+    // local reply memory: reply pairs (+ FTS5 over them, written by `appdb/reply.rs` in the same
+    // transaction as their row), his fact ledger, contact cards, who-handles-what edges, chip
+    // events, edit lessons and a small key/value state table. Idempotent: the tables are
+    // `IF NOT EXISTS` and are re-created by the repair pass when one is missing.
+    r#"
+ALTER TABLE ai_cache ADD COLUMN meta TEXT;
+CREATE TABLE IF NOT EXISTS reply_pair (
+  id INTEGER PRIMARY KEY, account_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+  in_msg TEXT NOT NULL, out_msg TEXT NOT NULL UNIQUE,
+  counterpart TEXT NOT NULL, domain TEXT NOT NULL,
+  in_text TEXT NOT NULL, out_text TEXT NOT NULL,
+  intent TEXT NOT NULL, thread_kind TEXT NOT NULL, lang TEXT,
+  out_words INTEGER NOT NULL, reply_all INTEGER NOT NULL, latency_secs INTEGER,
+  sent_at INTEGER NOT NULL, vec BLOB);
+CREATE INDEX IF NOT EXISTS reply_pair_counterpart ON reply_pair(account_id, counterpart, sent_at);
+CREATE INDEX IF NOT EXISTS reply_pair_domain ON reply_pair(account_id, domain, sent_at);
+CREATE VIRTUAL TABLE IF NOT EXISTS reply_pair_fts USING fts5(
+  in_text, out_text, content='reply_pair', content_rowid='id',
+  tokenize='unicode61 remove_diacritics 2');
+CREATE TABLE IF NOT EXISTS reply_fact (
+  id INTEGER PRIMARY KEY, account_id TEXT NOT NULL, msg_id TEXT NOT NULL,
+  counterpart TEXT NOT NULL, kind TEXT NOT NULL, noun TEXT, value TEXT NOT NULL,
+  norm TEXT NOT NULL, sentence TEXT NOT NULL, stated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS reply_fact_lookup ON reply_fact(account_id, noun, stated_at);
+CREATE INDEX IF NOT EXISTS reply_fact_norm ON reply_fact(account_id, kind, norm);
+CREATE TABLE IF NOT EXISTS contact_card (
+  account_id TEXT NOT NULL, addr TEXT NOT NULL, name TEXT, domain TEXT NOT NULL,
+  greeting TEXT, greeting_share REAL, signoff TEXT, signoff_share REAL, lang TEXT,
+  median_words INTEGER, length_bias REAL NOT NULL DEFAULT 1.0, formality REAL,
+  reply_all_rate REAL, my_reply_rate REAL, usual_cc TEXT, decisions TEXT, topics TEXT,
+  n_replies INTEGER NOT NULL DEFAULT 0, last_at INTEGER,
+  PRIMARY KEY (account_id, addr));
+CREATE TABLE IF NOT EXISTS org_edge (
+  account_id TEXT NOT NULL, person TEXT NOT NULL, term TEXT NOT NULL,
+  weight REAL NOT NULL, n INTEGER NOT NULL, last_at INTEGER NOT NULL,
+  PRIMARY KEY (account_id, person, term));
+CREATE TABLE IF NOT EXISTS chip_event (
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, account_id TEXT NOT NULL, thread_id TEXT NOT NULL,
+  version TEXT NOT NULL, kind TEXT NOT NULL, chip_id TEXT, intent TEXT, rank INTEGER,
+  n_shown INTEGER, p REAL, source TEXT, counterpart TEXT, domain TEXT, thread_kind TEXT,
+  header_role TEXT, slot TEXT, answer TEXT, prepared_hit INTEGER,
+  draft_text TEXT, sent_text TEXT, edit_ratio REAL, ms_pick_to_send INTEGER);
+CREATE INDEX IF NOT EXISTS chip_event_at ON chip_event(at);
+CREATE INDEX IF NOT EXISTS chip_event_ctx ON chip_event(account_id, counterpart, kind);
+CREATE TABLE IF NOT EXISTS edit_lesson (
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, account_id TEXT NOT NULL,
+  counterpart TEXT, intent TEXT, kind TEXT NOT NULL,
+  draft_span TEXT, final_span TEXT, n INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'active');
+CREATE TABLE IF NOT EXISTS reply_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"#,
 ];
 
 pub(crate) fn latest() -> i64 {
@@ -253,16 +305,46 @@ fn has_column(c: &Connection, table: &str, col: &str) -> rusqlite::Result<bool> 
     s.exists([table, col])
 }
 
-/// Run one idempotent migration. `schema_only`: only add missing columns and indexes (the
-/// repair of an already-applied migration). Returns whether anything was added.
+/// `CREATE TABLE IF NOT EXISTS <t>` / `CREATE VIRTUAL TABLE IF NOT EXISTS <t>` → t.
+fn create_table(stmt: &str) -> Option<&str> {
+    let w: Vec<&str> = stmt.split_whitespace().take(7).collect();
+    let up: Vec<String> = w.iter().map(|x| x.to_ascii_uppercase()).collect();
+    let up: Vec<&str> = up.iter().map(String::as_str).collect();
+    match up.as_slice() {
+        ["CREATE", "TABLE", "IF", "NOT", "EXISTS", ..] if w.len() >= 6 => Some(w[5].trim_end_matches('(')),
+        ["CREATE", "VIRTUAL", "TABLE", "IF", "NOT", "EXISTS", ..] if w.len() >= 7 => Some(w[6].trim_end_matches('(')),
+        _ => None,
+    }
+}
+
+fn has_table(c: &Connection, table: &str) -> rusqlite::Result<bool> {
+    let mut s = c.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1")?;
+    s.exists([table])
+}
+
+/// Schema statements: run on every pass (they are no-ops when the object exists).
+fn is_schema(st: &str) -> bool {
+    st.to_ascii_uppercase().starts_with("CREATE INDEX IF NOT EXISTS") || create_table(st).is_some()
+}
+
+/// Run one idempotent migration. `schema_only`: only add missing columns, tables and indexes
+/// (the repair of an already-applied migration). Returns whether anything was added. Tables
+/// are created before indexes so an index on a re-created table finds it; data statements run
+/// only when the migration added a column (so data fix-ups apply once).
 fn run_idempotent(c: &Connection, sql: &str, schema_only: bool) -> rusqlite::Result<bool> {
     let stmts: Vec<&str> = sql.split(';').map(str::trim).filter(|s| !s.is_empty()).collect();
     let mut added = false;
+    let mut created = false;
     for st in &stmts {
         if let Some((t, col)) = add_column(st) {
             if !has_column(c, t, col)? {
                 c.execute_batch(st)?;
                 added = true;
+            }
+        } else if let Some(t) = create_table(st) {
+            if !has_table(c, t)? {
+                c.execute_batch(st)?;
+                created = true;
             }
         } else if st.to_ascii_uppercase().starts_with("CREATE INDEX IF NOT EXISTS") {
             c.execute_batch(st)?;
@@ -270,12 +352,12 @@ fn run_idempotent(c: &Connection, sql: &str, schema_only: bool) -> rusqlite::Res
     }
     if added && !schema_only {
         for st in &stmts {
-            if add_column(st).is_none() && !st.to_ascii_uppercase().starts_with("CREATE INDEX IF NOT EXISTS") {
+            if add_column(st).is_none() && !is_schema(st) {
                 c.execute_batch(st)?;
             }
         }
     }
-    Ok(added)
+    Ok(added || created)
 }
 
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
@@ -335,7 +417,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             tables,
-            ["ai_cache", "ai_usage", "ai_usage_rollup", "drafts", "follow_ups", "from_rules", "identities", "outbox", "settings", "signatures", "snoozes", "splits", "undo_history"]
+            ["ai_cache", "ai_usage", "ai_usage_rollup", "chip_event", "contact_card", "drafts", "edit_lesson", "follow_ups", "from_rules", "identities", "org_edge", "outbox", "reply_fact", "reply_pair", "reply_pair_fts", "reply_pair_fts_config", "reply_pair_fts_data", "reply_pair_fts_docsize", "reply_pair_fts_idx", "reply_state", "settings", "signatures", "snoozes", "splits", "undo_history"]
         );
         let mode: String = t
             .db
@@ -532,5 +614,108 @@ mod tests {
         assert_eq!(by("m").1.as_deref(), Some(sigs[0].0.as_str()));
         assert_eq!(by("e").1, None, "an empty signature stays unset");
         assert!(refs.iter().all(|r| r.2.is_none()), "replies follow new emails");
+    }
+
+    /// A DB exactly as 0.2.12 left it (schema v8) with a stored summary.
+    fn db_v8() -> Connection {
+        let mut c = Connection::open_in_memory().unwrap();
+        for sql in &MIGRATIONS[..5] {
+            c.execute_batch(sql).unwrap();
+        }
+        for sql in &MIGRATIONS[5..8] {
+            run_idempotent(&c, sql, false).unwrap();
+        }
+        c.pragma_update(None, "user_version", 8).unwrap();
+        c.execute(
+            "INSERT INTO ai_cache (thread_id, kind, provider, model, version_key, text, message_count, created_at) \
+             VALUES ('t', 'summary', 'p', 'm', 'v', 'Sum', 2, 1)",
+            [],
+        )
+        .unwrap();
+        let _ = &mut c;
+        c
+    }
+
+    const V9_TABLES: [&str; 8] = ["reply_pair", "reply_pair_fts", "reply_fact", "contact_card", "org_edge", "chip_event", "edit_lesson", "reply_state"];
+
+    fn tables(c: &Connection) -> Vec<String> {
+        c.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn v9_upgrades_a_v8_db_and_keeps_its_data() {
+        let mut c = db_v8();
+        migrate(&mut c).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, 9);
+        assert!(cols(&c, "ai_cache").iter().any(|x| x == "meta"));
+        let t = tables(&c);
+        for name in V9_TABLES {
+            assert!(t.iter().any(|x| x == name), "{name} missing: {t:?}");
+        }
+        let (text, meta): (String, Option<String>) =
+            c.query_row("SELECT text, meta FROM ai_cache WHERE thread_id = 't'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((text.as_str(), meta), ("Sum", None), "old rows keep their text, no meta");
+        // FTS works over the external-content table.
+        c.execute(
+            "INSERT INTO reply_pair (id, account_id, thread_id, in_msg, out_msg, counterpart, domain, in_text, out_text, intent, thread_kind, out_words, reply_all, sent_at) \
+             VALUES (1, 'a', 't', 'i', 'o', 'r@x', 'x', 'please approve the urea PO', 'Approved.', 'approve', 'approval', 1, 0, 5)",
+            [],
+        )
+        .unwrap();
+        c.execute("INSERT INTO reply_pair_fts (rowid, in_text, out_text) VALUES (1, 'please approve the urea PO', 'Approved.')", []).unwrap();
+        let hit: i64 = c.query_row("SELECT rowid FROM reply_pair_fts WHERE reply_pair_fts MATCH 'urea'", [], |r| r.get(0)).unwrap();
+        assert_eq!(hit, 1);
+        // Idempotent: every open runs it again with no change.
+        migrate(&mut c).unwrap();
+        assert!(!run_idempotent(&c, MIGRATIONS[8], false).unwrap(), "nothing left to add");
+    }
+
+    #[test]
+    fn v9_repairs_a_missing_table_and_column() {
+        let mut c = db_v8();
+        migrate(&mut c).unwrap();
+        c.execute_batch("DROP TABLE org_edge; DROP TABLE reply_state; DROP INDEX chip_event_at;").unwrap();
+        // ai_cache.meta can't be dropped in SQLite without a rebuild: rebuild without it.
+        c.execute_batch(
+            "CREATE TABLE ai_cache2 AS SELECT thread_id, kind, provider, model, version_key, text, message_count, created_at, action FROM ai_cache; \
+             DROP TABLE ai_cache; ALTER TABLE ai_cache2 RENAME TO ai_cache;",
+        )
+        .unwrap();
+        assert!(!cols(&c, "ai_cache").iter().any(|x| x == "meta"));
+        migrate(&mut c).unwrap();
+        let t = tables(&c);
+        assert!(t.iter().any(|x| x == "org_edge") && t.iter().any(|x| x == "reply_state"), "{t:?}");
+        assert!(cols(&c, "ai_cache").iter().any(|x| x == "meta"), "column repaired");
+        let idx: i64 = c.query_row("SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'chip_event_at'", [], |r| r.get(0)).unwrap();
+        assert_eq!(idx, 1, "index repaired");
+    }
+
+    #[test]
+    fn run_idempotent_creates_tables_and_still_skips_data_on_repair() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE k (a TEXT); INSERT INTO k VALUES ('x');").unwrap();
+        let sql = "ALTER TABLE k ADD COLUMN b TEXT; CREATE TABLE IF NOT EXISTS z (q TEXT); \
+                   CREATE VIRTUAL TABLE IF NOT EXISTS zf USING fts5(q); CREATE INDEX IF NOT EXISTS zi ON z(q); UPDATE k SET b = 'set'";
+        assert_eq!(create_table("CREATE TABLE IF NOT EXISTS z (q TEXT)"), Some("z"));
+        assert_eq!(create_table("create virtual table if not exists zf using fts5(q)"), Some("zf"));
+        assert_eq!(create_table("CREATE TABLE z (q TEXT)"), None, "only the idempotent form");
+        // Repair pass: schema only, the UPDATE does not run.
+        assert!(run_idempotent(&c, sql, true).unwrap());
+        let b: Option<String> = c.query_row("SELECT b FROM k", [], |r| r.get(0)).unwrap();
+        assert_eq!(b, None);
+        assert!(tables(&c).iter().any(|x| x == "z") && tables(&c).iter().any(|x| x == "zf"));
+        // Nothing left: false, and still no data statement.
+        assert!(!run_idempotent(&c, sql, false).unwrap());
+        // A table alone missing is reported (repair) but runs no data statement either.
+        c.execute_batch("DROP TABLE z").unwrap();
+        assert!(run_idempotent(&c, sql, false).unwrap());
+        let b: Option<String> = c.query_row("SELECT b FROM k", [], |r| r.get(0)).unwrap();
+        assert_eq!(b, None, "data statements run only when a column was added");
     }
 }

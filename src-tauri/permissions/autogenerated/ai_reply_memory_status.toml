@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-reply-memory-status"
+description = "Enables the ai_reply_memory_status command without any pre-configured scope."
+commands.allow = ["ai_reply_memory_status"]
+
+[[permission]]
+identifier = "deny-ai-reply-memory-status"
+description = "Denies the ai_reply_memory_status command without any pre-configured scope."
+commands.deny = ["ai_reply_memory_status"]

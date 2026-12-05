@@ -1,0 +1,7 @@
+{
+  "auto": false,
+  "autoPerDay": 10,
+  "enabled": true,
+  "learn": true,
+  "prepare": true
+}

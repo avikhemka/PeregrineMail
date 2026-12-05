@@ -1,0 +1,78 @@
+{
+  "chipId": "e57pfvdt",
+  "draftId": "d1",
+  "edits": [
+    {
+      "find": "₹4,20,000",
+      "flagId": "f1",
+      "replace": "₹4,82,000"
+    },
+    {
+      "find": "Friday",
+      "flagId": "f3",
+      "replace": "[date]"
+    }
+  ],
+  "requestId": "r1",
+  "rewrite": null,
+  "stage": "local",
+  "threadId": "t-po",
+  "verify": {
+    "costUsd": 0.004,
+    "factsChecked": 1,
+    "fixed": 0,
+    "flags": [
+      {
+        "fix": "₹4,82,000",
+        "id": "f1",
+        "kind": "contradicted",
+        "note": "Thread says ₹4,82,000 · Ravi, 30 Nov",
+        "severity": "high",
+        "source": "t1",
+        "start": 23,
+        "text": "₹4,20,000"
+      },
+      {
+        "fix": null,
+        "id": "f2",
+        "kind": "commitment",
+        "note": "New promise: 'I will pay the advance by Friday'",
+        "severity": "high",
+        "source": null,
+        "start": 34,
+        "text": "I will pay the advance by Friday"
+      },
+      {
+        "fix": "[date]",
+        "id": "f3",
+        "kind": "unsupported",
+        "note": "No source for Friday",
+        "severity": "high",
+        "source": null,
+        "start": 60,
+        "text": "Friday"
+      },
+      {
+        "fix": null,
+        "id": "f4",
+        "kind": "missedAsk",
+        "note": "Doesn't answer: 'please approve PO-4471'",
+        "severity": "high",
+        "source": null,
+        "start": 0,
+        "text": ""
+      }
+    ],
+    "sources": [
+      {
+        "id": "t1",
+        "kind": "thread",
+        "label": "Ravi, 30 Nov",
+        "messageId": "m1",
+        "snippet": "Abhi ji, please approve PO-4471 for ₹4,82,000. Delivery by 12 Dec. Sita has checked the rates.",
+        "threadId": "t-po"
+      }
+    ],
+    "state": "flags"
+  }
+}

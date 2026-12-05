@@ -269,7 +269,8 @@ async fn summaries_long_threads_newest_first_cached_and_regenerated() {
     assert_eq!(e.fake.max_in_flight.load(Ordering::SeqCst), 2, "two requests ran together");
     // Low effort, short reply, the thread text in the prompt.
     let body = e.fake.sent.lock()[0].body.clone();
-    assert_eq!(body["max_tokens"], 200);
+    // 200 for the sentence and verdict, + 160 for answer chips' lite chips (on by default, §7.6).
+    assert_eq!(body["max_tokens"], 360);
     assert!(user_text(&e.fake.sent.lock()[0]).contains("move the review to Friday"));
     assert_eq!(e.run(NOW + 1).await, Outcome::Worked(1));
     assert_eq!(subject_of(&e.fake.sent.lock()[2]), "t4");
@@ -323,6 +324,8 @@ async fn token_cap_never_starts_a_request_that_would_cross_it() {
     let e = env();
     e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
     e.set(reg::AUTO_MAX_TOKENS_KEY, json!(2000));
+    // Sized for the plain line prompt (answer chips' lite-chips line off).
+    e.set(reg::CHIPS_ENABLED_KEY, json!(false));
     // Each line request is billed 1 000 tokens; t3 alone is estimated near 2 500 tokens (its long
     // text plus the prompt with the owner and the "Action for you" rules): it never goes out today.
     e.fake.set(|req| default_reply(req).map(|(t, _)| (t, usage(1000))));
@@ -676,9 +679,16 @@ fn claude_api_request_carries_effort_and_json_schema() {
     assert_eq!(req.body["output_config"]["format"]["schema"]["required"], json!(["category"]));
     assert!(req.body.get("temperature").is_none());
     // The one-line summary: low effort, no schema.
-    let p = auto.prepare_line(Provider::Anthropic, "claude-opus-5-5", &t, &Default::default());
+    let p = auto.prepare_line(Provider::Anthropic, "claude-opus-5-5", &t, &Default::default(), true);
     let req = ai.build(&p, &ai.key(Provider::Anthropic).unwrap().unwrap());
     assert_eq!(req.body["output_config"], json!({"effort": "low"}));
+    // Answer chips' lite chips (§7.6): the same one request, its system prompt gains the
+    // "Chips:" line and nothing else; off, the prompt is exactly the old one.
+    let off = auto.prepare_line(Provider::Anthropic, "claude-opus-5-5", &t, &Default::default(), false);
+    let (on_sys, off_sys) = (&p.preview.messages[0].content, &off.preview.messages[0].content);
+    assert!(on_sys.starts_with(off_sys.as_str()) && on_sys.ends_with(prompts::LINE_CHIPS), "only the lite-chips line is added");
+    assert!(!off_sys.contains("Chips:"));
+    assert_eq!(p.preview.messages[1], off.preview.messages[1], "the thread sent is the same");
 }
 
 #[test]
@@ -885,4 +895,38 @@ async fn a_one_liner_cut_at_its_limit_before_the_verdict_is_not_stored() {
     let got = e.auto.summaries_for(&["t1".into(), "t3".into()]);
     assert!(!got.contains_key("t1"), "cut before the verdict: not stored");
     assert_eq!((got["t3"].text.as_str(), got["t3"].action.clone()), ("Budget numbers shared.", None));
+}
+
+#[tokio::test]
+async fn lite_chips_ride_on_the_line_with_no_extra_request() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.fake.set(|req| {
+        let text = user_text(req);
+        if !text.contains("Subject t1") {
+            return default_reply(req);
+        }
+        Ok((
+            "Ana asks to move the review to Friday.\nAction for you: Yes\nChips: [{\"l\":\"Confirm Friday review\",\"i\":\"confirm\",\"g\":\"Agrees to Friday.\",\"m\":\"reply\",\"q\":false},{\"l\":\"Propose Monday instead\",\"i\":\"propose_time\",\"g\":\"Asks for Monday.\",\"m\":\"reply\",\"q\":true},{\"l\":\"OK\",\"i\":\"ack\",\"g\":\"x\",\"m\":\"reply\",\"q\":false}]".into(),
+            usage(500),
+        ))
+    });
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    assert_eq!(e.fake.count(), 2, "one request per thread, as before");
+    let db = e.ai.appdb().unwrap();
+    let (row, meta) = db.ai_cache_latest_meta("t1", KIND_LINE).unwrap().unwrap();
+    assert_eq!(row.text, "Ana asks to move the review to Friday.", "the Chips line is not part of the sentence");
+    assert_eq!(row.action.unwrap().action, AiActionKind::Yes);
+    let v: Value = serde_json::from_str(&meta.unwrap()).unwrap();
+    let labels: Vec<&str> = v["lite"]["set"]["chips"].as_array().unwrap().iter().map(|c| c["label"].as_str().unwrap()).collect();
+    assert_eq!(labels.len(), 2, "the bare OK is dropped: {labels:?}");
+    assert!(labels.contains(&"Confirm Friday review") && labels.contains(&"Propose Monday instead"));
+    assert_eq!(v["lite"]["set"]["source"], "lite");
+    // The open path shows them (lite: no prepared drafts).
+    let t = e.mail.thread("t1").unwrap().unwrap();
+    let set = e.ai.chips_of(&t, e.mail.as_ref()).unwrap();
+    assert!(set.current && set.chips.iter().all(|c| c.prepared.is_none()));
+    // A line with no Chips line stores no lite chips.
+    let (_, meta3) = db.ai_cache_latest_meta("t3", KIND_LINE).unwrap().unwrap();
+    assert_eq!(meta3, None);
 }

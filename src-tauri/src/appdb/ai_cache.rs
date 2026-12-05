@@ -193,6 +193,82 @@ impl AppDb {
     }
 }
 
+impl AppDb {
+    /// [`ai_cache_put`](Self::ai_cache_put) with the row's `meta` JSON (answer chips: a chip
+    /// set, a line's lite chips, a prepared draft's verification); `None` clears it. A plain
+    /// `ai_cache_put` keeps the row's `meta` (a recount of an automatic line keeps its chips).
+    pub fn ai_cache_put_meta(&self, e: &AiCacheEntry, meta: Option<&str>) -> Result<()> {
+        self.ai_cache_put(e)?;
+        self.write(|tx| {
+            tx.execute(
+                "UPDATE ai_cache SET meta = ?5 WHERE thread_id=?1 AND kind=?2 AND provider=?3 AND model=?4",
+                params![e.thread_id, e.kind, e.provider, e.model, meta],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// The newest row of `kind` for `thread_id` (any provider / model) with its `meta`.
+    pub fn ai_cache_latest_meta(&self, thread_id: &str, kind: &str) -> Result<Option<(AiCacheEntry, Option<String>)>> {
+        self.read(|c| {
+            Ok(c.query_row(
+                "SELECT provider, model, version_key, text, message_count, created_at, action, meta FROM ai_cache \
+                 WHERE thread_id=?1 AND kind=?2 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                params![thread_id, kind],
+                |r| {
+                    Ok((
+                        AiCacheEntry {
+                            thread_id: thread_id.into(),
+                            kind: kind.into(),
+                            provider: r.get(0)?,
+                            model: r.get(1)?,
+                            version_key: r.get(2)?,
+                            text: r.get(3)?,
+                            message_count: r.get(4)?,
+                            created_at: r.get(5)?,
+                            action: action_from(r.get(6)?),
+                        },
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()?)
+        })
+    }
+
+    /// Every row of `thread_id` whose kind starts with `prefix`, newest first, with `meta`.
+    pub fn ai_cache_prefix_meta(&self, thread_id: &str, prefix: &str) -> Result<Vec<(AiCacheEntry, Option<String>)>> {
+        self.read(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT kind, provider, model, version_key, text, message_count, created_at, action, meta FROM ai_cache \
+                 WHERE thread_id=?1 AND substr(kind, 1, length(?2)) = ?2 ORDER BY created_at DESC, rowid DESC",
+            )?;
+            let rows = st.query_map(params![thread_id, prefix], |r| {
+                Ok((
+                    AiCacheEntry {
+                        thread_id: thread_id.into(),
+                        kind: r.get(0)?,
+                        provider: r.get(1)?,
+                        model: r.get(2)?,
+                        version_key: r.get(3)?,
+                        text: r.get(4)?,
+                        message_count: r.get(5)?,
+                        created_at: r.get(6)?,
+                        action: action_from(r.get(7)?),
+                    },
+                    r.get(8)?,
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+    }
+
+    /// Delete `thread_id`'s rows whose kind starts with `prefix` (prepared drafts that went stale).
+    pub fn ai_cache_delete_prefix(&self, thread_id: &str, prefix: &str) -> Result<usize> {
+        self.write(|tx| Ok(tx.execute("DELETE FROM ai_cache WHERE thread_id=?1 AND substr(kind, 1, length(?2)) = ?2", params![thread_id, prefix])?))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -341,5 +417,27 @@ mod tests {
         assert!(t.db.ai_cache_get("auto-new", "line", "anthropic", "m").unwrap().is_some());
         assert!(t.db.ai_cache_get("mine", "summary", "anthropic", "m").unwrap().is_some(), "older summary kept");
         assert!(t.db.ai_cache_get("mine", "translation:English:x", "anthropic", "m").unwrap().is_some(), "older translation kept");
+    }
+
+    #[test]
+    fn meta_round_trips_and_a_plain_put_keeps_it() {
+        let t = crate::appdb::testutil::open();
+        let now = crate::appdb::now_unix();
+        let e = AiCacheEntry { kind: "chips".into(), ..entry("t1", "m", now) };
+        t.db.ai_cache_put_meta(&e, Some(r#"{"source":"full"}"#)).unwrap();
+        let (got, meta) = t.db.ai_cache_latest_meta("t1", "chips").unwrap().unwrap();
+        assert_eq!(got.text, e.text);
+        assert_eq!(meta.as_deref(), Some(r#"{"source":"full"}"#));
+        t.db.ai_cache_put(&AiCacheEntry { message_count: 9, ..e.clone() }).unwrap();
+        assert_eq!(t.db.ai_cache_latest_meta("t1", "chips").unwrap().unwrap().1.as_deref(), Some(r#"{"source":"full"}"#), "a recount keeps meta");
+        t.db.ai_cache_put_meta(&e, None).unwrap();
+        assert_eq!(t.db.ai_cache_latest_meta("t1", "chips").unwrap().unwrap().1, None, "put_meta(None) clears it");
+        for k in ["reply:aaaa", "reply:bbbb"] {
+            t.db.ai_cache_put_meta(&AiCacheEntry { kind: k.into(), ..entry("t1", "m", now) }, Some("{}")).unwrap();
+        }
+        assert_eq!(t.db.ai_cache_prefix_meta("t1", "reply:").unwrap().len(), 2);
+        assert_eq!(t.db.ai_cache_delete_prefix("t1", "reply:").unwrap(), 2);
+        assert!(t.db.ai_cache_latest_meta("t1", "chips").unwrap().is_some(), "other kinds kept");
+        assert!(!is_kept("chips") && !is_kept("reply:aaaa"), "automatic rows: pruned by age and count");
     }
 }
