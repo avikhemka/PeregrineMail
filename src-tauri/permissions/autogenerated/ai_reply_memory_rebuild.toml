@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-reply-memory-rebuild"
+description = "Enables the ai_reply_memory_rebuild command without any pre-configured scope."
+commands.allow = ["ai_reply_memory_rebuild"]
+
+[[permission]]
+identifier = "deny-ai-reply-memory-rebuild"
+description = "Denies the ai_reply_memory_rebuild command without any pre-configured scope."
+commands.deny = ["ai_reply_memory_rebuild"]

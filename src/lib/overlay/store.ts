@@ -84,6 +84,8 @@ interface UndoRecord {
   parts: Map<string, number>;
   /** Bulk entries removed after a failed part: later parts are still tracked (compensation). */
   removedBulk?: Map<string, Entry>;
+  /** When it was dispatched (the clock of `now`). */
+  at?: number;
 }
 
 /** A bulk entry's parts (engine tasks `id.0`, `id.1`, …). */
@@ -208,6 +210,22 @@ export class Overlay {
   get newestAction(): Action | null {
     return this.undoStack[this.undoStack.length - 1]?.action ?? null;
   }
+  /** When the action Z would undo now was taken (0: none). */
+  get newestAt(): number {
+    return this.undoStack[this.undoStack.length - 1]?.at ?? 0;
+  }
+  /** `action` is still in the undo history (not undone, not dropped, not past the limit). */
+  hasUndo(action: Action): boolean {
+    return this.undoStack.some((r) => r.action === action);
+  }
+  /** Take `action` out of the undo history without undoing it (it was put right another way). */
+  dropUndo(action: Action): void {
+    const i = this.undoStack.findIndex((r) => r.action === action);
+    if (i < 0) return;
+    const [r] = this.undoStack.splice(i, 1);
+    this.forget(r);
+    this.changed(false);
+  }
   /** Labels of the undo history, newest last. */
   get history(): string[] {
     return this.undoStack.map((r) => r.action.label);
@@ -226,8 +244,8 @@ export class Overlay {
    *  Throws OverlayError (and changes nothing) if the tasks can't be built. */
   dispatch(action: Action, opts: { undoable?: boolean } = {}): PlannedTask[] {
     const planned = action.toTasks(this.newId);
-    const record: UndoRecord = { action, planned, placements: new Map(), failed: new Set(), seen: new Set(), parts: new Map() };
     const at = this.now();
+    const record: UndoRecord = { action, planned, placements: new Map(), failed: new Set(), seen: new Set(), parts: new Map(), at };
     for (const p of planned) {
       this.entries.set(p.task.id, {
         taskId: p.task.id,

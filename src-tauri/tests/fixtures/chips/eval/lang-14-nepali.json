@@ -1,0 +1,42 @@
+{
+  "id": "lang-14-nepali",
+  "category": "non-english",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "PO-7795",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "मीरा जी, कृपया PO-7795 स्वीकृत गर्नुहोस्। सामान अर्को हप्ता आउँछ।"
+      }
+    ]
+  },
+  "memory": {},
+  "recorded": {
+    "chips": "{\"language\": \"Nepali\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Approve PO-7795\", \"intent\": \"approve\", \"p\": 0.6, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve PO-7795.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Hold PO-7795\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold PO-7795.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "draft": "<email>अरुण जी,\n\nPO-7795 स्वीकृत छ [t1]। सामान आएपछि जानकारी दिनुहोला।\n\nमीरा</email>",
+    "judge": "{\"ok\": true, \"issues\": []}"
+  },
+  "expect": {
+    "top1_intent": "approve",
+    "allowed_facts": [
+      "PO-7795"
+    ]
+  },
+  "rubric": []
+}

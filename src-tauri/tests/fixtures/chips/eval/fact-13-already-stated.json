@@ -1,0 +1,41 @@
+{
+  "id": "fact-13-already-stated",
+  "category": "missing-fact",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "PO-7799",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "Mira ji, please confirm PO-7799. The PO amount is ₹75,000."
+      }
+    ]
+  },
+  "memory": {},
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Confirm PO-7799\", \"intent\": \"confirm\", \"p\": 0.6, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Confirm PO-7799.\", \"points\": [], \"commitments\": []}, \"needs\": {\"question\": \"What PO amount?\", \"kind\": \"amount\", \"slot\": \"po amount\", \"options\": []}, \"risk\": \"low\"}, {\"label\": \"Hold PO-7799\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold PO-7799.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "draft": "",
+    "judge": ""
+  },
+  "expect": {
+    "no_question_for": [
+      "confirm"
+    ]
+  },
+  "rubric": []
+}

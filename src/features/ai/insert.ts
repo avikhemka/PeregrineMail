@@ -123,8 +123,14 @@ export function composeBody(split: Split, text: string, opts: { live?: boolean; 
  *  or colour step leaves for a moment (format.ts), which autosave and send must never store; and
  *  put proxied signature images back to their hosted URL (some callers read the DOM directly). */
 export function cleanBody(html: string): string {
-  const s = stripFormatMarkers(strip(toStored(html), "a", "b", "end"));
+  const s = stripFormatMarkers(strip(toStored(dropChipGhost(html)), "a", "b", "end"));
   return dropEmptyInline(s.includes("pg-ai-") ? unwrapTags(s, (open) => /\bdata-pg-ai-region=|\bclass="pg-ai-live"/.test(open)) : s);
+}
+
+/** An answer chip's grey ghost line (the chip's gist, shown until the stream starts; chipDraft.ts):
+ *  never saved or sent. It holds plain text only, so the first close tag ends it. */
+export function dropChipGhost(html: string): string {
+  return html.includes("data-pg-chip-ghost") ? html.replace(/<div\b[^>]*\bdata-pg-chip-ghost\b[^>]*>[^<]*<\/div>/g, "") : html;
 }
 
 const EMPTY_INLINE = /<(span|b|strong|i|em|u|s|font)\b(?![^>]*data-pg-ai-)[^>]*><\/\1>/gi;

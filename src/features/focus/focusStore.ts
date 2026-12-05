@@ -127,9 +127,9 @@ class FocusStore {
     return true;
   }
 
-  undecide(ids: string[]): boolean {
+  undecide(ids: string[], opts?: { stay?: boolean }): boolean {
     const s = this.session;
-    if (!s || !s.undecide(ids)) return false;
+    if (!s || !s.undecide(ids, opts)) return false;
     this.emit();
     return true;
   }

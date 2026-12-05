@@ -33,6 +33,44 @@ the change shipped in.
 - Menus from the collapsed sidebar no longer run off the bottom of a short window when you open a label inside them; they scroll instead, and close when you tab away. (#N)
 - A new account shows its download progress until it has finished, and an empty account no longer looks like it is downloading forever. (#N)
 
+## 0.2.16 — 6 Dec 2026
+
+### Improved
+- `⌘↵` on a reply sends it and marks the conversation done right away, moving you to the next one like `E`. `⌘⇧↵` just sends and keeps you where you are. Settings → Compose → Send and mark done swaps the two. The "Mark done after sending" checkbox is gone; the Send button shows both keys. (#28)
+- `Z` right after sending takes the message back and brings the conversation back too. (#28)
+
+### Fixed
+- Scheduled now lists only mail you scheduled. Messages in their few-second undo window, and messages you already sent, no longer show up there. (#28)
+- Peregrine no longer jumps back to the list a few seconds after you send a reply while you're still reading the conversation. (#28)
+- If a reply you marked done fails to send while Peregrine is open, the conversation goes back to your inbox, with the error shown (and stays under Scheduled → Needs you). It never moves you off what you're reading. (#28)
+- Replying to a conversation that's already archived (from search, All mail or a label) just sends it; it no longer gets moved into your inbox if the send fails or you undo it. (#28)
+- `Z` pressed the instant after sending now always takes back the message too, not only the mark done. If it's too late to undo, the conversation stays done. (#28)
+- Sending and marking done from Think later moves you on to the next conversation, like `E`. (#28)
+- A send moved to a later time with Reschedule now shows in Scheduled. (#28)
+
+## 0.2.15 — 5 Dec 2026
+
+Answer an email with one key: Peregrine suggests the replies you'd actually send, asks at most one question, and writes the whole email in your voice, checked against the conversation.
+
+### New
+- Answer chips: under a conversation's summary (`⇧S`) you now get up to four suggested replies that state a decision, not a mood: "Approve PO-4471", "Approve, cap at…", "Ask Sita to release", "Hold, need the GRN". Press `1`–`4` (or click) and the reply opens already written in your style, addressed to the right people, as Reply, Reply all or Forward; review it and send with `⌘↵`. `0` writes your own with the AI bar, and `←` / `→` preview what each chip would say and who it goes to. `↵` is still Reply all. (#27)
+- One question, only when needed: if a reply depends on something only you know (an amount, a date, a name), the chip asks one short question and suggests answers found in the conversation or your own earlier mail, each saying where it came from. `↵` takes the highlighted suggestion, `⌘1`–`⌘3` take one at once, or type your own; "Leave blank" leaves a marked blank in the draft. (#27)
+- Answer several requests at once: when a mail asks you two or three things, "Answer each" lets you pick a response per request (`↑` / `↓` to move, `←` / `→` or `1`–`4` to choose, `⌫` to leave one out) and `↵` writes one email covering all of them. (#27)
+- Checked before you send: every amount, date, name, address and promise in a chip reply is checked against the conversation and your past mail. Anything Peregrine can't back up becomes a marked blank instead of a guess, and a figure that disagrees with the thread is underlined with the right one. `⌘'` jumps to the next blank or flag, `⌥↵` accepts a suggested correction, and `⌘↵` asks once more before sending a draft with a blank left. A line under the draft says what was checked and what it cost. (#27)
+- It learns how you answer, on this Mac: Peregrine builds a private memory from your sent mail (how you replied to similar emails, figures you've stated, how you greet and sign off with each person, who usually handles what) and from which chips you pick and how you edit their drafts. Chips are ordered by what you usually do, and can say why ("you approved 6 of 7 like this from Ravi"). None of it is uploaded; Settings › AI › Answer chips shows what it has learned under Learned on this Mac, lets you remove a phrase or accept a style note, and can rebuild or forget it all. (#27)
+- Instant replies: the most likely reply is written and checked ahead of time, so picking it (marked with a dot) puts the finished email in the composer at once. You can turn this off in Settings › AI › Answer chips › Prepare the likely reply. (#27)
+- Stays quiet when nothing is needed: FYI mail, reports you're only copied on and conversations you answered last show "No reply needed" (or "You replied…") instead of chips. (#27)
+- Caution with money: if a mail changes bank details, comes from a look-alike address, or is a first-time sender asking for payment, Peregrine says so above the chips and leads with "Verify by phone first" instead of an approval. (#27)
+- Offline or out of AI credit? Chips fall back to your own past replies to that sender, with no request sent. (#27)
+- `Esc` from a chip reply keeps it: the chip shows "Draft kept ✓" and the same key reopens it. Typing while a reply is being written stops it and keeps what you typed, and `⌘Z` right after it lands takes the whole draft out. (#27)
+
+### Improved
+- Automatic one-line summaries now also carry reply suggestions for conversations that need you, at no extra request. Optionally (off by default) Peregrine can prepare full replies for those conversations in the background, within its own daily limit: turn on Settings › AI › Answer chips › Prepare answers for mail that needs me (it needs Settings › AI › Automatic › Summaries on). (#27)
+- Settings › AI › Model › Per job has three new jobs (Answer chips, Chip replies, Checking replies), and Usage lists each of them, including replies written ahead. (#27)
+
+### Under the hood
+- Replies are drafted from a cited plan, checked locally in milliseconds, then reviewed by a second model only where the stakes or the check call for it, with at most one repair. Requests share a cached prefix so the later rounds are fast and cheap. Only what a reply needs (the conversation and a few short excerpts of your own earlier mail) goes to your AI provider, and only when you ask. (#27)
+
 ## 0.2.14 — 5 Dec 2026
 
 Lock in and get to inbox zero one conversation at a time, and give the mail you need to think about a place of its own.

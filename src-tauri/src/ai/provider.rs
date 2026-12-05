@@ -105,6 +105,10 @@ pub const EFFORT_ASK: Effort = Effort::Medium;
 pub const EFFORT_STYLE: Effort = Effort::Medium;
 /// Translate: a faithful rendering, no reasoning needed.
 pub const EFFORT_TRANSLATE: Effort = Effort::Low;
+/// Answer chips (§5.3): chips and the judge low, the draft and its repair medium.
+pub const EFFORT_CHIPS: Effort = Effort::Low;
+pub const EFFORT_REPLY: Effort = Effort::Medium;
+pub const EFFORT_VERIFY: Effort = Effort::Low;
 
 #[cfg(test)]
 mod tests {

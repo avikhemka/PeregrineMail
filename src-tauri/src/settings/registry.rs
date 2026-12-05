@@ -286,7 +286,7 @@ pub static KEYS: &[KeyDef] = &[
     },
     KeyDef {
         key: "compose.sendAndMarkDone",
-        doc: "Replies start with “Send and mark done” ticked (CMP-8).",
+        doc: "⌘↵ on a reply sends and marks the conversation done; ⌘⇧↵ just sends. Off: the other way round (CMP-8).",
         default: || json!(true),
         validate: boolean,
     },
@@ -535,6 +535,38 @@ pub static KEYS: &[KeyDef] = &[
         validate: boolean,
     },
     KeyDef {
+        key: CHIPS_ENABLED_KEY,
+        doc: "Answer chips: when you summarise a conversation (⇧S), also suggest replies. One extra request; it includes a \
+              few short excerpts of your own earlier replies.",
+        default: || json!(true),
+        validate: boolean,
+    },
+    KeyDef {
+        key: CHIPS_PREPARE_KEY,
+        doc: "Answer chips: write and check the most likely reply right away so it opens instantly.",
+        default: || json!(true),
+        validate: boolean,
+    },
+    KeyDef {
+        key: CHIPS_AUTO_KEY,
+        doc: "Answer chips: for conversations the automatic summaries mark as needing you, suggest and prepare replies in \
+              the background (needs automatic summaries). Off by default.",
+        default: || json!(false),
+        validate: boolean,
+    },
+    KeyDef {
+        key: CHIPS_AUTO_PER_DAY_KEY,
+        doc: "Answer chips: at most this many background preparations a day, 1–200.",
+        default: || json!(10),
+        validate: |v| int_range(v, 1, 200, "replies"),
+    },
+    KeyDef {
+        key: CHIPS_LEARN_KEY,
+        doc: "Answer chips: learn from your picks and edits. Kept on this Mac, never sent.",
+        default: || json!(true),
+        validate: boolean,
+    },
+    KeyDef {
         key: AI_CATEGORIES_KEY,
         doc: "SPL-6 AI categories: a list of objects with an id, a name and a short text saying what belongs \
               in it. Split rules use {\"aiCategory\": [id]}. Editing a category re-sorts its conversations.",
@@ -565,6 +597,11 @@ pub const AUTO_MAX_REQUESTS_KEY: &str = "ai.auto.maxRequestsPerDay";
 pub const AUTO_MAX_TOKENS_KEY: &str = "ai.auto.maxTokensPerDay";
 pub const AUTO_PAUSE_BATTERY_KEY: &str = "ai.auto.pauseOnLowBattery";
 pub const AI_CATEGORIES_KEY: &str = "ai.categories";
+pub const CHIPS_ENABLED_KEY: &str = "ai.chips.enabled";
+pub const CHIPS_PREPARE_KEY: &str = "ai.chips.prepare";
+pub const CHIPS_AUTO_KEY: &str = "ai.chips.auto";
+pub const CHIPS_AUTO_PER_DAY_KEY: &str = "ai.chips.autoPerDay";
+pub const CHIPS_LEARN_KEY: &str = "ai.chips.learn";
 pub const MAX_AI_CATEGORIES: usize = 20;
 
 /// `[{id, name, description}]`: ids are `[a-z0-9-]`, 1–40 long, unique and not `none`;

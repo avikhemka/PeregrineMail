@@ -699,6 +699,76 @@ async function selectFirst(n) {
 
 await sidebarBench();
 
+// Answer chips (docs/answer-chips.md §14), on the mock's fixtures (?chips=1: PO approval on top,
+// the three-ask group thread fourth). Digit keydown -> composer painted with the prepared body
+// (ui.chip_pick_prepared) or with the greeting / ghost and the request sent
+// (ui.chip_pick_stream_start); -> the question / the answer-each sheet committed, focus in it
+// (ui.chip_question_open, ui.chip_combine_open); ⌘' -> the next blank selected (ui.chip_next_flag).
+{
+  const p5 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p5.goto(`${base}/?threads=2000&newmail=0&ai=configured&aifail=0&reject=0&chips=1`);
+  await p5.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(400);
+  const hook5 = async (name, act, settle = 120) => {
+    const before = await p5.evaluate((n) => (window[n] = []).length, name);
+    await act();
+    await sleep(settle);
+    return p5.evaluate(([n, b]) => (window[n] ?? []).slice(b), [name, before]);
+  };
+  const blur5 = () => p5.evaluate(() => document.activeElement?.blur?.());
+  const discard = async () => {
+    await p5.keyboard.press("Meta+Shift+Backspace");
+    await p5.waitForFunction(() => !document.querySelector("section.composer"), null, { timeout: 10_000 });
+    await sleep(120);
+    await blur5();
+  };
+  await blur5();
+  await p5.keyboard.press("Enter");
+  await p5.waitForSelector("[data-pg-chiprow][data-pg-chip-state=ready]", { timeout: 10_000 });
+  await sleep(300);
+  const prepared = [];
+  const stream = [];
+  const question = [];
+  const combine = [];
+  const flag = [];
+  for (let i = 0; i < 12; i++) {
+    prepared.push(...(await hook5("__pgChipPickPrepared", () => p5.keyboard.press("1"), 200)));
+    await discard();
+  }
+  for (let i = 0; i < 12; i++) {
+    question.push(...(await hook5("__pgChipQuestionOpen", () => p5.keyboard.press("2"), 100)));
+    await p5.keyboard.press("Escape");
+    await sleep(80);
+  }
+  for (let i = 0; i < 8; i++) {
+    stream.push(...(await hook5("__pgChipPickStream", () => p5.keyboard.press("4"), 200)));
+    await discard();
+  }
+  await p5.keyboard.press("2");
+  await sleep(100);
+  await p5.keyboard.press("Meta+2");
+  await p5.waitForSelector("[data-pg-chip-status=flags]", { timeout: 10_000 });
+  for (let i = 0; i < 12; i++) flag.push(...(await hook5("__pgChipNextFlag", () => p5.keyboard.press("Meta+'"), 60)));
+  await discard();
+  await p5.keyboard.press("Escape");
+  await sleep(200);
+  for (const k of ["j", "j", "j"]) await p5.keyboard.press(k);
+  await p5.keyboard.press("Enter");
+  await p5.waitForSelector("[data-pg-chiprow][data-pg-chip-state=ready]", { timeout: 10_000 });
+  await sleep(300);
+  for (let i = 0; i < 12; i++) {
+    combine.push(...(await hook5("__pgChipCombineOpen", () => p5.keyboard.press("1"), 100)));
+    await p5.keyboard.press("Escape");
+    await sleep(80);
+  }
+  record("ui.chip_pick_prepared", prepared.slice(1), 50);
+  record("ui.chip_pick_stream_start", stream, 50);
+  record("ui.chip_question_open", question.slice(1), 16);
+  record("ui.chip_combine_open", combine.slice(1), 16);
+  record("ui.chip_next_flag", flag, 16);
+  await p5.close();
+}
+
 results.metrics["ui.js_heap_mb"] = { value: +((await page.evaluate(() => performance.memory?.usedJSHeapSize ?? 0)) / 1048576).toFixed(1), note: "includes the 100k-thread mock dataset" };
 if (errors.length) results.notes.push(...errors.slice(0, 5).map((e) => `page error: ${e}`));
 

@@ -1,0 +1,206 @@
+{
+  "accountId": "a1",
+  "asks": [
+    {
+      "due": null,
+      "from": "Ravi",
+      "id": "a1",
+      "kind": "approval",
+      "messageId": "m1",
+      "options": [
+        {
+          "id": "y",
+          "label": "Approve",
+          "stance": "yes"
+        },
+        {
+          "id": "h",
+          "label": "Hold",
+          "stance": "defer"
+        }
+      ],
+      "predicted": "y",
+      "quote": "please approve PO-4471"
+    }
+  ],
+  "chips": [
+    {
+      "answers": [
+        {
+          "ask": "a1",
+          "option": "y"
+        }
+      ],
+      "cc": [
+        {
+          "email": "sita@peregrine.example",
+          "external": false,
+          "name": "Sita Rai"
+        }
+      ],
+      "combine": false,
+      "draftId": "d1",
+      "gist": "Approves PO-4471 for ₹4,82,000.",
+      "id": "e57pfvdt",
+      "intent": "approve",
+      "label": "Approve PO-4471",
+      "mode": "replyAll",
+      "needs": null,
+      "p": 0.7,
+      "prepared": {
+        "answer": null,
+        "body": "Ravi ji,\n\nApproved.\n\nRegards",
+        "createdAt": 1796464800,
+        "model": "claude-opus-5-5",
+        "provider": "anthropic",
+        "verify": {
+          "costUsd": 0.004,
+          "factsChecked": 1,
+          "fixed": 0,
+          "flags": [
+            {
+              "fix": "₹4,82,000",
+              "id": "f1",
+              "kind": "contradicted",
+              "note": "Thread says ₹4,82,000 · Ravi, 30 Nov",
+              "severity": "high",
+              "source": "t1",
+              "start": 23,
+              "text": "₹4,20,000"
+            },
+            {
+              "fix": null,
+              "id": "f2",
+              "kind": "commitment",
+              "note": "New promise: 'I will pay the advance by Friday'",
+              "severity": "high",
+              "source": null,
+              "start": 34,
+              "text": "I will pay the advance by Friday"
+            },
+            {
+              "fix": "[date]",
+              "id": "f3",
+              "kind": "unsupported",
+              "note": "No source for Friday",
+              "severity": "high",
+              "source": null,
+              "start": 60,
+              "text": "Friday"
+            }
+          ],
+          "sources": [
+            {
+              "id": "t1",
+              "kind": "thread",
+              "label": "Ravi, 30 Nov",
+              "messageId": "m1",
+              "snippet": "Abhi ji, please approve PO-4471 for ₹4,82,000. Delivery by 12 Dec. Sita has checked the rates.",
+              "threadId": "t-po"
+            },
+            {
+              "id": "m1",
+              "kind": "pastReply",
+              "label": "your mail to Ravi, 12 Nov",
+              "messageId": "m-old",
+              "snippet": "Approved, please go ahead.",
+              "threadId": "t-old"
+            }
+          ],
+          "state": "flags"
+        }
+      },
+      "risk": "med",
+      "to": [
+        {
+          "email": "ravi@himalagro.example",
+          "external": true,
+          "name": "Ravi Shah"
+        }
+      ],
+      "why": "you approved 6 of 7 like this from Ravi"
+    },
+    {
+      "answers": [
+        {
+          "ask": "a1",
+          "option": "y"
+        }
+      ],
+      "cc": [
+        {
+          "email": "sita@peregrine.example",
+          "external": false,
+          "name": "Sita Rai"
+        }
+      ],
+      "combine": false,
+      "draftId": null,
+      "gist": "Approves with a cap.",
+      "id": "ese6jjdt",
+      "intent": "approveIf",
+      "label": "Approve, cap at…",
+      "mode": "replyAll",
+      "needs": {
+        "kind": "amount",
+        "options": [],
+        "question": "What cap should the PO have?",
+        "slot": "cap"
+      },
+      "p": 0.15,
+      "prepared": null,
+      "risk": "med",
+      "to": [
+        {
+          "email": "ravi@himalagro.example",
+          "external": true,
+          "name": "Ravi Shah"
+        }
+      ],
+      "why": null
+    },
+    {
+      "answers": [
+        {
+          "ask": "a1",
+          "option": "h"
+        }
+      ],
+      "cc": [],
+      "combine": false,
+      "draftId": null,
+      "gist": "Holds until the GRN arrives.",
+      "id": "3a765erg",
+      "intent": "defer",
+      "label": "Hold, need the GRN",
+      "mode": "reply",
+      "needs": null,
+      "p": 0.1,
+      "prepared": null,
+      "risk": "low",
+      "to": [
+        {
+          "email": "ravi@himalagro.example",
+          "external": true,
+          "name": "Ravi Shah"
+        }
+      ],
+      "why": null
+    }
+  ],
+  "costUsd": 0.004,
+  "createdAt": 1796464800,
+  "current": true,
+  "language": "English",
+  "model": "test/model",
+  "newerMessages": 0,
+  "provider": "openrouter",
+  "quiet": {
+    "repliedAt": 1796464900,
+    "why": "You replied."
+  },
+  "riskNote": "Bank details differ from Ravi's earlier invoices",
+  "source": "full",
+  "threadId": "t-po",
+  "version": "m1:1"
+}

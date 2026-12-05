@@ -412,7 +412,8 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "compose.reply", title: "Reply", keys: ["r"], group: "Compose" },
   { id: "compose.replyAll", title: "Reply all (in a conversation)", keys: ["enter"], group: "Compose" },
   { id: "compose.forward", title: "Forward", keys: ["f"], group: "Compose" },
-  { id: "composer.send", title: "Send", keys: ["mod+enter"], group: "Compose" },
+  { id: "composer.send", title: "Send and mark done", keys: ["mod+enter"], group: "Compose" },
+  { id: "composer.sendAlt", title: "Send", keys: ["mod+shift+enter"], group: "Compose" },
   { id: "composer.from", title: "Change From address", keys: ["mod+shift+f"], group: "Compose" },
   { id: "composer.signature", title: "Change signature…", keys: ["mod+alt+s"], group: "Compose" },
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
@@ -477,6 +478,21 @@ export const LAYOUT_COMMANDS: CommandDef[] = [
   { id: "layout.toggleSidebar", title: "Toggle sidebar", keys: ["mod+backslash"], group: "General" },
 ];
 
+/** Answer chips (docs/answer-chips.md §4.1): pick a suggested reply under the summary, write
+ *  your own with AI, move the highlight, and jump between the blanks of a chip draft. Handlers:
+ *  src/features/chips/chipKeys.ts (the row) and chipDraft.ts (the composer). Bare digits and
+ *  arrows act only with a conversation's chip row on screen and focus outside every field. */
+export const CHIP_COMMANDS: CommandDef[] = [
+  { id: "chips.pick1", title: "Answer with suggestion 1", keys: ["1"], group: "AI" },
+  { id: "chips.pick2", title: "Answer with suggestion 2", keys: ["2"], group: "AI" },
+  { id: "chips.pick3", title: "Answer with suggestion 3", keys: ["3"], group: "AI" },
+  { id: "chips.pick4", title: "Answer with suggestion 4", keys: ["4"], group: "AI" },
+  { id: "chips.other", title: "Write my own reply with AI", keys: ["0"], group: "AI" },
+  { id: "chips.next", title: "Next suggestion", keys: ["right"], group: "AI" },
+  { id: "chips.prev", title: "Previous suggestion", keys: ["left"], group: "AI" },
+  { id: "chips.nextFlag", title: "Next blank or flagged spot (chip draft)", keys: ["mod+'"], group: "AI" },
+];
+
 /** Focus mode and Think later (docs/focus-mode.md §7). `t` and `⌥T` are free in every context
  *  (`⇧T` is Translate, `G T` Sent); digits and ←/→ stay free for answer chips. */
 export const FOCUS_COMMANDS: CommandDef[] = [
@@ -494,6 +510,7 @@ for (const c of M3_COMMANDS) keymap.define(c);
 for (const c of M4_COMMANDS) keymap.define(c);
 for (const c of M6_COMMANDS) keymap.define(c);
 for (const c of LAYOUT_COMMANDS) keymap.define(c);
+for (const c of CHIP_COMMANDS) keymap.define(c);
 for (const c of FOCUS_COMMANDS) keymap.define(c);
 
 /** True when the event target is a text field (keys belong to it, not to us). */
@@ -502,4 +519,13 @@ export function isEditableTarget(t: EventTarget | null): boolean {
   if (!el || typeof el.tagName !== "string") return false;
   const tag = el.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable === true;
+}
+
+/** CMP-8: what ⌘↵ / ⌘⇧↵ do with Settings → Compose → "Send and mark done" as set (`doneFirst`:
+ *  ⌘↵ marks a reply done). The palette and the shortcut sheet show this resolved meaning; the
+ *  static titles above are the default. Other commands: their own title. */
+export function sendCommandTitle(id: string, title: string, doneFirst: boolean): string {
+  if (id === "composer.send") return doneFirst ? "Send and mark done" : "Send";
+  if (id === "composer.sendAlt") return doneFirst ? "Send" : "Send and mark done";
+  return title;
 }

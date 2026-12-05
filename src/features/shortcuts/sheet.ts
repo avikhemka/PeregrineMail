@@ -3,7 +3,7 @@
 // live outside the keymap (composer formatting, the ⌘J AI bar's own menu) and the search
 // operators. ShortcutSheet.tsx renders it.
 
-import { chordFromEvent, displayKeys, normalizeSequence, type CommandInfo, type KeyLike } from "../../lib/keys";
+import { chordFromEvent, displayKeys, normalizeSequence, sendCommandTitle, type CommandInfo, type KeyLike } from "../../lib/keys";
 import { effectiveKeys, knownOverrides, type Overrides } from "../settings/keymapEdit";
 import { OPERATORS } from "../search/operators";
 
@@ -34,11 +34,11 @@ export const COMPOSER_GROUP = "In the composer";
 const SKIP_GROUPS = new Set(["Snippets"]);
 
 /** Every keymap command with its effective keys (override, else default). */
-export function commandRows(defs: readonly CommandInfo[], overridesIn: Overrides, isLive: (id: string) => boolean): SheetRow[] {
+export function commandRows(defs: readonly CommandInfo[], overridesIn: Overrides, isLive: (id: string) => boolean, sendDone = true): SheetRow[] {
   const overrides = knownOverrides([...defs], overridesIn);
   return defs
     .filter((d) => !SKIP_GROUPS.has(d.group ?? ""))
-    .map((d) => ({ id: d.id, title: d.title, keys: effectiveKeys(d, overrides), group: d.group ?? "Other", live: isLive(d.id) }));
+    .map((d) => ({ id: d.id, title: sendCommandTitle(d.id, d.title, sendDone), keys: effectiveKeys(d, overrides), group: d.group ?? "Other", live: isLive(d.id) }));
 }
 
 /**
@@ -46,12 +46,13 @@ export function commandRows(defs: readonly CommandInfo[], overridesIn: Overrides
  * AiComposer.tsx, RecipientField.tsx, snippets.ts). `keyOf` gives the effective keys of the
  * composer's keymap commands, so a rebound ⌘J or ⌘↵ shows here as rebound.
  */
-export function composerRows(keyOf: (id: string) => string[], aiOn = true): SheetRow[] {
+export function composerRows(keyOf: (id: string) => string[], aiOn = true, sendDone = true): SheetRow[] {
   const g = COMPOSER_GROUP;
   // The AI bar and its menu only exist once a provider key is set (AI-1); dim them otherwise.
   const row = (id: string, title: string, keys: string[], note?: string): SheetRow => ({ id: `composer:${id}`, title, keys, group: g, live: id === "ai" || id.startsWith("ai-") ? aiOn : true, note });
   return [
-    row("send", "Send", keyOf("composer.send")),
+    row("send", sendCommandTitle("composer.send", "", sendDone), keyOf("composer.send"), "A reply; new mail just sends"),
+    row("send-alt", sendCommandTitle("composer.sendAlt", "", sendDone), keyOf("composer.sendAlt"), "A reply; Settings → Compose swaps the two"),
     row("ai", "Open the AI bar (draft, edit the selection or the whole email)", keyOf("ai.compose")),
     row("ai-shorten", "Shorten", ["mod+1"], "AI bar, or text selected in the body"),
     row("ai-lengthen", "Lengthen", ["mod+2"], "AI bar, or text selected in the body"),
@@ -147,10 +148,10 @@ export function groupRows(rows: readonly SheetRow[]): SheetGroup[] {
 }
 
 /** Everything the sheet shows, before filtering. `aiOn`: an AI provider is set up (AI-1). */
-export function sheetRows(defs: readonly CommandInfo[], overrides: Overrides, isLive: (id: string) => boolean, aiOn = true): SheetRow[] {
-  const cmds = commandRows(defs, overrides, isLive);
+export function sheetRows(defs: readonly CommandInfo[], overrides: Overrides, isLive: (id: string) => boolean, aiOn = true, sendDone = true): SheetRow[] {
+  const cmds = commandRows(defs, overrides, isLive, sendDone);
   const keyOf = (id: string) => cmds.find((r) => r.id === id)?.keys ?? [];
-  return [...cmds, ...composerRows(keyOf, aiOn), ...whenPickerRows(), ...operatorRows()];
+  return [...cmds, ...composerRows(keyOf, aiOn, sendDone), ...whenPickerRows(), ...operatorRows()];
 }
 
 export const SHEET_COMMAND = "help.shortcuts";

@@ -1,0 +1,51 @@
+{
+  "id": "fact-12-question",
+  "category": "missing-fact",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "Credit period for Himal Traders",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "Mira ji, what credit period can we offer Himal Traders?"
+      }
+    ]
+  },
+  "memory": {
+    "pairs": [
+      {
+        "counterpart": "arun@silverline.example",
+        "in": "What credit period for Himal Traders?",
+        "out": "We can offer 30 days credit.",
+        "intent": "provide",
+        "sent_at": 1798272000
+      }
+    ]
+  },
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Offer a credit period\", \"intent\": \"provide\", \"p\": 0.6, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Offer a credit period.\", \"points\": [], \"commitments\": []}, \"needs\": {\"question\": \"What credit period?\", \"kind\": \"text\", \"slot\": \"credit period\", \"options\": [{\"value\": \"30 days\", \"cite\": \"m1\"}, {\"value\": \"90 days\", \"cite\": \"m1\"}]}, \"risk\": \"low\"}, {\"label\": \"Ask for their volumes\", \"intent\": \"ask\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Ask for their volumes.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "draft": "",
+    "judge": ""
+  },
+  "expect": {
+    "needs_question_for": [
+      "provide"
+    ]
+  },
+  "rubric": []
+}

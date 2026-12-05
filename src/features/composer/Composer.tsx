@@ -43,6 +43,8 @@ import { IconClockSmall } from "../snooze/icons";
 import { MAX_ATTACH, uploadFiles, type LocalAtt } from "./attachments";
 import { closeKind, initialSchedule, sendTime } from "./schedule";
 import { justAnsweredLate } from "../scheduled/answered";
+import { useChipDraft, type ChipComposeInit, type ChipDraftGuard } from "../chips/chipDraft";
+import { ChipStatus } from "../chips/ChipStatus";
 
 declare global {
   interface Window {
@@ -64,6 +66,8 @@ export interface ComposeInit {
   openedAt?: number;
   /** New mail only: prefilled recipients (palette "Write to …"). */
   to?: Participant[];
+  /** Answer chips: the reply a chip writes (recipients, body; src/features/chips). */
+  chip?: ChipComposeInit;
 }
 
 export interface SendRequest {
@@ -81,6 +85,12 @@ export interface SendRequest {
   remindText?: string;
   /** Everything on screen; the backend applies it atomically with the send. */
   patch?: DraftPatch;
+  /** Runs once the message leaves the undo window (never when it is undone). */
+  onReleased?: () => void;
+  /** Runs when the send is undone (or fails) and the draft reopens. */
+  onUndone?: () => void;
+  /** Answer chips: the chip context the reopened draft gets back (status line, flags, ⌘↵ rule). */
+  chip?: ChipComposeInit;
 }
 
 /** ⌘⇧⌫ on a draft with content: it is saved, and deleted only once the undo window closes. */
@@ -100,13 +110,16 @@ interface Props {
   onSend: (req: SendRequest) => void;
 }
 
-const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.signature", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.remind"]);
+const COMPOSER_COMMANDS = new Set(["composer.send", "composer.sendAlt", "composer.from", "composer.signature", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.remind", "chips.nextFlag"]);
 
 export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
   const reopen = init.reopen;
   const settings = useSettings();
   const initial = useMemo(
-    () => (reopen ? { to: reopen.to, cc: reopen.cc, bcc: reopen.bcc, subject: reopen.subject } : { ...provisionalFields(init.kind, detail, mine), ...(init.to ? { to: init.to } : {}) }),
+    () =>
+      reopen
+        ? { to: reopen.to, cc: reopen.cc, bcc: reopen.bcc, subject: reopen.subject }
+        : { ...provisionalFields(init.kind, detail, mine), ...(init.to ? { to: init.to } : {}), ...(init.chip && !init.chip.aiBar ? { to: init.chip.to, cc: init.chip.cc } : {}) },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
@@ -144,8 +157,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const [save, setSave] = useState<"idle" | "saving" | "saved" | "error">(reopen ? "saved" : "idle");
   const [problem, setProblem] = useState<string | null>(null);
   const [confirmFrom, setConfirmFrom] = useState(false);
-  // CMP-8 default comes from settings (`compose.sendAndMarkDone`, M6).
-  const [markDone, setMarkDone] = useState((init.kind === "reply" || init.kind === "replyAll") && getSetting("compose.sendAndMarkDone"));
+  // CMP-8: on a reply ⌘↵ and ⌘⇧↵ are Send and mark done / Send; `compose.sendAndMarkDone`
+  // picks which key is which (read when the key is pressed).
+  const isReply = init.kind === "reply" || init.kind === "replyAll";
   // M4: send later picker (⌘⇧L) and the Remind picker (⌘⇧H, ⌥⌘R; SNZ-5).
   const [laterOpen, setLaterOpen] = useState(false);
   const [remind, setRemindState] = useState<RemindState | null>(() => remindFromDraft(reopen));
@@ -186,7 +200,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const [dragging, setDragging] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const touched = useRef(new Set<FieldName>());
+  // A chip's recipients are the plan's: the backend's draft never replaces them.
+  const touched = useRef(new Set<FieldName>(init.chip && !init.chip.aiBar && !reopen ? (["to", "cc"] as FieldName[]) : []));
   const draftRef = useRef<DraftState | null>(reopen ?? null);
   const editor = useRef<EditorHandle>(null);
   const toRef = useRef<RecipientFieldHandle>(null);
@@ -262,6 +277,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
 
   // M5: AI drafting state (a draft streaming into the body must never be sent or saved).
   const aiGuard = useRef<AiComposerGuard | null>(null);
+  // Answer chips: the chip draft streaming in, its blanks, the two-step ⌘↵.
+  const chipGuard = useRef<ChipDraftGuard | null>(null);
 
   /** Adopt the backend's view of From (CMP-3/4/10) unless the user chose one. */
   const adoptServer = useCallback((d: DraftState) => {
@@ -316,7 +333,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     let live = true;
     draftPromise.then(
       (d) => {
-        if (!live && finished.current) return;
+        // Once per composer: StrictMode runs this effect twice in dev, and a body typed (or a
+        // chip draft inserted) before the draft existed must get the signature and quote once.
+        if (!live) return;
         draftRef.current = d;
         const html = editor.current?.getHtml() ?? "";
         const merged = mergeServerDraft({ to, cc, bcc, subject, bodyHtml: html }, d, touched.current);
@@ -448,9 +467,10 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     return p;
   };
 
-  const send = (later?: { at: number; label: string }) => {
+  /** `alt`: the ⌘⇧↵ key (the opposite of ⌘↵ about marking the conversation done). */
+  const send = (later?: { at: number; label: string }, alt = false) => {
     if (finished.current) return true;
-    if (aiGuard.current?.streaming()) {
+    if (aiGuard.current?.streaming() || chipGuard.current?.streaming()) {
       setProblem("The AI is still writing. Wait for it to finish, or press Esc in the AI bar to stop it.");
       return true;
     }
@@ -478,6 +498,12 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       setConfirmFrom(true);
       return true;
     }
+    // A chip draft with a blank or a red flag left: the first ⌘↵ (or the first Send later time)
+    // says so, the second sends. Most of all for a scheduled send: nobody looks at it again.
+    if (chipGuard.current?.holdSend(!!later)) {
+      if (later) closeLater();
+      return true;
+    }
     // SND-3: keep the original schedule unless a new time was picked. A time that has already
     // passed sends now (the undo window still applies).
     const when = sendTime(later, scheduled, Date.now() / 1000);
@@ -493,6 +519,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     // E4: an untouched default reminder is worked out for the real send time (weekdays only).
     const rem = !remindTouched.current && remind ? autoFor(all, sendAt) : remind;
     finished.current = true;
+    const chipSent = chipGuard.current?.sent(when ? when.label : null);
     autosave.schedule(p);
     onSend({
       prepare: async () => {
@@ -500,7 +527,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         const d = draftRef.current ?? (await draftPromise);
         return d;
       },
-      markDone,
+      markDone: isReply && !!init.threadId && getSetting("compose.sendAndMarkDone") !== alt,
       threadId: init.threadId ?? null,
       subject: p.subject ?? "",
       sendAt: when?.at,
@@ -508,11 +535,18 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       remind: remindOptions(rem),
       remindText: rem ? remindToastText(rem, sendAt) : undefined,
       patch: p,
+      onReleased: chipSent?.released,
+      onUndone: chipSent?.undone,
+      chip: chipSent?.reopen,
     });
     return true;
   };
 
+  /** ⌘⇧↵ in the Send later picker: true only while that keypress picks (WhenPicker picks
+   *  synchronously in its keydown), never for a later mouse pick. */
+  const laterAlt = useRef(false);
   const closeLater = () => {
+    laterAlt.current = false;
     setLaterOpen(false);
     refocus();
   };
@@ -567,16 +601,19 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     if (finished.current) return true;
     finished.current = true;
     aiGuard.current?.stop(); // a half-written AI draft is not saved: the body goes back
+    chipGuard.current?.stop();
     const p = fullPatch();
     const typed = touched.current.size > 0 || hasOwnText(p.bodyHtml ?? "");
     if (!typed && !reopen && atts.length === 0) {
       autosave.cancel();
       void draftPromise.then((d) => composeApi.draftDiscard(d.draftId)).catch(() => {});
+      chipGuard.current?.closed("empty", null);
       onClose("empty");
       return true;
     }
     autosave.schedule(p);
     void autosave.flush();
+    chipGuard.current?.closed(closeKind(scheduled), draftRef.current?.draftId ?? reopen?.draftId ?? null);
     // SND-3: a scheduled send closed without sending is a draft now; say so.
     onClose(closeKind(scheduled));
     return true;
@@ -586,6 +623,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     if (finished.current) return true;
     finished.current = true;
     aiGuard.current?.stop();
+    chipGuard.current?.stop();
+    chipGuard.current?.closed("discarded", null);
     const drop = () => void draftPromise.then((d) => composeApi.draftDiscard(d.draftId)).catch(() => {});
     const p = fullPatch();
     const worth = touched.current.size > 0 || hasOwnText(p.bodyHtml ?? "") || !!reopen || atts.length > 0;
@@ -619,6 +658,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   // repeat never runs it (Keymap.handle and the onKeyDown below act once per press).
   // A ⌘↵ that answered the late-send prompt (or its second press) never sends this draft.
   useCommand("composer.send", () => (justAnsweredLate(keymap.currentPressAt ?? undefined) ? true : send()));
+  useCommand("composer.sendAlt", () => (justAnsweredLate(keymap.currentPressAt ?? undefined) ? true : send(undefined, true)));
   useCommand("composer.sendLater", () => {
     toggleLater();
     return true;
@@ -741,18 +781,48 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     } else setDragging(true);
   };
 
+  // Answer chips: insert / stream the chip's reply, its status line and keys (after the
+  // composer's own first focus, so the caret lands in the draft).
+  const chipView = useChipDraft(
+    init.chip,
+    init.kind,
+    init.threadId,
+    {
+      editor,
+      draftId: () => draftPromise.then((d) => d.draftId),
+      recipients: () => ({ to: to.map((p) => p.email), cc: cc.map((p) => p.email) }),
+      fromName: () => fromRef.current.id?.name,
+      onBodyChange: (html) => edit("body", { bodyHtml: html }),
+    },
+    chipGuard,
+  );
+  // `0 Other…`: Reply all with the AI bar open and focused, exactly today's ⌘J.
+  // Once the backend's draft is in (its arrival puts focus back in the body).
+  useEffect(() => {
+    if (!init.chip?.aiBar) return;
+    let live = true;
+    void draftPromise.then(
+      () => requestAnimationFrame(() => live && !finished.current && keymap.run("ai.compose")),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // SND-3: the kept schedule still lies ahead (a passed one sends now; see sendTime).
   const keeps = !!sendTime(undefined, scheduled, Date.now() / 1000);
   const title = init.kind === "new" ? "New message" : init.kind === "forward" ? "Forward" : init.kind === "replyAll" ? "Reply all" : "Reply";
   const fromAcc = from.id ? accounts.get(from.id.accountId) : undefined;
   const fileInput = useRef<HTMLInputElement>(null);
   // Tab never leaves the body (Editor.tsx: it would reach Send). ⌥Tab from the body goes to the
-  // footer's other controls instead — Later, the scheduled time's ×, follow-up, Signature, Mark
-  // done, Attach — then each attachment's Remove. Tab / ⇧Tab step through them (never Send: it
-  // has ⌘↵), and past either end go back to the body at its caret. Driven here, not by the
+  // footer's other controls instead — Later, the scheduled time's ×, follow-up, Signature,
+  // Attach — then each attachment's Remove. Tab / ⇧Tab step through them (never either Send
+  // half: they have ⌘↵ / ⌘⇧↵), and past either end go back to the body at its caret. Driven here, not by the
   // browser's Tab order (WKWebView skips buttons on Tab by default).
   const footerStops = () =>
-    [...(rootRef.current?.querySelectorAll<HTMLElement>(".cmp-foot button:not(.cmp-send), .cmp-foot select, .cmp-foot input[type=checkbox], .cmp-atts button") ?? [])].filter(
+    [...(rootRef.current?.querySelectorAll<HTMLElement>(".cmp-foot button:not(.cmp-send, .cmp-send-alt), .cmp-foot select, .cmp-foot input[type=checkbox], .cmp-atts button") ?? [])].filter(
       (el) => !el.closest(".when, .sig-pop, .from-pop, .ai-bar") && !(el as HTMLButtonElement).disabled,
     );
   const footerKey = (e: React.KeyboardEvent): boolean => {
@@ -775,6 +845,12 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
 
   const bodyFont = { family: settings.values["compose.font"], size: settings.values["compose.fontSize"] };
   const sendKeys = displayKeys(keymap.keysFor("composer.send")[0] ?? "mod+enter");
+  const altKeys = displayKeys(keymap.keysFor("composer.sendAlt")[0] ?? "mod+shift+enter");
+  // CMP-8: what each half of the Send button does on this draft (both just send on new mail).
+  const undoSec = settings.values.undoSendSeconds;
+  const undoTip = undoSec > 0 ? `Send — you can undo for ${undoSec} second${undoSec === 1 ? "" : "s"}` : "Send";
+  const primaryDone = isReply && !!init.threadId && settings.values["compose.sendAndMarkDone"];
+  const verbNow = keeps ? "Schedule" : "Send";
   const fromKeys = displayKeys(keymap.keysFor("composer.from")[0] ?? "mod+shift+f");
 
   return (
@@ -790,7 +866,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         // Composer buttons and checkboxes keep focus (and the caret) where the owner was typing.
         const t = e.target as Element;
         if (t.closest(".from-pop, .sig-pop, .when, .ed-link, .ai-bar")) return;
-        if (t.closest(".cmp-head button, .cf-from button, .cmp-atts button, .cmp-foot button, .cmp-done")) e.preventDefault();
+        if (t.closest(".cmp-head button, .cf-from button, .cmp-atts button, .cmp-foot button")) e.preventDefault();
       }}
       onClick={(e) => {
         // The AI bar runs its own focus.
@@ -962,10 +1038,29 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         </ul>
       )}
 
+      <ChipStatus view={chipView} />
+
       <footer className="cmp-foot">
-        <button className="cmp-send" onClick={() => send()} data-tip={keeps ? `Schedule for ${scheduled!.label}` : "Send — you can undo for 10 seconds"} data-cmd="composer.send">
-          {keeps ? "Schedule" : "Send"} <span className="cmp-send-keys">{sendKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
-        </button>
+        <span className={`cmp-send-split${isReply && init.threadId ? " has-alt" : ""}`}>
+          <button
+            className="cmp-send"
+            onClick={() => send()}
+            data-tip={`${keeps ? `Schedule for ${scheduled!.label}` : undoTip}${primaryDone ? ", and mark the conversation done" : ""}`}
+            data-cmd="composer.send"
+          >
+            {primaryDone ? `${verbNow} & done` : verbNow} <span className="cmp-send-keys">{sendKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
+          </button>
+          {isReply && init.threadId && (
+            <button
+              className="cmp-send-alt"
+              onClick={() => send(undefined, true)}
+              data-tip={primaryDone ? `${verbNow} without marking the conversation done` : `${verbNow} and mark the conversation done`}
+              data-cmd="composer.sendAlt"
+            >
+              {primaryDone ? `${verbNow} only` : `${verbNow} & done`} <span className="cmp-send-keys">{altKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
+            </button>
+          )}
+        </span>
         <button
           className={`cmp-later${laterOpen ? " is-open" : ""}`}
           onClick={toggleLater}
@@ -1005,12 +1100,6 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         >
           Signature
         </button>
-        {(init.kind === "reply" || init.kind === "replyAll") && (
-          <label className="cmp-done" data-tip="Archive this conversation once the message has left the undo window">
-            <input type="checkbox" checked={markDone} onChange={(e) => setMarkDone(e.target.checked)} />
-            Mark done after sending
-          </label>
-        )}
         {problem && <span className="cmp-problem" role="alert">{problem}</span>}
         {remindOpen && (
           <WhenPicker
@@ -1052,9 +1141,18 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             title="Send later"
             verb="Schedule"
             onClose={closeLater}
+            onKey={(e) => {
+              // ⌘⇧↵ confirms with the other send (mark done or not); ↵ / ⌘↵ with ⌘↵'s.
+              laterAlt.current = e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey);
+              // Only for this keypress: a rejected time (shake) then a click must not inherit it.
+              if (laterAlt.current) queueMicrotask(() => (laterAlt.current = false));
+              return false;
+            }}
             onPick={(at, label) => {
               setLaterOpen(false);
-              send({ at: Math.floor(at.getTime() / 1000), label });
+              const alt = laterAlt.current;
+              laterAlt.current = false;
+              send({ at: Math.floor(at.getTime() / 1000), label }, alt);
               if (!finished.current) refocus();
             }}
           />

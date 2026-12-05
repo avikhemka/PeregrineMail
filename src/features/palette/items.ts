@@ -3,7 +3,7 @@
 // Pure builders; Palette.tsx renders and runs them.
 
 import type { AccountSummary, Mailbox, Participant, SplitSummary, View } from "../../lib/api";
-import type { CommandInfo } from "../../lib/keys";
+import { sendCommandTitle, type CommandInfo } from "../../lib/keys";
 import type { SectionId } from "../settings/registry";
 import type { Rankable } from "./fuzzy";
 
@@ -59,13 +59,14 @@ const ALIASES: Record<string, string> = {
 /** Commands the palette never lists (opening itself). */
 const HIDDEN_COMMANDS = new Set(["palette.open"]);
 
-export function commandItems(cmds: readonly CommandInfo[]): PaletteItem[] {
+/** `sendDone`: Settings → Compose → "Send and mark done" (⌘↵ marks a reply done). */
+export function commandItems(cmds: readonly CommandInfo[], sendDone = true): PaletteItem[] {
   return cmds
     .filter((c) => !HIDDEN_COMMANDS.has(c.id))
     .map((c) => ({
       key: `cmd:${c.id}`,
       kind: "command",
-      title: c.title,
+      title: sendCommandTitle(c.id, c.title, sendDone),
       keywords: [ALIASES[c.id], c.group, c.id.replace(/[._]/g, " ")].filter(Boolean).join(" "),
       tag: c.group ?? "Command",
       keys: c.keys,

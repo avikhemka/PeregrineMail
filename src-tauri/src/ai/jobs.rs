@@ -19,10 +19,28 @@ pub enum Job {
     AutoCategory,
     /// Translate a message (owner request, 4 Dec 2026).
     Translate,
+    /// Answer chips: chips and their briefs (docs/answer-chips.md §5.3).
+    Chips,
+    /// Answer chips: chip drafts and repairs.
+    ReplyDraft,
+    /// Answer chips: the judge that checks a draft.
+    Verify,
 }
 
 impl Job {
-    pub const ALL: [Job; 8] = [Job::Draft, Job::Edit, Job::Summarize, Job::Ask, Job::Style, Job::AutoSummary, Job::AutoCategory, Job::Translate];
+    pub const ALL: [Job; 11] = [
+        Job::Draft,
+        Job::Edit,
+        Job::Summarize,
+        Job::Ask,
+        Job::Style,
+        Job::AutoSummary,
+        Job::AutoCategory,
+        Job::Translate,
+        Job::Chips,
+        Job::ReplyDraft,
+        Job::Verify,
+    ];
 
     /// Stable id: the setting map's key and the spend log's `kind`.
     pub fn id(self) -> &'static str {
@@ -35,6 +53,9 @@ impl Job {
             Self::AutoSummary => spend::KIND_AUTO_SUMMARY,
             Self::AutoCategory => spend::KIND_AUTO_CATEGORY,
             Self::Translate => spend::KIND_TRANSLATE,
+            Self::Chips => spend::KIND_CHIPS,
+            Self::ReplyDraft => spend::KIND_REPLY_DRAFT,
+            Self::Verify => spend::KIND_VERIFY,
         }
     }
 
@@ -57,6 +78,7 @@ mod tests {
         }
         assert_eq!(Job::AutoSummary.id(), "auto-summary");
         assert_eq!(Job::Translate.id(), "translate");
+        assert_eq!((Job::Chips.id(), Job::ReplyDraft.id(), Job::Verify.id()), ("chips", "reply-draft", "verify"));
         assert_eq!(Job::parse("nope"), None);
     }
 }

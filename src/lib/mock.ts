@@ -55,6 +55,7 @@ import type {
 import { installAiMock } from "../features/ai/mockAi";
 import { LANG_FIXTURES } from "./mockLangs";
 import { FIND_FIXTURE } from "../features/thread/mockFind";
+import { CHIP_FIXTURE_KEYS, chipFixtures, installChipsMock, type ChipFixtureKey } from "../features/chips/mockChips";
 import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
@@ -83,6 +84,8 @@ const BIG_CC = Math.max(0, Math.floor(numParam("bigcc", 0)));
 const MANY_LABELS = Math.max(0, Math.floor(numParam("labels", 0)));
 const LANG_FIXTURE_THREADS = params.has("langs") ? params.get("langs") === "1" : !params.has("threads");
 const FIND_FIXTURE_THREAD = params.get("findthread") === "1";
+/** Answer chips fixtures (features/chips/mockChips.ts): ?chips=… (any value but 0), and plain `pnpm dev`. */
+const CHIP_FIXTURE_THREADS = params.has("chips") ? params.get("chips") !== "0" : !params.has("threads");
 const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
 
 // ── deterministic randomness ───────────────────────────────────────────
@@ -189,6 +192,8 @@ interface MockThread {
   inSent: boolean;
   /** Translate fixtures (mockLangs.ts): the bodies, one per message. */
   fixture?: string[];
+  /** Answer-chips fixtures: each message's To / Cc (else worked out from the participants). */
+  fixtureRcpt?: { to: Participant[]; cc: Participant[] }[];
 }
 
 interface MockAccount extends AccountSummary {
@@ -506,7 +511,49 @@ function generate() {
     threads.unshift(t);
     byId.set(id, t);
   }
+  if (CHIP_FIXTURE_THREADS && accounts.length) {
+    // Answer chips: five conversations on top of the first account's Inbox, PO approval first.
+    const acc = accounts[0];
+    const who = (x: Participant | "me") => (x === "me" ? me(acc) : x);
+    chipFixtures(acc.email.split("@")[1]).forEach((f, i) => {
+      const id = `chips-${f.key}-${acc.id.slice(0, 4)}`;
+      const senders = f.messages.map((m) => who(m.from));
+      const people: Participant[] = [];
+      for (const p of [...senders, ...f.messages.flatMap((m) => [...m.to, ...m.cc].map(who))]) if (!people.some((x) => x.email === p.email)) people.push(p);
+      const last = f.messages[f.messages.length - 1];
+      const t: MockThread = {
+        row: {
+          id,
+          accountId: acc.id,
+          subject: f.messages.length > 1 ? `Re: ${f.subject}` : f.subject,
+          snippet: last.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160),
+          participants: [...people.filter((p) => p.email !== acc.email).slice(0, 3), me(acc)],
+          messageCount: f.messages.length,
+          unread: true,
+          starred: false,
+          hasAttachments: false,
+          lastMessageAt: now - 20 - i * 10,
+        },
+        role: "inbox",
+        kind: "personal",
+        seed: hash(id),
+        labels: [],
+        senders,
+        inSent: senders.some((x) => x.email === acc.email),
+        fixture: f.messages.map((m) => m.html),
+        fixtureRcpt: f.messages.map((m) => ({ to: m.to.map(who), cc: m.cc.map(who) })),
+      };
+      threads.splice(i, 0, t);
+      byId.set(id, t);
+    });
+  }
   recount();
+}
+
+/** The answer-chips fixture a thread id is (`chips-<key>-<account>`), if any. */
+function chipFixtureOf(id: string): ChipFixtureKey | null {
+  const m = /^chips-(\w+)-/.exec(id);
+  return m && (CHIP_FIXTURE_KEYS as string[]).includes(m[1]) ? (m[1] as ChipFixtureKey) : null;
 }
 
 function recount() {
@@ -715,13 +762,14 @@ function buildDetail(t: MockThread): ThreadDetail {
     const id = `${t.row.id}:m${k}`;
     const from = t.senders[k] ?? t.senders[0];
     const others = t.row.participants.filter((p) => p.email !== from.email);
-    const to = from.email === acc.email ? (others.length ? others : [contactFor(r)]) : [me(acc)];
-    const cc = t.kind === "personal" && r() < 0.2 ? [contactFor(r)] : [];
+    const fx = t.fixtureRcpt?.[k];
+    const to = fx ? fx.to : from.email === acc.email ? (others.length ? others : [contactFor(r)]) : [me(acc)];
+    const cc = fx ? fx.cc : t.kind === "personal" && r() < 0.2 ? [contactFor(r)] : [];
     let html: string;
     let text: string;
     let remote = false;
     if (t.fixture) {
-      html = t.fixture[k];
+      html = t.fixture[k] ?? "<p>Following up on this: any news?</p>";
       text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
     } else if (t.kind === "personal") {
       // Messages from me look like Peregrine's own sent mail; their own generator so the
@@ -1055,6 +1103,13 @@ if (typeof window !== "undefined") {
     setState: (id: string, s: SyncState, detail?: string) => setAccountState(id, s, detail ?? null),
     accounts: () => accounts,
     threadCount: () => threads.length,
+    // e2e: a thread's account, provider and where it is (role: inbox / archive / …).
+    threadInfo: (id: string) => {
+      const t = byId.get(id);
+      if (!t) return null;
+      const a = accounts.find((x) => x.id === t.row.accountId);
+      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds };
+    },
     syncStorm,
     calls: () => Object.fromEntries(callCounts),
     lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
@@ -1396,13 +1451,17 @@ function syncStorm(hz: number) {
     threadEmail: string | null;
     threadReason: Reason | null;
   };
-  type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout>; followUpDays?: number | null; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean } | null; lateSendAt?: number | null };
+  type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout>; followUpDays?: number | null; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean } | null; lateSendAt?: number | null; scheduledFor?: number | null };
   const SEND_FAIL = params.get("sendfail") === "1";
   let failNext = false;
   // Review fixes: __peregrineMock.unknownNextSend() ends the next send "unknown" (never seen
   // in Sent); .partialNextSend() fails it with send-partially-failed; .failNextUpdate() makes
   // the next draft_update fail (the final patch then travels with draft_send).
   let unknownNext = false;
+  // e2e: the next draft_send answers this many ms late (the window before the outbox id is known).
+  let sendDelayNext = 0;
+  // e2e: the next send_undo answers "too late" (the send went out as Z was pressed).
+  let undoTooLateNext = false;
   let partialNext = false;
   let failUpdate = false;
   const drafts = new Map<string, Draft>();
@@ -1639,6 +1698,11 @@ function syncStorm(hz: number) {
 
   registerMockCommand("draft_send", async ({ draftId, options }) => {
     await latency(3, 10);
+    if (sendDelayNext) {
+      const ms = sendDelayNext;
+      sendDelayNext = 0;
+      await new Promise((r) => setTimeout(r, ms));
+    }
     const d = drafts.get(String(draftId));
     if (!d) throw notFound();
     const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number; followUpDays?: number; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean }; patch?: unknown };
@@ -1652,7 +1716,7 @@ function syncStorm(hz: number) {
     const id = `out-${++seq}`;
     // M4 (SND-2): sendAt → "scheduled" until then.
     const later = opts.sendAt != null && opts.sendAt > nowSec();
-    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: later ? "scheduled" : "held", sendAt: later ? Number(opts.sendAt) : null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId, followUpDays: opts.followUpDays ?? null, remind: opts.remind ?? (opts.followUpDays ? { afterSendSecs: opts.followUpDays * 86400, ifNoReply: true } : null) };
+    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: later ? "scheduled" : "held", sendAt: later ? Number(opts.sendAt) : null, scheduledFor: later ? Number(opts.sendAt) : null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId, followUpDays: opts.followUpDays ?? null, remind: opts.remind ?? (opts.followUpDays ? { afterSendSecs: opts.followUpDays * 86400, ifNoReply: true } : null) };
     // Same rule as the backend (send.rs remind_from_options): an absolute reminder must be after the send time.
     if (o.remind?.at != null && o.remind.at <= (later ? Number(opts.sendAt) : nowSec())) throw { code: "invalid", message: "the reminder must be after the send time" };
     const releaseAt = later ? Number(opts.sendAt) : nowSec() + win;
@@ -1725,6 +1789,7 @@ function syncStorm(hz: number) {
     if (o.state !== "scheduled" && o.state !== "held") throw { code: "conflict", message: "Already on its way" };
     (o as Out & { needsConfirmation?: boolean }).needsConfirmation = false;
     o.sendAt = null;
+    o.scheduledFor = null; // like outbox_clear_scheduled_for: answered, it goes now
     arm(o, d, 0);
     return { ...o, timer: undefined };
   });
@@ -1739,6 +1804,7 @@ function syncStorm(hz: number) {
     (o as Out & { needsConfirmation?: boolean; lateSendAt?: number | null }).needsConfirmation = false;
     (o as Out & { lateSendAt?: number | null }).lateSendAt = null;
     o.sendAt = at;
+    o.scheduledFor = at;
     setOut(o, "scheduled");
     arm(o, d, (at - nowSec()) * 1000);
     return { ...o, timer: undefined };
@@ -1757,7 +1823,7 @@ function syncStorm(hz: number) {
     };
     drafts.set(draftId, d);
     const due = nowSec() - 3 * 3600;
-    const o = { id: `out-${++seq}`, draftId, accountId: acc.id, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: "scheduled", sendAt: null, createdAt: due - 86400, updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: null, needsConfirmation: true, lateSendAt: due } as Out;
+    const o = { id: `out-${++seq}`, draftId, accountId: acc.id, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: "scheduled", sendAt: null, scheduledFor: due, createdAt: due - 86400, updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: null, needsConfirmation: true, lateSendAt: due } as Out;
     d.outboxId = o.id;
     outbox.set(o.id, o);
     if (emit) emitMock("outbox:late", { outboxId: o.id, accountId: acc.id, sendAt: due, lateBySec: 3 * 3600 });
@@ -1772,6 +1838,10 @@ function syncStorm(hz: number) {
     const o = outbox.get(String(outboxId));
     if (!o) throw { code: "not-found", message: "Nothing to undo" };
     if (o.state === "sending" || o.state === "confirm-pending" || o.state === "sent") throw { code: "conflict", message: "Already on its way — too late to undo" };
+    if (undoTooLateNext) {
+      undoTooLateNext = false;
+      throw { code: "conflict", message: "Already on its way — too late to undo" };
+    }
     clearTimeout(o.timer);
     const attempted = o.state === "failed" || o.state === "unknown";
     // SND-3: a scheduled send (or a late hold) gives back its time and follow-up.
@@ -1798,6 +1868,7 @@ function syncStorm(hz: number) {
     if (dup && !confirmDuplicate) throw { code: "conflict", message: "this message may already have been delivered: confirm sending it again" };
     o.attempts++;
     d.outboxId = o.id;
+    o.scheduledFor = null;
     setOut(o, "queued");
     arm(o, d, 0);
     return { ...o, timer: undefined };
@@ -1805,7 +1876,7 @@ function syncStorm(hz: number) {
 
   registerMockCommand("outbox_list", async () => {
     await latency(1, 4);
-    return [...outbox.values()].map(({ timer: _t, threadId: _th, ...o }) => o);
+    return [...outbox.values()].map(({ timer: _t, threadId: _th, ...o }) => ({ ...o, scheduledFor: o.scheduledFor ?? null }));
   });
 
   // Contacts: everyone in the generated mail, plus a few colleagues at larkhill.co.
@@ -1850,7 +1921,21 @@ function syncStorm(hz: number) {
   const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
   if (mock) {
     mock.failNextSend = () => (failNext = true);
+    // e2e: fail one send for good now (e.g. after its undo window), as the engine would report it.
+    mock.failSend = (outboxId: string) => {
+      const o = outbox.get(String(outboxId));
+      if (!o || o.state === "sent" || o.state === "cancelled") return false;
+      clearTimeout(o.timer);
+      const d = drafts.get(o.draftId);
+      if (d) d.outboxId = null;
+      setOut(o, "failed", "SendDraftTask: The server rejected the message (550 5.7.1 sender not allowed)");
+      return true;
+    };
+    // e2e: the outbox as outbox_list reports it.
+    mock.outbox = () => [...outbox.values()].map((o) => ({ id: o.id, state: o.state, threadId: o.threadId, scheduledFor: o.scheduledFor ?? null }));
     mock.unknownNextSend = () => (unknownNext = true);
+    mock.delayNextSend = (ms: number) => (sendDelayNext = Number(ms) || 0);
+    mock.tooLateNextUndo = () => (undoTooLateNext = true);
     mock.partialNextSend = () => (partialNext = true);
     mock.failNextUpdate = () => (failUpdate = true);
     mock.lateSend = lateSend;
@@ -1858,7 +1943,29 @@ function syncStorm(hz: number) {
 }
 
 // ── M5: AI mock (src/features/ai/mockAi.ts; knobs ?ai=configured|key, ?aierror=<code>, ?aifail=0) ──
-installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, rows: () => threads.map((t) => t.row), params });
+installAiMock({
+  register: registerMockCommand,
+  emit: emitMock,
+  threadDetail: (id) => threadDetail(id),
+  accounts: () => accounts,
+  rows: () => threads.map((t) => t.row),
+  params,
+  chips: (aiLog) =>
+    installChipsMock(
+      {
+        register: registerMockCommand,
+        emit: emitMock,
+        threadDetail: (id) => threadDetail(id),
+        reply: (id) => void reply(id),
+        mine: () => accounts.map((a) => a.email),
+        ownerFirst: () => (accounts[0]?.displayName ?? "Me").split(/\s+/)[0],
+        fixtureOf: chipFixtureOf,
+        fixturesOn: CHIP_FIXTURE_THREADS,
+        params,
+      },
+      aiLog,
+    ),
+});
 // Automatic AI (AI-8, SPL-6; src/features/ai/mockAuto.ts): off until switched on in Settings → AI.
 installAutoMock({ register: registerMockCommand, rows: () => threads.map((t) => t.row), byId: (id) => byId.get(id)?.row });
 

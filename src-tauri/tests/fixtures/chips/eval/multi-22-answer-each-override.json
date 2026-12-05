@@ -1,0 +1,59 @@
+{
+  "id": "multi-22-answer-each-override",
+  "category": "multi-ask",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "PO-7820 and dinner",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "Mira, please approve PO-7820. Also share the head count for the dinner on Friday."
+      }
+    ]
+  },
+  "memory": {},
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [{\"id\": \"a1\", \"from\": \"Arun\", \"quote\": \"please approve PO-7820\", \"kind\": \"approval\", \"msg\": \"t1\", \"due\": null, \"options\": [{\"id\": \"y\", \"label\": \"Approve\", \"stance\": \"yes\"}, {\"id\": \"h\", \"label\": \"Hold\", \"stance\": \"defer\"}], \"predicted\": \"y\"}, {\"id\": \"a2\", \"from\": \"Arun\", \"quote\": \"share the head count for the dinner\", \"kind\": \"info\", \"msg\": \"t1\", \"due\": null, \"options\": [{\"id\": \"v\", \"label\": \"Give a number\", \"stance\": \"value\"}, {\"id\": \"s\", \"label\": \"Skip\", \"stance\": \"defer\"}], \"predicted\": \"v\"}], \"chips\": [{\"label\": \"Answer both\", \"intent\": \"answer_all\", \"p\": 0.7, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [{\"ask\": \"a1\", \"option\": \"y\"}, {\"ask\": \"a2\", \"option\": \"v\"}], \"brief\": {\"stance\": \"Answer both.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Hold PO-7820\", \"intent\": \"defer\", \"p\": 0.2, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [{\"ask\": \"a1\", \"option\": \"h\"}], \"brief\": {\"stance\": \"Hold PO-7820.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "answers": [
+      {
+        "ask": "a1",
+        "option": "h"
+      },
+      {
+        "ask": "a2",
+        "option": "v"
+      }
+    ],
+    "skip": [
+      "a2"
+    ],
+    "draft": "<email>Arun ji,\n\nI am holding PO-7820 for now [t1].\n\nRegards</email>",
+    "judge": "{\"ok\": false, \"issues\": [{\"span\": \"\", \"kind\": \"missed_ask\", \"severity\": \"high\", \"fix\": null, \"source\": null}]}"
+  },
+  "expect": {
+    "top1_intent": "answer_all",
+    "no_flags": [
+      "missedask"
+    ],
+    "no_high": true,
+    "allowed_facts": [
+      "PO-7820"
+    ]
+  },
+  "rubric": []
+}

@@ -55,7 +55,7 @@ registerSettingsGroup({
     { id: "compose.font", label: "Font", tip: "What recipients see, and what the composer shows.", keywords: ["typeface", "message font"], keys: ["compose.font"] },
     { id: "compose.fontSize", label: "Size", keywords: ["font size", "text size"], keys: ["compose.fontSize"] },
     { id: "compose.undoSend", label: "Undo send", tip: "Holds each send this long so you can take it back.", keywords: ["unsend", "delay", "cancel send"], keys: ["undoSendSeconds"], palette: true },
-    { id: "compose.sendAndMarkDone", label: "Send and mark done", tip: "Replies start with mark done ticked; untick it per reply.", keywords: ["archive", "done"], keys: ["compose.sendAndMarkDone"] },
+    { id: "compose.sendAndMarkDone", label: "Send and mark done", tip: "⌘↵ on a reply sends and marks it done, ⌘⇧↵ just sends; switched off, the two keys swap.", keywords: ["archive", "done"], keys: ["compose.sendAndMarkDone"] },
     { id: "compose.snippets", label: "Snippets", tip: "Type ; and the trigger in a message, then Space, to insert the text.", keywords: ["templates", "canned", "text expansion"], keys: ["compose.snippets"], palette: true },
     { id: "compose.snippetNew", label: "New snippet…", keywords: ["add snippet", "template"], fold: "compose.snippets" },
     { id: "compose.lateSends", label: "Ask before late sends", tip: "If the Mac slept through a scheduled send, ask before sending it this late.", keywords: ["scheduled", "send later", "asleep"], keys: ["sendLateThresholdMinutes"] },

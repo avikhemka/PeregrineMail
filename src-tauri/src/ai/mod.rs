@@ -21,6 +21,8 @@ pub mod jobs;
 pub mod lang;
 pub mod prompts;
 pub mod provider;
+pub mod reply;
+pub mod reply_commands;
 pub mod spend;
 pub mod sse;
 pub mod voice;
@@ -90,6 +92,10 @@ pub fn translation_kind(lang: &str, message_id: &str) -> String {
 pub const EV_CHUNK: &str = "ai:chunk";
 pub const EV_DONE: &str = "ai:done";
 pub const EV_ERROR: &str = "ai:error";
+/// Answer chips: a chip set landed (or a preparation finished) for a thread.
+pub const EV_CHIPS: &str = "ai:chips";
+/// Answer chips: a chip draft's verification (`local`, then `final`).
+pub const EV_VERIFY: &str = "ai:verify";
 
 // ------------------------------------------------------------------ seams
 
@@ -130,6 +136,15 @@ pub trait MailSource: Send + Sync {
     /// neither reads nor stores anything for an account that is not.
     fn account_active(&self, account_id: &str) -> bool {
         self.account(account_id).is_some()
+    }
+    /// Answer chips' risk checks: how many messages from `address` the account has received
+    /// (the mail DB's own count, capped), or None when the source cannot tell.
+    fn messages_from(&self, _account_id: &str, _address: &str) -> Option<u32> {
+        None
+    }
+    /// Answer chips' reply memory: a page of the account's sent threads, newest first.
+    fn sent_threads(&self, _account_id: &str, _offset: usize, _limit: usize) -> anyhow::Result<Vec<String>> {
+        Ok(Vec::new())
     }
     /// AI-6: the user's own sent mail as style examples (`voice::select`).
     fn voice_samples(&self, _q: &voice::VoiceQuery) -> anyhow::Result<Vec<voice::VoiceSample>> {
@@ -173,6 +188,28 @@ impl MailSource for AppMail {
     fn voice_samples(&self, q: &voice::VoiceQuery) -> anyhow::Result<Vec<voice::VoiceSample>> {
         Ok(self.db.with_conn(|c| voice::select(c, q))?.unwrap_or_default())
     }
+    fn messages_from(&self, account_id: &str, address: &str) -> Option<u32> {
+        // The engine's contact row counts received mail (1 per message, saturating at 9) and
+        // sent mail (10 per message); indexed by (accountId, email). Read-only.
+        let addr = address.trim().to_ascii_lowercase();
+        let refs = self
+            .db
+            .with_conn(|c| {
+                let r: Option<i64> = c
+                    .query_row("SELECT MAX(refs) FROM Contact WHERE accountId = ?1 AND email = ?2", rusqlite::params![account_id, addr], |r| r.get(0))
+                    .ok()
+                    .flatten();
+                Ok(r)
+            })
+            .ok()
+            .flatten()
+            .flatten()?;
+        Some(((refs % 10) + (refs / 10)).clamp(0, 1_000) as u32)
+    }
+    fn sent_threads(&self, account_id: &str, offset: usize, limit: usize) -> anyhow::Result<Vec<String>> {
+        let Some((email, _)) = self.account(account_id) else { return Ok(Vec::new()) };
+        Ok(self.db.with_conn(|c| Ok(voice::sent_thread_page(c, account_id, &email, offset, limit)?))?.unwrap_or_default())
+    }
     fn search(&self, query: &str, limit: usize) -> anyhow::Result<ask::Hits> {
         let Some(s) = &self.search else { return Ok((0, Vec::new())) };
         Ok(s.thread_ids(&self.db, query, limit, &crate::search::Ctx::local_now())?.unwrap_or_default())
@@ -198,6 +235,10 @@ pub trait AiSink: Send + Sync + 'static {
     fn chunk(&self, ev: AiChunkEvent);
     fn done(&self, ev: AiDoneEvent);
     fn error(&self, ev: AiErrorEvent);
+    /// Answer chips: `ai:chips`.
+    fn chips(&self, _ev: crate::types::AiChipsEvent) {}
+    /// Answer chips: `ai:verify`.
+    fn verify(&self, _ev: crate::types::AiVerifyEvent) {}
 }
 
 pub struct TauriSink(pub tauri::AppHandle);
@@ -214,6 +255,14 @@ impl AiSink for TauriSink {
     fn error(&self, ev: AiErrorEvent) {
         use tauri::Emitter;
         let _ = self.0.emit(EV_ERROR, ev);
+    }
+    fn chips(&self, ev: crate::types::AiChipsEvent) {
+        use tauri::Emitter;
+        let _ = self.0.emit(EV_CHIPS, ev);
+    }
+    fn verify(&self, ev: crate::types::AiVerifyEvent) {
+        use tauri::Emitter;
+        let _ = self.0.emit(EV_VERIFY, ev);
     }
 }
 
@@ -250,6 +299,8 @@ pub struct AiService {
     /// Translate: each message's detected language by message id (`None` = too short to tell).
     /// Message text never changes, so an entry stays valid; capped at [`LANG_CACHE_MAX`].
     langs: Mutex<HashMap<String, Option<lang::Detected>>>,
+    /// Answer chips: preparations running, warm-ups sent (docs/answer-chips.md §9).
+    reply: reply::Runtime,
 }
 
 /// A running request: how to stop it, and how to log what it consumed if it is stopped.
@@ -282,6 +333,8 @@ pub struct Prepared {
     /// Claude API: a second cache breakpoint inside the user message, at this byte offset (the
     /// end of the `<thread>` block, the same in every refine round of an AI bar session).
     pub cache_user_prefix: Option<usize>,
+    /// Claude API: a third cache breakpoint (answer chips: after `<memory>`, §5.4).
+    pub cache_user_second: Option<usize>,
     /// Summaries and translations: store the finished text in `ai_cache`.
     pub cache: Option<CacheTarget>,
     /// Structured output: the reply must be JSON matching this schema (SPL-6 categories).
@@ -421,6 +474,7 @@ impl AiService {
             offered: Mutex::new(HashMap::new()),
             stale_logged: Mutex::new(HashSet::new()),
             langs: Mutex::new(HashMap::new()),
+            reply: reply::Runtime::default(),
         }
     }
 
@@ -622,6 +676,18 @@ impl AiService {
                 log::info!("ai: {} model {m} is no longer offered by {}; using the default", job.id(), p.service());
             }
         }
+        // Answer chips' jobs fall back along their own chain (docs/answer-chips.md §5.3): a chip
+        // draft uses the draft job's model; on the Claude API chips use Sonnet and the judge Haiku.
+        match (job, p) {
+            (Job::ReplyDraft, _) => {
+                if let Some(m) = self.job_models(p)?.remove(Job::Draft.id()).filter(|m| self.model_offered(p, m) != Some(false)) {
+                    return Ok(Some(m));
+                }
+            }
+            (Job::Chips, Provider::Anthropic) => return Ok(Some(reply::CHIPS_MODEL_ANTHROPIC.to_string())),
+            (Job::Verify, Provider::Anthropic) => return Ok(Some(reply::VERIFY_MODEL_ANTHROPIC.to_string())),
+            _ => {}
+        }
         self.default_model(p)
     }
 
@@ -683,6 +749,7 @@ impl AiService {
             provider: active,
             providers,
             style_profiles: self.style_profiles()?.into_keys().map(|k| (k, true)).collect(),
+            chips: self.chips_settings(),
         })
     }
 
@@ -765,6 +832,9 @@ impl AiService {
             let mut flags = self.account_flags()?;
             flags.extend(changes);
             self.set_setting(S_ACCOUNT_ENABLED, &flags)?;
+        }
+        if let Some(c) = input.chips {
+            self.chips_settings_set(&c)?;
         }
         Ok(())
     }
@@ -987,6 +1057,7 @@ impl AiService {
             // The system prompt is the same in every round of a session: worth a breakpoint.
             cache_system: true,
             cache_user_prefix: cut,
+            cache_user_second: None,
             cache: None,
             json_schema: None,
             kind: if draft { spend::KIND_DRAFT } else { spend::KIND_EDIT },
@@ -1156,6 +1227,7 @@ impl AiService {
             effort,
             cache_system: voice > 0 || style.0,
             cache_user_prefix: None,
+            cache_user_second: None,
             length_check: None,
             cache,
             json_schema: None,
@@ -1252,6 +1324,7 @@ impl AiService {
             effort: provider::EFFORT_ASK,
             cache_system: false,
             cache_user_prefix: None,
+            cache_user_second: None,
             length_check: None,
             cache: None,
             json_schema: None,
@@ -1297,9 +1370,9 @@ impl AiService {
             None => mail.thread(thread_id),
         };
         let Some(t) = read.map_err(CmdError::from)? else {
-            return Ok(AiThreadExtras { summary: None, languages: AiThreadLanguages { target: self.translate_to(), messages: Vec::new(), translations: Vec::new() } });
+            return Ok(AiThreadExtras { summary: None, languages: AiThreadLanguages { target: self.translate_to(), messages: Vec::new(), translations: Vec::new() }, chips: None });
         };
-        Ok(AiThreadExtras { summary: self.cached_summary_of(&t)?, languages: self.thread_languages_of(&t)? })
+        Ok(AiThreadExtras { summary: self.cached_summary_of(&t)?, languages: self.thread_languages_of(&t)?, chips: self.chips_of(&t, mail) })
     }
 
     fn cached_summary_of(&self, t: &ThreadDetail) -> CmdResult<Option<AiCachedSummary>> {
@@ -1477,8 +1550,10 @@ impl AiService {
                     (!no_effort).then_some(p.effort),
                     p.cache_system,
                 );
-                if let Some(n) = p.cache_user_prefix {
-                    anthropic::cache_user_prefix(&mut req.body, n);
+                match (p.cache_user_prefix, p.cache_user_second) {
+                    (Some(a), Some(b)) => anthropic::cache_user_prefixes(&mut req.body, &[a, b]),
+                    (Some(n), None) => anthropic::cache_user_prefix(&mut req.body, n),
+                    _ => {}
                 }
                 req
             }

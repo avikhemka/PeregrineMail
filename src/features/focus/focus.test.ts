@@ -60,6 +60,19 @@ describe("FocusSession", () => {
     expect(s.undecide(["zz"])).toBe(false);
   });
 
+  it("a decision taken back without Z (a send failed later) leaves the walk where it is", () => {
+    const s = new FocusSession(INBOX);
+    s.append(items("a", "b", "c"), 3);
+    s.decide("a", "replied");
+    expect(s.currentId).toBe("b");
+    expect(s.undecide(["a"], { stay: true })).toBe(true);
+    expect(s.currentId).toBe("b");
+    expect(s.skipped.has("a")).toBe(true);
+    expect(s.left()).toBe(3);
+    expect(s.back()).toBe(true);
+    expect(s.currentId).toBe("a");
+  });
+
   it("pages: the end of the loaded queue waits for more, then carries on", () => {
     const s = new FocusSession(INBOX);
     s.append(items("a", "b"), 5);

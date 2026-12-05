@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-reply-draft"
+description = "Enables the ai_reply_draft command without any pre-configured scope."
+commands.allow = ["ai_reply_draft"]
+
+[[permission]]
+identifier = "deny-ai-reply-draft"
+description = "Denies the ai_reply_draft command without any pre-configured scope."
+commands.deny = ["ai_reply_draft"]

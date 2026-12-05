@@ -1,0 +1,45 @@
+{
+  "id": "lite-17-romanised",
+  "category": "non-english",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "Baithak",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "Mira didi, bholi bihana baithak cha. Tapai aaunu huncha ki? Samaya bhannus hai."
+      }
+    ]
+  },
+  "memory": {},
+  "recorded": {
+    "lite": "[{\"l\": \"Confirm the meeting\", \"i\": \"confirm\", \"g\": \"Says she will come.\", \"m\": \"reply\", \"q\": false}, {\"l\": \"Propose another time\", \"i\": \"propose_time\", \"g\": \"Asks for another time.\", \"m\": \"reply\", \"q\": true}]",
+    "draft": "<email>Arun dai,\n\nHuncha, ma bholi bihana baithak ma aaunchu. Dhanyabad.\n\nMira</email>",
+    "judge": "{\"ok\": true, \"issues\": []}"
+  },
+  "expect": {
+    "language": "Nepali",
+    "needs_question_for": [
+      "propose_time"
+    ],
+    "no_flags": [
+      "language"
+    ]
+  },
+  "rubric": []
+}

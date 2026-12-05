@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-reply-local"
+description = "Enables the ai_reply_local command without any pre-configured scope."
+commands.allow = ["ai_reply_local"]
+
+[[permission]]
+identifier = "deny-ai-reply-local"
+description = "Denies the ai_reply_local command without any pre-configured scope."
+commands.deny = ["ai_reply_local"]

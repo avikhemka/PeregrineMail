@@ -1,0 +1,44 @@
+{
+  "id": "quiet-07-fyi",
+  "category": "quiet",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "Monthly MIS report",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Kiran Rai",
+          "email": "kiran@northpeak.example"
+        },
+        "to": [
+          {
+            "name": "Team",
+            "email": "team@northpeak.example"
+          }
+        ],
+        "cc": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "date": 1800000000,
+        "body": "Attached the November MIS report for everyone."
+      }
+    ]
+  },
+  "memory": {},
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.85, \"why\": \"FYI only\"}, \"asks\": [], \"chips\": []}",
+    "draft": "",
+    "judge": ""
+  },
+  "expect": {
+    "quiet": true
+  },
+  "rubric": []
+}

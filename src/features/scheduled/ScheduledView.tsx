@@ -1,5 +1,7 @@
-// Scheduled view (SND-3): the outbox — late sends waiting for you, scheduled
-// sends soonest first, sends in flight, and the last day's sent. J/K move;
+// Scheduled view (SND-3): mail you scheduled, and sends that need you — late sends
+// waiting for you and failed sends, scheduled sends soonest first, scheduled sends in
+// flight, and the last day's sent scheduled mail. An ordinary send in its undo window
+// never shows here (its toast is the only place it lives; model.ts sectionOf). J/K move;
 // Enter edits (back to the composer), H reschedules, ⌘↵ sends now (or retries
 // a failed send), Backspace cancels (it stays in Drafts).
 

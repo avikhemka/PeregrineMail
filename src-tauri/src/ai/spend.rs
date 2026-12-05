@@ -23,6 +23,12 @@ pub const KIND_AUTO_SUMMARY: &str = "auto-summary";
 pub const KIND_AUTO_CATEGORY: &str = "auto-category";
 /// Translate a message into the "Translate to" language (user-triggered only).
 pub const KIND_TRANSLATE: &str = "translate";
+/// Answer chips (docs/answer-chips.md §5.3): the chips call, a chip draft (and its repair), a
+/// draft written ahead (uses the reply-draft model), and the judge.
+pub const KIND_CHIPS: &str = "chips";
+pub const KIND_REPLY_DRAFT: &str = "reply-draft";
+pub const KIND_REPLY_PREPARE: &str = "reply-prepare";
+pub const KIND_VERIFY: &str = "verify";
 
 pub const OUTCOME_OK: &str = "ok";
 pub const OUTCOME_ERROR: &str = "error";

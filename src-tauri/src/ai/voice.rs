@@ -503,6 +503,32 @@ pub fn select(conn: &Connection, q: &VoiceQuery) -> anyhow::Result<Vec<VoiceSamp
     Ok(out)
 }
 
+/// Answer chips' reply memory (`ai/reply/memory`): a page of the account's sent threads, newest
+/// first (`offset`, `limit`). Without a Sent mailbox, the threads of the account's newest
+/// messages from its own address.
+pub fn sent_thread_page(conn: &Connection, account_id: &str, email: &str, offset: usize, limit: usize) -> rusqlite::Result<Vec<String>> {
+    let sent = sent_ids(conn, account_id)?;
+    if sent.is_empty() {
+        let mut st = conn.prepare_cached(
+            "SELECT threadId FROM Message WHERE accountId = ?1 AND IFNULL(draft, 0) = 0 AND id NOT LIKE 'deleted-%' \
+             AND lower(json_extract(data, '$.from[0].email')) = ?2 GROUP BY threadId ORDER BY max(date) DESC LIMIT ?3 OFFSET ?4",
+        )?;
+        let v = st
+            .query_map(rusqlite::params![account_id, email.trim().to_ascii_lowercase(), limit as i64, offset as i64], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(v);
+    }
+    let sql = format!(
+        "SELECT id FROM ThreadCategory WHERE value IN ({}) ORDER BY lastMessageSentTimestamp DESC LIMIT ?1 OFFSET ?2",
+        placeholders(sent.len(), 3)
+    );
+    let mut st = conn.prepare_cached(&sql)?;
+    let mut args: Vec<rusqlite::types::Value> = vec![(limit as i64).into(), (offset as i64).into()];
+    args.extend(sent.iter().map(|s| s.clone().into()));
+    let v = st.query_map(params_from_iter(args), |r| r.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -865,3 +891,4 @@ mod tests {
         println!("voice samples (style generation): {} samples in {:.2} ms", v.len(), s.elapsed().as_secs_f64() * 1e3);
     }
 }
+

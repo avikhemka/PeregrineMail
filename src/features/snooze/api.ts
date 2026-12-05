@@ -65,7 +65,10 @@ export interface OutboxLateEvent {
 }
 
 /** OutboxItem with the SND-5 fields (`needsConfirmation`, `lateSendAt`). */
-export type OutboxItemM4 = OutboxItem & { needsConfirmation?: boolean; lateSendAt?: number | null };
+/** `scheduledFor`: the time an explicit Send later picked (null for an ordinary send in its
+ *  undo window; cleared by Send now and by a retry). Scheduled lists only rows that have one,
+ *  or that need the user. */
+export type OutboxItemM4 = OutboxItem & { needsConfirmation?: boolean; lateSendAt?: number | null; scheduledFor?: number | null };
 
 type Unlisten = () => void;
 

@@ -27,7 +27,7 @@ describe("ACC-7 offline window", () => {
   it("Keep mail offline: a select showing the current window, its tip says older bodies download when opened", () => {
     const g = allGroups().find((x) => x.id === "accounts.mail")!;
     expect(g.rows.find((r) => r.id === "accounts.offline")?.tip).toMatch(/download when opened/);
-    const html = renderToStaticMarkup(<>{g.render({ accounts: [], values: DEFAULTS, ai: { configured: false, provider: "openrouter" } })}</>);
+    const html = renderToStaticMarkup(<>{g.render({ accounts: [], values: DEFAULTS, ai: { configured: false, provider: "openrouter", chips: false } })}</>);
     expect(html).toContain('aria-label="Keep mail offline: All mail"');
   });
 

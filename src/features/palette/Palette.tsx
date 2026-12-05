@@ -17,6 +17,7 @@ import { loadRecentSearches, recentSearches } from "../search/recent";
 import { recordUse, type Ranked, type UsageMap } from "./fuzzy";
 import { commandItems, contactItems, looksLikeQuery, mailboxItems, reauthItems, recentItems, settingItems, splitItems, type PaletteAction, type PaletteItem } from "./items";
 import { allRows, onSettingsRegistry, type SectionId } from "../settings/registry";
+import { useSettings } from "../settings/store";
 import { emptyQueryRows, queryRows, type Row } from "./rows";
 import "./palette.css";
 
@@ -120,16 +121,17 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
     return off;
   }, [canOpenSetting]);
   const canReauth = !!actions.reauth;
+  const sendDone = useSettings().values["compose.sendAndMarkDone"];
   const base = useMemo(() => {
     const colorOf = (a: AccountSummary) => accountColor(a.color);
     return [
       ...(canReauth ? reauthItems(accounts, colorOf) : []),
-      ...commandItems(keymap.commands()),
+      ...commandItems(keymap.commands(), sendDone),
       ...(settingsRev ? settingItems(allRows()) : []),
       ...splitItems(splits),
       ...mailboxItems(mailboxes, accounts, colorOf),
     ];
-  }, [mailboxes, accounts, splits, canReauth, settingsRev]);
+  }, [mailboxes, accounts, splits, canReauth, settingsRev, sendDone]);
   const recentList = useMemo(() => recentItems(recent), [recent]);
 
   const rows = useMemo<Row[]>(() => {

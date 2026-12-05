@@ -157,14 +157,18 @@ export class FocusSession {
     return false;
   }
 
-  /** Z undid these conversations' decision: the first one is current again. */
-  undecide(ids: string[]): boolean {
+  /** Z undid these conversations' decision: the first one is current again. `stay`: the
+   *  decision was taken back without the user asking (a send that failed later): the walk stays
+   *  where it is and they wait with the skipped ones (K or the end card reaches them). */
+  undecide(ids: string[], opts: { stay?: boolean } = {}): boolean {
     const undone = ids.filter((id) => this.decided.has(id));
     if (!undone.length) return false;
     for (const id of undone) {
       this.decided.delete(id);
       this.history = this.history.filter((h) => h !== id);
+      if (opts.stay && id !== this.currentId) this.skipped.add(id);
     }
+    if (opts.stay) return true;
     // Decided before a reorder: not part of this queue (it comes back with the next page).
     const back = undone.filter((id) => this.index.has(id));
     if (!back.length) return true;
