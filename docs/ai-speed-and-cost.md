@@ -1,6 +1,6 @@
 # AI speed and cost: instant answer chips, cheaper background work, and the $20 plan
 
-Status: design, 6 Dec 2026. Nothing here is built yet. Builds on `docs/answer-chips.md` (chips
+Status: partly built, 6 Dec 2026 (branch `ai-speed`; see "Build status" below). Builds on `docs/answer-chips.md` (chips
 v1) and `docs/m1-design.md` (Automatic AI). Where this document and those disagree, this one is
 the newer decision and those sections are to be updated by the build.
 
@@ -9,6 +9,39 @@ owner's local spend log; no live AI calls), and the Claude API reference for mod
 prices. Every number marked **(est)** is an estimate that the owner-run probe in §7.4 must
 confirm before the matching default ships. Numbers without the mark were measured in the spend
 log or the probe.
+
+## Build status
+
+Built (fake provider, recorded fixtures, no live calls):
+
+- §3.2 thinking per job (`provider::Thinking::for_kind`, `anthropic::thinking_param`) and
+  `max_tokens` = the job's budget when thinking is really off, else budget + 4,000
+  (`anthropic::job_max_tokens`).
+- §3.3 chips cache layout: rules in a cached second system block, thread and memory breakpoints
+  only when a chip draft on the same model reads them (prepare on). §4.3: the automatic line and
+  category carry a cached system block.
+- §2.3 heads-first schema (`heads`, `language`, `no_reply`, `asks`, `plans`; the old shape still
+  parses), `chips::stream::Partial`, head-level validation (`chips::head_chip`), the `ai:chip`
+  event, slot stability (`chips::stabilize`), a current lite set upgraded in place, nothing
+  painted on a risk-flagged thread, a pick before the plan drafting with `plan: true`. Eval
+  fixtures converted to the heads-first shape.
+- §2.2 ⇧S joins a running call (`Runtime.running`); ⇧S with a current full set on screen sends
+  nothing (UI).
+- §6 `recommended.rs`, `ai.modelPreset`, new-setup adoption with the new queue caps, existing
+  setups marked `custom` on first read, Settings › AI › Per job › Use recommended models
+  (Undo / `Z`), palette command "Use recommended AI models".
+- §4.1 `context::fit_line` (newest four in full, stubs, open-ask promotion, repeated footers,
+  short links, 8,000 characters) in the automatic line; §4.2 per-script token estimate
+  (self-calibration not built); §4.3 ask sources capped at 16k tokens.
+- Bench: `reply.chips_stream_chunk`, `reply.chips_head_validate`, `ai.line_fit.heavy`
+  (report-only).
+
+Not built yet: §2.1 A1 (short-mail pre-filter, `ai.auto.scope`) and A2 (cap change), A3; §2.2
+`ai.chips.onOpen`, focus-walk look-ahead and the offer line; §3.4 run-time escalation and the
+per-model pick rate; §3.5 connection warm-up; §4.1 `line_eval` recordings; §4.2
+self-calibration; §5.5 strong-model budget and fast reply tier. Open conflict for §6.3: `⌥↵` is
+already the chip draft's "apply fix" key (`chipDraft.applyFix`), so the budget override needs
+another key.
 
 ## 0. Decisions in one page
 

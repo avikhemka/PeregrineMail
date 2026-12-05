@@ -8,9 +8,28 @@ use markup5ever_rcdom::{Handle, NodeData, RcDom};
 use crate::db::sanitize;
 use crate::types::{Participant, ThreadDetail};
 
-/// Rough token estimate (≈4 chars per token for English; errs high for safety via ceil).
+/// Token estimate by script (docs/ai-speed-and-cost.md §4.2): about 3 characters a token for
+/// Latin text (mail with links and numbers runs well under 4), 1.5 for Devanagari and the other
+/// Indic scripts and for anything else outside Latin. Errs high (ceil). The old 4-a-token rule
+/// let caps through at up to twice what they said.
 pub fn estimate_tokens(s: &str) -> usize {
-    s.chars().count().div_ceil(4)
+    let (mut latin, mut wide) = (0usize, 0usize);
+    for c in s.chars() {
+        if (c as u32) < 0x0250 || c.is_whitespace() || matches!(c as u32, 0x2000..=0x206F) {
+            latin += 1;
+        } else {
+            wide += 1;
+        }
+    }
+    // latin / 3 + wide / 1.5, in sixths.
+    (latin * 2 + wide * 4).div_ceil(6)
+}
+
+/// About how many characters of `s` make `tokens` tokens (its own mix of scripts).
+pub fn chars_for_tokens(s: &str, tokens: usize) -> usize {
+    let n = s.chars().count();
+    let t = estimate_tokens(s).max(1);
+    (tokens.saturating_mul(n) / t).min(n)
 }
 
 /// Truncate to at most `max_chars` characters on a char boundary, preferring a word break.
@@ -223,7 +242,7 @@ pub fn fit_thread(detail: &ThreadDetail, budget_tokens: usize) -> FittedThread {
         } else {
             // Cut this message if a useful amount fits (always for the newest).
             if kept.is_empty() || remaining > 200 {
-                let (cut, _) = truncate_chars(m, remaining.saturating_sub(8) * 4);
+                let (cut, _) = truncate_chars(m, chars_for_tokens(m, remaining.saturating_sub(8)));
                 kept.push(cut);
             }
             truncated = true;
@@ -240,6 +259,152 @@ pub fn fit_thread(detail: &ThreadDetail, budget_tokens: usize) -> FittedThread {
     text.push_str(&kept.join(sep));
     let included = kept.len();
     FittedThread { text, truncated: truncated || omitted > 0, omitted, included }
+}
+
+// ------------------------------------------------------------------ the automatic line's input
+
+/// `fit_line` limits (docs/ai-speed-and-cost.md §4.1).
+pub const LINE_FULL_MESSAGES: usize = 4;
+pub const LINE_NEWEST_CHARS: usize = 4_000;
+pub const LINE_OTHER_CHARS: usize = 1_800;
+pub const LINE_STUB_CHARS: usize = 160;
+pub const LINE_MAX_STUBS: usize = 8;
+pub const LINE_MAX_CHARS: usize = 8_000;
+
+/// Every `http(s)://host/…` shortened to its host (a long tracking link costs dozens of tokens
+/// and says nothing a one-line summary needs).
+pub fn shorten_urls(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(i) = rest.find("http") {
+        let (head, tail) = rest.split_at(i);
+        out.push_str(head);
+        let scheme = if tail.starts_with("https://") {
+            8
+        } else if tail.starts_with("http://") {
+            7
+        } else {
+            out.push_str("http");
+            rest = &tail[4..];
+            continue;
+        };
+        let end = tail.find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\'')).unwrap_or(tail.len());
+        let url = &tail[..end];
+        let host = url[scheme..].split(['/', '?', '#']).next().unwrap_or("");
+        out.push_str(if host.is_empty() { url } else { host });
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The input of the automatic one-line summary and its verdict (§4.1): subject, participants,
+/// the newest four messages in full (up to 4,000 characters for the newest, 1,800 for the
+/// others), each older one as a stub line (sender, date, first 160 characters; the newest
+/// eight), quoted history out, a paragraph already seen in an earlier message (a signature, a
+/// legal footer) left out, links shortened to their host, 8,000 characters at most. An older
+/// message from someone else with an open ask (a question or a request, and the owner has not
+/// written since) is kept in full instead of as a stub, so an early unanswered question is not
+/// lost. Pure and deterministic: the same thread gives the same bytes. `owner`: his addresses.
+pub fn fit_line(detail: &ThreadDetail, owner: &[String]) -> FittedThread {
+    let msgs: Vec<&crate::types::MessageView> = detail.messages.iter().filter(|m| !m.draft).collect();
+    let mine = |m: &crate::types::MessageView| m.from.iter().any(|p| owner.iter().any(|a| a.eq_ignore_ascii_case(&p.email)));
+    let body_of = |m: &crate::types::MessageView| -> String {
+        match &m.body_html {
+            Some(h) => html_to_text(h),
+            None => m.snippet.trim().to_string(),
+        }
+    };
+    let n = msgs.len();
+    let full_from = n.saturating_sub(LINE_FULL_MESSAGES);
+    // The newest message he wrote: an ask before it counts as answered.
+    let last_mine = msgs.iter().rposition(|m| mine(m));
+    let open_ask = |i: usize, text: &str| -> bool {
+        if mine(msgs[i]) || last_mine.is_some_and(|k| k > i) {
+            return false;
+        }
+        let l = text.to_lowercase();
+        text.contains('?') || super::reply::facts::ASK_MARKERS.iter().any(|k| l.contains(k))
+    };
+    let mut seen_paras: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut full: Vec<(usize, String)> = Vec::new();
+    let mut stubs: Vec<(usize, String)> = Vec::new();
+    for (i, m) in msgs.iter().enumerate() {
+        let raw = shorten_urls(&body_of(m));
+        // Paragraphs already seen in an earlier message (signatures, footers) are left out.
+        let mut kept: Vec<&str> = Vec::new();
+        for p in raw.split("\n\n") {
+            let key: String = p.split_whitespace().collect::<Vec<_>>().join(" ");
+            if key.chars().count() >= 40 && !seen_paras.insert(key) {
+                continue;
+            }
+            kept.push(p);
+        }
+        let body = kept.join("\n\n");
+        let body = if body.trim().is_empty() { "(no text)".to_string() } else { body };
+        let is_full = i >= full_from || open_ask(i, &body);
+        if is_full {
+            let cap = if i + 1 == n { LINE_NEWEST_CHARS } else { LINE_OTHER_CHARS };
+            let (b, _) = truncate_chars(&body, cap);
+            let mut s = format!("From: {}\n", fmt_list(&m.from));
+            if !m.to.is_empty() {
+                s.push_str(&format!("To: {}\n", fmt_list(&m.to)));
+            }
+            if !m.cc.is_empty() {
+                s.push_str(&format!("Cc: {}\n", fmt_list(&m.cc)));
+            }
+            s.push_str(&format!("Date: {}\n\n{b}", fmt_date(m.date)));
+            full.push((i, s));
+        } else {
+            let one: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
+            let (b, _) = truncate_chars(&one, LINE_STUB_CHARS);
+            let who = m.from.first().map(fmt_participant).unwrap_or_else(|| "(unknown)".into());
+            stubs.push((i, format!("- {who}, {}: {b}", &fmt_date(m.date)[..10])));
+        }
+    }
+    let dropped = stubs.len().saturating_sub(LINE_MAX_STUBS);
+    let stubs: Vec<(usize, String)> = stubs.split_off(dropped);
+    let mut people: Vec<String> = Vec::new();
+    for m in &msgs {
+        for p in m.from.iter().chain(&m.to).chain(&m.cc) {
+            let f = fmt_participant(p);
+            if !people.contains(&f) {
+                people.push(f);
+            }
+        }
+    }
+    people.truncate(12);
+    let subject = if detail.subject.trim().is_empty() { "(no subject)" } else { detail.subject.trim() };
+    let mut text = format!("Subject: {subject}\nParticipants: {}\n", people.join(", "));
+    if dropped > 0 {
+        text.push_str(&format!("[{dropped} earlier message(s) omitted]\n"));
+    }
+    if !stubs.is_empty() {
+        text.push_str("Earlier messages, in brief:\n");
+        for (_, s) in &stubs {
+            text.push_str(s);
+            text.push('\n');
+        }
+    }
+    text.push('\n');
+    // Newest first when the cap bites: the newest message is never the one cut away.
+    let mut blocks: Vec<String> = full.iter().map(|(_, s)| s.clone()).collect();
+    let sep = "\n\n---\n\n";
+    let mut truncated = dropped > 0 || !stubs.is_empty();
+    loop {
+        let total = text.chars().count() + blocks.iter().map(|b| b.chars().count() + sep.len()).sum::<usize>();
+        if total <= LINE_MAX_CHARS || blocks.len() <= 1 {
+            break;
+        }
+        blocks.remove(0);
+        truncated = true;
+    }
+    let body = blocks.join(sep);
+    let room = LINE_MAX_CHARS.saturating_sub(text.chars().count());
+    let (body, cut) = truncate_chars(&body, room.max(200));
+    text.push_str(&body);
+    let included = blocks.len();
+    FittedThread { text, truncated: truncated || cut, omitted: n - included, included }
 }
 
 #[cfg(test)]
@@ -297,7 +462,7 @@ mod tests {
 
     #[test]
     fn truncation_keeps_newest_and_reports() {
-        let big = "word ".repeat(2000); // ~2500 tokens
+        let big = "word ".repeat(2000); // ~3300 tokens
         let detail = ThreadDetail {
             id: "t".into(),
             account_id: "a".into(),
@@ -340,5 +505,98 @@ mod tests {
         assert!(f.text.contains("(no subject)"));
         assert!(f.text.contains("snip"));
         assert!(!f.text.contains("Ann"));
+    }
+
+    #[test]
+    fn estimate_counts_latin_at_three_and_devanagari_at_one_and_a_half() {
+        assert_eq!(estimate_tokens(""), 0);
+        assert_eq!(estimate_tokens("abcdef"), 2);
+        assert_eq!(estimate_tokens(&"a".repeat(300)), 100);
+        // नमस्ते: 6 code points → 4 tokens.
+        assert_eq!(estimate_tokens("नमस्ते"), 4);
+        let mixed = format!("{} {}", "a".repeat(30), "क".repeat(30));
+        assert_eq!(estimate_tokens(&mixed), (31 * 2 + 30 * 4usize).div_ceil(6));
+        assert_eq!(chars_for_tokens(&"a".repeat(300), 10), 30);
+        assert_eq!(chars_for_tokens(&"क".repeat(300), 10), 15);
+        assert_eq!(chars_for_tokens("abc", 1_000), 3, "never more than it has");
+    }
+
+    fn mine(id: &str, date: i64, html: &str) -> MessageView {
+        let mut m = msg(id, "Me", date, html);
+        m.from[0].email = "me@x.com".into();
+        m
+    }
+
+    #[test]
+    fn fit_line_keeps_the_newest_four_stubs_the_rest_and_promotes_an_open_ask() {
+        let owner = vec!["me@x.com".to_string()];
+        let mut messages = Vec::new();
+        for i in 0..12 {
+            let body = match i {
+                1 => "<p>Can you confirm the PO-4471 cap by Friday?</p>".to_string(),
+                _ => format!("<p>Update number {i}. {}</p>", "Plenty of words here. ".repeat(40)),
+            };
+            messages.push(msg(&format!("m{i}"), if i % 2 == 0 { "Ann" } else { "Bob" }, 1_000 + i as i64 * 100, &body));
+        }
+        let t = ThreadDetail { id: "t".into(), account_id: "a".into(), subject: "Plans".into(), messages };
+        let f = fit_line(&t, &owner);
+        // Newest four in full (with headers), the open ask in message 2 promoted.
+        for i in 8..12 {
+            assert!(f.text.contains(&format!("Update number {i}.")), "m{i} in full");
+        }
+        assert!(f.text.contains("Date: ") && f.text.contains("From: Bob <bob@x.com>"));
+        assert!(f.text.contains("Can you confirm the PO-4471 cap by Friday?"), "{}", f.text);
+        assert_eq!(f.included, 5);
+        // The others as stubs: at most eight, one line each.
+        let stubs = f.text.lines().filter(|l| l.starts_with("- ")).count();
+        assert!(stubs <= LINE_MAX_STUBS && stubs >= 6, "{stubs}");
+        assert!(f.text.chars().count() <= LINE_MAX_CHARS);
+        assert!(f.truncated);
+        // Deterministic.
+        assert_eq!(fit_line(&t, &owner), f);
+        // He answered after the ask: no longer open, so it is a stub.
+        let mut t2 = t.clone();
+        t2.messages.insert(3, mine("r", 1_250, "<p>Confirmed: the cap stays.</p>"));
+        let f2 = fit_line(&t2, &owner);
+        assert!(f2.text.lines().any(|l| l.starts_with("- ") && l.contains("Can you confirm")));
+    }
+
+    #[test]
+    fn fit_line_drops_repeated_footers_quotes_and_long_links_and_keeps_devanagari() {
+        let footer = "This email and any attachments are confidential and intended solely for the addressee.";
+        let t = ThreadDetail {
+            id: "t".into(),
+            account_id: "a".into(),
+            subject: "".into(),
+            messages: vec![
+                msg("1", "Ann", 100, &format!("<p>First.</p><p>{footer}</p>")),
+                msg("2", "Ann", 200, &format!("<p>See https://track.example.com/a/b?c=d&utm=1 now.</p><p>{footer}</p><blockquote type=\"cite\">old quoted stuff</blockquote>")),
+                msg("3", "Ann", 300, "<p>नमस्ते, कृपया भुगतान की पुष्टि करें।</p>"),
+            ],
+        };
+        let html = |m: &MessageView| m.body_html.clone().map(|h| crate::db::sanitize::sanitize_html(&h).html);
+        let t = ThreadDetail { messages: t.messages.iter().map(|m| MessageView { body_html: html(m), ..m.clone() }).collect(), ..t };
+        let f = fit_line(&t, &[]);
+        assert_eq!(f.text.matches(footer).count(), 1, "the footer once");
+        assert!(f.text.contains("See track.example.com now."), "{}", f.text);
+        assert!(!f.text.contains("old quoted"));
+        assert!(f.text.contains("कृपया भुगतान की पुष्टि करें"));
+        assert!(f.text.starts_with("Subject: (no subject)\nParticipants: Ann <ann@x.com>"));
+        assert_eq!(shorten_urls("a http://x.org/p b https://y.io c http d"), "a x.org b y.io c http d");
+    }
+
+    #[test]
+    fn fit_line_caps_a_heavy_thread_and_never_cuts_the_newest_away() {
+        let big = "<p>".to_string() + &"Long paragraph text with numbers 12345 and more. ".repeat(400) + "</p>";
+        let messages: Vec<MessageView> = (0..20).map(|i| msg(&format!("m{i}"), "Ann", 1_000 + i, &big.replace("Long", &format!("L{i}")))).collect();
+        let t = ThreadDetail { id: "t".into(), account_id: "a".into(), subject: "Heavy".into(), messages };
+        let f = fit_line(&t, &[]);
+        assert!(f.text.chars().count() <= LINE_MAX_CHARS + 16, "{}", f.text.chars().count());
+        assert!(f.text.contains("L19 paragraph"), "the newest stays");
+        let t0 = std::time::Instant::now();
+        for _ in 0..20 {
+            let _ = fit_line(&t, &[]);
+        }
+        eprintln!("fit_line heavy (20 messages, {} KB): {:?} each (debug build)", big.len() * 20 / 1024, t0.elapsed() / 20);
     }
 }

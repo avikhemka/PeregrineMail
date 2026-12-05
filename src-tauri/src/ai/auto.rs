@@ -976,7 +976,13 @@ impl AutoAi {
         let system = prompts::line_summary_system_with(&self.ai.summary_language(), owner, &today[..10], chips);
         // Lite chips (§7.6): ≈ 80 more output tokens; the budget rises by 160.
         let max_tokens = LINE_MAX_TOKENS + if chips { LINE_CHIPS_TOKENS } else { 0 };
-        let fit = context::fit_thread(t, self.budget(p, model, max_tokens, &system, LINE_THREAD_TOKENS));
+        // The newest messages in full, older ones in brief (ai-speed §4.1); never above the
+        // model's room either.
+        let budget = self.budget(p, model, max_tokens, &system, LINE_THREAD_TOKENS);
+        let mut fit = context::fit_line(t, &owner.addresses);
+        if context::estimate_tokens(&fit.text) > budget {
+            fit = context::fit_thread(t, budget);
+        }
         let user = prompts::summarize_user(&fit.text);
         let mut pr = self.prepared(p, model, system, user, &fit, max_tokens, None, spend::KIND_AUTO_SUMMARY);
         pr.account_id = Some(t.account_id.clone());

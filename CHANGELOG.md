@@ -5,6 +5,24 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased
+
+### New
+- One click sets a good model for each AI job: Settings › AI › Per job › Use recommended models. A fast model does summaries, chips and checks, and a strong model does the writing. Press `Z` or Undo to put your own choices back. It is also in the command palette as "Use recommended AI models". New setups start with it. (#N)
+
+### Improved
+- Answer chips appear one by one as they arrive, the first well before the rest, and you can press its number as soon as it shows. (#N)
+- `⇧S` on a conversation whose answer chips are already there no longer asks for them again, and pressing it while they are being prepared no longer starts a second request. (#N)
+- Automatic one-line summaries read the newest messages in full and older ones in brief, so they cost less on long conversations. An early question still waiting for you is always read in full. (#N)
+- Ask your inbox reads at most 16,000 tokens of mail, which about halves its cost. (#N)
+
+### Fixed
+- Short AI jobs (automatic summaries, categories, chips, checks, translation, edits) no longer spend time and tokens on hidden reasoning where the model allows it, and each job has its own length limit on the Claude API. (#N)
+- Size limits for what is sent to AI now match the provider's count. Mail with many links, numbers or Devanagari was sending up to twice the limit. (#N)
+
+### Under the hood
+- The answer chips reply now lists the chips first and is read as it streams; the fixed chip rules are cached across conversations. (#N)
+
 ## 0.2.17 — 6 Dec 2026
 
 ### New

@@ -299,4 +299,33 @@ fn timing_reply() {
         }),
     );
     drop(base);
+
+    // ai-speed (docs/ai-speed-and-cost.md §7.5): the streamed chips reply, one chunk at a time
+    // through the partial parser; one head's validation on arrival; the automatic line's input.
+    let reply = super::tests::chips_reply();
+    let chunks: Vec<String> = reply.chars().collect::<Vec<_>>().chunks(7).map(|c| c.iter().collect()).collect();
+    let mut per_chunk: Vec<f64> = Vec::new();
+    for _ in 0..40 {
+        let mut p = chips::stream::Partial::new();
+        for c in &chunks {
+            let t0 = Instant::now();
+            let _ = p.push(c);
+            per_chunk.push(t0.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    report("reply.chips_stream_chunk", per_chunk);
+    let head = chips::WireHead { label: "Approve PO-4471".into(), intent: "approve".into(), p: 0.7, mode: "reply_all".into(), needs_kind: "none".into() };
+    report(
+        "reply.chips_head_validate",
+        time(200, || {
+            let _ = chips::head_chip(&head, &ctx, &[]);
+        }),
+    );
+    let addrs = o.addresses.clone();
+    report(
+        "ai.line_fit.heavy",
+        time(40, || {
+            let _ = crate::ai::context::fit_line(&t, &addrs);
+        }),
+    );
 }

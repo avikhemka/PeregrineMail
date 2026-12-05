@@ -75,6 +75,8 @@ pub const NEW_SETUP_MAX_TOKENS: u64 = 600_000;
 const STYLE_MIN_SAMPLES: usize = 3;
 /// Reply budget for an answer from the inbox (AI-7).
 const ASK_MAX_TOKENS: u32 = 800;
+/// Ask your inbox: the sources' token cap (ai-speed §4.3).
+pub const ASK_SOURCE_TOKENS: usize = 16_000;
 /// A summary's reply budget (OpenRouter sends it as is): the lead, five lines and the "Action for
 /// you" line, with room for Devanagari (several tokens a word) and models that reason by default.
 pub const SUMMARY_MAX_TOKENS: u32 = 900;
@@ -1384,7 +1386,9 @@ impl AiService {
         }
         let today = context::fmt_date(crate::appdb::now_unix());
         let system = prompts::ask_system(&today[..10], &self.summary_language());
-        let budget = Self::thread_budget(self.context_length(p, &model), ASK_MAX_TOKENS, &format!("{system}{question}"));
+        // Sources capped at 16k tokens (ai-speed §4.3): the measured average was 38k, most of
+        // it older messages of long conversations that rarely hold the answer.
+        let budget = Self::thread_budget(self.context_length(p, &model), ASK_MAX_TOKENS, &format!("{system}{question}")).min(ASK_SOURCE_TOKENS);
         let (sources_text, sources, _) = ask::fit_sources(&threads, budget);
         if sources.is_empty() {
             // No room for even one source (a very long question, or a tiny context): never
