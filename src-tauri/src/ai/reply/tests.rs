@@ -19,7 +19,7 @@ use crate::ai::action::Owner;
 use crate::ai::provider::Provider;
 use crate::ai::tests::MemKeys;
 use crate::ai::{AiSink, MailSource, voice};
-use crate::types::{MessageView, Participant};
+use crate::types::{AiChipQuiet, AiLessonState, AiPreparedDraft, AiProvider, AiReplyEvent, AiSourceKind, AiSourceRef, MessageView, Participant};
 
 pub(crate) fn view(id: &str, from: Participant, to: Vec<Participant>, cc: Vec<Participant>, date: i64, body: &str) -> MessageView {
     MessageView {
@@ -641,6 +641,9 @@ fn local_chips_from_his_past_replies_with_no_network() {
         .unwrap();
     }
     let m = mail();
+    // A working provider (the test service has a key) and no failed chips call: no local chips.
+    assert!(s.ai.reply_local("t-po", m.as_ref()).unwrap().is_none());
+    s.ai.note_chips_failed("t-po");
     let set = s.ai.reply_local("t-po", m.as_ref()).unwrap().expect("two replies in one cluster");
     assert_eq!(set.source, AiChipSource::Local);
     assert_eq!(set.chips.len(), 1);
@@ -716,6 +719,45 @@ async fn contract_fixtures_match_the_serde_shapes() {
     write("verify-event.json", serde_json::to_value(&verify).unwrap());
     write("memory-status.json", serde_json::to_value(s.ai.reply_memory_status(m.as_ref()).unwrap()).unwrap());
     write("settings.json", serde_json::to_value(AiChipsSettings::default()).unwrap());
+    // The same set with every optional part filled (prepared draft, quiet, a source with ids),
+    // so the UI's shape test walks the nested types too.
+    let mut full = set.clone();
+    let mut pv = verify.verify.clone();
+    pv.sources.push(AiSourceRef {
+        id: "m1".into(),
+        kind: AiSourceKind::PastReply,
+        label: "your mail to Ravi, 12 Nov".into(),
+        snippet: "Approved, please go ahead.".into(),
+        thread_id: Some("t-old".into()),
+        message_id: Some("m-old".into()),
+    });
+    full.chips[0].prepared = Some(AiPreparedDraft {
+        body: "Ravi ji,\n\nApproved.\n\nRegards".into(),
+        verify: pv,
+        answer: None,
+        model: "claude-opus-5-5".into(),
+        provider: AiProvider::Anthropic,
+        created_at: 1_796_464_800,
+    });
+    full.chips[0].draft_id = Some("d1".into());
+    full.chips[0].why = Some("you approved 6 of 7 like this from Ravi".into());
+    full.quiet = Some(AiChipQuiet { why: "You replied".into(), replied_at: Some(1_796_464_900) });
+    full.risk_note = Some("Bank details differ from Ravi's earlier invoices".into());
+    write("chip-set-full.json", serde_json::to_value(&full).unwrap());
+    // What the UI sends parses (api.ts wrappers: optional fields left out, nulls where typed).
+    let _: AiReplyDraftArgs = serde_json::from_str(
+        r#"{"accountId":"a1","threadId":"t","version":"v","chipId":"c","draftId":"d","to":["a@x.example"],"cc":[],
+            "answer":{"value":"","option":null},"answers":[{"ask":"a1","option":"y"}],"skipAsks":["a2"],"fromName":"Sam"}"#,
+    )
+    .unwrap();
+    let _: AiReplyDraftArgs = serde_json::from_str(r#"{"accountId":"a1","threadId":"t","version":"v","chipId":"c","draftId":"d","to":[],"cc":[],"answer":null}"#).unwrap();
+    let _: AiReplyEvent = serde_json::from_str(r#"{"kind":"shown","accountId":"a1","threadId":"t","version":"v"}"#).unwrap();
+    let _: AiReplyEvent = serde_json::from_str(
+        r#"{"kind":"answered","accountId":"a1","threadId":"t","version":"v","chipId":"c","rank":1,"preparedHit":false,"slot":"cap","answer":"4.5L","option":null,"draftText":"x","sentText":"y","msPickToSend":1200}"#,
+    )
+    .unwrap();
+    let _: AiChipsSettingsInput = serde_json::from_str(r#"{"autoPerDay":5}"#).unwrap();
+    let _: AiLessonState = serde_json::from_str(r#""accepted""#).unwrap();
     // Round trip: what the UI sends back parses.
     let back: AiChipSet = serde_json::from_str(&std::fs::read_to_string(dir.join("chip-set.json")).unwrap()).unwrap();
     assert_eq!(back, set);

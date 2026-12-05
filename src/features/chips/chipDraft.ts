@@ -300,8 +300,9 @@ export interface ChipDraftGuard {
   stop(): void;
   /** ⌘↵: true = held back once (a blank or a red flag is left); the next ⌘↵ sends. */
   holdSend(): boolean;
-  /** The send went (feedback, "You replied"). */
-  sent(): void;
+  /** ⌘↵ handed the draft to the send queue ("You replied" at once). Returns the `sent`
+   *  feedback to run once the message leaves the undo window (never, when the send is undone). */
+  sent(): (() => void) | undefined;
   /** The composer closed: kept (Esc) / discarded / empty. */
   closed(how: "kept" | "unscheduled" | "discarded" | "empty", draftId: string | null): void;
 }
@@ -745,16 +746,16 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
       return true;
     },
     sent: () => {
-      if (!threadId) return;
+      if (!threadId) return undefined;
       const e = chipEntry(threadId);
       markReplied(threadId);
-      if (!active || !init) return;
+      if (!active || !init) return undefined;
       const root = el();
       const sentText = root ? ownTextMap(root).text.trim() : "";
-      void api
-        .aiReplyFeedback({ kind: "sent", accountId: init.accountId, threadId: init.threadId, version: init.version, chipId: init.chipId, draftText: S.current.inserted, sentText, msPickToSend: Math.round(performance.now() - init.pickedAt) })
-        .catch(() => {});
+      const event = { kind: "sent" as const, accountId: init.accountId, threadId: init.threadId, version: init.version, chipId: init.chipId, draftText: S.current.inserted, sentText, msPickToSend: Math.round(performance.now() - init.pickedAt) };
       if (e.set) keepDraft(threadId, init.chipId, null);
+      // Counted only once the send is final: an undone send reopens the draft and sends again.
+      return () => void api.aiReplyFeedback(event).catch(() => {});
     },
     closed: (how, draftId) => {
       if (!active || !init) return;

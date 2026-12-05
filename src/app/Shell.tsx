@@ -930,6 +930,7 @@ export function Shell() {
       reopen: reopenDraft,
       // CMP-8: the backend echoes the thread to mark done (archiveThread on replies).
       onReleased: (archiveThreadId) => {
+        req.onReleased?.();
         if (archiveThreadId) markDone(archiveThreadId, archiveThreadId === req.threadId ? sentRow : null);
       },
     });

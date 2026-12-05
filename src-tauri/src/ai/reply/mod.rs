@@ -63,6 +63,10 @@ pub const THREAD_TOKENS: usize = 12_000;
 /// A warm-up is skipped when one ran for this prefix within this many seconds (§9.4).
 pub const WARM_SKIP_SECS: i64 = 240;
 const RETRY_CAP_SECS: u64 = 8;
+/// `reply_state` key prefix: when the thread's last chips call failed (unix seconds).
+const CHIPS_FAILED: &str = "chipsfail:";
+/// How long after a failed chips call local chips stand in.
+const CHIPS_FAILED_TTL: i64 = 30 * 60;
 
 /// Preparations running and warm-ups sent.
 #[derive(Default)]
@@ -438,6 +442,7 @@ impl AiService {
                 Ok(x) => x,
                 Err(e) => {
                     log::info!("ai chips: request failed: {}", e.code);
+                    me.note_chips_failed(&b.f.thread_id);
                     rec2.record_later(e.usage.clone(), spend::OUTCOME_ERROR);
                     sink.error(AiErrorEvent { request_id: rid2, code: e.code, message: e.message, retry_after: e.retry_after });
                     return;
@@ -450,6 +455,7 @@ impl AiService {
                 Err(why) => {
                     // Scrubbed: codes and counts only, never mail content.
                     log::warn!("ai chips: reply not usable ({} chars): {}", text.len(), why.split(" at ").next().unwrap_or("invalid"));
+                    me.note_chips_failed(&b.f.thread_id);
                     sink.error(AiErrorEvent { request_id: rid2, code: "invalid-reply".into(), message: "Couldn't suggest answers.".into(), retry_after: None });
                     return;
                 }
@@ -1351,6 +1357,13 @@ impl AiService {
         Ok(())
     }
 
+    /// A chips call for the thread failed: local chips may stand in for a while (§6.7, §18).
+    pub fn note_chips_failed(&self, thread_id: &str) {
+        if let Ok(db) = self.appdb() {
+            let _ = db.reply_state_set(&format!("{CHIPS_FAILED}{thread_id}"), &crate::appdb::now_unix().to_string());
+        }
+    }
+
     /// `ai_reply_keep`: remember (or with None forget) the composer draft a chip wrote.
     pub fn reply_keep(&self, thread_id: &str, version: &str, chip_id: &str, draft_id: Option<&str>) -> CmdResult<()> {
         let db = self.appdb()?;
@@ -1370,6 +1383,19 @@ impl AiService {
             return Ok(None);
         }
         let db = self.appdb()?;
+        // Offline fallback only (§6.7): no key for the provider, or this thread's chips call
+        // failed recently (provider down, offline, unusable reply). The UI asks whenever a card
+        // shows without chips; with a working provider the answer is None.
+        let no_key = self.key(self.provider()?)?.is_none();
+        let failed = db
+            .reply_state_get(&format!("{CHIPS_FAILED}{thread_id}"))
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .is_some_and(|at| crate::appdb::now_unix() - at < CHIPS_FAILED_TTL);
+        if !no_key && !failed {
+            return Ok(None);
+        }
         let owner = self.owner(mail);
         let f = facts::build(&t, &owner);
         if !(f.owner_role == facts::HeaderRole::To || f.named_owner) || f.sent_last {

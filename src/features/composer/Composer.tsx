@@ -85,6 +85,8 @@ export interface SendRequest {
   remindText?: string;
   /** Everything on screen; the backend applies it atomically with the send. */
   patch?: DraftPatch;
+  /** Runs once the message leaves the undo window (never when it is undone). */
+  onReleased?: () => void;
 }
 
 /** ⌘⇧⌫ on a draft with content: it is saved, and deleted only once the undo window closes. */
@@ -507,7 +509,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     // E4: an untouched default reminder is worked out for the real send time (weekdays only).
     const rem = !remindTouched.current && remind ? autoFor(all, sendAt) : remind;
     finished.current = true;
-    chipGuard.current?.sent();
+    const chipSent = chipGuard.current?.sent();
     autosave.schedule(p);
     onSend({
       prepare: async () => {
@@ -523,6 +525,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       remind: remindOptions(rem),
       remindText: rem ? remindToastText(rem, sendAt) : undefined,
       patch: p,
+      onReleased: chipSent,
     });
     return true;
   };

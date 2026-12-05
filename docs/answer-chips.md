@@ -9,7 +9,7 @@ Contents: 0 Scores · 1 Promise and principles · 2 Competitor gaps · 3 UX · 4
 6 Local memory · 7 AI contract · 8 Verification and repair · 9 Pre-drafting · 10 Learning ·
 11 Storage · 12 Shared contract (Rust ⇄ TS) · 13 UI files · 14 Budgets and bench · 15 Tests ·
 16 Offline eval · 17 Safety and privacy · 18 Failure modes · 19 CHANGELOG · 20 Build tracks ·
-21 Deferred.
+21 Deferred · 22 Track B notes · 23 Track A notes · 24 Integration notes.
 
 ---
 
@@ -1657,10 +1657,11 @@ What the UI build changed or settled, and why. §12 is unchanged.
   no new risk. The existing-keys sweep (§15.3 case 20) is asserted without new inventory cells.
 - **Local chips (§6.7)**: the UI cannot know the provider is unreachable, so it calls
   `ai_reply_local` whenever a card shows with no stored chips, and after a failed chips call; the
-  backend answers `null` unless it is offline or has no key. Still local and ≤ 20 ms.
-- **`sent` feedback** is sent when `⌘↵` hands the draft to the send queue (the composer has no
-  hook past the undo window); the core should count it only once the outbox reports the message
-  sent, and drop it when the send is undone.
+  backend answers `null` unless the provider has no key or this thread's chips call failed in the
+  last 30 minutes (integration, §24). Still local and ≤ 20 ms.
+- **`sent` feedback**: `⌘↵` marks the row "You replied" at once, but the `sent` event itself goes
+  only when the message leaves the undo window (`SendRequest.onReleased`, run by the send
+  controller's existing release hook); an undone send never reports it (integration, §24).
 - **`0 Other…`** opens the AI bar once the backend's draft exists: the draft's arrival puts focus
   back in the body, which would otherwise take it from the bar.
 - **Decorations** use the CSS Custom Highlight API (`::highlight(pg-chip-flag)`,
@@ -1682,16 +1683,16 @@ What the UI build changed or settled, and why. §12 is unchanged.
   `ui.chip_combine_open`, `ui.chip_next_flag` are in `bench/ui/run.mjs` and `budgets.json`.
   `ui.chips_first_frame_delta`, `ui.chip_chunk_work`, `ui.chip_verify_apply`, `ui.chips_arrive`
   and the chips variant of `ui.open_cached_thread_j_ai` are not yet.
-- **Contract type test (§15.2, last bullet)**: waits for track A's
-  `src-tauri/tests/fixtures/chips/contract/*.json`; until then `chips.test.tsx` checks the mock's
-  sets against the §12.1 types and limits.
+- **Contract type test (§15.2, last bullet)**: `src/features/chips/contract.test.ts` reads track
+  A's `src-tauri/tests/fixtures/chips/contract/*.json` directly (integration, §24);
+  `chips.test.tsx` also checks the mock's sets against the §12.1 types and limits.
 - **Mock**: the fixtures are also on in plain `pnpm dev` (no `?threads=`); the mock's
   `ai.chips.enabled` is on only with the fixtures, so the rest of the e2e suite (no `?chips=`)
   never sends a chips request and its request logs are unchanged.
 
 ---
 
-## 22. Track A implementation notes (Rust core, 5 Dec 2026)
+## 23. Track A implementation notes (Rust core, 5 Dec 2026)
 
 What the Rust side does differently from the text above, and why. Everything else is as written.
 
@@ -1711,4 +1712,18 @@ What the Rust side does differently from the text above, and why. Everything els
 | §14 | Bench case `ai::reply::bench::timing_reply` measures the ten Rust budgets added to `bench/budgets.json`; `reply.memory_build`, `reply.memory_tick` and `reply.draft_prepare` are not measured yet (a budget with no measurement is a breach in `gate.py`) | Report-only items left for the integration pass |
 | §16 | `cargo test --lib chips_eval_recorded` replays 15 recorded cases (every category of §16.1, deliberately bad outputs included) and `cargo run --bin chips_eval -- --set synthetic` prints the report; the 100-case set, the live mode and the personal replay are not in this build | They send mail to a provider: they belong with the integration and a `--yes` run by the owner |
 | §20 | Commands are granted in `src-tauri/permissions/ui.toml` (the UI track already calls them); `Cargo.toml` gains `default-run = "peregrine"` for the second binary | The SEC-7.5 guard requires a grant for every UI caller |
+
+---
+
+## 24. Integration notes (5 Dec 2026)
+
+Tracks A and B merged on `answer-chips`. What the integration pass settled:
+
+| Where | Change | Why |
+|---|---|---|
+| §12 | Checked field by field: every §12.1 type, optionality and serde name in `types.rs` matches `api.ts`, and every §12.2 command's argument names match the wrappers. `src/features/chips/contract.test.ts` now walks the Rust-written fixtures (`chip-set.json`, a new `chip-set-full.json` with a prepared draft, quiet, risk line and sources with ids, `verify-event.json`, `memory-status.json`, `settings.json`) against shapes typed by the TS interfaces, so a key added on either side fails (tsc for TS, the vitest for Rust). The Rust fixture test also parses the JSON the UI sends (`AiReplyDraftArgs`, `AiReplyEvent`, `AiChipsSettingsInput`, `AiLessonState`) | §15.2 last bullet; drift caught in CI on both sides |
+| §6.7, §12.2 | `ai_reply_local` returns chips only when the provider has no key or this thread's chips call failed (network or unusable reply) in the last 30 min (`reply_state` `chipsfail:<thread>`); otherwise `null` | The UI calls it on every card without chips (§22); without this gate local chips would show online and pre-empt the real call's row |
+| §10.1, §13 | `sent` feedback fires on the send controller's release (end of the undo window), through a new `SendRequest.onReleased`; an undone send never reports | One send, one learning event; an undo followed by a resend no longer counts twice |
+| §19, §20 | CHANGELOG gets `## Unreleased (0.2.13)` with the §19 text adapted to what shipped; the version bump (and the final number: the open settings PR also claims 0.2.13) is left to the release | As asked for this integration pass |
+| §22 / §23 | The two "§22" sections are numbered 22 (track B) and 23 (track A) | Duplicate heading |
 
