@@ -29,6 +29,8 @@ pub struct Partial {
     /// Start of the head object being read.
     elem_start: Option<usize>,
     yielded: usize,
+    /// The top-level `language` value, once it has arrived (it comes before `heads`).
+    language: Option<String>,
 }
 
 impl Partial {
@@ -39,6 +41,12 @@ impl Partial {
     /// Heads yielded so far.
     pub fn count(&self) -> usize {
         self.yielded
+    }
+
+    /// The reply's `language`, when it has arrived (the schema puts it before the heads, so a
+    /// chip picked while the rest streams is drafted in the right language).
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
     }
 
     /// Whether the `heads` array has closed (every head is out).
@@ -66,7 +74,13 @@ impl Partial {
                 } else if b == b'"' {
                     self.in_str = false;
                     if self.depth == 1 {
-                        self.last_key = Some(self.buf[self.str_start..i].to_string());
+                        if self.after_colon && self.last_key.as_deref() == Some("language") {
+                            // The value, quotes included, decoded as JSON (escapes resolved).
+                            self.language = serde_json::from_str::<String>(&self.buf[self.str_start - 1..=i]).ok().map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+                            self.last_key = None;
+                        } else {
+                            self.last_key = Some(self.buf[self.str_start..i].to_string());
+                        }
                         self.after_colon = false;
                     }
                 }
@@ -153,6 +167,22 @@ mod tests {
         let plans_at = REPLY.find("\"plans\"").unwrap();
         assert!(order.iter().all(|(_, at)| *at < plans_at));
         assert_eq!(REPLY.as_bytes()[order[0].1], b'}');
+    }
+
+    #[test]
+    fn language_before_the_heads_is_read_at_every_chunk_boundary() {
+        let r = r#"{"language": "Nepali \"ne\"", "n_asks": 1, "heads": [{"label": "Approve PO-4471", "intent": "approve", "p": 0.6, "mode": "reply", "needs_kind": "none"}], "plans": []}"#;
+        for cut in 0..r.len() {
+            let mut p = Partial::new();
+            let mut got = p.push(&r[..cut]);
+            got.extend(p.push(&r[cut..]));
+            assert_eq!(labels(&got), ["Approve PO-4471"], "cut at {cut}");
+            assert_eq!(p.language(), Some("Nepali \"ne\""), "cut at {cut}");
+        }
+        // A `language` key nested deeper is not the reply's.
+        let mut p = Partial::new();
+        p.push(r#"{"asks": [{"language": "Hindi"}], "heads": ["#);
+        assert_eq!(p.language(), None);
     }
 
     #[test]

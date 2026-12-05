@@ -2912,6 +2912,20 @@ async fn a_new_setup_gets_the_recommended_models_and_an_existing_one_keeps_its_o
     assert_eq!(s.job_model(Provider::Anthropic, Job::Ask).unwrap().as_deref(), Some("claude-sonnet-5-5"));
     assert_eq!(s.job_model(Provider::Anthropic, Job::Chips).unwrap().as_deref(), Some("claude-haiku-5-5"));
 
+    // Choosing a default model under the preset: the preset goes back to custom and every job
+    // without its own choice follows the chosen default (the picker is never inert).
+    s.settings_set(AiSettingsInput { default_model: Some("claude-opus-5-5".into()), ..Default::default() }).unwrap();
+    assert_eq!(s.model_preset(), Preset::Custom);
+    for j in [Job::AutoSummary, Job::Summarize, Job::Draft, Job::Ask, Job::Style, Job::Translate, Job::Edit, Job::AutoCategory] {
+        assert_eq!(s.job_model(Provider::Anthropic, j).unwrap().as_deref(), Some("claude-opus-5-5"), "{j:?}");
+    }
+    // The same call may turn the preset on again (it then wins for jobs without an entry).
+    s.settings_set(AiSettingsInput { default_model: Some("claude-opus-5-5".into()), model_preset: Some("recommended".into()), ..Default::default() }).unwrap();
+    assert_eq!(s.model_preset(), Preset::Recommended);
+    // "Use my default model": the preset off on its own.
+    s.settings_set(AiSettingsInput { model_preset: Some("custom".into()), ..Default::default() }).unwrap();
+    assert_eq!(s.job_model(Provider::Anthropic, Job::Summarize).unwrap().as_deref(), Some("claude-opus-5-5"));
+
     // OpenRouter with no model list: the preset resolves to nothing, the old chain applies.
     let c = configured("http://127.0.0.1:9");
     c.ai.settings_set(AiSettingsInput { model_preset: Some("recommended".into()), ..Default::default() }).unwrap();

@@ -823,7 +823,11 @@ export function installAiMock(d: Deps): void {
     await wait(5, 20);
     const s = (settings ?? {}) as AiSettingsInput;
     if (s.provider) st.provider = s.provider;
-    if (s.defaultModel !== undefined && s.defaultModel !== null) st.models[s.modelProvider ?? st.provider] = s.defaultModel || null;
+    if (s.defaultModel !== undefined && s.defaultModel !== null) {
+      st.models[s.modelProvider ?? st.provider] = s.defaultModel || null;
+      // As the backend: choosing a default model turns the recommended preset off.
+      if (s.defaultModel && !s.modelPreset) st.preset = "custom";
+    }
     if (s.jobModels) {
       const m = st.jobModels[s.modelProvider ?? st.provider];
       for (const [job, id] of Object.entries(s.jobModels) as [AiJob, string][]) {

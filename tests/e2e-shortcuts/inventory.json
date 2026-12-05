@@ -71,10 +71,10 @@
     },
     "ai-search-palette": {
       "commands": 29,
-      "localKeys": 35,
-      "works": 115,
-      "inert": 174,
-      "cells": 289
+      "localKeys": 36,
+      "works": 117,
+      "inert": 175,
+      "cells": 292
     },
     "reading-and-misc": {
       "commands": 18,
@@ -85,8 +85,8 @@
     },
     "total": {
       "commands": 96,
-      "localKeys": 77,
-      "cells": 909
+      "localKeys": 78,
+      "cells": 912
     }
   },
   "commands": [
@@ -4433,6 +4433,23 @@
         "chip-draft"
       ],
       "inert": []
+    },
+    {
+      "id": "recommendedModels.undo",
+      "testGroup": "ai-search-palette",
+      "scope": "list",
+      "keys": [
+        "z"
+      ],
+      "effect": "while the 'Recommended models are on · Z' toast is the newest with Z: Z puts the per-job choices and the preset back ('Your model choices are back'); in a text field Z is a letter; once a newer undoable toast shows, Z is that one's",
+      "source": "src/features/ai/recommended.ts",
+      "works": [
+        "list",
+        "settings"
+      ],
+      "inert": [
+        "typing"
+      ]
     },
     {
       "id": "findBar.keys",

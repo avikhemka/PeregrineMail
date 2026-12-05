@@ -1,15 +1,15 @@
 // "Use recommended models" (docs/ai-speed-and-cost.md §6): one press sets the fast model for
 // summaries, chips and checks and the strong model for writing, by turning the preset on and
 // clearing the active provider's per-job choices. The toast offers Undo and Z, which put back
-// the choices and the preset it replaced. Z is taken only while this toast is the newest one
-// with Z (a newer undoable action owns Z from then on), and never from a field.
+// the choices and the preset it replaced. Z is taken only right after (nothing pressed or
+// clicked since), while this toast is the newest one with Z, and never from a field.
 //
 // Run from the button in Settings › AI › Per job and from the palette ("Use recommended AI
 // models", no key). Nothing here sends mail anywhere: it is a settings change.
 
 import { api, type AiJob, type AiProvider, type AiStatus } from "../../lib/api";
 import { isEditableTarget } from "../../lib/keys";
-import { liveToast, showToast } from "../../app/toasts";
+import { liveToast, showToast, updateToast } from "../../app/toasts";
 import { canRecommend, recommendedInput, restoreInput } from "./settingsForm";
 import { peekAiStatus, refreshAiStatus } from "./store";
 
@@ -77,25 +77,57 @@ export async function applyRecommendedModels(status: AiStatus | null = peekAiSta
   return true;
 }
 
-/** Z (no modifier, not in a field) undoes while toast `id` still shows its Z chip. */
+/** "Use my default model": the preset off, so every job without its own choice uses the
+ *  provider's Model (the per-job choices are left as they are). */
+export async function useMyDefaultModel(): Promise<boolean> {
+  try {
+    await api.aiSettingsSet({ modelPreset: "custom" });
+  } catch (e) {
+    showToast({ key: "ai-recommended", tone: "danger", text: "Couldn’t turn off the recommended models", detail: String((e as { message?: string })?.message ?? e) });
+    return false;
+  }
+  void refreshAiStatus();
+  showToast({ key: "ai-recommended", text: "Every job without its own choice uses your default model", ttl: 2500 });
+  return true;
+}
+
+const MODIFIERS = new Set(["Shift", "Meta", "Control", "Alt", "CapsLock", "Fn"]);
+
+/** Z (no modifier, not in a field) undoes while toast `id` still shows its Z chip and nothing
+ *  else was done since: any other key, or a click outside the toast, may be an undoable action
+ *  of its own (archiving a row shows no toast), so Z hands back to the app's own undo then and
+ *  the toast drops its Z chip (its Undo button still works). */
 function armZ(id: number, undo: () => void): void {
   disarm?.();
   if (typeof window === "undefined") return;
   const onKey = (e: KeyboardEvent) => {
     const t = liveToast(id);
     if (!t || !t.keys?.includes("Z")) return off();
-    if (e.key.toLowerCase() !== "z" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || e.isComposing) return;
-    if (isEditableTarget(e.target)) return;
+    if (e.isComposing || MODIFIERS.has(e.key)) return;
+    if (e.key.toLowerCase() !== "z" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat) return giveUp();
+    if (isEditableTarget(e.target)) return giveUp();
     e.preventDefault();
     e.stopImmediatePropagation();
     undo();
   };
+  const onPointer = (e: Event) => {
+    const el = e.target as { closest?: (s: string) => unknown } | null;
+    if (el?.closest?.(".toast")) return;
+    giveUp();
+  };
   const timer = setTimeout(() => off(), RECOMMENDED_UNDO_MS + 100);
+  const giveUp = () => {
+    off();
+    const t = liveToast(id);
+    if (t?.keys?.includes("Z")) updateToast(id, { keys: undefined, keysLabel: undefined });
+  };
   const off = () => {
     window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("pointerdown", onPointer, true);
     clearTimeout(timer);
     if (disarm === off) disarm = null;
   };
   window.addEventListener("keydown", onKey, true);
+  window.addEventListener("pointerdown", onPointer, true);
   disarm = off;
 }

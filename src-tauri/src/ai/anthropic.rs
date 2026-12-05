@@ -744,8 +744,8 @@ mod tests {
         assert!(body("claude-haiku-5-5", Thinking::Adaptive).get("thinking").is_none());
         // Thinking really off: the job's own budget. Otherwise the budget plus room, capped.
         assert_eq!(job_max_tokens("claude-haiku-5-5", Some(128_000), 360, Thinking::Off), 360);
-        assert_eq!(job_max_tokens("claude-opus-5-5", Some(128_000), 360, Thinking::Off), 4_360);
-        assert_eq!(job_max_tokens("claude-sonnet-5-5", None, 900, Thinking::Adaptive), 4_900);
+        assert_eq!(job_max_tokens("claude-opus-5-5", Some(128_000), 360, Thinking::Off), 16_360);
+        assert_eq!(job_max_tokens("claude-sonnet-5-5", None, 900, Thinking::Adaptive), 16_900);
         assert_eq!(job_max_tokens("claude-sonnet-5-5", Some(2_000), 900, Thinking::Adaptive), 2_000);
         // A cached system made of two messages: two blocks, one breakpoint, on the second.
         let two = vec![AiMessage::system("CORE"), AiMessage::system("RULES"), AiMessage::user("U")];

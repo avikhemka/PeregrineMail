@@ -132,8 +132,23 @@ impl Thinking {
     }
 }
 
-/// Room added to a job's reply budget when the model may think first (§3.2).
-pub const THINKING_ROOM: u32 = 4_000;
+impl Thinking {
+    /// Per job on `model`. Answer chips and the reply check keep adaptive thinking unless they
+    /// run on a fast-tier model (Claude Haiku): turning it off on the strong model changes what
+    /// an existing setup gets, and no live eval has measured that yet (ai-speed §3.4 gate 1).
+    pub fn for_job(kind: &str, model: &str) -> Self {
+        use super::spend::*;
+        match Self::for_kind(kind) {
+            Self::Off if matches!(kind, KIND_CHIPS | KIND_VERIFY) && !super::anthropic::price_id(model).starts_with("claude-haiku") => Self::Adaptive,
+            t => t,
+        }
+    }
+}
+
+/// Room added to a job's reply budget when the model may think first (§3.2). Generous on
+/// purpose: an unused cap costs nothing, and a model at higher effort on a hard thread must not
+/// spend the reply's budget on thinking and return it cut short.
+pub const THINKING_ROOM: u32 = 16_000;
 
 #[cfg(test)]
 mod tests {
@@ -162,5 +177,14 @@ mod tests {
         for k in [KIND_SUMMARIZE, KIND_DRAFT, KIND_REPLY_DRAFT, KIND_REPLY_PREPARE, KIND_ASK, KIND_STYLE, "nope"] {
             assert_eq!(Thinking::for_kind(k), Thinking::Adaptive, "{k}");
         }
+        // Chips and the check: off only on the fast tier.
+        for k in [KIND_CHIPS, KIND_VERIFY] {
+            assert_eq!(Thinking::for_job(k, "claude-haiku-5-5"), Thinking::Off, "{k}");
+            assert_eq!(Thinking::for_job(k, "claude-haiku-5-5-20261001"), Thinking::Off, "{k}");
+            assert_eq!(Thinking::for_job(k, "claude-sonnet-5-5"), Thinking::Adaptive, "{k}");
+            assert_eq!(Thinking::for_job(k, "anthropic/claude-sonnet-5.5"), Thinking::Adaptive, "{k}");
+        }
+        assert_eq!(Thinking::for_job(KIND_AUTO_SUMMARY, "claude-sonnet-5-5"), Thinking::Off);
+        assert_eq!(Thinking::for_job(KIND_DRAFT, "claude-haiku-5-5"), Thinking::Adaptive);
     }
 }

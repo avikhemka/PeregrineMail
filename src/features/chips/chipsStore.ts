@@ -180,7 +180,7 @@ export function landChips(e: AiChipsEvent, nonDraft?: number): void {
   const seen = incoming.current ? (count ?? cur.seenCount ?? null) : (cur.seenCount ?? (count !== null ? count - incoming.newerMessages : null));
   entries.set(e.threadId, {
     ...cur,
-    set: same && cur.set ? { ...incoming, chips: incoming.chips.map((c) => ({ ...c, draftId: c.draftId ?? cur.set!.chips.find((x) => x.id === c.id)?.draftId ?? null })) } : incoming,
+    set: same && cur.set ? { ...incoming, chips: keepSlots(cur.set.chips, incoming.chips).map((c) => ({ ...c, draftId: c.draftId ?? cur.set!.chips.find((x) => x.id === c.id)?.draftId ?? null })) } : incoming,
     seenCount: seen,
     loading: cur.loading && (e.requestId === null || cur.loading.requestId === null || cur.loading.requestId === e.requestId) ? null : cur.loading,
     streaming: cur.streaming && (e.requestId === null || cur.streaming.requestId === e.requestId) ? null : cur.streaming,
@@ -189,6 +189,16 @@ export function landChips(e: AiChipsEvent, nonDraft?: number): void {
     replied: same ? cur.replied : null,
   });
   emit();
+}
+
+/** The same plan again (a preparation finished, or the stored set re-sent in its ranked
+ *  order): chips already on screen keep their digits, new ones follow (ai-speed §2.3; the ranked
+ *  order shows from the next open). */
+export function keepSlots(shown: AiChip[], incoming: AiChip[]): AiChip[] {
+  const byId = new Map(incoming.map((c) => [c.id, c]));
+  const kept = shown.map((c) => byId.get(c.id)).filter((c): c is AiChip => !!c);
+  if (kept.length === 0) return incoming;
+  return [...kept, ...incoming.filter((c) => !shown.some((x) => x.id === c.id))];
 }
 
 export function setHighlight(threadId: string, i: number): void {
@@ -337,7 +347,8 @@ function ensureEvents(): void {
     const tid = inflight.get(e.requestId);
     if (!tid) return;
     inflight.delete(e.requestId);
-    if (e.code === "cancelled") return patchEntry(tid, { loading: null });
+    // Cancelled: heads painted from it are no set; the one before comes back.
+    if (e.code === "cancelled") return patchEntry(tid, (x) => ({ loading: null, pending: null, streaming: null, ...(x.streaming?.requestId === e.requestId ? { set: x.streaming.before } : {}) }));
     failLoading(tid, chipsError(e.code, e.message));
   }).catch(() => {});
 }

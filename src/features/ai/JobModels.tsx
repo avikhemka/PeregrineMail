@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type AiJob, type AiModel, type AiProvider, type AiStatus } from "../../lib/api";
 import { filterModels, isFree, jobModelInput, jobRows, modelTitle, PROVIDER_INFO, priceLabel, providerStatus, resetJobModelsInput, type JobRow } from "./settingsForm";
 import { refreshAiStatus } from "./store";
-import { applyRecommendedModels, recommendedState } from "./recommended";
+import { applyRecommendedModels, recommendedState, useMyDefaultModel } from "./recommended";
 import { isImeKey } from "../../lib/keys";
 
 /** Searching is offered once the list is longer than this. */
@@ -56,7 +56,9 @@ export function JobModels({ provider, status, models }: { provider: AiProvider; 
       models={models}
       error={error}
       recommended={rec}
+      presetOn={status?.modelPreset === "recommended" && rec !== "unavailable"}
       onRecommend={() => void applyRecommendedModels(status)}
+      onUseDefault={() => void useMyDefaultModel()}
       onPick={(job, id) => save(jobModelInput(provider, job, id), { [job]: id })}
       onReset={() => save(resetJobModelsInput(provider), Object.fromEntries(rows.map((r) => [r.id, null])))}
     />
@@ -71,7 +73,9 @@ export function JobModelsView({
   models,
   error,
   recommended = "unavailable",
+  presetOn = false,
   onRecommend,
+  onUseDefault,
   onPick,
   onReset,
 }: {
@@ -82,7 +86,10 @@ export function JobModelsView({
   error?: string | null;
   /** "Use recommended models" (ai-speed §6.2): off = the button acts; on = inert. */
   recommended?: "unavailable" | "on" | "off";
+  /** The preset is on: "Use my default model" turns it off (the Model row's choice applies). */
+  presetOn?: boolean;
   onRecommend?: () => void;
+  onUseDefault?: () => void;
   onPick: (job: AiJob, model: string | null) => void;
   onReset: () => void;
 }) {
@@ -107,9 +114,17 @@ export function JobModelsView({
               >
                 {recommended === "on" ? "Recommended models are on" : "Use recommended models"}
               </button>
+              {presetOn && (
+                <button className="set-btn ai-jobs-rec-off" type="button" onClick={onUseDefault} data-tip="Every job without its own choice uses the Model above">
+                  Use my default model
+                </button>
+              )}
             </span>
           </div>
-          <div className="ai-jobs-rec-hint">Fast model for summaries, chips and checks; strong model for writing. About $2–7 a month at typical use.</div>
+          <div className="ai-jobs-rec-hint">
+            Fast model for summaries, chips and checks; strong model for writing. About $3–9 a month for light to typical use.
+            {presetOn ? " Choosing a Model above also turns this off." : ""}
+          </div>
         </div>
       )}
       <ul className="ai-jobs">

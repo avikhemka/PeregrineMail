@@ -750,8 +750,10 @@ acknowledges this sender.\n\
 13. risk: \"high\" for money above what <memory> shows as usual, legal wording, or a first contact outside the reader's \
 organisation; \"med\" for any commitment, any amount, or recipients outside the organisation; otherwise \"low\".\n\
 14. language: the language the email should be written in: the one the reader uses with the main recipient in <memory>, else \
-the language of the newest message.\n\nWrite the JSON in this order: heads (all of them) first, then language, no_reply, asks, \
-and plans last, one plan per head in the same order. Reply with one JSON object matching the schema and nothing else.",
+the language of the newest message.\n\
+15. n_asks: how many questions or requests are still open for the reader (count them before choosing the chips).\n\n\
+Write the JSON in this order: language, n_asks, then heads (all of them), then no_reply, asks, and plans last, one plan per \
+head in the same order. Reply with one JSON object matching the schema and nothing else.",
         action_rules()
     )
 }
@@ -766,11 +768,15 @@ pub fn chips_schema() -> serde_json::Value {
 }
 
 /// §7.3, heads first (docs/ai-speed-and-cost.md §2.3): `heads[i]` is chip i's label and kind,
-/// `plans[i]` its plan. The order is the order the model writes, so the labels stream first.
+/// `plans[i]` its plan. The order is the order the model writes: the language (a chip picked
+/// while the rest streams is drafted in it) and the count of open asks (the model counts before
+/// it chooses) take a few tokens, then the labels stream.
 pub const CHIPS_SCHEMA: &str = r##"{
       "type": "object", "additionalProperties": false,
-      "required": ["heads", "language", "no_reply", "asks", "plans"],
+      "required": ["language", "n_asks", "heads", "no_reply", "asks", "plans"],
       "properties": {
+        "language": { "type": "string" },
+        "n_asks": { "type": "integer" },
         "heads": { "type": "array", "items": { "type": "object", "additionalProperties": false,
           "required": ["label", "intent", "p", "mode", "needs_kind"],
           "properties": {
@@ -779,7 +785,6 @@ pub const CHIPS_SCHEMA: &str = r##"{
             "p": { "type": "number" },
             "mode": { "type": "string", "enum": ["reply", "reply_all", "forward"] },
             "needs_kind": { "type": "string", "enum": ["none", "text", "amount", "date", "time", "person", "choice"] } } } },
-        "language": { "type": "string" },
         "no_reply": { "type": "object", "additionalProperties": false, "required": ["p", "why"],
           "properties": { "p": { "type": "number" }, "why": { "type": "string" } } },
         "asks": { "type": "array", "items": { "type": "object", "additionalProperties": false,

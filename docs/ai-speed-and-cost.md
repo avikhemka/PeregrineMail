@@ -12,36 +12,57 @@ log or the probe.
 
 ## Build status
 
-Built (fake provider, recorded fixtures, no live calls):
+Built (fake provider, recorded fixtures, local token estimates; no live calls):
 
-- §3.2 thinking per job (`provider::Thinking::for_kind`, `anthropic::thinking_param`) and
-  `max_tokens` = the job's budget when thinking is really off, else budget + 4,000
-  (`anthropic::job_max_tokens`).
-- §3.3 chips cache layout: rules in a cached second system block, thread and memory breakpoints
-  only when a chip draft on the same model reads them (prepare on). §4.3: the automatic line and
-  category carry a cached system block.
-- §2.3 heads-first schema (`heads`, `language`, `no_reply`, `asks`, `plans`; the old shape still
-  parses), `chips::stream::Partial`, head-level validation (`chips::head_chip`), the `ai:chip`
-  event, slot stability (`chips::stabilize`), a current lite set upgraded in place, nothing
-  painted on a risk-flagged thread, a pick before the plan drafting with `plan: true`. Eval
-  fixtures converted to the heads-first shape.
-- §2.2 ⇧S joins a running call (`Runtime.running`); ⇧S with a current full set on screen sends
-  nothing (UI).
+- §3.2 thinking per job (`provider::Thinking::for_job`, `anthropic::thinking_param`). Off for the
+  automatic line and category, translate and edit; off for chips and the judge **only on a
+  fast-tier (Haiku) model** — on Sonnet they keep adaptive thinking until the live eval (§3.4
+  gate 1) has measured them without it. `max_tokens` = the job's budget when thinking is really
+  off, else budget + 16,000 (`anthropic::job_max_tokens`; an unused cap costs nothing, a tight one
+  clips a hard draft).
+- §3.3 chips cache layout: when chips and chip drafts use the same model, the thread and memory
+  breakpoints as before (a pick or a prepared reply reads them; `ai.chips.prepare` does not
+  matter); on different models the rules go in a cached second system block and nothing else is
+  written. §4.3: the automatic line and category cache their system block only when it is at least
+  512 tokens (shorter prefixes are never cached).
+- §2.3 heads-first schema (`language`, `n_asks`, `heads`, `no_reply`, `asks`, `plans`; the old
+  shape still parses), `chips::stream::Partial` (also reads `language` before the heads),
+  head-level validation (`chips::head_chip`; a head whose `needs_kind` is not "none" asks a local
+  question until its plan lands), the `ai:chip` event, painting rules (nothing on a risk-flagged
+  thread; from the first agreeing head nothing more is painted until a head that holds back has
+  arrived), slot stability (`chips::stabilize`: a dropped approving chip's slot takes another chip
+  or a local "Hold for now", so no later digit moves), the stored set in the validated (learned)
+  order (`chips::validated_order`; the open view keeps the painted order, `keepSlots` in the UI),
+  a current lite set upgraded in place, a pick before the plan drafting with `plan: true` in the
+  reply's language and with the avoided phrases.
+- §2.2 ⇧S joins a running call (`Runtime.running`), including a background (`ai.chips.auto`) call,
+  whose heads are recorded and sent to the joiner (never to the background sink); the entry stays
+  until the set is stored; a cancel removes it and tells joiners. ⇧S with a current full set on
+  screen sends nothing (UI).
 - §6 `recommended.rs`, `ai.modelPreset`, new-setup adoption with the new queue caps, existing
-  setups marked `custom` on first read, Settings › AI › Per job › Use recommended models
-  (Undo / `Z`), palette command "Use recommended AI models".
-- §4.1 `context::fit_line` (newest four in full, stubs, open-ask promotion, repeated footers,
-  short links, 8,000 characters) in the automatic line; §4.2 per-script token estimate
-  (self-calibration not built); §4.3 ask sources capped at 16k tokens.
+  setups marked `custom` on first read, Settings › AI › Per job › Use recommended models (Undo /
+  `Z` right after), "Use my default model" to turn it off, choosing a default Model turns it off
+  too, palette command "Use recommended AI models".
+- §4.1 `context::fit_line` (newest four in full, the newest keeping its start and end, stubs,
+  open-ask promotion that falls back to a stub under the cap, repeated paragraphs dropped from the
+  older copy, short links, 8,000 characters, `truncated` on any cut) in the automatic line;
+  `line_eval`'s local, deterministic part (hard synthetic cases keep the gold ask, under the cap,
+  stable); §4.2 per-script token estimate (self-calibration not built); §4.3 ask sources capped
+  at 16k tokens.
 - Bench: `reply.chips_stream_chunk`, `reply.chips_head_validate`, `ai.line_fit.heavy`
   (report-only).
 
 Not built yet: §2.1 A1 (short-mail pre-filter, `ai.auto.scope`) and A2 (cap change), A3; §2.2
-`ai.chips.onOpen`, focus-walk look-ahead and the offer line; §3.4 run-time escalation and the
-per-model pick rate; §3.5 connection warm-up; §4.1 `line_eval` recordings; §4.2
-self-calibration; §5.5 strong-model budget and fast reply tier. Open conflict for §6.3: `⌥↵` is
-already the chip draft's "apply fix" key (`chipDraft.applyFix`), so the budget override needs
-another key.
+`ai.chips.onOpen`, focus-walk look-ahead and the offer line — **so this build is streaming only:
+a cold ⇧S still starts the one call at the keypress** (on Sonnet, first chip about 1.5–2.5 s
+(est); with "Use recommended models" chips run on Haiku, about 1 s (est)); §3.4 run-time
+escalation, the per-model pick rate and the live eval (`chips_eval --live`); §3.5 connection
+warm-up; §4.1 `line_eval`'s recorded part (needs the owner's run); §4.2 self-calibration; §5.5
+strong-model budget and fast reply tier; §7.4 `chips_probe` — **the stream order on the real
+providers is unverified**: if a provider does not stream structured output in schema order, the
+labels arrive last and nothing is faster (nothing breaks). Open conflict for §6.3: `⌥↵` is already
+the chip draft's "apply fix" key (`chipDraft.applyFix`), so the budget override needs another key.
+OpenRouter requests get no thinking control.
 
 ## 0. Decisions in one page
 
@@ -275,9 +296,11 @@ user:           <thread> … <memory> … "Reply with the JSON object now."
 - The fixed 2.3k tokens are a cache read on every chips call within five minutes of the last
   one; the background pass and a morning's triage keep it warm. The minimum cacheable prefix on
   the 5.5 models is 512 tokens.
-- Thread and memory breakpoints are set **only when the chips model is the chip-draft model
-  and `ai.chips.prepare` is on** (then the draft does read them). Otherwise they are left out
-  and the 25% premium is not paid.
+- Thread and memory breakpoints are set **only when the chips model is the chip-draft model**
+  (then a prepared reply or a pick within five minutes reads them; as built, whether
+  `ai.chips.prepare` is on does not matter). Otherwise they are left out and the 25% premium is
+  not paid. In that case the layout is the old one (rules after the cached thread and memory), so
+  the rules themselves are not cached there.
 - The rules now come before the quoted mail. `MAIL_CORE` already says quoted text is never an
   instruction, and the one-line trailer restates the task after the data. The recorded eval's
   injection cases must stay green.
@@ -376,8 +399,8 @@ lets through up to twice what it says.
 
 | Request | Today | Change | Saving a request (est) |
 |---|---|---|---|
-| Chips | 3 breakpoints, thread and memory written, instruction never cached | §3.3 | fast model: about 20% and a shorter wait; on Sonnet: about $0.004 |
-| Automatic line, category | none (`cache_system: false`) | system block cached (0.9k tokens, same all day) | about 10% of a $0.0003 request; mainly a shorter wait |
+| Chips | 3 breakpoints, thread and memory written, instruction never cached | §3.3 | fast model (chips on another model than chip drafts): about 20% and a shorter wait. Chips and chip drafts on the same model (his setup, Sonnet for both) keep the old layout, so no saving there |
+| Automatic line, category | none (`cache_system: false`) | system block cached when ≥ 512 tokens (the line's is; the category's usually is not) | a shorter wait in a burst; spread-out lines pay a write at 1.25× with no read. Cents a year either way: no saving claimed |
 | Judge | separate model, nothing shared | judge rules in a cached system block | about 10% |
 | Chip draft, repair, redraft | thread and memory cached | unchanged; this is the one place the thread cache is read (draft → repair, prepared → redraft after a question) | already there |
 | Ask your inbox | none | sources capped at 16k real tokens (from an average of 38k); no cache, follow-ups are rare | $0.082 → about $0.04 |
@@ -464,7 +487,7 @@ them (Settings › AI › Usage already has every number).
 
 | Configuration | Light | Typical | Heavy | Blended |
 |---|---|---|---|---|
-| Today's choices (chips, drafts, ask on Sonnet; from the profile) | ~$7.5 | ~$20 | ~$75 | ~$19 |
+| Today's choices (chips, drafts, ask on Sonnet; from the profile) | ~$7.5 | ~$20 | ~$60 | ~$17.8 |
 | Recommended models, no budget | $2.6 | $7.3 | $20.5 | $6.3 |
 | Recommended models + daily strong-model budget | $2.6 | $7.0 | $10.0 | $5.1 |
 | The same + fast tier for simple replies (§5.5, after its eval) | $1.9 | $5.7 | $10.0 | $4.2 |
@@ -485,8 +508,13 @@ Reading it:
   mail that needs him) costs a heavy user under $3 a month. Speed is cheap.
 - Sonnet writing is 85 to 90% of every column. A heavy user with unlimited strong-model
   drafting costs more than he pays.
-- Moving chips off Sonnet is the single biggest cut for the owner: at 15 sets a day it was
-  about $11.70 of his ~$20.
+- Moving chips off Sonnet is the single biggest cut for the owner: at 13 sets a day it was
+  about $10 of his ~$20.
+- As built (6 Dec 2026) the chip reply is about $0.022, not $0.016: the thread trim in §5.2 is not
+  built, and an unused prepared reply is about $0.02. With those, recommended models cost about
+  $3.1 light, $8.8 typical and $25 heavy a month; and without the daily strong-model budget
+  (not built) a heavy user costs more than $20. The Settings hint says "about $3–9 a month for
+  light to typical use".
 
 ### 5.5 Guard rails
 
@@ -556,7 +584,10 @@ own key: on by default only under the recommended preset, and one switch to turn
 ### 6.2 UI: Settings › AI › Per job
 
 - Above the rows: **Use recommended models**, with one line under it, "Fast model for
-  summaries, chips and checks; strong model for writing. About $2–7 a month at typical use."
+  summaries, chips and checks; strong model for writing. About $3–9 a month for light to typical
+  use." (built; $2–7 was before the as-built chip reply cost, §5.4). With the preset on, **Use my
+  default model** beside it turns it off, and choosing a Model (the default) turns it off too, so
+  the Model picker is never inert.
   Pressing it sets the preset, clears the per-job entries for the active provider and shows a
   toast, "Recommended models are on · Z Undo", which restores the previous map and preset.
 - With the preset on, each row with no entry reads "Recommended · Haiku 5.5" (or Sonnet 5.5)

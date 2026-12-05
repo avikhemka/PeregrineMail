@@ -93,8 +93,25 @@ struct Running {
     /// The set as painted so far (heads only, briefs `lite`), once a head arrived.
     provisional: Option<StoredChipSet>,
     painted: Vec<(AiChip, Brief)>,
+    /// Heads validated but not painted yet: from the first one that agrees, approves or pays
+    /// until one that declines, holds or sets a condition has arrived (§2.3).
+    pending: Vec<(AiChip, Brief)>,
+    /// A head that holds back has arrived.
+    dissent: bool,
     /// Requests that joined this one: they get its events too.
     joiners: Vec<Arc<dyn AiSink>>,
+}
+
+/// What a provisional set (the heads painted while the reply streams) carries besides its
+/// chips, so a chip picked from it drafts like one from a stored set: the same thread and
+/// memory text, avoided phrases, names, and the language (the reply's own once it arrived).
+struct ProvSeed {
+    thread_text: String,
+    memory_text: String,
+    banned: Vec<String>,
+    owner_first: String,
+    from_name: String,
+    language: String,
 }
 
 /// Events to several sinks (a call that others joined).
@@ -550,9 +567,10 @@ impl AiService {
         let system = prompts::mail_core(&b.owner_first, &b.owner, &today());
         let instr = prompts::chips_instruction(&b.owner_first, &self.summary_language());
         // Cache layout (§3.3): the thread and memory breakpoints pay only when a chip draft on the
-        // same model reads them back (prepare on); otherwise the fixed rules go in a cached
-        // second system block, read by every chips call that day, and nothing else is written.
-        let shared = cfg.prepare && self.model_for(p, Job::ReplyDraft, None).ok().as_deref() == Some(model.as_str());
+        // same model can read them back (a prepared reply, or a pick within five minutes);
+        // otherwise the fixed rules go in a cached second system block, read by every chips call
+        // that day, and nothing else is written.
+        let shared = self.model_for(p, Job::ReplyDraft, None).ok().as_deref() == Some(model.as_str());
         let pr = if shared {
             let user = draft::user_message(&thread_text, &pk.text, &instr);
             self.reply_request(p, &model, system, user, CHIPS_MAX_TOKENS, 0.3, provider::EFFORT_CHIPS, spend::KIND_CHIPS, &b.f.account_id, Some(prompts::chips_schema()))
@@ -574,7 +592,6 @@ impl AiService {
         let rec = self.recorder(&pr);
         let me = self.clone();
         let (rid2, meter2, rec2) = (rid.clone(), meter.clone(), rec.clone());
-        let thread_text2 = thread_text.clone();
         // A current lite set is on screen at 0 ms: the full set upgrades it in place (its chips
         // keep their slots and take the plans of full chips with the same label or intent), and
         // no heads are painted over it (§2.3).
@@ -583,7 +600,17 @@ impl AiService {
             .filter(|s| s.set.source == AiChipSource::Lite && s.set.version == b.f.version && s.set.quiet.is_none())
             .map(|s| s.set.chips.iter().map(|c| (c.clone(), s.briefs.get(&c.id).cloned().unwrap_or(Brief { lite: true, ..Default::default() }))).collect())
             .unwrap_or_default();
-        let stream_heads = chips::may_stream(&risk) && !auto && lite_painted.is_empty();
+        // Heads are read and kept for every call (a ⇧S that joins a background call gets them);
+        // only a background call's own sink is not sent them.
+        let stream_heads = chips::may_stream(&risk) && lite_painted.is_empty();
+        let seed = ProvSeed {
+            thread_text: thread_text.clone(),
+            memory_text: pk.text.clone(),
+            banned: pk.banned.clone(),
+            owner_first: b.owner_first.clone(),
+            from_name: b.from_name.clone(),
+            language: self.local_language(&db, &b.f),
+        };
         self.reply.running.lock().insert(
             b.f.thread_id.clone(),
             Running {
@@ -593,6 +620,8 @@ impl AiService {
                 provider: p,
                 provisional: None,
                 painted: lite_painted,
+                pending: Vec::new(),
+                dissent: false,
                 joiners: Vec::new(),
             },
         );
@@ -611,22 +640,26 @@ impl AiService {
             let mut partial = chips::stream::Partial::new();
             let thread_id0 = b.f.thread_id.clone();
             let on_delta = |d: &str| {
+                if !stream_heads {
+                    return;
+                }
                 let heads = partial.push(d);
                 if heads.is_empty() {
                     return;
                 }
-                me.paint_heads(&thread_id0, &rid2, &heads, &ctx, &thread_text2, &pk.text, &sink, stream_heads);
+                me.paint_heads(&thread_id0, &rid2, &heads, partial.language(), &ctx, &seed, &sink, !auto);
             };
             let res = client::stream_chat_metered(&me.http, &req, on_delta, &meter2).await;
-            let joiners = me.end_running(&b.f.thread_id, &rid2);
-            let painted = joiners.1;
-            let sinks: Vec<Arc<dyn AiSink>> = std::iter::once(sink.clone()).chain(joiners.0).collect();
             if me.inflight.lock().remove(&rid2).is_none() {
+                me.end_running(&b.f.thread_id, &rid2);
                 return; // cancelled
             }
+            // The running entry stays until the set is stored: a ⇧S in between joins this call.
+            let ended = |me: &Arc<Self>| -> Vec<Arc<dyn AiSink>> { std::iter::once(sink.clone()).chain(me.end_running(&b.f.thread_id, &rid2).0).collect() };
             let (text, usage) = match res {
                 Ok(x) => x,
                 Err(e) => {
+                    let sinks = ended(&me);
                     log::info!("ai chips: request failed: {}", e.code);
                     me.note_chips_failed(&b.f.thread_id);
                     if let Some(k) = &auto_quota {
@@ -644,6 +677,7 @@ impl AiService {
             let wire = match chips::parse(&text) {
                 Ok(w) => w,
                 Err(why) => {
+                    let sinks = ended(&me);
                     // Scrubbed: codes and counts only, never mail content.
                     log::warn!("ai chips: reply not usable ({} chars): {}", text.len(), why.split(" at ").next().unwrap_or("invalid"));
                     me.note_chips_failed(&b.f.thread_id);
@@ -654,8 +688,6 @@ impl AiService {
                 }
             };
             let mut stored = chips::validate(&wire, &ctx, crate::appdb::now_unix());
-            // What is on screen keeps its digits (§2.3).
-            chips::stabilize(&mut stored, &painted);
             stored.set.provider = Some(p);
             stored.set.model = Some(pr.preview.model.clone());
             stored.set.cost_usd = billed.as_ref().and_then(|u| spend::cost(p, &pr.preview.model, u, None).0);
@@ -664,7 +696,14 @@ impl AiService {
             stored.banned = pk.banned.clone();
             stored.owner_first = b.owner_first.clone();
             stored.from_name = b.from_name.clone();
-            me.store_set(&stored, &version_key, &b.f);
+            // What is on screen keeps its digits (§2.3); what is stored keeps the validated
+            // (learned) order, which the next open shows.
+            let painted = me.running_painted(&b.f.thread_id, &rid2);
+            let order = chips::stabilize(&mut stored, &painted);
+            let mut keep = stored.clone();
+            chips::validated_order(&mut keep, &order);
+            me.store_set(&keep, &version_key, &b.f);
+            let sinks = ended(&me);
             let thread_id = stored.set.thread_id.clone();
             // Dressed against the thread as it is now: a message that came in during the call
             // makes the set stale on arrival, and nothing is prepared for a stale plan.
@@ -678,8 +717,8 @@ impl AiService {
                 s.chips(AiChipsEvent { request_id: Some(rid2.clone()), thread_id: thread_id.clone(), chips: shown.clone() });
             }
             if current && me.chips_settings().prepare {
-                let fan: Arc<dyn AiSink> = if sinks.len() > 1 { Arc::new(Fan(sinks)) } else { sink };
-                me.clone().prepare_set(stored, b, version_key, risk, fan, mail, auto).await;
+                let fan: Arc<dyn AiSink> = if sinks.len() > 1 { Arc::new(Fan(sinks)) } else { sink.clone() };
+                me.clone().prepare_set(keep, b, version_key, risk, fan, mail, auto).await;
             }
         });
         inflight.insert(rid.clone(), Inflight { abort: task.abort_handle(), meter, rec });
@@ -690,11 +729,8 @@ impl AiService {
     /// Join the running chips call for this thread and version, if there is one: `sink` gets its
     /// events from now on, and the chips painted so far at once.
     fn join_running(&self, thread_id: &str, version_key: &str, sink: &Arc<dyn AiSink>) -> Option<AiStarted> {
+        // A cancelled call's entry is removed by the cancel itself (`forget_running`).
         let mut r = self.reply.running.lock();
-        // A call that was cancelled leaves its entry behind: it is no call to join.
-        if r.get(thread_id).is_some_and(|x| !self.inflight.lock().contains_key(&x.request_id)) {
-            r.remove(thread_id);
-        }
         let run = r.get_mut(thread_id).filter(|x| x.version_key == version_key)?;
         run.joiners.push(sink.clone());
         if let Some(p) = &run.provisional
@@ -703,6 +739,19 @@ impl AiService {
             sink.chip_head(AiChipHeadEvent { request_id: run.request_id.clone(), thread_id: thread_id.into(), index: p.set.chips.len() as u32 - 1, chips: p.set.clone() });
         }
         Some(AiStarted { request_id: run.request_id.clone(), model: run.model.clone(), provider: run.provider, sources: Vec::new() })
+    }
+
+    /// What call `rid` has painted so far.
+    fn running_painted(&self, thread_id: &str, rid: &str) -> Vec<(AiChip, Brief)> {
+        self.reply.running.lock().get(thread_id).filter(|x| x.request_id == rid).map(|x| x.painted.clone()).unwrap_or_default()
+    }
+
+    /// Call `rid` was cancelled: its entry goes (nothing can join it or draft from its painted
+    /// heads any more); returns its joiners, who are told.
+    pub(crate) fn forget_running(&self, rid: &str) -> Vec<Arc<dyn AiSink>> {
+        let mut r = self.reply.running.lock();
+        let Some(tid) = r.iter().find(|(_, x)| x.request_id == rid).map(|(t, _)| t.clone()) else { return Vec::new() };
+        r.remove(&tid).map(|x| x.joiners).unwrap_or_default()
     }
 
     /// The call `rid` ended: its joiners and what was painted.
@@ -717,49 +766,56 @@ impl AiService {
         }
     }
 
-    /// Heads that just arrived (§2.3): validated one by one, added to the provisional set and,
-    /// when streaming is allowed, sent as `ai:chip` (the set so far) to the caller and joiners.
+    /// Heads that just arrived (§2.3): validated one by one and added to the provisional set,
+    /// which is sent as `ai:chip` (the set so far) to the joiners and, unless `to_caller` is
+    /// false (a background call), to the caller. From the first head that agrees, approves or
+    /// pays, nothing more is painted until a head that holds back has arrived; if none does, the
+    /// rest waits for the whole set (rule 10 is a whole-set rule).
     #[allow(clippy::too_many_arguments)]
     fn paint_heads(
         &self,
         thread_id: &str,
         rid: &str,
         heads: &[chips::WireHead],
+        language: Option<&str>,
         ctx: &ValidateCtx<'_>,
-        thread_text: &str,
-        memory_text: &str,
+        seed: &ProvSeed,
         sink: &Arc<dyn AiSink>,
-        stream: bool,
+        to_caller: bool,
     ) {
-        if !stream {
-            return;
-        }
         let mut r = self.reply.running.lock();
         let Some(run) = r.get_mut(thread_id).filter(|x| x.request_id == rid) else { return };
-        let mut added = false;
         for h in heads {
-            let painted: Vec<AiChip> = run.painted.iter().map(|(c, _)| c.clone()).collect();
-            if let Some(cb) = chips::head_chip(h, ctx, &painted) {
-                run.painted.push(cb);
-                added = true;
+            let taken: Vec<AiChip> = run.painted.iter().chain(&run.pending).map(|(c, _)| c.clone()).collect();
+            if let Some(cb) = chips::head_chip(h, ctx, &taken) {
+                run.dissent |= chips::dissents(cb.0.intent);
+                run.pending.push(cb);
             }
         }
-        if !added {
+        if run.pending.is_empty() || !(run.dissent || !run.pending.iter().any(|(c, _)| chips::head_agrees(c))) {
             return;
         }
+        let mut more = std::mem::take(&mut run.pending);
+        run.painted.append(&mut more);
         let prov = run.provisional.get_or_insert_with(|| {
             let mut s = chips::validate(&chips::WireSet::default(), ctx, crate::appdb::now_unix());
             s.set.quiet = None;
-            s.thread_text = thread_text.to_string();
-            s.memory_text = memory_text.to_string();
+            s.thread_text = seed.thread_text.clone();
+            s.memory_text = seed.memory_text.clone();
+            s.banned = seed.banned.clone();
+            s.owner_first = seed.owner_first.clone();
+            s.from_name = seed.from_name.clone();
             s
         });
+        prov.set.language = language.map(|l| l.chars().take(40).collect()).unwrap_or_else(|| seed.language.clone());
         prov.set.chips = run.painted.iter().map(|(c, _)| c.clone()).collect();
         prov.briefs = run.painted.iter().map(|(c, b)| (c.id.clone(), b.clone())).collect();
         let ev = AiChipHeadEvent { request_id: rid.to_string(), thread_id: thread_id.to_string(), index: prov.set.chips.len() as u32 - 1, chips: prov.set.clone() };
         let joiners = run.joiners.clone();
         drop(r);
-        sink.chip_head(ev.clone());
+        if to_caller {
+            sink.chip_head(ev.clone());
+        }
         for j in joiners {
             j.chip_head(ev.clone());
         }

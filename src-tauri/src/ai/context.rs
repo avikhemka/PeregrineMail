@@ -298,14 +298,37 @@ pub fn shorten_urls(s: &str) -> String {
     out
 }
 
+/// `s` cut to `max_chars` keeping its start and its end (an ask often closes a long mail): about
+/// two thirds from the start, the rest from the end, a "[…]" line between. Unchanged when short.
+pub fn head_tail(s: &str, max_chars: usize) -> (String, bool) {
+    let n = s.chars().count();
+    if n <= max_chars {
+        return (s.to_string(), false);
+    }
+    let head_n = max_chars * 2 / 3;
+    let tail_n = max_chars.saturating_sub(head_n + 5);
+    let (head, _) = truncate_chars(s, head_n);
+    let head = head.trim_end_matches(" […]").trim_end().to_string();
+    let tail: String = s.chars().skip(n - tail_n).collect();
+    // Start the tail at a word.
+    let tail = match tail.find(char::is_whitespace) {
+        Some(i) if i < tail.len() / 3 => tail[i..].trim_start().to_string(),
+        _ => tail,
+    };
+    (format!("{head}\n[…]\n{tail}"), true)
+}
+
 /// The input of the automatic one-line summary and its verdict (§4.1): subject, participants,
-/// the newest four messages in full (up to 4,000 characters for the newest, 1,800 for the
-/// others), each older one as a stub line (sender, date, first 160 characters; the newest
-/// eight), quoted history out, a paragraph already seen in an earlier message (a signature, a
-/// legal footer) left out, links shortened to their host, 8,000 characters at most. An older
-/// message from someone else with an open ask (a question or a request, and the owner has not
-/// written since) is kept in full instead of as a stub, so an early unanswered question is not
-/// lost. Pure and deterministic: the same thread gives the same bytes. `owner`: his addresses.
+/// the newest four messages in full (up to 4,000 characters for the newest, its start and its
+/// end; 1,800 for the others), each older one as a stub line (sender, date, first 160
+/// characters; the newest eight), quoted history out, a paragraph that a newer message repeats
+/// (a signature, a legal footer) left out of the older one, links shortened to their host,
+/// 8,000 characters at most. An older message from someone else with an open ask (a question
+/// or a request, and the owner has not written since) is kept in full instead of as a stub, so
+/// an early unanswered question is not lost; when the cap bites, older full messages become
+/// stubs again (plain ones before ones with an open ask), never the newest. `truncated` is set
+/// whenever anything was cut or left out. Pure and deterministic: the same thread gives the
+/// same bytes. `owner`: his addresses.
 pub fn fit_line(detail: &ThreadDetail, owner: &[String]) -> FittedThread {
     let msgs: Vec<&crate::types::MessageView> = detail.messages.iter().filter(|m| !m.draft).collect();
     let mine = |m: &crate::types::MessageView| m.from.iter().any(|p| owner.iter().any(|a| a.eq_ignore_ascii_case(&p.email)));
@@ -326,12 +349,12 @@ pub fn fit_line(detail: &ThreadDetail, owner: &[String]) -> FittedThread {
         let l = text.to_lowercase();
         text.contains('?') || super::reply::facts::ASK_MARKERS.iter().any(|k| l.contains(k))
     };
+    // Repeated paragraphs, walked newest first: the newest message keeps its copy (a reminder
+    // that repeats an earlier mail word for word is still read), older ones lose theirs.
     let mut seen_paras: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut full: Vec<(usize, String)> = Vec::new();
-    let mut stubs: Vec<(usize, String)> = Vec::new();
-    for (i, m) in msgs.iter().enumerate() {
-        let raw = shorten_urls(&body_of(m));
-        // Paragraphs already seen in an earlier message (signatures, footers) are left out.
+    let mut bodies: Vec<String> = vec![String::new(); n];
+    for i in (0..n).rev() {
+        let raw = shorten_urls(&body_of(msgs[i]));
         let mut kept: Vec<&str> = Vec::new();
         for p in raw.split("\n\n") {
             let key: String = p.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -341,11 +364,24 @@ pub fn fit_line(detail: &ThreadDetail, owner: &[String]) -> FittedThread {
             kept.push(p);
         }
         let body = kept.join("\n\n");
-        let body = if body.trim().is_empty() { "(no text)".to_string() } else { body };
-        let is_full = i >= full_from || open_ask(i, &body);
-        if is_full {
-            let cap = if i + 1 == n { LINE_NEWEST_CHARS } else { LINE_OTHER_CHARS };
-            let (b, _) = truncate_chars(&body, cap);
+        bodies[i] = if body.trim().is_empty() { "(no text)".to_string() } else { body };
+    }
+    let stub_of = |i: usize| -> String {
+        let one: String = bodies[i].split_whitespace().collect::<Vec<_>>().join(" ");
+        let (b, _) = truncate_chars(&one, LINE_STUB_CHARS);
+        let who = msgs[i].from.first().map(fmt_participant).unwrap_or_else(|| "(unknown)".into());
+        format!("- {who}, {}: {b}", &fmt_date(msgs[i].date)[..10])
+    };
+    let mut cut_any = false;
+    // (index, block, promoted for an open ask)
+    let mut full: Vec<(usize, String, bool)> = Vec::new();
+    let mut stubs: Vec<usize> = Vec::new();
+    for (i, m) in msgs.iter().enumerate() {
+        let body = &bodies[i];
+        let promoted = i < full_from && open_ask(i, body);
+        if i >= full_from || promoted {
+            let (b, cut) = if i + 1 == n { head_tail(body, LINE_NEWEST_CHARS) } else { truncate_chars(body, LINE_OTHER_CHARS) };
+            cut_any |= cut;
             let mut s = format!("From: {}\n", fmt_list(&m.from));
             if !m.to.is_empty() {
                 s.push_str(&format!("To: {}\n", fmt_list(&m.to)));
@@ -354,16 +390,11 @@ pub fn fit_line(detail: &ThreadDetail, owner: &[String]) -> FittedThread {
                 s.push_str(&format!("Cc: {}\n", fmt_list(&m.cc)));
             }
             s.push_str(&format!("Date: {}\n\n{b}", fmt_date(m.date)));
-            full.push((i, s));
+            full.push((i, s, promoted));
         } else {
-            let one: String = body.split_whitespace().collect::<Vec<_>>().join(" ");
-            let (b, _) = truncate_chars(&one, LINE_STUB_CHARS);
-            let who = m.from.first().map(fmt_participant).unwrap_or_else(|| "(unknown)".into());
-            stubs.push((i, format!("- {who}, {}: {b}", &fmt_date(m.date)[..10])));
+            stubs.push(i);
         }
     }
-    let dropped = stubs.len().saturating_sub(LINE_MAX_STUBS);
-    let stubs: Vec<(usize, String)> = stubs.split_off(dropped);
     let mut people: Vec<String> = Vec::new();
     for m in &msgs {
         for p in m.from.iter().chain(&m.to).chain(&m.cc) {
@@ -375,36 +406,45 @@ pub fn fit_line(detail: &ThreadDetail, owner: &[String]) -> FittedThread {
     }
     people.truncate(12);
     let subject = if detail.subject.trim().is_empty() { "(no subject)" } else { detail.subject.trim() };
-    let mut text = format!("Subject: {subject}\nParticipants: {}\n", people.join(", "));
-    if dropped > 0 {
-        text.push_str(&format!("[{dropped} earlier message(s) omitted]\n"));
-    }
-    if !stubs.is_empty() {
-        text.push_str("Earlier messages, in brief:\n");
-        for (_, s) in &stubs {
-            text.push_str(s);
-            text.push('\n');
-        }
-    }
-    text.push('\n');
-    // Newest first when the cap bites: the newest message is never the one cut away.
-    let mut blocks: Vec<String> = full.iter().map(|(_, s)| s.clone()).collect();
     let sep = "\n\n---\n\n";
-    let mut truncated = dropped > 0 || !stubs.is_empty();
+    let head_of = |stubs: &[usize]| -> (String, usize) {
+        let mut st = stubs.to_vec();
+        st.sort_unstable();
+        let dropped = st.len().saturating_sub(LINE_MAX_STUBS);
+        let st = &st[dropped..];
+        let mut text = format!("Subject: {subject}\nParticipants: {}\n", people.join(", "));
+        if dropped > 0 {
+            text.push_str(&format!("[{dropped} earlier message(s) omitted]\n"));
+        }
+        if !st.is_empty() {
+            text.push_str("Earlier messages, in brief:\n");
+            for &i in st {
+                text.push_str(&stub_of(i));
+                text.push('\n');
+            }
+        }
+        text.push('\n');
+        (text, dropped)
+    };
+    // Over the cap: an older full message goes back to a stub, plain ones (oldest first)
+    // before ones kept for an open ask; the newest is never the one taken out.
     loop {
-        let total = text.chars().count() + blocks.iter().map(|b| b.chars().count() + sep.len()).sum::<usize>();
-        if total <= LINE_MAX_CHARS || blocks.len() <= 1 {
+        let (text, _) = head_of(&stubs);
+        let total = text.chars().count() + full.iter().map(|(_, b, _)| b.chars().count() + sep.len()).sum::<usize>();
+        if total <= LINE_MAX_CHARS || full.len() <= 1 {
             break;
         }
-        blocks.remove(0);
-        truncated = true;
+        let k = full[..full.len() - 1].iter().position(|(_, _, pr)| !pr).unwrap_or(0);
+        let (i, _, _) = full.remove(k);
+        stubs.push(i);
     }
-    let body = blocks.join(sep);
+    let (mut text, _) = head_of(&stubs);
+    let body = full.iter().map(|(_, b, _)| b.as_str()).collect::<Vec<_>>().join(sep);
     let room = LINE_MAX_CHARS.saturating_sub(text.chars().count());
     let (body, cut) = truncate_chars(&body, room.max(200));
     text.push_str(&body);
-    let included = blocks.len();
-    FittedThread { text, truncated: truncated || cut, omitted: n - included, included }
+    let included = full.len();
+    FittedThread { text, truncated: cut_any || cut || !stubs.is_empty(), omitted: n - included, included }
 }
 
 #[cfg(test)]
@@ -583,6 +623,96 @@ mod tests {
         assert!(f.text.contains("कृपया भुगतान की पुष्टि करें"));
         assert!(f.text.starts_with("Subject: (no subject)\nParticipants: Ann <ann@x.com>"));
         assert_eq!(shorten_urls("a http://x.org/p b https://y.io c http d"), "a x.org b y.io c http d");
+    }
+
+    #[test]
+    fn fit_line_keeps_the_end_of_a_long_newest_mail_and_a_verbatim_reminder() {
+        // One long mail whose ask is in its closing paragraph.
+        let long = format!("<p>{}</p><p>Can you approve the revised PO-4471 total by Friday?</p>", "Background on the order and its history. ".repeat(200));
+        let t = ThreadDetail { id: "t".into(), account_id: "a".into(), subject: "PO".into(), messages: vec![msg("1", "Ann", 100, &long)] };
+        let f = fit_line(&t, &[]);
+        assert!(f.text.contains("approve the revised PO-4471 total by Friday?"), "the closing ask stays");
+        assert!(f.text.contains("[…]"));
+        assert!(f.truncated, "a cut single mail says so");
+        assert!(f.text.chars().count() <= LINE_MAX_CHARS);
+        // A reminder that repeats an earlier mail word for word: the newest keeps its text.
+        let ask = "Please send the signed agreement for the Kathmandu warehouse lease this week.";
+        let t = ThreadDetail {
+            id: "t".into(),
+            account_id: "a".into(),
+            subject: "Lease".into(),
+            messages: vec![msg("1", "Ann", 100, &format!("<p>{ask}</p>")), msg("2", "Ann", 200, &format!("<p>{ask}</p>"))],
+        };
+        let f = fit_line(&t, &[]);
+        assert_eq!(f.text.matches(ask).count(), 1);
+        let newest = f.text.rsplit("---").next().unwrap();
+        assert!(newest.contains(ask) && !newest.contains("(no text)"), "{}", f.text);
+        assert!(!f.truncated, "nothing cut");
+    }
+
+    #[test]
+    fn fit_line_turns_an_open_ask_back_into_a_stub_under_the_cap_not_into_nothing() {
+        let owner = vec!["me@x.com".to_string()];
+        let big = |i: usize| format!("<p>Update {i}. {}</p>", "Plenty of words in this update. ".repeat(70));
+        let mut messages = vec![msg("m0", "Bob", 1_000, "<p>Can you confirm the PO-4471 cap by Friday?</p>")];
+        for i in 1..10 {
+            messages.push(msg(&format!("m{i}"), "Ann", 1_000 + i as i64 * 100, &big(i)));
+        }
+        let t = ThreadDetail { id: "t".into(), account_id: "a".into(), subject: "Plans".into(), messages };
+        let f = fit_line(&t, &owner);
+        assert!(f.text.chars().count() <= LINE_MAX_CHARS);
+        assert!(f.text.contains("Can you confirm the PO-4471 cap by Friday?"), "{}", f.text);
+        assert!(f.text.contains("Update 9."), "the newest stays");
+    }
+
+    /// `line_eval` (ai-speed §4.1), the local, deterministic part: synthetic threads built to
+    /// be hard for a trimmed input, each with the gold open ask that must reach the model in
+    /// full; the block stays under the cap and is the same bytes every time. The recorded part
+    /// (the model's verdict with the old and new fitter) needs the owner's run.
+    #[test]
+    fn line_eval_local_hard_cases_keep_the_gold_ask() {
+        let owner = vec!["me@x.com".to_string()];
+        let filler = |n: usize| "Status notes and figures 4471 for the record. ".repeat(n);
+        let footer = "<p>This message and any attachments are confidential and intended only for the named recipient.</p>";
+        let cases: Vec<(&str, Vec<MessageView>, &str)> = vec![
+            (
+                "early ask, nine messages",
+                (0..9)
+                    .map(|i| if i == 1 { msg("m1", "Bob", 1_100, "<p>Could you sign off the Q3 budget of ₹12 lakh?</p>") } else { msg(&format!("m{i}"), "Ann", 1_000 + i as i64 * 100, &format!("<p>{}</p>", filler(30))) })
+                    .collect(),
+                "sign off the Q3 budget of ₹12 lakh?",
+            ),
+            (
+                "decision reversed late",
+                vec![
+                    msg("m0", "Bob", 1_000, "<p>We will ship on Monday.</p>"),
+                    msg("m1", "Ann", 1_100, &format!("<p>{}</p>", filler(40))),
+                    msg("m2", "Bob", 1_200, "<p>Change of plan: can we ship on Thursday instead?</p>"),
+                ],
+                "can we ship on Thursday instead?",
+            ),
+            (
+                "footer longer than the mail",
+                vec![
+                    msg("m0", "Ann", 1_000, &format!("<p>Hi.</p>{footer}{footer}")),
+                    msg("m1", "Ann", 1_100, &format!("<p>Please confirm receipt of the invoice.</p>{footer}")),
+                ],
+                "Please confirm receipt of the invoice.",
+            ),
+            ("devanagari", vec![msg("m0", "Ram", 1_000, &format!("<p>{}</p><p>कृपया भुक्तानी कहिले हुन्छ भन्नुहोस्?</p>", "पृष्ठभूमि विवरण। ".repeat(400)))], "कृपया भुक्तानी कहिले हुन्छ भन्नुहोस्?"),
+            (
+                "long forwarded chain, ask in the newest's last line",
+                (0..14).map(|i| msg(&format!("m{i}"), if i % 2 == 0 { "Ann" } else { "Bob" }, 1_000 + i as i64 * 100, &format!("<p>{}</p>{}", filler(60), if i == 13 { "<p>Can you approve the transfer today?</p>" } else { "" }))).collect(),
+                "Can you approve the transfer today?",
+            ),
+        ];
+        for (name, messages, gold) in cases {
+            let t = ThreadDetail { id: "t".into(), account_id: "a".into(), subject: name.into(), messages };
+            let f = fit_line(&t, &owner);
+            assert!(f.text.contains(gold), "{name}: gold ask missing\n{}", f.text);
+            assert!(f.text.chars().count() <= LINE_MAX_CHARS, "{name}: over the cap");
+            assert_eq!(fit_line(&t, &owner), f, "{name}: not deterministic");
+        }
     }
 
     #[test]

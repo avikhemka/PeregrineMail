@@ -74,6 +74,9 @@ pub const WINDOW: usize = 300;
 pub const CONCURRENCY: usize = 2;
 pub const EFFORT_AUTO: Effort = Effort::Low;
 /// The sentence and its "Action for you" verdict line, with room for Devanagari.
+/// The shortest system prompt worth a cache breakpoint (the provider's minimum cacheable
+/// prefix on the current models, by the local estimate).
+pub const CACHE_MIN_TOKENS: usize = 512;
 const LINE_MAX_TOKENS: u32 = 200;
 /// Answer chips' lite chips on the line (§7.6): the reply budget rises by this much.
 const LINE_CHIPS_TOKENS: u32 = 160;
@@ -933,6 +936,11 @@ impl AutoAi {
 
     #[allow(clippy::too_many_arguments)]
     fn prepared(&self, p: Provider, model: &str, system: String, user: String, fit: &context::FittedThread, max_tokens: u32, schema: Option<Value>, kind: &'static str) -> Prepared {
+        // The system prompt is the same for every thread that day (§4.3): cached when it is long
+        // enough to be cached at all (shorter prefixes are never cached by the provider, and a
+        // breakpoint on one does nothing). The queue runs in bursts, so reads follow writes;
+        // spread-out lines pay a write each (cents a year either way): this is for the wait.
+        let cache_system = context::estimate_tokens(&system) >= CACHE_MIN_TOKENS;
         let messages = prompts::messages(system, user);
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
         Prepared {
@@ -954,9 +962,7 @@ impl AutoAi {
             },
             temperature: 0.2,
             effort: EFFORT_AUTO,
-            // The system prompt is the same for every thread that day (§4.3): cached, mainly
-            // for the shorter wait.
-            cache_system: true,
+            cache_system,
             cache_user_prefix: None,
             cache_user_second: None,
             length_check: None,

@@ -886,6 +886,12 @@ impl AiService {
                 self.appdb()?.setting_delete(p.s_default_model()).map_err(|e| err("internal", e.to_string()))?;
             } else {
                 self.set_setting(p.s_default_model(), &m)?;
+                // Choosing a default model means "use this one": under the recommended preset
+                // every job would otherwise keep its recommended model and the choice would do
+                // nothing. The preset goes back to `custom` (the same call can set it again).
+                if input.model_preset.is_none() && self.model_preset() == Preset::Recommended {
+                    self.set_setting(recommended::S_MODEL_PRESET, Preset::Custom.id())?;
+                }
             }
         }
         if let Some(changes) = input.job_models {
@@ -1023,7 +1029,7 @@ impl AiService {
                 model,
                 self.model_info(p, model).and_then(|m| m.max_output_tokens),
                 feature,
-                provider::Thinking::for_kind(kind),
+                provider::Thinking::for_job(kind, model),
             ),
         }
     }
@@ -1647,7 +1653,7 @@ impl AiService {
                     pv.max_tokens,
                     (!no_effort).then_some(p.effort),
                     p.cache_system,
-                    provider::Thinking::for_kind(p.kind),
+                    provider::Thinking::for_job(p.kind, &pv.model),
                 );
                 match (p.cache_user_prefix, p.cache_user_second) {
                     (Some(a), Some(b)) => anthropic::cache_user_prefixes(&mut req.body, &[a, b]),
@@ -1829,12 +1835,18 @@ impl AiService {
         let Some(f) = self.inflight.lock().remove(request_id) else { return false };
         f.abort.abort();
         f.rec.record_later(f.meter.partial(), spend::OUTCOME_CANCELLED);
-        sink.error(AiErrorEvent {
+        let ev = AiErrorEvent {
             request_id: request_id.into(),
             code: "cancelled".into(),
             message: "Cancelled.".into(),
             retry_after: None,
-        });
+        };
+        // A chips call: nothing can join it or draft from its painted heads any more, and a
+        // ⇧S that had joined it is told.
+        for j in self.forget_running(request_id) {
+            j.error(ev.clone());
+        }
+        sink.error(ev);
         true
     }
 

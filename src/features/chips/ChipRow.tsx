@@ -131,14 +131,19 @@ export function ChipRow({ threadId, detail, keysActive, summaryStale = false }: 
   );
 
   if (state === "loading") {
+    // The preview line's place is kept while loading: the first painted chip brings its line,
+    // and nothing below the row moves when it does (ai-speed §2.3).
     return wrap(
       "loading",
-      <div className="chip-line" aria-busy="true">
-        <span className="chip-skel" aria-hidden="true" />
-        <span className="chip-skel chip-skel--2" aria-hidden="true" />
-        <span className="chip-skel chip-skel--3" aria-hidden="true" />
-        <span className="chip-muted">Finding answers…</span>
-      </div>,
+      <>
+        <div className="chip-line" aria-busy="true">
+          <span className="chip-skel" aria-hidden="true" />
+          <span className="chip-skel chip-skel--2" aria-hidden="true" />
+          <span className="chip-skel chip-skel--3" aria-hidden="true" />
+          <span className="chip-muted">Finding answers…</span>
+        </div>
+        <div className="chip-preview chip-preview--held" aria-hidden="true" />
+      </>,
     );
   }
   if (state === "error") {
