@@ -62,6 +62,23 @@ docs/m1-design.md "Focus mode and Think later". Not run against real accounts; t
 still counts parked unread conversations. `focus.order` is in Settings › Reading › Focus mode and
 in the focus bar.
 
+**Delight and Focus (owner request, 6 Dec 2026, branch `delight-focus`, unreleased; spec
+docs/delight-and-focus.md).** Smart in Focus is routing, not a score: sections fixed at the
+session's start (Needs you, New today, This week, then the backlog month by month; people first,
+automated mail in sender batches), a frozen capture per session so reading, replying, an AI
+summary or toggling Newest and back never reorder the walk (the §1.3 repros fail on 0.2.17 and
+pass now). The bar shows the section and what is left in it, a segmented rail, accurate chips;
+`]` / `[` move between sections; a checkpoint card after this week's sections. Delight: an
+activity ledger (counts only, app DB migration 10, 400 days), time bought back from a versioned
+Keystroke-Level model ("How we count"), the message slot, rolling digits, the end card's
+bought back / clicks / inbox line / projection, the Esc summary toast, zero states, inbox
+milestones, the sidebar Today line, the inbox "N need you" chip, Your week, Settings › Reading ›
+Progress and celebration (Full / Quiet / Off; Off records nothing). Manual check against the
+fixture (`PEREGRINE_HOME=<fixture> PEREGRINE_NO_ENGINE=1 pnpm tauri dev`, `G F` on Smart, note
+the first conversation, Newest then Smart): not run in this session (headless agent); the Rust
+repros and the e2e "Newest then Smart: the same conversation" case cover it. Not run against
+real accounts.
+
 **Signature library (owner request, 3 Dec 2026, branch `signature-library`).** Signatures are
 saved locally and shared by every identity: Settings → Identities → Saved signatures (New, Edit
 with paste of rich HTML / images, Rename, Duplicate, Delete — confirmed when in use, users fall

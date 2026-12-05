@@ -3673,12 +3673,27 @@ Design, keys and the order: [docs/focus-mode.md](focus-mode.md). Contract summar
   (`Workflow::tick`) marks them back without a `snooze:returned` event (no notification). A reply
   from someone else (`is_human_reply_from_other`, from `mail:changed`, and at launch) brings a
   parked conversation back at once.
-- **Focus queue** (`focus::focus_queue {view, skip, limit, order}`): the view's snapshot, each
-  row's signals (split feature cache: person / direct / senders and, new in features format 2,
-  `lastMessageReceivedTimestamp` / `lastMessageSentTimestamp`; `ai_cache_asks`; the READ-3 trust
-  set's sent-to counts), ranked (smart = score, then newest), cached per (view, order) for 60 s
-  for later pages (each page re-checked against the current snapshot). When split membership is
-  current, inbox threads' features need no reads at all. Starred (a rowid snapshot) is refused.
+- **Focus queue** (`focus::focus_queue {view, session, order, skip, decided, limit, from}`,
+  docs/delight-and-focus.md §3): a session made by the UI (`id`, `t0` ms, `tzOffsetMin` east of
+  UTC) is captured once: each row's signals (split feature cache: person / direct / senders /
+  times and, new in features format 3, `primary`, the latest outside sender; `ai_cache_asks`
+  read once; the READ-3 trust set) and its Smart section (Needs you, New today, This week, one
+  local month at a time; Think later: Back, On the pile). The capture is frozen in an LRU of 4
+  (no timer; `focus_end` drops it; an unknown session is captured again with the same `t0`).
+  Each order is a sort of the frozen rows (tier, sender batch, time, id), built once. Every page
+  re-checks membership against the current snapshot (I7), counts `left` per section excluding
+  `decided`, starts at `from`'s first row and reports the `span` it accounts for. Features are
+  never all-or-nothing: the last split membership supplies every id it covers even when older
+  than the data version (version-checked, only changed threads re-read); past the read cap the
+  response says `partial` and `person` / `direct` are null. `focus_counts {view, tzOffsetMin}`
+  (the inbox chip) uses the same rules at now, cached per (view, data version, local day).
+- **Activity** (`appdb/activity.rs`, migration 10, docs/delight-and-focus.md §6): `activity_count
+  (day, kind, surface, via, n)` and `activity_day` (focus sessions / ms, caught up, zeros, inbox
+  open / low / close, backlog close), counts only (no ids, subjects or addresses), 400 days.
+  `activity_bump {bump}` (the UI ledger's flush; at most once a minute it also samples the
+  unified inbox snapshot's size and backlog), `activity_summary {today, days}` (rows plus
+  caughtUpDays7, lowestSince, start, pace7), `activity_clear`. Seconds are never stored: the UI's
+  versioned time model (`features/delight/timeModel.ts`) computes them at display.
 - **UI**: `focusStore` (the walk; `FocusSession` is pure and unit-tested) and `thinkLaterStore`
   (optimistic pile; `ProjectedRows` hides parked rows from inbox views and un-parked ones from the
   pile view until the requery). The shell keeps one set of key handlers: in focus `move()` skips /
@@ -3686,5 +3701,8 @@ Design, keys and the order: [docs/focus-mode.md](focus-mode.md). Contract summar
   opens the next, Z's undo branches return to the undone conversation, and with no conversation
   on screen (lining up, the end card) list keys are off (`focusIdle`) so nothing acts on the
   hidden list's cursor row.
-- **Benches**: `focus.queue_first` / `focus.queue_page` (Rust, 100k fixture), `ui.focus_decide`
-  / `ui.focus_skip` (bench/ui).
+- **Benches**: `focus.queue_first` / `focus.queue_page` / `focus.queue_reorder` /
+  `focus.counts` (Rust, 100k fixture), `activity.bump` / `activity.summary` (app DB),
+  `ui.focus_decide` / `ui.focus_skip` / `ui.focus_reorder` / `ui.focus_reorder_back` /
+  `ui.focus_section_jump` / `ui.focus_end_card` / `ui.zero_state` / `ui.week_popover` /
+  `ui.delight_overhead` (bench/ui).

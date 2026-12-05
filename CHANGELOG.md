@@ -5,6 +5,29 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased
+
+### New
+- Focus's Smart order now works through your mail in sections you can see: what needs you first, then today's mail, this week's, and then your backlog one month at a time. The bar shows which section you're in and how many are left in it.
+- Press `]` in Focus to skip to the next section, or `[` to go back to the previous one.
+- Mail from the same sender, like a run of notifications, now comes one after another in Focus, so you can clear it in a row.
+- When you've handled everything from this week, Focus tells you you're caught up and offers a natural place to stop, or to keep going into the backlog.
+- See the time Peregrine buys back for you: a careful estimate of the minutes and clicks you saved, with "How we count" explaining every number. Everything stays on your Mac.
+- A quiet "Today" line in the sidebar and a "Your week" view show what you've handled and how your inbox is shrinking.
+- Inbox zero, a cleared split, a finished month and a shrinking inbox now each get a calm moment of their own.
+- The inbox shows how many people are waiting on you, with one press to start Focus.
+- Settings → Reading → Progress and celebration lets you tone all of this down or turn it off.
+
+### Improved
+- Focus shows your pace and roughly how long is left, and the count and progress bar move as you go.
+- Switching between Smart, Newest and Oldest in Focus keeps your place.
+- The reasons shown for each conversation in Focus are now accurate.
+
+### Fixed
+- Smart order in Focus no longer starts in an unexplained month, or jumps to a different one when you switch to Newest or Oldest and back.
+- Smart order no longer changes because you read a conversation, or because an AI summary arrived.
+- Focus no longer says "Automated" or "Cc or list" about mail when it doesn't know.
+
 ## 0.2.17 — 6 Dec 2026
 
 ### New
