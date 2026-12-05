@@ -363,3 +363,26 @@ default `if_no_reply = 1`, no-snoozed-category fallback), `migrations.rs` column
 4. Copy pass (§7), palette aliases, menu.json, sheet, settings tips.
 5. e2e, annotations, inventory; bench budgets; CHANGELOG "## Unreleased"; docs/m1-design.md and
    docs/focus-mode.md pointers to this file; STATUS.md line.
+
+## 13. As built (implementation notes)
+
+- `remind_set` returns `RemindSetResult { reminders, replaced }`: `replaced` is what the call
+  replaced, as it was, which the UI keeps for `Z`. `Z` calls `remind_restore { threadIds,
+  previous }`: a snooze updated in place gets its old time and mode back, a follow-up it
+  replaced is active again, anything new is cancelled (a conversation that left the inbox moves
+  back, no returned marker).
+- A conversation that already has an active snooze keeps it: `remind_set` updates its time and
+  mode in place (it stays away; nothing moves twice). An inbox conversation with a follow-up gets
+  a snooze and the follow-up ends.
+- Every `remind_set` is one App-DB write transaction (`AppDb::remind_write`); the Reminders list
+  reads its display fields in one batched mail-DB query (`moves::thread_briefs`).
+- `ReturnedView.regardless`: a "regardless" follow-up that fires is marked "Reminder", not
+  "No reply" (someone may have written).
+- The Reminders view renders 60 rows at first and more as it scrolls or the cursor nears the end
+  (a spacer keeps the scrollbar true): 2,000 rows at once cost G H ~300 ms in the mock, 60 cost
+  ~20 ms.
+- The mock takes `?reminders=N` (N reminders at start, half away, half watched).
+- The conversation header's Snooze button is now "Remind me" with the bell.
+- Measured (MacBook, loaded machine): `ui.remind_apply` p95 ~17 ms, `ui.remind_apply_500` ~15 ms,
+  `ui.reminders_view_open` (2,000) ~23 ms; Rust `remind.set_bulk_2000` ~95-130 ms,
+  `remind.list_2000` ~15-20 ms (release).

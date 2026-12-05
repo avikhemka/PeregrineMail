@@ -773,3 +773,7 @@ fn due_reminder_waits_for_a_sync_pass() {
 // Think later (docs/focus-mode.md §5), with the helpers above.
 #[path = "thinklater_tests.rs"]
 mod thinklater_tests;
+
+// Remind me (docs/remind-me.md), with the helpers above.
+#[path = "remind_tests.rs"]
+mod remind_tests;

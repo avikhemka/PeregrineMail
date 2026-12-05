@@ -150,7 +150,8 @@ test("1 on a prepared chip: Reply all opens with the finished reply in the same 
   // The signature and the quote come after the draft, once.
   await sleep(200);
   assert.equal(await app.eval(() => document.querySelectorAll("section.composer .ed-body [data-peregrine-quote]").length), 1, "one quote");
-  await app.press("mod+enter");
+  // ⌘⇧↵: send and stay (⌘↵ marks the conversation done and opens the next, CMP-8).
+  await app.press("mod+shift+enter");
   s = await cpUntil(app, (x) => !x.composer && x.state === "quiet", "sent: the row is quiet");
   assert.match(s.rowText, /You replied just now/);
 });
@@ -482,7 +483,8 @@ test("Send later on a chip draft with a blank: the first time picked holds it ('
   assert.ok(s.composer, "not scheduled");
   await app.press("mod+shift+l");
   await app.page.waitForSelector("[role=dialog].when");
-  await app.press("mod+1");
+  // ⌘⇧↵ on the first preset: schedule and stay on the conversation (⌘↵'s mark done would move on).
+  await app.press("mod+shift+enter");
   s = await cpUntil(app, (x) => !x.composer, "scheduled");
   // The row says it is scheduled, not that he replied.
   s = await cpUntil(app, (x) => /Reply scheduled for/.test(x.rowText ?? ""), "row: scheduled");
@@ -496,7 +498,7 @@ test("Undo send: the row is live again and the draft reopens with its chip statu
   await cpUntil(app, (x) => x.composer?.phase === "flags", "one blank", 6000);
   await app.press("mod+enter");
   await cpUntil(app, (x) => /1 blank left/.test(x.composer?.confirm ?? ""), "held once");
-  await app.press("mod+enter");
+  await app.press("mod+shift+enter"); // send and stay on the conversation (⌘↵ would move on)
   await cpUntil(app, (x) => !x.composer && x.state === "quiet", "sent: You replied");
   await app.press("z");
   let s = await cpUntil(app, (x) => x.composer, "undone: the draft reopened", 4000);

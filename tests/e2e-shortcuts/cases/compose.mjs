@@ -228,8 +228,8 @@ const CONTEXTS = {
   },
   async "when-picker"(app) {
     await app.press("h");
-    await app.until((s) => s.dialogs.some((d) => /^Snooze/.test(d)), "snooze picker open");
-    return { typed: true, still: (s) => s.dialogs.some((d) => /^Snooze/.test(d)) };
+    await app.until((s) => s.dialogs.some((d) => /^Remind me/.test(d)), "snooze picker open");
+    return { typed: true, still: (s) => s.dialogs.some((d) => /^Remind me/.test(d)) };
   },
   async "ai-ask"(app) {
     await app.press("shift+a");
@@ -836,9 +836,9 @@ test("Snoozed: ⌘↵ (done) on a reply opens the next snoozed conversation", { 
   for (let i = 0; i < 3; i++) {
     const row = (await listReady(app)).cursor;
     await app.press("h");
-    await app.until((x) => x.dialogs.some((d) => /Snooze/.test(d ?? "")), "snooze picker");
+    await app.until((x) => x.dialogs.some((d) => /^Remind me/.test(d ?? "")), "snooze picker");
     await app.press(`mod+${i + 1}`);
-    await app.until((x) => !x.dialogs.some((d) => /Snooze/.test(d ?? "")) && !x.rows.some((r) => r.id === row.id), "snoozed away");
+    await app.until((x) => !x.dialogs.some((d) => /^Remind me/.test(d ?? "")) && !x.rows.some((r) => r.id === row.id), "snoozed away");
   }
   await app.press("g h");
   await app.until((x) => x.title === "Reminders", "Snoozed");
@@ -1422,7 +1422,7 @@ test("⌘⇧L does nothing in the list or a conversation", { covers: ["composer.
 
 // ── composer.remind (⌘⇧H, ⌘⌥R) ───────────────────────────────────────
 
-test("⌘⇧H opens the Remind picker ('if no reply'); ⌘⇧H again toggles 'regardless'; '2d' sets the chip; ⌘⌥R reopens it; Tab → Remove clears it", { covers: ["composer.remind@composer", "composer.remind@when-picker", "remindPicker.options@when-picker", "whenPicker.typed@when-picker"] }, async (app) => {
+test("⌘⇧H opens the Remind picker ('if no reply'); ⌘⇧H and Tab toggle 'regardless'; '2d' sets the chip; ⌘⌥R reopens it; ⇧Tab → Remove clears it", { covers: ["composer.remind@composer", "composer.remind@when-picker", "remindPicker.options@when-picker", "remindPicker.mode@when-picker", "whenPicker.typed@when-picker"] }, async (app) => {
   let c = await compose(app);
   assert.ok(!c.remind, "no reminder yet");
   await focusSubject(app);
@@ -1434,6 +1434,10 @@ test("⌘⇧H opens the Remind picker ('if no reply'); ⌘⇧H again toggles 're
   c = await cmpUntil(app, (x) => /regardless/.test(x.remindHead), "⌘⇧H toggled to regardless");
   await app.press("mod+shift+h");
   c = await cmpUntil(app, (x) => /if no reply/.test(x.remindHead), "and back");
+  await app.press("tab");
+  c = await cmpUntil(app, (x) => /regardless/.test(x.remindHead), "Tab toggles too (Superhuman's key)");
+  await app.press("tab");
+  c = await cmpUntil(app, (x) => /if no reply/.test(x.remindHead), "Tab back");
   await app.type("2d");
   const w = await whenLine(app);
   assert.ok(w.ok && w.label.startsWith("2d →"), `preview ${w.label}`);
@@ -1448,13 +1452,13 @@ test("⌘⇧H opens the Remind picker ('if no reply'); ⌘⇧H again toggles 're
   let wl = await whenLine(app);
   assert.ok(/Now /.test(wl.title), `"Now …" line: ${wl.title}`);
   assert.deepEqual(wl.options, ["ifNoReply:true", "regardless:false", "remove:null"]);
-  await app.press("tab");
-  assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-opt")), "ifNoReply", "Tab moves to the options row");
+  await app.press("shift+tab");
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-opt")), "ifNoReply", "⇧Tab moves to the options row");
   await app.press("right");
   assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-opt")), "regardless");
   await app.press("shift+tab");
   assert.equal(await app.eval(() => document.activeElement?.classList.contains("when-input")), true, "⇧Tab back to the field");
-  await app.press("tab");
+  await app.press("shift+tab");
   await app.press("right", "right");
   assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-opt")), "remove");
   await app.press("enter");
@@ -1529,7 +1533,7 @@ test("A reply sent with a reminder: the toast says when; the reminder is listed 
   await app.until((x) => x.title === "Reminders", "Reminders view");
   const kinds = await waitFor(app, async () => {
     const k = await app.eval(() => [...document.querySelectorAll(".snz-row")].map((r) => `${r.getAttribute("data-kind")}|${r.querySelector(".snz-kind")?.textContent}`));
-    return k.some((x) => x === "remind|Reminder · if no reply") ? k : null;
+    return k.some((x) => x === "watch|if no reply") ? k : null;
   }, "the reminder is listed once the send is confirmed", 30_000);
   assert.ok(kinds.length >= 1);
 });
@@ -1632,7 +1636,7 @@ test("⌫ and ⌘↵ in the list, in Snoozed and in a field never touch a schedu
   await app.press("g i");
   await listReady(app);
   await app.press("h");
-  await app.until((x) => x.dialogs.some((d) => /^Snooze/.test(d)), "snooze picker");
+  await app.until((x) => x.dialogs.some((d) => /^Remind me/.test(d)), "snooze picker");
   await app.press("mod+1");
   await app.until((x) => !x.dialogs.length, "snoozed");
   await app.press("g h");

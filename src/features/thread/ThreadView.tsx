@@ -874,7 +874,7 @@ function ThreadReminder({ threadId }: { threadId: string }) {
   if (!f) return null;
   return (
     <span className="tv-remind" data-tip="Change or remove the reminder" data-cmd="snooze.open">
-      <IconBell /> Reminder {shortWhen(f.due)} · {modeText(f.cancelOnReply)}
+      <IconBell /> Reminder {shortWhen(f.due)} · {modeText(f.ifNoReply)}
     </span>
   );
 }

@@ -96,6 +96,9 @@ export function remindValidator(sendAt?: number): (r: WhenOk) => string | null {
 
 export const modeText = (ifNoReply: boolean) => (ifNoReply ? "if no reply" : "regardless");
 
+/** The Remind me picker's title tip (docs/remind-me.md §8): where mail with no time goes. */
+export const REMIND_TITLE_TIP = "No time in mind? T puts it on Think later.";
+
 const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const pad = (n: number) => String(n).padStart(2, "0");

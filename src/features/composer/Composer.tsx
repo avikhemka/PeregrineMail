@@ -1111,20 +1111,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             presetInputs={REMIND_PRESETS}
             base={keeps ? new Date(scheduled!.at * 1000) : undefined}
             validate={remindValidator(keeps ? scheduled!.at : undefined)}
-            onKey={(e) => {
-              const c = chordFromEvent(e.nativeEvent);
-              const ks = keymap.keysFor("composer.remind");
-              if (c && ks.includes(c)) {
-                toggleRemindMode();
-                return true;
-              }
-              return false;
-            }}
-            options={[
-              { id: "ifNoReply", label: "If no reply", tip: "Only if nobody replies first — switch:", cmd: "composer.remind", pressed: remindMode, onSelect: () => remindMode || toggleRemindMode() },
-              { id: "regardless", label: "Regardless", tip: "At that time, replies or not — switch:", cmd: "composer.remind", pressed: !remindMode, onSelect: () => remindMode && toggleRemindMode() },
-              ...(remind ? [{ id: "remove", label: "Remove reminder", onSelect: () => { setRemind(null); closeRemind(); } }] : []),
-            ]}
+            mode={{ ifNoReply: remindMode, set: (m) => m !== remindMode && toggleRemindMode() }}
+            onRemove={remind ? () => { setRemind(null); closeRemind(); } : undefined}
             onClose={closeRemind}
             onPick={(at, _label, input, result) => {
               const base = keeps ? new Date(scheduled!.at * 1000) : new Date();

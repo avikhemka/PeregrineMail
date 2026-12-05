@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { match, rank, recencyBoost, recordUse, type UsageMap } from "./fuzzy";
 import { commandItems, contactItems, looksLikeQuery, mailboxItems, recentItems, splitItems } from "./items";
 import { emptyQueryRows, queryRows } from "./rows";
-import { Keymap, M1_COMMANDS, M2_COMMANDS, M3_COMMANDS, type CommandInfo } from "../../lib/keys";
+import { Keymap, M1_COMMANDS, M2_COMMANDS, M3_COMMANDS, M4_COMMANDS, type CommandInfo } from "../../lib/keys";
 import type { AccountSummary, Mailbox } from "../../lib/api";
 
 const NOW = 1_800_000_000_000;
@@ -16,6 +16,24 @@ function commands(): CommandInfo[] {
 
 const titles = (q: string, usage: UsageMap = {}) =>
   rank(commandItems(commands()), q, usage, NOW).map((r) => r.item.title);
+
+describe("Remind me: the old words still find it (docs/remind-me.md §7)", () => {
+  const m4 = () => {
+    const km = new Keymap();
+    for (const c of [...M1_COMMANDS, ...M4_COMMANDS]) km.define(c);
+    return commandItems(km.commands());
+  };
+  const top = (q: string, n = 1) => rank(m4(), q, {}, NOW).slice(0, n).map((r) => r.item.title);
+  it("snooze finds Remind me… and Reminders; unsnooze finds Remove reminder", () => {
+    expect(top("snooze", 2)).toEqual(expect.arrayContaining(["Remind me…", "Go to Reminders"]));
+    expect(top("unsnooze")).toEqual(["Remove reminder (in Reminders)"]);
+    expect(top("remind me")).toEqual(["Remind me…"]);
+    expect(top("follow up", 3)).toContain("Remind me…");
+  });
+  it("the old palette-only Remind me… (remind.open) is not listed", () => {
+    expect(m4().some((i) => i.title.includes("alias of H"))).toBe(false);
+  });
+});
 
 describe("fuzzy match", () => {
   it("orders tiers: exact > prefix > word start > substring > initials > scattered", () => {

@@ -16,6 +16,7 @@
 
 pub mod commands;
 mod moves;
+pub mod remind;
 #[cfg(test)]
 mod tests;
 pub mod thinklater;
@@ -50,7 +51,7 @@ const PENDING_TASKS_KEY: &str = "workflow.pendingTasks";
 /// Setting: threads that came back (badge + inbox pin).
 const RETURNED_KEY: &str = "workflow.returned";
 /// Setting: snoozeId → the categories it moved between.
-const SNOOZE_CATS_KEY: &str = "workflow.snoozeCats";
+pub(crate) const SNOOZE_CATS_KEY: &str = "workflow.snoozeCats";
 /// Returned entries older than this are dropped (their inbox lift too).
 pub const RETURNED_RETENTION_SECS: i64 = 14 * 86_400;
 pub const MAX_FOLLOW_UP_DAYS: u32 = 365;
@@ -142,6 +143,10 @@ struct ReturnedEntry {
     /// followUp fired without a sync pass (R16).
     #[serde(default)]
     unchecked: bool,
+    /// followUp in "regardless" mode: shown as "Reminder", not "No reply" (someone may have
+    /// written; docs/remind-me.md §5).
+    #[serde(default)]
+    regardless: bool,
 }
 
 impl ReturnedEntry {
@@ -153,6 +158,7 @@ impl ReturnedEntry {
             reason: self.reason.clone(),
             sent_at: self.sent_at,
             unchecked: self.unchecked,
+            regardless: self.regardless,
         }
     }
 }
@@ -532,6 +538,7 @@ impl Workflow {
                     until,
                     original_folder_ids: folders.clone(),
                     original_label_ids: labels,
+                    if_no_reply: true,
                 },
                 now,
             )?;
@@ -576,6 +583,7 @@ impl Workflow {
                 until,
                 original_folder_ids: s.original_folder_ids,
                 original_label_ids: s.original_label_ids,
+                if_no_reply: s.if_no_reply,
             },
             now,
         )?;
@@ -641,9 +649,16 @@ impl Workflow {
     }
 
     /// Due or replied-to: move back, mark woken, remember as returned.
+    /// A reply on a "regardless" snooze (docs/remind-me.md §6.2) brings it back now and, in the
+    /// same transaction, starts a "regardless" follow-up at the snooze's time: the follow-up
+    /// fire path brings it back again then, wherever the user has put it.
     fn return_snooze(&self, s: &Snooze, reason: &str, now: i64, cats_map: &mut BTreeMap<String, SnoozeCats>) -> Result<ReturnedEntry> {
         self.move_back(s, cats_map);
-        self.appdb.snooze_wake(&s.id, now)?;
+        if reason == REASON_REPLY && !s.if_no_reply && s.until > now {
+            self.appdb.snooze_wake_then_watch(s, now)?;
+        } else {
+            self.appdb.snooze_wake(&s.id, now)?;
+        }
         Ok(ReturnedEntry {
             account_id: s.account_id.clone(),
             thread_id: s.thread_id.clone(),
@@ -652,6 +667,7 @@ impl Workflow {
             inject: false,
             sent_at: None,
             unchecked: false,
+            regardless: false,
         })
     }
 
@@ -826,6 +842,7 @@ impl Workflow {
             inject,
             sent_at: Some(f.sent_at.unwrap_or(f.created_at)),
             unchecked,
+            regardless: !f.cancel_on_reply,
         }))
     }
 

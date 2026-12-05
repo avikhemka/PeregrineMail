@@ -1410,6 +1410,42 @@ pub struct FollowUpView {
     pub recipients: Vec<Participant>,
 }
 
+/// One reminder (docs/remind-me.md §6.1): a snooze ("away": the conversation left the inbox)
+/// or a follow-up ("watch": nothing moved). The user sees one thing, "Remind me"; `kind` is
+/// internal (what Remove does, and Z restoring a replaced reminder exactly).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderView {
+    /// "away" | "watch"
+    pub kind: String,
+    /// The snooze or follow-up id.
+    pub id: String,
+    pub account_id: String,
+    pub thread_id: String,
+    /// Unix seconds when it comes back.
+    pub due: i64,
+    /// "If no reply" (true): a reply first brings it back and ends it. "Regardless" (false).
+    pub if_no_reply: bool,
+    pub created_at: i64,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub participants: Vec<Participant>,
+    #[serde(default)]
+    pub last_message_at: i64,
+    /// Watch: when the message it waits on was sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<i64>,
+}
+
+/// `remind_set`: what was set, and what it replaced (as it was, for Z).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemindSetResult {
+    pub reminders: Vec<ReminderView>,
+    pub replaced: Vec<ReminderView>,
+}
+
 /// A thread that came back to the inbox (snooze due, reply on a snoozed thread, or a
 /// follow-up with no reply). The UI shows a "returned" badge until it calls
 /// `snooze_returned_clear`; the inbox sorts it as if a message arrived at `returnedAt`.
@@ -1427,6 +1463,9 @@ pub struct ReturnedView {
     /// followUp fired without a sync pass (R16): "couldn't check for replies".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unchecked: bool,
+    /// followUp in "regardless" mode: the marker says "Reminder", not "No reply".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub regardless: bool,
 }
 
 /// One conversation of the Think later pile (`think_later_list`, docs/focus-mode.md §5).

@@ -163,20 +163,27 @@ export const ThreadRowView = memo(function ThreadRowView({
             </span>
           )}
           {reminder && (
-            <span className="row-glyph row-remind" data-tip={`Reminder ${shortWhen(reminder.due)} · ${modeText(reminder.cancelOnReply)}`} aria-label="Has a reminder">
+            <span className="row-glyph row-remind" data-tip={`Reminder ${shortWhen(reminder.due)} · ${modeText(reminder.ifNoReply)}`} aria-label="Has a reminder">
               <IconBell />
             </span>
           )}
           {snoozeStore.isReturned(row.id) &&
             (() => {
               const why = snoozeStore.returnedWhy(row.id);
-              return why?.reason === "followUp" ? (
-                <span className="row-returned row-noreply" data-tip="Your reminder: nobody has replied yet. Opening, archiving or replying clears this.">
-                  {noReplyText(why.sentAt, why.unchecked)}
+              // One marker with the bell; its text says why it came back (docs/remind-me.md §5).
+              if (why?.reason === "followUp" && !why.regardless)
+                return (
+                  <span className="row-returned row-noreply" data-tip="Your reminder: nobody has replied yet. Opening, archiving or replying clears this.">
+                    <IconBell /> {noReplyText(why.sentAt, why.unchecked)}
+                  </span>
+                );
+              return why?.reason === "reply" ? (
+                <span className="row-returned row-returned--reply" data-tip="Came back early: someone wrote before your reminder.">
+                  <IconBell /> New reply
                 </span>
               ) : (
-                <span className="row-returned" data-tip="Back from snooze — it was due, someone replied, or nobody answered your follow-up">
-                  Returned
+                <span className="row-returned" data-tip="Your reminder for this conversation. Opening, archiving or replying clears this.">
+                  <IconBell /> Reminder
                 </span>
               );
             })()}

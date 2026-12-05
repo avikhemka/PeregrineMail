@@ -8,8 +8,8 @@
     "select-all": "Every row of the view selected with ⌘A",
     "split": "Split inbox on (?splits default), a split tab active, nothing open",
     "drafts": "Drafts view (G D)",
-    "snoozed": "Snoozed view (G H) with at least one snoozed conversation",
-    "snoozed-thread": "A conversation opened from Snoozed (Enter on a snoozed row)",
+    "snoozed": "Reminders view (G H) with at least one reminder",
+    "snoozed-thread": "A conversation opened from Reminders (Enter on a row)",
     "scheduled": "Scheduled panel (G O) with at least one scheduled send",
     "composer": "Composer open (C / R / F), focus inside it",
     "ai-bar": "AI bar open in the composer (⌘J)",
@@ -19,7 +19,7 @@
     "sheet": "Shortcut sheet open (?)",
     "settings": "Settings open (⌘,)",
     "move-picker": "Move or label picker open (L)",
-    "when-picker": "Snooze / send-later time picker open (H, ⌘⇧L); the caret is in its time field",
+    "when-picker": "Remind me / send-later time picker open (H, ⌘⇧L); the caret is in its time field",
     "ai-ask": "Ask your inbox open (⇧A)",
     "split-editor": "Edit splits open (palette: Edit splits…)",
     "add-account": "The Add-account modal open (sidebar + Add account, or Settings → Accounts → Add account)",
@@ -57,10 +57,10 @@
     },
     "triage": {
       "commands": 18,
-      "localKeys": 5,
-      "works": 81,
-      "inert": 157,
-      "cells": 238
+      "localKeys": 6,
+      "works": 82,
+      "inert": 158,
+      "cells": 240
     },
     "compose": {
       "commands": 13,
@@ -85,8 +85,8 @@
     },
     "total": {
       "commands": 95,
-      "localKeys": 77,
-      "cells": 908
+      "localKeys": 78,
+      "cells": 910
     }
   },
   "commands": [
@@ -528,8 +528,8 @@
         "search": "cursor moves to the next result",
         "split": "cursor moves within the split",
         "selection": "cursor moves; the checked rows stay checked",
-        "snoozed": "cursor moves to the next snoozed row (SnoozedView's own handler)",
-        "snoozed-thread": "the next snoozed conversation opens in place (Snoozed's order, not the role view's rows); Esc returns to Snoozed on it",
+        "snoozed": "cursor moves to the next reminder row (the Reminders view's own handler)",
+        "snoozed-thread": "the next conversation of Reminders opens in place (its order, not the role view's rows); Esc returns to Reminders on it",
         "scheduled": "cursor moves to the next scheduled send (ScheduledView's own handler)"
       },
       "notes": "J and ↓. In the palette / pickers ↓ is their own list key (see localKeys)."
@@ -633,7 +633,7 @@
         "search": "the result opens; the query is saved to recent searches",
         "split": "the cursor row opens",
         "drafts": "a draft row resumes in the composer (CMP-7); a thread without a draft opens as a conversation",
-        "snoozed": "the snoozed conversation opens",
+        "snoozed": "the conversation of the cursor reminder opens",
         "scheduled": "Enter: the scheduled message opens in the composer for editing (no longer scheduled until re-sent); Space is inert there (never un-schedules a send)"
       },
       "notes": "Enter and Space. In an open conversation thread.open declines: Enter becomes compose.replyAll and Space attachment.quicklook. Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."
@@ -750,7 +750,7 @@
         "sheet": "sheet closes",
         "settings": "settings closes",
         "move-picker": "picker closes, nothing moved",
-        "when-picker": "picker closes, nothing snoozed",
+        "when-picker": "picker closes, no reminder set",
         "ai-ask": "Ask closes",
         "split-editor": "editor closes, nothing saved",
         "late-prompt": "keeps the late send scheduled (once the prompt has been up 600 ms)",
@@ -1039,7 +1039,7 @@
         "selection": "every checked row leaves; selection clears",
         "select-all": "every row of the view is marked done (Rust lists the rest); undo toast",
         "split": "the row leaves the split",
-        "snoozed-thread": "the next conversation in Snoozed's order opens (the one J would open), not the role view's next row; none left: back to Snoozed"
+        "snoozed-thread": "the next conversation in Reminders' order opens (the one J would open), not the role view's next row; none left: back to Reminders"
       },
       "notes": "E"
     },
@@ -1084,7 +1084,7 @@
         "thread": "the open conversation goes to Trash and the next one opens; undo toast",
         "selection": "the checked rows go to Trash and leave the view; undo toast",
         "select-all": "every row of the view goes to Trash; undo toast",
-        "snoozed-thread": "the conversation goes to Trash and the next one in Snoozed's order opens"
+        "snoozed-thread": "the conversation goes to Trash and the next one in Reminders' order opens"
       },
       "notes": "#"
     },
@@ -1279,7 +1279,7 @@
         "snoozed",
         "scheduled"
       ],
-      "effect": "the last triage / snooze / mute / one-click unsubscribe / Think later is undone: rows come back with their prior labels, toast 'Undone'. In focus the walk goes back to that conversation and 'N left' grows by one",
+      "effect": "the last triage / Remind me / mute / one-click unsubscribe / Think later is undone: rows come back with their prior labels, toast 'Undone'. In focus the walk goes back to that conversation and 'N left' grows by one",
       "notes": "Z"
     },
     {
@@ -1874,7 +1874,7 @@
     },
     {
       "id": "snooze.open",
-      "title": "Snooze…",
+      "title": "Remind me…",
       "keys": [
         "h"
       ],
@@ -1901,7 +1901,8 @@
         "selection",
         "select-all",
         "snoozed",
-        "scheduled"
+        "scheduled",
+        "focus"
       ],
       "inert": [
         "typing",
@@ -1910,18 +1911,19 @@
         "settings"
       ],
       "effect": {
-        "list": "the When picker opens for the cursor row; picking a time removes it from the list",
-        "thread": "the When picker opens for the conversation",
-        "selection": "the When picker opens for the checked rows",
-        "select-all": "the When picker opens for every row of the view",
-        "snoozed": "reschedule: the When picker opens for the cursor snooze",
-        "scheduled": "reschedule: the When picker opens for the cursor send (if it can be rescheduled)"
+        "list": "the Remind me picker opens for the cursor row ('Remind me · if no reply'; 'Change reminder' with 'Now …' and Remove on one that has a reminder); a time: in an inbox view the row leaves it, toast 'Reminder <time> · if no reply' (Z undoes); outside every inbox (Sent, All mail) nothing leaves and the bell shows",
+        "thread": "the Remind me picker opens for the conversation; a time: it leaves the Inbox and the next opens",
+        "selection": "the Remind me picker opens for the checked rows ('Remind me about N conversations')",
+        "select-all": "the Remind me picker opens for every row of the view",
+        "snoozed": "change the time: the picker opens for the cursor reminder ('Change reminder')",
+        "scheduled": "reschedule: the When picker opens for the cursor send (if it can be rescheduled)",
+        "focus": "a decision: the Remind me picker for the walk's conversation; a time sets it, the next opens, 'N left' drops by one; the end card counts 'N reminders set'"
       },
-      "notes": "H"
+      "notes": "H. One picker in every context (docs/remind-me.md); in focus it is a decision (focus.mjs)."
     },
     {
       "id": "snooze.cancel",
-      "title": "Unsnooze (in Snoozed)",
+      "title": "Remove reminder (in Reminders)",
       "keys": [
         "backspace"
       ],
@@ -1942,12 +1944,12 @@
         "thread",
         "typing"
       ],
-      "effect": "the cursor snooze is cancelled: the row leaves Snoozed and the conversation is back in the inbox",
+      "effect": "the cursor reminder is removed: the row leaves Reminders; one that was out of the inbox is back in it ('Reminder removed · back in your Inbox')",
       "notes": "⌫, shared with scheduled.cancel (each only has a handler in its own view)"
     },
     {
       "id": "go.snoozed",
-      "title": "Go to Reminders (snoozed and reminders)",
+      "title": "Go to Reminders",
       "keys": [
         "g h"
       ],
@@ -1971,7 +1973,7 @@
         "sheet",
         "settings"
       ],
-      "effect": "Snoozed view: the snoozed list (or 'Nothing snoozed.')"
+      "effect": "Reminders view: every reminder with the bell and its mode (or 'No reminders.')"
     },
     {
       "id": "go.scheduled",
@@ -2079,7 +2081,7 @@
     },
     {
       "id": "composer.remind",
-      "title": "Remind me… (again: if no reply / regardless)",
+      "title": "Remind me… (again or Tab: if no reply / regardless)",
       "keys": [
         "mod+shift+h",
         "mod+alt+r"
@@ -2102,14 +2104,14 @@
         "thread"
       ],
       "effect": {
-        "composer": "the Remind picker opens in the composer ('Remind me · if no reply'); typing a time ('2d', 'tom 9am') or ⌘1–⌘4 sets the reminder chip in the footer ('Mon 7 Dec, 09:00 · if no reply'); ↵ / × / Tab → Remove clear it",
+        "composer": "the Remind picker opens in the composer ('Remind me · if no reply'); typing a time ('2d', 'tom 9am') or ⌘1–⌘4 sets the reminder chip in the footer ('Mon 7 Dec, 09:00 · if no reply'); ↵ / × / ⇧Tab → Remove clear it",
         "when-picker": "with the Remind picker open: toggles the mode in its header, 'if no reply' ↔ 'regardless'"
       },
       "notes": "⌘⇧H and ⌘⌥R (alias). In the Remind picker the field has the caret, so the picker's own onKey runs it."
     },
     {
       "id": "remind.open",
-      "title": "Remind me…",
+      "title": "Remind me… (alias of H)",
       "keys": [],
       "paletteGroup": "Triage",
       "testGroup": "triage",
@@ -2120,11 +2122,11 @@
           "enabled": "listKeys"
         }
       ],
-      "works": [
+      "works": [],
+      "inert": [
         "palette"
       ],
-      "inert": [],
-      "effect": "palette only: 'Remind me…' opens the Remind picker for the cursor / open conversation; a time sets the bell on its row"
+      "effect": "hidden alias of snooze.open (H) kept for user keymaps since 0.2.18: not listed in the palette (typing 'snooze' or 'remind' finds H's 'Remind me…')"
     },
     {
       "id": "settings.reminders",
@@ -4167,7 +4169,7 @@
         "enter",
         "escape"
       ],
-      "effect": "move the active time; Enter snoozes / schedules; Esc closes",
+      "effect": "move the active time; Enter sets the reminder / schedules; Esc closes",
       "source": "src/features/snooze/model.ts",
       "works": [
         "when-picker"
@@ -4183,7 +4185,7 @@
         "mod+2",
         "mod+3"
       ],
-      "effect": "⌘1–⌘N pick preset N (Snooze H, Send later ⌘⇧L); plain digits type into the field, never a preset",
+      "effect": "⌘1–⌘N pick preset N (Remind me H, Send later ⌘⇧L); plain digits type into the field, never a preset",
       "source": "src/features/snooze/model.ts",
       "works": [
         "when-picker"
@@ -4210,15 +4212,31 @@
       "testGroup": "compose",
       "scope": "when-picker",
       "keys": [
-        "tab",
         "shift+tab",
         "left",
         "right",
+        "up",
         "enter",
         "space"
       ],
-      "effect": "Remind picker: Tab moves from the field to the options row (If no reply / Regardless / Remove reminder); ←/→ move, ↵ / Space press, ⇧Tab returns to the field",
+      "effect": "Remind picker: ⇧Tab moves from the field to the options row (If no reply / Regardless / Remove reminder); ←/→ move, ↵ / Space press, ⇧Tab or ↑ return to the field. (Pickers with no mode, Think later until… and Send later: Tab enters the row.)",
       "source": "src/features/snooze/WhenPicker.tsx",
+      "works": [
+        "when-picker"
+      ],
+      "inert": []
+    },
+    {
+      "id": "remindPicker.mode",
+      "testGroup": "triage",
+      "scope": "when-picker",
+      "keys": [
+        "tab",
+        "mod+shift+h",
+        "mod+alt+r"
+      ],
+      "effect": "Remind picker (H, ⌘⇧H): Tab switches 'if no reply' ↔ 'regardless' (header and pressed button follow; on an existing reminder it is saved at once); ⌘⇧H / ⌥⌘R too; the caret stays in the time field; nothing during an IME composition",
+      "source": "src/features/snooze/model.ts",
       "works": [
         "when-picker"
       ],
@@ -4639,7 +4657,7 @@
     },
     {
       "menu": "Message",
-      "title": "Snooze…",
+      "title": "Remind Me…",
       "command": "snooze.open",
       "keys": [
         "h"

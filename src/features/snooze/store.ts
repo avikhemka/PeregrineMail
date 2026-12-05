@@ -8,7 +8,7 @@
 //  - returned: threads that came back from a snooze (SNZ-3 "returned" badge),
 //              cleared when the thread is opened or acted on. Kept in
 //              localStorage so the badge survives a reload.
-//  - last:     the newest snooze, for Z.
+//  - last:     when the newest Remind me happened, for Z (controller.ts keeps what it replaced).
 
 const RETURNED_KEY = "peregrine.snooze.returned";
 const RETURNED_TTL_MS = 3 * 86400_000;
@@ -26,6 +26,8 @@ export interface ReturnedWhy {
   reason: string;
   sentAt?: number;
   unchecked?: boolean;
+  /** A "regardless" reminder: "Reminder", not "No reply". */
+  regardless?: boolean;
 }
 
 export class SnoozeStore {
@@ -90,7 +92,7 @@ export class SnoozeStore {
       this.hidden.delete(id);
       this.returned.set(id, now);
     }
-    for (const it of items ?? []) this.why.set(it.threadId, { reason: it.reason, sentAt: it.sentAt, unchecked: it.unchecked });
+    for (const it of items ?? []) this.why.set(it.threadId, { reason: it.reason, sentAt: it.sentAt, unchecked: it.unchecked, regardless: it.regardless });
     this.persist();
     this.emit();
   }

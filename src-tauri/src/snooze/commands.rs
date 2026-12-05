@@ -6,7 +6,7 @@ use tauri::State;
 
 use super::Workflow;
 use crate::appdb::now_unix;
-use crate::types::{CmdError, CmdResult, FollowUpView, ReturnedView, SnoozeTarget, SnoozeView, ThinkLaterView};
+use crate::types::{CmdError, CmdResult, FollowUpView, ReminderView, RemindSetResult, ReturnedView, SnoozeTarget, SnoozeView, ThinkLaterView};
 
 async fn blocking<T: Send + 'static>(
     w: &State<'_, Arc<Workflow>>,
@@ -18,6 +18,37 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| CmdError::new("internal", e.to_string()))?
         .map_err(Into::into)
 }
+
+// ---- Remind me (docs/remind-me.md §6.1): what the UI uses ------------------------------------
+
+/// `H` + a time: a snooze for conversations in an inbox, a follow-up for the rest.
+#[tauri::command]
+pub async fn remind_set(w: State<'_, Arc<Workflow>>, items: Vec<SnoozeTarget>, due: i64, if_no_reply: Option<bool>) -> CmdResult<RemindSetResult> {
+    blocking(&w, move |w| w.remind_set(&items, due, if_no_reply.unwrap_or(true), now_unix())).await
+}
+
+#[tauri::command]
+pub async fn remind_edit(w: State<'_, Arc<Workflow>>, thread_id: String, due: i64, if_no_reply: bool) -> CmdResult<ReminderView> {
+    blocking(&w, move |w| w.remind_edit(&thread_id, due, if_no_reply, now_unix())).await
+}
+
+#[tauri::command]
+pub async fn remind_cancel(w: State<'_, Arc<Workflow>>, thread_ids: Vec<String>) -> CmdResult<Vec<ReminderView>> {
+    blocking(&w, move |w| w.remind_cancel(&thread_ids, now_unix())).await
+}
+
+/// Z after `remind_set`: back to what it replaced (`previous` = its `replaced`).
+#[tauri::command]
+pub async fn remind_restore(w: State<'_, Arc<Workflow>>, thread_ids: Vec<String>, previous: Vec<ReminderView>) -> CmdResult<()> {
+    blocking(&w, move |w| w.remind_restore(&thread_ids, &previous, now_unix())).await
+}
+
+#[tauri::command]
+pub async fn reminders_list(w: State<'_, Arc<Workflow>>) -> CmdResult<Vec<ReminderView>> {
+    blocking(&w, |w| w.reminders_list()).await
+}
+
+// ---- the mechanisms (old callers, tests) ------------------------------------------------------
 
 #[tauri::command]
 pub async fn snooze_set(w: State<'_, Arc<Workflow>>, items: Vec<SnoozeTarget>, until: i64) -> CmdResult<Vec<SnoozeView>> {

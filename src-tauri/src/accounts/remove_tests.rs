@@ -99,6 +99,7 @@ fn seed_app_db(db: &AppDb, acct: &str, staged: &Path) -> String {
             until: now + 3_600,
             original_folder_ids: vec![],
             original_label_ids: vec![],
+            if_no_reply: true,
         },
         now,
     )

@@ -395,6 +395,7 @@ mod tests {
             until,
             original_folder_ids: vec![],
             original_label_ids: vec![],
+            if_no_reply: true,
         };
         appdb.snooze_create(sz("t3", end - 1), now).unwrap();
         appdb.snooze_create(sz("t4", end + 3600), now).unwrap();

@@ -5,6 +5,23 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased
+
+### Improved
+- Snooze and reminders are now one thing: Remind me. Press `H` on any conversation, pick a time, and it comes back to the top of your Inbox then. If it is in your Inbox, it steps out of the way until then.
+- A reminder comes back early if someone writes first, and ends there. Press `Tab` in the picker for "regardless" to have it come back at the time anyway.
+- `H` opens the same picker everywhere, with the same times, including on conversations you have already sent or archived.
+- Reminders (`G H`) shows every reminder the same way, with a bell and whether it is "if no reply" or "regardless", and `⌫` removes any of them.
+- `Z` now undoes a reminder you just set, wherever you set it, and puts back the one it replaced.
+- A conversation back from a reminder says why: "Reminder", "New reply" or "No reply".
+- Typing "snooze" in the command palette still finds Remind me.
+
+### Fixed
+- A conversation can no longer have two reminders at once.
+- `H` on an account without a Snoozed folder now sets a reminder instead of failing.
+
+Your existing snoozes and reminders are all kept and show up as reminders.
+
 ## 0.2.17 — 6 Dec 2026
 
 ### New

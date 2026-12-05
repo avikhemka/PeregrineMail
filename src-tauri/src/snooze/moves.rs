@@ -223,6 +223,46 @@ pub fn thread_info(c: &Connection, account_id: &str, thread_id: &str) -> Result<
     }))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct BriefJson {
+    subject: Option<String>,
+    participants: Vec<ContactJson>,
+    lmrt: Option<f64>,
+    lmt: Option<f64>,
+}
+
+/// Display fields (subject, participants, last message time) of many threads in one query
+/// (the Reminders list): thread id → info with no categories. Unknown ids are left out.
+pub fn thread_briefs(c: &Connection, thread_ids: &[String]) -> Result<std::collections::HashMap<String, ThreadInfo>> {
+    let arr: Rc<Vec<SqlValue>> = Rc::new(thread_ids.iter().map(|s| SqlValue::Text(s.clone())).collect());
+    let mut st = c.prepare_cached("SELECT id, data, subject FROM Thread WHERE id IN rarray(?1)")?;
+    let rows = st.query_map(params![arr], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)))?;
+    let mut out = std::collections::HashMap::with_capacity(thread_ids.len());
+    for row in rows {
+        let (id, data, subject) = row?;
+        let t: BriefJson = data.as_deref().and_then(|d| serde_json::from_str(d).ok()).unwrap_or_default();
+        out.insert(
+            id,
+            ThreadInfo {
+                subject: t.subject.or(subject).unwrap_or_default(),
+                participants: t
+                    .participants
+                    .into_iter()
+                    .filter_map(|p| {
+                        let email = p.email?.trim().to_string();
+                        (!email.is_empty()).then(|| Participant { name: p.name.filter(|n| !n.is_empty()), email })
+                    })
+                    .collect(),
+                last_message_at: t.lmrt.or(t.lmt).unwrap_or(0.0) as i64,
+                folders: Vec::new(),
+                labels: Vec::new(),
+            },
+        );
+    }
+    Ok(out)
+}
+
 /// The account's category with `role`; a Label wins over a Folder (Gmail's inbox and
 /// snoozed are Labels; Microsoft 365 has only Folders).
 pub fn category(c: &Connection, account_id: &str, role: &str) -> Result<Option<Cat>> {
