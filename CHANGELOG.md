@@ -19,6 +19,7 @@ the change shipped in.
 
 ### Fixed
 - Reminders lists the due time inside each row again, instead of under it where it ran into the next row.
+- `Esc` always closes the Add account window, even right after a quick `Tab`.
 
 ## 0.2.17 — 6 Dec 2026
 

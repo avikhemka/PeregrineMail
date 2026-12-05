@@ -44,11 +44,13 @@ export function PaneDivider({ mainRef, width }: { mainRef: RefObject<HTMLElement
     const v = parseFloat(mainRef.current?.style.getPropertyValue("--pane-list-w") ?? "");
     return Number.isFinite(v) ? v : clampListWidth(width, mainW());
   };
-  const write = (w: number) => {
+  /** `aria` false while dragging: the per-frame write stays one CSS variable (reading the main
+   *  width for aria-valuemax would force a layout every frame); the release syncs it. */
+  const write = (w: number, aria = true) => {
     const m = mainRef.current;
     if (!m) return;
     m.style.setProperty("--pane-list-w", `${w}px`);
-    syncDividerAria(m, w);
+    if (aria) syncDividerAria(m, w);
   };
   const save = (w: number) => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -90,7 +92,7 @@ export function PaneDivider({ mainRef, width }: { mainRef: RefObject<HTMLElement
           const t0 = performance.now();
           d.raf = 0;
           d.w = clampListWidth(d.w0 + (x - d.x0), mainW());
-          write(d.w);
+          write(d.w, false);
           if (import.meta.env.DEV) {
             const a = (window.__pgPaneDivider ??= []);
             a.push(performance.now() - t0);
