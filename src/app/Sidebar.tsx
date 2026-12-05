@@ -3,6 +3,7 @@
 // collapse toggle. Collapsed (or in a narrow window) it is an icon rail whose folds open as
 // flyouts. Every count comes from data the UI already holds; nothing here touches the network.
 
+import { TodayLine } from "../features/delight/Today";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Mailbox, View } from "../lib/api";
@@ -902,6 +903,7 @@ function SidebarImpl({ view, onView, accounts, mailboxes, onAddAccount, onOpenAc
           </button>
         ))}
 
+      {!rail && <TodayLine />}
       <div className="sb-foot">
         <button
           className="sb-toggle"

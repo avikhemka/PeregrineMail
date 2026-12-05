@@ -1,0 +1,435 @@
+/* Progress and celebration (docs/delight-and-focus.md §5, §8, §10, §11). Transform and opacity
+   only, 150 ms or less, never in the way of a key. `:root[data-delight-motion="off"]` (reduced
+   motion, or level Quiet / Off) sets --dl-dur to 0 and turns every animation off. Tokens only. */
+
+:root {
+  --dl-dur: 120ms;
+  --dl-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-delight-motion="off"] {
+  --dl-dur: 0ms;
+}
+
+:root[data-delight-motion="off"] .dl-d--in,
+:root[data-delight-motion="off"] .dl-slot-msg,
+:root[data-delight-motion="off"] .dl-zero-ring,
+:root[data-delight-motion="off"] .fx-card--end,
+:root[data-delight-motion="off"] .fx-card--checkpoint,
+:root[data-delight-motion="off"] .fx-seg.fx-seg--done::after {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dl-dur: 0ms;
+  }
+  .dl-d--in,
+  .dl-slot-msg,
+  .dl-zero-ring,
+  .fx-card--end,
+  .fx-card--checkpoint,
+  .fx-seg.fx-seg--done::after {
+    animation: none !important;
+  }
+}
+
+/* ── rolling digits ── */
+
+.dl-roll {
+  display: inline-flex;
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-d {
+  display: inline-block;
+}
+
+.dl-d--in {
+  animation: dl-roll var(--dl-dur) ease-out both;
+}
+
+@keyframes dl-roll {
+  from {
+    transform: translateY(-30%);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+/* ── message slot ── */
+
+.dl-slot {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  pointer-events: none;
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.dl-slot-msg {
+  display: inline-block;
+  animation: dl-slot 2550ms linear both;
+}
+
+.dl-slot-next {
+  color: var(--ink-3);
+}
+
+/* In: opacity + 4 px over 120 ms; stays; out over 150 ms (2400 + 150). */
+@keyframes dl-slot {
+  0% {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  4.7% {
+    opacity: 1;
+    transform: none;
+  }
+  94% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* ── ⓘ and popovers ── */
+
+.dl-info {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--rule-strong);
+  border-radius: 50%;
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-style: italic;
+  color: var(--ink-3);
+  vertical-align: 1px;
+}
+
+.dl-info:hover {
+  color: var(--ink);
+  border-color: var(--ink-3);
+}
+
+.dl-pop {
+  position: fixed;
+  z-index: 60;
+  left: 12px;
+  bottom: 52px;
+  width: 280px;
+  max-width: calc(100vw - 24px);
+  padding: var(--s-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--r-3, 10px);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-3, 0 8px 28px rgba(0, 0, 0, 0.16));
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.dl-pop--how {
+  left: 50%;
+  top: 50%;
+  bottom: auto;
+  width: 460px;
+  transform: translate(-50%, -50%);
+}
+
+.dl-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--s-2);
+}
+
+.dl-pop-title {
+  font-family: var(--font-display);
+  font-size: var(--text-lg);
+  letter-spacing: var(--tracking-display);
+}
+
+.dl-pop-x {
+  padding: 2px;
+  border-radius: var(--r-1);
+  opacity: 0.7;
+}
+
+.dl-pop-x:hover {
+  opacity: 1;
+  background: var(--hover);
+}
+
+.dl-pop-text,
+.dl-pop-foot {
+  margin: 0 0 var(--s-2);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.dl-pop-line {
+  margin: var(--s-2) 0 0;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-pop-line strong {
+  color: var(--ink);
+  font-weight: var(--weight-semibold);
+}
+
+.dl-pop-link {
+  margin-top: var(--s-3);
+  padding: 0;
+  color: var(--accent-ink);
+  font-size: var(--text-xs);
+}
+
+.dl-pop-link:hover {
+  text-decoration: underline;
+}
+
+.dl-model {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-2xs);
+  color: var(--ink-2);
+}
+
+.dl-model th,
+.dl-model td {
+  padding: 4px 6px 4px 0;
+  border-top: 1px solid var(--rule);
+  text-align: left;
+  vertical-align: top;
+}
+
+.dl-model th {
+  color: var(--ink-3);
+  font-weight: var(--weight-medium);
+}
+
+.dl-num,
+.dl-model .dl-num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dl-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 56px;
+  padding-bottom: 2px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.dl-bar {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+}
+
+.dl-bar > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--rule-strong);
+  transform-origin: bottom;
+}
+
+.dl-bar.is-today > span {
+  background: var(--accent);
+}
+
+.dl-dots {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: var(--s-2);
+  vertical-align: middle;
+}
+
+.dl-dots > span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--rule-strong);
+}
+
+.dl-dots > span.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+/* ── sidebar Today line ── */
+
+.dl-today {
+  display: block;
+  width: calc(100% - 2 * var(--s-3));
+  margin: 0 var(--s-3) var(--s-1);
+  padding: 2px 6px;
+  border-radius: var(--r-1);
+  text-align: left;
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl-today:hover {
+  background: var(--hover);
+  color: var(--ink-2);
+}
+
+.dl-today-label {
+  font-weight: var(--weight-semibold);
+  color: var(--ink-2);
+}
+
+/* ── inbox chip ── */
+
+.dl-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--accent-wash);
+  color: var(--ink-2);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dl-chip strong {
+  color: var(--ink);
+  font-weight: var(--weight-semibold);
+}
+
+.dl-chip:hover {
+  background: var(--accent-wash-strong);
+}
+
+.dl-chip kbd {
+  font-size: var(--text-2xs);
+}
+
+/* ── zero state ── */
+
+.dl-zero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 16vh var(--s-5) 0;
+  text-align: center;
+}
+
+.dl-zero-art {
+  display: block;
+  overflow: visible;
+}
+
+.dl-zero-art text {
+  font-family: var(--font-display);
+  font-size: 44px;
+  fill: var(--ink);
+}
+
+.dl-zero-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 0;
+  transform: rotate(-90deg);
+  transform-origin: 48px 48px;
+  animation: dl-ring 150ms var(--dl-ease) both;
+}
+
+@keyframes dl-ring {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.dl-zero-line {
+  margin: var(--s-4) 0 0;
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  letter-spacing: var(--tracking-display);
+  color: var(--ink);
+}
+
+.dl-zero-sub {
+  margin: var(--s-2) 0 0;
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.dl-zero-next {
+  margin-top: var(--s-4);
+  height: 28px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-2);
+  background: var(--accent-wash);
+  font-size: var(--text-sm);
+  color: var(--ink);
+}
+
+.dl-zero-next:hover {
+  background: var(--accent-wash-strong);
+}
+
+/* ── settings ── */
+
+.dl-help {
+  margin: var(--s-1) 0 0;
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  line-height: 1.5;
+}
+
+.dl-confirm {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.dl-routes {
+  margin-top: var(--s-1);
+  font-size: var(--text-xs);
+  color: var(--ink-2);
+}
+
+.dl-routes summary {
+  cursor: default;
+  color: var(--accent-ink);
+}
+
+.dl-routes ol {
+  margin: var(--s-2) 0;
+  padding-left: 18px;
+  line-height: 1.5;
+}

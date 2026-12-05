@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-focus-counts"
+description = "Enables the focus_counts command without any pre-configured scope."
+commands.allow = ["focus_counts"]
+
+[[permission]]
+identifier = "deny-focus-counts"
+description = "Denies the focus_counts command without any pre-configured scope."
+commands.deny = ["focus_counts"]

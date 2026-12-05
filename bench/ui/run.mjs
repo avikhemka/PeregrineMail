@@ -156,6 +156,16 @@ async function sidebarBench() {
   }
   record("ui.sidebar_load", load, 8);
 }
+// Focus and the delight layer only (their own pages on a 3k mock; Your week on the main page).
+if (flag("--delight-only")) {
+  await page.goto(`${base}/?threads=3000&newmail=0&splits=0`);
+  await page.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await delightBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
 if (flag("--sidebar-only")) {
   await sidebarBench();
   await browser.close();
@@ -215,12 +225,188 @@ await sleep(300);
   await page.keyboard.press("f");
   await sleep(1200);
   await keys("j", 3, { settle: 250 });
-  record("ui.focus_decide", await keys("e", 20, { settle: 250 }), 50);
-  record("ui.focus_skip", await keys("j", 20, { settle: 250 }), 50);
+  // Smart's checkpoint after this week's sections takes no decision keys: ↵ carries on.
+  const pastCheckpoint = async () => {
+    if (await page.$(".fx-card--checkpoint")) {
+      await page.keyboard.press("Enter");
+      await sleep(300);
+    }
+  };
+  record("ui.focus_decide", await keys("e", 20, { settle: 250, between: pastCheckpoint }), 50);
+  record("ui.focus_skip", await keys("j", 20, { settle: 250, between: pastCheckpoint }), 50);
   await page.keyboard.press("Escape");
   await sleep(300);
   await focusList();
 }
+
+// Smart routing and delight (docs/delight-and-focus.md §14), on a fresh page each so every
+// session starts the same. paintAfter: keydown (or click) -> `cond` true -> the next paint.
+async function paintAfter(p, act, cond, timeout = 3000) {
+  const armed = p.evaluate(
+    ([c, ms]) =>
+      new Promise((res) => {
+        const f = new Function(`return (${c})`);
+        const t0 = performance.now();
+        const start = () => window.__pgBenchT0 ?? t0;
+        const tick = () => {
+          if (performance.now() - t0 > ms) return res(null);
+          if (window.__pgBenchT0 !== undefined && f()) {
+            requestAnimationFrame(() => {
+              const ch = new MessageChannel();
+              ch.port1.onmessage = () => res(performance.now() - start());
+              ch.port2.postMessage(0);
+            });
+          } else requestAnimationFrame(tick);
+        };
+        tick();
+      }),
+    [cond, timeout],
+  );
+  await p.evaluate(() => {
+    delete window.__pgBenchT0;
+    const mark = () => (window.__pgBenchT0 = performance.now());
+    window.addEventListener("keydown", mark, { capture: true, once: true });
+    window.addEventListener("pointerdown", mark, { capture: true, once: true });
+  });
+  await act();
+  return armed;
+}
+async function delightBench() {
+  const fresh = async (q = "", init) => {
+    const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    if (init) await p2.addInitScript(init);
+    await p2.goto(`${base}/?threads=3000&newmail=0&splits=0${q}`);
+    await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+    await sleep(500);
+    await p2.evaluate(() => document.activeElement?.blur?.());
+    return p2;
+  };
+  const startF = async (p2) => {
+    await p2.keyboard.press("g");
+    await p2.keyboard.press("f");
+    await p2.waitForSelector("[data-focus-section] ~ .fx-left, .fx-left[data-focus-left]", { timeout: 5000 });
+    await p2.waitForSelector("article.tv[data-thread-id]", { timeout: 5000 });
+    await sleep(300);
+  };
+  const cur = 'document.querySelector("article.tv[data-thread-id]")?.getAttribute("data-thread-id")';
+  const reorder = [];
+  const back = [];
+  const jump = [];
+  const endCard = [];
+  const full = [];
+  const off = [];
+  for (let i = 0; i < 6; i++) {
+    const p2 = await fresh();
+    await startF(p2);
+    // E at level full (the default): key -> next conversation painted.
+    for (let k = 0; k < 4; k++) {
+      const was = await p2.evaluate(new Function(`return ${cur}`));
+      const t = await paintAfter(p2, () => p2.keyboard.press("e"), `${cur} && ${cur} !== ${JSON.stringify(was)}`);
+      if (t !== null) full.push(t);
+    }
+    // Newest (first load), then Smart again (loaded: no request).
+    let t = await paintAfter(p2, () => p2.click(".fx-order-btn:nth-child(2)"), `document.querySelector(".fx-order-btn.is-on")?.textContent === "Newest" && !document.querySelector(".fx-card--loading") && ${cur}`);
+    if (t !== null) reorder.push(t);
+    await sleep(150);
+    t = await paintAfter(p2, () => p2.click(".fx-order-btn:nth-child(1)"), `document.querySelector(".fx-order-btn.is-on")?.textContent === "Smart" && ${cur}`);
+    if (t !== null) back.push(t);
+    await sleep(150);
+    // ] -> the next section's first conversation painted.
+    for (let k = 0; k < 2; k++) {
+      const sec = await p2.evaluate(() => document.querySelector("[data-focus-section]")?.getAttribute("data-focus-section"));
+      t = await paintAfter(p2, () => p2.keyboard.press("]"), `document.querySelector("[data-focus-section]")?.getAttribute("data-focus-section") !== ${JSON.stringify(sec)} && ${cur}`);
+      if (t !== null) jump.push(t);
+      await sleep(200);
+    }
+    await p2.close();
+  }
+  // Level off: the same E, for the delight layer's overhead.
+  for (let i = 0; i < 3; i++) {
+    const p2 = await fresh("", () => localStorage.setItem("pg.mock.settings", JSON.stringify({ values: { "delight.level": "off" } })));
+    await startF(p2);
+    for (let k = 0; k < 4; k++) {
+      const was = await p2.evaluate(new Function(`return ${cur}`));
+      const t = await paintAfter(p2, () => p2.keyboard.press("e"), `${cur} && ${cur} !== ${JSON.stringify(was)}`);
+      if (t !== null) off.push(t);
+    }
+    await p2.close();
+  }
+  // The last decision -> the end card (or checkpoint) painted, on a small inbox.
+  for (let i = 0; i < 5; i++) {
+    const p2 = await fresh().catch(() => null);
+    if (!p2) continue;
+    await p2.goto(`${base}/?threads=40&newmail=0&splits=0`);
+    await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 0, null, { timeout: 30_000 });
+    await sleep(300);
+    await p2.evaluate(() => document.activeElement?.blur?.());
+    await startF(p2).catch(() => undefined);
+    for (let k = 0; k < 12; k++) {
+      const done = await p2.evaluate(() => !!document.querySelector(".fx-card--end, .fx-card--checkpoint"));
+      if (done) break;
+      const left = await p2.evaluate(() => Number(document.querySelector("[data-focus-left]")?.getAttribute("data-focus-left") ?? 0));
+      if (left <= 1) {
+        const t = await paintAfter(p2, () => p2.keyboard.press("e"), `!!document.querySelector(".fx-card--end, .fx-card--checkpoint")`);
+        if (t !== null) endCard.push(t);
+        break;
+      }
+      await p2.keyboard.press("e");
+      await sleep(120);
+      if (await p2.evaluate(() => !!document.querySelector(".fx-card--checkpoint"))) {
+        await p2.keyboard.press("Enter");
+        await sleep(150);
+      }
+    }
+    await p2.close();
+  }
+  // Zero state: the last E in a small inbox list -> the zero state painted.
+  const zero = [];
+  for (let i = 0; i < 5; i++) {
+    const p2 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await p2.goto(`${base}/?threads=40&newmail=0&splits=0`);
+    await p2.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 0, null, { timeout: 30_000 });
+    await sleep(300);
+    await p2.evaluate(() => document.activeElement?.blur?.());
+    for (let k = 0; k < 10; k++) {
+      const n = await p2.evaluate(() => document.querySelectorAll(".tl .row-main").length);
+      if (n === 1) {
+        const t = await paintAfter(p2, () => p2.keyboard.press("e"), `!!document.querySelector(".dl-zero")`);
+        if (t !== null) zero.push(t);
+        break;
+      }
+      await p2.keyboard.press("e");
+      await sleep(150);
+    }
+    await p2.close();
+  }
+  // Your week from the palette: Enter on "Show your week" -> the dialog painted.
+  const week = [];
+  for (let i = 0; i < 8; i++) {
+    await page.evaluate(() => document.activeElement?.blur?.());
+    await page.keyboard.press("Meta+k");
+    await page.waitForSelector('[role=dialog][aria-label="Command palette"]', { timeout: 3000 });
+    await page.keyboard.type("Show your week");
+    await sleep(150);
+    const t = await paintAfter(page, () => page.keyboard.press("Enter"), `!!document.querySelector('[role=dialog][aria-label="Your week"]')`);
+    if (t !== null) week.push(t);
+    await page.keyboard.press("Escape");
+    await sleep(150);
+  }
+  record("ui.focus_reorder", reorder, 50);
+  record("ui.focus_reorder_back", back, 16);
+  record("ui.focus_section_jump", jump, 50);
+  record("ui.focus_end_card", endCard, 50);
+  record("ui.zero_state", zero, 50);
+  record("ui.week_popover", week, 50);
+  const p50 = (xs) => stats(xs).p50 ?? 0;
+  results.metrics["ui.delight_overhead"] = { value: +Math.max(0, p50(full) - p50(off)).toFixed(2), budget: 3, note: `E in Focus: p50 at level full ${p50(full)} ms minus level off ${p50(off)} ms (n=${full.length}/${off.length})` };
+  console.error(`${"ui.delight_overhead".padEnd(30)} ${results.metrics["ui.delight_overhead"].value} ms (full ${p50(full)} − off ${p50(off)})`);
+  // The tail too: p95 at level full minus level off (a slot line or a ledger flush on a slow key).
+  const p95 = (xs) => stats(xs).p95 ?? 0;
+  results.metrics["ui.delight_overhead_p95"] = { value: +Math.max(0, p95(full) - p95(off)).toFixed(2), budget: 8, note: `E in Focus: p95 at level full ${p95(full)} ms minus level off ${p95(off)} ms (n=${full.length}/${off.length})` };
+  console.error(`${"ui.delight_overhead_p95".padEnd(30)} ${results.metrics["ui.delight_overhead_p95"].value} ms (full ${p95(full)} − off ${p95(off)})`);
+}
+await delightBench();
+await focusList();
 await focusList();
 
 // Q4: J J then Enter 30 ms later from the list: the thread must paint from the prefetch cache,

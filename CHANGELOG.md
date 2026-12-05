@@ -5,6 +5,41 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased
+
+### New
+- Focus's Smart order now works through your mail in sections you can see: what needs you first, then today's mail, this week's, and then your backlog one month at a time. The bar shows which section you're in and how many are left in it.
+- Press `]` in Focus to skip to the next section, or `[` to go back to the previous one.
+- Mail from the same sender, like a run of notifications, now comes one after another in Focus, so you can clear it in a row.
+- When you've handled everything from this week, Focus tells you you're caught up and offers a natural place to stop, or to keep going into the backlog.
+- See the time Peregrine buys back for you: a careful estimate of the minutes and clicks you saved, with "How we count" explaining every number. Everything stays on your Mac.
+- A quiet "Today" line in the sidebar and a "Your week" view show what you've handled and how your inbox is shrinking.
+- Inbox zero, a cleared split, a finished month and a shrinking inbox now each get a calm moment of their own.
+- The inbox shows how many people are waiting on you, with one press to start Focus.
+- Settings → Reading → Progress and celebration lets you tone all of this down or turn it off.
+
+### Improved
+- Focus shows your pace and roughly how long is left, and the count and progress bar move as you go.
+- Switching between Smart, Newest and Oldest in Focus keeps your place in each: going back to Smart returns to the conversation you were on in Smart, and an order you haven't opened yet starts at its beginning.
+- The order buttons in the Focus bar change the order for that session only; Focus always opens in the order chosen in Settings.
+- After a short session, Focus leads with what you actually got through: conversations decided, people no longer waiting on you, and the clicks you didn't make. Time saved shows once it's a minute or more, or as your week's total.
+- Getting the inbox under a round number now gets a quiet line in Focus too, where most of a backlog gets cleared.
+- In Newest and Oldest, months read as plain months ("December"), not "Backlog".
+- The inbox's "need you" count goes down the moment you decide something, and checks the server less often while mail is syncing.
+- The sidebar's Today line waits for your first decision of the day instead of showing "0 handled".
+- The reasons shown for each conversation in Focus are now accurate.
+
+### Fixed
+- Smart order in Focus no longer starts in an unexplained month, or jumps to a different one when you switch to Newest or Oldest and back.
+- Smart order no longer changes because you read a conversation, or because an AI summary arrived.
+- Focus no longer says "Automated" or "Cc or list" about mail when it doesn't know.
+- Focus never says "All decided." or "Inbox zero." while conversations are still left: it goes round to any it passed over, and the last card offers the rest.
+- When a change in Focus doesn't go through and is put back, Focus no longer counts it as done.
+- Undoing on the "caught up on this week" card and deciding again shows the card again.
+- Pressing `Z` in Focus brings the conversation back even when it was decided in another order.
+- "Caught up" in Your week now only counts your inbox, not a small split or label you emptied.
+- Fixed "1 conversations" and "1 need you", and a month from last year is now named with its year.
+
 ## 0.2.17 — 6 Dec 2026
 
 ### New
@@ -47,6 +82,7 @@ the change shipped in.
 - `Z` pressed the instant after sending now always takes back the message too, not only the mark done. If it's too late to undo, the conversation stays done. (#28)
 - Sending and marking done from Think later moves you on to the next conversation, like `E`. (#28)
 - A send moved to a later time with Reschedule now shows in Scheduled. (#28)
+- When a scheduled email is held because Peregrine was closed, `E` and `⌘↵` on its prompt now always act on the prompt, even if focus had moved away. `E` can no longer slip through and mark a conversation done. (#28)
 
 ## 0.2.15 — 5 Dec 2026
 

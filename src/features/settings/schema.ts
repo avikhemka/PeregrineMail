@@ -130,6 +130,13 @@ export interface SettingsValues {
   "remind.weekdaysOnly": boolean;
   /** Focus mode's order (docs/focus-mode.md §6): signals first, or by date. */
   "focus.order": "smart" | "newest" | "oldest";
+  /** Progress and celebration (docs/delight-and-focus.md §12): full, quiet (no motion) or off
+   *  (nothing shown or recorded beyond navigation). */
+  "delight.level": "full" | "quiet" | "off";
+  /** What "time bought back" compares with: the mouse, keyboard shortcuts, or no estimate. */
+  "delight.baseline": "mouse" | "shortcuts" | "none";
+  /** The sidebar's "Today" line. */
+  "delight.today": boolean;
 }
 
 export type RemindMode = "ifNoReply" | "regardless";
@@ -198,6 +205,9 @@ export const DEFAULTS: SettingsValues = {
   "remind.autoDays": 3,
   "remind.weekdaysOnly": true,
   "focus.order": "smart",
+  "delight.level": "full",
+  "delight.baseline": "mouse",
+  "delight.today": true,
 };
 
 /** "9:5" → null, "9:05" → "09:05": mirrors registry.rs `clock`. */
@@ -426,6 +436,12 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "focus.order":
       return v === "smart" || v === "newest" || v === "oldest" ? ok(v) : bad("Smart, newest first or oldest first.");
+    case "delight.level":
+      return v === "full" || v === "quiet" || v === "off" ? ok(v) : bad("Full, quiet or off.");
+    case "delight.baseline":
+      return v === "mouse" || v === "shortcuts" || v === "none" ? ok(v) : bad("Mouse, keyboard shortcuts or no estimate.");
+    case "delight.today":
+      return typeof v === "boolean" ? ok(v) : bad("On or off.");
     case "compose.snippets":
       if (!Array.isArray(v)) return bad("A list of snippets.");
       for (const s of v) {

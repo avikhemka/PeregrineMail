@@ -472,6 +472,18 @@ test("Confirm dialog swallows every other key: J, K, E, S, #, ⇧S, ⇧I, ⇧U, 
   assert.equal(r0.starred, false, "not starred (S swallowed)");
 });
 
+test("] and [ under the confirm dialog do nothing (they are Focus keys)", { covers: ["focus.nextSection@confirm-dialog", "focus.prevSection@confirm-dialog"] }, async (app) => {
+  await openRow(app, MAILTO);
+  await rUntil(app, (s) => s.banners === 1, "banner");
+  await app.press("shift+u");
+  await rUntil(app, (s) => s.confirm, "confirm dialog");
+  const pick = (s) => ({ thread: s.thread, toasts: s.toasts, dialogs: s.dialogs, composer: s.composer, focusMode: s.focusMode, title: s.title });
+  await app.unchanged(() => app.press("]", "["), pick, "keys under the confirm dialog");
+  assert.ok((await r(app)).confirm, "dialog still open");
+  await app.press("escape");
+  await rUntil(app, (s) => !s.confirm, "Esc closes it");
+});
+
 test("Space in the confirm dialog does not Quick Look an attachment underneath", { covers: ["confirmDialog.keys@confirm-dialog"], init: stubWindowOpen }, async (app) => {
   // Space must neither confirm (open the page) nor reach the conversation's keymap.
   await openRow(app, URL_UNSUB);
@@ -855,6 +867,19 @@ test("Late prompt: ⌘↵ sends it now (a bare Enter does not)", { covers: ["lat
   assert.equal(await calls(app, "outbox_send_now"), 1);
   const s = await app.state();
   assert.equal(s.thread, null, "Enter did not also open a conversation");
+});
+
+test("Late prompt: E still opens it when focus is off the dialog (E never reaches the list's Done)", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {
+  await lateArmed(app);
+  const rows0 = (await app.state()).rows.map((x) => x.id);
+  await app.eval(() => {
+    (document.activeElement)?.blur?.();
+    document.body.focus();
+  });
+  await app.press("e");
+  await rUntil(app, (y) => !y.late && /Hi Priya, attached are the final numbers/.test(y.editorText ?? ""), "composer on the held send", 8000);
+  assert.equal(await calls(app, "outbox_send_now"), 0, "not sent");
+  assert.deepEqual((await app.state()).rows.map((x) => x.id), rows0, "no row was marked done");
 });
 
 test("Late prompt: E opens it in the composer", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {

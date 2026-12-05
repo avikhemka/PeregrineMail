@@ -274,7 +274,33 @@ CREATE TABLE IF NOT EXISTS edit_lesson (
   draft_span TEXT, final_span TEXT, n INTEGER NOT NULL DEFAULT 1, state TEXT NOT NULL DEFAULT 'active');
 CREATE TABLE IF NOT EXISTS reply_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
+    // 10: activity counts for "time bought back" and Your week (docs/delight-and-focus.md §6).
+    // Raw counts only, per local day; no thread ids, subjects, addresses or accounts.
+    // Idempotent (`IF NOT EXISTS`).
+    r#"
+CREATE TABLE IF NOT EXISTS activity_count (
+  day TEXT NOT NULL, kind TEXT NOT NULL, surface TEXT NOT NULL, via TEXT NOT NULL,
+  n INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, kind, surface, via));
+CREATE TABLE IF NOT EXISTS activity_day (
+  day TEXT PRIMARY KEY,
+  focus_sessions INTEGER NOT NULL DEFAULT 0,
+  focus_ms INTEGER NOT NULL DEFAULT 0,
+  caught_up INTEGER NOT NULL DEFAULT 0,
+  zeros INTEGER NOT NULL DEFAULT 0,
+  inbox_open INTEGER, inbox_low INTEGER, inbox_close INTEGER,
+  backlog_close INTEGER,
+  updated_at INTEGER NOT NULL);
+"#,
 ];
+
+/// Run the activity migration again (tests: it is idempotent).
+#[cfg(test)]
+pub(crate) fn run_activity_again(tx: &rusqlite::Transaction) -> Result<()> {
+    let i = MIGRATIONS.iter().position(|m| m.contains("activity_count")).expect("activity migration");
+    run_idempotent(tx, MIGRATIONS[i], false)?;
+    Ok(())
+}
 
 pub(crate) fn latest() -> i64 {
     MIGRATIONS.len() as i64
@@ -423,7 +449,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             tables,
-            ["ai_cache", "ai_usage", "ai_usage_rollup", "chip_event", "contact_card", "drafts", "edit_lesson", "follow_ups", "from_rules", "identities", "org_edge", "outbox", "reply_fact", "reply_pair", "reply_pair_fts", "reply_pair_fts_config", "reply_pair_fts_data", "reply_pair_fts_docsize", "reply_pair_fts_idx", "reply_state", "settings", "signatures", "snoozes", "splits", "undo_history"]
+            ["activity_count", "activity_day", "ai_cache", "ai_usage", "ai_usage_rollup", "chip_event", "contact_card", "drafts", "edit_lesson", "follow_ups", "from_rules", "identities", "org_edge", "outbox", "reply_fact", "reply_pair", "reply_pair_fts", "reply_pair_fts_config", "reply_pair_fts_data", "reply_pair_fts_docsize", "reply_pair_fts_idx", "reply_state", "settings", "signatures", "snoozes", "splits", "undo_history"]
         );
         let mode: String = t
             .db
@@ -658,7 +684,7 @@ mod tests {
         let mut c = db_v8();
         migrate(&mut c).unwrap();
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(v, 9);
+        assert_eq!(v, latest());
         assert!(cols(&c, "ai_cache").iter().any(|x| x == "meta"));
         let t = tables(&c);
         for name in V9_TABLES {
