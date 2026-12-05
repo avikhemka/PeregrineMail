@@ -94,6 +94,8 @@ pub const EV_DONE: &str = "ai:done";
 pub const EV_ERROR: &str = "ai:error";
 /// Answer chips: a chip set landed (or a preparation finished) for a thread.
 pub const EV_CHIPS: &str = "ai:chips";
+/// Answer chips: one more chip painted while the reply streams (docs/ai-speed-and-cost.md §2.3).
+pub const EV_CHIP: &str = "ai:chip";
 /// Answer chips: a chip draft's verification (`local`, then `final`).
 pub const EV_VERIFY: &str = "ai:verify";
 
@@ -239,6 +241,8 @@ pub trait AiSink: Send + Sync + 'static {
     fn chips(&self, _ev: crate::types::AiChipsEvent) {}
     /// Answer chips: `ai:verify`.
     fn verify(&self, _ev: crate::types::AiVerifyEvent) {}
+    /// Answer chips: `ai:chip`, the set painted so far while the chips reply streams.
+    fn chip_head(&self, _ev: crate::types::AiChipHeadEvent) {}
 }
 
 pub struct TauriSink(pub tauri::AppHandle);
@@ -263,6 +267,10 @@ impl AiSink for TauriSink {
     fn verify(&self, ev: crate::types::AiVerifyEvent) {
         use tauri::Emitter;
         let _ = self.0.emit(EV_VERIFY, ev);
+    }
+    fn chip_head(&self, ev: crate::types::AiChipHeadEvent) {
+        use tauri::Emitter;
+        let _ = self.0.emit(EV_CHIP, ev);
     }
 }
 
@@ -924,11 +932,18 @@ impl AiService {
     }
 
     /// `max_tokens` actually sent: the feature's reply budget for OpenRouter; for the Claude
-    /// API a fixed 64k (thinking shares it), capped by the model's own output limit.
-    fn sent_max_tokens(&self, p: Provider, model: &str, feature: u32) -> u32 {
+    /// API the same budget when the job (`kind`) runs with thinking off on a model that can turn
+    /// it off, else the budget plus room for thinking; capped by the model's own output limit
+    /// (docs/ai-speed-and-cost.md §3.2).
+    pub(crate) fn sent_max_tokens(&self, p: Provider, model: &str, feature: u32, kind: &str) -> u32 {
         match p {
             Provider::Openrouter => feature,
-            Provider::Anthropic => anthropic::max_tokens_for(self.model_info(p, model).and_then(|m| m.max_output_tokens)),
+            Provider::Anthropic => anthropic::job_max_tokens(
+                model,
+                self.model_info(p, model).and_then(|m| m.max_output_tokens),
+                feature,
+                provider::Thinking::for_kind(kind),
+            ),
         }
     }
 
@@ -1038,7 +1053,7 @@ impl AiService {
         let mut prepared = Prepared {
             preview: AiPreview {
                 provider: p,
-                max_tokens: self.sent_max_tokens(p, &model, max_tokens),
+                max_tokens: self.sent_max_tokens(p, &model, max_tokens, if draft { spend::KIND_DRAFT } else { spend::KIND_EDIT }),
                 model,
                 messages,
                 estimated_prompt_tokens: est_prompt as u32,
@@ -1209,7 +1224,7 @@ impl AiService {
         Ok(Prepared {
             preview: AiPreview {
                 provider: p,
-                max_tokens: self.sent_max_tokens(p, &model, max_tokens),
+                max_tokens: self.sent_max_tokens(p, &model, max_tokens, kind),
                 model,
                 messages,
                 estimated_prompt_tokens: est as u32,
@@ -1306,7 +1321,7 @@ impl AiService {
         Ok(Prepared {
             preview: AiPreview {
                 provider: p,
-                max_tokens: self.sent_max_tokens(p, &model, ASK_MAX_TOKENS),
+                max_tokens: self.sent_max_tokens(p, &model, ASK_MAX_TOKENS, spend::KIND_ASK),
                 model,
                 messages,
                 estimated_prompt_tokens: est as u32,
@@ -1549,6 +1564,7 @@ impl AiService {
                     pv.max_tokens,
                     (!no_effort).then_some(p.effort),
                     p.cache_system,
+                    provider::Thinking::for_kind(p.kind),
                 );
                 match (p.cache_user_prefix, p.cache_user_second) {
                     (Some(a), Some(b)) => anthropic::cache_user_prefixes(&mut req.body, &[a, b]),

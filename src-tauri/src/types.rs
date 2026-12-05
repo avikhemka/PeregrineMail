@@ -1906,6 +1906,18 @@ pub struct AiChipsEvent {
     pub chips: AiChipSet,
 }
 
+/// `ai:chip`: a chip was painted while the chips reply streams (docs/ai-speed-and-cost.md
+/// §2.3). `chips` is the set so far (heads only, in their final slots); `index` the newest.
+/// The final `ai:chips` replaces it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiChipHeadEvent {
+    pub request_id: String,
+    pub thread_id: String,
+    pub index: u32,
+    pub chips: AiChipSet,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AiVerifyStage {

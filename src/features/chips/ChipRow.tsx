@@ -76,7 +76,8 @@ export function ChipRow({ threadId, detail, keysActive, summaryStale = false }: 
     const p = entry.pending;
     if (!p) return;
     if (Date.now() - p.at > QUEUE_MS || composerOpen() || lateShown.get() || !keysOn.current) return clearPending(threadId);
-    if (state === "loading") {
+    // Still on its way: loading, or streaming and that chip not painted yet (ai-speed §2.3).
+    if (state === "loading" || (entry.streaming && !set?.chips[p.digit - 1])) {
       const t = setTimeout(() => clearPending(threadId), QUEUE_MS - (Date.now() - p.at) + 5);
       const onKey = (e: KeyboardEvent) => {
         if (!/^[1-4]$/.test(e.key) && !["Shift", "Meta", "Control", "Alt", "CapsLock"].includes(e.key)) clearPending(threadId);
@@ -90,7 +91,7 @@ export function ChipRow({ threadId, detail, keysActive, summaryStale = false }: 
     clearPending(threadId);
     if ((state === "ready" || state === "lite" || state === "local") && set?.chips[p.digit - 1]) pickChip(set, p.digit - 1);
     return undefined;
-  }, [entry.pending, state, set, threadId]);
+  }, [entry.pending, entry.streaming, state, set, threadId]);
   // Leaving the conversation drops a queued digit (it never acts on the next one).
   useEffect(() => () => clearPending(threadId), [threadId]);
   // `shown`: once per chip set and view.
@@ -124,7 +125,7 @@ export function ChipRow({ threadId, detail, keysActive, summaryStale = false }: 
 
   const wrap = (st: ChipRowState, body: React.ReactNode) => wrapInert(st, false, body);
   const wrapInert = (st: ChipRowState, inertRow: boolean, body: React.ReactNode) => (
-    <div className={`chip-row chip-row--${st}${inertRow ? " chip-row--inert" : ""}`} data-pg-chiprow="" data-pg-chip-state={st}>
+    <div className={`chip-row chip-row--${st}${inertRow ? " chip-row--inert" : ""}`} data-pg-chiprow="" data-pg-chip-state={st} data-pg-chip-streaming={entry.streaming ? "" : undefined}>
       {body}
     </div>
   );

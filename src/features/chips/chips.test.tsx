@@ -170,6 +170,48 @@ describe("chipsStore", () => {
     expect(sent.filter((x) => x.cmd === "aiChipsRequest")).toHaveLength(1);
     expect(store.rowState("t1")).toBe("loading");
   });
+
+  it("⇧S with a current full set on screen sends nothing; ↻ still asks", () => {
+    store.seedChips("t1", set([chip("a"), chip("b")]), 1);
+    store.requestChips("t1", "a1", "summary", true);
+    expect(sent.filter((x) => x.cmd === "aiChipsRequest")).toHaveLength(0);
+    expect(store.rowState("t1")).toBe("ready");
+    store.requestChips("t1", "a1", "manual", true);
+    expect(sent.filter((x) => x.cmd === "aiChipsRequest")).toHaveLength(1);
+  });
+
+  it("ai:chip paints heads as they stream; digits and highlight stay; the final set takes over", () => {
+    store.startLoading("t1", "r1");
+    expect(store.rowState("t1")).toBe("loading");
+    // Another call's heads are not ours.
+    store.landHeads({ requestId: "other", threadId: "t1", index: 0, chips: set([chip("x")]) });
+    expect(store.rowState("t1")).toBe("loading");
+    store.landHeads({ requestId: "r1", threadId: "t1", index: 0, chips: set([chip("a")]) });
+    expect(store.rowState("t1")).toBe("ready");
+    expect(store.chipEntry("t1").streaming?.requestId).toBe("r1");
+    store.setHighlight("t1", 0);
+    store.landHeads({ requestId: "r1", threadId: "t1", index: 1, chips: set([chip("a"), chip("b")]) });
+    const e = store.chipEntry("t1");
+    expect(e.set!.chips.map((c) => c.id)).toEqual(["a", "b"]);
+    expect(e.loading).not.toBeNull();
+    store.landChips({ requestId: "r1", threadId: "t1", chips: set([chip("a"), chip("b"), chip("c")]) });
+    const f = store.chipEntry("t1");
+    expect(f.loading).toBeNull();
+    expect(f.streaming).toBeNull();
+    expect(f.set!.chips.map((c) => c.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("a streamed call that fails puts the set from before back", () => {
+    const before = set([chip("old")], { version: "v0", current: false, newerMessages: 1 });
+    store.seedChips("t1", before, 2);
+    store.startLoading("t1", "r1");
+    store.landHeads({ requestId: "r1", threadId: "t1", index: 0, chips: set([chip("a")]) });
+    expect(store.chipEntry("t1").set!.chips[0].id).toBe("a");
+    store.failLoading("t1", store.chipsError("network"));
+    const e = store.chipEntry("t1");
+    expect(e.set!.version).toBe("v0");
+    expect(e.streaming).toBeNull();
+  });
 });
 
 describe("pickChip", () => {

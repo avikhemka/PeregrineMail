@@ -78,6 +78,47 @@ pub struct Runtime {
     /// Thread facts per thread version (§6.5: small LRU, newest first): one pass per version
     /// for the chips call, the pick, the lite line and the local chips.
     facts: Mutex<std::collections::VecDeque<(String, Arc<ThreadFacts>)>>,
+    /// Chips calls running, by thread (docs/ai-speed-and-cost.md §2.2, §2.3): a second request
+    /// for the same version joins the running one, and a pick before the set is complete finds
+    /// the chips painted so far here.
+    running: Mutex<HashMap<String, Running>>,
+}
+
+/// A chips call in flight.
+struct Running {
+    version_key: String,
+    request_id: String,
+    model: String,
+    provider: Provider,
+    /// The set as painted so far (heads only, briefs `lite`), once a head arrived.
+    provisional: Option<StoredChipSet>,
+    painted: Vec<(AiChip, Brief)>,
+    /// Requests that joined this one: they get its events too.
+    joiners: Vec<Arc<dyn AiSink>>,
+}
+
+/// Events to several sinks (a call that others joined).
+struct Fan(Vec<Arc<dyn AiSink>>);
+
+impl AiSink for Fan {
+    fn chunk(&self, ev: AiChunkEvent) {
+        self.0.iter().for_each(|s| s.chunk(ev.clone()));
+    }
+    fn done(&self, ev: AiDoneEvent) {
+        self.0.iter().for_each(|s| s.done(ev.clone()));
+    }
+    fn error(&self, ev: AiErrorEvent) {
+        self.0.iter().for_each(|s| s.error(ev.clone()));
+    }
+    fn chips(&self, ev: AiChipsEvent) {
+        self.0.iter().for_each(|s| s.chips(ev.clone()));
+    }
+    fn chip_head(&self, ev: AiChipHeadEvent) {
+        self.0.iter().for_each(|s| s.chip_head(ev.clone()));
+    }
+    fn verify(&self, ev: AiVerifyEvent) {
+        self.0.iter().for_each(|s| s.verify(ev.clone()));
+    }
 }
 
 /// How many threads' facts the LRU keeps.
@@ -333,7 +374,7 @@ impl AiService {
         Prepared {
             preview: AiPreview {
                 provider: p,
-                max_tokens: self.sent_max_tokens(p, model, max_tokens),
+                max_tokens: self.sent_max_tokens(p, model, max_tokens, kind),
                 model: model.to_string(),
                 messages,
                 estimated_prompt_tokens: est as u32,
@@ -491,6 +532,14 @@ impl AiService {
         let model = self.model_for(p, Job::Chips, None)?;
         let key = self.key_for(p)?;
         let b = self.reply_base(&args.account_id, &args.thread_id, None, mail.as_ref())?;
+        let version_key = chips_key(&b.f.version, &self.summary_language(), &b.owner);
+        // One request per version, never two (§2.2): ⇧S during a background call joins it.
+        if let Some(st) = self.join_running(&b.f.thread_id, &version_key, &sink) {
+            if let Some(k) = &auto_quota {
+                self.refund_auto_chips(k);
+            }
+            return Ok(st);
+        }
         let db = self.appdb()?;
         let now = crate::appdb::now_unix();
         let pk = pack::build(&db, &b.f, now);
@@ -500,31 +549,78 @@ impl AiService {
         let (thread_text, _, _) = draft::thread_block(&b.f, THREAD_TOKENS);
         let system = prompts::mail_core(&b.owner_first, &b.owner, &today());
         let instr = prompts::chips_instruction(&b.owner_first, &self.summary_language());
-        let user = draft::user_message(&thread_text, &pk.text, &instr);
-        let pr = self.reply_request(
-            p,
-            &model,
-            system,
-            user,
-            CHIPS_MAX_TOKENS,
-            0.3,
-            provider::EFFORT_CHIPS,
-            spend::KIND_CHIPS,
-            &b.f.account_id,
-            Some(prompts::chips_schema()),
-        );
+        // Cache layout (§3.3): the thread and memory breakpoints pay only when a chip draft on the
+        // same model reads them back (prepare on); otherwise the fixed rules go in a cached
+        // second system block, read by every chips call that day, and nothing else is written.
+        let shared = cfg.prepare && self.model_for(p, Job::ReplyDraft, None).ok().as_deref() == Some(model.as_str());
+        let pr = if shared {
+            let user = draft::user_message(&thread_text, &pk.text, &instr);
+            self.reply_request(p, &model, system, user, CHIPS_MAX_TOKENS, 0.3, provider::EFFORT_CHIPS, spend::KIND_CHIPS, &b.f.account_id, Some(prompts::chips_schema()))
+        } else {
+            let (user, _, _) = draft::user_message(&thread_text, &pk.text, prompts::CHIPS_TRAILER);
+            let mut pr = self.reply_request(p, &model, system, (user, 0, 0), CHIPS_MAX_TOKENS, 0.3, provider::EFFORT_CHIPS, spend::KIND_CHIPS, &b.f.account_id, Some(prompts::chips_schema()));
+            pr.preview.messages.insert(1, AiMessage::system(instr));
+            pr.preview.estimated_prompt_tokens = pr.preview.messages.iter().map(|m| context::estimate_tokens(&m.content) as u32 + 4).sum();
+            pr.cache_user_prefix = None;
+            pr.cache_user_second = None;
+            pr
+        };
         let req = self.build(&pr, &key);
-        let _ = self.note_prefix(&b.f.thread_id, &b.f.version, &pr.preview.model);
-        let version_key = chips_key(&b.f.version, &self.summary_language(), &b.owner);
+        if shared {
+            let _ = self.note_prefix(&b.f.thread_id, &b.f.version, &pr.preview.model);
+        }
         let rid = uuid::Uuid::new_v4().to_string();
         let meter = Arc::new(Meter::new(pr.preview.estimated_prompt_tokens as u64));
         let rec = self.recorder(&pr);
         let me = self.clone();
         let (rid2, meter2, rec2) = (rid.clone(), meter.clone(), rec.clone());
         let thread_text2 = thread_text.clone();
+        // A current lite set is on screen at 0 ms: the full set upgrades it in place (its chips
+        // keep their slots and take the plans of full chips with the same label or intent), and
+        // no heads are painted over it (§2.3).
+        let lite_painted: Vec<(AiChip, Brief)> = self
+            .stored_set(&db, &b.f.thread_id, Some(&b.f.version))
+            .filter(|s| s.set.source == AiChipSource::Lite && s.set.version == b.f.version && s.set.quiet.is_none())
+            .map(|s| s.set.chips.iter().map(|c| (c.clone(), s.briefs.get(&c.id).cloned().unwrap_or(Brief { lite: true, ..Default::default() }))).collect())
+            .unwrap_or_default();
+        let stream_heads = chips::may_stream(&risk) && !auto && lite_painted.is_empty();
+        self.reply.running.lock().insert(
+            b.f.thread_id.clone(),
+            Running {
+                version_key: version_key.clone(),
+                request_id: rid.clone(),
+                model: model.clone(),
+                provider: p,
+                provisional: None,
+                painted: lite_painted,
+                joiners: Vec::new(),
+            },
+        );
         let mut inflight = self.inflight.lock();
         let task = tokio::spawn(async move {
-            let res = client::stream_chat_metered(&me.http, &req, |_| {}, &meter2).await;
+            let ctx = ValidateCtx {
+                facts: &b.f,
+                memory: &pk.items,
+                org_people: &pk.org_people,
+                contacts: &contacts,
+                owner: &b.owner,
+                risk: &risk,
+                learned: &learned,
+                source: AiChipSource::Full,
+            };
+            let mut partial = chips::stream::Partial::new();
+            let thread_id0 = b.f.thread_id.clone();
+            let on_delta = |d: &str| {
+                let heads = partial.push(d);
+                if heads.is_empty() {
+                    return;
+                }
+                me.paint_heads(&thread_id0, &rid2, &heads, &ctx, &thread_text2, &pk.text, &sink, stream_heads);
+            };
+            let res = client::stream_chat_metered(&me.http, &req, on_delta, &meter2).await;
+            let joiners = me.end_running(&b.f.thread_id, &rid2);
+            let painted = joiners.1;
+            let sinks: Vec<Arc<dyn AiSink>> = std::iter::once(sink.clone()).chain(joiners.0).collect();
             if me.inflight.lock().remove(&rid2).is_none() {
                 return; // cancelled
             }
@@ -537,7 +633,9 @@ impl AiService {
                         me.refund_auto_chips(k);
                     }
                     rec2.record_later(e.usage.clone(), spend::OUTCOME_ERROR);
-                    sink.error(AiErrorEvent { request_id: rid2, code: e.code, message: e.message, retry_after: e.retry_after });
+                    for s in &sinks {
+                        s.error(AiErrorEvent { request_id: rid2.clone(), code: e.code.clone(), message: e.message.clone(), retry_after: e.retry_after });
+                    }
                     return;
                 }
             };
@@ -549,26 +647,20 @@ impl AiService {
                     // Scrubbed: codes and counts only, never mail content.
                     log::warn!("ai chips: reply not usable ({} chars): {}", text.len(), why.split(" at ").next().unwrap_or("invalid"));
                     me.note_chips_failed(&b.f.thread_id);
-                    sink.error(AiErrorEvent { request_id: rid2, code: "invalid-reply".into(), message: "Couldn't suggest answers.".into(), retry_after: None });
+                    for s in &sinks {
+                        s.error(AiErrorEvent { request_id: rid2.clone(), code: "invalid-reply".into(), message: "Couldn't suggest answers.".into(), retry_after: None });
+                    }
                     return;
                 }
             };
-            let ctx = ValidateCtx {
-                facts: &b.f,
-                memory: &pk.items,
-                org_people: &pk.org_people,
-                contacts: &contacts,
-                owner: &b.owner,
-                risk: &risk,
-                learned: &learned,
-                source: AiChipSource::Full,
-            };
             let mut stored = chips::validate(&wire, &ctx, crate::appdb::now_unix());
+            // What is on screen keeps its digits (§2.3).
+            chips::stabilize(&mut stored, &painted);
             stored.set.provider = Some(p);
             stored.set.model = Some(pr.preview.model.clone());
             stored.set.cost_usd = billed.as_ref().and_then(|u| spend::cost(p, &pr.preview.model, u, None).0);
             stored.memory_text = pk.text.clone();
-            stored.thread_text = thread_text2;
+            stored.thread_text = thread_text.clone();
             stored.banned = pk.banned.clone();
             stored.owner_first = b.owner_first.clone();
             stored.from_name = b.from_name.clone();
@@ -582,14 +674,94 @@ impl AiService {
                 Err(_) => stored.set.clone(),
             };
             let current = shown.current;
-            sink.chips(AiChipsEvent { request_id: Some(rid2.clone()), thread_id: thread_id.clone(), chips: shown });
+            for s in &sinks {
+                s.chips(AiChipsEvent { request_id: Some(rid2.clone()), thread_id: thread_id.clone(), chips: shown.clone() });
+            }
             if current && me.chips_settings().prepare {
-                me.clone().prepare_set(stored, b, version_key, risk, sink, mail, auto).await;
+                let fan: Arc<dyn AiSink> = if sinks.len() > 1 { Arc::new(Fan(sinks)) } else { sink };
+                me.clone().prepare_set(stored, b, version_key, risk, fan, mail, auto).await;
             }
         });
         inflight.insert(rid.clone(), Inflight { abort: task.abort_handle(), meter, rec });
         drop(inflight);
         Ok(AiStarted { request_id: rid, model, provider: p, sources: Vec::new() })
+    }
+
+    /// Join the running chips call for this thread and version, if there is one: `sink` gets its
+    /// events from now on, and the chips painted so far at once.
+    fn join_running(&self, thread_id: &str, version_key: &str, sink: &Arc<dyn AiSink>) -> Option<AiStarted> {
+        let mut r = self.reply.running.lock();
+        let run = r.get_mut(thread_id).filter(|x| x.version_key == version_key)?;
+        if !self.inflight.lock().contains_key(&run.request_id) {
+            return None;
+        }
+        run.joiners.push(sink.clone());
+        if let Some(p) = &run.provisional
+            && !p.set.chips.is_empty()
+        {
+            sink.chip_head(AiChipHeadEvent { request_id: run.request_id.clone(), thread_id: thread_id.into(), index: p.set.chips.len() as u32 - 1, chips: p.set.clone() });
+        }
+        Some(AiStarted { request_id: run.request_id.clone(), model: run.model.clone(), provider: run.provider, sources: Vec::new() })
+    }
+
+    /// The call `rid` ended: its joiners and what was painted.
+    fn end_running(&self, thread_id: &str, rid: &str) -> (Vec<Arc<dyn AiSink>>, Vec<(AiChip, Brief)>) {
+        let mut r = self.reply.running.lock();
+        match r.get(thread_id) {
+            Some(x) if x.request_id == rid => {
+                let x = r.remove(thread_id).expect("present");
+                (x.joiners, x.painted)
+            }
+            _ => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// Heads that just arrived (§2.3): validated one by one, added to the provisional set and,
+    /// when streaming is allowed, sent as `ai:chip` (the set so far) to the caller and joiners.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_heads(
+        &self,
+        thread_id: &str,
+        rid: &str,
+        heads: &[chips::WireHead],
+        ctx: &ValidateCtx<'_>,
+        thread_text: &str,
+        memory_text: &str,
+        sink: &Arc<dyn AiSink>,
+        stream: bool,
+    ) {
+        if !stream {
+            return;
+        }
+        let mut r = self.reply.running.lock();
+        let Some(run) = r.get_mut(thread_id).filter(|x| x.request_id == rid) else { return };
+        let mut added = false;
+        for h in heads {
+            let painted: Vec<AiChip> = run.painted.iter().map(|(c, _)| c.clone()).collect();
+            if let Some(cb) = chips::head_chip(h, ctx, &painted) {
+                run.painted.push(cb);
+                added = true;
+            }
+        }
+        if !added {
+            return;
+        }
+        let prov = run.provisional.get_or_insert_with(|| {
+            let mut s = chips::validate(&chips::WireSet::default(), ctx, crate::appdb::now_unix());
+            s.set.quiet = None;
+            s.thread_text = thread_text.to_string();
+            s.memory_text = memory_text.to_string();
+            s
+        });
+        prov.set.chips = run.painted.iter().map(|(c, _)| c.clone()).collect();
+        prov.briefs = run.painted.iter().map(|(c, b)| (c.id.clone(), b.clone())).collect();
+        let ev = AiChipHeadEvent { request_id: rid.to_string(), thread_id: thread_id.to_string(), index: prov.set.chips.len() as u32 - 1, chips: prov.set.clone() };
+        let joiners = run.joiners.clone();
+        drop(r);
+        sink.chip_head(ev.clone());
+        for j in joiners {
+            j.chip_head(ev.clone());
+        }
     }
 
     fn store_set(&self, stored: &StoredChipSet, version_key: &str, f: &ThreadFacts) {
@@ -652,7 +824,19 @@ impl AiService {
     /// The chip a draft is for, from the stored set that must match `version`.
     fn chip_for(&self, db: &AppDb, thread_id: &str, version: &str, chip_id: &str, t: &ThreadDetail) -> CmdResult<(StoredChipSet, AiChip, Brief)> {
         let now_state = super::summary_version(t).0;
-        let stored = self.stored_set(db, thread_id, Some(&now_state)).ok_or_else(|| err("not-found", "No suggestions for this conversation."))?;
+        // A chip painted while its set is still streaming (§2.3): planned at draft time.
+        let streaming = || {
+            let r = self.reply.running.lock();
+            let p = r.get(thread_id)?.provisional.clone()?;
+            (p.set.version == version && p.set.version == now_state && p.set.chips.iter().any(|c| c.id == chip_id)).then_some(p)
+        };
+        let stored = match self.stored_set(db, thread_id, Some(&now_state)) {
+            Some(s) if s.set.version == version && s.set.chips.iter().any(|c| c.id == chip_id) => s,
+            other => match streaming() {
+                Some(p) => p,
+                None => other.ok_or_else(|| err("not-found", "No suggestions for this conversation."))?,
+            },
+        };
         if stored.set.version != version || stored.set.version != now_state {
             return Err(err("stale", "The conversation changed since these suggestions."));
         }

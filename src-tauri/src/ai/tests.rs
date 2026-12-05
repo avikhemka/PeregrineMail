@@ -923,7 +923,8 @@ async fn anthropic_streams_text_only_and_sends_the_preview() {
     let p = s.ai.prepare(&draft_req(), &mail()).unwrap();
     assert_eq!(p.preview.provider, Provider::Anthropic);
     assert_eq!(p.preview.model, "claude-opus-5-5", "default model");
-    assert_eq!(p.preview.max_tokens, 64_000);
+    // A draft keeps adaptive thinking: its reply budget plus room to think (ai-speed §3.2).
+    assert_eq!(p.preview.max_tokens, 1_000 + crate::ai::provider::THINKING_ROOM);
     let evs = run_one(&s.ai, &p).await;
     let deltas: String = evs.iter().filter_map(|e| if let Ev::Chunk(d) = e { Some(d.as_str()) } else { None }).collect();
     assert_eq!(deltas, "Sure, 1pm works — Dana");
@@ -948,7 +949,8 @@ async fn anthropic_streams_text_only_and_sends_the_preview() {
     let body: serde_json::Value = serde_json::from_str(&seen[0].body).unwrap();
     assert!(!seen[0].body.contains("SECRETKEY"), "key only in the header");
     assert_eq!(body["model"], "claude-opus-5-5");
-    assert_eq!(body["max_tokens"], 64_000);
+    assert_eq!(body["max_tokens"], p.preview.max_tokens);
+    assert!(body.get("thinking").is_none(), "Opus cannot turn thinking off; drafts keep it anyway");
     assert_eq!(body["stream"], true);
     assert_eq!(body["fallbacks"], "default");
     assert_eq!(body["output_config"], serde_json::json!({ "effort": "medium" }), "drafting is medium effort");

@@ -367,6 +367,9 @@ export function installChipsMock(d: Deps, aiLog: { action: string; threadId?: st
   const stored = new Map<string, AiChipSet & { __count: number }>();
   const chipLog: { command: string; threadId?: string; chipId?: string; kind?: string; draftId?: string | null }[] = [];
   const running = new Map<string, { timers: ReturnType<typeof setTimeout>[]; done: boolean }>();
+  /** The running chips call per thread (joins), and the set painted so far while it streams. */
+  const byThread = new Map<string, string>();
+  const provisional = new Map<string, AiChipSet>();
   let seq = 0;
   let accountOn: (id: string) => boolean = () => true;
   let keyOn: () => boolean = () => true;
@@ -425,15 +428,40 @@ export function installChipsMock(d: Deps, aiLog: { action: string; threadId?: st
     gate(a.accountId);
     if (!settings.enabled) throw { code: "chips-off", message: "Answer chips are off in Settings." };
     await wait(10);
+    // One request per conversation version (ai-speed §2.2): a second ⇧S joins the running call.
+    const joined = byThread.get(a.threadId);
+    if (joined && running.has(joined)) {
+      const p = provisional.get(a.threadId);
+      if (p) setTimeout(() => emit("ai:chip", { requestId: joined, threadId: a.threadId, index: p.chips.length - 1, chips: p }), 0);
+      return { requestId: joined, model: "claude-haiku-5-5", provider: "anthropic" } as AiStarted;
+    }
     const requestId = `chips-${++seq}`;
     aiLog.push({ action: "chips", threadId: a.threadId });
     const run = { timers: [] as ReturnType<typeof setTimeout>[], done: false };
     running.set(requestId, run);
-    const after = mode === "loading" ? 1500 : slow || 600;
+    byThread.set(a.threadId, requestId);
+    const after = mode === "loading" ? 1500 : mode === "stream" ? 2400 : slow || 600;
+    // `?chips=stream`: heads arrive one by one (600 ms apart) before the whole set.
+    if (mode === "stream") {
+      const full = build(a.threadId, true);
+      full?.chips.forEach((_, i) =>
+        run.timers.push(
+          setTimeout(() => {
+            if (run.done) return;
+            const { __count: _c, ...rest } = full;
+            void _c;
+            const p: AiChipSet = { ...rest, chips: full.chips.slice(0, i + 1).map((c) => ({ ...c, prepared: null, needs: null, gist: "" })) };
+            provisional.set(a.threadId, p);
+            emit("ai:chip", { requestId, threadId: a.threadId, index: i, chips: p });
+          }, 600 * (i + 1)),
+        ),
+      );
+    }
     run.timers.push(
       setTimeout(() => {
         run.done = true;
         running.delete(requestId);
+        provisional.delete(a.threadId);
         if (mode === "error") return emit("ai:error", { requestId, code: "provider-error", message: "The model provider returned an error." });
         if (mode === "offline") return emit("ai:error", { requestId, code: "network", message: "Couldn't connect to the provider." });
         const s = build(a.threadId, true);
@@ -453,7 +481,7 @@ export function installChipsMock(d: Deps, aiLog: { action: string; threadId?: st
     const a = args as AiReplyDraftArgs;
     chipLog.push({ command: "ai_reply_draft", threadId: a.threadId, chipId: a.chipId });
     gate(a.accountId);
-    const s = view(a.threadId);
+    const s = view(a.threadId) ?? provisional.get(a.threadId) ?? null;
     if (!s || s.version !== a.version) throw { code: "stale", message: "New mail since these suggestions." };
     if (mode === "offline") throw { code: "network", message: "Couldn't connect to the provider." };
     await wait(10);

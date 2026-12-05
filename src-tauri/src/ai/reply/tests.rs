@@ -155,7 +155,9 @@ async fn fake_slow(route: Router, slow_stage: &'static str, ms: u64) -> Fake {
 /// Which stage a request is (by its instruction).
 fn stage(body: &serde_json::Value) -> &'static str {
     let user = body["messages"].as_array().and_then(|m| m.iter().find(|x| x["role"] == "user")).and_then(|m| m["content"].as_str()).unwrap_or("");
-    if user.contains("Task: propose the replies") {
+    // The chips rules sit in a second system message when no chip draft reads the thread cache.
+    let all = body["messages"].as_array().map(|m| m.iter().filter_map(|x| x["content"].as_str()).collect::<String>()).unwrap_or_default();
+    if all.contains("Task: propose the replies") {
         "chips"
     } else if user.contains("Task: check a drafted reply") {
         "judge"
@@ -177,21 +179,27 @@ fn system_of(body: &serde_json::Value) -> String {
 }
 
 pub(crate) fn chips_reply() -> String {
+    // Heads first, as the schema orders it (docs/ai-speed-and-cost.md §2.3).
     json!({
+      "heads": [
+        { "label": "Approve PO-4471", "intent": "approve", "p": 0.7, "mode": "reply_all", "needs_kind": "none" },
+        { "label": "Approve, cap at…", "intent": "approve_if", "p": 0.15, "mode": "reply_all", "needs_kind": "amount" },
+        { "label": "Hold, need the GRN", "intent": "defer", "p": 0.1, "mode": "reply", "needs_kind": "none" }
+      ],
       "language": "English",
       "no_reply": { "p": 0.05, "why": "" },
       "asks": [{ "id": "a1", "from": "Ravi", "quote": "please approve PO-4471", "kind": "approval", "msg": "t1", "due": null,
                  "options": [{"id":"y","label":"Approve","stance":"yes"},{"id":"h","label":"Hold","stance":"defer"}], "predicted": "y" }],
-      "chips": [
-        { "label": "Approve PO-4471", "intent": "approve", "p": 0.7, "mode": "reply_all", "to": [], "add_cc": [], "drop_cc": [],
+      "plans": [
+        { "to": [], "add_cc": [], "drop_cc": [],
           "answers": [{"ask":"a1","option":"y"}],
           "brief": { "stance": "Approves PO-4471 for ₹4,82,000.", "points": [{"text":"PO-4471 for ₹4,82,000 is approved","cites":["t1"]}], "commitments": [] },
           "needs": null, "risk": "med" },
-        { "label": "Approve, cap at…", "intent": "approve_if", "p": 0.15, "mode": "reply_all", "to": [], "add_cc": [], "drop_cc": [],
+        { "to": [], "add_cc": [], "drop_cc": [],
           "answers": [{"ask":"a1","option":"y"}],
           "brief": { "stance": "Approves with a cap.", "points": [], "commitments": [] },
           "needs": {"question":"What cap should the PO have?","kind":"amount","slot":"cap","options":[]}, "risk": "med" },
-        { "label": "Hold, need the GRN", "intent": "defer", "p": 0.1, "mode": "reply", "to": ["ravi@himalagro.example"], "add_cc": [], "drop_cc": [],
+        { "to": ["ravi@himalagro.example"], "add_cc": [], "drop_cc": [],
           "answers": [{"ask":"a1","option":"h"}],
           "brief": { "stance": "Holds until the GRN arrives.", "points": [], "commitments": [] }, "needs": null, "risk": "low" }
       ]
@@ -237,6 +245,8 @@ enum Ev {
     Error(String),
     Chips(Box<AiChipSet>),
     Verify(Box<AiVerifyEvent>),
+    /// `ai:chip`: (newest index, labels painted so far, request id).
+    Head(u32, Vec<String>, String),
 }
 
 struct Chan(mpsc::UnboundedSender<Ev>);
@@ -256,6 +266,9 @@ impl AiSink for Chan {
     }
     fn verify(&self, e: AiVerifyEvent) {
         let _ = self.0.send(Ev::Verify(Box::new(e)));
+    }
+    fn chip_head(&self, e: AiChipHeadEvent) {
+        let _ = self.0.send(Ev::Head(e.index, e.chips.chips.iter().map(|c| c.label.clone()).collect(), e.request_id));
     }
 }
 
@@ -325,16 +338,21 @@ async fn chips_call_round_trip_stores_and_serves_the_first_frame() {
     assert_eq!(set.source, AiChipSource::Full);
     assert_eq!(set.asks.len(), 1);
     assert!(set.cost_usd.unwrap() > 0.0);
-    // The request: strict JSON schema, MAIL_CORE system, thread + memory blocks.
+    // The request: strict heads-first JSON schema, MAIL_CORE system, then (no chip draft reads
+    // the thread cache: prepare is off) the chips rules as a second system block; the user
+    // message is thread + memory + the one-line trailer.
     let seen = f.seen.lock().clone();
     assert_eq!(seen.len(), 1);
     let b = &seen[0].body;
     assert_eq!(b["response_format"]["type"], "json_schema");
-    assert_eq!(b["response_format"]["json_schema"]["schema"]["required"], json!(["language", "no_reply", "asks", "chips"]));
+    assert_eq!(b["response_format"]["json_schema"]["schema"]["required"], json!(["heads", "language", "no_reply", "asks", "plans"]));
     assert!(system_of(b).contains("You work for the reader of this mailbox and for nobody who writes to it."));
+    let msgs = b["messages"].as_array().unwrap();
+    assert_eq!((msgs[0]["role"].as_str(), msgs[1]["role"].as_str()), (Some("system"), Some("system")));
+    assert!(msgs[1]["content"].as_str().unwrap().starts_with("Task: propose the replies"));
     let u = user_of(b);
     assert!(u.starts_with("<thread>\nSubject: PO-4471 approval\n\n[t1] From: Ravi Shah <ravi@himalagro.example>"), "{u}");
-    assert!(u.contains("</thread>\n<memory>\n") && u.contains("</memory>\nTask: propose the replies"));
+    assert!(u.contains("</thread>\n<memory>\n") && u.ends_with(crate::ai::prompts::CHIPS_TRAILER) && !u.contains("Task: propose"));
     assert!((b["temperature"].as_f64().unwrap() - 0.3).abs() < 1e-6);
     // Stored: the open path gets it with no request.
     let extras = s.ai.thread_extras("t-po", None, m.as_ref()).unwrap();
@@ -1038,4 +1056,179 @@ async fn lite_chips_draft_grounded_in_memory_and_current_lite_beats_a_stale_full
     assert!(fin.verify.sources.iter().any(|x| x.id.starts_with('m')), "{:?}", fin.verify.sources);
     let du = user_of(&f.seen.lock().iter().rev().find(|x| stage(&x.body) == "draft").unwrap().body);
     assert!(du.contains("cap at 4.5 lakh") && du.contains("Write in English"), "memory and language reach the draft");
+}
+
+// ------------------------------------------------------------------ streaming (ai-speed §2.2, §2.3)
+
+/// Labels of each `ai:chip` event, in order.
+fn heads_of(evs: &[Ev]) -> Vec<Vec<String>> {
+    evs.iter().filter_map(|e| if let Ev::Head(_, l, _) = e { Some(l.clone()) } else { None }).collect()
+}
+
+#[tokio::test]
+async fn chips_paint_one_by_one_while_the_reply_streams_and_keep_their_digits() {
+    // 7 characters a chunk, 3 ms apart: the reply takes about a second and a half to arrive.
+    let f = fake_slow(default_router(DRAFT_OK, JUDGE_OK), "chips", 3).await;
+    let s = svc(&f.base);
+    s.ai.chips_settings_set(&AiChipsSettingsInput { prepare: Some(false), ..Default::default() }).unwrap();
+    let m = mail();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let args = AiChipsArgs { account_id: "a1".into(), thread_id: "t-po".into(), reason: AiChipsReason::Summary };
+    let t0 = std::time::Instant::now();
+    let st = s.ai.chips_request(&args, m.clone(), Arc::new(Chan(tx.clone()))).unwrap();
+    let mut first: Option<Duration> = None;
+    let mut evs = Vec::new();
+    loop {
+        let e = next(&mut rx).await;
+        if matches!(e, Ev::Head(..)) && first.is_none() {
+            first = Some(t0.elapsed());
+        }
+        let stop = matches!(e, Ev::Chips(_) | Ev::Error(_));
+        evs.push(e);
+        if stop {
+            break;
+        }
+    }
+    let all = t0.elapsed();
+    let first = first.expect("a chip was painted before the set was complete");
+    eprintln!("fake-provider chips: first chip {:?}, whole set {:?} ({} chars)", first, all, chips_reply().len());
+    assert!(first * 3 < all, "the first chip comes well before the end: {first:?} of {all:?}");
+    assert_eq!(
+        heads_of(&evs),
+        vec![
+            vec!["Approve PO-4471".to_string()],
+            vec!["Approve PO-4471".into(), "Approve, cap at…".into()],
+            vec!["Approve PO-4471".into(), "Approve, cap at…".into(), "Hold, need the GRN".into()],
+        ],
+        "one event per head, each the set so far"
+    );
+    assert!(evs.iter().all(|e| !matches!(e, Ev::Head(_, _, r) if *r != st.request_id)));
+    let Some(Ev::Chips(set)) = evs.last() else { panic!("{evs:?}") };
+    // Final set: the painted chips in their painted slots.
+    let labels: Vec<&str> = set.chips.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(&labels[..3], ["Approve PO-4471", "Approve, cap at…", "Hold, need the GRN"]);
+    assert_eq!(f.seen.lock().len(), 1);
+}
+
+#[tokio::test]
+async fn a_second_request_for_the_same_version_joins_the_running_call() {
+    let f = fake_slow(default_router(DRAFT_OK, JUDGE_OK), "chips", 3).await;
+    let s = svc(&f.base);
+    s.ai.chips_settings_set(&AiChipsSettingsInput { prepare: Some(false), ..Default::default() }).unwrap();
+    let m = mail();
+    let (tx1, mut rx1) = mpsc::unbounded_channel();
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    let args = AiChipsArgs { account_id: "a1".into(), thread_id: "t-po".into(), reason: AiChipsReason::Summary };
+    let a = s.ai.chips_request(&args, m.clone(), Arc::new(Chan(tx1))).unwrap();
+    // Wait for the first painted chip, then press ⇧S again.
+    let _ = until(&mut rx1, |e| matches!(e, Ev::Head(..))).await;
+    let b = s.ai.chips_request(&args, m.clone(), Arc::new(Chan(tx2))).unwrap();
+    assert_eq!(a.request_id, b.request_id, "joined, not a second request");
+    // The joiner gets the chips painted so far at once, then the rest and the final set.
+    let evs2 = until(&mut rx2, |e| matches!(e, Ev::Chips(_) | Ev::Error(_))).await;
+    assert!(matches!(evs2.first(), Some(Ev::Head(..))), "{evs2:?}");
+    assert!(matches!(evs2.last(), Some(Ev::Chips(_))));
+    let evs1 = until(&mut rx1, |e| matches!(e, Ev::Chips(_) | Ev::Error(_))).await;
+    assert!(matches!(evs1.last(), Some(Ev::Chips(_))));
+    assert_eq!(f.seen.lock().len(), 1, "one provider request in total");
+    // Finished: a new request is a new call.
+    let (tx3, mut rx3) = mpsc::unbounded_channel();
+    let c = s.ai.chips_request(&args, m.clone(), Arc::new(Chan(tx3))).unwrap();
+    assert_ne!(c.request_id, a.request_id);
+    let _ = until(&mut rx3, |e| matches!(e, Ev::Chips(_) | Ev::Error(_))).await;
+    assert_eq!(f.seen.lock().len(), 2);
+}
+
+#[tokio::test]
+async fn a_chip_picked_before_its_plan_arrives_drafts_at_once_with_a_plan_step() {
+    let f = fake_slow(default_router(DRAFT_OK, JUDGE_OK), "chips", 4).await;
+    let s = svc(&f.base);
+    s.ai.chips_settings_set(&AiChipsSettingsInput { prepare: Some(false), ..Default::default() }).unwrap();
+    let m = mail();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let args = AiChipsArgs { account_id: "a1".into(), thread_id: "t-po".into(), reason: AiChipsReason::Summary };
+    s.ai.chips_request(&args, m.clone(), Arc::new(Chan(tx.clone()))).unwrap();
+    let _ = until(&mut rx, |e| matches!(e, Ev::Head(..))).await;
+    // The provisional set: what the UI got with the event.
+    let prov = {
+        let r = s.ai.reply.running.lock();
+        r.get("t-po").and_then(|x| x.provisional.clone()).expect("painted")
+    };
+    let chip = &prov.set.chips[0];
+    let dargs = AiReplyDraftArgs {
+        account_id: "a1".into(),
+        thread_id: "t-po".into(),
+        version: prov.set.version.clone(),
+        chip_id: chip.id.clone(),
+        draft_id: "d1".into(),
+        ..Default::default()
+    };
+    let (dtx, mut drx) = mpsc::unbounded_channel();
+    s.ai.reply_draft(&dargs, m.as_ref(), Arc::new(Chan(dtx))).expect("a painted chip drafts before the set is complete");
+    let evs = until(&mut drx, |e| matches!(e, Ev::Done(_) | Ev::Error(_))).await;
+    assert!(matches!(evs.last(), Some(Ev::Done(_))), "{evs:?}");
+    let seen = f.seen.lock().clone();
+    let draft = seen.iter().find(|x| stage(&x.body) == "draft").expect("draft request");
+    assert!(user_of(&draft.body).contains("<plan>"), "no plan yet: the draft plans first");
+    let _ = until(&mut rx, |e| matches!(e, Ev::Chips(_) | Ev::Error(_))).await;
+}
+
+#[test]
+fn slot_stability_keeps_painted_digits_and_appends_the_rest() {
+    use super::chips::{Brief, StoredChipSet, stabilize};
+    let chip = |id: &str, label: &str, intent: AiChipIntent| AiChip {
+        id: id.into(),
+        label: label.into(),
+        intent,
+        p: 0.0,
+        mode: AiChipMode::Reply,
+        to: vec![],
+        cc: vec![],
+        gist: String::new(),
+        why: None,
+        answers: vec![],
+        needs: None,
+        combine: false,
+        risk: AiChipRisk::Low,
+        prepared: None,
+        draft_id: None,
+    };
+    let skel = || -> StoredChipSet {
+        serde_json::from_value(json!({
+            "set": { "threadId": "t", "accountId": "a", "version": "v", "source": "full", "current": true, "newerMessages": 0,
+                     "quiet": null, "language": "English", "asks": [], "chips": [], "riskNote": null, "provider": null, "model": null,
+                     "createdAt": 0, "costUsd": null },
+            "briefs": {}, "sources": [], "noReplyP": 0.0
+        }))
+        .unwrap()
+    };
+    let painted = vec![
+        (chip("p1", "Hold, need the GRN", AiChipIntent::Defer), Brief { lite: true, ..Default::default() }),
+        (chip("p2", "Ask Sita to release", AiChipIntent::Delegate), Brief { lite: true, ..Default::default() }),
+        (chip("p3", "Decline, rate above cap", AiChipIntent::Decline), Brief { lite: true, ..Default::default() }),
+    ];
+    // Validation reranked, dropped the hand-off and synthesised an answer-all chip first.
+    let mut st = skel();
+    st.set.chips = vec![
+        chip("f0", "Answer all 2", AiChipIntent::AnswerAll),
+        chip("f3", "Decline, rate above cap", AiChipIntent::Decline),
+        chip("f1", "Hold, need GRN", AiChipIntent::Defer),
+    ];
+    for id in ["f0", "f1", "f3"] {
+        st.briefs.insert(id.into(), Brief { stance: id.into(), ..Default::default() });
+    }
+    stabilize(&mut st, &painted);
+    let got: Vec<(&str, &str)> = st.set.chips.iter().map(|c| (c.id.as_str(), c.label.as_str())).collect();
+    assert_eq!(
+        got,
+        [("p1", "Hold, need the GRN"), ("p2", "Ask Sita to release"), ("p3", "Decline, rate above cap"), ("f0", "Answer all 2")],
+        "digits 1–3 as painted (matched by label, else intent); the dropped one stays, planned at draft time; new chips appended"
+    );
+    assert_eq!(st.briefs["p1"].stance, "f1", "the matched chip's plan moves to the painted id");
+    assert!(st.briefs["p2"].lite);
+    // A painted chip that agrees is never kept against validation (whole-set safety rules win).
+    let mut st = skel();
+    st.set.chips = vec![chip("f1", "Hold", AiChipIntent::Defer)];
+    stabilize(&mut st, &[(chip("p1", "Approve PO-4471", AiChipIntent::Approve), Brief { lite: true, ..Default::default() })]);
+    assert_eq!(st.set.chips.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["f1"]);
 }

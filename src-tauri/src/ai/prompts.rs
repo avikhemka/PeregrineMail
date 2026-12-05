@@ -712,7 +712,9 @@ You are deciding what the sensible, different answers are; you are not writing t
 verbatim quote of at most 100 characters, its kind, the message it is in, a due date only if the mail states one, 2 to 4 \
 options the reader would realistically choose (stance yes, no, partial, defer, delegate, or value when the answer is a fact \
 only the reader has), and the option the reader is most likely to choose given <memory>.\n\
-2. chips: 2 to 4 replies, most likely first. Each is a different decision, never the same answer in other words: what the \
+2. chips: 2 to 4 replies, most likely first. Each chip is written in two parts: its head in \"heads\" (label, intent, p, \
+mode, and needs_kind: the kind of its one question, or \"none\") and its plan in \"plans\" at the same position (recipients, \
+answers, brief, needs, risk). Each is a different decision, never the same answer in other words: what the \
 reader most likely does (use <memory>: the reader's past decisions with these people and on similar mail), a conditional or \
 partial answer, a real refusal or hold, and a hand-off when <org> names someone who handles this.\nIf any chip agrees, \
 approves, accepts or pays, at least one other chip must decline, hold, or set a condition.\n\
@@ -748,21 +750,35 @@ acknowledges this sender.\n\
 13. risk: \"high\" for money above what <memory> shows as usual, legal wording, or a first contact outside the reader's \
 organisation; \"med\" for any commitment, any amount, or recipients outside the organisation; otherwise \"low\".\n\
 14. language: the language the email should be written in: the one the reader uses with the main recipient in <memory>, else \
-the language of the newest message.\n\nReply with one JSON object matching the schema and nothing else.",
+the language of the newest message.\n\nWrite the JSON in this order: heads (all of them) first, then language, no_reply, asks, \
+and plans last, one plan per head in the same order. Reply with one JSON object matching the schema and nothing else.",
         action_rules()
     )
 }
+
+/// The chips call's last line when its rules are in the cached system block (ai-speed §3.3):
+/// the task restated after the data.
+pub const CHIPS_TRAILER: &str = "Reply with the JSON object now, following the answer-chips rules in the system prompt.";
 
 /// §7.3: the chips JSON schema (strict structured output; only portable keywords).
 pub fn chips_schema() -> serde_json::Value {
     serde_json::from_str(CHIPS_SCHEMA).expect("chips schema is valid JSON")
 }
 
-/// §7.3 verbatim.
+/// §7.3, heads first (docs/ai-speed-and-cost.md §2.3): `heads[i]` is chip i's label and kind,
+/// `plans[i]` its plan. The order is the order the model writes, so the labels stream first.
 pub const CHIPS_SCHEMA: &str = r##"{
       "type": "object", "additionalProperties": false,
-      "required": ["language", "no_reply", "asks", "chips"],
+      "required": ["heads", "language", "no_reply", "asks", "plans"],
       "properties": {
+        "heads": { "type": "array", "items": { "type": "object", "additionalProperties": false,
+          "required": ["label", "intent", "p", "mode", "needs_kind"],
+          "properties": {
+            "label": { "type": "string" },
+            "intent": { "type": "string", "enum": ["approve", "approve_if", "decline", "confirm", "provide", "schedule", "propose_time", "ack", "delegate", "ask", "defer", "negotiate", "verify_first", "answer_all", "other"] },
+            "p": { "type": "number" },
+            "mode": { "type": "string", "enum": ["reply", "reply_all", "forward"] },
+            "needs_kind": { "type": "string", "enum": ["none", "text", "amount", "date", "time", "person", "choice"] } } } },
         "language": { "type": "string" },
         "no_reply": { "type": "object", "additionalProperties": false, "required": ["p", "why"],
           "properties": { "p": { "type": "number" }, "why": { "type": "string" } } },
@@ -778,13 +794,9 @@ pub const CHIPS_SCHEMA: &str = r##"{
               "properties": { "id": { "type": "string" }, "label": { "type": "string" },
                 "stance": { "type": "string", "enum": ["yes", "no", "partial", "defer", "delegate", "value"] } } } },
             "predicted": { "type": "string" } } } },
-        "chips": { "type": "array", "items": { "type": "object", "additionalProperties": false,
-          "required": ["label", "intent", "p", "mode", "to", "add_cc", "drop_cc", "answers", "brief", "needs", "risk"],
+        "plans": { "type": "array", "items": { "type": "object", "additionalProperties": false,
+          "required": ["to", "add_cc", "drop_cc", "answers", "brief", "needs", "risk"],
           "properties": {
-            "label": { "type": "string" },
-            "intent": { "type": "string", "enum": ["approve", "approve_if", "decline", "confirm", "provide", "schedule", "propose_time", "ack", "delegate", "ask", "defer", "negotiate", "verify_first", "answer_all", "other"] },
-            "p": { "type": "number" },
-            "mode": { "type": "string", "enum": ["reply", "reply_all", "forward"] },
             "to": { "type": "array", "items": { "type": "string" } },
             "add_cc": { "type": "array", "items": { "type": "string" } },
             "drop_cc": { "type": "array", "items": { "type": "string" } },

@@ -184,14 +184,84 @@ pub struct WireChip {
     pub risk: String,
 }
 
+/// Heads-first reply shape (docs/ai-speed-and-cost.md §2.3): what he looks at, first in the
+/// reply, so a chip can be painted as soon as its ~40 tokens have arrived.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WireHead {
+    #[serde(deserialize_with = "lenient_string")]
+    pub label: String,
+    #[serde(deserialize_with = "lenient_string")]
+    pub intent: String,
+    #[serde(deserialize_with = "lenient_f64")]
+    pub p: f64,
+    #[serde(deserialize_with = "lenient_string")]
+    pub mode: String,
+    /// The kind of the one question this chip will ask ("none" when it asks nothing).
+    #[serde(deserialize_with = "lenient_string")]
+    pub needs_kind: String,
+}
+
+/// The plan of `heads[i]`, last in the reply.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WirePlan {
+    #[serde(deserialize_with = "lenient_strings")]
+    pub to: Vec<String>,
+    #[serde(deserialize_with = "lenient_strings")]
+    pub add_cc: Vec<String>,
+    #[serde(deserialize_with = "lenient_strings")]
+    pub drop_cc: Vec<String>,
+    pub answers: Vec<WireAnswer>,
+    pub brief: WireBrief,
+    #[serde(deserialize_with = "lenient_needs")]
+    pub needs: Option<WireNeeds>,
+    #[serde(deserialize_with = "lenient_string")]
+    pub risk: String,
+}
+
+impl WireChip {
+    /// `heads[i]` joined with `plans[i]` (a missing plan: the head alone).
+    pub fn join(h: &WireHead, p: Option<&WirePlan>) -> Self {
+        let p = p.cloned().unwrap_or_default();
+        WireChip {
+            label: h.label.clone(),
+            intent: h.intent.clone(),
+            p: h.p,
+            mode: h.mode.clone(),
+            to: p.to,
+            add_cc: p.add_cc,
+            drop_cc: p.drop_cc,
+            answers: p.answers,
+            brief: p.brief,
+            needs: p.needs,
+            risk: p.risk,
+        }
+    }
+}
+
+/// The chips call's reply. The current shape is heads-first (`heads`, `language`, `no_reply`,
+/// `asks`, `plans`); sets recorded in the older one-array shape (`chips`) still parse. After
+/// [`parse`], `chips` always holds the joined chips.
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct WireSet {
+    pub heads: Vec<WireHead>,
     #[serde(deserialize_with = "lenient_string")]
     pub language: String,
     pub no_reply: WireNoReply,
     pub asks: Vec<WireAsk>,
+    pub plans: Vec<WirePlan>,
     pub chips: Vec<WireChip>,
+}
+
+impl WireSet {
+    fn joined(mut self) -> Self {
+        if self.chips.is_empty() && !self.heads.is_empty() {
+            self.chips = self.heads.iter().enumerate().map(|(i, h)| WireChip::join(h, self.plans.get(i))).collect();
+        }
+        self
+    }
 }
 
 fn trailing_commas() -> &'static Regex {
@@ -204,7 +274,7 @@ fn trailing_commas() -> &'static Regex {
 pub fn parse(text: &str) -> Result<WireSet, String> {
     let t = text.trim();
     if let Ok(v) = serde_json::from_str::<WireSet>(t) {
-        return Ok(v);
+        return Ok(v.joined());
     }
     let unfenced = t.trim_start_matches("```json").trim_start_matches("```JSON").trim_start_matches("```").trim_end_matches("```").trim();
     let body = match (unfenced.find('{'), unfenced.rfind('}')) {
@@ -212,7 +282,7 @@ pub fn parse(text: &str) -> Result<WireSet, String> {
         _ => return Err("no JSON object".into()),
     };
     let fixed = trailing_commas().replace_all(body, "$1");
-    serde_json::from_str::<WireSet>(&fixed).map_err(|e| format!("invalid JSON at line {} column {}", e.line(), e.column()))
+    serde_json::from_str::<WireSet>(&fixed).map(WireSet::joined).map_err(|e| format!("invalid JSON at line {} column {}", e.line(), e.column()))
 }
 
 // ------------------------------------------------------------------ stored shape
@@ -1474,6 +1544,7 @@ pub fn validate_lite(lite: &[WireLite], ctx: &ValidateCtx<'_>, now: i64, languag
                 ..Default::default()
             })
             .collect(),
+        ..Default::default()
     };
     let mut s = validate(&wire, ctx, now);
     for b in s.briefs.values_mut() {
@@ -1482,6 +1553,119 @@ pub fn validate_lite(lite: &[WireLite], ctx: &ValidateCtx<'_>, now: i64, languag
     }
     s
 }
+
+// ------------------------------------------------------------------ streaming (ai-speed §2.3)
+
+/// Whether heads may be painted before the set is complete: not when a local risk flag is set
+/// before the call, since rule 10 ("the first chip verifies, no chip approves") is a whole-set
+/// rule (docs/ai-speed-and-cost.md §2.3).
+pub fn may_stream(risk: &RiskFlags) -> bool {
+    !(risk.bank_change || risk.lookalike.is_some() || risk.new_sender_money)
+}
+
+/// Head-level validation of one streamed head (≤ 0.5 ms): label rules (cleaned, clipped, not
+/// generic, not a duplicate of a painted one), intent, mode, and the mode's default recipients.
+/// The chip has no plan yet: its brief is marked `lite`, so a pick before the plan arrives
+/// drafts with `plan: true`. None = not paintable.
+pub fn head_chip(h: &WireHead, ctx: &ValidateCtx<'_>, painted: &[AiChip]) -> Option<(AiChip, Brief)> {
+    if painted.len() >= MAX_CHIPS {
+        return None;
+    }
+    let label = clip_words(&clean_text(&h.label), LABEL_MAX);
+    if label.is_empty() || is_generic(&label) || painted.iter().any(|c| norm_label(&c.label) == norm_label(&label)) {
+        return None;
+    }
+    let intent = parse_intent(&h.intent);
+    let mode = parse_mode(&h.mode, intent);
+    let mut diag = Diag::default();
+    let r = resolve_recipients(&WireChip::default(), mode, intent, ctx, &mut diag);
+    if r.to.is_empty() {
+        return None;
+    }
+    let f = ctx.facts;
+    let chip = AiChip {
+        id: chip_id(intent, &label, &[]),
+        label,
+        intent,
+        p: h.p.clamp(0.0, 1.0),
+        mode,
+        to: r.to.iter().map(|e| person(e, f, ctx.org_people)).collect(),
+        cc: r.cc.iter().map(|e| person(e, f, ctx.org_people)).collect(),
+        gist: String::new(),
+        why: None,
+        answers: Vec::new(),
+        needs: None,
+        combine: false,
+        risk: AiChipRisk::Low,
+        prepared: None,
+        draft_id: None,
+    };
+    Some((chip, Brief { lite: true, ..Default::default() }))
+}
+
+/// Slot stability (§2.3): the final validated set keeps every chip already painted in the slot
+/// it was painted in. A final chip matching a painted one (same label, else same intent) takes
+/// that slot and that chip's id (so a composer opened on it stays valid); a painted chip the
+/// validation dropped stays as it was, planned at draft time, unless it agrees, approves or pays
+/// (the whole-set safety rules win over a stable digit). Chips not painted are appended up to
+/// four. A quiet set is left as validated.
+pub fn stabilize(stored: &mut StoredChipSet, painted: &[(AiChip, Brief)]) {
+    if painted.is_empty() || stored.set.quiet.is_some() {
+        return;
+    }
+    let mut rest: Vec<AiChip> = std::mem::take(&mut stored.set.chips);
+    let mut slots: Vec<Option<AiChip>> = vec![None; painted.len()];
+    // Labels first, then intents, so a relabelled chip does not steal another's slot.
+    for pass in 0..2 {
+        for (i, (pc, _)) in painted.iter().enumerate() {
+            if slots[i].is_some() {
+                continue;
+            }
+            let hit = rest.iter().position(|c| if pass == 0 { norm_label(&c.label) == norm_label(&pc.label) } else { c.intent == pc.intent });
+            if let Some(k) = hit {
+                let mut c = rest.remove(k);
+                if c.id != pc.id {
+                    if let Some(b) = stored.briefs.remove(&c.id) {
+                        stored.briefs.insert(pc.id.clone(), b);
+                    }
+                    if let Some(sc) = stored.scores.remove(&c.id) {
+                        stored.scores.insert(pc.id.clone(), sc);
+                    }
+                    c.id = pc.id.clone();
+                }
+                c.label = pc.label.clone();
+                slots[i] = Some(c);
+            }
+        }
+    }
+    let asks = stored.set.asks.clone();
+    let mut chips: Vec<AiChip> = Vec::new();
+    for (i, s) in slots.into_iter().enumerate() {
+        match s {
+            Some(c) => chips.push(c),
+            None => {
+                let (pc, pb) = &painted[i];
+                let agrees = matches!(pc.intent, AiChipIntent::Approve | AiChipIntent::Confirm | AiChipIntent::AnswerAll);
+                if agrees || approves_or_pays(pc, Some(pb), &asks) {
+                    continue;
+                }
+                stored.briefs.insert(pc.id.clone(), pb.clone());
+                chips.push(pc.clone());
+            }
+        }
+    }
+    for c in rest {
+        if chips.len() >= MAX_CHIPS {
+            stored.briefs.remove(&c.id);
+            stored.scores.remove(&c.id);
+            continue;
+        }
+        chips.push(c);
+    }
+    stored.set.chips = chips;
+}
+
+pub mod stream;
 
 #[cfg(test)]
 mod tests;

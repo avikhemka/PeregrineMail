@@ -110,6 +110,31 @@ pub const EFFORT_CHIPS: Effort = Effort::Low;
 pub const EFFORT_REPLY: Effort = Effort::Medium;
 pub const EFFORT_VERIFY: Effort = Effort::Low;
 
+/// Whether a job's request lets the model think before it answers (docs/ai-speed-and-cost.md
+/// §3.2). Short structured jobs (the automatic line and category, chips, the judge, translate,
+/// edit) gain nothing from hidden reasoning and pay for it in time and output tokens; drafting,
+/// summaries, ask-your-inbox and the style profile keep adaptive thinking. Only the Claude API
+/// reads it; how `Off` is said differs by model (`anthropic::thinking_param`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Thinking {
+    Off,
+    Adaptive,
+}
+
+impl Thinking {
+    /// Per job, by its `ai_usage.kind` (`spend::KIND_*`). Unknown kinds keep the model's default.
+    pub fn for_kind(kind: &str) -> Self {
+        use super::spend::*;
+        match kind {
+            KIND_AUTO_SUMMARY | KIND_AUTO_CATEGORY | KIND_CHIPS | KIND_VERIFY | KIND_TRANSLATE | KIND_EDIT => Self::Off,
+            _ => Self::Adaptive,
+        }
+    }
+}
+
+/// Room added to a job's reply budget when the model may think first (§3.2).
+pub const THINKING_ROOM: u32 = 4_000;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,5 +151,16 @@ mod tests {
         assert_ne!(Provider::Openrouter.s_job_models(), Provider::Anthropic.s_job_models());
         assert_eq!(Provider::default(), Provider::Openrouter, "M5 installs keep OpenRouter");
         assert_eq!(Provider::Anthropic.fallback_model(), Some("claude-opus-5-5"));
+    }
+
+    #[test]
+    fn thinking_is_off_for_short_structured_jobs_only() {
+        use super::super::spend::*;
+        for k in [KIND_AUTO_SUMMARY, KIND_AUTO_CATEGORY, KIND_CHIPS, KIND_VERIFY, KIND_TRANSLATE, KIND_EDIT] {
+            assert_eq!(Thinking::for_kind(k), Thinking::Off, "{k}");
+        }
+        for k in [KIND_SUMMARIZE, KIND_DRAFT, KIND_REPLY_DRAFT, KIND_REPLY_PREPARE, KIND_ASK, KIND_STYLE, "nope"] {
+            assert_eq!(Thinking::for_kind(k), Thinking::Adaptive, "{k}");
+        }
     }
 }

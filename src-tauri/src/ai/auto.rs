@@ -931,13 +931,14 @@ impl AutoAi {
         jobs
     }
 
-    fn prepared(&self, p: Provider, model: &str, system: String, user: String, fit: &context::FittedThread, max_tokens: u32, schema: Option<Value>) -> Prepared {
+    #[allow(clippy::too_many_arguments)]
+    fn prepared(&self, p: Provider, model: &str, system: String, user: String, fit: &context::FittedThread, max_tokens: u32, schema: Option<Value>, kind: &'static str) -> Prepared {
         let messages = prompts::messages(system, user);
         let est: usize = messages.iter().map(|m| context::estimate_tokens(&m.content) + 4).sum();
         Prepared {
             preview: AiPreview {
                 provider: p,
-                max_tokens: self.ai.sent_max_tokens(p, model, max_tokens),
+                max_tokens: self.ai.sent_max_tokens(p, model, max_tokens, kind),
                 model: model.to_string(),
                 messages,
                 estimated_prompt_tokens: est as u32,
@@ -953,13 +954,15 @@ impl AutoAi {
             },
             temperature: 0.2,
             effort: EFFORT_AUTO,
-            cache_system: false,
+            // The system prompt is the same for every thread that day (§4.3): cached, mainly
+            // for the shorter wait.
+            cache_system: true,
             cache_user_prefix: None,
             cache_user_second: None,
             length_check: None,
             cache: None,
             json_schema: schema,
-            kind: spend::KIND_AUTO_SUMMARY,
+            kind,
             account_id: None,
         }
     }
@@ -975,8 +978,7 @@ impl AutoAi {
         let max_tokens = LINE_MAX_TOKENS + if chips { LINE_CHIPS_TOKENS } else { 0 };
         let fit = context::fit_thread(t, self.budget(p, model, max_tokens, &system, LINE_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
-        let mut pr = self.prepared(p, model, system, user, &fit, max_tokens, None);
-        pr.kind = spend::KIND_AUTO_SUMMARY;
+        let mut pr = self.prepared(p, model, system, user, &fit, max_tokens, None, spend::KIND_AUTO_SUMMARY);
         pr.account_id = Some(t.account_id.clone());
         pr
     }
@@ -985,8 +987,7 @@ impl AutoAi {
         let system = prompts::categorize_system(cats);
         let fit = context::fit_thread(t, self.budget(p, model, CATEGORY_MAX_TOKENS, &system, CATEGORY_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
-        let mut pr = self.prepared(p, model, system, user, &fit, CATEGORY_MAX_TOKENS, Some(category_schema(cats)));
-        pr.kind = spend::KIND_AUTO_CATEGORY;
+        let mut pr = self.prepared(p, model, system, user, &fit, CATEGORY_MAX_TOKENS, Some(category_schema(cats)), spend::KIND_AUTO_CATEGORY);
         pr.account_id = Some(t.account_id.clone());
         pr
     }

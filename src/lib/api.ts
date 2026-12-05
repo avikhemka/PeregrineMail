@@ -664,6 +664,9 @@ export interface AiReplyEvent {
 
 /** `ai:chips` */
 export interface AiChipsEvent { requestId: string | null; threadId: string; chips: AiChipSet }
+/** `ai:chip`: one more chip painted while the chips reply streams (docs/ai-speed-and-cost.md
+ *  §2.3). `chips` is the set so far (heads only, in their final slots); `index` the newest. */
+export interface AiChipHeadEvent { requestId: string; threadId: string; index: number; chips: AiChipSet }
 /** `ai:verify` */
 export interface AiVerifyEvent {
   requestId: string;
@@ -1391,6 +1394,8 @@ export const api = {
     (await backend()).listen<AiAutoEvent>("ai:auto", cb),
   onAiChips: async (cb: (e: AiChipsEvent) => void) =>
     (await backend()).listen<AiChipsEvent>("ai:chips", cb),
+  onAiChip: async (cb: (e: AiChipHeadEvent) => void) =>
+    (await backend()).listen<AiChipHeadEvent>("ai:chip", cb),
   onAiVerify: async (cb: (e: AiVerifyEvent) => void) =>
     (await backend()).listen<AiVerifyEvent>("ai:verify", cb),
 
