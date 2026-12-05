@@ -7,7 +7,7 @@ import "../ai/settings";
 import { allGroups, allRows, fallbackRow, groupsFor, registerSettingsGroup, rowDef, sectionId, SECTIONS, type SettingsCtx } from "./registry";
 import { DEFAULTS, type SettingKey } from "./schema";
 
-const ctx = (configured: boolean): SettingsCtx => ({ accounts: [], values: DEFAULTS, ai: { configured, provider: "openrouter" } });
+const ctx = (configured: boolean, chips = true): SettingsCtx => ({ accounts: [], values: DEFAULTS, ai: { configured, provider: "openrouter", chips } });
 
 describe("settings registry", () => {
   it("nine sections on ⌘1–⌘9, Accounts first, What's New last; old ids still land", () => {
@@ -60,14 +60,15 @@ describe("settings registry", () => {
     expect(n).toBeLessThanOrEqual(18);
   });
 
-  it("AI groups follow `order`; a group registered at 60 lands between Automatic and Usage", () => {
+  it("AI groups follow `order`; Answer chips at 60, and a group registered at 70 lands between it and Usage", () => {
     expect(groupsFor("ai", ctx(false)).map((g) => g.id)).toEqual(["ai.provider"]);
+    expect(groupsFor("ai", ctx(true, false)).map((g) => g.id)).toEqual(["ai.provider", "ai.model", "ai.accounts", "ai.language", "ai.auto", "ai.usage"]);
     const before = groupsFor("ai", ctx(true)).map((g) => g.id);
-    expect(before).toEqual(["ai.provider", "ai.model", "ai.accounts", "ai.language", "ai.auto", "ai.usage"]);
-    registerSettingsGroup({ id: "ai.test60", section: "ai", order: 60, rows: [], render: () => null });
+    expect(before).toEqual(["ai.provider", "ai.model", "ai.accounts", "ai.language", "ai.auto", "ai.chips", "ai.usage"]);
+    registerSettingsGroup({ id: "ai.test70", section: "ai", order: 70, rows: [], render: () => null });
     const after = groupsFor("ai", ctx(true)).map((g) => g.id);
-    expect(after.indexOf("ai.test60")).toBe(after.indexOf("ai.auto") + 1);
-    expect(after.indexOf("ai.usage")).toBe(after.indexOf("ai.test60") + 1);
+    expect(after.indexOf("ai.test70")).toBe(after.indexOf("ai.chips") + 1);
+    expect(after.indexOf("ai.usage")).toBe(after.indexOf("ai.test70") + 1);
   });
 });
 

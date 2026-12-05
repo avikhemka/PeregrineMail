@@ -1224,7 +1224,7 @@ New folder `src/features/chips/`:
 | `chipDraft.ts` | Region insert and streaming via `insert.ts` (`data-pg-ai-region` look `chip`), flags and placeholders (decorations by text match), `nextFlag`, `applyFix`, edits / rewrite only when untouched, undo steps, "touched" tracking, own-part plain text for feedback |
 | `chipKeys.ts` | The §4.1 handlers and enable rules. The command definitions are `CHIP_COMMANDS` in `src/lib/keys.ts`, next to the others, so the palette, the sheet and Settings › Shortcuts list them from launch (a lazily loaded module would add them only once a conversation opened) |
 | `chips.css` | Tokens only from `docs/design-system.md`; light and dark |
-| `ChipsSettings.tsx` | §3.8 block inside `AiSettings.tsx`, with the learned list |
+| `chipsSettings.ts` | §3.8 defaults, the `ai_settings_set` input and the learned numbers; the rows are the `ai.chips` group in `src/features/ai/settings/chips.tsx` (Settings › AI, order 60), the learned list folded under "Learned on this Mac" |
 | `mockChips.ts` | Fixtures and the mock engine (below) |
 | `*.test.ts(x)` | §15.2 |
 
@@ -1233,7 +1233,7 @@ call `aiChipsRequest` when enabled), `openExtras.ts` (seed chips), `escOrder.ts`
 sheet first), `src/lib/api.ts` (types and wrappers), `src/lib/mock.ts` + `features/ai/mockAi.ts`
 (commands, events), `Composer.tsx` / footer (mount `ChipStatus`, two-step send for chip
 regions), `sendController.ts` hooks (emit `sent` feedback after the undo window; `discarded` on
-close), `JobModels.tsx` (three new jobs with hints), `SpendSettings.tsx` / `spend.ts` (new kinds,
+close), `JobModels.tsx` (three new jobs with hints), `settings/usage.tsx` / `spend.ts` (new kinds,
 "prepared: used / unused"), `style.tsx` ("Learned from your edits"), `shortcuts` sheet (new
 group lines), `tests/e2e-shortcuts/annotations.mjs` and generated `inventory.json`.
 

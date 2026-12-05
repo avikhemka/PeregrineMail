@@ -46,7 +46,8 @@ export const rememberSection = (id: SectionId): void => void (last = id);
 export interface SettingsCtx {
   accounts: AccountLive[];
   values: SettingsValues;
-  ai: { configured: boolean; provider: AiProvider };
+  /** `chips`: the backend knows answer chips (status.chips is there). */
+  ai: { configured: boolean; provider: AiProvider; chips?: boolean };
 }
 
 /** Static description of one row: the search, palette, deep-link and test index. */

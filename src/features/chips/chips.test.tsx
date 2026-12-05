@@ -41,7 +41,11 @@ const draft = await import("./chipDraft");
 const question = await import("./ChipQuestion");
 const combine = await import("./ChipCombine");
 const row = await import("./ChipRow");
-const settings = await import("./ChipsSettings");
+const settings = await import("./chipsSettings");
+const chipsGroup = await import("../ai/settings/chips");
+const registry = await import("../settings/registry");
+const settingsStore = await import("../settings/store");
+const { DEFAULTS } = await import("../settings/schema");
 const { cleanBody } = await import("../ai/insert");
 const { installChipsMock, chipFixtures, mockDraftText, placeholderFlags } = await import("./mockChips");
 
@@ -506,14 +510,33 @@ describe("settings", () => {
     expect(settings.CHIPS_DEFAULTS).toEqual({ enabled: true, prepare: true, auto: false, autoPerDay: 10, learn: true });
   });
   it("the learned numbers", () => {
-    const lines = settings.memoryLines({ state: "ready", pairs: 4210, contacts: 318, facts: 1, events: 164, builtAt: 1, top1PickRate: 0.58, sentUnedited: 0.71, costPerSentUsd: 0.021, preparedUsed: 14, preparedUnused: 5, avoided: [], proposedNotes: [] });
-    expect(lines.join(" ")).toMatch(/4,210 replies indexed.*58%.*71%.*14 used, 5 unused/);
-    expect(settings.memoryLines({ state: "off", pairs: 0, contacts: 0, facts: 0, events: 0, builtAt: null, top1PickRate: null, sentUnedited: null, costPerSentUsd: null, preparedUsed: 0, preparedUnused: 0, avoided: [], proposedNotes: [] })[0]).toMatch(/off/);
+    const m = { state: "ready" as const, pairs: 4210, contacts: 318, facts: 1, events: 164, builtAt: 1, top1PickRate: 0.58, sentUnedited: 0.71, costPerSentUsd: 0.021, preparedUsed: 14, preparedUnused: 5, avoided: [], proposedNotes: [] };
+    const stats = settings.memoryStats(m);
+    expect(stats.map((s) => `${s.label} ${s.value} ${s.tip}`).join(" ")).toMatch(/4,210 replies.*164 picks.*58%.*71%.*14 used · 5 unused/);
+    expect(settings.memorySummary(m)).toBe("4,210 replies");
+    const off = { ...m, state: "off" as const };
+    expect(settings.memoryStats(off)).toEqual([]);
+    expect(settings.memorySummary(off)).toBe("Off");
+    for (const s of stats) expect(registry.rowDef(s.id), s.id).toBeDefined();
   });
-  it("the auto switch needs automatic summaries (rendered disabled without them)", () => {
-    const html = renderToStaticMarkup(<settings.ChipsSettings status={status} />);
+  it("Settings › AI › Answer chips: shown with a key and a backend that knows chips, else it lands on the key", () => {
+    const ctx = (configured: boolean, chips: boolean) => ({ accounts: [], values: DEFAULTS, ai: { configured, provider: "anthropic" as const, chips } });
+    expect(registry.groupsFor("ai", ctx(true, true)).map((g) => g.id)).toContain("ai.chips");
+    expect(registry.groupsFor("ai", ctx(true, false)).map((g) => g.id)).not.toContain("ai.chips");
+    expect(registry.groupsFor("ai", ctx(false, true)).map((g) => g.id)).not.toContain("ai.chips");
+    expect(registry.fallbackRow("ai.chipsPrepare")).toBe("ai.key");
+    expect(registry.fallbackRow("ai.chipsAutoPerDay")).toBe("ai.chipsAuto");
+    expect(registry.rowDef("ai.chipsPrepare")?.tip).toMatch(/1–3¢ each, shown in Spend/);
+  });
+  it("the auto switch needs automatic summaries (rendered disabled without them); Prepare is on by default", () => {
+    settingsStore.seedSettings({ values: { ...DEFAULTS }, defaults: { ...DEFAULTS }, path: "", warnings: [] });
+    const html = renderToStaticMarkup(<chipsGroup.ChipsRows />);
     expect(html).toContain("Needs automatic summaries");
     expect(html).toMatch(/aria-label="Prepare answers for mail that needs me"[^>]*disabled/);
+    expect(html).toMatch(/aria-label="Prepare the likely reply"[^>]*checked/);
+    expect(html).not.toContain("At most a day");
+    expect(html).toContain("Learned on this Mac");
+    expect(html).not.toMatch(/<p[\s>]|\stitle="/);
   });
 });
 

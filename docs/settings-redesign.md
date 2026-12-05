@@ -564,11 +564,12 @@ export function allRows(): (SettingRow & { section: SectionId; group: string })[
 | 30 | `ai.accounts` | per account, style notes (fold), write in my style | configured |
 | 40 | `ai.language` | summary language, translate to, offer translation | configured |
 | 50 | `ai.auto` | summaries, categories, limits (fold), categories editor (fold) | configured |
+| 60 | `ai.chips` | answer chips: suggest, prepare, prepare for mail that needs me (+ a day), learn; learned on this Mac (fold) | configured and the backend knows chips (`ctx.ai.chips`) |
 | 90 | `ai.usage` | usage (fold) | configured |
 
-Orders 60-80 are free. Another branch adds one file that calls `registerSettingsGroup({ section:
-"ai", order: 60, … })` and one import line in `index.ts`; no layout edit. No answer-chip settings
-are defined here.
+Orders 70-80 are free. A new group is one file that calls `registerSettingsGroup({ section:
+"ai", order: 70, … })` and one import line in `index.ts`; no layout edit. Answer chips
+(`chips.tsx`, docs/answer-chips.md §3.8) sits at 60.
 
 `ai.css` keeps only AI widgets (model list, job menu). `ai-set-sec`, `ai-acc`, `ai-auto-row`,
 `ai-switch`, `ai-help` are deleted.

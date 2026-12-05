@@ -302,6 +302,8 @@ test("0 opens Reply all with the AI bar open and focused", { query: Q, covers: [
 test("Stale (?chips=stale): after the delta the row is dimmed and 1 does nothing; ⇧S refreshes it", { query: { chips: "stale" } }, async (app) => {
   await openFixture(app);
   let s = await cpUntil(app, (x) => x.state === "stale", "stale after the new message", 5000);
+  // The card and the row check the version on their own; give the card's check a moment to land.
+  s = await cpUntil(app, (x) => x.state === "stale" && !/New message since/.test(x.rowText ?? ""), "said once, by the card", 2000);
   // The summary card above already says it is behind (its header offers Update): the row only
   // dims its chips; 0 Other… is not dimmed (it still works).
   const card = await app.eval(() => {
@@ -310,7 +312,6 @@ test("Stale (?chips=stale): after the delta the row is dimmed and 1 does nothing
     const one = row?.querySelector('[data-pg-chip="1"]');
     return { text: (document.querySelector(".ai-summary, section.ai-sum, [data-pg-summary]")?.textContent ?? document.body.textContent ?? "").replace(/\s+/g, " "), other: other ? getComputedStyle(other).opacity : null, one: one ? getComputedStyle(one).opacity : null };
   });
-  assert.doesNotMatch(s.rowText, /New message since/, "said once, by the card");
   assert.match(card.text, /Update/);
   assert.equal(card.other, "1", "0 Other… is not dimmed");
   assert.equal(card.one, "0.5", "the chips are");
@@ -713,4 +714,74 @@ test("Existing keys in a conversation with chips behave as without: R, F, S, ⇧
   assert.equal((await cp(app)).state, "ready", "chips unchanged");
   await app.press("escape");
   await app.until((x) => !x.thread, "Esc closed the conversation");
+});
+
+// ════════════════════════════════════════════════════════════════════════
+// Settings › AI › Answer chips (§3.8): the palette lands on the group; the switches write; the
+// learned list removes a phrase; Forget everything learned only after its inline Confirm.
+// ════════════════════════════════════════════════════════════════════════
+
+const chipsSettings = () => {
+  const sw = (id) => document.querySelector(`[data-setting-id="${id}"] input[role=switch]`);
+  const log = window.__peregrineMock?.chipLog ?? [];
+  return {
+    enabled: sw("ai.chipsEnabled")?.checked ?? null,
+    prepare: sw("ai.chipsPrepare")?.checked ?? null,
+    auto: sw("ai.chipsAuto") ? { checked: sw("ai.chipsAuto").checked, disabled: sw("ai.chipsAuto").disabled } : null,
+    learned: !!document.querySelector('[data-setting-id="ai.chipsIndexed"]'),
+    avoided: [...document.querySelectorAll('[data-setting-id^="ai.chipsAvoided:"] .set-row-text')].map((e) => e.textContent),
+    confirm: document.querySelector(".set-confirm")?.textContent ?? null,
+    forget: !!document.querySelector('[data-setting-id="ai.chipsForget"]'),
+    removed: log.filter((x) => x.command === "ai_reply_lesson_set" && x.kind === "removed").length,
+    forgot: log.filter((x) => x.command === "ai_reply_memory_forget").length,
+  };
+};
+
+async function untilDom(app, pred, what, timeout = 4000) {
+  const t0 = Date.now();
+  for (;;) {
+    const s = await app.eval(chipsSettings);
+    if (pred(s)) return s;
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out waiting for: ${what} (${JSON.stringify(s)})`);
+    await sleep(25);
+  }
+}
+
+test("Settings › AI › Answer chips: palette lands on it; Prepare switches; a phrase is removed; Forget asks first", { query: Q }, async (app) => {
+  await app.press("mod+k");
+  await app.until((s) => s.focus?.cls?.includes("pal-input"), "palette open");
+  await app.type("suggest answers");
+  for (let i = 0; i < 20; i++) {
+    const t = await app.eval(() => document.querySelector(".pal-list [role=option][aria-selected=true] .pal-title")?.textContent ?? null);
+    if (t === "Settings: Suggest answers with summaries") break;
+    await app.press("down");
+  }
+  await app.press("enter");
+  await app.until((s) => s.settingsSection === "AI", "Settings → AI");
+  let s = await untilDom(app, (x) => x.enabled !== null, "the Answer chips group");
+  assert.equal(s.enabled, true, "Suggest answers is on");
+  assert.equal(s.prepare, true, "Prepare the likely reply is on by default");
+  assert.deepEqual(s.auto, { checked: false, disabled: true }, "Prepare for mail that needs me waits for automatic summaries");
+
+  await app.eval(() => document.querySelector('[data-setting-id="ai.chipsPrepare"] input[role=switch]').click());
+  await untilDom(app, (x) => x.prepare === false, "Prepare off");
+  await app.eval(() => document.querySelector('[data-setting-id="ai.chipsPrepare"] input[role=switch]').click());
+  await untilDom(app, (x) => x.prepare === true, "Prepare on again");
+
+  await app.click('button[data-setting-id="ai.chipsLearned"]');
+  s = await untilDom(app, (x) => x.learned && x.avoided.length === 2, "the learned numbers and two avoided phrases");
+  await app.click('[data-setting-id^="ai.chipsAvoided:"] button');
+  s = await untilDom(app, (x) => x.avoided.length === 1 && x.removed === 1, "one phrase removed");
+
+  await app.click('[data-setting-id="ai.chipsForget"] button');
+  s = await untilDom(app, (x) => !!x.confirm, "the inline Confirm");
+  assert.equal(s.forgot, 0, "nothing forgotten before confirming");
+  await app.press("escape");
+  s = await untilDom(app, (x) => !x.confirm && x.forget, "Esc cancels the Confirm");
+  assert.equal(s.forgot, 0, "Esc forgets nothing");
+  assert.equal((await app.state()).settingsSection, "AI", "Esc on the Confirm leaves Settings open");
+  await app.click('[data-setting-id="ai.chipsForget"] button');
+  await untilDom(app, (x) => !!x.confirm, "the inline Confirm again");
+  await app.click(".set-confirm .set-btn--danger");
+  await untilDom(app, (x) => x.forgot === 1 && x.avoided.length === 0, "forgotten: the list is empty");
 });
