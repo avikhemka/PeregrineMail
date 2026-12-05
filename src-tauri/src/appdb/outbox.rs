@@ -523,7 +523,9 @@ impl AppDb {
         self.outbox_transition(id, OutboxState::Unknown, now, Patch::default())
     }
 
-    /// Change the time of a held or scheduled send (state unchanged).
+    /// Change the time of a held or scheduled send. Either way it is a scheduled send from
+    /// then on (`state='scheduled'`, `scheduled_for` the new time): a held send moved out of
+    /// its undo window is listed in Scheduled like any Send later.
     pub fn outbox_reschedule(&self, id: &str, send_at: i64, now: i64) -> Result<OutboxItem> {
         self.write(|tx| {
             let cur = get_in(tx, id)?;
@@ -536,8 +538,7 @@ impl AppDb {
                 });
             }
             tx.execute(
-                "UPDATE outbox SET send_at=?2, updated_at=?3, \
-                 scheduled_for = CASE WHEN state='scheduled' THEN ?2 ELSE scheduled_for END WHERE id=?1",
+                "UPDATE outbox SET send_at=?2, updated_at=?3, state='scheduled', scheduled_for=?2 WHERE id=?1",
                 params![id, send_at, now],
             )?;
             get_in(tx, id)
@@ -806,6 +807,15 @@ mod tests {
             t.db.outbox_reschedule(&i.id, 300, 4),
             Err(AppDbError::IllegalTransition { .. })
         ));
+    }
+
+    #[test]
+    fn reschedule_of_a_held_send_makes_it_scheduled() {
+        let t = testutil::open();
+        let i = t.db.outbox_create(new_item("h@p", SendMode::UndoWindow { until: 15 }), 5).unwrap();
+        assert_eq!((i.state, i.scheduled_for), (Held, None));
+        let i = t.db.outbox_reschedule(&i.id, 9000, 6).unwrap();
+        assert_eq!((i.state, i.send_at, i.scheduled_for), (Scheduled, Some(9000), Some(9000)));
     }
 
     #[test]

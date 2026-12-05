@@ -148,6 +148,18 @@ test("Sidebar items show their go-to sequence; the composer's Send shows ⌘↵"
   assert.deepEqual(s.keys, ["⌘ ↵"]);
 });
 
+test("The two halves of Send on a reply show ⌘↵ and ⌘⇧↵ in their tooltips", { covers: [] }, async (app) => {
+  await app.openThread();
+  await app.press("r");
+  await app.page.waitForSelector("section.composer .cmp-send-alt", { timeout: 6000 });
+  await hover(app, "section.composer .cmp-send");
+  let s = await tipUntil(app, (x) => /mark the conversation done/.test(x?.label ?? ""), "Send & done tooltip");
+  assert.deepEqual(s.keys, ["⌘ ↵"]);
+  await hover(app, "section.composer .cmp-send-alt");
+  s = await tipUntil(app, (x) => /without marking/.test(x?.label ?? ""), "Send only tooltip");
+  assert.deepEqual(s.keys, ["⌘ ⇧ ↵"]);
+});
+
 test("With the pointer resting on the list, J and E never bring a tooltip up under it", { covers: [] }, async (app) => {
   const s0 = await app.state();
   assert.ok(s0.cursor, "a cursor row");

@@ -823,6 +823,7 @@
   color: var(--surface);
   font-weight: var(--weight-semibold);
   font-size: var(--text-sm);
+  white-space: nowrap;
 }
 
 .cmp-send:hover {
@@ -840,18 +841,42 @@
   color: inherit;
 }
 
-.cmp-done {
+/* CMP-8: the Send button is split on a reply: the main half is ⌘↵, the narrow half ⌘⇧↵
+   (the other way round about marking the conversation done). */
+.cmp-send-split {
+  display: inline-flex;
+  align-items: stretch;
+  flex: none;
+}
+
+.cmp-send-split.has-alt .cmp-send {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.cmp-send-alt {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border-radius: 0 var(--r-2) var(--r-2) 0;
+  border-left: 1px solid color-mix(in srgb, var(--surface) 28%, transparent);
+  background: color-mix(in srgb, var(--ink) 82%, var(--surface));
+  color: var(--surface);
+  font-weight: var(--weight-medium);
+  font-size: var(--text-xs);
   white-space: nowrap;
 }
 
-.cmp-done input {
-  accent-color: var(--accent);
-  margin: 0;
+.cmp-send-alt:hover {
+  opacity: 0.9;
+}
+
+.cmp-send-alt kbd {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: transparent;
+  color: inherit;
 }
 
 .cmp-problem {
@@ -932,6 +957,12 @@
 :root[data-theme="dark"] .cmp-send {
   background: var(--accent);
   color: var(--paper);
+}
+
+:root[data-theme="dark"] .cmp-send-alt {
+  background: color-mix(in srgb, var(--accent) 78%, var(--paper));
+  color: var(--paper);
+  border-left-color: color-mix(in srgb, var(--paper) 30%, transparent);
 }
 
 /* Let the conversation scroll clear of the docked composer. */

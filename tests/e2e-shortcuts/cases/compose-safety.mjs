@@ -422,12 +422,14 @@ test("Esc from Send later or the From switcher puts focus back in the composer: 
   await pUntil(app, (x) => !x.composer.switcher && x.focus === "to", "back in To");
 });
 
-test("Clicking composer chrome (Mark done, Later twice, Signature closed) keeps focus in the composer: typing goes on in the body", { covers: ["composer.listKeysBlocked@composer"] }, async (app) => {
+test("Clicking composer chrome (Later twice, Signature closed) keeps focus in the composer: typing goes on in the body", { covers: ["composer.listKeysBlocked@composer"] }, async (app) => {
   const st = await app.openThread();
   const thread = st.thread.id;
   await reply(app);
   await app.type("Hi ");
-  await app.click(".composer .cmp-done input");
+  await app.click(".composer .cmp-sig");
+  await app.press("escape");
+  await pUntil(app, (x) => x.focus === "body", "signature picker closed, back in the body");
   await app.type("e");
   await app.click(".composer .cmp-later");
   await pUntil(app, (s) => s.composer.later, "Later open");
@@ -580,13 +582,14 @@ test("⌘⇧⌫ then typing on (E archives a row): the discard toast stays; Z un
 
 // ── footer controls from the keyboard ───────────────────────────────────
 
-test("⌥Tab from the body reaches the footer (never Send): Tab steps to Mark done and Attach, Space unticks Mark done, Tab past the end is back in the body", { covers: ["composer.footerKeys@composer"] }, async (app) => {
-  await app.openThread();
+test("⌥Tab from the body reaches the footer (never either Send half): Tab steps to Attach, Tab past the end is back in the body; ⌘⇧↵ from the body sends without marking done", { covers: ["composer.footerKeys@composer", "composer.sendAlt@composer"] }, async (app) => {
+  const st = await app.openThread();
+  const tid = st.thread.id;
   await reply(app);
   await app.type("Thanks");
   const where = () => app.eval(() => {
     const a = document.activeElement;
-    return a?.classList.contains("ed-body") ? "body" : a ? `${a.tagName.toLowerCase()}.${a.className || a.getAttribute("type") || ""}${a.closest(".cmp-done") ? ".done" : ""}` : "nowhere";
+    return a?.classList.contains("ed-body") ? "body" : a ? `${a.tagName.toLowerCase()}.${a.className || a.getAttribute("type") || ""}` : "nowhere";
   });
   await app.press("alt+tab");
   const seen = [await where()];
@@ -595,18 +598,11 @@ test("⌥Tab from the body reaches the footer (never Send): Tab steps to Mark do
     seen.push(await where());
   }
   assert.match(seen[0], /cmp-later/, `⌥Tab lands on Later (${seen.join(" → ")})`);
-  assert.ok(!seen.some((x) => /cmp-send/.test(x)), `Send is never a stop (${seen.join(" → ")})`);
-  assert.ok(seen.some((x) => /\.done$/.test(x)), "Mark done is a stop");
+  assert.ok(!seen.some((x) => /cmp-send/.test(x)), `neither Send half is a stop (${seen.join(" → ")})`);
+  assert.ok(!(await app.eval(() => !!document.querySelector(".cmp-done"))), "no Mark done checkbox any more");
   assert.ok(seen.some((x) => /cmp-icon/.test(x)), "Attach is a stop");
   assert.equal(seen[seen.length - 1], "body", "Tab past the end goes back to the body");
-  // Again, to untick Mark done with Space; ⇧Tab from Later goes back to the body.
-  await app.press("alt+tab");
-  for (let i = 0; i < 12 && !/\.done$/.test(await where()); i++) await app.press("tab");
-  const before = await app.eval(() => document.querySelector(".cmp-done input").checked);
-  await app.press("space");
-  assert.equal(await app.eval(() => document.querySelector(".cmp-done input").checked), !before, "Space toggled Mark done");
-  for (let i = 0; i < 12 && (await where()) !== "body"; i++) await app.press("tab");
-  assert.equal(await where(), "body", "back in the body");
+  // ⇧Tab from Later goes back to the body.
   await app.press("alt+tab");
   await app.press("shift+tab");
   assert.equal(await where(), "body", "⇧Tab from the first stop is back in the body");
@@ -614,4 +610,73 @@ test("⌥Tab from the body reaches the footer (never Send): Tab steps to Mark do
   const s = await p(app);
   assert.ok(s.composer, "nothing sent");
   assert.match(s.composer.bodyText, /Thanks!/, "typing goes on at the caret");
+  // ⌘⇧↵ from the body: sent, and the conversation stays on screen (not marked done).
+  await app.press("mod+shift+enter");
+  const after = await app.until((x) => !x.composer && x.toasts.some((t) => t === "Sent"), "sent with ⌘⇧↵", 8000);
+  assert.equal(after.thread?.id, tid, "still on the conversation");
+});
+
+// ── Scheduled lists only mail you scheduled ─────────────────────────────
+
+const outbox = (app) => app.eval(() => window.__peregrineMock.outbox());
+
+test("Scheduled (G O) never lists an ordinary ⌘↵ send, in its undo window or once sent", { covers: ["go.scheduled@list"], init: (v) => localStorage.setItem("pg.mock.settings", JSON.stringify({ values: v })), initArg: { undoSendSeconds: 3 }, timeout: 30_000 }, async (app) => {
+  await app.press("c");
+  await pUntil(app, (x) => x.composer && x.focus === "to", "composer");
+  await app.type("oskar@larkhill.co");
+  await app.press("enter");
+  await app.page.focus("section.composer .ed-body");
+  await app.type("Plain send");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.toasts.some((t) => t === "Sent"), "sent");
+  // Inside the undo window: not in Scheduled.
+  await app.press("g o");
+  await app.until((x) => x.title === "Scheduled", "Scheduled");
+  await app.page.waitForSelector(".main-body .empty-title", { timeout: 8000 });
+  assert.equal(await app.eval(() => document.querySelector(".main-body .empty-title")?.textContent), "Nothing scheduled.", "empty while the send is held");
+  assert.equal((await p(app)).sch.length, 0, "no row while held");
+  // Once it has gone: still not listed.
+  const end = Date.now() + 15_000;
+  for (;;) {
+    const o = await outbox(app);
+    if (o.length && o.every((x) => x.state === "sent")) break;
+    if (Date.now() > end) throw new Error(`timed out waiting for the send to go out (${JSON.stringify(o.map((x) => x.state))})`);
+    await sleep(100);
+  }
+  assert.ok((await outbox(app)).every((x) => x.state === "sent" && x.scheduledFor === null), "the send went out, with no schedule");
+  await app.press("g i");
+  await app.until((x) => x.title === "Inbox", "Inbox");
+  await app.press("g o");
+  await app.page.waitForSelector(".main-body .empty-title", { timeout: 8000 });
+  assert.equal((await p(app)).sch.length, 0, "no row once sent");
+  assert.equal((await app.state()).title, "Scheduled");
+});
+
+test("Scheduled (G O) lists a Send later row, and a failed plain send under Needs you", { covers: ["go.scheduled@list"], init: (v) => localStorage.setItem("pg.mock.settings", JSON.stringify({ values: v })), initArg: { undoSendSeconds: 1 }, timeout: 30_000 }, async (app) => {
+  // A Send later.
+  await app.press("c");
+  await pUntil(app, (x) => x.composer && x.focus === "to", "composer");
+  await app.type("priya.n@larkhill.co");
+  await app.press("enter");
+  await app.page.focus("section.composer #cmp-subject");
+  await app.type("Later one");
+  await app.press("mod+shift+l");
+  await pUntil(app, (x) => x.composer?.later, "Send later picker");
+  await app.press("mod+1");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /^Scheduled for/.test(t)), "scheduled");
+  // A plain send that fails after its window.
+  await app.eval(() => window.__peregrineMock.failNextSend());
+  await app.press("c");
+  await pUntil(app, (x) => x.composer && x.focus === "to", "composer");
+  await app.type("oskar@larkhill.co");
+  await app.press("enter");
+  await app.page.focus("section.composer #cmp-subject");
+  await app.type("Plain fails");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.toasts.some((t) => t === "Couldn’t send your message"), "the failure is reported", 10_000);
+  await app.press("g o");
+  const s = await pUntil(app, (x) => x.sch.length === 2, "two rows in Scheduled", 8000);
+  assert.deepEqual(s.sch.map((r) => r.subject).sort(), ["Later one", "Plain fails"]);
+  const heads = await app.eval(() => [...document.querySelectorAll(".sch-bucket")].map((h) => h.textContent.trim()));
+  assert.deepEqual(heads, ["Needs you", "Scheduled"], "the failure needs you; the Send later waits");
 });

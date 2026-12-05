@@ -493,6 +493,7 @@ impl Compose {
             to: participants(&i.draft, "to"),
             state: i.state.as_str().into(),
             send_at: i.send_at,
+            scheduled_for: i.scheduled_for,
             created_at: i.created_at,
             updated_at: i.updated_at,
             error: i.error.clone(),

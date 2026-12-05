@@ -340,7 +340,7 @@ Empty From rules: "No rules yet". Remove-alias confirm: "Remove sales@acme.com?"
 | WRITING · Font | select | "What recipients see, and what the composer shows." |
 | Size | select | — |
 | Undo send | 0-30 s | "Holds each send this long so you can take it back." |
-| Send and mark done | switch | "Replies start with mark done ticked; untick it per reply." |
+| Send and mark done | switch | "⌘↵ on a reply sends and marks it done, ⌘⇧↵ just sends; switched off, the two keys swap." |
 | Snippets · N › | fold: list, New snippet…, form (Name, trigger, Text) | "Type the trigger in a message to insert the text." |
 | Advanced › Ask before late sends | select + Custom… | "If the Mac slept through a scheduled send, ask before sending it this late." |
 

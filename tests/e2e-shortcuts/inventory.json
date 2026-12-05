@@ -62,11 +62,11 @@
       "cells": 238
     },
     "compose": {
-      "commands": 12,
+      "commands": 13,
       "localKeys": 28,
-      "works": 51,
-      "inert": 59,
-      "cells": 110
+      "works": 52,
+      "inert": 62,
+      "cells": 114
     },
     "ai-search-palette": {
       "commands": 28,
@@ -83,9 +83,9 @@
       "cells": 90
     },
     "total": {
-      "commands": 94,
+      "commands": 95,
       "localKeys": 74,
-      "cells": 901
+      "cells": 905
     }
   },
   "commands": [
@@ -1575,7 +1575,7 @@
     },
     {
       "id": "composer.send",
-      "title": "Send",
+      "title": "Send and mark done",
       "keys": [
         "mod+enter"
       ],
@@ -1596,8 +1596,34 @@
         "thread",
         "typing"
       ],
-      "effect": "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays; the wrong-From warning asks for a second, fresh ⌘↵ (a held key's repeat never confirms it)",
+      "effect": "the composer closes and the send is queued (undo-send toast); on a reply with Settings → Compose → Send and mark done on (the default) the conversation is marked done at once and the view moves on like E (\"Sent and marked done\"); off: it just sends and you stay. Nothing moves when the undo window ends. With no recipient: an inline problem, composer stays; the wrong-From warning asks for a second, fresh ⌘↵ (a held key's repeat never confirms it)",
       "notes": "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS, never on a key repeat)."
+    },
+    {
+      "id": "composer.sendAlt",
+      "title": "Send",
+      "keys": [
+        "mod+shift+enter"
+      ],
+      "paletteGroup": "Compose",
+      "testGroup": "compose",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/composer/Composer.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "composer"
+      ],
+      "inert": [
+        "list",
+        "thread",
+        "typing"
+      ],
+      "effect": "the other send: on a reply it does the opposite of ⌘↵ about marking the conversation done (setting on: just sends and you stay; off: sends and marks done, moving on like E); on new mail it sends like ⌘↵. Confirms Send later the same way.",
+      "notes": "⌘⇧↵. Composer-only like ⌘↵ (COMPOSER_COMMANDS, never on a key repeat)."
     },
     {
       "id": "composer.from",

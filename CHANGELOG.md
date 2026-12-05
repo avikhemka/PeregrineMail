@@ -5,6 +5,22 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## 0.2.16 — 6 Dec 2026
+
+### Improved
+- `⌘↵` on a reply sends it and marks the conversation done right away, moving you to the next one like `E`. `⌘⇧↵` just sends and keeps you where you are. Settings → Compose → Send and mark done swaps the two. The "Mark done after sending" checkbox is gone; the Send button shows both keys. (#28)
+- `Z` right after sending takes the message back and brings the conversation back too. (#28)
+
+### Fixed
+- Scheduled now lists only mail you scheduled. Messages in their few-second undo window, and messages you already sent, no longer show up there. (#28)
+- Peregrine no longer jumps back to the list a few seconds after you send a reply while you're still reading the conversation. (#28)
+- If a reply you marked done fails to send while Peregrine is open, the conversation goes back to your inbox, with the error shown (and stays under Scheduled → Needs you). It never moves you off what you're reading. (#28)
+- Replying to a conversation that's already archived (from search, All mail or a label) just sends it; it no longer gets moved into your inbox if the send fails or you undo it. (#28)
+- `Z` pressed the instant after sending now always takes back the message too, not only the mark done. If it's too late to undo, the conversation stays done. (#28)
+- Sending and marking done from Think later moves you on to the next conversation, like `E`. (#28)
+- A send moved to a later time with Reschedule now shows in Scheduled. (#28)
+- When a scheduled email is held because Peregrine was closed, `E` and `⌘↵` on its prompt now always act on the prompt, even if focus had moved away. `E` can no longer slip through and mark a conversation done. (#28)
+
 ## 0.2.15 — 5 Dec 2026
 
 Answer an email with one key: Peregrine suggests the replies you'd actually send, asks at most one question, and writes the whole email in your voice, checked against the conversation.

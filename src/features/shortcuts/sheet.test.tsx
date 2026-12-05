@@ -258,7 +258,9 @@ describe("shortcut sheet: contents", () => {
   it("filters by title or by key", () => {
     const rows = sheetRows(keymap.definitions(), {}, allLive);
     const ids = (q: string) => filterRows(rows, q).map((r) => r.id);
-    expect(ids("mark done")).toEqual(["triage.archive"]);
+    // ⌘↵'s resolved title ("Send and mark done", the default) matches too.
+    expect(ids("mark done")).toEqual(["triage.archive", "composer.send", "composer:send"]);
+    expect(filterRows(sheetRows(keymap.definitions(), {}, allLive, true, false), "mark done").map((r) => r.id)).toEqual(["triage.archive", "composer.sendAlt", "composer:send-alt"]);
     expect(ids("g i")).toContain("go.inbox");
     expect(ids("⌘k")).toContain("palette.open");
     expect(ids("mod+,")).toContain("settings.open");

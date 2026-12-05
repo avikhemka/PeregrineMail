@@ -412,7 +412,8 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "compose.reply", title: "Reply", keys: ["r"], group: "Compose" },
   { id: "compose.replyAll", title: "Reply all (in a conversation)", keys: ["enter"], group: "Compose" },
   { id: "compose.forward", title: "Forward", keys: ["f"], group: "Compose" },
-  { id: "composer.send", title: "Send", keys: ["mod+enter"], group: "Compose" },
+  { id: "composer.send", title: "Send and mark done", keys: ["mod+enter"], group: "Compose" },
+  { id: "composer.sendAlt", title: "Send", keys: ["mod+shift+enter"], group: "Compose" },
   { id: "composer.from", title: "Change From address", keys: ["mod+shift+f"], group: "Compose" },
   { id: "composer.signature", title: "Change signature…", keys: ["mod+alt+s"], group: "Compose" },
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
@@ -518,4 +519,13 @@ export function isEditableTarget(t: EventTarget | null): boolean {
   if (!el || typeof el.tagName !== "string") return false;
   const tag = el.tagName;
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable === true;
+}
+
+/** CMP-8: what ⌘↵ / ⌘⇧↵ do with Settings → Compose → "Send and mark done" as set (`doneFirst`:
+ *  ⌘↵ marks a reply done). The palette and the shortcut sheet show this resolved meaning; the
+ *  static titles above are the default. Other commands: their own title. */
+export function sendCommandTitle(id: string, title: string, doneFirst: boolean): string {
+  if (id === "composer.send") return doneFirst ? "Send and mark done" : "Send";
+  if (id === "composer.sendAlt") return doneFirst ? "Send" : "Send and mark done";
+  return title;
 }

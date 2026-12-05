@@ -70,6 +70,73 @@ test(
 );
 
 test(
+  "Focus: ⌘↵ (Send and mark done) on the walk's conversation advances exactly once; Z brings it and its draft back",
+  { covers: ["composer.send@composer", "triage.undo@focus"], timeout: 30_000 },
+  async (app) => {
+    let s = await startFocus(app);
+    const a = s.thread.id;
+    const left0 = s.focusMode.left;
+    await app.press("r");
+    s = await app.until((x) => x.composer?.focused, "the reply composer");
+    for (let i = 0; i < 80 && !(await app.eval(() => document.querySelectorAll("section.composer .token:not(.token--pending)").length)); i++) await sleep(25);
+    await app.type("On it.");
+    await app.press("mod+enter");
+    s = await app.until((x) => !x.composer && x.thread && x.thread.id !== a && x.focusMode.left === left0 - 1, "sent and done: the next conversation opens, one fewer left", 8000);
+    const b = s.thread.id;
+    await app.settle(400);
+    s = await app.state();
+    assert.equal(s.focusMode.left, left0 - 1, "one decision, not two");
+    assert.equal(s.thread?.id, b, "the walk moved once");
+    await app.press("z");
+    s = await app.until((x) => x.thread?.id === a && x.focusMode.left === left0 && x.composer, "Z: back to the replied conversation, its draft reopened", 8000);
+  },
+);
+
+test(
+  "Focus: ⌘↵ (done) whose send fails later: the walk stays on the conversation you are reading; the failed one waits with the skipped",
+  { covers: ["composer.send@composer"], init: (v) => localStorage.setItem("pg.mock.settings", JSON.stringify({ values: v })), initArg: { undoSendSeconds: 1 }, timeout: 40_000 },
+  async (app) => {
+    await app.eval(() => window.__peregrineMock.failNextSend());
+    let s = await startFocus(app);
+    const a = s.thread.id;
+    const left0 = s.focusMode.left;
+    await app.press("r");
+    await app.until((x) => x.composer?.focused, "the reply composer");
+    for (let i = 0; i < 80 && !(await app.eval(() => document.querySelectorAll("section.composer .token:not(.token--pending)").length)); i++) await sleep(25);
+    await app.type("On it.");
+    await app.press("mod+enter");
+    s = await app.until((x) => !x.composer && x.thread && x.thread.id !== a && x.focusMode.left === left0 - 1, "sent and done: the next opens", 8000);
+    const b = s.thread.id;
+    s = await app.until((x) => x.toasts.includes("Couldn’t send your message"), "the failure toast", 15_000);
+    await app.settle(400);
+    s = await app.state();
+    assert.equal(s.thread?.id, b, "the walk did not jump back");
+    assert.equal(s.focusMode.left, left0, "the failed one is left again");
+    assert.equal(s.focusMode.skipped, 1, "waiting with the skipped ones");
+    await app.press("k");
+    await app.until((x) => x.thread?.id === a, "K reaches it");
+  },
+);
+
+test(
+  "Focus: ⌘⇧↵ (just send) advances the walk; Z takes the send back and returns to that conversation",
+  { covers: ["composer.sendAlt@composer", "triage.undo@focus"], init: (v) => localStorage.setItem("pg.mock.settings", JSON.stringify({ values: v })), initArg: { undoSendSeconds: 20 }, timeout: 30_000 },
+  async (app) => {
+    let s = await startFocus(app);
+    const a = s.thread.id;
+    const left0 = s.focusMode.left;
+    await app.press("r");
+    await app.until((x) => x.composer?.focused, "the reply composer");
+    for (let i = 0; i < 80 && !(await app.eval(() => document.querySelectorAll("section.composer .token:not(.token--pending)").length)); i++) await sleep(25);
+    await app.type("Noted.");
+    await app.press("mod+shift+enter");
+    s = await app.until((x) => !x.composer && x.thread && x.thread.id !== a && x.focusMode.left === left0 - 1 && x.toasts.includes("Sent"), "sent: the walk moves on", 8000);
+    await app.press("z");
+    s = await app.until((x) => x.thread?.id === a && x.focusMode.left === left0 && x.composer, "Z: back to it, its draft reopened", 8000);
+  },
+);
+
+test(
   "Think later: T parks the cursor row, a selection and the open conversation (they leave the inbox); Z puts the newest back",
   { covers: ["thinkLater.toggle@list", "thinkLater.toggle@selection", "thinkLater.toggle@thread"] },
   async (app) => {
