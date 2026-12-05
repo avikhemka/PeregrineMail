@@ -38,6 +38,7 @@ declare global {
     /** file_open calls that opened something (ids), and file_save_to calls (ids). */
     __pgMockOpened?: string[];
     __pgMockSaved?: string[][];
+    __pgMockSlowDownloadMs?: number;
   }
 }
 
@@ -224,10 +225,12 @@ export function installReadingMock(d: Deps): void {
   });
 
   const ensure = async (fileId: string) => {
-    if (!downloaded.has(fileId) && hash(fileId) % 3 === 0) {
+    // e2e: window.__pgMockSlowDownloadMs makes every file not yet downloaded take that long.
+    const slowMs = typeof window !== "undefined" ? window.__pgMockSlowDownloadMs : undefined;
+    if (!downloaded.has(fileId) && (slowMs || hash(fileId) % 3 === 0)) {
       d.emit("file:progress", { fileId, phase: "downloading", path: null, error: null });
-      await sleep(900 + Math.random() * 900);
-      if (hash(fileId) % 9 === 0) {
+      await sleep(slowMs ?? 900 + Math.random() * 900);
+      if (!slowMs && hash(fileId) % 9 === 0) {
         d.emit("file:progress", { fileId, phase: "error", path: null, error: "The account is offline" });
         throw { code: "file", message: "The account is offline, so the attachment can’t be downloaded now" };
       }

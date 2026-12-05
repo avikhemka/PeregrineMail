@@ -34,22 +34,43 @@ export function mergeChips(server: readonly DraftAttachment[], local: readonly L
 export type AttachHold =
   | { kind: "uploading" }
   | { kind: "fetching"; name: string }
-  | { kind: "pending" }
+  | { kind: "pending"; gaveUp: boolean }
   | { kind: "over"; total: number }
   | { kind: "failed"; names: string[] }
+  | { kind: "preview" }
   | null;
 
-export function attachHold(atts: readonly LocalAtt[], sourcePending: boolean): AttachHold {
+/** The rest of what the send checks look at besides the chips. */
+export interface HoldExtra {
+  /** The original is still downloading; `gaveUp`: for too long (the note offers Retry). */
+  sourcePending?: boolean;
+  gaveUp?: boolean;
+  /** The original arrived after its preview quote was edited: the quote is only a preview. */
+  quotePreview?: boolean;
+  /** Bytes of the body's inline images (they count toward the 25 MB too). */
+  inlineBytes?: number;
+}
+
+/** Bytes the message carries: the chips (failed ones left out) and the body's inline images. */
+export function attachTotal(atts: readonly LocalAtt[], inlineBytes = 0): number {
+  return atts.filter((a) => a.state !== "error").reduce((n, a) => n + (a.size || 0), 0) + inlineBytes;
+}
+
+export function attachHold(atts: readonly LocalAtt[], x: HoldExtra = {}): AttachHold {
   if (atts.some((a) => a.state === "uploading")) return { kind: "uploading" };
   const f = atts.find((a) => a.state === "fetching");
   if (f) return { kind: "fetching", name: f.filename };
-  if (sourcePending) return { kind: "pending" };
-  const total = atts.filter((a) => a.state !== "error").reduce((n, a) => n + (a.size || 0), 0);
+  if (x.sourcePending) return { kind: "pending", gaveUp: !!x.gaveUp };
+  const total = attachTotal(atts, x.inlineBytes);
   if (total > ATTACH_LIMIT) return { kind: "over", total };
   const bad = atts.filter((a) => a.state === "error");
   if (bad.length) return { kind: "failed", names: bad.map((a) => a.filename) };
+  if (x.quotePreview) return { kind: "preview" };
   return null;
 }
+
+/** Holds the second ⌘↵ goes through (the others wait or refuse). */
+export const twoStepHold = (h: NonNullable<AttachHold>) => h.kind === "failed" || h.kind === "pending" || h.kind === "preview";
 
 /** The plain sentence for a hold (shown in the composer's problem line). */
 export function holdText(h: NonNullable<AttachHold>, sendKey: string): string {
@@ -59,7 +80,11 @@ export function holdText(h: NonNullable<AttachHold>, sendKey: string): string {
     case "fetching":
       return `“${h.name}” from the original message is still downloading — send again in a moment.`;
     case "pending":
-      return `The original message is still downloading, so its attachments aren’t in this forward yet. Send again in a moment, or press ${sendKey} again to send without them.`;
+      return h.gaveUp
+        ? `The original message couldn’t be downloaded, so this forward has only a preview of its text and none of its attachments. Retry, or press ${sendKey} again to send it as it is.`
+        : `The original message is still downloading, so its attachments aren’t in this forward yet. Send again in a moment, or press ${sendKey} again to send without them.`;
+    case "preview":
+      return `You edited the quote before the original arrived, so it is only a preview. Press ${sendKey} again to send it as is.`;
     case "over":
       return `These attachments total ${mb(h.total)}. The limit is 25 MB, so remove some to send.`;
     case "failed":

@@ -367,6 +367,9 @@ impl Compose {
             adopted_account_id: None,
             earlier_files: None,
             source_pending: false,
+            pending_quote_text: None,
+            quote_preview: false,
+            quote_rev: 0,
         })
     }
 

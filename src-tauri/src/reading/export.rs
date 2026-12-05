@@ -26,7 +26,8 @@ pub const CACHE_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 const PROGRAM_EXTS: &[&str] = &[
     "app", "command", "terminal", "tool", "sh", "zsh", "bash", "csh", "scpt", "scptd", "applescript", "workflow",
     "action", "pkg", "mpkg", "dmg", "jar", "jnlp", "exe", "bat", "cmd", "com", "msi", "ps1", "vbs", "html", "htm",
-    "xhtml", "svg", "webloc", "inetloc", "fileloc", "url", "py", "pl", "rb", "js",
+    "xhtml", "svg", "webloc", "inetloc", "fileloc", "url", "py", "pl", "rb", "js", "mobileconfig", "prefpane",
+    "saver", "shortcut", "hta", "scr", "lnk", "xlsm", "docm", "pptm", "xltm", "dotm", "potm", "ppsm", "xlam", "ppam",
 ];
 
 /// True for a file Open should confirm first: a program by its extension, or (on disk) a file
@@ -244,7 +245,7 @@ mod tests {
 
     #[test]
     fn programs_are_named_by_extension_or_executable_bit() {
-        for n in ["update.command", "Setup.PKG", "x.app", "page.html", "a.svg", "link.webloc", "run.sh", "tool.jar"] {
+        for n in ["update.command", "Setup.PKG", "x.app", "page.html", "a.svg", "link.webloc", "run.sh", "tool.jar", "VPN.mobileconfig", "Budget.xlsm", "Memo.DOCM", "x.scr", "a.lnk", "b.shortcut"] {
             assert!(is_program(n, None), "{n}");
         }
         for n in ["Invoice.pdf", "budget.xlsx", "photo.jpeg", "notes.md", "archive.zip", "noext"] {

@@ -1040,6 +1040,10 @@ export interface DraftState {
   earlierFiles?: EarlierFiles | null;
   /** A forward of a message whose body (and so its file list) hasn't downloaded yet. */
   sourcePending?: boolean;
+  /** A forward whose original arrived after its preview quote was edited: send asks twice. */
+  quotePreview?: boolean;
+  /** Bumped each time the backend swapped the forward's preview quote for the full original. */
+  quoteRev?: number;
   /** SND-3: the follow-up reminder (days) the cancelled send carried. */
   followUpDays?: number;
   /** R14: the reminder the cancelled send carried. */

@@ -19,7 +19,7 @@ import { IconClip, IconClose, IconWarn } from "../../app/icons";
 import { FileIcon } from "../thread/FileIcon";
 import { preview as quickLook } from "../thread/fileStore";
 import { ATTACH_LIMIT, ATTACH_WARN, fileTip, mb, middleTruncate } from "../../lib/fileKind";
-import { composeApi, errText, reasonText, warningText, type ComposeKind, type DraftPatch, type DraftState, type Identity } from "./api-compose";
+import { composeApi, errText, reasonText, warningText, type ComposeKind, type DraftAttachment, type DraftPatch, type DraftState, type Identity } from "./api-compose";
 import { createAutosave } from "./autosave";
 import { isInlinePart, markDraftClosed, markDraftOpen } from "./recovery";
 import { Editor, type EditorHandle } from "./Editor";
@@ -43,7 +43,7 @@ import { REMIND_PRESETS, autoRemind, modeText, remindConflictReason, remindConfl
 import { getSetting, useSettings } from "../settings/store";
 import type { RemindOptions } from "../../lib/api";
 import { IconClockSmall } from "../snooze/icons";
-import { MAX_ATTACH, attachHold, chipOf, holdText, mergeChips, uploadFiles, type LocalAtt } from "./attachments";
+import { MAX_ATTACH, attachHold, attachTotal, chipOf, holdText, mergeChips, twoStepHold, uploadFiles, type LocalAtt } from "./attachments";
 import { closeKind, initialSchedule, sendTime } from "./schedule";
 import { justAnsweredLate } from "../scheduled/answered";
 import { useChipDraft, type ChipComposeInit, type ChipDraftGuard } from "../chips/chipDraft";
@@ -118,6 +118,11 @@ const COMPOSER_COMMANDS = new Set(["composer.send", "composer.sendAlt", "compose
 /** How long a forwarded original may take to download before its chip offers Retry. */
 const FETCH_GIVE_UP_MS = 90_000;
 const FETCH_POLL_MS = 1500;
+/** While waiting for a forward's original, ask the engine again this often. */
+const FETCH_REASK_MS = 20_000;
+const FWD_QUOTE = '[data-peregrine-quote="forward"]';
+/** Bytes of a draft's inline body images. */
+const inlineTotal = (list: readonly DraftAttachment[]) => list.filter(isInlinePart).reduce((n, a) => n + (a.size || 0), 0);
 
 export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
   const reopen = init.reopen;
@@ -164,6 +169,14 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   // whether the original's body (so its file list) is still downloading.
   const [earlier, setEarlier] = useState(reopen?.earlierFiles ?? null);
   const [sourcePending, setSourcePending] = useState(!!reopen?.sourcePending);
+  // The original took too long (the note offers Retry), and whether the quote stayed a preview
+  // because it was edited before the original arrived.
+  const [pendingGaveUp, setPendingGaveUp] = useState(false);
+  const [quotePreview, setQuotePreview] = useState(!!reopen?.quotePreview);
+  /** The backend's quote swaps seen (a bump: swap the editor's quote block too). */
+  const quoteRev = useRef(reopen?.quoteRev ?? 0);
+  // Pasted and forwarded body images count toward the 25 MB like the chips.
+  const [inlineBytes, setInlineBytes] = useState(() => inlineTotal(reopen?.attachments ?? []));
   /** The two-step ⌘↵ over failed attachments / a pending original: armed by the first press. */
   const holdArmed = useRef<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(reopen?.saveError ?? null);
@@ -297,6 +310,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const adoptServer = useCallback((d: DraftState) => {
     draftRef.current = d;
     setSyncError(d.saveError);
+    setInlineBytes(inlineTotal(d.attachments));
     const cur = fromRef.current;
     if (!touched.current.has("from") && !d.fromPinned) {
       // Not while an AI round streams into the body: rewriting the body would cut the stream
@@ -370,6 +384,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         if (d.attachments.length) setAtts((list) => mergeChips(d.attachments, list, isInlinePart));
         setEarlier(d.earlierFiles ?? null);
         setSourcePending(!!d.sourcePending);
+        setQuotePreview(!!d.quotePreview);
+        quoteRev.current = d.quoteRev ?? 0;
         setSave("saved");
         // Anything typed before the draft existed gets saved now.
         if (touched.current.size) {
@@ -506,10 +522,10 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     // Attachments (§3.5 steps 5, 6): wait for uploads and downloads; refuse over the limit;
     // failed files or a still-downloading original: the first press says so, the second sends
     // without them.
-    const hold = attachHold(atts, sourcePending);
+    const hold = attachHold(atts, { sourcePending, gaveUp: pendingGaveUp, quotePreview, inlineBytes });
     if (hold) {
       const sig = `${hold.kind}:${hold.kind === "failed" ? hold.names.join("\u0000") : ""}`;
-      const twoStep = hold.kind === "failed" || hold.kind === "pending";
+      const twoStep = twoStepHold(hold);
       if (!twoStep || holdArmed.current !== sig) {
         holdArmed.current = twoStep ? sig : null;
         setProblem(holdText(hold, sendKeys.join("")));
@@ -723,11 +739,29 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     setAtts((list) => mergeChips(d.attachments, list, isInlinePart, done));
     setEarlier(d.earlierFiles ?? null);
     setSourcePending(!!d.sourcePending);
+    setQuotePreview(!!d.quotePreview);
+    setInlineBytes(inlineTotal(d.attachments));
+    swapQuote(d);
+  };
+  /** The original arrived and the backend swapped its preview quote for the full one: swap the
+   *  editor's quote block (only that block, so typing elsewhere stays) and save. */
+  const swapQuote = (d: DraftState) => {
+    const rev = d.quoteRev ?? 0;
+    if (rev <= quoteRev.current) return;
+    quoteRev.current = rev;
+    const el = editor.current?.el();
+    const cur = el?.querySelector(FWD_QUOTE);
+    const tpl = document.createElement("template");
+    tpl.innerHTML = d.bodyHtml;
+    const next = tpl.content.querySelector(FWD_QUOTE);
+    if (!cur || !next) return;
+    cur.replaceWith(next);
+    autosave.schedule({ bodyHtml: cleanBody(editor.current?.getHtml() ?? "") });
   };
   const pendingDetach = useRef<Promise<void>>(Promise.resolve());
   // Forwarded originals still downloading: ask the backend to adopt them every 1.5 s (local
   // and cheap); after 90 s the chip offers Retry.
-  const fetching = atts.some((a) => a.state === "fetching") || sourcePending;
+  const fetching = (atts.some((a) => a.state === "fetching") || sourcePending) && !pendingGaveUp;
   const fetchSince = useRef<number | null>(null);
   useEffect(() => {
     if (!fetching) {
@@ -736,9 +770,17 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     }
     fetchSince.current ??= performance.now();
     let live = true;
+    let lastAsk = performance.now();
     const t = setInterval(() => {
-      void draftPromise
-        .then((d) => composeApi.draftRefreshFiles(d.draftId))
+      // Ask the engine again now and then: a request sent before its foreground worker was up
+      // is dropped (engine-protocol §3.2).
+      const ask = performance.now() - lastAsk > FETCH_REASK_MS;
+      if (ask) lastAsk = performance.now();
+      // Save typing first, so the backend judges the quote as it is now (see swapQuote).
+      void autosave
+        .flush()
+        .then(() => draftPromise)
+        .then((d) => composeApi.draftRefreshFiles(d.draftId, ask))
         .then((d) => {
           if (!live) return;
           draftRef.current = d;
@@ -746,6 +788,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           const giveUp = (window as { __pgFetchGiveUpMs?: number }).__pgFetchGiveUpMs ?? FETCH_GIVE_UP_MS;
           if (fetchSince.current !== null && performance.now() - fetchSince.current > giveUp) {
             setAtts((list) => list.map((a) => (a.state === "fetching" ? { ...a, state: "error", error: "Couldn’t download — Retry" } : a)));
+            if (d.sourcePending) setPendingGaveUp(true);
           }
         }, () => {});
     }, FETCH_POLL_MS);
@@ -758,6 +801,17 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   /** A failed forwarded original: ask the engine again. */
   const retryAtt = (a: LocalAtt) => {
     setAtts((list) => list.map((x) => (x.id === a.id ? { ...x, state: "fetching", error: undefined } : x)));
+    fetchSince.current = performance.now();
+    void draftPromise.then((d) => composeApi.draftRefreshFiles(d.draftId, true)).then((d) => {
+      draftRef.current = d;
+      adoptAtts(d, []);
+    }, () => {});
+  };
+  /** The original never arrived: ask again and wait another round. */
+  const retryPending = () => {
+    setPendingGaveUp(false);
+    holdArmed.current = null;
+    setProblem(null);
     fetchSince.current = performance.now();
     void draftPromise.then((d) => composeApi.draftRefreshFiles(d.draftId, true)).then((d) => {
       draftRef.current = d;
@@ -1230,7 +1284,16 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             )}
           </ul>
           {(() => {
-            const total = atts.filter((a) => a.state !== "error").reduce((n, a) => n + (a.size || 0), 0);
+            const total = attachTotal(atts, inlineBytes);
+            if (sourcePending && pendingGaveUp)
+              return (
+                <p className="cmp-atts-note cmp-atts-note--over" role="alert">
+                  Couldn’t download the original message, so its attachments aren’t here.{" "}
+                  <button type="button" className="cmp-atts-retry" onClick={retryPending} data-tip="Ask for the original message again">
+                    Retry
+                  </button>
+                </p>
+              );
             if (sourcePending) return <p className="cmp-atts-note">Downloading the original message… its attachments will appear here.</p>;
             if (total > ATTACH_LIMIT) return <p className="cmp-atts-note cmp-atts-note--over" role="alert">These attachments total {mb(total)}. The limit is 25 MB, so remove some to send.</p>;
             if (total >= ATTACH_WARN) return <p className="cmp-atts-note">{mb(total)} of 25 MB</p>;

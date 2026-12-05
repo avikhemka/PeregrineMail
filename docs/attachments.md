@@ -453,11 +453,22 @@ Built:
   references are dropped from the quote. Originals not on disk are `fetching` chips
   (`Downloading…`), the engine is asked (`need-bodies`), the composer calls `draft_refresh_files`
   every 1.5 s and gives up after 90 s (chip: `Couldn't download — Retry`). A forward of a
-  message whose body isn't downloaded (`sourcePending`) gets its files when the body arrives; the
-  quote stays the snippet (not swapped: the editor owns the body by then). `+ N from earlier
-  messages` chip and `draft_add_thread_files`. Send holds: uploading, fetching, pending original
-  (two-step `⌘↵`), over 25 MB (refused, same sentence in the strip), failed files (two-step `⌘↵`,
-  the failed ones are detached first). `draft_send` pre-flight: every file on disk and the total
+  message whose body isn't downloaded (`sourcePending`) gets its files when the body arrives, and
+  its quote: the snippet quote's words are kept at creation (`pending_quote_text`); if the quote
+  block still says exactly that, `draft_refresh_files` swaps in the full original (body images
+  inline, through `forward_inline`) and bumps `quoteRev`, and the composer swaps only its quote
+  block (typing elsewhere stays; the poll flushes autosave first, so the backend compares against
+  the latest body). An edited quote is kept, every file (body images too) joins as a chip, and
+  `quotePreview` makes send ask twice. The poll re-asks the engine every 20 s (`ask`), and a
+  pending original gives up after 90 s like a chip (note with Retry, two-step `⌘↵`). Engine files
+  are copied only once complete (`engine_file_settled`: the File row's size, or non-empty and
+  untouched for a second). Forwarded body images are capped (4 MB each, 10 MB in all; the rest go
+  as files). `cid:` references match whole ids. `+ N from earlier
+  messages` chip and `draft_add_thread_files` (a file is the same file by name and size; an image
+  with a Content-ID counts as a file unless its own message's body shows it). Send holds:
+  uploading, fetching, pending original (two-step `⌘↵`), over 25 MB counting inline body images
+  (refused, same sentence in the strip), failed files (two-step `⌘↵`, the failed ones are detached
+  first), preview quote (two-step `⌘↵`). `draft_send` pre-flight: every file on disk and the total
   within 25,000,000 bytes, in plain words. The UI limit is the same 25,000,000.
 - **Reading** (§3.2, §3.3): attachment cursor as real focus, `A`, `←` `→` (answer chips decline
   while an attachment chip has focus), the Space rule with the on-screen check, `⇧Space`, Enter on
@@ -469,8 +480,9 @@ Built:
   changes, offline answered at once from the account's sync state. `.ics` hidden next to an
   invitation card; image parts with a Content-ID not listed until the body has loaded.
 - **Safe opening** (§3.4): `reading/export.rs` (`materialize`, quarantine, read-only, collision-free
-  save, program list incl. the executable bit, 7-day sweep at launch); `file_open(confirmed)`
-  asks for programs with Cancel as the default.
+  save, program list incl. the executable bit and macro Office types, 7-day sweep at launch and
+  daily; account removal deletes the account's cached copies by file id); `file_open(confirmed)`
+  asks for programs with Cancel as the default. The save folder must be absolute, `~` or `~/…`.
 - **Composer keys** (§3.6): `⇧⌘A`, `⌥⌘A`, chip `←` `→` Space `⌫` Esc, chips are the `⌥Tab` stops.
 - **Settings**: `attachments.saveFolder` (Settings → General, text field, `~/` allowed).
 - **Tests**: Rust (export, forward inline / pending / fetching / size / earlier files), vitest
@@ -484,9 +496,13 @@ Not done in this pass:
   could not drive. `file_preview` runs `qlmanage -p` with **every** local file of the set, the
   current one first, so its own `←` `→` step through them; the rest of the IPC (`items`, `index`,
   `token`, `preview:current` / `preview:closed` events) is in place for the native panel, which
-  only has to emit the events. `preview:current` therefore only fires in the mock today.
+  only has to emit the events. `preview:current` therefore only fires in the mock today, so in
+  the app the chip cursor does **not** follow the panel's arrows, and the panel's "n of m"
+  counts from the file it opened on (the set is rotated so it opens there). Files not on disk
+  are left out of that preview and asked for, so they are in the next one. That `qlmanage -p a
+  b c` steps with its arrows, and which window is key afterwards, still needs the by-hand check
+  of §5 in the installed app.
 - Clicking a body image opens it in Quick Look (§3.3 "Body images"): not built.
-- The quote of a forward made before the original downloaded is not swapped for the full text.
 - Patch 0004's own wording: unchanged. The text is upstream context in the patch, not ours, and the
   `draft_send` pre-flight now refuses before the engine could say it.
 - The cloud-off icon on a chip for an offline, not-downloaded file (needs a per-file "on disk"

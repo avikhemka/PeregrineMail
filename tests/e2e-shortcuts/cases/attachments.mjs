@@ -375,3 +375,153 @@ test("Files on earlier messages are offered as one chip; Enter adds them", { cov
   s = await pUntil(app, (x) => x.chips.length > 0 && !x.earlier, "added as ordinary chips");
   assert.ok(s.chips.every((c) => c.state === "ready"));
 });
+
+// ── review fixes: the cases docs/attachments.md §5 promised ──────────────
+
+/** Mock e2e hooks: what the last send carried. */
+const sent = (app) => app.eval(() => ({ files: window.__peregrineMock.lastSentFiles(), body: window.__peregrineMock.lastSentBody() ?? "" }));
+/** The composer's quote block, as text. */
+const quoteText = (app) => app.eval(() => document.querySelector('section.composer [contenteditable] [data-peregrine-quote="forward"]')?.textContent?.replace(/\s+/g, " ").trim() ?? null);
+const focusTo = (app) => app.page.focus('section.composer input[aria-label="To"]');
+
+test("Arrows stay with the answer chips until A; after A they move between attachments and leave the chips alone", { query: { chips: "1", chipfiles: "1" }, covers: ["chips.next@chips", "chips.prev@chips", "attachment.focus@thread", "attachment.next@attachments", "attachment.prev@attachments"] }, async (app) => {
+  const hi = () => app.eval(() => [...document.querySelectorAll("[data-pg-chiprow] [data-pg-chip]")].filter((b) => b.getAttribute("data-pg-chip") !== "0").findIndex((b) => b.classList.contains("chip--hi")));
+  await app.openThread();
+  await app.page.waitForSelector("[data-pg-chiprow] [data-pg-chip].chip--hi", { timeout: 6000 });
+  let s = await pUntil(app, (x) => x.files.length > 0, "the PO conversation's attachments drawn");
+  assert.equal(await hi(), 0);
+  await app.press("right");
+  await app.page.waitForFunction(() => document.querySelectorAll("[data-pg-chiprow] [data-pg-chip].chip--hi")[0]?.getAttribute("data-pg-chip") === "2", null, { timeout: 3000 });
+  assert.equal((await p(app)).focused, null, "→ moved the chip highlight, not an attachment");
+  await app.press("a");
+  s = await pUntil(app, (x) => x.focused !== null, "A: an attachment chip");
+  const first = s.focused;
+  await app.press("right", "left", "right");
+  await sleep(200);
+  s = await p(app);
+  assert.ok(s.files.includes(s.focused), "the arrows stayed on the attachments");
+  assert.equal(await hi(), 1, "the answer-chip highlight did not move");
+  await app.press("left");
+  s = await pUntil(app, (x) => x.focused === first || x.files.length > 2, "← back");
+});
+
+test("Leaving the conversation drops a preview still waiting for its download", { query: MULTI, init: () => (window.__pgMockSlowDownloadMs = 1500), covers: ["attachment.quicklook@thread", "nav.back@thread"] }, async (app) => {
+  await openRow(app, T);
+  await app.press("space");
+  await pUntil(app, (x) => x.previews.length === 1, "Space asked for a preview (the file is downloading)");
+  await app.press("escape");
+  await app.until((x) => x.thread === null, "back to the list");
+  await sleep(2200);
+  const s = await p(app);
+  assert.equal(s.preview.open, false, "nothing popped up after leaving");
+  assert.equal(s.previews.length, 1);
+});
+
+test("Space held down on a chip opens Quick Look once", { query: MULTI, covers: ["attachment.quicklook@attachments"] }, async (app) => {
+  await openRow(app, T);
+  await app.press("a");
+  await pUntil(app, (x) => x.focused === F.c, "on the first chip");
+  await app.page.keyboard.down(" ");
+  for (let k = 0; k < 5; k++) {
+    await sleep(40);
+    await app.page.keyboard.down(" ");
+  }
+  await app.page.keyboard.up(" ");
+  await app.settle(300);
+  const s = await pUntil(app, (x) => x.preview.open, "the panel is open");
+  assert.equal(s.previews.length, 1, "auto-repeat asked for one preview only");
+});
+
+test("Over 25 MB: the strip says so and ⌘↵ refuses until a file is removed; a removed chip is not sent", { query: { fwd: "big" }, covers: ["composer.send@composer", "composerChip.keys@composer-attachments"] }, async (app) => {
+  let s = await forward(app);
+  assert.match(s.note ?? "", /total 26 MB\. The limit is 25 MB/);
+  await app.type("dan@ext.test");
+  await app.press("mod+enter");
+  s = await pUntil(app, (x) => /limit is 25 MB/.test(x.problem ?? ""), "send refused in plain words");
+  await app.press("mod+enter");
+  await sleep(300);
+  s = await p(app);
+  assert.equal(s.composer, "Forward", "a second ⌘↵ still refuses");
+  const gone = s.chips[0].name;
+  await app.press("mod+alt+a");
+  await pUntil(app, (x) => x.chipFocus === gone, "on the first chip");
+  await app.press("backspace");
+  s = await pUntil(app, (x) => x.chips.length === 1 && !x.note, "removed: under the limit");
+  await focusTo(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /^Sent/.test(t)), "sent", 8000);
+  const out = await sent(app);
+  assert.ok(!out.files.includes(gone), `the removed file was not sent: ${out.files}`);
+  assert.equal(out.files.length, 1);
+});
+
+test("A picture in the forwarded text stays in the text: it is never a chip, and it is sent", { query: { attach: "bodyimg" }, covers: ["composer.attachments@composer", "composer.send@composer"] }, async (app) => {
+  let s = await openRow(app, FWD);
+  assert.ok(!s.files.some((f) => f.endsWith(":img")), "the body picture is not an attachment chip in the conversation");
+  await app.press("f");
+  await app.until((x) => x.composer?.title === "Forward", "Forward composer");
+  s = await pUntil(app, (x) => x.chips.length === 2, "the forward's chips");
+  assert.ok(!s.chips.some((c) => c.name === "image001.png"), "no chip for the body picture");
+  assert.equal(await app.eval(() => document.querySelectorAll('section.composer [data-peregrine-quote="forward"] img').length), 1, "the picture is in the quote");
+  await app.type("dan@ext.test");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /^Sent/.test(t)), "sent", 8000);
+  assert.ok((await sent(app)).files.includes("image001.png"), "the picture went with it");
+});
+
+test("Forwarding a message not downloaded yet: the preview quote becomes the full original when it arrives, with its files", { query: { fwd: "source" }, covers: ["composer.send@composer"] }, async (app) => {
+  await openRow(app, FWD);
+  await app.press("f");
+  await app.until((x) => x.composer?.title === "Forward", "Forward composer");
+  let s = await pUntil(app, (x) => /Downloading the original message/.test(x.note ?? ""), "the strip says the original is downloading");
+  assert.ok(!(await quoteText(app)).includes("Full text of the original"), "a preview quote first");
+  await app.type("dan@ext.test");
+  s = await pUntil(app, (x) => x.chips.length === 2 && !x.note, "the original's files arrived", 10000);
+  await app.page.waitForFunction(() => document.querySelector('section.composer [data-peregrine-quote="forward"]')?.textContent.includes("Full text of the original"), null, { timeout: 3000 });
+  await focusTo(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /^Sent/.test(t)), "sent at once (nothing held)", 8000);
+  const out = await sent(app);
+  assert.match(out.body, /Full text of the original/, "the full original was sent");
+  assert.equal(out.files.length, 2);
+});
+
+test("A preview quote edited before the original arrives is kept; ⌘↵ says it is only a preview, ⌘↵ again sends", { query: { fwd: "source" }, covers: ["composer.send@composer"] }, async (app) => {
+  await openRow(app, FWD);
+  await app.press("f");
+  await app.until((x) => x.composer?.title === "Forward", "Forward composer");
+  await pUntil(app, (x) => /Downloading the original/.test(x.note ?? ""), "downloading");
+  await app.eval(() => {
+    const q = document.querySelector('section.composer [contenteditable] [data-peregrine-quote="forward"]');
+    q.append(" my note on this");
+    q.closest("[contenteditable]").dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  await focusTo(app);
+  await app.type("dan@ext.test");
+  await pUntil(app, (x) => x.chips.length === 2 && !x.note, "the files arrived", 10000);
+  assert.ok((await quoteText(app)).includes("my note on this"), "the edit stays");
+  await focusTo(app);
+  await app.press("mod+enter");
+  let s = await pUntil(app, (x) => /only a preview/.test(x.problem ?? ""), "the first ⌘↵ says the quote is a preview");
+  assert.equal(s.composer, "Forward");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /^Sent/.test(t)), "the second sends", 8000);
+  const out = await sent(app);
+  assert.match(out.body, /my note on this/);
+  assert.doesNotMatch(out.body, /Full text of the original/);
+});
+
+test("An original that never downloads: the strip offers Retry; ⌘↵ asks, ⌘↵ again sends the preview", { query: { fwd: "sourcefail" }, init: () => (window.__pgFetchGiveUpMs = 1200), covers: ["composer.send@composer"] }, async (app) => {
+  await openRow(app, FWD);
+  await app.press("f");
+  await app.until((x) => x.composer?.title === "Forward", "Forward composer");
+  await app.type("dan@ext.test");
+  let s = await pUntil(app, (x) => /Couldn’t download the original message/.test(x.note ?? ""), "gave up: Retry offered", 8000);
+  assert.equal(await app.eval(() => !!document.querySelector("section.composer .cmp-atts-retry")), true);
+  await focusTo(app);
+  await app.press("mod+enter");
+  s = await pUntil(app, (x) => /couldn’t be downloaded/.test(x.problem ?? ""), "the first ⌘↵ says so");
+  assert.equal(s.composer, "Forward");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.toasts.some((t) => /^Sent/.test(t)), "the second sends", 8000);
+});

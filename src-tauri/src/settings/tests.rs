@@ -56,6 +56,9 @@ fn set_validates_per_key_and_mirrors_to_file() {
     assert_eq!(t.s.set("undoSendSeconds", &json!(20)).unwrap(), json!(20));
     assert_eq!(t.db.setting_get::<u32>("undoSendSeconds").unwrap(), Some(20));
     assert_eq!(file_json(&t)["settings"]["undoSendSeconds"], json!(20));
+    assert_eq!(t.s.set("attachments.saveFolder", &json!(" ~/Mail ")).unwrap(), json!("~/Mail"));
+    assert_eq!(t.s.set("attachments.saveFolder", &json!("/Volumes/Work")).unwrap(), json!("/Volumes/Work"));
+    assert_eq!(t.s.set("attachments.saveFolder", &json!("")).unwrap(), json!(null));
 
     for (k, v) in [
         ("undoSendSeconds", json!(31)),
@@ -69,6 +72,7 @@ fn set_validates_per_key_and_mirrors_to_file() {
         ("keys.bindings", json!({"nav.down": "j"})),
         ("keys.bindings", json!({"bad id!": ["j"]})),
         ("no.such.key", json!(1)),
+        ("attachments.saveFolder", json!("Documents/x")),
         ("ai.auto.summaries", json!("yes")),
         ("ai.auto.maxRequestsPerDay", json!(0)),
         ("ai.auto.maxTokensPerDay", json!(999)),

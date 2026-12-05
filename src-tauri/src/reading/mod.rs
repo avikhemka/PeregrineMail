@@ -27,7 +27,7 @@ mod net_tests;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -62,6 +62,27 @@ pub const KEY_SNIPPETS: &str = "compose.snippets";
 pub const EVENT_FILE_PROGRESS: &str = "file:progress";
 /// Settings → General → "Save attachments to" (null: Downloads).
 pub const KEY_SAVE_FOLDER: &str = "attachments.saveFolder";
+
+/// The save folder setting as a path: `~`, `~/…` or absolute. Anything else (a relative path
+/// from a hand-edited settings.json) is ignored, so saves go to Downloads.
+pub fn folder_path(s: &str) -> Option<PathBuf> {
+    let s = s.trim();
+    let home = || dirs::home_dir().unwrap_or_default();
+    match s {
+        "" => None,
+        "~" => Some(home()),
+        _ => match s.strip_prefix("~/") {
+            Some(rest) => Some(home().join(rest)),
+            None => Path::new(s).is_absolute().then(|| PathBuf::from(s)),
+        },
+    }
+}
+
+/// Where the read-only, quarantined copies for preview and open live (§3.4).
+pub fn attachment_cache_root(app: &AppHandle) -> PathBuf {
+    use tauri::Manager;
+    app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("Peregrine")).join("Attachments")
+}
 
 /// `file_open`: a program waits for the owner's yes (§3.4).
 #[derive(Debug, Clone, serde::Serialize)]
@@ -632,21 +653,19 @@ impl Reading {
 
     /// Where the read-only, quarantined copies for preview and open live (§3.4).
     pub fn cache_root(&self) -> PathBuf {
-        use tauri::Manager;
-        self.app
-            .path()
-            .app_cache_dir()
-            .unwrap_or_else(|_| std::env::temp_dir().join("Peregrine"))
-            .join("Attachments")
+        attachment_cache_root(&self.app)
     }
 
-    /// Drop cached copies older than a week (once, at launch, in the background).
+    /// Drop cached copies older than a week: at launch, then once a day, in the background.
     pub fn sweep_cache(&self) {
         let root = self.cache_root();
         std::thread::spawn(move || {
-            let n = export::sweep(&root, export::CACHE_MAX_AGE);
-            if n > 0 {
-                log::info!("reading: removed {n} old attachment copies");
+            loop {
+                let n = export::sweep(&root, export::CACHE_MAX_AGE);
+                if n > 0 {
+                    log::info!("reading: removed {n} old attachment copies");
+                }
+                std::thread::sleep(Duration::from_secs(24 * 3600));
             }
         });
     }
@@ -727,12 +746,7 @@ impl Reading {
     /// Settings → General → "Save attachments to" (`attachments.saveFolder`), else Downloads.
     pub fn save_folder(&self) -> PathBuf {
         let set: Option<String> = self.get(KEY_SAVE_FOLDER);
-        set.filter(|s| !s.trim().is_empty())
-            .map(|s| match s.strip_prefix("~/") {
-                Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
-                None => PathBuf::from(s),
-            })
-            .or_else(dirs::download_dir)
+        set.and_then(|s| folder_path(&s)).or_else(dirs::download_dir)
             .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("Downloads"))
     }
 
@@ -793,11 +807,26 @@ impl Reading {
         let first = self.preview_path(&cur, true).await?;
         let mut paths = vec![first];
         let n = items.len();
+        // Quick Look opens on its first path, so the set starts at the current file and wraps.
+        let mut missing: Vec<(String, String)> = Vec::new();
         for k in 1..n {
             let it = &items[(index + k) % n];
-            if let Ok(p) = self.preview_path(it, false).await {
-                paths.push(p);
+            match self.preview_path(it, false).await {
+                Ok(p) => paths.push(p),
+                // Not downloaded yet: ask for it, so it is in the next preview.
+                Err(_) => {
+                    if let PreviewSource::File { id } = it
+                        && let Ok(info) = self.file_info(id)
+                    {
+                        missing.push((info.account_id, info.message_id));
+                    }
+                }
             }
+        }
+        missing.sort();
+        missing.dedup();
+        for (acc, mid) in missing {
+            let _ = self.engine.send(&acc, &OutPacket::NeedBodies { ids: vec![mid] });
         }
         if self.preview_token.lock().as_deref() != Some(token.as_str()) {
             return Ok(false); // cancelled while downloading

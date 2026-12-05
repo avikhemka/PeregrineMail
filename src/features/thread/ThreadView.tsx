@@ -545,8 +545,16 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
       previewFile(f.id);
     },
     onOpen: open,
-    onSave: (f: FileRef) => void saveFiles([f]),
-    onSaveAs: (f: FileRef) => void saveFileAs(f),
+    // Focus goes back to the chip (as for Quick Look), so a following Space previews it
+    // instead of pressing the Save button again.
+    onSave: (f: FileRef) => {
+      focusChip(f.id);
+      void saveFiles([f]);
+    },
+    onSaveAs: (f: FileRef) => {
+      focusChip(f.id);
+      void saveFileAs(f);
+    },
     onSaveAll: (fs: FileRef[]) => void saveFiles(fs),
   };
 

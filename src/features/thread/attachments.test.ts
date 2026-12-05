@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { FileRef, MessageView, ThreadDetail } from "../../lib/api";
 import { attachmentHome, conversationFiles, listedFiles, spaceAction, spaceTarget, stepFile } from "./attachmentCursor";
 import { fileKind, kindLabel, mb, middleTruncate } from "../../lib/fileKind";
-import { attachHold, holdText, mergeChips, type LocalAtt } from "../composer/attachments";
+import { attachHold, attachTotal, holdText, mergeChips, twoStepHold, type LocalAtt } from "../composer/attachments";
 import { isInlinePart } from "../composer/recovery";
 import type { DraftAttachment } from "../../lib/api";
 
@@ -117,13 +117,21 @@ describe("composer attachments", () => {
     expect(mergeChips(server, failed, isInlinePart).find((c) => c.id === "fwd2")?.state).toBe("error");
   });
 
-  it("send holds, in order: uploading, fetching, original pending, over the limit, failed", () => {
-    expect(attachHold([chip("a", "uploading"), chip("b", "fetching")], true)).toEqual({ kind: "uploading" });
-    expect(attachHold([chip("b", "fetching")], true)).toEqual({ kind: "fetching", name: "b.pdf" });
-    expect(attachHold([], true)).toEqual({ kind: "pending" });
-    expect(attachHold([chip("a", "ready", { size: 18_000_000 }), chip("b", "ready", { size: 13_000_000 })], false)).toEqual({ kind: "over", total: 31_000_000 });
-    expect(attachHold([chip("a", "ready"), chip("q", "error")], false)).toEqual({ kind: "failed", names: ["q.pdf"] });
-    expect(attachHold([chip("a", "ready", { size: 24_999_999 })], false)).toBeNull();
+  it("send holds, in order: uploading, fetching, original pending, over the limit, failed, preview quote", () => {
+    const P = { sourcePending: true };
+    expect(attachHold([chip("a", "uploading"), chip("b", "fetching")], P)).toEqual({ kind: "uploading" });
+    expect(attachHold([chip("b", "fetching")], P)).toEqual({ kind: "fetching", name: "b.pdf" });
+    expect(attachHold([], P)).toEqual({ kind: "pending", gaveUp: false });
+    expect(attachHold([], { ...P, gaveUp: true })).toEqual({ kind: "pending", gaveUp: true });
+    expect(attachHold([chip("a", "ready", { size: 18_000_000 }), chip("b", "ready", { size: 13_000_000 })])).toEqual({ kind: "over", total: 31_000_000 });
+    // The body's inline images count toward the limit too.
+    expect(attachHold([chip("a", "ready", { size: 22_000_000 })], { inlineBytes: 4_000_000 })).toEqual({ kind: "over", total: 26_000_000 });
+    expect(attachTotal([chip("a", "ready", { size: 1_000 }), chip("q", "error", { size: 5 })], 500)).toBe(1_500);
+    expect(attachHold([chip("a", "ready"), chip("q", "error")], { quotePreview: true })).toEqual({ kind: "failed", names: ["q.pdf"] });
+    expect(attachHold([chip("a", "ready", { size: 24_999_999 })])).toBeNull();
+    expect(attachHold([chip("a", "ready")], { quotePreview: true })).toEqual({ kind: "preview" });
+    expect(twoStepHold({ kind: "preview" }) && twoStepHold({ kind: "pending", gaveUp: false }) && !twoStepHold({ kind: "uploading" })).toBe(true);
+    expect(holdText({ kind: "preview" }, "⌘↵")).toContain("only a preview");
     expect(holdText({ kind: "over", total: 31_000_000 }, "⌘↵")).toBe("These attachments total 31 MB. The limit is 25 MB, so remove some to send.");
     expect(holdText({ kind: "failed", names: ["Quote.xlsx"] }, "⌘↵")).toBe("“Quote.xlsx” couldn’t be attached. Press ⌘↵ again to send without it, or remove it.");
   });

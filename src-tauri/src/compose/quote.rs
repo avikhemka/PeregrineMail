@@ -124,8 +124,14 @@ fn list(ps: &[Participant]) -> String {
     escape(&ps.iter().map(contact_string).collect::<Vec<_>>().join(", "))
 }
 
-/// Forwarded-message header block (From, Subject, Date, To, Cc) and the original.
+/// Forwarded-message header block (From, Subject, Date, To, Cc) and the original, after an
+/// empty first line for the owner's text.
 pub fn forward_body(m: &SourceMessage) -> String {
+    format!("<div><br></div>{}", forward_block(m))
+}
+
+/// The forward's quote block alone (`<div … data-peregrine-quote="forward">…</div>`).
+pub fn forward_block(m: &SourceMessage) -> String {
     let mut fields = Vec::new();
     if !m.from.is_empty() {
         fields.push(format!("From: {}", list(&m.from)));
@@ -139,10 +145,52 @@ pub fn forward_body(m: &SourceMessage) -> String {
         fields.push(format!("Cc: {}", list(&m.cc)));
     }
     format!(
-        "<div><br></div><div class=\"gmail_quote\" {QUOTE_ATTR}=\"forward\">---------- Forwarded message ---------<br>{}<br><br>{}</div>",
+        "<div class=\"gmail_quote\" {QUOTE_ATTR}=\"forward\">---------- Forwarded message ---------<br>{}<br><br>{}</div>",
         fields.join("<br>"),
         original_html(m, true)
     )
+}
+
+static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?is)<[^>]*>").unwrap());
+static DIV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<(/?)div\b[^>]*>").unwrap());
+
+/// `[start, end)` of the first balanced `<div … data-peregrine-quote="<kind>">…</div>` in
+/// `html` (the editor keeps the attribute; quotes are double or single).
+pub fn quote_block_range(html: &str, kind: &str) -> Option<std::ops::Range<usize>> {
+    let start = DIV.find_iter(html).find(|m| {
+        let t = m.as_str();
+        !t.starts_with("</")
+            && (t.contains(&format!("{QUOTE_ATTR}=\"{kind}\"")) || t.contains(&format!("{QUOTE_ATTR}='{kind}'")))
+    })?;
+    let mut depth = 0usize;
+    for m in DIV.captures_iter(&html[start.start()..]) {
+        let whole = m.get(0).expect("match");
+        if m[1].is_empty() {
+            depth += 1;
+        } else {
+            depth -= 1;
+            if depth == 0 {
+                return Some(start.start()..start.start() + whole.end());
+            }
+        }
+    }
+    None
+}
+
+/// The words of an HTML fragment, for "has this been edited?" checks: tags out, the common
+/// entities decoded, white space collapsed (the editor re-serialises markup, not words).
+pub fn visible_text(html: &str) -> String {
+    let t = TAG.replace_all(html, " ");
+    let t = t
+        .replace("&nbsp;", " ")
+        .replace('\u{a0}', " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&amp;", "&");
+    t.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Body of a new message: an empty line (the signature is added after).

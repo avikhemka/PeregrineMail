@@ -639,6 +639,13 @@ pub struct DraftState {
     /// A forward of a message whose body (and so its file list) hasn't downloaded yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source_pending: bool,
+    /// A forward whose original arrived after its preview quote was edited: the quote is only
+    /// a preview, so send asks twice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quote_preview: bool,
+    /// Bumped each time the backend swapped the forward's quote for the full original.
+    #[serde(default)]
+    pub quote_rev: u32,
 }
 
 /// A reminder on a send (SNZ-5, "remind me"): exactly one of `at` (absolute) or

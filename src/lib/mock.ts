@@ -24,8 +24,13 @@
 //                     first message (attachment cursor across messages; docs/attachments.md §5)
 //   ?attach=earlier   ...carry their files on the first message instead of the last (F offers them)
 //   ?attach=program   the first message's second file is "update.command" (Open asks first)
+//   ?attach=bodyimg   the latest message also shows a picture in its body (a Content-ID image)
+//   ?chipfiles=1      the answer-chips PO conversation carries attachments
 //   ?fwd=pending      a forward's attachments start "Downloading…" and arrive after two refreshes
 //   ?fwd=fail         ...never arrive (the composer offers Retry; window.__pgFetchGiveUpMs shortens it)
+//   ?fwd=big          a forward's attachments are 13 MB each (over the 25 MB limit together)
+//   ?fwd=source       the forwarded message's body isn't downloaded: a preview quote, no files,
+//                     then after three refreshes the full original (sourcefail: never)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
 //                     ErrorConnection; port 143 with SSL/TLS → ErrorTLSNotAvailable
@@ -84,6 +89,11 @@ const numParam = (k: string, d: number) => {
 const THREAD_COUNT = Math.max(0, Math.floor(numParam("threads", 12000)));
 const ATTACH_MODE = params.get("attach");
 const FWD_MODE = params.get("fwd");
+/** ?fwd=… modes whose files start "Downloading…". */
+const FWD_FETCHING = FWD_MODE === "pending" || FWD_MODE === "fail";
+const CHIP_FILES = params.get("chipfiles") === "1";
+/** ?fwd=source: the text the full original adds to the forward's preview quote. */
+const FULL_ORIGINAL = "Full text of the original message, downloaded.";
 const START_EMPTY = params.get("accounts") === "0";
 const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
@@ -539,7 +549,7 @@ function generate() {
           messageCount: f.messages.length,
           unread: true,
           starred: false,
-          hasAttachments: false,
+          hasAttachments: CHIP_FILES && i === 0,
           lastMessageAt: now - 20 - i * 10,
         },
         role: "inbox",
@@ -820,9 +830,16 @@ function buildDetail(t: MockThread): ThreadDetail {
 /** ?attach=multi / earlier / program: files on the first message too (or only), drawn from
  *  their own generator so the thread's other random draws stay the same. */
 function attachModeFiles(d: ThreadDetail): ThreadDetail {
-  if (!ATTACH_MODE || d.messages.length < 2) return d;
+  if (!ATTACH_MODE) return d;
   const last = d.messages[d.messages.length - 1];
   if (!last.files.length) return d;
+  if (ATTACH_MODE === "bodyimg") {
+    // A picture the body shows: a Content-ID part, never an attachment chip.
+    const img: FileRef = { id: `${last.id}:img`, filename: "image001.png", size: 68, contentType: "image/png", contentId: "img1@mail" };
+    const shown = `<p><img data-pg-cid="img1@mail" src="data:image/png;base64,${PNG_1PX}" alt="image001.png"></p>`;
+    return { ...d, messages: d.messages.map((m) => (m === last ? { ...m, files: [...m.files, img], bodyHtml: m.bodyHtml === null ? null : m.bodyHtml + shown } : m)) };
+  }
+  if (d.messages.length < 2) return d;
   const first = d.messages[0];
   const r = mulberry32(hash(d.id) ^ 0x51f15e);
   const extra: FileRef[] = [
@@ -1104,6 +1121,9 @@ const lastArgs = new Map<string, unknown>();
 /** e2e: the body of the last draft handed to draft_send, final patch applied (what the backend's
  *  body_format would get). */
 let lastSentBody: string | null = null;
+/** The attachment names the last send carried (inline parts included). */
+let lastSentFiles: string[] = [];
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
 
 export const mockBackend: Backend = {
   async invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -1149,6 +1169,7 @@ if (typeof window !== "undefined") {
     saved: () => window.__pgMockSaved ?? [],
     lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
     lastSentBody: () => lastSentBody,
+    lastSentFiles: () => lastSentFiles,
     // Native macOS intents as the menu bar / Dock / a mailto: link would send them.
     nativeIntent: (i: unknown) => emitMock("native:intent", i),
     menuState: () => lastMenuState,
@@ -1491,6 +1512,14 @@ let draftFileLookup: ((draftId: string, attachmentId: string) => string | undefi
     earlierFiles?: { count: number; names: string[]; size: number } | null;
     /** ?fwd=pending: refreshes left before the forwarded files arrive. */
     fetchLeft?: number;
+    /** ?fwd=source / sourcefail: the original's body isn't downloaded (docs/attachments.md
+     *  §3.5): its files, the preview quote's words and the full quote, for when it arrives. */
+    sourcePending?: boolean;
+    pendingFiles?: FileRef[];
+    pendingQuoteText?: string;
+    fullQuote?: string;
+    quotePreview?: boolean;
+    quoteRev?: number;
   };
   type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout>; followUpDays?: number | null; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean } | null; lateSendAt?: number | null; scheduledFor?: number | null };
   const SEND_FAIL = params.get("sendfail") === "1";
@@ -1537,18 +1566,21 @@ let draftFileLookup: ((draftId: string, attachmentId: string) => string | undefi
     return html ? `<div data-peregrine-signature="${esc(i.email)}">${html}</div>` : "";
   };
   const pub = (d: Draft) => {
-    const { threadEmail: _t, threadReason: _r, fetchLeft: _f, ...rest } = d;
+    const { threadEmail: _t, threadReason: _r, fetchLeft: _f, pendingFiles: _pf, pendingQuoteText: _pq, fullQuote: _fq, ...rest } = d;
     return structuredClone(rest);
   };
   draftFileLookup = (draftId, attId) => drafts.get(draftId)?.attachments.find((a) => a.id === attId)?.filename;
   /** A forward carries its message's files (docs/attachments.md §3.5): each as the draft's own copy. */
-  const fwdFile = (f: FileRef): Att => ({ id: `f-${++seq}`, filename: f.filename, size: f.size, contentType: f.contentType, path: FWD_MODE ? null : `/mock/files/fwd/${f.filename}`, contentId: null, state: FWD_MODE ? "fetching" : "ready" });
+  /** The words of a quote block (as the backend's `quote::visible_text`). */
+  const quoteWords = (html: string) => (new DOMParser().parseFromString(html, "text/html").body.textContent ?? "").replace(/\s+/g, " ").trim();
+  const fwdFile = (f: FileRef): Att => ({ id: `f-${++seq}`, filename: f.filename, size: FWD_MODE === "big" ? 13_000_000 : f.size, contentType: f.contentType, path: FWD_FETCHING ? null : `/mock/files/fwd/${f.filename}`, contentId: null, state: FWD_FETCHING ? "fetching" : "ready" });
   const earlierOf = (det: ThreadDetail, except: string) => {
     const seen = new Set<string>();
     const out: FileRef[] = [];
     for (const m of [...det.messages].reverse()) {
       if (m.id === except || m.draft) continue;
-      for (const f of m.files) if (!f.contentId && !seen.has(f.filename.toLowerCase())) (seen.add(f.filename.toLowerCase()), out.push(f));
+      // Same file re-sent (same name and size) once; two different files of one name both.
+      for (const f of m.files) if (!f.contentId && !seen.has(`${f.filename.toLowerCase()}\u0000${f.size}`)) (seen.add(`${f.filename.toLowerCase()}\u0000${f.size}`), out.push(f));
     }
     return out.reverse();
   };
@@ -1631,10 +1663,24 @@ let draftFileLookup: ((draftId: string, attachmentId: string) => string | undefi
         bodyHtml: `<div><br></div>${sig(f, inp.kind)}${quoted}`, replyToMessageId: last.id, threadId: det.id,
         fromReason: reason, fromWarning: null, threadEmail: f.email, threadReason: reason,
       };
-      if (inp.kind === "forward") {
-        d.attachments = last.files.filter((x) => !x.contentId).map(fwdFile);
+      // A body picture stays in the forwarded text as an inline part (no chip).
+      const bodyImg = inp.kind === "forward" ? last.files.find((x) => x.contentId) : undefined;
+      if (bodyImg) {
+        const at = d.bodyHtml.lastIndexOf("</div>");
+        d.bodyHtml = `${d.bodyHtml.slice(0, at)}<br><img src="data:image/png;base64,${PNG_1PX}" alt="${esc(bodyImg.filename)}">${d.bodyHtml.slice(at)}`;
+        d.attachments.push({ id: `f-${++seq}`, filename: bodyImg.filename, size: bodyImg.size, contentType: bodyImg.contentType, path: `/mock/files/fwd/${bodyImg.filename}`, contentId: `${"0".repeat(32)}@peregrine.inline` });
+      }
+      if (inp.kind === "forward" && FWD_MODE?.startsWith("source")) {
+        // The original isn't downloaded: a preview quote, no files yet.
+        d.sourcePending = true;
+        d.fetchLeft = FWD_MODE === "sourcefail" ? Infinity : 3;
+        d.pendingFiles = last.files.filter((x) => !x.contentId);
+        d.pendingQuoteText = quoteWords(quoted);
+        d.fullQuote = quoted.replace(esc(last.snippet), `<p>${esc(last.snippet)}</p><p>${FULL_ORIGINAL}</p>`);
+      } else if (inp.kind === "forward") {
+        d.attachments.push(...last.files.filter((x) => !x.contentId).map(fwdFile));
         d.fetchLeft = FWD_MODE === "pending" ? 2 : FWD_MODE === "fail" ? Infinity : 0;
-        const earlier = d.attachments.length ? [] : earlierOf(det, last.id);
+        const earlier = d.attachments.some((a) => !a.contentId) ? [] : earlierOf(det, last.id);
         d.earlierFiles = earlier.length ? { count: earlier.length, names: earlier.map((x) => x.filename), size: earlier.reduce((n, x) => n + x.size, 0) } : null;
       }
     }
@@ -1737,6 +1783,18 @@ let draftFileLookup: ((draftId: string, attachmentId: string) => string | undefi
     await latency(2, 6);
     const d = drafts.get(String(draftId));
     if (!d) throw notFound();
+    if (d.sourcePending && d.fetchLeft !== undefined && --d.fetchLeft <= 0) {
+      // The original arrived: the preview quote, if untouched, becomes the full one.
+      const doc = new DOMParser().parseFromString(d.bodyHtml, "text/html");
+      const q = doc.querySelector('[data-peregrine-quote="forward"]');
+      if (q && quoteWords(q.outerHTML) === d.pendingQuoteText) {
+        q.outerHTML = d.fullQuote!;
+        d.bodyHtml = doc.body.innerHTML;
+        d.quoteRev = (d.quoteRev ?? 0) + 1;
+      } else d.quotePreview = true;
+      d.attachments = (d.pendingFiles ?? []).map((f) => ({ ...fwdFile(f), state: "ready", path: `/mock/files/fwd/${f.filename}` }));
+      d.sourcePending = false;
+    }
     if (d.attachments.some((a) => a.state === "fetching") && d.fetchLeft !== undefined) {
       d.fetchLeft -= 1;
       if (d.fetchLeft <= 0) d.attachments = d.attachments.map((a) => (a.state === "fetching" ? { ...a, state: "ready", path: `/mock/files/fwd/${a.filename}` } : a));
@@ -1790,6 +1848,7 @@ let draftFileLookup: ((draftId: string, attachmentId: string) => string | undefi
     // The composer's final edits travel with the send (applied before anything is recorded).
     if (opts.patch) applyPatch(d, opts.patch);
     lastSentBody = d.bodyHtml;
+    lastSentFiles = d.attachments.map((a) => a.filename);
     if (!d.to.length && !d.cc.length && !d.bcc.length) throw { code: "invalid", message: "Add at least one recipient" };
     const late = d.attachments.find((a) => a.state === "fetching");
     if (late) throw { code: "invalid", message: `“${late.filename}” from the original message hasn’t downloaded yet. Check your connection and try again, or remove it.` };

@@ -293,6 +293,17 @@ pub(crate) struct DraftRecord {
     /// known yet (`draft_refresh_files` adds them once the engine has the body).
     #[serde(default)]
     pub source_pending: bool,
+    /// While `source_pending`: the words of the snippet quote as inserted. When the body
+    /// arrives and the quote still says exactly this, it is swapped for the full original.
+    #[serde(default)]
+    pub pending_quote_text: Option<String>,
+    /// The body arrived after the owner edited the snippet quote: it is left as edited and
+    /// send asks twice (the forwarded text is only a preview of the original).
+    #[serde(default)]
+    pub quote_preview: bool,
+    /// Bumped when `draft_refresh_files` swaps the quote, so the composer swaps its copy.
+    #[serde(default)]
+    pub quote_rev: u32,
 }
 
 impl DraftRecord {
@@ -343,6 +354,8 @@ impl DraftRecord {
             remind: None,
             earlier_files: self.earlier_files.clone(),
             source_pending: self.source_pending,
+            quote_preview: self.quote_preview,
+            quote_rev: self.quote_rev,
         }
     }
 
@@ -809,6 +822,9 @@ impl Compose {
                     adopted_account_id: None,
                     earlier_files: None,
                     source_pending: false,
+                    pending_quote_text: None,
+                    quote_preview: false,
+                    quote_rev: 0,
                 }
             }
             kind => {
@@ -821,7 +837,10 @@ impl Compose {
                             (None, None) => None,
                         };
                         let Some(tid) = tid else { return Ok(None) };
-                        let Some(thread) = load::load_thread(c, &tid)? else { return Ok(None) };
+                        let Some(mut thread) = load::load_thread(c, &tid)? else { return Ok(None) };
+                        if kind == DraftKind::Forward {
+                            load::load_cid_bodies(c, &mut thread)?;
+                        }
                         let idx = match &args.message_id {
                             Some(m) => thread.messages.iter().position(|x| &x.id == m),
                             None => thread.messages.iter().rposition(|x| !x.draft),
@@ -904,6 +923,11 @@ impl Compose {
                     adopted_account_id: None,
                     earlier_files,
                     source_pending,
+                    pending_quote_text: source_pending
+                        .then(|| quote::quote_block_range(&body0, "forward").map(|r| quote::visible_text(&body0[r])))
+                        .flatten(),
+                    quote_preview: false,
+                    quote_rev: 0,
                 }
             }
         };
@@ -1106,6 +1130,9 @@ impl Compose {
             adopted_account_id: Some(m.account_id.clone()),
             earlier_files: None,
             source_pending: false,
+            pending_quote_text: None,
+            quote_preview: false,
+            quote_rev: 0,
         };
         let _g = self.op.lock();
         // Re-check under the lock: a concurrent resume of the same draft wins once.
@@ -1206,15 +1233,28 @@ impl Compose {
             })?;
             match source.flatten() {
                 Some(m) if m.body.is_some() => {
-                    // The quote in the composer is the snippet the owner may have edited: it is
-                    // left alone; the files join the draft as ordinary attachments.
-                    let mut fs: Vec<StoredFile> = attach::copy_for_forward(&self.files_root, &m.files)
-                        .into_iter()
-                        .filter(|f| !(f.content_id.is_some() && f.content_type.starts_with("image/")))
-                        .collect();
-                    fs.iter_mut().for_each(|f| f.content_id = None);
+                    let mut fs = attach::copy_for_forward(&self.files_root, &m.files);
+                    // The quote is still the snippet as inserted: swap in the full original,
+                    // body images and all (as a forward made after the download). Edited: it
+                    // is left as the owner wrote it, every file (body images too) joins as an
+                    // ordinary attachment, and send asks twice.
+                    let untouched = quote::quote_block_range(&rec.body_html, "forward").filter(|r| {
+                        rec.pending_quote_text.as_deref() == Some(quote::visible_text(&rec.body_html[r.clone()]).as_str())
+                    });
+                    match untouched {
+                        Some(r) => {
+                            let full = attach::forward_inline(&quote::forward_block(&m), &mut fs);
+                            rec.body_html.replace_range(r, &full);
+                            rec.quote_rev += 1;
+                        }
+                        None => {
+                            fs.iter_mut().for_each(|f| f.content_id = None);
+                            rec.quote_preview = true;
+                        }
+                    }
                     rec.files.extend(fs);
                     rec.source_pending = false;
+                    rec.pending_quote_text = None;
                     changed = true;
                 }
                 _ => want.push(mid),
@@ -1245,12 +1285,21 @@ impl Compose {
         };
         let thread = self
             .mail
-            .with_conn(|c| load::load_thread(c, &tid))?
+            .with_conn(|c| {
+                let mut t = load::load_thread(c, &tid)?;
+                if let Some(t) = t.as_mut() {
+                    load::load_cid_bodies(c, t)?;
+                }
+                Ok(t)
+            })?
             .flatten()
             .ok_or_else(|| ComposeError::NotFound("conversation".into()))?;
-        let have: std::collections::HashSet<String> = rec.files.iter().map(|f| f.filename.to_lowercase()).collect();
-        let src: Vec<load::SourceFile> =
-            attach::earlier_files(&thread.messages, &mid).into_iter().filter(|f| !have.contains(&f.filename.to_lowercase())).cloned().collect();
+        let have: std::collections::HashSet<(String, u64)> = rec.files.iter().map(|f| attach::file_key(&f.filename, f.size)).collect();
+        let src: Vec<load::SourceFile> = attach::earlier_files(&thread.messages, &mid)
+            .into_iter()
+            .filter(|f| !have.contains(&attach::file_key(&f.filename, f.size)))
+            .cloned()
+            .collect();
         let mut fs = attach::copy_for_forward(&self.files_root, &src);
         fs.iter_mut().for_each(|f| f.content_id = None);
         let missing: Vec<String> = fs.iter().filter(|f| !f.owned).filter_map(|f| f.message_id.clone()).collect();
