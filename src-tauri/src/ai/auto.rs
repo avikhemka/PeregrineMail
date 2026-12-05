@@ -291,6 +291,27 @@ pub trait AutoSink: Send + Sync {
     fn summaries(&self, thread_ids: Vec<String>);
     /// The full, current classification map (thread id → category id or `none`).
     fn labels(&self, by_thread: HashMap<String, String>);
+    /// Answer chips prepared in the background (`ai.chips.auto`): `ai:chips`.
+    fn chips(&self, _ev: crate::types::AiChipsEvent) {}
+}
+
+/// The chips call's events from the automatic queue: only `ai:chips` goes anywhere.
+struct ChipsOnly(Arc<dyn AutoSink>);
+
+impl super::AiSink for ChipsOnly {
+    fn chunk(&self, _ev: crate::types::AiChunkEvent) {}
+    fn done(&self, _ev: crate::types::AiDoneEvent) {}
+    fn error(&self, ev: crate::types::AiErrorEvent) {
+        log::info!("ai auto: answer chips not prepared: {}", ev.code);
+    }
+    fn chips(&self, ev: crate::types::AiChipsEvent) {
+        self.0.chips(ev);
+    }
+}
+
+/// `reply_state` key of the day's count of background chip sets.
+fn chips_quota_key(now: i64) -> String {
+    format!("auto:chips:{}", local_day(now))
 }
 
 pub struct TauriAutoSink {
@@ -309,6 +330,10 @@ impl AutoSink for TauriAutoSink {
             let _ = self.app.emit(EV_AUTO, AiAutoEvent { kind: "category".into(), thread_ids: Vec::new() });
             let _ = self.app.emit(crate::tray::EVENT_SPLITS_CHANGED, ());
         }
+    }
+    fn chips(&self, ev: crate::types::AiChipsEvent) {
+        use tauri::Emitter;
+        let _ = self.app.emit(super::EV_CHIPS, ev);
     }
 }
 
@@ -420,6 +445,8 @@ pub struct AutoAi {
     sink: Arc<dyn AutoSink>,
     state: Mutex<State>,
     wake: tokio::sync::Notify,
+    /// The mail source the queue runs with (answer chips' background preparations need it).
+    mail: Mutex<Option<Arc<dyn MailSource>>>,
 }
 
 fn local_day(now: i64) -> String {
@@ -429,7 +456,7 @@ fn local_day(now: i64) -> String {
 
 impl AutoAi {
     pub fn new(ai: Arc<AiService>, send: Transport, power: PowerFn, sink: Arc<dyn AutoSink>) -> Arc<Self> {
-        Arc::new(Self { ai, send, power, sink, state: Mutex::new(State::default()), wake: tokio::sync::Notify::new() })
+        Arc::new(Self { ai, send, power, sink, state: Mutex::new(State::default()), wake: tokio::sync::Notify::new(), mail: Mutex::new(None) })
     }
 
     /// Settings, key or mail changed: run a pass soon. `reset` also ends a back-off (a new key
@@ -589,6 +616,8 @@ impl AutoAi {
 
         let sent = jobs.len();
         let mut new_lines = Vec::new();
+        // Answer chips (`ai.chips.auto`): threads whose new line asks him to act.
+        let mut needs_me: Vec<(String, String)> = Vec::new();
         let mut labels_changed = false;
         let mut failure: Option<StreamError> = None;
         let mut rejected: Option<StreamError> = None;
@@ -648,6 +677,9 @@ impl AutoAi {
                                 };
                                 if let Err(er) = db.ai_cache_put_meta(&e, lite_meta.as_deref()) {
                                     log::warn!("ai auto: summary not cached: {er}");
+                                }
+                                if matches!(e.action.as_ref().map(|a| a.action), Some(crate::types::AiActionKind::Yes | crate::types::AiActionKind::Waiting)) {
+                                    needs_me.push((job.thread_id.clone(), job.account_id.clone()));
                                 }
                                 new_lines.push(job.thread_id.clone());
                             }
@@ -743,6 +775,7 @@ impl AutoAi {
         if !new_lines.is_empty() {
             self.sink.summaries(new_lines);
         }
+        self.auto_chips(&db, needs_me, now);
         if labels_changed {
             let map = self.state.lock().labels.clone();
             self.sink.labels(map);
@@ -1044,8 +1077,45 @@ impl AutoAi {
         })
     }
 
+    /// The mail source answer chips' background preparations read (set by [`start`](Self::start)).
+    pub fn set_mail(&self, mail: Arc<dyn MailSource>) {
+        *self.mail.lock() = Some(mail);
+    }
+
+    /// Answer chips, opt-in (`ai.chips.auto`, §5.1): for threads whose new line says the owner
+    /// has to act, the full chips call and its preparation, at most `ai.chips.autoPerDay` a day
+    /// (counted in `reply_state`). Only from a pass that already passed the queue's gates (key,
+    /// caps, battery, account active and enabled). Returns how many were started.
+    fn auto_chips(&self, db: &AppDb, threads: Vec<(String, String)>, now: i64) -> usize {
+        let cfg = self.ai.chips_settings();
+        if !(cfg.enabled && cfg.auto) || threads.is_empty() {
+            return 0;
+        }
+        let Some(mail) = self.mail.lock().clone() else { return 0 };
+        let key = chips_quota_key(now);
+        let mut used: u32 = db.reply_state_get(&key).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut started = 0;
+        for (thread_id, account_id) in threads {
+            if used >= cfg.auto_per_day {
+                break;
+            }
+            if !mail.account_active(&account_id) || !self.ai.account_enabled(&account_id).unwrap_or(false) {
+                continue;
+            }
+            let args = crate::types::AiChipsArgs { account_id, thread_id, reason: crate::types::AiChipsReason::Summary };
+            used += 1;
+            let _ = db.reply_state_set(&key, &used.to_string());
+            match self.ai.chips_request(&args, mail.clone(), Arc::new(ChipsOnly(self.sink.clone()))) {
+                Ok(_) => started += 1,
+                Err(e) => log::info!("ai auto: answer chips not requested: {}", e.code),
+            }
+        }
+        started
+    }
+
     /// Run the queue on its own thread (single-threaded runtime) until the app exits.
     pub fn start(self: &Arc<Self>, mail: Arc<dyn MailSource>) {
+        self.set_mail(mail.clone());
         let me = self.clone();
         let spawned = std::thread::Builder::new().name("ai-auto".into()).spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {

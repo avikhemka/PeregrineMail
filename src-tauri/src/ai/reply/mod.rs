@@ -8,9 +8,12 @@
 //! Network only on a consented trigger (⇧S with chips on, a pick, the opt-in queue); everything
 //! learned stays in the app DB.
 
+#[cfg(test)]
+mod bench;
 pub mod chips;
 pub mod claims;
 pub mod draft;
+pub mod eval;
 pub mod facts;
 pub mod intent;
 pub mod learn;

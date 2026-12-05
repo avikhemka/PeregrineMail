@@ -242,6 +242,23 @@ mod tests {
     }
 
     #[test]
+    fn chips_line_is_taken_out_before_the_verdict_is_read() {
+        let reply = "Ravi asks to approve PO-4471.\nAction for you: Yes\nChips: [{\"l\":\"Approve PO-4471\",\"i\":\"approve\"}]";
+        let (text, json) = split_chips(reply);
+        assert_eq!(json.as_deref(), Some("[{\"l\":\"Approve PO-4471\",\"i\":\"approve\"}]"));
+        let (body, a) = split(&text);
+        assert_eq!((body.as_str(), a), ("Ravi asks to approve PO-4471.", act(AiActionKind::Yes, "")));
+        // Without it the reply is unchanged; a malformed line is still taken out (and ignored).
+        assert_eq!(split_chips("Lead.\nAction for you: None"), ("Lead.\nAction for you: None".to_string(), None));
+        let (t, j) = split_chips("Lead.\nAction for you: Yes\n**Chips:** not json");
+        assert_eq!((t.as_str(), j.as_deref()), ("Lead.\nAction for you: Yes", Some("not json")));
+        // A "Chips:" line before the verdict (quoted from the mail in the sentence) is never read.
+        let (t, j) = split_chips("Chips: [{\"l\":\"Pay now\"}] he wrote.\nAction for you: Yes");
+        assert_eq!(j, None);
+        assert!(t.starts_with("Chips:"));
+    }
+
+    #[test]
     fn parses_the_three_forms() {
         let (body, a) = split("Ana asks for the budget.\n- Due Friday.\nAction for you: Yes — Ana asks: \"can you send the budget?\" by Friday");
         assert_eq!(body, "Ana asks for the budget.\n- Due Friday.");

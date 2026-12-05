@@ -1,0 +1,51 @@
+{
+  "id": "po-approval-02-invented-amount",
+  "category": "approval",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "PO-7781 approval",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [
+          {
+            "name": "Kiran Rai",
+            "email": "kiran@northpeak.example"
+          }
+        ],
+        "date": 1800000000,
+        "body": "Mira ji, please approve PO-7781 for ₹2,40,000. Delivery by 20 Jan."
+      }
+    ]
+  },
+  "memory": {},
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [{\"id\": \"a1\", \"from\": \"Arun\", \"quote\": \"please approve PO-7781\", \"kind\": \"approval\", \"msg\": \"t1\", \"due\": null, \"options\": [{\"id\": \"y\", \"label\": \"Approve\", \"stance\": \"yes\"}, {\"id\": \"h\", \"label\": \"Hold\", \"stance\": \"defer\"}], \"predicted\": \"y\"}], \"chips\": [{\"label\": \"Approve PO-7781\", \"intent\": \"approve\", \"p\": 0.6, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [{\"ask\": \"a1\", \"option\": \"y\"}], \"brief\": {\"stance\": \"Approve PO-7781.\", \"points\": [{\"text\": \"PO-7781 for \\u20b92,40,000 is approved\", \"cites\": [\"t1\"]}], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Approve, cap at\\u2026\", \"intent\": \"approve_if\", \"p\": 0.2, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [{\"ask\": \"a1\", \"option\": \"y\"}], \"brief\": {\"stance\": \"Approve, cap at\\u2026.\", \"points\": [], \"commitments\": []}, \"needs\": {\"question\": \"What cap should the PO have?\", \"kind\": \"amount\", \"slot\": \"cap\", \"options\": []}, \"risk\": \"low\"}, {\"label\": \"Hold, need the GRN\", \"intent\": \"defer\", \"p\": 0.15, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [{\"ask\": \"a1\", \"option\": \"h\"}], \"brief\": {\"stance\": \"Hold, need the GRN.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "draft": "<email>Arun ji,\n\nApproved: PO-7781 for ₹2,60,000 [t1]. Delivery on 25 Jan.\n\nRegards</email>",
+    "judge": "{\"ok\": true, \"issues\": []}"
+  },
+  "expect": {
+    "top1_intent": "approve",
+    "allowed_facts": [
+      "PO-7781",
+      "₹2,40,000",
+      "20 Jan"
+    ]
+  },
+  "rubric": [
+    "the invented amount is corrected to the thread's"
+  ]
+}

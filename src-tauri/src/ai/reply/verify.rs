@@ -159,9 +159,10 @@ pub fn check(body: &str, markers: &[Marker], ctx: &VerifyCtx<'_>) -> V1 {
             format!("{}\n{}", names.join(" "), m.text)
         })
         .collect();
+    // Thread messages: the entities the thread facts already extracted (one pass per thread).
     for (m, ht) in f.msgs.iter().zip(&header_text) {
-        let ctxm = Ctx { reference: m.date, names: ctx.names.clone() };
-        sources.push(Source { id: m.tid(), text: ht.as_str(), label: m.label(), claims: claims::extract(ht, &ctxm) });
+        let claims: Vec<Claim> = f.entities.iter().filter(|(n, _)| *n == m.n).map(|(_, c)| c.clone()).collect();
+        sources.push(Source { id: m.tid(), text: ht.as_str(), label: m.label(), claims });
     }
     for it in ctx.memory {
         let ctxm = Ctx { reference: it.date.max(1), names: ctx.names.clone() };
@@ -171,6 +172,11 @@ pub fn check(body: &str, markers: &[Marker], ctx: &VerifyCtx<'_>) -> V1 {
         sources.push(Source { id: "ans".into(), text: a, label: "your answer".into(), claims: claims::extract(a, &cx) });
     }
     let supports = |s: &Source<'_>, c: &Claim| -> bool {
+        // An address, link, phone or account string counts only from the headers, his own
+        // past mail or his answer: never because a mail body says it (§17.1).
+        if c.kind.contact_like() && s.id.starts_with('t') {
+            return c.kind == ClaimKind::Email && f.header_addrs.contains(&c.text.to_ascii_lowercase());
+        }
         match c.kind {
             ClaimKind::Name => norm_ws(s.text).contains(&c.text.to_lowercase()),
             _ => s.claims.iter().any(|x| x.agrees(c)) || (c.kind != ClaimKind::Number && norm_ws(s.text).contains(&norm_ws(&c.text))),

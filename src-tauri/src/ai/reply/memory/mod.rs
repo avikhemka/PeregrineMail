@@ -193,4 +193,74 @@ mod tests {
         // Too old: nothing.
         assert!(pairs::extract(&f, now + 800 * 86_400).is_empty());
     }
+
+    struct SentMail {
+        threads: Vec<ThreadDetail>,
+    }
+
+    impl MailSource for SentMail {
+        fn thread(&self, id: &str) -> anyhow::Result<Option<ThreadDetail>> {
+            Ok(self.threads.iter().find(|t| t.id == id).cloned())
+        }
+        fn account(&self, id: &str) -> Option<(String, String)> {
+            (id == "a1").then(|| ("abhi@peregrine.example".to_string(), "Abhi Khem".to_string()))
+        }
+        fn account_ids(&self) -> Vec<String> {
+            vec!["a1".into()]
+        }
+        fn sent_threads(&self, _a: &str, offset: usize, limit: usize) -> anyhow::Result<Vec<String>> {
+            Ok(self.threads.iter().skip(offset).take(limit).map(|t| t.id.clone()).collect())
+        }
+    }
+
+    fn sent_thread(i: usize, now: i64) -> ThreadDetail {
+        let me = p("Abhi Khem", "abhi@peregrine.example");
+        let ravi = p("Ravi Shah", "ravi@himalagro.example");
+        ThreadDetail {
+            id: format!("s{i}"),
+            account_id: "a1".into(),
+            subject: format!("PO-{i} approval"),
+            messages: vec![
+                view(&format!("s{i}a"), ravi.clone(), vec![me.clone()], vec![], now - 1000 - i as i64, &format!("Please approve PO-{i}.")),
+                view(&format!("s{i}b"), me, vec![ravi], vec![], now - 500 - i as i64, "Ravi ji,\nApproved, please process.\nRegards,\nAbhi"),
+            ],
+        }
+    }
+
+    #[test]
+    fn tick_builds_bounded_then_follows_and_skips_accounts_with_ai_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let ai = AiService::new("http://127.0.0.1:9", dir.path().join("p.db"), Box::new(crate::ai::tests::MemKeys::default()));
+        let now = 1_796_464_800;
+        let mail = SentMail { threads: (0..45).map(|i| sent_thread(i, now)).collect() };
+        // AI off for the account: nothing read, nothing indexed.
+        ai.settings_set(crate::types::AiSettingsInput { account_enabled: Some([("a1".to_string(), false)].into()), ..Default::default() }).unwrap();
+        assert_eq!(tick(&ai, &mail, now), (0, true));
+        assert_eq!(ai.appdb().unwrap().reply_memory_counts().unwrap().pairs, 0);
+        ai.settings_set(crate::types::AiSettingsInput { account_enabled: Some([("a1".to_string(), true)].into()), ..Default::default() }).unwrap();
+        // First build: a page of 20 threads per tick (40 messages here), offset advances.
+        let (read, built) = tick(&ai, &mail, now);
+        assert_eq!((read, built), (40, false));
+        let db = ai.appdb().unwrap();
+        assert_eq!(db.reply_memory_counts().unwrap().pairs, 20);
+        assert!(built_at(&db, &["a1".into()]).is_none(), "still building");
+        tick(&ai, &mail, now);
+        let (_, built) = tick(&ai, &mail, now);
+        assert!(built, "a short last page ends the first build");
+        assert_eq!(db.reply_memory_counts().unwrap().pairs, 45);
+        assert!(built_at(&db, &["a1".into()]).is_some());
+        // Following: the newest page again, already indexed threads are skipped (versions match).
+        assert_eq!(tick(&ai, &mail, now).0, 0);
+        let card = db.contact_card_get("a1", "ravi@himalagro.example").unwrap().unwrap();
+        assert_eq!((card.greeting.as_deref(), card.n_replies), (Some("Ravi ji,"), 45));
+        assert!(card.n_replies >= crate::ai::reply::pack::STRONG_CARD);
+        // Chips off: the worker idles.
+        ai.chips_settings_set(&crate::types::AiChipsSettingsInput { enabled: Some(false), ..Default::default() }).unwrap();
+        assert_eq!(tick(&ai, &mail, now), (0, true));
+        // Account removal purges every memory row.
+        let purge = db.delete_account("a1").unwrap();
+        assert!(purge.reply_memory >= 45, "{purge:?}");
+        assert_eq!(db.reply_memory_counts().unwrap().pairs, 0);
+        assert_eq!(db.reply_pair_search("a1", "\"approve\"", 5).unwrap().len(), 0, "FTS rows gone too");
+    }
 }

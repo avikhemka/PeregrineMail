@@ -45,7 +45,17 @@
     "db.launch_warm": { "stat": "value", "max": 1000, "gate": false, "why": "Q1: the launch warm-up thread (mailboxes, inbox page + snapshot, split membership with the persisted feature cache, first split page). Off the window path; report only." },
     "ipc.select_all_bytes": { "stat": "value", "max": 1048576, "unit": "B", "why": "ACT-4 select all + archive over the bridge (bulk_select summary, templates, bulk_queue results) at 91k threads. thread_refs sent every row: 10 MB (inbox, 31k) / 28 MB (all)." },
     "db.bulk_select.inbox": { "stat": "p50", "max": 100, "why": "Cmd+A in the 31k inbox: Rust reads the selection (ids, account, flags). An E pressed before it answers is shown at once on the loaded rows (overlay hold)." },
-    "db.bulk_select.all": { "stat": "p50", "max": 300, "gate": false, "why": "same for All Mail (91k); report only." }
+    "db.bulk_select.all": { "stat": "p50", "max": 300, "gate": false, "why": "same for All Mail (91k); report only." },
+    "reply.chips_cached": { "stat": "p95", "max": 2, "why": "answer chips: the chip-set part of ai_thread_extras (one ai_cache read + prepared rows + staleness), docs/answer-chips.md §14." },
+    "reply.thread_facts.heavy": { "stat": "p95", "max": 8, "why": "answer chips: thread facts on a 20-message, ~240 KB thread (entities, roster, kind)." },
+    "reply.pairs_similar": { "stat": "p95", "max": 15, "why": "answer chips: FTS5 + scoring over 20k reply pairs." },
+    "reply.facts_lookup": { "stat": "p95", "max": 5, "why": "answer chips: fact-ledger lookup for 6 nouns." },
+    "reply.context_pack": { "stat": "p95", "max": 40, "why": "answer chips: the context pack, cold (facts + pairs + cards + org + lessons + render)." },
+    "reply.chips_validate": { "stat": "p95", "max": 3, "why": "answer chips: §7.4 validation of a 4-chip, 5-ask set." },
+    "reply.stream_filter": { "stat": "p95", "max": 0.05, "why": "answer chips: tag and citation filter, per streamed chunk." },
+    "reply.verify_local": { "stat": "p95", "max": 5, "why": "answer chips: V1 on a 600-word draft against a heavy thread." },
+    "reply.feedback_sent": { "stat": "p95", "max": 10, "why": "answer chips: diff + lessons + priors on a sent event (async, after the send)." },
+    "reply.local_chips": { "stat": "p95", "max": 20, "why": "answer chips: §6.7 local chips (offline fallback)." }
   },
   "ui": {
     "ui.key_j_list": { "stat": "p95", "max": 50, "why": "PRD keypress->result 50 ms (keydown -> post-paint, __pgKeyTimings)." },

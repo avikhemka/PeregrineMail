@@ -464,3 +464,8 @@ fn app_quit(app: tauri::AppHandle) {
     tray::set_quitting();
     app.exit(0);
 }
+
+/// Answer chips' offline eval entry point (`src/bin/chips_eval.rs`); recorded outputs only.
+pub fn chips_eval(args: &[String]) -> i32 {
+    ai::reply::eval::cli(args)
+}

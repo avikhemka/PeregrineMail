@@ -96,6 +96,11 @@ type Router = Arc<dyn Fn(&serde_json::Value) -> String + Send + Sync>;
 
 /// A fake OpenRouter: each request's reply text comes from `route(request body)`.
 async fn fake(route: Router) -> Fake {
+    fake_slow(route, "", 0).await
+}
+
+/// [`fake`], with `ms` between chunks for requests of `slow_stage`.
+async fn fake_slow(route: Router, slow_stage: &'static str, ms: u64) -> Fake {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/api/v1", l.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -130,12 +135,16 @@ async fn fake(route: Router) -> Fake {
                 }
                 let body: serde_json::Value = serde_json::from_slice(&buf[head_end..head_end + len]).unwrap_or_default();
                 let text = route(&body);
+                let slow = stage(&body) == slow_stage;
                 seen.lock().push(Seen { body });
                 for chunk in sse(&text) {
                     if s.write_all(&chunk).await.is_err() {
                         return;
                     }
                     let _ = s.flush().await;
+                    if slow {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                    }
                 }
             });
         }
@@ -716,4 +725,60 @@ async fn contract_fixtures_match_the_serde_shapes() {
     let ve = serde_json::to_value(&verify).unwrap();
     assert_eq!(ve["stage"], "local");
     assert!(ve["verify"]["flags"].as_array().unwrap().iter().any(|f| f["kind"] == "contradicted"));
+}
+
+#[tokio::test]
+async fn a_pick_during_preparation_attaches_instead_of_a_second_request() {
+    let f = fake_slow(default_router(DRAFT_OK, JUDGE_OK), "draft", 25).await;
+    let s = svc(&f.base);
+    let m = mail();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let set = chips_set(&s, &m, &mut rx, &tx).await;
+    // The preparation is streaming now (≈ 25 ms a chunk).
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let args = AiReplyDraftArgs {
+        account_id: "a1".into(),
+        thread_id: "t-po".into(),
+        version: set.version.clone(),
+        chip_id: set.chips[0].id.clone(),
+        draft_id: "d1".into(),
+        ..Default::default()
+    };
+    let st = s.ai.reply_draft(&args, m.as_ref(), Arc::new(Chan(tx.clone()))).unwrap();
+    assert!(st.attached, "joined the running preparation");
+    let evs = until(&mut rx, |e| matches!(e, Ev::Verify(v) if v.stage == AiVerifyStage::Final)).await;
+    let reset = evs.iter().position(|e| *e == Ev::Reset).expect("reset, then the text so far");
+    let after: String = evs[reset..].iter().filter_map(|e| if let Ev::Chunk(c) = e { Some(c.as_str()) } else { None }).collect();
+    let done = evs.iter().find_map(|e| if let Ev::Done(t) = e { Some(t.clone()) } else { None }).unwrap();
+    assert_eq!(after, done, "so far + live chunks = the whole clean body");
+    assert_eq!(done, "Ravi ji,\n\nApproved: PO-4471 for ₹4,82,000. Delivery by 12 Dec is fine.\n\nRegards");
+    assert_eq!(f.seen.lock().iter().filter(|x| stage(&x.body) == "draft").count(), 1, "one draft request");
+}
+
+#[tokio::test]
+async fn cancelling_a_chip_draft_stops_it_and_logs_what_it_used() {
+    let f = fake_slow(default_router(DRAFT_OK, JUDGE_OK), "draft", 40).await;
+    let s = svc(&f.base);
+    s.ai.chips_settings_set(&AiChipsSettingsInput { prepare: Some(false), ..Default::default() }).unwrap();
+    let m = mail();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let set = chips_set(&s, &m, &mut rx, &tx).await;
+    let args = AiReplyDraftArgs {
+        account_id: "a1".into(),
+        thread_id: "t-po".into(),
+        version: set.version.clone(),
+        chip_id: set.chips[0].id.clone(),
+        draft_id: "d1".into(),
+        ..Default::default()
+    };
+    let st = s.ai.reply_draft(&args, m.as_ref(), Arc::new(Chan(tx.clone()))).unwrap();
+    let _ = until(&mut rx, |e| matches!(e, Ev::Chunk(_))).await;
+    assert!(s.ai.cancel(&st.request_id, &Chan(tx.clone())));
+    let evs = until(&mut rx, |e| matches!(e, Ev::Error(_))).await;
+    assert_eq!(evs.last(), Some(&Ev::Error("cancelled".into())));
+    assert_eq!(s.ai.inflight_len(), 0);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!evs.iter().any(|e| matches!(e, Ev::Done(_))));
+    let sp = s.ai.spend(0, 0).unwrap();
+    assert!(sp.by_feature.iter().any(|r| r.key == "reply-draft"), "the cancelled request is still logged");
 }

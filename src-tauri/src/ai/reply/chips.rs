@@ -611,8 +611,9 @@ fn source_note(id: &str, f: &ThreadFacts, memory: &[MemItem]) -> String {
     memory.iter().find(|m| m.id == id).map(|m| m.label.clone()).unwrap_or_default()
 }
 
-/// Is `value` stated by `source` (text containment after normalisation, or an entity that agrees)?
-pub fn stated_in(value: &str, source: &str, reference: i64) -> bool {
+/// Is `value` stated by `source` (text containment after normalisation, or an entity that agrees
+/// with one of `source_claims`)?
+pub fn stated_in(value: &str, source: &str, source_claims: &[claims::Claim], reference: i64) -> bool {
     let v = norm_ws(value);
     if v.is_empty() {
         return false;
@@ -620,13 +621,23 @@ pub fn stated_in(value: &str, source: &str, reference: i64) -> bool {
     if norm_ws(source).contains(&v) {
         return true;
     }
-    let ctx = Ctx { reference, names: Vec::new() };
-    let vc = claims::extract(value, &ctx);
+    let vc = claims::extract(value, &Ctx { reference, names: Vec::new() });
     if vc.is_empty() {
         return false;
     }
-    let sc = claims::extract(source, &ctx);
-    vc.iter().filter(|c| c.kind != ClaimKind::Promise).all(|c| sc.iter().any(|s| s.agrees(c)))
+    vc.iter().filter(|c| c.kind != ClaimKind::Promise).all(|c| source_claims.iter().any(|s| s.agrees(c)))
+}
+
+/// Every source's claims once: thread messages from the thread facts, memory items extracted.
+fn source_claims(f: &ThreadFacts, memory: &[MemItem]) -> HashMap<String, Vec<claims::Claim>> {
+    let mut m: HashMap<String, Vec<claims::Claim>> = HashMap::new();
+    for (n, c) in &f.entities {
+        m.entry(format!("t{n}")).or_default().push(c.clone());
+    }
+    for it in memory {
+        m.insert(it.id.clone(), claims::extract(&it.text, &Ctx { reference: it.date.max(1), names: Vec::new() }));
+    }
+    m
 }
 
 fn person(email: &str, f: &ThreadFacts, org_people: &[(String, String)]) -> AiChipPerson {
@@ -793,6 +804,8 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
         model_p: f64,
         score: f64,
     }
+    let src_claims = source_claims(f, ctx.memory);
+    let no_claims: Vec<claims::Claim> = Vec::new();
     let mut pre: Vec<Pre> = Vec::new();
     let mut seen_labels: HashSet<String> = HashSet::new();
     for wc in &w.chips {
@@ -835,14 +848,11 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
             let before = pt.cites.len();
             let cites: Vec<String> = pt.cites.iter().map(|c| c.trim().to_ascii_lowercase()).filter(|c| source_text(c, f, ctx.memory).is_some()).collect();
             diag.removed_cites += (before - cites.len()) as u32;
-            let srcs: Vec<&str> = cites.iter().filter_map(|c| source_text(c, f, ctx.memory)).collect();
+            let srcs: Vec<(&str, &Vec<claims::Claim>)> =
+                cites.iter().filter_map(|c| Some((source_text(c, f, ctx.memory)?, src_claims.get(c).unwrap_or(&no_claims)))).collect();
             let ents: Vec<claims::Claim> =
                 claims::extract(&text, &Ctx { reference, names: Vec::new() }).into_iter().filter(|c| c.kind != ClaimKind::Promise).collect();
-            let unsupported = ents.iter().find(|e| {
-                !srcs
-                    .iter()
-                    .any(|s| norm_ws(s).contains(&norm_ws(&e.text)) || claims::extract(s, &Ctx { reference, names: Vec::new() }).iter().any(|c| c.agrees(e)))
-            });
+            let unsupported = ents.iter().find(|e| !srcs.iter().any(|(s, sc)| norm_ws(s).contains(&norm_ws(&e.text)) || sc.iter().any(|c| c.agrees(e))));
             match unsupported {
                 Some(e) if wc.needs.is_none() && moved.is_none() => {
                     moved = Some((e.kind, e.noun.clone()));
@@ -873,7 +883,7 @@ pub fn validate(w: &WireSet, ctx: &ValidateCtx<'_>, now: i64) -> StoredChipSet {
                     let cite = o.cite.trim().to_ascii_lowercase();
                     let value = clean_text(&o.value);
                     match source_text(&cite, f, ctx.memory) {
-                        Some(src) if !value.is_empty() && stated_in(&value, src, reference) => {
+                        Some(src) if !value.is_empty() && stated_in(&value, src, src_claims.get(&cite).unwrap_or(&no_claims), reference) => {
                             if !options.iter().any(|x| norm_ws(&x.value) == norm_ws(&value)) {
                                 options.push(AiNeedOption { value: clip_words(&value, 40), note: source_note(&cite, f, ctx.memory), prepared_for: false });
                             }

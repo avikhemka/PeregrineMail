@@ -276,7 +276,9 @@ pub fn build(t: &ThreadDetail, owner: &Owner) -> ThreadFacts {
         for c in claims::extract(&m.text, &ctx) {
             entities.push((m.n, c));
         }
-        if !m.from_owner {
+        // Requests aimed at him: the newest three messages from others.
+        let recent = msgs.iter().rev().filter(|x| !x.from_owner).take(3).any(|x| x.n == m.n);
+        if recent {
             for (s, e) in claims::sentences(&m.text) {
                 let sent = &m.text[s..e];
                 let l = sent.to_lowercase();
@@ -286,7 +288,9 @@ pub fn build(t: &ThreadDetail, owner: &Owner) -> ThreadFacts {
             }
         }
     }
-    let all_text: String = format!("{} {}", t.subject, msgs.iter().map(|m| m.text.as_str()).collect::<Vec<_>>().join(" ")).to_lowercase();
+    // The kind from the subject and each message's opening (bounded: a long thread stays cheap).
+    let head = |s: &str| -> String { s.chars().take(1_500).collect() };
+    let all_text: String = format!("{} {}", t.subject, msgs.iter().map(|m| head(&m.text)).collect::<Vec<_>>().join(" ")).to_lowercase();
     let mut kind: &'static str = KIND_RULES.iter().find(|(_, ks)| ks.iter().any(|k| all_text.contains(k))).map(|(k, _)| *k).unwrap_or("other");
     let audience = newest.map(|m| m.to.len() + m.cc.len()).unwrap_or(0);
     if audience > 10 || all_text.contains("unsubscribe") || all_text.contains("newsletter") {

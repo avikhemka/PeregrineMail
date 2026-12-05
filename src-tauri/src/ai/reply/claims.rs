@@ -112,29 +112,29 @@ fn amount_re() -> &'static Regex {
     re(
         &R,
         &format!(
-            r"(?i)(?P<pre>{CUR})?\s?(?P<num>\d{{1,3}}(?:,\d{{2,3}})+(?:\.\d+)?|\d+(?:\.\d+)?)\s?(?P<unit>{UNIT})?\b(?:\s?(?P<post>inr|npr|usd|eur|gbp|rupees|rs))?"
+            r"(?i)(?P<pre>{CUR})?\s?(?P<num>\d{{1,3}}(?:,\d{{2,3}})+(?:\.\d+)?|\d+(?:\.\d+)?)\s?(?P<unit>{UNIT})?(?-u:\b)(?:\s?(?P<post>inr|npr|usd|eur|gbp|rupees|rs))?"
         ),
     )
 }
 
 fn percent_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)\b(\d+(?:\.\d+)?)\s?(?:%|per\s?cent|percent)")
+    re(&R, r"(?i)(?-u:\b)(\d+(?:\.\d+)?)\s?(?:%|per\s?cent|percent)")
 }
 
 fn email_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)\b[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+\b")
+    re(&R, r"(?i)(?-u:\b)[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+(?-u:\b)")
 }
 
 fn upi_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)\b[a-z0-9._-]{3,}@[a-z]{3,}\b")
+    re(&R, r"(?i)(?-u:\b)[a-z0-9._-]{3,}@[a-z]{3,}(?-u:\b)")
 }
 
 fn url_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)\b(?:https?://|www\.)[^\s<>()\[\]]+")
+    re(&R, r"(?i)(?-u:\b)(?:https?://|www\.)[^\s<>()\[\]]+")
 }
 
 fn phone_re() -> &'static Regex {
@@ -144,20 +144,20 @@ fn phone_re() -> &'static Regex {
 
 fn iban_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b")
+    re(&R, r"(?-u:\b)[A-Z]{2}\d{2}[A-Z0-9]{10,30}(?-u:\b)")
 }
 
 fn docid_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(
         &R,
-        r"(?i)\b(?:po|inv|invoice|ref|grn|so|dn|cn|order|ticket|case|quote|qtn|bill)\s?(?:no\.?|number|#)?\s?[-:#/]?\s?([a-z]{0,4}\d[a-z0-9/-]*)\b|\b([A-Z]{2,5}-\d{2,}[A-Z0-9-]*)\b",
+        r"(?i)(?-u:\b)(?:po|inv|invoice|ref|grn|so|dn|cn|order|ticket|case|quote|qtn|bill)\s?(?:no\.?|number|#)?\s?[-:#/]?\s?([a-z]{0,4}\d[a-z0-9/-]*)(?-u:\b)|(?-u:\b)([A-Z]{2,5}-\d{2,}[A-Z0-9-]*)(?-u:\b)",
     )
 }
 
 fn time_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"(?i)\b(\d{1,2})(?::(\d{2}))?\s?(am|pm|a\.m\.|p\.m\.)|\b([01]?\d|2[0-3]):([0-5]\d)\b")
+    re(&R, r"(?i)(?-u:\b)(\d{1,2})(?::(\d{2}))?\s?(am|pm|a\.m\.|p\.m\.)|(?-u:\b)([01]?\d|2[0-3]):([0-5]\d)(?-u:\b)")
 }
 
 const MONTHS: [&str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -169,7 +169,7 @@ fn date_re() -> &'static Regex {
     re(
         &R,
         &format!(
-            r"(?i)\b(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})\b|\b(?P<dmy>\d{{1,2}})[/.-](?P<dmm>\d{{1,2}})[/.-](?P<dmyy>\d{{2,4}})\b|\b(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m1>{mon})\.?(?:,?\s+(?P<y1>\d{{4}}))?\b|\b(?P<m2>{mon})\.?\s+(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(?P<y2>\d{{4}}))?|\b(?P<wd>mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)\b|\b(?P<rel>today|tomorrow|tonight)\b"
+            r"(?i)(?-u:\b)(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})(?-u:\b)|(?-u:\b)(?P<dmy>\d{{1,2}})[/.-](?P<dmm>\d{{1,2}})[/.-](?P<dmyy>\d{{2,4}})(?-u:\b)|(?-u:\b)(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m1>{mon})\.?(?:,?\s+(?P<y1>\d{{4}}))?(?-u:\b)|(?-u:\b)(?P<m2>{mon})\.?\s+(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?(?-u:\b)(?:,?\s+(?P<y2>\d{{4}}))?|(?-u:\b)(?P<wd>mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:rs(?:day)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)(?-u:\b)|(?-u:\b)(?P<rel>today|tomorrow|tonight)(?-u:\b)"
         ),
     )
 }
@@ -178,7 +178,7 @@ fn promise_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     re(
         &R,
-        r"(?im)\b(?:i|we)\s?(?:will|'ll|’ll|shall)\b|(?:^|[.!?]\s+)will\s+(?:pay|send|share|confirm|transfer|release|deliver|arrange|call|get back|revert|process|sign|approve)\b|\b(?:kar\s?dunga|kar\s?denge|bhej\s?dunga|bhej\s?denge|garchu|garchhu|garchhau|pathaunchu|pathauchu|dinchu|de\s?dunga)\b|(?:दूँगा|दूंगा|देंगे|भेज दूंगा|गर्छु|गर्नेछु|पठाउँछु|पठाउनेछु|दिन्छु)",
+        r"(?im)(?-u:\b)(?:i|we)\s?(?:will|'ll|’ll|shall)(?-u:\b)|(?:^|[.!?]\s+)will\s+(?:pay|send|share|confirm|transfer|release|deliver|arrange|call|get back|revert|process|sign|approve)(?-u:\b)|(?-u:\b)(?:kar\s?dunga|kar\s?denge|bhej\s?dunga|bhej\s?denge|garchu|garchhu|garchhau|pathaunchu|pathauchu|dinchu|de\s?dunga)(?-u:\b)|(?:दूँगा|दूंगा|देंगे|भेज दूंगा|गर्छु|गर्नेछु|पठाउँछु|पठाउनेछु|दिन्छु)",
     )
 }
 
@@ -226,8 +226,17 @@ const NOUNS: &[&str] = &[
 
 /// Lower-cased noun nearest to `start..end` in `text` (within 4 words either side).
 pub fn noun_near(text: &str, start: usize, end: usize) -> Option<String> {
-    let before = &text[..start];
-    let after = &text[end..];
+    // Only the neighbourhood: a few words either side (bounded, so a long text stays linear).
+    let mut from = start.saturating_sub(96);
+    while !text.is_char_boundary(from) {
+        from -= 1;
+    }
+    let mut to = (end + 64).min(text.len());
+    while !text.is_char_boundary(to) {
+        to += 1;
+    }
+    let before = &text[from..start];
+    let after = &text[end..to];
     let words_before: Vec<String> = before.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).rev().take(4).map(str::to_lowercase).collect();
     let words_after: Vec<String> = after.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).take(3).map(str::to_lowercase).collect();
     let pick = |ws: &[String]| ws.iter().find(|w| NOUNS.contains(&w.as_str())).cloned();
@@ -326,17 +335,34 @@ fn valid_md(m: u32, d: u32) -> bool {
     (1..=12).contains(&m) && (1..=31).contains(&d)
 }
 
-fn push(out: &mut Vec<Claim>, kind: ClaimKind, text: &str, start: usize, end: usize, norms: Vec<String>, noun: Option<String>) {
+/// Is `start..end` free of every span taken so far (non-overlapping spans by start)? O(log n).
+fn free(taken: &std::collections::BTreeMap<usize, usize>, start: usize, end: usize) -> bool {
+    taken.range(..end).next_back().is_none_or(|(_, e)| *e <= start)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push(
+    out: &mut Vec<Claim>,
+    taken: &mut std::collections::BTreeMap<usize, usize>,
+    kind: ClaimKind,
+    text: &str,
+    start: usize,
+    end: usize,
+    norms: Vec<String>,
+    noun: Option<String>,
+) {
     // Overlapping claims of a more specific kind win (a date's digits are not also a number).
-    if out.iter().any(|c| c.start < end && start < c.end) {
+    if !free(taken, start, end) {
         return;
     }
+    taken.insert(start, end);
     out.push(Claim { kind, text: text[start..end].to_string(), start, end, norms, noun });
 }
 
 /// Every claim in `text`, ordered by position.
 pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
     let mut out: Vec<Claim> = Vec::new();
+    let mut taken: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
     let ref_days = ctx.reference.div_euclid(86_400);
     // Most specific first: addresses, links, account strings, documents, dates, times, percent,
     // amounts, then bare numbers.
@@ -345,6 +371,7 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
         let end = m.start() + t.len();
         push(
             &mut out,
+            &mut taken,
             ClaimKind::Url,
             text,
             m.start(),
@@ -357,13 +384,13 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
         );
     }
     for m in email_re().find_iter(text) {
-        push(&mut out, ClaimKind::Email, text, m.start(), m.end(), vec![format!("EMAIL:{}", m.as_str().to_ascii_lowercase())], None);
+        push(&mut out, &mut taken, ClaimKind::Email, text, m.start(), m.end(), vec![format!("EMAIL:{}", m.as_str().to_ascii_lowercase())], None);
     }
     for m in upi_re().find_iter(text) {
-        push(&mut out, ClaimKind::Account, text, m.start(), m.end(), vec![format!("ACCT:{}", m.as_str().to_ascii_lowercase())], None);
+        push(&mut out, &mut taken, ClaimKind::Account, text, m.start(), m.end(), vec![format!("ACCT:{}", m.as_str().to_ascii_lowercase())], None);
     }
     for m in iban_re().find_iter(text) {
-        push(&mut out, ClaimKind::Account, text, m.start(), m.end(), vec![format!("ACCT:{}", m.as_str())], None);
+        push(&mut out, &mut taken, ClaimKind::Account, text, m.start(), m.end(), vec![format!("ACCT:{}", m.as_str())], None);
     }
     for c in docid_re().captures_iter(text) {
         let whole = c.get(0).expect("match");
@@ -377,7 +404,7 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
         if c.get(1).is_some() {
             norms.push(format!("DOC:{}{core}", if prefix == "INVOICE" { "INV".to_string() } else { prefix }));
         }
-        push(&mut out, ClaimKind::DocId, text, whole.start(), whole.end(), norms, None);
+        push(&mut out, &mut taken, ClaimKind::DocId, text, whole.start(), whole.end(), norms, None);
     }
     for c in date_re().captures_iter(text) {
         let whole = c.get(0).expect("match");
@@ -427,7 +454,7 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
             norms.push(date_norm(ref_days + add));
         }
         if !norms.is_empty() {
-            push(&mut out, ClaimKind::Date, text, whole.start(), whole.end(), norms, None);
+            push(&mut out, &mut taken, ClaimKind::Date, text, whole.start(), whole.end(), norms, None);
         }
     }
     for c in time_re().captures_iter(text) {
@@ -444,7 +471,7 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
             (c.get(4).and_then(|h| h.as_str().parse().ok()).unwrap_or(99), c.get(5).and_then(|m| m.as_str().parse().ok()).unwrap_or(0))
         };
         if h < 24 && mi < 60 {
-            push(&mut out, ClaimKind::Time, text, whole.start(), whole.end(), vec![format!("TIME:{h:02}:{mi:02}")], None);
+            push(&mut out, &mut taken, ClaimKind::Time, text, whole.start(), whole.end(), vec![format!("TIME:{h:02}:{mi:02}")], None);
         }
     }
     for c in percent_re().captures_iter(text) {
@@ -452,6 +479,7 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
         if let Some(v) = c.get(1).and_then(|v| parse_num(v.as_str())) {
             push(
                 &mut out,
+                &mut taken,
                 ClaimKind::Percent,
                 text,
                 whole.start(),
@@ -464,7 +492,7 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
     for m in phone_re().find_iter(text) {
         let digits: String = m.as_str().chars().filter(|c| c.is_ascii_digit()).collect();
         if (9..=15).contains(&digits.len()) && !m.as_str().contains(',') && m.as_str().chars().any(|c| matches!(c, ' ' | '-' | '+' | '(')) {
-            push(&mut out, ClaimKind::Phone, text, m.start(), m.end(), vec![format!("PHONE:{}", &digits[digits.len().saturating_sub(10)..])], None);
+            push(&mut out, &mut taken, ClaimKind::Phone, text, m.start(), m.end(), vec![format!("PHONE:{}", &digits[digits.len().saturating_sub(10)..])], None);
         }
     }
     for c in amount_re().captures_iter(text) {
@@ -481,7 +509,7 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
         let digits = num.as_str().chars().filter(|ch| ch.is_ascii_digit()).count();
         // Long digit strings with no grouping and no currency: an account number.
         if cur.is_none() && unit.is_empty() && digits >= 9 && !num.as_str().contains(',') && !num.as_str().contains('.') {
-            push(&mut out, ClaimKind::Account, text, num.start(), num.end(), vec![format!("ACCT:{}", num.as_str())], None);
+            push(&mut out, &mut taken, ClaimKind::Account, text, num.start(), num.end(), vec![format!("ACCT:{}", num.as_str())], None);
             continue;
         }
         let value = v * unit_mult(unit);
@@ -493,10 +521,19 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
             if let Some(cur) = cur {
                 norms.push(format!("AMT:{cur}:{}", fmt_val(value)));
             }
-            push(&mut out, ClaimKind::Amount, text, whole.start(), end, norms, noun);
+            push(&mut out, &mut taken, ClaimKind::Amount, text, whole.start(), end, norms, noun);
         } else if v >= 10.0 || num.as_str().contains('.') || noun.is_some() {
             // Bare numbers: small counts ("3 lots") only when a noun says what they are.
-            push(&mut out, ClaimKind::Number, text, num.start(), num.end(), vec![format!("AMT:{}", fmt_val(v)), format!("NUM:{}", fmt_val(v))], noun);
+            push(
+                &mut out,
+                &mut taken,
+                ClaimKind::Number,
+                text,
+                num.start(),
+                num.end(),
+                vec![format!("AMT:{}", fmt_val(v)), format!("NUM:{}", fmt_val(v))],
+                noun,
+            );
         }
     }
     for m in promise_re().find_iter(text) {
@@ -527,7 +564,7 @@ pub fn extract(text: &str, ctx: &Ctx) -> Vec<Claim> {
             }
             if let Some(n) = ctx.names.iter().find(|n| n.eq_ignore_ascii_case(word)) {
                 let end = start + word.len();
-                if !out.iter().any(|c| c.start < end && start < c.end) {
+                if free(&taken, start, end) {
                     out.push(Claim {
                         kind: ClaimKind::Name,
                         text: word.to_string(),

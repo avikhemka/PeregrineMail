@@ -539,8 +539,10 @@ User message layout (all stages):
 {stage instruction}
 ```
 
-`fit_thread` gains message numbers (`[tN]`) and one metadata line per attachment
-(`Attachment: invoice-221.pdf (PDF, 184 KB)`).
+The thread block numbers the messages (`[tN]`) and adds one metadata line per attachment
+(`Attachment: invoice-221.pdf (PDF, 184 KB)`). *(Track A: this is `reply::draft::thread_block`, not a
+change to `context::fit_thread`: the summary prompts stay byte-identical, so cached summaries and
+their tests are unaffected. When it must cut, it keeps the first and the newest messages.)*
 
 ### 7.2 Chips instruction (`prompts::chips_instruction`)
 
@@ -677,7 +679,9 @@ locally in §7.4.
    `mode` + `add_cc` + `drop_cc` into final `to` / `cc` lists (never his own addresses).
 4. Asks: `msg` must be a real `t#`; `quote` must occur in that message after whitespace
    normalisation, else the ask is dropped (and chips' answers to it). `predicted` must be one of
-   its options. At most 5 asks, 4 options each.
+   its options; *(track A)* when it names none the first option is taken rather than dropping an
+   otherwise valid ask. An ask with fewer than 2 valid options is dropped. At most 5 asks, 4
+   options each.
 5. Briefs: a cite that does not resolve is removed; a point that states an entity (§8.1
    extractor) found in none of its cited sources is moved to the question if the chip has none,
    otherwise marked "placeholder" so the draft writes `[…]`.
@@ -827,7 +831,9 @@ For each claim, in order:
 2. Not in the cited source but in another allowed source (thread, memory items that were sent,
    the answer) → checked, re-cited silently.
 3. Same type and same noun as a source value but a different value → flag `contradicted`, high,
-   `fix` = the source's value, note "Thread says … (who, date)".
+   `fix` = the source's value, note "Thread says … (who, date)". *(Track A)* A claim with no noun
+   whose sentence cites a message holding exactly one value of that type is read the same way
+   ("Approved for ₹4,20,000 [t1]" against t1's only amount): drafts rarely repeat the noun.
 4. In no source → flag `unsupported`, high, `fix` = a placeholder named after the noun
    (`[amount]`, `[date]`), unless it is an email address / URL / phone / account string, where
    the fix is always the placeholder and it can never be auto-kept.
@@ -962,7 +968,7 @@ cards and the org map from mail.
 |---|---|---|---|---|
 | Full chip set | `chips` | `StoredChipSet` JSON (chips with briefs, asks, citations' source list) | `{source, costUsd, memoryItems:[…sent snippets…]}` | `c1:<summary_version state>\|<summary lang>\|<owner hash>` |
 | Lite chips | on the existing `line` row | unchanged (the sentence) | `{lite:[…]}` | unchanged (`auto::line_key`) |
-| Prepared draft | `reply:<chipId>` | clean body | `{verify, answer, voiceHash, costUsd, model, cited}` | the chips key + `\|<voiceHash>` (`sha256(style profile + sample ids)[..12]`) |
+| Prepared draft | `reply:<chipId>` | clean body | `{verify, answer, voiceHash, costUsd, model, provider, blocked}` | the chips key + `\|<voiceHash>` (`sha256(style profile)[..12]`; *track A*: the sample ids are left out — they shift with every sent mail, and his own reply already kills the thread's prepared drafts, so including them would only discard good drafts) |
 
 Chips and prepared drafts are automatic rows (never "kept"): the existing 90-day / 20k prune
 applies; prepared drafts are also deleted as soon as their thread gets a sent reply or their
@@ -1682,3 +1688,27 @@ What the UI build changed or settled, and why. §12 is unchanged.
 - **Mock**: the fixtures are also on in plain `pnpm dev` (no `?threads=`); the mock's
   `ai.chips.enabled` is on only with the fixtures, so the rest of the e2e suite (no `?chips=`)
   never sends a chips request and its request logs are unchanged.
+
+---
+
+## 22. Track A implementation notes (Rust core, 5 Dec 2026)
+
+What the Rust side does differently from the text above, and why. Everything else is as written.
+
+| Where | Change | Why |
+|---|---|---|
+| §7.1 | `[tN]` numbering lives in `reply::draft::thread_block`; `context::fit_thread` is unchanged | Summary prompts stay byte-identical (their cache and tests) |
+| §7.4 step 4 | An unknown `predicted` takes the ask's first option instead of dropping the ask | A model slip should not cost a valid, quoted ask |
+| §7.4 step 11 | The local quiet gate also covers "not addressed at all" (no header role) and needs no request sentence aimed at him | Same intent; a forward to a list he is on behaves like Cc |
+| §8.1 step 3 | Contradiction also when the cited message holds exactly one value of the type | Drafts rarely repeat the noun ("cap") next to the number |
+| §8.1 / §17.1 | Address / link / phone / account claims count only from headers, memory and his answer, never a mail body | Spelled out in §17.1; V1 enforces it (an address only in the body becomes `[email address]`) |
+| §11.1 | `voiceHash` = `sha256(style profile)[..12]` | Sample ids drift with every sent mail; his own reply already kills prepared drafts |
+| §11.1 | A plain `ai_cache_put` keeps a row's `meta`; `ai_cache_put_meta(row, None)` clears it | The automatic queue's recount of a line must not drop its lite chips |
+| §12.2 | `ai:chips` is emitted for the full chips call, after a preparation, and for `ai.chips.auto` sets; a line that only gains lite chips emits `ai:auto` as before (the UI re-reads extras) | No second event type on the automatic path |
+| §12.2 | `ai_chips_request` / `ai_reply_draft` refuse `no-key` too | Same as every other AI command |
+| §5.1 | `ai.chips.auto` runs the full chips call + preparation for new lines whose verdict is Yes / Waiting, at most `ai.chips.autoPerDay` a local day (`reply_state` `auto:chips:<day>`), only from a queue pass that passed its gates; those requests are logged under `chips` / `reply-prepare` / `verify`, not added to the automatic queue's request counter | The queue's counter models its own line / category requests; the per-day limit bounds these |
+| §10.2 | Before there are enough picks, his reply pairs with the counterpart give a weaker prior (n = pairs / 2) and the why-line | Useful order and "you approved 6 of 7" from day one |
+| §14 | Bench case `ai::reply::bench::timing_reply` measures the ten Rust budgets added to `bench/budgets.json`; `reply.memory_build`, `reply.memory_tick` and `reply.draft_prepare` are not measured yet (a budget with no measurement is a breach in `gate.py`) | Report-only items left for the integration pass |
+| §16 | `cargo test --lib chips_eval_recorded` replays 15 recorded cases (every category of §16.1, deliberately bad outputs included) and `cargo run --bin chips_eval -- --set synthetic` prints the report; the 100-case set, the live mode and the personal replay are not in this build | They send mail to a provider: they belong with the integration and a `--yes` run by the owner |
+| §20 | Commands are granted in `src-tauri/permissions/ui.toml` (the UI track already calls them); `Cargo.toml` gains `default-run = "peregrine"` for the second binary | The SEC-7.5 guard requires a grant for every UI caller |
+

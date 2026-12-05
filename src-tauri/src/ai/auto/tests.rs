@@ -930,3 +930,29 @@ async fn lite_chips_ride_on_the_line_with_no_extra_request() {
     let (_, meta3) = db.ai_cache_latest_meta("t3", KIND_LINE).unwrap().unwrap();
     assert_eq!(meta3, None);
 }
+
+#[tokio::test]
+async fn answer_chips_auto_is_opt_in_and_capped_per_day() {
+    let e = env();
+    e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    e.auto.set_mail(e.mail.clone());
+    e.fake.set(|req| {
+        let text = user_text(req);
+        let id = text.split("Subject ").nth(1).and_then(|s| s.split_whitespace().next()).unwrap_or("?").to_string();
+        Ok((format!("Ana asks about {id}.\nAction for you: Yes"), usage(500)))
+    });
+    let db = e.ai.appdb().unwrap();
+    let used = || db.reply_state_get(&chips_quota_key(NOW)).unwrap();
+    // Off by default: lines only, no chips call.
+    assert_eq!(e.run(NOW).await, Outcome::Worked(2));
+    assert_eq!(used(), None);
+    // On, one a day: the first thread that needs him gets one, the rest wait for tomorrow.
+    e.set(reg::CHIPS_AUTO_KEY, json!(true));
+    e.set(reg::CHIPS_AUTO_PER_DAY_KEY, json!(1));
+    e.mail.push_message("t1", "Can you approve the new budget?");
+    e.mail.push_message("t4", "And the travel request?");
+    let _ = e.run(NOW + 10).await;
+    assert_eq!(used().as_deref(), Some("1"), "capped at ai.chips.autoPerDay");
+    let _ = e.run(NOW + 20).await;
+    assert_eq!(used().as_deref(), Some("1"));
+}

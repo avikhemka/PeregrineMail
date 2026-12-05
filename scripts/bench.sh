@@ -79,7 +79,7 @@ if [[ $RUST == 1 ]]; then
     compose::tests::contacts_search_timing compose::recency::tests::build_timing_100k compose::tests::draft_create_timing \
     ai::voice::tests::timing_100k ai::tests::rewrite_prepare_timing ai::tests::thread_extras_open_timing reading::trust::tests::timing_100k \
     appdb::ai_usage::tests::spend_timing ai::lang::tests::timing_bench \
-    engine::sup_tests::timing_engine \
+    engine::sup_tests::timing_engine ai::reply::bench::timing_reply \
     db::bulk::tests::timing_100k \
     > "$LOGS/rust.log" 2>&1
   rc=$?
