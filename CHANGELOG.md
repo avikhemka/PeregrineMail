@@ -5,38 +5,38 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
-## Unreleased
+## 0.2.18 — 6 Dec 2026
 
 ### New
-- Press `A` in a conversation to jump to its attachments, then `←` and `→` to move between them. The one Space will preview is marked with a Space key.
-- Quick Look now opens on the attachment you're on and holds the conversation's other downloaded attachments too: use the arrow keys in the preview to step through them.
-- `⌘S` saves the attachment you're on, or every attachment of the message you're reading, and `⇧⌘S` saves every attachment in the conversation, straight to Downloads. A file that is already there is never overwritten. You can pick another folder in Settings → General, and the message that confirms the save has Show in Finder.
-- In the composer, `⇧⌘A` attaches a file and `⌥⌘A` goes to the attachments: preview one with Space before you send it, or remove it with `⌫`.
-- When you forward a message whose files are on earlier messages of the conversation, the composer offers to add them with one click or Enter. They are never added without asking.
+- Press `A` in a conversation to jump to its attachments, then `←` and `→` to move between them. The one Space will preview is marked with a Space key. (#30)
+- Quick Look now opens on the attachment you're on and holds the conversation's other downloaded attachments too: use the arrow keys in the preview to step through them. (#30)
+- `⌘S` saves the attachment you're on, or every attachment of the message you're reading, and `⇧⌘S` saves every attachment in the conversation, straight to Downloads. A file that is already there is never overwritten. You can pick another folder in Settings → General, and the message that confirms the save has Show in Finder. (#30)
+- In the composer, `⇧⌘A` attaches a file and `⌥⌘A` goes to the attachments: preview one with Space before you send it, or remove it with `⌫`. (#30)
+- When you forward a message whose files are on earlier messages of the conversation, the composer offers to add them with one click or Enter. They are never added without asking. (#30)
 
 ### Improved
-- A forward now shows the attachments it carries, and you can remove any of them before sending.
-- Pictures inside a forwarded message stay where they were in the text, instead of arriving as loose `image001.png` files.
-- Space scrolls a long message again, and previews the attachment once it is on screen. `⇧Space` scrolls back up.
-- Attachment names keep their ending, so `…_A.pdf` and `…_B.pdf` are easy to tell apart, and each kind of file has its own icon. Hovering a file says what it is in words, never a technical type.
-- Messages that are folded away show a paperclip when they have attachments.
-- Attachments open as a copy, so an edit you make in Excel or Preview never changes the original in your mail, and a later forward always sends the original.
-- Peregrine asks before opening an attachment that is a program (including Office files with macros and Mac configuration profiles), with Cancel as the default, and macOS then runs its own safety check.
-- Preview copies of attachments are cleaned up every day, and right away for an account you remove. The save folder in Settings must be a full path, like `~/Documents/Mail`.
-- An attachment that is still downloading says so on its chip wherever you started it, and when you're offline you're told at once instead of waiting.
+- A forward now shows the attachments it carries, and you can remove any of them before sending. (#30)
+- Pictures inside a forwarded message stay where they were in the text, instead of arriving as loose `image001.png` files. (#30)
+- Space scrolls a long message again, and previews the attachment once it is on screen. `⇧Space` scrolls back up. (#30)
+- Attachment names keep their ending, so `…_A.pdf` and `…_B.pdf` are easy to tell apart, and each kind of file has its own icon. Hovering a file says what it is in words, never a technical type. (#30)
+- Messages that are folded away show a paperclip when they have attachments. (#30)
+- Attachments open as a copy, so an edit you make in Excel or Preview never changes the original in your mail, and a later forward always sends the original. (#30)
+- Peregrine asks before opening an attachment that is a program (including Office files with macros and Mac configuration profiles), with Cancel as the default, and macOS then runs its own safety check. (#30)
+- Preview copies of attachments are cleaned up every day, and right away for an account you remove. The save folder in Settings must be a full path, like `~/Documents/Mail`. (#30)
+- An attachment that is still downloading says so on its chip wherever you started it, and when you're offline you're told at once instead of waiting. (#30)
 
 ### Fixed
-- Space always previewed the first attachment, even after you had picked another one.
-- Forwarding a message that hadn't finished downloading could send only a one-line preview of it, without its attachments, or fail after you pressed Send. The composer now shows the files downloading, puts the full message in once it arrives, and sends once they are in. If you had already edited the quoted text, your edit is kept and Send asks once before sending the preview.
-- A forward could go over the 25 MB limit and fail only after sending. The composer now shows the total, pictures in the text included, and says before sending.
-- A forwarded attachment could be sent while it was still downloading, cut short. It is now attached only once it has fully arrived.
-- Photos sent as attachments by some Mac and iPhone mail apps were left out of a forward or of the "from earlier messages" offer. They now come along as files.
-- Two different files with the same name on different messages were offered as one. Both are offered now.
-- A forward with many large pictures in its text could make the composer slow. Very large pictures now come along as attachments instead.
-- After clicking a file's Save button, Space saved it again instead of previewing it.
-- If the original message of a forward never downloads, the composer now says so and offers Retry, instead of waiting forever.
-- A message could be sent without a file that had failed to attach, with no warning. Now the first `⌘↵` says which file, and a second sends without it.
-- An invitation's calendar file no longer shows as an attachment next to the invitation card.
+- Space always previewed the first attachment, even after you had picked another one. (#30)
+- Forwarding a message that hadn't finished downloading could send only a one-line preview of it, without its attachments, or fail after you pressed Send. The composer now shows the files downloading, puts the full message in once it arrives, and sends once they are in. If you had already edited the quoted text, your edit is kept and Send asks once before sending the preview. (#30)
+- A forward could go over the 25 MB limit and fail only after sending. The composer now shows the total, pictures in the text included, and says before sending. (#30)
+- A forwarded attachment could be sent while it was still downloading, cut short. It is now attached only once it has fully arrived. (#30)
+- Photos sent as attachments by some Mac and iPhone mail apps were left out of a forward or of the "from earlier messages" offer. They now come along as files. (#30)
+- Two different files with the same name on different messages were offered as one. Both are offered now. (#30)
+- A forward with many large pictures in its text could make the composer slow. Very large pictures now come along as attachments instead. (#30)
+- After clicking a file's Save button, Space saved it again instead of previewing it. (#30)
+- If the original message of a forward never downloads, the composer now says so and offers Retry, instead of waiting forever. (#30)
+- A message could be sent without a file that had failed to attach, with no warning. Now the first `⌘↵` says which file, and a second sends without it. (#30)
+- An invitation's calendar file no longer shows as an attachment next to the invitation card. (#30)
 
 ## 0.2.17 — 6 Dec 2026
 
