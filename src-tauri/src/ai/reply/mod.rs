@@ -691,10 +691,11 @@ impl AiService {
     /// events from now on, and the chips painted so far at once.
     fn join_running(&self, thread_id: &str, version_key: &str, sink: &Arc<dyn AiSink>) -> Option<AiStarted> {
         let mut r = self.reply.running.lock();
-        let run = r.get_mut(thread_id).filter(|x| x.version_key == version_key)?;
-        if !self.inflight.lock().contains_key(&run.request_id) {
-            return None;
+        // A call that was cancelled leaves its entry behind: it is no call to join.
+        if r.get(thread_id).is_some_and(|x| !self.inflight.lock().contains_key(&x.request_id)) {
+            r.remove(thread_id);
         }
+        let run = r.get_mut(thread_id).filter(|x| x.version_key == version_key)?;
         run.joiners.push(sink.clone());
         if let Some(p) = &run.provisional
             && !p.set.chips.is_empty()
