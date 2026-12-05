@@ -60,7 +60,8 @@ describe("palette ranking", () => {
   });
 
   it("'done' finds both Mark done and the Done go-to", () => {
-    expect(titles("done").slice(0, 2).sort()).toEqual(["Go to All mail (Done)", "Mark done"]);
+    // "Send and mark done" (⌘↵ in the composer, resolved from the setting) also matches.
+    expect(titles("done").slice(0, 3)).toEqual(expect.arrayContaining(["Go to All mail (Done)", "Mark done"]));
   });
 
   it("initials work", () => {

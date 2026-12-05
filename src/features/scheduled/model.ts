@@ -15,6 +15,13 @@ export function dueAt(o: OutboxItemM4): number | null {
   return o.sendAt ?? o.lateSendAt ?? null;
 }
 
+/** The longest undo window (undoSendSeconds is 0–30 s). */
+const MAX_UNDO_WINDOW_SEC = 30;
+
+/** A `held` row whose time is later than any undo window: an ordinary send moved out by
+ *  Reschedule before 0.2.16 (that kept it `held` with no scheduledFor). It is a scheduled send. */
+export const isMovedHeld = (o: OutboxItemM4) => o.state === "held" && o.sendAt != null && o.sendAt - o.createdAt > MAX_UNDO_WINDOW_SEC + 5;
+
 /** An explicit Send later (the only kind Scheduled shows once it is on its way or sent). */
 export const wasScheduled = (o: OutboxItemM4) => o.scheduledFor != null;
 
@@ -28,7 +35,7 @@ export const wasScheduled = (o: OutboxItemM4) => o.scheduledFor != null;
  */
 export function sectionOf(o: OutboxItemM4): Section | null {
   if (isLate(o) || o.state === "failed" || o.state === "unknown") return "Needs you";
-  if (o.state === "scheduled") return "Scheduled";
+  if (o.state === "scheduled" || isMovedHeld(o)) return "Scheduled";
   if (!wasScheduled(o)) return null;
   if (o.state === "held" || o.state === "queued" || o.state === "sending" || o.state === "confirm-pending") return "Sending";
   if (o.state === "sent") return "Sent";
@@ -68,7 +75,7 @@ export function stateText(o: OutboxItemM4, now: Date): string {
     case "scheduled":
       return due ? formatWhen(new Date(due * 1000), now) : "Scheduled";
     case "held":
-      return "Sending in a moment";
+      return isMovedHeld(o) && due ? formatWhen(new Date(due * 1000), now) : "Sending in a moment";
     case "queued":
       return "Waiting for the account";
     case "sending":
@@ -109,10 +116,12 @@ export function needsYou(items: OutboxItemM4[]): OutboxItemM4[] {
 }
 
 /** What each state allows (the backend refuses the rest). */
+// `held` is listed only as a moved one (isMovedHeld); an ordinary send in its undo window is
+// never shown here, but a held scheduled send whose time came is (Sending) and can be edited.
 export function canEdit(o: OutboxItemM4): boolean {
   return ["held", "scheduled", "queued", "failed", "unknown"].includes(o.state) || isLate(o);
 }
-export const canReschedule = (o: OutboxItemM4) => o.state === "scheduled" || o.state === "held" || isLate(o);
+export const canReschedule = (o: OutboxItemM4) => o.state === "scheduled" || (o.state === "held" && (wasScheduled(o) || isMovedHeld(o))) || isLate(o);
 export const canSendNow = (o: OutboxItemM4) => o.state === "scheduled" || isLate(o);
 
 /** Rows held by SND-5 waiting for the user's answer. */

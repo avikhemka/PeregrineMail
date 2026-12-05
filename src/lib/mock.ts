@@ -1019,6 +1019,13 @@ if (typeof window !== "undefined") {
     setState: (id: string, s: SyncState, detail?: string) => setAccountState(id, s, detail ?? null),
     accounts: () => accounts,
     threadCount: () => threads.length,
+    // e2e: a thread's account, provider and where it is (role: inbox / archive / …).
+    threadInfo: (id: string) => {
+      const t = byId.get(id);
+      if (!t) return null;
+      const a = accounts.find((x) => x.id === t.row.accountId);
+      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds };
+    },
     syncStorm,
     calls: () => Object.fromEntries(callCounts),
     lastArgs: (cmd: string) => lastArgs.get(cmd) ?? null,
@@ -1367,6 +1374,10 @@ function syncStorm(hz: number) {
   // in Sent); .partialNextSend() fails it with send-partially-failed; .failNextUpdate() makes
   // the next draft_update fail (the final patch then travels with draft_send).
   let unknownNext = false;
+  // e2e: the next draft_send answers this many ms late (the window before the outbox id is known).
+  let sendDelayNext = 0;
+  // e2e: the next send_undo answers "too late" (the send went out as Z was pressed).
+  let undoTooLateNext = false;
   let partialNext = false;
   let failUpdate = false;
   const drafts = new Map<string, Draft>();
@@ -1603,6 +1614,11 @@ function syncStorm(hz: number) {
 
   registerMockCommand("draft_send", async ({ draftId, options }) => {
     await latency(3, 10);
+    if (sendDelayNext) {
+      const ms = sendDelayNext;
+      sendDelayNext = 0;
+      await new Promise((r) => setTimeout(r, ms));
+    }
     const d = drafts.get(String(draftId));
     if (!d) throw notFound();
     const opts = (options ?? {}) as { undoWindowSec?: number; archiveThread?: boolean; sendAt?: number; followUpDays?: number; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean }; patch?: unknown };
@@ -1738,6 +1754,10 @@ function syncStorm(hz: number) {
     const o = outbox.get(String(outboxId));
     if (!o) throw { code: "not-found", message: "Nothing to undo" };
     if (o.state === "sending" || o.state === "confirm-pending" || o.state === "sent") throw { code: "conflict", message: "Already on its way — too late to undo" };
+    if (undoTooLateNext) {
+      undoTooLateNext = false;
+      throw { code: "conflict", message: "Already on its way — too late to undo" };
+    }
     clearTimeout(o.timer);
     const attempted = o.state === "failed" || o.state === "unknown";
     // SND-3: a scheduled send (or a late hold) gives back its time and follow-up.
@@ -1830,6 +1850,8 @@ function syncStorm(hz: number) {
     // e2e: the outbox as outbox_list reports it.
     mock.outbox = () => [...outbox.values()].map((o) => ({ id: o.id, state: o.state, threadId: o.threadId, scheduledFor: o.scheduledFor ?? null }));
     mock.unknownNextSend = () => (unknownNext = true);
+    mock.delayNextSend = (ms: number) => (sendDelayNext = Number(ms) || 0);
+    mock.tooLateNextUndo = () => (undoTooLateNext = true);
     mock.partialNextSend = () => (partialNext = true);
     mock.failNextUpdate = () => (failUpdate = true);
     mock.lateSend = lateSend;

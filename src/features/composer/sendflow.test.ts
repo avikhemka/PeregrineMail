@@ -27,7 +27,7 @@ vi.mock("../../app/toasts", () => ({
   dismissToast: () => {},
 }));
 
-const { latestHeldSend, sendDraft, withPatch, _resetForTests, ownsOutbox, undoSendAndDone } = await import("./sendController");
+const { latestHeldSend, sendDraft, withPatch, _resetForTests, ownsOutbox, undoSendAndDone, undoSend, unlinkDone } = await import("./sendController");
 const { markDraftClosed, markDraftOpen, takeRecoverable, isInlinePart } = await import("./recovery");
 
 const draft = (over: Partial<DraftState> = {}): DraftState => ({
@@ -205,6 +205,86 @@ describe("send and mark done (CMP-8): done on the keypress, linked to the send",
     draftSend.mockResolvedValue({ outboxId: "p1", releaseAt: Date.now() / 1000 + 10, archiveThreadId: null });
     await sendDraft(req(), { reopen: () => {} });
     expect(latestHeldSend()?.doneAction).toBeNull();
+  });
+
+  it("Undo too late (the mail has gone): the conversation stays done and the draft does not reopen", async () => {
+    draftSend.mockResolvedValue({ outboxId: "late1", releaseAt: Date.now() / 1000 + 10, archiveThreadId: null });
+    sendUndo.mockReset();
+    sendUndo.mockRejectedValue({ code: "conflict", message: "Already on its way" });
+    const restoreDone = vi.fn();
+    const reopen = vi.fn();
+    await sendDraft(req({ markDone: true, threadId: "t1" }), { reopen, doneAction: {}, restoreDone });
+    expect(await undoSendAndDone("late1")).toBe(false);
+    expect(restoreDone).not.toHaveBeenCalled();
+    expect(reopen).not.toHaveBeenCalled();
+    // Still linked: a later failure of that send still puts the conversation back.
+    outboxCb!(ev("late1", "failed", { error: "550" }));
+    expect(restoreDone).toHaveBeenCalledWith({ reopen: false });
+  });
+
+  it("Z before the outbox id arrives waits for it, then takes back the send and the mark done", async () => {
+    let answer!: (v: { outboxId: string; releaseAt: number; archiveThreadId: string | null }) => void;
+    draftSend.mockReturnValue(new Promise((r) => (answer = r)));
+    sendUndo.mockReset();
+    sendUndo.mockResolvedValue(draft());
+    const done = {};
+    const restoreDone = vi.fn();
+    const reopen = vi.fn();
+    const sent = sendDraft(req({ markDone: true, threadId: "t1" }), { reopen, doneAction: done, restoreDone });
+    const held = latestHeldSend();
+    expect(held?.outboxId).toBeNull();
+    expect(held?.doneAction).toBe(done);
+    expect(await undoSendAndDone(held!.id)).toBe(true);
+    expect(latestHeldSend()).toBeNull(); // a second Z does not reach it again
+    expect(restoreDone).not.toHaveBeenCalled(); // not before the unsend has worked
+    answer({ outboxId: "pz1", releaseAt: Date.now() / 1000 + 10, archiveThreadId: null });
+    await sent;
+    await vi.waitFor(() => expect(reopen).toHaveBeenCalledTimes(1));
+    expect(sendUndo).toHaveBeenCalledWith("pz1");
+    expect(restoreDone).toHaveBeenCalledWith({ reopen: true });
+  });
+
+  it("a plain Z while pending takes back only the send; onUndone runs", async () => {
+    let answer!: (v: { outboxId: string; releaseAt: number; archiveThreadId: string | null }) => void;
+    draftSend.mockReturnValue(new Promise((r) => (answer = r)));
+    sendUndo.mockReset();
+    sendUndo.mockResolvedValue(draft());
+    const onUndone = vi.fn();
+    const sent = sendDraft(req(), { reopen: () => {}, onUndone });
+    expect(await undoSend(latestHeldSend()!.id)).toBe(true);
+    answer({ outboxId: "pp1", releaseAt: Date.now() / 1000 + 10, archiveThreadId: null });
+    await sent;
+    await vi.waitFor(() => expect(onUndone).toHaveBeenCalledTimes(1));
+  });
+
+  it("a mark done undone on its own is unlinked: the send's failure leaves the conversation alone", async () => {
+    const done = {};
+    draftSend.mockResolvedValue({ outboxId: "ul1", releaseAt: Date.now() / 1000, archiveThreadId: null });
+    const restoreDone = vi.fn();
+    await sendDraft(req({ markDone: true, threadId: "t1" }), { reopen: () => {}, doneAction: done, restoreDone }, 0);
+    unlinkDone(done);
+    outboxCb!(ev("ul1", "failed", { error: "550" }));
+    expect(restoreDone).not.toHaveBeenCalled();
+  });
+
+  it("a scheduled send-and-done cancelled from Scheduled puts the conversation back; its own Undo does not do it twice", async () => {
+    draftSend.mockResolvedValue({ outboxId: "sc1", releaseAt: Date.now() / 1000 + 3600, archiveThreadId: null });
+    const restoreDone = vi.fn();
+    await sendDraft(req({ markDone: true, threadId: "t1", sendAt: Math.floor(Date.now() / 1000) + 3600 }), { reopen: () => {}, doneAction: {}, restoreDone });
+    outboxCb!(ev("sc1", "cancelled"));
+    expect(restoreDone).toHaveBeenCalledWith({ reopen: false });
+
+    draftSend.mockResolvedValue({ outboxId: "sc2", releaseAt: Date.now() / 1000 + 3600, archiveThreadId: null });
+    sendUndo.mockReset();
+    sendUndo.mockImplementation(async () => {
+      outboxCb!(ev("sc2", "cancelled")); // send_undo's own update, before it answers
+      return draft();
+    });
+    const restore2 = vi.fn();
+    await sendDraft(req({ markDone: true, threadId: "t1", sendAt: Math.floor(Date.now() / 1000) + 3600 }), { reopen: () => {}, doneAction: {}, restoreDone: restore2 });
+    expect(await undoSendAndDone("sc2")).toBe(true);
+    expect(restore2).toHaveBeenCalledTimes(1);
+    expect(restore2).toHaveBeenCalledWith({ reopen: true });
   });
 });
 

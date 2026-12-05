@@ -736,6 +736,245 @@ test("⌘⇧↵ in the Send later picker schedules with the other send (mark don
   assert.ok(o[0].scheduledFor > 0, "an explicit schedule");
 });
 
+// ── Send and mark done: Undo, failures, order of Z, where it applies (review fixes) ──
+
+/** Click the action button of the toast whose text matches `re`. */
+async function toastAction(app, re, label) {
+  await app.until((x) => x.toasts.some((t) => re.test(t)), `a toast matching ${re}`, 8000);
+  await app.page.locator(".toasts .toast", { hasText: re }).locator(".toast-action", { hasText: label }).first().click();
+  await app.settle();
+}
+/** Where a thread is in the mock (account provider, role). */
+const threadInfo = (app, id) => app.eval((t) => window.__peregrineMock.threadInfo(t), id);
+/** Move the list cursor onto `id` with J. */
+async function cursorTo(app, id) {
+  for (let i = 0; i < 80; i++) {
+    const s = await app.state();
+    if (s.cursor?.id === id) return s;
+    await app.press("j");
+  }
+  return app.until((x) => x.cursor?.id === id, `cursor on ${id}`);
+}
+const replyReady = (app, text) =>
+  cmpUntil(app, (x) => x?.title === "Reply" && x.to.chips.length > 0 && x.focus === "body", "reply addressed", 8000).then(() => app.type(text));
+
+test("The Sent toast's Undo on ⌘↵ (done): the draft reopens and the conversation is back and open again", { covers: ["composer.send@composer"], init: seedSettings, initArg: { undoSendSeconds: 20 }, timeout: 30_000 }, async (app) => {
+  const [tid, next] = await replyInThread(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.id === next && x.toasts.includes("Sent and marked done"), "marked done, the next opens", 8000);
+  await waitFor(app, async () => (await outbox(app)).length === 1, "the send is in the outbox");
+  await toastAction(app, /^Sent and marked done/, "Undo");
+  await cmpUntil(app, (x) => x?.title === "Reply" && /Thanks/.test(x.bodyText), "the draft reopened", 8000);
+  await app.until((x) => x.thread?.id === tid, "the replied conversation is open again", 8000);
+  assert.deepEqual(await outbox(app), [], "the send was taken back");
+  await app.press("escape");
+  await app.until((x) => !x.composer, "draft kept");
+  await listThen(app, (x) => x.rows.some((r) => r.id === tid), "the conversation is back in the inbox");
+});
+
+for (const provider of ["google", "microsoft"]) {
+  test(`Undo of ⌘↵ (done) after another action moves the conversation back to the inbox (${provider}); Z then undoes only that other action`, { covers: ["composer.send@composer", "triage.archive@thread", "triage.undo@list"], init: seedSettings, initArg: { undoSendSeconds: 25 }, timeout: 45_000 }, async (app) => {
+    const l = await listReady(app);
+    const infos = await app.eval((ids) => ids.map((id) => window.__peregrineMock.threadInfo(id)?.provider ?? null), l.rows.slice(0, 30).map((r) => r.id));
+    const at = infos.findIndex((p, i) => p === provider && i < infos.length - 2);
+    assert.ok(at >= 0, `a ${provider} conversation near the top (${JSON.stringify(infos)})`);
+    await cursorTo(app, l.rows[at].id);
+    const [tid, next] = await replyInThread(app);
+    await app.press("mod+enter");
+    await app.until((x) => !x.composer && x.thread?.id === next, "marked done, the next opens", 8000);
+    // Another action after it: the send's mark done is no longer what Z undoes next.
+    await app.press("e");
+    await app.until((x) => x.thread && x.thread.id !== next, "E: the one after opens", 8000);
+    await toastAction(app, /^Sent and marked done/, "Undo");
+    await cmpUntil(app, (x) => x?.title === "Reply" && /Thanks/.test(x.bodyText), "the draft reopened", 8000);
+    await app.until((x) => x.thread?.id === tid, "the replied conversation is open again", 8000);
+    assert.deepEqual(await outbox(app), [], "the send was taken back");
+    await app.press("escape");
+    await app.until((x) => !x.composer, "draft kept");
+    let s = await listThen(app, (x) => x.rows.some((r) => r.id === tid) && !x.rows.some((r) => r.id === next), "the replied conversation is back in the inbox; the E stays");
+    assert.equal((await threadInfo(app, tid)).role, "inbox", "moved back in the mailbox too");
+    await app.press("z");
+    s = await app.until((x) => x.rows.some((r) => r.id === next), "Z undoes the E", 8000);
+    await app.press("z");
+    s = await app.until((x) => x.toasts.some((t) => /Nothing to undo/.test(t)), "a second Z has nothing left (the restored archive is not undone again)", 8000);
+    assert.ok(!s.toasts.some((t) => /^Undone: Archived/.test(t)), JSON.stringify(s.toasts));
+    assert.ok(s.rows.some((r) => r.id === tid));
+  });
+}
+
+test("Send later with done (⌘⇧L, ↵): the toast's Undo cancels the schedule, brings the conversation back and reopens the draft", { covers: ["composer.sendLater@composer", "composer.send@composer"], timeout: 30_000 }, async (app) => {
+  const [tid, next] = await replyInThread(app);
+  await app.press("mod+shift+l");
+  await cmpUntil(app, (c) => c.later && c.focus === "when", "Send later picker open");
+  await app.type("tom 9am");
+  await app.press("enter");
+  await app.until((x) => !x.composer && x.thread?.id === next && x.toasts.some((t) => /^Scheduled for/.test(t)), "scheduled and marked done: the next opens", 8000);
+  await waitFor(app, async () => (await outbox(app)).length === 1, "scheduled in the outbox");
+  await toastAction(app, /^Scheduled for/, "Undo");
+  await app.until((x) => x.thread?.id === tid, "the conversation is open again", 8000);
+  await cmpUntil(app, (x) => x?.title === "Reply" && /Thanks/.test(x.bodyText), "the draft reopened", 8000);
+  assert.deepEqual(await outbox(app), [], "the schedule was cancelled");
+});
+
+test("⌘↵ (done) on the last row of a split opens the split's previous conversation and the row leaves the split", { covers: ["composer.send@composer"], query: { splits: null, threads: "150" }, timeout: 45_000 }, async (app) => {
+  let l = await app.until((x) => x.split && x.rows.length >= 2 && x.cursor, "a split with rows", 8000);
+  assert.ok(l.rows.length < 40, `a short split, every row rendered (${l.rows.length})`);
+  const split = l.split;
+  const last = l.rows[l.rows.length - 1].id;
+  l = await cursorTo(app, last);
+  const prev = l.rows[l.rows.length - 2].id;
+  await app.openThread();
+  await app.press("r");
+  await replyReady(app, "Thanks");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.id === prev, "the split's previous conversation opens", 8000);
+  const s = await listThen(app, (x) => !x.rows.some((r) => r.id === last), "the row left the split");
+  assert.equal(s.split, split, "still in the same split");
+});
+
+test("Snoozed: ⌘↵ (done) on a reply opens the next snoozed conversation", { covers: ["composer.send@composer"], timeout: 45_000 }, async (app) => {
+  for (let i = 0; i < 3; i++) {
+    const row = (await listReady(app)).cursor;
+    await app.press("h");
+    await app.until((x) => x.dialogs.some((d) => /Snooze/.test(d ?? "")), "snooze picker");
+    await app.press(`mod+${i + 1}`);
+    await app.until((x) => !x.dialogs.some((d) => /Snooze/.test(d ?? "")) && !x.rows.some((r) => r.id === row.id), "snoozed away");
+  }
+  await app.press("g h");
+  await app.until((x) => x.title === "Reminders", "Snoozed");
+  const subjects = () => app.eval(() => [...document.querySelectorAll(".snz-list[role=listbox] .snz-row:not(.snz-row--skel) .snz-subject")].map((e) => e.textContent));
+  const l = await waitFor(app, async () => {
+    const v = await subjects();
+    return v.length === 3 && v.every((x) => x && x !== "Loading…") ? v : null;
+  }, "3 snoozed rows", 8000);
+  await app.press("enter");
+  await app.until((x) => x.thread?.subject === l[0], "the first snoozed one opens");
+  await app.press("r");
+  await replyReady(app, "Thanks");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.subject === l[1] && x.toasts.includes("Sent and marked done"), "marked done: the next snoozed conversation opens", 8000);
+});
+
+test("Think later: ⌘↵ (done) on a reply takes it off the pile and opens the next, like E", { covers: ["composer.send@composer"], query: { pile: "3" }, timeout: 40_000 }, async (app) => {
+  await app.until((x) => Array.isArray(x.pile) && x.pile.length >= 3, "pile loaded");
+  await app.press("g l");
+  let s = await app.until((x) => x.title === "Think later" && x.rows.length === 3 && x.cursor, "the pile lists three");
+  const tid = s.cursor.id;
+  s = await app.openThread();
+  assert.equal(s.thread.id, tid);
+  await app.press("r");
+  await replyReady(app, "Thanks");
+  await app.press("mod+enter");
+  s = await app.until((x) => !x.composer && x.thread && x.thread.id !== tid && x.toasts.includes("Sent and marked done"), "marked done: the next on the pile opens", 8000);
+  await app.press("escape");
+  await app.until((x) => !x.thread && x.title === "Think later" && x.rows.length === 2 && !x.rows.some((r) => r.id === tid), "it left the pile view", 8000);
+});
+
+test("Z, Z after an E, a plain send and a send-and-done: the second Z unsends the plain send, not the older E", { covers: ["composer.sendAlt@composer", "composer.send@composer", "triage.undo@thread"], init: seedSettings, initArg: { undoSendSeconds: 25 }, timeout: 45_000 }, async (app) => {
+  const l = await listReady(app);
+  const x0 = l.cursor.id;
+  await app.press("e");
+  await app.until((x) => !x.rows.some((r) => r.id === x0), "E archives the top row");
+  const [tid] = await replyInThread(app);
+  await app.press("mod+shift+enter");
+  await app.until((x) => !x.composer && x.thread?.id === tid && x.toasts.includes("Sent"), "plain send: stays", 8000);
+  await app.press("r");
+  await replyReady(app, "Second");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread && x.thread.id !== tid, "send and done: the next opens", 8000);
+  await waitFor(app, async () => (await outbox(app)).length === 2, "two sends held");
+  await app.press("z");
+  await cmpUntil(app, (x) => x?.title === "Reply" && /Second/.test(x.bodyText), "Z: the second draft reopens", 8000);
+  await app.until((x) => x.thread?.id === tid, "and its conversation", 8000);
+  await app.press("escape");
+  await app.until((x) => !x.composer && x.thread?.id === tid, "draft kept");
+  await app.press("z");
+  await cmpUntil(app, (x) => x?.title === "Reply" && /Thanks/.test(x.bodyText) && !/Second/.test(x.bodyText), "Z again: the first draft reopens", 8000);
+  assert.deepEqual(await outbox(app), [], "both sends taken back");
+  await app.press("escape");
+  await app.until((x) => !x.composer, "draft kept");
+  await listThen(app, (x) => !x.rows.some((r) => r.id === x0), "the E is still in place");
+});
+
+test("⌘↵ (done), then J and K, then Z: the send and the mark done come back together", { covers: ["composer.send@composer", "triage.undo@thread"], init: seedSettings, initArg: { undoSendSeconds: 25 }, timeout: 40_000 }, async (app) => {
+  const [tid, next] = await replyInThread(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.id === next, "the next opens", 8000);
+  await app.press("j");
+  await app.until((x) => x.thread && x.thread.id !== next, "J: the one after", 8000);
+  await app.press("k");
+  await app.until((x) => x.thread?.id === next, "K: back", 8000);
+  await waitFor(app, async () => (await outbox(app)).length === 1, "held");
+  await app.press("z");
+  await cmpUntil(app, (x) => x?.title === "Reply" && /Thanks/.test(x.bodyText), "the draft reopened", 8000);
+  await app.until((x) => x.thread?.id === tid, "the replied conversation is open again", 8000);
+  assert.deepEqual(await outbox(app), []);
+});
+
+test("Z after ⌘↵ (done) on a reply opened from the list: the row comes back with the cursor on it", { covers: ["composer.send@composer", "triage.undo@list"], init: seedSettings, initArg: { undoSendSeconds: 25 }, timeout: 30_000 }, async (app) => {
+  const l = await listReady(app);
+  const tid = l.cursor.id;
+  const next = nextRowId(l);
+  await app.press("r");
+  await replyReady(app, "Thanks");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && !x.thread && x.cursor?.id === next && !x.rows.some((r) => r.id === tid), "the row left, cursor on the next", 8000);
+  await waitFor(app, async () => (await outbox(app)).length === 1, "held");
+  await app.press("z");
+  await cmpUntil(app, (x) => x?.title === "Reply" && /Thanks/.test(x.bodyText), "the draft reopened", 8000);
+  const s = await app.until((x) => x.rows.some((r) => r.id === tid) && x.cursor?.id === tid, "the row is back with the cursor on it", 8000);
+  assert.equal(s.thread, null, "no conversation opened");
+});
+
+test("Z too late to unsend (⌘↵ done): says so, and the conversation stays done", { covers: ["composer.send@composer", "triage.undo@thread"], init: seedSettings, initArg: { undoSendSeconds: 20 }, timeout: 30_000 }, async (app) => {
+  await app.eval(() => window.__peregrineMock.tooLateNextUndo());
+  const [tid, next] = await replyInThread(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.id === next, "the next opens", 8000);
+  await waitFor(app, async () => (await outbox(app)).length === 1, "held");
+  await app.press("z");
+  let s = await app.until((x) => x.toasts.some((t) => /Too late to undo/.test(t)), "Too late to undo", 8000);
+  await app.settle(300);
+  s = await app.state();
+  assert.equal(s.thread?.id, next, "the view did not move");
+  assert.equal(s.composer, null, "no draft reopened");
+  await listThen(app, (x) => !x.rows.some((r) => r.id === tid), "the conversation stays out of the inbox");
+});
+
+test("Z the instant after ⌘↵ (done), before the send is registered: the send is taken back too, not only the mark done", { covers: ["composer.send@composer", "triage.undo@thread"], init: seedSettings, initArg: { undoSendSeconds: 20 }, timeout: 30_000 }, async (app) => {
+  await app.eval(() => window.__peregrineMock.delayNextSend(1500));
+  const [tid, next] = await replyInThread(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.id === next, "the next opens", 8000);
+  assert.equal((await outbox(app)).length, 0, "the send is not registered yet");
+  await app.press("z");
+  await cmpUntil(app, (x) => x?.title === "Reply" && /Thanks/.test(x.bodyText), "the draft reopens once the send is registered", 10_000);
+  await app.until((x) => x.thread?.id === tid, "the replied conversation is open again", 8000);
+  await waitFor(app, async () => (await outbox(app)).length === 0, "the send was taken back", 8000);
+  await app.settle(1500);
+  assert.deepEqual(await outbox(app), [], "nothing goes out");
+});
+
+test("A reply to an archived conversation (All mail): ⌘↵ just sends; it is not moved into the inbox", { covers: ["composer.send@composer", "go.all@list"], init: seedSettings, initArg: { undoSendSeconds: 1 }, timeout: 40_000 }, async (app) => {
+  const l = await listReady(app);
+  const tid = l.cursor.id;
+  await app.press("e");
+  await app.until((x) => !x.rows.some((r) => r.id === tid), "archived");
+  await waitFor(app, async () => (await threadInfo(app, tid)).role !== "inbox", "archived in the mailbox", 8000);
+  await app.press("g a");
+  await app.until((x) => x.title !== "Inbox" && x.rows.some((r) => r.id === tid), "All mail lists it", 8000);
+  await cursorTo(app, tid);
+  await app.openThread();
+  await app.press("r");
+  await replyReady(app, "Thanks");
+  await app.press("mod+enter");
+  const s = await app.until((x) => !x.composer && x.toasts.includes("Sent"), "plain Sent", 8000);
+  assert.ok(!s.toasts.some((t) => /marked done/.test(t)), JSON.stringify(s.toasts));
+  assert.equal(s.thread?.id, tid, "stays on it");
+  await allSent(app);
+  assert.notEqual((await threadInfo(app, tid)).role, "inbox", "still not in the inbox");
+});
+
 // ── composer.from (⌘⇧F) and the From switcher ───────────────────────────
 
 test("⌘⇧F opens the From switcher and closes it again; arrows / ⌃N ⌃P move, Enter picks, Esc closes", { covers: ["composer.from@composer", "from.switcher@composer"] }, async (app) => {

@@ -14,7 +14,11 @@ the change shipped in.
 ### Fixed
 - Scheduled now lists only mail you scheduled. Messages in their few-second undo window, and messages you already sent, no longer show up there. (#N)
 - Peregrine no longer jumps back to the list a few seconds after you send a reply while you're still reading the conversation. (#N)
-- If a send fails after the undo window, the conversation goes back to your inbox, with the error shown. (#N)
+- If a reply you marked done fails to send while Peregrine is open, the conversation goes back to your inbox, with the error shown (and stays under Scheduled → Needs you). It never moves you off what you're reading. (#N)
+- Replying to a conversation that's already archived (from search, All mail or a label) just sends it; it no longer gets moved into your inbox if the send fails or you undo it. (#N)
+- `Z` pressed the instant after sending now always takes back the message too, not only the mark done. If it's too late to undo, the conversation stays done. (#N)
+- Sending and marking done from Think later moves you on to the next conversation, like `E`. (#N)
+- A send moved to a later time with Reschedule now shows in Scheduled. (#N)
 
 ## 0.2.14 — 5 Dec 2026
 

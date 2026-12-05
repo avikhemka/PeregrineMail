@@ -95,9 +95,10 @@ export function ShortcutSheet({ live, onClose, onOpenSettings }: Props) {
   }, []);
 
   const aiOn = keymap.isAvailable("ai.compose");
+  const sendDone = values["compose.sendAndMarkDone"];
   const rows = useMemo(
-    () => sheetRows(keymap.definitions(), overrides, (id) => (live ? live.has(id) : true), aiOn),
-    [overrides, live, aiOn],
+    () => sheetRows(keymap.definitions(), overrides, (id) => (live ? live.has(id) : true), aiOn, sendDone),
+    [overrides, live, aiOn, sendDone],
   );
   const groups = useMemo(() => groupRows(filterRows(rows, q)), [rows, q]);
   const settingsKey = rows.find((r) => r.id === "settings.open")?.keys[0];

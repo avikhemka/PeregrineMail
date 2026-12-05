@@ -636,10 +636,12 @@ test("Scheduled (G O) never lists an ordinary ⌘↵ send, in its undo window or
   assert.equal(await app.eval(() => document.querySelector(".main-body .empty-title")?.textContent), "Nothing scheduled.", "empty while the send is held");
   assert.equal((await p(app)).sch.length, 0, "no row while held");
   // Once it has gone: still not listed.
-  for (let i = 0; i < 300; i++) {
+  const end = Date.now() + 15_000;
+  for (;;) {
     const o = await outbox(app);
     if (o.length && o.every((x) => x.state === "sent")) break;
-    await sleep(50);
+    if (Date.now() > end) throw new Error(`timed out waiting for the send to go out (${JSON.stringify(o.map((x) => x.state))})`);
+    await sleep(100);
   }
   assert.ok((await outbox(app)).every((x) => x.state === "sent" && x.scheduledFor === null), "the send went out, with no schedule");
   await app.press("g i");

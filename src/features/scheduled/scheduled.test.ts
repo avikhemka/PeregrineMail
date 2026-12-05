@@ -69,6 +69,15 @@ describe("Scheduled view (SND-3)", () => {
     expect([canEdit(failed), canReschedule(failed), canSendNow(failed)]).toEqual([true, false, false]);
     expect([canEdit(sent), canReschedule(sent), canSendNow(sent)]).toEqual([false, false, false]);
     expect(canEdit(item("sending", "sending"))).toBe(false);
+    // An ordinary send in its undo window is never offered H (Scheduled never lists it).
+    expect(canReschedule(item("plain-held", "held", { sendAt: nowSec + 5, createdAt: nowSec }))).toBe(false);
+  });
+  it("lists a held send moved out by an old Reschedule (no scheduledFor) as Scheduled", () => {
+    const moved = item("moved", "held", { sendAt: nowSec + 3 * 3600, createdAt: nowSec - 60 });
+    expect(sectionOf(moved)).toBe("Scheduled");
+    expect(canReschedule(moved)).toBe(true);
+    expect(stateText(moved, NOW)).toBe("Today 1:00 PM");
+    expect(sectionOf(item("window", "held", { sendAt: nowSec + 10, createdAt: nowSec }))).toBeNull();
   });
 });
 

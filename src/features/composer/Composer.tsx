@@ -514,8 +514,11 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     return true;
   };
 
+  /** ⌘⇧↵ in the Send later picker: true only while that keypress picks (WhenPicker picks
+   *  synchronously in its keydown), never for a later mouse pick. */
   const laterAlt = useRef(false);
   const closeLater = () => {
+    laterAlt.current = false;
     setLaterOpen(false);
     refocus();
   };
@@ -781,6 +784,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const sendKeys = displayKeys(keymap.keysFor("composer.send")[0] ?? "mod+enter");
   const altKeys = displayKeys(keymap.keysFor("composer.sendAlt")[0] ?? "mod+shift+enter");
   // CMP-8: what each half of the Send button does on this draft (both just send on new mail).
+  const undoSec = settings.values.undoSendSeconds;
+  const undoTip = undoSec > 0 ? `Send — you can undo for ${undoSec} second${undoSec === 1 ? "" : "s"}` : "Send";
   const primaryDone = isReply && !!init.threadId && settings.values["compose.sendAndMarkDone"];
   const verbNow = keeps ? "Schedule" : "Send";
   const fromKeys = displayKeys(keymap.keysFor("composer.from")[0] ?? "mod+shift+f");
@@ -975,7 +980,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           <button
             className="cmp-send"
             onClick={() => send()}
-            data-tip={`${keeps ? `Schedule for ${scheduled!.label}` : "Send — you can undo for 10 seconds"}${primaryDone ? ", and mark the conversation done" : ""}`}
+            data-tip={`${keeps ? `Schedule for ${scheduled!.label}` : undoTip}${primaryDone ? ", and mark the conversation done" : ""}`}
             data-cmd="composer.send"
           >
             {primaryDone ? `${verbNow} & done` : verbNow} <span className="cmp-send-keys">{sendKeys.map((k) => <kbd key={k}>{k}</kbd>)}</span>
@@ -1074,6 +1079,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
             onKey={(e) => {
               // ⌘⇧↵ confirms with the other send (mark done or not); ↵ / ⌘↵ with ⌘↵'s.
               laterAlt.current = e.key === "Enter" && e.shiftKey && (e.metaKey || e.ctrlKey);
+              // Only for this keypress: a rejected time (shake) then a click must not inherit it.
+              if (laterAlt.current) queueMicrotask(() => (laterAlt.current = false));
               return false;
             }}
             onPick={(at, label) => {

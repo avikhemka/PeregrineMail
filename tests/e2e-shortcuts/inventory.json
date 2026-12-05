@@ -1563,7 +1563,7 @@
     },
     {
       "id": "composer.send",
-      "title": "Send (on a reply, archives it if Settings → Compose says so)",
+      "title": "Send and mark done",
       "keys": [
         "mod+enter"
       ],
@@ -1589,7 +1589,7 @@
     },
     {
       "id": "composer.sendAlt",
-      "title": "Send the other way (archive the conversation or keep it)",
+      "title": "Send",
       "keys": [
         "mod+shift+enter"
       ],

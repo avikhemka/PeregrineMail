@@ -170,15 +170,20 @@ from under you 10 to 30 seconds after you sent. Plain Send gives "reply and keep
     `decide(id, "replied")` instead of "done", and `onSend` no longer decides separately.
   - Plain Send in focus also records "replied" and advances, which is today's behaviour. In a
     focus walk, a reply *is* the decision for that conversation, and staying would stall the walk.
-    Z brings it back (`focusStore.undecide`).
+    Z brings it back: the send's `onUndone` hook calls `focusStore.undecide`.
 - **Split:** the row leaves the split and you move to the next row of the split, as E does.
 - **Reply opened from the list** (no conversation open): the row leaves and the cursor moves to
   the next row. No conversation opens.
 - **Last conversation in the list:** whatever E does. `selectionAfterRemoval` picks the previous
   row. If none is left, you get the list and its empty state.
 - **Snoozed view:** you move to the next snoozed conversation (`nextSnoozed`).
+- **Think later view:** the row leaves the pile and you move on, as E does there (`origin` is
+  the view for Snoozed and Think later).
 - **Search / All mail / a label:** the row stays, so you stay on it, and the conversation is
-  marked done.
+  marked done, but only when it is in the inbox (see below).
+- **A reply to a conversation that is not in the inbox** (already archived, found in search,
+  All mail, Sent or a label): no mark done at all. It sends plain ("Sent"), so a later failure
+  or Undo can never move into the inbox a conversation that was never there.
 - **Archive refused by the account:** `doAct` already raises its failure notice. The send still
   goes out.
 
@@ -282,3 +287,36 @@ Updated tests:
 - Peregrine no longer jumps back to the list a few seconds after you send a reply while you're still reading the conversation. (#N)
 - If a send fails after the undo window, the conversation goes back to your inbox, with the error shown. (#N)
 ```
+
+## Review fixes (after the first implementation)
+
+- **Mark done only for the inbox.** `Shell.doneEligible`: a row listed in an inbox-like view or
+  in Snoozed / Think later, or a row whose `categoryIds` include its account's inbox. A row with
+  no categories (built from an open conversation) is not marked done.
+- **Tracked from the keypress.** `sendDraft` registers the send ("pending") before
+  `prepare()` / `draftSend` resolve. `latestHeldSend()` returns pending sends too (its `id` is the
+  outbox id once known). Z / Undo on a pending send is queued and runs when the id arrives, so Z
+  in those few ms takes back the send and its mark done together, never the mark done alone.
+- **Undo restores only after the unsend worked.** `undoSendAndDone` awaits `send_undo`; on
+  "Too late to undo" the conversation stays done and the link stays (a later failure still puts
+  it back).
+- **Unlinking.** When Z undoes a send's mark done on its own (the general `triage.undo()` path),
+  `unlinkDone(action)` drops the link: that send's later Undo or failure leaves the
+  conversation alone.
+- **Compensating restore drops the original from the undo history** (`overlay.dropUndo`), so a
+  later Z never "undoes" an archive that was already put right.
+- **Failures never move the focus walk.** `restoreDone` with `reopen: false` calls
+  `focusStore.undecide(ids, { stay: true })`: the conversation becomes undecided and waits with
+  the skipped ones (K or the end card reaches it); the walk stays where it is.
+- **Z order.** A plain held send is undone by Z when it is newer than the newest record left in
+  the undo history (`overlay.newestAt`), not `lastTriageAt` (which Z does not wind back).
+- **Cancelled from elsewhere.** A scheduled send-and-done cancelled from Scheduled (⌫, Edit)
+  puts the conversation back (quietly). The controller's own `send_undo` is not mistaken for it.
+- **Not persisted.** The link lives in memory: quit the app inside the window, or have a
+  scheduled send-and-done fail after a restart, and the conversation stays done; the failure is
+  still shown under Needs you.
+- **Held rows moved by Reschedule.** `outbox_reschedule` now makes a held row `scheduled` with
+  `scheduled_for` set. Rows moved by an older build (still `held`, `sendAt` far past any undo
+  window) are listed as Scheduled by `isMovedHeld`.
+- **Copy.** The palette and the shortcut sheet show the resolved meaning of ⌘↵ / ⌘⇧↵ ("Send and
+  mark done" / "Send", swapped by the setting); the Send tooltip names the actual undo window.
