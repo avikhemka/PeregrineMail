@@ -45,7 +45,8 @@
     {
       "title": "View",
       "items": [
-        { "command": "layout.toggleSidebar", "title": "Toggle Sidebar", "keys": ["mod+backslash"] },
+        { "command": "layout.toggleSidebar", "title": "Toggle Sidebar", "keys": ["mod+b", "mod+backslash"] },
+        { "command": "layout.toggleReadingPane", "title": "Reading Pane", "keys": ["mod+shift+backslash"] },
         { "command": "palette.open", "title": "Command Palette", "keys": ["mod+k"] },
         { "command": "search.open", "title": "Search Mail", "keys": ["/"] },
         { "command": "help.shortcuts", "title": "Keyboard Shortcuts", "keys": ["?"] },

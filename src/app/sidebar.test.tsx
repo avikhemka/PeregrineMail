@@ -79,8 +79,11 @@ describe("collapsible sidebar", () => {
     expect(validateSetting("layout.sidebarCollapsed", "yes").ok).toBe(false);
   });
 
-  it("⌘\\ is the shortcut, read from the key event by key or by position", () => {
-    expect(keymap.keysFor("layout.toggleSidebar")).toEqual(["mod+backslash"]);
+  it("⌘B and ⌘\\ are the shortcuts (⌘B first, so tooltips and the menu show it); ⌘\\ is read by key or by position", () => {
+    expect(keymap.keysFor("layout.toggleSidebar")).toEqual(["mod+b", "mod+backslash"]);
+    expect(chordFromEvent({ key: "b", code: "KeyB", metaKey: true })).toBe("mod+b");
+    // ⌘B is only the sidebar's in the keymap (the composer body's bold is Editor's own key).
+    expect(keymap.commandsFor("mod+b")).toEqual(["layout.toggleSidebar"]);
     expect(chordFromEvent({ key: "\\", code: "Backslash", metaKey: true })).toBe("mod+backslash");
     // A layout where that key types another character still gives ⌘\.
     expect(chordFromEvent({ key: "#", code: "Backslash", metaKey: true })).toBe("mod+backslash");

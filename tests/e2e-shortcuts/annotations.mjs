@@ -47,6 +47,10 @@ export const CONTEXTS = {
   "focus-end": "Focus mode's end card: nothing undecided ahead (a small inbox walked to its end, ?threads=3), no conversation on screen",
   "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open",
   sidebar: "Focus inside the sidebar (Tab from the page into it, or a rail flyout open), docs/sidebar-redesign.md §8.2",
+  "pane-list": "Reading pane on (?pane=right, docs/reading-pane.md): list, cursor's conversation beside it, the keyboard in the list region (data-pane-region=list)",
+  pane: "Reading pane on, the keyboard in the pane region (↵ on a row: data-pane-region=pane), the list still on screen",
+  "pane-selection": "Reading pane on, rows checked with X in the list (the pane shows the selection card)",
+  "pane-narrow": "Reading pane on in a window too narrow for it (800 px: main area under 764 px): one column, behaves as list / thread",
 };
 
 /** The five test groups the suite is split into (one agent / one case file each). */
@@ -88,7 +92,7 @@ export const COMMANDS = {
     drafts: "a draft row resumes in the composer (CMP-7); a thread without a draft opens as a conversation",
     snoozed: "the snoozed conversation opens",
     scheduled: "Enter: the scheduled message opens in the composer for editing (no longer scheduled until re-sent); Space is inert there (never un-schedules a send)",
-  }, "Enter and Space. In an open conversation thread.open declines: Enter becomes compose.replyAll and Space attachment.quicklook. Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."),
+  }, "Enter, Space and O (Gmail's open key). In an open conversation thread.open declines: Enter becomes compose.replyAll, Space attachment.quicklook and O thread.toggleMessage. In Scheduled only Enter edits (Space and O are inert). Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."),
   "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog", "find", "focus"], ["list"], {
     focus: "focus ends: sidebar and list come back, the cursor on the conversation that was on screen (a composer, summary card or find bar over it closes first)",
     thread: "the conversation closes; the list shows with the cursor on that row",
@@ -301,6 +305,50 @@ export const COMMANDS = {
   "chips.prev": c("ai-search-palette", ["chips"], CHIP_MOVE_INERT, "← moves the highlight to the previous chip (wraps)", "←"),
   "chips.nextFlag": c("ai-search-palette", ["chip-draft"], ["composer", "thread", "list", "typing"], "⌘' selects the next placeholder or flag in the chip draft (wraps); typing replaces it; the status line shows a flag's source and fix", "⌘'. In a composer without a chip draft it does nothing."),
 };
+
+// ── Reading pane (docs/reading-pane.md §5, §11): where each key works or must do nothing with
+// the pane on. Merged into COMMANDS (works / inert lists, and the pane effects into `effect`).
+const PANE_CELLS = {
+  "nav.down": { works: ["pane-list", "pane", "pane-narrow"], effect: { "pane-list": "cursor moves; the pane follows ([data-pane-id] = the cursor row; a held J lands once, 90 ms after the last repeat); focus stays in the list", pane: "the next conversation in the pane; the list cursor moves with it", "pane-narrow": "as in the list (one column)" } },
+  "nav.up": { works: ["pane-list", "pane"], effect: { "pane-list": "cursor moves up; the pane follows", pane: "the previous conversation in the pane; the cursor moves with it" } },
+  "thread.open": { works: ["pane-list", "pane-narrow"], inert: ["pane"], effect: { "pane-list": "↵ / Space / O: the keyboard moves into the pane (data-pane-region=pane) on the same conversation, marked read at once; no remount", "pane-narrow": "the conversation opens full width (Single layout)", pane: "declines: ↵ is Reply all, Space pages, O toggles a message" } },
+  "nav.back": { works: ["pane", "pane-selection"], inert: ["pane-list"], effect: { pane: "back to the list region: cursor on the same row, the pane unchanged", "pane-selection": "the selection clears; the pane shows the cursor's conversation again", "pane-list": "nothing: Esc never hides the pane" } },
+  "triage.archive": { works: ["pane-list", "pane", "pane-selection"], effect: { "pane-list": "the cursor row is marked done; the cursor moves to the next row and the pane follows", pane: "the pane's conversation is marked done; the next one opens in the pane", "pane-selection": "the checked rows are marked done; the selection card goes" } },
+  "triage.unread": { works: ["pane-list"], effect: { "pane-list": "the cursor row toggles unread; a preview's pending mark-as-read is cancelled" } },
+  "triage.star": { works: ["pane-list"], effect: { "pane-list": "the cursor row (the pane's conversation) is starred; the pane's header star follows" } },
+  "triage.undo": { works: ["pane-list"], effect: { "pane-list": "the row comes back; the cursor and the pane go back to it" } },
+  "select.toggle": { works: ["pane-list"], inert: ["pane"], effect: { "pane-list": "the row is checked; the pane shows the selection card ('1 conversation selected' and the keys)" } },
+  "select.all": { works: ["pane-list"], inert: ["pane"], effect: { "pane-list": "every row is checked; the selection card says 'All N in Inbox'" } },
+  "compose.reply": { works: ["pane-list"], effect: { "pane-list": "Reply to the pane's conversation; the composer docks over the pane, the list stays visible; the conversation is marked read" } },
+  "compose.forward": { works: ["pane-list"], effect: { "pane-list": "Forward the pane's conversation; the composer docks over the pane" } },
+  "compose.replyAll": { works: ["pane"], inert: ["pane-list"], effect: { pane: "Reply all on the pane's conversation", "pane-list": "↵ moves into the pane instead (no composer)" } },
+  "thread.nextMessage": { works: ["pane-list", "pane"], effect: { "pane-list": "the pane's next message becomes current, without leaving the list" } },
+  "thread.prevMessage": { works: ["pane-list", "pane"], effect: { "pane-list": "the pane's previous message becomes current, without leaving the list" } },
+  "thread.lastMessage": { works: ["pane-list"], effect: { "pane-list": "the pane's latest message becomes current" } },
+  "thread.toggleAll": { works: ["pane-list"], effect: { "pane-list": "⇧O expands every message in the pane" } },
+  "thread.toggleMessage": { works: ["pane"], inert: ["pane-list"], effect: { pane: "O collapses / expands the current message", "pane-list": "O moves into the pane (thread.open) and toggles nothing" } },
+  "thread.pageDown": { works: ["pane"], inert: ["pane-list"], effect: { pane: "Space pages the pane's conversation", "pane-list": "Space moves into the pane (thread.open); nothing scrolls" } },
+  "thread.find": { works: ["pane-list"], effect: { "pane-list": "the find bar opens at the top of the pane (the conversation is on screen); Esc closes it, the next Esc goes nowhere" } },
+  "layout.toggleSidebar": { works: ["pane-list", "pane"], inert: ["focus"], effect: { "pane-list": "⌘B: the sidebar collapses / expands; the list and pane re-measure", pane: "⌘B: the rail toggles; the pane keeps the keyboard", focus: "⌘B / ⌘\\ do nothing in focus mode (the sidebar is hidden)" } },
+  "focus.toggle": { works: ["pane-list"], effect: { "pane-list": "focus takes the whole window (no pane); leaving it lands on the pane layout, list region" } },
+};
+
+COMMANDS["layout.toggleReadingPane"] = c("navigation", ["list", "thread", "pane-list", "pane", "pane-narrow", "palette"], ["typing", "composer", "sheet", "settings", "focus"], {
+  list: "the reading pane turns on: list and the cursor's conversation side by side (main.main--pane), the list region active",
+  thread: "the pane turns on with the open conversation in it and the keyboard there (pane region)",
+  "pane-list": "the pane turns off: Single layout, the list full width, cursor unchanged",
+  pane: "the pane turns off: the conversation stays open full width",
+  "pane-narrow": "off and on: the setting changes; turning it on says 'The reading pane shows when the window is wider'",
+  palette: "palette 'Turn reading pane on' / '…off' (the title follows the setting) toggles it after the palette closes",
+}, "⌘⇧\\ (by key position). Persists as layout.readingPane; cached so the first paint has the right layout. View › Reading Pane runs it too.");
+
+for (const [id, x] of Object.entries(PANE_CELLS)) {
+  const e = COMMANDS[id];
+  if (!e) throw new Error(`PANE_CELLS: no command ${id}`);
+  e.works = [...e.works, ...(x.works ?? [])];
+  e.inert = [...e.inert, ...(x.inert ?? [])];
+  e.effect = typeof e.effect === "string" ? { "*": e.effect, ...x.effect } : { ...e.effect, ...x.effect };
+}
 
 // ── keys that never reach the keymap (handled inside one component) ──────────────────
 // `source` + `match`: the generator checks the text is still in that file.

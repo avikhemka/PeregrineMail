@@ -93,7 +93,8 @@ test("the UI reports which menu commands are live and their keys", {}, async (ap
   assert.equal(st.enabled["compose.new"], true);
   assert.deepEqual(st.keys["compose.new"], ["c", "mod+n"]);
   assert.equal(st.enabled["palette.open"], true);
-  assert.deepEqual(st.keys["layout.toggleSidebar"], ["mod+backslash"]);
+  assert.deepEqual(st.keys["layout.toggleSidebar"], ["mod+b", "mod+backslash"]);
+  assert.deepEqual(st.keys["layout.toggleReadingPane"], ["mod+shift+backslash"]);
 });
 
 test("a mailto: link never replaces an open composer: the new draft waits in Drafts with an Open toast", {}, async (app) => {

@@ -185,6 +185,21 @@ export class Keymap {
   }
   private pressAt: number | null = null;
 
+  /** While a handler runs from a key: true when that key event is an auto-repeat of a held key
+   *  (the reading pane waits for a held J to stop before it switches). False outside a key. */
+  get currentRepeat(): boolean {
+    return this.dispatching !== null && this.pressRepeat;
+  }
+  private pressRepeat = false;
+
+  /** Change a command's title (one whose wording follows a setting: "Turn reading pane on/off"). */
+  retitle(id: string, title: string): void {
+    const d = this.defs.get(id);
+    if (!d || d.title === title) return;
+    this.defs.set(id, { ...d, title });
+    this.changed();
+  }
+
   /** Listen for changes to bindings, handlers or availability; returns an unsubscribe. */
   onChange(fn: () => void): () => void {
     this.changeListeners.add(fn);
@@ -332,10 +347,12 @@ export class Keymap {
   handle(e: KeyLike, now: number = Date.now()): boolean {
     const ts = e.timeStamp;
     this.pressAt = typeof ts === "number" && ts > 0 ? Math.min(ts, performance.now()) : performance.now();
+    this.pressRepeat = !!e.repeat;
     try {
       return this.handleKey(e, now);
     } finally {
       this.pressAt = null;
+      this.pressRepeat = false;
     }
   }
 
@@ -383,7 +400,9 @@ export class Keymap {
 export const M1_COMMANDS: CommandDef[] = [
   { id: "nav.down", title: "Next conversation", keys: ["j", "down"], group: "Navigate", repeat: true },
   { id: "nav.up", title: "Previous conversation", keys: ["k", "up"], group: "Navigate", repeat: true },
-  { id: "thread.open", title: "Open conversation", keys: ["enter", "space"], group: "Navigate" },
+  // O: Gmail's open key. In a conversation thread.open declines, so O falls through to
+  // thread.toggleMessage (defined later, so tried after this one: bindings keep define order).
+  { id: "thread.open", title: "Open conversation", keys: ["enter", "space", "o"], group: "Navigate" },
   { id: "nav.back", title: "Back", keys: ["escape"], group: "Navigate" },
   { id: "go.inbox", title: "Go to Inbox", keys: ["g i"], group: "Go to" },
   { id: "go.starred", title: "Go to Starred", keys: ["g s"], group: "Go to" },
@@ -473,9 +492,12 @@ export const M6_COMMANDS: CommandDef[] = [
   { id: "settings.whatsNew", title: "What's new in Peregrine", group: "Settings" },
 ];
 
-/** Layout: the sidebar collapses to an icon rail (setting `layout.sidebarCollapsed`). */
+/** Layout: the sidebar collapses to an icon rail (setting `layout.sidebarCollapsed`); ⌘B first,
+ *  so tooltips, the menu title and the sheet show it (⌘\\ stays as an alias). The reading pane
+ *  (`layout.readingPane`, docs/reading-pane.md): its palette title follows the setting. */
 export const LAYOUT_COMMANDS: CommandDef[] = [
-  { id: "layout.toggleSidebar", title: "Toggle sidebar", keys: ["mod+backslash"], group: "General" },
+  { id: "layout.toggleSidebar", title: "Toggle sidebar", keys: ["mod+b", "mod+backslash"], group: "General" },
+  { id: "layout.toggleReadingPane", title: "Turn reading pane on", keys: ["mod+shift+backslash"], group: "General" },
 ];
 
 /** Answer chips (docs/answer-chips.md §4.1): pick a suggested reply under the summary, write

@@ -1,7 +1,7 @@
 # Reading pane (three-pane layout) and ⌘B
 
 Branch `pane-view` (from `sidebar-redo`: 0.2.15 answer chips, 0.2.16 send flow, 0.2.17 sidebar).
-This document is the contract for building it. Nothing here is built yet.
+This document is the contract for it. Built on `pane-view` (unreleased); docs/STATUS.md has the summary.
 
 The owner's words: "I'd like to have a pane view as well, as in a sidebar and then the list, and
 then on the right pane I have the email content. That is a view that a lot of people use. I

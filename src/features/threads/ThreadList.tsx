@@ -13,6 +13,9 @@ import "./threads.css";
 
 /** Must match --row-h in tokens.css. */
 export const ROW_H = 60;
+/** Rows in the reading pane's list column: three lines (sender and time / subject / snippet).
+ *  Must match `.main--pane { --row-h }` in app.css. */
+export const ROW_H_PANE = 76;
 const OVERSCAN = 8;
 /** B2: a view with no rows yet shows nothing this long, then skeleton rows (most reads land
  *  well inside it, so the skeleton never flashes). */
@@ -42,6 +45,8 @@ interface Props {
   now: Date;
   empty: ReactNode;
   onRetry: () => void;
+  /** Row height in px (ROW_H, or ROW_H_PANE beside the reading pane). */
+  rowHeight?: number;
 }
 
 export function ThreadList({
@@ -59,13 +64,14 @@ export function ThreadList({
   checked,
   onToggleCheck,
   onAction,
+  rowHeight: rowH = ROW_H,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [vh, setVh] = useState(0);
   const [win, setWin] = useState<RowWindow>({ start: 0, end: 0 });
 
   const loading = cache.total === null;
-  const count = loading ? Math.max(1, Math.ceil(vh / ROW_H)) : cache.total!;
+  const count = loading ? Math.max(1, Math.ceil(vh / rowH)) : cache.total!;
 
   // Skeleton rows only once a read has taken longer than SKELETON_DELAY_MS.
   const [skeleton, setSkeleton] = useState(false);
@@ -115,9 +121,9 @@ export function ThreadList({
   const update = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const w = computeWindow(el.scrollTop, el.clientHeight, ROW_H, count, OVERSCAN);
+    const w = computeWindow(el.scrollTop, el.clientHeight, rowH, count, OVERSCAN);
     setWin((prev) => (sameWindow(prev, w) ? prev : w));
-  }, [count]);
+  }, [count, rowH]);
 
   useLayoutEffect(update, [update, vh]);
 
@@ -132,12 +138,12 @@ export function ThreadList({
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el || !active || el.clientHeight === 0) return;
-    const next = revealScrollTop(selectedIndex, el.scrollTop, el.clientHeight, ROW_H, ROW_H);
+    const next = revealScrollTop(selectedIndex, el.scrollTop, el.clientHeight, rowH, rowH);
     if (next !== el.scrollTop) {
       el.scrollTop = next;
       update();
     }
-  }, [selectedIndex, active, update]);
+  }, [selectedIndex, active, update, rowH]);
 
   // Load whatever the window needs.
   useEffect(() => {
@@ -173,7 +179,7 @@ export function ThreadList({
         key={key}
         row={row}
         index={i}
-        top={i * ROW_H}
+        top={i * rowH}
         selected={i === selectedIndex}
         color={acc?.color}
         accountLabel={acc?.email}
@@ -213,7 +219,7 @@ export function ThreadList({
       ) : showEmpty ? (
         empty
       ) : (
-        <div className="tl-spacer" style={{ height: count * ROW_H }}>
+        <div className="tl-spacer" style={{ height: count * rowH }}>
           {rows}
         </div>
       )}

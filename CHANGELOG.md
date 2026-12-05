@@ -5,6 +5,16 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased
+
+### New
+- Reading pane: see the conversation beside the list. Turn it on in Settings › General, from the View menu, or with `⌘⇧\`. `J` and `K` move through the list and the conversation beside it follows; `↵` moves into it and `Esc` comes back. Drag the line between them to make the list wider or narrower.
+- `⌘B` shows or hides the sidebar (`⌘\` still works). In the composer `⌘B` is still bold.
+
+### Improved
+- In the reading pane a conversation counts as read after two seconds on screen, so skimming leaves your mail unread. You can change the delay in Settings › Reading.
+- `O` opens a conversation from the list.
+
 ## 0.2.17 — 6 Dec 2026
 
 ### New

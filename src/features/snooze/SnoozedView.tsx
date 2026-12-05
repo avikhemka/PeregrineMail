@@ -3,7 +3,7 @@
 // This week / Later. J/K move, Enter opens, H changes the time, Backspace unsnoozes (back to
 // the inbox now) or removes the reminder (the thread was never moved).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api, type AccountSummary, type Participant } from "../../lib/api";
 import { accountColor, participantsLabel } from "../../lib/format";
 import { nextFrame } from "../../lib/frame";
@@ -35,6 +35,8 @@ interface Props {
   /** Snoozed's order (thread ids, soonest first) whenever it changes: the Shell picks the
    *  conversation E / # move on to from it, so triage follows the same order as J / K. */
   onOrder?: (threadIds: string[]) => void;
+  /** The cursor's conversation whenever it changes (null: none): the reading pane follows it. */
+  onCursor?: (threadId: string | null) => void;
 }
 
 type Entry = SnoozeItem & { kind: "snooze" | "remind"; cancelOnReply?: boolean };
@@ -55,7 +57,7 @@ function withDetail(s: Entry): Display {
   };
 }
 
-export function SnoozedView({ accounts, mine, now, active, openId = null, following = false, onOpen, onOrder }: Props) {
+export function SnoozedView({ accounts, mine, now, active, openId = null, following = false, onOpen, onOrder, onCursor }: Props) {
   const [items, setItems] = useState<SnoozeItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cursor, setCursor] = useState(0);
@@ -117,6 +119,13 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
     return all.map(withDetail);
   }, [items, now, remindVersion]); // eslint-disable-line react-hooks/exhaustive-deps
   const cur = shown[Math.min(cursor, shown.length - 1)];
+  const curId = cur?.threadId ?? null;
+  const onCursorRef = useRef(onCursor);
+  onCursorRef.current = onCursor;
+  useLayoutEffect(() => {
+    onCursorRef.current?.(curId);
+  }, [curId]);
+  useEffect(() => () => onCursorRef.current?.(null), []);
   const orderKey = shown.map((s) => s.threadId).join("\n");
   useEffect(() => {
     onOrder?.(orderKey ? orderKey.split("\n") : []);
