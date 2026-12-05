@@ -34,10 +34,11 @@ export function questionRows(options: { value: string; note: string }[], contact
   return rows;
 }
 
-/** What ↵ submits: typed text wins over the highlighted row. */
-export function questionAnswer(typed: string, rows: QuestionRow[], hi: number): { value: string; option: number | null } {
+/** What ↵ submits: the highlighted row when he moved to it after his last keystroke (or the field
+ *  is empty), else the typed text. `hi` −1: no row highlighted. */
+export function questionAnswer(typed: string, rows: QuestionRow[], hi: number, navigated = false): { value: string; option: number | null } {
   const t = typed.trim();
-  if (t) {
+  if (t && !(navigated && hi >= 0)) {
     const same = rows.find((r) => !r.blank && r.value.toLowerCase() === t.toLowerCase());
     return { value: same ? same.value : t, option: same ? same.option : null };
   }
@@ -54,14 +55,20 @@ export function whenPreview(kind: string, text: string, now = new Date()): strin
 
 export function ChipQuestion({ set, index, view }: { set: AiChipSet; index: number; view: Extract<ChipEntry["view"], { kind: "question" }> }) {
   const chip = set.chips[index];
-  const need = chip.needs!;
+  const need = view.need ?? chip.needs!;
   const [typed, setTyped] = useState("");
   const [hi, setHi] = useState(0);
+  /** He moved the highlight (↑ / ↓) since his last keystroke: ↵ takes the row, not the text. */
+  const [navigated, setNavigated] = useState(false);
   const [contacts, setContacts] = useState<ContactSuggestionLike[]>([]);
   const field = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const rows = questionRows(need.options, contacts);
   const choice = need.kind === "choice";
+  /** With text typed and no move since, no row is highlighted (the screen shows what ↵ does),
+   *  except a person's first contact match, which ↵ takes (Tab keeps the literal text). */
+  const firstContact = need.kind === "person" && typed.trim() ? rows.findIndex((r) => !r.blank && r.option === null) : -1;
+  const shownHi = !typed.trim() || navigated ? hi : firstContact;
 
   useLayoutEffect(() => {
     (choice ? root.current : field.current)?.focus({ preventScroll: true });
@@ -99,13 +106,23 @@ export function ChipQuestion({ set, index, view }: { set: AiChipSet; index: numb
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
-      submit(questionAnswer(choice ? "" : typed, rows, hi));
+      submit(questionAnswer(choice ? "" : typed, rows, shownHi, navigated || shownHi >= 0));
+      return;
+    }
+    if (e.key === "Tab" && !mod && firstContact >= 0 && !navigated) {
+      // Keep the literal text: no contact highlighted.
+      e.preventDefault();
+      e.stopPropagation();
+      setNavigated(true);
+      setHi(-1);
       return;
     }
     if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !mod) {
       e.preventDefault();
       e.stopPropagation();
-      setHi((h) => (h + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);
+      const from = shownHi < 0 ? (e.key === "ArrowDown" ? -1 : 0) : shownHi;
+      setHi((from + (e.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length);
+      setNavigated(true);
       return;
     }
     const d = mod && !e.altKey && !e.shiftKey ? /^Digit([1-3])$/.exec(e.code ?? "") : null;
@@ -141,14 +158,17 @@ export function ChipQuestion({ set, index, view }: { set: AiChipSet; index: numb
             ref={field}
             className="chip-q-input"
             value={typed}
-            onChange={(e) => setTyped(e.target.value)}
+            onChange={(e) => {
+              setTyped(e.target.value);
+              setNavigated(false);
+            }}
             onKeyDown={onKey}
             autoComplete="off"
             spellCheck={false}
             role="combobox"
             aria-expanded="true"
             aria-controls={`chip-q-rows-${set.threadId}`}
-            aria-activedescendant={typed.trim() ? undefined : `chip-q-${set.threadId}-${hi}`}
+            aria-activedescendant={shownHi >= 0 ? `chip-q-${set.threadId}-${shownHi}` : undefined}
             placeholder={need.kind === "amount" ? "Amount" : need.kind === "date" ? "A date, e.g. Friday" : need.kind === "time" ? "A time, e.g. Wed 11 am" : need.kind === "person" ? "A name" : "Your answer"}
           />
           {preview && <span className="chip-q-preview">→ {preview}</span>}
@@ -160,10 +180,13 @@ export function ChipQuestion({ set, index, view }: { set: AiChipSet; index: numb
             key={`${r.value}-${i}`}
             id={`chip-q-${set.threadId}-${i}`}
             role="option"
-            aria-selected={i === hi}
-            className={`chip-q-row${i === hi ? " is-hi" : ""}${r.blank ? " chip-q-row--blank" : ""}`}
+            aria-selected={i === shownHi}
+            className={`chip-q-row${i === shownHi ? " is-hi" : ""}${r.blank ? " chip-q-row--blank" : ""}`}
             onMouseDown={(e) => e.preventDefault()}
-            onMouseEnter={() => setHi(i)}
+            onMouseEnter={() => {
+              setHi(i);
+              setNavigated(true);
+            }}
             onClick={() => submit(r.blank ? { value: "", option: null } : { value: r.value, option: r.option })}
           >
             {r.option !== null ? <kbd className="chip-q-key">⌘{r.option + 1}</kbd> : <span className="chip-q-key" />}

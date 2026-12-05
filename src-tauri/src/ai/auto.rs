@@ -310,7 +310,7 @@ impl super::AiSink for ChipsOnly {
 }
 
 /// `reply_state` key of the day's count of background chip sets.
-pub(crate) fn chips_quota_key(now: i64) -> String {
+fn chips_quota_key(now: i64) -> String {
     format!("auto:chips:{}", local_day(now))
 }
 
@@ -1111,7 +1111,7 @@ impl AutoAi {
             // Counted before the request goes (its task gives the place back if it fails), and
             // only for a request that went: a refusal costs nothing.
             let _ = db.reply_state_set(&key, &(used + 1).to_string());
-            match self.ai.chips_request_with(&args, mail.clone(), Arc::new(ChipsOnly(self.sink.clone())), true) {
+            match self.ai.chips_request_with(&args, mail.clone(), Arc::new(ChipsOnly(self.sink.clone())), Some(key.clone())) {
                 Ok(_) => {
                     used += 1;
                     started += 1;

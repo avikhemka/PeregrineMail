@@ -7,7 +7,7 @@
 // (useSyncExternalStore), like the rest of the app's front state; nothing here sends anything.
 
 import { useSyncExternalStore } from "react";
-import { api, type AiChip, type AiChipSet, type AiChipsEvent, type AiErrorEvent } from "../../lib/api";
+import { api, type AiChip, type AiChipNeed, type AiChipSet, type AiChipsEvent, type AiErrorEvent } from "../../lib/api";
 import { describeAiError, type AiErrorView } from "../ai/errors";
 
 /** §3.2: the row's state. */
@@ -23,14 +23,22 @@ export interface ChipEntry {
   /** Index of the highlighted chip (← / →; the preview line follows it). */
   highlight: number;
   /** The one question or the answer-each sheet, in place of the row. */
-  view: { kind: "row" } | { kind: "question"; chipId: string; answers?: { ask: string; option: string }[]; skipAsks?: string[] } | { kind: "combine"; chipId: string };
+  view:
+    | { kind: "row" }
+    /** `need`: the question this pick asks (answer each: the kept value option's, §3.5). */
+    | { kind: "question"; chipId: string; need?: AiChipNeed; answers?: { ask: string; option: string }[]; skipAsks?: string[] }
+    | { kind: "combine"; chipId: string };
   /** A digit pressed while loading: picks that slot when the chips land (≤ 3 s). */
   pending: { digit: number; at: number } | null;
   /** He sent a reply from here (optimistic "You replied" until the extras say so). */
   replied: number | null;
+  /** The thread's non-draft count last seen (a newer one from someone else ends "You replied"). */
+  count: number | null;
+  /** A reply from here is scheduled (Send later): its time, shown instead of "You replied". */
+  scheduled: string | null;
 }
 
-const EMPTY: ChipEntry = { set: null, seenCount: null, loading: null, error: null, highlight: 0, view: { kind: "row" }, pending: null, replied: null };
+const EMPTY: ChipEntry = { set: null, seenCount: null, loading: null, error: null, highlight: 0, view: { kind: "row" }, pending: null, replied: null, count: null, scheduled: null };
 
 /** A digit pressed in `loading` picks when the chips land within this long. */
 export const QUEUE_MS = 3000;
@@ -73,25 +81,54 @@ export function seedChips(threadId: string, set: AiChipSet | null | undefined, n
     emit();
     return;
   }
+  // "You replied" (optimistic) ends when the backend's current set says nothing of it: the
+  // other side answered and new chips came for it.
+  const replied = cur?.replied ?? null;
+  const keepReplied = replied !== null && !(set.current && set.quiet === null && cur?.set?.version !== set.version);
   if (cur?.set && cur.set.version === set.version) {
     // Same plan: keep what the UI knows (highlight, a kept draft), take the backend's staleness.
-    entries.set(threadId, { ...cur, set: { ...set, chips: set.chips.map((c) => ({ ...c, draftId: c.draftId ?? cur.set!.chips.find((x) => x.id === c.id)?.draftId ?? null })) }, seenCount: set.current ? nonDraft : cur.seenCount });
+    entries.set(threadId, {
+      ...cur,
+      set: { ...set, chips: set.chips.map((c) => ({ ...c, draftId: c.draftId ?? cur.set!.chips.find((x) => x.id === c.id)?.draftId ?? null })) },
+      seenCount: set.current ? nonDraft : cur.seenCount,
+      replied: keepReplied ? replied : null,
+      scheduled: keepReplied ? cur.scheduled : null,
+    });
   } else {
     const keepView = cur && cur.view.kind !== "row" && cur.set?.version === set.version;
-    entries.set(threadId, { ...(cur ?? EMPTY), set, seenCount: set.current ? nonDraft : nonDraft - set.newerMessages, highlight: 0, view: keepView ? cur!.view : { kind: "row" }, error: null });
+    entries.set(threadId, {
+      ...(cur ?? EMPTY),
+      set,
+      seenCount: set.current ? nonDraft : nonDraft - set.newerMessages,
+      highlight: 0,
+      view: keepView ? cur!.view : { kind: "row" },
+      error: null,
+      replied: keepReplied ? replied : null,
+      scheduled: keepReplied ? (cur?.scheduled ?? null) : null,
+    });
   }
   emit();
 }
 
-/** The thread's non-draft count changed (a delta): a set from fewer messages is stale. */
-export function noteCount(threadId: string, nonDraft: number): void {
+/** The thread's non-draft count changed (a delta): a set from fewer messages is stale, and a
+ *  newer message that is not his own ends "You replied". `newestMine`: the newest non-draft
+ *  message is his. */
+export function noteCount(threadId: string, nonDraft: number, newestMine = false): void {
   const cur = entries.get(threadId);
-  if (!cur?.set || cur.seenCount === null || !cur.set.current) return;
-  if (nonDraft > cur.seenCount) {
-    // A question open on the old plan closes to the stale row (§18).
-    entries.set(threadId, { ...cur, set: { ...cur.set, current: false, newerMessages: nonDraft - cur.seenCount }, view: { kind: "row" }, pending: null });
-    emit();
+  if (!cur) return;
+  let next: ChipEntry = cur.count === nonDraft ? cur : { ...cur, count: nonDraft };
+  let changed = false;
+  if (cur.count !== null && nonDraft > cur.count && !newestMine && cur.replied !== null) {
+    next = { ...next, replied: null, scheduled: null };
+    changed = true;
   }
+  if (next.set && next.seenCount !== null && next.set.current && nonDraft > next.seenCount) {
+    // A question open on the old plan closes to the stale row (§18).
+    next = { ...next, set: { ...next.set, current: false, newerMessages: nonDraft - next.seenCount }, view: { kind: "row" }, pending: null };
+    changed = true;
+  }
+  if (next !== cur) entries.set(threadId, next);
+  if (changed) emit();
 }
 
 export function startLoading(threadId: string, requestId: string | null): void {
@@ -106,14 +143,20 @@ export function failLoading(threadId: string, err: AiErrorView): void {
   patchEntry(threadId, { loading: null, error: err, pending: null });
 }
 
-/** `ai:chips`: a chips call landed, or a preparation finished (same order, `prepared` set). */
+/** `ai:chips`: a chips call landed, or a preparation finished (same order, `prepared` set). A
+ *  set the store already holds as stale stays stale (the event can be older than the newest
+ *  message); `nonDraft` (else the count last seen) anchors staleness for event-borne sets. */
 export function landChips(e: AiChipsEvent, nonDraft?: number): void {
   const cur = chipEntry(e.threadId);
   const same = cur.set?.version === e.chips.version;
+  const staleHere = same && !!cur.set && !cur.set.current;
+  const incoming = staleHere ? { ...e.chips, current: false, newerMessages: Math.max(cur.set!.newerMessages, e.chips.newerMessages) } : e.chips;
+  const count = nonDraft ?? cur.count;
+  const seen = incoming.current ? (count ?? cur.seenCount ?? null) : (cur.seenCount ?? (count !== null ? count - incoming.newerMessages : null));
   entries.set(e.threadId, {
     ...cur,
-    set: same && cur.set ? { ...e.chips, chips: e.chips.chips.map((c) => ({ ...c, draftId: c.draftId ?? cur.set!.chips.find((x) => x.id === c.id)?.draftId ?? null })) } : e.chips,
-    seenCount: nonDraft ?? cur.seenCount ?? null,
+    set: same && cur.set ? { ...incoming, chips: incoming.chips.map((c) => ({ ...c, draftId: c.draftId ?? cur.set!.chips.find((x) => x.id === c.id)?.draftId ?? null })) } : incoming,
+    seenCount: seen,
     loading: cur.loading && (e.requestId === null || cur.loading.requestId === null || cur.loading.requestId === e.requestId) ? null : cur.loading,
     error: null,
     highlight: same ? cur.highlight : 0,
@@ -144,19 +187,35 @@ export function keepDraft(threadId: string, chipId: string, draftId: string | nu
   patchEntry(threadId, (e) => (e.set ? { set: { ...e.set, chips: e.set.chips.map((c) => (c.id === chipId ? { ...c, draftId } : c)) } } : {}));
 }
 
-export function markReplied(threadId: string): void {
+/** ⌘↵ handed a reply to the send queue (`scheduledFor`: Send later, its time label). */
+export function markReplied(threadId: string, scheduledFor: string | null = null): void {
   if (!entries.has(threadId)) return;
-  patchEntry(threadId, { replied: Math.floor(Date.now() / 1000) });
+  patchEntry(threadId, { replied: Math.floor(Date.now() / 1000), scheduled: scheduledFor });
+}
+
+/** The send was undone (or it never went): the row is live again. */
+export function clearReplied(threadId: string): void {
+  const e = entries.get(threadId);
+  if (e && (e.replied !== null || e.scheduled !== null)) patchEntry(threadId, { replied: null, scheduled: null });
+}
+
+/** The composer's chip draft is gone from it (whole-draft ⌘Z) or back: the row says so. */
+export function setDraftingChip(chipId: string | null): void {
+  if (!openComposer || openComposer.chipId === chipId) return;
+  openComposer.chipId = chipId;
+  emit();
 }
 
 // ── composers: one at a time; the chip row is inert while one is open ──
 
 let openComposer: { threadId: string | null; chipId: string | null } | null = null;
 
-/** A composer is on screen until the returned function runs (`chipId`: it holds a chip draft). */
+/** A composer is on screen until the returned function runs (`chipId`: it holds a chip draft).
+ *  Any composer opening drops a digit queued while chips were loading. */
 export function markComposer(threadId: string | null, chipId: string | null): () => void {
   const mine = { threadId, chipId };
   openComposer = mine;
+  for (const [id, e] of entries) if (e.pending) entries.set(id, { ...e, pending: null });
   emit();
   return () => {
     if (openComposer === mine) {
@@ -186,8 +245,10 @@ export function rowState(threadId: string, e: ChipEntry = chipEntry(threadId)): 
   const set = e.set;
   if (e.error && (!set || !set.current)) return "error";
   if (!set) return "hidden";
-  if (set.quiet || e.replied) return "quiet";
-  if (!set.current) return "stale";
+  // A newer message than the plan: stale, even over "No reply needed" (never tell him to file
+  // mail the row has not read); "You replied" stays while nothing newer came from the others.
+  if (!set.current) return e.replied !== null ? "quiet" : "stale";
+  if (set.quiet || e.replied !== null) return "quiet";
   if (!set.chips.length) return "hidden";
   if (set.source === "local") return "local";
   if (set.chips.some((c) => c.draftId)) return "kept";

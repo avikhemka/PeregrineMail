@@ -725,7 +725,9 @@ empty if none). A point with a number, date, name or amount and no source is not
 5. answers: for each ask the chip addresses, the option it takes. When there are two or more asks, the first chip answers all \
 of them with the predicted options and has intent \"answer_all\"; the other chips answer one ask or hand the matter off.\n\
 6. needs: null when the email can be written truthfully from the sources. Otherwise exactly one question of at most 60 \
-characters that the reader can answer in a few words, its kind, a short slot name, and up to 3 suggested answers taken from \
+characters that the reader can answer in a few words, its kind, a short slot name (one word for what is missing; use cap, limit, \
+rate, price, budget, amount, total, advance, deposit, fee, discount, credit, period, days, payment, quantity, date, time or \
+person when one fits), and up to 3 suggested answers taken from \
 the sources, each with the id of its source. Never ask what a source already says. Prefer asking to guessing for anything \
 about money, dates or promises. A chip that would need two questions asks the more important one; the draft will leave the \
 other as a placeholder.\n\

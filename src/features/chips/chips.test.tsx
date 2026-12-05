@@ -221,17 +221,95 @@ describe("pickChip", () => {
     expect(opened[0].chip.skipAsks).toEqual(["a2"]);
   });
 
-  it("a kept draft: the same digit reopens it (no request); another digit discards it first", async () => {
-    const s = set([chip("a", { draftId: "d1" }), chip("b")]);
+  it("a kept draft: the same digit reopens it (no request); another chip's composer replaces it, undoably", async () => {
+    const s = set([chip("a", { draftId: "d1" }), chip("b", { needs: { question: "Which?", kind: "text", slot: "x", options: [] } }), chip("c")]);
     store.seedChips("t1", s, 1);
     pick.pickChip(s, 0);
     await Promise.resolve();
     await Promise.resolve();
     expect(reopened).toHaveLength(1);
     expect(opened).toHaveLength(0);
+    // Opening another chip's question (and backing out) keeps the kept draft.
     pick.pickChip(s, 1);
-    expect(sent.some((x) => x.cmd === "draftDiscard" && (x.args as string[])[0] === "d1")).toBe(true);
-    expect(store.chipEntry("t1").set!.chips[0].draftId).toBeNull();
+    expect(store.rowState("t1")).toBe("question");
+    expect(store.chipEntry("t1").set!.chips[0].draftId).toBe("d1");
+    store.setView("t1", { kind: "row" });
+    // A composer for another chip: the link goes at once, the draft only after the undo window.
+    vi.useFakeTimers();
+    try {
+      pick.pickChip(s, 2);
+      expect(opened).toHaveLength(1);
+      expect(store.chipEntry("t1").set!.chips[0].draftId).toBeNull();
+      expect(sent.some((x) => x.cmd === "draftDiscard")).toBe(false);
+      vi.advanceTimersByTime(pick.REPLACED_UNDO_MS + 10);
+      expect(sent.some((x) => x.cmd === "draftDiscard" && (x.args as string[])[0] === "d1")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("nothing picks while a composer is open (click, digit, queued digit alike)", () => {
+    const s = set([chip("a"), chip("b", { needs: { question: "Which?", kind: "text", slot: "x", options: [] } })]);
+    store.seedChips("t1", s, 1);
+    const done = store.markComposer("t1", null);
+    expect(pick.pickChip(s, 1)).toBe(false);
+    expect(pick.pickOther(s, "t1", "a1")).toBe(false);
+    expect(store.rowState("t1")).toBe("ready");
+    expect(sent.some((x) => x.cmd === "aiReplyFeedback")).toBe(false);
+    done();
+    // A digit queued while loading is dropped as soon as any composer opens.
+    store.startLoading("t1", null);
+    store.queueDigit("t1", 1);
+    const d2 = store.markComposer("t1", null);
+    expect(store.chipEntry("t1").pending).toBeNull();
+    d2();
+  });
+
+  it("answer each: the question follows the kept value option, not the chip's", () => {
+    const asks = [
+      { id: "a1", from: "P", quote: "share the head count", kind: "info" as const, messageId: "t1", due: null, predicted: "v", options: [{ id: "v", label: "Give a number", stance: "value" as const }, { id: "s", label: "Skip", stance: "no" as const }] },
+      { id: "a2", from: "A", quote: "Tuesday 3 pm review", kind: "meeting" as const, messageId: "t1", due: null, predicted: "y", options: [{ id: "y", label: "Join", stance: "yes" as const }, { id: "t", label: "Propose another time", stance: "value" as const }] },
+    ];
+    const c = chip("all", { combine: true, answers: [{ ask: "a1", option: "v" }, { ask: "a2", option: "y" }], needs: { question: "How many people?", kind: "amount", slot: "people", options: [] } });
+    const s = set([c], { asks });
+    expect(pick.questionFor(s, c, [{ ask: "a1", option: "v" }, { ask: "a2", option: "y" }], [])?.question).toBe("How many people?");
+    const other = pick.questionFor(s, c, [{ ask: "a1", option: "v" }, { ask: "a2", option: "t" }], ["a1"]);
+    expect(other).toMatchObject({ question: "Tuesday 3 pm review?", kind: "time" });
+    expect(pick.questionFor(s, c, [{ ask: "a1", option: "s" }, { ask: "a2", option: "y" }], [])).toBeNull();
+    // The sheet sent back unchanged uses the prepared draft.
+    const pc = { ...c, needs: null, prepared: prepared("Both answered.") };
+    const ps = set([pc], { asks });
+    expect(pick.preparedFor(ps, pc, { answers: [{ ask: "a2", option: "y" }, { ask: "a1", option: "v" }], skipAsks: [] })?.body).toBe("Both answered.");
+    expect(pick.preparedFor(ps, pc, { answers: [{ ask: "a1", option: "v" }, { ask: "a2", option: "y" }], skipAsks: ["a2"] })).toBeNull();
+  });
+
+  it("quiet never outranks stale; a newer message from the others ends 'You replied'; undo clears it", () => {
+    store.seedChips("t1", set([], { quiet: { why: "FYI", repliedAt: null } }), 1);
+    expect(store.rowState("t1")).toBe("quiet");
+    store.noteCount("t1", 1);
+    store.noteCount("t1", 2, false);
+    expect(store.rowState("t1")).toBe("stale");
+    // He replied from here: quiet while his own message lands; ends when Ravi answers.
+    store.resetChips();
+    store.seedChips("t1", set([chip("a")]), 1);
+    store.noteCount("t1", 1);
+    store.markReplied("t1");
+    store.noteCount("t1", 2, true);
+    expect(store.rowState("t1")).toBe("quiet");
+    store.noteCount("t1", 3, false);
+    expect(store.rowState("t1")).toBe("stale");
+    // An undone send: live again.
+    store.markReplied("t1");
+    store.clearReplied("t1");
+    expect(store.chipEntry("t1").replied).toBeNull();
+    // A late ai:chips of the same version keeps a stale set stale.
+    store.resetChips();
+    const v = set([chip("a")]);
+    store.seedChips("t1", v, 1);
+    store.noteCount("t1", 1);
+    store.noteCount("t1", 2, false);
+    store.landChips({ requestId: null, threadId: "t1", chips: { ...v, current: true } });
+    expect(store.rowState("t1")).toBe("stale");
   });
 
   it("local chips insert his own past reply", () => {
@@ -259,6 +337,12 @@ describe("the one question", () => {
     expect(question.questionAnswer("  ₹4L ", rows, 0)).toEqual({ value: "₹4L", option: null });
     expect(question.questionAnswer("₹4.2l", rows, 0)).toEqual({ value: "₹4.2L", option: 1 });
     expect(question.questionAnswer("", rows, 2)).toEqual({ value: "", option: null });
+  });
+  it("a row he moved to after typing wins; with nothing moved to, the text does", () => {
+    const people = question.questionRows([], [{ name: "Sita Rai", email: "sita@x.example" } as never]);
+    expect(question.questionAnswer("sit", people, 0, true)).toEqual({ value: "Sita Rai", option: null });
+    expect(question.questionAnswer("sit", people, -1, false)).toEqual({ value: "sit", option: null });
+    expect(question.questionAnswer("sit", people, 0, false)).toEqual({ value: "sit", option: null });
   });
   it("date / time answers show the parsed value", () => {
     const now = new Date("2026-12-02T10:00:00Z");
@@ -303,6 +387,16 @@ describe("answer each", () => {
     s = combine.reduceCombine(s, asks, "down");
     expect(s.row).toBe(1);
   });
+  it("choosing an option by key on a left-out ask brings it back (as a click does)", () => {
+    let s = combine.initialCombine(asks, []);
+    s = combine.reduceCombine(s, asks, "skip");
+    expect(s.skipped).toEqual(["a1"]);
+    s = combine.reduceCombine(s, asks, "right");
+    expect(s.skipped).toEqual([]);
+    s = combine.reduceCombine(s, asks, "skip");
+    s = combine.reduceCombine(s, asks, { pick: 0 });
+    expect(combine.combinePayload(s, asks).answers.map((a) => a.ask)).toEqual(["a1", "a2"]);
+  });
 });
 
 describe("the chip draft", () => {
@@ -334,6 +428,25 @@ describe("the chip draft", () => {
     expect(draft.statusText({ ...base, phase: "flags", spots: 2 })).toBe("From 1 Approve PO-4471 · 2 to look at · ⌘' next");
     expect(draft.statusText({ ...base, phase: "unchecked" })).toBe("From 1 Approve PO-4471 · Not checked");
     expect(draft.statusText({ ...base, phase: "local" })).toMatch(/From your earlier reply · not checked/);
+    expect(draft.statusText({ ...base, phase: "flags", spots: 2, kept: true })).toBe("From 1 Approve PO-4471 · Draft kept · 2 to look at · ⌘' next");
+    expect(draft.statusText({ ...base, phase: "removed" })).toBe("From 1 Approve PO-4471 · Draft removed · ⌘⇧Z put it back");
+  });
+  it("a rewrite that came after he typed keeps the flags of the text on screen", () => {
+    const hi = { id: "f1", kind: "unsupported" as const, severity: "high" as const, text: "₹9,99,000", start: 0, fix: "[amount]", note: "", source: null };
+    const local = { state: "flags" as const, factsChecked: 3, flags: [hi], fixed: 0, sources: [], costUsd: 0.01 };
+    const fin = { state: "checked" as const, factsChecked: 4, flags: [], fixed: 0, sources: [], costUsd: 0.02 };
+    const v = draft.verifyForTouched(local, fin, "Ravi ji, approved for ₹9,99,000.x");
+    expect(v.flags).toEqual([hi]);
+    expect(v.state).toBe("flags");
+    expect(v.costUsd).toBe(0.02);
+    expect(draft.blanksLeft(draft.locateSpots("Ravi ji, approved for ₹9,99,000.x", v.flags))).toBe(1);
+  });
+  it("the two-step send line says what is left", () => {
+    const blank = draft.locateSpots("a [cap] b", []);
+    expect(draft.confirmText(blank)).toBe("1 blank left · ⌘↵ again to send");
+    const red = draft.locateSpots("pay ₹9 now", [{ id: "f", kind: "contradicted", severity: "high", text: "₹9", start: 4, fix: "₹8", note: "", source: null }]);
+    expect(draft.confirmText(red)).toBe("1 flagged spot left · ⌘↵ again to send");
+    expect(draft.confirmText([...blank, ...red], true)).toBe("2 to check · choose the time again to schedule");
   });
   it("the ghost line is never saved", () => {
     const html = draft.chipRegionHtml(draft.ghostHtml("Ravi ji,", "Approves <it>")) + "<div>sig</div>";

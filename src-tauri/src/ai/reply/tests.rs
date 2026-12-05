@@ -70,13 +70,13 @@ pub(crate) fn po_thread() -> ThreadDetail {
 // ------------------------------------------------------------------ fake provider
 
 #[derive(Debug, Clone)]
-struct Seen {
+pub(crate) struct Seen {
     body: serde_json::Value,
 }
 
-struct Fake {
-    base: String,
-    seen: Arc<Mutex<Vec<Seen>>>,
+pub(crate) struct Fake {
+    pub(crate) base: String,
+    pub(crate) seen: Arc<Mutex<Vec<Seen>>>,
 }
 
 fn sse(text: &str) -> Vec<Vec<u8>> {
@@ -92,10 +92,10 @@ fn sse(text: &str) -> Vec<Vec<u8>> {
     v
 }
 
-type Router = Arc<dyn Fn(&serde_json::Value) -> String + Send + Sync>;
+pub(crate) type Router = Arc<dyn Fn(&serde_json::Value) -> String + Send + Sync>;
 
 /// A fake OpenRouter: each request's reply text comes from `route(request body)`.
-async fn fake(route: Router) -> Fake {
+pub(crate) async fn fake(route: Router) -> Fake {
     fake_slow(route, "", 0).await
 }
 
@@ -199,10 +199,10 @@ pub(crate) fn chips_reply() -> String {
     .to_string()
 }
 
-const DRAFT_OK: &str =
+pub(crate) const DRAFT_OK: &str =
     "<plan>Ravi asks approval; approve.</plan>\n<email>Ravi ji,\n\nApproved: PO-4471 for ₹4,82,000 [t1]. Delivery by 12 Dec is fine [t1].\n\nRegards</email>";
 const DRAFT_BAD: &str = "<email>Ravi ji,\n\nApproved for ₹4,20,000 [t1]. I will pay the advance by Friday.\n\nRegards</email>";
-const JUDGE_OK: &str = r#"{"ok": true, "issues": []}"#;
+pub(crate) const JUDGE_OK: &str = r#"{"ok": true, "issues": []}"#;
 
 struct MemMail {
     threads: Mutex<HashMap<String, ThreadDetail>>,
@@ -289,7 +289,7 @@ async fn until(rx: &mut mpsc::UnboundedReceiver<Ev>, stop: impl Fn(&Ev) -> bool)
     }
 }
 
-fn default_router(draft: &'static str, judge: &'static str) -> Router {
+pub(crate) fn default_router(draft: &'static str, judge: &'static str) -> Router {
     Arc::new(move |b: &serde_json::Value| match stage(b) {
         "chips" => chips_reply(),
         "judge" => judge.to_string(),

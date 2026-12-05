@@ -199,8 +199,13 @@ impl Env {
 }
 
 fn env() -> Env {
+    env_at("http://127.0.0.1:9")
+}
+
+/// [`env`] whose AiService (answer chips' calls) talks to `base`.
+fn env_at(base: &str) -> Env {
     let dir = tempfile::tempdir().unwrap();
-    let ai = Arc::new(AiService::new("http://127.0.0.1:9", dir.path().join("peregrine.db"), Box::new(MemKeys::default())));
+    let ai = Arc::new(AiService::new(base, dir.path().join("peregrine.db"), Box::new(MemKeys::default())));
     ai.set_key(Provider::Openrouter, Some(KEY.into())).unwrap();
     ai.settings_set(AiSettingsInput { default_model: Some("test/model".into()), ..Default::default() }).unwrap();
     let fake = Fake::new();
@@ -933,7 +938,9 @@ async fn lite_chips_ride_on_the_line_with_no_extra_request() {
 
 #[tokio::test]
 async fn answer_chips_auto_is_opt_in_and_capped_per_day() {
-    let e = env();
+    // Answer chips' own calls go to a fake provider (the queue's line calls to the transport).
+    let chips_fake = crate::ai::reply::tests::fake(crate::ai::reply::tests::default_router(crate::ai::reply::tests::DRAFT_OK, crate::ai::reply::tests::JUDGE_OK)).await;
+    let e = env_at(&chips_fake.base);
     e.set(reg::AUTO_SUMMARIES_KEY, json!(true));
     e.auto.set_mail(e.mail.clone());
     e.fake.set(|req| {
@@ -955,4 +962,23 @@ async fn answer_chips_auto_is_opt_in_and_capped_per_day() {
     assert_eq!(used().as_deref(), Some("1"), "capped at ai.chips.autoPerDay");
     let _ = e.run(NOW + 20).await;
     assert_eq!(used().as_deref(), Some("1"));
+    // A request that fails gives its place back; one that is refused never takes one.
+    let f = env();
+    f.set(reg::AUTO_SUMMARIES_KEY, json!(true));
+    f.set(reg::CHIPS_AUTO_KEY, json!(true));
+    f.set(reg::CHIPS_AUTO_PER_DAY_KEY, json!(5));
+    f.auto.set_mail(f.mail.clone());
+    f.fake.set(|_| Ok(("Ana asks.\nAction for you: Yes".to_string(), usage(500))));
+    let fdb = f.ai.appdb().unwrap();
+    let k = chips_quota_key(NOW);
+    let _ = f.run(NOW).await;
+    let t0 = std::time::Instant::now();
+    while fdb.reply_state_get(&k).unwrap().as_deref().is_some_and(|v| v != "0") && t0.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(fdb.reply_state_get(&k).unwrap().as_deref(), Some("0"), "the provider was unreachable: no place used");
+    f.ai.chips_settings_set(&crate::types::AiChipsSettingsInput { enabled: Some(false), ..Default::default() }).unwrap();
+    f.mail.push_message("t1", "Another one?");
+    let _ = f.run(NOW + 10).await;
+    assert_eq!(fdb.reply_state_get(&k).unwrap().as_deref(), Some("0"), "chips off: nothing counted");
 }

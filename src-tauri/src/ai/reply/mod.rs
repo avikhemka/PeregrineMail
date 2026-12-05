@@ -475,13 +475,14 @@ impl AiService {
     /// `ai_chips_request`: the chips call (user-triggered: ⇧S / ↻ with chips on). Emits
     /// `ai:chips` (again when a preparation finishes) or `ai:error`.
     pub fn chips_request(self: &Arc<Self>, args: &AiChipsArgs, mail: Arc<dyn MailSource>, sink: Arc<dyn AiSink>) -> CmdResult<AiStarted> {
-        self.chips_request_with(args, mail, sink, false)
+        self.chips_request_with(args, mail, sink, None)
     }
 
-    /// [`chips_request`](Self::chips_request); `auto`: from the automatic queue (`ai.chips.auto`):
-    /// slot 2 is never prepared there (§9.1), and a request that fails gives its place in the
-    /// day's allowance back.
-    pub fn chips_request_with(self: &Arc<Self>, args: &AiChipsArgs, mail: Arc<dyn MailSource>, sink: Arc<dyn AiSink>, auto: bool) -> CmdResult<AiStarted> {
+    /// [`chips_request`](Self::chips_request); `auto_quota`: from the automatic queue
+    /// (`ai.chips.auto`), the `reply_state` key of the day's allowance it counted against: slot 2
+    /// is never prepared there (§9.1), and a request that fails gives its place back.
+    pub fn chips_request_with(self: &Arc<Self>, args: &AiChipsArgs, mail: Arc<dyn MailSource>, sink: Arc<dyn AiSink>, auto_quota: Option<String>) -> CmdResult<AiStarted> {
+        let auto = auto_quota.is_some();
         let cfg = self.chips_settings();
         if !cfg.enabled {
             return Err(err("chips-off", "Answer chips are turned off in Settings."));
@@ -532,8 +533,8 @@ impl AiService {
                 Err(e) => {
                     log::info!("ai chips: request failed: {}", e.code);
                     me.note_chips_failed(&b.f.thread_id);
-                    if auto {
-                        me.refund_auto_chips();
+                    if let Some(k) = &auto_quota {
+                        me.refund_auto_chips(k);
                     }
                     rec2.record_later(e.usage.clone(), spend::OUTCOME_ERROR);
                     sink.error(AiErrorEvent { request_id: rid2, code: e.code, message: e.message, retry_after: e.retry_after });
@@ -1531,12 +1532,11 @@ impl AiService {
     }
 
     /// A background chips call failed: its place in the day's allowance comes back.
-    fn refund_auto_chips(&self) {
+    fn refund_auto_chips(&self, key: &str) {
         let Ok(db) = self.appdb() else { return };
-        let key = super::auto::chips_quota_key(crate::appdb::now_unix());
-        let used: u32 = db.reply_state_get(&key).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let used: u32 = db.reply_state_get(key).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
         if used > 0 {
-            let _ = db.reply_state_set(&key, &(used - 1).to_string());
+            let _ = db.reply_state_set(key, &(used - 1).to_string());
         }
     }
 

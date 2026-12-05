@@ -20,7 +20,8 @@ import type { EditorHandle } from "../composer/Editor";
 import { cleanBody, htmlToText, textToParagraphs } from "../ai/insert";
 import { aiBus } from "../ai/store";
 import { describeAiError } from "../ai/errors";
-import { chipEntry, keepDraft, markComposer, markReplied, rowState, seedChips, subscribe } from "./chipsStore";
+import { chipEntry, clearReplied, keepDraft, markComposer, markReplied, rowState, seedChips, setDraftingChip, subscribe } from "./chipsStore";
+import { keptVerify } from "./pickChip";
 import { benchAfterPaint, benchPush } from "./bench";
 import { keymap } from "../../lib/keys";
 
@@ -121,6 +122,15 @@ export function blanksLeft(spots: readonly Spot[]): number {
   return spots.filter((s) => s.kind === "placeholder" || s.severity === "high").length;
 }
 
+/** The two-step send's line, worded by what is left: "1 blank left", "2 flagged spots left",
+ *  "3 to check"; then how to go on (⌘↵ again, or the time again for Send later). */
+export function confirmText(spots: readonly Spot[], later = false): string {
+  const blanks = spots.filter((s) => s.kind === "placeholder").length;
+  const red = spots.filter((s) => s.kind !== "placeholder" && s.severity === "high").length;
+  const what = !red ? `${blanks} ${blanks === 1 ? "blank" : "blanks"} left` : !blanks ? `${red} flagged ${red === 1 ? "spot" : "spots"} left` : `${blanks + red} to check`;
+  return `${what} · ${later ? "choose the time again to schedule" : "⌘↵ again to send"}`;
+}
+
 /** Apply `find → replace` edits to plain text (first occurrence each); the ones that applied. */
 export function applyEditsText(text: string, edits: readonly AiEdit[]): { text: string; applied: AiEdit[] } {
   let t = text;
@@ -134,9 +144,19 @@ export function applyEditsText(text: string, edits: readonly AiEdit[]): { text: 
   return { text: t, applied };
 }
 
+/** A final `ai:verify` that carries a rewrite he did not get (he typed in the draft): its flags
+ *  describe the rewrite, not the text on screen. Keep the flags of the text he has, add the
+ *  event's that occur in it, and take the rest (state, cost, sources) from the event. */
+export function verifyForTouched(prev: AiVerify | null, next: AiVerify, own: string): AiVerify {
+  const kept = prev?.flags ?? [];
+  const more = next.flags.filter((f) => f.text && own.includes(f.text) && !kept.some((k) => k.text === f.text && k.kind === f.kind));
+  const flags = [...kept, ...more];
+  return { ...next, flags, factsChecked: prev?.factsChecked ?? next.factsChecked, state: next.state === "unchecked" ? "unchecked" : flags.some((f) => f.severity !== "info") ? "flags" : "checked" };
+}
+
 /** The status line's text (§3.6). */
-export function statusText(v: { digit: number; label: string; phase: ChipPhase; spots: number; facts: number; cost: number | null; source: AiChipSource; error: string | null }): string {
-  const head = `From ${v.digit} ${v.label}`;
+export function statusText(v: { digit: number; label: string; phase: ChipPhase; spots: number; facts: number; cost: number | null; source: AiChipSource; error: string | null; kept?: boolean }): string {
+  const head = `From ${v.digit} ${v.label}${v.kept && v.phase !== "reopened" ? " · Draft kept" : ""}`;
   switch (v.phase) {
     case "ghost":
     case "streaming":
@@ -155,6 +175,8 @@ export function statusText(v: { digit: number; label: string; phase: ChipPhase; 
       return `${head} · Draft kept`;
     case "error":
       return `${head} · ${v.error ?? "Couldn’t finish"} · ⌘J retry`;
+    case "removed":
+      return `${head} · Draft removed · ⌘⇧Z put it back`;
     default:
       return head;
   }
@@ -294,15 +316,26 @@ export interface ChipDraftDeps {
   onBodyChange: (html: string) => void;
 }
 
+/** What a send of a chip draft hands the send controller. */
+export interface ChipSent {
+  /** The `sent` feedback, run once the message leaves the undo window. */
+  released?: () => void;
+  /** The send was undone (or failed and reopened): the row is live again. */
+  undone: () => void;
+  /** The chip context for the composer the draft reopens in (status line, flags, two-step ⌘↵). */
+  reopen?: ChipComposeInit;
+}
+
 export interface ChipDraftGuard {
   streaming(): boolean;
   /** Stop a stream and drop the ghost (the composer is closing). */
   stop(): void;
-  /** ⌘↵: true = held back once (a blank or a red flag is left); the next ⌘↵ sends. */
-  holdSend(): boolean;
-  /** ⌘↵ handed the draft to the send queue ("You replied" at once). Returns the `sent`
-   *  feedback to run once the message leaves the undo window (never, when the send is undone). */
-  sent(): (() => void) | undefined;
+  /** ⌘↵ (or a Send later time, `later`): true = held back once (a blank or a red flag is left);
+   *  the next one sends. */
+  holdSend(later?: boolean): boolean;
+  /** ⌘↵ handed the draft to the send queue ("You replied" at once; `scheduledFor`: Send later's
+   *  time label, "Reply scheduled for …" instead). */
+  sent(scheduledFor?: string | null): ChipSent | undefined;
   /** The composer closed: kept (Esc) / discarded / empty. */
   closed(how: "kept" | "unscheduled" | "discarded" | "empty", draftId: string | null): void;
 }
@@ -327,6 +360,10 @@ const IDLE: ChipDraftView = { active: false, phase: "removed", line: "", spots: 
 
 interface Session {
   phase: ChipPhase;
+  /** Whole-draft ⌘Z: the region it removed and the line put in its place (⌘⇧Z puts it back). */
+  removed: { region: HTMLElement; blank: HTMLElement; phase: ChipPhase } | null;
+  /** Send later held once: the line says "choose the time again". */
+  armedLater: boolean;
   run: { cancel(): void } | null;
   requestId: string | null;
   verify: AiVerify | null;
@@ -347,7 +384,7 @@ interface Session {
 
 export function useChipDraft(init: ChipComposeInit | undefined, kind: string, threadId: string | undefined, deps: ChipDraftDeps, guard: MutableRefObject<ChipDraftGuard | null>): ChipDraftView {
   const active = !!init && !init.aiBar;
-  const S = useRef<Session>({ phase: init?.reopened ? "reopened" : init?.body != null ? (init.source === "local" ? "local" : "checked") : "ghost", run: null, requestId: null, verify: init?.verify ?? null, extra: [], landed: false, touched: false, armed: false, selected: null, preFix: null, fixed: 0, inserted: "", error: null, model: null, greeting: null });
+  const S = useRef<Session>({ removed: null, armedLater: false, phase: init?.reopened ? "reopened" : init?.body != null ? (init.source === "local" ? "local" : "checked") : "ghost", run: null, requestId: null, verify: init?.verify ?? null, extra: [], landed: false, touched: false, armed: false, selected: null, preFix: null, fixed: 0, inserted: "", error: null, model: null, greeting: null });
   const [view, setView] = useState<ChipDraftView>(IDLE);
   const depsRef = useRef(deps);
   depsRef.current = deps;
@@ -374,19 +411,19 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
       paint({ amber, red });
     } else paint(null);
     spotsRef.current = spots;
-    if (s.phase === "checked" && spots.length) s.phase = "flags";
-    if (s.phase === "flags" && !spots.length) s.phase = s.verify?.state === "unchecked" ? "unchecked" : "checked";
+    if ((s.phase === "checked" || s.phase === "reopened") && spots.length) s.phase = "flags";
+    if (s.phase === "flags" && !spots.length) s.phase = init.reopened && !s.verify ? "reopened" : s.verify?.state === "unchecked" ? "unchecked" : "checked";
     const blanks = blanksLeft(spots);
     if (!blanks) s.armed = false;
     const e = chipEntry(init.threadId);
     const sel = s.selected && spots.find((x) => x.start === s.selected!.start && x.text === s.selected!.text);
     const fixNote = sel?.flag && sel.flag.fix !== null ? `${sel.flag.note}${sel.flag.fix ? " · ⌥↵ use it" : " · ⌥↵ remove it"}` : sel?.flag ? sel.flag.note : null;
     setView({
-      active: s.phase !== "removed",
+      active: s.phase !== "removed" || s.removed !== null,
       phase: s.phase,
-      line: statusText({ digit: init.digit, label: init.label, phase: s.phase, spots: spots.length, facts: s.verify?.factsChecked ?? 0, cost: s.verify?.costUsd ?? null, source: init.source, error: s.error }),
+      line: statusText({ digit: init.digit, label: init.label, phase: s.phase, spots: spots.length, facts: s.verify?.factsChecked ?? 0, cost: s.verify?.costUsd ?? null, source: init.source, error: s.error, kept: !!init.reopened }),
       spots: spots.length,
-      confirm: s.armed ? `${blanks} ${blanks === 1 ? "blank" : "to look at"} left · ⌘↵ again to send` : null,
+      confirm: s.armed ? confirmText(spots, s.armedLater) : null,
       note: fixNote,
       fixed: s.preFix !== null && !s.touched ? `Fixed ${s.fixed} ${s.fixed === 1 ? "thing" : "things"} · ⌘Z undo` : null,
       newer: !!e.set && e.set.version === init.version ? !e.set.current : !!e.set && rowState(init.threadId, e) === "stale",
@@ -514,11 +551,27 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
 
   // ── insert in the frame the composer opens in ──
   useLayoutEffect(() => {
-    if (!active || !init || init.reopened) return;
+    if (!active || !init) return;
     const ed = deps.editor.current;
     const root = ed?.el();
     if (!ed || !root) return;
     const s = S.current;
+    if (init.reopened) {
+      // A kept (or undone) draft: as he left it, with its blanks and flags back and the caret
+      // on the first one. It is his text now: no silent fixes, no whole-draft ⌘Z.
+      s.landed = true;
+      s.touched = true;
+      ed.focus();
+      const map = ownTextMap(root);
+      const first = locateSpots(map.text, s.verify?.flags ?? [])[0];
+      const range = first ? rangeAt(map, first.start, first.end) : null;
+      if (range && first) {
+        selectSpot(range);
+        s.selected = first;
+      }
+      refresh();
+      return;
+    }
     if (init.body !== null) {
       ed.setHtml(chipRegionHtml(textToParagraphs(init.body)));
       s.inserted = init.body;
@@ -566,7 +619,8 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
       const s = S.current;
       if (!s.requestId || e.requestId !== s.requestId) return;
       if (s.phase === "removed" || s.phase === "error") return;
-      s.verify = e.verify;
+      const prev = s.verify;
+      s.verify = s.touched && e.rewrite !== null ? verifyForTouched(prev, e.verify, htmlToText(region()?.innerHTML ?? "")) : e.verify;
       const r = region();
       if (!s.touched && r && (e.edits.length || e.rewrite !== null)) {
         // Applied only while the draft is as it landed: never moves text under his cursor.
@@ -609,6 +663,8 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
     let raf = 0;
     const onInput = () => {
       const s = S.current;
+      // His first real input after a whole-draft ⌘Z: the removed draft is gone for good.
+      if (s.removed) s.removed = null;
       if (s.landed) {
         s.touched = true;
         s.preFix = null;
@@ -646,7 +702,7 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
         if (s.landed && !s.touched && s.phase !== "removed") {
           const r = region();
           if (r) {
-            // Right after it lands: one ⌘Z removes the whole draft.
+            // Right after it lands: one ⌘Z removes the whole draft (⌘⇧Z puts it back).
             e.preventDefault();
             e.stopPropagation();
             const blank = document.createElement("div");
@@ -658,12 +714,27 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
             rg.collapse(true);
             sel?.removeAllRanges();
             sel?.addRange(rg);
+            s.removed = { region: r, blank, phase: s.phase };
             s.phase = "removed";
+            setDraftingChip(null);
             depsRef.current.editor.current?.refresh();
             save();
             refreshRef.current();
           }
         }
+      }
+      if (chord === "mod+shift+z" && !e.repeat && s.removed && s.removed.blank.isConnected) {
+        e.preventDefault();
+        e.stopPropagation();
+        const { region: r, blank, phase } = s.removed;
+        blank.replaceWith(r);
+        s.removed = null;
+        s.phase = phase;
+        setDraftingChip(init!.chipId);
+        caretToEnd(el()!, r);
+        depsRef.current.editor.current?.refresh();
+        save();
+        refreshRef.current();
       }
     };
     const onSel = () => {
@@ -733,7 +804,7 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
   guard.current = {
     streaming: () => active && (S.current.phase === "ghost" || S.current.phase === "streaming"),
     stop: () => stopStream(false),
-    holdSend: () => {
+    holdSend: (later = false) => {
       const s = S.current;
       if (!active || s.phase === "removed") return false;
       if (s.armed) return false;
@@ -742,26 +813,35 @@ export function useChipDraft(init: ChipComposeInit | undefined, kind: string, th
       const spots = locateSpots(ownTextMap(root).text, [...(s.verify?.flags ?? []), ...s.extra]);
       if (!blanksLeft(spots)) return false;
       s.armed = true;
+      s.armedLater = later;
       refreshRef.current();
       return true;
     },
-    sent: () => {
+    sent: (scheduledFor = null) => {
       if (!threadId) return undefined;
-      const e = chipEntry(threadId);
-      markReplied(threadId);
-      if (!active || !init) return undefined;
+      const tid = threadId;
+      const e = chipEntry(tid);
+      markReplied(tid, scheduledFor);
+      const undone = () => clearReplied(tid);
+      if (!active || !init) return { undone };
+      const s = S.current;
       const root = el();
       const sentText = root ? ownTextMap(root).text.trim() : "";
-      const event = { kind: "sent" as const, accountId: init.accountId, threadId: init.threadId, version: init.version, chipId: init.chipId, draftText: S.current.inserted, sentText, msPickToSend: Math.round(performance.now() - init.pickedAt) };
-      if (e.set) keepDraft(threadId, init.chipId, null);
-      // Counted only once the send is final: an undone send reopens the draft and sends again.
-      return () => void api.aiReplyFeedback(event).catch(() => {});
+      const event = { kind: "sent" as const, accountId: init.accountId, threadId: init.threadId, version: init.version, chipId: init.chipId, draftText: s.inserted, sentText, msPickToSend: Math.round(performance.now() - init.pickedAt) };
+      if (e.set) keepDraft(tid, init.chipId, null);
+      return {
+        // Counted only once the send is final: an undone send reopens the draft and sends again.
+        released: () => void api.aiReplyFeedback(event).catch(() => {}),
+        undone,
+        reopen: s.phase === "removed" ? undefined : { ...init, body: null, verify: s.verify, reopened: true },
+      };
     },
     closed: (how, draftId) => {
       if (!active || !init) return;
       if (how === "kept" || how === "unscheduled") {
         if (S.current.phase === "removed" || !draftId) return;
         keepDraft(init.threadId, init.chipId, draftId);
+        keptVerify.set(draftId, S.current.verify);
         void api.aiReplyKeep(init.threadId, init.version, init.chipId, draftId).catch(() => {});
       } else {
         keepDraft(init.threadId, init.chipId, null);

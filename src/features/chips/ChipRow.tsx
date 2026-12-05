@@ -8,8 +8,25 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ThreadDetail } from "../../lib/api";
 import { displayKeys, keymap } from "../../lib/keys";
 import { useAiStatus } from "../ai/store";
+import { useMyEmails } from "../../app/data";
+import { lateShown } from "../scheduled/lateShown";
 import { useChipKeys } from "./chipKeys";
-import { QUEUE_MS, audience, chipMarker, clearPending, draftingChip, loadLocalChips, noteCount, patchEntry, preparedReady, requestChips, setHighlight, useChipEntry, type ChipRowState } from "./chipsStore";
+import {
+  QUEUE_MS,
+  audience,
+  chipMarker,
+  clearPending,
+  composerOpen,
+  draftingChip,
+  loadLocalChips,
+  noteCount,
+  patchEntry,
+  preparedReady,
+  requestChips,
+  setHighlight,
+  useChipEntry,
+  type ChipRowState,
+} from "./chipsStore";
 import { feedback, pickChip, pickOther } from "./pickChip";
 import { ChipQuestion } from "./ChipQuestion";
 import { ChipCombine } from "./ChipCombine";
@@ -28,28 +45,45 @@ const MARKER_TIP: Record<string, string> = { "•": "ready: opens the finished r
 
 const keyOf = (id: string, d: string) => displayKeys(keymap.keysFor(id)[0] ?? d).join("");
 
-export function ChipRow({ threadId, detail, keysActive }: { threadId: string; detail: ThreadDetail; keysActive: boolean }) {
+/** `summaryStale`: the summary card above already says it is behind the newest message (its
+ *  header offers Update), so the row only dims its chips instead of saying it again. */
+export function ChipRow({ threadId, detail, keysActive, summaryStale = false }: { threadId: string; detail: ThreadDetail; keysActive: boolean; summaryStale?: boolean }) {
   const { entry, state } = useChipEntry(threadId);
   const status = useAiStatus();
+  const mine = useMyEmails();
   const set = entry.set;
-  const nonDraft = detail.messages.filter((m) => !m.draft).length;
+  const live = detail.messages.filter((m) => !m.draft);
+  const nonDraft = live.length;
+  const newest = live.reduce<(typeof live)[number] | null>((a, m) => (!a || m.date >= a.date ? m : a), null);
+  const newestMine = !!newest && newest.from.some((p) => mine.has(p.email.toLowerCase()));
   const enabled = status?.chips?.enabled === true;
 
-  // A newer message makes the plan stale (the action row's rule: the message count).
-  useEffect(() => noteCount(threadId, nonDraft), [threadId, nonDraft]);
+  // A newer message makes the plan stale (the action row's rule: the message count); one from
+  // the others also ends "You replied".
+  useEffect(() => noteCount(threadId, nonDraft, newestMine), [threadId, nonDraft, newestMine]);
   // Nothing stored: his own past replies when the provider is out of reach (§6.7, local).
   useEffect(() => {
     if (enabled && !set && !entry.loading && (state === "hidden" || state === "error")) loadLocalChips(threadId, nonDraft);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [threadId, enabled, state]);
-  // A digit pressed while loading picks that slot when the chips land (within 3 s).
+  // A digit pressed while loading picks that slot when the chips land (within 3 s), unless he
+  // has moved on: a composer opened, a modal or the late prompt is up, or he pressed another key.
+  const keysOn = useRef(keysActive);
+  keysOn.current = keysActive;
   useEffect(() => {
     const p = entry.pending;
     if (!p) return;
-    if (Date.now() - p.at > QUEUE_MS) return clearPending(threadId);
+    if (Date.now() - p.at > QUEUE_MS || composerOpen() || lateShown.get() || !keysOn.current) return clearPending(threadId);
     if (state === "loading") {
       const t = setTimeout(() => clearPending(threadId), QUEUE_MS - (Date.now() - p.at) + 5);
-      return () => clearTimeout(t);
+      const onKey = (e: KeyboardEvent) => {
+        if (!/^[1-4]$/.test(e.key) && !["Shift", "Meta", "Control", "Alt", "CapsLock"].includes(e.key)) clearPending(threadId);
+      };
+      window.addEventListener("keydown", onKey, true);
+      return () => {
+        clearTimeout(t);
+        window.removeEventListener("keydown", onKey, true);
+      };
     }
     clearPending(threadId);
     if ((state === "ready" || state === "lite" || state === "local") && set?.chips[p.digit - 1]) pickChip(set, p.digit - 1);
@@ -86,8 +120,9 @@ export function ChipRow({ threadId, detail, keysActive }: { threadId: string; de
     if (idx >= 0) return <ChipCombine set={set} index={idx} />;
   }
 
-  const wrap = (st: ChipRowState, body: React.ReactNode) => (
-    <div className={`chip-row chip-row--${st}`} data-pg-chiprow="" data-pg-chip-state={st}>
+  const wrap = (st: ChipRowState, body: React.ReactNode) => wrapInert(st, false, body);
+  const wrapInert = (st: ChipRowState, inertRow: boolean, body: React.ReactNode) => (
+    <div className={`chip-row chip-row--${st}${inertRow ? " chip-row--inert" : ""}`} data-pg-chiprow="" data-pg-chip-state={st}>
       {body}
     </div>
   );
@@ -120,11 +155,16 @@ export function ChipRow({ threadId, detail, keysActive }: { threadId: string; de
   }
   if (state === "quiet") {
     const q = set?.quiet;
-    const replied = entry.replied ?? (q?.why === "You replied" ? q.repliedAt : null);
+    // He sent the newest message: the core sets `repliedAt` for that case only.
+    const replied = entry.replied ?? q?.repliedAt ?? null;
     return wrap(
       "quiet",
       <div className="chip-line chip-line--note">
-        {replied !== null ? (
+        {entry.scheduled ? (
+          <span className="chip-muted">
+            Reply scheduled for {entry.scheduled} · <OtherInline onPick={() => pickOther(set, threadId, detail.accountId)} keys={otherKeys} text="write again" />
+          </span>
+        ) : replied !== null ? (
           <span className="chip-muted">
             You replied {agoText(replied)} · <OtherInline onPick={() => pickOther(set, threadId, detail.accountId)} keys={otherKeys} text="write again" />
           </span>
@@ -140,12 +180,15 @@ export function ChipRow({ threadId, detail, keysActive }: { threadId: string; de
 
   const hi = Math.min(entry.highlight, Math.max(0, set.chips.length - 1));
   const drafting = draftingChip(threadId);
-  const inert = state === "stale" || state === "drafting";
+  // Any open composer makes the row inert (a click must not open a question behind it).
+  const busy = composerOpen();
+  const inert = state === "stale" || state === "drafting" || busy;
   const current = set.chips[hi];
   const aud = current ? audience(current) : null;
   const optId = (i: number) => `chip-${threadId}-${i}`;
-  return wrap(
+  return wrapInert(
     state,
+    busy && state !== "drafting",
     <>
       {set.riskNote && (
         <div className="chip-risk" role="note">
@@ -182,15 +225,17 @@ export function ChipRow({ threadId, detail, keysActive }: { threadId: string; de
             </button>
           );
         })}
-        {state !== "drafting" && <OtherButton onPick={() => pickOther(set, threadId, detail.accountId)} keys={otherKeys} />}
+        {state !== "drafting" && <OtherButton onPick={() => pickOther(set, threadId, detail.accountId)} keys={otherKeys} disabled={busy} />}
       </div>
       {state === "stale" ? (
-        <div className="chip-preview chip-muted">
-          New message since these ·{" "}
-          <button className="chip-link" onClick={retry} data-tip="Suggest answers for the newest message (asks the model)" data-cmd="ai.summarize">
-            <kbd>{sumKeys}</kbd> update
-          </button>
-        </div>
+        summaryStale ? null : (
+          <div className="chip-preview chip-muted">
+            New message since {set.quiet || !set.chips.length ? "this" : "these"} ·{" "}
+            <button className="chip-link" onClick={retry} data-tip="Suggest answers for the newest message (asks the model)" data-cmd="ai.summarize">
+              <kbd>{sumKeys}</kbd> update
+            </button>
+          </div>
+        )
       ) : current ? (
         <div className="chip-preview" aria-live="polite">
           <span className="chip-gist">{current.gist}</span>
@@ -203,9 +248,18 @@ export function ChipRow({ threadId, detail, keysActive }: { threadId: string; de
   );
 }
 
-function OtherButton({ onPick, keys }: { onPick: () => void; keys: string }) {
+function OtherButton({ onPick, keys, disabled = false }: { onPick: () => void; keys: string; disabled?: boolean }) {
   return (
-    <button className="chip chip--other" data-pg-chip="0" data-tip="Write my own reply with AI" data-cmd="chips.other" tabIndex={-1} onMouseDown={(e) => e.preventDefault()} onClick={onPick}>
+    <button
+      className="chip chip--other"
+      data-pg-chip="0"
+      data-tip="Write my own reply with AI"
+      data-cmd="chips.other"
+      tabIndex={-1}
+      disabled={disabled}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onPick}
+    >
       <span className="chip-digit">{keys}</span>
       <span className="chip-label">Other…</span>
     </button>

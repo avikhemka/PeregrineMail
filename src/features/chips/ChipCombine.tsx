@@ -63,15 +63,17 @@ export function reduceCombine(s: CombineState, asks: AiAsk[], k: CombineKey): Co
   if (k === "up") return { ...s, row: Math.max(0, s.row - 1) };
   if (k === "down") return { ...s, row: Math.min(asks.length - 1, s.row + 1) };
   if (k === "skip") return { ...s, skipped: s.skipped.includes(ask.id) ? s.skipped.filter((x) => x !== ask.id) : [...s.skipped, ask.id] };
+  // Choosing an option on a left-out ask brings it back (as a click does).
+  const back = s.skipped.filter((x) => x !== ask.id);
   if (k === "left" || k === "right") {
     const i = ask.options.findIndex((o) => o.id === s.chosen[ask.id]);
     const n = ask.options.length;
     const j = Math.max(0, Math.min(n - 1, i + (k === "right" ? 1 : -1)));
-    return { ...s, chosen: { ...s.chosen, [ask.id]: ask.options[j].id } };
+    return { ...s, chosen: { ...s.chosen, [ask.id]: ask.options[j].id }, skipped: back };
   }
   if (typeof k === "object") {
     const o = ask.options[k.pick];
-    return o ? { ...s, chosen: { ...s.chosen, [ask.id]: o.id } } : s;
+    return o ? { ...s, chosen: { ...s.chosen, [ask.id]: o.id }, skipped: back } : s;
   }
   return s;
 }
@@ -94,9 +96,14 @@ export function ChipCombine({ set, index }: { set: AiChipSet; index: number }) {
     chipOpenT0.at = null;
   }, []);
 
+  /** ↵ with every ask left out: nothing to write, and it says so. */
+  const [empty, setEmpty] = useState(false);
   const write = (s: CombineState) => {
     const p = combinePayload(s, asks);
-    if (!p.answers.length) return;
+    if (!p.answers.length) {
+      setEmpty(true);
+      return;
+    }
     pickChip(set, index, p, false);
   };
   // Esc with focus outside the sheet (a click elsewhere): the sheet closes first.
@@ -121,6 +128,7 @@ export function ChipCombine({ set, index }: { set: AiChipSet; index: number }) {
     if (e.repeat && (k === "write" || k === "skip" || k === "back")) return;
     if (k === "back") return backToRow(set.threadId);
     if (k === "write") return write(st);
+    setEmpty(false);
     setSt((s) => reduceCombine(s, asks, k));
   };
 
@@ -140,9 +148,15 @@ export function ChipCombine({ set, index }: { set: AiChipSet; index: number }) {
       <div className="chip-sheet-head">
         <span className="chip-q-title">Answer each</span>
         <span className="ai-spacer" />
-        <span className="chip-muted">
-          <kbd>↵</kbd> write {kept < asks.length ? `${kept} of ${asks.length}` : ""}
-        </span>
+        {kept === 0 ? (
+          <span className={`chip-muted${empty ? " chip-sheet-empty" : ""}`} role={empty ? "status" : undefined}>
+            Nothing left to answer · <kbd>⌫</kbd> to put one back
+          </span>
+        ) : (
+          <span className="chip-muted">
+            <kbd>↵</kbd> write {kept < asks.length ? `${kept} of ${asks.length}` : ""}
+          </span>
+        )}
       </div>
       {asks.map((a, r) => {
         const out = st.skipped.includes(a.id);

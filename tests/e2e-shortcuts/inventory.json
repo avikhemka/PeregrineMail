@@ -3934,7 +3934,7 @@
         "escape",
         "any"
       ],
-      "effect": "↵ with an empty field takes the highlighted row (the top suggestion first), with text takes the text; ↑/↓ move the highlight (last row: Leave blank → [slot]); ⌘1–⌘3 take a suggestion at once; digits and letters type into the field; Esc goes back to the chips with focus on the page",
+      "effect": "↵ with an empty field takes the highlighted row (the top suggestion first), with text takes the text unless ↑/↓ moved to a row after the last keystroke (then the row, e.g. a matching contact); ↑/↓ move the highlight (last row: Leave blank → [slot]); ⌘1–⌘3 take a suggestion at once; digits and letters type into the field; Esc goes back to the chips with focus on the page",
       "source": "src/features/chips/ChipQuestion.tsx",
       "works": [
         "chip-question"
@@ -4002,7 +4002,7 @@
       "keys": [
         "mod+z"
       ],
-      "effect": "right after the draft lands (untouched), one ⌘Z removes the whole draft; after a silent fix it undoes the fix",
+      "effect": "right after the draft lands (untouched), one ⌘Z removes the whole draft (⌘⇧Z puts it back until he types); after a silent fix it undoes the fix",
       "source": "src/features/chips/chipDraft.ts",
       "works": [
         "chip-draft"

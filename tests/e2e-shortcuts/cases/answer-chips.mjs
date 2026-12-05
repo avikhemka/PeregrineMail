@@ -302,7 +302,18 @@ test("0 opens Reply all with the AI bar open and focused", { query: Q, covers: [
 test("Stale (?chips=stale): after the delta the row is dimmed and 1 does nothing; ⇧S refreshes it", { query: { chips: "stale" } }, async (app) => {
   await openFixture(app);
   let s = await cpUntil(app, (x) => x.state === "stale", "stale after the new message", 5000);
-  assert.match(s.rowText, /New message since these/);
+  // The summary card above already says it is behind (its header offers Update): the row only
+  // dims its chips; 0 Other… is not dimmed (it still works).
+  const card = await app.eval(() => {
+    const row = document.querySelector("[data-pg-chiprow]");
+    const other = row?.querySelector('[data-pg-chip="0"]');
+    const one = row?.querySelector('[data-pg-chip="1"]');
+    return { text: (document.querySelector(".ai-summary, section.ai-sum, [data-pg-summary]")?.textContent ?? document.body.textContent ?? "").replace(/\s+/g, " "), other: other ? getComputedStyle(other).opacity : null, one: one ? getComputedStyle(one).opacity : null };
+  });
+  assert.doesNotMatch(s.rowText, /New message since/, "said once, by the card");
+  assert.match(card.text, /Update/);
+  assert.equal(card.other, "1", "0 Other… is not dimmed");
+  assert.equal(card.one, "0.5", "the chips are");
   await chipKeysInert(app, "a stale row", ["1", "2"]);
   await app.press("shift+s");
   s = await cpUntil(app, (x) => x.state === "ready", "fresh chips", 6000);
@@ -345,6 +356,22 @@ test("Loading (?chips=loading): 1 pressed before the chips land picks chip 1 whe
   await sleep(2400);
   s = await cp(app);
   assert.equal(s.composer, null, "nothing opened on the next conversation");
+});
+
+test("Loading: 1 then R: the reply composer keeps focus when the chips land (the queued digit is dropped)", { query: { chips: "loading" } }, async (app) => {
+  await app.openThread();
+  await app.press("shift+s");
+  await cpUntil(app, (x) => x.state === "loading", "loading row");
+  await app.press("1", "r");
+  let s = await cpUntil(app, (x) => x.composer?.focusBody, "Reply composer, focus in the body");
+  await app.type("Thanks");
+  s = await cpUntil(app, (x) => x.chips.length > 0 && x.state !== "loading", "chips landed", 5000);
+  await sleep(200);
+  s = await cp(app);
+  assert.equal(s.question, null, "no question opened behind the composer");
+  assert.ok(s.composer?.focusBody, "focus still in the composer body");
+  assert.match(s.composer.own, /Thanks/);
+  assert.equal(s.picks, 0, "no pick logged");
 });
 
 test("Offline (?chips=offline): chips from his own replies; 1 inserts his past reply with no request", { query: { chips: "offline" } }, async (app) => {
@@ -431,7 +458,48 @@ test("⌘Z right after a prepared draft lands removes the whole draft in one ste
   await app.press("mod+z");
   s = await cp(app);
   assert.equal(s.composer.own, "", "the draft is gone");
-  assert.equal(s.composer.status, null, "no chip status left");
+  assert.match(s.composer.status ?? "", /Draft removed · ⌘⇧Z put it back/, "it says how to get it back");
+  // ⌘⇧Z puts it back (a redo the editor's own stack never had).
+  await app.press("mod+shift+z");
+  s = await cpUntil(app, (x) => /Approved\./.test(x.composer?.own ?? ""), "the draft is back");
+  assert.doesNotMatch(s.composer.status ?? "", /Draft removed/);
+});
+
+test("Send later on a chip draft with a blank: the first time picked holds it ('choose the time again'); the second schedules", { query: Q }, async (app) => {
+  await openFixture(app);
+  await app.press("2");
+  await cpUntil(app, (x) => x.question?.focused, "question");
+  await app.press("mod+2");
+  await cpUntil(app, (x) => x.composer?.phase === "flags", "one blank", 6000);
+  await app.press("mod+shift+l");
+  await app.page.waitForSelector("[role=dialog].when");
+  await app.press("mod+1");
+  let s = await cpUntil(app, (x) => /choose the time again to schedule/.test(x.composer?.confirm ?? ""), "held once");
+  assert.ok(s.composer, "not scheduled");
+  await app.press("mod+shift+l");
+  await app.page.waitForSelector("[role=dialog].when");
+  await app.press("mod+1");
+  s = await cpUntil(app, (x) => !x.composer, "scheduled");
+  // The row says it is scheduled, not that he replied.
+  s = await cpUntil(app, (x) => /Reply scheduled for/.test(x.rowText ?? ""), "row: scheduled");
+});
+
+test("Undo send: the row is live again and the draft reopens with its chip status and two-step ⌘↵", { query: Q }, async (app) => {
+  await openFixture(app);
+  await app.press("2");
+  await cpUntil(app, (x) => x.question?.focused, "question");
+  await app.press("mod+2");
+  await cpUntil(app, (x) => x.composer?.phase === "flags", "one blank", 6000);
+  await app.press("mod+enter");
+  await cpUntil(app, (x) => /1 blank left/.test(x.composer?.confirm ?? ""), "held once");
+  await app.press("mod+enter");
+  await cpUntil(app, (x) => !x.composer && x.state === "quiet", "sent: You replied");
+  await app.press("z");
+  let s = await cpUntil(app, (x) => x.composer, "undone: the draft reopened", 4000);
+  assert.match(s.composer.status ?? "", /Draft kept|to look at/, "the chip context came back");
+  await app.press("escape");
+  s = await cpUntil(app, (x) => !x.composer, "closed");
+  assert.notEqual(s.state, "quiet", "the row is not stuck on 'You replied'");
 });
 
 test("Typing while the draft streams stops it and keeps what was typed", { query: { chips: "slow" } }, async (app) => {

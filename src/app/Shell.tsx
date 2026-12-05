@@ -927,7 +927,11 @@ export function Shell() {
     setComposer(null);
     const sentRow = req.threadId ? (rows.loadedRows().find((x) => x.id === req.threadId) ?? rowFromDetail(req.threadId)) : null;
     void sendDraft(req, {
-      reopen: reopenDraft,
+      // An undone (or failed) send reopens with its chip context, and the row is live again.
+      reopen: (d) => {
+        req.onUndone?.();
+        reopenDraft(d, req.chip);
+      },
       // CMP-8: the backend echoes the thread to mark done (archiveThread on replies).
       onReleased: (archiveThreadId) => {
         req.onReleased?.();

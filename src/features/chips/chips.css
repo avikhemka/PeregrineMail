@@ -82,9 +82,17 @@
 .chip:disabled {
   opacity: 0.5;
 }
-.chip-row--stale .chip,
-.chip-row--drafting .chip:not(.chip--open) {
+/* 0 Other… still works on a stale row (§3.2): it is not dimmed with the chips. */
+.chip-row--stale .chip:not(.chip--other),
+.chip-row--drafting .chip:not(.chip--open),
+.chip-row--inert .chip {
   opacity: 0.5;
+}
+.chip-row--inert .chip {
+  pointer-events: none;
+}
+.chip-sheet-empty {
+  color: var(--state-warn);
 }
 
 .chip-preview {

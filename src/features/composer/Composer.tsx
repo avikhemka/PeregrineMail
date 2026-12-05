@@ -87,6 +87,10 @@ export interface SendRequest {
   patch?: DraftPatch;
   /** Runs once the message leaves the undo window (never when it is undone). */
   onReleased?: () => void;
+  /** Runs when the send is undone (or fails) and the draft reopens. */
+  onUndone?: () => void;
+  /** Answer chips: the chip context the reopened draft gets back (status line, flags, ⌘↵ rule). */
+  chip?: ChipComposeInit;
 }
 
 /** ⌘⇧⌫ on a draft with content: it is saved, and deleted only once the undo window closes. */
@@ -492,8 +496,12 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       setConfirmFrom(true);
       return true;
     }
-    // A chip draft with a blank or a red flag left: the first ⌘↵ says so, the second sends.
-    if (!later && chipGuard.current?.holdSend()) return true;
+    // A chip draft with a blank or a red flag left: the first ⌘↵ (or the first Send later time)
+    // says so, the second sends. Most of all for a scheduled send: nobody looks at it again.
+    if (chipGuard.current?.holdSend(!!later)) {
+      if (later) closeLater();
+      return true;
+    }
     // SND-3: keep the original schedule unless a new time was picked. A time that has already
     // passed sends now (the undo window still applies).
     const when = sendTime(later, scheduled, Date.now() / 1000);
@@ -509,7 +517,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     // E4: an untouched default reminder is worked out for the real send time (weekdays only).
     const rem = !remindTouched.current && remind ? autoFor(all, sendAt) : remind;
     finished.current = true;
-    const chipSent = chipGuard.current?.sent();
+    const chipSent = chipGuard.current?.sent(when ? when.label : null);
     autosave.schedule(p);
     onSend({
       prepare: async () => {
@@ -525,7 +533,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       remind: remindOptions(rem),
       remindText: rem ? remindToastText(rem, sendAt) : undefined,
       patch: p,
-      onReleased: chipSent,
+      onReleased: chipSent?.released,
+      onUndone: chipSent?.undone,
+      chip: chipSent?.reopen,
     });
     return true;
   };
