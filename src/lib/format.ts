@@ -29,19 +29,56 @@ export function participantsLabel(ps: Participant[], mine: Set<string>): string 
   return names.join(", ") + (ps.length > 3 ? ` +${ps.length - 3}` : "");
 }
 
+/** Sidebar group of a view (docs/sidebar-redesign.md §2): daily work first, then the records
+ *  of mail, then the rare ones folded under More. */
+export type ViewGroup = "work" | "records" | "more";
+
 /** Role views in sidebar order; `cmd` is the keymap command that goes there (its tooltip shows
- *  the command's current keys, remaps included). */
-export const ROLE_VIEWS: { role: Role; title: string; cmd: string }[] = [
-  { role: "inbox", title: "Inbox", cmd: "go.inbox" },
-  { role: "starred", title: "Starred", cmd: "go.starred" },
-  { role: "thinklater", title: "Think later", cmd: "go.thinkLater" },
-  { role: "snoozed", title: "Reminders", cmd: "go.snoozed" },
-  { role: "sent", title: "Sent", cmd: "go.sent" },
-  { role: "drafts", title: "Drafts", cmd: "go.drafts" },
-  { role: "all", title: "All mail", cmd: "go.all" },
-  { role: "trash", title: "Trash", cmd: "go.trash" },
-  { role: "spam", title: "Spam", cmd: "go.spam" },
+ *  the command's current keys, remaps included). `note` is a second tooltip line that says how
+ *  a view differs from the ones like it. The palette and `viewTitle` read the same array. */
+export const ROLE_VIEWS: { role: Role; title: string; cmd: string; group: ViewGroup; note?: string }[] = [
+  { role: "inbox", title: "Inbox", cmd: "go.inbox", group: "work" },
+  { role: "thinklater", title: "Think later", cmd: "go.thinkLater", group: "work", note: "Parked with no date. Back when you choose." },
+  { role: "snoozed", title: "Reminders", cmd: "go.snoozed", group: "work", note: "Snoozed or reminded. Back at the time you picked." },
+  { role: "starred", title: "Starred", cmd: "go.starred", group: "records" },
+  { role: "drafts", title: "Drafts", cmd: "go.drafts", group: "records" },
+  { role: "sent", title: "Sent", cmd: "go.sent", group: "records" },
+  { role: "all", title: "All mail", cmd: "go.all", group: "records" },
+  { role: "trash", title: "Trash", cmd: "go.trash", group: "more" },
+  { role: "spam", title: "Spam", cmd: "go.spam", group: "more" },
 ];
+
+/**
+ * A short name for an account in the sidebar: its domain when no other account shares it
+ * ("northwind.dev"), else the part before the @ when that is unique ("sam"), else the full
+ * address. The full name and address stay in the tooltip.
+ */
+export function accountShortName(account: Pick<AccountSummary, "id" | "email">, all: readonly Pick<AccountSummary, "id" | "email">[]): string {
+  const email = account.email.trim();
+  const at = email.lastIndexOf("@");
+  if (at <= 0) return email;
+  const local = email.slice(0, at).toLowerCase();
+  const domain = email.slice(at + 1).toLowerCase();
+  const others = all.filter((a) => a.id !== account.id).map((a) => a.email.trim().toLowerCase());
+  if (domain && !others.some((o) => o.slice(o.lastIndexOf("@") + 1) === domain)) return email.slice(at + 1);
+  if (!others.some((o) => o.slice(0, o.lastIndexOf("@")) === local)) return email.slice(0, at);
+  return email;
+}
+
+/** The rail's account initials: the short name's first letter, or its first two when another
+ *  account starts with the same letter. */
+export function accountInitials(accounts: readonly Pick<AccountSummary, "id" | "email">[]): Map<string, string> {
+  const names = accounts.map((a) => [a.id, accountShortName(a, accounts)] as const);
+  const first = (s: string) => (s.match(/[\p{L}\p{N}]/u)?.[0] ?? s[0] ?? "?").toUpperCase();
+  const out = new Map<string, string>();
+  for (const [id, name] of names) {
+    const f = first(name);
+    const clash = names.some(([o, n]) => o !== id && first(n) === f);
+    const letters = name.replace(/[^\p{L}\p{N}]/gu, "");
+    out.set(id, clash && letters.length > 1 ? f + letters[1].toLowerCase() : f);
+  }
+  return out;
+}
 
 export function viewKey(v: View): string {
   return v.kind === "role" ? `role:${v.role}` : `${v.kind}:${v.id}`;

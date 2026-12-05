@@ -2,7 +2,7 @@
    column, a thin bar above it and the decisions below it. Tokens only. */
 
 /* The sidebar goes; the sheet takes the whole window. Specific enough to beat the rail rules
-   (:root[data-sidebar=collapsed] .shell and the narrow-window media query). */
+   (:root[data-rail] .shell). */
 html:root .shell.shell--focus {
   grid-template-columns: minmax(0, 1fr);
 }

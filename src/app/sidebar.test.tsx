@@ -1,4 +1,4 @@
-// Collapsible sidebar: ⌘\ / palette "Toggle sidebar" / the sidebar's button flip
+// Collapsible sidebar: ⌘\ / palette "Toggle sidebar" / the footer brand button flip
 // `layout.sidebarCollapsed`, which persists through settings_set, is cached for the first paint
 // and drives `:root[data-sidebar="collapsed"]` (the icon rail in app.css).
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -59,7 +59,7 @@ const render = () =>
       accounts={[account]}
       mailboxes={[mb("INBOX", "inbox", 1234), mb("Sent", "sent", 0)]}
       onAddAccount={() => {}}
-      extras={[{ id: "scheduled", title: "Scheduled", cmd: "go.scheduled", after: "snoozed", active: false, count: 3, onClick: () => {} }]}
+      extras={[{ id: "scheduled", title: "Scheduled", cmd: "go.scheduled", group: "records", present: true, active: false, count: 3, note: "Sends at the time you picked.", onClick: () => {} }]}
     />,
   );
 
@@ -172,11 +172,13 @@ describe("collapsible sidebar", () => {
     expect(html).toContain(`data-short="3"`); // Scheduled waiting
     // The badge is not hoverable, so the item's own tooltip carries the full count.
     expect(html).toContain(`data-tip="Inbox  ·  1,234 unread" data-cmd="go.inbox" aria-label="Inbox  ·  1,234 unread"`);
-    expect(html).toContain(`data-tip="Scheduled  ·  3 waiting" data-cmd="go.scheduled"`);
+    expect(html).toContain(`data-tip="Scheduled  ·  3 waiting\nSends at the time you picked." data-cmd="go.scheduled" aria-label="Scheduled  ·  3 waiting"`);
     expect(html).toContain(`data-tip="Sent" data-cmd="go.sent" aria-label="Sent"`);
-    // The account keeps its dot and a tooltip with the name and address.
+    // The account is a disc with its initial, and a tooltip with the name and address, then
+    // the sync status.
     expect(html).toContain("sb-acc-dot");
-    expect(html).toContain(`data-tip="Me &lt;me@example.test&gt;"`);
+    expect(html).toMatch(/<span class="sb-acc-initial">E<\/span>/);
+    expect(html).toContain(`data-tip="Me &lt;me@example.test&gt;\nUp to date"`);
   });
 
   it("when settings fail to load, the store follows the layout painted from the cache", async () => {

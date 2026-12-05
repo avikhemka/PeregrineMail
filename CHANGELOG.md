@@ -5,6 +5,34 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## 0.2.17 — 6 Dec 2026
+
+### New
+- The Peregrine logo and name now sit at the bottom of the sidebar. Click it, or press `⌘\`, to collapse the sidebar to its icons, and the logo stays. (#29)
+- Press `G` and the sidebar shows the second key for every place you can jump to. (#29)
+- Labels from all your accounts are in one Labels list, as a tree you can fold. A label you have in more than one account opens to show each. (#29)
+- Click an account to see just that account's inbox. (#29)
+- Once you have tabbed into the sidebar, the arrow keys move through it: `←` and `→` fold and unfold, `Esc` takes you back to your mail. (#29)
+
+### Improved
+- The sidebar is calmer and grouped. Inbox, Think later and Reminders come first, then Starred, Drafts, Sent and All mail. Trash and Spam are tucked under More, and Scheduled appears only when something is scheduled. (#29)
+- Only places that need you show a number. (#29)
+- Hovering Think later, Reminders or Scheduled says in a line how each one differs. (#29)
+- Accounts are folded away under a short name. Sync marks only appear when something needs you, and a sign-in problem shows at the bottom of the sidebar where you can't miss it. (#29)
+- In the collapsed sidebar, More, Labels and each account open a small menu instead of a long column of icons, and accounts show their initial. (#29)
+- The sidebar remembers what you had open after a restart, and keeps it while an account is still loading its folders. (#29)
+- A sign-in problem is shown in one place: the sidebar when it is open, the bar at the top when it is collapsed, both under the same short account name. (#29)
+- A closed Accounts list shows a small dot when one of your accounts is offline or not syncing. (#29)
+- The Peregrine logo is a little larger, so it stays crisp on regular screens. (#29)
+- Hovering More says what is inside it and the keys that open each one. (#29)
+
+### Fixed
+- Nested labels no longer appear under the wrong parent. (#29)
+- The key hint shown after `G` now includes Trash and Spam and says Reminders, also with the sidebar collapsed or the window narrow. (#29)
+- In the collapsed sidebar, an account that needs you to sign in again now has a Sign in again button in its menu. (#29)
+- Menus from the collapsed sidebar no longer run off the bottom of a short window when you open a label inside them; they scroll instead, and close when you tab away. (#29)
+- A new account shows its download progress until it has finished, and an empty account no longer looks like it is downloading forever. (#29)
+
 ## 0.2.16 — 6 Dec 2026
 
 ### Improved

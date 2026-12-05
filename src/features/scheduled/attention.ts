@@ -33,9 +33,27 @@ export function noticeText(list: OutboxItemM4[]): { text: string; detail: string
   return { text: `${list.length} messages need you`, detail: "They didn’t send, or may not have. Open Scheduled to retry, edit or cancel them." };
 }
 
-/** Count of rows in Scheduled → "Needs you" (sidebar badge); raises the notice. */
-export function useOutboxAttention(openScheduled: () => void): number {
-  const [count, setCount] = useState(0);
+/** What the sidebar's Scheduled row shows (docs/sidebar-redesign.md §2.2): sends the user
+ *  scheduled for a time, and sends that need the user (failed, unknown, late-held). A send in
+ *  its undo window or on its way out is neither, so an ordinary send never promotes the row. */
+export interface OutboxSummary {
+  /** Scheduled for a time the user picked, still waiting. */
+  scheduled: number;
+  /** Needs the user: failed, not sure it was sent, or held late. */
+  needsYou: number;
+}
+
+export function outboxSummary(items: OutboxItemM4[]): OutboxSummary {
+  const need = needsYou(items);
+  const ids = new Set(need.map((o) => o.id));
+  return { scheduled: items.filter((o) => o.state === "scheduled" && !ids.has(o.id)).length, needsYou: need.length };
+}
+
+const NONE: OutboxSummary = { scheduled: 0, needsYou: 0 };
+
+/** The Scheduled row's summary (sidebar); raises the notice for failed / unknown sends. */
+export function useOutboxAttention(openScheduled: () => void): OutboxSummary {
+  const [count, setCount] = useState<OutboxSummary>(NONE);
   const announced = useRef(new Set<string>());
   const open = useRef(openScheduled);
   open.current = openScheduled;
@@ -50,7 +68,8 @@ export function useOutboxAttention(openScheduled: () => void): number {
         .outboxList()
         .then((items) => {
           if (dead) return;
-          setCount(needsYou(items).length);
+          const next = outboxSummary(items);
+          setCount((cur) => (cur.scheduled === next.scheduled && cur.needsYou === next.needsYou ? cur : next));
           const fresh = toAnnounce(items, announced.current, ownsOutbox);
           const pending = items.filter((o) => (o.state === "failed" || o.state === "unknown") && !ownsOutbox(o.id));
           if (!pending.length && toast !== null) {

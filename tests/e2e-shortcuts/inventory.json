@@ -37,7 +37,8 @@
     "chip-draft": "A reply composer holding an answer-chip draft (?chips=1), focus in the body",
     "focus": "Focus mode on the inbox (G F): sidebar and list hidden, one conversation of the walk on screen, the focus bar's 'N left'",
     "focus-end": "Focus mode's end card: nothing undecided ahead (a small inbox walked to its end, ?threads=3), no conversation on screen",
-    "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open"
+    "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open",
+    "sidebar": "Focus inside the sidebar (Tab from the page into it, or a rail flyout open), docs/sidebar-redesign.md §8.2"
   },
   "groups": [
     "navigation",
@@ -49,10 +50,10 @@
   "summary": {
     "navigation": {
       "commands": 18,
-      "localKeys": 0,
-      "works": 83,
+      "localKeys": 3,
+      "works": 86,
       "inert": 92,
-      "cells": 175
+      "cells": 178
     },
     "triage": {
       "commands": 18,
@@ -84,8 +85,8 @@
     },
     "total": {
       "commands": 95,
-      "localKeys": 74,
-      "cells": 905
+      "localKeys": 77,
+      "cells": 908
     }
   },
   "commands": [
@@ -4078,6 +4079,60 @@
       "source": "src/features/settings/Shortcuts.tsx",
       "works": [
         "settings"
+      ],
+      "inert": []
+    },
+    {
+      "id": "sidebar.navKeys",
+      "testGroup": "navigation",
+      "scope": "sidebar",
+      "keys": [
+        "down",
+        "up",
+        "home",
+        "end",
+        "right",
+        "left",
+        "enter",
+        "space",
+        "escape"
+      ],
+      "effect": "with focus in the sidebar: ↓/↑ (Home/End) move between the visible rows, fold heads and the footer; → opens a fold, a label parent or an account's folders (again: to its first row); ← closes it or goes to the parent; ↵ / Space open the row's view or toggle the fold; Esc gives focus back to the list with the view unchanged; every other key (J, letters) still reaches the keymap",
+      "source": "src/app/Sidebar.tsx",
+      "works": [
+        "sidebar"
+      ],
+      "inert": []
+    },
+    {
+      "id": "sidebar.flyout",
+      "testGroup": "navigation",
+      "scope": "sidebar",
+      "keys": [
+        "enter",
+        "right",
+        "down",
+        "escape",
+        "left"
+      ],
+      "effect": "on the rail (collapsed, or a narrow window), More, Labels and each account open a flyout menu (click, ↵, Space or →), focus on its first row (an account that needs sign-in: its Sign in again); ↓/↑ move, ↵ opens the row's view and closes it; Esc or ← close it and focus goes back to the rail item; Tab out of it closes it; it stays inside the window as label parents open in it (it scrolls)",
+      "source": "src/app/Sidebar.tsx",
+      "works": [
+        "sidebar"
+      ],
+      "inert": []
+    },
+    {
+      "id": "sidebar.chordHints",
+      "testGroup": "navigation",
+      "scope": "list",
+      "keys": [
+        "g"
+      ],
+      "effect": "while G waits for its second key, every sidebar row shows that key in its count slot (remaps included), a closed More shows its rows' keys; rows with no key dim; on the rail (collapsed or narrow) the chord hint lists the views folded under More instead; it clears on completion or after the sequence timeout",
+      "source": "src/app/Sidebar.tsx",
+      "works": [
+        "list"
       ],
       "inert": []
     },
