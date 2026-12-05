@@ -792,7 +792,8 @@ for (const provider of ["google", "microsoft"]) {
     await app.press("escape");
     await app.until((x) => !x.composer, "draft kept");
     let s = await listThen(app, (x) => x.rows.some((r) => r.id === tid) && !x.rows.some((r) => r.id === next), "the replied conversation is back in the inbox; the E stays");
-    assert.equal((await threadInfo(app, tid)).role, "inbox", "moved back in the mailbox too");
+    // The list shows it back at once (optimistic); the mailbox move lands a moment later.
+    await waitFor(app, async () => (await threadInfo(app, tid)).role === "inbox", "moved back in the mailbox too", 8000);
     await app.press("z");
     s = await app.until((x) => x.rows.some((r) => r.id === next), "Z undoes the E", 8000);
     await app.press("z");
