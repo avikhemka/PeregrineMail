@@ -43,6 +43,8 @@ import { IconClockSmall } from "../snooze/icons";
 import { MAX_ATTACH, uploadFiles, type LocalAtt } from "./attachments";
 import { closeKind, initialSchedule, sendTime } from "./schedule";
 import { justAnsweredLate } from "../scheduled/answered";
+import { useChipDraft, type ChipComposeInit, type ChipDraftGuard } from "../chips/chipDraft";
+import { ChipStatus } from "../chips/ChipStatus";
 
 declare global {
   interface Window {
@@ -64,6 +66,8 @@ export interface ComposeInit {
   openedAt?: number;
   /** New mail only: prefilled recipients (palette "Write to …"). */
   to?: Participant[];
+  /** Answer chips: the reply a chip writes (recipients, body; src/features/chips). */
+  chip?: ChipComposeInit;
 }
 
 export interface SendRequest {
@@ -100,13 +104,16 @@ interface Props {
   onSend: (req: SendRequest) => void;
 }
 
-const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.signature", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.remind"]);
+const COMPOSER_COMMANDS = new Set(["composer.send", "composer.from", "composer.signature", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.remind", "chips.nextFlag"]);
 
 export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
   const reopen = init.reopen;
   const settings = useSettings();
   const initial = useMemo(
-    () => (reopen ? { to: reopen.to, cc: reopen.cc, bcc: reopen.bcc, subject: reopen.subject } : { ...provisionalFields(init.kind, detail, mine), ...(init.to ? { to: init.to } : {}) }),
+    () =>
+      reopen
+        ? { to: reopen.to, cc: reopen.cc, bcc: reopen.bcc, subject: reopen.subject }
+        : { ...provisionalFields(init.kind, detail, mine), ...(init.to ? { to: init.to } : {}), ...(init.chip && !init.chip.aiBar ? { to: init.chip.to, cc: init.chip.cc } : {}) },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
@@ -186,7 +193,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const [dragging, setDragging] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
 
-  const touched = useRef(new Set<FieldName>());
+  // A chip's recipients are the plan's: the backend's draft never replaces them.
+  const touched = useRef(new Set<FieldName>(init.chip && !init.chip.aiBar && !reopen ? (["to", "cc"] as FieldName[]) : []));
   const draftRef = useRef<DraftState | null>(reopen ?? null);
   const editor = useRef<EditorHandle>(null);
   const toRef = useRef<RecipientFieldHandle>(null);
@@ -262,6 +270,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
 
   // M5: AI drafting state (a draft streaming into the body must never be sent or saved).
   const aiGuard = useRef<AiComposerGuard | null>(null);
+  // Answer chips: the chip draft streaming in, its blanks, the two-step ⌘↵.
+  const chipGuard = useRef<ChipDraftGuard | null>(null);
 
   /** Adopt the backend's view of From (CMP-3/4/10) unless the user chose one. */
   const adoptServer = useCallback((d: DraftState) => {
@@ -316,7 +326,9 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     let live = true;
     draftPromise.then(
       (d) => {
-        if (!live && finished.current) return;
+        // Once per composer: StrictMode runs this effect twice in dev, and a body typed (or a
+        // chip draft inserted) before the draft existed must get the signature and quote once.
+        if (!live) return;
         draftRef.current = d;
         const html = editor.current?.getHtml() ?? "";
         const merged = mergeServerDraft({ to, cc, bcc, subject, bodyHtml: html }, d, touched.current);
@@ -450,7 +462,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
 
   const send = (later?: { at: number; label: string }) => {
     if (finished.current) return true;
-    if (aiGuard.current?.streaming()) {
+    if (aiGuard.current?.streaming() || chipGuard.current?.streaming()) {
       setProblem("The AI is still writing. Wait for it to finish, or press Esc in the AI bar to stop it.");
       return true;
     }
@@ -478,6 +490,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       setConfirmFrom(true);
       return true;
     }
+    // A chip draft with a blank or a red flag left: the first ⌘↵ says so, the second sends.
+    if (!later && chipGuard.current?.holdSend()) return true;
     // SND-3: keep the original schedule unless a new time was picked. A time that has already
     // passed sends now (the undo window still applies).
     const when = sendTime(later, scheduled, Date.now() / 1000);
@@ -493,6 +507,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     // E4: an untouched default reminder is worked out for the real send time (weekdays only).
     const rem = !remindTouched.current && remind ? autoFor(all, sendAt) : remind;
     finished.current = true;
+    chipGuard.current?.sent();
     autosave.schedule(p);
     onSend({
       prepare: async () => {
@@ -567,16 +582,19 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     if (finished.current) return true;
     finished.current = true;
     aiGuard.current?.stop(); // a half-written AI draft is not saved: the body goes back
+    chipGuard.current?.stop();
     const p = fullPatch();
     const typed = touched.current.size > 0 || hasOwnText(p.bodyHtml ?? "");
     if (!typed && !reopen && atts.length === 0) {
       autosave.cancel();
       void draftPromise.then((d) => composeApi.draftDiscard(d.draftId)).catch(() => {});
+      chipGuard.current?.closed("empty", null);
       onClose("empty");
       return true;
     }
     autosave.schedule(p);
     void autosave.flush();
+    chipGuard.current?.closed(closeKind(scheduled), draftRef.current?.draftId ?? reopen?.draftId ?? null);
     // SND-3: a scheduled send closed without sending is a draft now; say so.
     onClose(closeKind(scheduled));
     return true;
@@ -586,6 +604,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     if (finished.current) return true;
     finished.current = true;
     aiGuard.current?.stop();
+    chipGuard.current?.stop();
+    chipGuard.current?.closed("discarded", null);
     const drop = () => void draftPromise.then((d) => composeApi.draftDiscard(d.draftId)).catch(() => {});
     const p = fullPatch();
     const worth = touched.current.size > 0 || hasOwnText(p.bodyHtml ?? "") || !!reopen || atts.length > 0;
@@ -740,6 +760,36 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       if (!rootRef.current?.contains(e.relatedTarget as Node)) setDragging(false);
     } else setDragging(true);
   };
+
+  // Answer chips: insert / stream the chip's reply, its status line and keys (after the
+  // composer's own first focus, so the caret lands in the draft).
+  const chipView = useChipDraft(
+    init.chip,
+    init.kind,
+    init.threadId,
+    {
+      editor,
+      draftId: () => draftPromise.then((d) => d.draftId),
+      recipients: () => ({ to: to.map((p) => p.email), cc: cc.map((p) => p.email) }),
+      fromName: () => fromRef.current.id?.name,
+      onBodyChange: (html) => edit("body", { bodyHtml: html }),
+    },
+    chipGuard,
+  );
+  // `0 Other…`: Reply all with the AI bar open and focused, exactly today's ⌘J.
+  // Once the backend's draft is in (its arrival puts focus back in the body).
+  useEffect(() => {
+    if (!init.chip?.aiBar) return;
+    let live = true;
+    void draftPromise.then(
+      () => requestAnimationFrame(() => live && !finished.current && keymap.run("ai.compose")),
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // SND-3: the kept schedule still lies ahead (a passed one sends now; see sendTime).
   const keeps = !!sendTime(undefined, scheduled, Date.now() / 1000);
@@ -961,6 +1011,8 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           ))}
         </ul>
       )}
+
+      <ChipStatus view={chipView} />
 
       <footer className="cmp-foot">
         <button className="cmp-send" onClick={() => send()} data-tip={keeps ? `Schedule for ${scheduled!.label}` : "Send — you can undo for 10 seconds"} data-cmd="composer.send">

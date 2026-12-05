@@ -148,6 +148,9 @@ export const AI_JOBS: AiJobInfo[] = [
   { id: "auto-summary", label: "Automatic summaries", tip: CHEAP_TIP },
   { id: "auto-category", label: "Automatic categories", tip: CHEAP_TIP },
   { id: "translate", label: "Translation", tip: "Translates a whole message: a model that writes the target language well matters more than speed." },
+  { id: "chips", label: "Answer chips", tip: "Suggests the replies under a summary and plans each one. A mid-tier model is enough." },
+  { id: "reply-draft", label: "Chip replies", tip: "Writes the email a chip picked, and repairs it when the check finds a problem. Uses the Writing drafts model when left on the default." },
+  { id: "verify", label: "Checking replies", tip: "Reviews a chip reply against the conversation. A fast model is recommended." },
 ];
 
 /** The model chosen for `job` on `p`, as stored (null: the default model). */

@@ -24,6 +24,8 @@ import { dropSummary, startSummary, summaryRunOf, useSummaryRuns } from "./summa
 import { cachedFrom } from "./openExtras";
 import { ACTION_WORD, actionLine, splitAction } from "./summaryAction";
 import { AiErrorCard, IconCopy, IconQuill, IconRefresh } from "./ui";
+import { ChipRow } from "../chips/ChipRow";
+import { chipEntry, requestChips, rowState } from "../chips/chipsStore";
 import "./ai.css";
 import "./translate.css";
 
@@ -163,6 +165,11 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [usable, threadId]);
 
+  /** Answer chips ride on the summary's trigger (docs/answer-chips.md §5.1): ⇧S, ↻, Update. */
+  const chipsOn = status?.chips?.enabled === true;
+  const askChips = (reason: "summary" | "manual") => {
+    if (detail) requestChips(threadId, detail.accountId, reason, chipsOn);
+  };
   const request = () => {
     lookup.current++;
     fresh.current = true;
@@ -170,6 +177,7 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
     setSt({ k: "hidden" });
     // Keeps going if the conversation is left: stored once finished (summaryRuns.ts).
     startSummary(threadId, count, { model: jobModel(status, prov, "summarize") ?? "", provider: prov });
+    askChips("summary");
   };
 
   const focusCard = () => {
@@ -184,9 +192,12 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
   const summon = () => {
     if (!usable) return false;
     if (st.k === "loading" || st.k === "checking") return true;
-    // Current summary on screen: show it, never re-spend.
+    // Current summary on screen: show it, never re-spend (chips only when there are none, or
+    // they are older than the newest mail).
     if (isCurrent(st)) {
       focusCard();
+      const cs = rowState(threadId, chipEntry(threadId));
+      if (cs === "hidden" || cs === "stale" || cs === "error") askChips("manual");
       return true;
     }
     if (st.k !== "hidden") {
@@ -199,8 +210,11 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
     void findCachedSummary(threadId).then((c) => {
       if (gen !== lookup.current) return; // dismissed, re-asked or unmounted meanwhile
       const d = c && asDone(c, count);
-      if (d && isCurrent(d)) setSt(d);
-      else request();
+      if (d && isCurrent(d)) {
+        setSt(d);
+        const cs = rowState(threadId, chipEntry(threadId));
+        if (cs === "hidden" || cs === "stale" || cs === "error") askChips("manual");
+      } else request();
     });
     return true;
   };
@@ -310,6 +324,7 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
               {action && <ActionRow action={action} stale={stale} />}
             </>
           )}
+          {detail && <ChipRow threadId={threadId} detail={detail} keysActive={keysActive} />}
         </div>
       )}
     </section>

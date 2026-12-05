@@ -51,7 +51,7 @@ describe("per-job model resolution", () => {
   });
 
   it("one row per job, in order, labelled for people", () => {
-    expect(AI_JOBS.map((j) => j.id)).toEqual(["draft", "edit", "summarize", "ask", "style", "auto-summary", "auto-category", "translate"]);
+    expect(AI_JOBS.map((j) => j.id)).toEqual(["draft", "edit", "summarize", "ask", "style", "auto-summary", "auto-category", "translate", "chips", "reply-draft", "verify"]);
     expect(AI_JOBS.map((j) => j.label)).toEqual([
       "Writing drafts",
       "Editing selected text",
@@ -61,6 +61,9 @@ describe("per-job model resolution", () => {
       "Automatic summaries",
       "Automatic categories",
       "Translation",
+      "Answer chips",
+      "Chip replies",
+      "Checking replies",
     ]);
     expect(AI_JOBS.find((j) => j.id === "auto-summary")?.tip).toContain("cheaper, faster");
   });
@@ -70,7 +73,7 @@ describe("per-job model resolution", () => {
     expect(jobModelInput("openrouter", "summarize", null)).toEqual({ jobModels: { summarize: "" }, modelProvider: "openrouter" });
     const r = resetJobModelsInput("openrouter");
     expect(r.modelProvider).toBe("openrouter");
-    expect(Object.keys(r.jobModels ?? {})).toHaveLength(8);
+    expect(Object.keys(r.jobModels ?? {})).toHaveLength(AI_JOBS.length);
     expect(Object.values(r.jobModels ?? {}).every((v) => v === "")).toBe(true);
   });
 });
@@ -107,7 +110,7 @@ describe("Model for each job (Settings → AI)", () => {
     const s = status({ providers: { openrouter: { configured: true, defaultModel: "openai/gpt-5-mini" } } });
     const html = render(s, "openrouter", OR_MODELS);
     expect(html).not.toContain("Reset all to default");
-    expect(html.match(/>Default \(GPT-5 Mini\)</g)).toHaveLength(8);
+    expect(html.match(/>Default \(GPT-5 Mini\)</g)).toHaveLength(AI_JOBS.length);
   });
 
   it("switching provider shows that provider's own choices", () => {
@@ -116,7 +119,7 @@ describe("Model for each job (Settings → AI)", () => {
     expect(html).toContain("Claude Haiku 5.5");
     expect(html).not.toContain("Claude Sonnet 4.5");
     expect(html).not.toContain("no longer offers");
-    expect(html.match(/>Default \(Claude Opus 5\.5\)</g)).toHaveLength(7);
+    expect(html.match(/>Default \(Claude Opus 5\.5\)</g)).toHaveLength(10);
   });
 
   it("Reset all calls back once", () => {

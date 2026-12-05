@@ -17,6 +17,7 @@ import { AutoAiSettings } from "./AutoAiSettings";
 import { StyleSettings } from "./style";
 import { SpendSettings } from "./SpendSettings";
 import { JobModels } from "./JobModels";
+import { ChipsSettings } from "../chips/ChipsSettings";
 import { LanguageSettings } from "./LanguageSettings";
 import "./translate.css";
 import "./ai.css";
@@ -303,6 +304,7 @@ export function AiSettings({
             </section>
             <StyleSettings accounts={accounts} status={status} provider={prov} autoFocus={focus === "style"} focusAccount={focusAccount} />
             <LanguageSettings />
+            <ChipsSettings status={status} />
             <AutoAiSettings provider={prov} />
           </>
         )}

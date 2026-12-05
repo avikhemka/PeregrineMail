@@ -39,6 +39,10 @@ export const CONTEXTS = {
   "no-ai-key": "AI not configured (?ai= absent)",
   find: "The find bar open in a conversation (⌘F; ?findthread=1 is the long fixture), focus in its field unless the case moves it back to the conversation",
   "update-note": "The one-time 'Updated to <version>' toast at launch after a version change (stored app.lastSeenVersion differs); its 'What’s new' action",
+  chips: "A conversation open with its summary card and ready answer chips (?chips=1, fixture 'PO approval' on top), focus on the page",
+  "chip-question": "An answer chip's one question open in the card (fixture 1, chip 2), focus in its field",
+  "chip-combine": "The answer-each sheet open in the card (?chips=1, fixture 'Year-end plans', chip 1), focus in the sheet",
+  "chip-draft": "A reply composer holding an answer-chip draft (?chips=1), focus in the body",
 };
 
 /** The five test groups the suite is split into (one agent / one case file each). */
@@ -48,6 +52,11 @@ export const GROUPS = ["navigation", "triage", "compose", "ai-search-palette", "
 // so a new modal added here gets a cell (and a case) for every such command.
 const MODALS = ["palette", "sheet", "settings", "move-picker", "when-picker", "ai-ask", "split-editor", "add-account"];
 const LISTISH = ["list", "thread", "search"];
+
+// Answer chips: where a bare digit / 0 must do nothing (docs/answer-chips.md §4.4). Contexts with
+// no conversation open have no chip row; the rest have one under a modal, a field or a composer.
+const CHIP_INERT = ["thread", "list", "search", "selection", "select-all", "drafts", "composer", "composer-summary", "ai-bar", "typing", "palette", "sheet", "settings", "move-picker", "when-picker", "ai-ask", "add-account", "find", "no-ai-key", "chip-question", "chip-draft"];
+const CHIP_MOVE_INERT = ["thread", "list", "composer", "typing", "find", "settings", "chip-question", "chip-draft"];
 
 // Shorthands. works: contexts where the effect must happen; inert: where nothing may happen.
 // effect: one string, or { context: string } where it differs by context.
@@ -236,6 +245,27 @@ export const COMMANDS = {
   "splits.edit": c("reading-and-misc", ["palette"], [], "palette only: Edit splits opens on the current split"),
   "splits.new": c("reading-and-misc", ["palette"], [], "palette only: Edit splits opens on a new split"),
   "snippet.*": c("reading-and-misc", ["composer", "palette"], ["list"], "typing ;trigger then Space / Tab in the composer body inserts the snippet; the palette lists 'Insert snippet: …' while a composer is open"),
+
+  // ── answer chips (docs/answer-chips.md §4) ──────────────────────────────────────
+  ...Object.fromEntries(
+    [1, 2, 3, 4].map((n) => [
+      `chips.pick${n}`,
+      c("ai-search-palette", ["chips", "ai-summary", "snoozed-thread"], CHIP_INERT, {
+        chips: [
+          "1: the prepared reply opens in a Reply all composer, body written, To / Cc as the chip says; the status line reads Checked",
+          "2: the one question replaces the row with focus in its field",
+          "3: a Forward composer to the hand-off person, draft streaming in",
+          "4: a Reply composer, draft streaming in",
+        ][n - 1],
+        "ai-summary": "same as chips: the row sits in the summary card",
+        "snoozed-thread": "the same pick in a conversation opened from Snoozed",
+      }, "Bare digits. Loading (?chips=loading): a digit queues and picks when the chips land (≤ 3 s, same conversation). Stale / quiet / drafting rows ignore them. A held digit picks once; an IME's digit never picks."),
+    ]),
+  ),
+  "chips.other": c("ai-search-palette", ["chips", "ai-summary"], CHIP_INERT, "0: a Reply all composer opens with the AI bar (⌘J) open and focused; in a quiet row too ('0 write anyway')", "0"),
+  "chips.next": c("ai-search-palette", ["chips"], CHIP_MOVE_INERT, "→ moves the highlight (accent ring) to the next chip and the preview line follows; ↵ still opens Reply all", "→"),
+  "chips.prev": c("ai-search-palette", ["chips"], CHIP_MOVE_INERT, "← moves the highlight to the previous chip (wraps)", "←"),
+  "chips.nextFlag": c("ai-search-palette", ["chip-draft"], ["composer", "thread", "list", "typing"], "⌘' selects the next placeholder or flag in the chip draft (wraps); typing replaces it; the status line shows a flag's source and fix", "⌘'. In a composer without a chip draft it does nothing."),
 };
 
 // ── keys that never reach the keymap (handled inside one component) ──────────────────
@@ -314,6 +344,12 @@ export const LOCAL_KEYS = [
   // keys held down and input methods, everywhere
   k("heldKey.once", "triage", "list", ["#", "e", "!", "enter", "backspace", "mod+enter", "j"], "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat). A held Space in a conversation keeps paging (thread.pageDown repeats) but a held Space that opened it does not. In Scheduled, a ⌘↵ just after the composer closed (two quick presses) is the composer's, never Send now on the next row", "src/app/keyboard.ts", "MOVE_KEYS.has(e.key)", ["list", "thread", "scheduled", "snoozed", "palette", "move-picker", "composer"]),
   k("ime.keys", "ai-search-palette", "typing", ["enter", "escape"], "an input method's Enter / Esc (isComposing, or WebKit's keyCode 229 after compositionend) only confirm or cancel its candidate: no palette command, folder pick, recipient chip, search submit, snooze / send-later time, AI tone, dialog close or list shortcut", "src/lib/keys.ts", "e.keyCode === 229", ["typing", "palette", "move-picker", "when-picker", "ai-bar", "split-editor", "password-prompt", "composer", "list", "find"]),
+  // answer chips
+  k("chipQuestion.keys", "ai-search-palette", "chip-question", ["enter", "up", "down", "mod+1", "mod+2", "mod+3", "escape", "any"], "↵ with an empty field takes the highlighted row (the top suggestion first), with text takes the text; ↑/↓ move the highlight (last row: Leave blank → [slot]); ⌘1–⌘3 take a suggestion at once; digits and letters type into the field; Esc goes back to the chips with focus on the page", "src/features/chips/ChipQuestion.tsx", 'submit(questionAnswer(choice ? "" : typed, rows, hi));'),
+  k("chipCombine.keys", "ai-search-palette", "chip-combine", ["enter", "up", "down", "j", "k", "left", "right", "1", "2", "3", "4", "backspace", "escape"], "↑/↓ or J/K move between asks, ←/→ or 1–4 choose in the row, ⌫ leaves an ask out (again: back in), ↵ writes one reply answering the kept asks, Esc back to the chips; nothing behind the sheet acts", "src/features/chips/ChipCombine.tsx", "if (/^[1-4]$/.test(e.key)) return { pick: Number(e.key) - 1 };"),
+  k("chipDraft.applyFix", "ai-search-palette", "chip-draft", ["alt+enter"], "on a flag selected with ⌘', ⌥↵ puts its fix in (one undo step); never a newline", "src/features/chips/chipDraft.ts", 'chord === "alt+enter" && s.selected'),
+  k("chipDraft.sendConfirm", "ai-search-palette", "chip-draft", ["mod+enter"], "with a blank or a red flag left, the first ⌘↵ shows '1 blank left · ⌘↵ again to send' and sends nothing (a held ⌘↵ too); the second sends", "src/features/chips/chipDraft.ts", "s.armed = true;"),
+  k("chipDraft.undo", "ai-search-palette", "chip-draft", ["mod+z"], "right after the draft lands (untouched), one ⌘Z removes the whole draft; after a silent fix it undoes the fix", "src/features/chips/chipDraft.ts", "one ⌘Z removes the whole draft"),
   // find bar (⌘F in a conversation)
   k("findBar.keys", "reading-and-misc", "find", ["enter", "shift+enter", "mod+g", "mod+shift+g", "mod+f", "escape"], "↵ / ⌘G next, ⇧↵ / ⇧⌘G previous (wrapping, expanding / unfolding as it goes), ⌘F selects the field's text, Esc closes the bar, clears every highlight and gives the keys back to the conversation (J / K at once)", "src/features/thread/FindBar.tsx", "step(e.shiftKey ? -1 : 1);"),
   k("findBar.typing", "reading-and-misc", "find", ["e", "#", "s", "j", "!", "/", "?", "g i", "any"], "typed into the find field (the incremental search runs); no shortcut fires: nothing is marked done, trashed, starred, opened or navigated", "src/features/thread/FindBar.tsx", "Everything else is the field's"),

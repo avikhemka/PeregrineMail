@@ -390,7 +390,7 @@ export interface AiProviderStatus {
 }
 
 /** What an AI request is for: the per-job model setting's keys and the spend log's kinds. */
-export type AiJob = "draft" | "edit" | "summarize" | "ask" | "style" | "auto-summary" | "auto-category" | "translate";
+export type AiJob = "draft" | "edit" | "summarize" | "ask" | "style" | "auto-summary" | "auto-category" | "translate" | "chips" | "reply-draft" | "verify";
 
 export interface AiStatus {
   /** The active provider has a key (AI-1: everything AI is hidden when false). */
@@ -403,6 +403,8 @@ export interface AiStatus {
   providers?: Partial<Record<AiProvider, AiProviderStatus>>;
   /** AI-6: accounts with a saved writing-style profile (absent from an older backend). */
   styleProfiles?: Record<string, boolean>;
+  /** Answer chips (docs/answer-chips.md §3.8); absent from a backend before 0.3.0 (= defaults). */
+  chips?: AiChipsSettings;
 }
 
 /** USD per token, decimal strings. "" = unknown (Claude API models outside the built-in list). */
@@ -434,6 +436,8 @@ export interface AiSettingsInput {
   modelProvider?: AiProvider | null;
   /** Per-job models to change; "" puts that job back on the default model. */
   jobModels?: Partial<Record<AiJob, string>> | null;
+  /** Answer chips switches to change (§3.8). */
+  chips?: Partial<AiChipsSettings> | null;
 }
 
 /** ai_key_set result. A rejected Claude API key fails the command (invalid-key) instead. */
@@ -476,7 +480,216 @@ export interface AiCachedSummary {
 export interface AiThreadExtras {
   summary: AiCachedSummary | null;
   languages: AiThreadLanguages;
+  /** Answer chips stored for the thread (absent from a backend before 0.3.0). */
+  chips?: AiChipSet | null;
 }
+
+// ---- Answer chips (docs/answer-chips.md §12: the shared contract with src-tauri/src/types.rs;
+// neither side changes it without the other). Error codes on top of the AI ones: chips-off,
+// stale (version mismatch: refresh the extras).
+
+export type AiChipIntent =
+  | "approve" | "approveIf" | "decline" | "confirm" | "provide" | "schedule" | "proposeTime"
+  | "ack" | "delegate" | "ask" | "defer" | "negotiate" | "verifyFirst" | "answerAll" | "other";
+export type AiChipMode = "reply" | "replyAll" | "forward";
+export type AiChipRisk = "low" | "med" | "high";
+export type AiChipSource = "full" | "lite" | "local";
+export type AiNeedKind = "text" | "amount" | "date" | "time" | "person" | "choice";
+
+export interface AiChipPerson { email: string; name: string; external: boolean }
+
+export interface AiChipNeed {
+  /** ≤ 60 characters. */
+  question: string;
+  kind: AiNeedKind;
+  /** Placeholder name when left blank, e.g. "cap". */
+  slot: string;
+  /** ≤ 3; note = its source in 3–6 words. */
+  options: { value: string; note: string; preparedFor: boolean }[];
+}
+
+export interface AiAskOption { id: string; label: string; stance: "yes" | "no" | "partial" | "defer" | "delegate" | "value" }
+export interface AiAsk {
+  id: string;
+  from: string;
+  quote: string;
+  kind: "approval" | "question" | "request" | "meeting" | "payment" | "info" | "document";
+  messageId: string;
+  due: string | null;
+  options: AiAskOption[];
+  predicted: string;
+}
+
+export interface AiFlag {
+  id: string;
+  kind: "unsupported" | "contradicted" | "commitment" | "missedAsk" | "placeholder" | "recipient" | "language" | "phrase" | "tone";
+  severity: "high" | "low" | "info";
+  /** Exact substring of the clean body ("" for missedAsk). */
+  text: string;
+  /** UTF-16 offset of `text` in the clean body (a hint: located by text nearest to it). */
+  start: number;
+  /** Replacement; "" = delete; null = needs the reader. */
+  fix: string | null;
+  /** ≤ 120 characters, e.g. "Thread says ₹4,20,000 (Suresh, 3 Dec)". */
+  note: string;
+  /** AiSourceRef.id */
+  source: string | null;
+}
+export interface AiSourceRef {
+  /** "t3" | "m2" | "ans" */
+  id: string;
+  kind: "thread" | "pastReply" | "fact" | "answer" | "card" | "org";
+  /** "Suresh, 3 Dec" / "your mail to Ravi, 12 Nov" */
+  label: string;
+  /** ≤ 200 characters, what was sent. */
+  snippet: string;
+  threadId?: string;
+  messageId?: string;
+}
+export interface AiEdit { flagId: string; find: string; replace: string }
+export interface AiVerify {
+  state: "checked" | "flags" | "unchecked";
+  factsChecked: number;
+  /** Remaining after applied fixes. */
+  flags: AiFlag[];
+  /** Fixes already applied (prepared drafts). */
+  fixed: number;
+  sources: AiSourceRef[];
+  /** The whole reply: draft + judge + repair (the chips share excluded). */
+  costUsd: number | null;
+}
+
+export interface AiPreparedDraft {
+  /** Clean plain text, ready to insert. */
+  body: string;
+  verify: AiVerify;
+  /** The answer it assumed, when the chip has a question. */
+  answer: string | null;
+  model: string;
+  provider: AiProvider;
+  createdAt: number;
+}
+
+export interface AiChip {
+  id: string;
+  label: string;
+  intent: AiChipIntent;
+  /** Calibrated pick probability. */
+  p: number;
+  mode: AiChipMode;
+  to: AiChipPerson[];
+  cc: AiChipPerson[];
+  /** One sentence, UI language. */
+  gist: string;
+  why: string | null;
+  answers: { ask: string; option: string }[];
+  needs: AiChipNeed | null;
+  /** Opens "answer each". */
+  combine: boolean;
+  risk: AiChipRisk;
+  prepared: AiPreparedDraft | null;
+  /** A kept composer draft written from this chip. */
+  draftId: string | null;
+}
+
+export interface AiChipSet {
+  threadId: string;
+  accountId: string;
+  /** Opaque; echoed back in every call. */
+  version: string;
+  source: AiChipSource;
+  /** False = stale (new message since). */
+  current: boolean;
+  newerMessages: number;
+  quiet: null | { why: string; repliedAt: number | null };
+  language: string;
+  asks: AiAsk[];
+  /** ≤ 4, final order. */
+  chips: AiChip[];
+  /** Local risk line. */
+  riskNote: string | null;
+  provider: AiProvider | null;
+  model: string | null;
+  createdAt: number;
+  costUsd: number | null;
+}
+
+export interface AiChipsArgs { accountId: string; threadId: string; reason: "summary" | "manual" }
+
+export interface AiReplyDraftArgs {
+  accountId: string;
+  threadId: string;
+  version: string;
+  chipId: string;
+  /** Composer draft the text is for (echoed, not sent to the model). */
+  draftId: string;
+  fromName?: string;
+  /** value "" = left blank. */
+  answer?: { value: string; option: number | null } | null;
+  /** Answer-each overrides. */
+  answers?: { ask: string; option: string }[];
+  skipAsks?: string[];
+  /** Recipients as they are in the composer. */
+  to: string[];
+  cc: string[];
+}
+export interface AiReplyStarted {
+  requestId: string;
+  model: string;
+  provider: AiProvider;
+  /** Joined a running preparation. */
+  attached: boolean;
+  /** Local guess from the contact card, for the ghost text. */
+  greeting: string | null;
+}
+
+export type AiReplyEventKind = "shown" | "picked" | "answered" | "other" | "repliedPlain" | "discarded" | "sent";
+export interface AiReplyEvent {
+  kind: AiReplyEventKind;
+  accountId: string;
+  threadId: string;
+  version: string;
+  chipId?: string;
+  rank?: number;
+  preparedHit?: boolean;
+  slot?: string;
+  answer?: string;
+  option?: number | null;
+  draftText?: string;
+  sentText?: string;
+  msPickToSend?: number;
+}
+
+/** `ai:chips` */
+export interface AiChipsEvent { requestId: string | null; threadId: string; chips: AiChipSet }
+/** `ai:verify` */
+export interface AiVerifyEvent {
+  requestId: string;
+  threadId: string;
+  chipId: string;
+  draftId: string;
+  stage: "local" | "final";
+  verify: AiVerify;
+  edits: AiEdit[];
+  rewrite: string | null;
+}
+
+export interface AiReplyMemoryStatus {
+  state: "building" | "ready" | "off";
+  pairs: number;
+  contacts: number;
+  facts: number;
+  events: number;
+  builtAt: number | null;
+  top1PickRate: number | null;
+  sentUnedited: number | null;
+  costPerSentUsd: number | null;
+  preparedUsed: number;
+  preparedUnused: number;
+  avoided: { id: number; phrase: string }[];
+  proposedNotes: { id: number; note: string }[];
+}
+export interface AiChipsSettings { enabled: boolean; prepare: boolean; auto: boolean; autoPerDay: number; learn: boolean }
 
 /** A message's main language, detected on this Mac. */
 export interface AiMessageLanguage {
@@ -1075,6 +1288,23 @@ export const api = {
   aiStyleGenerate: (accountId: string) => call<AiStarted>("ai_style_generate", { accountId }),
   /** Emits ai:error {code:"cancelled"}; false if the request had already finished. */
   aiCancel: (requestId: string) => call<boolean>("ai_cancel", { requestId }),
+  // Answer chips (docs/answer-chips.md §12.2).
+  /** Sends the chips call (⇧S / ↻ only); `ai:chips` follows (again when a preparation finishes). */
+  aiChipsRequest: (args: AiChipsArgs) => call<AiStarted>("ai_chips_request", { args }),
+  /** Streams on ai:chunk / ai:done / ai:error (clean text), then ai:verify once or twice. */
+  aiReplyDraft: (args: AiReplyDraftArgs) => call<AiReplyStarted>("ai_reply_draft", { args }),
+  /** The question card opened: warm the provider cache. Best effort. */
+  aiReplyWarm: (accountId: string, threadId: string, version: string, chipId: string) => call<void>("ai_reply_warm", { accountId, threadId, version, chipId }),
+  /** Local only, fire and forget. */
+  aiReplyFeedback: (event: AiReplyEvent) => call<void>("ai_reply_feedback", { event }),
+  /** Remember / forget the composer draft a chip wrote. */
+  aiReplyKeep: (threadId: string, version: string, chipId: string, draftId: string | null) => call<void>("ai_reply_keep", { threadId, version, chipId, draftId }),
+  /** §6.7 local chips (offline / no key); never network. */
+  aiReplyLocal: (threadId: string) => call<AiChipSet | null>("ai_reply_local", { threadId }),
+  aiReplyMemoryStatus: () => call<AiReplyMemoryStatus>("ai_reply_memory_status"),
+  aiReplyMemoryRebuild: () => call<void>("ai_reply_memory_rebuild"),
+  aiReplyMemoryForget: () => call<void>("ai_reply_memory_forget"),
+  aiReplyLessonSet: (id: number, state: "active" | "removed" | "accepted") => call<void>("ai_reply_lesson_set", { id, state }),
 
   // Compose / send (M2).
   identitiesList: () => call<Identity[]>("identities_list"),
@@ -1157,6 +1387,10 @@ export const api = {
     (await backend()).listen<AiErrorEvent>("ai:error", cb),
   onAiAuto: async (cb: (e: AiAutoEvent) => void) =>
     (await backend()).listen<AiAutoEvent>("ai:auto", cb),
+  onAiChips: async (cb: (e: AiChipsEvent) => void) =>
+    (await backend()).listen<AiChipsEvent>("ai:chips", cb),
+  onAiVerify: async (cb: (e: AiVerifyEvent) => void) =>
+    (await backend()).listen<AiVerifyEvent>("ai:verify", cb),
 
   // Native macOS (src-tauri/src/native): menu bar, Dock menu, menu-bar icon, mailto: /
   // peregrine:// links, global hotkey and notification actions all arrive as intents.
