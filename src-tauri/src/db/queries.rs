@@ -26,6 +26,14 @@ use crate::types::{FileRef, Mailbox, MessageView, Participant, ThreadDetail, Thr
 
 pub const MAX_PAGE: u32 = 1000;
 
+/// The Think later pile as a view (`View::Role { role: "thinklater" }`, docs/focus-mode.md §5):
+/// its threads that are still in an inbox, newest first.
+pub const THINK_LATER_ROLE: &str = "thinklater";
+
+pub fn is_think_later(view: &View) -> bool {
+    matches!(view, View::Role { role } if role == THINK_LATER_ROLE)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ViewKey {
     Role(String),
@@ -309,6 +317,32 @@ impl Snapshot {
         (self.rowids.is_empty() && i < self.ends.len()).then(|| self.id(i))
     }
 
+    /// Sort timestamp of row `i`.
+    pub fn ts_at(&self, i: usize) -> Option<i64> {
+        self.ts.get(i).copied()
+    }
+
+    /// An id-mode snapshot of `rows` (id, sort time), in that order.
+    pub fn from_rows<'a>(version: i64, rows: impl IntoIterator<Item = (&'a str, i64)>) -> Snapshot {
+        let mut out = Snapshot { version, ..Default::default() };
+        for (id, ts) in rows {
+            out.arena.push_str(id);
+            out.ends.push(out.arena.len() as u32);
+            out.ts.push(ts);
+        }
+        out
+    }
+
+    /// Think later: the same order without the `hidden` threads (id-mode only; a snapshot that
+    /// holds none of them is returned as it is).
+    pub fn without(self, hidden: &HashSet<String>) -> Snapshot {
+        if !self.rowids.is_empty() || hidden.is_empty() || !self.ids().any(|id| hidden.contains(id)) {
+            return self;
+        }
+        let keep = (0..self.len()).filter(|&i| !hidden.contains(self.id(i))).map(|i| (self.id(i), self.ts[i]));
+        Snapshot::from_rows(self.version, keep)
+    }
+
     /// A new id-mode snapshot holding the rows at `positions` (ascending), in that order.
     pub fn subset(&self, positions: &[u32], version: i64) -> Snapshot {
         let mut out = Snapshot { version, ..Default::default() };
@@ -516,6 +550,16 @@ fn pinned_members(conn: &Connection, plan: &Plan, ids: &[String]) -> Result<Vec<
     Ok(out)
 }
 
+/// The Think later view: the pile's threads that are in an inbox, newest first.
+fn pile_snapshot(conn: &Connection, pile: &[String]) -> Result<Snapshot> {
+    if pile.is_empty() {
+        return Ok(Snapshot::default());
+    }
+    let plan = plan_for(conn, &View::Role { role: "inbox".into() })?;
+    let rows = pinned_members(conn, &plan, pile)?;
+    Ok(Snapshot::from_rows(0, rows.iter().map(|(id, ts)| (id.as_str(), *ts))))
+}
+
 /// The first rows of a view, read without building its whole order snapshot (B1).
 pub struct Prefix {
     /// Exactly the first `len` rows of the view's order snapshot (pins and dedupe applied).
@@ -534,41 +578,53 @@ pub fn view_prefix(
     view: &View,
     need: usize,
     pins: Option<&HashMap<String, super::InboxPin>>,
+    hidden: Option<&HashSet<String>>,
 ) -> Result<Option<Prefix>> {
-    if matches!(view, View::Split { .. }) {
+    if matches!(view, View::Split { .. }) || is_think_later(view) {
         return Ok(None);
     }
     let plan = plan_for(conn, view)?;
     if matches!(plan, Plan::Drafts) {
         return Ok(None);
     }
-    let kind = match pins {
-        Some(_) => inbox_view_kind(conn, view)?,
-        None => None,
+    let kind = match (pins, hidden) {
+        (None, None) => None,
+        _ => inbox_view_kind(conn, view)?,
     };
-    let (Some(pins), Some(unified)) = (pins, kind) else {
+    let Some(unified) = kind else {
         let (snap, complete) = build_prefix(conn, &plan, need)?;
         let (total, total_exact) = if complete { (snap.len() as u32, true) } else { estimate_total(conn, &plan)? };
         return Ok(Some(Prefix { snap, complete, total, total_exact }));
     };
     // Each pin can lift one row from past the prefix above an unpinned prefix row, so read
-    // `pins` more rows; pinned threads further down are looked up by id.
-    let (snap, complete) = build_prefix(conn, &plan, need.saturating_add(pins.len()))?;
-    let outside = if complete {
-        Vec::new()
-    } else {
-        let in_prefix: HashSet<&str> = snap.ids().collect();
-        let rest: Vec<String> = pins.keys().filter(|id| !in_prefix.contains(id.as_str())).cloned().collect();
-        pinned_members(conn, &plan, &rest)?
+    // `pins` more rows; pinned threads further down are looked up by id. Each parked (Think
+    // later) thread can be one of the rows read, so read that many more and leave them out.
+    let extra = hidden.map_or(0, |h| h.len());
+    let (snap, complete) = build_prefix(conn, &plan, need.saturating_add(pins.map_or(0, |p| p.len())).saturating_add(extra))?;
+    let (mut out, injected) = match pins {
+        Some(pins) => {
+            let outside = if complete {
+                Vec::new()
+            } else {
+                let in_prefix: HashSet<&str> = snap.ids().collect();
+                let rest: Vec<String> = pins.keys().filter(|id| !in_prefix.contains(id.as_str())).cloned().collect();
+                pinned_members(conn, &plan, &rest)?
+            };
+            let grown = snap.len() + outside.len();
+            let out = snap.with_pins_and(pins, unified, &outside);
+            let injected = out.len().saturating_sub(grown) as u32;
+            (out, injected)
+        }
+        None => (snap, 0),
     };
-    let grown = snap.len() + outside.len();
-    let mut out = snap.with_pins_and(pins, unified, &outside);
-    let injected = out.len().saturating_sub(grown) as u32;
+    if let Some(h) = hidden {
+        out = out.without(h);
+    }
     let (total, total_exact) = if complete {
         (out.len() as u32, true)
     } else {
         let (t, e) = estimate_total(conn, &plan)?;
-        (t + injected, e)
+        ((t + injected).saturating_sub(extra as u32).max(out.len() as u32), e)
     };
     if !complete {
         out.truncate(need);
@@ -928,8 +984,12 @@ impl Db {
                 None => Ok(None),
             };
         }
+        if is_think_later(view) {
+            return Ok(None);
+        }
         let pins = self.inbox_pins();
-        let p = self.with_conn(|c| view_prefix(c, view, need, pins.as_ref()))?.flatten();
+        let hidden = self.inbox_hidden();
+        let p = self.with_conn(|c| view_prefix(c, view, need, pins.as_ref(), hidden.as_ref()))?.flatten();
         Ok(p.map(|mut p| {
             p.snap.version = version;
             p
@@ -1013,10 +1073,21 @@ impl Db {
             return Ok(Some(s));
         }
         let pins = self.inbox_pins();
+        let hidden = self.inbox_hidden();
+        let pile = if is_think_later(view) { Some(self.pile()) } else { None };
         let Some(mut snap) = self.with_conn(|c| {
+            if let Some(pile) = &pile {
+                return pile_snapshot(c, pile);
+            }
             let snap = build_snapshot(c, &plan_for(c, view)?)?;
-            Ok(match (&pins, inbox_view_kind(c, view)?) {
+            let kind = inbox_view_kind(c, view)?;
+            let snap = match (&pins, kind) {
                 (Some(p), Some(unified)) => snap.with_pins(p, unified),
+                _ => snap,
+            };
+            // Think later: parked threads are left out of every inbox view.
+            Ok(match (&hidden, kind) {
+                (Some(h), Some(_)) => snap.without(h),
                 _ => snap,
             })
         })?

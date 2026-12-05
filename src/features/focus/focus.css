@@ -1,0 +1,285 @@
+/* Focus mode (docs/focus-mode.md §4): no sidebar, no list, one conversation in a centred
+   column, a thin bar above it and the decisions below it. Tokens only. */
+
+/* The sidebar goes; the sheet takes the whole window. Specific enough to beat the rail rules
+   (:root[data-sidebar=collapsed] .shell and the narrow-window media query). */
+html:root .shell.shell--focus {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.shell--focus > .sb {
+  display: none;
+}
+
+.shell--focus > .main {
+  margin-left: var(--s-2);
+}
+
+.shell--focus .main-bar[hidden] {
+  display: none;
+}
+
+/* A reading column: the conversation is the only thing on screen. */
+.shell--focus .tv-col {
+  max-width: 880px;
+  margin: 0 auto;
+}
+
+/* ── Top bar ─────────────────────────────────────────────────────────── */
+
+.fx-bar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  height: 54px;
+  /* The traffic lights sit over the window's top-left corner. */
+  padding: 0 var(--s-4) 0 calc(var(--traffic-lights-w) + var(--s-2));
+  border-bottom: 1px solid var(--rule);
+}
+
+.fx-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+  white-space: nowrap;
+}
+
+.fx-mode {
+  font-family: var(--font-display);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-display);
+  color: var(--ink);
+}
+
+.fx-view {
+  font-size: var(--text-sm);
+  color: var(--ink-3);
+}
+
+.fx-left {
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.fx-skipped {
+  font-weight: var(--weight-regular);
+  color: var(--ink-3);
+}
+
+.fx-why {
+  display: inline-flex;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.fx-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-pill);
+  font-size: var(--text-2xs);
+  color: var(--ink-2);
+  white-space: nowrap;
+}
+
+.fx-order {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--r-2);
+  background: var(--sunken);
+}
+
+.fx-order-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-1);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+}
+
+.fx-order-btn:hover {
+  color: var(--ink);
+}
+
+.fx-order-btn.is-on {
+  background: var(--surface-raised);
+  color: var(--ink);
+  box-shadow: 0 0 0 1px var(--rule);
+}
+
+.fx-exit {
+  display: inline-flex;
+  padding: 4px;
+  border-radius: var(--r-2);
+  opacity: 0.7;
+}
+
+.fx-exit:hover {
+  opacity: 1;
+  background: var(--hover);
+}
+
+/* Progress: decided over the whole walk. The accent is "where you are". */
+.fx-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+}
+
+.fx-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform var(--dur-3) var(--ease-out);
+}
+
+/* ── Decision strip ──────────────────────────────────────────────────── */
+
+.fx-keys {
+  flex: none;
+  display: flex;
+  justify-content: center;
+  gap: var(--s-1);
+  padding: var(--s-2) var(--s-4);
+  border-top: 1px solid var(--rule);
+  background: var(--surface);
+}
+
+.fx-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-2);
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+}
+
+.fx-key:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+/* ── Cards: lining up, the end ───────────────────────────────────────── */
+
+.fx-card {
+  flex: 1;
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 18vh var(--s-5) 0;
+  text-align: center;
+}
+
+.fx-card--end::before {
+  content: "";
+  display: block;
+  width: 48px;
+  height: 2px;
+  margin: 0 auto var(--s-5);
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.fx-card-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--text-2xl);
+  letter-spacing: var(--tracking-display);
+  color: var(--ink);
+}
+
+.fx-card--loading .fx-card-title {
+  font-size: var(--text-xl);
+  color: var(--ink-3);
+}
+
+.fx-card-body {
+  margin: var(--s-3) 0 0;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.fx-cta,
+.fx-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: var(--s-5) var(--s-1) 0;
+  height: 32px;
+  padding: 0 var(--s-3);
+  border-radius: var(--r-2);
+  font-size: var(--text-sm);
+}
+
+.fx-cta {
+  background: var(--accent-wash);
+  color: var(--ink);
+}
+
+.fx-cta:hover {
+  background: var(--accent-wash-strong);
+}
+
+.fx-link {
+  color: var(--ink-2);
+}
+
+.fx-link:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.fx-card-hint {
+  margin: var(--s-6) 0 0;
+  font-size: var(--text-xs);
+  color: var(--ink-4);
+}
+
+/* ── Think later markers in the lists ────────────────────────────────── */
+
+.row-thinklater {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--sunken);
+  color: var(--ink-2);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.row-returned.row-thinklater {
+  background: var(--state-warn-wash);
+  color: var(--state-warn);
+}
+
+@media (max-width: 860px) {
+  .fx-why {
+    display: none;
+  }
+}
+
+/* Toasts sit above the decision strip, at the sheet's left edge (there is no sidebar). */
+html:root .shell--focus .toasts:not(.toasts--top) {
+  left: calc(var(--s-2) + var(--s-3));
+  bottom: 64px;
+}

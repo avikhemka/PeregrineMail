@@ -108,9 +108,21 @@ pub(crate) fn build_lock<'a>(m: &'a Mutex<()>, background_running: bool) -> Opti
     Some(m.lock())
 }
 
-/// Source of inbox pins (SNZ-3 "returns to the top", SNZ-5 resurfacing).
+/// Source of inbox pins (SNZ-3 "returns to the top", SNZ-5 resurfacing) and of the Think later
+/// pile (docs/focus-mode.md §5).
 pub trait PinSource: Send + Sync {
     fn inbox_pins(&self) -> HashMap<String, InboxPin>;
+
+    /// Threads parked in Think later: left out of every inbox view (unified, one account's
+    /// inbox, the B1 prefix and so every split). They stay in the server inbox.
+    fn inbox_hidden(&self) -> std::collections::HashSet<String> {
+        std::collections::HashSet::new()
+    }
+
+    /// Every thread of the Think later pile (parked or back), for the `thinklater` view.
+    fn pile(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// Something that can produce the ordered snapshot of one inbox split at a data_version.
@@ -167,6 +179,17 @@ impl Db {
     fn inbox_pins(&self) -> Option<HashMap<String, InboxPin>> {
         let src = self.pin_source.lock().clone()?;
         Some(src.inbox_pins()).filter(|p| !p.is_empty())
+    }
+
+    /// Think later: parked thread ids (None when there are none).
+    fn inbox_hidden(&self) -> Option<std::collections::HashSet<String>> {
+        let src = self.pin_source.lock().clone()?;
+        Some(src.inbox_hidden()).filter(|h| !h.is_empty())
+    }
+
+    /// Think later: the pile's thread ids.
+    fn pile(&self) -> Vec<String> {
+        self.pin_source.lock().clone().map(|s| s.pile()).unwrap_or_default()
     }
 
     #[allow(dead_code)]

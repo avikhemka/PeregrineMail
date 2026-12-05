@@ -39,6 +39,9 @@ export const CONTEXTS = {
   "no-ai-key": "AI not configured (?ai= absent)",
   find: "The find bar open in a conversation (⌘F; ?findthread=1 is the long fixture), focus in its field unless the case moves it back to the conversation",
   "update-note": "The one-time 'Updated to <version>' toast at launch after a version change (stored app.lastSeenVersion differs); its 'What’s new' action",
+  focus: "Focus mode on the inbox (G F): sidebar and list hidden, one conversation of the walk on screen, the focus bar's 'N left'",
+  "focus-end": "Focus mode's end card: nothing undecided ahead (a small inbox walked to its end, ?threads=3), no conversation on screen",
+  "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open",
 };
 
 /** The five test groups the suite is split into (one agent / one case file each). */
@@ -55,7 +58,8 @@ const c = (testGroup, works, inert, effect, notes) => ({ testGroup, works, inert
 
 export const COMMANDS = {
   // ── navigation ────────────────────────────────────────────────────────
-  "nav.down": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "snoozed-thread", "scheduled"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker", "add-account"], {
+  "nav.down": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "snoozed-thread", "scheduled", "focus"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker", "add-account"], {
+    focus: "skip: the next conversation of the walk opens; the skipped one stays where it is and still counts as left ('N left · 1 skipped')",
     list: "cursor moves to the next row (aria-selected), list scrolls to keep it visible",
     thread: "the next conversation opens in place (READ-5, from the prefetch cache)",
     search: "cursor moves to the next result",
@@ -65,8 +69,9 @@ export const COMMANDS = {
     "snoozed-thread": "the next snoozed conversation opens in place (Snoozed's order, not the role view's rows); Esc returns to Snoozed on it",
     scheduled: "cursor moves to the next scheduled send (ScheduledView's own handler)",
   }, "J and ↓. In the palette / pickers ↓ is their own list key (see localKeys)."),
-  "nav.up": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "snoozed-thread", "scheduled"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker", "add-account"], "mirror of nav.down: previous row / previous conversation; stops at the first row"),
-  "thread.open": c("navigation", ["list", "search", "split", "drafts", "snoozed", "scheduled"], ["typing", "sheet", "settings"], {
+  "nav.up": c("navigation", ["list", "thread", "search", "split", "selection", "snoozed", "snoozed-thread", "scheduled", "focus"], ["typing", "composer", "sheet", "settings", "move-picker", "when-picker", "add-account"], "mirror of nav.down: previous row / previous conversation; stops at the first row. In focus: back to the previous undecided conversation (a skipped one included)"),
+  "thread.open": c("navigation", ["list", "search", "split", "drafts", "snoozed", "scheduled", "focus-end"], ["typing", "sheet", "settings"], {
+    "focus-end": "with skipped conversations: the walk goes through them again from the first (never opens the hidden list's cursor row)",
     list: "the cursor row's conversation opens (article.tv[data-thread-id] = row id), list hidden",
     search: "the result opens; the query is saved to recent searches",
     split: "the cursor row opens",
@@ -74,7 +79,8 @@ export const COMMANDS = {
     snoozed: "the snoozed conversation opens",
     scheduled: "Enter: the scheduled message opens in the composer for editing (no longer scheduled until re-sent); Space is inert there (never un-schedules a send)",
   }, "Enter and Space. In an open conversation thread.open declines: Enter becomes compose.replyAll and Space attachment.quicklook. Holding Space in a list opens once; its key repeat is swallowed (no Quick Look / page down in the conversation it opened). Enter/Space on a control reached with Tab (focus-visible button or link) press that control instead of any shortcut."),
-  "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog", "find"], ["list"], {
+  "nav.back": c("navigation", ["thread", "search", "selection", "composer", "ai-summary", "composer-summary", "ai-bar", "typing", ...MODALS, "late-prompt", "confirm-dialog", "find", "focus"], ["list"], {
+    focus: "focus ends: sidebar and list come back, the cursor on the conversation that was on screen (a composer, summary card or find bar over it closes first)",
     thread: "the conversation closes; the list shows with the cursor on that row",
     find: "focus back in the conversation (after a click into a message): the find bar closes first (highlights cleared), the conversation stays; the next Esc closes it",
     search: "search closes; the view and cursor it was opened from come back",
@@ -107,8 +113,19 @@ export const COMMANDS = {
     palette: "palette \"Toggle sidebar\": the rail toggles after the palette closes",
   }, "⌘\\ (by key position too). Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."),
 
+  // Focus mode and Think later (docs/focus-mode.md)
+  "focus.toggle": c("navigation", ["list", "split", "think-later", "focus", "focus-end"], ["typing", "composer", "sheet", "settings"], {
+    list: "focus mode on the inbox: sidebar and list hidden, the first conversation of the walk open (smart order: people writing to you first), the bar shows 'N left'",
+    split: "focus walks the current split",
+    "think-later": "focus walks the Think later pile; T there means 'back to the Inbox'",
+    focus: "G F again leaves focus (as Esc)",
+    "focus-end": "leaves focus from the end card",
+  }, "G then F. Search results, Drafts, Reminders, Scheduled, Sent, Trash and Spam answer with a toast ('Focus works on Inbox, a split, a mailbox or Think later')."),
+  "go.thinkLater": c("navigation", ["list", "thread", "focus"], ["typing", "composer", "sheet", "settings"], "title becomes Think later (the pile, newest first); from focus it ends the walk first", "G then L"),
+
   // ── triage ────────────────────────────────────────────────────────────
-  "triage.archive": c("triage", ["list", "thread", "search", "selection", "select-all", "split", "snoozed-thread"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], {
+  "triage.archive": c("triage", ["list", "thread", "search", "selection", "select-all", "split", "snoozed-thread", "focus"], ["typing", "composer", ...MODALS, "snoozed", "scheduled", "focus-end"], {
+    focus: "a decision: marked done, the walk's next conversation opens (its order, not the list's) and 'N left' drops by one. On the end card E does nothing (the hidden list's cursor row is never touched)",
     list: "the cursor row leaves the list, cursor lands on the next row; no toast (P4: the row leaving is the feedback), Z undoes",
     thread: "the conversation is marked done and the next one opens (NAV-2)",
     search: "the result is marked done (stays or leaves per the query); when it stays listed, a 'Marked done · Z' toast says so",
@@ -128,7 +145,7 @@ export const COMMANDS = {
   "triage.star": c("triage", ["list", "thread", "selection", "select-all", "search"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "star toggles (row-glyph--star); a second S unstars", "S"),
   "triage.spam": c("triage", ["list", "thread", "selection"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "rows go to Spam and leave the view; undo toast", "!"),
   "triage.move": c("triage", ["list", "thread", "selection", "select-all"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "the Move or label picker opens for the targets", "L"),
-  "triage.undo": c("triage", ["list", "thread", "search"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "the last triage / snooze / mute / one-click unsubscribe is undone: rows come back with their prior labels, toast 'Undone'", "Z"),
+  "triage.undo": c("triage", ["list", "thread", "search", "focus"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "the last triage / snooze / mute / one-click unsubscribe / Think later is undone: rows come back with their prior labels, toast 'Undone'. In focus the walk goes back to that conversation and 'N left' grows by one", "Z"),
   "thread.mute": c("triage", ["list", "thread", "selection", "select-all"], ["typing", "composer", ...MODALS, "snoozed", "scheduled"], "rows get the muted glyph and are archived; toast 'Muted · later replies skip the inbox'; on already-muted rows M unmutes", "M"),
   "thread.unmute": c("triage", ["palette"], [], "palette only: unmutes the targets, or toast 'Not muted'"),
   "snooze.open": c("triage", ["list", "thread", "selection", "select-all", "snoozed", "scheduled"], ["typing", "composer", "sheet", "settings"], {
@@ -139,6 +156,16 @@ export const COMMANDS = {
     snoozed: "reschedule: the When picker opens for the cursor snooze",
     scheduled: "reschedule: the When picker opens for the cursor send (if it can be rescheduled)",
   }, "H"),
+  "thinkLater.toggle": c("triage", ["list", "thread", "selection", "split", "focus", "think-later"], ["typing", "composer", "sheet", "settings", "focus-end"], {
+    list: "the cursor row goes on the Think later pile: it leaves the inbox at once (nothing moves on the server), the cursor lands on the next row, toast 'Think later · Z' with 'Set a time'",
+    thread: "the open conversation goes on the pile and the next one opens",
+    selection: "every checked row goes on the pile and leaves the list",
+    split: "the row leaves the split",
+    focus: "a decision: on the pile, the walk's next conversation opens, 'N left' drops by one",
+    "think-later": "back to the Inbox: the row leaves the pile view, toast 'Back in your Inbox'",
+    "focus-end": "nothing (no conversation on screen; the hidden list is never touched)",
+  }, "T (⇧T is Translate, G T is Sent)"),
+  "thinkLater.until": c("triage", ["list", "thread", "focus", "think-later"], ["typing", "composer", "settings", "focus-end"], "the When picker 'Think later until' opens for the targets; a time parks them with that resurfacing time (the pile row shows 'Back <time>')", "⌥T"),
   "snooze.cancel": c("triage", ["snoozed"], ["list", "thread", "typing"], "the cursor snooze is cancelled: the row leaves Snoozed and the conversation is back in the inbox", "⌫, shared with scheduled.cancel (each only has a handler in its own view)"),
   "select.toggle": c("triage", ["list", "search", "split", "select-all"], ["thread", "typing", "composer", ...MODALS], "the cursor row is checked / unchecked (row--checked; 'N selected' in the bar). After ⌘A it excludes the row.", "X"),
   "select.extendDown": c("triage", ["list", "search", "selection"], ["thread", "typing", "composer", ...MODALS], "the cursor row and the next are checked; cursor moves down", "⇧J, ⇧↓"),
@@ -147,7 +174,7 @@ export const COMMANDS = {
 
   // ── compose ───────────────────────────────────────────────────────────
   "compose.new": c("compose", ["list", "thread", "search", "selection", "snoozed", "scheduled"], ["typing", "composer", ...MODALS], "composer 'New message' opens with focus in To; a second C refocuses the open one", "C, or ⌘N (File → New Email in the macOS menu bar; a real key equivalent there, so it also works from a field)"),
-  "compose.reply": c("compose", ["list", "thread", "search"], ["typing", "composer", ...MODALS], "composer 'Reply' opens on the cursor row's / open conversation, focus in the body", "R"),
+  "compose.reply": c("compose", ["list", "thread", "search", "focus"], ["typing", "composer", ...MODALS], "composer 'Reply' opens on the cursor row's / open conversation, focus in the body. In focus: on the walk's conversation; ⌘↵ sends and the next conversation opens", "R"),
   "compose.replyAll": c("compose", ["thread"], ["list", "typing", "composer", ...MODALS], "composer 'Reply all' opens on the open conversation", "Enter inside a conversation (in the list Enter opens instead)"),
   "compose.forward": c("compose", ["list", "thread"], ["typing", "composer", ...MODALS], "composer 'Forward' opens", "F"),
   "composer.send": c("compose", ["composer"], ["list", "thread", "typing"], "the composer closes and the send is queued (undo-send toast); with no recipient: an inline problem, composer stays; the wrong-From warning asks for a second, fresh ⌘↵ (a held key's repeat never confirms it)", "⌘↵. Only reaches the keymap from inside the composer (its onKeyDown runs COMPOSER_COMMANDS, never on a key repeat)."),

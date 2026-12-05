@@ -49,6 +49,19 @@ Sending → Scheduling / Reminders. docs/m1-design.md "Send later and Remind (0.
 Untested against real accounts. Its app-DB migrations are v7 (outbox / follow_ups columns) and v8
 (`outbox.remind_started`), after 0.2.10's v6; v6–v8 are idempotent and re-checked on every open.
 
+**Focus mode and Think later (owner request, 5 Dec 2026, unreleased).** `G F` walks the Inbox,
+a split, a mailbox or the Think later pile one conversation at a time (sidebar and list hidden,
+summary and "Action for you" when cached), every conversation one key (`R` reply and the next
+opens on send, `E` done, `H` snooze, `T` think later, `J` skip, `K` back, `Z` back to the last
+decision, `Esc` leaves), "N left" and why-chips in the bar. Order from the user's own data
+(person, To you, waiting on you, AI asks, written to before; Smart / Newest / Oldest).
+`T` parks a conversation on the Think later pile (`G L`, sidebar count): out of Peregrine's
+inbox views, never moved on the server; `⌥T` picks a gentle resurfacing time; a reply brings it
+back at once. Nothing is archived or moved in bulk. Design and contract: docs/focus-mode.md,
+docs/m1-design.md "Focus mode and Think later". Not run against real accounts; the Dock badge
+still counts parked unread conversations. `focus.order` is in Settings › Reading › Focus mode and
+in the focus bar.
+
 **Signature library (owner request, 3 Dec 2026, branch `signature-library`).** Signatures are
 saved locally and shared by every identity: Settings → Identities → Saved signatures (New, Edit
 with paste of rich HTML / images, Rename, Duplicate, Delete — confirmed when in use, users fall

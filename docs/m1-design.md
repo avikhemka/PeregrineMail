@@ -3633,3 +3633,36 @@ Files: `src/features/threads/{viewPages,changeScope,optimisticCounts}.ts`, `useT
   (cache emptied before each key, `__pgViewCacheClear`, report only), `ui.key_j_during_sync`
   (J while `__peregrineMock.syncStorm(5)` emits 5 events/s), `ui.sync_storm_reads_per_s`
   (backend reads per second during the storm, report only).
+
+## Focus mode and Think later (`src/features/focus/`, `src-tauri/src/focus/`, `snooze/thinklater.rs`)
+
+Design, keys and the order: [docs/focus-mode.md](focus-mode.md). Contract summary:
+
+- **Think later** is a list in the app DB setting `workflow.thinkLater` (internal, never in
+  `settings.json`), owned by `Workflow` (`snooze/thinklater.rs`): `think_later_set {items,
+  resurfaceAt}`, `think_later_remove {threadIds}`, `think_later_list` (entries still in an inbox;
+  an entry out of every inbox for 7 days is dropped), event `thinklater:changed`. Nothing goes to
+  the engine. `db::PinSource` gained `inbox_hidden()` (parked ids, left out of the unified and
+  per-account inbox snapshots and the B1 prefix, so every split too; the prefix reads that many
+  more rows and its estimate subtracts them) and `pile()` (the `View::Role{role:"thinklater"}`
+  snapshot: `pinned_members` of the inbox plan, newest first). Conversations that came back are
+  inbox pins at their `backAt`. `AppDb::next_due_at` reads the earliest `resurfaceAt` of a
+  parked entry from the setting with `json_each`, so the one scheduler timer serves it; the pass
+  (`Workflow::tick`) marks them back without a `snooze:returned` event (no notification). A reply
+  from someone else (`is_human_reply_from_other`, from `mail:changed`, and at launch) brings a
+  parked conversation back at once.
+- **Focus queue** (`focus::focus_queue {view, skip, limit, order}`): the view's snapshot, each
+  row's signals (split feature cache: person / direct / senders and, new in features format 2,
+  `lastMessageReceivedTimestamp` / `lastMessageSentTimestamp`; `ai_cache_asks`; the READ-3 trust
+  set's sent-to counts), ranked (smart = score, then newest), cached per (view, order) for 60 s
+  for later pages (each page re-checked against the current snapshot). When split membership is
+  current, inbox threads' features need no reads at all. Starred (a rowid snapshot) is refused.
+- **UI**: `focusStore` (the walk; `FocusSession` is pure and unit-tested) and `thinkLaterStore`
+  (optimistic pile; `ProjectedRows` hides parked rows from inbox views and un-parked ones from the
+  pile view until the requery). The shell keeps one set of key handlers: in focus `move()` skips /
+  goes back, a removal (E, #, !, L, M, H, T) or a sent reply records the decision and the walk
+  opens the next, Z's undo branches return to the undone conversation, and with no conversation
+  on screen (lining up, the end card) list keys are off (`focusIdle`) so nothing acts on the
+  hidden list's cursor row.
+- **Benches**: `focus.queue_first` / `focus.queue_page` (Rust, 100k fixture), `ui.focus_decide`
+  / `ui.focus_skip` (bench/ui).

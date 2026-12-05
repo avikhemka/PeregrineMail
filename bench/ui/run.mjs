@@ -158,6 +158,21 @@ for (let i = 0; i < 30; i++) stable.push(...(await hook("__pgThreadStable", () =
 record("ui.thread_open_to_stable", stable, 100);
 await page.keyboard.press("Escape");
 await sleep(300);
+
+// Focus mode (docs/focus-mode.md): G F, then each decision (E) and skip (J) opens the walk's
+// next conversation (warmed ahead of the cursor, as J in a conversation).
+{
+  await focusList();
+  await page.keyboard.press("g");
+  await page.keyboard.press("f");
+  await sleep(1200);
+  await keys("j", 3, { settle: 250 });
+  record("ui.focus_decide", await keys("e", 20, { settle: 250 }), 50);
+  record("ui.focus_skip", await keys("j", 20, { settle: 250 }), 50);
+  await page.keyboard.press("Escape");
+  await sleep(300);
+  await focusList();
+}
 await focusList();
 
 // Q4: J J then Enter 30 ms later from the list: the thread must paint from the prefetch cache,

@@ -154,7 +154,9 @@ export type Role =
   | "all"
   | "trash"
   | "spam"
-  | "snoozed";
+  | "snoozed"
+  /** Think later's pile (docs/focus-mode.md §5): a view of its own, served by `threads_pages`. */
+  | "thinklater";
 
 export type View = { kind: "role"; role: Role } | { kind: "mailbox"; id: string } | SplitView;
 

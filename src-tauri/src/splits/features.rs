@@ -71,6 +71,10 @@ pub struct Feat {
     pub list_name: bool,
     /// Someone other than the user sent a message with a user address in To.
     pub direct: bool,
+    /// `Thread.lastMessageReceivedTimestamp` / `lastMessageSentTimestamp` (focus order's
+    /// "waiting on you"; a new message bumps the version, so they are as fresh as the row).
+    pub lmrt: i64,
+    pub lmst: i64,
     /// Distinct non-user senders / To+Cc recipients (non-draft messages).
     pub senders: Box<[u32]>,
     pub rcpts: Box<[u32]>,
@@ -113,8 +117,8 @@ pub struct Store {
     pub last_reread: (usize, usize),
 }
 
-const PERSIST_FORMAT: u32 = 1;
-type PersistFeat = (Box<str>, i64, i64, u32, u8, Box<[u32]>, Box<[u32]>, Box<[u32]>);
+const PERSIST_FORMAT: u32 = 2;
+type PersistFeat = (Box<str>, i64, i64, u32, u8, Box<[u32]>, Box<[u32]>, Box<[u32]>, i64, i64);
 
 #[derive(Serialize, Deserialize)]
 struct Persist {
@@ -143,8 +147,8 @@ pub const MESSAGES_SQL: &str = "SELECT threadId, id, draft,
    FROM Message WHERE threadId IN rarray(?1)";
 pub const CATEGORIES_SQL: &str = "SELECT id, value FROM ThreadCategory WHERE id IN rarray(?1)";
 pub const META_BY_ROWID_SQL: &str = "SELECT rowid, id, version, unread, hasAttachments FROM Thread WHERE rowid IN rarray(?1)";
-pub const META_BY_ID_SQL: &str =
-    "SELECT rowid, id, version, unread, hasAttachments, accountId FROM Thread WHERE id IN rarray(?1)";
+pub const META_BY_ID_SQL: &str = "SELECT rowid, id, version, unread, hasAttachments, accountId,
+        lastMessageReceivedTimestamp, lastMessageSentTimestamp FROM Thread WHERE id IN rarray(?1)";
 
 fn num(v: ValueRef) -> i64 {
     match v {
@@ -190,6 +194,14 @@ impl Store {
         &self.slab[slot as usize]
     }
 
+    /// Built for these addresses (any order or case): a refresh with others resets the store.
+    pub fn me_matches(&self, me: &[String]) -> bool {
+        let mut m: Vec<String> = me.iter().map(|x| x.trim().to_lowercase()).collect();
+        m.sort();
+        m.dedup();
+        m == self.me
+    }
+
     /// The `Thread` rowid of a thread id this store has seen (SPL-6 AI labels are keyed by id).
     pub fn rowid_of(&self, thread_id: &str) -> Option<i64> {
         self.index.get(thread_id).map(|&s| self.slab[s as usize].rowid)
@@ -211,7 +223,7 @@ impl Store {
         for (id, &slot) in &self.index {
             let f = &self.slab[slot as usize];
             let flags = f.unread as u8 | (f.attach as u8) << 1 | (f.list_header as u8) << 2 | (f.list_name as u8) << 3 | (f.direct as u8) << 4;
-            threads.push((id.clone(), f.rowid, f.version, f.account, flags, f.senders.clone(), f.rcpts.clone(), f.cats.clone()));
+            threads.push((id.clone(), f.rowid, f.version, f.account, flags, f.senders.clone(), f.rcpts.clone(), f.cats.clone(), f.lmrt, f.lmst));
         }
         let p = Persist {
             format: PERSIST_FORMAT,
@@ -246,7 +258,7 @@ impl Store {
             s.accounts.intern(a);
         }
         let (na, nc, nacc) = (s.addrs.names.len() as u32, s.cats.names.len() as u32, s.accounts.names.len() as u32);
-        for (id, rowid, version, account, flags, senders, rcpts, cats) in p.threads {
+        for (id, rowid, version, account, flags, senders, rcpts, cats, lmrt, lmst) in p.threads {
             if account >= nacc || senders.iter().chain(rcpts.iter()).any(|&a| a >= na) || cats.iter().any(|&c| c >= nc) {
                 return None;
             }
@@ -260,6 +272,8 @@ impl Store {
                 list_header: flags & 4 != 0,
                 list_name: flags & 8 != 0,
                 direct: flags & 16 != 0,
+                lmrt,
+                lmst,
                 senders,
                 rcpts,
                 cats,
@@ -384,6 +398,8 @@ impl Store {
                         unread: num(r.get_ref(3)?) > 0,
                         attach: num(r.get_ref(4)?) > 0,
                         account,
+                        lmrt: num(r.get_ref(6)?),
+                        lmst: num(r.get_ref(7)?),
                         ..Default::default()
                     },
                 );

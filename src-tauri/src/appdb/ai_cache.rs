@@ -142,6 +142,35 @@ impl AppDb {
         Ok(out)
     }
 
+    /// Focus order (docs/focus-mode.md §6): the threads whose newest cached summary (by hand or
+    /// the automatic line, any provider or model) says "Action for you: Yes" or "Waiting on
+    /// you". Every such row is read (the cache is bounded at `MAX_ROWS` automatic rows plus what
+    /// was asked for by hand); the caller intersects. Local; nothing is requested.
+    pub fn ai_cache_asks(&self) -> Result<std::collections::HashSet<String>> {
+        let mut out = std::collections::HashSet::new();
+        self.read(|c| {
+            let mut st = c.prepare_cached(
+                "SELECT thread_id, action FROM ai_cache
+                  WHERE kind IN ('summary', 'line') AND action IS NOT NULL
+                  ORDER BY created_at DESC",
+            )?;
+            let mut rows = st.query([])?;
+            let mut seen = std::collections::HashSet::new();
+            while let Some(r) = rows.next()? {
+                let id: String = r.get(0)?;
+                if !seen.insert(id.clone()) {
+                    continue; // an older row of a thread already decided
+                }
+                if let Some(a) = action_from(r.get(1)?)
+                    && matches!(a.action, crate::types::AiActionKind::Yes | crate::types::AiActionKind::Waiting)
+                {
+                    out.insert(id);
+                }
+            }
+            Ok(out)
+        })
+    }
+
     /// Every thread that has a cached entry of any kind (ACC-6: which of them belong to an
     /// account being removed is decided against the mail DB).
     pub fn ai_cache_thread_ids(&self) -> Result<Vec<String>> {

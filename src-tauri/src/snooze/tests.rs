@@ -769,3 +769,7 @@ fn due_reminder_waits_for_a_sync_pass() {
     e.w.tick(due);
     assert_eq!(e.events.take().len(), 1);
 }
+
+// Think later (docs/focus-mode.md §5), with the helpers above.
+#[path = "thinklater_tests.rs"]
+mod thinklater_tests;
