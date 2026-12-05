@@ -126,7 +126,8 @@
 .snz-row {
   position: relative;
   display: grid;
-  grid-template-columns: 8px minmax(90px, 180px) 1fr auto;
+  /* dot, from, subject + snippet, kind, due (the hover actions take the due time's place) */
+  grid-template-columns: 8px minmax(90px, 180px) 1fr auto auto;
   align-items: center;
   gap: 14px;
   height: 48px;

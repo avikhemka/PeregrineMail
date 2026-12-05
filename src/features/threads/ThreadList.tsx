@@ -14,7 +14,7 @@ import "./threads.css";
 /** Must match --row-h in tokens.css. */
 export const ROW_H = 60;
 /** Rows in the reading pane's list column: three lines (sender and time / subject / snippet).
- *  Must match `.main--pane { --row-h }` in app.css. */
+ *  Shell sets it as --row-h on `<main>` (inline style) while the pane is on. */
 export const ROW_H_PANE = 76;
 const OVERSCAN = 8;
 /** B2: a view with no rows yet shows nothing this long, then skeleton rows (most reads land
@@ -40,6 +40,8 @@ interface Props {
   active: boolean;
   selectedIndex: number;
   onOpen: (index: number) => void;
+  /** Reading pane: a double-click on a row moves the keyboard into the pane. */
+  onOpenFocus?: (index: number) => void;
   accounts: Map<string, AccountLive>;
   mine: Set<string>;
   now: Date;
@@ -56,6 +58,7 @@ export function ThreadList({
   active,
   selectedIndex,
   onOpen,
+  onOpenFocus,
   accounts,
   mine,
   now,
@@ -186,6 +189,7 @@ export function ThreadList({
         mine={mine}
         now={now}
         onOpen={onOpen}
+        onOpenFocus={onOpenFocus}
         checked={!!row && !!checked?.has(row.id)}
         onToggleCheck={onToggleCheck}
         onAction={onAction}

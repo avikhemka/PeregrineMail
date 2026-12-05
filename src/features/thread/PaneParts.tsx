@@ -21,6 +21,15 @@ declare global {
 export const DIVIDER_STEP = 16;
 export const DIVIDER_STEP_BIG = 64;
 
+/** The divider's aria values follow the width written straight to the DOM (a drag, an arrow, the
+ *  window resizing): no React render carries them there. */
+export function syncDividerAria(main: HTMLElement, w: number) {
+  const d = main.querySelector(":scope > .pane-divider");
+  if (!d) return;
+  d.setAttribute("aria-valuenow", String(Math.round(w)));
+  d.setAttribute("aria-valuemax", String(Math.max(PANE_LIST_MIN, main.clientWidth - PANE_MIN)));
+}
+
 /**
  * The 1 px rule between the list and the pane, with an 8 px hit area. A drag writes only the
  * `--pane-list-w` CSS variable (in a rAF: no React render, no frame re-measure per move) and
@@ -29,14 +38,27 @@ export const DIVIDER_STEP_BIG = 64;
  */
 export function PaneDivider({ mainRef, width }: { mainRef: RefObject<HTMLElement | null>; width: number }) {
   const drag = useRef<{ x0: number; w0: number; w: number; raf: number } | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mainW = () => mainRef.current?.clientWidth ?? 0;
   const current = () => {
     const v = parseFloat(mainRef.current?.style.getPropertyValue("--pane-list-w") ?? "");
     return Number.isFinite(v) ? v : clampListWidth(width, mainW());
   };
-  const write = (w: number) => mainRef.current?.style.setProperty("--pane-list-w", `${w}px`);
+  const write = (w: number) => {
+    const m = mainRef.current;
+    if (!m) return;
+    m.style.setProperty("--pane-list-w", `${w}px`);
+    syncDividerAria(m, w);
+  };
   const save = (w: number) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
     if (w !== width) void setSetting("layout.paneListWidth", Math.round(w));
+  };
+  /** Arrow presses: the width moves on each, the setting is written once they stop. */
+  const saveSoon = (w: number) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => save(w), 300);
   };
   const max = Math.max(PANE_LIST_MIN, mainW() - PANE_MIN);
   const now = clampListWidth(width, mainW() || 1e6);
@@ -96,13 +118,23 @@ export function PaneDivider({ mainRef, width }: { mainRef: RefObject<HTMLElement
         save(PANE_LIST_DEFAULT);
       }}
       onKeyDown={(e) => {
+        // Esc lets go of the divider: the keyboard goes back to the list (its keys work again).
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          e.currentTarget.blur();
+          return;
+        }
         if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
         e.preventDefault();
         e.stopPropagation();
         const step = (e.shiftKey ? DIVIDER_STEP_BIG : DIVIDER_STEP) * (e.key === "ArrowLeft" ? -1 : 1);
         const w = clampListWidth(current() + step, mainW());
         write(w);
-        save(w);
+        saveSoon(w);
+      }}
+      onBlur={() => {
+        if (saveTimer.current) save(current());
       }}
     />
   );

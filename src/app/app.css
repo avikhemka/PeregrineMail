@@ -818,6 +818,84 @@ span.sb-attn:hover {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  container: listcol / inline-size;
+}
+
+/* Search in the list column: the field takes the room (the query must stay readable at the
+   300 px minimum). The ⌘K hint and the Esc cap step aside, the count shrinks with an ellipsis,
+   and in a narrow column "Search server" is its key alone (the tooltip names it). */
+.main--pane .main-bar--search {
+  gap: var(--s-2);
+  padding-right: var(--s-3);
+}
+.main--pane .main-bar--search .main-k,
+.main--pane .main-bar--search .main-bar-spacer,
+.main--pane .sb-esc {
+  display: none;
+}
+.main--pane .sb {
+  max-width: none;
+}
+.main--pane .sb-box {
+  min-width: 120px;
+}
+.main--pane .sb-status,
+.main--pane .sb-server {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The server note gives way before the local count does. */
+.main--pane .sb-server {
+  flex-shrink: 8;
+}
+.main--pane .sb-server--offer {
+  flex: none;
+}
+@container listcol (max-width: 460px) {
+  .sb-server-word {
+    display: none;
+  }
+}
+
+/* Reminders beside the pane: three lines like the mail rows (sender, kind and when / subject /
+   snippet), at the pane's row height. */
+.main--pane .snz-row {
+  grid-template-columns: 8px minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "dot from kind due"
+    ". text text text";
+  row-gap: 3px;
+  column-gap: var(--s-2);
+  height: var(--row-h);
+  align-content: center;
+}
+.main--pane .snz-dot {
+  grid-area: dot;
+}
+.main--pane .snz-from {
+  grid-area: from;
+}
+.main--pane .snz-kind {
+  grid-area: kind;
+}
+.main--pane .snz-due,
+.main--pane .snz-acts {
+  grid-area: due;
+  justify-self: end;
+}
+.main--pane .snz-text {
+  grid-area: text;
+  flex-direction: column;
+  gap: 3px;
+}
+.main--pane .snz-subject {
+  max-width: 100%;
+}
+.main--pane .snz-row.is-active::before {
+  top: 18px;
+  bottom: 18px;
 }
 
 .pane {

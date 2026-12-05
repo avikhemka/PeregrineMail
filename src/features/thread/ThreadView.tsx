@@ -560,10 +560,13 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
           </button>
           <span className="tv-top-end">
             {detail && <ThreadActionBar starred={detail.messages.some((m) => m.starred)} />}
-            <span className="tv-nav-hint" data-tip="Next / previous conversation">
-              <kbd>J</kbd>
-              <kbd>K</kbd>
-            </span>
+            {/* Beside the list (preview) J / K move the list cursor: the list says that itself. */}
+            {scope !== "preview" && (
+              <span className="tv-nav-hint" data-tip="Next / previous conversation">
+                <kbd>J</kbd>
+                <kbd>K</kbd>
+              </span>
+            )}
           </span>
         </div>
 
@@ -651,7 +654,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                 ),
               )}
             </ol>
-            {latestMsg && <ReplyBar m={latestMsg} threadId={tid} mine={mine} target={replyId === latestId} />}
+            {latestMsg && <ReplyBar m={latestMsg} threadId={tid} mine={mine} target={replyId === latestId} preview={scope === "preview"} />}
             {/* B6: lay out the next conversation's open bodies hidden, so J lands at final heights. */}
             <Prerender id={neighbours[0]} after={tid} />
           </>

@@ -27,7 +27,7 @@ export function RemindChip({
   if (!remind) {
     return (
       <button type="button" className={`fu${open ? " is-open" : ""}`} onClick={onOpen} aria-haspopup="dialog" aria-expanded={open} data-tip="Get this conversation back at a time you pick, if nobody replies" data-cmd="composer.remind">
-        <IconBell /> Remind me
+        <IconBell /> <span className="cmp-word">Remind me</span>
       </button>
     );
   }

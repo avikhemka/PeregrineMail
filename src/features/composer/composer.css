@@ -3,6 +3,7 @@
  * accent only where the keyboard is (focused field, active suggestion). */
 
 .composer {
+  container: composer / inline-size;
   position: absolute;
   left: 50%;
   bottom: var(--s-3);
@@ -925,7 +926,33 @@
   color: var(--ink);
 }
 
+/* Narrow composers (docked beside the reading pane, a small window): the footer stays one line.
+   The send keys go first (the buttons' tooltips carry them), then Later and Remind me become
+   their icons (the words stay for screen readers and in the tooltips); Discard is never clipped. */
+.cmp-foot > * {
+  white-space: nowrap;
+}
+@container composer (max-width: 700px) {
+  .cmp-send-keys {
+    display: none;
+  }
+  .cmp-foot {
+    gap: var(--s-2);
+  }
+}
+@container composer (max-width: 600px) {
+  .cmp-later .cmp-word,
+  .fu .cmp-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+
 .cmp-discard {
+  flex: none;
   height: 30px;
   padding: 0 10px;
   border-radius: var(--r-2);

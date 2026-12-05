@@ -91,7 +91,11 @@ area under 780 / 764 px) fall back to one column without changing the setting. D
 kept; `mod+b` in WEBVIEW_CHORDS so the composer keeps bold), inert in focus mode. Bench:
 `ui.pane_*` and `ui.key_e_done_pane` (`bench/ui/run.mjs --pane-only`); e2e
 `cases/reading-pane.mjs` (contexts pane-list, pane, pane-selection, pane-narrow; `?pane=right`,
-`?panedwell=N`, `?panew=N`).
+`?panedwell=N`, `?panew=N`). Review fixes: search, Reminders and the composer footer fit the
+list column / pane width; moving into the pane by any route (click in the pane or a message
+body, ↵ in Reminders) marks read once (Shell region effect); typing a search never starts the
+dwell; double-click moves in only on a row; the preview's Reply all shows no ↵; divider Esc
+blurs and its aria values follow the width. `sidebar.mjs` runs every ⌘\ case with ⌘B too.
 
 **Answer chips (owner request, 5 Dec 2026, branch `answer-chips`; spec docs/answer-chips.md).**
 Under the summary card's "Action for you", up to four decision chips (`1`–`4`, `0` Other…,

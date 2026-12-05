@@ -1108,7 +1108,7 @@ if (typeof window !== "undefined") {
       const t = byId.get(id);
       if (!t) return null;
       const a = accounts.find((x) => x.id === t.row.accountId);
-      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds };
+      return { accountId: t.row.accountId, provider: a?.provider ?? null, role: t.role, categoryIds: rowOf(t).categoryIds, unread: rowOf(t).unread };
     },
     syncStorm,
     calls: () => Object.fromEntries(callCounts),

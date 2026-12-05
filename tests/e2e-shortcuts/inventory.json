@@ -55,30 +55,30 @@
     "navigation": {
       "commands": 19,
       "localKeys": 3,
-      "works": 104,
+      "works": 105,
       "inert": 100,
-      "cells": 204
+      "cells": 205
     },
     "triage": {
       "commands": 18,
       "localKeys": 5,
-      "works": 89,
+      "works": 96,
       "inert": 159,
-      "cells": 248
+      "cells": 255
     },
     "compose": {
       "commands": 13,
       "localKeys": 28,
-      "works": 55,
+      "works": 56,
       "inert": 63,
-      "cells": 118
+      "cells": 119
     },
     "ai-search-palette": {
       "commands": 28,
       "localKeys": 35,
-      "works": 114,
+      "works": 118,
       "inert": 174,
-      "cells": 288
+      "cells": 292
     },
     "reading-and-misc": {
       "commands": 18,
@@ -90,7 +90,7 @@
     "total": {
       "commands": 96,
       "localKeys": 77,
-      "cells": 959
+      "cells": 972
     }
   },
   "commands": [
@@ -207,7 +207,8 @@
         "list",
         "thread",
         "selection",
-        "select-all"
+        "select-all",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -223,7 +224,10 @@
         "snoozed",
         "scheduled"
       ],
-      "effect": "rows get the muted glyph and are archived; toast 'Muted · later replies skip the inbox'; on already-muted rows M unmutes",
+      "effect": {
+        "*": "rows get the muted glyph and are archived; toast 'Muted · later replies skip the inbox'; on already-muted rows M unmutes",
+        "pane-list": "the cursor row is muted and leaves the list; the pane follows the next row"
+      },
       "notes": "M"
     },
     {
@@ -838,7 +842,8 @@
         "search",
         "selection",
         "snoozed",
-        "scheduled"
+        "scheduled",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -848,7 +853,10 @@
         "settings",
         "add-account"
       ],
-      "effect": "title becomes Inbox (G then I within 1.2 s; the chord hint shows G while pending)",
+      "effect": {
+        "*": "title becomes Inbox (G then I within 1.2 s; the chord hint shows G while pending)",
+        "pane-list": "the Inbox; the pane follows its cursor"
+      },
       "notes": "go.* are gated on the shell's modal flag: over Settings (focus on a nav button) they must not switch the view underneath."
     },
     {
@@ -1036,7 +1044,8 @@
         "snoozed",
         "scheduled",
         "settings",
-        "add-account"
+        "add-account",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -1046,7 +1055,8 @@
       "effect": {
         "list": "the command palette opens with focus in its input",
         "settings": "Settings closes and the palette opens in its place (never two dialogs stacked)",
-        "add-account": "Add account closes and the palette opens in its place (never two dialogs stacked)"
+        "add-account": "Add account closes and the palette opens in its place (never two dialogs stacked)",
+        "pane-list": "the palette opens"
       },
       "notes": "⌘K. In the composer ⌘K is 'insert link' (composer-local). Over the sheet it is inert by design: the sheet owns the keyboard (ShortcutSheet's capture listener); Esc first."
     },
@@ -1128,7 +1138,9 @@
         "thread",
         "selection",
         "select-all",
-        "snoozed-thread"
+        "snoozed-thread",
+        "pane-list",
+        "pane-selection"
       ],
       "inert": [
         "typing",
@@ -1149,7 +1161,9 @@
         "thread": "the open conversation goes to Trash and the next one opens; undo toast",
         "selection": "the checked rows go to Trash and leave the view; undo toast",
         "select-all": "every row of the view goes to Trash; undo toast",
-        "snoozed-thread": "the conversation goes to Trash and the next one in Snoozed's order opens"
+        "snoozed-thread": "the conversation goes to Trash and the next one in Snoozed's order opens",
+        "pane-list": "the cursor row goes to the trash; the cursor moves on and the pane follows",
+        "pane-selection": "the checked rows go to the trash; the card goes"
       },
       "notes": "#"
     },
@@ -1216,7 +1230,8 @@
         "selection",
         "select-all",
         "search",
-        "pane-list"
+        "pane-list",
+        "pane-selection"
       ],
       "inert": [
         "typing",
@@ -1234,7 +1249,8 @@
       ],
       "effect": {
         "*": "star toggles (row-glyph--star); a second S unstars",
-        "pane-list": "the cursor row (the pane's conversation) is starred; the pane's header star follows"
+        "pane-list": "the cursor row (the pane's conversation) is starred; the pane's header star follows",
+        "pane-selection": "every checked row is starred; the card stays"
       },
       "notes": "S"
     },
@@ -1421,7 +1437,8 @@
       "works": [
         "list",
         "search",
-        "selection"
+        "selection",
+        "pane-list"
       ],
       "inert": [
         "thread",
@@ -1436,7 +1453,10 @@
         "split-editor",
         "add-account"
       ],
-      "effect": "the cursor row and the next are checked; cursor moves down",
+      "effect": {
+        "*": "the cursor row and the next are checked; cursor moves down",
+        "pane-list": "the cursor row and the next are checked; the pane shows the selection card"
+      },
       "notes": "⇧J, ⇧↓"
     },
     {
@@ -1540,7 +1560,8 @@
         "search",
         "selection",
         "snoozed",
-        "scheduled"
+        "scheduled",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -1554,7 +1575,10 @@
         "split-editor",
         "add-account"
       ],
-      "effect": "composer 'New message' opens with focus in To; a second C refocuses the open one",
+      "effect": {
+        "*": "composer 'New message' opens with focus in To; a second C refocuses the open one",
+        "pane-list": "a new message opens, docked over the pane; the list stays visible"
+      },
       "notes": "C, or ⌘N (File → New Email in the macOS menu bar; a real key equivalent there, so it also works from a field)"
     },
     {
@@ -2002,7 +2026,8 @@
         "selection",
         "select-all",
         "snoozed",
-        "scheduled"
+        "scheduled",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -2016,7 +2041,8 @@
         "selection": "the When picker opens for the checked rows",
         "select-all": "the When picker opens for every row of the view",
         "snoozed": "reschedule: the When picker opens for the cursor snooze",
-        "scheduled": "reschedule: the When picker opens for the cursor send (if it can be rescheduled)"
+        "scheduled": "reschedule: the When picker opens for the cursor send (if it can be rescheduled)",
+        "pane-list": "the snooze picker opens for the cursor row (the pane's conversation)"
       },
       "notes": "H"
     },
@@ -2472,7 +2498,8 @@
         "split",
         "snoozed",
         "scheduled",
-        "search"
+        "search",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -2486,7 +2513,10 @@
         "split-editor",
         "add-account"
       ],
-      "effect": "the search field shows in the bar with focus; an open conversation closes; the selection clears",
+      "effect": {
+        "*": "the search field shows in the bar with focus; an open conversation closes; the selection clears",
+        "pane-list": "the search field in the list column, wide enough to read the query (the ⌘K hint steps aside); results listed, the pane follows them once they settle; typing never marks the top hit read"
+      },
       "notes": "/ (⌘F too where no conversation is open: thread.find's fallback in the shell)"
     },
     {
@@ -2549,7 +2579,8 @@
         "search",
         "snoozed",
         "scheduled",
-        "sheet"
+        "sheet",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -2563,7 +2594,8 @@
       ],
       "effect": {
         "list": "the shortcut sheet opens; commands with no live handler here are dimmed",
-        "sheet": "? again closes the sheet (its close key, the user's binding)"
+        "sheet": "? again closes the sheet (its close key, the user's binding)",
+        "pane-list": "the shortcut sheet opens"
       },
       "notes": "?"
     },
@@ -2800,10 +2832,10 @@
         "search": "the rail toggles; the results and the query stay",
         "palette": "palette \"Toggle sidebar\": the rail toggles after the palette closes",
         "pane-list": "⌘B: the sidebar collapses / expands; the list and pane re-measure",
-        "pane": "⌘B: the rail toggles; the pane keeps the keyboard",
+        "pane": "⌘B: the rail toggles; the pane keeps the keyboard (after a click into a message too)",
         "focus": "⌘B / ⌘\\ do nothing in focus mode (the sidebar is hidden)"
       },
-      "notes": "⌘\\ (by key position too). Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."
+      "notes": "⌘B and ⌘\\ (by key position too); every case runs with each chord. In the composer body ⌘B is bold and ⌘\\ clears formatting; in To / Subject both do nothing. After a click into a message (focus handed back) both toggle. Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."
     },
     {
       "id": "layout.toggleReadingPane",
@@ -3013,7 +3045,8 @@
       "works": [
         "chips",
         "ai-summary",
-        "snoozed-thread"
+        "snoozed-thread",
+        "pane-list"
       ],
       "inert": [
         "thread",
@@ -3041,7 +3074,8 @@
       "effect": {
         "chips": "4: a Reply composer, draft streaming in",
         "ai-summary": "same as chips: the row sits in the summary card",
-        "snoozed-thread": "the same pick in a conversation opened from Snoozed"
+        "snoozed-thread": "the same pick in a conversation opened from Snoozed",
+        "pane-list": "the pane's chip row answers: a Reply composer docked over the pane (chip keys act on the conversation beside the list)"
       },
       "notes": "Bare digits. Loading (?chips=loading): a digit queues and picks when the chips land (≤ 3 s, same conversation). Stale / quiet / drafting rows ignore them. A held digit picks once; an IME's digit never picks."
     },
@@ -3239,7 +3273,8 @@
         "selection",
         "split",
         "focus",
-        "think-later"
+        "think-later",
+        "pane-list"
       ],
       "inert": [
         "typing",
@@ -3255,7 +3290,8 @@
         "split": "the row leaves the split",
         "focus": "a decision: on the pile, the walk's next conversation opens, 'N left' drops by one",
         "think-later": "back to the Inbox: the row leaves the pile view, toast 'Back in your Inbox'",
-        "focus-end": "nothing (no conversation on screen; the hidden list is never touched)"
+        "focus-end": "nothing (no conversation on screen; the hidden list is never touched)",
+        "pane-list": "the cursor row goes on the Think later pile; the cursor moves on and the pane follows"
       },
       "notes": "T (⇧T is Translate, G T is Sent)"
     },

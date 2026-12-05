@@ -125,7 +125,7 @@ export const COMMANDS = {
     thread: "the rail toggles; the open conversation stays open and re-measures to the new width",
     search: "the rail toggles; the results and the query stay",
     palette: "palette \"Toggle sidebar\": the rail toggles after the palette closes",
-  }, "⌘\\ (by key position too). Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."),
+  }, "⌘B and ⌘\\ (by key position too); every case runs with each chord. In the composer body ⌘B is bold and ⌘\\ clears formatting; in To / Subject both do nothing. After a click into a message (focus handed back) both toggle. Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."),
 
   // Focus mode and Think later (docs/focus-mode.md)
   "focus.toggle": c("navigation", ["list", "split", "think-later", "focus", "focus-end"], ["typing", "composer", "sheet", "settings"], {
@@ -315,7 +315,7 @@ const PANE_CELLS = {
   "nav.back": { works: ["pane", "pane-selection"], inert: ["pane-list"], effect: { pane: "back to the list region: cursor on the same row, the pane unchanged", "pane-selection": "the selection clears; the pane shows the cursor's conversation again", "pane-list": "nothing: Esc never hides the pane" } },
   "triage.archive": { works: ["pane-list", "pane", "pane-selection"], effect: { "pane-list": "the cursor row is marked done; the cursor moves to the next row and the pane follows", pane: "the pane's conversation is marked done; the next one opens in the pane", "pane-selection": "the checked rows are marked done; the selection card goes" } },
   "triage.unread": { works: ["pane-list"], effect: { "pane-list": "the cursor row toggles unread; a preview's pending mark-as-read is cancelled" } },
-  "triage.star": { works: ["pane-list"], effect: { "pane-list": "the cursor row (the pane's conversation) is starred; the pane's header star follows" } },
+  "triage.star": { works: ["pane-list", "pane-selection"], effect: { "pane-list": "the cursor row (the pane's conversation) is starred; the pane's header star follows", "pane-selection": "every checked row is starred; the card stays" } },
   "triage.undo": { works: ["pane-list"], effect: { "pane-list": "the row comes back; the cursor and the pane go back to it" } },
   "select.toggle": { works: ["pane-list"], inert: ["pane"], effect: { "pane-list": "the row is checked; the pane shows the selection card ('1 conversation selected' and the keys)" } },
   "select.all": { works: ["pane-list"], inert: ["pane"], effect: { "pane-list": "every row is checked; the selection card says 'All N in Inbox'" } },
@@ -329,8 +329,19 @@ const PANE_CELLS = {
   "thread.toggleMessage": { works: ["pane"], inert: ["pane-list"], effect: { pane: "O collapses / expands the current message", "pane-list": "O moves into the pane (thread.open) and toggles nothing" } },
   "thread.pageDown": { works: ["pane"], inert: ["pane-list"], effect: { pane: "Space pages the pane's conversation", "pane-list": "Space moves into the pane (thread.open); nothing scrolls" } },
   "thread.find": { works: ["pane-list"], effect: { "pane-list": "the find bar opens at the top of the pane (the conversation is on screen); Esc closes it, the next Esc goes nowhere" } },
-  "layout.toggleSidebar": { works: ["pane-list", "pane"], inert: ["focus"], effect: { "pane-list": "⌘B: the sidebar collapses / expands; the list and pane re-measure", pane: "⌘B: the rail toggles; the pane keeps the keyboard", focus: "⌘B / ⌘\\ do nothing in focus mode (the sidebar is hidden)" } },
+  "layout.toggleSidebar": { works: ["pane-list", "pane"], inert: ["focus"], effect: { "pane-list": "⌘B: the sidebar collapses / expands; the list and pane re-measure", pane: "⌘B: the rail toggles; the pane keeps the keyboard (after a click into a message too)", focus: "⌘B / ⌘\\ do nothing in focus mode (the sidebar is hidden)" } },
   "focus.toggle": { works: ["pane-list"], effect: { "pane-list": "focus takes the whole window (no pane); leaving it lands on the pane layout, list region" } },
+  "snooze.open": { works: ["pane-list"], effect: { "pane-list": "the snooze picker opens for the cursor row (the pane's conversation)" } },
+  "triage.trash": { works: ["pane-list", "pane-selection"], effect: { "pane-list": "the cursor row goes to the trash; the cursor moves on and the pane follows", "pane-selection": "the checked rows go to the trash; the card goes" } },
+  "thinkLater.toggle": { works: ["pane-list"], effect: { "pane-list": "the cursor row goes on the Think later pile; the cursor moves on and the pane follows" } },
+  "thread.mute": { works: ["pane-list"], effect: { "pane-list": "the cursor row is muted and leaves the list; the pane follows the next row" } },
+  "select.extendDown": { works: ["pane-list"], effect: { "pane-list": "the cursor row and the next are checked; the pane shows the selection card" } },
+  "compose.new": { works: ["pane-list"], effect: { "pane-list": "a new message opens, docked over the pane; the list stays visible" } },
+  "palette.open": { works: ["pane-list"], effect: { "pane-list": "the palette opens" } },
+  "help.shortcuts": { works: ["pane-list"], effect: { "pane-list": "the shortcut sheet opens" } },
+  "go.inbox": { works: ["pane-list"], effect: { "pane-list": "the Inbox; the pane follows its cursor" } },
+  "search.open": { works: ["pane-list"], effect: { "pane-list": "the search field in the list column, wide enough to read the query (the ⌘K hint steps aside); results listed, the pane follows them once they settle; typing never marks the top hit read" } },
+  "chips.pick4": { works: ["pane-list"], effect: { "pane-list": "the pane's chip row answers: a Reply composer docked over the pane (chip keys act on the conversation beside the list)" } },
 };
 
 COMMANDS["layout.toggleReadingPane"] = c("navigation", ["list", "thread", "pane-list", "pane", "pane-narrow", "palette"], ["typing", "composer", "sheet", "settings", "focus"], {

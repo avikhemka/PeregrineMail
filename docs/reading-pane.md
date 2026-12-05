@@ -76,17 +76,31 @@ tested without React. Layout fit lives in `src/features/settings/layout.ts` next
   actions on hover stay; glyphs move to line 1. A container query on the list column (`container:
   list`) switches row CSS; no JS measures text.
 - **Width:** default 380 px, clamp 300 .. (main width − 480). Remembered in `layout.paneListWidth`
-  (§9). The window shrinking eats the list down to 300 first, then falls back (§8).
+  (§9). `--row-h` (76 px) is set as an inline style on `<main>` while the pane is on. The window shrinking eats the list down to 300 first, then falls back (§8).
 - **Divider:** `role="separator"`, `aria-orientation="vertical"`, `aria-valuenow/min/max`,
   focusable by Tab only (never by J/K), ←/→ move it 16 px, ⇧←/⇧→ 64 px; double-click resets to 380.
+  Esc lets go of it (blur: the list keys work again). Arrow presses save the width once they stop
+  (300 ms). `aria-valuenow/max` are written with the CSS variable (drag, arrows, window resize).
   Tooltip `data-tip="Drag to resize · double-click to reset"` (never `title=`). Pointer drag writes
   `--pane-list-w` in a rAF (no React render, no iframe re-measure per frame); on pointerup it
   saves the setting once and ThreadView's B6 height cache re-measures at the new width bucket.
 - **Composer:** docks inside the pane (`position: absolute` relative to `.pane`), width
   `min(780px, pane − 2·s4)`. Every composer (reply, forward, new, a resumed draft) docks there, so
   the list stays visible and clickable. Single layout: unchanged.
-- **Pane head:** subject, the account dot, and the existing ThreadActions. The "← Inbox" back
-  button is hidden (Esc is the way back; the list is right there).
+- **Pane head:** the existing ThreadActions at the main bar's height (the subject and account
+  dot stay in the conversation's own header below it and scroll with it, as in Single). The
+  "← Inbox" back button is hidden (Esc is the way back; the list is right there), and so are the
+  J / K caps while the list has the keyboard (there they move the list cursor, which the list shows).
+- **Search in the list column:** the field takes the room (at least 120 px at the 300 px list
+  minimum); the ⌘K hint and the Esc cap step aside, the result count shrinks with an ellipsis,
+  and under 460 px "Search server" is its ⌘↵ key alone (tooltip names it). The "N selected" badge
+  is not drawn in the bar: the selection card in the pane says it.
+- **Reminders (G H) in the list column:** three-line rows like the mail rows (sender, kind and due
+  time / subject / snippet) at `ROW_H_PANE`.
+- **Composer footer:** a container query on the composer keeps it one line when docked at pane
+  width: under 700 px the send buttons drop their key caps (tooltips keep them); under 600 px
+  Later and Remind me show their icons only (the words stay for screen readers); Discard never
+  shrinks.
 - **Focus hairline:** the active region gets a 2 px `--accent` top rule (list: under the main-bar;
   pane: under its head). Calm, no focus rings, no colour wash. It is what tells you whether J moves
   the cursor or reads.
@@ -163,8 +177,11 @@ selection keys are inert (as in a conversation today).
 ### 5.3 Mouse
 
 - Click a row: cursor there, pane shows it now (no debounce), **region stays List** (so J/K keep
-  moving the cursor). Double-click a row: focus the pane.
+  moving the cursor). Double-click a row (not its buttons or checkbox): focus the pane. A
+  double-click anywhere else in the list column (the title bar, a split tab) does nothing.
 - Click anywhere in the pane (not a link, not a control that keeps focus): region becomes Pane.
+  That includes a click in a message body: the frame's focus hand-back (MailFrame
+  `installFrameFocus`, `pg:frame-picked`) tells the pane.
 - Click in the list area: region becomes List.
 
 ### 5.4 ThreadView `keyScope`
@@ -227,7 +244,12 @@ is not handled by Editor (it checks `!shift`), so the composer root swallows it:
   `setUnread(false)` as P1) when it fires, if the pane still shows `id`, the window is visible
   (`document.visibilityState === "visible"` and focused; the timer pauses while hidden), and the user
   has not pressed U on it during this showing. `null`: never from preview.
-- **Pane region, a reply / chip / forward, Enter:** at once (today's P1 rule).
+- **Pane region, a reply / chip / forward, Enter:** at once (today's P1 rule). Moving into the pane
+  by any route (↵ / O / Space, a click in the pane or a message, ↵ in Reminders) marks the
+  conversation already on screen once, in one place (Shell's region effect), since ThreadView
+  reports no new `onShown` for it.
+- **Typing a search:** while the caret is in the search field the dwell keeps waiting (the top
+  hit only previews); once the field is left (↵, a click) it runs its full delay.
 - Moving the cursor, an action removing the row, a layout switch or a modal opening cancels a pending
   timer. Prefetches and rows skipped past are never marked (unchanged).
 - Rationale: Gmail and Outlook both offer a delay because previewing is not reading. 2 s is long

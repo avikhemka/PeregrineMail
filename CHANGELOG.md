@@ -14,6 +14,11 @@ the change shipped in.
 ### Improved
 - In the reading pane a conversation counts as read after two seconds on screen, so skimming leaves your mail unread. You can change the delay in Settings › Reading.
 - `O` opens a conversation from the list.
+- In focus mode `⌘B` and `⌘\` leave the sidebar alone: it is hidden there, so nothing would seem to happen.
+- Composers keep their buttons on one line in a narrow window: the send keys and the words "Later" and "Remind me" step aside for their icons, and Discard is never cut off.
+
+### Fixed
+- Reminders lists the due time inside each row again, instead of under it where it ran into the next row.
 
 ## 0.2.17 — 6 Dec 2026
 
