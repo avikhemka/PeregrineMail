@@ -139,6 +139,29 @@ function probe() {
     settingsSection,
     snoozed: snz ? qa(".snz-row", snz).length : null,
     scheduled: sched ? true : null,
+    // Focus mode (docs/focus-mode.md): its bar's "N left", the skipped count, the why-chips, and
+    // which card shows when no conversation is on screen. null outside focus.
+    focusMode: (() => {
+      const bar = q(".fx-bar");
+      if (!bar) return null;
+      const left = q(".fx-left", bar)?.getAttribute("data-focus-left");
+      const skipped = /([\d,]+) skipped/.exec(txt(q(".fx-skipped", bar)) ?? "");
+      return {
+        left: left == null ? null : Number(left),
+        skipped: skipped ? Number(skipped[1].replace(/,/g, "")) : 0,
+        chips: qa(".fx-chip", bar).map(txt),
+        end: !!q(".fx-card--end"),
+        loading: !!q(".fx-card--loading"),
+        endText: txt(q(".fx-card--end .fx-card-title")),
+        keys: !!q(".fx-keys"),
+      };
+    })(),
+    // Think later's pile as the UI holds it (dev / e2e builds), and the sidebar's count.
+    pile: typeof window.__pgThinkLater === "function" ? window.__pgThinkLater() : null,
+    pileCount: (() => {
+      const b = q('.sb-item[data-cmd="go.thinkLater"] .sb-count');
+      return b ? Number(txt(b).replace(/,/g, "")) : 0;
+    })(),
     focus: act && act !== document.body ? { tag: act.tagName.toLowerCase(), label: act.getAttribute("aria-label"), cls: String(act.className || "").slice(0, 60), editable: act.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(act.tagName) } : null,
   };
 }

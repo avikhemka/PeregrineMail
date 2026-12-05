@@ -492,6 +492,15 @@ export const CHIP_COMMANDS: CommandDef[] = [
   { id: "chips.nextFlag", title: "Next blank or flagged spot (chip draft)", keys: ["mod+'"], group: "AI" },
 ];
 
+/** Focus mode and Think later (docs/focus-mode.md §7). `t` and `⌥T` are free in every context
+ *  (`⇧T` is Translate, `G T` Sent); digits and ←/→ stay free for answer chips. */
+export const FOCUS_COMMANDS: CommandDef[] = [
+  { id: "focus.toggle", title: "Focus mode (one conversation at a time)", keys: ["g f"], group: "Navigate" },
+  { id: "thinkLater.toggle", title: "Think later (in Think later: back to Inbox)", keys: ["t"], group: "Triage" },
+  { id: "thinkLater.until", title: "Think later until…", keys: ["alt+t"], group: "Triage" },
+  { id: "go.thinkLater", title: "Go to Think later", keys: ["g l"], group: "Go to" },
+];
+
 /** The app-wide keymap instance. */
 export const keymap = new Keymap();
 for (const c of [...M1_COMMANDS, ...M2_COMMANDS]) keymap.define(c);
@@ -501,6 +510,7 @@ for (const c of M4_COMMANDS) keymap.define(c);
 for (const c of M6_COMMANDS) keymap.define(c);
 for (const c of LAYOUT_COMMANDS) keymap.define(c);
 for (const c of CHIP_COMMANDS) keymap.define(c);
+for (const c of FOCUS_COMMANDS) keymap.define(c);
 
 /** True when the event target is a text field (keys belong to it, not to us). */
 export function isEditableTarget(t: EventTarget | null): boolean {

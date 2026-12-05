@@ -128,6 +128,8 @@ export interface SettingsValues {
   "remind.auto": "off" | "external";
   "remind.autoDays": number;
   "remind.weekdaysOnly": boolean;
+  /** Focus mode's order (docs/focus-mode.md §6): signals first, or by date. */
+  "focus.order": "smart" | "newest" | "oldest";
 }
 
 export type RemindMode = "ifNoReply" | "regardless";
@@ -195,6 +197,7 @@ export const DEFAULTS: SettingsValues = {
   "remind.auto": "off",
   "remind.autoDays": 3,
   "remind.weekdaysOnly": true,
+  "focus.order": "smart",
 };
 
 /** "9:5" → null, "9:05" → "09:05": mirrors registry.rs `clock`. */
@@ -421,6 +424,8 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return intRange(v, 1, 7, "days");
     case "remind.weekdaysOnly":
       return typeof v === "boolean" ? ok(v) : bad("On or off.");
+    case "focus.order":
+      return v === "smart" || v === "newest" || v === "oldest" ? ok(v) : bad("Smart, newest first or oldest first.");
     case "compose.snippets":
       if (!Array.isArray(v)) return bad("A list of snippets.");
       for (const s of v) {

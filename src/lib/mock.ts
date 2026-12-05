@@ -58,6 +58,7 @@ import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
 import { installReadingMock } from "../features/thread/mockReading";
 import { installSyncMock } from "../features/sync/mock";
+import { installFocusMock } from "../features/focus/mockFocus";
 import { installSettingsMock, settingsMock } from "../features/settings/mockSettings";
 import { MIRA, mockRecency, rankMock } from "../features/composer/mockContacts";
 import type { ContactSuggestion } from "./contacts";
@@ -573,9 +574,12 @@ function viewKey(v: View): string {
 /** M4 hooks (set by the workflow mock at the end of this file): split membership, snoozed set. */
 let mockSplitOf: (t: MockThread) => string = () => "other";
 let mockSnoozed: (t: MockThread) => boolean = () => false;
+/** Think later hooks (set by the focus mock): parked threads leave the inbox views; the pile view. */
+let mockParked: (t: MockThread) => boolean = () => false;
+let mockInPile: (t: MockThread) => boolean = () => false;
 
 function matches(t: MockThread, v: View): boolean {
-  if (v.kind === "split") return t.role === "inbox" && !mockSnoozed(t) && mockSplitOf(t) === v.id;
+  if (v.kind === "split") return t.role === "inbox" && !mockSnoozed(t) && !mockParked(t) && mockSplitOf(t) === v.id;
   if (v.kind === "mailbox") {
     const [acc, key] = v.id.split(":");
     if (t.row.accountId !== acc) return false;
@@ -585,10 +589,12 @@ function matches(t: MockThread, v: View): boolean {
       return a?.provider === "google" ? t.role !== "trash" && t.role !== "spam" : t.role === "archive" && t.labels.length === 0;
     }
     if (key === "sent") return t.inSent;
+    if (key === "inbox") return t.role === "inbox" && !mockParked(t);
     return t.role === key;
   }
   switch (v.role) {
-    case "inbox": return t.role === "inbox";
+    case "inbox": return t.role === "inbox" && !mockParked(t);
+    case "thinklater": return mockInPile(t);
     case "starred": return t.row.starred && t.role !== "trash" && t.role !== "spam";
     case "sent": return t.inSent && t.role !== "trash";
     case "drafts": return t.role === "drafts";
@@ -1974,6 +1980,35 @@ registerMockCommand("app_quit", async () => null);
 
 // ── Reading (src/features/thread/mockReading.ts): READ-3/4/6, ACT-6, CMP-11 ──
 installReadingMock({ register: registerMockCommand, emit: emitMock, threadDetail, latency, accountEmails: () => accounts.map((a) => a.email) });
+
+// ── Focus mode and Think later (src/features/focus/mockFocus.ts; ?pile=N parks N at start) ──
+const focusMock = installFocusMock({
+  register: registerMockCommand,
+  emit: emitMock,
+  threads: () => threads,
+  threadsFor: (v) => threadsFor(v),
+  byId: (id) => byId.get(id),
+  rowOf: (t) => rowOf(t as MockThread),
+  invalidate,
+  accounts: () => accounts,
+  setParked: (f) => {
+    mockParked = f;
+  },
+  setInPile: (f) => {
+    mockInPile = f;
+  },
+  latency,
+  params,
+});
+{
+  const inner = commands.get("snooze_set");
+  if (inner)
+    registerMockCommand("snooze_set", async (args) => {
+      const out = await inner(args);
+      focusMock.drop(((args.items as { threadId: string }[] | undefined) ?? []).map((i) => i.threadId));
+      return out;
+    });
+}
 
 // ── Bulk selection (ACT-4 select all) + engine:sync-state (src/features/sync/mock.ts) ──
 installSyncMock({

@@ -3,6 +3,7 @@
 import "./Accounts";
 import "./Compose";
 import "./Reading";
+import "../../focus/settings";
 import "./Notifications";
 import "./Time";
 import "./Shortcuts";

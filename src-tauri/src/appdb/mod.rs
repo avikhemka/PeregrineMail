@@ -44,7 +44,7 @@ pub use outbox::{AUTO_RETRY_DELAYS, NewOutboxItem, OutboxItem, OutboxState, Remi
 pub use purge::AccountPurge;
 pub use reply::{ChipEventRow, ContactCard, EditLesson, ReplyFact, ReplyPair};
 #[allow(unused_imports)]
-pub use scheduler::DueItems;
+pub use scheduler::{DueItems, THINK_LATER_KEY};
 #[allow(unused_imports)]
 pub use snoozes::{NewSnooze, Snooze, SnoozeState};
 #[allow(unused_imports)]

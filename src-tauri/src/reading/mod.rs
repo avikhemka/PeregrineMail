@@ -332,6 +332,11 @@ impl Reading {
         self.kick_trust();
     }
 
+    /// The sent-to counts (focus order's "you've written to them", docs/focus-mode.md §6).
+    pub fn trust_set(&self) -> Arc<trust::TrustSet> {
+        self.trust.read().clone()
+    }
+
     /// Changed message ids (`mail:changed`): counted incrementally on one coalescing worker;
     /// a large backlog becomes a full build. Before the first successful build (the mail DB did
     /// not exist yet at launch, or the build failed) a change schedules one; ids that arrive

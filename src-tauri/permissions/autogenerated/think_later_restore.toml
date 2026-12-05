@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-think-later-restore"
+description = "Enables the think_later_restore command without any pre-configured scope."
+commands.allow = ["think_later_restore"]
+
+[[permission]]
+identifier = "deny-think-later-restore"
+description = "Denies the think_later_restore command without any pre-configured scope."
+commands.deny = ["think_later_restore"]

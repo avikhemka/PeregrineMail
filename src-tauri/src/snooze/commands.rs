@@ -6,7 +6,7 @@ use tauri::State;
 
 use super::Workflow;
 use crate::appdb::now_unix;
-use crate::types::{CmdError, CmdResult, FollowUpView, ReturnedView, SnoozeTarget, SnoozeView};
+use crate::types::{CmdError, CmdResult, FollowUpView, ReturnedView, SnoozeTarget, SnoozeView, ThinkLaterView};
 
 async fn blocking<T: Send + 'static>(
     w: &State<'_, Arc<Workflow>>,
@@ -68,4 +68,27 @@ pub async fn follow_up_cancel(w: State<'_, Arc<Workflow>>, thread_ids: Vec<Strin
 #[tauri::command]
 pub async fn follow_ups_list(w: State<'_, Arc<Workflow>>) -> CmdResult<Vec<FollowUpView>> {
     blocking(&w, |w| w.follow_ups_list()).await
+}
+
+/// Think later (docs/focus-mode.md §5): park these conversations, with an optional time to
+/// bring them back (or change it).
+#[tauri::command]
+pub async fn think_later_set(w: State<'_, Arc<Workflow>>, items: Vec<SnoozeTarget>, resurface_at: Option<i64>) -> CmdResult<Vec<ThinkLaterView>> {
+    blocking(&w, move |w| w.think_later_set(&items, resurface_at, now_unix())).await
+}
+
+#[tauri::command]
+pub async fn think_later_remove(w: State<'_, Arc<Workflow>>, thread_ids: Vec<String>) -> CmdResult<()> {
+    blocking(&w, move |w| w.think_later_remove(&thread_ids)).await
+}
+
+/// Z: entries back exactly as they were before a park / un-park.
+#[tauri::command]
+pub async fn think_later_restore(w: State<'_, Arc<Workflow>>, thread_ids: Vec<String>, entries: Vec<ThinkLaterView>) -> CmdResult<()> {
+    blocking(&w, move |w| w.think_later_restore(&thread_ids, &entries)).await
+}
+
+#[tauri::command]
+pub async fn think_later_list(w: State<'_, Arc<Workflow>>) -> CmdResult<Vec<ThinkLaterView>> {
+    blocking(&w, |w| w.think_later_list(now_unix())).await
 }

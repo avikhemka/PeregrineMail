@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-think-later-list"
+description = "Enables the think_later_list command without any pre-configured scope."
+commands.allow = ["think_later_list"]
+
+[[permission]]
+identifier = "deny-think-later-list"
+description = "Denies the think_later_list command without any pre-configured scope."
+commands.deny = ["think_later_list"]

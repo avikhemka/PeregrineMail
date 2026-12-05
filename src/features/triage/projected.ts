@@ -10,6 +10,16 @@ import type { ThreadRow, View } from "../../lib/api";
 import type { Overlay } from "../../lib/overlay";
 import type { PageCache } from "../../lib/pageCache";
 import { snoozeStore } from "../snooze/store";
+import { thinkLaterStore } from "../focus/thinkLaterStore";
+
+/** Rows this window took out of `view` before Rust's answer has them out: snoozed ones (SNZ-1,
+ *  every list but Snoozed) and Think later's parked / un-parked ones. Null: none. */
+function localHide(view: View): ((id: string) => boolean) | null {
+  const snoozed = snoozeStore.hiddenCount() > 0 && !(view.kind === "role" && view.role === "snoozed");
+  const pile = thinkLaterStore.hidesAnyIn(view);
+  if (!snoozed && !pile) return null;
+  return (id) => (snoozed && snoozeStore.isHidden(id)) || (pile && thinkLaterStore.hidesIn(view, id));
+}
 
 /** What the list and the shell read rows through. */
 export interface RowSource {
@@ -45,7 +55,7 @@ export class ProjectedRows implements RowSource {
     view: View,
   ) {
     this.error = cache.error;
-    const hideSnoozed = snoozeStore.hiddenCount() > 0 && !(view.kind === "role" && view.role === "snoozed");
+    const hide = localHide(view);
     const rawTotal = cache.total;
     if (rawTotal === null) {
       this.total = null;
@@ -75,8 +85,9 @@ export class ProjectedRows implements RowSource {
         continue;
       }
       let rows = overlay.project(raw.rows, view, raw.asOf, { offset: p * size, atEnd: p === pages - 1, gcAsOf });
-      // M4: conversations snoozed from this window leave every list but Snoozed at once (SNZ-1).
-      if (hideSnoozed) rows = rows.filter((r) => !snoozeStore.isHidden(r.id));
+      // M4: conversations snoozed from this window leave every list but Snoozed at once (SNZ-1);
+      // Think later's parked ones leave the inbox views at once.
+      if (hide) rows = rows.filter((r) => !hide(r.id));
       this.push(at, rows.length, rows, p);
       this.removed += raw.rows.length - rows.length;
       at += rows.length;
@@ -87,10 +98,10 @@ export class ProjectedRows implements RowSource {
   /** `rows` (snapshots of rows that may sit on pages not loaded now) with every pending patch on
    *  them, by id; a row the view would no longer show is absent. Collects nothing (no gc). */
   static current(rows: readonly ThreadRow[], overlay: Overlay, view: View): Map<string, ThreadRow> {
-    const hideSnoozed = snoozeStore.hiddenCount() > 0 && !(view.kind === "role" && view.role === "snoozed");
+    const hide = localHide(view);
     const out = new Map<string, ThreadRow>();
     for (const r of overlay.project(rows, view, -1, { gcAsOf: -1 })) {
-      if (!hideSnoozed || !snoozeStore.isHidden(r.id)) out.set(r.id, r);
+      if (!hide || !hide(r.id)) out.set(r.id, r);
     }
     return out;
   }

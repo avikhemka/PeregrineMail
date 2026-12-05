@@ -10,6 +10,7 @@ mod bootstrap;
 mod compose;
 mod db;
 mod engine;
+mod focus;
 mod gmailsig;
 mod identity;
 mod keychain;
@@ -154,6 +155,8 @@ pub fn run() {
             // background from sent mail (no network; its own thread).
             ai::reply::memory::start(ai_svc.clone(), Arc::new(ai::AppMail { db: db.clone(), accounts: accounts.clone(), search: None }));
             app.manage(split_engine);
+            // Focus mode's queue (docs/focus-mode.md): order cache only.
+            app.manage(Arc::new(focus::Focus::default()));
             let compose = compose::Compose::new(
                 appdb.clone(),
                 db.clone(),
@@ -327,6 +330,11 @@ pub fn run() {
             snooze::commands::follow_up_set,
             snooze::commands::follow_up_cancel,
             snooze::commands::follow_ups_list,
+            snooze::commands::think_later_set,
+            snooze::commands::think_later_remove,
+            snooze::commands::think_later_list,
+            snooze::commands::think_later_restore,
+            focus::focus_queue,
             compose::commands::contacts_search,
             ai::commands::ai_key_set,
             ai::commands::ai_status,

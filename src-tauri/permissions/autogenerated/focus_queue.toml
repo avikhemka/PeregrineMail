@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-focus-queue"
+description = "Enables the focus_queue command without any pre-configured scope."
+commands.allow = ["focus_queue"]
+
+[[permission]]
+identifier = "deny-focus-queue"
+description = "Denies the focus_queue command without any pre-configured scope."
+commands.deny = ["focus_queue"]

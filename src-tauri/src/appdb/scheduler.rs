@@ -4,6 +4,10 @@ use serde::Serialize;
 
 use super::{followups, outbox, snoozes, AppDb, FollowUp, OutboxItem, Result, Snooze};
 
+/// Setting holding the Think later pile (`snooze::thinklater`): a JSON list of entries with
+/// `resurfaceAt` / `backAt` (unix seconds or null).
+pub const THINK_LATER_KEY: &str = "workflow.thinkLater";
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DueItems {
@@ -54,6 +58,8 @@ impl AppDb {
 
     /// Earliest future time anything becomes due (for arming the next timer).
     /// `None` when nothing is pending. Already-due items give a time `<= now`.
+    /// Think later's parked entries with a resurfacing time are read from their setting
+    /// (`THINK_LATER_KEY`, docs/focus-mode.md §5).
     pub fn next_due_at(&self) -> Result<Option<i64>> {
         self.read(|c| {
             Ok(c.query_row(
@@ -61,8 +67,12 @@ impl AppDb {
                    SELECT MIN(send_at) AS t FROM outbox WHERE state IN ('held','scheduled') \
                    UNION ALL SELECT MIN(auto_retry_at) FROM outbox WHERE state='failed' \
                    UNION ALL SELECT MIN(until) FROM snoozes WHERE state='active' \
-                   UNION ALL SELECT MIN(COALESCE(hold_until, due)) FROM follow_ups WHERE state='active')",
-                [],
+                   UNION ALL SELECT MIN(COALESCE(hold_until, due)) FROM follow_ups WHERE state='active' \
+                   UNION ALL SELECT MIN(json_extract(j.value, '$.resurfaceAt')) \
+                     FROM settings s, json_each(s.value_json) j \
+                     WHERE s.key = ?1 AND json_valid(s.value_json) AND json_type(s.value_json) = 'array' \
+                       AND json_extract(j.value, '$.backAt') IS NULL)",
+                [THINK_LATER_KEY],
                 |r| r.get(0),
             )?)
         })

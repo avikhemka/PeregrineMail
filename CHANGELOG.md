@@ -28,6 +28,19 @@ Answer an email with one key: Peregrine suggests the replies you'd actually send
 ### Under the hood
 - Replies are drafted from a cited plan, checked locally in milliseconds, then reviewed by a second model only where the stakes or the check call for it, with at most one repair. Requests share a cached prefix so the later rounds are fast and cheap. Only what a reply needs (the conversation and a few short excerpts of your own earlier mail) goes to your AI provider, and only when you ask. (#26)
 
+## 0.2.14 — 5 Dec 2026
+
+Lock in and get to inbox zero one conversation at a time, and give the mail you need to think about a place of its own.
+
+### New
+- Focus mode (`G` `F`, or ⌘K "Focus mode"): the sidebar and list go away and your Inbox (or the split, mailbox or Think later pile you are in) comes one conversation at a time, with its summary and "Action for you" when there is one. Every conversation is one key: `R` reply (the next one opens when it's sent), `E` done, `H` snooze, `T` think later, `J` skip, `K` back. The bar shows how many are left and why this one is where it is ("Person · To you · Waiting on you"). `Z` undoes the last decision and takes you back to it, and `Esc` leaves with the list on the conversation you were reading. (#26)
+- Focus puts the mail that needs you first: people before automated mail, mail addressed to you before Cc, conversations waiting on your answer before ones waiting on someone else, then people you've written to before. It is all worked out on your Mac from your own mail; switch to Newest or Oldest first in the focus bar or in Settings › Reading. (#26)
+- Think later (`T`): for mail you can't answer yet. It leaves your Inbox and goes on its own pile (`G` `L`, "Think later" in the sidebar, with a count), and nothing moves on the server. `⌥T` lets you pick when it should come back ("tom 9", "next mon"); it also comes back by itself as soon as someone replies. In Think later, `T` sends a conversation back to the Inbox. (#26)
+- At the end of a focus session you see what you did ("12 done · 3 replied · 4 to think about"), and `↵` takes you through any you skipped. (#26)
+
+### Improved
+- The Inbox's unread count leaves out conversations parked in Think later. (#26)
+
 ## 0.2.13 — 5 Dec 2026
 
 Settings, rebuilt: one line per setting, details on hover, and the rare stuff folded away.
