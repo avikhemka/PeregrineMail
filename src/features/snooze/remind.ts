@@ -4,7 +4,7 @@
 // confirmed send, R13) or absolute (any other time: it keeps its time). Mode: "if no reply"
 // (cancels on a reply, D3) or "regardless".
 
-import { isWhenOk, parseWhen, type WhenOk, type WhenOptions } from "../../lib/when";
+import { formatWhen, isWhenOk, parseWhen, type WhenOk, type WhenOptions } from "../../lib/when";
 import type { Participant, RemindOptions } from "../../lib/api";
 
 export interface RemindState {
@@ -178,3 +178,8 @@ export function parseRemind(input: string, base: Date, opts?: WhenOptions) {
   const r = parseWhen(input, base, opts);
   return isWhenOk(r) ? r : null;
 }
+
+/** Remind me's one time format (picker presets, Reminders rows, toasts, the "Now …" note, the
+ *  bell's tooltip and the conversation's chip): "Today 9:00 AM", "Tomorrow 8:00 AM",
+ *  "Mon 9:00 AM", "Thu, Dec 24, 8:00 AM". */
+export const remindWhen = (unix: number, now: Date = new Date()): string => formatWhen(new Date(unix * 1000), now);

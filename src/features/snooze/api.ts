@@ -3,6 +3,7 @@
 // compose::commands outbox_send_now / outbox_reschedule). Times are unix seconds.
 
 import { inTauri, type OutboxItem, type OutboxNoticeEvent, type Participant } from "../../lib/api";
+import type { ThinkLaterEntry } from "../focus/api";
 
 export interface SnoozeTarget {
   accountId: string;
@@ -36,6 +37,11 @@ export interface ReturnedItem {
   unchecked?: boolean;
   /** followUp in "regardless" mode: marked "Reminder", not "No reply". */
   regardless?: boolean;
+  /** followUp: it waited on a message the user sent ("No reply · sent …"); otherwise the
+   *  marker says "Reminder" (a reminder on mail they only received). */
+  sentByMe?: boolean;
+  /** Lifted into the unified inbox though not in an inbox category (kept for Z). */
+  inject?: boolean;
 }
 
 /** One reminder (Rust `ReminderView`, docs/remind-me.md §6.1). The user sees one thing,
@@ -62,6 +68,10 @@ export interface ReminderItem {
 export interface RemindSetResult {
   reminders: ReminderItem[];
   replaced: ReminderItem[];
+  /** Think later entries it took off the pile (Z puts them back). */
+  unpiled?: ThinkLaterEntry[];
+  /** "Reminder" / "New reply" markers it cleared (Z puts them back). */
+  returned?: ReturnedItem[];
 }
 
 /** `follow_ups_list` row (Rust `FollowUpView`). */
@@ -119,7 +129,9 @@ export const workflowApi = {
   remindSet: (items: SnoozeTarget[], due: number, ifNoReply: boolean) => call<RemindSetResult>("remind_set", { items, due, ifNoReply }),
   remindEdit: (threadId: string, due: number, ifNoReply: boolean) => call<ReminderItem>("remind_edit", { threadId, due, ifNoReply }),
   remindCancel: (threadIds: string[]) => call<ReminderItem[]>("remind_cancel", { threadIds }),
-  remindRestore: (threadIds: string[], previous: ReminderItem[]) => call<unknown>("remind_restore", { threadIds, previous }),
+  /** Z: back to `previous` (and the pile entries and markers a `remind_set` took away). */
+  remindRestore: (threadIds: string[], previous: ReminderItem[], unpiled: ThinkLaterEntry[] = [], returned: ReturnedItem[] = []) =>
+    call<unknown>("remind_restore", { threadIds, previous, unpiled, returned }),
   remindersList: () => call<ReminderItem[]>("reminders_list"),
   snoozeSet: (items: SnoozeTarget[], until: number) => call<unknown>("snooze_set", { items, until }),
   snoozeCancel: (threadIds: string[]) => call<unknown>("snooze_cancel", { threadIds }),

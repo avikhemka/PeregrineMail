@@ -13,7 +13,7 @@ import { IconBell, IconClockSmall } from "./icons";
 import type { ReminderItem } from "./api";
 import { editReminder, removeReminders } from "./controller";
 import { remindStore, useReminders } from "./remindStore";
-import { REMIND_TITLE_TIP, modeText, remindValidator, shortWhen } from "./remind";
+import { REMIND_TITLE_TIP, modeText, remindValidator, remindWhen } from "./remind";
 import { dueBucket, dueLabel, reminderDueTip } from "./model";
 import { WhenPicker } from "./WhenPicker";
 import { noteRemindersShown } from "./timings";
@@ -140,16 +140,9 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
   useCommand("nav.down", () => follow(1), following && !editing);
   useCommand("nav.up", () => follow(-1), following && !editing);
   useCommand("thread.open", () => (cur ? (onOpen(cur.threadId), true) : false), keys);
-  /** Tab / ⌘⇧H → mode on the reminder being edited: saved at once, at its current time. */
-  const applyEditMode = (m: boolean) => {
-    if (m === editMode) return;
-    setEditMode(m);
-    const t = editing;
-    if (t && t.due * 1000 > Date.now()) {
-      setEditing({ ...t, ifNoReply: m });
-      void editReminder(t, new Date(t.due * 1000), m);
-    }
-  };
+  /** Tab / ⌘⇧H → mode on the reminder being edited: pending until ↵ (↵ alone keeps its time),
+   *  Esc leaves it as it was. */
+  const applyEditMode = (m: boolean) => setEditMode(m);
   const edit = (s: ReminderItem) => {
     setEditMode(s.ifNoReply);
     setEditing(s);
@@ -225,7 +218,7 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
                 {s.snippet && <span className="snz-snippet">{s.snippet}</span>}
               </span>
               <span className="snz-kind">{modeText(s.ifNoReply)}</span>
-              <span className="snz-due" data-tip={`${reminderDueTip(shortWhen(s.due, now), s.ifNoReply)} (${formatFull(s.due)})`}>
+              <span className="snz-due" data-tip={`${reminderDueTip(remindWhen(s.due, now), s.ifNoReply)} (${formatFull(s.due)})`}>
                 <IconBell />
                 {dueLabel(s.due, now)}
               </span>
@@ -256,6 +249,11 @@ export function SnoozedView({ accounts, mine, now, active, openId = null, follow
             void removeReminders([t.threadId]);
           }}
           onClose={() => setEditing(null)}
+          onKeep={() => {
+            const t = editing;
+            setEditing(null);
+            void editReminder(t, new Date(t.due * 1000), editMode);
+          }}
           onPick={(at) => {
             const target = editing;
             setEditing(null);

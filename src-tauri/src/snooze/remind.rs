@@ -9,9 +9,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{moves, Result, SnoozeCats, Workflow, WorkflowError, MAX_FOLLOW_UP_DAYS, SNOOZE_CATS_KEY};
+use super::{follow_up_mine, moves, ReturnedEntry, Result, SnoozeCats, Workflow, WorkflowError, MAX_FOLLOW_UP_DAYS, SNOOZE_CATS_KEY};
 use crate::appdb::{FollowUp, NewFollowUp, NewSnooze, RemindOp, RemindPrev, RemindRow, Snooze};
-use crate::types::{ReminderView, RemindSetResult, SnoozeTarget};
+use crate::types::{ReminderView, RemindSetResult, ReturnedView, SnoozeTarget, ThinkLaterView};
 
 pub const KIND_AWAY: &str = "away";
 pub const KIND_WATCH: &str = "watch";
@@ -60,7 +60,8 @@ pub(crate) fn watch_view(f: &FollowUp, info: Option<&moves::ThreadInfo>) -> Remi
         subject: info.map(|i| i.subject.clone()).unwrap_or_default(),
         participants: info.map(|i| i.participants.clone()).unwrap_or_default(),
         last_message_at: info.map(|i| i.last_message_at).unwrap_or(0),
-        sent_at: Some(f.sent_at.unwrap_or(f.created_at)),
+        // Only a message the user sent is "sent" (none: a reminder on mail they only received).
+        sent_at: follow_up_mine(f).then(|| f.sent_at.unwrap_or(f.created_at)),
     }
 }
 
@@ -146,7 +147,8 @@ impl Workflow {
                 plans.push(Plan::Watch {
                     target: i,
                     sent_message_id: mine.filter(|_| !answered).map(|m| m.id.clone()),
-                    sent_hmid: mine.map(|m| m.hmid.clone()).filter(|h| !h.is_empty()),
+                    // Answered already: nothing of mine is waiting (baseline now, marker "Reminder").
+                    sent_hmid: mine.filter(|_| !answered).map(|m| m.hmid.clone()).filter(|h| !h.is_empty()),
                     sent_at: if answered { Some(now) } else { mine.map(|m| m.date) },
                 });
             }
@@ -170,7 +172,8 @@ impl Workflow {
         let written = self.appdb.remind_write(&ops, now)?;
         let mut cats_map = self.snooze_cats_map();
         let mut cats_changed = false;
-        let mut out = RemindSetResult { reminders: Vec::with_capacity(written.len()), replaced: Vec::new() };
+        let mut out =
+            RemindSetResult { reminders: Vec::with_capacity(written.len()), replaced: Vec::new(), unpiled: Vec::new(), returned: Vec::new() };
         for (w, p) in written.iter().zip(&plans) {
             let target = match p {
                 Plan::Away { target, .. } | Plan::Watch { target, .. } => *target,
@@ -188,12 +191,12 @@ impl Workflow {
             self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
         }
         let threads: Vec<String> = items.iter().map(|i| i.thread_id.clone()).collect();
-        self.returned_remove(&threads)?;
+        out.returned = self.returned_take(&threads)?.iter().map(ReturnedEntry::view).collect();
         // A Think later conversation given a reminder leaves the pile (a decision was made).
-        let unpiled = self.tl_drop(&threads)?;
+        out.unpiled = self.tl_drop(&threads)?;
         drop(_g);
         self.events.changed();
-        if unpiled {
+        if !out.unpiled.is_empty() {
             self.events.think_later_changed();
         }
         self.kick();
@@ -243,9 +246,19 @@ impl Workflow {
         Ok(rows.iter().map(|r| row_view(r, None)).collect())
     }
 
-    /// Z after `remind_set`: these threads' reminders go back to exactly what they were
-    /// (`previous` = the call's `replaced`); one that was away and is no longer comes back.
-    pub fn remind_restore(&self, thread_ids: &[String], previous: &[ReminderView], now: i64) -> Result<()> {
+    /// Z: these threads' reminders go back to exactly what they were. After `remind_set`,
+    /// `previous` is its `replaced` (one that was away and is no longer comes back to the
+    /// inbox), and `unpiled` / `returned` what it took off the Think later pile and the
+    /// "Reminder" markers it cleared. After `remind_edit` it is the reminder as it was; after
+    /// `remind_cancel`, what it removed (a removed snooze goes away again).
+    pub fn remind_restore(
+        &self,
+        thread_ids: &[String],
+        previous: &[ReminderView],
+        unpiled: &[ThinkLaterView],
+        returned: &[ReturnedView],
+        now: i64,
+    ) -> Result<()> {
         let prev: Vec<RemindPrev> = previous
             .iter()
             .map(|p| RemindPrev {
@@ -257,16 +270,39 @@ impl Workflow {
             })
             .collect();
         let _g = self.op.lock();
-        let back = self.appdb.remind_restore_write(thread_ids, &prev, now)?;
-        if !back.is_empty() {
+        let (back, again) = self.appdb.remind_restore_write(thread_ids, &prev, now)?;
+        if !back.is_empty() || !again.is_empty() {
             let mut cats_map = self.snooze_cats_map();
             for s in &back {
                 self.move_back(s, &mut cats_map);
             }
+            for s in &again {
+                // A removed reminder put back: the conversation leaves the inbox again.
+                let cats = self
+                    .mail
+                    .with_conn(|c| Ok((moves::category(c, &s.account_id, "snoozed")?, moves::category(c, &s.account_id, "inbox")?)))
+                    .ok()
+                    .flatten();
+                match cats {
+                    Some((Some(snoozed), inbox)) => {
+                        let cats = SnoozeCats { snoozed, inbox };
+                        self.dispatch(moves::snooze_task(&s.account_id, &s.thread_id, &cats, &s.original_folder_ids));
+                        cats_map.insert(s.id.clone(), cats);
+                    }
+                    _ => log::warn!("workflow: no Snoozed category to put thread {} away again", s.thread_id),
+                }
+            }
             self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
         }
+        if !returned.is_empty() {
+            self.returned_add(&returned.iter().map(ReturnedEntry::from_view).collect::<Vec<_>>())?;
+        }
+        let reparked = self.tl_repark(unpiled)?;
         drop(_g);
         self.events.changed();
+        if reparked {
+            self.events.think_later_changed();
+        }
         self.kick();
         Ok(())
     }

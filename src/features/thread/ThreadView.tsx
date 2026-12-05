@@ -2,7 +2,7 @@
 
 import { remindStore } from "../snooze/remindStore";
 import { IconBell } from "../snooze/icons";
-import { modeText, shortWhen } from "../snooze/remind";
+import { modeText, remindWhen } from "../snooze/remind";
 import "../snooze/snooze.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, inTauri, type MessageView, type ThreadDetail, type Unsubscribe } from "../../lib/api";
@@ -874,7 +874,7 @@ function ThreadReminder({ threadId }: { threadId: string }) {
   if (!f) return null;
   return (
     <span className="tv-remind" data-tip="Change or remove the reminder" data-cmd="snooze.open">
-      <IconBell /> Reminder {shortWhen(f.due)} · {modeText(f.ifNoReply)}
+      <IconBell /> Reminder {remindWhen(f.due)} · {modeText(f.ifNoReply)}
     </span>
   );
 }

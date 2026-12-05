@@ -18,7 +18,7 @@ import { isWhenOk, parseWhen, presets, type Preset, type WhenOk, type WhenResult
 import { useCommand } from "../../app/keyboard";
 import { chordFromEvent, isImeKey, keymap } from "../../lib/keys";
 import { pickerChoice, remindPickerKey, whenPickerKey } from "./model";
-import { isRelativeInput, modeText, shortWhen } from "./remind";
+import { isRelativeInput, modeText, remindWhen } from "./remind";
 import { whenOptions } from "./whenSettings";
 import "./snooze.css";
 
@@ -52,8 +52,12 @@ export interface WhenPickerProps {
   verb: string;
   /** Remind me: the mode (header note, Tab / ⌘⇧H switch it, If no reply / Regardless options). */
   mode?: WhenMode;
-  /** Remind me on an existing reminder: "Remove reminder" in the options row. */
+  /** Remind me on an existing reminder: "Remove reminder" in the options row (and ⌫ in the
+   *  empty field). */
   onRemove?: () => void;
+  /** Remind me on an existing reminder: ↵ in the empty field after the mode was switched keeps
+   *  its time and saves the new mode (nothing is saved before ↵; Esc leaves it as it was). */
+  onKeep?: () => void;
   /** The current time when editing (unix seconds), shown under the header. */
   current?: number | null;
   /** Shown after the title ("· if no reply"); with `mode`, defaults to the mode. */
@@ -98,7 +102,7 @@ if (timing && typeof window !== "undefined") {
 
 const EXAMPLES = ["tom 9am", "2d", "tom morn sg time", "fri 5pm", "dec 24", "later", "tom 10 EDT", "td3p"];
 
-export function WhenPicker({ title, titleTip, verb, mode, onRemove, current, headerNote: note, inline, presetInputs, base, validate, options: extra, onKey, onPick, onClose, now: nowProp }: WhenPickerProps) {
+export function WhenPicker({ title, titleTip, verb, mode, onRemove, onKeep, current, headerNote: note, inline, presetInputs, base, validate, options: extra, onKey, onPick, onClose, now: nowProp }: WhenPickerProps) {
   const headerNote = note ?? (mode ? modeText(mode.ifNoReply) : undefined);
   const options: WhenOption[] | undefined = mode
     ? [
@@ -118,6 +122,9 @@ export function WhenPicker({ title, titleTip, verb, mode, onRemove, current, hea
     return true;
   };
   const [now] = useState(() => nowProp ?? new Date());
+  // Edit mode: the mode the reminder has; switching it is pending until ↵.
+  const [startMode] = useState(() => mode?.ifNoReply);
+  const [moved, setMoved] = useState(false);
   const from = base && base.getTime() > now.getTime() ? base : now;
   const opts = useMemo(() => whenOptions(), []);
   const [q, setQ] = useState("");
@@ -175,6 +182,13 @@ export function WhenPicker({ title, titleTip, verb, mode, onRemove, current, hea
       e.stopPropagation();
       return;
     }
+    // ⌫ in the empty field removes the reminder being edited (Z puts it back).
+    if (onRemove && !q && e.key === "Backspace" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !isImeKey(e.nativeEvent)) {
+      e.preventDefault();
+      e.stopPropagation();
+      onRemove();
+      return;
+    }
     // Not during an IME composition: Tab may pick a candidate there (WebKit reports keyCode 229).
     // With a mode, Tab switches it and ⇧Tab reaches the options row; otherwise Tab does.
     const toRow = mode ? e.shiftKey : !e.shiftKey;
@@ -201,9 +215,11 @@ export function WhenPicker({ title, titleTip, verb, mode, onRemove, current, hea
       const p = list[k.index];
       if (p) choosePreset(p);
     } else if (k.kind === "move") {
+      setMoved(true);
       setActive((a) => Math.max(0, Math.min(list.length - 1, a + k.dir)));
     } else if (k.kind === "enter") {
-      if (q.trim()) choose(pickerChoice(q, parsed, list, active), q.trim(), isWhenOk(parsed) ? parsed : undefined);
+      if (keeping) onKeep?.();
+      else if (q.trim()) choose(pickerChoice(q, parsed, list, active), q.trim(), isWhenOk(parsed) ? parsed : undefined);
       else if (list[active] ?? list[0]) choosePreset(list[active] ?? list[0]);
       else choose(null, "");
     } else onClose();
@@ -239,19 +255,35 @@ export function WhenPicker({ title, titleTip, verb, mode, onRemove, current, hea
 
   const typing = q.trim().length > 0;
   const ok = isWhenOk(parsed) ? parsed : null;
+  /** ↵ keeps the current time with the switched mode (edit mode, nothing typed or picked). */
+  const keeping = !!onKeep && !!mode && current != null && mode.ifNoReply !== startMode && !typing && !moved;
   const card = (
     <div
       className={`palette when${inline ? " when--inline" : ""}`}
       role="dialog"
       aria-label={title}
-      onKeyDown={(e) => e.stopPropagation()}
+      // Keys with the focus on the card itself (after a click on its header): Tab still
+      // switches the mode.
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && modeKey(e)) e.preventDefault();
+        e.stopPropagation();
+      }}
+      // A click on the card's text keeps the caret in the field (so Tab, typing and ↵ work at once).
+      onMouseDown={(e) => {
+        const t = e.target as HTMLElement;
+        if (!t.closest("input, button")) {
+          e.preventDefault();
+          input.current?.focus();
+        }
+      }}
+      tabIndex={-1}
     >
       <div className="picker-head when-head">
         <span>
           <span className="when-title" data-tip={titleTip}>{title}</span>
           {headerNote ? <span className="when-mode"> · {headerNote}</span> : null}
         </span>
-        {current != null && <span className="picker-note">Now {shortWhen(current, now)}</span>}
+        {current != null && <span className="picker-note">Now {remindWhen(current, now)}</span>}
       </div>
       <input
         ref={input}
@@ -289,6 +321,10 @@ export function WhenPicker({ title, titleTip, verb, mode, onRemove, current, hea
               Can’t read “{q.trim()}” — {parsed && "error" in parsed ? parsed.error : "try another way"}
             </span>
           )
+        ) : keeping ? (
+          <span className="when-resolved-miss when-keep">
+            <kbd>↵</kbd> Keep {remindWhen(current!, now)}, {modeText(mode!.ifNoReply)}
+          </span>
         ) : (
           <span className="when-resolved-miss">
             Type a time, or <kbd>⌘1</kbd>–<kbd>⌘{list.length}</kbd>
@@ -358,6 +394,11 @@ export function WhenPicker({ title, titleTip, verb, mode, onRemove, current, hea
             <kbd>Tab</kbd> Options
           </span>
         ) : null}
+        {onRemove && (
+          <span>
+            <kbd>⌫</kbd> Remove
+          </span>
+        )}
         <span>
           <kbd>Esc</kbd> Cancel
         </span>

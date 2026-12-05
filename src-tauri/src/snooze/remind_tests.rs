@@ -49,12 +49,12 @@ fn remind_set_on_an_away_thread_updates_it_in_place_and_z_restores() {
     assert_eq!(again.replaced.len(), 1);
     assert_eq!((again.replaced[0].due, again.replaced[0].if_no_reply), (NOW + 3600, true));
     assert!(e.engine.take().is_empty(), "no second move");
-    e.w.remind_restore(&[gt.clone()], &again.replaced, NOW + 2).unwrap();
+    e.w.remind_restore(&[gt.clone()], &again.replaced, &[], &[], NOW + 2).unwrap();
     let s = e.appdb.snooze_active_for_thread(G, &gt).unwrap().unwrap();
     assert_eq!((s.until, s.if_no_reply), (NOW + 3600, true));
     assert!(e.engine.take().is_empty(), "still away");
     // Z of the first set: no replaced reminder, so the snooze ends and the thread comes back.
-    e.w.remind_restore(&[gt.clone()], &[], NOW + 3).unwrap();
+    e.w.remind_restore(&[gt.clone()], &[], &[], &[], NOW + 3).unwrap();
     assert!(e.appdb.snooze_active_for_thread(G, &gt).unwrap().is_none());
     let t = e.engine.take();
     assert_eq!(t.len(), 1);
@@ -76,7 +76,7 @@ fn remind_set_replaces_the_other_kind_and_z_brings_it_back() {
     assert!(e.appdb.follow_up_active_for_thread(G, &gt).unwrap().is_none());
     assert_eq!(e.w.reminders_list().unwrap().len(), 1, "never two");
     e.engine.take();
-    e.w.remind_restore(&[gt.clone()], &r.replaced, NOW + 2).unwrap();
+    e.w.remind_restore(&[gt.clone()], &r.replaced, &r.unpiled, &r.returned, NOW + 2).unwrap();
     assert!(e.appdb.snooze_active_for_thread(G, &gt).unwrap().is_none());
     assert_eq!(e.appdb.follow_up_active_for_thread(G, &gt).unwrap().unwrap().id, f.id);
     assert_eq!(e.engine.take().len(), 1, "moved back to the inbox");
@@ -184,6 +184,127 @@ fn a_regardless_snooze_replied_while_closed_is_handled_at_launch() {
     assert_eq!(e.engine.take().len(), 1);
     let l = e.w.reminders_list().unwrap();
     assert_eq!((l.len(), l[0].due, l[0].if_no_reply), (1, NOW + 86_400, false));
+}
+
+/// A reminder on mail the user only received (a newsletter they archived) is not "No reply ·
+/// sent …": the returned marker says "Reminder". One on a message they sent keeps it.
+#[test]
+fn a_reminder_on_received_mail_is_not_no_reply() {
+    let e = env();
+    let got = outside_inbox(&e, G, G_INBOX, 0);
+    let sent = outside_inbox(&e, G, G_INBOX, 1);
+    e.insert_msg(G, &sent, "mine-r", NOW - 86_400, G_ME, false);
+    let r = e.w.remind_set(&[target(G, &got), target(G, &sent)], NOW + 3600, true, NOW).unwrap();
+    assert_eq!(r.reminders[0].sent_at, None, "nothing of mine is waiting");
+    assert_eq!(r.reminders[1].sent_at, Some(NOW - 86_400));
+    e.w.tick(NOW + 3600);
+    let items: Vec<ReturnedView> = e.events.take().into_iter().flat_map(|x| x.items).collect();
+    let of = |t: &str| items.iter().find(|i| i.thread_id == t).cloned().unwrap();
+    let (a, b) = (of(&got), of(&sent));
+    assert!(!a.sent_by_me && a.sent_at.is_none(), "marker 'Reminder': {a:?}");
+    assert!(b.sent_by_me && b.sent_at == Some(NOW - 86_400), "marker 'No reply · sent yesterday': {b:?}");
+}
+
+/// Someone already answered my last message: the reminder waits on nothing of mine either.
+#[test]
+fn a_reminder_on_an_answered_thread_is_not_no_reply() {
+    let e = env();
+    let t = outside_inbox(&e, G, G_INBOX, 0);
+    e.insert_msg(G, &t, "mine-a", NOW - 2 * 86_400, G_ME, false);
+    e.insert_msg(G, &t, "theirs-a", NOW - 86_400, "bob@x.test", false);
+    let r = e.w.remind_set(&[target(G, &t)], NOW + 3600, true, NOW).unwrap();
+    assert_eq!(r.reminders[0].sent_at, None);
+    e.w.tick(NOW + 3600);
+    let ev = e.events.take();
+    assert!(!ev[0].items[0].sent_by_me);
+}
+
+/// H on a Think later conversation takes it off the pile, and on one that came back it clears
+/// its "Reminder" marker; Z puts both back (and ends the new reminder).
+#[test]
+fn z_puts_a_reminded_conversation_back_on_think_later_and_its_marker_back() {
+    let e = env();
+    let gt = e.inbox_thread(G_INBOX);
+    let mt = e.inbox_thread(M_INBOX);
+    e.w.think_later_set(&[target(G, &gt)], None, NOW).unwrap();
+    // A marker from an earlier reminder that came back.
+    e.w.remind_set(&[target(M, &mt)], NOW + 10, true, NOW).unwrap();
+    e.w.tick(NOW + 10);
+    e.events.take();
+    assert_eq!(e.w.returned_list().len(), 1);
+    e.engine.take();
+    let r = e.w.remind_set(&[target(G, &gt), target(M, &mt)], NOW + 3600, true, NOW + 30).unwrap();
+    assert_eq!((r.unpiled.len(), r.returned.len()), (1, 1));
+    assert!(e.w.tl_pile().is_empty());
+    assert!(e.w.returned_list().is_empty());
+    e.w.remind_restore(&[gt.clone(), mt.clone()], &r.replaced, &r.unpiled, &r.returned, NOW + 40).unwrap();
+    assert_eq!(e.w.tl_pile(), vec![gt.clone()], "back on the pile");
+    assert_eq!(e.w.returned_list().len(), 1, "the marker is back");
+    assert!(e.w.reminders_list().unwrap().is_empty());
+}
+
+/// Z after Remove: a snooze is active again (the conversation leaves the inbox again) and a
+/// follow-up is active again at its time and mode.
+#[test]
+fn z_after_remove_puts_both_kinds_back() {
+    let e = env();
+    let gt = e.inbox_thread(G_INBOX);
+    let out = outside_inbox(&e, G, G_INBOX, 0);
+    e.w.remind_set(&[target(G, &gt)], NOW + 3600, false, NOW).unwrap();
+    e.w.remind_set(&[target(G, &out)], NOW + 7200, false, NOW).unwrap();
+    e.engine.take();
+    let gone = e.w.remind_cancel(&[gt.clone(), out.clone()], NOW + 1).unwrap();
+    assert_eq!(e.engine.take().len(), 1, "the away one moved back");
+    e.w.remind_restore(&[gt.clone(), out.clone()], &gone, &[], &[], NOW + 2).unwrap();
+    let s = e.appdb.snooze_active_for_thread(G, &gt).unwrap().unwrap();
+    assert_eq!((s.until, s.if_no_reply), (NOW + 3600, false));
+    let t = e.engine.take();
+    assert_eq!(t.len(), 1, "away again");
+    assert_eq!(ids(&t[0], "labelsToAdd"), [G_SNOOZED]);
+    let f = e.appdb.follow_up_active_for_thread(G, &out).unwrap().unwrap();
+    assert_eq!((f.due, f.cancel_on_reply), (NOW + 7200, false));
+    // And it still comes back at its time.
+    e.w.tick(NOW + 3600);
+    assert!(e.events.take().iter().any(|x| x.thread_ids.contains(&gt)));
+}
+
+/// Z after a changed time: the old time and mode come back, for either kind.
+#[test]
+fn z_after_edit_puts_the_old_time_back() {
+    let e = env();
+    let gt = e.inbox_thread(G_INBOX);
+    let out = outside_inbox(&e, G, G_INBOX, 0);
+    e.w.remind_set(&[target(G, &gt), target(G, &out)], NOW + 3600, true, NOW).unwrap();
+    let before = e.w.reminders_list().unwrap();
+    e.w.remind_edit(&gt, NOW + 9000, false, NOW + 1).unwrap();
+    e.w.remind_edit(&out, NOW + 8000, false, NOW + 1).unwrap();
+    e.engine.take();
+    e.w.remind_restore(&[gt.clone(), out.clone()], &before, &[], &[], NOW + 2).unwrap();
+    let s = e.appdb.snooze_active_for_thread(G, &gt).unwrap().unwrap();
+    assert_eq!((s.until, s.if_no_reply), (NOW + 3600, true));
+    let f = e.appdb.follow_up_active_for_thread(G, &out).unwrap().unwrap();
+    assert_eq!((f.due, f.cancel_on_reply), (NOW + 3600, true));
+    assert!(e.engine.take().is_empty(), "nothing moves");
+}
+
+/// "If no reply" means a person replied, for both kinds: an out-of-office does not bring an
+/// away conversation back (it did not end a watched one either).
+#[test]
+fn an_auto_reply_does_not_end_an_if_no_reply_snooze() {
+    let e = env();
+    let gt = e.inbox_thread(G_INBOX);
+    e.w.remind_set(&[target(G, &gt)], NOW + 3600, true, NOW).unwrap();
+    e.engine.take();
+    e.insert_msg_with(G, &gt, "ooo-s", NOW + 10, "erin@x.test", false,
+        json!({"subject": "Automatic reply: Budget", "extraHeaders": {"Auto-Submitted": "auto-replied"}}));
+    e.w.on_mail_changed(&e.changed(G, &["ooo-s"]), NOW + 20);
+    assert!(e.events.take().is_empty());
+    assert!(e.appdb.snooze_active_for_thread(G, &gt).unwrap().is_some());
+    e.w.startup(NOW + 30);
+    assert!(e.appdb.snooze_active_for_thread(G, &gt).unwrap().is_some(), "nor at launch");
+    e.insert_msg(G, &gt, "bob-s", NOW + 40, "bob@x.test", false);
+    e.w.on_mail_changed(&e.changed(G, &["bob-s"]), NOW + 50);
+    assert!(e.appdb.snooze_active_for_thread(G, &gt).unwrap().is_none(), "a person's reply does");
 }
 
 /// 2,000 inbox conversations (the owner's backlog) in one `remind_set`, then listed.

@@ -161,10 +161,13 @@ export function installWorkflowMock(d: Deps): {
       })
       .sort((a, b) => a.until - b.until);
   });
-  const returned = new Map<string, { accountId: string; threadId: string; returnedAt: number; reason: string }>();
-  const returnedDrop = (ids: string[]) => {
-    for (const id of ids) returned.delete(id);
-  };
+  type Returned = { accountId: string; threadId: string; returnedAt: number; reason: string; sentAt?: number; regardless?: boolean; sentByMe?: boolean };
+  const returned = new Map<string, Returned>();
+  const returnedDrop = (ids: string[]) =>
+    ids.flatMap((id) => {
+      const r = returned.get(id);
+      return r && returned.delete(id) ? [r] : [];
+    });
   d.register("snooze_returned_list", async () => [...returned.values()]);
   d.register("snooze_returned_clear", async ({ threadIds }) => {
     for (const id of (threadIds ?? []) as string[]) returned.delete(id);
@@ -183,7 +186,8 @@ export function installWorkflowMock(d: Deps): {
       t.row.lastMessageAt = nowSec();
       d.moveToTop(t);
     }
-    const item = { accountId: f.accountId, threadId, returnedAt: nowSec(), reason: "followUp", sentAt: f.sentAt ?? f.createdAt, regardless: !f.cancelOnReply };
+    // "No reply · sent …" only when it waited on a message the user sent (sentAt is null otherwise).
+    const item = { accountId: f.accountId, threadId, returnedAt: nowSec(), reason: "followUp", sentAt: f.sentAt ?? undefined, regardless: !f.cancelOnReply, sentByMe: f.sentAt != null };
     returned.set(threadId, item);
     d.invalidate();
     d.emit("snooze:returned", { threadIds: [threadId], items: [item] });
@@ -289,16 +293,19 @@ export function installWorkflowMock(d: Deps): {
       } else {
         const f = followUps.get(it.threadId);
         if (f) replaced.push(watchView(f));
-        const row = putFollowUp({ accountId: it.accountId, threadId: it.threadId, due: at, subject: t.row.subject, cancelOnReply: mode, sentAt: t.row.lastMessageAt, recipients: t.row.participants }, true);
+        // The baseline is my latest message; a conversation I never wrote in has none.
+        const mine = new Set(d.accounts().map((a) => a.email.toLowerCase()));
+        const sentByMe = t.senders.some((p) => mine.has(p.email.toLowerCase()));
+        const row = putFollowUp({ accountId: it.accountId, threadId: it.threadId, due: at, subject: t.row.subject, cancelOnReply: mode, sentAt: sentByMe ? t.row.lastMessageAt : null, recipients: t.row.participants }, true);
         reminders.push(watchView(row));
       }
     }
-    returnedDrop(list.map((i) => i.threadId));
+    const cleared = returnedDrop(list.map((i) => i.threadId));
     d.invalidate();
     d.emit("snooze:changed", {});
     // The server move lands a little later, like the engine's Task round trip.
     if (moved.length) setTimeout(() => changed(list[0].accountId, moved), 250);
-    return { reminders, replaced };
+    return { reminders, replaced, returned: cleared };
   });
   d.register("remind_edit", async ({ threadId, due, ifNoReply }) => {
     await d.latency(2, 6);
@@ -344,7 +351,7 @@ export function installWorkflowMock(d: Deps): {
     if (ids.length) changed(d.byId(ids[0])?.row.accountId ?? "", ids);
     return out;
   });
-  d.register("remind_restore", async ({ threadIds, previous }) => {
+  d.register("remind_restore", async ({ threadIds, previous, returned: marks }) => {
     await d.latency(2, 6);
     const ids = (threadIds ?? []) as string[];
     const prev = (previous ?? []) as Rem[];
@@ -352,10 +359,18 @@ export function installWorkflowMock(d: Deps): {
       const before = prev.filter((p) => p.threadId === id);
       const s = snoozes.get(id);
       const away = before.find((p) => p.kind === "away" && s && p.id === s.id);
+      const removed = !s ? before.find((p) => p.kind === "away") : undefined;
       if (s && away) {
         s.until = away.due;
         s.ifNoReply = away.ifNoReply;
         arm(s);
+      } else if (removed) {
+        // Remove undone: the snooze is active again and the conversation leaves the inbox.
+        const n: Snz = { id: removed.id, accountId: removed.accountId, threadId: id, until: removed.due, createdAt: removed.createdAt, ifNoReply: removed.ifNoReply };
+        snoozes.set(id, n);
+        const t = d.byId(id);
+        if (t) t.role = "archive";
+        arm(n);
       } else backToInbox(id);
       dropFollowUp(id);
       for (const p of before.filter((x) => x.kind === "watch")) {
@@ -364,6 +379,7 @@ export function installWorkflowMock(d: Deps): {
         armFollowUp(row);
       }
     }
+    for (const m of (marks ?? []) as Returned[]) returned.set(m.threadId, m);
     d.invalidate();
     d.emit("snooze:changed", {});
     if (ids.length) changed(d.byId(ids[0])?.row.accountId ?? "", ids);

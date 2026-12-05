@@ -28,6 +28,8 @@ export interface ReturnedWhy {
   unchecked?: boolean;
   /** A "regardless" reminder: "Reminder", not "No reply". */
   regardless?: boolean;
+  /** It waited on a message the user sent; otherwise "Reminder", not "No reply · sent …". */
+  sentByMe?: boolean;
 }
 
 export class SnoozeStore {
@@ -92,7 +94,7 @@ export class SnoozeStore {
       this.hidden.delete(id);
       this.returned.set(id, now);
     }
-    for (const it of items ?? []) this.why.set(it.threadId, { reason: it.reason, sentAt: it.sentAt, unchecked: it.unchecked, regardless: it.regardless });
+    for (const it of items ?? []) this.why.set(it.threadId, { reason: it.reason, sentAt: it.sentAt, unchecked: it.unchecked, regardless: it.regardless, sentByMe: it.sentByMe });
     this.persist();
     this.emit();
   }

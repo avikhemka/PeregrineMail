@@ -71,7 +71,7 @@ describe("who is on a message", () => {
 });
 
 describe("header triage row", () => {
-  it("renders Done, Snooze, Move, Star, Trash with their commands in the tooltips (the keys follow remaps)", () => {
+  it("renders Done, Remind me, Move, Star, Trash with their commands in the tooltips (the keys follow remaps)", () => {
     const html = renderToStaticMarkup(<ThreadActionBar starred={false} />);
     for (const [t, id] of [["Mark done", "triage.archive"], ["Remind me", "snooze.open"], ["Move or label", "triage.move"], ["Star", "triage.star"], ["Trash", "triage.trash"]])
       expect(html).toContain(`data-tip="${t}" data-cmd="${id}"`);

@@ -1444,6 +1444,12 @@ pub struct ReminderView {
 pub struct RemindSetResult {
     pub reminders: Vec<ReminderView>,
     pub replaced: Vec<ReminderView>,
+    /// Think later entries the reminder took off the pile (Z puts them back).
+    #[serde(default)]
+    pub unpiled: Vec<ThinkLaterView>,
+    /// "Reminder" / "New reply" markers the reminder cleared (Z puts them back).
+    #[serde(default)]
+    pub returned: Vec<ReturnedView>,
 }
 
 /// A thread that came back to the inbox (snooze due, reply on a snoozed thread, or a
@@ -1466,6 +1472,13 @@ pub struct ReturnedView {
     /// followUp in "regardless" mode: the marker says "Reminder", not "No reply".
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub regardless: bool,
+    /// followUp: it waited on a message the user sent ("No reply · sent …"); false when the
+    /// user has no message in the thread (the marker says "Reminder").
+    #[serde(default)]
+    pub sent_by_me: bool,
+    /// Lifted into the unified inbox though not in an inbox category (kept for Z).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inject: bool,
 }
 
 /// One conversation of the Think later pile (`think_later_list`, docs/focus-mode.md §5).

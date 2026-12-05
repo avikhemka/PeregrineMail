@@ -237,6 +237,30 @@ test(
 );
 
 test(
+  "Think later view: H takes a conversation off the pile ('off your Think later pile'); Z puts it back on the pile, where it stays",
+  { covers: ["snooze.open@think-later", "triage.undo@think-later"], query: { pile: "3" } },
+  async (app) => {
+    await pileLoaded(app, 3);
+    await app.press("g l");
+    let s = await app.until((x) => x.title === "Think later" && x.rows.length === 3, "the pile view lists three");
+    const first = s.cursor.id;
+    await app.press("h");
+    await app.until((x) => x.dialogs.includes("Remind me"), "Remind me picker");
+    await app.press("enter");
+    s = await app.until((x) => !x.dialogs.length && !x.rows.some((r) => r.id === first) && !pileIds(x).includes(first), "off the pile");
+    assert.ok(s.toasts.some((t) => /^Reminder .+ · off your Think later pile$/.test(t)), JSON.stringify(s.toasts));
+    await app.press("z");
+    s = await app.until((x) => x.rows.some((r) => r.id === first) && pileIds(x).includes(first), "Z: back on the pile");
+    // The backend's pile agrees: it is still there after leaving and coming back, with no reminder.
+    await app.press("g h");
+    await app.until((x) => x.title === "Reminders", "Reminders");
+    await app.until(async () => app.eval(() => document.body.textContent.includes("No reminders.")), "no reminder left");
+    await app.press("g l");
+    s = await app.until((x) => x.title === "Think later" && x.rows.length === 3 && x.rows.some((r) => r.id === first), "still on the pile");
+  },
+);
+
+test(
   "Split inbox: T parks a row out of the split; G F walks the current split",
   { covers: ["thinkLater.toggle@split", "focus.toggle@split"], query: { splits: null } },
   async (app) => {

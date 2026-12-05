@@ -10,15 +10,21 @@ the change shipped in.
 ### Improved
 - Snooze and reminders are now one thing: Remind me. Press `H` on any conversation, pick a time, and it comes back to the top of your Inbox then. If it is in your Inbox, it steps out of the way until then.
 - A reminder comes back early if someone writes first, and ends there. Press `Tab` in the picker for "regardless" to have it come back at the time anyway.
-- `H` opens the same picker everywhere, with the same times, including on conversations you have already sent or archived.
+- `H` opens the same picker everywhere, including on conversations you have already sent or archived.
+- `H` on a conversation that already has a reminder changes its time and nothing else: one with a bell in your Inbox stays there.
 - Reminders (`G H`) shows every reminder the same way, with a bell and whether it is "if no reply" or "regardless", and `⌫` removes any of them.
-- `Z` now undoes a reminder you just set, wherever you set it, and puts back the one it replaced.
+- `Z` now undoes a reminder you just set, wherever you set it, and puts back the one it replaced. It also puts back a reminder you removed or changed, including in Reminders, and puts a conversation back on Think later if the reminder took it off.
+- In the picker, `Tab` on an existing reminder only switches the mode on screen: `↵` keeps its time with the new mode, and `Esc` leaves it as it was. `⌫` in the empty field removes the reminder.
+- Reminder times read the same everywhere, in the picker, the toast, the bell and the conversation: "Tomorrow 9:00 AM".
 - A conversation back from a reminder says why: "Reminder", "New reply" or "No reply".
 - Typing "snooze" in the command palette still finds Remind me.
 
 ### Fixed
 - A conversation can no longer have two reminders at once.
 - `H` on an account without a Snoozed folder now sets a reminder instead of failing.
+- A reminder on mail you only received, like a newsletter, comes back marked "Reminder", not "No reply · sent yesterday".
+- An automatic reply, like an out-of-office, no longer brings a conversation back early. Only a person writing does.
+- After a click on the picker's title, the first `Tab` now switches the mode.
 
 Your existing snoozes and reminders are all kept and show up as reminders.
 

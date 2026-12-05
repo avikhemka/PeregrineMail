@@ -39,8 +39,15 @@ pub async fn remind_cancel(w: State<'_, Arc<Workflow>>, thread_ids: Vec<String>)
 
 /// Z after `remind_set`: back to what it replaced (`previous` = its `replaced`).
 #[tauri::command]
-pub async fn remind_restore(w: State<'_, Arc<Workflow>>, thread_ids: Vec<String>, previous: Vec<ReminderView>) -> CmdResult<()> {
-    blocking(&w, move |w| w.remind_restore(&thread_ids, &previous, now_unix())).await
+pub async fn remind_restore(
+    w: State<'_, Arc<Workflow>>,
+    thread_ids: Vec<String>,
+    previous: Vec<ReminderView>,
+    unpiled: Option<Vec<ThinkLaterView>>,
+    returned: Option<Vec<ReturnedView>>,
+) -> CmdResult<()> {
+    let (unpiled, returned) = (unpiled.unwrap_or_default(), returned.unwrap_or_default());
+    blocking(&w, move |w| w.remind_restore(&thread_ids, &previous, &unpiled, &returned, now_unix())).await
 }
 
 #[tauri::command]

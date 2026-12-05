@@ -57,10 +57,10 @@
     },
     "triage": {
       "commands": 18,
-      "localKeys": 6,
-      "works": 82,
-      "inert": 158,
-      "cells": 240
+      "localKeys": 7,
+      "works": 86,
+      "inert": 157,
+      "cells": 243
     },
     "compose": {
       "commands": 13,
@@ -85,8 +85,8 @@
     },
     "total": {
       "commands": 95,
-      "localKeys": 78,
-      "cells": 910
+      "localKeys": 79,
+      "cells": 913
     }
   },
   "commands": [
@@ -1256,14 +1256,16 @@
         },
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "keysOk"
+          "enabled": "keysOk || (!modal && snoozedView && !openId)"
         }
       ],
       "works": [
         "list",
         "thread",
         "search",
-        "focus"
+        "focus",
+        "snoozed",
+        "think-later"
       ],
       "inert": [
         "typing",
@@ -1276,10 +1278,9 @@
         "ai-ask",
         "split-editor",
         "add-account",
-        "snoozed",
         "scheduled"
       ],
-      "effect": "the last triage / Remind me / mute / one-click unsubscribe / Think later is undone: rows come back with their prior labels, toast 'Undone'. In focus the walk goes back to that conversation and 'N left' grows by one",
+      "effect": "the last triage / Remind me / mute / one-click unsubscribe / Think later is undone: rows come back with their prior labels, toast 'Undone'. In focus the walk goes back to that conversation and 'N left' grows by one. In Reminders a reminder removed (⌫) or changed (H) there comes back ('Reminder put back'); in Think later a conversation H took off the pile goes back on it",
       "notes": "Z"
     },
     {
@@ -1902,7 +1903,8 @@
         "select-all",
         "snoozed",
         "scheduled",
-        "focus"
+        "focus",
+        "think-later"
       ],
       "inert": [
         "typing",
@@ -1915,7 +1917,8 @@
         "thread": "the Remind me picker opens for the conversation; a time: it leaves the Inbox and the next opens",
         "selection": "the Remind me picker opens for the checked rows ('Remind me about N conversations')",
         "select-all": "the Remind me picker opens for every row of the view",
-        "snoozed": "change the time: the picker opens for the cursor reminder ('Change reminder')",
+        "snoozed": "change the time: the picker opens for the cursor reminder ('Change reminder'); Z puts the old time back",
+        "think-later": "the Remind me picker for the cursor row; a time takes it off the pile (toast '… · off your Think later pile'); Z puts it back on the pile",
         "scheduled": "reschedule: the When picker opens for the cursor send (if it can be rescheduled)",
         "focus": "a decision: the Remind me picker for the walk's conversation; a time sets it, the next opens, 'N left' drops by one; the end card counts 'N reminders set'"
       },
@@ -4235,8 +4238,23 @@
         "mod+shift+h",
         "mod+alt+r"
       ],
-      "effect": "Remind picker (H, ⌘⇧H): Tab switches 'if no reply' ↔ 'regardless' (header and pressed button follow; on an existing reminder it is saved at once); ⌘⇧H / ⌥⌘R too; the caret stays in the time field; nothing during an IME composition",
+      "effect": "Remind picker (H, ⌘⇧H): Tab switches 'if no reply' ↔ 'regardless' (header and pressed button follow; on an existing reminder nothing is saved before ↵, Esc leaves it as it was); ⌘⇧H / ⌥⌘R too; the caret stays in the time field, also after a click on the picker's header; nothing during an IME composition",
       "source": "src/features/snooze/model.ts",
+      "works": [
+        "when-picker"
+      ],
+      "inert": []
+    },
+    {
+      "id": "remindPicker.edit",
+      "testGroup": "triage",
+      "scope": "when-picker",
+      "keys": [
+        "backspace",
+        "enter"
+      ],
+      "effect": "Remind picker on a conversation that has a reminder ('Change reminder'): ⌫ in the empty field removes it (foot '⌫ Remove'; Z puts it back); after Tab switched the mode, ↵ with nothing typed keeps its time and saves the mode ('↵ Keep <time>, <mode>'). With no reminder ⌫ does nothing",
+      "source": "src/features/snooze/WhenPicker.tsx",
       "works": [
         "when-picker"
       ],

@@ -474,16 +474,28 @@ T("H opens 'Remind me · if no reply'; ↓ ↑ ⌃N ⌃P move the active time; E
 
 /** The mode in the open picker's header ("if no reply" / "regardless"). */
 const modeOf = (app) => app.eval(() => document.querySelector("[role=dialog].when .when-mode")?.textContent.replace(/^\s*·\s*/, "").trim() ?? null);
-/** The picker's "Reminder <time> · <mode>" toast for a unix time, formatted in the page (its zone). */
+/** The picker's "Reminder <time> · <mode>" toast for a unix time, formatted in the page (its
+ *  zone) the way the picker's presets are (lib/when formatWhen: "Tomorrow 9:00 AM"). */
 const remindToast = (app, unix, mode = "if no reply") =>
   app.eval(
     ([u, m]) => {
       const d = new Date(u * 1000);
+      const now = new Date();
       const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
       const MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
       const p = (n) => String(n).padStart(2, "0");
-      const yr = d.getFullYear() !== new Date().getFullYear() ? ` ${d.getFullYear()}` : "";
-      return `Reminder ${WD[d.getDay()]} ${d.getDate()} ${MO[d.getMonth()]}${yr}, ${p(d.getHours())}:${p(d.getMinutes())} · ${m}`;
+      const dn = (x) => Math.round(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()) / 86400000);
+      const diff = dn(d) - dn(now);
+      const h = d.getHours();
+      const t = `${h % 12 === 0 ? 12 : h % 12}:${p(d.getMinutes())} ${h < 12 ? "AM" : "PM"}`;
+      const md = `${MO[d.getMonth()]} ${d.getDate()}`;
+      const w =
+        diff === 0 ? `Today ${t}`
+        : diff === 1 ? `Tomorrow ${t}`
+        : diff >= 2 && diff <= 6 ? `${WD[d.getDay()]} ${t}`
+        : diff > 6 && d.getFullYear() === now.getFullYear() ? `${WD[d.getDay()]}, ${md}, ${t}`
+        : `${md}, ${d.getFullYear()}, ${t}`;
+      return `Reminder ${w} · ${m}`;
     },
     [unix, mode],
   );
@@ -665,7 +677,7 @@ T("Remind me reads the owner's examples (preview and flags) and ↵ on 'tom' set
   await app.type("tom");
   await app.press("enter");
   const s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "set");
-  assert.ok(s.toasts.some((t) => t === "Reminder Thu 3 Dec, 09:00 · if no reply"), `toast ${s.toasts}`);
+  assert.ok(s.toasts.some((t) => t === "Reminder Tomorrow 9:00 AM · if no reply"), `toast ${s.toasts}`);
 });
 
 /** Sent (G T): conversations outside every inbox. */
@@ -687,21 +699,43 @@ const bellOn = (app, id) => app.eval((tid) => !!document.querySelector(`.tl [dat
 const pickerHead = (app) => app.eval(() => document.querySelector("[role=dialog].when .when-head")?.textContent ?? "");
 const focusedOpt = (app) => app.eval(() => document.activeElement?.getAttribute("data-opt") ?? null);
 
-T("H outside the Inbox (Sent): the same picker; nothing leaves, the bell shows; H again edits it ('Change reminder', Now …); Tab / ⌘⇧H switch the mode; ⇧Tab → Remove clears it", { covers: ["snooze.open@list", "remindPicker.options@when-picker", "remindPicker.mode@when-picker"] }, async (app) => {
+T("H outside the Inbox (Sent): the same picker; nothing leaves, the bell shows; H again edits it ('Change reminder', Now …); Tab / ⌘⇧H switch the mode (saved on ↵ only, Esc leaves it); ⇧Tab → Remove clears it", { covers: ["snooze.open@list", "remindPicker.options@when-picker", "remindPicker.mode@when-picker", "remindPicker.edit@when-picker"] }, async (app) => {
   let s = await openSent(app);
   const a = s.cursor;
   await remindCursor(app, "tom 9am");
-  s = await app.until((x) => x.toasts.some((t) => t === "Reminder Thu 3 Dec, 09:00 · if no reply"), "toast");
+  s = await app.until((x) => x.toasts.some((t) => t === "Reminder Tomorrow 9:00 AM · if no reply"), "toast");
   await waitFor(app, () => bellOn(app, a.id), "bell on the row");
   assert.ok(ids(s).includes(a.id), "nothing leaves Sent");
   await app.press("h");
   await app.until((x) => x.dialogs.includes("Change reminder"), "H on a conversation with a reminder edits it");
-  assert.match(await pickerHead(app), /Now Thu 3 Dec, 09:00/);
+  assert.match(await pickerHead(app), /Now Tomorrow 9:00 AM/);
   assert.equal(await modeOf(app), "if no reply");
-  // Tab switches the mode (saved at once, at the same time); the caret stays in the field.
+  // Tab switches the mode; nothing is saved until ↵, so Esc leaves the reminder as it was.
   await app.press("tab");
   await waitFor(app, async () => (await modeOf(app)) === "regardless", "Tab: regardless");
   assert.equal((await when(app)).focused, true, "the caret stays in the time field");
+  await waitFor(app, async () => /↵ Keep Tomorrow 9:00 AM, regardless/.test((await when(app)).text), "↵ would keep the time with the new mode");
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "Esc closes");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "edit again");
+  assert.equal(await modeOf(app), "if no reply", "Esc saved nothing");
+  // A click on the header leaves the caret in the field: the next Tab switches at once.
+  await app.eval(() => {
+    const el = document.querySelector("[role=dialog].when .when-title");
+    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+  await app.press("tab");
+  await waitFor(app, async () => (await modeOf(app)) === "regardless", "one Tab after a click on the header");
+  // ↵ with nothing typed keeps the time and saves the mode.
+  await app.press("enter");
+  await app.until((x) => !x.dialogs.length && x.toasts.some((t) => t === "Reminder Tomorrow 9:00 AM · regardless"), "kept, now regardless");
+  assert.ok(ids(await app.state()).includes(a.id), "still in Sent");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "edit again");
+  assert.equal(await modeOf(app), "regardless", "saved");
+  assert.match(await pickerHead(app), /Now Tomorrow 9:00 AM/);
   await app.press("mod+shift+h");
   await waitFor(app, async () => (await modeOf(app)) === "if no reply", "⌘⇧H: back to if no reply");
   await app.press("tab");
@@ -717,9 +751,21 @@ T("H outside the Inbox (Sent): the same picker; nothing leaves, the bell shows; 
   await app.press("enter");
   s = await app.until((x) => !x.dialogs.length && x.toasts.some((t) => t === "Reminder removed"), "removed");
   await waitFor(app, async () => !(await bellOn(app, a.id)), "bell gone");
+  // Z puts it back; ⌫ in the picker's empty field removes it too.
+  await app.press("z");
+  await waitFor(app, () => bellOn(app, a.id), "Z: the bell is back");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "it has its reminder again");
+  assert.match((await when(app)).hint, /⌫ Remove/);
+  await app.press("backspace");
+  await app.until((x) => !x.dialogs.length && x.toasts.some((t) => t === "Reminder removed"), "⌫ removed it");
+  await waitFor(app, async () => !(await bellOn(app, a.id)), "bell gone again");
   await app.press("h");
   await app.until((x) => x.dialogs.includes("Remind me"), "without a reminder: 'Remind me' again");
   assert.doesNotMatch(await pickerHead(app), /Now /);
+  assert.doesNotMatch((await when(app)).hint, /⌫ Remove/, "no Remove without a reminder");
+  await app.press("backspace");
+  assert.ok((await app.state()).dialogs.includes("Remind me"), "⌫ in an empty field with no reminder does nothing");
   await app.press("escape");
 });
 
@@ -739,7 +785,7 @@ T("Remind me picker: Tab switches if no reply ↔ regardless and the pressed but
   await app.type("tom");
   await app.press("enter");
   const s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "set");
-  assert.ok(s.toasts.some((t) => t === "Reminder Thu 3 Dec, 09:00 · regardless"), `toast ${s.toasts}`);
+  assert.ok(s.toasts.some((t) => t === "Reminder Tomorrow 9:00 AM · regardless"), `toast ${s.toasts}`);
 });
 
 T("Z right after H brings the conversation back and removes the reminder; Z after H on a reminded one puts the old reminder back", { covers: ["triage.undo@list", "snooze.open@list"] }, async (app) => {
@@ -758,12 +804,12 @@ T("Z right after H brings the conversation back and removes the reminder; Z afte
   await remindCursor(app, "tom 9am");
   await waitFor(app, () => bellOn(app, b.id), "bell");
   await remindCursor(app, "fri 5pm");
-  await app.until((x) => x.toasts.some((t) => /^Reminder Fri 4 Dec, 17:00/.test(t)), "replaced");
+  await app.until((x) => x.toasts.some((t) => /^Reminder Fri 5:00 PM/.test(t)), "changed");
   await app.press("z");
-  await app.until((x) => x.toasts.some((t) => t === "Reminder removed"), "Z");
+  await app.until((x) => x.toasts.some((t) => t === "Reminder put back"), "Z");
   await app.press("h");
   await app.until((x) => x.dialogs.includes("Change reminder"), "still has a reminder");
-  await waitFor(app, async () => /Now Thu 3 Dec, 09:00/.test(await pickerHead(app)), "the first reminder is back");
+  await waitFor(app, async () => /Now Tomorrow 9:00 AM/.test(await pickerHead(app)), "the first reminder is back");
   await app.press("escape");
 });
 
@@ -792,6 +838,56 @@ T("Reminders (G H): one list with the bell and the mode; H changes a time; ⌫ r
   await app.until((x) => x.toasts.some((t) => t === "Reminder removed · back in your Inbox"), "the Inbox one comes back");
   await app.press("g i");
   await app.until((x) => x.title === "Inbox" && ids(x).includes(inboxRow.id), "back in the Inbox");
+});
+
+T("Reminders (G H): Z puts back a reminder removed with ⌫ (an Inbox one leaves the Inbox again) and the old time after H changed it", { covers: ["triage.undo@snoozed", "snooze.cancel@snoozed", "snooze.open@snoozed"] }, async (app) => {
+  const a = (await app.state()).rows[0];
+  await remindCursor(app, "tom");
+  await app.until((x) => !ids(x).includes(a.id), "left the Inbox");
+  await app.press("g h");
+  await app.until((x) => x.title === "Reminders", "Reminders view");
+  const rows = () => app.eval(() => [...document.querySelectorAll(".snz-row")].map((r) => `${r.getAttribute("data-kind")}|${r.querySelector(".snz-due")?.textContent.trim()}`));
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["away|Tomorrow 9:00 AM"]), "one row, tomorrow 9:00");
+  await app.press(key("snooze.cancel"));
+  await app.until((x) => x.toasts.some((t) => t === "Reminder removed · back in your Inbox"), "removed");
+  await waitFor(app, async () => (await rows()).length === 0, "gone from Reminders");
+  await app.press("z");
+  await app.until((x) => x.toasts.some((t) => t === "Reminder put back"), "Z in Reminders");
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["away|Tomorrow 9:00 AM"]), "back, same time");
+  // H changes the time; Z puts the old one back.
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "Change reminder");
+  await app.type("fri 5pm");
+  await app.press("enter");
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["away|Fri 5:00 PM"]), "changed");
+  await app.press("z");
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["away|Tomorrow 9:00 AM"]), "Z: the old time");
+  // Nothing left to undo here: the Inbox still does not show it (it is away again).
+  await app.press("g i");
+  await app.until((x) => x.title === "Inbox", "Inbox");
+  await sleep(300);
+  assert.ok(!ids(await app.state()).includes(a.id), "away again after Z");
+});
+
+T("H on mail you only received (All mail): back at its time marked 'Reminder'; on a message you sent (Sent): 'No reply · sent …'", { covers: ["snooze.open@list"] }, async (app) => {
+  let s = await app.state();
+  await app.press("g a");
+  s = await app.until((x) => x.title === "All mail" && x.rows.length > 5, "All mail");
+  const pick = await app.eval((rs) => rs.find((id) => { const i = window.__peregrineMock.threadInfo(id); return i && i.role !== "inbox" && !i.fromMe; }) ?? null, ids(s).slice(0, 40));
+  assert.ok(pick, "an archived conversation I only received");
+  while ((await app.state()).cursor.id !== pick) await app.press("j");
+  await remindCursor(app, "tom");
+  await waitFor(app, () => bellOn(app, pick), "the bell, nothing leaves");
+  s = await openSent(app);
+  const mine = s.cursor.id;
+  await remindCursor(app, "tom");
+  await waitFor(app, () => bellOn(app, mine), "bell in Sent");
+  await app.eval(() => window.__peregrineMock.fireFollowUps());
+  await app.press("g i");
+  await app.until((x) => x.title === "Inbox" && ids(x).includes(pick) && ids(x).includes(mine), "both back in the Inbox");
+  const pill = (id) => app.eval((tid) => document.querySelector(`.tl [data-thread-id="${tid}"] .row-returned`)?.textContent.replace(/\s+/g, " ").trim() ?? null, id);
+  await waitFor(app, async () => (await pill(pick)) === "Reminder", "received: 'Reminder'");
+  await waitFor(app, async () => /^No reply · sent /.test((await pill(mine)) ?? ""), "sent: 'No reply · sent …'");
 });
 
 T("Palette: 'snooze' and 'remind me' find H's 'Remind me…' (once; the old palette-only alias is not listed); 'unsnooze' finds 'Remove reminder'", { covers: ["remind.open@palette"] }, async (app) => {

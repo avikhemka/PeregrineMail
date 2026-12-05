@@ -243,14 +243,12 @@ export function Shell() {
   const [remindPick, setRemindPick] = useState<{ rows: ThreadRow[]; ifNoReply: boolean } | null>(null);
   /** The one conversation the picker edits (it has a reminder), if any. */
   const remindEditing = () => (remindPick && remindPick.rows.length === 1 && !pickAll.current ? remindStore.get(remindPick.rows[0].id) : undefined);
-  /** Tab / ⌘⇧H / the options row → mode. On a conversation that already has a reminder it is
-   *  saved at once, at its current time; otherwise the next pick uses it. */
+  /** Tab / ⌘⇧H / the options row → mode, used by the pick (↵ alone keeps an existing
+   *  reminder's time with the new mode; Esc leaves it as it was). */
   const setRemindMode = (ifNoReply: boolean) => {
     const p = remindPick;
     if (!p || p.ifNoReply === ifNoReply) return;
     setRemindPick({ ...p, ifNoReply });
-    const cur = remindEditing();
-    if (cur && cur.due * 1000 > Date.now()) void editReminder(cur, new Date(cur.due * 1000), ifNoReply);
   };
   /** ACT-4: the Remind / move picker is for everything selected (the rows in the pickers are
    *  the loaded ones; the rest comes from Rust when the choice is made). */
@@ -1499,7 +1497,18 @@ export function Shell() {
     const p = remindPick;
     if (!p) return;
     const targets = p.rows;
+    // One conversation that already has a reminder: only its time and mode change (it keeps
+    // its kind: one in the Inbox with the bell stays there; docs/remind-me.md §13).
+    const editing = remindEditing();
     setRemindPick(null);
+    if (editing) {
+      pickAll.current = null;
+      lastTriageAt.current = 0;
+      noteRemindApplied();
+      void editReminder(editing, at, p.ifNoReply);
+      if (openId === editing.threadId && focusStore.active && !focusStore.decide(openId, "snoozed")) setOpenId(focusStore.session?.currentId ?? null);
+      return;
+    }
     const all = pickAll.current;
     pickAll.current = null;
     // In an inbox view (a split, Think later's pile) the conversations leave it now; elsewhere
@@ -1568,7 +1577,8 @@ export function Shell() {
     return withTargets((t) => t.length && setPicker(t));
   }, listKeys);
   // Z also works on focus's end card: it goes back to the last decision.
-  useCommand("triage.undo", undo, keysOk);
+  // Z in Reminders (its own list keys) too: a time changed or a reminder removed there comes back.
+  useCommand("triage.undo", undo, keysOk || (!modal && snoozedView && !openId));
   // ACT-6 mute is one implementation (features/thread/mute.ts): optimistic marker, Z undo with
   // the archive, rollback on failure. These handlers only pick the rows.
   const unmute = (t: ThreadRow[]) => {
@@ -2015,6 +2025,14 @@ export function Shell() {
                   ? () => {
                       setRemindPick(null);
                       void removeReminders([one.threadId]);
+                    }
+                  : undefined
+              }
+              onKeep={
+                one
+                  ? () => {
+                      setRemindPick(null);
+                      void editReminder(one, new Date(one.due * 1000), remindPick.ifNoReply);
                     }
                   : undefined
               }

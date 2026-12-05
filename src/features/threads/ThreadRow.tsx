@@ -7,7 +7,7 @@ import { snoozeStore } from "../snooze/store";
 import { remindStore } from "../snooze/remindStore";
 import { thinkLaterStore } from "../focus/thinkLaterStore";
 import { IconBell } from "../snooze/icons";
-import { modeText, noReplyText, shortWhen } from "../snooze/remind";
+import { modeText, noReplyText, remindWhen, shortWhen } from "../snooze/remind";
 import { muteStore } from "../thread/mute";
 import { IconMute } from "../thread/ReadingParts";
 import { autoSummaryStore } from "../ai/autoSummary";
@@ -163,7 +163,7 @@ export const ThreadRowView = memo(function ThreadRowView({
             </span>
           )}
           {reminder && (
-            <span className="row-glyph row-remind" data-tip={`Reminder ${shortWhen(reminder.due)} · ${modeText(reminder.ifNoReply)}`} aria-label="Has a reminder">
+            <span className="row-glyph row-remind" data-tip={`Reminder ${remindWhen(reminder.due)} · ${modeText(reminder.ifNoReply)}`} aria-label="Has a reminder">
               <IconBell />
             </span>
           )}
@@ -171,7 +171,8 @@ export const ThreadRowView = memo(function ThreadRowView({
             (() => {
               const why = snoozeStore.returnedWhy(row.id);
               // One marker with the bell; its text says why it came back (docs/remind-me.md §5).
-              if (why?.reason === "followUp" && !why.regardless)
+              // "No reply · sent …" only when the reminder waited on a message the user sent.
+              if (why?.reason === "followUp" && !why.regardless && why.sentByMe !== false)
                 return (
                   <span className="row-returned row-noreply" data-tip="Your reminder: nobody has replied yet. Opening, archiving or replying clears this.">
                     <IconBell /> {noReplyText(why.sentAt, why.unchecked)}

@@ -134,33 +134,53 @@ impl AppDb {
         })
     }
 
-    /// Z after a `remind_set`: these threads' reminders go back to what they were. A snooze
-    /// updated in place gets its old time and mode; a follow-up it replaced is active again;
-    /// anything new is cancelled. Returns the snoozes cancelled (their threads move back).
-    pub fn remind_restore_write(&self, thread_ids: &[String], prev: &[RemindPrev], now: i64) -> Result<Vec<Snooze>> {
+    /// Z: these threads' reminders go back to what they were (`prev`). A snooze updated in
+    /// place gets its old time and mode; a cancelled one (Remove) is active again; a follow-up
+    /// replaced, edited or removed is active again with its old time and mode; anything new is
+    /// cancelled. Returns the snoozes cancelled (their threads move back to the inbox) and the
+    /// ones active again (their threads leave it again).
+    pub fn remind_restore_write(&self, thread_ids: &[String], prev: &[RemindPrev], now: i64) -> Result<(Vec<Snooze>, Vec<Snooze>)> {
         self.write(|tx| {
             let mut back = Vec::new();
+            let mut again = Vec::new();
             for t in thread_ids {
                 let before: Vec<&RemindPrev> = prev.iter().filter(|p| &p.thread_id == t).collect();
                 let cur = snoozes::query(tx, "thread_id=?1 AND state='active'", [t])?;
+                let mut kept = false;
                 for s in cur {
                     if let Some(p) = before.iter().find(|p| p.away && p.id == s.id) {
                         tx.execute(
                             "UPDATE snoozes SET until=?2, if_no_reply=?3, updated_at=?4 WHERE id=?1",
                             params![s.id, p.due, p.if_no_reply, now],
                         )?;
+                        kept = true;
                     } else {
                         back.push(snooze_finish_in(tx, &s.id, SnoozeState::Cancelled, now)?);
+                    }
+                }
+                if !kept {
+                    // Removed (⌫ / Remove): the snooze it ended is active again.
+                    for p in before.iter().filter(|p| p.away) {
+                        if let Some(s) = snoozes::query(tx, "id=?1 AND state='cancelled'", [&p.id])?.pop() {
+                            tx.execute(
+                                "UPDATE snoozes SET state='active', until=?2, if_no_reply=?3, updated_at=?4 WHERE id=?1",
+                                params![s.id, p.due, p.if_no_reply, now],
+                            )?;
+                            again.extend(snoozes::query(tx, "id=?1", [&s.id])?);
+                            break;
+                        }
                     }
                 }
                 for f in followups::query(tx, "thread_id=?1 AND state='active'", [t])? {
                     follow_up_cancel_thread_tx(tx, &f.account_id, &f.thread_id, now)?;
                 }
                 for p in before.iter().filter(|p| !p.away) {
-                    follow_up_reactivate_tx(tx, &p.id, now)?;
+                    if follow_up_reactivate_tx(tx, &p.id, now)?.is_some() {
+                        follow_up_update_tx(tx, &p.id, p.due, p.if_no_reply, now)?;
+                    }
                 }
             }
-            Ok(back)
+            Ok((back, again))
         })
     }
 }

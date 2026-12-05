@@ -125,8 +125,14 @@ conversation, focus, Reminders view) and by the composer (inline).
   - `⇧Tab`: to the options row (If no reply, Regardless, Remove reminder when editing); `←`/`→`
     move, `↵`/Space press, `⇧Tab` or `↑` back to the field, `Esc` closes. (Today Tab enters the
     row; it moves to ⇧Tab because Tab now toggles.)
-  - On an existing reminder a mode switch is saved at once, at its current time (as today).
-- **Foot**: `↵ Remind` · `⌘1–⌘N Preset` · `Tab if no reply / regardless` · `Esc Cancel`.
+  - On an existing reminder a mode switch is pending: `↵` with nothing typed keeps its time and
+    saves the mode (the line under the field says "↵ Keep <time>, <mode>"); `Esc` saves nothing.
+    `⌫` in the empty field removes it (Z puts it back).
+  - A click on the card's text keeps the caret in the field, so the next `Tab` switches at once.
+- **Foot**: `↵ Remind` · `⌘1–⌘N Preset` · `Tab if no reply / regardless` · `⌫ Remove` (editing) ·
+  `Esc Cancel`.
+- **Times** read one way across the flow (presets, Reminders rows, toast, "Now …", the bell's
+  tooltip, the conversation's chip): `formatWhen`, "Tomorrow 9:00 AM" (`remindWhen`).
 - **Tooltips** (`data-tip`, `data-cmd`; never `title=`): If no reply: "Comes back at the time,
   unless someone writes first. Then it comes back with their reply." Regardless: "Comes back at
   the time, even if someone writes first." On the title: "No time in mind? T puts it on Think
@@ -386,3 +392,31 @@ default `if_no_reply = 1`, no-snoozed-category fallback), `migrations.rs` column
 - Measured (MacBook, loaded machine): `ui.remind_apply` p95 ~17 ms, `ui.remind_apply_500` ~15 ms,
   `ui.reminders_view_open` (2,000) ~23 ms; Rust `remind.set_bulk_2000` ~95-130 ms,
   `remind.list_2000` ~15-20 ms (release).
+
+### Review fixes (after the first build)
+
+- **"No reply · sent …" only for my messages.** A watch reminder waits on a message of mine only
+  when it has `sent_message_id` or `sent_hmid` (`follow_up_mine`); one set on mail I only
+  received, or on a thread already answered (its hmid is no longer stored), has neither.
+  `ReminderView.sentAt` and `ReturnedView.sentAt` are then empty and `ReturnedView.sentByMe` is
+  false: the pill says "Reminder". Returned entries from before default to `sentByMe: true`.
+- **Z undoes everything a reminder change did.** `RemindSetResult` also carries `unpiled` (Think
+  later entries it took off the pile, `tl_drop`) and `returned` (markers it cleared,
+  `returned_take`). `remind_restore { threadIds, previous, unpiled, returned }` re-parks them
+  (`tl_repark`, unless the thread is on the pile again) and re-adds the markers. The same command
+  undoes a changed time (`previous` = the reminder as it was: a follow-up is reactivated and its
+  time and mode restored) and a Remove (`previous` = what `remind_cancel` returned: a cancelled
+  snooze is active again and its conversation moves out of the inbox again). The UI records set,
+  change and remove as the one Remind undo step (`controller.ts`); Z works in Reminders too.
+- **H on a conversation that has a reminder edits it** (`remind_edit`, keeps its kind): one in the
+  Inbox with the bell stays there. (The first build converted it to a snooze, which left the
+  Inbox.)
+- **Mode on an existing reminder is pending until ↵** (see §3).
+- **"If no reply" means a person replied, for both kinds**: an away reminder now uses
+  `is_human_reply_from_other` like a watch one, so an out-of-office no longer brings it back.
+- Thread ids are unique across accounts (the engine makes them "t:" + a message id hashed with
+  the account id, `MailUtils::idForMessage`), so `remind_edit` /
+  `remind_cancel` / `remind_restore` keep looking up by thread id alone.
+- The presets are the snooze presets; one that lands on the same instant as an earlier one is
+  dropped (e.g. "Next week" on a Sunday is Monday 9:00, which "Tomorrow" already shows), so the
+  picker can show four.
