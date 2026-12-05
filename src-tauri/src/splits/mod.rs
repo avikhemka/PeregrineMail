@@ -128,6 +128,8 @@ pub struct SplitEngine {
     ai: Mutex<Arc<AiLabels>>,
     /// Inbox head sizes for a split's first page (B1): first try, largest try.
     head: (usize, usize),
+    /// Most new threads one focus queue reads ([`FOCUS_FEATURE_READ_MAX`]; smaller in tests).
+    focus_read_max: usize,
 }
 
 fn inbox_view() -> View {
@@ -149,7 +151,15 @@ impl SplitEngine {
             cached: Mutex::new(None),
             ai: Mutex::new(Arc::new(AiLabels::default())),
             head: (HEAD_MIN, HEAD_MAX),
+            focus_read_max: FOCUS_FEATURE_READ_MAX,
         }
+    }
+
+    /// A smaller focus read cap, so the small fixture exercises a view past it (tests).
+    #[cfg(test)]
+    pub fn with_focus_read_max(mut self, n: usize) -> Self {
+        self.focus_read_max = n;
+        self
     }
 
     /// Smaller inbox heads, so the small fixture exercises a partial head (tests).
@@ -237,7 +247,7 @@ impl SplitEngine {
         // Rows outside the inbox (a label, the pile's few): read their features, but never grow
         // the shared store by a whole large view (it would hold the splits' lock for the read and
         // force a full re-read at the next membership). Past the cap they get no feature signals.
-        if !missing.is_empty() && missing.len() <= FOCUS_FEATURE_READ_MAX {
+        if !missing.is_empty() && missing.len() <= self.focus_read_max {
             let sub = snap.subset(&missing, snap.version);
             let Some(order) = db.with_conn(|c| store.refresh_head(c, &sub, &me))? else { return Ok(None) };
             for (k, &p) in missing.iter().enumerate() {

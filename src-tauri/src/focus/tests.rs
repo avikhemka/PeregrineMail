@@ -220,3 +220,146 @@ fn timing_100k() {
     println!("BENCH focus.queue_first p50 {:.2} ms p95 {:.2} ms max {:.2} ms", pct(first.clone(), 0.5), pct(first.clone(), 0.95), pct(first, 1.0));
     println!("BENCH focus.queue_page p50 {:.2} ms p95 {:.2} ms max {:.2} ms", pct(later.clone(), 0.5), pct(later.clone(), 0.95), pct(later, 1.0));
 }
+
+// ── Repros of the Smart drift (docs/delight-and-focus.md §1.3) ──
+//
+// The temp copy of the small fixture is edited so four person, To-you threads sit far from the
+// rest: A (130 days before t0, unread, an AI "asks you"), B (121 days, read), C (122 days,
+// read), D (an hour before t0, read). Everything else in the fixture is at least 30 days older
+// than t0. Only the temp copy is written, never a real mail DB.
+
+const DAY: i64 = 86_400;
+
+fn mail_write(e: &Env, sql: &str, p: impl rusqlite::Params) {
+    let c = rusqlite::Connection::open(&e.mail).unwrap();
+    c.execute(sql, p).unwrap();
+}
+
+/// Set a thread's received time, read state and "waiting" (sent 0), bumping its version so the
+/// feature cache re-reads it.
+fn set_thread(e: &Env, id: &str, lmrt: i64, unread: bool) {
+    mail_write(
+        e,
+        "UPDATE Thread SET lastMessageReceivedTimestamp = ?2, lastMessageTimestamp = ?2, lastMessageSentTimestamp = 0, unread = ?3, version = version + 1 WHERE id = ?1",
+        rusqlite::params![id, lmrt, unread as i64],
+    );
+    mail_write(
+        e,
+        "UPDATE ThreadCategory SET lastMessageReceivedTimestamp = ?2, lastMessageSentTimestamp = 0, unread = ?3 WHERE id = ?1",
+        rusqlite::params![id, lmrt, unread as i64],
+    );
+}
+
+fn set_unread(e: &Env, id: &str, unread: bool) {
+    mail_write(e, "UPDATE Thread SET unread = ?2, version = version + 1 WHERE id = ?1", rusqlite::params![id, unread as i64]);
+    mail_write(e, "UPDATE ThreadCategory SET unread = ?2 WHERE id = ?1", rusqlite::params![id, unread as i64]);
+}
+
+fn add_ask(e: &Env, id: &str) {
+    e.splits
+        .appdb()
+        .ai_cache_put(&crate::appdb::AiCacheEntry {
+            thread_id: id.into(),
+            kind: "summary".into(),
+            provider: "openrouter".into(),
+            model: "m".into(),
+            version_key: "v".into(),
+            text: "x".into(),
+            message_count: 1,
+            created_at: 1,
+            action: Some(crate::types::AiSummaryAction { action: crate::types::AiActionKind::Yes, detail: String::new() }),
+        })
+        .unwrap();
+}
+
+/// Person, To-you inbox threads of the fixture (at least `n`).
+fn people_to_me(e: &Env, n: usize) -> Vec<String> {
+    let v = e.db.data_version().unwrap().unwrap();
+    let snap = e.db.snapshot_for(&inbox(), v).unwrap().unwrap();
+    let feats = e.splits.focus_features(&e.db, &snap).unwrap().unwrap();
+    let ids: Vec<String> = (0..snap.len())
+        .filter(|&i| feats[i].as_ref().is_some_and(|f| f.person && f.direct))
+        .filter_map(|i| snap.id_at(i).map(str::to_string))
+        .collect();
+    assert!(ids.len() >= n, "fixture has {} person, To-you inbox threads", ids.len());
+    ids
+}
+
+/// A, B, C, D (see above) and t0 (unix seconds).
+fn abcd(e: &Env) -> ([String; 4], i64) {
+    let c = rusqlite::Connection::open(&e.mail).unwrap();
+    let newest: i64 = c.query_row("SELECT MAX(lastMessageReceivedTimestamp) FROM Thread", [], |r| r.get(0)).unwrap();
+    drop(c);
+    let t0 = newest + 30 * DAY;
+    let ids = people_to_me(e, 4);
+    let [a, b, cc, d] = [ids[0].clone(), ids[1].clone(), ids[2].clone(), ids[3].clone()];
+    set_thread(e, &a, t0 - 130 * DAY, true);
+    set_thread(e, &b, t0 - 121 * DAY, false);
+    set_thread(e, &cc, t0 - 122 * DAY, false);
+    set_thread(e, &d, t0 - 3600, false);
+    add_ask(e, &a);
+    ([a, b, cc, d], t0)
+}
+
+fn ids(q: &FocusQueue) -> Vec<String> {
+    q.items.iter().map(|i| i.row.id.clone()).collect()
+}
+
+#[test]
+fn smart_start_is_stable_across_reads_and_asks() {
+    let e = env(repo().join("tests/fixtures/db/small.db"), true);
+    let me = me();
+    let trust = TrustSet::default();
+    let src = Sources { db: &e.db, splits: &e.splits, appdb: e.splits.appdb(), trust: &trust, me: &me };
+    let focus = Focus::default();
+    let ([a, b, _c, _d], _t0) = abcd(&e);
+    let first = focus.queue(&src, &inbox(), &HashSet::new(), 50, Order::Smart).unwrap();
+    assert_eq!(first.items[0].row.id, a, "the walk starts at A");
+    // Opening A marks it read; an auto-summary lands on B.
+    set_unread(&e, &a, false);
+    add_ask(&e, &b);
+    let again = focus.queue(&src, &inbox(), &HashSet::new(), 50, Order::Smart).unwrap();
+    assert_eq!(again.items[0].row.id, a, "reading A and an AI line on B must not move the start");
+}
+
+#[test]
+fn smart_toggle_back_same_order() {
+    let e = env(repo().join("tests/fixtures/db/small.db"), true);
+    let me = me();
+    let trust = TrustSet::default();
+    let src = Sources { db: &e.db, splits: &e.splits, appdb: e.splits.appdb(), trust: &trust, me: &me };
+    let focus = Focus::default();
+    let ([_a, b, c, d], _t0) = abcd(&e);
+    let smart = focus.queue(&src, &inbox(), &HashSet::new(), 1000, Order::Smart).unwrap();
+    focus.queue(&src, &inbox(), &HashSet::new(), 1000, Order::Newest).unwrap();
+    set_unread(&e, &smart.items[0].row.id, false);
+    for id in [&b, &c, &d] {
+        add_ask(&e, id);
+    }
+    let back = focus.queue(&src, &inbox(), &HashSet::new(), 1000, Order::Smart).unwrap();
+    assert_eq!(ids(&back), ids(&smart), "Smart, Newest, Smart in one session: the same order");
+}
+
+#[test]
+fn stale_membership_still_supplies_features() {
+    let dir = tempfile::tempdir().unwrap();
+    let mail = dir.path().join("edgehill.db");
+    std::fs::copy(repo().join("tests/fixtures/db/small.db"), &mail).unwrap();
+    let appdb = Arc::new(AppDb::open(&dir.path().join("peregrine.db")).unwrap());
+    let splits = Arc::new(SplitEngine::new(appdb, Box::new(|| ME.iter().map(|s| s.to_string()).collect())).with_focus_read_max(10));
+    let db = Arc::new(Db::new(mail.clone()));
+    db.set_split_source(splits.clone());
+    let v = db.data_version().unwrap().unwrap();
+    splits.membership(&db, v).unwrap();
+    // An engine delta: the data version moves, the splits have not refreshed yet.
+    let c = rusqlite::Connection::open(&mail).unwrap();
+    c.execute("UPDATE Thread SET isSearchIndexed = 1 - IFNULL(isSearchIndexed, 0) WHERE rowid = (SELECT MIN(rowid) FROM Thread)", []).unwrap();
+    drop(c);
+    let v2 = db.data_version().unwrap().unwrap();
+    assert_ne!(v, v2);
+    let snap = db.snapshot_for(&inbox(), v2).unwrap().unwrap();
+    assert!(snap.len() > 10, "inbox past the test cap");
+    let feats = splits.focus_features(&db, &snap).unwrap().unwrap();
+    let missing = feats.iter().filter(|f| f.is_none()).count();
+    assert_eq!(missing, 0, "{missing} of {} inbox rows lost their features", snap.len());
+}
