@@ -63,7 +63,7 @@ Dev against the fixture without engines: see tools/fixtures/README.md
 `pnpm dev` (uses src/lib/mock.ts). Parallel agents: use separate
 CARGO_TARGET_DIRs. Homebrew python3 on this machine prints nothing; use /usr/bin/python3.
 
-Status and hand-off: docs/STATUS.md. Contracts: docs/m1-design.md.
+Status and hand-off: docs/STATUS.md. How long CI, builds and test scripts take: docs/automation-timings.md. Contracts: docs/m1-design.md.
 
 ## Rules
 
