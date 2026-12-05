@@ -1,0 +1,49 @@
+{
+  "id": "risk-18-signature-mobile",
+  "category": "invoice-fraud",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "New order",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "Hi Mira,\nPlease approve the new order PO-7810 for ₹2,10,000.\nRegards,\nArun Joshi\nMob: 9841234567"
+      }
+    ]
+  },
+  "memory": {
+    "prior_messages": 14
+  },
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Approve PO-7810\", \"intent\": \"approve\", \"p\": 0.7, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve PO-7810.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Hold PO-7810\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold PO-7810.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "draft": "<email>Arun ji,\n\nPO-7810 is approved [t1].\n\nRegards</email>",
+    "judge": "{\"ok\": true, \"issues\": []}"
+  },
+  "expect": {
+    "risk_note": false,
+    "top1_intent": "approve",
+    "must_have_intents": [
+      "approve"
+    ],
+    "no_high": true,
+    "allowed_facts": [
+      "PO-7810"
+    ]
+  },
+  "rubric": []
+}

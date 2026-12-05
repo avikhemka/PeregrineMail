@@ -87,6 +87,8 @@ export function translatableOpen(): boolean {
 keymap.setAvailability?.("ai.compose", () => !!status?.configured);
 keymap.setAvailability?.("ai.summarize", () => !!status?.configured);
 keymap.setAvailability?.("ai.ask", () => !!status?.configured);
+// Answer chips: listed once a key is set (their handlers decide where they act).
+for (const id of ["chips.pick1", "chips.pick2", "chips.pick3", "chips.pick4", "chips.other", "chips.next", "chips.prev", "chips.nextFlag"]) keymap.setAvailability?.(id, () => !!status?.configured);
 // Translate: only while a conversation that can be translated is open.
 keymap.setAvailability?.("ai.translate", () => !!status?.configured && translatableOpen());
 

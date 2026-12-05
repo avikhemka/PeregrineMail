@@ -151,6 +151,9 @@ pub fn run() {
                 auto.start(Arc::new(ai::AppMail { db: db.clone(), accounts: accounts.clone(), search: None }));
                 app.manage(auto);
             }
+            // Answer chips (docs/answer-chips.md §6): the local reply memory, built in the
+            // background from sent mail (no network; its own thread).
+            ai::reply::memory::start(ai_svc.clone(), Arc::new(ai::AppMail { db: db.clone(), accounts: accounts.clone(), search: None }));
             app.manage(split_engine);
             // Focus mode's queue (docs/focus-mode.md): order cache only.
             app.manage(Arc::new(focus::Focus::default()));
@@ -353,6 +356,16 @@ pub fn run() {
             ai::commands::ai_translate,
             ai::commands::ai_thread_languages,
             ai::commands::ai_thread_extras,
+            ai::reply_commands::ai_chips_request,
+            ai::reply_commands::ai_reply_draft,
+            ai::reply_commands::ai_reply_warm,
+            ai::reply_commands::ai_reply_feedback,
+            ai::reply_commands::ai_reply_keep,
+            ai::reply_commands::ai_reply_local,
+            ai::reply_commands::ai_reply_memory_status,
+            ai::reply_commands::ai_reply_memory_rebuild,
+            ai::reply_commands::ai_reply_memory_forget,
+            ai::reply_commands::ai_reply_lesson_set,
             ai::commands::ai_auto_status,
             ai::commands::ai_auto_summaries,
             reading::commands::image_allow_sender,
@@ -458,4 +471,9 @@ fn app_quit(app: tauri::AppHandle) {
     QUIT_WARNED.store(true, std::sync::atomic::Ordering::SeqCst);
     tray::set_quitting();
     app.exit(0);
+}
+
+/// Answer chips' offline eval entry point (`src/bin/chips_eval.rs`); recorded outputs only.
+pub fn chips_eval(args: &[String]) -> i32 {
+    ai::reply::eval::cli(args)
 }

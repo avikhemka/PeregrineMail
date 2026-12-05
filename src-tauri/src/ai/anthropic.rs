@@ -302,6 +302,31 @@ pub fn build_request(
 /// Split the first user turn at byte `at` into two text blocks, the first marked
 /// `cache_control: ephemeral`: a stable prefix (the thread) that the next request of the same
 /// session reuses. Nothing changes when `at` is not inside the text.
+/// Answer chips (§5.4): cache breakpoints at several offsets of the user message (after
+/// `<thread>` and after `<memory>`): every block but the last carries `cache_control`. Offsets
+/// that are out of range, not increasing or not on a char boundary are skipped.
+pub fn cache_user_prefixes(body: &mut Value, at: &[usize]) {
+    let Some(turn) = body["messages"].as_array_mut().and_then(|t| t.iter_mut().find(|t| t["role"] == "user")) else { return };
+    let Some(text) = turn["content"].as_str().map(str::to_string) else { return };
+    let mut cuts: Vec<usize> = Vec::new();
+    for &a in at {
+        if a > 0 && a < text.len() && text.is_char_boundary(a) && cuts.last().is_none_or(|l| a > *l) {
+            cuts.push(a);
+        }
+    }
+    if cuts.is_empty() {
+        return;
+    }
+    let mut blocks = Vec::new();
+    let mut from = 0;
+    for c in cuts {
+        blocks.push(json!({ "type": "text", "text": &text[from..c], "cache_control": { "type": "ephemeral" } }));
+        from = c;
+    }
+    blocks.push(json!({ "type": "text", "text": &text[from..] }));
+    turn["content"] = Value::Array(blocks);
+}
+
 pub fn cache_user_prefix(body: &mut Value, at: usize) {
     let Some(turn) = body["messages"].as_array_mut().and_then(|t| t.iter_mut().find(|t| t["role"] == "user")) else { return };
     let Some(text) = turn["content"].as_str().map(str::to_string) else { return };

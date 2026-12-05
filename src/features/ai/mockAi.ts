@@ -31,7 +31,8 @@ import { mockAutoActions, mockAutoLong, mockAutoSummary } from "./mockAuto";
 import { splitAction } from "./summaryAction";
 import { settingsMock } from "../settings/mockSettings";
 import { detectMockLanguage, fixtureMessage } from "../../lib/mockLangs";
-import type { AccountSummary, AiJob, AiSettingsInput, AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiRewriteArgs, AiKeySaved, AiModel, AiProvider, AiSource, AiSpend, AiSpendRow, AiSpendTotal, AiStarted, AiStoredTranslation, AiStyleArgs, AiSummarizeArgs, AiThreadExtras, AiThreadLanguages, AiTranslateArgs, ThreadDetail, ThreadRow } from "../../lib/api";
+import type { ChipsMock } from "../chips/mockChips";
+import type { AccountSummary, AiChipsSettings, AiJob, AiSettingsInput, AiAskArgs, AiCachedSummary, AiDraftArgs, AiEditArgs, AiRewriteArgs, AiKeySaved, AiModel, AiProvider, AiSource, AiSpend, AiSpendRow, AiSpendTotal, AiStarted, AiStoredTranslation, AiStyleArgs, AiSummarizeArgs, AiThreadExtras, AiThreadLanguages, AiTranslateArgs, ThreadDetail, ThreadRow } from "../../lib/api";
 
 // The request a command builds (the backend keeps the same internally; the UI never sees it).
 interface AiMessage {
@@ -87,6 +88,8 @@ interface Deps {
   /** Every mock thread row, for ask-your-inbox retrieval (AI-7). */
   rows: () => readonly ThreadRow[];
   params: URLSearchParams;
+  /** Answer chips (src/features/chips/mockChips.ts), given the request log. */
+  chips?: (aiLog: { action: string; threadId?: string; messageId?: string }[]) => ChipsMock;
 }
 
 const ASK_STOP = new Set("a about all an and any are at be did do does for from had has have how i in is it me my of on or our said say the their them there they this to was we were what when where which who why will with you your email emails mail inbox message messages thread tell find show".split(" "));
@@ -174,6 +177,7 @@ export function installAiMock(d: Deps): void {
   const translations = new Map<string, AiStoredTranslation>();
   /** Every request that "reached the provider" (window.__peregrineMock.aiLog). */
   const aiLog: { action: string; threadId?: string; messageId?: string }[] = [];
+  const chips = d.chips?.(aiLog) ?? null;
   const lang = (k: "ai.summaryLanguage" | "ai.translateTo") => {
     try {
       return settingsMock.value(k) || "English";
@@ -208,6 +212,8 @@ export function installAiMock(d: Deps): void {
   const modelsOf = (p: AiProvider) => (p === "anthropic" ? CLAUDE_MODELS : MODELS);
 
   const enabled = (accountId?: string | null) => !accountId || st.accountEnabled[accountId] !== false;
+  chips?.setAccountGate((id) => enabled(id));
+  chips?.setKeyGate(() => !!st.keys[st.provider]);
   /** Like the backend's model_for: the request's model, else the job's (unless the provider
    *  no longer offers it), else the default. */
   const jobOf = (p: AiProvider, job: AiJob) => {
@@ -801,7 +807,8 @@ export function installAiMock(d: Deps): void {
     };
     const styleProfiles: Record<string, boolean> = {};
     for (const [id, t] of Object.entries(st.styles)) if (t.trim()) styleProfiles[id] = true;
-    return { configured: providers[st.provider].configured, defaultModel: providers[st.provider].defaultModel, perAccountEnabled: per, provider: st.provider, providers, styleProfiles };
+    const chipSettings: AiChipsSettings = chips ? { ...chips.settings } : { enabled: false, prepare: true, auto: false, autoPerDay: 10, learn: true };
+    return { configured: providers[st.provider].configured, defaultModel: providers[st.provider].defaultModel, perAccountEnabled: per, provider: st.provider, providers, styleProfiles, chips: chipSettings };
   });
   register("ai_settings_set", async ({ settings }) => {
     await wait(5, 20);
@@ -817,6 +824,7 @@ export function installAiMock(d: Deps): void {
       }
     }
     if (s.accountEnabled) Object.assign(st.accountEnabled, s.accountEnabled);
+    if (s.chips && chips) Object.assign(chips.settings, s.chips);
   });
   register("ai_models", async ({ refresh, provider }) => {
     const p = (provider as AiProvider | null) ?? st.provider;
@@ -830,6 +838,8 @@ export function installAiMock(d: Deps): void {
     const n = nonDraft(id);
     const c = summaries.get(id);
     if (c) return { ...c, current: c.messageCount === n, newerMessages: c.messageCount === n ? 0 : Math.max(1, n - c.messageCount) };
+    const fixture = chips?.summaryFor(id, st.provider);
+    if (fixture) return fixture;
     const row = d.rows().find((r) => r.id === id);
     const line = row && mockAutoSummary(row);
     return line ? { text: line.text, provider: st.provider, model: jobOf(st.provider, "auto-summary") ?? "", messageCount: line.messageCount, createdAt: line.createdAt, current: line.messageCount === n, newerMessages: 0, auto: true, action: line.action ?? null } : null;
@@ -857,7 +867,9 @@ export function installAiMock(d: Deps): void {
   // One local read with the thread detail (openExtras.ts).
   register("ai_thread_extras", async ({ threadId }): Promise<AiThreadExtras> => {
     await wait(2, 8);
-    return { summary: cachedSummaryOf(String(threadId)), languages: threadLanguagesOf(String(threadId)) };
+    const id = String(threadId);
+    const on = enabled(d.threadDetail(id).accountId) && !!st.keys[st.provider];
+    return { summary: cachedSummaryOf(id), languages: threadLanguagesOf(id), chips: on ? (chips?.setFor(id) ?? null) : null };
   });
   register("ai_spend", async ({ dayStart, monthStart }) => {
     await wait(1, 4);
@@ -895,6 +907,7 @@ export function installAiMock(d: Deps): void {
   register("ai_style_generate", async ({ accountId }) => start({ action: "style", accountId: String(accountId) }, () => STYLE_SAMPLE));
   register("ai_cancel", async ({ requestId }) => {
     const id = String(requestId);
+    if (chips?.cancel(id)) return true;
     const run = running.get(id);
     running.delete(id);
     if (!run || run.done) return false;

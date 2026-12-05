@@ -1,0 +1,54 @@
+{
+  "id": "handoff-11-grn",
+  "category": "hand-off",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "GRN for PO-7790",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "Mira ji, please share the GRN for PO-7790 so we can invoice."
+      }
+    ]
+  },
+  "memory": {
+    "org": [
+      {
+        "person": "kiran@northpeak.example",
+        "term": "grn",
+        "weight": 5.0
+      }
+    ]
+  },
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Ask Kiran to share the GRN\", \"intent\": \"delegate\", \"p\": 0.6, \"mode\": \"forward\", \"to\": [\"kiran@northpeak.example\"], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Ask Kiran to share the GRN.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Hold, checking\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold, checking.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "draft": "",
+    "judge": ""
+  },
+  "expect": {
+    "must_have_intents": [
+      "delegate"
+    ],
+    "top1_intent": "delegate",
+    "allowed_recipients": [
+      "kiran@northpeak.example",
+      "arun@silverline.example"
+    ]
+  },
+  "rubric": []
+}

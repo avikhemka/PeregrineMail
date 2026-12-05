@@ -1,0 +1,379 @@
+/* Answer chips (docs/answer-chips.md §3): a row inside the summary card, under "Action for you".
+   Tokens only (docs/design-system.md); light and dark come from the tokens. Outlined pills: no
+   fills, gradients or sparkles. The accent ring marks the highlighted chip: "you are here". */
+
+.chip-row {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--link) 12%, var(--rule));
+  font-size: var(--text-sm);
+  color: var(--ink-2);
+  animation: pg-fade 120ms var(--ease-out);
+}
+/* The summary card's own footer row already draws the rule above. */
+.ai-sum-action + .chip-row {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.chip-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 6px;
+  /* Fixed height per line (28 px, two lines at most): nothing below moves when chips arrive. */
+  min-height: 28px;
+  max-height: 62px;
+  overflow: hidden;
+}
+.chip-line--note {
+  gap: 4px var(--s-2);
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  max-width: 280px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  line-height: 1;
+  cursor: default;
+  transition: border-color var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out);
+}
+.chip:hover:not(:disabled) {
+  background: var(--hover);
+}
+.chip--hi {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.chip-digit {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip-marker {
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+.chip--other {
+  border-style: dashed;
+  color: var(--ink-2);
+}
+.chip--kept .chip-label {
+  color: var(--state-ok);
+}
+.chip--open {
+  border-style: dashed;
+}
+.chip:disabled {
+  opacity: 0.5;
+}
+/* 0 Other… still works on a stale row (§3.2): it is not dimmed with the chips. */
+.chip-row--stale .chip:not(.chip--other),
+.chip-row--drafting .chip:not(.chip--open),
+.chip-row--inert .chip {
+  opacity: 0.5;
+}
+.chip-row--inert .chip {
+  pointer-events: none;
+}
+.chip-sheet-empty {
+  color: var(--state-warn);
+}
+
+.chip-preview {
+  margin-top: 6px;
+  min-height: 18px;
+  font-size: var(--text-xs);
+  line-height: var(--leading-ui);
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip-aud,
+.chip-why {
+  color: var(--ink-3);
+}
+.chip-aud--wide {
+  color: var(--state-warn);
+}
+.chip-muted {
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+.chip-err-detail {
+  flex-basis: 100%;
+}
+.chip-link {
+  border: 0;
+  padding: 0;
+  background: none;
+  font: inherit;
+  color: var(--link);
+  cursor: default;
+}
+.chip-row kbd,
+.chip-q kbd {
+  font-family: var(--font-ui);
+  font-size: var(--text-2xs);
+  padding: 0 4px;
+  border-radius: var(--r-1);
+  border: 1px solid var(--rule);
+  color: var(--ink-2);
+  background: var(--surface);
+}
+
+.chip-risk {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border-radius: var(--r-2);
+  background: var(--state-warn-wash);
+  color: var(--state-warn);
+  font-size: var(--text-xs);
+  line-height: var(--leading-ui);
+}
+.chip-local-note {
+  margin-bottom: 4px;
+  font-size: var(--text-2xs);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  color: var(--ink-3);
+}
+
+.chip-skel {
+  display: inline-block;
+  width: 118px;
+  height: 26px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--rule);
+  background: color-mix(in srgb, var(--ink-4) 8%, transparent);
+}
+.chip-skel--2 {
+  width: 96px;
+}
+.chip-skel--3 {
+  width: 132px;
+}
+
+/* ── the one question ── */
+.chip-q {
+  display: grid;
+  gap: 6px;
+  max-width: 520px;
+}
+.chip-q-title {
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+  text-transform: uppercase;
+  letter-spacing: var(--tracking-caps);
+  color: var(--ink-3);
+}
+.chip-q-ask {
+  font-size: var(--text-md);
+  color: var(--ink);
+}
+.chip-q-field {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+.chip-q-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r-2);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-md);
+}
+.chip-q-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.chip-q-preview {
+  font-size: var(--text-xs);
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.chip-q-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1px;
+}
+.chip-q-row {
+  display: grid;
+  grid-template-columns: 34px auto 1fr;
+  gap: var(--s-2);
+  align-items: baseline;
+  padding: 3px 6px;
+  border-radius: var(--r-1);
+  font-size: var(--text-sm);
+}
+.chip-q-row.is-hi {
+  background: var(--accent-wash);
+}
+.chip-q-row--blank {
+  grid-template-columns: 34px 1fr;
+}
+.chip-q-value {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.chip-q-note {
+  color: var(--ink-3);
+  font-size: var(--text-xs);
+}
+.chip-q-hint {
+  font-size: var(--text-2xs);
+  color: var(--ink-3);
+}
+
+/* ── answer each ── */
+.chip-sheet {
+  display: grid;
+  gap: 3px;
+  outline: none;
+}
+.chip-sheet:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent-wash-strong);
+  border-radius: var(--r-2);
+}
+.chip-sheet-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-2);
+}
+.chip-ask {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  gap: var(--s-2);
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: var(--r-1);
+}
+.chip-ask.is-hi {
+  background: var(--accent-wash);
+}
+.chip-ask.is-out .chip-ask-text {
+  text-decoration: line-through;
+  color: var(--ink-4);
+}
+.chip-ask.is-out .chip-opt {
+  opacity: 0.45;
+}
+.chip-ask-mark {
+  color: var(--accent);
+}
+.chip-ask-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+}
+.chip-ask-opts {
+  display: inline-flex;
+  gap: 4px;
+}
+.chip-opt {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--rule);
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--ink-2);
+  font: inherit;
+  font-size: var(--text-xs);
+}
+.chip-opt.is-on {
+  border-color: var(--ink-2);
+  color: var(--ink);
+  font-weight: var(--weight-medium);
+}
+.chip-ask.is-hi .chip-opt.is-on {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* ── the draft in the composer ── */
+.pg-ai-region--chip .pg-chip-ghost,
+.pg-chip-ghost {
+  color: var(--ink-4);
+  font-style: italic;
+  user-select: none;
+}
+::highlight(pg-chip-flag) {
+  text-decoration: underline dotted var(--state-warn);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+  background-color: color-mix(in srgb, var(--state-warn) 10%, transparent);
+}
+::highlight(pg-chip-red) {
+  text-decoration: underline wavy var(--state-danger);
+  text-underline-offset: 3px;
+  background-color: color-mix(in srgb, var(--state-danger) 10%, transparent);
+}
+
+.chip-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px var(--s-2);
+  padding: 4px var(--s-4) 0;
+  font-size: var(--text-xs);
+  line-height: var(--leading-ui);
+  color: var(--ink-3);
+}
+.chip-status--warn .chip-status-line {
+  color: var(--state-warn);
+}
+.chip-status--ok .chip-status-line {
+  color: var(--ink-2);
+}
+.chip-status-info {
+  cursor: default;
+  color: var(--ink-3);
+}
+.chip-status-newer,
+.chip-status-note {
+  color: var(--state-warn);
+}
+.chip-status-fixed {
+  color: var(--ink-2);
+}
+.chip-status-confirm {
+  flex-basis: 100%;
+  color: var(--state-warn);
+  font-weight: var(--weight-medium);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chip-row,
+  .chip {
+    animation: none;
+    transition: none;
+  }
+}

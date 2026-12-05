@@ -34,6 +34,13 @@ interface AppData {
 
 const Ctx = createContext<AppData | null>(null);
 
+const NO_EMAILS: ReadonlySet<string> = new Set();
+
+/** His own addresses (lower case); empty outside the provider (tests, previews). */
+export function useMyEmails(): ReadonlySet<string> {
+  return useContext(Ctx)?.myEmails ?? NO_EMAILS;
+}
+
 export function useAppData(): AppData {
   const v = useContext(Ctx);
   if (!v) throw new Error("useAppData outside AppDataProvider");

@@ -18,6 +18,8 @@ pub struct AccountPurge {
     pub identities: usize,
     /// From rules that pointed at one of the account's identities.
     pub from_rules: usize,
+    /// Answer chips' local reply memory (pairs, facts, cards, org edges, events, lessons).
+    pub reply_memory: usize,
 }
 
 impl AccountPurge {
@@ -29,6 +31,7 @@ impl AccountPurge {
             + self.undo
             + self.identities
             + self.from_rules
+            + self.reply_memory
     }
 }
 
@@ -54,6 +57,7 @@ impl AppDb {
                 undo: del("undo_history")?,
                 identities: del("identities")?,
                 from_rules,
+                reply_memory: super::reply::purge_account(tx, account_id)?,
             })
         })
     }
@@ -134,7 +138,8 @@ mod tests {
                 follow_ups: 1,
                 undo: 1,
                 identities: 1,
-                from_rules: 1
+                from_rules: 1,
+                reply_memory: 0
             }
         );
         assert_eq!(p.total(), 8);

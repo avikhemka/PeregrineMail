@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ai-chips-request"
+description = "Enables the ai_chips_request command without any pre-configured scope."
+commands.allow = ["ai_chips_request"]
+
+[[permission]]
+identifier = "deny-ai-chips-request"
+description = "Denies the ai_chips_request command without any pre-configured scope."
+commands.deny = ["ai_chips_request"]

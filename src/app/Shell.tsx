@@ -22,6 +22,7 @@ import { SyncIndicator } from "../features/sync/SyncIndicator";
 import { syncStore } from "../features/sync/store";
 import type { RowAction } from "../features/threads/ThreadRow";
 import { Composer, type ComposeInit, type DiscardUndo, type SendRequest } from "../features/composer/Composer";
+import type { ChipComposeInit } from "../features/chips/chipDraft";
 import { loadIdentities, useIdentitiesFollowAccounts } from "../features/composer/FromSwitcher";
 import { offerRecoveredDrafts, resumeDraftInThread, resumeDraftMessage } from "../features/composer/resume";
 import { useOutboxAttention } from "../features/scheduled/attention";
@@ -891,7 +892,7 @@ export function Shell() {
     showToast({ key: "late-first", text: "Answer the held send first", detail: "Send it now, keep it scheduled or edit it.", ttl: 3000 });
     return true;
   };
-  const openComposer = (kind: ComposeKind, threadId?: string, messageId?: string) => {
+  const openComposer = (kind: ComposeKind, threadId?: string, messageId?: string, chip?: ChipComposeInit) => {
     if (lateBlocks()) return true;
     if (composer && !composer.reopen) {
       // One composer at a time: bring the open one back into focus.
@@ -900,7 +901,7 @@ export function Shell() {
     }
     if (threadId) prefetchThread(threadId);
     const acc = threadId ? (peekThread(threadId)?.accountId ?? rows.get(sel.index)?.accountId) : undefined;
-    setComposer({ key: ++keySeq.current, kind, threadId, messageId, accountId: acc, openedAt: performance.now() });
+    setComposer({ key: ++keySeq.current, kind, threadId, messageId, accountId: acc, openedAt: performance.now(), ...(chip ? { chip } : {}) });
     return true;
   };
   // A message header's Reply / Reply all / Forward (ThreadView): that message of the open
@@ -909,8 +910,10 @@ export function Shell() {
   openComposerRef.current = openComposer;
   useEffect(() => {
     const on = (e: Event) => {
-      const d = (e as CustomEvent<{ kind: ComposeKind; threadId: string; messageId?: string }>).detail;
-      if (d?.threadId) openComposerRef.current(d.kind, d.threadId, d.messageId);
+      const d = (e as CustomEvent<{ kind: ComposeKind; threadId: string; messageId?: string; chip?: ChipComposeInit; reopen?: DraftState }>).detail;
+      // Answer chips (src/features/chips/pickChip.ts): a chip's reply, or its kept draft again.
+      if (d?.reopen) resumeRef.current(d.reopen, d.chip);
+      else if (d?.threadId) openComposerRef.current(d.kind, d.threadId, d.messageId, d.chip);
     };
     window.addEventListener("pg:compose", on);
     return () => window.removeEventListener("pg:compose", on);
@@ -944,21 +947,21 @@ export function Shell() {
     }
   };
 
-  const reopenDraft = (d: DraftState) =>
-    setComposer({ key: ++keySeq.current, kind: d.kind, threadId: d.threadId ?? undefined, accountId: d.accountId, reopen: d, openedAt: performance.now() });
+  const reopenDraft = (d: DraftState, chip?: ChipComposeInit) =>
+    setComposer({ key: ++keySeq.current, kind: d.kind, threadId: d.threadId ?? undefined, accountId: d.accountId, reopen: d, openedAt: performance.now(), ...(chip ? { chip } : {}) });
 
   // CMP-7: resume a saved draft (a draft in a thread, a row in Drafts, a crash-recovered
   // one). An open composer is never replaced: its unsaved edits would be lost.
   const composerOpen = useRef(false);
   composerOpen.current = !!composer;
-  const resumeDraft = (d: DraftState | null | undefined) => {
+  const resumeDraft = (d: DraftState | null | undefined, chip?: ChipComposeInit) => {
     if (!d) return;
     if (composerOpen.current) {
       showToast({ text: "Finish or close the open draft first", detail: "Esc keeps it in Drafts.", ttl: 3000 });
       document.querySelector<HTMLElement>(".composer [contenteditable], .composer input")?.focus();
       return;
     }
-    reopenDraft(d);
+    reopenDraft(d, chip);
   };
   const resumeRef = useRef(resumeDraft);
   resumeRef.current = resumeDraft;
@@ -994,9 +997,14 @@ export function Shell() {
     if (req.threadId && focusStore.session?.currentId === req.threadId) focusStore.decide(req.threadId, "replied");
     const sentRow = req.threadId ? (rows.loadedRows().find((x) => x.id === req.threadId) ?? rowFromDetail(req.threadId)) : null;
     void sendDraft(req, {
-      reopen: reopenDraft,
+      // An undone (or failed) send reopens with its chip context, and the row is live again.
+      reopen: (d) => {
+        req.onUndone?.();
+        reopenDraft(d, req.chip);
+      },
       // CMP-8: the backend echoes the thread to mark done (archiveThread on replies).
       onReleased: (archiveThreadId) => {
+        req.onReleased?.();
         if (archiveThreadId) markDone(archiveThreadId, archiveThreadId === req.threadId ? sentRow : null);
       },
     });

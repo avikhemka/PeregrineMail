@@ -155,8 +155,13 @@ export function SettingsPanel({
     let flash: ReturnType<typeof setTimeout> | undefined;
     const locate = (row: string) => {
       const el = body.current?.querySelector<HTMLElement>(`[data-setting-id="${CSS.escape(row)}"]`);
-      const target = body.current?.querySelector<HTMLElement>(`[data-jump="${CSS.escape(row)}"]`) ?? (el ? anchorOf(el) : null);
-      return el && target ? { el, target } : null;
+      if (!el) return null;
+      const target = body.current?.querySelector<HTMLElement>(`[data-jump="${CSS.escape(row)}"]`) ?? anchorOf(el);
+      if (target) return { el, target };
+      // A row with nothing to press (a number, a list's heading, a switch that is off for now):
+      // the row itself takes the cursor, as after Esc leaves a field.
+      el.tabIndex = -1;
+      return { el, target: el };
     };
     const find = () => {
       let hit = locate(land.row);

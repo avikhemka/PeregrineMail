@@ -52,6 +52,7 @@ import type {
 import { installAiMock } from "../features/ai/mockAi";
 import { LANG_FIXTURES } from "./mockLangs";
 import { FIND_FIXTURE } from "../features/thread/mockFind";
+import { CHIP_FIXTURE_KEYS, chipFixtures, installChipsMock, type ChipFixtureKey } from "../features/chips/mockChips";
 import { installAutoMock } from "../features/ai/mockAuto";
 import { installSearchMock } from "../features/search/mockSearch";
 import { installWorkflowMock } from "../features/snooze/mockWorkflow";
@@ -78,6 +79,8 @@ const NEWMAIL_SEC = numParam("newmail", -1);
 const BIG_CC = Math.max(0, Math.floor(numParam("bigcc", 0)));
 const LANG_FIXTURE_THREADS = params.has("langs") ? params.get("langs") === "1" : !params.has("threads");
 const FIND_FIXTURE_THREAD = params.get("findthread") === "1";
+/** Answer chips fixtures (features/chips/mockChips.ts): ?chips=… (any value but 0), and plain `pnpm dev`. */
+const CHIP_FIXTURE_THREADS = params.has("chips") ? params.get("chips") !== "0" : !params.has("threads");
 const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
 
 // ── deterministic randomness ───────────────────────────────────────────
@@ -184,6 +187,8 @@ interface MockThread {
   inSent: boolean;
   /** Translate fixtures (mockLangs.ts): the bodies, one per message. */
   fixture?: string[];
+  /** Answer-chips fixtures: each message's To / Cc (else worked out from the participants). */
+  fixtureRcpt?: { to: Participant[]; cc: Participant[] }[];
 }
 
 interface MockAccount extends AccountSummary {
@@ -477,7 +482,49 @@ function generate() {
     threads.unshift(t);
     byId.set(id, t);
   }
+  if (CHIP_FIXTURE_THREADS && accounts.length) {
+    // Answer chips: five conversations on top of the first account's Inbox, PO approval first.
+    const acc = accounts[0];
+    const who = (x: Participant | "me") => (x === "me" ? me(acc) : x);
+    chipFixtures(acc.email.split("@")[1]).forEach((f, i) => {
+      const id = `chips-${f.key}-${acc.id.slice(0, 4)}`;
+      const senders = f.messages.map((m) => who(m.from));
+      const people: Participant[] = [];
+      for (const p of [...senders, ...f.messages.flatMap((m) => [...m.to, ...m.cc].map(who))]) if (!people.some((x) => x.email === p.email)) people.push(p);
+      const last = f.messages[f.messages.length - 1];
+      const t: MockThread = {
+        row: {
+          id,
+          accountId: acc.id,
+          subject: f.messages.length > 1 ? `Re: ${f.subject}` : f.subject,
+          snippet: last.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().slice(0, 160),
+          participants: [...people.filter((p) => p.email !== acc.email).slice(0, 3), me(acc)],
+          messageCount: f.messages.length,
+          unread: true,
+          starred: false,
+          hasAttachments: false,
+          lastMessageAt: now - 20 - i * 10,
+        },
+        role: "inbox",
+        kind: "personal",
+        seed: hash(id),
+        labels: [],
+        senders,
+        inSent: senders.some((x) => x.email === acc.email),
+        fixture: f.messages.map((m) => m.html),
+        fixtureRcpt: f.messages.map((m) => ({ to: m.to.map(who), cc: m.cc.map(who) })),
+      };
+      threads.splice(i, 0, t);
+      byId.set(id, t);
+    });
+  }
   recount();
+}
+
+/** The answer-chips fixture a thread id is (`chips-<key>-<account>`), if any. */
+function chipFixtureOf(id: string): ChipFixtureKey | null {
+  const m = /^chips-(\w+)-/.exec(id);
+  return m && (CHIP_FIXTURE_KEYS as string[]).includes(m[1]) ? (m[1] as ChipFixtureKey) : null;
 }
 
 function recount() {
@@ -686,13 +733,14 @@ function buildDetail(t: MockThread): ThreadDetail {
     const id = `${t.row.id}:m${k}`;
     const from = t.senders[k] ?? t.senders[0];
     const others = t.row.participants.filter((p) => p.email !== from.email);
-    const to = from.email === acc.email ? (others.length ? others : [contactFor(r)]) : [me(acc)];
-    const cc = t.kind === "personal" && r() < 0.2 ? [contactFor(r)] : [];
+    const fx = t.fixtureRcpt?.[k];
+    const to = fx ? fx.to : from.email === acc.email ? (others.length ? others : [contactFor(r)]) : [me(acc)];
+    const cc = fx ? fx.cc : t.kind === "personal" && r() < 0.2 ? [contactFor(r)] : [];
     let html: string;
     let text: string;
     let remote = false;
     if (t.fixture) {
-      html = t.fixture[k];
+      html = t.fixture[k] ?? "<p>Following up on this: any news?</p>";
       text = html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
     } else if (t.kind === "personal") {
       // Messages from me look like Peregrine's own sent mail; their own generator so the
@@ -1822,7 +1870,29 @@ function syncStorm(hz: number) {
 }
 
 // ── M5: AI mock (src/features/ai/mockAi.ts; knobs ?ai=configured|key, ?aierror=<code>, ?aifail=0) ──
-installAiMock({ register: registerMockCommand, emit: emitMock, threadDetail: (id) => threadDetail(id), accounts: () => accounts, rows: () => threads.map((t) => t.row), params });
+installAiMock({
+  register: registerMockCommand,
+  emit: emitMock,
+  threadDetail: (id) => threadDetail(id),
+  accounts: () => accounts,
+  rows: () => threads.map((t) => t.row),
+  params,
+  chips: (aiLog) =>
+    installChipsMock(
+      {
+        register: registerMockCommand,
+        emit: emitMock,
+        threadDetail: (id) => threadDetail(id),
+        reply: (id) => void reply(id),
+        mine: () => accounts.map((a) => a.email),
+        ownerFirst: () => (accounts[0]?.displayName ?? "Me").split(/\s+/)[0],
+        fixtureOf: chipFixtureOf,
+        fixturesOn: CHIP_FIXTURE_THREADS,
+        params,
+      },
+      aiLog,
+    ),
+});
 // Automatic AI (AI-8, SPL-6; src/features/ai/mockAuto.ts): off until switched on in Settings → AI.
 installAutoMock({ register: registerMockCommand, rows: () => threads.map((t) => t.row), byId: (id) => byId.get(id)?.row });
 

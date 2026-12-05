@@ -31,6 +31,10 @@
     "no-ai-key": "AI not configured (?ai= absent)",
     "find": "The find bar open in a conversation (⌘F; ?findthread=1 is the long fixture), focus in its field unless the case moves it back to the conversation",
     "update-note": "The one-time 'Updated to <version>' toast at launch after a version change (stored app.lastSeenVersion differs); its 'What’s new' action",
+    "chips": "A conversation open with its summary card and ready answer chips (?chips=1, fixture 'PO approval' on top), focus on the page",
+    "chip-question": "An answer chip's one question open in the card (fixture 1, chip 2), focus in its field",
+    "chip-combine": "The answer-each sheet open in the card (?chips=1, fixture 'Year-end plans', chip 1), focus in the sheet",
+    "chip-draft": "A reply composer holding an answer-chip draft (?chips=1), focus in the body",
     "focus": "Focus mode on the inbox (G F): sidebar and list hidden, one conversation of the walk on screen, the focus bar's 'N left'",
     "focus-end": "Focus mode's end card: nothing undecided ahead (a small inbox walked to its end, ?threads=3), no conversation on screen",
     "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open"
@@ -65,11 +69,11 @@
       "cells": 110
     },
     "ai-search-palette": {
-      "commands": 20,
-      "localKeys": 30,
-      "works": 92,
-      "inert": 49,
-      "cells": 141
+      "commands": 28,
+      "localKeys": 35,
+      "works": 114,
+      "inert": 174,
+      "cells": 288
     },
     "reading-and-misc": {
       "commands": 18,
@@ -79,9 +83,9 @@
       "cells": 90
     },
     "total": {
-      "commands": 86,
-      "localKeys": 69,
-      "cells": 754
+      "commands": 94,
+      "localKeys": 74,
+      "cells": 901
     }
   },
   "commands": [
@@ -662,6 +666,14 @@
         {
           "at": "src/features/ai/AiSummary.tsx",
           "enabled": "takesEsc"
+        },
+        {
+          "at": "src/features/chips/ChipCombine.tsx",
+          "enabled": "always"
+        },
+        {
+          "at": "src/features/chips/ChipQuestion.tsx",
+          "enabled": "always"
         },
         {
           "at": "src/features/composer/Composer.tsx",
@@ -2657,6 +2669,340 @@
       "notes": "⌘\\ (by key position too). Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."
     },
     {
+      "id": "chips.pick1",
+      "title": "Answer with suggestion 1",
+      "keys": [
+        "1"
+      ],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/chips/chipKeys.ts",
+          "enabled": "pickOn"
+        }
+      ],
+      "works": [
+        "chips",
+        "ai-summary",
+        "snoozed-thread"
+      ],
+      "inert": [
+        "thread",
+        "list",
+        "search",
+        "selection",
+        "select-all",
+        "drafts",
+        "composer",
+        "composer-summary",
+        "ai-bar",
+        "typing",
+        "palette",
+        "sheet",
+        "settings",
+        "move-picker",
+        "when-picker",
+        "ai-ask",
+        "add-account",
+        "find",
+        "no-ai-key",
+        "chip-question",
+        "chip-draft"
+      ],
+      "effect": {
+        "chips": "1: the prepared reply opens in a Reply all composer, body written, To / Cc as the chip says; the status line reads Checked",
+        "ai-summary": "same as chips: the row sits in the summary card",
+        "snoozed-thread": "the same pick in a conversation opened from Snoozed"
+      },
+      "notes": "Bare digits. Loading (?chips=loading): a digit queues and picks when the chips land (≤ 3 s, same conversation). Stale / quiet / drafting rows ignore them. A held digit picks once; an IME's digit never picks."
+    },
+    {
+      "id": "chips.pick2",
+      "title": "Answer with suggestion 2",
+      "keys": [
+        "2"
+      ],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/chips/chipKeys.ts",
+          "enabled": "pickOn"
+        }
+      ],
+      "works": [
+        "chips",
+        "ai-summary",
+        "snoozed-thread"
+      ],
+      "inert": [
+        "thread",
+        "list",
+        "search",
+        "selection",
+        "select-all",
+        "drafts",
+        "composer",
+        "composer-summary",
+        "ai-bar",
+        "typing",
+        "palette",
+        "sheet",
+        "settings",
+        "move-picker",
+        "when-picker",
+        "ai-ask",
+        "add-account",
+        "find",
+        "no-ai-key",
+        "chip-question",
+        "chip-draft"
+      ],
+      "effect": {
+        "chips": "2: the one question replaces the row with focus in its field",
+        "ai-summary": "same as chips: the row sits in the summary card",
+        "snoozed-thread": "the same pick in a conversation opened from Snoozed"
+      },
+      "notes": "Bare digits. Loading (?chips=loading): a digit queues and picks when the chips land (≤ 3 s, same conversation). Stale / quiet / drafting rows ignore them. A held digit picks once; an IME's digit never picks."
+    },
+    {
+      "id": "chips.pick3",
+      "title": "Answer with suggestion 3",
+      "keys": [
+        "3"
+      ],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/chips/chipKeys.ts",
+          "enabled": "pickOn"
+        }
+      ],
+      "works": [
+        "chips",
+        "ai-summary",
+        "snoozed-thread"
+      ],
+      "inert": [
+        "thread",
+        "list",
+        "search",
+        "selection",
+        "select-all",
+        "drafts",
+        "composer",
+        "composer-summary",
+        "ai-bar",
+        "typing",
+        "palette",
+        "sheet",
+        "settings",
+        "move-picker",
+        "when-picker",
+        "ai-ask",
+        "add-account",
+        "find",
+        "no-ai-key",
+        "chip-question",
+        "chip-draft"
+      ],
+      "effect": {
+        "chips": "3: a Forward composer to the hand-off person, draft streaming in",
+        "ai-summary": "same as chips: the row sits in the summary card",
+        "snoozed-thread": "the same pick in a conversation opened from Snoozed"
+      },
+      "notes": "Bare digits. Loading (?chips=loading): a digit queues and picks when the chips land (≤ 3 s, same conversation). Stale / quiet / drafting rows ignore them. A held digit picks once; an IME's digit never picks."
+    },
+    {
+      "id": "chips.pick4",
+      "title": "Answer with suggestion 4",
+      "keys": [
+        "4"
+      ],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/chips/chipKeys.ts",
+          "enabled": "pickOn"
+        }
+      ],
+      "works": [
+        "chips",
+        "ai-summary",
+        "snoozed-thread"
+      ],
+      "inert": [
+        "thread",
+        "list",
+        "search",
+        "selection",
+        "select-all",
+        "drafts",
+        "composer",
+        "composer-summary",
+        "ai-bar",
+        "typing",
+        "palette",
+        "sheet",
+        "settings",
+        "move-picker",
+        "when-picker",
+        "ai-ask",
+        "add-account",
+        "find",
+        "no-ai-key",
+        "chip-question",
+        "chip-draft"
+      ],
+      "effect": {
+        "chips": "4: a Reply composer, draft streaming in",
+        "ai-summary": "same as chips: the row sits in the summary card",
+        "snoozed-thread": "the same pick in a conversation opened from Snoozed"
+      },
+      "notes": "Bare digits. Loading (?chips=loading): a digit queues and picks when the chips land (≤ 3 s, same conversation). Stale / quiet / drafting rows ignore them. A held digit picks once; an IME's digit never picks."
+    },
+    {
+      "id": "chips.other",
+      "title": "Write my own reply with AI",
+      "keys": [
+        "0"
+      ],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/chips/chipKeys.ts",
+          "enabled": "otherOn"
+        }
+      ],
+      "works": [
+        "chips",
+        "ai-summary"
+      ],
+      "inert": [
+        "thread",
+        "list",
+        "search",
+        "selection",
+        "select-all",
+        "drafts",
+        "composer",
+        "composer-summary",
+        "ai-bar",
+        "typing",
+        "palette",
+        "sheet",
+        "settings",
+        "move-picker",
+        "when-picker",
+        "ai-ask",
+        "add-account",
+        "find",
+        "no-ai-key",
+        "chip-question",
+        "chip-draft"
+      ],
+      "effect": "0: a Reply all composer opens with the AI bar (⌘J) open and focused; in a quiet row too ('0 write anyway')",
+      "notes": "0"
+    },
+    {
+      "id": "chips.next",
+      "title": "Next suggestion",
+      "keys": [
+        "right"
+      ],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/chips/chipKeys.ts",
+          "enabled": "moveOn"
+        }
+      ],
+      "works": [
+        "chips"
+      ],
+      "inert": [
+        "thread",
+        "list",
+        "composer",
+        "typing",
+        "find",
+        "settings",
+        "chip-question",
+        "chip-draft"
+      ],
+      "effect": "→ moves the highlight (accent ring) to the next chip and the preview line follows; ↵ still opens Reply all",
+      "notes": "→"
+    },
+    {
+      "id": "chips.prev",
+      "title": "Previous suggestion",
+      "keys": [
+        "left"
+      ],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/chips/chipKeys.ts",
+          "enabled": "moveOn"
+        }
+      ],
+      "works": [
+        "chips"
+      ],
+      "inert": [
+        "thread",
+        "list",
+        "composer",
+        "typing",
+        "find",
+        "settings",
+        "chip-question",
+        "chip-draft"
+      ],
+      "effect": "← moves the highlight to the previous chip (wraps)",
+      "notes": "←"
+    },
+    {
+      "id": "chips.nextFlag",
+      "title": "Next blank or flagged spot (chip draft)",
+      "keys": [
+        "mod+'"
+      ],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/chips/chipDraft.ts",
+          "enabled": "active && hasSpots"
+        }
+      ],
+      "works": [
+        "chip-draft"
+      ],
+      "inert": [
+        "composer",
+        "thread",
+        "list",
+        "typing"
+      ],
+      "effect": "⌘' selects the next placeholder or flag in the chip draft (wraps); typing replaces it; the status line shows a flag's source and fix",
+      "notes": "⌘'. In a composer without a chip draft it does nothing."
+    },
+    {
       "id": "focus.toggle",
       "title": "Focus mode (one conversation at a time)",
       "keys": [
@@ -3893,6 +4239,95 @@
         "composer",
         "list",
         "find"
+      ],
+      "inert": []
+    },
+    {
+      "id": "chipQuestion.keys",
+      "testGroup": "ai-search-palette",
+      "scope": "chip-question",
+      "keys": [
+        "enter",
+        "up",
+        "down",
+        "mod+1",
+        "mod+2",
+        "mod+3",
+        "escape",
+        "any"
+      ],
+      "effect": "↵ with an empty field takes the highlighted row (the top suggestion first), with text takes the text unless ↑/↓ moved to a row after the last keystroke (then the row, e.g. a matching contact); ↑/↓ move the highlight (last row: Leave blank → [slot]); ⌘1–⌘3 take a suggestion at once; digits and letters type into the field; Esc goes back to the chips with focus on the page",
+      "source": "src/features/chips/ChipQuestion.tsx",
+      "works": [
+        "chip-question"
+      ],
+      "inert": []
+    },
+    {
+      "id": "chipCombine.keys",
+      "testGroup": "ai-search-palette",
+      "scope": "chip-combine",
+      "keys": [
+        "enter",
+        "up",
+        "down",
+        "j",
+        "k",
+        "left",
+        "right",
+        "1",
+        "2",
+        "3",
+        "4",
+        "backspace",
+        "escape"
+      ],
+      "effect": "↑/↓ or J/K move between asks, ←/→ or 1–4 choose in the row, ⌫ leaves an ask out (again: back in), ↵ writes one reply answering the kept asks, Esc back to the chips; nothing behind the sheet acts",
+      "source": "src/features/chips/ChipCombine.tsx",
+      "works": [
+        "chip-combine"
+      ],
+      "inert": []
+    },
+    {
+      "id": "chipDraft.applyFix",
+      "testGroup": "ai-search-palette",
+      "scope": "chip-draft",
+      "keys": [
+        "alt+enter"
+      ],
+      "effect": "on a flag selected with ⌘', ⌥↵ puts its fix in (one undo step); never a newline",
+      "source": "src/features/chips/chipDraft.ts",
+      "works": [
+        "chip-draft"
+      ],
+      "inert": []
+    },
+    {
+      "id": "chipDraft.sendConfirm",
+      "testGroup": "ai-search-palette",
+      "scope": "chip-draft",
+      "keys": [
+        "mod+enter"
+      ],
+      "effect": "with a blank or a red flag left, the first ⌘↵ shows '1 blank left · ⌘↵ again to send' and sends nothing (a held ⌘↵ too); the second sends",
+      "source": "src/features/chips/chipDraft.ts",
+      "works": [
+        "chip-draft"
+      ],
+      "inert": []
+    },
+    {
+      "id": "chipDraft.undo",
+      "testGroup": "ai-search-palette",
+      "scope": "chip-draft",
+      "keys": [
+        "mod+z"
+      ],
+      "effect": "right after the draft lands (untouched), one ⌘Z removes the whole draft (⌘⇧Z puts it back until he types); after a silent fix it undoes the fix",
+      "source": "src/features/chips/chipDraft.ts",
+      "works": [
+        "chip-draft"
       ],
       "inert": []
     },
