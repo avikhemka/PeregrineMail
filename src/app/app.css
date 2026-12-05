@@ -217,8 +217,43 @@ nav.sb[data-chord] .sb-item:not(.has-key) {
 }
 
 .sb-fold-head[aria-expanded="true"] .sb-twisty svg,
-li[aria-expanded="true"] > .sb-labelrow > .sb-twisty svg {
+.sb-labelrow[aria-expanded="true"] > .sb-twisty svg {
   transform: rotate(90deg);
+}
+
+/* A label parent's chevron folds it without opening the label: its hit area is the full row
+   height and wider than the glyph, so a near miss does not navigate. */
+.sb-twisty.is-parent {
+  position: relative;
+  cursor: default;
+}
+
+.sb-twisty.is-parent::before {
+  content: "";
+  position: absolute;
+  inset: -5px -6px;
+}
+
+/* A closed fold head's dot: something inside needs a look (an account not syncing normally). */
+.sb-fold-flag {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  margin-right: 6px;
+  border-radius: var(--r-pill);
+}
+
+.sb-fold-flag--danger {
+  background: var(--state-danger);
+}
+
+.sb-fold-flag--ring {
+  border: 1.5px solid var(--ink-3);
+}
+
+.sb-fold-flag--spin {
+  background: var(--state-busy);
 }
 
 .sb-fold-body,
@@ -268,11 +303,11 @@ li[aria-expanded="true"] > .sb-labelrow > .sb-twisty svg {
 }
 
 .sb-sub .sb-subitem {
-  padding-left: 32px;
+  padding-left: 24px;
 }
 
 .sb-labelrow {
-  gap: 8px;
+  gap: 10px;
 }
 
 .sb-label-dots {
@@ -299,8 +334,15 @@ li[aria-expanded="true"] > .sb-labelrow > .sb-twisty svg {
 
 .sb-acc-head {
   height: 26px;
-  padding-right: 30px;
   font-size: var(--text-sm);
+}
+
+/* The count keeps the common right edge; the folders chevron takes its place on hover, on
+   focus and while the account is open. */
+.sb-acc-row:hover > .sb-acc-head .sb-end,
+.sb-acc-row:focus-within > .sb-acc-head .sb-end,
+.sb-acc.is-open > .sb-acc-row > .sb-acc-head .sb-end {
+  visibility: hidden;
 }
 
 .sb-acc-head .sb-acc-dot {
@@ -322,8 +364,8 @@ li[aria-expanded="true"] > .sb-labelrow > .sb-twisty svg {
 }
 
 .sb-acc-row:hover > .sb-acc-fold,
-.sb-acc-fold:focus-visible,
-.sb-acc.is-open .sb-acc-fold {
+.sb-acc-row:focus-within > .sb-acc-fold,
+.sb-acc.is-open > .sb-acc-row > .sb-acc-fold {
   opacity: 1;
 }
 
@@ -493,7 +535,7 @@ nav.sb[data-overflow] .sb-foot {
 
 .sb-brand svg,
 .sb-foot-mark svg {
-  height: 18px;
+  height: 20px;
   width: auto;
 }
 
@@ -545,6 +587,22 @@ nav.sb[data-overflow] .sb-foot {
   background: var(--hover);
 }
 
+/* First sync / everything offline: the sync glyph, not a warning. */
+.sb-attn.is-progress,
+.sb-attn.is-offline {
+  color: var(--ink-3);
+}
+
+.sb-attn .sync,
+.sb-attn .sync-glyph {
+  width: 12px;
+  height: 12px;
+}
+
+span.sb-attn:hover {
+  background: none;
+}
+
 /* Rail flyouts: More, Labels and each account. Rendered in a portal beside the rail. */
 .sb-flyout {
   position: fixed;
@@ -557,6 +615,12 @@ nav.sb[data-overflow] .sb-foot {
   background: var(--surface-raised);
   box-shadow: var(--shadow-overlay);
   animation: sb-fly-in var(--dur-3) var(--ease-out);
+}
+
+/* An account's problem, at the top of its flyout (the way to fix it). */
+.sb-flyout .sb-acc-alert,
+.sb-flyout .sb-status-line {
+  margin-bottom: 4px;
 }
 
 .sb-flyout-title {
@@ -930,6 +994,7 @@ nav.sb[data-overflow] .sb-foot {
 
 .chord-hint {
   position: fixed;
+  max-width: calc(100vw - 32px);
   left: 50%;
   bottom: var(--s-5);
   transform: translateX(-50%);
@@ -953,7 +1018,8 @@ nav.sb[data-overflow] .sb-foot {
 
 .chord-hint-opts {
   display: flex;
-  gap: var(--s-3);
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-3);
 }
 
 .chord-hint-opts span {
@@ -1153,7 +1219,7 @@ nav.sb[data-overflow] .sb-foot {
 }
 :root[data-rail] nav.sb .sb-brand svg,
 :root[data-rail] nav.sb .sb-foot-mark svg {
-  height: 22px;
+  height: 24px;
 }
 /* A narrow window keeps the rail whatever the setting, so the toggle has nothing to change
    (⌘\\ declines with a toast): a static mark stands in its place, so the logo never goes. */
@@ -1166,9 +1232,6 @@ nav.sb[data-overflow] .sb-foot {
   width: 36px;
   height: 36px;
   color: var(--ink-2);
-}
-:root[data-rail="narrow"] .chord-hint-opts {
-  display: none;
 }
 
 /* ── M2: selection count, toasts, move picker ─────────────────────────── */

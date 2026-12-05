@@ -3743,7 +3743,7 @@
         "escape",
         "left"
       ],
-      "effect": "on the rail (collapsed, or a narrow window), More, Labels and each account open a flyout menu (click, ↵, Space or →), focus on its first row; ↓/↑ move, ↵ opens the row's view and closes it; Esc or ← close it and focus goes back to the rail item",
+      "effect": "on the rail (collapsed, or a narrow window), More, Labels and each account open a flyout menu (click, ↵, Space or →), focus on its first row (an account that needs sign-in: its Sign in again); ↓/↑ move, ↵ opens the row's view and closes it; Esc or ← close it and focus goes back to the rail item; Tab out of it closes it; it stays inside the window as label parents open in it (it scrolls)",
       "source": "src/app/Sidebar.tsx",
       "works": [
         "sidebar"
@@ -3757,7 +3757,7 @@
       "keys": [
         "g"
       ],
-      "effect": "while G waits for its second key, every sidebar row shows that key in its count slot (remaps included), a closed More shows its rows' keys; rows with no key dim; it clears on completion or after the sequence timeout",
+      "effect": "while G waits for its second key, every sidebar row shows that key in its count slot (remaps included), a closed More shows its rows' keys; rows with no key dim; on the rail (collapsed or narrow) the chord hint lists the views folded under More instead; it clears on completion or after the sequence timeout",
       "source": "src/app/Sidebar.tsx",
       "works": [
         "list"

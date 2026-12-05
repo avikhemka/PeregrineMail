@@ -20,11 +20,18 @@ the change shipped in.
 - Hovering Think later, Reminders or Scheduled says in a line how each one differs. (#N)
 - Accounts are folded away under a short name. Sync marks only appear when something needs you, and a sign-in problem shows at the bottom of the sidebar where you can't miss it. (#N)
 - In the collapsed sidebar, More, Labels and each account open a small menu instead of a long column of icons, and accounts show their initial. (#N)
-- The sidebar remembers what you had open after a restart. (#N)
+- The sidebar remembers what you had open after a restart, and keeps it while an account is still loading its folders. (#N)
+- A sign-in problem is shown in one place: the sidebar when it is open, the bar at the top when it is collapsed, both under the same short account name. (#N)
+- A closed Accounts list shows a small dot when one of your accounts is offline or not syncing. (#N)
+- The Peregrine logo is a little larger, so it stays crisp on regular screens. (#N)
+- Hovering More says what is inside it and the keys that open each one. (#N)
 
 ### Fixed
 - Nested labels no longer appear under the wrong parent. (#N)
-- The key hint shown after `G` now includes Trash and Spam and says Reminders. (#N)
+- The key hint shown after `G` now includes Trash and Spam and says Reminders, also with the sidebar collapsed or the window narrow. (#N)
+- In the collapsed sidebar, an account that needs you to sign in again now has a Sign in again button in its menu. (#N)
+- Menus from the collapsed sidebar no longer run off the bottom of a short window when you open a label inside them; they scroll instead, and close when you tab away. (#N)
+- A new account shows its download progress until it has finished, and an empty account no longer looks like it is downloading forever. (#N)
 
 ## 0.2.14 — 5 Dec 2026
 

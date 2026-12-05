@@ -630,3 +630,30 @@ Under `## Unreleased` at the top of `CHANGELOG.md`. No version bump. `(#N)` is t
 - Phase 2, each only if asked: a `{kind:"label"}` view that lists a shared label across accounts;
   pinning a label to the records group with a key; hiding a label; a "back today" count on
   Reminders.
+
+## 15. Amendments after review
+
+- **One home for a sign-in problem.** Expanded, the attention slot is the only place a sign-in or
+  sync error shows (the main bar's notice stays only while the rail is on screen, where the
+  slot does not fit, or in focus mode). Both use the account's short name.
+- **Rail attention.** A sign-in or sync error opens that account's flyout, which starts with the
+  fix (Sign in again, or the error line to Settings → Accounts). A first sync shows the sync
+  spinner, not a warning; everything offline is a plain status (nothing to open).
+- **First sync** is remembered: an account that reached Up to date once on this machine
+  (`pg.sidebar.synced`) never reads as first sync again; one seen in its first sync stays in it
+  until Up to date, so the percentage runs to the end. With no mailboxes loaded, nothing is a
+  first sync.
+- **Closed Accounts fold** shows a small dot (danger, ring or busy) when an account inside is not
+  syncing normally (principle 5).
+- **Rail G hints.** The chord hint lists the views folded under More (and Scheduled while it is
+  there) whenever the rail is on screen, narrow windows included.
+- **Flyouts** are dialogs (`role="dialog"`), capped to the window and re-placed when their
+  content grows, the window resizes or the rail scrolls; Tab out closes them.
+- **Labels tree.** `role="treeitem"` is on the focusable row; only the tree's first row is a Tab
+  stop (arrows move inside). A parent's chevron has a row-height hit area.
+- **Account rows.** Archive or All mail, never both. The count keeps the common right edge; the
+  folders chevron takes its place on hover or focus and is not a Tab stop (→ opens the folders).
+- **Mark** 20 px expanded, 24 px on the rail (§4.1's fallback, for 1x displays).
+- **Budgets (§10.4)** are in the UI bench: `ui.sidebar_load`, `ui.sidebar_count_change`,
+  `ui.sidebar_labels_toggle` (mock `?imap=1&labels=300`). The sidebar and each label row are
+  memoised; the shell passes it stable props.

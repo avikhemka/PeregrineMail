@@ -15,7 +15,7 @@ let narrow = false;
 let watching = false;
 const listeners = new Set<() => void>();
 
-function narrowNow(): boolean {
+export function narrowNow(): boolean {
   try {
     return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(NARROW_QUERY).matches;
   } catch {

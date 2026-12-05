@@ -26,11 +26,11 @@ vi.stubGlobal("localStorage", storage);
 vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
 afterAll(() => vi.unstubAllGlobals());
 
-const { Sidebar, attentionItems, syncGlyph, SyncIndicator } = await import("./Sidebar");
+const { Sidebar, attentionItems, attentionLine, syncGlyph, SyncIndicator, isFirstSync, noteFirstSyncs, firstSyncMemory, placeFlyout, accountFolderRows } = await import("./Sidebar");
 const { accountShortName, accountInitials, ROLE_VIEWS } = await import("../lib/format");
 const { buildLabelTree, labelKeys } = await import("../lib/labelTree");
 const { readFolds, writeFolds, pruneFolds, FOLDS_KEY } = await import("./sidebarFolds");
-const { chordOptions } = await import("./chordHint");
+const { chordOptions, moreCmds } = await import("./chordHint");
 const { DEFAULTS } = await import("../features/settings/schema");
 const { __resetSettingsStore, seedSettings } = await import("../features/settings/store");
 const { keymap } = await import("../lib/keys");
@@ -210,7 +210,7 @@ describe("Labels tree", () => {
     store.set(FOLDS_KEY, JSON.stringify(["labels", "label:clients"]));
     html = render({ mailboxes: mbs });
     expect(html).toMatch(/data-path="Clients"[^]*?class="sb-count" data-short="1"/);
-    expect(html).toMatch(/role="treeitem" aria-level="2"/);
+    expect(html).toMatch(/role="treeitem" tabindex="-1" aria-level="2"/);
   });
 
   it("no Labels fold without labels; closed Labels with a label active reads Labels · name", () => {
@@ -377,29 +377,103 @@ describe("chord hint", () => {
   });
 });
 
-describe("budgets (§10.4)", () => {
-  // The sidebar's own work per render (server-render timing in node is dominated by string
-  // building and JIT noise; the in-browser numbers are measured with the screenshots).
-  const many = (k: number) => ["a1", "a2", "a3"].flatMap((a) => Array.from({ length: k }, (_, i) => mb(a, `Group ${i % 20}/Label ${i}`, null, i % 7)));
-  const median = (fn: () => void) => {
-    const xs: number[] = [];
-    for (let i = 0; i < 15; i++) {
-      const t = performance.now();
-      fn();
-      xs.push(performance.now() - t);
-    }
-    return xs.sort((a, b) => a - b)[7];
-  };
+// §10.4's budgets (mount, a count change, the Labels toggle) are measured in the browser:
+// bench/ui/run.mjs, ui.sidebar_* in bench/budgets.json.
 
-  it("folds closed: the label check over 3 × 300 labels costs well under a millisecond", async () => {
-    const { hasLabels } = await import("../lib/labelTree");
-    const mbs = [...base, ...many(300)];
-    expect(median(() => hasLabels(mbs))).toBeLessThan(1);
+describe("review fixes", () => {
+  it("the rail's chord hint lists the views folded under More (their keys have no room there)", () => {
+    const more = moreCmds([{ cmd: "go.scheduled", present: false }]);
+    const titles = chordOptions(true, more).map((o) => o.title);
+    expect(titles).toEqual(expect.arrayContaining(["Focus mode", "Trash", "Spam", "Scheduled"]));
+    expect(titles).not.toContain("Inbox");
+    expect(titles).not.toContain("All mail");
+    // Scheduled promoted out of More has its own rail row (and key): not listed again.
+    expect(chordOptions(true, moreCmds([{ cmd: "go.scheduled", present: true }])).map((o) => o.title)).not.toContain("Scheduled");
   });
 
-  it("Labels open: the tree of 3 × 300 labels builds in under 8 ms", () => {
-    const mbs = [...base, ...many(300)];
-    buildLabelTree(mbs);
-    expect(median(() => buildLabelTree(mbs))).toBeLessThan(8);
+  it("a flyout stays inside the window however tall its content grows", () => {
+    for (const [top, h, vh] of [
+      [252, 220, 480],
+      [252, 330, 480],
+      [400, 2000, 480],
+      [40, 300, 900],
+      [860, 600, 900],
+    ]) {
+      const p = placeFlyout({ top } as DOMRect, h, vh);
+      expect(p.top).toBeGreaterThanOrEqual(8);
+      expect(p.top + Math.min(h, p.maxHeight)).toBeLessThanOrEqual(vh - 8);
+    }
+    expect(placeFlyout({ top: 100 } as DOMRect, 200, 900).top).toBe(100);
+  });
+
+  it("first sync runs to the end of the header sync, never on boot, never again once synced", () => {
+    const mem = { synced: new Set<string>(), latched: new Set<string>() };
+    const C = acc("a3", "c@c.example", { state: "syncing", progress: { folder: null, fraction: 0.1 } });
+    // Boot: no mailboxes at all yet: nothing to judge by.
+    expect(isFirstSync(C, [], mem)).toBe(false);
+    const empty = [mb("a3", "INBOX", "inbox", 0, 0)];
+    noteFirstSyncs([C], empty, mem);
+    expect(isFirstSync(C, empty, mem)).toBe(true);
+    // The first message counted: still downloading (60%), not done.
+    const some = [mb("a3", "INBOX", "inbox", 1, 40)];
+    const C60 = { ...C, progress: { folder: null, fraction: 0.6 } };
+    expect(isFirstSync(C60, some, mem)).toBe(true);
+    expect(attentionItems([C60], some, mem)).toMatchObject([{ kind: "first", pct: 60 }]);
+    // Up to date once: remembered, and an empty account never reads as downloading again.
+    noteFirstSyncs([{ ...C, state: "idle" }], some, mem);
+    expect(isFirstSync(C, empty, mem)).toBe(false);
+    expect(JSON.parse(store.get("pg.sidebar.synced") ?? "[]")).toContain("a3");
+    expect(firstSyncMemory().synced.has("a3")).toBe(true);
+  });
+
+  it("the attention tooltip says the problem once, then the account's own detail", () => {
+    const short = (id: string) => (id === "a2" ? "larkhill.co" : "northwind.dev");
+    const [x] = attentionItems([{ ...B, state: "needs-auth", detail: "Microsoft asked to sign in again." }], base);
+    expect(attentionLine(x, short)).toBe("larkhill.co needs sign-in: Microsoft asked to sign in again.");
+    const [y] = attentionItems([{ ...B, state: "needs-auth" }], base);
+    expect(attentionLine(y, short)).toBe("larkhill.co needs sign-in");
+  });
+
+  it("the rail's attention: a warning for a problem, the sync glyph for a first sync, a plain status when all offline", () => {
+    seed(true);
+    try {
+      expect(render({ accounts: [A, { ...B, state: "needs-auth" }] })).toMatch(/<button class="sb-attn is-danger"/);
+      const C = acc("a3", "c@c.example", { state: "syncing" });
+      expect(render({ accounts: [A, C], mailboxes: [...base, mb("a3", "INBOX", "inbox", 0, 0)] })).toMatch(/<button class="sb-attn is-progress"[^]*?sync--first/);
+      const off = render({ accounts: [{ ...A, state: "offline" }, { ...B, state: "offline" }] });
+      expect(off).toMatch(/<span class="sb-attn is-offline" role="status"/);
+      expect(off).not.toMatch(/<button class="sb-attn/);
+    } finally {
+      seed(false);
+    }
+  });
+
+  it("the rail's More names what is inside and its keys; no danger count on it", () => {
+    seed(true);
+    try {
+      const html = render({ extras: [scheduled(false)] });
+      expect(html).toMatch(/data-flyout="more"/);
+      expect(html).toMatch(/data-tip="Show Trash, Spam and Scheduled\nTrash G #  ·  Spam G !  ·  Scheduled G O"/);
+      expect(html).toMatch(/class="sb-item sb-fold-head has-key"/);
+    } finally {
+      seed(false);
+    }
+  });
+
+  it("a closed Accounts fold flags an account that is not syncing normally", () => {
+    expect(render({ accounts: [A, { ...B, state: "offline" }] })).toMatch(/sb-fold-flag sb-fold-flag--ring/);
+    expect(render({ accounts: [A, B] })).not.toContain("sb-fold-flag");
+    store.set(FOLDS_KEY, JSON.stringify(["accounts"]));
+    expect(render({ accounts: [A, { ...B, state: "offline" }] })).not.toContain("sb-fold-flag");
+  });
+
+  it("an account shows Archive or All mail, not both", () => {
+    const own = [mb("a1", "INBOX", "inbox"), mb("a1", "All", "all"), mb("a1", "Archive", "archive"), mb("a1", "Sent", "sent")];
+    expect(accountFolderRows(own, false).map((r) => r[1])).toEqual(["Sent", "Archive"]);
+    expect(accountFolderRows(own.filter((m) => m.role !== "archive"), true).map((r) => r[1])).toEqual(["Inbox", "Sent", "All mail"]);
+  });
+
+  it("pruning keeps label ids while the labels are not all listed", () => {
+    expect(pruneFolds(new Set(["label:clients", "acc:gone"]), new Set(["a1"]), null)).toEqual(new Set(["label:clients"]));
   });
 });

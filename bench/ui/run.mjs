@@ -116,6 +116,54 @@ const record = (name, samples, budget) => {
   console.error(`${name.padEnd(30)} p50 ${String(stats(samples).p50).padStart(6)}  p95 ${String(stats(samples).p95).padStart(6)}  max ${String(stats(samples).max).padStart(6)} ms (n=${samples.length})`);
 };
 
+// Sidebar (docs/sidebar-redesign.md §10.4): 3 accounts × 300 labels (?imap=1&labels=300,
+// about 500 merged rows). window.__pgSidebarRender: each Sidebar render, its render start to its
+// layout effect (the subtree's render and the DOM commit; an upper bound, as the rest of that
+// commit is in it too). ui.sidebar_load: the worst sidebar subtree render alone
+// (__pgSidebarRenderOnly: the whole app mounts in the same commit) while a fresh window loads
+// (accounts, mailboxes, sync states arrive) with every fold closed;
+// ui.sidebar_count_change: U on the cursor row (inbox unread moves) with Labels closed;
+// ui.sidebar_labels_toggle: a click on Labels opening the ~500-row tree.
+async function sidebarBench() {
+  const load = [];
+  for (let i = 0; i < 8; i++) {
+    const p5 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await p5.goto(`${base}/?threads=2000&newmail=0&imap=1&labels=300`);
+    await p5.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5 && document.querySelector("nav.sb [data-fold=labels]"), null, { timeout: 60_000 });
+    await sleep(600);
+    const xs = await p5.evaluate(() => window.__pgSidebarRenderOnly ?? []);
+    if (xs.length) load.push(Math.max(...xs));
+    if (i < 7) await p5.close();
+    else {
+      const hook5 = async (act, settle = 120) => {
+        await p5.evaluate(() => (window.__pgSidebarRender = []));
+        await act();
+        await sleep(settle);
+        return p5.evaluate(() => window.__pgSidebarRender ?? []);
+      };
+      await p5.evaluate(() => document.activeElement?.blur?.());
+      const counts = [];
+      for (let k = 0; k < 30; k++) counts.push(...(await hook5(() => p5.keyboard.press("u"))));
+      const toggle = [];
+      for (let k = 0; k < 12; k++) {
+        const got = await hook5(() => p5.click("nav.sb [data-fold=labels] .sb-fold-head"), 200);
+        if (k % 2 === 0) toggle.push(...got);
+      }
+      record("ui.sidebar_count_change", counts, 2);
+      record("ui.sidebar_labels_toggle", toggle, 16);
+      await p5.close();
+    }
+  }
+  record("ui.sidebar_load", load, 8);
+}
+if (flag("--sidebar-only")) {
+  await sidebarBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
+
 await focusList();
 
 // J / K in the list (warm-up a few first).
@@ -648,6 +696,8 @@ async function selectFirst(n) {
   record("ui.find_keystroke", typed, 16);
   await p4.close();
 }
+
+await sidebarBench();
 
 results.metrics["ui.js_heap_mb"] = { value: +((await page.evaluate(() => performance.memory?.usedJSHeapSize ?? 0)) / 1048576).toFixed(1), note: "includes the 100k-thread mock dataset" };
 if (errors.length) results.notes.push(...errors.slice(0, 5).map((e) => `page error: ${e}`));

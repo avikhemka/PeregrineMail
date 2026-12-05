@@ -3,14 +3,14 @@
 // collapse toggle. Collapsed (or in a narrow window) it is an icon rail whose folds open as
 // flyouts. Every count comes from data the UI already holds; nothing here touches the network.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Mailbox, View } from "../lib/api";
 import { accountColor, accountInitials, accountShortName, ROLE_VIEWS, viewKey, type ViewGroup } from "../lib/format";
 import { buildLabelTree, hasLabels, isLabelMailbox, isParent, labelKeys, type LabelNode } from "../lib/labelTree";
 import { displayKeys, keymap } from "../lib/keys";
 import { sidebarCollapsedNow, toggleSidebar, useSettings } from "../features/settings/store";
-import { NARROW_QUERY, onRailChange, railMode } from "../features/settings/layout";
+import { NARROW_QUERY, narrowNow, onRailChange, railMode } from "../features/settings/layout";
 import { showToast } from "./toasts";
 import { useCommand } from "./keyboard";
 import { ReauthAlert } from "../features/accounts/ReauthAlert";
@@ -59,25 +59,40 @@ interface Props {
 /** The sidebar order of every view, extras included (an extra not listed goes last in its group). */
 const ORDER = ["inbox", "thinklater", "snoozed", "starred", "drafts", "scheduled", "sent", "all", "trash", "spam"];
 
-/** An account's own folders, in the order mail moves, under Peregrine's names. */
-const FOLDER_ROLES: [string, string][] = [
-  ["sent", "Sent"],
-  ["drafts", "Drafts"],
-  ["all", "All mail"],
-  ["archive", "Archive"],
-  ["trash", "Trash"],
-  ["spam", "Spam"],
+/** An account's own folders, in the order mail moves, under Peregrine's names. Each entry is
+ *  one row: the first role the account has wins (Archive or All mail, never both). */
+const FOLDER_ROLES: [string[], string][] = [
+  [["sent"], "Sent"],
+  [["drafts"], "Drafts"],
+  [["archive", "all"], "Archive"],
+  [["trash"], "Trash"],
+  [["spam"], "Spam"],
 ];
 
-function narrowWindow(): boolean {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(NARROW_QUERY).matches;
+/** The folder rows an account shows (its Inbox first in a flyout). */
+export function accountFolderRows(own: readonly Mailbox[], withInbox: boolean): [Mailbox, string][] {
+  const out: [Mailbox, string][] = [];
+  if (withInbox) {
+    const inbox = own.find((m) => m.role === "inbox");
+    if (inbox) out.push([inbox, "Inbox"]);
+  }
+  for (const [roles, name] of FOLDER_ROLES) {
+    for (const role of roles) {
+      const m = own.find((x) => x.role === role);
+      if (m) {
+        out.push([m, role === "all" ? "All mail" : name]);
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 /** ⌘\, the palette's "Toggle sidebar" and the brand button. A narrow window keeps the rail
  *  whatever the setting, so the toggle declines there (and says why) instead of silently changing
  *  what a wider window will show; a failed save is rolled back by the store and reported here. */
 export function runToggleSidebar(): void {
-  if (narrowWindow()) {
+  if (narrowNow()) {
     showToast({ key: "sidebar", text: "The window is too narrow for the full sidebar", detail: "Widen it to expand or collapse the sidebar." });
     return;
   }
@@ -114,12 +129,60 @@ const STATE_TEXT: Record<string, string> = {
   stopped: "Stopped",
 };
 
-/** An account's first sync: still starting or syncing, with no mail counted yet. */
-export function isFirstSync(account: Pick<AccountLive, "id" | "state">, mailboxes: readonly Mailbox[]): boolean {
+/** What the sidebar remembers about first syncs. `synced`: accounts that have finished a sync
+ *  on this machine (persisted), so an account that is simply empty never reads as downloading
+ *  again. `latched`: accounts seen mid-first-sync this session, so the download runs to the end
+ *  of the header sync, not just to the first counted message. */
+export interface FirstSyncMemory {
+  synced: Set<string>;
+  latched: Set<string>;
+}
+
+const SYNCED_KEY = "pg.sidebar.synced";
+
+export function firstSyncMemory(): FirstSyncMemory {
+  let synced = new Set<string>();
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(SYNCED_KEY) ?? "[]");
+    if (Array.isArray(v)) synced = new Set(v.filter((x): x is string => typeof x === "string").slice(0, 200));
+  } catch {
+    /* unreadable: judged from the counts alone */
+  }
+  return { synced, latched: new Set() };
+}
+
+/** An account's first sync: still starting or syncing, never synced to the end on this machine,
+ *  and either already seen downloading or with no mail counted yet. With no mailboxes loaded at
+ *  all there is nothing to judge by (boot), so nothing is a first sync. */
+export function isFirstSync(account: Pick<AccountLive, "id" | "state">, mailboxes: readonly Mailbox[], mem?: FirstSyncMemory): boolean {
   if (account.state !== "starting" && account.state !== "syncing") return false;
+  if (mem?.synced.has(account.id)) return false;
+  if (mem?.latched.has(account.id)) return true;
+  if (!mailboxes.length) return false;
   let total = 0;
   for (const m of mailboxes) if (m.accountId === account.id) total += m.total;
   return total === 0;
+}
+
+/** Updates the memory from the accounts' current states: an account that reaches Up to date has
+ *  synced; one in its first sync stays in it until then (offline or an error in between too). */
+export function noteFirstSyncs(accounts: readonly AccountLive[], mailboxes: readonly Mailbox[], mem: FirstSyncMemory): void {
+  let changed = false;
+  for (const a of accounts) {
+    if (a.state === "idle") {
+      mem.latched.delete(a.id);
+      if (!mem.synced.has(a.id)) {
+        mem.synced.add(a.id);
+        changed = true;
+      }
+    } else if (!mem.latched.has(a.id) && isFirstSync(a, mailboxes, mem)) mem.latched.add(a.id);
+  }
+  if (!changed) return;
+  try {
+    localStorage.setItem(SYNCED_KEY, JSON.stringify([...mem.synced].slice(-200)));
+  } catch {
+    /* a convenience */
+  }
 }
 
 /** The status line of an account's tooltip (what the old spinner said). */
@@ -159,14 +222,24 @@ export type Attention =
   | { kind: "first"; account: AccountLive; pct: number };
 
 /** What the attention slot shows, most severe first (§2.6). Empty when all is well. */
-export function attentionItems(accounts: readonly AccountLive[], mailboxes: readonly Mailbox[]): Attention[] {
+export function attentionItems(accounts: readonly AccountLive[], mailboxes: readonly Mailbox[], mem?: FirstSyncMemory): Attention[] {
   const out: Attention[] = [];
   for (const a of accounts) if (a.state === "needs-auth") out.push({ kind: "auth", account: a });
   for (const a of accounts) if (a.state === "error" || a.state === "stopped") out.push({ kind: "error", account: a });
   if (accounts.length && accounts.every((a) => a.state === "offline")) out.push({ kind: "offline" });
   for (const a of accounts)
-    if (isFirstSync(a, mailboxes)) out.push({ kind: "first", account: a, pct: a.progress ? percent(a.progress.fraction) : 0 });
+    if (isFirstSync(a, mailboxes, mem)) out.push({ kind: "first", account: a, pct: a.progress ? percent(a.progress.fraction) : 0 });
   return out;
+}
+
+/** The attention tooltip's line for one item: the short text, then the account's own detail
+ *  (never the state's words twice). */
+export function attentionLine(x: Attention, short: (id: string) => string): string {
+  if (x.kind === "offline") return "Offline. Will retry.";
+  const name = short(x.account.id);
+  if (x.kind === "first") return `Downloading ${name} · ${x.pct}%`;
+  const head = x.kind === "auth" ? `${name} needs sign-in` : `${name} can’t sync`;
+  return x.account.detail ? `${head}: ${x.account.detail}` : head;
 }
 
 // ── small hooks ────────────────────────────────────────────────────────────
@@ -270,7 +343,55 @@ function ViewRow({ r }: { r: RowSpec }) {
 
 type Fly = { id: string; anchor: HTMLElement };
 
-export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpenAccounts, extras = [], keysEnabled = true, thinkLater }: Props) {
+declare global {
+  interface Window {
+    /** Dev builds only: each Sidebar render's cost, render start to its layout effect, ms (bench).
+     *  An upper bound: other components rendered in the same commit are included. */
+    __pgSidebarRender?: number[];
+    /** Dev builds only: the Sidebar subtree's render alone (start to its last child), ms. */
+    __pgSidebarRenderOnly?: number[];
+  }
+}
+
+const NO_EXTRAS: SidebarExtra[] = [];
+
+/** Dev builds only: rendered last inside the sidebar, so its render marks the end of the
+ *  sidebar subtree's render (__pgSidebarRenderOnly). */
+function RenderEnd({ t0 }: { t0: number }) {
+  if (import.meta.env.DEV && typeof window !== "undefined" && t0) {
+    const a = (window.__pgSidebarRenderOnly ??= []);
+    a.push(performance.now() - t0);
+    if (a.length > 500) a.shift();
+  }
+  return null;
+}
+
+/** "Trash, Spam and Scheduled". */
+function listTitles(rows: readonly { title: string }[]): string {
+  return rows
+    .map((r) => r.title)
+    .join(", ")
+    .replace(/, ([^,]*)$/, " and $1");
+}
+
+/** The second line of More's tooltip: each folded view and its keys ("Trash G #"). */
+function moreKeysLine(rows: readonly { title: string; cmd: string }[]): string {
+  return rows
+    .map((r) => {
+      const k = goKey(r.cmd);
+      return k ? `${r.title} G ${k}` : r.title;
+    })
+    .join("  ·  ");
+}
+
+function SidebarImpl({ view, onView, accounts, mailboxes, onAddAccount, onOpenAccounts, extras = NO_EXTRAS, keysEnabled = true, thinkLater }: Props) {
+  const t0 = import.meta.env.DEV ? performance.now() : 0;
+  useLayoutEffect(() => {
+    if (!import.meta.env.DEV || typeof window === "undefined") return;
+    const a = (window.__pgSidebarRender ??= []);
+    a.push(performance.now() - t0);
+    if (a.length > 500) a.shift();
+  });
   const collapsed = sidebarCollapsedNow(useSettings());
   const rail = useRail();
   const chord = useChord();
@@ -278,10 +399,14 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
   useCommand("layout.toggleSidebar", runToggleSidebar, keysEnabled);
   const folds = useFolds();
   const [fly, setFly] = useState<Fly | null>(null);
+  const flyRef = useRef<Fly | null>(null);
+  flyRef.current = fly;
   const navRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const [overflow, setOverflow] = useState(false);
+  const firstMem = useRef<FirstSyncMemory | null>(null);
+  firstMem.current ??= firstSyncMemory();
 
   // A split is a tab of the inbox; an extra (Scheduled) replaces the view highlight.
   const extraActive = extras.some((x) => x.active);
@@ -294,7 +419,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
 
   // Every view row, in order, with its group (an extra not present waits under More).
   const rows = useMemo(() => {
-    const out: (RowSpec & { group: ViewGroup })[] = ROLE_VIEWS.map((r) => {
+    const out: (RowSpec & { group: ViewGroup; extra: boolean })[] = ROLE_VIEWS.map((r) => {
       const count = r.role === "inbox" ? inboxUnread : r.role === "thinklater" ? (thinkLater?.count ?? 0) : 0;
       return {
         id: r.role,
@@ -307,6 +432,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
         active: current === `role:${r.role}`,
         onClick: () => onView({ kind: "role", role: r.role }),
         group: r.group,
+        extra: false,
       };
     });
     for (const x of extras)
@@ -321,6 +447,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
         active: x.active,
         onClick: x.onClick,
         group: x.present ? x.group : "more",
+        extra: true,
       });
     const rank = (id: string) => {
       const i = ORDER.indexOf(id);
@@ -329,26 +456,57 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
     return out.sort((a, b) => rank(a.id) - rank(b.id));
   }, [inboxUnread, thinkLater?.count, current, extras, onView]);
 
-  const work = rows.filter((r) => r.group === "work");
-  const records = rows.filter((r) => r.group === "records");
-  // Under More, the folded roles first, then an extra waiting there (Scheduled while empty).
-  const more = [...rows.filter((r) => r.group === "more" && !extras.some((x) => x.id === r.id)), ...rows.filter((r) => r.group === "more" && extras.some((x) => x.id === r.id))];
+  // One pass: the groups, and under More the folded roles first, then an extra waiting there
+  // (Scheduled while empty).
+  const { work, records, more } = useMemo(() => {
+    const g = { work: [] as typeof rows, records: [] as typeof rows, more: [] as typeof rows };
+    const moreExtras: typeof rows = [];
+    for (const r of rows) {
+      if (r.group === "work") g.work.push(r);
+      else if (r.group === "records") g.records.push(r);
+      else if (r.extra) moreExtras.push(r);
+      else g.more.push(r);
+    }
+    g.more.push(...moreExtras);
+    return g;
+  }, [rows]);
   const moreActive = more.find((r) => r.active);
+  const moreList = listTitles(more);
 
   const shortNames = useMemo(() => new Map(accounts.map((a) => [a.id, accountShortName(a, accounts)])), [accounts]);
+  const shortOf = useCallback((id: string) => shortNames.get(id) ?? "", [shortNames]);
   const initials = useMemo(() => accountInitials(accounts), [accounts]);
   const labelsPresent = useMemo(() => hasLabels(mailboxes), [mailboxes]);
   const activeMailbox = current.startsWith("mailbox:") ? mailboxes.find((m) => m.id === current.slice(8)) : undefined;
   const activeLabel = activeMailbox && isLabelMailbox(activeMailbox) ? activeMailbox : undefined;
   const activeAccountMb = activeMailbox && !activeLabel ? activeMailbox : undefined;
-  const attention = useMemo(() => attentionItems(accounts, mailboxes), [accounts, mailboxes]);
-
-  // Prune fold ids for accounts and labels that are gone (only once there is data to judge by).
-  useEffect(() => {
-    if (!accounts.length || !mailboxes.length) return;
-    folds.replace(pruneFolds(folds.open, new Set(accounts.map((a) => a.id)), labelKeys(mailboxes)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const firstSync = useMemo(() => {
+    const mem = firstMem.current!;
+    noteFirstSyncs(accounts, mailboxes, mem);
+    return new Set(accounts.filter((a) => isFirstSync(a, mailboxes, mem)).map((a) => a.id));
   }, [accounts, mailboxes]);
+  const attention = useMemo(() => attentionItems(accounts, mailboxes, firstMem.current!), [accounts, mailboxes]);
+
+  // Prune fold ids for accounts and labels that are gone: only when some are stored, only when
+  // the set of mailboxes changed (not on every count change), and labels only once every
+  // account has its folders listed (a first sync or a transient empty read keeps them).
+  const mailboxIds = useMemo(() => {
+    let s = "";
+    for (const m of mailboxes) s += `${m.id}\n`;
+    return s;
+  }, [mailboxes]);
+  const accountIds = useMemo(() => accounts.map((a) => a.id).join("\n"), [accounts]);
+  useEffect(() => {
+    const open = folds.open;
+    let any = false;
+    for (const id of open) if (id.startsWith("acc:") || id.startsWith("label:")) any = true;
+    if (!any || !accounts.length || !mailboxes.length) return;
+    const listed = new Set<string>();
+    for (const m of mailboxes) listed.add(m.accountId);
+    const complete = accounts.every((a) => listed.has(a.id));
+    folds.replace(pruneFolds(open, new Set(accounts.map((a) => a.id)), complete ? labelKeys(mailboxes) : null));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountIds, mailboxIds]);
 
   // The footer hairline: only while content is scrolled under it.
   useEffect(() => {
@@ -366,11 +524,13 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
   }, [rail]);
 
   const openFly = useCallback((id: string, anchor: HTMLElement) => setFly((f) => (f?.id === id ? null : { id, anchor })), []);
+  /** Closes the flyout; after a key, focus goes back to its trigger at once (not a frame later,
+   *  where a flyout opened in between would lose it). */
   const closeFly = useCallback((refocus: boolean) => {
-    setFly((f) => {
-      if (f && refocus) requestAnimationFrame(() => f.anchor.isConnected && f.anchor.focus());
-      return null;
-    });
+    const f = flyRef.current;
+    flyRef.current = null;
+    setFly(null);
+    if (f && refocus && f.anchor.isConnected) f.anchor.focus();
   }, []);
 
   /** A row chosen in a flyout: run it, close, and give focus back to the trigger after a key
@@ -391,21 +551,22 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
   );
 
   // ── Labels and accounts bodies (shared by the folds and the flyouts) ──
+  const labelGo = useCallback((v: View) => () => onView(v), [onView]);
   const labelTree = (inFly: boolean) => (
     <LabelTree
       mailboxes={mailboxes}
       folds={folds}
       current={current}
-      onView={inFly ? (v) => choose(() => onView(v)) : (v) => () => onView(v)}
+      onView={inFly ? (v) => choose(() => onView(v)) : labelGo}
       shortNames={shortNames}
       accounts={accounts}
     />
   );
   const accountFolders = (a: AccountLive, inFly: boolean) => {
-    const own = mailboxes.filter((m) => m.accountId === a.id);
-    const list = FOLDER_ROLES.map(([role, name]) => [own.find((m) => m.role === role), name] as const).filter((x): x is [Mailbox, string] => !!x[0]);
-    const inbox = own.find((m) => m.role === "inbox");
-    const items = inFly && inbox ? [[inbox, "Inbox"] as const, ...list] : list;
+    const items = accountFolderRows(
+      mailboxes.filter((m) => m.accountId === a.id),
+      inFly,
+    );
     if (!items.length) return <li className="sb-empty">No folders yet</li>;
     return items.map(([m, name]) => {
       const key = `mailbox:${m.id}`;
@@ -428,6 +589,33 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
       );
     });
   };
+  /** The top of an account's flyout when something is wrong with it: the way to fix it. */
+  const accountProblem = (a: AccountLive) => {
+    if (a.state === "needs-auth") return <ReauthAlert account={a} name={shortOf(a.id)} />;
+    if (a.state === "error" || a.state === "stopped")
+      return (
+        <button className="sb-status-line is-danger" onClick={choose(() => onOpenAccounts?.())} data-tip={`${syncText(a)}\nOpens Settings → Accounts`}>
+          <IconWarn size={14} />
+          <span>{shortOf(a.id)} can’t sync</span>
+        </button>
+      );
+    if (a.state === "offline")
+      return (
+        <div className="sb-status-line is-muted" role="status">
+          Offline. Will retry.
+        </div>
+      );
+    if (firstSync.has(a.id)) {
+      const pct = a.progress ? percent(a.progress.fraction) : 0;
+      return (
+        <div className="sb-status-line sb-status-progress" role="status">
+          <span>Downloading · {pct}%</span>
+          <span className="sb-status-bar" style={{ ["--pct" as string]: `${pct}%` }} />
+        </div>
+      );
+    }
+    return null;
+  };
 
   const accountCount = (a: AccountLive) => {
     if (!thinkLater?.parkedUnreadBy) return 0;
@@ -437,31 +625,29 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
   const accountTip = (a: AccountLive) => `${a.displayName} <${a.email}>\n${syncText(a)}`;
 
   // ── the rail's items that open flyouts ──
-  const flyTrigger = (id: string) => ({ "data-flyout": id, "aria-haspopup": "menu" as const, "aria-expanded": fly?.id === id });
+  const flyTrigger = (id: string) => ({ "data-flyout": id, "aria-haspopup": "dialog" as const, "aria-expanded": fly?.id === id });
+  const moreHasKey = more.some((r) => goKey(r.cmd));
 
   const moreRow = rail ? (
     <li className="sb-fold" data-fold="more">
       <button
-        className={`sb-item sb-fold-head${moreActive ? " is-active" : ""}`}
+        className={`sb-item sb-fold-head${moreActive ? " is-active" : ""}${moreHasKey ? " has-key" : ""}`}
         onClick={(e) => openFly("more", e.currentTarget)}
-        data-tip={moreActive ? `More  ·  ${moreActive.title}` : "More"}
+        data-tip={`${moreActive ? `More  ·  ${moreActive.title}` : `Show ${moreList}`}\n${moreKeysLine(more)}`}
         aria-label={moreActive ? `More, ${moreActive.title}` : "More"}
         aria-current={moreActive ? "page" : undefined}
         {...flyTrigger("more")}
       >
         <IconMore className="sb-icon" />
         <span className="sb-label">More</span>
-        <span className="sb-end">
-          <Count n={more.reduce((n, r) => n + (r.tone === "danger" ? r.count : 0), 0)} what="need you" tone="danger" />
-        </span>
       </button>
     </li>
   ) : (
     <li className="sb-fold" data-fold="more">
       <button
-        className={`sb-item sb-fold-head sb-more${moreActive && !folds.isOpen("more") ? " is-active" : ""}${more.some((r) => goKey(r.cmd)) ? " has-key" : ""}`}
+        className={`sb-item sb-fold-head sb-more${moreActive && !folds.isOpen("more") ? " is-active" : ""}${moreHasKey ? " has-key" : ""}`}
         onClick={() => folds.toggle("more")}
-        data-tip={`${folds.isOpen("more") ? "Hide" : "Show"} ${more.map((r) => r.title).join(", ").replace(/, ([^,]*)$/, " and $1")}`}
+        data-tip={`${folds.isOpen("more") ? "Hide" : "Show"} ${moreList}\n${moreKeysLine(more)}`}
         aria-label={moreActive && !folds.isOpen("more") ? `More, ${moreActive.title}` : "More"}
         aria-expanded={folds.isOpen("more")}
         aria-controls={bodyId("more")}
@@ -471,10 +657,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
       >
         <IconMore className="sb-icon" />
         {sidebarLabel("More", moreActive && !folds.isOpen("more") ? <span className="sb-fold-active"> · {moreActive.title}</span> : null)}
-        <span className="sb-end">
-          {!folds.isOpen("more") && more.some((r) => r.tone === "danger" && r.count > 0) && <Count n={more.reduce((n, r) => n + (r.tone === "danger" ? r.count : 0), 0)} what="need you" tone="danger" />}
-          {!folds.isOpen("more") && <kbd className="sb-key">{more.map((r) => goKey(r.cmd)).filter(Boolean).join(" ")}</kbd>}
-        </span>
+        <span className="sb-end">{!folds.isOpen("more") && <kbd className="sb-key">{more.map((r) => goKey(r.cmd)).filter(Boolean).join(" ")}</kbd>}</span>
       </button>
       {folds.isOpen("more") && (
         <ul className="sb-list sb-fold-body" id={bodyId("more")}>
@@ -510,6 +693,10 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
     </FoldHead>
   );
 
+  // A closed Accounts fold still says when one of them is not syncing normally (§2.6, principle 5).
+  const glyphs = accounts.map((a) => [a, syncGlyph(a.state, firstSync.has(a.id))] as const).filter((x) => x[1]);
+  const worst = glyphs.some((x) => x[1] === "danger") ? "danger" : glyphs.some((x) => x[1] === "ring") ? "ring" : glyphs.length ? "spin" : null;
+
   const accountsBlock = !accounts.length ? (
     <li>
       <button className="sb-item sb-add sb-add--row" onClick={onAddAccount} data-tip="Add a Google or Microsoft account" aria-label="Add account">
@@ -520,7 +707,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
   ) : rail ? (
     accounts.map((a) => {
       const id = `acc:${a.id}`;
-      const glyph = syncGlyph(a.state, isFirstSync(a, mailboxes));
+      const glyph = syncGlyph(a.state, firstSync.has(a.id));
       const active = !!activeAccountMb && activeAccountMb.accountId === a.id;
       return (
         <li key={a.id} className="sb-acc">
@@ -546,7 +733,8 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
       title="Accounts"
       folds={folds}
       active={activeAccountMb ? (shortNames.get(activeAccountMb.accountId) ?? null) : null}
-      tip="Your accounts and their folders"
+      tip={glyphs.length ? `Your accounts and their folders\n${glyphs.map(([a]) => `${shortOf(a.id)}: ${syncText(a).split("\n")[0]}`).join("\n")}` : "Your accounts and their folders"}
+      flag={!folds.isOpen("accounts") ? worst : null}
       after={
         <button className="sb-add" onClick={onAddAccount} data-tip="Add a Google or Microsoft account" aria-label="Add account">
           <IconPlus size={14} />
@@ -560,7 +748,6 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
             const open = folds.isOpen(id);
             const own = mailboxes.filter((m) => m.accountId === a.id);
             const inbox = own.find((m) => m.role === "inbox");
-            const first = isFirstSync(a, mailboxes);
             const active = !!inbox && current === `mailbox:${inbox.id}`;
             const n = accountCount(a);
             const body = bodyId(id);
@@ -578,13 +765,15 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
                   >
                     <span className="sb-acc-dot" style={{ ["--acc" as string]: accountColor(a.color) }} />
                     <span className="sb-label sb-acc-name">{shortNames.get(a.id)}</span>
-                    <SyncIndicator account={a} firstSync={first} />
+                    <SyncIndicator account={a} firstSync={firstSync.has(a.id)} />
                     <span className="sb-end">
                       <Count n={n} what="unread" deep />
                     </span>
                   </button>
                   <button
                     className="sb-acc-fold"
+                    // Arrows reach the folders from the row (→); Tab skips this hidden control.
+                    tabIndex={-1}
                     onClick={() => folds.toggle(id)}
                     data-tip={open ? "Hide folders" : "Folders"}
                     aria-label={`${shortNames.get(a.id)} folders`}
@@ -609,15 +798,8 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
 
   // ── attention ──
   const shown = attention.length > 2 ? attention.slice(0, 1) : attention;
-  const attentionText = (x: Attention) =>
-    x.kind === "auth"
-      ? `${shortNames.get(x.account.id)} needs sign-in`
-      : x.kind === "error"
-        ? `${shortNames.get(x.account.id)} can’t sync`
-        : x.kind === "offline"
-          ? "Offline. Will retry."
-          : `Downloading ${shortNames.get(x.account.id)} · ${x.pct}%`;
-  const attentionTip = attention.map((x) => (x.kind === "error" || x.kind === "auth" ? `${attentionText(x)}: ${syncText(x.account)}` : attentionText(x))).join("\n");
+  const attentionTip = attention.map((x) => attentionLine(x, shortOf)).join("\n");
+  const railAttn = attention.some((x) => x.kind === "auth" || x.kind === "error") ? "danger" : attention.some((x) => x.kind === "first") ? "first" : "offline";
 
   const flyAccount = fly?.id.startsWith("acc:") ? accounts.find((a) => `acc:${a.id}` === fly.id) : undefined;
 
@@ -669,15 +851,15 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
             ) : x.kind === "error" ? (
               <button key={`e${x.account.id}`} className="sb-status-line is-danger" onClick={onOpenAccounts} data-tip={`${syncText(x.account)}\nOpens Settings → Accounts`}>
                 <IconWarn size={14} />
-                <span>{attentionText(x)}</span>
+                <span>{shortOf(x.account.id)} can’t sync</span>
               </button>
             ) : x.kind === "offline" ? (
               <div key="off" className="sb-status-line is-muted" role="status">
-                {attentionText(x)}
+                {attentionLine(x, shortOf)}
               </div>
             ) : (
               <div key={`f${x.account.id}`} className="sb-status-line sb-status-progress" role="status">
-                <span>{attentionText(x)}</span>
+                <span>{attentionLine(x, shortOf)}</span>
                 <span className="sb-status-bar" style={{ ["--pct" as string]: `${x.pct}%` }} />
               </div>
             ),
@@ -689,21 +871,36 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
           )}
         </div>
       )}
-      {attention.length > 0 && rail && (
-        <button
-          className={`sb-attn${attention.some((x) => x.kind === "auth" || x.kind === "error") ? " is-danger" : ""}`}
-          data-tip={attentionTip}
-          aria-label={attentionTip.split("\n")[0]}
-          onClick={(e) => {
-            const x = attention.find((y) => y.kind !== "offline") as { account?: AccountLive } | undefined;
-            const trigger = x?.account ? navRef.current?.querySelector<HTMLElement>(`[data-flyout="acc:${CSS.escape(x.account.id)}"]`) : null;
-            if (trigger) openFly(`acc:${x!.account!.id}`, trigger);
-            else (e.currentTarget as HTMLElement).blur();
-          }}
-        >
-          <IconWarn size={18} />
-        </button>
-      )}
+      {attention.length > 0 &&
+        rail &&
+        (railAttn === "offline" ? (
+          // All offline: nothing to open, so a status, not a button.
+          <span className="sb-attn is-offline" role="status" data-tip={attentionTip} aria-label={attentionTip.split("\n")[0]}>
+            <span className="sync sync--offline">
+              <span className="sync-glyph" />
+            </span>
+          </span>
+        ) : (
+          <button
+            className={`sb-attn${railAttn === "danger" ? " is-danger" : " is-progress"}`}
+            data-tip={attentionTip}
+            aria-label={attentionTip.split("\n")[0]}
+            onClick={(e) => {
+              const x = attention.find((y) => y.kind !== "offline") as { account?: AccountLive } | undefined;
+              const trigger = x?.account ? navRef.current?.querySelector<HTMLElement>(`[data-flyout="acc:${CSS.escape(x.account.id)}"]`) : null;
+              if (trigger) openFly(`acc:${x!.account!.id}`, trigger);
+              else (e.currentTarget as HTMLElement).blur();
+            }}
+          >
+            {railAttn === "danger" ? (
+              <IconWarn size={18} />
+            ) : (
+              <span className="sync sync--syncing sync--first">
+                <span className="sync-glyph" />
+              </span>
+            )}
+          </button>
+        ))}
 
       <div className="sb-foot">
         <button
@@ -717,7 +914,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
           onClick={runToggleSidebar}
         >
           <span className="sb-brand">
-            <Mark size={18} color="currentColor" />
+            <Mark size={20} color="currentColor" />
           </span>
           <span className="sb-wordmark">Peregrine</span>
           <span className="sb-toggle-glyph">
@@ -725,7 +922,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
           </span>
         </button>
         <span className="sb-foot-mark" data-tip="Peregrine" aria-hidden="true">
-          <Mark size={22} color="currentColor" />
+          <Mark size={24} color="currentColor" />
         </span>
       </div>
 
@@ -733,7 +930,7 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
         rail &&
         typeof document !== "undefined" &&
         createPortal(
-          <Flyout fly={fly} onClose={closeFly} title={fly.id === "more" ? "More" : fly.id === "labels" ? "Labels" : flyAccount ? (shortNames.get(flyAccount.id) ?? "") : ""}>
+          <Flyout fly={fly} onClose={closeFly} scroller={scrollRef} title={fly.id === "more" ? "More" : fly.id === "labels" ? "Labels" : flyAccount ? (shortNames.get(flyAccount.id) ?? "") : ""}>
             {fly.id === "more" ? (
               <ul className="sb-list">
                 {more.map((r) => (
@@ -743,22 +940,49 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, onOpe
             ) : fly.id === "labels" ? (
               labelTree(true)
             ) : flyAccount ? (
-              <ul className="sb-list">{accountFolders(flyAccount, true)}</ul>
+              <>
+                {accountProblem(flyAccount)}
+                <ul className="sb-list">{accountFolders(flyAccount, true)}</ul>
+              </>
             ) : null}
           </Flyout>,
           document.body,
         )}
+      {import.meta.env.DEV && <RenderEnd t0={t0} />}
     </nav>
   );
 }
+
+/** The sidebar. Memoised: the shell re-renders on every keypress, the sidebar only when what it
+ *  shows changes (budgets: bench/ui/run.mjs, ui.sidebar_*). */
+export const Sidebar = memo(SidebarImpl);
 
 function leafName(m: Mailbox): string {
   const p = m.path || m.name;
   return p.split("/").pop() || p;
 }
 
-/** A fold head (Labels, Accounts) and its body. */
-function FoldHead({ id, title, folds, active, tip, after, children }: { id: string; title: string; folds: Folds; active: string | null; tip: string; after?: ReactNode; children: ReactNode }) {
+/** A fold head (Labels, Accounts) and its body. `flag`: a small dot on the closed head when
+ *  something inside needs a look (an account not syncing normally). */
+function FoldHead({
+  id,
+  title,
+  folds,
+  active,
+  tip,
+  after,
+  flag,
+  children,
+}: {
+  id: string;
+  title: string;
+  folds: Folds;
+  active: string | null;
+  tip: string;
+  after?: ReactNode;
+  flag?: "danger" | "ring" | "spin" | null;
+  children: ReactNode;
+}) {
   const open = folds.isOpen(id);
   const showActive = !open && !!active;
   return (
@@ -782,6 +1006,7 @@ function FoldHead({ id, title, folds, active, tip, after, children }: { id: stri
             {title}
             {showActive && <span className="sb-fold-active"> · {active}</span>}
           </span>
+          {flag && <span className={`sb-fold-flag sb-fold-flag--${flag}`} aria-hidden="true" />}
         </button>
         {after}
       </div>
@@ -811,8 +1036,8 @@ function LabelTree({
   const colors = useMemo(() => new Map(accounts.map((a) => [a.id, accountColor(a.color)])), [accounts]);
   return (
     <ul className="sb-list sb-tree" role="tree" aria-label="Labels">
-      {tree.map((n) => (
-        <LabelItem key={n.key} n={n} folds={folds} current={current} onView={onView} shortNames={shortNames} colors={colors} />
+      {tree.map((n, i) => (
+        <LabelItem key={n.key} n={n} first={i === 0} open={folds.open} toggle={folds.toggle} current={current} onView={onView} shortNames={shortNames} colors={colors} />
       ))}
     </ul>
   );
@@ -821,16 +1046,23 @@ function LabelTree({
 const INDENT = 14;
 const MAX_DEPTH = 4;
 
-function LabelItem({
+/** One label (and, open, its children). Memoised: a re-render of the sidebar re-renders a label
+ *  only when its node, the open folds, the current view or the callbacks changed. Only the
+ *  tree's first row is a Tab stop; the arrows move inside it (§8.2). */
+const LabelItem = memo(function LabelItem({
   n,
-  folds,
+  first = false,
+  open: openSet,
+  toggle: toggleFold,
   current,
   onView,
   shortNames,
   colors,
 }: {
   n: LabelNode;
-  folds: Folds;
+  first?: boolean;
+  open: ReadonlySet<string>;
+  toggle: (id: string) => void;
   current: string;
   onView: (v: View) => (e: { detail: number }) => void;
   shortNames: Map<string, string>;
@@ -838,34 +1070,40 @@ function LabelItem({
 }) {
   const id = `label:${n.key}`;
   const parent = isParent(n);
-  const open = parent && folds.isOpen(id);
+  const open = parent && openSet.has(id);
   const single = n.mailboxes.length === 1 ? n.mailboxes[0] : undefined;
   const active = !!single && current === `mailbox:${single.id}`;
   const shared = n.mailboxes.length > 1;
   const count = open ? n.unread : n.unreadDeep;
-  const body = bodyId(id);
+  const body = open ? bodyId(id) : undefined;
   const depth = Math.min(n.depth, MAX_DEPTH);
   const tip = shared
     ? `${n.path} · ${n.mailboxes.length} accounts${n.unread > 0 ? ` · ${n.unread.toLocaleString()} unread` : ""}`
     : single
       ? `${n.path} · ${single.total.toLocaleString()} conversations${single.unread > 0 ? ` · ${single.unread.toLocaleString()} unread` : ""}`
       : n.path;
-  const toggle = () => folds.toggle(id);
+  const toggle = () => toggleFold(id);
   return (
-    <li role="treeitem" aria-level={n.depth + 1} aria-expanded={parent ? open : undefined} aria-selected={active}>
+    <li role="none">
       <button
         className={`sb-item sb-labelrow${active ? " is-active" : ""}`}
         style={{ paddingLeft: 10 + depth * INDENT }}
+        role="treeitem"
+        tabIndex={first ? 0 : -1}
+        aria-level={n.depth + 1}
+        aria-expanded={parent ? open : undefined}
+        aria-selected={active}
+        aria-owns={body}
         data-path={n.path}
         onClick={single ? onView({ kind: "mailbox", id: single.id }) : toggle}
         data-tip={tip}
         aria-label={n.name}
         aria-current={active ? "page" : undefined}
         data-fold-id={parent ? id : undefined}
-        data-body={parent ? body : undefined}
+        data-body={parent ? bodyId(id) : undefined}
       >
         <span
-          className="sb-twisty"
+          className={`sb-twisty${parent ? " is-parent" : ""}`}
           aria-hidden="true"
           onClick={
             parent
@@ -896,10 +1134,14 @@ function LabelItem({
             n.mailboxes.map((m) => {
               const on = current === `mailbox:${m.id}`;
               return (
-                <li key={m.id} role="treeitem" aria-level={n.depth + 2} aria-selected={on}>
+                <li key={m.id} role="none">
                   <button
                     className={`sb-item sb-labelrow sb-labelrow--acc${on ? " is-active" : ""}`}
                     style={{ paddingLeft: 10 + Math.min(n.depth + 1, MAX_DEPTH) * INDENT }}
+                    role="treeitem"
+                    tabIndex={-1}
+                    aria-level={n.depth + 2}
+                    aria-selected={on}
                     data-path={n.path}
                     onClick={onView({ kind: "mailbox", id: m.id })}
                     data-tip={`${shortNames.get(m.accountId) ?? ""} · ${m.path} · ${m.total.toLocaleString()} conversations${m.unread > 0 ? ` · ${m.unread.toLocaleString()} unread` : ""}`}
@@ -917,30 +1159,74 @@ function LabelItem({
               );
             })}
           {n.children.map((c) => (
-            <LabelItem key={c.key} n={c} folds={folds} current={current} onView={onView} shortNames={shortNames} colors={colors} />
+            <LabelItem key={c.key} n={c} open={openSet} toggle={toggleFold} current={current} onView={onView} shortNames={shortNames} colors={colors} />
           ))}
         </ul>
       )}
     </li>
   );
-}
+});
 
 // ── flyout (rail) ──────────────────────────────────────────────────────────
 
-function Flyout({ fly, onClose, title, children }: { fly: Fly; onClose: (refocus: boolean) => void; title: string; children: ReactNode }) {
+/** Places a flyout beside its trigger, kept inside the window: its height is capped from the
+ *  window (it scrolls inside past that) and its top moves up as it grows. */
+export function placeFlyout(anchor: DOMRect, height: number, viewport: number): { top: number; maxHeight: number } {
+  const maxHeight = Math.max(80, Math.min(Math.round(viewport * 0.7), viewport - 16));
+  const h = Math.min(height, maxHeight);
+  return { top: Math.round(Math.max(8, Math.min(anchor.top, viewport - h - 8))), maxHeight };
+}
+
+function Flyout({
+  fly,
+  onClose,
+  title,
+  scroller,
+  children,
+}: {
+  fly: Fly;
+  onClose: (refocus: boolean) => void;
+  title: string;
+  scroller: { current: HTMLElement | null };
+  children: ReactNode;
+}) {
   const ref = useRef<HTMLDivElement>(null);
+  const place = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const r = fly.anchor.getBoundingClientRect();
+    const p = placeFlyout(r, el.scrollHeight, window.innerHeight);
+    el.style.maxHeight = `${p.maxHeight}px`;
+    el.style.left = `${Math.round(r.right + 6)}px`;
+    el.style.top = `${p.top}px`;
+  }, [fly]);
   // Placed beside its trigger before paint, then focus goes to its first row (a hidden
   // element cannot take focus, so both happen in the same layout effect).
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const r = fly.anchor.getBoundingClientRect();
-    const top = Math.max(8, Math.min(r.top, window.innerHeight - el.offsetHeight - 8));
-    el.style.left = `${Math.round(r.right + 6)}px`;
-    el.style.top = `${Math.round(top)}px`;
+    place();
     el.style.visibility = "visible";
-    el.querySelector<HTMLElement>(".sb-item")?.focus();
-  }, [fly]);
+    el.querySelector<HTMLElement>(ROW_SEL)?.focus();
+  }, [fly, place]);
+  // Placed again when its content grows (a label opened inside it), the window resizes or the
+  // rail scrolls under it.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => place()) : null;
+    ro?.observe(el);
+    const inner = el.querySelector(".sb-flyout-body");
+    if (inner) ro?.observe(inner);
+    const sc = scroller.current;
+    sc?.addEventListener("scroll", place, { passive: true });
+    window.addEventListener("resize", place);
+    return () => {
+      ro?.disconnect();
+      sc?.removeEventListener("scroll", place);
+      window.removeEventListener("resize", place);
+    };
+  }, [place, scroller]);
   useEffect(() => {
     const down = (e: PointerEvent) => {
       const t = e.target as Node;
@@ -950,27 +1236,39 @@ function Flyout({ fly, onClose, title, children }: { fly: Fly; onClose: (refocus
     document.addEventListener("pointerdown", down, true);
     return () => document.removeEventListener("pointerdown", down, true);
   }, [fly, onClose]);
+  // Tab (or anything else) taking focus out of the flyout closes it.
+  const onBlur = (e: FocusEvent<HTMLDivElement>) => {
+    const to = e.relatedTarget as Node | null;
+    if (to && (ref.current?.contains(to) || fly.anchor.contains(to))) return;
+    setTimeout(() => {
+      const a = document.activeElement;
+      if (!ref.current || !document.hasFocus()) return;
+      if (a && (ref.current.contains(a) || fly.anchor.contains(a))) return;
+      onClose(false);
+    }, 0);
+  };
   return (
     <div
       ref={ref}
       className="sb-flyout"
-      role="menu"
+      role="dialog"
       aria-label={title}
       data-for={fly.id}
       style={{ visibility: "hidden" }}
+      onBlur={onBlur}
       onMouseDown={(e) => {
         if ((e.target as Element).closest("button")) e.preventDefault();
       }}
     >
       {title && <div className="sb-flyout-title">{title}</div>}
-      {children}
+      <div className="sb-flyout-body">{children}</div>
     </div>
   );
 }
 
 // ── keys inside the sidebar (§8.2) ──────────────────────────────────────────
 
-const ROW_SEL = ".sb-item, .sb-toggle";
+const ROW_SEL = ".sb-item, .sb-toggle, .sb-acc-alert-btn, button.sb-status-line";
 
 function visibleRows(scope: Element): HTMLElement[] {
   return [...scope.querySelectorAll<HTMLElement>(ROW_SEL)].filter((el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== "hidden");

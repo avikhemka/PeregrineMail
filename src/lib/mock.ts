@@ -17,6 +17,8 @@
 //   ?langs=1          a Nepali and a Hindi conversation on top of the Inbox (Translate; on by
 //                     default without ?threads=, so plain `pnpm dev` shows them)
 //   ?sharedlabel=1    the Microsoft account also has a "Receipts" folder (one label in two accounts)
+//   ?firstsync=1      add an account in its first sync: no mail yet, headers held at 60%
+//   ?labels=300       300 more labels per account, partly shared (big Labels tree; UI bench)
 //   ?findthread=1     a long, read conversation on top of the Inbox for ⌘F (features/thread/mockFind.ts)
 //   ?imap=needsauth   ...in needs-auth (its re-auth asks for the password; "wrong" is refused)
 //   imap_account_add: password "wrong" → ErrorAuthentication; host starting "bad." →
@@ -77,6 +79,8 @@ const START_EMPTY = params.get("accounts") === "0";
 const EXTRA_LATENCY = numParam("latency", 0);
 const NEWMAIL_SEC = numParam("newmail", -1);
 const BIG_CC = Math.max(0, Math.floor(numParam("bigcc", 0)));
+/** ?labels=N: N more labels per account (see manyLabels). */
+const MANY_LABELS = Math.max(0, Math.floor(numParam("labels", 0)));
 const LANG_FIXTURE_THREADS = params.has("langs") ? params.get("langs") === "1" : !params.has("threads");
 const FIND_FIXTURE_THREAD = params.get("findthread") === "1";
 const SIM_OFFLINE_DOWNLOAD = numParam("offline", NEWMAIL_SEC === 0 ? 0 : 1) !== 0;
@@ -263,6 +267,7 @@ function mailboxesFor(acc: MockAccount): Mailbox[] {
       f("trash", "Trash", "trash"),
       f("spam", "Junk", "spam"),
       f("f-family", "Family", null),
+      ...manyLabels(acc, f),
     ];
   }
   const mk = (key: string, name: string, role: string | null, kind: "folder" | "label" = g ? "label" : "folder"): Mailbox => ({
@@ -287,7 +292,20 @@ function mailboxesFor(acc: MockAccount): Mailbox[] {
   const custom = g
     ? [mk("l-receipts", "Receipts", null), mk("l-travel", "Travel", null), mk("l-atlas", "Projects/Atlas", null), mk("l-kestrel", "Projects/Kestrel", null)]
     : [mk("f-clients", "Clients", null), mk("f-finance", "Finance", null), mk("f-newsletters", "Newsletters", null), ...(params.get("sharedlabel") === "1" ? [mk("f-receipts", "Receipts", null)] : [])];
-  return [...base, ...custom];
+  return [...base, ...custom, ...manyLabels(acc, mk)];
+}
+
+/** ?labels=N: N more labels per account (bench and screenshots of a big Labels tree). Account k
+ *  gets labels k·N/3 … k·N/3+N−1, one in ten under a parent, so the accounts share some (merged
+ *  rows) and not others: 3 accounts × 300 give about 500 labels, ~450 rows at the top level. */
+function manyLabels(acc: MockAccount, mk: (key: string, name: string, role: string | null) => Mailbox): Mailbox[] {
+  if (!MANY_LABELS) return [];
+  const k = Number(/^acc(\d+)-/.exec(acc.id)?.[1] ?? 1) - 1;
+  const from = Math.floor((k * MANY_LABELS) / 3);
+  return Array.from({ length: MANY_LABELS }, (_, i) => {
+    const j = from + i;
+    return mk(`x-${j}`, j % 10 === 9 ? `Area ${Math.floor(j / 10)}/Label ${j}` : `Label ${j}`, null);
+  });
 }
 
 function roleFor(r: Rng, age: number): RoleName {
@@ -402,6 +420,16 @@ function generate() {
     }
   }
   mailboxes = accounts.flatMap(mailboxesFor);
+  if (params.get("firstsync") === "1") {
+    // Added after the mail is generated, so it has none yet (the sidebar's first sync).
+    queueMicrotask(() => {
+      const a = makeAccount(accounts.length + 1, "google", "sam@kestrel.app", "Sam Rivera");
+      a.state = "syncing";
+      FIRST_SYNC.add(a.id);
+      accounts.push(a);
+      mailboxes.push(...mailboxesFor(a));
+    });
+  }
   const r = mulberry32(42);
   const now = nowSec();
   // ~3 years of mail, denser recently.
@@ -782,6 +810,9 @@ function setAccountState(
   emitMock("account:state", ev);
 }
 
+/** ?firstsync=1: accounts held in their first sync (no mail, headers at 60%). */
+const FIRST_SYNC = new Set<string>();
+
 let simStarted = false;
 function startSimulation() {
   if (simStarted) return;
@@ -790,6 +821,10 @@ function startSimulation() {
   accounts.forEach((a, i) => {
     if (a.state === "needs-auth") {
       setTimeout(() => setAccountState(a.id, "needs-auth", a.detail), 300);
+      return;
+    }
+    if (FIRST_SYNC.has(a.id)) {
+      setTimeout(() => setAccountState(a.id, "syncing", null, 0.6), 300);
       return;
     }
     const steps = [0.1, 0.35, 0.6, 0.85, 1];

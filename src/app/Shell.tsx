@@ -4,7 +4,7 @@ import { api, inTauri, type Mailbox, type Participant, type Role, type ThreadRow
 import { OverlayError, selectionAfterRemoval, viewKey as overlayViewKey, type Action, type BulkSelection, type Notice } from "../lib/overlay";
 import { plural, viewAccount, viewKey, viewTitle } from "../lib/format";
 import { chordFromEvent, keymap } from "../lib/keys";
-import { chordOptions } from "./chordHint";
+import { chordOptions, moreCmds } from "./chordHint";
 import { msUntilMidnight } from "../lib/time";
 import { lazyPreload } from "../lib/lazy";
 import { ThreadList } from "../features/threads/ThreadList";
@@ -40,8 +40,8 @@ import { SEARCH_VIEW, useSearchMode } from "../features/search/useSearchMode";
 import { addRecentSearch } from "../features/search/recent";
 import { useAppData, type AccountLive } from "./data";
 import { useCommand } from "./keyboard";
-import { accountColor } from "../lib/format";
-import { Sidebar } from "./Sidebar";
+import { accountColor, accountShortName } from "../lib/format";
+import { Sidebar, useRail, type SidebarExtra } from "./Sidebar";
 // M4 workflow: snooze, scheduled sends, split inbox.
 import { WhenPicker } from "../features/snooze/WhenPicker";
 import { SnoozedView } from "../features/snooze/SnoozedView";
@@ -1389,6 +1389,38 @@ export function Shell() {
   // Failed / unknown / late-held sends: Scheduled badge + a persistent notice. A click works
   // whatever is open (it is not a key), so it calls the handler, not the gated command.
   const outbox = useOutboxAttention(goScheduled);
+  // The sidebar is memoised: its props keep their identity unless what it shows changed.
+  const goScheduledRef = useRef(goScheduled);
+  goScheduledRef.current = goScheduled;
+  const sidebarExtras = useMemo<SidebarExtra[]>(
+    () => [
+      {
+        id: "scheduled",
+        title: "Scheduled",
+        cmd: "go.scheduled",
+        group: "records",
+        // Promoted out of More only while a send waits for its time or needs the user; an
+        // ordinary send in its undo window is neither.
+        present: outbox.scheduled + outbox.needsYou > 0,
+        active: panel === "scheduled",
+        count: outbox.scheduled + outbox.needsYou,
+        danger: outbox.needsYou > 0,
+        note: "Sends at the time you picked.",
+        onClick: () => goScheduledRef.current(),
+      },
+    ],
+    [outbox.scheduled, outbox.needsYou, panel],
+  );
+  const sidebarThinkLater = useMemo(
+    () => ({ count: thinkLaterStore.count(), parkedUnread: thinkLaterStore.parkedUnread(), parkedUnreadBy: (id: string) => thinkLaterStore.parkedUnreadBy(id) }),
+    [tlV], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  const sidebarAddAccount = useCallback(() => setAdding(true), []);
+  const openSettingsRef = useRef(openSettings);
+  openSettingsRef.current = openSettings;
+  const sidebarOpenAccounts = useCallback(() => void openSettingsRef.current("accounts")(), []);
+  const rail = useRail();
+  const railMore = useMemo(() => (rail ? moreCmds(sidebarExtras) : undefined), [rail, sidebarExtras]);
   const splitKeys = !modal && !ownList && !openId && !focusOn && view.kind === "split" && splitsEnabled(splits);
   const switchSplit = (dir: 1 | -1) => {
     const id = splitsEnabled(splits) ? stepSplit(splits, view.kind === "split" ? view.id : null, dir) : null;
@@ -1732,28 +1764,13 @@ export function Shell() {
       <Sidebar
         view={baseView}
         onView={setView}
-        extras={[
-          {
-            id: "scheduled",
-            title: "Scheduled",
-            cmd: "go.scheduled",
-            group: "records",
-            // Promoted out of More only while a send waits for its time or needs the user; an
-            // ordinary send in its undo window is neither.
-            present: outbox.scheduled + outbox.needsYou > 0,
-            active: panel === "scheduled",
-            count: outbox.scheduled + outbox.needsYou,
-            danger: outbox.needsYou > 0,
-            note: "Sends at the time you picked.",
-            onClick: goScheduled,
-          },
-        ]}
+        extras={sidebarExtras}
         accounts={accountsArr}
         mailboxes={sidebarMailboxes}
-        onAddAccount={() => setAdding(true)}
-        onOpenAccounts={openSettings("accounts")}
+        onAddAccount={sidebarAddAccount}
+        onOpenAccounts={sidebarOpenAccounts}
         keysEnabled={!modal}
-        thinkLater={{ count: thinkLaterStore.count(), parkedUnread: thinkLaterStore.parkedUnread(), parkedUnreadBy: (id) => thinkLaterStore.parkedUnreadBy(id) }}
+        thinkLater={sidebarThinkLater}
       />
       <main className="main">
         {focus && (
@@ -1802,6 +1819,7 @@ export function Shell() {
           <span className="main-bar-spacer" data-tauri-drag-region />
           <SyncSummary
             accounts={accountsArr}
+            inSidebar={!focusOn && !rail}
             onReauth={reauthAccount}
             onCancelReauth={() => void cancelReauth({ cancel: () => api.oauthCancel() })}
             onOpenAccounts={() => {
@@ -1899,7 +1917,7 @@ export function Shell() {
         )}
       </main>
 
-      <ChordHint sidebar={!focusOn} />
+      <ChordHint sidebar={!focusOn} alsoShow={railMore} />
       {remindPick && (
         <WhenPicker
           title="Remind me"
@@ -2052,11 +2070,15 @@ export function Shell() {
 
 function SyncSummary({
   accounts,
+  inSidebar,
   onReauth,
   onCancelReauth,
   onOpenAccounts,
 }: {
   accounts: AccountLive[];
+  /** The expanded sidebar is on screen: its attention slot is the one home for a sign-in or a
+   *  sync error (and for everything offline), so this notice does not repeat it. */
+  inSidebar: boolean;
   onReauth: (a: AccountLive) => void;
   onCancelReauth: () => void;
   onOpenAccounts: () => void;
@@ -2067,20 +2089,23 @@ function SyncSummary({
   const reauth = useReauth(action?.kind === "reauth" ? action.account.id : "");
   // Syncing and pending changes are the sync indicator's (bottom right); this is for what needs
   // the user: sign-in, errors, offline.
-  const bad = accounts.filter((a) => a.state === "needs-auth" || a.state === "error");
+  const bad = inSidebar ? [] : accounts.filter((a) => a.state === "needs-auth" || a.state === "error");
   const offline = accounts.filter((a) => a.state === "offline");
+  const allOffline = offline.length > 0 && offline.length === accounts.length;
+  // The same short name as the sidebar ("larkhill.co"); the address is in the tooltip.
+  const short = (a: AccountLive) => accountShortName(a, accounts);
   let text = "";
   let cls = "";
   if (bad.length) {
-    text = bad.length === 1 ? `${bad[0].email} needs attention` : `${bad.length} accounts need attention`;
+    text = bad.length === 1 ? `${short(bad[0])} needs attention` : `${bad.length} accounts need attention`;
     cls = "is-warn";
-  } else if (offline.length) {
-    text = "Offline";
+  } else if (offline.length && !(inSidebar && allOffline)) {
+    text = offline.length === 1 && accounts.length > 1 ? `${short(offline[0])} offline` : "Offline";
     cls = "is-muted";
   }
   if (!text) return null;
   const title = accounts.map((a) => `${a.email}: ${a.state}`).join("\n");
-  if (action) {
+  if (action && bad.length) {
     const one = action.kind === "reauth" ? accounts.find((a) => a.id === action.account.id) : undefined;
     const waiting = reauth?.phase === "waiting";
     return (
@@ -2093,9 +2118,9 @@ function SyncSummary({
         {one && waiting
           ? "Waiting for browser… · Cancel"
           : one && one.provider === "imap"
-            ? `${one.email} needs its password · Enter password`
+            ? `${short(one)} needs its password · Enter password`
             : one
-              ? `${one.email} needs sign-in · Sign in again`
+              ? `${short(one)} needs sign-in · Sign in again`
               : text}
       </button>
     );
@@ -2130,7 +2155,7 @@ function EmptyView({ view, syncing }: { view: View; syncing: boolean }) {
   );
 }
 
-function ChordHint({ sidebar }: { sidebar: boolean }) {
+function ChordHint({ sidebar, alsoShow }: { sidebar: boolean; alsoShow?: ReadonlySet<string> }) {
   const [seq, setSeq] = useState<string | null>(null);
   useEffect(() => keymap.onPendingChange(setSeq), []);
   useEffect(() => {
@@ -2139,7 +2164,7 @@ function ChordHint({ sidebar }: { sidebar: boolean }) {
     return () => clearTimeout(t);
   }, [seq]);
   if (!seq) return null;
-  const opts = seq === "g" ? chordOptions(sidebar) : null;
+  const opts = seq === "g" ? chordOptions(sidebar, alsoShow) : null;
   return (
     <div className="chord-hint" role="status">
       <kbd>{seq.toUpperCase()}</kbd>

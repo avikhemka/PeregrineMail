@@ -3,7 +3,7 @@
 // "acc:<accountId>", "label:<lowercased path>". Read synchronously for the first render (no
 // flash), written after the change (off the click path). Anything unreadable means all closed.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 export const FOLDS_KEY = "pg.sidebar.folds";
 export const FOLDS_CAP = 500;
@@ -28,12 +28,13 @@ export function writeFolds(open: ReadonlySet<string>): void {
   }
 }
 
-/** Drops ids for accounts and labels that no longer exist. */
-export function pruneFolds(open: ReadonlySet<string>, accountIds: ReadonlySet<string>, labelKeys: ReadonlySet<string>): Set<string> {
+/** Drops ids for accounts and labels that no longer exist. `labelKeys` null: the labels are not
+ *  all listed yet (an account still loading its folders), so label ids are kept as they are. */
+export function pruneFolds(open: ReadonlySet<string>, accountIds: ReadonlySet<string>, labelKeys: ReadonlySet<string> | null): Set<string> {
   const out = new Set<string>();
   for (const id of open) {
     if (id.startsWith("acc:") && !accountIds.has(id.slice(4))) continue;
-    if (id.startsWith("label:") && !labelKeys.has(id.slice(6))) continue;
+    if (labelKeys && id.startsWith("label:") && !labelKeys.has(id.slice(6))) continue;
     out.add(id);
   }
   return out;
@@ -78,6 +79,5 @@ export function useFolds(): Folds {
   const replace = useCallback((next: Set<string>) => {
     setOpen((cur) => (next.size === cur.size && [...next].every((x) => cur.has(x)) ? cur : next));
   }, []);
-  const isOpen = useCallback((id: string) => open.has(id), [open]);
-  return { open, isOpen, toggle, set, replace };
+  return useMemo(() => ({ open, isOpen: (id: string) => open.has(id), toggle, set, replace }), [open, toggle, set, replace]);
 }

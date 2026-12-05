@@ -253,7 +253,7 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
   await app.until((s) => s.cursor?.index >= 1, "J after clicking the rail");
   // ⌘⇧\ is not an alias of ⌘\.
   await app.press("mod+shift+backslash");
-  await sleep(250);
+  await app.settle(250);
   assert.equal((await sb(app)).collapsed, true, "⌘⇧\\ did not toggle");
   // An account disc opens its flyout; the folders there carry their path and counts in the tooltip.
   await app.click(`${NAV} .sb-acc-head`);
@@ -261,6 +261,8 @@ test("The rail: icons are clickable, tooltips name the view and its keys, unread
   const subs = await app.eval(() => [...document.querySelectorAll(".sb-flyout .sb-subitem")].map((b) => b.getAttribute("data-tip")));
   assert.ok(subs.length >= 3, `account folders in the flyout (${subs.length})`);
   for (const t of subs) assert.match(t ?? "", / · [\d,]+ conversations/, `folder tooltip has its path and size (${t})`);
+  // Its Inbox comes first and says how many are unread.
+  assert.match(subs[0] ?? "", / · [\d,]+ conversations · [\d,]+ unread$/, `the flyout's Inbox tooltip ends with its unread count (${subs[0]})`);
   await app.press("escape");
   await app.page.waitForSelector(".sb-flyout", { state: "detached" });
   // No sub-list ever renders on the rail; the footer is the mark alone, at the bottom.
@@ -529,4 +531,111 @@ test("Rail flyouts: More (Esc returns focus, Trash opens Trash), an account (↵
   await app.page.waitForSelector(".sb-flyout[data-for=labels] .sb-tree");
   await app.press("left");
   await navUntil(app, (x) => !x.flyout, "← closes it");
+});
+
+/** Polls an async check (DOM reads) until it holds. */
+async function waitFor(app, fn, what, timeout = 4000) {
+  const t0 = Date.now();
+  for (;;) {
+    if (await fn().catch(() => false)) return;
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out waiting for ${what}`);
+    await sleep(25);
+  }
+}
+
+/** The open flyout's box against the window. */
+const flyBox = (app) =>
+  app.eval(() => {
+    const f = document.querySelector(".sb-flyout");
+    if (!f) return null;
+    const r = f.getBoundingClientRect();
+    return { top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight, scrolls: f.scrollHeight > f.clientHeight + 1, rows: f.querySelectorAll(".sb-item").length };
+  });
+
+test("Rail flyout in a short window: opening a label parent inside it keeps it inside the window, scrolling", { covers: ["sidebar.flyout@sidebar"], query: { labels: "40" } }, async (app) => {
+  await app.page.setViewportSize({ width: 1280, height: 480 });
+  await app.press("mod+backslash");
+  await collapsedIs(app, true, "collapsed");
+  await focusRow(app, "[data-flyout=labels]");
+  await app.press("enter");
+  await app.page.waitForSelector(".sb-flyout[data-for=labels] .sb-tree");
+  let box = await flyBox(app);
+  assert.ok(box.top >= 0 && box.bottom <= box.vh, `inside the window when opened (${JSON.stringify(box)})`);
+  // Open a parent from the keyboard (→ on it), then another by its chevron.
+  await app.eval(() => document.querySelector(".sb-flyout .sb-labelrow[aria-expanded=false]").focus());
+  await app.press("right");
+  await waitFor(app, async () => (await app.eval(() => document.querySelectorAll(".sb-flyout .sb-labelrow[aria-expanded=true]").length)) >= 1, "a parent opened in the flyout");
+  await app.click(".sb-flyout .sb-labelrow[aria-expanded=false] .sb-twisty");
+  await waitFor(app, async () => (await app.eval(() => document.querySelectorAll(".sb-flyout .sb-labelrow[aria-expanded=true]").length)) >= 2, "a second parent opened by its chevron");
+  await app.settle(120);
+  box = await flyBox(app);
+  assert.ok(box.top >= 0 && box.bottom <= box.vh, `still inside the window (${JSON.stringify(box)})`);
+  assert.ok(box.scrolls, `it scrolls inside instead (${JSON.stringify(box)})`);
+  // The last row can be scrolled into view and reached.
+  const last = await app.eval(() => {
+    const f = document.querySelector(".sb-flyout");
+    f.scrollTop = f.scrollHeight;
+    const rows = f.querySelectorAll(".sb-item");
+    const r = rows[rows.length - 1].getBoundingClientRect();
+    return { bottom: Math.round(r.bottom), vh: innerHeight };
+  });
+  assert.ok(last.bottom <= last.vh, `the last row is reachable (${JSON.stringify(last)})`);
+  // Tab out of it closes it.
+  await app.eval(() => document.querySelector(".sb-flyout .sb-item").focus());
+  await app.press("shift+tab");
+  await navUntil(app, (x) => !x.flyout, "Shift+Tab out of the flyout closes it");
+  await app.page.setViewportSize({ width: 1280, height: 800 });
+});
+
+test("Needs sign-in on the rail: the warning opens that account's flyout with Sign in again; expanded, the sidebar is the one place that says it", { covers: ["sidebar.flyout@sidebar"], query: { needsauth: "1" } }, async (app) => {
+  const bar = () => app.eval(() => document.querySelector(".main-bar .sync-summary")?.textContent ?? "");
+  await app.page.waitForSelector(`${NAV} .sb-status .sb-acc-alert`);
+  assert.doesNotMatch(await bar(), /sign-in/i, "expanded: no second sign-in notice in the main bar");
+  await app.press("mod+backslash");
+  await collapsedIs(app, true, "collapsed");
+  await app.page.waitForSelector(`${NAV} .sb-attn.is-danger`);
+  const tip = await app.eval((nav) => document.querySelector(`${nav} .sb-attn`).getAttribute("data-tip"), NAV);
+  assert.equal(tip, "larkhill.co needs sign-in: Microsoft asked to sign in again.", "the tooltip says it once, then the detail");
+  // On the rail the main bar keeps its notice (the warning is small), with the sidebar's name.
+  await waitFor(app, async () => /larkhill\.co needs sign-in/.test(await bar()), "the rail keeps the main bar's notice");
+  await app.click(`${NAV} .sb-attn`);
+  await app.page.waitForSelector(".sb-flyout[data-for^='acc:'] .sb-acc-alert .sb-acc-alert-btn");
+  const fly = await app.eval(() => {
+    const f = document.querySelector(".sb-flyout");
+    return { role: f.getAttribute("role"), text: f.querySelector(".sb-acc-alert").textContent, focus: document.activeElement?.textContent ?? null, folders: f.querySelectorAll(".sb-subitem").length };
+  });
+  assert.equal(fly.role, "dialog");
+  assert.match(fly.text, /larkhill\.co needs sign-in.*Sign in again/, `the flyout has the sign-in (${fly.text})`);
+  assert.equal(fly.focus, "Sign in again", "focus starts on the way to fix it");
+  assert.ok(fly.folders >= 3, "its folders are still there");
+  await app.press("escape");
+  await navUntil(app, (x) => !x.flyout, "Esc closes it");
+});
+
+test("G on the rail: the chord hint lists the views folded under More (Trash, Spam, Scheduled), also in a narrow window", { covers: ["sidebar.chordHints@list", "go.trash@list"] }, async (app) => {
+  const hint = () => app.eval(() => {
+    const h = document.querySelector(".chord-hint-opts");
+    return h && getComputedStyle(h).display !== "none" ? h.textContent : null;
+  });
+  await app.press("mod+backslash");
+  await collapsedIs(app, true, "collapsed");
+  await app.press("g");
+  await waitFor(app, async () => /Trash/.test((await hint()) ?? ""), "rail: the hint lists Trash");
+  const text = await hint();
+  for (const t of ["Trash", "Spam", "Scheduled", "Focus mode"]) assert.ok(text.includes(t), `${t} in the hint (${text})`);
+  assert.ok(!text.includes("Inbox"), `rows the rail shows are not repeated (${text})`);
+  const more = await app.eval((nav) => getComputedStyle(document.querySelector(`${nav} [data-flyout=more]`)).opacity, NAV);
+  assert.equal(more, "1", "the rail's More is not dimmed: its keys are in the hint");
+  await app.press("#");
+  await app.until((s) => s.title === "Trash", "G # on the rail opens Trash");
+  // Narrow window: the same.
+  await app.press("mod+backslash");
+  await collapsedIs(app, false, "expanded");
+  await app.page.setViewportSize({ width: 800, height: 800 });
+  await app.settle(120);
+  await app.press("g");
+  await waitFor(app, async () => /Spam/.test((await hint()) ?? ""), "narrow: the hint lists Spam");
+  await app.press("!");
+  await app.until((s) => s.title === "Spam", "G ! in a narrow window opens Spam");
+  await app.page.setViewportSize({ width: 1280, height: 800 });
 });
