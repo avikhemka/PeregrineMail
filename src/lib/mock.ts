@@ -1360,7 +1360,7 @@ function syncStorm(hz: number) {
     threadEmail: string | null;
     threadReason: Reason | null;
   };
-  type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout>; followUpDays?: number | null; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean } | null; lateSendAt?: number | null };
+  type Out = { id: string; draftId: string; accountId: string; headerMessageId: string; subject: string; to: Participant[]; state: string; sendAt: number | null; createdAt: number; updatedAt: number; error: string | null; interrupted: boolean; attempts: number; threadId: string | null; timer?: ReturnType<typeof setTimeout>; followUpDays?: number | null; remind?: { at?: number; afterSendSecs?: number; ifNoReply: boolean } | null; lateSendAt?: number | null; scheduledFor?: number | null };
   const SEND_FAIL = params.get("sendfail") === "1";
   let failNext = false;
   // Review fixes: __peregrineMock.unknownNextSend() ends the next send "unknown" (never seen
@@ -1616,7 +1616,7 @@ function syncStorm(hz: number) {
     const id = `out-${++seq}`;
     // M4 (SND-2): sendAt → "scheduled" until then.
     const later = opts.sendAt != null && opts.sendAt > nowSec();
-    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: later ? "scheduled" : "held", sendAt: later ? Number(opts.sendAt) : null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId, followUpDays: opts.followUpDays ?? null, remind: opts.remind ?? (opts.followUpDays ? { afterSendSecs: opts.followUpDays * 86400, ifNoReply: true } : null) };
+    const o: Out = { id, draftId: d.draftId, accountId: d.accountId, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: later ? "scheduled" : "held", sendAt: later ? Number(opts.sendAt) : null, scheduledFor: later ? Number(opts.sendAt) : null, createdAt: nowSec(), updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: d.threadId, followUpDays: opts.followUpDays ?? null, remind: opts.remind ?? (opts.followUpDays ? { afterSendSecs: opts.followUpDays * 86400, ifNoReply: true } : null) };
     // Same rule as the backend (send.rs remind_from_options): an absolute reminder must be after the send time.
     if (o.remind?.at != null && o.remind.at <= (later ? Number(opts.sendAt) : nowSec())) throw { code: "invalid", message: "the reminder must be after the send time" };
     const releaseAt = later ? Number(opts.sendAt) : nowSec() + win;
@@ -1689,6 +1689,7 @@ function syncStorm(hz: number) {
     if (o.state !== "scheduled" && o.state !== "held") throw { code: "conflict", message: "Already on its way" };
     (o as Out & { needsConfirmation?: boolean }).needsConfirmation = false;
     o.sendAt = null;
+    o.scheduledFor = null; // like outbox_clear_scheduled_for: answered, it goes now
     arm(o, d, 0);
     return { ...o, timer: undefined };
   });
@@ -1703,6 +1704,7 @@ function syncStorm(hz: number) {
     (o as Out & { needsConfirmation?: boolean; lateSendAt?: number | null }).needsConfirmation = false;
     (o as Out & { lateSendAt?: number | null }).lateSendAt = null;
     o.sendAt = at;
+    o.scheduledFor = at;
     setOut(o, "scheduled");
     arm(o, d, (at - nowSec()) * 1000);
     return { ...o, timer: undefined };
@@ -1721,7 +1723,7 @@ function syncStorm(hz: number) {
     };
     drafts.set(draftId, d);
     const due = nowSec() - 3 * 3600;
-    const o = { id: `out-${++seq}`, draftId, accountId: acc.id, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: "scheduled", sendAt: null, createdAt: due - 86400, updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: null, needsConfirmation: true, lateSendAt: due } as Out;
+    const o = { id: `out-${++seq}`, draftId, accountId: acc.id, headerMessageId: d.headerMessageId, subject: d.subject, to: d.to, state: "scheduled", sendAt: null, scheduledFor: due, createdAt: due - 86400, updatedAt: nowSec(), error: null, interrupted: false, attempts: 0, threadId: null, needsConfirmation: true, lateSendAt: due } as Out;
     d.outboxId = o.id;
     outbox.set(o.id, o);
     if (emit) emitMock("outbox:late", { outboxId: o.id, accountId: acc.id, sendAt: due, lateBySec: 3 * 3600 });
@@ -1762,6 +1764,7 @@ function syncStorm(hz: number) {
     if (dup && !confirmDuplicate) throw { code: "conflict", message: "this message may already have been delivered: confirm sending it again" };
     o.attempts++;
     d.outboxId = o.id;
+    o.scheduledFor = null;
     setOut(o, "queued");
     arm(o, d, 0);
     return { ...o, timer: undefined };
@@ -1769,7 +1772,7 @@ function syncStorm(hz: number) {
 
   registerMockCommand("outbox_list", async () => {
     await latency(1, 4);
-    return [...outbox.values()].map(({ timer: _t, threadId: _th, ...o }) => o);
+    return [...outbox.values()].map(({ timer: _t, threadId: _th, ...o }) => ({ ...o, scheduledFor: o.scheduledFor ?? null }));
   });
 
   // Contacts: everyone in the generated mail, plus a few colleagues at larkhill.co.
@@ -1814,6 +1817,18 @@ function syncStorm(hz: number) {
   const mock = typeof window === "undefined" ? undefined : (window as unknown as { __peregrineMock?: Record<string, unknown> }).__peregrineMock;
   if (mock) {
     mock.failNextSend = () => (failNext = true);
+    // e2e: fail one send for good now (e.g. after its undo window), as the engine would report it.
+    mock.failSend = (outboxId: string) => {
+      const o = outbox.get(String(outboxId));
+      if (!o || o.state === "sent" || o.state === "cancelled") return false;
+      clearTimeout(o.timer);
+      const d = drafts.get(o.draftId);
+      if (d) d.outboxId = null;
+      setOut(o, "failed", "SendDraftTask: The server rejected the message (550 5.7.1 sender not allowed)");
+      return true;
+    };
+    // e2e: the outbox as outbox_list reports it.
+    mock.outbox = () => [...outbox.values()].map((o) => ({ id: o.id, state: o.state, threadId: o.threadId, scheduledFor: o.scheduledFor ?? null }));
     mock.unknownNextSend = () => (unknownNext = true);
     mock.partialNextSend = () => (partialNext = true);
     mock.failNextUpdate = () => (failUpdate = true);

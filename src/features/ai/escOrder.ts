@@ -23,7 +23,7 @@ export function summaryCardShown(): boolean {
 
 // The last element pressed with the pointer. A click on something in the composer that does not
 // take focus (its title, blank space, and in WKWebView every button and checkbox: Attach, Send
-// later, From, "Mark done after sending") leaves focus on <body>, yet the owner is working in
+// later, From, Signature) leaves focus on <body>, yet the owner is working in
 // the composer: Esc must still be the composer's.
 let lastPointer: Element | null = null;
 if (typeof document !== "undefined") {

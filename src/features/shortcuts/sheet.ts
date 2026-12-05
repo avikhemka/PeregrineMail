@@ -51,7 +51,8 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true): Shee
   // The AI bar and its menu only exist once a provider key is set (AI-1); dim them otherwise.
   const row = (id: string, title: string, keys: string[], note?: string): SheetRow => ({ id: `composer:${id}`, title, keys, group: g, live: id === "ai" || id.startsWith("ai-") ? aiOn : true, note });
   return [
-    row("send", "Send", keyOf("composer.send")),
+    row("send", "Send (on a reply, archives it if Settings → Compose says so)", keyOf("composer.send")),
+    row("send-alt", "Send the other way (archive the conversation or keep it)", keyOf("composer.sendAlt")),
     row("ai", "Open the AI bar (draft, edit the selection or the whole email)", keyOf("ai.compose")),
     row("ai-shorten", "Shorten", ["mod+1"], "AI bar, or text selected in the body"),
     row("ai-lengthen", "Lengthen", ["mod+2"], "AI bar, or text selected in the body"),

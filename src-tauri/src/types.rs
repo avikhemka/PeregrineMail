@@ -687,6 +687,11 @@ pub struct OutboxItemView {
     /// held | scheduled | queued | sending | confirm-pending | sent | failed | unknown
     pub state: String,
     pub send_at: Option<i64>,
+    /// The time an explicit Send later picked (kept after release, cleared by "Send now" and
+    /// by a retry). Null for an ordinary send in its undo window: Scheduled lists only rows
+    /// that have one, or that need the user.
+    #[serde(default)]
+    pub scheduled_for: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
     pub error: Option<String>,

@@ -70,6 +70,29 @@ test(
 );
 
 test(
+  "Focus: ⌘↵ (Send and mark done) on the walk's conversation advances exactly once; Z brings it and its draft back",
+  { covers: ["composer.send@composer", "triage.undo@focus"], timeout: 30_000 },
+  async (app) => {
+    let s = await startFocus(app);
+    const a = s.thread.id;
+    const left0 = s.focusMode.left;
+    await app.press("r");
+    s = await app.until((x) => x.composer?.focused, "the reply composer");
+    for (let i = 0; i < 80 && !(await app.eval(() => document.querySelectorAll("section.composer .token:not(.token--pending)").length)); i++) await sleep(25);
+    await app.type("On it.");
+    await app.press("mod+enter");
+    s = await app.until((x) => !x.composer && x.thread && x.thread.id !== a && x.focusMode.left === left0 - 1, "sent and done: the next conversation opens, one fewer left", 8000);
+    const b = s.thread.id;
+    await app.settle(400);
+    s = await app.state();
+    assert.equal(s.focusMode.left, left0 - 1, "one decision, not two");
+    assert.equal(s.thread?.id, b, "the walk moved once");
+    await app.press("z");
+    s = await app.until((x) => x.thread?.id === a && x.focusMode.left === left0 && x.composer, "Z: back to the replied conversation, its draft reopened", 8000);
+  },
+);
+
+test(
   "Think later: T parks the cursor row, a selection and the open conversation (they leave the inbox); Z puts the newest back",
   { covers: ["thinkLater.toggle@list", "thinkLater.toggle@selection", "thinkLater.toggle@thread"] },
   async (app) => {

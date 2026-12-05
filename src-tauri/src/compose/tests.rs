@@ -1266,6 +1266,26 @@ fn editing_a_scheduled_send_keeps_its_time() {
     assert!(serde_json::to_value(&back).unwrap().get("scheduledFor").is_none());
 }
 
+/// Scheduled lists only explicit schedules: `outbox_list` reports `scheduledFor` for a
+/// send-later row and null for an ordinary send in its undo window.
+#[test]
+fn outbox_list_reports_scheduled_for_only_for_send_later() {
+    let e = env();
+    let at = now_unix() + 3600;
+    let d1 = e.c.draft_create(new_args(&["bob@ext.test"])).unwrap();
+    let later = e.c.draft_send(&d1.draft_id, SendOptions { send_at: Some(at), ..Default::default() }).unwrap();
+    let d2 = e.c.draft_create(new_args(&["carol@ext.test"])).unwrap();
+    let plain = e.c.draft_send(&d2.draft_id, SendOptions::default()).unwrap();
+    let list = e.c.outbox_list().unwrap();
+    let find = |id: &str| list.iter().find(|i| i.id == id).unwrap();
+    assert_eq!(find(&later.outbox_id).scheduled_for, Some(at));
+    assert_eq!(find(&plain.outbox_id).scheduled_for, None);
+    let json = serde_json::to_value(find(&later.outbox_id)).unwrap();
+    assert_eq!(json["scheduledFor"], at);
+    let json = serde_json::to_value(find(&plain.outbox_id)).unwrap();
+    assert!(json["scheduledFor"].is_null());
+}
+
 /// CMP-6: a pasted file (bytes, no path) becomes an ordinary attachment; a name with a path in
 /// it, or a payload over 25 MB, is refused and leaves nothing behind.
 #[test]

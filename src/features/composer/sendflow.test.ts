@@ -7,11 +7,12 @@ import type { DraftState, OutboxUpdateEvent, SendOptions } from "../../lib/api";
 let outboxCb: ((e: OutboxUpdateEvent) => void) | null = null;
 
 const draftSend = vi.fn<(id: string, o: SendOptions) => Promise<{ outboxId: string; releaseAt: number; archiveThreadId: string | null }>>();
+const sendUndo = vi.fn<(id: string) => Promise<unknown>>();
 vi.mock("./api-compose", async (orig) => ({
   ...(await orig<typeof import("./api-compose")>()),
   composeApi: {
     draftSend: (id: string, o: SendOptions) => draftSend(id, o),
-    sendUndo: vi.fn(),
+    sendUndo: (id: string) => sendUndo(id),
     onOutboxUpdate: (cb: (e: OutboxUpdateEvent) => void) => {
       outboxCb = cb;
       return Promise.resolve(() => {});
@@ -26,7 +27,7 @@ vi.mock("../../app/toasts", () => ({
   dismissToast: () => {},
 }));
 
-const { latestHeldSend, sendDraft, withPatch, _resetForTests, ownsOutbox } = await import("./sendController");
+const { latestHeldSend, sendDraft, withPatch, _resetForTests, ownsOutbox, undoSendAndDone } = await import("./sendController");
 const { markDraftClosed, markDraftOpen, takeRecoverable, isInlinePart } = await import("./recovery");
 
 const draft = (over: Partial<DraftState> = {}): DraftState => ({
@@ -119,6 +120,91 @@ describe("send controller", () => {
     outboxCb!(ev("failed", Date.now() / 1000 + 15));
     outboxCb!(ev("failed"));
     expect(updates[updates.length - 1]?.patch.text).toBe("Couldn’t send your message");
+  });
+});
+
+describe("send and mark done (CMP-8): done on the keypress, linked to the send", () => {
+  beforeEach(() => {
+    _resetForTests();
+    draftSend.mockReset();
+    sendUndo.mockReset();
+  });
+  const ev = (id: string, state: OutboxUpdateEvent["state"], extra: Partial<OutboxUpdateEvent> = {}): OutboxUpdateEvent => ({ outboxId: id, accountId: "a", headerMessageId: "<h@x>", state, error: null, ...extra });
+
+  it("never asks the backend to archive, and a release does nothing", async () => {
+    draftSend.mockResolvedValue({ outboxId: "r1", releaseAt: Date.now() / 1000 + 10, archiveThreadId: null });
+    const restoreDone = vi.fn();
+    const reopen = vi.fn();
+    await sendDraft(req({ markDone: true, threadId: "t1" }), { reopen, doneAction: {}, restoreDone });
+    expect(draftSend.mock.calls[0][1]).not.toHaveProperty("archiveThread");
+    outboxCb!(ev("r1", "queued"));
+    outboxCb!(ev("r1", "sending"));
+    outboxCb!(ev("r1", "confirm-pending"));
+    outboxCb!(ev("r1", "sent"));
+    expect(restoreDone).not.toHaveBeenCalled();
+    expect(reopen).not.toHaveBeenCalled();
+  });
+
+  it("says “Sent and marked done” in the one send toast", async () => {
+    draftSend.mockResolvedValue({ outboxId: "r2", releaseAt: Date.now() / 1000 + 10, archiveThreadId: null });
+    updates.length = 0;
+    await sendDraft(req({ markDone: true, threadId: "t1" }), { reopen: () => {}, doneAction: {}, restoreDone: () => {} });
+    expect(updates.map((u) => u.patch.text)).toEqual(["Sent and marked done"]);
+  });
+
+  it("a failure after the window puts the conversation back once, without navigating", async () => {
+    draftSend.mockResolvedValue({ outboxId: "f1", releaseAt: Date.now() / 1000, archiveThreadId: null });
+    const restoreDone = vi.fn();
+    updates.length = 0;
+    await sendDraft(req({ markDone: true, threadId: "t1" }), { reopen: () => {}, doneAction: {}, restoreDone }, 0);
+    outboxCb!(ev("f1", "queued"));
+    // An automatic retry is not a failure yet.
+    outboxCb!(ev("f1", "failed", { error: "not sent: engine not running", autoRetryAt: Date.now() / 1000 + 5 }));
+    expect(restoreDone).not.toHaveBeenCalled();
+    outboxCb!(ev("f1", "failed", { error: "550" }));
+    expect(restoreDone).toHaveBeenCalledTimes(1);
+    expect(restoreDone).toHaveBeenCalledWith({ reopen: false });
+    const last = updates[updates.length - 1]?.patch as { text?: string; detail?: string; action?: { label: string } };
+    expect(last.text).toBe("Couldn’t send your message");
+    expect(last.detail).toMatch(/back in your inbox/);
+    expect(last.action?.label).toBe("Open draft");
+  });
+
+  it("an unknown outcome puts it back too", async () => {
+    draftSend.mockResolvedValue({ outboxId: "u1", releaseAt: Date.now() / 1000, archiveThreadId: null });
+    const restoreDone = vi.fn();
+    await sendDraft(req({ markDone: true, threadId: "t1" }), { reopen: () => {}, doneAction: {}, restoreDone }, 0);
+    outboxCb!(ev("u1", "confirm-pending"));
+    outboxCb!(ev("u1", "unknown"));
+    expect(restoreDone).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refused send puts it back (nothing went out)", async () => {
+    draftSend.mockRejectedValue({ code: "app-db", message: "disk I/O error" });
+    const restoreDone = vi.fn();
+    await sendDraft(req({ markDone: true, threadId: "t1" }), { reopen: () => {}, doneAction: {}, restoreDone });
+    expect(restoreDone).toHaveBeenCalledWith({ reopen: false });
+  });
+
+  it("Z inside the window sees the link, and undoes both together", async () => {
+    const done = {};
+    draftSend.mockResolvedValue({ outboxId: "z1", releaseAt: Date.now() / 1000 + 10, archiveThreadId: null });
+    sendUndo.mockResolvedValue(draft());
+    const restoreDone = vi.fn();
+    const reopen = vi.fn();
+    await sendDraft(req({ markDone: true, threadId: "t1" }), { reopen, doneAction: done, restoreDone });
+    expect(latestHeldSend()?.doneAction).toBe(done);
+    expect(await undoSendAndDone("z1")).toBe(true);
+    expect(restoreDone).toHaveBeenCalledWith({ reopen: true });
+    expect(sendUndo).toHaveBeenCalledTimes(1);
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(latestHeldSend()).toBeNull();
+  });
+
+  it("a plain send has no link", async () => {
+    draftSend.mockResolvedValue({ outboxId: "p1", releaseAt: Date.now() / 1000 + 10, archiveThreadId: null });
+    await sendDraft(req(), { reopen: () => {} });
+    expect(latestHeldSend()?.doneAction).toBeNull();
   });
 });
 

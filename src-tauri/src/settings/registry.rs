@@ -286,7 +286,7 @@ pub static KEYS: &[KeyDef] = &[
     },
     KeyDef {
         key: "compose.sendAndMarkDone",
-        doc: "Replies start with “Send and mark done” ticked (CMP-8).",
+        doc: "⌘↵ on a reply sends and marks the conversation done; ⌘⇧↵ just sends. Off: the other way round (CMP-8).",
         default: || json!(true),
         validate: boolean,
     },

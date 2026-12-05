@@ -5,6 +5,17 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased
+
+### Improved
+- `⌘↵` on a reply sends it and marks the conversation done right away, moving you to the next one like `E`. `⌘⇧↵` just sends and keeps you where you are. Settings → Compose → Send and mark done swaps the two. The "Mark done after sending" checkbox is gone; the Send button shows both keys. (#N)
+- `Z` right after sending takes the message back and brings the conversation back too. (#N)
+
+### Fixed
+- Scheduled now lists only mail you scheduled. Messages in their few-second undo window, and messages you already sent, no longer show up there. (#N)
+- Peregrine no longer jumps back to the list a few seconds after you send a reply while you're still reading the conversation. (#N)
+- If a send fails after the undo window, the conversation goes back to your inbox, with the error shown. (#N)
+
 ## 0.2.14 — 5 Dec 2026
 
 Lock in and get to inbox zero one conversation at a time, and give the mail you need to think about a place of its own.

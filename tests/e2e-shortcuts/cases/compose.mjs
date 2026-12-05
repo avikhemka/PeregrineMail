@@ -512,7 +512,7 @@ test("⌘↵ with no recipient explains and stays; with one it sends (Sent toast
   assert.ok(s.toasts.some((t) => /Sent/.test(t)));
 });
 
-test("⌘↵ sends a reply opened in a conversation after Settings open/close and J/K (the composer's own scope)", { covers: ["composer.send@composer"] }, async (app) => {
+test("⌘↵ sends a reply opened in a conversation after Settings open/close and J/K (the composer's own scope); it is marked done and the next opens", { covers: ["composer.send@composer"] }, async (app) => {
   await app.press("mod+,");
   await app.until((x) => x.dialogs.includes("Settings"), "settings");
   await app.press("escape");
@@ -526,8 +526,7 @@ test("⌘↵ sends a reply opened in a conversation after Settings open/close an
   await cmpUntil(app, (x) => x?.title === "Reply" && x.to.chips.length > 0 && x.focus === "body", "reply addressed");
   await app.type("Thanks");
   await app.press("mod+enter");
-  s = await app.until((x) => !x.composer && x.toasts.some((t) => /^Sent/.test(t)), "reply sent");
-  assert.equal(s.thread?.id ?? tid, tid);
+  s = await app.until((x) => !x.composer && x.toasts.includes("Sent and marked done") && x.thread && x.thread.id !== tid, "reply sent, marked done, the next conversation open", 8000);
 });
 
 test("⌘↵ does nothing in the list, a conversation, or the search field", { covers: ["composer.send@list", "composer.send@thread", "composer.send@typing"] }, async (app) => {
@@ -544,6 +543,197 @@ test("⌘↵ does nothing in the list, a conversation, or the search field", { c
   const s = await app.state();
   assert.equal(s.composer, null);
   assert.ok(!s.toasts.some((t) => /^Sent|Scheduling|Sending/.test(t)), `no send toast (${JSON.stringify(s.toasts)})`);
+});
+
+// ── Send vs Send and mark done (CMP-8; docs/send-flow.md) ───────────────
+
+/** Mock settings for the run (written before the app loads). */
+const seedSettings = (values) => localStorage.setItem("pg.mock.settings", JSON.stringify({ values }));
+/** The mock outbox (state per send). */
+const outbox = (app) => app.eval(() => window.__peregrineMock.outbox());
+/** Wait until every send so far has gone out (past its undo window and confirmed). */
+const allSent = (app, timeout = 15_000) =>
+  waitFor(app, async () => {
+    const o = await outbox(app);
+    return o.length > 0 && o.every((x) => x.state === "sent");
+  }, "every send out of its undo window and sent", timeout);
+/** The row after the cursor in the list (what E would land on). */
+const nextRowId = (s) => {
+  const i = s.rows.findIndex((r) => r.id === s.cursor?.id);
+  return s.rows[i + 1]?.id ?? null;
+};
+/** Open the cursor's conversation, R, type: the reply is ready to send. Returns [thread, next row]. */
+async function replyInThread(app) {
+  const l = await listReady(app);
+  const next = nextRowId(l);
+  const s = await app.openThread();
+  await app.press("r");
+  await cmpUntil(app, (x) => x?.title === "Reply" && x.to.chips.length > 0 && x.focus === "body", "reply addressed", 8000);
+  await app.type("Thanks");
+  return [s.thread.id, next];
+}
+/** Esc back to the list and wait for it to show `pred`. */
+async function listThen(app, pred, what) {
+  await app.press("escape");
+  return app.until((x) => !x.thread && x.rows.length > 0 && pred(x), what, 10_000);
+}
+const sendLabels = (app) =>
+  app.eval(() => ({
+    primary: document.querySelector("section.composer .cmp-send")?.textContent.replace(/\s+/g, "") ?? null,
+    alt: document.querySelector("section.composer .cmp-send-alt")?.textContent.replace(/\s+/g, "") ?? null,
+  }));
+
+test("⌘↵ on a reply (Send and mark done on): the conversation leaves the inbox at once and the next opens; nothing moves when the send goes out", { covers: ["composer.send@composer"], init: seedSettings, initArg: { undoSendSeconds: 2 }, timeout: 40_000 }, async (app) => {
+  const [tid, next] = await replyInThread(app);
+  assert.deepEqual(await sendLabels(app), { primary: "Send&done⌘↵", alt: "Sendonly⌘⇧↵" }, "the split Send button shows both keys");
+  await app.press("mod+enter");
+  let s = await app.until((x) => !x.composer && x.thread?.id === next && x.toasts.includes("Sent and marked done"), "marked done on the keypress: the next conversation opens", 8000);
+  await allSent(app);
+  await app.settle(300);
+  s = await app.state();
+  assert.equal(s.thread?.id, next, "still reading the next conversation after the send went out (no jump to the list)");
+  assert.ok(!s.toasts.some((t) => /marked done/.test(t) && t !== "Sent and marked done"), `one toast only (${JSON.stringify(s.toasts)})`);
+  s = await listThen(app, (x) => !x.rows.some((r) => r.id === tid), "the replied conversation is out of the inbox");
+});
+
+test("⌘⇧↵ on a reply (setting on) just sends: you stay on the conversation, and it stays in the inbox", { covers: ["composer.sendAlt@composer"], init: seedSettings, initArg: { undoSendSeconds: 2 }, timeout: 40_000 }, async (app) => {
+  const [tid] = await replyInThread(app);
+  await app.press("mod+shift+enter");
+  let s = await app.until((x) => !x.composer && x.toasts.includes("Sent"), "sent", 8000);
+  assert.equal(s.thread?.id, tid, "the conversation stays open");
+  await allSent(app);
+  await app.settle(300);
+  assert.equal((await app.state()).thread?.id, tid, "still there after the send went out");
+  await listThen(app, (x) => x.rows.some((r) => r.id === tid), "the conversation is still in the inbox");
+});
+
+test("Send and mark done off: ⌘↵ just sends and stays; ⌘⇧↵ sends and moves on", { covers: ["composer.send@composer", "composer.sendAlt@composer"], init: seedSettings, initArg: { undoSendSeconds: 2, "compose.sendAndMarkDone": false }, timeout: 40_000 }, async (app) => {
+  const [tid, next] = await replyInThread(app);
+  assert.deepEqual(await sendLabels(app), { primary: "Send⌘↵", alt: "Send&done⌘⇧↵" }, "the halves swap");
+  await app.press("mod+enter");
+  let s = await app.until((x) => !x.composer && x.toasts.includes("Sent"), "sent", 8000);
+  assert.equal(s.thread?.id, tid, "⌘↵ stays");
+  await app.press("r");
+  await cmpUntil(app, (x) => x?.title === "Reply" && x.to.chips.length > 0 && x.focus === "body", "second reply", 8000);
+  await app.type("One more thing");
+  await app.press("mod+shift+enter");
+  s = await app.until((x) => !x.composer && x.thread?.id === next && x.toasts.includes("Sent and marked done"), "⌘⇧↵: marked done, the next opens", 8000);
+});
+
+test("Z right after ⌘↵ (done): the draft reopens, the conversation is back and open again, the send never goes", { covers: ["composer.send@composer", "triage.undo@thread"], timeout: 30_000 }, async (app) => {
+  const [tid, next] = await replyInThread(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.id === next && x.toasts.includes("Sent and marked done"), "marked done, the next opens", 8000);
+  await waitFor(app, async () => (await outbox(app)).length === 1, "the send is in the outbox");
+  await app.press("z");
+  await cmpUntil(app, (x) => x?.title === "Reply" && /Thanks/.test(x.bodyText), "the draft reopened", 8000);
+  const s = await app.until((x) => x.thread?.id === tid, "the replied conversation is open again", 8000);
+  assert.ok(s.composer, "with its draft");
+  assert.deepEqual(await outbox(app), [], "the send was taken back (send_undo)");
+  await app.press("escape");
+  await app.until((x) => !x.composer, "draft kept");
+  await listThen(app, (x) => x.rows.some((r) => r.id === tid), "the conversation is back in the inbox");
+});
+
+test("Z after the undo window undoes only the mark done: the conversation is back, the mail stays sent", { covers: ["composer.send@composer", "triage.undo@thread"], init: seedSettings, initArg: { undoSendSeconds: 1 }, timeout: 40_000 }, async (app) => {
+  const [tid, next] = await replyInThread(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.id === next, "the next opens", 8000);
+  await allSent(app);
+  await app.press("z");
+  await app.settle(300);
+  let s = await app.state();
+  assert.equal(s.composer, null, "no draft comes back: the mail has gone");
+  assert.ok((await outbox(app)).every((x) => x.state === "sent"), "still sent");
+  await listThen(app, (x) => x.rows.some((r) => r.id === tid), "the conversation is back in the inbox");
+});
+
+test("A send that fails after its window puts the conversation back in the inbox, says so, and does not move the view", { covers: ["composer.send@composer"], init: seedSettings, initArg: { undoSendSeconds: 1 }, timeout: 40_000 }, async (app) => {
+  await app.eval(() => window.__peregrineMock.failNextSend());
+  const [tid, next] = await replyInThread(app);
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.id === next, "the next opens", 8000);
+  const s = await app.until((x) => x.toasts.includes("Couldn’t send your message"), "the failure toast", 15_000);
+  assert.equal(s.thread?.id, next, "the view did not move");
+  const t = await app.eval(() => {
+    const el = [...document.querySelectorAll(".toasts .toast")].find((x) => /Couldn’t send/.test(x.textContent));
+    return { detail: el?.textContent ?? "", action: el?.querySelector(".toast-action")?.textContent ?? null };
+  });
+  assert.match(t.detail, /back in your inbox/);
+  assert.equal(t.action, "Open draft");
+  await listThen(app, (x) => x.rows.some((r) => r.id === tid), "the conversation is back in the inbox");
+});
+
+test("A reply opened from the list, ⌘↵: the row leaves and the cursor moves to the next; no conversation opens", { covers: ["composer.send@composer"], timeout: 30_000 }, async (app) => {
+  const l = await listReady(app);
+  const tid = l.cursor.id;
+  const next = nextRowId(l);
+  await app.press("r");
+  await cmpUntil(app, (x) => x?.title === "Reply" && x.to.chips.length > 0 && x.focus === "body", "reply from the list", 8000);
+  await app.type("Thanks");
+  await app.press("mod+enter");
+  const s = await app.until((x) => !x.composer && !x.thread && x.cursor?.id === next && !x.rows.some((r) => r.id === tid), "the row left, the cursor on the next", 8000);
+  assert.equal(s.thread, null);
+});
+
+test("⌘↵ (done) on the last row lands where E would: the row before it", { covers: ["composer.send@composer"], query: { threads: "40" }, timeout: 40_000 }, async (app) => {
+  let l = await listReady(app);
+  assert.ok(l.rows.length >= 2, `a short inbox with at least two rows (${l.rows.length})`);
+  for (let i = 0; i < 60 && l.cursor.id !== l.rows[l.rows.length - 1].id; i++) {
+    await app.press("j");
+    l = await app.state();
+  }
+  assert.equal(l.cursor.id, l.rows[l.rows.length - 1].id, "on the last row");
+  const tid = l.cursor.id;
+  const prev = l.rows[l.rows.length - 2]?.id ?? null;
+  await app.openThread();
+  await app.press("r");
+  await cmpUntil(app, (x) => x?.title === "Reply" && x.to.chips.length > 0 && x.focus === "body", "reply", 8000);
+  await app.type("Thanks");
+  await app.press("mod+enter");
+  await app.until((x) => !x.composer && x.thread?.id === prev, "the previous conversation opens (as E does on the last row)", 8000);
+  await listThen(app, (x) => !x.rows.some((r) => r.id === tid), "the last row left");
+});
+
+test("⌘⇧↵ does nothing in the list, a conversation, or the search field", { covers: ["composer.sendAlt@list", "composer.sendAlt@thread", "composer.sendAlt@typing"] }, async (app) => {
+  await inertHere(app, "mod+shift+enter", "the list");
+  await app.openThread();
+  await inertHere(app, "mod+shift+enter", "a conversation");
+  await app.press("escape");
+  await listReady(app);
+  await app.press("/");
+  await app.until((x) => x.search?.focused, "search field");
+  await app.type("a");
+  await app.press("mod+shift+enter");
+  await sleep(300);
+  const s = await app.state();
+  assert.equal(s.composer, null);
+  assert.ok(!s.toasts.some((t) => /^Sent|Scheduling|Sending/.test(t)), `no send toast (${JSON.stringify(s.toasts)})`);
+});
+
+test("New mail: ⌘⇧↵ sends like ⌘↵ (nothing to mark done; no second half on the Send button)", { covers: ["composer.sendAlt@composer"] }, async (app) => {
+  await compose(app);
+  await addRecipient(app, "oskar@larkhill.co");
+  await focusBody(app);
+  await app.type("hello");
+  assert.deepEqual(await sendLabels(app), { primary: "Send⌘↵", alt: null });
+  await app.press("mod+shift+enter");
+  const s = await app.until((x) => !x.composer && x.toasts.includes("Sent"), "sent", 8000);
+  assert.ok(!s.toasts.some((t) => /marked done/.test(t)));
+});
+
+test("⌘⇧↵ in the Send later picker schedules with the other send (mark done on a reply)", { covers: ["composer.sendAlt@composer", "composer.sendLater@composer"], init: seedSettings, initArg: { "compose.sendAndMarkDone": false }, timeout: 30_000 }, async (app) => {
+  const [, next] = await replyInThread(app);
+  await app.press("mod+shift+l");
+  await cmpUntil(app, (c) => c.later && c.focus === "when", "Send later picker open");
+  await app.type("tom 9am");
+  await app.press("mod+shift+enter");
+  const s = await app.until((x) => !x.composer && x.toasts.some((t) => /^Scheduled for/.test(t)) && x.thread?.id === next, "scheduled and marked done: the next opens", 8000);
+  assert.ok(s.toasts.length >= 1);
+  const o = await outbox(app);
+  assert.equal(o.length, 1);
+  assert.equal(o[0].state, "scheduled");
+  assert.ok(o[0].scheduledFor > 0, "an explicit schedule");
 });
 
 // ── composer.from (⌘⇧F) and the From switcher ───────────────────────────
@@ -1089,7 +1279,7 @@ test("A reply sent with a reminder: the toast says when; the reminder is listed 
   await app.press("enter");
   let c = await cmpUntil(app, (x) => /^Thu 3 Dec, 09:00 · if no reply$/.test(x.remind), "chip");
   await app.press("mod+enter");
-  let s = await app.until((x) => !x.composer && x.toasts.some((t) => t === "Sent. Reminder Thu 3 Dec, 09:00 if no reply."), "send toast names the reminder");
+  let s = await app.until((x) => !x.composer && x.toasts.some((t) => t === "Sent and marked done. Reminder Thu 3 Dec, 09:00 if no reply."), "send toast names the reminder");
   // Z within the undo window: the composer comes back with the reminder (R14).
   await app.press("z");
   c = await cmpUntil(app, (x) => x?.remind === "Thu 3 Dec, 09:00 · if no reply", "reopened with the reminder");
@@ -1165,7 +1355,8 @@ test("Scheduled: ⌘↵ sends the cursor send now", { covers: ["scheduled.sendNo
   await schUntil(app, (r) => r.length === 1 && r[0].state === "scheduled", "one scheduled");
   await app.press("mod+enter");
   await app.until((x) => x.toasts.some((t) => /Sending now/.test(t)), "Sending now toast");
-  await schUntil(app, (r) => r[0].state !== "scheduled", "no longer scheduled", 4000);
+  // Sent now: it is no longer a scheduled send, so it leaves Scheduled (it will be in Sent mail).
+  await schUntil(app, (r) => r.length === 0, "no longer listed in Scheduled", 6000);
   assert.equal((await app.state()).composer, null);
 });
 

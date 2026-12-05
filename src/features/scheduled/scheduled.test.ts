@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OutboxItemM4 } from "../snooze/api";
-import { canEdit, canReschedule, canSendNow, flatOutbox, isLate, lateSentence, outboxSections, recipientsText, stateText } from "./model";
+import { canEdit, canReschedule, canSendNow, flatOutbox, isLate, lateSentence, needsYou, outboxSections, recipientsText, sectionOf, stateText } from "./model";
 
 const NOW = new Date(2026, 11, 1, 10, 0, 0);
 const sec = (d: Date) => Math.floor(d.getTime() / 1000);
@@ -28,10 +28,10 @@ describe("Scheduled view (SND-3)", () => {
     item("later", "scheduled", { sendAt: sec(new Date(2026, 11, 3, 9)) }),
     item("soon", "scheduled", { sendAt: sec(new Date(2026, 11, 1, 15)) }),
     item("late", "scheduled", { needsConfirmation: true, lateSendAt: nowSec - 3 * 3600 }),
-    item("held", "held"),
+    item("held", "held", { scheduledFor: nowSec - 5 }),
     item("failed", "failed", { error: "550" }),
-    item("sent-old", "sent", { updatedAt: nowSec - 3 * 86400 }),
-    item("sent", "sent"),
+    item("sent-old", "sent", { updatedAt: nowSec - 3 * 86400, scheduledFor: nowSec - 3 * 86400 }),
+    item("sent", "sent", { scheduledFor: nowSec - 60 }),
   ];
   it("groups and orders", () => {
     const s = outboxSections(items, NOW);
@@ -42,6 +42,18 @@ describe("Scheduled view (SND-3)", () => {
       ["Sent", ["sent"]],
     ]);
     expect(flatOutbox(items, NOW).map((i) => i.id)).toEqual(["failed", "late", "soon", "later", "held", "sent"]);
+  });
+  it("lists only mail you scheduled, and failures of any send", () => {
+    const plain = [item("p-held", "held"), item("p-queued", "queued"), item("p-sending", "sending"), item("p-sent", "sent"), item("p-cp", "confirm-pending")];
+    expect(outboxSections(plain, NOW)).toEqual([]);
+    for (const o of plain) expect(sectionOf(o), o.id).toBeNull();
+    // A scheduled send that went out shows under Sent (it confirms the schedule worked).
+    expect(sectionOf(item("s-sent", "sent", { scheduledFor: nowSec - 60 }))).toBe("Sent");
+    expect(sectionOf(item("s-queued", "queued", { scheduledFor: nowSec - 1 }))).toBe("Sending");
+    // A failed or unknown plain send needs you: this is the only place it stays visible.
+    expect(sectionOf(item("p-failed", "failed", { error: "550" }))).toBe("Needs you");
+    expect(sectionOf(item("p-unknown", "unknown"))).toBe("Needs you");
+    expect(needsYou([...plain, item("p-failed", "failed")]).map((o) => o.id)).toEqual(["p-failed"]);
   });
   it("labels states", () => {
     expect(stateText(items[1], NOW)).toBe("Today 3:00 PM");

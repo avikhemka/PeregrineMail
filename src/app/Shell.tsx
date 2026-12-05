@@ -25,7 +25,7 @@ import { Composer, type ComposeInit, type DiscardUndo, type SendRequest } from "
 import { loadIdentities, useIdentitiesFollowAccounts } from "../features/composer/FromSwitcher";
 import { offerRecoveredDrafts, resumeDraftInThread, resumeDraftMessage } from "../features/composer/resume";
 import { useOutboxAttention } from "../features/scheduled/attention";
-import { latestHeldSend, sendDraft, undoSend } from "../features/composer/sendController";
+import { latestHeldSend, sendDraft, undoSend, undoSendAndDone, type SendHooks } from "../features/composer/sendController";
 import type { ComposeKind, DraftState } from "../features/composer/api-compose";
 import { dismissToastKey, showToast, ToastHost } from "./toasts";
 import { quietAction, quietUndo } from "./toastPolicy";
@@ -80,8 +80,10 @@ const AiAsk = lazyPreload(() => import("../features/ai/AiAsk").then((m) => m.AiA
 const SettingsPanel = lazyPreload(() => import("../features/settings/SettingsPanel").then((m) => m.SettingsPanel));
 
 /** doAct options: `text` replaces the undo toast's label; `quiet` drops "Can’t do that here";
- *  `origin` is the view the action was taken in (default: the one on screen). */
-type ActOpts = { text?: string; quiet?: boolean; origin?: View };
+ *  `origin` is the view the action was taken in (default: the one on screen); `silent`: no
+ *  undo toast even where the row stays listed (another toast speaks for it: Send and mark
+ *  done); `focusDecision`: the focus decision it records (default "done"). */
+type ActOpts = { text?: string; quiet?: boolean; origin?: View; silent?: boolean; focusDecision?: "done" | "replied" };
 
 /** Builds an action from the rows it applies to, or (select all) a Rust-side selection. */
 type Make = (sel: readonly ThreadRow[] | BulkSelection, origin: View) => Action;
@@ -661,7 +663,7 @@ export function Shell() {
         // Focus: a decision; the walk opens the next conversation (its order, not the list's).
         if (focusStore.active) {
           // Not part of the walk (opened from an answer's source): back to the walk's own.
-          if (!focusStore.decide(openId, "done")) setOpenId(focusStore.session?.currentId ?? null);
+          if (!focusStore.decide(openId, opts.focusDecision ?? "done")) setOpenId(focusStore.session?.currentId ?? null);
         }
         // Opened from Snoozed: the next conversation is the next snoozed one (the order J / K
         // step through), not the next row of the role view behind it. None left: back to Snoozed.
@@ -672,10 +674,10 @@ export function Shell() {
     // Focus: done / trash / spam / move are decisions even where the row stays listed (a label
     // view keeps an archived conversation).
     if (focusStore.active && openId && !removed.has(openId) && targets.some((t) => t.id === openId) && FOCUS_DECIDES.has(action.kind)) {
-      focusStore.decide(openId, "done");
+      focusStore.decide(openId, opts.focusDecision ?? "done");
     }
     // E is quiet only when the row left the list (search, All mail, Starred keep it: say so).
-    if (quietAction(action, { text: opts.text, removed: removed.size })) {
+    if (opts.silent || quietAction(action, { text: opts.text, removed: removed.size })) {
       quietActions.add(action);
       // P4: routine E/S/U say nothing; an older action's undo toast would now be wrong (Z
       // undoes this one), so it goes.
@@ -760,6 +762,12 @@ export function Shell() {
       return true;
     }
     const held = latestHeldSend();
+    // CMP-8: a send and the mark done its key applied are one step: Z inside the window takes
+    // back both (the conversation comes back and opens again, the draft reopens).
+    if (held?.doneAction && triage.overlay.newestAction === held.doneAction) {
+      void undoSendAndDone(held.outboxId);
+      return true;
+    }
     if (held && held.at > lastTriageAt.current) {
       void undoSend(held.outboxId);
       return true;
@@ -924,26 +932,6 @@ export function Shell() {
   }, []);
   const replyMsgFor = (threadId: string) => (threadId === openId && replyMsg.current?.tid === threadId ? replyMsg.current.id : undefined);
 
-  /** CMP-8: "mark done" means leaving the inbox, whatever view is open when the send is
-   *  released (seconds or hours later): Gmail removes only the inbox label, M365 moves the
-   *  Inbox copies. `sentRow` is the thread row captured when Send was pressed. */
-  const markDone = (threadId: string, sentRow: ThreadRow | null) => {
-    const { rows: r, openId: o } = live.current;
-    const i = r.findIndex((x) => x.id === threadId);
-    const row = (i >= 0 ? r.get(i)! : null) ?? sentRow ?? rowFromDetail(threadId);
-    if (!row) return;
-    try {
-      const done = triage.actions.archive([row], INBOX_VIEW);
-      triage.run(done);
-      lastTriageAt.current = Date.now();
-      pendingDiscard.current?.newer.add(done);
-      showToast({ key: "undo", text: "Sent and marked done", keys: ["Z"], keysLabel: "to undo", action: { label: "Undo", run: () => void undo() } });
-      if (o === threadId) setOpenId(null);
-    } catch {
-      /* archive not possible in this account: leave it */
-    }
-  };
-
   const reopenDraft = (d: DraftState) =>
     setComposer({ key: ++keySeq.current, kind: d.kind, threadId: d.threadId ?? undefined, accountId: d.accountId, reopen: d, openedAt: performance.now() });
 
@@ -987,19 +975,61 @@ export function Shell() {
     return () => window.removeEventListener("pg:resume-draft", on);
   }, []);
 
+  /** CMP-8: put a conversation marked done by Send back. While its mark done is still the
+   *  newest action it is simply undone; otherwise a compensating move back to the inbox runs
+   *  (Gmail: add the inbox label; M365: out of Archive into Inbox). Never navigates unless
+   *  `reopen` (the user undid the send): then the conversation opens again, or the list
+   *  cursor goes back to its row. */
+  const restoreDone = (done: Action, row: ThreadRow, wasOpen: boolean, reopen: boolean) => {
+    if (triage.overlay.newestAction === done) {
+      const r = triage.undo();
+      if (r) focusStore.undecide(r.undone.targets.map((t) => t.threadId));
+    } else {
+      const inbox = mailboxes.find((m) => m.accountId === row.accountId && m.role === "inbox");
+      const archive = mailboxes.find((m) => m.accountId === row.accountId && m.role === "archive" && m.kind === "folder");
+      try {
+        if (!inbox) throw new Error("no inbox");
+        const back =
+          inbox.kind === "label"
+            ? triage.actions.changeLabels([row], { kind: "role", role: "all" }, [inbox], [])
+            : triage.actions.moveTo([row], archive ? { kind: "mailbox", id: archive.id } : { kind: "role", role: "all" }, inbox);
+        triage.run(back, { undoable: false });
+      } catch (e) {
+        showToast({ tone: "danger", text: "Couldn’t put the conversation back in your inbox", detail: errMsg(e) });
+      }
+    }
+    if (!reopen) return;
+    dismissToastKey("undo");
+    if (wasOpen) setOpenId(row.id);
+    else {
+      const idx = new ProjectedRows(cache, triage.overlay, live.current.view).indexOf(row.id);
+      if (idx >= 0) setSel({ index: idx, id: row.id });
+    }
+  };
+
   const onSend = (req: SendRequest) => {
     setComposer(null);
+    const focusCurrent = !!req.threadId && focusStore.session?.currentId === req.threadId;
+    // CMP-8: mark done is applied now, on the keypress, through the same path as E: the view
+    // moves on (next row, next snoozed, the focus walk) or stays where the row stays listed.
+    // A send's release never navigates.
+    let doneAction: Action | null = null;
+    let restore: SendHooks["restoreDone"];
+    if (req.markDone && req.threadId) {
+      const id = req.threadId;
+      const row = rows.loadedRows().find((x) => x.id === id) ?? focusRow(id) ?? rowFromDetail(id);
+      const wasOpen = openId === id;
+      if (row) {
+        const origin: View = view.kind === "role" && view.role === "snoozed" ? view : INBOX_VIEW;
+        doneAction = actRef.current((t, o) => a().archive(t, o), [row], { quiet: true, silent: true, origin, focusDecision: "replied" });
+        const done = doneAction;
+        if (done) restore = ({ reopen }) => restoreDone(done, row, wasOpen, reopen);
+      }
+    }
     // Focus: a reply (or forward) sent from the conversation on screen is its decision; the
-    // next one opens. "Mark done" on send (CMP-8) still archives it when the send is released.
-    if (req.threadId && focusStore.session?.currentId === req.threadId) focusStore.decide(req.threadId, "replied");
-    const sentRow = req.threadId ? (rows.loadedRows().find((x) => x.id === req.threadId) ?? rowFromDetail(req.threadId)) : null;
-    void sendDraft(req, {
-      reopen: reopenDraft,
-      // CMP-8: the backend echoes the thread to mark done (archiveThread on replies).
-      onReleased: (archiveThreadId) => {
-        if (archiveThreadId) markDone(archiveThreadId, archiveThreadId === req.threadId ? sentRow : null);
-      },
-    });
+    // walk moves on once (doAct already did when it marked it done).
+    if (focusCurrent && focusStore.session?.currentId === req.threadId) focusStore.decide(req.threadId!, "replied");
+    void sendDraft(req, { reopen: reopenDraft, doneAction, restoreDone: restore });
   };
   // ⌘⇧⌫ discards undoably: the draft is deleted only when DISCARD_UNDO_MS have passed (or the
   // next discard comes). Undo / Z (when it is the newest thing to undo) brings it back.

@@ -15,9 +15,21 @@ export function dueAt(o: OutboxItemM4): number | null {
   return o.sendAt ?? o.lateSendAt ?? null;
 }
 
+/** An explicit Send later (the only kind Scheduled shows once it is on its way or sent). */
+export const wasScheduled = (o: OutboxItemM4) => o.scheduledFor != null;
+
+/**
+ * Scheduled lists only mail you scheduled, and anything that needs you. An ordinary send in its
+ * few-second undo window lives in its toast and nowhere else; once sent it is in Sent mail.
+ * - Needs you: failed / unknown / late-held: every row, plain sends included (a failure must
+ *   stay visible somewhere, and this is the only place).
+ * - Scheduled: waiting for its time (only an explicit Send later is ever `scheduled`).
+ * - Sending / Sent (last day): a scheduled send whose time has come, or that went out.
+ */
 export function sectionOf(o: OutboxItemM4): Section | null {
   if (isLate(o) || o.state === "failed" || o.state === "unknown") return "Needs you";
   if (o.state === "scheduled") return "Scheduled";
+  if (!wasScheduled(o)) return null;
   if (o.state === "held" || o.state === "queued" || o.state === "sending" || o.state === "confirm-pending") return "Sending";
   if (o.state === "sent") return "Sent";
   return null;
