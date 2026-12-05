@@ -469,8 +469,10 @@ export function installChipsMock(d: Deps, aiLog: { action: string; threadId?: st
     const words = out.text.match(/\s*\S+\s*/g) ?? [];
     let t = 120 + slow;
     const at = (ms: number, fn: () => void) => run.timers.push(setTimeout(() => !run.done && fn(), ms));
+    // ?chips=slow also streams slowly (a word every 90 ms), so a test can type mid-stream on a
+    // slow CI runner.
     for (const w of words) {
-      t += 30;
+      t += slow ? 90 : 30;
       at(t, () => emit("ai:chunk", { requestId, delta: w }));
     }
     const sources: AiSourceRef[] = det.messages.filter((m) => !m.draft).slice(-3).map((m, i, arr) => ({ id: `t${det.messages.length - arr.length + i + 1}`, kind: "thread", label: `${(m.from[0]?.name ?? m.from[0]?.email ?? "").split(/\s+/)[0]}`, snippet: m.snippet.slice(0, 200), threadId: a.threadId, messageId: m.id }));

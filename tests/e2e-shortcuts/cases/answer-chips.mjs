@@ -300,10 +300,14 @@ test("0 opens Reply all with the AI bar open and focused", { query: Q, covers: [
 // ── states ──────────────────────────────────────────────────────────────
 
 test("Stale (?chips=stale): after the delta the row is dimmed and 1 does nothing; ⇧S refreshes it", { query: { chips: "stale" } }, async (app) => {
-  await openFixture(app);
-  let s = await cpUntil(app, (x) => x.state === "stale", "stale after the new message", 5000);
-  // The summary card above already says it is behind (its header offers Update): the row only
-  // dims its chips; 0 Other… is not dimmed (it still works).
+  // The delta lands 1 s after the open: on a slow runner the row may already be stale by the
+  // time it is first read, so wait for stale directly (ready first is not required).
+  await app.openThread();
+  let s = await cpUntil(app, (x) => x.state === "stale", "stale after the new message", 8000);
+  // The summary card above says it is behind (its header offers Update): the row only dims its
+  // chips; 0 Other… is not dimmed (it still works). The card learns of the new message a render
+  // after the row, so wait for its Update first.
+  await app.page.waitForFunction(() => /Update/.test(document.querySelector(".ai-summary, section.ai-sum, [data-pg-summary]")?.textContent ?? ""), null, { timeout: 4000 });
   const card = await app.eval(() => {
     const row = document.querySelector("[data-pg-chiprow]");
     const other = row?.querySelector('[data-pg-chip="0"]');
