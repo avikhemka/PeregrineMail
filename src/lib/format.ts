@@ -34,6 +34,7 @@ export function participantsLabel(ps: Participant[], mine: Set<string>): string 
 export const ROLE_VIEWS: { role: Role; title: string; cmd: string }[] = [
   { role: "inbox", title: "Inbox", cmd: "go.inbox" },
   { role: "starred", title: "Starred", cmd: "go.starred" },
+  { role: "thinklater", title: "Think later", cmd: "go.thinkLater" },
   { role: "snoozed", title: "Reminders", cmd: "go.snoozed" },
   { role: "sent", title: "Sent", cmd: "go.sent" },
   { role: "drafts", title: "Drafts", cmd: "go.drafts" },

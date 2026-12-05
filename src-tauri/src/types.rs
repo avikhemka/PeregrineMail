@@ -1415,6 +1415,23 @@ pub struct ReturnedView {
     pub unchecked: bool,
 }
 
+/// One conversation of the Think later pile (`think_later_list`, docs/focus-mode.md §5).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThinkLaterView {
+    pub account_id: String,
+    pub thread_id: String,
+    /// When it was (last) parked, unix seconds.
+    pub added_at: i64,
+    /// The gentle resurfacing time chosen, if any.
+    pub resurface_at: Option<i64>,
+    /// When it came back to the inbox (None while parked).
+    pub back_at: Option<i64>,
+    /// "time" | "reply"
+    pub back_reason: Option<String>,
+    pub unread: bool,
+}
+
 /// `snooze:returned`
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

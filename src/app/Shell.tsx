@@ -60,12 +60,18 @@ import { nextSnoozed } from "../features/snooze/model";
 import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import type { AiFocus, SettingsJump } from "../features/settings/SettingsPanel";
 import { lastSection, sectionId, type SectionId } from "../features/settings/registry";
-import { getSetting, useSettings } from "../features/settings/store";
+import { getSetting, setSetting, useSettings } from "../features/settings/store";
 import { runUpdateNote } from "../features/settings/updateNote";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { activeProvider, jobModel } from "../features/ai/settingsForm";
 import { cancelReauth, reauthDeps, reauthState, startReauth, summaryAction, useReauth, useReauthAny } from "../features/accounts/reauth";
 import { PasswordPrompt } from "../features/accounts/PasswordPrompt";
+// Focus mode and Think later (docs/focus-mode.md).
+import { focusStore, focusable, useFocus } from "../features/focus/focusStore";
+import { FocusBar, FocusEnd, FocusKeys, FocusLoading } from "../features/focus/FocusChrome";
+import { isInboxView, isThinkLaterView, thinkLaterStore } from "../features/focus/thinkLaterStore";
+import { lastThinkLaterAt, parkThreads, undoThinkLater, unparkThreads } from "../features/focus/thinkLater";
+import type { FocusOrder } from "../features/focus/api";
 
 // P8: off the launch path; loaded at idle after launch (src/lib/lazy.tsx).
 const AddAccount = lazyPreload(() => import("../features/onboarding").then((m) => m.AddAccount));
@@ -129,6 +135,8 @@ function rowFromDetail(id: string): ThreadRow | null {
 }
 
 const INBOX_VIEW: View = { kind: "role", role: "inbox" };
+/** Actions that are a focus decision on the conversation they act on. */
+const FOCUS_DECIDES = new Set<Action["kind"]>(["archive", "trash", "spam", "move"]);
 /** Search results quiet for this long before the top hit is prefetched (no prefetch per keystroke). */
 const SEARCH_WARM_QUIET_MS = 100;
 /** A discarded draft (⌘⇧⌫) can be brought back this long (Undo / Z); then it is deleted. */
@@ -225,6 +233,8 @@ export function Shell() {
   const baseView = useMemo(() => effectiveView(chosenView, splits), [chosenView, splits]);
   const [panel, setPanel] = useState<"scheduled" | null>(null);
   const [snoozePick, setSnoozePick] = useState<ThreadRow[] | null>(null);
+  // Think later until… (⌥T): the When picker for these conversations.
+  const [thinkPick, setThinkPick] = useState<ThreadRow[] | null>(null);
   // E3: the Remind picker on a thread (H on a thread with a reminder, or one outside the inbox
   // whose last message is yours; palette "Remind me…").
   const [remindPick, setRemindPick] = useState<{ row: ThreadRow; ifNoReply: boolean } | null>(null);
@@ -252,6 +262,15 @@ export function Shell() {
   useEffect(() => startSendNotices(), []);
   // ACT-6: muted markers in the list and the conversation header.
   useEffect(() => void muteStore.load(), []);
+  // Think later's pile (counts, row markers, the inbox views' optimistic hiding).
+  const [tlV, setTlV] = useState(0);
+  useEffect(() => {
+    thinkLaterStore.start();
+    return thinkLaterStore.subscribe(() => setTlV((n) => n + 1));
+  }, []);
+  // Focus mode (docs/focus-mode.md §4): the walk, when one is running.
+  const focus = useFocus();
+  const focusOn = !!focus;
   const vkey = viewKey(baseView);
   const [openId, setOpenId] = useState<string | null>(null);
   // B2: warm the views Tab and g are likely to open next. Q3: a list behind a panel (or the
@@ -279,7 +298,7 @@ export function Shell() {
   const closeSearchRef = useRef(search.close);
   closeSearchRef.current = search.close;
   // What the list shows: pages with pending actions folded in.
-  const rows = useMemo(() => new ProjectedRows(cache, triage.overlay, view), [cache, version, ov, vkey, snoozeStore.version, search.active]); // eslint-disable-line react-hooks/exhaustive-deps
+  const rows = useMemo(() => new ProjectedRows(cache, triage.overlay, view), [cache, version, ov, vkey, snoozeStore.version, search.active, tlV]); // eslint-disable-line react-hooks/exhaustive-deps
   const [sel, setSel] = useState<Selection>({ index: 0, id: null });
   const [checked, setChecked] = useState<Map<string, ThreadRow>>(() => new Map());
   // ACT-4: ⌘A in a view larger than the loaded rows selects every row (refs load aside).
@@ -354,6 +373,8 @@ export function Shell() {
   useIdentitiesFollowAccounts(accountsArr.map((a) => a.id));
 
   const setView = useCallback((v: View) => {
+    // Another view (G I, the sidebar, the end card's Think later): the walk ends.
+    if (focusStore.active) focusStore.exit();
     closeSearchRef.current();
     setPanel(null);
     setViewState((prev) => (viewKey(prev) === viewKey(v) ? prev : v));
@@ -417,7 +438,7 @@ export function Shell() {
     if (!markReadOnOpen || id !== live.current.openId) return;
     const r = live.current.rows;
     const at = r.get(sel.index)?.id === id ? sel.index : r.indexOf(id);
-    const row = at >= 0 ? r.get(at) : rowFromDetail(id);
+    const row = at >= 0 ? r.get(at) : (focusRow(id) ?? rowFromDetail(id));
     if (!row?.unread) return;
     try {
       triage.run(triage.actions.setUnread([row], live.current.view, false), { undoable: false, quiet: true });
@@ -426,7 +447,20 @@ export function Shell() {
     }
   };
 
+  /** A focus queue row with every pending change on it (the list may not hold that row). */
+  const focusRow = (id: string): ThreadRow | null => {
+    const r = focusStore.session?.row(id);
+    if (!r) return null;
+    return ProjectedRows.current([r], triage.overlay, live.current.view).get(id) ?? r;
+  };
+
   const move = (delta: number) => {
+    // Focus: J skips (it stays where it is), K goes back to the previous undecided one.
+    if (focusStore.active) {
+      if (delta > 0) focusStore.skip();
+      else focusStore.back();
+      return true;
+    }
     const total = rows.total;
     if (!total) return true;
     const index = Math.max(0, Math.min(total - 1, sel.index + delta));
@@ -480,7 +514,7 @@ export function Shell() {
     const at = rows.get(sel.index);
     if (at?.id === id) return [at];
     const i = rows.findIndex((r) => r.id === id);
-    const r = i >= 0 ? rows.get(i)! : rowFromDetail(id);
+    const r = i >= 0 ? rows.get(i)! : (focusRow(id) ?? rowFromDetail(id));
     return r ? [r] : [];
   };
 
@@ -624,11 +658,21 @@ export function Shell() {
         return m;
       });
       if (openId && removed.has(openId)) {
+        // Focus: a decision; the walk opens the next conversation (its order, not the list's).
+        if (focusStore.active) {
+          // Not part of the walk (opened from an answer's source): back to the walk's own.
+          if (!focusStore.decide(openId, "done")) setOpenId(focusStore.session?.currentId ?? null);
+        }
         // Opened from Snoozed: the next conversation is the next snoozed one (the order J / K
         // step through), not the next row of the role view behind it. None left: back to Snoozed.
-        if (view.kind === "role" && view.role === "snoozed") setOpenId(nextSnoozed(snoozedOrder.current, openId, removed));
+        else if (view.kind === "role" && view.role === "snoozed") setOpenId(nextSnoozed(snoozedOrder.current, openId, removed));
         else setOpenId(idx >= 0 ? next.cursor : null);
       }
+    }
+    // Focus: done / trash / spam / move are decisions even where the row stays listed (a label
+    // view keeps an archived conversation).
+    if (focusStore.active && openId && !removed.has(openId) && targets.some((t) => t.id === openId) && FOCUS_DECIDES.has(action.kind)) {
+      focusStore.decide(openId, "done");
     }
     // E is quiet only when the row left the list (search, All mail, Starred keep it: say so).
     if (quietAction(action, { text: opts.text, removed: removed.size })) {
@@ -675,6 +719,21 @@ export function Shell() {
       return true;
     }
     const snoozedAt = lastSnoozeAt();
+    // Think later (T / ⌥T) newer than anything else Z could undo: the pile goes back as it was;
+    // in focus, the walk goes back to that conversation.
+    const tl = lastThinkLaterAt();
+    if (
+      tl &&
+      tl > lastTriageAt.current &&
+      tl > snoozedAt &&
+      tl > (latestHeldSend()?.at ?? 0) &&
+      tl > (lastMute()?.at ?? 0) &&
+      tl > (latestPendingUnsubscribe()?.at ?? 0)
+    ) {
+      const ids = undoThinkLater();
+      if (ids) focusStore.undecide(ids);
+      return true;
+    }
     // P5: a one-click unsubscribe still held for its undo window, newer than anything else Z
     // could undo, is dropped before it leaves the machine.
     const unsub = latestPendingUnsubscribe();
@@ -690,6 +749,9 @@ export function Shell() {
       return true;
     }
     if (snoozedAt && snoozedAt > lastTriageAt.current && snoozedAt > (latestHeldSend()?.at ?? 0)) {
+      // Focus: back to the snoozed conversation.
+      const snoozedIds = snoozeStore.last?.threadIds ?? [];
+      focusStore.undecide(snoozedIds);
       // The rows come back with the requery (the cancel moves them back on the server).
       void undoLastSnooze().then(() => {
         noteViewChange(null);
@@ -723,6 +785,8 @@ export function Shell() {
     }
     const unmuted = takeMuteOf(r.undone);
     if (unmuted) void setMuted(unmuted, false).catch(unmuteFailed);
+    // Focus: the walk goes back to the conversation whose decision this undid.
+    focusStore.undecide(r.undone.targets.map((t) => t.threadId));
     // Put the cursor back on the first conversation that came back.
     const after = new ProjectedRows(cache, triage.overlay, view);
     const first = r.undone.targets[0]?.threadId;
@@ -925,6 +989,9 @@ export function Shell() {
 
   const onSend = (req: SendRequest) => {
     setComposer(null);
+    // Focus: a reply (or forward) sent from the conversation on screen is its decision; the
+    // next one opens. "Mark done" on send (CMP-8) still archives it when the send is released.
+    if (req.threadId && focusStore.session?.currentId === req.threadId) focusStore.decide(req.threadId, "replied");
     const sentRow = req.threadId ? (rows.loadedRows().find((x) => x.id === req.threadId) ?? rowFromDetail(req.threadId)) : null;
     void sendDraft(req, {
       reopen: reopenDraft,
@@ -1031,7 +1098,7 @@ export function Shell() {
   // ACC-9's password prompt is a modal too: while the server checks the password, keys must not
   // reach the list behind its scrim.
   const passwordPrompt = useReauthAny()?.phase === "password";
-  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || !!remindPick || splitEditor !== false || settings !== false || passwordPrompt;
+  const modal = adding || palette || !!sheet || asking || !!picker || !!snoozePick || !!remindPick || !!thinkPick || splitEditor !== false || settings !== false || passwordPrompt;
   // Snoozed and Scheduled run their own list keys (J/K/Enter/H/⌫).
   const ownList = (panel === "scheduled" || snoozedView) && !openId;
   // Search submitted (↵ left the field) but its results are not on screen yet: the list still
@@ -1039,12 +1106,16 @@ export function Shell() {
   // would open or trash a conversation that is not a result. List keys wait for the answer
   // (onResults puts the cursor on the first result).
   const searchGap = search.active && !openId && !!search.session?.pending;
-  const listKeys = !modal && !ownList && !searchGap;
+  const keysOk = !modal && !ownList && !searchGap;
+  // Focus with no conversation on screen (lining up, or the end card): the list behind is
+  // hidden, so no key may act on its cursor row.
+  const focusIdle = focusOn && !openId;
+  const listKeys = keysOk && !focusIdle;
   useCommand("triage.undo", () => (discardIsNewest() ? restoreDiscard() : false), discardPending && !modal);
   // A conversation opened from Snoozed: SnoozedView steps J/K through its own list.
   const snoozedFollow = !modal && snoozedView && !!openId;
-  useCommand("nav.down", () => move(1), listKeys && !snoozedFollow);
-  useCommand("nav.up", () => move(-1), listKeys && !snoozedFollow);
+  useCommand("nav.down", () => move(1), keysOk && !snoozedFollow);
+  useCommand("nav.up", () => move(-1), keysOk && !snoozedFollow);
   useCommand("thread.open", () => {
     if (openId) return false;
     openAt(sel.index);
@@ -1149,6 +1220,7 @@ export function Shell() {
 
   // ── M3: search (SRC-1..3, SRC-5) ──
   const openSearch = (text?: string) => {
+    if (focusStore.active) focusStore.exit();
     if (!search.active) savedSel.current = sel;
     setPanel(null);
     setOpenId(null);
@@ -1273,7 +1345,8 @@ export function Shell() {
     if (t.length !== 1) return null;
     const row = t[0];
     if (remindStore.get(row.id)) return row;
-    const inbox = view.kind === "split" || (view.kind === "role" && view.role === "inbox");
+    // Think later's pile holds inbox conversations: H there snoozes them, as in the inbox.
+    const inbox = view.kind === "split" || (view.kind === "role" && (view.role === "inbox" || view.role === "thinklater"));
     if (inbox) return null;
     if (view.kind === "role" && view.role === "sent") return row;
     const d = peekThread(row.id);
@@ -1305,6 +1378,7 @@ export function Shell() {
   }, listKeys);
   useCommand("go.snoozed", go("snoozed"), !modal);
   const goScheduled = () => {
+    if (focusStore.active) focusStore.exit();
     setOpenId(null);
     setChecked(new Map());
     setPanel("scheduled");
@@ -1314,7 +1388,7 @@ export function Shell() {
   // Failed / unknown / late-held sends: Scheduled badge + a persistent notice. A click works
   // whatever is open (it is not a key), so it calls the handler, not the gated command.
   const needsYouCount = useOutboxAttention(goScheduled);
-  const splitKeys = !modal && !ownList && !openId && view.kind === "split" && splitsEnabled(splits);
+  const splitKeys = !modal && !ownList && !openId && !focusOn && view.kind === "split" && splitsEnabled(splits);
   const switchSplit = (dir: 1 | -1) => {
     const id = splitsEnabled(splits) ? stepSplit(splits, view.kind === "split" ? view.id : null, dir) : null;
     if (!id) return false;
@@ -1365,7 +1439,10 @@ export function Shell() {
     setSel(idx >= 0 ? { index: idx, id: next.cursor } : { index: Math.max(0, Math.min(sel.index, (after.total ?? 1) - 1)), id: null });
     setChecked(new Map());
     if (openId && removed.has(openId)) {
-      setOpenId(idx >= 0 ? next.cursor : null);
+      if (focusStore.active) {
+        if (!focusStore.decide(openId, "snoozed")) setOpenId(focusStore.session?.currentId ?? null);
+      }
+      else setOpenId(idx >= 0 ? next.cursor : null);
     }
   };
 
@@ -1384,7 +1461,8 @@ export function Shell() {
     }
     return withTargets((t) => t.length && setPicker(t));
   }, listKeys);
-  useCommand("triage.undo", undo, listKeys);
+  // Z also works on focus's end card: it goes back to the last decision.
+  useCommand("triage.undo", undo, keysOk);
   // ACT-6 mute is one implementation (features/thread/mute.ts): optimistic marker, Z undo with
   // the archive, rollback on failure. These handlers only pick the rows.
   const unmute = (t: ThreadRow[]) => {
@@ -1433,6 +1511,133 @@ export function Shell() {
     }
     unmute(t);
   }), listKeys);
+  // ── Think later (docs/focus-mode.md §5) ──
+  /** The view leaves parked conversations out (Rust does it for one account's inbox too). */
+  const inboxLike = isInboxView(view) || (view.kind === "mailbox" && mailboxes.some((m) => m.id === view.id && m.role === "inbox"));
+  /** Rows leaving the list on screen (parked from an inbox view): the cursor moves past them as
+   *  for a snooze (NAV-2); an open one gives way to the next (focus: the walk's next). */
+  const leaveList = (targets: ThreadRow[], decision: "thinking" | "inbox") => {
+    const before = rows.loadedRows().map((r) => r.id);
+    const removed = new Set(targets.map((t) => t.id));
+    const cursor = openId ?? rows.get(sel.index)?.id ?? null;
+    const next = selectionAfterRemoval(before, removed, { cursor, selected: new Set(checked.keys()) });
+    const after = new ProjectedRows(cache, triage.overlay, view);
+    const idx = next.cursor ? after.indexOf(next.cursor) : -1;
+    setSel(idx >= 0 ? { index: idx, id: next.cursor } : { index: Math.max(0, Math.min(sel.index, (after.total ?? 1) - 1)), id: null });
+    setChecked(new Map());
+    if (openId && removed.has(openId)) {
+      if (focusStore.active) focusStore.decide(openId, decision);
+      else setOpenId(idx >= 0 ? next.cursor : null);
+    }
+  };
+  /** T: park (or, in Think later, back to the Inbox). The rows leave an inbox view or the pile
+   *  at once; elsewhere (a label, Starred) they stay listed and a focus walk moves on. */
+  const thinkLaterToggle = (t: ThreadRow[], all: boolean) => {
+    if (!t.length) return;
+    if (all) endAll();
+    if (isThinkLaterView(view)) {
+      const ids = t.map((r) => r.id).filter((id) => thinkLaterStore.has(id));
+      if (!ids.length) return;
+      void unparkThreads(ids);
+      leaveList(t.filter((r) => ids.includes(r.id)), "inbox");
+      return;
+    }
+    if (!inboxLike) {
+      showToast({ key: "think-later", text: "Think later is for conversations in the Inbox", detail: "Open the Inbox (G I) or one of its splits.", ttl: 3000 });
+      return;
+    }
+    void parkThreads(t, null, undefined, () => setThinkPick(t));
+    leaveList(t, "thinking");
+  };
+  useCommand("thinkLater.toggle", () => {
+    const all = !!allActive();
+    return withTargets((t) => thinkLaterToggle(t, all));
+  }, listKeys);
+  useCommand("thinkLater.until", () => {
+    if (!allRef.current && !targetRows().length) return false;
+    if (!inboxLike && !isThinkLaterView(view)) {
+      showToast({ key: "think-later", text: "Think later is for conversations in the Inbox", detail: "Open the Inbox (G I) or one of its splits.", ttl: 3000 });
+      return true;
+    }
+    return withTargets((t) => t.length && setThinkPick(t));
+  }, listKeys);
+  const applyThinkPick = (at: Date | null, label?: string) => {
+    const t = thinkPick ?? [];
+    setThinkPick(null);
+    if (!t.length) return;
+    void parkThreads(t, at, label);
+    if (inboxLike) leaveList(t, "thinking");
+  };
+  useCommand("go.thinkLater", go("thinklater"), !modal);
+
+  // The pile changed (a park, an un-park, Rust's answer, a conversation coming back): the inbox
+  // views and the pile view requery (Rust leaves parked ones out; an undo brings one back).
+  const pileView = inboxLike || isThinkLaterView(view);
+  useEffect(() => {
+    if (!pileView || !tlV) return;
+    const t = setTimeout(() => {
+      noteViewChange(null);
+      void cache.refresh();
+    }, 30);
+    return () => clearTimeout(t);
+  }, [tlV, pileView]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Focus mode (docs/focus-mode.md §4) ──
+  const settingValues = useSettings().values;
+  const focusOrder: FocusOrder = settingValues["focus.order"] ?? "smart";
+  const startFocus = () => {
+    const mbRole = baseView.kind === "mailbox" ? (mailboxes.find((m) => m.id === baseView.id)?.role ?? null) : null;
+    if (search.active || panel || !focusable(baseView) || (mbRole !== null && mbRole !== "inbox")) {
+      showToast({ key: "focus", text: "Focus works on Inbox, a split, a mailbox or Think later", ttl: 3000 });
+      return true;
+    }
+    setChecked(new Map());
+    setAllSel(null);
+    setOpenId(null);
+    focusStore.start(baseView, focusOrder);
+    return true;
+  };
+  const exitFocus = () => {
+    const s = focusStore.session;
+    const last = s?.currentId ?? openId;
+    focusStore.exit();
+    setOpenId(null);
+    // The list comes back on the conversation that was on screen, when it is listed.
+    const i = last ? rows.indexOf(last) : -1;
+    if (i >= 0) setSel({ index: i, id: last });
+    return true;
+  };
+  useCommand("focus.toggle", () => (focusStore.active ? exitFocus() : startFocus()), !modal && !composer);
+  // Esc leaves focus (layers opened on top, the composer, a summary card, the find bar, close
+  // first: their handlers are newer).
+  useCommand("nav.back", exitFocus, focusOn && !modal);
+  // ↵ / Space on the end card: go through the skipped ones again. While lining up: nothing (the
+  // list behind is hidden). In a conversation: declined (↵ is Reply all there).
+  useCommand("thread.open", () => {
+    if (openId) return false;
+    focusStore.revisitSkipped();
+    return true;
+  }, focusOn && !modal);
+  // The walk's conversation is the open one.
+  const focusCurrent = focus?.currentId ?? null;
+  useEffect(() => {
+    if (!focusOn) return;
+    setOpenId(focusCurrent);
+    if (focusCurrent) clearReturnedBadge([focusCurrent]);
+  }, [focusOn, focusCurrent]);
+  useEffect(() => {
+    if (focusOn && focusCurrent && !openId) setOpenId(focusCurrent);
+  }, [focusOn, focusCurrent, openId]);
+  // Warm the next conversations of the walk (J and every decision open from the cache).
+  const focusAhead = focus ? focus.ahead(3).join(",") : "";
+  useEffect(() => {
+    if (focusCurrent) warmAround([focusCurrent, ...focusAhead.split(",").filter(Boolean)]);
+  }, [focusCurrent, focusAhead]);
+  const setFocusOrder = (o: FocusOrder) => {
+    focusStore.reorder(o);
+    void setSetting("focus.order", o);
+  };
+
   useCommand("select.toggle", () => {
     toggleCheck(sel.index);
     return true;
@@ -1522,7 +1727,7 @@ export function Shell() {
   );
 
   return (
-    <div className="shell">
+    <div className={`shell${focusOn ? " shell--focus" : ""}`}>
       <Sidebar
         view={baseView}
         onView={setView}
@@ -1531,9 +1736,18 @@ export function Shell() {
         mailboxes={sidebarMailboxes}
         onAddAccount={() => setAdding(true)}
         keysEnabled={!modal}
+        thinkLater={{ count: thinkLaterStore.count(), parkedUnread: thinkLaterStore.parkedUnread() }}
       />
       <main className="main">
-        <div className="main-bar" data-tauri-drag-region>
+        {focus && (
+          <FocusBar
+            s={focus}
+            title={focus.view.kind === "split" ? (splits?.find((x) => x.id === (focus.view as { id: string }).id)?.name ?? "Inbox") : viewTitle(focus.view, mailboxes)}
+            order={focusStore.order}
+            onOrder={setFocusOrder}
+          />
+        )}
+        <div className="main-bar" data-tauri-drag-region hidden={focusOn}>
           {!openId && search.active && (
             <SearchBar mode={search} mailboxes={mailboxes} accounts={accountsArr} onSubmit={() => setSel({ index: 0, id: rows.get(0)?.id ?? null })} />
           )}
@@ -1584,7 +1798,7 @@ export function Shell() {
           </button>
         </div>
 
-        <div className="main-body" hidden={!!openId}>
+        <div className="main-body" hidden={!!openId || focusOn}>
           {panel === "scheduled" ? (
             <ScheduledView accounts={accounts} now={now} active={!modal && !openId && !composer} onEdit={reopenScheduled} />
           ) : snoozedView ? (
@@ -1639,12 +1853,12 @@ export function Shell() {
         {openId && (
           <ThreadView
             threadId={openId}
-            backLabel={search.active ? "Search" : title}
+            backLabel={focusOn ? "Leave focus" : search.active ? "Search" : title}
             neighbours={neighbours}
             accounts={accounts}
             mine={myEmails}
             now={now}
-            onBack={() => setOpenId(null)}
+            onBack={focusOn ? exitFocus : () => setOpenId(null)}
             rowStarred={openRow?.starred}
             rowUnread={openRow?.unread}
             onShown={onThreadShown}
@@ -1652,6 +1866,8 @@ export function Shell() {
             onReplyTarget={onReplyTarget}
           />
         )}
+        {focus && !openId && (focus.phase === "ended" ? <FocusEnd s={focus} pileCount={thinkLaterStore.count()} inPile={isThinkLaterView(focus.view)} /> : <FocusLoading />)}
+        {focus && openId && !composer && <FocusKeys inPile={isThinkLaterView(focus.view)} />}
 
         {composer && (
           <Composer
@@ -1696,6 +1912,21 @@ export function Shell() {
             void setThreadReminder(p.row, at, p.ifNoReply);
           }}
           onClose={() => setRemindPick(null)}
+        />
+      )}
+      {thinkPick && (
+        <WhenPicker
+          title={thinkPick.length === 1 ? "Think later until" : `Think later: ${thinkPick.length.toLocaleString()} conversations until`}
+          verb="Bring back"
+          headerNote="sooner if someone replies"
+          current={thinkPick.length === 1 ? (thinkLaterStore.get(thinkPick[0].id)?.resurfaceAt ?? null) : null}
+          options={
+            thinkPick.some((r) => thinkLaterStore.get(r.id)?.resurfaceAt)
+              ? [{ id: "notime", label: "No time", tip: "Keep it on the pile with no time", onSelect: () => applyThinkPick(null) }]
+              : []
+          }
+          onPick={(at, label) => applyThinkPick(at, label)}
+          onClose={() => setThinkPick(null)}
         />
       )}
       {snoozePick && (
@@ -1904,6 +2135,8 @@ function ChordHint() {
           <span><kbd>A</kbd> All mail</span>
           <span><kbd>H</kbd> Snoozed</span>
           <span><kbd>O</kbd> Scheduled</span>
+          <span><kbd>L</kbd> Think later</span>
+          <span><kbd>F</kbd> Focus</span>
         </span>
       ) : (
         <span>…</span>

@@ -30,7 +30,10 @@
     "password-prompt": "The IMAP password prompt (ACC-9) open: ?imap=needsauth, palette 'Enter password again…'",
     "no-ai-key": "AI not configured (?ai= absent)",
     "find": "The find bar open in a conversation (⌘F; ?findthread=1 is the long fixture), focus in its field unless the case moves it back to the conversation",
-    "update-note": "The one-time 'Updated to <version>' toast at launch after a version change (stored app.lastSeenVersion differs); its 'What’s new' action"
+    "update-note": "The one-time 'Updated to <version>' toast at launch after a version change (stored app.lastSeenVersion differs); its 'What’s new' action",
+    "focus": "Focus mode on the inbox (G F): sidebar and list hidden, one conversation of the walk on screen, the focus bar's 'N left'",
+    "focus-end": "Focus mode's end card: nothing undecided ahead (a small inbox walked to its end, ?threads=3), no conversation on screen",
+    "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open"
   },
   "groups": [
     "navigation",
@@ -41,25 +44,25 @@
   ],
   "summary": {
     "navigation": {
-      "commands": 16,
+      "commands": 18,
       "localKeys": 0,
-      "works": 71,
-      "inert": 84,
-      "cells": 155
+      "works": 83,
+      "inert": 92,
+      "cells": 175
     },
     "triage": {
-      "commands": 16,
+      "commands": 18,
       "localKeys": 5,
-      "works": 69,
-      "inert": 147,
-      "cells": 216
+      "works": 81,
+      "inert": 157,
+      "cells": 238
     },
     "compose": {
       "commands": 12,
       "localKeys": 28,
-      "works": 50,
+      "works": 51,
       "inert": 59,
-      "cells": 109
+      "cells": 110
     },
     "ai-search-palette": {
       "commands": 20,
@@ -76,9 +79,9 @@
       "cells": 90
     },
     "total": {
-      "commands": 82,
+      "commands": 86,
       "localKeys": 69,
-      "cells": 711
+      "cells": 754
     }
   },
   "commands": [
@@ -478,7 +481,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "listKeys && !snoozedFollow"
+          "enabled": "keysOk && !snoozedFollow"
         },
         {
           "at": "src/features/scheduled/ScheduledView.tsx",
@@ -501,7 +504,8 @@
         "selection",
         "snoozed",
         "snoozed-thread",
-        "scheduled"
+        "scheduled",
+        "focus"
       ],
       "inert": [
         "typing",
@@ -513,6 +517,7 @@
         "add-account"
       ],
       "effect": {
+        "focus": "skip: the next conversation of the walk opens; the skipped one stays where it is and still counts as left ('N left · 1 skipped')",
         "list": "cursor moves to the next row (aria-selected), list scrolls to keep it visible",
         "thread": "the next conversation opens in place (READ-5, from the prefetch cache)",
         "search": "cursor moves to the next result",
@@ -538,7 +543,7 @@
       "handlers": [
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "listKeys && !snoozedFollow"
+          "enabled": "keysOk && !snoozedFollow"
         },
         {
           "at": "src/features/scheduled/ScheduledView.tsx",
@@ -561,7 +566,8 @@
         "selection",
         "snoozed",
         "snoozed-thread",
-        "scheduled"
+        "scheduled",
+        "focus"
       ],
       "inert": [
         "typing",
@@ -572,7 +578,7 @@
         "when-picker",
         "add-account"
       ],
-      "effect": "mirror of nav.down: previous row / previous conversation; stops at the first row"
+      "effect": "mirror of nav.down: previous row / previous conversation; stops at the first row. In focus: back to the previous undecided conversation (a skipped one included)"
     },
     {
       "id": "thread.open",
@@ -590,6 +596,10 @@
           "enabled": "listKeys"
         },
         {
+          "at": "src/app/Shell.tsx",
+          "enabled": "focusOn && !modal"
+        },
+        {
           "at": "src/features/scheduled/ScheduledView.tsx",
           "enabled": "keys"
         },
@@ -604,7 +614,8 @@
         "split",
         "drafts",
         "snoozed",
-        "scheduled"
+        "scheduled",
+        "focus-end"
       ],
       "inert": [
         "typing",
@@ -612,6 +623,7 @@
         "settings"
       ],
       "effect": {
+        "focus-end": "with skipped conversations: the walk goes through them again from the first (never opens the hidden list's cursor row)",
         "list": "the cursor row's conversation opens (article.tv[data-thread-id] = row id), list hidden",
         "search": "the result opens; the query is saved to recent searches",
         "split": "the cursor row opens",
@@ -638,6 +650,10 @@
         {
           "at": "src/app/Shell.tsx",
           "enabled": "adding"
+        },
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "focusOn && !modal"
         },
         {
           "at": "src/features/ai/AiAsk.tsx",
@@ -699,12 +715,14 @@
         "add-account",
         "late-prompt",
         "confirm-dialog",
-        "find"
+        "find",
+        "focus"
       ],
       "inert": [
         "list"
       ],
       "effect": {
+        "focus": "focus ends: sidebar and list come back, the cursor on the conversation that was on screen (a composer, summary card or find bar over it closes first)",
         "thread": "the conversation closes; the list shows with the cursor on that row",
         "find": "focus back in the conversation (after a click into a message): the find bar closes first (highlights cleared), the conversation stays; the next Esc closes it",
         "search": "search closes; the view and cursor it was opened from come back",
@@ -982,7 +1000,8 @@
         "selection",
         "select-all",
         "split",
-        "snoozed-thread"
+        "snoozed-thread",
+        "focus"
       ],
       "inert": [
         "typing",
@@ -996,9 +1015,11 @@
         "split-editor",
         "add-account",
         "snoozed",
-        "scheduled"
+        "scheduled",
+        "focus-end"
       ],
       "effect": {
+        "focus": "a decision: marked done, the walk's next conversation opens (its order, not the list's) and 'N left' drops by one. On the end card E does nothing (the hidden list's cursor row is never touched)",
         "list": "the cursor row leaves the list, cursor lands on the next row; no toast (P4: the row leaving is the feedback), Z undoes",
         "thread": "the conversation is marked done and the next one opens (NAV-2)",
         "search": "the result is marked done (stays or leaves per the query); when it stays listed, a 'Marked done · Z' toast says so",
@@ -1222,13 +1243,14 @@
         },
         {
           "at": "src/app/Shell.tsx",
-          "enabled": "listKeys"
+          "enabled": "keysOk"
         }
       ],
       "works": [
         "list",
         "thread",
-        "search"
+        "search",
+        "focus"
       ],
       "inert": [
         "typing",
@@ -1244,7 +1266,7 @@
         "snoozed",
         "scheduled"
       ],
-      "effect": "the last triage / snooze / mute / one-click unsubscribe is undone: rows come back with their prior labels, toast 'Undone'",
+      "effect": "the last triage / snooze / mute / one-click unsubscribe / Think later is undone: rows come back with their prior labels, toast 'Undone'. In focus the walk goes back to that conversation and 'N left' grows by one",
       "notes": "Z"
     },
     {
@@ -1453,7 +1475,8 @@
       "works": [
         "list",
         "thread",
-        "search"
+        "search",
+        "focus"
       ],
       "inert": [
         "typing",
@@ -1467,7 +1490,7 @@
         "split-editor",
         "add-account"
       ],
-      "effect": "composer 'Reply' opens on the cursor row's / open conversation, focus in the body",
+      "effect": "composer 'Reply' opens on the cursor row's / open conversation, focus in the body. In focus: on the walk's conversation; ⌘↵ sends and the next conversation opens",
       "notes": "R"
     },
     {
@@ -2632,6 +2655,143 @@
         "palette": "palette \"Toggle sidebar\": the rail toggles after the palette closes"
       },
       "notes": "⌘\\ (by key position too). Persists as layout.sidebarCollapsed; applied before the first paint after a reload. Gated on the shell's modal flag like go.*."
+    },
+    {
+      "id": "focus.toggle",
+      "title": "Focus mode (one conversation at a time)",
+      "keys": [
+        "g f"
+      ],
+      "paletteGroup": "Navigate",
+      "testGroup": "navigation",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "!modal && !composer"
+        }
+      ],
+      "works": [
+        "list",
+        "split",
+        "think-later",
+        "focus",
+        "focus-end"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "sheet",
+        "settings"
+      ],
+      "effect": {
+        "list": "focus mode on the inbox: sidebar and list hidden, the first conversation of the walk open (smart order: people writing to you first), the bar shows 'N left'",
+        "split": "focus walks the current split",
+        "think-later": "focus walks the Think later pile; T there means 'back to the Inbox'",
+        "focus": "G F again leaves focus (as Esc)",
+        "focus-end": "leaves focus from the end card"
+      },
+      "notes": "G then F. Search results, Drafts, Reminders, Scheduled, Sent, Trash and Spam answer with a toast ('Focus works on Inbox, a split, a mailbox or Think later')."
+    },
+    {
+      "id": "thinkLater.toggle",
+      "title": "Think later (in Think later: back to Inbox)",
+      "keys": [
+        "t"
+      ],
+      "paletteGroup": "Triage",
+      "testGroup": "triage",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "listKeys"
+        }
+      ],
+      "works": [
+        "list",
+        "thread",
+        "selection",
+        "split",
+        "focus",
+        "think-later"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "sheet",
+        "settings",
+        "focus-end"
+      ],
+      "effect": {
+        "list": "the cursor row goes on the Think later pile: it leaves the inbox at once (nothing moves on the server), the cursor lands on the next row, toast 'Think later · Z' with 'Set a time'",
+        "thread": "the open conversation goes on the pile and the next one opens",
+        "selection": "every checked row goes on the pile and leaves the list",
+        "split": "the row leaves the split",
+        "focus": "a decision: on the pile, the walk's next conversation opens, 'N left' drops by one",
+        "think-later": "back to the Inbox: the row leaves the pile view, toast 'Back in your Inbox'",
+        "focus-end": "nothing (no conversation on screen; the hidden list is never touched)"
+      },
+      "notes": "T (⇧T is Translate, G T is Sent)"
+    },
+    {
+      "id": "thinkLater.until",
+      "title": "Think later until…",
+      "keys": [
+        "alt+t"
+      ],
+      "paletteGroup": "Triage",
+      "testGroup": "triage",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "listKeys"
+        }
+      ],
+      "works": [
+        "list",
+        "thread",
+        "focus",
+        "think-later"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "settings",
+        "focus-end"
+      ],
+      "effect": "the When picker 'Think later until' opens for the targets; a time parks them with that resurfacing time (the pile row shows 'Back <time>')",
+      "notes": "⌥T"
+    },
+    {
+      "id": "go.thinkLater",
+      "title": "Go to Think later",
+      "keys": [
+        "g l"
+      ],
+      "paletteGroup": "Go to",
+      "testGroup": "navigation",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "!modal"
+        }
+      ],
+      "works": [
+        "list",
+        "thread",
+        "focus"
+      ],
+      "inert": [
+        "typing",
+        "composer",
+        "sheet",
+        "settings"
+      ],
+      "effect": "title becomes Think later (the pile, newest first); from focus it ends the walk first",
+      "notes": "G then L"
     },
     {
       "id": "snippet.*",

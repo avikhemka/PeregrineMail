@@ -42,7 +42,7 @@ pub use outbox::{AUTO_RETRY_DELAYS, NewOutboxItem, OutboxItem, OutboxState, Remi
 #[allow(unused_imports)]
 pub use purge::AccountPurge;
 #[allow(unused_imports)]
-pub use scheduler::DueItems;
+pub use scheduler::{DueItems, THINK_LATER_KEY};
 #[allow(unused_imports)]
 pub use snoozes::{NewSnooze, Snooze, SnoozeState};
 #[allow(unused_imports)]

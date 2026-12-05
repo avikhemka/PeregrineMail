@@ -59,7 +59,8 @@ Engine differences the harness deals with (not app behaviour):
   loading), `recipients` (compose group: chips dragged and moved between To / Cc / Bcc, the chip
   menu and keys, ⌘Z, autocomplete recency), `find-in-conversation` (⌘F: find bar, matches in
   collapsed / quoted text, highlights in the frames' registries, ⌘G, typing and IME safety;
-  `?findthread=1`), `message-nav` (⌥↑/⌥↓, ⌘↑/⌘↓, O, ⇧O between the messages of a conversation, on
+  `?findthread=1`), `focus` (focus mode and Think later: G F, the decisions, Z, the end card, T / ⌥T
+  in every context, the pile view G L; `?pile=N` parks N at start), `message-nav` (⌥↑/⌥↓, ⌘↑/⌘↓, O, ⇧O between the messages of a conversation, on
 the same long fixture), `release-integration` (0.2.11's seams: chip moves, Remind and the AI card in one
   composer; ⌘F over a translation; the Edit / View menu intents over ⌘F and Reminders; the late-send
   prompt against ⌘N, mailto: and Reply intents; Edit › Find… while writing), `smoke` and `message-body` (links in a message,
@@ -97,7 +98,9 @@ test("S stars the cursor row; S again unstars", { covers: ["triage.star@list"] }
   "Command palette", "Keyboard shortcuts", "Settings", "Move or label", "Ask your inbox", …),
   `composer` (`title`, `focused`), `aiBar` ("phase:mode"), `summary` (card state), `search`
   (`value`, `focused`), `toasts[]`, `chordHint`, `split`, `settingsSection`, `selectedCount`,
-  `focus`.
+  `focus`, `focusMode` (focus mode's bar: `left`, `skipped`, `chips`, `end`, `loading`,
+  `endText`, `keys`; null outside it), `pile` (Think later as the UI holds it: `id`, `parked`,
+  `resurfaceAt`) and `pileCount` (the sidebar's count).
 - `app.until(pred, what)` polls until true; `app.unchanged(act, pick, what)` proves a key
   did nothing. Prefer observable state over timing.
 - `covers: ["<id>@<context>"]` ties the test to inventory cells. `--coverage` on a full run

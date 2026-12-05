@@ -23,6 +23,13 @@ const Svg = ({ size = 16, className, children }: P & { children: ReactNode }) =>
   </svg>
 );
 
+/** Think later: a lamp, for mail that needs thought (docs/focus-mode.md §5). */
+export const IconThinkLater = (p: P) => (
+  <Svg {...p}>
+    <path d="M5.6 10.4A4.2 4.2 0 1 1 10.4 10.4c-.5.4-.8 1-.8 1.6v.3H6.4V12c0-.6-.3-1.2-.8-1.6Z" />
+    <path d="M6.6 14h2.8" />
+  </Svg>
+);
 export const IconInbox = (p: P) => (
   <Svg {...p}>
     <path d="M2.5 9.5 4.2 3.6c.1-.4.5-.6.9-.6h5.8c.4 0 .8.2.9.6l1.7 5.9" />
@@ -214,6 +221,7 @@ export function RoleIcon({ role, ...p }: P & { role: Role | string | null }) {
     case "spam": return <IconSpam {...p} />;
     case "label": return <IconLabel {...p} />;
     case "snoozed": return <IconSnooze {...p} />;
+    case "thinklater": return <IconThinkLater {...p} />;
     case "scheduled": return <IconScheduled {...p} />;
     default: return <IconFolder {...p} />;
   }

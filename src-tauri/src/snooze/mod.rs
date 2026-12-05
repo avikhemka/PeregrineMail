@@ -18,6 +18,7 @@ pub mod commands;
 mod moves;
 #[cfg(test)]
 mod tests;
+pub mod thinklater;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -41,6 +42,8 @@ pub use moves::SnoozeCats;
 pub const EVENT_SNOOZE_RETURNED: &str = "snooze:returned";
 /// Snoozes or follow-ups were added, edited, cancelled or returned (refresh the lists).
 pub const EVENT_SNOOZE_CHANGED: &str = "snooze:changed";
+/// The Think later pile changed (parked, back, removed): refresh it (docs/focus-mode.md §5).
+pub const EVENT_THINK_LATER_CHANGED: &str = "thinklater:changed";
 
 /// Setting: tasks that could not be written yet (engine not ready), in order.
 const PENDING_TASKS_KEY: &str = "workflow.pendingTasks";
@@ -66,6 +69,8 @@ pub const REASON_FOLLOW_UP: &str = "followUp";
 pub trait WorkflowEvents: Send + Sync {
     fn returned(&self, ev: SnoozeReturnedEvent);
     fn changed(&self);
+    /// The Think later pile changed.
+    fn think_later_changed(&self) {}
 }
 
 pub struct TauriWorkflowEvents(pub AppHandle);
@@ -79,6 +84,11 @@ impl WorkflowEvents for TauriWorkflowEvents {
     fn changed(&self) {
         if let Err(e) = self.0.emit(EVENT_SNOOZE_CHANGED, serde_json::json!({})) {
             log::warn!("emit {EVENT_SNOOZE_CHANGED}: {e}");
+        }
+    }
+    fn think_later_changed(&self) {
+        if let Err(e) = self.0.emit(EVENT_THINK_LATER_CHANGED, serde_json::json!({})) {
+            log::warn!("emit {EVENT_THINK_LATER_CHANGED}: {e}");
         }
     }
 }
@@ -172,6 +182,8 @@ pub struct Workflow {
     last_pass: Mutex<Option<(std::time::SystemTime, std::time::Instant)>>,
     /// When a wake was last handled (by a pass or the debounced wake hook).
     wake_seen: Mutex<Option<std::time::Instant>>,
+    /// Think later entries as last read or written (every inbox snapshot build asks for them).
+    tl_cache: Mutex<Option<Arc<Vec<thinklater::Entry>>>>,
 }
 
 fn mail_err<T>(r: anyhow::Result<Option<T>>) -> Result<T> {
@@ -199,6 +211,7 @@ impl Workflow {
             waiting_since: Mutex::new(HashMap::new()),
             last_pass: Mutex::new(None),
             wake_seen: Mutex::new(None),
+            tl_cache: Mutex::new(None),
         })
     }
 
@@ -383,6 +396,7 @@ impl Workflow {
             log::warn!("workflow: bookkeeping of removed account {account_id} not cleared: {e}");
         }
         self.events.changed();
+        self.events.think_later_changed();
     }
 
     /// Each step on its own: one failing does not skip the others.
@@ -421,6 +435,7 @@ impl Workflow {
             }
             Ok(())
         })());
+        step(self.tl_forget_account(account_id));
         first_err.map_or(Ok(()), Err)
     }
 
@@ -529,8 +544,14 @@ impl Workflow {
         self.appdb.setting_set(SNOOZE_CATS_KEY, &cats_map)?;
         let threads: Vec<String> = items.iter().map(|i| i.thread_id.clone()).collect();
         self.returned_remove(&threads)?;
+        // Snoozing a Think later conversation is a decision: it leaves the pile (otherwise its
+        // return to the inbox would stay hidden as parked).
+        let unpiled = self.tl_drop(&threads)?;
         drop(_g);
         self.events.changed();
+        if unpiled {
+            self.events.think_later_changed();
+        }
         self.kick();
         Ok(out)
     }
@@ -835,6 +856,13 @@ impl Workflow {
     fn tick_inner(&self, now: i64) -> Result<()> {
         self.detect_sleep(std::time::SystemTime::now(), std::time::Instant::now());
         let _g = self.op.lock();
+        // Think later first and on its own: a failing step below must not leave a due
+        // resurfacing time unhandled (`next_due_at` would keep reporting it).
+        match self.tl_tick(now) {
+            Ok(true) => self.events.think_later_changed(),
+            Ok(false) => {}
+            Err(e) => log::error!("workflow: think later pass failed: {e}"),
+        }
         self.flush_pending();
         let due = self.appdb.due_items(now)?;
         let mut returned = Vec::new();
@@ -867,11 +895,34 @@ impl Workflow {
         self.announce(returned)
     }
 
-    /// SNZ-4 / SNZ-5: new messages from someone else on snoozed or followed-up threads.
+    /// SNZ-4 / SNZ-5: new messages from someone else on snoozed or followed-up threads; a
+    /// reply in a Think later conversation brings it back.
     pub fn on_mail_changed(&self, ev: &MailChangedEvent, now: i64) {
+        if let Err(e) = self.think_later_mail_changed(ev, now) {
+            log::error!("workflow: think later reply check failed: {e}");
+        }
         if let Err(e) = self.on_mail_changed_inner(ev, now) {
             log::error!("workflow: mail change handling failed: {e}");
         }
+    }
+
+    fn think_later_mail_changed(&self, ev: &MailChangedEvent, now: i64) -> Result<()> {
+        if ev.message_ids.is_empty() || !self.tl_parked_on(&ev.account_id) {
+            return Ok(());
+        }
+        let _g = self.op.lock();
+        let Some(msgs) = self.mail.with_conn(|c| moves::messages(c, &ev.account_id, &ev.message_ids))? else {
+            return Ok(());
+        };
+        if msgs.is_empty() {
+            return Ok(());
+        }
+        let me = self.me();
+        if self.tl_on_messages(ev, &me, &msgs, now)? {
+            drop(_g);
+            self.events.think_later_changed();
+        }
+        Ok(())
     }
 
     fn on_mail_changed_inner(&self, ev: &MailChangedEvent, now: i64) -> Result<()> {
@@ -955,6 +1006,16 @@ impl Workflow {
         if let Err(e) = self.startup_inner(now) {
             log::error!("workflow: startup check failed: {e}");
         }
+        let back = {
+            let _g = self.op.lock();
+            let me = self.me();
+            self.tl_startup(&me, now)
+        };
+        match back {
+            Ok(true) => self.events.think_later_changed(),
+            Ok(false) => {}
+            Err(e) => log::error!("workflow: think later startup check failed: {e}"),
+        }
     }
 
     fn startup_inner(&self, now: i64) -> Result<()> {
@@ -991,10 +1052,26 @@ impl Workflow {
 
 impl PinSource for Workflow {
     fn inbox_pins(&self) -> HashMap<String, InboxPin> {
-        self.returned_entries()
+        let mut pins: HashMap<String, InboxPin> = self
+            .returned_entries()
             .into_iter()
             .map(|e| (e.thread_id, InboxPin { sort_ts: e.returned_at, inject: e.inject }))
-            .collect()
+            .collect();
+        // Think later conversations that came back sit at the top as of then.
+        for (id, p) in self.tl_pins() {
+            pins.entry(id)
+                .and_modify(|cur| cur.sort_ts = cur.sort_ts.max(p.sort_ts))
+                .or_insert(p);
+        }
+        pins
+    }
+
+    fn inbox_hidden(&self) -> HashSet<String> {
+        self.tl_hidden()
+    }
+
+    fn pile(&self) -> Vec<String> {
+        self.tl_pile()
     }
 }
 

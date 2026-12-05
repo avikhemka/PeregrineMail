@@ -30,6 +30,9 @@ interface Props {
   extras?: SidebarExtra[];
   /** ⌘\ toggles the sidebar; off while a modal owns the screen (the palette runs it after closing). */
   keysEnabled?: boolean;
+  /** Think later (docs/focus-mode.md §5): conversations on the pile, and the unread parked ones
+   *  (still in the server inbox's unread count, but not in Peregrine's inbox). */
+  thinkLater?: { count: number; parkedUnread: number };
 }
 
 const ROLE_ORDER = ["inbox", "sent", "drafts", "all", "archive", "trash", "spam"];
@@ -65,15 +68,16 @@ export function railCount(n: number): string {
   return n > 99 ? "99+" : String(n);
 }
 
-export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extras = [], keysEnabled = true }: Props) {
+export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extras = [], keysEnabled = true, thinkLater }: Props) {
   const collapsed = sidebarCollapsedNow(useSettings());
   useCommand("layout.toggleSidebar", runToggleSidebar, keysEnabled);
   const toggleTitle = collapsed ? "Expand sidebar" : "Collapse sidebar";
   // A split is a tab of the inbox; an extra (Scheduled) replaces the view highlight.
   const current = extras.some((x) => x.active) ? "" : view.kind === "split" ? "role:inbox" : viewKey(view);
+  const parkedUnread = thinkLater?.parkedUnread ?? 0;
   const inboxUnread = useMemo(
-    () => mailboxes.filter((m) => m.role === "inbox").reduce((n, m) => n + m.unread, 0),
-    [mailboxes],
+    () => Math.max(0, mailboxes.filter((m) => m.role === "inbox").reduce((n, m) => n + m.unread, 0) - parkedUnread),
+    [mailboxes, parkedUnread],
   );
 
   return (
@@ -100,23 +104,24 @@ export function Sidebar({ view, onView, accounts, mailboxes, onAddAccount, extra
         <ul className="sb-list">
           {ROLE_VIEWS.map((r) => {
             const key = `role:${r.role}`;
-            const count = r.role === "inbox" ? inboxUnread : 0;
+            const count = r.role === "inbox" ? inboxUnread : r.role === "thinklater" ? (thinkLater?.count ?? 0) : 0;
+            const what = r.role === "thinklater" ? "to think about" : "unread";
             return (
               <Fragment key={r.role}>
               <li>
                 <button
                   className={`sb-item${current === key ? " is-active" : ""}`}
                   onClick={() => onView({ kind: "role", role: r.role })}
-                  data-tip={itemTitle(r.title, count > 0 ? `${count.toLocaleString()} unread` : undefined)}
+                  data-tip={itemTitle(r.title, count > 0 ? `${count.toLocaleString()} ${what}` : undefined)}
                   data-cmd={r.cmd}
                   // The rail hides the label: the accessible name must not depend on it.
-                  aria-label={itemTitle(r.title, count > 0 ? `${count.toLocaleString()} unread` : undefined)}
+                  aria-label={itemTitle(r.title, count > 0 ? `${count.toLocaleString()} ${what}` : undefined)}
                   aria-current={current === key ? "page" : undefined}
                 >
                   <RoleIcon role={r.role} className="sb-icon" />
                   <span className="sb-label">{r.title}</span>
                   {count > 0 && (
-                    <span className="sb-count" data-short={railCount(count)} data-tip={`${count.toLocaleString()} unread`}>
+                    <span className="sb-count" data-short={railCount(count)} data-tip={`${count.toLocaleString()} ${what}`}>
                       {count > 9999 ? "9999+" : count.toLocaleString()}
                     </span>
                   )}

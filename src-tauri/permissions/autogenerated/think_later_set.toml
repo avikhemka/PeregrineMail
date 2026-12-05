@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-think-later-set"
+description = "Enables the think_later_set command without any pre-configured scope."
+commands.allow = ["think_later_set"]
+
+[[permission]]
+identifier = "deny-think-later-set"
+description = "Denies the think_later_set command without any pre-configured scope."
+commands.deny = ["think_later_set"]

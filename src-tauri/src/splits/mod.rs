@@ -31,6 +31,25 @@ use crate::types::{ThreadRow, View};
 use features::{NONE, Store};
 use rules::{AiLabels, Compiled, Ctx, Rule};
 
+/// Most threads outside the inbox whose features one focus queue reads.
+pub const FOCUS_FEATURE_READ_MAX: usize = 3000;
+
+/// What the focus order needs from a thread's split features.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FocusFeat {
+    /// Not automated: no list headers, no "X via Y" sender, a sender that isn't a no-reply /
+    /// bulk address.
+    pub person: bool,
+    /// Someone else sent it with one of the user's addresses in To.
+    pub direct: bool,
+    /// `Thread.lastMessageReceivedTimestamp` / `lastMessageSentTimestamp`.
+    pub lmrt: i64,
+    pub lmst: i64,
+    pub unread: bool,
+    /// Lower-cased senders other than the user.
+    pub senders: Vec<String>,
+}
+
 pub const OTHER_ID: &str = "other";
 pub const OTHER_NAME: &str = "Other";
 /// appdb setting: JSON array of internal domains (PRD §14, SET-1).
@@ -174,6 +193,78 @@ impl SplitEngine {
 
     pub fn ai_labels(&self) -> Arc<AiLabels> {
         self.ai.lock().clone()
+    }
+
+    /// Focus order (docs/focus-mode.md §6): per row of `snap` (an id-mode snapshot of any view),
+    /// whether a person wrote it, whether it was addressed To the user, and its senders, from
+    /// the same cached feature rows the splits use (only new or changed threads are read).
+    /// `None` while the mail DB isn't ready; a row without a Thread is `None`.
+    pub fn focus_features(&self, db: &Db, snap: &Snapshot) -> Result<Option<Vec<Option<FocusFeat>>>> {
+        let me: Vec<String> = (self.me)();
+        // Membership at the current version (the launch warm-up and every inbox / split refresh
+        // compute it): its inbox threads' features are fresh, so they need no reads at all.
+        let version = db.data_version()?;
+        let fresh = self.cached.lock().as_ref().filter(|m| Some(m.version) == version).cloned();
+        let mut store = self.store.lock();
+        if store.is_empty()
+            && let Some(p) = &self.cache_path
+        {
+            let mut norm: Vec<String> = me.iter().map(|m| m.trim().to_lowercase()).collect();
+            norm.sort();
+            norm.dedup();
+            if let Some(loaded) = Store::load(p, &norm) {
+                *store = loaded;
+            }
+        }
+        let n = snap.len();
+        let mut slots = vec![NONE; n];
+        let mut missing: Vec<u32> = Vec::new();
+        // Membership slots are only valid for the store they were computed with (a change of
+        // addresses resets it on the next refresh).
+        match fresh.as_ref().filter(|_| store.me_matches(&me)) {
+            Some(m) => {
+                let at: HashMap<&str, u32> =
+                    (0..m.inbox.len()).filter_map(|i| m.inbox.id_at(i).map(|id| (id, m.order[i]))).collect();
+                for (i, slot) in slots.iter_mut().enumerate() {
+                    match snap.id_at(i).and_then(|id| at.get(id)) {
+                        Some(&s) if s != NONE => *slot = s,
+                        _ => missing.push(i as u32),
+                    }
+                }
+            }
+            None => missing = (0..n as u32).collect(),
+        }
+        // Rows outside the inbox (a label, the pile's few): read their features, but never grow
+        // the shared store by a whole large view (it would hold the splits' lock for the read and
+        // force a full re-read at the next membership). Past the cap they get no feature signals.
+        if !missing.is_empty() && missing.len() <= FOCUS_FEATURE_READ_MAX {
+            let sub = snap.subset(&missing, snap.version);
+            let Some(order) = db.with_conn(|c| store.refresh_head(c, &sub, &me))? else { return Ok(None) };
+            for (k, &p) in missing.iter().enumerate() {
+                slots[p as usize] = order.get(k).copied().unwrap_or(NONE);
+            }
+        }
+        Ok(Some(
+            slots
+                .iter()
+                .map(|&slot| {
+                    (slot != NONE).then(|| {
+                        let f = store.feat(slot);
+                        let person = !f.list_header
+                            && !f.list_name
+                            && (f.senders.is_empty() || f.senders.iter().any(|&a| !store.addr_is_bulk(a)));
+                        FocusFeat {
+                            person,
+                            direct: f.direct,
+                            lmrt: f.lmrt,
+                            lmst: f.lmst,
+                            unread: f.unread,
+                            senders: f.senders.iter().map(|&a| store.addr(a).0.to_string()).collect(),
+                        }
+                    })
+                })
+                .collect(),
+        ))
     }
 
     /// SPL-5: create Important / Team / News once, on the first run with no splits.

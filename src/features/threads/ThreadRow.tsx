@@ -5,6 +5,7 @@ import { formatFull, formatRelative } from "../../lib/time";
 import { IconCheck, IconClip, IconEnvelope, IconStar, IconTrash } from "../../app/icons";
 import { snoozeStore } from "../snooze/store";
 import { remindStore } from "../snooze/remindStore";
+import { thinkLaterStore } from "../focus/thinkLaterStore";
 import { IconBell } from "../snooze/icons";
 import { modeText, noReplyText, shortWhen } from "../snooze/remind";
 import { muteStore } from "../thread/mute";
@@ -62,6 +63,9 @@ export const ThreadRowView = memo(function ThreadRowView({
   // ACT-6 marker (the store changes without the row changing).
   const muted = useSyncExternalStore(muteStore.subscribe, () => (row ? muteStore.isMuted(row.accountId, row.id) : false));
   const reminder = useSyncExternalStore(remindStore.subscribe, () => (row ? remindStore.get(row.id) : undefined));
+  // Think later (docs/focus-mode.md §5): "Back Tue 9:00" on a timed pile row, a marker on one
+  // that came back.
+  const pile = useSyncExternalStore(thinkLaterStore.subscribe, () => (row ? thinkLaterStore.get(row.id) : undefined));
   // AI-8: the automatic one-line summary replaces the snippet (same line, same height).
   const aiLine = useSyncExternalStore(autoSummaryStore.subscribe, () => (row ? autoSummaryStore.get(row.id, row.messageCount) : null));
   // "Action for you" of that line: a quiet marker after it when the owner has to act.
@@ -176,6 +180,16 @@ export const ThreadRowView = memo(function ThreadRowView({
                 </span>
               );
             })()}
+          {pile &&
+            (pile.backAt !== null ? (
+              <span className="row-returned row-thinklater" data-tip="On your Think later pile and back in the Inbox: its time came or someone replied. T puts it back on the pile.">
+                {pile.backReason === "reply" ? "New reply · Think later" : "Back from Think later"}
+              </span>
+            ) : pile.resurfaceAt !== null ? (
+              <span className="row-thinklater" data-tip="Think later: back in the Inbox at this time, or sooner if someone replies">
+                Back {shortWhen(pile.resurfaceAt)}
+              </span>
+            ) : null)}
           {row.server && (
             <span className="row-server" data-tip="Found by the server search; the local index doesn’t have this text yet. It downloads when you open it.">
               On the server
