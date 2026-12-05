@@ -218,7 +218,7 @@ impl Workflow {
     /// Take these conversations off the pile (back in the inbox, if they are in one).
     pub fn think_later_remove(&self, thread_ids: &[String]) -> Result<()> {
         let _g = self.op.lock();
-        if self.tl_drop(thread_ids)? {
+        if !self.tl_drop(thread_ids)?.is_empty() {
             drop(_g);
             self.tl_changed();
         }
@@ -252,12 +252,41 @@ impl Workflow {
         Ok(())
     }
 
-    /// Drop entries; true when any was on the pile. Caller holds `op`.
-    pub(crate) fn tl_drop(&self, thread_ids: &[String]) -> Result<bool> {
+    /// Drop entries; returns the ones that were on the pile (as views, for Z). Caller holds `op`.
+    pub(crate) fn tl_drop(&self, thread_ids: &[String]) -> Result<Vec<ThinkLaterView>> {
+        let gone: HashSet<&str> = thread_ids.iter().map(String::as_str).collect();
+        let (out, keep): (Vec<Entry>, Vec<Entry>) = self.tl_entries().into_iter().partition(|e| gone.contains(e.thread_id.as_str()));
+        if out.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.tl_save(&keep)?;
+        Ok(out.iter().map(|e| Self::tl_view(e, false)).collect())
+    }
+
+    /// Z after something took these entries off the pile (`tl_drop`'s views): back as they
+    /// were, unless the thread is on the pile again meanwhile. True when any came back.
+    /// Caller holds `op`.
+    pub(crate) fn tl_repark(&self, entries: &[ThinkLaterView]) -> Result<bool> {
+        if entries.is_empty() {
+            return Ok(false);
+        }
         let mut v = self.tl_entries();
         let n = v.len();
-        let gone: HashSet<&str> = thread_ids.iter().map(String::as_str).collect();
-        v.retain(|e| !gone.contains(e.thread_id.as_str()));
+        for e in entries {
+            if v.iter().any(|x| x.thread_id == e.thread_id) {
+                continue;
+            }
+            v.push(Entry {
+                account_id: e.account_id.clone(),
+                thread_id: e.thread_id.clone(),
+                added_at: e.added_at,
+                resurface_at: e.resurface_at,
+                back_at: e.back_at,
+                back_reason: e.back_reason.clone(),
+                gone_since: None,
+                seen: None,
+            });
+        }
         if v.len() == n {
             return Ok(false);
         }

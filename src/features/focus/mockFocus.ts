@@ -51,7 +51,7 @@ export function mockSignals(t: MockFocusThread, me: Set<string>): FocusSignals {
   return s;
 }
 
-export function installFocusMock(d: Deps): { pile: () => ThinkLaterEntry[]; drop: (ids: string[]) => void } {
+export function installFocusMock(d: Deps): { pile: () => ThinkLaterEntry[]; drop: (ids: string[]) => ThinkLaterEntry[]; repark: (entries: ThinkLaterEntry[]) => void } {
   const pile = new Map<string, ThinkLaterEntry>();
   const parked = (id: string) => {
     const e = pile.get(id);
@@ -158,7 +158,22 @@ export function installFocusMock(d: Deps): { pile: () => ThinkLaterEntry[]; drop
     pile: () => [...pile.values()],
     /** Snoozing takes a conversation off the pile (as `Workflow::snooze_set` does). */
     drop: (ids: string[]) => {
-      if (ids.some((id) => pile.delete(id))) changed();
+      const out = ids.flatMap((id) => {
+        const e = pile.get(id);
+        return e && pile.delete(id) ? [{ ...e }] : [];
+      });
+      if (out.length) changed();
+      return out;
+    },
+    /** Z after a reminder took these off the pile (as `Workflow::tl_repark` does). */
+    repark: (entries: ThinkLaterEntry[]) => {
+      let any = false;
+      for (const e of entries) {
+        if (pile.has(e.threadId)) continue;
+        pile.set(e.threadId, { ...e });
+        any = true;
+      }
+      if (any) changed();
     },
   };
 }

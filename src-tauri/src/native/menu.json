@@ -23,6 +23,9 @@
         { "command": "compose.new", "title": "New Email", "keys": ["c", "mod+n"], "accel": "mod+n" },
         { "action": "mail.check", "title": "Check Mail Now" },
         { "sep": true },
+        { "command": "attachment.save", "title": "Save Attachment", "keys": ["mod+s"] },
+        { "command": "attachment.saveAll", "title": "Save All Attachments", "keys": ["mod+shift+s"] },
+        { "sep": true },
         { "native": "closeWindow" }
       ]
     },
@@ -70,7 +73,7 @@
         { "command": "compose.forward", "title": "Forward", "keys": ["f"] },
         { "sep": true },
         { "command": "triage.archive", "title": "Mark Done", "keys": ["e"] },
-        { "command": "snooze.open", "title": "Snooze…", "keys": ["h"] },
+        { "command": "snooze.open", "title": "Remind Me…", "keys": ["h"] },
         { "command": "triage.star", "title": "Star", "keys": ["s"] },
         { "command": "triage.unread", "title": "Mark Unread / Read", "keys": ["u"] },
         { "command": "triage.move", "title": "Move or Label…", "keys": ["l"] },

@@ -137,6 +137,8 @@ export interface SettingsValues {
   "remind.weekdaysOnly": boolean;
   /** Focus mode's order (docs/focus-mode.md §6): signals first, or by date. */
   "focus.order": "smart" | "newest" | "oldest";
+  /** Where ⌘S / ⇧⌘S save attachments (docs/attachments.md §3.3); null = Downloads. */
+  "attachments.saveFolder": string | null;
 }
 
 export type RemindMode = "ifNoReply" | "regardless";
@@ -211,6 +213,7 @@ export const DEFAULTS: SettingsValues = {
   "remind.autoDays": 3,
   "remind.weekdaysOnly": true,
   "focus.order": "smart",
+  "attachments.saveFolder": null,
 };
 
 /** "9:5" → null, "9:05" → "09:05": mirrors registry.rs `clock`. */
@@ -445,6 +448,9 @@ function validateAny(key: SettingKey, v: unknown): Check<unknown> {
       return PANE_READ_DELAYS.includes(v as PaneReadDelay) ? ok(v) : bad("0, 1, 2 or 5 seconds, or null (only when opened).");
     case "focus.order":
       return v === "smart" || v === "newest" || v === "oldest" ? ok(v) : bad("Smart, newest first or oldest first.");
+    case "attachments.saveFolder":
+      if (v === null || (typeof v === "string" && !v.trim())) return ok(null);
+      return typeof v === "string" && v.length <= 1024 && (v.trim().startsWith("/") || v.trim().startsWith("~/")) ? ok(v.trim()) : bad("A folder like ~/Documents/Invoices.");
     case "compose.snippets":
       if (!Array.isArray(v)) return bad("A list of snippets.");
       for (const s of v) {

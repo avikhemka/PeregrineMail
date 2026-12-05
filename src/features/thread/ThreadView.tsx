@@ -2,7 +2,7 @@
 
 import { remindStore } from "../snooze/remindStore";
 import { IconBell } from "../snooze/icons";
-import { modeText, shortWhen } from "../snooze/remind";
+import { modeText, remindWhen } from "../snooze/remind";
 import "../snooze/snooze.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, inTauri, type MessageView, type ThreadDetail, type Unsubscribe } from "../../lib/api";
@@ -23,7 +23,11 @@ import "./readingCommands";
 import { AiSummary } from "../ai/AiSummary";
 import { TranslateBar, TranslatedBody } from "../ai/TranslateBar";
 import { describeUnsubscribe, readingApi } from "./readingApi";
-import { Attachments, ConfirmDialog, IconMute, listedFiles, RemoteImages, TrustedImagesMark, UnsubscribeButton } from "./ReadingParts";
+import { Attachments, ConfirmDialog, IconMute, RemoteImages, TrustedImagesMark, UnsubscribeButton } from "./ReadingParts";
+import { attachmentHome, conversationFiles, listedFiles, spaceAction, spaceTarget, stepFile } from "./attachmentCursor";
+import { cancelPendingPreview, openFile, preview, saveFileAs, saveFiles } from "./fileStore";
+import { IconPaperclip } from "./FileIcon";
+import type { FileRef } from "../../lib/api";
 import { InviteCard } from "./InviteCard";
 import { muteStore } from "./mute";
 import { scheduleUnsubscribe } from "./unsubscribeUndo";
@@ -371,37 +375,200 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   // ── ACT-6: the shell runs thread.mute / thread.unmute over the open conversation ──
   const muted = useSyncExternalStore(muteStore.subscribe, () => (detail ? muteStore.isMuted(detail.accountId, tid) : false));
 
-  // ── READ-4: Space = Quick Look (focused attachment, else the newest one) ──
-  useCommand("attachment.quicklook", () => {
-    const focused = (document.activeElement as HTMLElement | null)?.closest?.("[data-file-id]")?.getAttribute("data-file-id");
-    let fileId = focused ?? undefined;
-    // The message the keys are on (its accent bar): its first attachment.
-    const cm = !fileId && kbNav && current ? detail?.messages.find((m) => m.id === current) : undefined;
-    const cf = cm && expanded.has(cm.id) ? listedFiles(cm)[0] : undefined;
-    if (cf) fileId = cf.id;
-    if (!fileId && detail) {
-      for (const m of [...detail.messages].reverse()) {
-        const f = expanded.has(m.id) ? listedFiles(m)[0] : undefined;
-        if (f) {
-          fileId = f.id;
-          break;
-        }
-      }
+  // ── READ-4: the attachment cursor (docs/attachments.md §3.2) ──
+  // One attachment is "the cursor": real keyboard focus on its chip. A goes there (again: the
+  // next one), ← / → move while a chip has focus, Space previews the focused chip, else the
+  // target chip (Space keycap) when it is on screen, else pages down.
+  const convFiles = useMemo(() => conversationFiles(detail), [detail]);
+  const fileById = useMemo(() => new Map(convFiles.map((c) => [c.file.id, c])), [convFiles]);
+  const target = spaceTarget(detail, expanded, kbNav ? current : null);
+  /** The chip with keyboard focus (DOM focus is the truth; this mirrors it for the keycap). */
+  const [focusedFile, setFocusedFile] = useState<string | null>(null);
+  const focusedChip = (): string | null => {
+    const el = document.activeElement as HTMLElement | null;
+    const id = el?.closest?.("[data-file-id]")?.getAttribute("data-file-id") ?? null;
+    return id && scroller.current?.contains(el) && fileById.has(id) ? id : null;
+  };
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el) return;
+    const sync = () => setFocusedFile(focusedChip());
+    const later = () => setTimeout(sync, 0);
+    el.addEventListener("focusin", sync);
+    el.addEventListener("focusout", later);
+    return () => {
+      el.removeEventListener("focusin", sync);
+      el.removeEventListener("focusout", later);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fileById]);
+  const chipEl = (id: string) => scroller.current?.querySelector<HTMLElement>(`.tv-msgs:not(.tv-prerender) [data-file-id="${CSS.escape(id)}"]`) ?? null;
+  const onScreen = (id: string): boolean => {
+    const el = chipEl(id);
+    const pane = scroller.current;
+    if (!el || !pane) return false;
+    const r = el.getBoundingClientRect();
+    const b = pane.getBoundingClientRect();
+    return r.height > 0 && r.top >= b.top - 1 && r.bottom <= b.bottom + 1;
+  };
+  /** Focus a chip: expands its message (and the divider) when needed, then scrolls it into view. */
+  const pendingFocus = useRef<string | null>(null);
+  const focusChip = (id: string) => {
+    const cf = fileById.get(id);
+    if (!cf) return;
+    anchor.current = null;
+    const el = chipEl(id);
+    if (el) {
+      el.focus({ preventScroll: true });
+      el.scrollIntoView({ block: "nearest" });
+      setFocusedFile(id);
+      return;
     }
-    // No attachment: Space falls through to thread.pageDown.
-    if (!fileId) return false;
-    readingApi.fileQuicklook(fileId).catch((e) => toast("Couldn’t preview the attachment", errText(e), true));
+    pendingFocus.current = id;
+    setShown((p) => (p.id !== tid ? p : { ...p, showAll: true, expanded: p.expanded.has(cf.messageId) ? p.expanded : new Set(p.expanded).add(cf.messageId) }));
+  };
+  useLayoutEffect(() => {
+    const id = pendingFocus.current;
+    if (!id) return;
+    const el = chipEl(id);
+    if (!el) return;
+    pendingFocus.current = null;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: "nearest" });
+    setFocusedFile(id);
+  });
+  const nameOf = (key: string) => fileById.get(key)?.file.filename;
+  const previewFile = (id: string) => {
+    const i = convFiles.findIndex((c) => c.file.id === id);
+    if (i < 0) return;
+    void preview(convFiles.map((c) => ({ kind: "file" as const, id: c.file.id })), i, nameOf);
+  };
+  // The preview stepped (its own ← / →) or closed: the cursor follows it behind the panel.
+  const focusRef = useRef(focusChip);
+  focusRef.current = focusChip;
+  useEffect(() => {
+    let live = true;
+    const offs: Promise<() => void>[] = [
+      readingApi.onPreviewCurrent((e) => live && focusRef.current(e.key)),
+      readingApi.onPreviewClosed((e) => live && focusRef.current(e.key)),
+    ];
+    return () => {
+      live = false;
+      offs.forEach((p) => void p.then((off) => off(), () => {}));
+    };
+  }, []);
+  // Leaving the conversation drops a preview still waiting on a download (nothing pops up later).
+  useEffect(() => () => cancelPendingPreview(), [tid]);
+  // A program asks before it opens (§3.4): Cancel is the default.
+  const [askOpen, setAskOpen] = useState<{ name: string; fileId: string; answer: (yes: boolean) => void } | null>(null);
+  const open = (f: FileRef) => void openFile(f, (name) => new Promise<boolean>((answer) => setAskOpen({ name, fileId: f.id, answer })));
+  /** The attachments ⌘S saves with no chip focused: the current message's, else the target's message's. */
+  const messageFiles = (): FileRef[] => {
+    const id = resolve();
+    const m = detail?.messages.find((x) => x.id === id);
+    const own = m && !m.draft ? listedFiles(m) : [];
+    if (own.length) return own;
+    const t = target ? fileById.get(target.id) : undefined;
+    const tm = t ? detail?.messages.find((x) => x.id === t.messageId) : undefined;
+    return tm ? listedFiles(tm) : [];
+  };
+  const attOn = !!detail && !unsub && !askOpen && keysActive;
+  useCommand("attachment.focus", () => {
+    const from = focusedChip();
+    const next = from ? stepFile(convFiles, from, 1) : attachmentHome(detail, resolve());
+    if (!next) return false;
+    focusChip(next.file.id);
     return true;
-  }, !!detail && !unsub && fullKeys);
-  // Space with no attachment pages down, and keeps paging while held (thread.pageDown repeats).
-  // Scroll the conversation itself: after a keyboard open focus is on <body>, which the
-  // browser's own Space scroll can't move.
+  }, attOn && convFiles.length > 0);
+  useCommand("attachment.next", () => {
+    const from = focusedChip();
+    const next = from ? stepFile(convFiles, from, 1) : null;
+    if (!next) return false;
+    focusChip(next.file.id);
+    return true;
+  }, attOn);
+  useCommand("attachment.prev", () => {
+    const from = focusedChip();
+    const next = from ? stepFile(convFiles, from, -1) : null;
+    if (!next) return false;
+    focusChip(next.file.id);
+    return true;
+  }, attOn);
+  useCommand("attachment.quicklook", () => {
+    const act = spaceAction(focusedChip(), target?.id ?? null, !!target && onScreen(target.id));
+    // Off screen (or none): Space falls through to thread.pageDown.
+    if (act.kind === "page") return false;
+    if (act.focus) focusChip(act.fileId);
+    previewFile(act.fileId);
+    return true;
+  }, attOn && fullKeys);
+  useCommand("attachment.save", () => {
+    const f = focusedChip();
+    const list = f ? [fileById.get(f)!.file] : messageFiles();
+    if (!list.length) {
+      toast("This message has no attachments");
+      return true;
+    }
+    void saveFiles(list);
+    return true;
+  }, attOn);
+  useCommand("attachment.saveAll", () => {
+    if (!convFiles.length) {
+      toast("This conversation has no attachments");
+      return true;
+    }
+    void saveFiles(convFiles.map((c) => c.file));
+    return true;
+  }, attOn);
+  useCommand("attachment.saveAs", () => {
+    const id = focusedChip() ?? target?.id;
+    const cf = id ? fileById.get(id) : undefined;
+    if (!cf) return false;
+    void saveFileAs(cf.file);
+    return true;
+  }, attOn && convFiles.length > 0);
+  useCommand("attachment.open", () => {
+    const id = focusedChip() ?? target?.id;
+    const cf = id ? fileById.get(id) : undefined;
+    if (!cf) return false;
+    open(cf.file);
+    return true;
+  }, attOn && convFiles.length > 0);
+  // Space with no attachment to preview pages down, and keeps paging while held (thread.pageDown
+  // repeats). Scroll the conversation itself: after a keyboard open focus is on <body>, which
+  // the browser's own Space scroll can't move. ⇧Space pages up.
   useCommand("thread.pageDown", () => {
     const el = scroller.current;
     if (!el || el.scrollHeight <= el.clientHeight) return false;
     el.scrollBy({ top: Math.max(40, el.clientHeight - 40) });
     return true;
   }, !!detail && !unsub && fullKeys);
+  useCommand("thread.pageUp", () => {
+    const el = scroller.current;
+    if (!el || el.scrollHeight <= el.clientHeight) return false;
+    el.scrollBy({ top: -Math.max(40, el.clientHeight - 40) });
+    return true;
+  }, !!detail && !unsub && fullKeys);
+  const keycapFile = focusedFile && fileById.has(focusedFile) ? focusedFile : target?.id ?? null;
+  const attachmentHandlers = {
+    target: keycapFile,
+    onPreview: (f: FileRef) => {
+      focusChip(f.id);
+      previewFile(f.id);
+    },
+    onOpen: open,
+    // Focus goes back to the chip (as for Quick Look), so a following Space previews it
+    // instead of pressing the Save button again.
+    onSave: (f: FileRef) => {
+      focusChip(f.id);
+      void saveFiles([f]);
+    },
+    onSaveAs: (f: FileRef) => {
+      focusChip(f.id);
+      void saveFileAs(f);
+    },
+    onSaveAll: (fs: FileRef[]) => void saveFiles(fs),
+  };
 
   // Collapse long runs of read messages into one "N earlier" divider.
   // The latest and the current message are never folded away (O collapsing either leaves it in place).
@@ -456,6 +623,9 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
   };
   const moveMessage = (move: MessageMove): boolean => {
     if (!detail) return false;
+    // Moving to another message drops the attachment cursor.
+    const chip = (document.activeElement as HTMLElement | null)?.closest?.("[data-file-id]") as HTMLElement | null;
+    if (chip && scroller.current?.contains(chip)) chip.blur();
     const ids = detail.messages.map((m) => m.id);
     const from = move === "first" || move === "last" ? null : resolve();
     const target = moveTarget(ids, from, move);
@@ -650,6 +820,7 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
                     onStable={onStable}
                     threadId={tid}
                     latest={it.m.id === replyId}
+                    attachments={attachmentHandlers}
                   />
                 ),
               )}
@@ -669,6 +840,23 @@ export function ThreadView({ threadId, backLabel, neighbours, accounts, mine, no
           busyLabel={unsub.u.method === "one-click" ? "Unsubscribing…" : "Opening…"}
           onConfirm={() => runUnsubscribe(unsub.m, unsub.u, unsub.name)}
           onClose={() => setUnsub(null)}
+        />
+      )}
+      {askOpen && (
+        <ConfirmDialog
+          title={`Open “${askOpen.name}”?`}
+          detail="This file is a program and can make changes on your Mac. Only open it if you trust the sender."
+          confirm="Open anyway"
+          busyLabel="Opening…"
+          safeDefault
+          onConfirm={async () => askOpen.answer(true)}
+          onClose={() => {
+            askOpen.answer(false);
+            setAskOpen(null);
+            // Back to the chip the question was about (the dialog had focus).
+            const id = askOpen.fileId;
+            requestAnimationFrame(() => focusRef.current(id));
+          }}
         />
       )}
     </article>
@@ -693,6 +881,7 @@ function Message({
   threadId,
   latest,
   allOpen,
+  attachments,
 }: {
   m: MessageView;
   open: boolean;
@@ -711,6 +900,7 @@ function Message({
   latest: boolean;
   /** Every message in the conversation is expanded (what ⌥-click does next). */
   allOpen?: boolean;
+  attachments: Omit<React.ComponentProps<typeof Attachments>, "files">;
 }) {
   const from = m.from[0];
   const sender = from && !mine.has(from.email.toLowerCase()) ? from.email.toLowerCase() : null;
@@ -728,6 +918,12 @@ function Message({
         <button className="msg-collapsed" onClick={(e) => onToggle(e.altKey)} data-tip={"Expand message\n⌥-click expands all"} data-cmd={current ? "thread.toggleMessage" : undefined} data-tip-slow="">
           <span className="msg-from">{fromName}</span>
           <span className="msg-snippet">{m.draft ? "Draft · " : ""}{m.snippet}</span>
+          {files.length > 0 && (
+            <span className="msg-clip" data-tip={files.map((f) => f.filename).join("\n")} aria-label={files.length === 1 ? "1 attachment" : `${files.length} attachments`}>
+              <IconPaperclip size={12} />
+              {files.length > 1 && <span>{files.length}</span>}
+            </span>
+          )}
           <time className="msg-date" data-tip={formatFull(m.date)} data-tip-slow="">{formatRelative(m.date, now)}</time>
         </button>
       </li>
@@ -805,7 +1001,7 @@ function Message({
         )}
       </div>
 
-      {files.length > 0 && <Attachments files={files} onToast={toast} />}
+      {files.length > 0 && !m.draft && <Attachments files={files} {...attachments} />}
     </li>
   );
 }
@@ -890,7 +1086,7 @@ function ThreadReminder({ threadId }: { threadId: string }) {
   if (!f) return null;
   return (
     <span className="tv-remind" data-tip="Change or remove the reminder" data-cmd="snooze.open">
-      <IconBell /> Reminder {shortWhen(f.due)} · {modeText(f.cancelOnReply)}
+      <IconBell /> Reminder {remindWhen(f.due)} · {modeText(f.ifNoReply)}
     </span>
   );
 }

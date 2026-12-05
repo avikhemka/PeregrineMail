@@ -108,12 +108,12 @@ async function closeSearch(app) {
   return app.until((s) => !s.search && s.title, "search closed");
 }
 
-/** Snooze the cursor row with the When picker's first preset. */
+/** Remind me on the cursor row (an Inbox row: it leaves the Inbox) with the picker's first preset. */
 async function snoozeCursor(app) {
   const s0 = await app.state();
   const id = s0.cursor.id;
   await app.press(key("snooze.open"));
-  await app.until((s) => s.dialogs.includes("Snooze until"), "When picker open");
+  await app.until((s) => s.dialogs.includes("Remind me"), "When picker open");
   await app.press("enter");
   return app.until((s) => !s.dialogs.length && !ids(s).includes(id), `${id} snoozed`);
 }
@@ -435,11 +435,12 @@ T("Palette 'Unmute' unmutes a muted row; on a row that is not muted it says 'Not
   assert.ok(s.toasts.some((t) => /Unmuted/.test(t)), JSON.stringify(s.toasts));
 });
 
-T("H opens 'Snooze until'; ↓ ↑ ⌃N ⌃P move the active time; Esc snoozes nothing; Enter snoozes and the row is in Snoozed", { covers: ["snooze.open@list", "whenPicker.keys@when-picker"] }, async (app) => {
+T("H opens 'Remind me · if no reply'; ↓ ↑ ⌃N ⌃P move the active time; Esc sets nothing; Enter sets it, the row leaves the Inbox and is in Reminders", { covers: ["snooze.open@list", "whenPicker.keys@when-picker"] }, async (app) => {
   let s = await app.state();
   const a = s.rows[0];
   await app.press(key("snooze.open"));
-  s = await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  s = await app.until((x) => x.dialogs.includes("Remind me"), "When picker");
+  assert.equal(await modeOf(app), "if no reply", "the default mode");
   const order = await app.eval(() => [...document.querySelectorAll("#when-list [role=option]")].map((e) => e.id));
   assert.ok(order.length >= 3, `presets: ${order}`);
   const at = async () => (await extras(app)).picker.active;
@@ -458,17 +459,46 @@ T("H opens 'Snooze until'; ↓ ↑ ⌃N ⌃P move the active time; Esc snoozes n
   assert.ok(ids(await app.state()).includes(a.id), "Esc snoozed nothing");
 
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker again");
+  await app.until((x) => x.dialogs.includes("Remind me"), "When picker again");
   await app.press("down");
   await app.press("enter");
-  s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "snoozed: row left the Inbox");
-  assert.ok(s.toasts.some((t) => /Snoozed until/.test(t)), JSON.stringify(s.toasts));
+  s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "set: row left the Inbox");
+  assert.ok(s.toasts.some((t) => /^Reminder .+ · if no reply$/.test(t)), JSON.stringify(s.toasts));
   assert.equal(s.cursor.id, s.rows[0].id, "cursor on the next row");
   await app.press("g h");
-  await app.until((x) => x.title === "Reminders", "Snoozed view");
-  const x = await untilX(app, (e) => e.snz.length === 1, "one snoozed row");
+  await app.until((x) => x.title === "Reminders", "Reminders view");
+  const x = await untilX(app, (e) => e.snz.length === 1, "one reminder row");
   assert.equal(x.snz[0].subject, a.subject);
+  assert.match(x.snz[0].due, /^Back in your Inbox .+, unless someone writes first/);
 });
+
+/** The mode in the open picker's header ("if no reply" / "regardless"). */
+const modeOf = (app) => app.eval(() => document.querySelector("[role=dialog].when .when-mode")?.textContent.replace(/^\s*·\s*/, "").trim() ?? null);
+/** The picker's "Reminder <time> · <mode>" toast for a unix time, formatted in the page (its
+ *  zone) the way the picker's presets are (lib/when formatWhen: "Tomorrow 9:00 AM"). */
+const remindToast = (app, unix, mode = "if no reply") =>
+  app.eval(
+    ([u, m]) => {
+      const d = new Date(u * 1000);
+      const now = new Date();
+      const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      const MO = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const p = (n) => String(n).padStart(2, "0");
+      const dn = (x) => Math.round(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()) / 86400000);
+      const diff = dn(d) - dn(now);
+      const h = d.getHours();
+      const t = `${h % 12 === 0 ? 12 : h % 12}:${p(d.getMinutes())} ${h < 12 ? "AM" : "PM"}`;
+      const md = `${MO[d.getMonth()]} ${d.getDate()}`;
+      const w =
+        diff === 0 ? `Today ${t}`
+        : diff === 1 ? `Tomorrow ${t}`
+        : diff >= 2 && diff <= 6 ? `${WD[d.getDay()]} ${t}`
+        : diff > 6 && d.getFullYear() === now.getFullYear() ? `${WD[d.getDay()]}, ${md}, ${t}`
+        : `${md}, ${d.getFullYear()}, ${t}`;
+      return `Reminder ${w} · ${m}`;
+    },
+    [unix, mode],
+  );
 
 /** The When picker: field value, the live line, preset labels. */
 const when = (app) =>
@@ -487,16 +517,20 @@ const when = (app) =>
           dataLabel: r?.getAttribute("data-label") ?? "",
           flags: [...w.querySelectorAll(".when-flag")].map((e) => e.textContent.trim()),
           presets: [...w.querySelectorAll(".when-item .when-at")].map((e) => e.textContent.trim()),
+          /** Each preset's time (unix s). */
+          presetsAt: [...w.querySelectorAll(".when-item")].map((e) => Number(e.getAttribute("data-at"))),
+          /** The typed time (unix s), when it reads. */
+          at: Number(r?.getAttribute("data-at") || 0),
           hint: (w.querySelector(".picker-foot")?.textContent ?? "").replace(/\s+/g, " ").trim(),
         }
       : null;
   });
 
-T("Snooze: typing '2w' types (the 2 never picks preset 2, it previews 14:00); the row stays until ↵; the line shows '2w → <date>'; ↵ snoozes two weeks out", { covers: ["snooze.open@list", "whenPicker.typed@when-picker"] }, async (app) => {
+T("Remind me: typing '2w' types (the 2 never picks preset 2, it previews 14:00); the row stays until ↵; the line shows '2w → <date>'; ↵ snoozes two weeks out", { covers: ["snooze.open@list", "whenPicker.typed@when-picker"] }, async (app) => {
   let s = await app.state();
   const a = s.rows[0];
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  await app.until((x) => x.dialogs.includes("Remind me"), "When picker");
   let w = await when(app);
   assert.ok(w.focused, "the caret is in the time field");
   assert.match(w.text, /Type a time, or ⌘1–⌘\d/, `hint line: ${w.text}`);
@@ -504,7 +538,7 @@ T("Snooze: typing '2w' types (the 2 never picks preset 2, it previews 14:00); th
   await app.type("2");
   await sleep(250);
   s = await app.state();
-  assert.ok(s.dialogs.includes("Snooze until"), "the 2 did not pick a preset: the picker is open");
+  assert.ok(s.dialogs.includes("Remind me"), "the 2 did not pick a preset: the picker is open");
   assert.ok(ids(s).includes(a.id), "nothing snoozed");
   w = await when(app);
   assert.equal(w.value, "2");
@@ -515,7 +549,7 @@ T("Snooze: typing '2w' types (the 2 never picks preset 2, it previews 14:00); th
   await app.press("enter");
   await sleep(200);
   s = await app.state();
-  assert.ok(s.dialogs.includes("Snooze until") && ids(s).includes(a.id), "↵ on '2x' does nothing (no preset)");
+  assert.ok(s.dialogs.includes("Remind me") && ids(s).includes(a.id), "↵ on '2x' does nothing (no preset)");
   await app.press("backspace");
   await app.type("w");
   w = await when(app);
@@ -528,20 +562,20 @@ T("Snooze: typing '2w' types (the 2 never picks preset 2, it previews 14:00); th
   });
   assert.ok(w.ok && w.label.startsWith("2w →") && w.label.includes(want), `preview ${w.label} names ${want}`);
   assert.ok(ids(await app.state()).includes(a.id), "the row stays until ↵");
-  const label = w.dataLabel;
+  const want2 = await remindToast(app, w.at);
   await app.press("enter");
-  s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "snoozed: the row left the Inbox");
-  assert.ok(s.toasts.some((t) => t === `Snoozed until ${label}`), `toast: ${s.toasts} (want ${label})`);
+  s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "set: the row left the Inbox");
+  assert.ok(s.toasts.some((t) => t === want2), `toast: ${s.toasts} (want ${want2})`);
 });
 
-T("Snooze: every digit typed keeps the picker open (regression: a digit used to pick a preset and snooze)", { covers: ["whenPicker.typed@when-picker"] }, async (app) => {
+T("Remind me: every digit typed keeps the picker open (regression: a digit used to pick a preset and snooze)", { covers: ["whenPicker.typed@when-picker"] }, async (app) => {
   const a = (await app.state()).rows[0];
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  await app.until((x) => x.dialogs.includes("Remind me"), "When picker");
   for (const d of "123456789") {
     await app.press(d);
     const s = await app.state();
-    assert.ok(s.dialogs.includes("Snooze until") && ids(s).includes(a.id), `after ${d}: picker open, nothing snoozed`);
+    assert.ok(s.dialogs.includes("Remind me") && ids(s).includes(a.id), `after ${d}: picker open, nothing snoozed`);
   }
   assert.equal((await when(app)).value, "123456789");
   await app.press("escape");
@@ -550,15 +584,16 @@ T("Snooze: every digit typed keeps the picker open (regression: a digit used to 
   assert.ok(ids(await app.state()).includes(a.id), "Esc snoozed nothing");
 });
 
-T("Snooze: while an input method is composing, ↵ / ↑↓ / Esc belong to it (no snooze, no highlight move, picker stays)", { covers: ["whenPicker.keys@when-picker"] }, async (app) => {
+T("Remind me: while an input method is composing, ↵ / ↑↓ / Esc belong to it (no snooze, no highlight move, picker stays)", { covers: ["whenPicker.keys@when-picker"] }, async (app) => {
   const a = (await app.state()).rows[0];
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  await app.until((x) => x.dialogs.includes("Remind me"), "When picker");
   await app.type("2w");
   assert.ok((await when(app)).ok, "2w parses");
   const activeIdx = () => app.eval(() => [...document.querySelectorAll(".when-item")].findIndex((e) => e.classList.contains("is-active")));
   const before = await activeIdx();
-  for (const key of ["ArrowDown", "Enter", "Escape"]) {
+  const mode0 = await modeOf(app);
+  for (const key of ["ArrowDown", "Enter", "Escape", "Tab"]) {
     const prevented = await app.eval((k) => {
       const el = document.querySelector("[role=dialog].when input");
       const ev = new KeyboardEvent("keydown", { key: k, isComposing: true, bubbles: true, cancelable: true });
@@ -569,49 +604,51 @@ T("Snooze: while an input method is composing, ↵ / ↑↓ / Esc belong to it (
   }
   await sleep(200);
   const s = await app.state();
-  assert.ok(s.dialogs.includes("Snooze until") && ids(s).includes(a.id), "nothing snoozed, picker open");
+  assert.ok(s.dialogs.includes("Remind me") && ids(s).includes(a.id), "nothing snoozed, picker open");
   assert.equal(await activeIdx(), before, "the highlight did not move");
+  assert.equal(await modeOf(app), mode0, "a composing Tab does not switch the mode");
   assert.equal((await when(app)).value, "2w");
   await app.press("escape");
   await app.until((x) => !x.dialogs.length, "a real Esc closes it");
 });
 
 for (const n of [1, 2, 3]) {
-  T(`Snooze: ⌘${n} picks preset ${n}`, { covers: ["whenPicker.presets@when-picker"] }, async (app) => {
+  T(`Remind me: ⌘${n} picks preset ${n}`, { covers: ["whenPicker.presets@when-picker"] }, async (app) => {
     const a = (await app.state()).rows[0];
     await app.press("h");
-    await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
-    const presets = (await when(app)).presets;
-    assert.ok(presets.length >= n, `presets: ${presets}`);
+    await app.until((x) => x.dialogs.includes("Remind me"), "When picker");
+    const at = (await when(app)).presetsAt;
+    assert.ok(at.length >= n, `presets: ${at}`);
+    const want = await remindToast(app, at[n - 1]);
     await app.press(`mod+${n}`);
-    const s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "snoozed");
-    assert.ok(s.toasts.some((t) => t === `Snoozed until ${presets[n - 1]}`), `toast ${s.toasts} names preset ${n} (${presets[n - 1]})`);
+    const s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "set");
+    assert.ok(s.toasts.some((t) => t === want), `toast ${s.toasts} names preset ${n} (${want})`);
   });
 }
 
-T("Snooze: ⌘2 picks preset 2 even with text in the field; ↓↓ + ↵ picks the highlighted one", { covers: ["whenPicker.presets@when-picker", "whenPicker.keys@when-picker"] }, async (app) => {
+T("Remind me: ⌘2 picks preset 2 even with text in the field; ↓↓ + ↵ picks the highlighted one", { covers: ["whenPicker.presets@when-picker", "whenPicker.keys@when-picker"] }, async (app) => {
   let a = (await app.state()).rows[0];
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
-  const presets = (await when(app)).presets;
+  await app.until((x) => x.dialogs.includes("Remind me"), "When picker");
+  const want = await remindToast(app, (await when(app)).presetsAt[1]);
   await app.type("fri");
   await app.press("mod+2");
-  let s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "⌘2 snoozed");
-  assert.ok(s.toasts.some((t) => t === `Snoozed until ${presets[1]}`), `toast ${s.toasts}`);
+  let s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "⌘2 set");
+  assert.ok(s.toasts.some((t) => t === want), `toast ${s.toasts} (want ${want})`);
   a = s.rows[0];
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker again");
-  const p2 = (await when(app)).presets;
+  await app.until((x) => x.dialogs.includes("Remind me"), "When picker again");
+  const want3 = await remindToast(app, (await when(app)).presetsAt[2]);
   await app.press("down", "down");
   await app.press("enter");
-  s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "↓↓↵ snoozed");
-  assert.ok(s.toasts.some((t) => t.endsWith(`until ${p2[2]}`)), `toast ${s.toasts} names preset 3 (${p2[2]})`);
+  s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "↓↓↵ set");
+  assert.ok(s.toasts.some((t) => t === want3), `toast ${s.toasts} names preset 3 (${want3})`);
 });
 
-T("Snooze reads the owner's examples (preview and flags) and ↵ on 'tom' snoozes to tomorrow 09:00", { covers: ["snooze.open@list", "whenPicker.typed@when-picker"] }, async (app) => {
+T("Remind me reads the owner's examples (preview and flags) and ↵ on 'tom' sets it for tomorrow 09:00", { covers: ["snooze.open@list", "whenPicker.typed@when-picker"] }, async (app) => {
   const a = (await app.state()).rows[0];
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  await app.until((x) => x.dialogs.includes("Remind me"), "When picker");
   const cases = [
     ["tom morn sg time", /^tom morn sg time → Thu 3 Dec, 09:00 SGT · 01:00 your time \(UTC\)$/],
     ["2d3pmgmt", /^2d3pmgmt → Fri 4 Dec, 15:00 GMT · in 2 days$/],
@@ -639,75 +676,239 @@ T("Snooze reads the owner's examples (preview and flags) and ↵ on 'tom' snooze
   await app.press("mod+a");
   await app.type("tom");
   await app.press("enter");
-  const s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "snoozed");
-  assert.ok(s.toasts.some((t) => t === "Snoozed until Tomorrow 9:00 AM"), `toast ${s.toasts}`);
+  const s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "set");
+  assert.ok(s.toasts.some((t) => t === "Reminder Tomorrow 9:00 AM · if no reply"), `toast ${s.toasts}`);
 });
 
-/** Set a reminder on the cursor row through the palette ("Remind me…"). */
-async function remindViaPalette(app, input) {
-  await app.press("mod+k");
-  await app.until((x) => x.dialogs.includes("Command palette"), "palette");
-  await app.type("remind me");
-  await sleep(150);
-  await app.press("enter");
-  await app.until((x) => x.dialogs.includes("Remind me"), "Remind picker");
+/** Sent (G T): conversations outside every inbox. */
+async function openSent(app) {
+  await app.press("g t");
+  return app.until((x) => x.title === "Sent" && x.rows.length > 1, "Sent listed");
+}
+
+/** H + a typed time on the cursor row, in the current view. */
+async function remindCursor(app, input) {
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Remind me") || x.dialogs.includes("Change reminder"), "Remind picker");
   await app.type(input);
   await app.press("enter");
-  await app.until((x) => !x.dialogs.length, "picker closed");
+  return app.until((x) => !x.dialogs.length, "picker closed");
 }
 
 const bellOn = (app, id) => app.eval((tid) => !!document.querySelector(`.tl [data-thread-id="${tid}"] .row-remind`), id);
+const pickerHead = (app) => app.eval(() => document.querySelector("[role=dialog].when .when-head")?.textContent ?? "");
+const focusedOpt = (app) => app.eval(() => document.activeElement?.getAttribute("data-opt") ?? null);
 
-T("Palette 'Remind me…' sets a reminder on the cursor row (bell); H on it then opens Remind, not Snooze; Tab → Remove clears it", { covers: ["remind.open@palette", "snooze.open@list", "remindPicker.options@when-picker"] }, async (app) => {
-  const a = (await app.state()).rows[0];
-  await remindViaPalette(app, "tom 9am");
-  let s = await app.until((x) => x.toasts.some((t) => /^Reminder Thu 3 Dec, 09:00 · if no reply$/.test(t)), "toast");
+T("H outside the Inbox (Sent): the same picker; nothing leaves, the bell shows; H again edits it ('Change reminder', Now …); Tab / ⌘⇧H switch the mode (saved on ↵ only, Esc leaves it); ⇧Tab → Remove clears it", { covers: ["snooze.open@list", "remindPicker.options@when-picker", "remindPicker.mode@when-picker", "remindPicker.edit@when-picker"] }, async (app) => {
+  let s = await openSent(app);
+  const a = s.cursor;
+  await remindCursor(app, "tom 9am");
+  s = await app.until((x) => x.toasts.some((t) => t === "Reminder Tomorrow 9:00 AM · if no reply"), "toast");
   await waitFor(app, () => bellOn(app, a.id), "bell on the row");
-  assert.ok(ids(s).includes(a.id), "a reminder never moves the thread");
+  assert.ok(ids(s).includes(a.id), "nothing leaves Sent");
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Remind me"), "H opens Remind on a thread with a reminder");
-  assert.match((await when(app)).text, /Type a time/);
-  const head = await app.eval(() => document.querySelector("[role=dialog].when .when-head")?.textContent ?? "");
-  assert.match(head, /Now /, head);
-  await app.press("mod+shift+h");
-  await waitFor(app, async () => /regardless/.test(await app.eval(() => document.querySelector("[role=dialog].when .when-head")?.textContent ?? "")), "⌘⇧H toggles the mode here too");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "H on a conversation with a reminder edits it");
+  assert.match(await pickerHead(app), /Now Tomorrow 9:00 AM/);
+  assert.equal(await modeOf(app), "if no reply");
+  // Tab switches the mode; nothing is saved until ↵, so Esc leaves the reminder as it was.
   await app.press("tab");
+  await waitFor(app, async () => (await modeOf(app)) === "regardless", "Tab: regardless");
+  assert.equal((await when(app)).focused, true, "the caret stays in the time field");
+  await waitFor(app, async () => /↵ Keep Tomorrow 9:00 AM, regardless/.test((await when(app)).text), "↵ would keep the time with the new mode");
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "Esc closes");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "edit again");
+  assert.equal(await modeOf(app), "if no reply", "Esc saved nothing");
+  // A click on the header leaves the caret in the field: the next Tab switches at once.
+  await app.eval(() => {
+    const el = document.querySelector("[role=dialog].when .when-title");
+    el.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  });
+  await app.press("tab");
+  await waitFor(app, async () => (await modeOf(app)) === "regardless", "one Tab after a click on the header");
+  // ↵ with nothing typed keeps the time and saves the mode.
+  await app.press("enter");
+  await app.until((x) => !x.dialogs.length && x.toasts.some((t) => t === "Reminder Tomorrow 9:00 AM · regardless"), "kept, now regardless");
+  assert.ok(ids(await app.state()).includes(a.id), "still in Sent");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "edit again");
+  assert.equal(await modeOf(app), "regardless", "saved");
+  assert.match(await pickerHead(app), /Now Tomorrow 9:00 AM/);
+  await app.press("mod+shift+h");
+  await waitFor(app, async () => (await modeOf(app)) === "if no reply", "⌘⇧H: back to if no reply");
+  await app.press("tab");
+  await waitFor(app, async () => (await modeOf(app)) === "regardless", "Tab again: regardless");
+  // ⇧Tab: the options row (If no reply, Regardless, Remove reminder); ← → move; ↑ back to the field.
+  await app.press("shift+tab");
+  await waitFor(app, async () => (await focusedOpt(app)) === "ifNoReply", "⇧Tab: the options row");
+  await app.press("up");
+  await waitFor(app, async () => (await when(app)).focused, "↑: back to the field");
+  await app.press("shift+tab");
   await app.press("right", "right");
-  assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-opt")), "remove");
+  assert.equal(await focusedOpt(app), "remove");
   await app.press("enter");
   s = await app.until((x) => !x.dialogs.length && x.toasts.some((t) => t === "Reminder removed"), "removed");
   await waitFor(app, async () => !(await bellOn(app, a.id)), "bell gone");
+  // Z puts it back; ⌫ in the picker's empty field removes it too.
+  await app.press("z");
+  await waitFor(app, () => bellOn(app, a.id), "Z: the bell is back");
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "without a reminder H snoozes again");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "it has its reminder again");
+  assert.match((await when(app)).hint, /⌫ Remove/);
+  await app.press("backspace");
+  await app.until((x) => !x.dialogs.length && x.toasts.some((t) => t === "Reminder removed"), "⌫ removed it");
+  await waitFor(app, async () => !(await bellOn(app, a.id)), "bell gone again");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Remind me"), "without a reminder: 'Remind me' again");
+  assert.doesNotMatch(await pickerHead(app), /Now /);
+  assert.doesNotMatch((await when(app)).hint, /⌫ Remove/, "no Remove without a reminder");
+  await app.press("backspace");
+  assert.ok((await app.state()).dialogs.includes("Remind me"), "⌫ in an empty field with no reminder does nothing");
   await app.press("escape");
 });
 
-T("Reminders (G H) lists reminders with snoozes, marked by kind; H changes a reminder, ⌫ removes it", { covers: ["go.snoozed@list", "snooze.open@snoozed", "snooze.cancel@snoozed"] }, async (app) => {
-  const rows = (await app.state()).rows;
-  await remindViaPalette(app, "2d");
-  await app.press("j");
+T("Remind me picker: Tab switches if no reply ↔ regardless and the pressed button follows; ↵ sets a 'regardless' reminder", { covers: ["remindPicker.mode@when-picker", "snooze.open@list"] }, async (app) => {
+  const a = (await app.state()).rows[0];
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "snooze the next one");
+  await app.until((x) => x.dialogs.includes("Remind me"), "picker");
+  const pressed = () => app.eval(() => document.querySelector("[role=dialog].when .when-opt.is-on")?.getAttribute("data-opt") ?? null);
+  assert.equal(await pressed(), "ifNoReply");
+  const foot = (await when(app)).hint;
+  assert.match(foot, /Tab if no reply \/ regardless/, foot);
+  await app.press("tab");
+  await waitFor(app, async () => (await modeOf(app)) === "regardless" && (await pressed()) === "regardless", "Tab: regardless, pressed");
+  await app.press("tab");
+  await waitFor(app, async () => (await modeOf(app)) === "if no reply" && (await pressed()) === "ifNoReply", "Tab: if no reply again");
+  await app.press("tab");
   await app.type("tom");
   await app.press("enter");
-  await app.until((x) => !x.dialogs.length && !ids(x).includes(rows[1].id), "snoozed");
-  await app.press("g h");
-  await app.until((x) => x.title === "Reminders", "Reminders view");
-  const kinds = () => app.eval(() => [...document.querySelectorAll(".snz-row")].map((r) => r.getAttribute("data-kind")));
-  await waitFor(app, async () => (await kinds()).length === 2, "two rows");
-  assert.deepEqual(await kinds(), ["snooze", "remind"], "soonest first: tomorrow's snooze, then the 2-day reminder");
-  await app.press("j");
-  await app.press("h");
-  await app.until((x) => x.dialogs.includes("Change reminder"), "H on a reminder row");
-  await app.type("tom 8am");
-  await app.press("enter");
-  await waitFor(app, async () => JSON.stringify(await kinds()) === JSON.stringify(["remind", "snooze"]), "reminder moved before the snooze");
-  await app.press("k");
-  await app.press(key("snooze.cancel"));
-  await waitFor(app, async () => JSON.stringify(await kinds()) === JSON.stringify(["snooze"]), "⌫ removed the reminder only");
+  const s = await app.until((x) => !x.dialogs.length && !ids(x).includes(a.id), "set");
+  assert.ok(s.toasts.some((t) => t === "Reminder Tomorrow 9:00 AM · regardless"), `toast ${s.toasts}`);
 });
 
-T("⌫ in the list does nothing (snooze.cancel only exists in Snoozed)", { covers: ["snooze.cancel@list"] }, async (app) => {
+T("Z right after H brings the conversation back and removes the reminder; Z after H on a reminded one puts the old reminder back", { covers: ["triage.undo@list", "snooze.open@list"] }, async (app) => {
+  let s = await app.state();
+  const a = s.rows[0];
+  await remindCursor(app, "tom");
+  s = await app.until((x) => !ids(x).includes(a.id), "left the Inbox");
+  await app.press("z");
+  s = await app.until((x) => ids(x).includes(a.id) && x.toasts.some((t) => t === "Reminder removed"), "Z: back, reminder removed");
+  await app.press("g h");
+  await app.until((x) => x.title === "Reminders", "Reminders");
+  await waitFor(app, async () => app.eval(() => document.body.textContent.includes("No reminders.")), "nothing left in Reminders");
+  // A reminded conversation outside the inbox: H again replaces it; Z puts the first one back.
+  s = await openSent(app);
+  const b = s.cursor;
+  await remindCursor(app, "tom 9am");
+  await waitFor(app, () => bellOn(app, b.id), "bell");
+  await remindCursor(app, "fri 5pm");
+  await app.until((x) => x.toasts.some((t) => /^Reminder Fri 5:00 PM/.test(t)), "changed");
+  await app.press("z");
+  await app.until((x) => x.toasts.some((t) => t === "Reminder put back"), "Z");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "still has a reminder");
+  await waitFor(app, async () => /Now Tomorrow 9:00 AM/.test(await pickerHead(app)), "the first reminder is back");
+  await app.press("escape");
+});
+
+T("Reminders (G H): one list with the bell and the mode; H changes a time; ⌫ removes one (an Inbox one comes back: 'Reminder removed · back in your Inbox')", { covers: ["go.snoozed@list", "snooze.open@snoozed", "snooze.cancel@snoozed"] }, async (app) => {
+  const inboxRow = (await app.state()).rows[0];
+  await remindCursor(app, "tom");
+  await app.until((x) => !ids(x).includes(inboxRow.id), "left the Inbox");
+  await openSent(app);
+  await remindCursor(app, "2d");
+  await app.press("g h");
+  await app.until((x) => x.title === "Reminders", "Reminders view");
+  const rows = () => app.eval(() => [...document.querySelectorAll(".snz-row")].map((r) => `${r.getAttribute("data-kind")}|${r.querySelector(".snz-kind")?.textContent}|${!!r.querySelector(".snz-due svg")}`));
+  await waitFor(app, async () => (await rows()).length === 2, "two rows");
+  assert.deepEqual(await rows(), ["away|if no reply|true", "watch|if no reply|true"], "soonest first, both with the bell and the mode");
+  await app.press("j");
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "H on a row");
+  await app.press("tab");
+  await waitFor(app, async () => (await modeOf(app)) === "regardless", "Tab switches the row's mode");
+  await app.type("tom 8am");
+  await app.press("enter");
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["watch|regardless|true", "away|if no reply|true"]), "moved first, now regardless");
+  await app.press("j");
+  await app.press(key("snooze.cancel"));
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["watch|regardless|true"]), "⌫ removed the cursor one");
+  await app.until((x) => x.toasts.some((t) => t === "Reminder removed · back in your Inbox"), "the Inbox one comes back");
+  await app.press("g i");
+  await app.until((x) => x.title === "Inbox" && ids(x).includes(inboxRow.id), "back in the Inbox");
+});
+
+T("Reminders (G H): Z puts back a reminder removed with ⌫ (an Inbox one leaves the Inbox again) and the old time after H changed it", { covers: ["triage.undo@snoozed", "snooze.cancel@snoozed", "snooze.open@snoozed"] }, async (app) => {
+  const a = (await app.state()).rows[0];
+  await remindCursor(app, "tom");
+  await app.until((x) => !ids(x).includes(a.id), "left the Inbox");
+  await app.press("g h");
+  await app.until((x) => x.title === "Reminders", "Reminders view");
+  const rows = () => app.eval(() => [...document.querySelectorAll(".snz-row")].map((r) => `${r.getAttribute("data-kind")}|${r.querySelector(".snz-due")?.textContent.trim()}`));
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["away|Tomorrow 9:00 AM"]), "one row, tomorrow 9:00");
+  await app.press(key("snooze.cancel"));
+  await app.until((x) => x.toasts.some((t) => t === "Reminder removed · back in your Inbox"), "removed");
+  await waitFor(app, async () => (await rows()).length === 0, "gone from Reminders");
+  await app.press("z");
+  await app.until((x) => x.toasts.some((t) => t === "Reminder put back"), "Z in Reminders");
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["away|Tomorrow 9:00 AM"]), "back, same time");
+  // H changes the time; Z puts the old one back.
+  await app.press("h");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "Change reminder");
+  await app.type("fri 5pm");
+  await app.press("enter");
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["away|Fri 5:00 PM"]), "changed");
+  await app.press("z");
+  await waitFor(app, async () => JSON.stringify(await rows()) === JSON.stringify(["away|Tomorrow 9:00 AM"]), "Z: the old time");
+  // Nothing left to undo here: the Inbox still does not show it (it is away again).
+  await app.press("g i");
+  await app.until((x) => x.title === "Inbox", "Inbox");
+  await sleep(300);
+  assert.ok(!ids(await app.state()).includes(a.id), "away again after Z");
+});
+
+T("H on mail you only received (All mail): back at its time marked 'Reminder'; on a message you sent (Sent): 'No reply · sent …'", { covers: ["snooze.open@list"] }, async (app) => {
+  let s = await app.state();
+  await app.press("g a");
+  s = await app.until((x) => x.title === "All mail" && x.rows.length > 5, "All mail");
+  const pick = await app.eval((rs) => rs.find((id) => { const i = window.__peregrineMock.threadInfo(id); return i && i.role !== "inbox" && !i.fromMe; }) ?? null, ids(s).slice(0, 40));
+  assert.ok(pick, "an archived conversation I only received");
+  while ((await app.state()).cursor.id !== pick) await app.press("j");
+  await remindCursor(app, "tom");
+  await waitFor(app, () => bellOn(app, pick), "the bell, nothing leaves");
+  s = await openSent(app);
+  const mine = s.cursor.id;
+  await remindCursor(app, "tom");
+  await waitFor(app, () => bellOn(app, mine), "bell in Sent");
+  await app.eval(() => window.__peregrineMock.fireFollowUps());
+  await app.press("g i");
+  await app.until((x) => x.title === "Inbox" && ids(x).includes(pick) && ids(x).includes(mine), "both back in the Inbox");
+  const pill = (id) => app.eval((tid) => document.querySelector(`.tl [data-thread-id="${tid}"] .row-returned`)?.textContent.replace(/\s+/g, " ").trim() ?? null, id);
+  await waitFor(app, async () => (await pill(pick)) === "Reminder", "received: 'Reminder'");
+  await waitFor(app, async () => /^No reply · sent /.test((await pill(mine)) ?? ""), "sent: 'No reply · sent …'");
+});
+
+T("Palette: 'snooze' and 'remind me' find H's 'Remind me…' (once; the old palette-only alias is not listed); 'unsnooze' finds 'Remove reminder'", { covers: ["remind.open@palette"] }, async (app) => {
+  const titles = () => app.eval(() => [...document.querySelectorAll(".pal-list [role=option] .pal-title")].map((e) => e.textContent.trim()));
+  await app.press("mod+k");
+  await app.until((x) => x.dialogs.includes("Command palette"), "palette");
+  for (const [q, want] of [["snooze", "Remind me…"], ["remind me", "Remind me…"], ["unsnooze", "Remove reminder (in Reminders)"]]) {
+    await app.press("mod+a");
+    await app.type(q);
+    const t = await waitFor(app, async () => {
+      const x = await titles();
+      return x.includes(want) ? x : null;
+    }, `"${q}" finds ${want}`);
+    assert.ok(!t.some((x) => /alias/i.test(x)), `no alias row for "${q}": ${t}`);
+    assert.equal(t.filter((x) => x === "Remind me…").length <= 1, true, `listed once: ${t}`);
+  }
+  await app.press("escape");
+  await app.until((x) => !x.dialogs.length, "closed");
+});
+
+T("⌫ in the list does nothing (snooze.cancel only exists in Reminders)", { covers: ["snooze.cancel@list"] }, async (app) => {
   await app.press("j");
   await app.unchanged(() => app.press(key("snooze.cancel")), fp, "list after ⌫");
 });
@@ -820,15 +1021,16 @@ T("Selection: M mutes all checked rows ('Muted 3')", { covers: ["thread.mute@sel
   assert.ok(s.toasts.some((t) => /Muted 3/.test(t)), `toast: ${JSON.stringify(s.toasts)}`);
 });
 
-T("Selection: H snoozes all checked rows", { covers: ["snooze.open@selection"] }, async (app) => {
+T("Selection: H sets one reminder on every checked row", { covers: ["snooze.open@selection"] }, async (app) => {
   const r = await selectThree(app);
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze 3 conversations until"), "When picker for the three");
+  await app.until((x) => x.dialogs.includes("Remind me about 3 conversations"), "When picker for the three");
   await app.press("enter");
-  const s = await app.until((x) => !x.dialogs.length && r.every((id) => !ids(x).includes(id)), "three snoozed");
+  const s = await app.until((x) => !x.dialogs.length && r.every((id) => !ids(x).includes(id)), "three left the Inbox");
   assert.equal(checkedIds(s).length, 0);
+  assert.ok(s.toasts.some((t) => /^3 reminders .+ · if no reply$/.test(t)), `toast ${s.toasts}`);
   await app.press("g h");
-  await untilX(app, (e) => e.snz.length === 3, "three in Snoozed");
+  await untilX(app, (e) => e.snz.length === 3, "three in Reminders");
 });
 
 // ── select all ──────────────────────────────────────────────────────────
@@ -904,16 +1106,16 @@ T("⌘A then M mutes every row of the Inbox", { covers: ["thread.mute@select-all
   assert.ok(s.toasts.some((t) => new RegExp(`Muted ${total}`).test(t)), JSON.stringify(s.toasts));
 });
 
-T("⌘A then H snoozes every row of the Inbox", { covers: ["snooze.open@select-all"] }, async (app) => {
+T("⌘A then H sets a reminder on every row of the Inbox ('Remind me about N conversations')", { covers: ["snooze.open@select-all"] }, async (app) => {
   const total = totalOf(await app.state());
   await app.press("mod+a");
   await app.until((x) => selectedOf(x) === total, "all selected");
   await app.press("h");
-  await app.until((x) => x.dialogs.includes(`Snooze ${total} conversations until`), "When picker for every row");
+  await app.until((x) => x.dialogs.includes(`Remind me about ${total.toLocaleString("en-US")} conversations`), "When picker for every row");
   await app.press("enter");
   await app.until((x) => !x.dialogs.length && x.rows.length === 0, "Inbox empty");
   await app.press("g h");
-  await untilX(app, (e) => e.snz.length === total, `${total} snoozed`);
+  await untilX(app, (e) => e.snz.length === total, `${total} reminders`);
 });
 
 // ════════════════════════════════════════════════════════════════════════
@@ -1021,14 +1223,14 @@ T("In a conversation: M mutes it, archives it and opens the next", { covers: ["t
   assert.ok(!ids(s).includes(a.id));
 });
 
-T("In a conversation: H opens 'Snooze until' for it; Enter snoozes it and the next opens", { covers: ["snooze.open@thread"] }, async (app) => {
+T("In a conversation: H opens 'Remind me' for it; Enter sets it, it leaves the Inbox and the next opens", { covers: ["snooze.open@thread"] }, async (app) => {
   let s = await app.state();
   const [a, b] = s.rows;
   await app.openThread();
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  await app.until((x) => x.dialogs.includes("Remind me"), "When picker");
   await app.press("enter");
-  s = await app.until((x) => !x.dialogs.length && x.thread?.id === b.id, "snoozed; next open");
+  s = await app.until((x) => !x.dialogs.length && x.thread?.id === b.id, "set; next open");
   await app.press("escape");
   s = await app.until((x) => !x.thread, "list");
   assert.ok(!ids(s).includes(a.id));
@@ -1137,32 +1339,32 @@ T("Split: E removes the row from the split; X checks; ⌘A selects the split's r
 // Snoozed and Scheduled
 // ════════════════════════════════════════════════════════════════════════
 
-T("Snoozed: H reschedules the cursor snooze ('Change snooze'); ⌫ unsnoozes it back to the Inbox; J then ⌫ takes the second", { covers: ["snooze.open@snoozed", "snooze.cancel@snoozed"] }, async (app) => {
+T("Reminders: H changes the cursor reminder ('Change reminder'); ⌫ removes it, back to the Inbox; J then ⌫ takes the second", { covers: ["snooze.open@snoozed", "snooze.cancel@snoozed"] }, async (app) => {
   let s = await app.state();
   const [a, b, c] = s.rows;
   await snoozeCursor(app);
   await snoozeCursor(app);
   await snoozeCursor(app);
   await app.press("g h");
-  await app.until((x) => x.title === "Reminders", "Snoozed view");
-  let x = await untilX(app, (e) => e.snz.length === 3, "three snoozed");
+  await app.until((x) => x.title === "Reminders", "Reminders view");
+  let x = await untilX(app, (e) => e.snz.length === 3, "three reminders");
   const due0 = x.snz.find((r) => r.active).due;
   const subj0 = x.snz.find((r) => r.active).subject;
 
   await app.press("h");
-  await app.until((y) => y.dialogs.includes("Change snooze"), "Change snooze picker");
+  await app.until((y) => y.dialogs.includes("Change reminder"), "Change snooze picker");
   await app.press("down", "down");
   await app.press("enter");
   await app.until((y) => !y.dialogs.length, "picker closed");
-  x = await untilX(app, (e) => e.snz.find((r) => r.subject === subj0)?.due !== due0, "the snooze moved to another time");
+  x = await untilX(app, (e) => e.snz.find((r) => r.subject === subj0)?.due !== due0, "the reminder moved to another time");
   assert.equal(x.snz.length, 3);
 
   // ⌫ on the cursor row.
   x = await extras(app);
   const cur = x.snz.find((r) => r.active).subject;
   await app.press("backspace");
-  x = await untilX(app, (e) => e.snz.length === 2 && !e.snz.some((r) => r.subject === cur), "⌫ unsnoozed the cursor row");
-  s = await app.until((y) => y.toasts.some((t) => /Back in your Inbox/.test(t)), "toast");
+  x = await untilX(app, (e) => e.snz.length === 2 && !e.snz.some((r) => r.subject === cur), "⌫ removed the cursor row");
+  s = await app.until((y) => y.toasts.some((t) => t === "Reminder removed · back in your Inbox"), "toast");
   // J then ⌫: the second row.
   const second = x.snz[1].subject;
   await app.press("j");
@@ -1269,7 +1471,7 @@ const MODAL_SETUP = {
   sheet: { open: ["?"], label: "Keyboard shortcuts" },
   settings: { open: ["mod+,"], label: "Settings" },
   "move-picker": { open: ["l"], label: "Move or label" },
-  "when-picker": { open: ["h"], label: "Snooze until" },
+  "when-picker": { open: ["h"], label: "Remind me" },
   "ai-ask": { open: ["shift+a"], label: "Ask your inbox" },
   "split-editor": { palette: "Edit splits", label: "Edit splits" },
 };
@@ -1380,7 +1582,7 @@ T("Order: AI status loads late while a conversation is open, a palette opens and
   await app.press("escape");
   await app.until((x) => !x.dialogs.length && x.thread?.id === tid, "picker closed, same conversation");
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "H: When picker");
+  await app.until((x) => x.dialogs.includes("Remind me"), "H: When picker");
   await app.press("escape");
   await app.until((x) => !x.dialogs.length && x.thread?.id === tid, "When picker closed");
   await app.press("u");
@@ -1397,7 +1599,7 @@ T("Order: AI status loads late while a conversation is open, a palette opens and
   assert.ok(!ids(s).includes(tid), "the first conversation left the Inbox");
 });
 
-T("Order: Snoozed and Scheduled (their own H and ⌫) come and go, Settings opens and closes — then H, ⌫, E, X in the Inbox act on the Inbox", { covers: ["snooze.open@list", "snooze.cancel@list", "triage.archive@list", "select.toggle@list"], timeout: 30_000 }, async (app) => {
+T("Order: Reminders and Scheduled (their own H and ⌫) come and go, Settings opens and closes — then H, ⌫, E, X in the Inbox act on the Inbox", { covers: ["snooze.open@list", "snooze.cancel@list", "triage.archive@list", "select.toggle@list"], timeout: 30_000 }, async (app) => {
   await snoozeCursor(app);
   await app.press("g h");
   await app.until((x) => x.title === "Reminders", "Snoozed");
@@ -1420,7 +1622,7 @@ T("Order: Snoozed and Scheduled (their own H and ⌫) come and go, Settings open
   s = await app.state();
   const a = s.cursor;
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "H opens 'Snooze until' (not 'Change snooze')");
+  await app.until((x) => x.dialogs.includes("Remind me"), "H opens 'Remind me' (not 'Change reminder')");
   await app.press("escape");
   await app.until((x) => !x.dialogs.length, "closed");
   await app.press("x");
@@ -1430,7 +1632,7 @@ T("Order: Snoozed and Scheduled (their own H and ⌫) come and go, Settings open
   await app.until((x) => !ids(x).includes(a.id), "E archived the cursor row");
 });
 
-T("Order: in Snoozed, Enter opens a snoozed conversation and Esc returns — H and ⌫ still act on the Snoozed list", { covers: ["snooze.open@snoozed", "snooze.cancel@snoozed"] }, async (app) => {
+T("Order: in Reminders, Enter opens a conversation and Esc returns — H and ⌫ still act on the Reminders list", { covers: ["snooze.open@snoozed", "snooze.cancel@snoozed"] }, async (app) => {
   await snoozeCursor(app);
   await snoozeCursor(app);
   await app.press("g h");
@@ -1441,11 +1643,11 @@ T("Order: in Snoozed, Enter opens a snoozed conversation and Esc returns — H a
   await app.press("escape");
   await app.until((x) => !x.thread && x.title === "Reminders", "back in Snoozed");
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Change snooze"), "H: 'Change snooze' (SnoozedView's handler, not the Inbox's)");
+  await app.until((x) => x.dialogs.includes("Change reminder"), "H: 'Change reminder' (the Reminders view's handler, not the Inbox's)");
   await app.press("escape");
   await app.until((x) => !x.dialogs.length, "closed");
   await app.press("backspace");
-  await untilX(app, (e) => e.snz.length === 1, "⌫ unsnoozed one");
+  await untilX(app, (e) => e.snz.length === 1, "⌫ removed one");
 });
 
 T("Order: a selection made, then a conversation opened and closed — E acts on the cursor row only (the selection was dropped)", { covers: ["triage.archive@list", "select.extendDown@list"] }, async (app) => {
@@ -1469,7 +1671,7 @@ T("Order: Move picker opened and closed, When picker opened and closed, J/K seve
   await app.press("escape");
   await app.until((x) => !x.dialogs.length, "closed");
   await app.press("h");
-  await app.until((x) => x.dialogs.includes("Snooze until"), "When picker");
+  await app.until((x) => x.dialogs.includes("Remind me"), "When picker");
   await app.press("escape");
   await app.until((x) => !x.dialogs.length, "closed");
   for (const k of ["j", "j", "j", "k", "j", "k", "k"]) await app.press(k);

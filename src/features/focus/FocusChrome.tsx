@@ -8,7 +8,7 @@ import "./focus.css";
 import { displayKeys, keymap } from "../../lib/keys";
 import { plural } from "../../lib/format";
 import type { FocusOrder } from "./api";
-import { signalChips, type FocusSession } from "./session";
+import { FocusSession, signalChips } from "./session";
 
 function run(e: MouseEvent<HTMLElement>, id: string): void {
   e.stopPropagation();
@@ -83,7 +83,7 @@ export function FocusBar({ s, title, order, onOrder }: { s: FocusSession; title:
 const DECISIONS: { id: string; label: string; tip: string }[] = [
   { id: "compose.reply", label: "Reply", tip: "Reply; the next one opens when it is sent" },
   { id: "triage.archive", label: "Done", tip: "Mark done and go to the next" },
-  { id: "snooze.open", label: "Snooze", tip: "Snooze and go to the next" },
+  { id: "snooze.open", label: "Remind me", tip: "Remind me later and go to the next" },
   { id: "thinkLater.toggle", label: "Think later", tip: "Put it on the Think later pile and go to the next" },
   { id: "nav.down", label: "Skip", tip: "Leave it for now and go to the next" },
 ];
@@ -116,13 +116,7 @@ export function FocusLoading() {
 /** Nothing undecided ahead: what was done, and what's next. */
 export function FocusEnd({ s, pileCount, inPile }: { s: FocusSession; pileCount: number; inPile: boolean }) {
   const st = s.stats();
-  const parts = [
-    st.done && `${st.done.toLocaleString()} done`,
-    st.replied && `${st.replied.toLocaleString()} replied`,
-    st.snoozed && `${st.snoozed.toLocaleString()} snoozed`,
-    st.thinking && `${st.thinking.toLocaleString()} to think about`,
-    st.inbox && `${st.inbox.toLocaleString()} back in the Inbox`,
-  ].filter(Boolean) as string[];
+  const parts = FocusSession.summary(st);
   const skipped = s.skipped.size;
   const enter = keymap.keysFor("thread.open")[0];
   return (

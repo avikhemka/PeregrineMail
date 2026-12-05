@@ -38,6 +38,9 @@ pub struct NewSnooze {
     /// Where the thread lived before it moved to `Peregrine/Snoozed` (restored on wake).
     pub original_folder_ids: Vec<String>,
     pub original_label_ids: Vec<String>,
+    /// "If no reply" (docs/remind-me.md §6.2): a reply brings it back and ends it. Otherwise
+    /// ("regardless") a reply brings it back and a follow-up brings it back again at `until`.
+    pub if_no_reply: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -52,10 +55,11 @@ pub struct Snooze {
     pub state: SnoozeState,
     pub created_at: i64,
     pub updated_at: i64,
+    pub if_no_reply: bool,
 }
 
 const COLS: &str = "id, account_id, thread_id, until, original_folder_ids_json, \
-    original_label_ids_json, state, created_at, updated_at";
+    original_label_ids_json, state, created_at, updated_at, if_no_reply";
 
 fn from_row(r: &Row) -> rusqlite::Result<Snooze> {
     Ok(Snooze {
@@ -68,6 +72,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Snooze> {
         state: SnoozeState::parse(&r.get::<_, String>("state")?),
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
+        if_no_reply: r.get("if_no_reply")?,
     })
 }
 
@@ -82,35 +87,49 @@ fn get_in(c: &Connection, id: &str) -> Result<Snooze> {
         .ok_or_else(|| AppDbError::NotFound { kind: "snooze", id: id.into() })
 }
 
+/// Insert, or update the thread's active snooze in place (`until` and mode), in `tx`.
+pub(crate) fn snooze_upsert_in(tx: &Connection, s: &NewSnooze, now: i64) -> Result<Snooze> {
+    if let Some(existing) =
+        query(tx, "account_id=?1 AND thread_id=?2 AND state='active'", params![s.account_id, s.thread_id])?.pop()
+    {
+        tx.execute(
+            "UPDATE snoozes SET until=?2, if_no_reply=?3, updated_at=?4 WHERE id=?1",
+            params![existing.id, s.until, s.if_no_reply, now],
+        )?;
+        return get_in(tx, &existing.id);
+    }
+    let folders = to_json(&s.original_folder_ids)?;
+    let labels = to_json(&s.original_label_ids)?;
+    let id = new_id();
+    tx.execute(
+        "INSERT INTO snoozes (id, account_id, thread_id, until, original_folder_ids_json, \
+         original_label_ids_json, state, created_at, updated_at, if_no_reply) \
+         VALUES (?1,?2,?3,?4,?5,?6,'active',?7,?7,?8)",
+        params![id, s.account_id, s.thread_id, s.until, folders, labels, now, s.if_no_reply],
+    )?;
+    get_in(tx, &id)
+}
+
+/// Active → `to` inside `tx` (the transition rule of [`AppDb::snooze_cancel`]).
+pub(crate) fn snooze_finish_in(tx: &Connection, id: &str, to: SnoozeState, now: i64) -> Result<Snooze> {
+    let cur = get_in(tx, id)?;
+    if cur.state != SnoozeState::Active {
+        return Err(AppDbError::IllegalTransition {
+            kind: "snooze",
+            id: id.into(),
+            from: cur.state.as_str().into(),
+            to: to.as_str().into(),
+        });
+    }
+    tx.execute("UPDATE snoozes SET state=?2, updated_at=?3 WHERE id=?1", params![id, to.as_str(), now])?;
+    get_in(tx, id)
+}
+
 impl AppDb {
-    /// Snooze a thread. If it is already snoozed, only `until` changes (the
+    /// Snooze a thread. If it is already snoozed, only `until` and the mode change (the
     /// original placement is kept, since the thread is already in Snoozed).
     pub fn snooze_create(&self, s: NewSnooze, now: i64) -> Result<Snooze> {
-        let folders = to_json(&s.original_folder_ids)?;
-        let labels = to_json(&s.original_label_ids)?;
-        self.write(|tx| {
-            if let Some(existing) = query(
-                tx,
-                "account_id=?1 AND thread_id=?2 AND state='active'",
-                params![s.account_id, s.thread_id],
-            )?
-            .pop()
-            {
-                tx.execute(
-                    "UPDATE snoozes SET until=?2, updated_at=?3 WHERE id=?1",
-                    params![existing.id, s.until, now],
-                )?;
-                return get_in(tx, &existing.id);
-            }
-            let id = new_id();
-            tx.execute(
-                "INSERT INTO snoozes (id, account_id, thread_id, until, original_folder_ids_json, \
-                 original_label_ids_json, state, created_at, updated_at) \
-                 VALUES (?1,?2,?3,?4,?5,?6,'active',?7,?7)",
-                params![id, s.account_id, s.thread_id, s.until, folders, labels, now],
-            )?;
-            get_in(tx, &id)
-        })
+        self.write(|tx| snooze_upsert_in(tx, &s, now))
     }
 
     pub fn snooze_get(&self, id: &str) -> Result<Snooze> {
@@ -128,22 +147,7 @@ impl AppDb {
     }
 
     fn snooze_finish(&self, id: &str, to: SnoozeState, now: i64) -> Result<Snooze> {
-        self.write(|tx| {
-            let cur = get_in(tx, id)?;
-            if cur.state != SnoozeState::Active {
-                return Err(AppDbError::IllegalTransition {
-                    kind: "snooze",
-                    id: id.into(),
-                    from: cur.state.as_str().into(),
-                    to: to.as_str().into(),
-                });
-            }
-            tx.execute(
-                "UPDATE snoozes SET state=?2, updated_at=?3 WHERE id=?1",
-                params![id, to.as_str(), now],
-            )?;
-            get_in(tx, id)
-        })
+        self.write(|tx| snooze_finish_in(tx, id, to, now))
     }
 
     /// Mark woken (call after the thread was moved back).
@@ -169,6 +173,7 @@ mod tests {
             until,
             original_folder_ids: vec!["inbox".into()],
             original_label_ids: vec![],
+            if_no_reply: true,
         }
     }
 

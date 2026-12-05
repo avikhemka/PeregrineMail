@@ -59,6 +59,8 @@ export function useChipKeys(ctx: ChipKeysCtx): void {
     otherOn,
   );
   const move = (d: 1 | -1) => {
+    // An attachment chip has focus: the arrows move between attachments (attachment.next/prev).
+    if ((document.activeElement as HTMLElement | null)?.closest?.("[data-file-id]")) return false;
     const c = painted.current;
     const n = c.set?.chips.length ?? 0;
     if (n < 2) return false;

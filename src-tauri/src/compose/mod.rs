@@ -81,6 +81,9 @@ pub trait EngineQueue: Send + Sync {
     fn ready(&self, account_id: &str) -> bool;
     /// Validate and write one task to its account's engine (`task.aid`).
     fn queue(&self, task: Task) -> anyhow::Result<()>;
+    /// Ask the engine to download these messages' bodies (and so their attachments). Best
+    /// effort: a forward of a message not downloaded yet (docs/attachments.md §3.5).
+    fn need_bodies(&self, _account_id: &str, _message_ids: &[String]) {}
 }
 
 impl EngineQueue for Supervisor {
@@ -90,6 +93,14 @@ impl EngineQueue for Supervisor {
     fn queue(&self, task: Task) -> anyhow::Result<()> {
         let aid = task.aid.clone();
         self.send(&aid, &OutPacket::QueueTask { task })
+    }
+    fn need_bodies(&self, account_id: &str, message_ids: &[String]) {
+        if message_ids.is_empty() {
+            return;
+        }
+        if let Err(e) = self.send(account_id, &OutPacket::NeedBodies { ids: message_ids.to_vec() }) {
+            log::debug!("compose: need-bodies: {e}");
+        }
     }
 }
 
@@ -275,6 +286,24 @@ pub(crate) struct DraftRecord {
     pub adopted_engine_id: Option<String>,
     #[serde(default)]
     pub adopted_account_id: Option<String>,
+    /// A forward: attachments on earlier messages that the owner may add (§3.5 step 4).
+    #[serde(default)]
+    pub earlier_files: Option<crate::types::EarlierFiles>,
+    /// A forward made before the original's body was downloaded: its attachments are not
+    /// known yet (`draft_refresh_files` adds them once the engine has the body).
+    #[serde(default)]
+    pub source_pending: bool,
+    /// While `source_pending`: the words of the snippet quote as inserted. When the body
+    /// arrives and the quote still says exactly this, it is swapped for the full original.
+    #[serde(default)]
+    pub pending_quote_text: Option<String>,
+    /// The body arrived after the owner edited the snippet quote: it is left as edited and
+    /// send asks twice (the forwarded text is only a preview of the original).
+    #[serde(default)]
+    pub quote_preview: bool,
+    /// Bumped when `draft_refresh_files` swaps the quote, so the composer swaps its copy.
+    #[serde(default)]
+    pub quote_rev: u32,
 }
 
 impl DraftRecord {
@@ -309,6 +338,7 @@ impl DraftRecord {
                     content_type: f.content_type.clone(),
                     path: f.path.clone(),
                     content_id: f.content_id.clone(),
+                    state: if f.owned { "ready" } else { "fetching" }.into(),
                 })
                 .collect(),
             reply_to_message_id: self.reply_to_message_id.clone(),
@@ -322,6 +352,10 @@ impl DraftRecord {
             scheduled_for: None,
             follow_up_days: None,
             remind: None,
+            earlier_files: self.earlier_files.clone(),
+            source_pending: self.source_pending,
+            quote_preview: self.quote_preview,
+            quote_rev: self.quote_rev,
         }
     }
 
@@ -786,6 +820,11 @@ impl Compose {
                     updated_at: now,
                     adopted_engine_id: None,
                     adopted_account_id: None,
+                    earlier_files: None,
+                    source_pending: false,
+                    pending_quote_text: None,
+                    quote_preview: false,
+                    quote_rev: 0,
                 }
             }
             kind => {
@@ -798,7 +837,10 @@ impl Compose {
                             (None, None) => None,
                         };
                         let Some(tid) = tid else { return Ok(None) };
-                        let Some(thread) = load::load_thread(c, &tid)? else { return Ok(None) };
+                        let Some(mut thread) = load::load_thread(c, &tid)? else { return Ok(None) };
+                        if kind == DraftKind::Forward {
+                            load::load_cid_bodies(c, &mut thread)?;
+                        }
                         let idx = match &args.message_id {
                             Some(m) => thread.messages.iter().position(|x| &x.id == m),
                             None => thread.messages.iter().rposition(|x| !x.draft),
@@ -828,11 +870,26 @@ impl Compose {
                     _ => (vec![], vec![]),
                 };
                 let forward = kind == DraftKind::Forward;
-                let body0 = if forward { quote::forward_body(&target) } else { quote::reply_body(&target) };
-                let files = if forward {
-                    attach::copy_for_forward(&self.files_root, &target.files)
+                let mut body0 = if forward { quote::forward_body(&target) } else { quote::reply_body(&target) };
+                // A forward carries the message's files (§3.5): body images stay in the body as
+                // inline parts, the rest are chips. Before the body is downloaded the file list
+                // isn't known: the engine is asked for it and `draft_refresh_files` adds them.
+                let source_pending = forward && target.body.is_none();
+                let files = if forward && !source_pending {
+                    let mut f = attach::copy_for_forward(&self.files_root, &target.files);
+                    body0 = attach::forward_inline(&body0, &mut f);
+                    f
                 } else {
                     vec![]
+                };
+                if forward && (source_pending || files.iter().any(|f| !f.owned)) {
+                    self.engine.need_bodies(&thread.account_id, std::slice::from_ref(&target.id));
+                }
+                // Only body images (or nothing) on this message, files on earlier ones: offer them.
+                let earlier_files = if forward && !source_pending && files.iter().all(|f| f.content_id.is_some()) {
+                    attach::earlier_summary(&thread.messages, &target.id)
+                } else {
+                    None
                 };
                 let warning = identity::from_mismatch_warning(&evidence, &choice.identity, &pure, opts);
                 DraftRecord {
@@ -864,6 +921,13 @@ impl Compose {
                     updated_at: now,
                     adopted_engine_id: None,
                     adopted_account_id: None,
+                    earlier_files,
+                    source_pending,
+                    pending_quote_text: source_pending
+                        .then(|| quote::quote_block_range(&body0, "forward").map(|r| quote::visible_text(&body0[r])))
+                        .flatten(),
+                    quote_preview: false,
+                    quote_rev: 0,
                 }
             }
         };
@@ -1064,6 +1128,11 @@ impl Compose {
             updated_at: now,
             adopted_engine_id: Some(m.id.clone()),
             adopted_account_id: Some(m.account_id.clone()),
+            earlier_files: None,
+            source_pending: false,
+            pending_quote_text: None,
+            quote_preview: false,
+            quote_rev: 0,
         };
         let _g = self.op.lock();
         // Re-check under the lock: a concurrent resume of the same draft wins once.
@@ -1130,6 +1199,118 @@ impl Compose {
         rec.updated_at = now_unix();
         self.store(&rec)?;
         attach::remove_owned(&self.files_root, &f);
+        self.schedule_save(&rec.draft_id);
+        Ok(rec.state())
+    }
+
+    /// A forward's originals that weren't downloaded at creation (§3.5 step 3): copy in every
+    /// carried file now on disk, and the message's files once its body has arrived. `ask`:
+    /// ask the engine again for what is still missing (the chip's Retry). Cheap and local: the
+    /// composer calls it every couple of seconds while a chip says "Downloading…".
+    pub fn draft_refresh_files(&self, draft_id: &str, ask: bool) -> Result<DraftState> {
+        let _g = self.op.lock();
+        let mut rec = self.load(draft_id)?;
+        if rec.outbox_id.is_some() {
+            return Ok(rec.state());
+        }
+        let mut changed = false;
+        for i in 0..rec.files.len() {
+            if let Some(copy) = attach::adopt_downloaded(&self.files_root, &rec.files[i]) {
+                rec.files[i] = copy;
+                changed = true;
+            }
+        }
+        let mut want: Vec<String> = rec.files.iter().filter(|f| !f.owned).filter_map(|f| f.message_id.clone()).collect();
+        if rec.source_pending
+            && let Some(mid) = rec.reply_to_message_id.clone()
+        {
+            let source = self.mail.with_conn(|c| {
+                let Some(tid) = load::thread_of_message(c, &mid)? else { return Ok(None) };
+                let Some(t) = load::load_thread(c, &tid)? else { return Ok(None) };
+                let Some(mut m) = t.messages.into_iter().find(|m| m.id == mid) else { return Ok(None) };
+                m.body = load::load_body(c, &mid)?;
+                Ok(Some(m))
+            })?;
+            match source.flatten() {
+                Some(m) if m.body.is_some() => {
+                    let mut fs = attach::copy_for_forward(&self.files_root, &m.files);
+                    // The quote is still the snippet as inserted: swap in the full original,
+                    // body images and all (as a forward made after the download). Edited: it
+                    // is left as the owner wrote it, every file (body images too) joins as an
+                    // ordinary attachment, and send asks twice.
+                    let untouched = quote::quote_block_range(&rec.body_html, "forward").filter(|r| {
+                        rec.pending_quote_text.as_deref() == Some(quote::visible_text(&rec.body_html[r.clone()]).as_str())
+                    });
+                    match untouched {
+                        Some(r) => {
+                            let full = attach::forward_inline(&quote::forward_block(&m), &mut fs);
+                            rec.body_html.replace_range(r, &full);
+                            rec.quote_rev += 1;
+                        }
+                        None => {
+                            fs.iter_mut().for_each(|f| f.content_id = None);
+                            rec.quote_preview = true;
+                        }
+                    }
+                    rec.files.extend(fs);
+                    rec.source_pending = false;
+                    rec.pending_quote_text = None;
+                    changed = true;
+                }
+                _ => want.push(mid),
+            }
+        }
+        if ask && !want.is_empty() {
+            want.sort();
+            want.dedup();
+            self.engine.need_bodies(&rec.account_id, &want);
+        }
+        if changed {
+            rec.dirty = true;
+            rec.updated_at = now_unix();
+            self.store(&rec)?;
+            self.schedule_save(&rec.draft_id);
+        }
+        Ok(rec.state())
+    }
+
+    /// "+ N from earlier messages" (§3.5 step 4): attach the conversation's other files (newest
+    /// copy of each name, body images left out) as ordinary, removable attachments.
+    pub fn draft_add_thread_files(&self, draft_id: &str) -> Result<DraftState> {
+        let _g = self.op.lock();
+        let mut rec = self.load(draft_id)?;
+        self.ensure_editable(&rec)?;
+        let (Some(tid), Some(mid)) = (rec.thread_id.clone(), rec.reply_to_message_id.clone()) else {
+            return Ok(rec.state());
+        };
+        let thread = self
+            .mail
+            .with_conn(|c| {
+                let mut t = load::load_thread(c, &tid)?;
+                if let Some(t) = t.as_mut() {
+                    load::load_cid_bodies(c, t)?;
+                }
+                Ok(t)
+            })?
+            .flatten()
+            .ok_or_else(|| ComposeError::NotFound("conversation".into()))?;
+        let have: std::collections::HashSet<(String, u64)> = rec.files.iter().map(|f| attach::file_key(&f.filename, f.size)).collect();
+        let src: Vec<load::SourceFile> = attach::earlier_files(&thread.messages, &mid)
+            .into_iter()
+            .filter(|f| !have.contains(&attach::file_key(&f.filename, f.size)))
+            .cloned()
+            .collect();
+        let mut fs = attach::copy_for_forward(&self.files_root, &src);
+        fs.iter_mut().for_each(|f| f.content_id = None);
+        let missing: Vec<String> = fs.iter().filter(|f| !f.owned).filter_map(|f| f.message_id.clone()).collect();
+        if !missing.is_empty() {
+            self.engine.need_bodies(&rec.account_id, &missing);
+        }
+        rec.files.extend(fs);
+        rec.earlier_files = None;
+        rec.dirty = true;
+        rec.updated_at = now_unix();
+        self.store(&rec)?;
         self.schedule_save(&rec.draft_id);
         Ok(rec.state())
     }

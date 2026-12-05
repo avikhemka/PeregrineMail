@@ -97,13 +97,23 @@ describe("READ-3 people you know (browser mirror of trust.rs)", () => {
 
 describe("READ-4 attachments", () => {
   const f = (id: string, contentId: string | null = null): FileRef => ({ id, filename: `${id}.pdf`, size: 2048, contentType: "application/pdf", contentId });
-  it("lists files with open, Quick Look and Save affordances", () => {
-    const html = renderToStaticMarkup(<Attachments files={[f("a"), f("b")]} onToast={() => {}} />);
-    expect(html.match(/class="file"/g)?.length).toBe(2);
+  const noop = () => {};
+  const handlers = { onPreview: noop, onOpen: noop, onSave: noop, onSaveAs: noop, onSaveAll: noop };
+  it("lists files with Quick Look and Save, a footer for two or more, and the Space keycap on the target only", () => {
+    const html = renderToStaticMarkup(<Attachments files={[f("a"), f("b")]} target="b" {...handlers} />);
+    expect(html.match(/class="file( |")/g)?.length).toBe(2);
     expect(html).toContain('data-file-id="a"');
     expect(html).toContain('data-tip="Quick Look" data-cmd="attachment.quicklook"');
-    expect(html).toContain("Save to…");
+    expect(html).toContain('data-cmd="attachment.save"');
     expect(html).toContain("2 KB");
+    expect(html.match(/class="file-key"/g)?.length).toBe(1);
+    expect(html).toMatch(/data-file-id="b"[^>]*data-cmd="attachment.quicklook"/);
+    expect(html).not.toMatch(/data-file-id="a"[^>]*data-cmd=/);
+    expect(html).toContain("2 attachments · 4 KB");
+    expect(html).toContain("Save all");
+    // No raw MIME type in the tooltip.
+    expect(html).toContain('data-tip="a.pdf · PDF · 2 KB"');
+    expect(renderToStaticMarkup(<Attachments files={[f("a")]} {...handlers} />)).not.toContain("Save all");
   });
   it("hides inline images shown in the body", () => {
     const m = msg({ files: [f("a", "logo@x"), f("b", "unused@x"), f("c")], bodyHtml: '<img data-pg-cid="logo@x">' });

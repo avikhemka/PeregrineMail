@@ -436,6 +436,10 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "composer.from", title: "Change From address", keys: ["mod+shift+f"], group: "Compose" },
   { id: "composer.signature", title: "Change signature…", keys: ["mod+alt+s"], group: "Compose" },
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
+  // docs/attachments.md §3.6: attach a file, then the chips (← / → move, Space previews,
+  // ⌫ removes, Esc back to the body).
+  { id: "composer.attach", title: "Attach a file…", keys: ["mod+shift+a"], group: "Compose" },
+  { id: "composer.attachments", title: "Go to attachments (in the composer)", keys: ["mod+alt+a"], group: "Compose" },
 ];
 
 /** M5: AI (AI-1..4, AI-7) and Translate. ai.compose, ai.summarize, ai.ask and ai.translate only list once the active AI provider (OpenRouter or the Claude API) has a key. */
@@ -447,17 +451,18 @@ export const M5_COMMANDS: CommandDef[] = [
   { id: "ai.translate", title: "Translate conversation", keys: ["shift+t"], group: "AI" },
 ];
 
-/** M4: snooze (SNZ-1/5/6), send later (SND-2/3), splits (SPL-1/4). */
+/** M4: Remind me (SNZ-1..6, docs/remind-me.md; ids keep "snooze"), send later (SND-2/3), splits (SPL-1/4). */
 export const M4_COMMANDS: CommandDef[] = [
-  { id: "snooze.open", title: "Snooze…", keys: ["h"], group: "Triage" },
-  { id: "snooze.cancel", title: "Unsnooze (in Snoozed)", keys: ["backspace"], group: "Triage" },
-  { id: "go.snoozed", title: "Go to Reminders (snoozed and reminders)", keys: ["g h"], group: "Go to" },
+  { id: "snooze.open", title: "Remind me…", keys: ["h"], group: "Triage" },
+  { id: "snooze.cancel", title: "Remove reminder (in Reminders)", keys: ["backspace"], group: "Triage" },
+  { id: "go.snoozed", title: "Go to Reminders", keys: ["g h"], group: "Go to" },
   { id: "go.scheduled", title: "Go to Scheduled", keys: ["g o"], group: "Go to" },
   { id: "scheduled.cancel", title: "Cancel scheduled send (in Scheduled)", keys: ["backspace"], group: "Compose" },
   { id: "scheduled.sendNow", title: "Send now (in Scheduled)", keys: ["mod+enter"], group: "Compose" },
   { id: "composer.sendLater", title: "Send later…", keys: ["mod+shift+l"], group: "Compose" },
-  { id: "composer.remind", title: "Remind me… (again: if no reply / regardless)", keys: ["mod+shift+h", "mod+alt+r"], group: "Compose" },
-  { id: "remind.open", title: "Remind me…", group: "Triage" },
+  { id: "composer.remind", title: "Remind me… (again or Tab: if no reply / regardless)", keys: ["mod+shift+h", "mod+alt+r"], group: "Compose" },
+  // Before 0.2.18 the palette's own "Remind me…"; now a hidden alias of snooze.open (user keymaps).
+  { id: "remind.open", title: "Remind me… (alias of H)", group: "Triage" },
   { id: "settings.reminders", title: "Settings: Reminders", group: "Settings" },
   { id: "split.next", title: "Next split", keys: ["tab"], group: "Navigate", repeat: true },
   { id: "split.prev", title: "Previous split", keys: ["shift+tab"], group: "Navigate", repeat: true },

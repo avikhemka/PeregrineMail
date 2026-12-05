@@ -89,15 +89,17 @@ export function composerRows(keyOf: (id: string) => string[], aiOn = true, sendD
 
 export const WHEN_GROUP = "In the time picker";
 
-/** Keys inside the When picker (Snooze H, Send later ⌘⇧L; WhenPicker.tsx): the caret is always in
+/** Keys inside the When picker (Remind me H, Send later ⌘⇧L; WhenPicker.tsx): the caret is always in
  *  the time field, so plain digits type ("2w"); presets are ⌘1–⌘5 or ↑/↓ + ↵. */
 export function whenPickerRows(): SheetRow[] {
   const g = WHEN_GROUP;
-  const note = "Snooze / Send later";
+  const note = "Remind me / Send later";
   return [
     { id: "when:type", title: "Type a time (“2w”, “3d 9am”, “next fri”); ↵ uses it", keys: ["enter"], group: g, live: true, note },
     { id: "when:preset", title: "Pick preset 1–5", keys: ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5"], group: g, live: true, note },
     { id: "when:move", title: "Highlight a preset (↵ picks it while the field is empty)", keys: ["down", "up"], group: g, live: true, note },
+    { id: "when:mode", title: "Remind me: switch if no reply / regardless", keys: ["tab"], group: g, live: true, note: "Remind me" },
+    { id: "when:options", title: "Remind me: to the options (mode, Remove reminder)", keys: ["shift+tab"], group: g, live: true, note: "Remind me" },
   ];
 }
 

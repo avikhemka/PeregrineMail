@@ -154,7 +154,7 @@ export function PaneEmpty({ loading }: { loading: boolean }) {
 /** The keys that act on checked rows, each a button (the tooltip shows the key from data-cmd). */
 const SELECTION_KEYS: { cmd: string; label: string }[] = [
   { cmd: "triage.archive", label: "Mark done" },
-  { cmd: "snooze.open", label: "Snooze" },
+  { cmd: "snooze.open", label: "Remind me" },
   { cmd: "thinkLater.toggle", label: "Think later" },
   { cmd: "triage.star", label: "Star" },
   { cmd: "triage.unread", label: "Read / unread" },

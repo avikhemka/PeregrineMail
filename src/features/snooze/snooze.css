@@ -126,7 +126,7 @@
 .snz-row {
   position: relative;
   display: grid;
-  /* dot, from, subject + snippet, kind, due (the hover actions take the due time's place) */
+  /* dot · from · subject · mode · due (the row actions take the due's place on hover) */
   grid-template-columns: 8px minmax(90px, 180px) 1fr auto auto;
   align-items: center;
   gap: 14px;
@@ -405,7 +405,8 @@
   color: var(--state-danger);
 }
 
-/* ── "Returned" badge on thread rows (SNZ-3) ─────────────────────────── */
+/* ── Back-in-the-inbox marker on thread rows (docs/remind-me.md §5): the bell and why
+   ("Reminder", "New reply", "No reply · sent …") ─────────────────────── */
 
 .row-returned {
   flex: none;
@@ -420,6 +421,12 @@
   font-size: var(--text-2xs);
   font-weight: var(--weight-medium);
   letter-spacing: 0.02em;
+}
+
+.row-returned > svg {
+  flex: none;
+  width: 11px;
+  height: 11px;
 }
 
 /* ── Composer: "Later" (send later, ⌘⇧L) ─────────────────────────────── */
@@ -441,7 +448,7 @@
   color: var(--ink);
 }
 
-/* Reminders view: the kind of each row (G H lists snoozes and reminders together). */
+/* Reminders view: each row's mode ("if no reply" / "regardless"). */
 .snz-kind {
   flex: none;
   color: var(--ink-3);
@@ -450,7 +457,7 @@
   white-space: nowrap;
 }
 
-.snz-row--remind .snz-due svg {
+.snz-row .snz-due svg {
   color: var(--accent);
 }
 

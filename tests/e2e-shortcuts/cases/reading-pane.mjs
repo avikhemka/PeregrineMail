@@ -305,16 +305,16 @@ test("Moving into the pane before the delay reads it: a click on the pane, a cli
   await puntil(app, (x) => x.region === "pane" && x.shown !== b.cursor && x.cursor === x.shown, "J in the pane moves on (the keyboard is there)");
   await app.press("escape");
   await puntil(app, (x) => x.region === "list", "back to the list");
-  // Reminders: snooze an unread one, G H, ↵ on it reads it.
+  // Reminders: a reminder on an unread one, G H, ↵ on it reads it.
   const row = await markUnread(unread[0] + 2);
   await app.press("h");
-  await app.until((x) => x.dialogs.some((d) => /Snooze/.test(d ?? "")), "snooze picker");
+  await app.until((x) => x.dialogs.some((d) => /^Remind me/.test(d ?? "")), "Remind me picker");
   await app.press("mod+1");
-  await app.until((x) => !x.dialogs.some((d) => /Snooze/.test(d ?? "")) && !x.rows.some((r) => r.id === row.cursor), "snoozed away");
+  await app.until((x) => !x.dialogs.some((d) => /^Remind me/.test(d ?? "")) && !x.rows.some((r) => r.id === row.cursor), "away until the reminder");
   const info = (id) => app.eval((id) => window.__peregrineMock.threadInfo(id), id);
-  assert.equal((await info(row.cursor)).unread, true, "the snoozed conversation is unread");
+  assert.equal((await info(row.cursor)).unread, true, "the conversation with the reminder is unread");
   await app.press("g h");
-  await puntil(app, (x) => x.paneId === row.cursor, "Reminders: the pane shows the snoozed conversation");
+  await puntil(app, (x) => x.paneId === row.cursor, "Reminders: the pane shows the conversation with the reminder");
   await app.press("enter");
   await puntil(app, (x) => x.region === "pane", "↵ in Reminders: the pane region");
   const t0 = Date.now();
@@ -652,9 +652,9 @@ test("Reminders beside the pane: three-line rows that fit, the pane follows J, �
   for (let i = 0; i < 2; i++) {
     const row = (await ps(app)).cursor;
     await app.press("h");
-    await app.until((x) => x.dialogs.some((d) => /Snooze/.test(d ?? "")), "snooze picker");
+    await app.until((x) => x.dialogs.some((d) => /^Remind me/.test(d ?? "")), "Remind me picker");
     await app.press("mod+1");
-    await app.until((x) => !x.dialogs.some((d) => /Snooze/.test(d ?? "")) && !x.rows.some((r) => r.id === row), "snoozed away");
+    await app.until((x) => !x.dialogs.some((d) => /^Remind me/.test(d ?? "")) && !x.rows.some((r) => r.id === row), "away until the reminder");
   }
   await app.press("g h");
   await app.page.waitForSelector(".snz-list[role=listbox] .snz-row:not(.snz-row--skel)", { timeout: 4000 });
@@ -720,9 +720,9 @@ test("List keys beside the pane act as in the list: H, #, T, M, ⇧J, C, /, ⌘K
   await app.until((x) => !x.composer, "composer closed");
   await app.blur();
   await puntil(app, (x) => x.region === "list", "list region");
-  // H: the snooze picker on the cursor row; Esc closes it.
+  // H: the Remind me picker on the cursor row; Esc closes it.
   await app.press("h");
-  await app.until((x) => x.dialogs.some((d) => /Snooze/.test(d ?? "")), "H: snooze picker");
+  await app.until((x) => x.dialogs.some((d) => /^Remind me/.test(d ?? "")), "H: Remind me picker");
   await app.press("escape");
   await app.until((x) => !x.dialogs.length, "picker closed");
   // # and T and M: the cursor row leaves; the cursor moves on and the pane follows.

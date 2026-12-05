@@ -21,6 +21,62 @@ the change shipped in.
 - Reminders lists the due time inside each row again, instead of under it where it ran into the next row.
 - `Esc` always closes the Add account window, even right after a quick `Tab`.
 
+## 0.2.19 — 6 Dec 2026
+
+### Improved
+- Snooze and reminders are now one thing: Remind me. Press `H` on any conversation, pick a time, and it comes back to the top of your Inbox then. If it is in your Inbox, it steps out of the way until then. (#31)
+- A reminder comes back early if someone writes first, and ends there. Press `Tab` in the picker for "regardless" to have it come back at the time anyway. (#31)
+- `H` opens the same picker everywhere, including on conversations you have already sent or archived. (#31)
+- `H` on a conversation that already has a reminder changes its time and nothing else: one with a bell in your Inbox stays there. (#31)
+- Reminders (`G H`) shows every reminder the same way, with a bell and whether it is "if no reply" or "regardless", and `⌫` removes any of them. (#31)
+- `Z` now undoes a reminder you just set, wherever you set it, and puts back the one it replaced. It also puts back a reminder you removed or changed, including in Reminders, and puts a conversation back on Think later if the reminder took it off. (#31)
+- In the picker, `Tab` on an existing reminder only switches the mode on screen: `↵` keeps its time with the new mode, and `Esc` leaves it as it was. `⌫` in the empty field removes the reminder. (#31)
+- Reminder times read the same everywhere, in the picker, the toast, the bell and the conversation: "Tomorrow 9:00 AM". (#31)
+- A conversation back from a reminder says why: "Reminder", "New reply" or "No reply". (#31)
+- Typing "snooze" in the command palette still finds Remind me. (#31)
+
+### Fixed
+- A conversation can no longer have two reminders at once. (#31)
+- `H` on an account without a Snoozed folder now sets a reminder instead of failing. (#31)
+- A reminder on mail you only received, like a newsletter, comes back marked "Reminder", not "No reply · sent yesterday". (#31)
+- An automatic reply, like an out-of-office, no longer brings a conversation back early. Only a person writing does. (#31)
+- After a click on the picker's title, the first `Tab` now switches the mode. (#31)
+
+Your existing snoozes and reminders are all kept and show up as reminders.
+
+## 0.2.18 — 6 Dec 2026
+
+### New
+- Press `A` in a conversation to jump to its attachments, then `←` and `→` to move between them. The one Space will preview is marked with a Space key. (#30)
+- Quick Look now opens on the attachment you're on and holds the conversation's other downloaded attachments too: use the arrow keys in the preview to step through them. (#30)
+- `⌘S` saves the attachment you're on, or every attachment of the message you're reading, and `⇧⌘S` saves every attachment in the conversation, straight to Downloads. A file that is already there is never overwritten. You can pick another folder in Settings → General, and the message that confirms the save has Show in Finder. (#30)
+- In the composer, `⇧⌘A` attaches a file and `⌥⌘A` goes to the attachments: preview one with Space before you send it, or remove it with `⌫`. (#30)
+- When you forward a message whose files are on earlier messages of the conversation, the composer offers to add them with one click or Enter. They are never added without asking. (#30)
+
+### Improved
+- A forward now shows the attachments it carries, and you can remove any of them before sending. (#30)
+- Pictures inside a forwarded message stay where they were in the text, instead of arriving as loose `image001.png` files. (#30)
+- Space scrolls a long message again, and previews the attachment once it is on screen. `⇧Space` scrolls back up. (#30)
+- Attachment names keep their ending, so `…_A.pdf` and `…_B.pdf` are easy to tell apart, and each kind of file has its own icon. Hovering a file says what it is in words, never a technical type. (#30)
+- Messages that are folded away show a paperclip when they have attachments. (#30)
+- Attachments open as a copy, so an edit you make in Excel or Preview never changes the original in your mail, and a later forward always sends the original. (#30)
+- Peregrine asks before opening an attachment that is a program (including Office files with macros and Mac configuration profiles), with Cancel as the default, and macOS then runs its own safety check. (#30)
+- Preview copies of attachments are cleaned up every day, and right away for an account you remove. The save folder in Settings must be a full path, like `~/Documents/Mail`. (#30)
+- An attachment that is still downloading says so on its chip wherever you started it, and when you're offline you're told at once instead of waiting. (#30)
+
+### Fixed
+- Space always previewed the first attachment, even after you had picked another one. (#30)
+- Forwarding a message that hadn't finished downloading could send only a one-line preview of it, without its attachments, or fail after you pressed Send. The composer now shows the files downloading, puts the full message in once it arrives, and sends once they are in. If you had already edited the quoted text, your edit is kept and Send asks once before sending the preview. (#30)
+- A forward could go over the 25 MB limit and fail only after sending. The composer now shows the total, pictures in the text included, and says before sending. (#30)
+- A forwarded attachment could be sent while it was still downloading, cut short. It is now attached only once it has fully arrived. (#30)
+- Photos sent as attachments by some Mac and iPhone mail apps were left out of a forward or of the "from earlier messages" offer. They now come along as files. (#30)
+- Two different files with the same name on different messages were offered as one. Both are offered now. (#30)
+- A forward with many large pictures in its text could make the composer slow. Very large pictures now come along as attachments instead. (#30)
+- After clicking a file's Save button, Space saved it again instead of previewing it. (#30)
+- If the original message of a forward never downloads, the composer now says so and offers Retry, instead of waiting forever. (#30)
+- A message could be sent without a file that had failed to attach, with no warning. Now the first `⌘↵` says which file, and a second sends without it. (#30)
+- An invitation's calendar file no longer shows as an attachment next to the invitation card. (#30)
+
 ## 0.2.17 — 6 Dec 2026
 
 ### New
@@ -63,6 +119,7 @@ the change shipped in.
 - `Z` pressed the instant after sending now always takes back the message too, not only the mark done. If it's too late to undo, the conversation stays done. (#28)
 - Sending and marking done from Think later moves you on to the next conversation, like `E`. (#28)
 - A send moved to a later time with Reschedule now shows in Scheduled. (#28)
+- When a scheduled email is held because Peregrine was closed, `E` and `⌘↵` on its prompt now always act on the prompt, even if focus had moved away. `E` can no longer slip through and mark a conversation done. (#28)
 
 ## 0.2.15 — 5 Dec 2026
 

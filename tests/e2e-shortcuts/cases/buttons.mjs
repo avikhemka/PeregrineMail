@@ -1,4 +1,4 @@
-// Conversation buttons (owner, Dec 2026): the header's Done / Snooze / Move / Star / Trash and the
+// Conversation buttons (owner, Dec 2026): the header's Done / Remind me / Move / Star / Trash and the
 // Reply all / Reply / Forward buttons do exactly what E / H / L / S / # and Enter / R / F do, and
 // the keys keep working after a click (focus goes back to the page, not left on a button).
 
@@ -61,11 +61,11 @@ async function open(app, id) {
 const act = (app, id) => app.click(`article.tv .tv-actions .tv-act[data-command="${id}"]`);
 const reply = (app, kind) => app.click(`article.tv .tv-replybar .tv-reply[data-reply="${kind}"]`);
 
-test("Header buttons: Done, Snooze, Move, Star, Trash, each with its command (its keys) in the tooltip", async (app) => {
+test("Header buttons: Done, Remind me, Move, Star, Trash, each with its command (its keys) in the tooltip", async (app) => {
   let s = await open(app, ONE_FILE);
   assert.deepEqual(
     s.actions.map((a) => a.title),
-    ["Mark done [triage.archive]", "Snooze [snooze.open]", "Move or label [triage.move]", "Star [triage.star]", "Trash [triage.trash]"],
+    ["Mark done [triage.archive]", "Remind me [snooze.open]", "Move or label [triage.move]", "Star [triage.star]", "Trash [triage.trash]"],
   );
   assert.equal(s.focusTag, null);
 });
@@ -87,10 +87,10 @@ test("Star button stars like S; S still works after the click (focus handed back
   await app.until((x) => x.thread && x.thread.id !== ONE_FILE, "J after a click opens the next conversation");
 });
 
-test("Snooze and Move buttons open the same pickers as H and L; Esc closes them and the conversation stays", async (app) => {
+test("Remind me and Move buttons open the same pickers as H and L; Esc closes them and the conversation stays", async (app) => {
   await open(app, ONE_FILE);
   await act(app, "snooze.open");
-  await pUntil(app, (x) => x.when, "snooze picker open");
+  await pUntil(app, (x) => x.when, "Remind me picker open");
   await app.press("escape");
   let s = await pUntil(app, (x) => !x.when, "picker closed");
   assert.equal((await app.state()).thread?.id, ONE_FILE);
@@ -208,10 +208,10 @@ test("A header button reached with Tab: Enter / Space press it (nothing else run
   assert.equal(st.thread.id, ONE_FILE);
   // The button keeps focus after a keyboard press; Space on it unstars (no Quick Look, no page down).
   assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-command")), "triage.star", "focus stays on the pressed button");
-  const q0 = await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0);
+  const q0 = await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0);
   await app.press("space");
   st = await app.until((x) => x.openFlags && !x.openFlags.headerStar, "Space on the focused Star button unstars");
-  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0), q0, "no Quick Look");
+  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0), q0, "no Quick Look");
   // Enter on a Tab-focused Reply bar button is that button.
   await tabTo(app, 'article.tv .tv-replybar .tv-reply[data-reply="forward"]');
   await app.press("enter");

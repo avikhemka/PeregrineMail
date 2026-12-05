@@ -112,7 +112,7 @@ tested without React. Layout fit lives in `src/features/settings/layout.ts` next
 | Cursor on a conversation | ThreadView: summary card, chips, messages (B6: the previous stays until the next is ready; stale for over 150 ms → `aria-busy`, body at 60 % opacity). |
 | View empty (inbox zero, empty label, no results) | The Peregrine mark, faint, centred, no text: the list's empty state already speaks, and the pane must not compete with it (an inbox-zero moment belongs to the list's empty state, one place). |
 | First page still loading | Blank surface (no skeleton flash: the list's skeleton covers it). |
-| Rows checked (X, ⇧J/⇧K, ⌘A) | A selection card: "3 conversations selected" (or "All 2,051 in Inbox") and the keys that act on them (E done, H snooze, T think later, S star, U unread, L move, M mute, # trash, Esc clear), each a button with `data-cmd`. |
+| Rows checked (X, ⇧J/⇧K, ⌘A) | A selection card: "3 conversations selected" (or "All 2,051 in Inbox") and the keys that act on them (E done, H remind me, T think later, S star, U unread, L move, M mute, # trash, Esc clear), each a button with `data-cmd`. |
 | Cursor on a server-only search row (`row.server`) | The row's sender and subject, and "Not downloaded yet · ↵ downloads and opens it". The pane never downloads on a cursor move (network off the interaction path, and no read receipts to remote images by accident). |
 | Load error | ThreadView's existing error and retry. |
 | Drafts view | The draft's conversation (or the lone draft). ↵ resumes the draft in the composer, docked in the pane, as today's CMP-7. |
@@ -273,7 +273,7 @@ conversation shown beside the list counts as read."
 | Message navigation | Inside the pane's scroller (ThreadView's own), from either region (§5.1). |
 | Think later (T, ⌥T, G L) | As triage; G L is a list view like any other. |
 | Search (/) | Results in the list; the pane follows once results settle (§4.4); server-only rows never auto-download (§3.1). Esc in the list region closes search and restores the cursor (existing `savedSel`). |
-| Snoozed (G H) | SnoozedView's own cursor drives `paneId` through its existing `onOpen` callback (preview mode, same follow and mark-read rules); ↵ focuses the pane. |
+| Reminders (G H) | SnoozedView's own cursor drives `paneId` through its existing `onOpen` callback (preview mode, same follow and mark-read rules); ↵ focuses the pane. |
 | Scheduled (G O) | Single layout (sends, not conversations). |
 | Drafts (G D) | §3.1. |
 | Notifications / `peregrine://open` | Opens the conversation: cursor to its row if listed, pane region. If not listed, it shows in the pane with the list cursor unchanged. |
@@ -357,7 +357,7 @@ these paths.
    and selection states.
 3. Keys: regions, `o`, Esc, flush; ⌘B / ⌘⇧\\; menu and WEBVIEW_CHORDS; sheet and tooltips.
 4. Mark-read dwell.
-5. Composer docking, find bar, chips and summary in the pane; Snoozed and Drafts; search rules.
+5. Composer docking, find bar, chips and summary in the pane; Reminders and Drafts; search rules.
 6. Row layout for the narrow list column.
 7. Bench, e2e contexts and cases, inventory, CHANGELOG, `docs/m1-design.md` pointer, STATUS.
 

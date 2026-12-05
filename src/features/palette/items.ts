@@ -54,10 +54,14 @@ const ALIASES: Record<string, string> = {
   "nav.back": "close escape",
   "ai.ask": "question answer ai search",
   "composer.signature": "sign-off footer",
+  // Remind me (docs/remind-me.md §7): the old words still find it.
+  "snooze.open": "snooze later remind follow up defer",
+  "snooze.cancel": "unsnooze",
+  "go.snoozed": "snoozed snooze follow ups",
 };
 
-/** Commands the palette never lists (opening itself). */
-const HIDDEN_COMMANDS = new Set(["palette.open"]);
+/** Commands the palette never lists (opening itself; `remind.open`, an alias of H's "Remind me…"). */
+const HIDDEN_COMMANDS = new Set(["palette.open", "remind.open"]);
 
 /** `sendDone`: Settings → Compose → "Send and mark done" (⌘↵ marks a reply done). */
 export function commandItems(cmds: readonly CommandInfo[], sendDone = true): PaletteItem[] {

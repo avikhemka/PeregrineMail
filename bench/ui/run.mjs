@@ -237,6 +237,13 @@ if (flag("--pane-only")) {
   console.log(JSON.stringify(results.metrics, null, 2));
   process.exit(0);
 }
+if (flag("--remind-only")) {
+  await remindBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
 
 if (flag("--sidebar-only")) {
   await sidebarBench();
@@ -245,6 +252,33 @@ if (flag("--sidebar-only")) {
   console.log(JSON.stringify(results.metrics, null, 2));
   process.exit(0);
 }
+
+// Attachments (docs/attachments.md §4): A / → in a conversation with files on two messages
+// (?attach=multi, t5-acc1: 7 messages, the first folded) -> the focused chip painted (focus ring,
+// Space keycap, a folded message expanded on the way). keydown -> post-paint (__pgKeyTimings).
+{
+  const p6 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p6.goto(`${base}/?threads=300&newmail=0&splits=0&attach=multi`);
+  await p6.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(400);
+  await p6.evaluate(() => document.activeElement?.blur?.());
+  const idx = await p6.evaluate(() => [...document.querySelectorAll(".tl [role=option][data-thread-id]")].findIndex((r) => r.getAttribute("data-thread-id") === "t5-acc1"));
+  for (let i = 0; i < idx; i++) await p6.keyboard.press("j");
+  await p6.keyboard.press("Enter");
+  await p6.waitForSelector('article.tv[data-thread-id="t5-acc1"] [data-file-id]');
+  await sleep(400);
+  const hook6 = async (act, settle = 80) => {
+    await p6.evaluate(() => (window.__pgKeyTimings = []));
+    await act();
+    await sleep(settle);
+    return p6.evaluate(() => window.__pgKeyTimings ?? []);
+  };
+  const cursor = [];
+  for (let i = 0; i < 24; i++) cursor.push(...(await hook6(() => p6.keyboard.press(i % 3 === 2 ? "ArrowRight" : "a"))));
+  record("ui.attachment_cursor", cursor.slice(1), 50);
+  await p6.close();
+}
+
 
 await focusList();
 
@@ -624,6 +658,70 @@ async function selectFirst(n) {
   record("ui.search_burst", await searchBurst(p2), 60);
   await p2.close();
 }
+
+// Remind me (docs/remind-me.md §6.4), on a 12k-thread mock with the plain inbox (no splits).
+//  ui.remind_apply           ↵ in the Remind picker -> the rows gone from the inbox list,
+//                            painted (__pgRemindApply): one row, and a 500-row selection
+//  ui.reminders_view_open    G H -> the Reminders list painted with 2,000 reminders, half that
+//                            left the inbox, half watched elsewhere (?reminders=2000; __pgRemindersOpen)
+async function remindBench() {
+  const p3 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p3.goto(`${base}/?threads=12000&newmail=0&splits=0`);
+  await p3.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(500);
+  const hook3 = async (name, act, settle = 200) => {
+    await p3.evaluate((n) => (window[n] = []), name);
+    await act();
+    await sleep(settle);
+    return p3.evaluate((n) => window[n] ?? [], name);
+  };
+  const pickerOpen = () => p3.waitForSelector("[role=dialog].when input.when-input", { timeout: 5000 });
+  const apply = [];
+  for (let i = 0; i < 20; i++) {
+    await p3.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+    await p3.keyboard.press("h");
+    await pickerOpen();
+    apply.push(...(await hook3("__pgRemindApply", () => p3.keyboard.press("Enter"))));
+  }
+  const bulk = [];
+  for (let i = 0; i < 4; i++) {
+    await p3.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+    await p3.keyboard.press("x");
+    for (let k = 0; k < 499; k++) await p3.keyboard.press("Shift+J");
+    await p3.waitForFunction(() => /500 conversations selected/.test(document.body.textContent ?? ""), null, { timeout: 20_000 }).catch(() => {});
+    await p3.keyboard.press("h");
+    await pickerOpen();
+    bulk.push(...(await hook3("__pgRemindApply", () => p3.keyboard.press("Enter"), 400)));
+  }
+  record("ui.remind_apply", apply, 50);
+  record("ui.remind_apply_500", bulk, 50);
+  await p3.close();
+
+  const p4 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p4.goto(`${base}/?threads=12000&newmail=0&splits=0&reminders=2000`);
+  await p4.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(800);
+  const open = [];
+  for (let i = 0; i < 14; i++) {
+    await p4.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+    const got = await (async () => {
+      await p4.evaluate(() => (window.__pgRemindersOpen = []));
+      await p4.keyboard.press("g");
+      await p4.keyboard.press("h");
+      await p4.waitForSelector(".snz-list .snz-row", { timeout: 10_000 });
+      await sleep(200);
+      return p4.evaluate(() => window.__pgRemindersOpen ?? []);
+    })();
+    if (i > 1) open.push(...got); // two warm-ups
+    await p4.keyboard.press("g");
+    await p4.keyboard.press("i");
+    await p4.waitForFunction(() => !document.querySelector(".snz-list"), null, { timeout: 10_000 });
+    await sleep(150);
+  }
+  record("ui.reminders_view_open", open, 50);
+  await p4.close();
+}
+await remindBench();
 
 // AI bar v3 (⌘J card + quick bar) on a 20,000-character body, against the mock provider.
 {

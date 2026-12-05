@@ -164,6 +164,7 @@ impl Compose {
         if rec.to.is_empty() && rec.cc.is_empty() && rec.bcc.is_empty() {
             return Err(ComposeError::Invalid("add at least one recipient".into()));
         }
+        preflight_files(&self.files_root, &rec.files)?;
         let draft = rec.engine_draft();
         // Same validation the engine packet gets, before the row is written.
         Task::new(
@@ -364,6 +365,11 @@ impl Compose {
             updated_at: now,
             adopted_engine_id: None,
             adopted_account_id: None,
+            earlier_files: None,
+            source_pending: false,
+            pending_quote_text: None,
+            quote_preview: false,
+            quote_rev: 0,
         })
     }
 
@@ -1106,4 +1112,26 @@ impl Compose {
             .await;
         }
     }
+}
+
+/// Before anything goes to the engine (docs/attachments.md §3.5 steps 5 and 7): every file is
+/// on disk and the total is within the limit, with errors in plain words. Without this, a
+/// forwarded original that never downloaded failed only after the undo window, in the engine's
+/// words.
+pub(crate) fn preflight_files(files_root: &std::path::Path, files: &[super::StoredFile]) -> Result<()> {
+    if let Some(f) = files.iter().find(|f| !super::attach::on_disk(files_root, f)) {
+        let from = if f.owned { "" } else { " from the original message" };
+        return Err(ComposeError::Invalid(format!(
+            "\u{201c}{}\u{201d}{from} hasn\u{2019}t downloaded yet. Check your connection and try again, or remove it.",
+            f.filename
+        )));
+    }
+    let total: u64 = files.iter().map(|f| f.size).sum();
+    if total > super::MAX_ATTACHMENT_BYTES {
+        return Err(ComposeError::Invalid(format!(
+            "These attachments total {} MB. The limit is 25 MB, so remove some to send.",
+            total.div_ceil(1_000_000)
+        )));
+    }
+    Ok(())
 }
