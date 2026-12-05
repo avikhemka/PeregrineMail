@@ -411,6 +411,12 @@ Empty states: "No signatures yet", "No snippets yet".
 | Categories | switch | "Sorts new mail into your AI categories in the background." |
 | Limits › Requests a day / Tokens a day / Pause on low battery | number, number, switch | "Background AI stops for the day at these limits." |
 | Categories · N › | name + description rows, ×, Add | "The categories the sorter chooses from." |
+| ANSWER CHIPS · Suggest answers with summaries | switch | "One extra request with a few excerpts of your earlier replies; ≈0.5–2¢ each, shown in Usage." |
+| Prepare the likely reply | switch (on by default) | "Writes and checks the likeliest reply at once so it opens instantly; ≈1–3¢ each, shown in Usage." |
+| Prepare answers for mail that needs me | switch; on needs Automatic › Summaries ("Turn on Automatic › Summaries first.") | "Prepares replies in the background for mail automatic summaries mark as needing you; ≈1–3¢ each." |
+| ↳ Background replies a day | number 1–500 | "Background preparation stops for the day at this limit; ≈1–3¢ each, shown in Usage." |
+| Learn from my picks and edits | switch | "Kept on this Mac and never sent." |
+| Learned on this Mac › | "4,210 replies"; fold: Indexed, Top suggestion picked, Cost per sent reply, Prepared replies, Phrases it avoids (Remove), Learned from your edits (Add / Dismiss), Rebuild, Forget everything learned… (inline Confirm) | "What answer chips learned from your sent mail, picks and edits, kept on this Mac." |
 | Usage | "$1.24 this month ›"; fold: Today, All time, By feature, By model, OpenRouter total, Clear history… | — |
 
 The aria-labels "Write in my style" and `Search <provider> models` stay exactly as they are.

@@ -75,7 +75,7 @@ describe("settings registry", () => {
 describe("settings registry: links that must land", () => {
   it("every static <Row id> in the sections resolves to a registry row (its label, tip, search)", () => {
     const files = import.meta.glob(["./sections/*.tsx", "./SignatureLibrary.tsx", "./NativeSettings.tsx", "../ai/settings/*.tsx", "../ai/style.tsx"], { query: "?raw", import: "default", eager: true }) as Record<string, string>;
-    const ids = Object.values(files).flatMap((src) => [...src.matchAll(/<(?:Row|Fold)[^>]*?\s(?:id|rowId)="([^"]+)"/g)].map((m) => m[1]));
+    const ids = Object.values(files).flatMap((src) => [...src.matchAll(/<(?:Row|Fold|ChipSwitch)[^>]*?\s(?:id|rowId)="([^"]+)"/g)].map((m) => m[1]));
     expect(ids.length).toBeGreaterThan(30);
     // Folds name their own ids (not rows); everything else must be a row.
     const folds = new Set(allRows().flatMap((r) => (r.fold ? [r.fold] : [])));

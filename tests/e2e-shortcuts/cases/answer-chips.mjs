@@ -302,8 +302,6 @@ test("0 opens Reply all with the AI bar open and focused", { query: Q, covers: [
 test("Stale (?chips=stale): after the delta the row is dimmed and 1 does nothing; ⇧S refreshes it", { query: { chips: "stale" } }, async (app) => {
   await openFixture(app);
   let s = await cpUntil(app, (x) => x.state === "stale", "stale after the new message", 5000);
-  // The card and the row check the version on their own; give the card's check a moment to land.
-  s = await cpUntil(app, (x) => x.state === "stale" && !/New message since/.test(x.rowText ?? ""), "said once, by the card", 2000);
   // The summary card above already says it is behind (its header offers Update): the row only
   // dims its chips; 0 Other… is not dimmed (it still works).
   const card = await app.eval(() => {
@@ -312,6 +310,7 @@ test("Stale (?chips=stale): after the delta the row is dimmed and 1 does nothing
     const one = row?.querySelector('[data-pg-chip="1"]');
     return { text: (document.querySelector(".ai-summary, section.ai-sum, [data-pg-summary]")?.textContent ?? document.body.textContent ?? "").replace(/\s+/g, " "), other: other ? getComputedStyle(other).opacity : null, one: one ? getComputedStyle(one).opacity : null };
   });
+  assert.doesNotMatch(s.rowText, /New message since/, "said once, by the card");
   assert.match(card.text, /Update/);
   assert.equal(card.other, "1", "0 Other… is not dimmed");
   assert.equal(card.one, "0.5", "the chips are");
@@ -761,7 +760,7 @@ test("Settings › AI › Answer chips: palette lands on it; Prepare switches; a
   let s = await untilDom(app, (x) => x.enabled !== null, "the Answer chips group");
   assert.equal(s.enabled, true, "Suggest answers is on");
   assert.equal(s.prepare, true, "Prepare the likely reply is on by default");
-  assert.deepEqual(s.auto, { checked: false, disabled: true }, "Prepare for mail that needs me waits for automatic summaries");
+  assert.deepEqual(s.auto, { checked: false, disabled: false }, "Prepare for mail that needs me stays reachable while automatic summaries are off");
 
   await app.eval(() => document.querySelector('[data-setting-id="ai.chipsPrepare"] input[role=switch]').click());
   await untilDom(app, (x) => x.prepare === false, "Prepare off");
@@ -784,4 +783,84 @@ test("Settings › AI › Answer chips: palette lands on it; Prepare switches; a
   await untilDom(app, (x) => !!x.confirm, "the inline Confirm again");
   await app.click(".set-confirm .set-btn--danger");
   await untilDom(app, (x) => x.forgot === 1 && x.avoided.length === 0, "forgotten: the list is empty");
+});
+
+const focusRow = (app) => app.eval(() => document.activeElement?.closest("[data-setting-id]")?.getAttribute("data-setting-id") ?? null);
+async function untilFocusRow(app, pred, what, timeout = 4000) {
+  const t0 = Date.now();
+  for (;;) {
+    const id = await focusRow(app);
+    if (pred(id)) return id;
+    if (Date.now() - t0 > timeout) throw new Error(`Timed out waiting for: ${what} (focus on ${id})`);
+    await sleep(25);
+  }
+}
+
+async function chipsSettingsOpen(app) {
+  await app.press("mod+k");
+  await app.until((s) => s.focus?.cls?.includes("pal-input"), "palette open");
+  await app.type("suggest answers");
+  for (let i = 0; i < 20; i++) {
+    const t = await app.eval(() => document.querySelector(".pal-list [role=option][aria-selected=true] .pal-title")?.textContent ?? null);
+    if (t === "Settings: Suggest answers with summaries") break;
+    await app.press("down");
+  }
+  await app.press("enter");
+  await app.until((s) => s.settingsSection === "AI", "Settings → AI");
+  await untilFocusRow(app, (id) => id === "ai.chipsEnabled", "the cursor on Suggest answers");
+}
+
+async function settingsJump(app, query, row) {
+  await app.press("mod+f");
+  await app.until((s) => s.focus?.label === "Search settings", "the cursor in Search settings");
+  await app.type(query);
+  await app.page.waitForSelector(".set-result.is-active", { timeout: 4000 });
+  await app.press("enter");
+  await untilFocusRow(app, (id) => id === row, `↵ landed on ${row}`);
+}
+
+test("Settings › AI › Answer chips by keyboard: ↓/↑ through the switches; Space on one that needs summaries says so; jumps to a number land; Remove and Forget keep the cursor", { query: Q }, async (app) => {
+  await chipsSettingsOpen(app);
+  await app.press("down");
+  await untilFocusRow(app, (id) => id === "ai.chipsPrepare", "↓: Prepare the likely reply");
+  await app.press("down");
+  await untilFocusRow(app, (id) => id === "ai.chipsAuto", "↓: the auto switch is reachable while automatic summaries are off");
+  await app.press("space");
+  await app.page.waitForSelector('[data-setting-id="ai.chipsAuto"] .set-row-err', { timeout: 4000 });
+  let s = await app.eval(chipsSettings);
+  assert.equal(s.auto.checked, false, "Space did not turn it on");
+  assert.match(await app.eval(() => document.querySelector('[data-setting-id="ai.chipsAuto"] .set-row-err')?.textContent ?? ""), /Automatic › Summaries first/);
+  await app.press("down");
+  await untilFocusRow(app, (id) => id === "ai.chipsLearn", "↓: Learn (no daily limit while auto is off)");
+  await app.press("up");
+  await untilFocusRow(app, (id) => id === "ai.chipsAuto", "↑: back on the auto switch");
+
+  // A jump to a number (nothing to press) opens the fold and puts the cursor on the row itself.
+  await settingsJump(app, "Indexed", "ai.chipsIndexed");
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-setting-id")), "ai.chipsIndexed", "the row itself has the cursor");
+  await app.press("down");
+  // ↓ goes on from there to the next row with something to press (the numbers are read-only).
+  await untilFocusRow(app, (id) => id === "ai.chipsAvoided:1", "↓ goes on from the number to the first phrase");
+
+  // Remove a phrase with ↵: the cursor goes to the next phrase, not to the page.
+  await settingsJump(app, "Phrases it avoids", "ai.chipsAvoided");
+  await app.press("down");
+  await untilFocusRow(app, (id) => id === "ai.chipsAvoided:1", "↓: the first phrase");
+  await app.press("enter");
+  await untilDom(app, (x) => x.avoided.length === 1 && x.removed === 1, "one phrase removed");
+  await untilFocusRow(app, (id) => id === "ai.chipsAvoided:2", "the cursor on the next phrase");
+  await app.press("enter");
+  await untilDom(app, (x) => x.avoided.length === 0 && x.removed === 2, "both removed");
+  await untilFocusRow(app, (id) => id !== null && id.startsWith("ai.chips"), "the cursor stays in the list");
+
+  // Forget by keyboard: after it is done, the cursor is back on its row (not on the section list).
+  await settingsJump(app, "Forget everything learned", "ai.chipsForget");
+  await app.press("enter");
+  await untilDom(app, (x) => !!x.confirm, "the inline Confirm");
+  await app.page.waitForFunction(() => document.activeElement?.classList.contains("set-btn--danger"), null, { timeout: 4000 });
+  await sleep(80); // a fresh ↵, not the one that opened it
+  await app.press("enter");
+  await untilDom(app, (x) => x.forgot === 1 && !x.confirm, "forgotten");
+  await untilFocusRow(app, (id) => id === "ai.chipsForget", "the cursor back on Forget everything learned");
+  assert.equal((await app.state()).settingsSection, "AI");
 });

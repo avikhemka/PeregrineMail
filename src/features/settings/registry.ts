@@ -47,7 +47,7 @@ export interface SettingsCtx {
   accounts: AccountLive[];
   values: SettingsValues;
   /** `chips`: the backend knows answer chips (status.chips is there). */
-  ai: { configured: boolean; provider: AiProvider; chips?: boolean };
+  ai: { configured: boolean; provider: AiProvider; chips: boolean };
 }
 
 /** Static description of one row: the search, palette, deep-link and test index. */

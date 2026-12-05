@@ -37,6 +37,6 @@ export function memoryStats(m: AiReplyMemoryStatus): MemoryStat[] {
     { id: "ai.chipsIndexed", label: m.state === "building" ? "Indexing" : "Indexed", value: `${num(m.pairs)} replies · ${num(m.contacts)} contacts`, tip: `Your sent replies and the people in them; ${num(m.events)} picks logged.` },
     { id: "ai.chipsPickRate", label: "Top suggestion picked", value: pct(m.top1PickRate), tip: `How often you pick the first chip; ${pct(m.sentUnedited)} are sent without edits.` },
     { id: "ai.chipsCost", label: "Cost per sent reply", value: m.costPerSentUsd === null ? "—" : usd(m.costPerSentUsd), tip: "Every chip request divided by the replies you sent from them." },
-    { id: "ai.chipsPrepared", label: "Prepared replies", value: `${num(m.preparedUsed)} used · ${num(m.preparedUnused)} unused`, tip: "Replies written ahead; unused ones still cost and are shown in Spend." },
+    { id: "ai.chipsPrepared", label: "Prepared replies", value: `${num(m.preparedUsed)} used · ${num(m.preparedUnused)} unused`, tip: "Replies written ahead; unused ones still cost and are shown in Usage." },
   ];
 }

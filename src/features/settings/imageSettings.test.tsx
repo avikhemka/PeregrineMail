@@ -12,7 +12,7 @@ import { installReadingMock } from "../thread/mockReading";
 
 const seed = (values: Partial<SettingsValues>) => seedSettings({ values: { ...DEFAULTS, ...values }, defaults: { ...DEFAULTS }, path: "", warnings: [] });
 const info = { domains: ["msinp.com", "msi.com.np"], frequentCount: 37, ready: true };
-const ctx = (): SettingsCtx => ({ accounts: [], values: DEFAULTS, ai: { configured: false, provider: "openrouter" } });
+const ctx = (): SettingsCtx => ({ accounts: [], values: DEFAULTS, ai: { configured: false, provider: "openrouter", chips: false } });
 const reading = () => renderToStaticMarkup(<>{allGroups().find((g) => g.id === "reading.main")!.render(ctx())}</>);
 
 describe("READ-3 settings", () => {

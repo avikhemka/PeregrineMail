@@ -241,7 +241,7 @@ The draft is one `data-pg-ai-region` (look `chip`), so `⌘J` refines it as a wh
   modal. A held `⌘↵` acts once (existing held-key rule), so it cannot confirm itself.
 - `ⓘ` opens "What was sent and what was checked": the sources (thread messages, past replies,
   facts), each checked fact with its source, the models used and the cost. Mouse / hover only;
-  the same detail is in Settings → AI → Spend.
+  the same detail is in Settings › AI › Usage.
 - **Typing while it streams**: the stream stops, his text stays, the rest is dropped.
 - **`Esc`**: existing composer behaviour. The chip remembers its draft: the row shows "Draft
   kept ✓" and the same digit reopens it.
@@ -255,19 +255,27 @@ The draft is one `data-pg-ai-region` (look `chip`), so `⌘J` refines it as a wh
 Opens Reply all with the AI bar (`⌘J`) open and focused, the thread loaded, exactly today's
 "write with AI" flow. Used when no chip fits; it is recorded as a "none fit" signal (§10).
 
-### 3.8 Settings (Settings → AI → Answer chips)
+### 3.8 Settings (Settings › AI › Answer chips)
 
-| Setting | Key | Default | Text |
+The `ai.chips` group (`src/features/ai/settings/chips.tsx`), shown once a key is set and the
+backend knows answer chips; a jump to any of its rows without them lands on the API key. One line
+per setting, the cost in the tip (each tip one sentence, at most 110 characters):
+
+| Row | Key | Default | Tip |
 |---|---|---|---|
-| Suggest answers with summaries | `ai.chips.enabled` | on | "When you summarise a conversation (`⇧S`), also suggest replies. One extra request; it includes a few short excerpts of your own earlier replies. ≈ 0.5–2¢ each." |
-| Prepare the likely reply | `ai.chips.prepare` | on | "Write and check the most likely reply right away so it opens instantly. ≈ 1–3¢ each; unused ones are shown in Spend." |
-| Prepare answers for mail that needs me | `ai.chips.auto` | off | "For conversations the automatic summaries mark as needing you, suggest and prepare replies in the background. Uses the automatic-AI limits plus its own limit below." Needs automatic summaries on. |
-| …at most per day | `ai.chips.autoPerDay` | 10 | |
-| Learn from my picks and edits | `ai.chips.learn` | on | "Kept on this Mac. Never sent." |
+| Suggest answers with summaries | `ai.chips.enabled` | on | "One extra request with a few excerpts of your earlier replies; ≈0.5–2¢ each, shown in Usage." |
+| Prepare the likely reply | `ai.chips.prepare` | on | "Writes and checks the likeliest reply at once so it opens instantly; ≈1–3¢ each, shown in Usage." |
+| Prepare answers for mail that needs me | `ai.chips.auto` | off | "Prepares replies in the background for mail automatic summaries mark as needing you; ≈1–3¢ each." Without automatic summaries the tip reads "Needs automatic summaries (under Automatic) on first." and turning it on says "Turn on Automatic › Summaries first." (the switch stays reachable, and can still be turned off). |
+| ↳ Background replies a day | `ai.chips.autoPerDay` | 10 (1–500) | "Background preparation stops for the day at this limit; ≈1–3¢ each, shown in Usage." Shown while the switch above is on. |
+| Learn from my picks and edits | `ai.chips.learn` | on | "Kept on this Mac and never sent." |
 
-Below: "Learned on this Mac": pairs indexed, contacts known, picks logged, top-1 pick rate, sent
-without edits, cost per sent reply; the phrases it avoids and the notes it proposes (each
-removable); **Rebuild** and **Forget everything learned**.
+Below, folded: "Learned on this Mac" (muted value "4,210 replies", "Off" or "Building…"): Indexed,
+Top suggestion picked, Cost per sent reply, Prepared replies (used · unused); the phrases it
+avoids (each with Remove) and the notes it proposes (Add / Dismiss), each with its whole text in
+the tip; **Rebuild**; and **Forget everything learned…** behind an inline Confirm. A jump to a
+row in the fold opens it; a row with nothing to press (a number, a list heading) takes the cursor
+itself, and one that is not shown (learning off, no phrases) lands on the fold. After Remove,
+Add or Dismiss the cursor goes to the next phrase or note; after Forget, back to its row.
 
 With automatic summaries on and `ai.chips.auto` off, automatic lines still carry lite chips at
 no extra request (§5.2).
@@ -368,7 +376,7 @@ lite chip's draft is as grounded as any other; it just cannot be pre-written.
 
 ### 5.3 Models and jobs
 
-New jobs (ids are also the spend kinds, shown in Job models and Spend):
+New jobs (ids are also the spend kinds, shown in Settings › AI › Model › Per job and in Usage):
 
 | Job | id | Used for | Model when the job has no entry |
 |---|---|---|---|
@@ -1573,13 +1581,13 @@ Answer an email with one key: Peregrine suggests the replies you'd actually send
 - Answer several requests at once: when a mail asks you two or three things, "Answer each" lets you choose a response per request (`←` / `→`, `↑` / `↓`, `↵`) and writes one email covering all of them.
 - Checked before you see it: every amount, date, name and promise in a draft is checked against the conversation and your past mail. Anything Peregrine can't back up becomes a marked blank instead of a guess; `⌘'` jumps to the next one, `⌥↵` accepts a suggested correction, and `⌘↵` asks once more before sending a draft that still has a blank.
 - It learns how you answer, on this Mac: Peregrine builds a private memory from your sent mail (how you replied to similar emails, figures you've stated, how you greet and sign off with each person, who usually handles what) and from which chips you pick and how you edit drafts. Chips are ordered by what you usually do, and each can say why ("you approved 6 of 7 like this from Ravi"). None of this is uploaded; Settings › AI › Answer chips shows what it has learned and can forget it.
-- Instant replies: the most likely reply is written and checked ahead of time, so picking it opens the finished email at once (marked with a dot). You can turn this off, and Spend shows what prepared replies cost, used and unused.
+- Instant replies: the most likely reply is written and checked ahead of time, so picking it opens the finished email at once (marked with a dot). You can turn this off in Settings › AI › Answer chips › "Prepare the likely reply", and Usage shows what prepared replies cost, used and unused.
 - Stays quiet when nothing is needed: FYI mail, reports you're only copied on and conversations you answered last show "No reply needed" instead of chips.
 - Caution with money: if a mail changes bank details, comes from a look-alike address, or is a first-time sender asking for payment, Peregrine says so and offers "Verify by phone first" instead of an approval.
 
 ### Improved
 - Automatic one-line summaries now also carry reply suggestions for conversations that need you, at no extra request. Optionally (off by default) Peregrine can prepare full replies for those conversations in the background, within its own daily limit.
-- Settings › AI › Models has three new jobs (answer chips, chip replies, checking), and Spend lists each of them.
+- Settings › AI › Model › Per job has three new jobs (answer chips, chip replies, checking), and Usage lists each of them.
 
 ### Under the hood
 - Replies are drafted from a cited plan, checked locally, then reviewed by a second model only where the stakes or the check call for it. Requests share a cached prefix so later rounds are fast and cheap. Only what a reply needs (the conversation and a few short excerpts of your own earlier mail) is sent to your AI provider, and only when you ask.

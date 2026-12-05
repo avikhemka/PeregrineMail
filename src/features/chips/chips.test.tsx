@@ -526,17 +526,27 @@ describe("settings", () => {
     expect(registry.groupsFor("ai", ctx(false, true)).map((g) => g.id)).not.toContain("ai.chips");
     expect(registry.fallbackRow("ai.chipsPrepare")).toBe("ai.key");
     expect(registry.fallbackRow("ai.chipsAutoPerDay")).toBe("ai.chipsAuto");
-    expect(registry.rowDef("ai.chipsPrepare")?.tip).toMatch(/1–3¢ each, shown in Spend/);
+    expect(registry.rowDef("ai.chipsPrepare")?.tip).toMatch(/1–3¢ each, shown in Usage/);
   });
-  it("the auto switch needs automatic summaries (rendered disabled without them); Prepare is on by default", () => {
+  it("the auto switch needs automatic summaries (says so, stays reachable); Prepare is on by default", () => {
     settingsStore.seedSettings({ values: { ...DEFAULTS }, defaults: { ...DEFAULTS }, path: "", warnings: [] });
-    const html = renderToStaticMarkup(<chipsGroup.ChipsRows />);
-    expect(html).toContain("Needs automatic summaries");
-    expect(html).toMatch(/aria-label="Prepare answers for mail that needs me"[^>]*disabled/);
-    expect(html).toMatch(/aria-label="Prepare the likely reply"[^>]*checked/);
-    expect(html).not.toContain("At most a day");
-    expect(html).toContain("Learned on this Mac");
-    expect(html).not.toMatch(/<p[\s>]|\stitle="/);
+    // A backend that has never stored `prepare`: the default decides.
+    const saved = status.chips;
+    status.chips = { enabled: true, auto: false, autoPerDay: 10, learn: true } as unknown as typeof saved;
+    try {
+      const html = renderToStaticMarkup(<chipsGroup.ChipsRows />);
+      expect(html).toContain("Needs automatic summaries");
+      expect(html).not.toMatch(/aria-label="Prepare answers for mail that needs me"[^>]*disabled/);
+      expect(html).toMatch(/aria-label="Prepare the likely reply"[^>]*checked/);
+      expect(html).not.toContain("Background replies a day");
+      expect(html).toContain("Learned on this Mac");
+      expect(html).not.toMatch(/<p[\s>]|\stitle="/);
+    } finally {
+      status.chips = saved;
+    }
+  });
+  it("rows inside the fold land on its header when they are not shown", () => {
+    for (const id of ["ai.chipsIndexed", "ai.chipsPickRate", "ai.chipsCost", "ai.chipsPrepared", "ai.chipsAvoided", "ai.chipsNotes"]) expect(registry.fallbackRow(id), id).toBe("ai.chipsLearned");
   });
 });
 

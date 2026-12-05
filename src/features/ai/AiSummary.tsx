@@ -324,7 +324,7 @@ export function AiSummary({ threadId, detail, keysActive = true }: { threadId: s
               {action && <ActionRow action={action} stale={stale} />}
             </>
           )}
-          {detail && <ChipRow threadId={threadId} detail={detail} keysActive={keysActive} summaryStale={stale} />}
+          {detail && <ChipRow threadId={threadId} detail={detail} keysActive={keysActive} summaryStale={stale || (st.k === "done" && !st.auto)} />}
         </div>
       )}
     </section>

@@ -45,8 +45,10 @@ const MARKER_TIP: Record<string, string> = { "•": "ready: opens the finished r
 
 const keyOf = (id: string, d: string) => displayKeys(keymap.keysFor(id)[0] ?? d).join("");
 
-/** `summaryStale`: the summary card above already says it is behind the newest message (its
- *  header offers Update), so the row only dims its chips instead of saying it again. */
+/** `summaryStale`: the summary card above says when it is behind the newest message (its header
+ *  offers Update): true whenever a written, non-automatic card is there, not only once it has
+ *  seen the new message. The chips can learn of it first (the extras land before the detail
+ *  does), so the row only dims its chips and never says it itself, not even for a frame. */
 export function ChipRow({ threadId, detail, keysActive, summaryStale = false }: { threadId: string; detail: ThreadDetail; keysActive: boolean; summaryStale?: boolean }) {
   const { entry, state } = useChipEntry(threadId);
   const status = useAiStatus();
