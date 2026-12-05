@@ -40,6 +40,19 @@ describe("placeTip", () => {
   });
 });
 
+describe("placeTip, start-aligned (a Settings row label)", () => {
+  const vp = { width: 1440, height: 900 };
+  const row = { left: 400, top: 300, right: 1100, bottom: 340 };
+  it("sits above the row with its left edge on the label", () => {
+    expect(placeTip(row, { width: 260, height: 40 }, vp, "above", undefined, { x: 412, min: 400, max: 1100 })).toEqual({ x: 412, y: 254, side: "above" });
+  });
+  it("stays inside the column on the right, and falls back below at the top", () => {
+    expect(placeTip(row, { width: 260, height: 40 }, vp, "above", undefined, { x: 1000, min: 400, max: 1100 }).x).toBe(840);
+    const top = { ...row, top: 20, bottom: 60 };
+    expect(placeTip(top, { width: 260, height: 40 }, vp, "above", undefined, { x: 412, min: 400, max: 1100 }).side).toBe("below");
+  });
+});
+
 describe("showDelay (macOS timing)", () => {
   it("waits on a first hover", () => {
     expect(showDelay(10_000, false, -Infinity)).toBe(SHOW_DELAY);

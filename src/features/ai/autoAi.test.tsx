@@ -20,7 +20,7 @@ vi.mock("../../lib/api", async (orig) => {
 });
 
 const { autoSummaryStore } = await import("./autoSummary");
-const { AutoAiSettings, CategoryEditor, autoStatusLine } = await import("./AutoAiSettings");
+const { AutoRows, CategoryEditor, autoStatusLine, autoStatusShort } = await import("./settings/auto");
 const { RuleBuilder } = await import("../splits/SplitEditor");
 const { COND_KINDS, describeRule, fromRule, newCond, problems, toRule, unknownAiCategories, usesAi } = await import("../splits/rules");
 const { DEFAULTS, categorySlug, newCategoryId, validateCategories, validateSetting } = await import("../settings/schema");
@@ -51,17 +51,13 @@ describe("automatic AI settings (AI-5)", () => {
     expect(newCategoryId("Receipts", ["receipts"])).toBe("receipts-2");
   });
 
-  it("the section says mail goes to the provider, and shows the switches off", () => {
-    const html = renderToStaticMarkup(<AutoAiSettings provider="anthropic" />);
-    expect(html).toContain("Off by default");
-    // AI-5 with a later account (ACC-9 or a new sign-in): the opt-in does not extend to it.
-    expect(html).toContain("an account you add while a switch here is on starts with AI off");
-    expect(html).toContain("sends the text of your newest Inbox conversations to Claude API");
-    expect(html).toContain("Automatic one-line summaries (sends mail to Claude API)");
-    expect(html).toContain("Automatic AI categories (sends mail to Claude API)");
-    expect(html).not.toMatch(/type="checkbox"[^>]*aria-describedby="ai-auto-warn"[^>]*checked=""/);
-    expect(html).toContain('value="200"');
-    expect(html).toContain('value="300000"');
+  it("each switch says mail goes to the provider; both start off; limits and categories are folded", () => {
+    const html = renderToStaticMarkup(<AutoRows />);
+    expect(html).toContain("Automatic summaries (sends mail to OpenRouter)");
+    expect(html).toContain("Automatic AI categories (sends mail to OpenRouter)");
+    expect(html).not.toMatch(/role="switch"[^>]*aria-label="Automatic[^"]*"[^>]*checked=""/);
+    expect(html).toContain(">Limits<");
+    expect(html).not.toContain('value="300000"');
   });
 
   it("status line shows usage against the caps", () => {
@@ -80,13 +76,16 @@ describe("automatic AI settings (AI-5)", () => {
     expect(autoStatusLine(s)).toBe("Today’s limit is reached; it starts again tomorrow. Today: 200 of 200 requests, 81,234 of 300,000 tokens.");
     expect(autoStatusLine({ ...s, summaries: false })).toMatch(/^Off\. Nothing is sent/);
     expect(autoStatusLine({ ...s, state: "backoff", resumeAt: 1000 + 120, detail: "slow down" }, 1000 * 1000)).toMatch(/retrying in 2 min/);
+    expect(autoStatusShort(s)).toBe("200 today · limit reached");
+    expect(autoStatusShort({ ...s, state: "idle" })).toBe("200 today");
+    expect(autoStatusShort({ ...s, summaries: false })).toBeUndefined();
   });
 
   it("the category editor lists name and what belongs", () => {
     const html = renderToStaticMarkup(<CategoryEditor categories={[{ id: "receipts", name: "Receipts", description: "Invoices and orders" }]} />);
     expect(html).toContain('value="Receipts"');
     expect(html).toContain('value="Invoices and orders"');
-    expect(html).toContain("+ Add category");
+    expect(html).toContain("Add category…");
     expect(renderToStaticMarkup(<CategoryEditor categories={[]} />)).toContain("No categories yet");
   });
 });

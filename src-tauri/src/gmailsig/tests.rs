@@ -126,7 +126,7 @@ fn sig_of(t: &T, email: &str) -> String {
     t.db.identity_list(Some(ACC)).unwrap().into_iter().find(|i| i.email.eq_ignore_ascii_case(email)).unwrap().signature_html
 }
 
-/// Edit the Gmail entry of `email` in the library (as Settings → Identities does).
+/// Edit the Gmail entry of `email` in the library (as Settings › Compose does).
 fn set_sig(t: &T, email: &str, html: &str) {
     let e = t.db.signature_by_source(&source_of(email)).unwrap().expect("gmail entry");
     t.settings.signature_save(Some(&e.id), None, Some(html)).unwrap();
@@ -286,7 +286,7 @@ fn migrated_import_follows_gmail_after_it_changed_there() {
         t.settings.identity_set_signatures(&ms.id, Some(&migrated.id), "same", false).unwrap();
         let mut st = StoredState::default();
         st.identities.insert(ME.into(), IdentityImport { hash: sig_hash("<p>S1</p>"), gmail_differs: false, library: false });
-        // Changed in Gmail since; then an automatic import or "Refresh from Gmail".
+        // Changed in Gmail since; then an automatic import or ⋯ › "Import from Gmail".
         let e = vec![SendAs { email: ME.into(), signature: "<p>S2</p>".into(), is_primary: true, verified: true, ..Default::default() }];
         let r = apply(&t.db, &t.settings, &account(), &e, overwrite, &mut st).unwrap();
         assert_eq!(r.updated, vec![ME.to_string()], "{r:?}");

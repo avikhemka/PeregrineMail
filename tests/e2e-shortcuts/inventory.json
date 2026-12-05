@@ -54,9 +54,9 @@
     "triage": {
       "commands": 16,
       "localKeys": 5,
-      "works": 68,
+      "works": 69,
       "inert": 147,
-      "cells": 215
+      "cells": 216
     },
     "compose": {
       "commands": 12,
@@ -66,11 +66,11 @@
       "cells": 109
     },
     "ai-search-palette": {
-      "commands": 23,
-      "localKeys": 31,
-      "works": 105,
+      "commands": 28,
+      "localKeys": 35,
+      "works": 114,
       "inert": 174,
-      "cells": 279
+      "cells": 288
     },
     "reading-and-misc": {
       "commands": 18,
@@ -80,9 +80,9 @@
       "cells": 90
     },
     "total": {
-      "commands": 85,
-      "localKeys": 70,
-      "cells": 848
+      "commands": 90,
+      "localKeys": 74,
+      "cells": 858
     }
   },
   "commands": [
@@ -1628,7 +1628,7 @@
         "composer": "the 'Signature for this email' picker opens from any field (and closes on a second press); picking replaces only the signature",
         "palette": "with a composer open, 'Change signature…' in the palette opens the same picker"
       },
-      "notes": "⌥⌘S. Signature library: the choice is for this email only; the From identity's defaults are set in Settings → Identities."
+      "notes": "⌥⌘S. Signature library: the choice is for this email only; the From identity's defaults are set in Settings › Compose."
     },
     {
       "id": "composer.discard",
@@ -2078,7 +2078,7 @@
     },
     {
       "id": "settings.reminders",
-      "title": "Reminder settings",
+      "title": "Settings: Reminders",
       "keys": [],
       "paletteGroup": "Settings",
       "testGroup": "ai-search-palette",
@@ -2093,7 +2093,7 @@
         "palette"
       ],
       "inert": [],
-      "effect": "palette only: Settings opens on Sending (Scheduling and Reminders)"
+      "effect": "palette only ('Settings: Reminders'): Settings opens on Time, on the reminder rows"
     },
     {
       "id": "split.next",
@@ -2368,7 +2368,7 @@
         "composer"
       ],
       "effect": {
-        "list": "Settings opens on Accounts",
+        "list": "Settings opens on the section last visited this session (Accounts the first time)",
         "settings": "⌘, again closes Settings",
         "add-account": "Add account closes and Settings opens on Accounts in its place (one dialog)",
         "sheet": "the sheet closes and Settings opens on Shortcuts (the sheet's footer advertises ⌘,; the sheet handles the key itself)"
@@ -2415,6 +2415,120 @@
       "notes": "?"
     },
     {
+      "id": "settings.accounts",
+      "title": "Settings: Accounts",
+      "keys": [],
+      "paletteGroup": "Settings",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: Settings opens on Accounts"
+    },
+    {
+      "id": "settings.compose",
+      "title": "Settings: Compose",
+      "keys": [],
+      "paletteGroup": "Settings",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: Settings opens on Compose"
+    },
+    {
+      "id": "settings.identities",
+      "title": "Settings: Signatures",
+      "keys": [],
+      "paletteGroup": "Settings",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only ('Settings: Signatures'): Settings opens on Compose, on the signatures"
+    },
+    {
+      "id": "settings.reading",
+      "title": "Settings: Reading",
+      "keys": [],
+      "paletteGroup": "Settings",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: Settings opens on Reading"
+    },
+    {
+      "id": "settings.notifications",
+      "title": "Settings: Notifications",
+      "keys": [],
+      "paletteGroup": "Settings",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: Settings opens on Notifications"
+    },
+    {
+      "id": "settings.time",
+      "title": "Settings: Time",
+      "keys": [],
+      "paletteGroup": "Settings",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: Settings opens on Time"
+    },
+    {
       "id": "settings.shortcuts",
       "title": "Settings: Keyboard shortcuts",
       "keys": [],
@@ -2435,6 +2549,25 @@
       "effect": "palette: Settings opens on Shortcuts. Sheet: its 'Change shortcuts' link runs it"
     },
     {
+      "id": "settings.general",
+      "title": "Settings: General",
+      "keys": [],
+      "paletteGroup": "Settings",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/app/Shell.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: Settings opens on General"
+    },
+    {
       "id": "settings.appearance",
       "title": "Settings: Appearance (light / dark)",
       "keys": [],
@@ -2451,45 +2584,7 @@
         "palette"
       ],
       "inert": [],
-      "effect": "palette only: Settings opens on Appearance"
-    },
-    {
-      "id": "settings.identities",
-      "title": "Settings: Identities and signatures",
-      "keys": [],
-      "paletteGroup": "Settings",
-      "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts",
-      "handlers": [
-        {
-          "at": "src/app/Shell.tsx",
-          "enabled": "always"
-        }
-      ],
-      "works": [
-        "palette"
-      ],
-      "inert": [],
-      "effect": "palette only: Settings opens on Identities"
-    },
-    {
-      "id": "settings.accounts",
-      "title": "Settings: Accounts",
-      "keys": [],
-      "paletteGroup": "Settings",
-      "testGroup": "ai-search-palette",
-      "definedIn": "src/lib/keys.ts",
-      "handlers": [
-        {
-          "at": "src/app/Shell.tsx",
-          "enabled": "always"
-        }
-      ],
-      "works": [
-        "palette"
-      ],
-      "inert": [],
-      "effect": "palette only: Settings opens on Accounts"
+      "effect": "palette only: Settings opens on General, on the Appearance row"
     },
     {
       "id": "settings.whatsNew",
@@ -2513,7 +2608,7 @@
         "palette": "Settings opens on What’s New: every version from CHANGELOG.md, newest first, the running one marked 'You’re on this version'",
         "update-note": "the toast's 'What’s new' opens Settings on What’s New; the toast shows once per version (a reload does not bring it back), never on a first run or with 'Show what’s new after updates' off"
       },
-      "notes": "no key; What’s New is the last section (after General), so ⌘1–⌘0 still jump to the first ten"
+      "notes": "no command key; inside Settings What’s New is ⌘9"
     },
     {
       "id": "layout.toggleSidebar",
@@ -3678,7 +3773,7 @@
         "mod+9",
         "mod+0"
       ],
-      "effect": "⌘1…⌘9, ⌘0 jump to Accounts, Identities, Sending, Reading, Notifications, Appearance, Shortcuts, Splits, AI, General",
+      "effect": "⌘1…⌘9 jump to Accounts, Compose, Reading, Notifications, Time, Shortcuts, AI, General, What’s New; ⌘0 does nothing",
       "source": "src/features/settings/SettingsPanel.tsx",
       "works": [
         "settings"
@@ -3695,10 +3790,76 @@
         "down",
         "up"
       ],
-      "effect": "with focus in the section list, J / K / arrows move between sections",
+      "effect": "with focus in the section list, J / K / arrows move between sections (wrapping)",
       "source": "src/features/settings/SettingsPanel.tsx",
       "works": [
         "settings"
+      ],
+      "inert": []
+    },
+    {
+      "id": "settings.contentKeys",
+      "testGroup": "ai-search-palette",
+      "scope": "settings",
+      "keys": [
+        "right",
+        "enter",
+        "down",
+        "up",
+        "left"
+      ],
+      "effect": "→ or ↵ in the section list goes to the first setting; ↓ / ↑ go from setting to setting, from a one-line field too (leaving it commits it; not from a text area or an open list); ← goes back to the section list (in a field it moves the caret); Esc in an edited field puts its value back, Esc again leaves the field and keeps the row; J / K typed in a field stay in the field",
+      "source": "src/features/settings/SettingsPanel.tsx",
+      "works": [
+        "settings"
+      ],
+      "inert": []
+    },
+    {
+      "id": "settings.search",
+      "testGroup": "ai-search-palette",
+      "scope": "settings",
+      "keys": [
+        "mod+f",
+        "/",
+        "down",
+        "up",
+        "enter",
+        "escape"
+      ],
+      "effect": "⌘F or / (outside a field) focus Search settings; ↓ / ↑ move through the results, ↵ goes to the setting (its fold opens, the row flashes, its control has focus); Esc clears the search, then leaves the field, then closes Settings",
+      "source": "src/features/settings/SettingsPanel.tsx",
+      "works": [
+        "settings"
+      ],
+      "inert": []
+    },
+    {
+      "id": "settings.fold",
+      "testGroup": "ai-search-palette",
+      "scope": "settings",
+      "keys": [
+        "space",
+        "enter"
+      ],
+      "effect": "Space / ↵ on a fold (Time words, Exceptions, Per job…) opens and closes it; it stays as left the next time Settings opens",
+      "source": "src/features/settings/ui.tsx",
+      "works": [
+        "settings"
+      ],
+      "inert": []
+    },
+    {
+      "id": "settings.deepLink",
+      "testGroup": "ai-search-palette",
+      "scope": "palette",
+      "keys": [
+        "enter"
+      ],
+      "effect": "↵ on a 'Settings: …' row (Settings: Undo send) opens Settings on that setting: its section, its fold open, the row flashing, its control focused",
+      "source": "src/features/palette/Palette.tsx",
+      "works": [
+        "palette"
       ],
       "inert": []
     },
@@ -3712,7 +3873,7 @@
         "enter",
         "escape"
       ],
-      "effect": "Settings → AI → Model for each job: a row's model list opens with the cursor in its search; ↓/↑ move, ↵ picks, Esc closes only the list (focus back on the row, Settings stays open)",
+      "effect": "Settings › AI › Per job (a fold): a row's model list opens with the cursor in its search; ↓/↑ move, ↵ picks, Esc closes only the list (focus back on the row, Settings stays open)",
       "source": "src/features/ai/JobModels.tsx",
       "works": [
         "settings"
@@ -3883,7 +4044,7 @@
         "mod+enter",
         "j"
       ],
-      "effect": "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat). A held Space in a conversation keeps paging (thread.pageDown repeats) but a held Space that opened it does not. In Scheduled, a ⌘↵ just after the composer closed (two quick presses) is the composer's, never Send now on the next row",
+      "effect": "a held key acts once per physical press: # / E / ! / ↵ / ⌫ / ⌘↵ never trash, archive, open-then-reply, cancel or send a run of rows; only moving keys (J/K, arrows, ⇧J/⇧K, Tab) repeat. A repeat whose press closed a dialog (palette, picker, composer) runs nothing in the scope under it, and a held modifier chord (⌘↵) runs its command once even inside the composer (no CMP-10 \"again to send from\" by key repeat). A held Space in a conversation keeps paging (thread.pageDown repeats) but a held Space that opened it does not. In Scheduled, a ⌘↵ just after the composer closed (two quick presses) is the composer's, never Send now on the next row. In Settings, the ↵ that chose ⋯ › Remove… never also confirms it",
       "source": "src/app/keyboard.ts",
       "works": [
         "list",
@@ -3892,7 +4053,8 @@
         "snoozed",
         "palette",
         "move-picker",
-        "composer"
+        "composer",
+        "settings"
       ],
       "inert": []
     },

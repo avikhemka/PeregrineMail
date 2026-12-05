@@ -399,11 +399,16 @@ test("⌘K still opens the palette after a thread, late AI status, Settings, the
 
 const PALETTE_SETTINGS = [
   ["ai.settings", "ai settings", "AI settings", "AI"],
-  ["settings.shortcuts", "keyboard shortcuts", "Settings: Keyboard shortcuts", "Shortcuts"],
-  ["settings.appearance", "appearance", "Settings: Appearance (light / dark)", "Appearance"],
-  ["settings.identities", "identities", "Settings: Identities and signatures", "Identities"],
   ["settings.accounts", "settings accounts", "Settings: Accounts", "Accounts"],
-  ["settings.reminders", "reminder settings", "Reminder settings", "Sending"],
+  ["settings.compose", "settings compose", "Settings: Compose", "Compose"],
+  ["settings.identities", "settings signatures", "Settings: Signatures", "Compose"],
+  ["settings.reading", "settings reading", "Settings: Reading", "Reading"],
+  ["settings.notifications", "settings notifications", "Settings: Notifications", "Notifications"],
+  ["settings.time", "settings time", "Settings: Time", "Time"],
+  ["settings.reminders", "settings reminders", "Settings: Reminders", "Time"],
+  ["settings.shortcuts", "keyboard shortcuts", "Settings: Keyboard shortcuts", "Shortcuts"],
+  ["settings.general", "settings general", "Settings: General", "General"],
+  ["settings.appearance", "appearance", "Settings: Appearance (light / dark)", "General"],
   ["settings.whatsNew", "what's new", "What's new in Peregrine", "What’s New"],
 ];
 for (const [id, query, title, section] of PALETTE_SETTINGS) {
@@ -2394,17 +2399,17 @@ for (const ctx of ["list", "thread", "search"]) {
   });
 }
 
-test("⌘, reopens on Accounts after moving to another section; works after J/K and a palette round-trip", { covers: ["settings.open@settings", "settings.open@list"] }, async (app) => {
+test("⌘, reopens on the section last visited; works after J/K and a palette round-trip", { covers: ["settings.open@settings", "settings.open@list"] }, async (app) => {
   await app.press("j", "j");
   await openPalette(app);
   await app.press("escape");
   await CTX.settings(app);
-  await app.press("mod+6");
-  await app.until((s) => s.settingsSection === "Appearance", "Appearance");
+  await app.press("mod+8");
+  await app.until((s) => s.settingsSection === "General", "General");
   await app.press("mod+,");
   await app.until((s) => !has(s, SETTINGS), "closed");
   await app.press("mod+,");
-  await app.until((s) => has(s, SETTINGS) && s.settingsSection === "Accounts", "reopened on Accounts");
+  await app.until((s) => has(s, SETTINGS) && s.settingsSection === "General", "reopened on General");
 });
 
 test("⌘, over the shortcut sheet opens Settings (the sheet advertises it)", { covers: ["settings.open@sheet"] }, async (app) => {
@@ -2426,25 +2431,25 @@ test("⌘, does nothing in the composer body", { covers: ["settings.open@compose
   await inert(app, "mod+,", "the composer");
 });
 
-test("Settings: ⌘1…⌘9, ⌘0 jump to each section", { covers: ["settings.sectionKeys@settings"] }, async (app) => {
+test("Settings: ⌘1…⌘9 jump to each section; ⌘0 does nothing", { covers: ["settings.sectionKeys@settings"] }, async (app) => {
   await CTX.settings(app);
-  const want = ["Accounts", "Identities", "Sending", "Reading", "Notifications", "Appearance", "Shortcuts", "Splits", "AI", "General"];
+  const want = ["Accounts", "Compose", "Reading", "Notifications", "Time", "Shortcuts", "AI", "General", "What’s New"];
   for (const [i, name] of want.entries()) {
-    const k = i === 9 ? "mod+0" : `mod+${i + 1}`;
-    await app.press(k);
-    await app.until((s) => s.settingsSection === name, `${k} → ${name}`);
+    await app.press(`mod+${i + 1}`);
+    await app.until((s) => s.settingsSection === name, `⌘${i + 1} → ${name}`);
   }
+  await app.unchanged(() => app.press("mod+0"), (s) => ({ section: s.settingsSection, dialogs: s.dialogs }), "⌘0 in Settings");
   assert.ok(has(await app.state(), SETTINGS), "Settings still open");
 });
 
 test("Settings: J / K / ↓ / ↑ move between sections with focus in the list", { covers: ["settings.navKeys@settings"] }, async (app) => {
   await CTX.settings(app);
   const steps = [
-    ["j", "Identities"],
-    ["j", "Sending"],
-    ["k", "Identities"],
-    ["down", "Sending"],
-    ["up", "Identities"],
+    ["j", "Compose"],
+    ["j", "Reading"],
+    ["k", "Compose"],
+    ["down", "Reading"],
+    ["up", "Compose"],
     ["k", "Accounts"],
     ["k", "What’s New"], // wraps to the last section
     ["k", "General"],
@@ -2458,6 +2463,205 @@ test("Settings: J / K / ↓ / ↑ move between sections with focus in the list",
   const s = await app.state();
   assert.equal(s.title, "Inbox", "J/K did not move anything behind Settings");
   assert.equal(s.thread, null);
+});
+
+const rowOfFocus = (app) => app.eval(() => document.activeElement?.closest("[data-setting-id]")?.getAttribute("data-setting-id") ?? null);
+
+test("Settings search: ⌘F and / focus it; ↵ on a result in a fold opens the fold and lands on the row; Esc clears, leaves the field, then closes", { covers: ["settings.search@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+f");
+  await app.until((s) => s.focus?.label === "Search settings", "⌘F: the cursor in Search settings");
+  await app.type("never load");
+  await app.page.waitForSelector(".set-result.is-active", { timeout: 4000 });
+  assert.match(await app.eval(() => document.querySelector(".set-result.is-active")?.textContent ?? ""), /Reading\s*›\s*Never load from/);
+  await app.press("enter");
+  await app.until((s) => s.settingsSection === "Reading", "↵ went to Reading");
+  await app.page.waitForFunction(() => document.activeElement?.closest("[data-setting-id]")?.getAttribute("data-setting-id") === "reading.imagesBlock", null, { timeout: 4000 });
+  assert.equal(await app.eval(() => document.querySelector('.set-fold-wrap.is-open [data-setting-id="reading.imagesBlock"]') !== null), true, "the Exceptions fold opened");
+  // / outside a field focuses the search too.
+  await app.blur();
+  await app.press("/");
+  await app.until((s) => s.focus?.label === "Search settings", "/: the cursor in Search settings");
+  await app.type("qqzzx");
+  await app.page.waitForSelector(".set-noresult", { timeout: 4000 });
+  await app.press("escape");
+  await app.page.waitForFunction(() => document.querySelector(".set-search")?.value === "", null, { timeout: 4000 });
+  let s = await app.state();
+  assert.equal(s.focus?.label, "Search settings", "the first Esc clears the search and keeps the cursor there");
+  await app.press("escape");
+  s = await app.until((x) => !x.focus?.editable, "the second Esc leaves the field");
+  assert.ok(has(s, SETTINGS), "Settings still open");
+  await app.press("escape");
+  await app.until((x) => !has(x, SETTINGS), "the third Esc closes Settings");
+});
+
+test("Settings folds: Space opens and closes one; it is still open when Settings opens again", { covers: ["settings.fold@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+5");
+  await app.until((s) => s.settingsSection === "Time", "Time");
+  const fold = '.set-fold[aria-expanded]';
+  const inside = '[data-setting-id="time.try"]';
+  const open = () => app.eval((f) => document.querySelector(f)?.getAttribute("aria-expanded"), fold);
+  await app.eval((f) => document.querySelector(f)?.focus(), fold);
+  await app.press("space");
+  await app.page.waitForSelector(inside, { timeout: 4000 });
+  assert.equal(await open(), "true");
+  await app.press("space");
+  await app.page.waitForSelector(inside, { state: "detached", timeout: 4000 });
+  await app.press("enter");
+  await app.page.waitForSelector(inside, { timeout: 4000 });
+  await app.press("escape");
+  await app.until((s) => !has(s, SETTINGS), "Esc closes Settings");
+  await app.press("mod+,");
+  await app.until((s) => has(s, SETTINGS) && s.settingsSection === "Time", "back on Time");
+  await app.page.waitForSelector(inside, { timeout: 4000 });
+  assert.equal(await open(), "true", "the fold remembered it was open");
+});
+
+test("Settings content keys: → enters the section, ↓/↑ go row to row, ← back to the list; J / K in a field stay in the field", { covers: ["settings.contentKeys@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+8");
+  await app.until((s) => s.settingsSection === "General", "General");
+  await app.press("right");
+  await app.page.waitForFunction(() => document.activeElement?.closest("[data-setting-id]")?.getAttribute("data-setting-id") === "general.theme", null, { timeout: 4000 });
+  await app.press("down");
+  assert.equal(await rowOfFocus(app), "general.sidebar");
+  await app.press("down");
+  assert.equal(await rowOfFocus(app), "general.openAtLogin");
+  await app.press("up");
+  assert.equal(await rowOfFocus(app), "general.sidebar");
+  await app.press("left");
+  assert.equal(await app.eval(() => document.activeElement?.classList.contains("set-nav-item") && document.activeElement.textContent?.includes("General")), true, "← is back on General in the list");
+  // ↵ from the list goes in too.
+  await app.press("enter");
+  await app.page.waitForFunction(() => document.activeElement?.closest("[data-setting-id]")?.getAttribute("data-setting-id") === "general.theme", null, { timeout: 4000 });
+  // In a text field J / K are letters.
+  await app.press("mod+6");
+  await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
+  await app.page.focus(".set-keys-search");
+  await app.type("jk");
+  assert.equal(await app.eval(() => document.querySelector(".set-keys-search")?.value), "jk");
+  assert.equal((await app.state()).settingsSection, "Shortcuts", "the section did not move");
+});
+
+/** The id of the last row ↓ can reach in the open section (a row with a control). */
+const lastRow = (app) =>
+  app.eval(() => {
+    const rows = [...document.querySelectorAll(".set-body .set-row:not(.set-row--empty):not(.set-row--skel), .set-body .set-key-row")].filter((r) => r.getClientRects().length && (r.tagName === "BUTTON" || r.querySelector("button:not(:disabled), input:not(:disabled), textarea, [tabindex='0']")));
+    return rows.at(-1)?.closest("[data-setting-id]")?.getAttribute("data-setting-id") ?? null;
+  });
+
+/** From the first row, ↓ until the cursor stops moving; returns every row it visited. */
+async function walkDown(app) {
+  // From the section list (WebKit does not focus a clicked button, so put the cursor there).
+  await app.eval(() => document.querySelector(".set-nav-item.is-active")?.focus());
+  await app.press("right");
+  await app.page.waitForFunction(() => !!document.activeElement?.closest(".set-body"), null, { timeout: 4000 });
+  const seen = [await rowOfFocus(app)];
+  for (let i = 0; i < 60; i++) {
+    await app.press("down");
+    const r = await rowOfFocus(app);
+    const at = await app.eval(() => document.activeElement?.outerHTML.slice(0, 120));
+    if (seen.at(-1) === r && seen.lastAt === at) break;
+    seen.lastAt = at;
+    if (seen.at(-1) !== r) seen.push(r);
+  }
+  return seen;
+}
+
+test("Settings content keys: ↓ goes through every row, fields included (Time with its words open, Compose, Accounts with an account open)", { covers: ["settings.contentKeys@settings"] }, async (app) => {
+  await CTX.settings(app);
+  // Time, with Time words open.
+  await app.press("mod+5");
+  await app.until((s) => s.settingsSection === "Time", "Time");
+  if ((await app.eval(() => document.querySelector('.set-fold[aria-expanded="false"]') !== null))) await app.click('.set-fold[aria-expanded="false"]');
+  await app.page.waitForSelector('[data-setting-id="time.parts"]', { timeout: 4000 });
+  let seen = await walkDown(app);
+  for (const id of ["time.workHours", "time.try", "time.parts", "time.later", "time.dateOrder", "time.weekend", "time.remindMode", "time.remindAuto"]) assert.ok(seen.includes(id), `Time: ↓ reached ${id} (${seen.join(", ")})`);
+  assert.equal(seen.at(-1), await lastRow(app), "Time: ↓ reached the last row");
+  // Compose: past Undo send to Send and mark done, Snippets and the late-send row.
+  await app.press("mod+2");
+  await app.until((s) => s.settingsSection === "Compose", "Compose");
+  await app.page.waitForSelector('[data-setting-id="compose.undoSend"]', { timeout: 4000 });
+  seen = await walkDown(app);
+  for (const id of ["compose.undoSend", "compose.sendAndMarkDone", "compose.snippets", "compose.lateSends"]) assert.ok(seen.includes(id), `Compose: ↓ reached ${id} (${seen.join(", ")})`);
+  assert.equal(seen.at(-1), await lastRow(app), "Compose: ↓ reached the last row");
+  // Accounts with an account open: past its name fields to the rest of the section.
+  await app.press("mod+1");
+  await app.until((s) => s.settingsSection === "Accounts", "Accounts");
+  if ((await app.eval(() => document.querySelector('.set-acct-btn[aria-expanded="false"]') !== null))) await app.click('.set-acct-btn[aria-expanded="false"]');
+  await app.page.waitForSelector(".set-acct.is-open input", { timeout: 4000 });
+  seen = await walkDown(app);
+  for (const id of ["accounts.add", "accounts.offline", "accounts.domains"]) assert.ok(seen.includes(id), `Accounts: ↓ reached ${id} (${seen.join(", ")})`);
+  assert.ok(seen.some((id) => id?.startsWith("accounts.name:")), "Accounts: ↓ went through an address's name field");
+  assert.equal(seen.at(-1), await lastRow(app), "Accounts: ↓ reached the last row");
+});
+
+test("Settings fields: Esc puts an edited value back (nothing saved); the next Esc leaves the field and keeps the row, so ↓ goes on", { covers: ["settings.contentKeys@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+2");
+  await app.until((s) => s.settingsSection === "Compose", "Compose");
+  const field = '[data-setting-id="compose.undoSend"] input';
+  await app.page.waitForSelector(field, { timeout: 4000 });
+  const before = await app.eval((f) => document.querySelector(f)?.value, field);
+  await app.page.focus(field);
+  await app.press("mod+a");
+  await app.type("7");
+  await app.press("escape");
+  assert.equal(await app.eval((f) => document.querySelector(f)?.value, field), before, "the first Esc put the stored value back");
+  let s = await app.state();
+  assert.ok(only(s, SETTINGS), "Settings still open");
+  assert.equal(await app.eval((f) => document.activeElement === document.querySelector(f), field), true, "still in the field");
+  await app.press("escape");
+  await app.page.waitForFunction(() => document.activeElement?.matches(".set-row"), null, { timeout: 4000 });
+  assert.equal(await rowOfFocus(app), "compose.undoSend", "the cursor stayed on the row");
+  await app.settle(150);
+  assert.equal(await app.eval((f) => document.querySelector(f)?.value, field), before, "nothing was saved");
+  assert.equal(await app.eval(() => document.querySelector('[data-setting-id="compose.undoSend"] .set-tick')), null, "no ✓");
+  await app.press("down");
+  assert.equal(await rowOfFocus(app), "compose.sendAndMarkDone", "↓ goes on from the row");
+  await app.press("escape");
+  await app.until((x) => !has(x, SETTINGS), "Esc off a field closes Settings");
+});
+
+test("Settings: a search result for a row that is not shown lands on the row it sits under", { covers: ["settings.search@settings"] }, async (app) => {
+  await CTX.settings(app);
+  await app.press("mod+5");
+  await app.until((s) => s.settingsSection === "Time", "Time");
+  // Remind automatically off: Weekdays only is not on screen.
+  if ((await app.eval(() => document.querySelector('[data-setting-id="time.remindWeekdays"]') !== null))) {
+    await app.click('[data-setting-id="time.remindAuto"] [data-v="off"]');
+    await app.page.waitForSelector('[data-setting-id="time.remindWeekdays"]', { state: "detached", timeout: 4000 });
+  }
+  await app.press("mod+f");
+  await app.type("weekdays only");
+  await app.page.waitForSelector(".set-result.is-active", { timeout: 4000 });
+  assert.match(await app.eval(() => document.querySelector(".set-result.is-active")?.textContent ?? ""), /Time\s*›\s*Weekdays only/);
+  await app.press("enter");
+  await app.page.waitForFunction(() => document.activeElement?.closest("[data-setting-id]")?.getAttribute("data-setting-id") === "time.remindAuto", null, { timeout: 4000 });
+  await app.page.waitForSelector('[data-setting-id="time.remindAuto"].is-flash', { timeout: 4000 });
+  // A section is a result of its own; the nav shows no section while the search has text.
+  await app.press("mod+f");
+  await app.type("reading");
+  await app.page.waitForSelector(".set-result.is-active", { timeout: 4000 });
+  assert.equal(await app.eval(() => document.querySelector(".set-nav-item.is-active")), null, "no section highlighted while searching");
+  assert.equal((await app.eval(() => document.querySelector(".set-result.is-active")?.textContent ?? "")).trim(), "Reading");
+  await app.press("enter");
+  await app.until((s) => s.settingsSection === "Reading", "↵ on the section result went to Reading");
+  await app.page.waitForFunction(() => document.activeElement?.classList.contains("set-nav-item") && document.activeElement.textContent?.includes("Reading"), null, { timeout: 4000 });
+});
+
+test("Palette 'Settings: Undo send' opens Settings on that row: Compose, the row flashing, its field focused", { covers: ["settings.deepLink@palette"] }, async (app) => {
+  await openPalette(app);
+  await app.type("undo send");
+  await app.page.waitForFunction(() => [...document.querySelectorAll("[role=dialog] [role=option]")].some((o) => /Settings: Undo send/.test(o.textContent ?? "")), null, { timeout: 4000 });
+  for (let i = 0; i < 12 && (await dom.palActive(app)).title !== "Settings: Undo send"; i++) await app.press("down");
+  assert.equal((await dom.palActive(app)).title, "Settings: Undo send");
+  await app.press("enter");
+  await app.until((s) => only(s, SETTINGS) && s.settingsSection === "Compose", "Settings on Compose");
+  await app.page.waitForSelector('[data-setting-id="compose.undoSend"].is-flash', { timeout: 4000 });
+  await app.page.waitForFunction(() => document.activeElement?.closest("[data-setting-id]")?.getAttribute("data-setting-id") === "compose.undoSend", null, { timeout: 4000 });
+  assert.equal(await app.eval(() => document.activeElement?.getAttribute("aria-label")), "Undo send seconds");
 });
 
 // ── What’s New and the one-time note after an update ──────────────────────
@@ -2555,12 +2759,14 @@ test("What’s New from the keyboard: ⌘, then K reaches it; the page lists ver
 
 test("Settings → AI, Model for each job: ↵ picks from the search, ↓/↑ move, Esc closes only the list; then Esc closes Settings", { covers: ["settings.jobModelMenu@settings"] }, async (app) => {
   await CTX.settings(app);
-  await app.press("mod+9");
+  await app.press("mod+7");
   await app.until((s) => s.settingsSection === "AI", "AI");
+  // Per job is folded: open it.
+  await app.click('.set-fold[data-setting-id="ai.jobs"]');
   const row = ".ai-jobs > li:nth-child(3)"; // Summaries
   const shown = () => app.eval((r) => document.querySelector(`${r} .ai-job-model`)?.textContent ?? null, row);
   // The model list loads with the section (names and prices come from it).
-  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default (Claude Haiku 4.5)", row, { timeout: 4000 });
+  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default" && document.querySelector(`${r} .ai-job-pick`)?.getAttribute("data-tip") === "Default: Claude Haiku 4.5", row, { timeout: 4000 });
   await app.click(`${row} .ai-job-pick`);
   await app.until((s) => /^Search .* models for Summaries$/.test(s.focus?.label ?? ""), "cursor in the row's model search");
   await app.type("gemini flash");
@@ -2598,7 +2804,7 @@ test("Settings → AI, Model for each job: ↵ picks from the search, ↓/↑ mo
   await app.press("up");
   assert.equal(await activeOpt(), "Gemini 2.5 Flash$0.30 in · $2.50 out", "↑ back");
   await app.press("up", "enter");
-  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default (Claude Haiku 4.5)", row, { timeout: 4000 });
+  await app.page.waitForFunction((r) => document.querySelector(`${r} .ai-job-model`)?.textContent === "Default" && document.querySelector(`${r} .ai-job-pick`)?.getAttribute("data-tip") === "Default: Claude Haiku 4.5", row, { timeout: 4000 });
   await app.until((x) => x.focus?.cls?.includes("ai-job-pick"), "focus back on the row");
   await app.press("escape");
   s = await app.until((x) => !x.dialogs.length, "Esc then closes Settings");
@@ -2607,7 +2813,7 @@ test("Settings → AI, Model for each job: ↵ picks from the search, ↓/↑ mo
 
 test("Settings: recording a shortcut, Esc with nothing typed cancels (Settings stays open)", { covers: ["settings.recordShortcut@settings"] }, async (app) => {
   await CTX.settings(app);
-  await app.press("mod+7");
+  await app.press("mod+6");
   await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
   const row = '.set-key-row:has(.set-key-title[data-tip="triage.star"])';
   await app.click(`${row} .set-key-btn`);
@@ -2621,7 +2827,7 @@ test("Settings: recording a shortcut, Esc with nothing typed cancels (Settings s
 
 test("Settings: ⌘1 can be recorded as a shortcut (the section keys do not take it while recording)", { covers: ["settings.recordShortcut@settings", "settings.sectionKeys@settings"] }, async (app) => {
   await CTX.settings(app);
-  await app.press("mod+7");
+  await app.press("mod+6");
   await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
   const row = '.set-key-row:has(.set-key-title[data-tip="ai.settings"])';
   await app.click(`${row} .set-key-add`);
@@ -2636,7 +2842,7 @@ test("Settings: ⌘1 can be recorded as a shortcut (the section keys do not take
 test("Settings: while recording, every key is captured (Q J recorded; J does not move the section)", { covers: ["settings.recordShortcut@settings"] }, async (app) => {
   const rows = (await app.state()).rows.map((r) => r.id);
   await CTX.settings(app);
-  await app.press("mod+7");
+  await app.press("mod+6");
   await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
   const row = '.set-key-row:has(.set-key-title[data-tip="ai.settings"])';
   await app.click(`${row} .set-key-add`);
@@ -2785,7 +2991,7 @@ test("Palette: ↵ on a typed command after moving with ↓ runs that one, not t
   assert.ok(a.index === 1 && a.title, "second row active");
   await app.press("enter");
   await app.until((s) => !has(s, PAL), "closed");
-  const want = { "Settings: Keyboard shortcuts": "Shortcuts", "Settings: Appearance (light / dark)": "Appearance", "Settings: Identities and signatures": "Identities", "Settings: Accounts": "Accounts", Settings: "Accounts", "AI settings": "AI" }[a.title];
+  const want = Object.fromEntries([...PALETTE_SETTINGS.map(([, , title, section]) => [title, section]), ["Settings", "Accounts"]])[a.title];
   // The command runs on the frame after the palette closes: wait for its effect, not a fixed time.
   if (want) await app.until((s) => s.settingsSection === want, `ran "${a.title}" (Settings on ${want})`);
   else {
@@ -2803,7 +3009,7 @@ const STAR = '.set-key-row:has(.set-key-title[data-tip="triage.star"])';
 
 async function shortcutsSection(app) {
   await CTX.settings(app);
-  await app.press("mod+7");
+  await app.press("mod+6");
   await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
 }
 
@@ -2901,8 +3107,8 @@ test("Settings → AI from a card, then ⌘1 and J down the section list: reachi
   await app.press("mod+1");
   await app.until((x) => x.settingsSection === "Accounts", "⌘1: Accounts");
   const navFocused = () => app.eval(() => !!document.activeElement?.classList.contains("set-nav-item"));
-  for (let i = 0; i < 8; i++) await app.press("j");
-  let s = await app.until((x) => x.settingsSection === "AI", "J ×8: AI");
+  for (let i = 0; i < 6; i++) await app.press("j");
+  let s = await app.until((x) => x.settingsSection === "AI", "J ×6: AI");
   await app.settle(100);
   assert.ok(await navFocused(), `focus stays on the section list (focus: ${JSON.stringify(s.focus)})`);
   await app.press("j");

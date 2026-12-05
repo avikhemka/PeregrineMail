@@ -1,12 +1,10 @@
-// Settings → What's New: every release in CHANGELOG.md that this build contains, newest first
+// Settings › What's New: every release in CHANGELOG.md that this build contains, newest first
 // (an "Unreleased" section or a version newer than the build is left out). The version you are on
 // is marked "You're on this version"; it and anything newer start open, older ones fold. A find
 // box filters the bullets. Text is rendered from parsed runs, never as HTML.
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { inTauri } from "../../lib/api";
-import { useSettings } from "./store";
-import { Group, Row, SaveNote, Toggle, useSettingWriter } from "./ui";
 import { markVersionSeen, sameVersion } from "./updateNote";
 import { releases, shippedReleases, type Bullet, type Inline, type Release } from "./changelog";
 
@@ -89,8 +87,6 @@ function filtered(r: Release, q: string): Release | null {
 }
 
 export function WhatsNew() {
-  const { values } = useSettings();
-  const w = useSettingWriter();
   const all = useMemo(() => shippedReleases(releases(), __APP_VERSION__), []);
   const currentIdx = all.findIndex((r) => sameVersion(r.version, __APP_VERSION__));
   // Open at first: this version and anything newer (or the newest, when this build isn't listed).
@@ -116,24 +112,19 @@ export function WhatsNew() {
 
   return (
     <div className="wn">
-      <Group title="After an update" id="set-whatsnew" aside={<SaveNote state={w.state} />}>
-        <Row title="Show what’s new after updates" help="The first launch of a new version shows a quiet “Updated to …” note with a link here. Once per version.">
-          <Toggle label="Show what’s new after updates" checked={values["app.showWhatsNew"]} onChange={(v) => void w.write("app.showWhatsNew", v)} />
-        </Row>
-      </Group>
       <div className="set-keys-bar wn-bar">
         <input className="set-field set-keys-search" placeholder="Find a change" aria-label="Find a change" value={q} onChange={(e) => setQ(e.target.value)} spellCheck={false} />
         <span className="set-spacer" />
-        <span className="set-help wn-count">
+        <span className="wn-count">
           {all.length} {all.length === 1 ? "version" : "versions"}
         </span>
       </div>
-      {all.length === 0 && <p className="set-help">No changelog in this build.</p>}
+      {all.length === 0 && <div className="set-empty">No release notes in this build</div>}
       {all.length > 0 && shown.length === 0 && (
-        <div className="set-empty">
-          <p>No change matches “{q.trim()}”.</p>
-          <button className="set-btn set-btn--quiet" onClick={() => setQ("")}>
-            Clear search
+        <div className="set-noresult">
+          <span>No match for “{q.trim()}”</span>
+          <button type="button" className="set-link" onClick={() => setQ("")}>
+            Clear
           </button>
         </div>
       )}
@@ -171,7 +162,7 @@ export function WhatsNew() {
         })}
       </ol>
       {hidden > 0 && (
-        <button className="set-btn set-btn--quiet set-add" onClick={() => setMore(true)}>
+        <button className="set-btn set-btn--quiet wn-more" onClick={() => setMore(true)}>
           Show {hidden} older {hidden === 1 ? "version" : "versions"}
         </button>
       )}

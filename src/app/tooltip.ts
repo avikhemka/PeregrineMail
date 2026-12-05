@@ -64,10 +64,14 @@ export function placeTip(
   prefer: Placement["side"] = "below",
   /** Centre on this x instead of the target's centre (the pointer, over a wide target). */
   anchorX?: number,
+  /** Start-align instead: the tip's left edge on `x`, kept inside [min, max] (a column). */
+  align?: { x: number; min: number; max: number },
 ): Placement {
   const cx = anchorX ?? (target.left + target.right) / 2;
   const maxX = Math.max(MARGIN, vp.width - MARGIN - tip.width);
-  const x = Math.round(Math.min(Math.max(cx - tip.width / 2, MARGIN), maxX));
+  const x = align
+    ? Math.round(Math.min(Math.max(Math.min(align.x, align.max - tip.width), align.min, MARGIN), maxX))
+    : Math.round(Math.min(Math.max(cx - tip.width / 2, MARGIN), maxX));
   const below = target.bottom + GAP;
   const above = target.top - GAP - tip.height;
   let side: Placement["side"];
@@ -140,6 +144,14 @@ function render(tip: HTMLElement, label: string, keys: string[]): void {
   }
 }
 
+let showForImpl: ((el: HTMLElement) => void) | null = null;
+
+/** Show `el`'s tip now, without a pointer (Settings: a row control resting under keyboard focus).
+ *  Any key, press or blur hides it again. */
+export function showTipFor(el: HTMLElement): void {
+  showForImpl?.(el);
+}
+
 /** Install the delegated listeners once (main.tsx). Returns an uninstall (tests). */
 export function installTooltips(doc: Document = document): () => void {
   const win = doc.defaultView ?? window;
@@ -188,8 +200,15 @@ export function installTooltips(doc: Document = document): () => void {
 
   const place = (el: HTMLElement) => {
     const r = el.getBoundingClientRect();
-    const anchorX = r.width > WIDE && px === px ? Math.min(Math.max(px, r.left), r.right) : undefined;
-    const p = placeTip(r, { width: tip.offsetWidth, height: tip.offsetHeight }, { width: win.innerWidth, height: win.innerHeight }, el.getAttribute("data-tip-place") === "above" ? "above" : "below", anchorX);
+    // A Settings row label: above its row (so the next setting stays visible), start-aligned
+    // with the label and kept inside the content column.
+    const rowLabel = el.classList.contains("set-row-label");
+    const col = rowLabel ? el.closest(".set-col")?.getBoundingClientRect() : undefined;
+    const box = rowLabel ? (el.closest(".set-row")?.getBoundingClientRect() ?? r) : r;
+    const anchorX = !rowLabel && r.width > WIDE && px === px ? Math.min(Math.max(px, r.left), r.right) : undefined;
+    const align = rowLabel ? { x: r.left, min: col?.left ?? r.left, max: col?.right ?? win.innerWidth } : undefined;
+    const prefer = rowLabel || el.getAttribute("data-tip-place") === "above" ? "above" : "below";
+    const p = placeTip(box, { width: tip.offsetWidth, height: tip.offsetHeight }, { width: win.innerWidth, height: win.innerHeight }, prefer, anchorX, align);
     tip.style.transform = `translate(${p.x}px, ${p.y}px)`;
     tip.dataset.side = p.side;
   };
@@ -312,6 +331,14 @@ export function installTooltips(doc: Document = document): () => void {
     hide();
   };
 
+  showForImpl = (el) => {
+    clearTimer();
+    current = el;
+    suppressed = null;
+    awaitingMove = false;
+    show(el);
+  };
+
   const opts = { capture: true, passive: true } as const;
   doc.addEventListener("pointerover", onOver, opts);
   doc.addEventListener("pointerout", onOut, opts);
@@ -323,6 +350,7 @@ export function installTooltips(doc: Document = document): () => void {
   win.addEventListener("blur", onBlur);
   return () => {
     hide();
+    showForImpl = null;
     doc.removeEventListener("pointerover", onOver, opts);
     doc.removeEventListener("pointerout", onOut, opts);
     doc.removeEventListener("pointermove", onMove, opts);

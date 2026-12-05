@@ -1,6 +1,6 @@
 [package]
 name = "peregrine"
-version = "0.2.12"
+version = "0.2.13"
 description = "Peregrine mail client"
 authors = ["Abhinav Khemka"]
 edition = "2024"

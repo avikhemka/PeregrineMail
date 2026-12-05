@@ -1,9 +1,10 @@
-// READ-3 Settings → Reading → Remote images, and the browser mock's decision (same order as
+// READ-3 Settings › Reading › remote images, and the browser mock's decision (same order as
 // RemotePolicy::reason in Rust): people you know by default, block list over everything.
 import { beforeEach, describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MessageView, ThreadDetail } from "../../lib/api";
-import { IMAGE_POLICY_OPTIONS, ImageSettings, SPOOF_NOTE, trustSummary } from "./ImageSettings";
+import { allGroups, type SettingsCtx } from "./registry";
+import { frequentValue, IMAGE_POLICY_OPTIONS, orgTip } from "./sections/Reading";
 import { settingsMock } from "./mockSettings";
 import { DEFAULTS, validateSetting, type SettingsValues } from "./schema";
 import { __resetSettingsStore, seedSettings } from "./store";
@@ -11,6 +12,8 @@ import { installReadingMock } from "../thread/mockReading";
 
 const seed = (values: Partial<SettingsValues>) => seedSettings({ values: { ...DEFAULTS, ...values }, defaults: { ...DEFAULTS }, path: "", warnings: [] });
 const info = { domains: ["msinp.com", "msi.com.np"], frequentCount: 37, ready: true };
+const ctx = (): SettingsCtx => ({ accounts: [], values: DEFAULTS, ai: { configured: false, provider: "openrouter" } });
+const reading = () => renderToStaticMarkup(<>{allGroups().find((g) => g.id === "reading.main")!.render(ctx())}</>);
 
 describe("READ-3 settings", () => {
   beforeEach(() => __resetSettingsStore());
@@ -18,7 +21,7 @@ describe("READ-3 settings", () => {
   it("defaults to people you know, with three choices in this order", () => {
     expect(DEFAULTS["reading.remoteImages"]).toBe("trusted");
     expect(DEFAULTS["reading.trustFrequentMin"]).toBe(2);
-    expect(IMAGE_POLICY_OPTIONS.map((o) => o.title)).toEqual(["Load for people you know (recommended)", "Block all", "Load all"]);
+    expect(IMAGE_POLICY_OPTIONS.map((o) => o.label)).toEqual(["Always", "People you know", "Never"]);
   });
 
   it("validates the new keys like the Rust registry", () => {
@@ -31,32 +34,30 @@ describe("READ-3 settings", () => {
     expect(validateSetting("reading.imageBlockSenders", ["b.test"]).ok).toBe(false);
   });
 
-  it("trusted: shows the detected domains, the frequent count and the spoofing line", () => {
+  it("trusted: both rules show under the choice, the exceptions are folded", () => {
     seed({});
-    const html = renderToStaticMarkup(<ImageSettings info={info} />);
-    expect(html).toContain("msinp.com, msi.com.np");
-    expect(html).toContain("at least 2 times. 37 people right now.");
-    expect(html).toContain("Your organisation");
-    expect(html).toContain("People you email often");
-    expect(html).toContain(SPOOF_NOTE.replace(/’/g, "’"));
-    expect(html.match(/<input type="radio"[^>]*checked=""[^>]*>/)?.[0]).toContain(`value="trusted"`);
-    expect(html).toContain("Never load images from");
+    const html = reading();
+    expect(html).toContain("From your domains");
+    expect(html).toContain("From people you email often");
+    expect(html.match(/<button[^>]*role="radio"[^>]*aria-checked="true"[^>]*>[^<]*/)?.[0]).toContain("People you know");
+    expect(html).toContain("Exceptions");
+    expect(html).not.toContain("Never load from");
   });
 
   it("block / allow: the trust rules are hidden", () => {
     seed({ "reading.remoteImages": "block" });
-    const html = renderToStaticMarkup(<ImageSettings info={info} />);
-    expect(html).not.toContain("People you email often");
-    expect(html.match(/<input type="radio"[^>]*checked=""[^>]*>/)?.[0]).toContain(`value="block"`);
+    const html = reading();
+    expect(html).not.toContain("From people you email often");
+    expect(html.match(/<button[^>]*role="radio"[^>]*aria-checked="true"[^>]*>[^<]*/)?.[0]).toContain("Never");
   });
 
-  it("summaries before the count is ready and without an organisation domain", () => {
-    expect(trustSummary(null, 2).org).toBe("Looking at your accounts…");
-    expect(trustSummary({ domains: [], frequentCount: 0, ready: false }, 1)).toEqual({
-      org: "No organisation domain found (public providers such as gmail.com don’t count).",
-      frequent: "People you’ve sent mail to at least once. Counting your sent mail…",
-    });
-    expect(trustSummary({ domains: ["a.test"], frequentCount: 1, ready: true }, 3).frequent).toBe("People you’ve sent mail to at least 3 times. 1 person right now.");
+  it("the tips say what the organisation rule covers, and the frequent rule's count", () => {
+    expect(orgTip(info)).toContain("msinp.com, msi.com.np");
+    expect(orgTip(info)).toMatch(/forged sender/);
+    expect(orgTip({ domains: [], frequentCount: 0, ready: true })).toContain("No organisation domain found");
+    expect(frequentValue(info)).toBe("37 people");
+    expect(frequentValue({ domains: [], frequentCount: 1, ready: true })).toBe("1 person");
+    expect(frequentValue({ domains: [], frequentCount: 0, ready: false })).toBeUndefined();
   });
 });
 

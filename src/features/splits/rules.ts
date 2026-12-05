@@ -28,7 +28,7 @@ export const COND_KINDS: { kind: CondKind; label: string; neg: string; hint: str
   { kind: "addressedToMe", label: "Sent to me directly", neg: "Not sent to me directly", hint: "Someone else put one of your addresses in To (not only Cc or Bcc)", list: false },
   { kind: "from", label: "From", neg: "Not from", hint: "A sender other than you matches an address (ana@acme.com) or domain (acme.com, subdomains too)", list: true },
   { kind: "to", label: "Sent to", neg: "Not sent to", hint: "A To/Cc recipient other than you matches an address or domain", list: true },
-  { kind: "internal", label: "From my organisation", neg: "Not from my organisation", hint: "Sender (or, with “anyone”, sender or recipient) is at one of your internal domains", list: false },
+  { kind: "internal", label: "From my organisation", neg: "Not from my organisation", hint: "Sender (or, with “anyone”, sender or recipient) is at one of your domains", list: false },
   { kind: "mailingList", label: "Mailing list or newsletter", neg: "Not a mailing list", hint: "List-Unsubscribe header, or a bulk sender such as noreply@ or news.example.com", list: false },
   { kind: "hasAttachment", label: "Has attachments", neg: "No attachments", hint: "Some message in the conversation has a file attached", list: false },
   { kind: "mailbox", label: "In label or folder", neg: "Not in label or folder", hint: "The conversation carries one of these labels or sits in one of these folders", list: true },
