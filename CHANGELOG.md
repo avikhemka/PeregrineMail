@@ -5,21 +5,21 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
-## Unreleased
+## 0.2.20 — 6 Dec 2026
 
 ### New
-- Reading pane: see the conversation beside the list. Turn it on in Settings › General, from the View menu, or with `⌘⇧\`. `J` and `K` move through the list and the conversation beside it follows; `↵` moves into it and `Esc` comes back. Drag the line between them to make the list wider or narrower.
-- `⌘B` shows or hides the sidebar (`⌘\` still works). In the composer `⌘B` is still bold.
+- Reading pane: see the conversation beside the list. Turn it on in Settings › General, from the View menu, or with `⌘⇧\`. `J` and `K` move through the list and the conversation beside it follows; `↵` moves into it and `Esc` comes back. Drag the line between them to make the list wider or narrower. (#32)
+- `⌘B` shows or hides the sidebar (`⌘\` still works). In the composer `⌘B` is still bold. (#32)
 
 ### Improved
-- In the reading pane a conversation counts as read after two seconds on screen, so skimming leaves your mail unread. You can change the delay in Settings › Reading.
-- `O` opens a conversation from the list.
-- In focus mode `⌘B` and `⌘\` leave the sidebar alone: it is hidden there, so nothing would seem to happen.
-- Composers keep their buttons on one line in a narrow window: the send keys and the words "Later" and "Remind me" step aside for their icons, and Discard is never cut off.
+- In the reading pane a conversation counts as read after two seconds on screen, so skimming leaves your mail unread. You can change the delay in Settings › Reading. (#32)
+- `O` opens a conversation from the list. (#32)
+- In focus mode `⌘B` and `⌘\` leave the sidebar alone: it is hidden there, so nothing would seem to happen. (#32)
+- Composers keep their buttons on one line in a narrow window: the send keys and the words "Later" and "Remind me" step aside for their icons, and Discard is never cut off. (#32)
 
 ### Fixed
-- Reminders lists the due time inside each row again, instead of under it where it ran into the next row.
-- `Esc` always closes the Add account window, even right after a quick `Tab`.
+- Reminders lists the due time inside each row again, instead of under it where it ran into the next row. (#32)
+- `Esc` always closes the Add account window, even right after a quick `Tab`. (#32)
 
 ## 0.2.19 — 6 Dec 2026
 
