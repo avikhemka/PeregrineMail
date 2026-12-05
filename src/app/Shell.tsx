@@ -180,6 +180,8 @@ function noticeToast(n: Notice) {
   // toast: nothing was reverted and the task is still queued in the engine (Z still undoes it).
   syncStore.notice(n);
   if (n.kind === "slow") return;
+  // It was put back: the activity credit goes too.
+  ledger.reverse(n.threadIds);
   if (undoToastAction === n.action) {
     dismissToastKey("undo");
     undoToastAction = null;

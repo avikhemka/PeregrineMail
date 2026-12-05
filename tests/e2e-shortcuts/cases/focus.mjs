@@ -282,7 +282,7 @@ test(
     await app.press("enter");
     s = await app.until((x) => x.thread?.id === skipped, "↵: the skipped one again");
     await app.press("e");
-    s = await app.until((x) => x.focusMode.end && /All decided/.test(x.focusMode.endText ?? ""), "all decided");
+    s = await app.until((x) => x.focusMode.end && /^(Inbox zero\.|All decided\.)$/.test(x.focusMode.endText ?? ""), "all decided (the inbox is at zero)");
     await app.press("g f");
     s = await app.until((x) => !x.focusMode && x.title === "Inbox", "G F leaves");
     assert.equal(s.rows.length, 0, `every conversation was decided, nothing else was touched (${JSON.stringify(s.rows.map((r) => r.id))})`);

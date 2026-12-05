@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-activity-summary"
+description = "Enables the activity_summary command without any pre-configured scope."
+commands.allow = ["activity_summary"]
+
+[[permission]]
+identifier = "deny-activity-summary"
+description = "Denies the activity_summary command without any pre-configured scope."
+commands.deny = ["activity_summary"]

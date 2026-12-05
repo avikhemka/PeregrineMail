@@ -436,7 +436,7 @@ mod tests {
             db.activity_summary("2026-12-02", 400).unwrap();
             sums.push(t0.elapsed().as_secs_f64() * 1e3);
         }
-        println!("BENCH activity.bump p50 {:.2} ms p95 {:.2} ms", pct(bumps.clone(), 0.5), pct(bumps, 0.95));
-        println!("BENCH activity.summary p50 {:.2} ms p95 {:.2} ms", pct(sums.clone(), 0.5), pct(sums, 0.95));
+        println!("BENCH activity.bump p50 {:.2} ms p95 {:.2} ms max {:.2} ms", pct(bumps.clone(), 0.5), pct(bumps.clone(), 0.95), pct(bumps, 1.0));
+        println!("BENCH activity.summary p50 {:.2} ms p95 {:.2} ms max {:.2} ms", pct(sums.clone(), 0.5), pct(sums.clone(), 0.95), pct(sums, 1.0));
     }
 }

@@ -46,7 +46,9 @@ pub struct FocusFeat {
     pub lmrt: i64,
     pub lmst: i64,
     pub unread: bool,
-    /// Lower-cased senders other than the user.
+    /// The user has written to one of its senders (set by `focus_features_with` only).
+    pub known: bool,
+    /// Lower-cased senders other than the user (empty from `focus_features_with`).
     pub senders: Vec<String>,
     /// The latest sender who is not the user (lower-cased), for sender batches.
     pub primary: Option<String>,
@@ -219,6 +221,13 @@ impl SplitEngine {
     /// get `None` (the caller reports `partial`). `None` while the mail DB isn't ready; a row
     /// without a Thread is `None`.
     pub fn focus_features(&self, db: &Db, snap: &Snapshot) -> Result<Option<Vec<Option<FocusFeat>>>> {
+        self.focus_features_with(db, snap, None)
+    }
+
+    /// [`Self::focus_features`] for a focus capture: with `known` (is this sender someone the
+    /// user wrote to?) each row says `known` itself and carries no sender list, and only
+    /// automated rows carry `primary` (the hot path allocates no strings per person row).
+    pub fn focus_features_with(&self, db: &Db, snap: &Snapshot, known: Option<&dyn Fn(&str) -> bool>) -> Result<Option<Vec<Option<FocusFeat>>>> {
         let me: Vec<String> = (self.me)();
         let version = db.data_version()?;
         let last = self.cached.lock().clone();
@@ -286,14 +295,27 @@ impl SplitEngine {
                         let person = !f.list_header
                             && !f.list_name
                             && (f.senders.is_empty() || f.senders.iter().any(|&a| !store.addr_is_bulk(a)));
-                        FocusFeat {
-                            person,
-                            direct: f.direct,
-                            lmrt: f.lmrt,
-                            lmst: f.lmst,
-                            unread: f.unread,
-                            senders: f.senders.iter().map(|&a| store.addr(a).0.to_string()).collect(),
-                            primary: f.primary.map(|a| store.addr(a).0.to_string()),
+                        match known {
+                            Some(k) => FocusFeat {
+                                person,
+                                direct: f.direct,
+                                lmrt: f.lmrt,
+                                lmst: f.lmst,
+                                unread: f.unread,
+                                known: f.senders.iter().any(|&a| k(store.addr(a).0)),
+                                senders: Vec::new(),
+                                primary: if person { None } else { f.primary.map(|a| store.addr(a).0.to_string()) },
+                            },
+                            None => FocusFeat {
+                                person,
+                                direct: f.direct,
+                                lmrt: f.lmrt,
+                                lmst: f.lmst,
+                                unread: f.unread,
+                                known: false,
+                                senders: f.senders.iter().map(|&a| store.addr(a).0.to_string()).collect(),
+                                primary: f.primary.map(|a| store.addr(a).0.to_string()),
+                            },
                         }
                     })
                 })

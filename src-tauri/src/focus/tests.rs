@@ -426,9 +426,14 @@ fn timing_100k() {
     let v = e.db.data_version().unwrap().unwrap();
     e.splits.membership(&e.db, v).unwrap();
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
-    let (mut first, mut later, mut reorder, mut counts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut first, mut cold, mut later, mut reorder, mut counts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut total = 0;
     for k in 0..15 {
+        // The inbox chip's idle capture, then G F (the path in the app).
+        *focus.counts.lock() = None;
+        let t = Instant::now();
+        focus.counts(&src, &inbox(), now * 1000, 0).unwrap();
+        counts.push(t.elapsed().as_secs_f64() * 1e3);
         let s = sess(&format!("t{k}"), now);
         let t = Instant::now();
         let p = q(&focus, &src, &s, Order::Smart, &[], 50);
@@ -442,13 +447,14 @@ fn timing_100k() {
         let t = Instant::now();
         q(&focus, &src, &s, if k % 2 == 0 { Order::Newest } else { Order::Oldest }, &[], 50);
         reorder.push(t.elapsed().as_secs_f64() * 1e3);
-        *focus.counts.lock() = None;
+        // No idle capture to reuse (G F before the chip answered).
+        *focus.warm.lock() = None;
         let t = Instant::now();
-        focus.counts(&src, &inbox(), now * 1000, 0).unwrap();
-        counts.push(t.elapsed().as_secs_f64() * 1e3);
+        q(&focus, &src, &sess(&format!("c{k}"), now), Order::Smart, &[], 50);
+        cold.push(t.elapsed().as_secs_f64() * 1e3);
     }
     println!("focus queue over {total} inbox threads");
-    for (name, xs) in [("focus.queue_first", first), ("focus.queue_page", later), ("focus.queue_reorder", reorder), ("focus.counts", counts)] {
+    for (name, xs) in [("focus.queue_first", first), ("focus.queue_first_cold", cold), ("focus.queue_page", later), ("focus.queue_reorder", reorder), ("focus.counts", counts)] {
         println!("BENCH {name} p50 {:.2} ms p95 {:.2} ms max {:.2} ms", pct(xs.clone(), 0.5), pct(xs.clone(), 0.95), pct(xs, 1.0));
     }
 }

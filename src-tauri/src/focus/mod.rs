@@ -39,6 +39,8 @@ use crate::splits::SplitEngine;
 use crate::state::AppState;
 use crate::types::{CmdError, CmdResult, ThreadRow, View};
 
+/// An idle capture serves a session that starts within this long of it (seconds).
+const WARM_SECS: i64 = 120;
 /// Most rows one call returns.
 const MAX_LIMIT: usize = 200;
 /// Sessions kept (a new one past this drops the least recently used).
@@ -69,7 +71,8 @@ pub struct Signals {
     pub direct: Option<bool>,
     /// Someone else wrote last: the next move is the user's.
     pub waiting: bool,
-    /// How long it has waited at `t0` (seconds; 0 when not waiting).
+    /// How long it has waited at `t0` (seconds; 0 when not waiting). Filled when a page is
+    /// served (the captured rows do not depend on the clock).
     pub waiting_secs: i64,
     /// An AI summary captured at `t0` says "Action for you: Yes" or "Waiting on you".
     pub ask: bool,
@@ -377,7 +380,7 @@ pub struct Routed {
     pub version: i64,
     /// Some rows had no sender details (they sort by date in the last tier).
     pub partial: bool,
-    pub rows: Vec<RoutedRow>,
+    pub rows: Arc<Vec<RoutedRow>>,
     orders: Mutex<HashMap<Order, Arc<Built>>>,
 }
 
@@ -512,6 +515,9 @@ pub struct Focus {
     sessions: Mutex<Vec<(String, Arc<Routed>)>>,
     /// `focus_counts`: (view, version, local day, tz) → counts.
     counts: Mutex<Option<((String, i64, i64, i32), FocusCounts)>>,
+    /// The last idle capture (`focus_counts`): (view, data version, rows, partial, at secs).
+    #[allow(clippy::type_complexity)]
+    warm: Mutex<Option<(String, i64, Arc<Vec<RoutedRow>>, bool, i64)>>,
     /// When the inbox was last sampled for the activity counts (unix seconds).
     sampled_at: std::sync::atomic::AtomicI64,
     /// Captures made (tests: a reorder must not capture again).
@@ -520,10 +526,13 @@ pub struct Focus {
 }
 
 impl Focus {
-    /// Capture `snap` at `clock`: every row's signals and the data routing needs.
-    pub fn capture(src: &Sources, view: &View, snap: &Snapshot, clock: Clock) -> Result<Routed> {
+    /// Every row of `snap` with its signals and the data routing needs (no clock involved:
+    /// sections are a sort of these rows at a session's `t0`). Bool: some rows had no sender
+    /// details.
+    pub fn capture_rows(src: &Sources, view: &View, snap: &Snapshot) -> Result<(Arc<Vec<RoutedRow>>, bool)> {
         let ids: Vec<&str> = (0..snap.len()).filter_map(|i| snap.id_at(i)).collect();
-        let feats = src.splits.focus_features(src.db, snap)?.unwrap_or_default();
+        let known = |a: &str| src.trust.sent_to.get(a).is_some_and(|&n| n > 0);
+        let feats = src.splits.focus_features_with(src.db, snap, Some(&known))?.unwrap_or_default();
         let no_feat: Vec<&str> = ids.iter().enumerate().filter(|(i, _)| !matches!(feats.get(*i), Some(Some(_)))).map(|(_, id)| *id).collect();
         let by_id = if no_feat.is_empty() { HashMap::new() } else { src.db.with_conn(|c| thread_times(c, &no_feat))?.unwrap_or_default() };
         let asks = src.appdb.ai_cache_asks().unwrap_or_default();
@@ -542,16 +551,14 @@ impl Focus {
                     t.unwrap_or((0, 0, false))
                 }
             };
-            let known = f
-                .as_ref()
-                .is_some_and(|f| f.senders.iter().any(|a| src.trust.sent_to.get(a).is_some_and(|&n| n > 0)));
+            let known = f.as_ref().is_some_and(|f| f.known);
             let waiting = lmrt > 0 && lmrt > lmst;
             let ts = snap.ts_at(i).unwrap_or(lmrt);
             let signals = Signals {
                 person: f.as_ref().map(|f| f.person),
                 direct: f.as_ref().map(|f| f.direct),
                 waiting,
-                waiting_secs: if waiting { (clock.t0 - lmrt).max(0) } else { 0 },
+                waiting_secs: 0,
                 ask: asks.contains(*id),
                 known,
                 unread,
@@ -565,7 +572,25 @@ impl Focus {
                 pile: pile.as_ref().map(|p| p.get(*id).copied().unwrap_or((None, ts))),
             });
         }
-        Ok(Routed { view: view_key(view), clock, version: snap.version, partial, rows, orders: Mutex::new(HashMap::new()) })
+        Ok((Arc::new(rows), partial))
+    }
+
+    /// A capture of `snap` for a session at `clock`: the rows `focus_counts` captured on idle
+    /// for this view at this data version (at most `WARM_SECS` ago) when there are any, so G F
+    /// right after the inbox chip answered does not read the view again; else a fresh capture.
+    pub fn capture(&self, src: &Sources, view: &View, snap: &Snapshot, clock: Clock) -> Result<Routed> {
+        let key = view_key(view);
+        let warm = self
+            .warm
+            .lock()
+            .as_ref()
+            .filter(|w| w.0 == key && w.1 == snap.version && (clock.t0 - w.4).abs() <= WARM_SECS)
+            .map(|w| (w.2.clone(), w.3));
+        let (rows, partial) = match warm {
+            Some(x) => x,
+            None => Self::capture_rows(src, view, snap)?,
+        };
+        Ok(Routed { view: key, clock, version: snap.version, partial, rows, orders: Mutex::new(HashMap::new()) })
     }
 
     /// The session's capture (or a new one, LRU-inserted).
@@ -582,7 +607,7 @@ impl Focus {
         }
         #[cfg(test)]
         self.captures.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let r = Arc::new(Self::capture(src, view, snap, Clock::new(s.t0, s.tz_offset_min))?);
+        let r = Arc::new(self.capture(src, view, snap, Clock::new(s.t0, s.tz_offset_min))?);
         let mut g = self.sessions.lock();
         g.retain(|(id, _)| *id != s.id);
         g.insert(0, (s.id.clone(), r.clone()));
@@ -622,10 +647,12 @@ impl Focus {
         }
         let routed = self.session(src, view, &snap, session)?;
         let built = routed.order(order);
-        let current: HashSet<&str> = (0..snap.len()).filter_map(|i| snap.id_at(i)).collect();
+        // I7: membership is re-checked against the current snapshot, unless nothing changed
+        // since the capture (the first page, and every page until an engine delta).
+        let current: Option<HashSet<&str>> = (snap.version != routed.version).then(|| (0..snap.len()).filter_map(|i| snap.id_at(i)).collect());
         let live = |i: u32| {
             let id = routed.rows[i as usize].id.as_str();
-            current.contains(id) && !decided.contains(id)
+            current.as_ref().is_none_or(|c| c.contains(id)) && (decided.is_empty() || !decided.contains(id))
         };
         let year = routed.clock.year();
         let mut left = vec![0u32; built.sections.len()];
@@ -677,7 +704,11 @@ impl Focus {
                         .unwrap_or_else(|| key.split('@').next().unwrap_or(&key).to_string());
                     BatchOut { key, label, index, size }
                 });
-                Some(FocusItem { pos: p as u32, section: sections[built.sec_at[p] as usize].id.clone(), signals: r.signals, batch, row })
+                let mut signals = r.signals;
+                if signals.waiting {
+                    signals.waiting_secs = (routed.clock.t0 - r.when).max(0);
+                }
+                Some(FocusItem { pos: p as u32, section: sections[built.sec_at[p] as usize].id.clone(), signals, batch, row })
             })
             .collect();
         Ok(FocusQueue {
@@ -705,9 +736,10 @@ impl Focus {
         if snap.len() > 0 && snap.id_at(0).is_none() {
             return Ok(FocusCounts::default());
         }
-        let routed = Self::capture(src, view, &snap, clock)?;
+        let (rows, partial) = Self::capture_rows(src, view, &snap)?;
+        *self.warm.lock() = Some((view_key(view), snap.version, rows.clone(), partial, clock.t0));
         let mut c = FocusCounts::default();
-        for r in &routed.rows {
+        for r in rows.iter() {
             match smart_section(r, &clock) {
                 Sec::Needs => c.needs += 1,
                 Sec::Today => c.today += 1,
