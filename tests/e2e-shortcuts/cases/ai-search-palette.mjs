@@ -3161,3 +3161,54 @@ test("Over Add account: ? / ⇧A / slash do nothing (no sheet, no Ask, no search
   await app.press("escape");
   await app.until((x) => !x.dialogs.length, "closed");
 });
+
+// ── recommended models (docs/ai-speed-and-cost.md §6) ─────────────────────────
+
+test("Palette 'Use recommended AI models': the preset goes on with a Z undo toast; Z puts the choices back", { covers: ["ai.useRecommended@palette"], query: { ai: "claude", aijobs: "demo" } }, async (app) => {
+  await paletteRun(app, "recommended", "Use recommended AI models");
+  let s = await app.until((x) => x.toasts.some((t) => /Recommended models are on/.test(t)), "toast: on");
+  await app.press("z");
+  s = await app.until((x) => x.toasts.some((t) => /Your model choices are back/.test(t)), "toast: undone");
+  // Z went to this undo only: the conversation list is as it was.
+  assert.ok(s.rows.length > 0);
+  // Again, then open Settings › AI › Per job: the rows say which recommended model they use.
+  await paletteRun(app, "recommended", "Use recommended AI models");
+  await app.until((x) => x.toasts.some((t) => /Recommended models are on/.test(t)), "toast: on again");
+  await paletteRun(app, "ai settings", "AI settings");
+  await app.page.waitForSelector('[data-setting-id="ai.jobs"]');
+  await app.page.click('button[data-setting-id="ai.jobs"]');
+  await app.page.waitForSelector(".ai-jobs-rec-btn");
+  // The model list loads after the fold opens: names replace ids.
+  await app.page.waitForFunction(() => [...document.querySelectorAll(".ai-job .ai-job-model")].some((e) => e.textContent === "Recommended · Claude Haiku 5.5"), null, { timeout: 4000 });
+  const txt = await app.eval(() => ({
+    btn: document.querySelector(".ai-jobs-rec-btn")?.textContent ?? "",
+    rows: [...document.querySelectorAll(".ai-job .ai-job-model")].map((e) => e.textContent),
+  }));
+  assert.equal(txt.btn, "Recommended models are on");
+  assert.ok(txt.rows.includes("Recommended · Claude Haiku 5.5"), JSON.stringify(txt.rows));
+  assert.ok(txt.rows.includes("Recommended · Claude Sonnet 5.5"), JSON.stringify(txt.rows));
+});
+
+test("Settings › AI › Per job: ↵ on 'Use recommended models' turns them on; Z restores the per-job choices", { covers: ["ai.settings@palette"], query: { ai: "claude", aijobs: "demo" } }, async (app) => {
+  await paletteRun(app, "ai settings", "AI settings");
+  await app.page.waitForSelector('[data-setting-id="ai.jobs"]');
+  await app.page.click('button[data-setting-id="ai.jobs"]');
+  await app.page.waitForSelector(".ai-jobs-rec-btn");
+  const rows = () => app.eval(() => [...document.querySelectorAll(".ai-job .ai-job-model")].map((e) => e.textContent));
+  await app.page.waitForFunction(() => [...document.querySelectorAll(".ai-job .ai-job-model")].some((e) => e.textContent === "Claude Opus 5.5"), null, { timeout: 4000 });
+  const before = await rows();
+  assert.ok(before.includes("Claude Opus 5.5"), JSON.stringify(before));
+  await app.eval(() => document.querySelector(".ai-jobs-rec-btn")?.focus());
+  await app.press("enter");
+  await app.until((x) => x.toasts.some((t) => /Recommended models are on/.test(t)), "toast: on");
+  await app.page.waitForFunction(() => document.querySelector(".ai-jobs-rec-btn")?.textContent === "Recommended models are on", null, { timeout: 4000 });
+  const on = await rows();
+  assert.ok(!on.includes("Claude Opus 5.5"), "the choices are cleared");
+  assert.ok(on.every((r) => r.startsWith("Recommended · ")), JSON.stringify(on));
+  // Z with focus on the (now disabled) button: not a field, so it undoes.
+  await app.blur();
+  await app.press("z");
+  await app.until((x) => x.toasts.some((t) => /Your model choices are back/.test(t)), "toast: undone");
+  await app.page.waitForFunction(() => [...document.querySelectorAll(".ai-job .ai-job-model")].some((e) => e.textContent === "Claude Opus 5.5"), null, { timeout: 4000 });
+  assert.ok((await app.state()).dialogs.length > 0, "Settings stays open");
+});

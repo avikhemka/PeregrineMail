@@ -21,6 +21,7 @@ pub mod jobs;
 pub mod lang;
 pub mod prompts;
 pub mod provider;
+pub mod recommended;
 pub mod reply;
 pub mod reply_commands;
 pub mod spend;
@@ -46,6 +47,8 @@ use client::{ApiKey, ChatRequest, Meter};
 use spend::Recorder;
 use jobs::Job;
 use provider::{Effort, Provider};
+use recommended::Preset;
+use crate::settings::registry as reg;
 
 const S_PROVIDER: &str = "ai.provider";
 const S_ACCOUNT_ENABLED: &str = "ai.accountEnabled";
@@ -64,6 +67,10 @@ pub const S_STYLE_PROFILES: &str = "ai.styleProfiles";
 pub const STYLE_MAX_CHARS: usize = 2000;
 /// Reply budget for a generated style profile.
 const STYLE_MAX_TOKENS: u32 = 900;
+/// The automatic queue's daily caps written for a new setup with the recommended models
+/// (ai-speed §5.5 item 4); existing setups keep theirs (default 200 / 300,000).
+pub const NEW_SETUP_MAX_REQUESTS: u32 = 400;
+pub const NEW_SETUP_MAX_TOKENS: u64 = 600_000;
 /// Fewest sent emails a style profile is generated from.
 const STYLE_MIN_SAMPLES: usize = 3;
 /// Reply budget for an answer from the inbox (AI-7).
@@ -575,6 +582,16 @@ impl AiService {
             self.set_key(p, None)?;
             return Ok(AiKeySaved { verified: false, message: None });
         };
+        // Decided before the key is saved: a setup with no key and no choice is new.
+        let fresh = self.fresh_setup();
+        let r = self.key_set_inner(p, k).await;
+        if r.is_ok() && fresh {
+            self.adopt_recommended()?;
+        }
+        r
+    }
+
+    async fn key_set_inner(&self, p: Provider, k: ApiKey) -> CmdResult<AiKeySaved> {
         match p {
             Provider::Openrouter => {
                 self.set_key(p, Some(k.expose().to_string()))?;
@@ -613,6 +630,56 @@ impl AiService {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .or_else(|| p.fallback_model().map(String::from)))
+    }
+
+    // ---------------------------------------------------------------- recommended models
+
+    /// `ai.modelPreset` (docs/ai-speed-and-cost.md §6.1). Not decided yet and a key exists: this
+    /// setup predates the preset, so it is marked `custom` now (nothing it resolves changes).
+    pub fn model_preset(&self) -> Preset {
+        match self.setting::<String>(recommended::S_MODEL_PRESET).ok().flatten().and_then(|s| Preset::parse(&s)) {
+            Some(x) => x,
+            None => {
+                if Provider::ALL.into_iter().any(|p| self.key(p).ok().flatten().is_some()) {
+                    let _ = self.set_setting(recommended::S_MODEL_PRESET, Preset::Custom.id());
+                }
+                Preset::Custom
+            }
+        }
+    }
+
+    /// No preset decided, no key for any provider, and no model ever chosen: a new setup.
+    fn fresh_setup(&self) -> bool {
+        if self.setting::<String>(recommended::S_MODEL_PRESET).ok().flatten().is_some() {
+            return false;
+        }
+        Provider::ALL.into_iter().all(|p| {
+            self.key(p).ok().flatten().is_none()
+                && self.setting::<String>(p.s_default_model()).ok().flatten().is_none_or(|s| s.trim().is_empty())
+                && self.job_models(p).map(|m| m.is_empty()).unwrap_or(false)
+        })
+    }
+
+    /// A new setup's first key: the recommended models, and the automatic queue's caps for
+    /// them (it also carries chip sets on the fast model; about $0.08 a day at most).
+    fn adopt_recommended(&self) -> CmdResult<()> {
+        self.set_setting(recommended::S_MODEL_PRESET, Preset::Recommended.id())?;
+        let db = self.appdb()?;
+        for (k, v) in [(reg::AUTO_MAX_REQUESTS_KEY, serde_json::json!(NEW_SETUP_MAX_REQUESTS)), (reg::AUTO_MAX_TOKENS_KEY, serde_json::json!(NEW_SETUP_MAX_TOKENS))] {
+            if db.setting_get::<serde_json::Value>(k).ok().flatten().is_none() {
+                self.set_setting(k, &v)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The recommended model of each job on `p` (empty when the provider offers none of them).
+    pub fn recommended_models(&self, p: Provider) -> BTreeMap<String, String> {
+        let offered = self.offered_ids(p);
+        Job::ALL
+            .into_iter()
+            .filter_map(|j| recommended::model_for(p, j, offered.as_deref()).map(|m| (j.id().to_string(), m.to_string())))
+            .collect()
     }
 
     /// `p`'s per-job model choices as stored (`{job id: model id}`; blank entries left out).
@@ -684,6 +751,12 @@ impl AiService {
                 log::info!("ai: {} model {m} is no longer offered by {}; using the default", job.id(), p.service());
             }
         }
+        // Recommended models (ai-speed §6.1): a job without its own choice takes the preset's.
+        if self.model_preset() == Preset::Recommended
+            && let Some(m) = recommended::model_for(p, job, self.offered_ids(p).as_deref())
+        {
+            return Ok(Some(m.to_string()));
+        }
         // Answer chips' jobs fall back along their own chain (docs/answer-chips.md §5.3): a chip
         // draft uses the draft job's model; on the Claude API chips use Sonnet and the judge Haiku.
         match (job, p) {
@@ -739,6 +812,7 @@ impl AiService {
                     default_model: self.default_model(p)?,
                     job_models: self.job_models(p)?,
                     stale_jobs: self.stale_jobs(p)?,
+                    recommended: self.recommended_models(p),
                 },
             );
         }
@@ -758,6 +832,7 @@ impl AiService {
             providers,
             style_profiles: self.style_profiles()?.into_keys().map(|k| (k, true)).collect(),
             chips: self.chips_settings(),
+            model_preset: self.model_preset().id().to_string(),
         })
     }
 
@@ -843,6 +918,10 @@ impl AiService {
         }
         if let Some(c) = input.chips {
             self.chips_settings_set(&c)?;
+        }
+        if let Some(x) = input.model_preset.as_deref() {
+            let x = Preset::parse(x).ok_or_else(|| err("invalid", format!("unknown model preset {x}")))?;
+            self.set_setting(recommended::S_MODEL_PRESET, x.id())?;
         }
         Ok(())
     }

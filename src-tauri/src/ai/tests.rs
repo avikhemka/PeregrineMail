@@ -2834,3 +2834,86 @@ async fn a_summary_cut_short_before_its_action_line_is_shown_but_not_stored() {
     let c = s.ai.cached_summary("t1", &m).unwrap().unwrap();
     assert_eq!(c.action.map(|a| a.action), Some(AiActionKind::Yes));
 }
+
+// ------------------------------------------------------------------ recommended models (ai-speed §6)
+
+#[tokio::test]
+async fn a_new_setup_gets_the_recommended_models_and_an_existing_one_keeps_its_own() {
+    use super::recommended::{Preset, S_MODEL_PRESET};
+    // New: the first key (unreachable check: saved, not verified) with nothing ever chosen.
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant("http://127.0.0.1:9", dir.path());
+    s.settings_set(AiSettingsInput { provider: Some(Provider::Anthropic), ..Default::default() }).unwrap();
+    s.key_set(Provider::Anthropic, Some(ANT_KEY.into())).await.unwrap();
+    assert_eq!(s.model_preset(), Preset::Recommended);
+    let st = s.status(&mail()).unwrap();
+    assert_eq!(st.model_preset, "recommended");
+    assert_eq!(st.providers["anthropic"].recommended["chips"], "claude-haiku-5-5");
+    assert_eq!(st.providers["anthropic"].recommended["draft"], "claude-sonnet-5-5");
+    let m = |j| s.job_model(Provider::Anthropic, j).unwrap().unwrap();
+    for (j, want) in [
+        (Job::AutoSummary, "claude-haiku-5-5"),
+        (Job::AutoCategory, "claude-haiku-5-5"),
+        (Job::Summarize, "claude-haiku-5-5"),
+        (Job::Chips, "claude-haiku-5-5"),
+        (Job::Verify, "claude-haiku-5-5"),
+        (Job::Translate, "claude-haiku-5-5"),
+        (Job::Edit, "claude-haiku-5-5"),
+        (Job::ReplyDraft, "claude-sonnet-5-5"),
+        (Job::Draft, "claude-sonnet-5-5"),
+        (Job::Ask, "claude-sonnet-5-5"),
+        (Job::Style, "claude-sonnet-5-5"),
+    ] {
+        assert_eq!(m(j), want, "{j:?}");
+    }
+    // A job's own choice always wins; clearing it goes back to the preset.
+    s.settings_set(AiSettingsInput { job_models: Some([("chips".to_string(), "claude-sonnet-5-5".to_string())].into()), ..Default::default() }).unwrap();
+    assert_eq!(m(Job::Chips), "claude-sonnet-5-5");
+    s.settings_set(AiSettingsInput { job_models: Some([("chips".to_string(), String::new())].into()), ..Default::default() }).unwrap();
+    assert_eq!(m(Job::Chips), "claude-haiku-5-5");
+    let db = s.appdb().unwrap();
+    assert_eq!(db.setting_get::<u64>(crate::settings::registry::AUTO_MAX_REQUESTS_KEY).unwrap(), Some(400));
+    assert_eq!(db.setting_get::<u64>(crate::settings::registry::AUTO_MAX_TOKENS_KEY).unwrap(), Some(600_000));
+    // A second key later does not decide again.
+    s.settings_set(AiSettingsInput { model_preset: Some("custom".into()), ..Default::default() }).unwrap();
+    s.key_set(Provider::Openrouter, Some(KEY.into())).await.unwrap();
+    assert_eq!(s.model_preset(), Preset::Custom);
+    assert!(s.settings_set(AiSettingsInput { model_preset: Some("nope".into()), ..Default::default() }).is_err());
+
+    // Existing setup (a key from before this version, the owner's choices): marked custom on
+    // first read, and every job resolves exactly as before, on either provider.
+    let dir = tempfile::tempdir().unwrap();
+    let s = ant("http://127.0.0.1:9", dir.path());
+    s.set_key(Provider::Anthropic, Some(ANT_KEY.into())).unwrap();
+    s.settings_set(AiSettingsInput {
+        provider: Some(Provider::Anthropic),
+        job_models: Some([("auto-summary".to_string(), "claude-haiku-5-5".to_string()), ("draft".to_string(), "claude-sonnet-5-5".to_string())].into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let before: Vec<Option<String>> = Job::ALL.iter().map(|j| s.job_model(Provider::Anthropic, *j).unwrap()).collect();
+    assert_eq!(s.model_preset(), Preset::Custom);
+    assert_eq!(s.appdb().unwrap().setting_get::<String>(S_MODEL_PRESET).unwrap().as_deref(), Some("custom"));
+    let after: Vec<Option<String>> = Job::ALL.iter().map(|j| s.job_model(Provider::Anthropic, *j).unwrap()).collect();
+    assert_eq!(before, after);
+    // Today's answers for this setup (chips Sonnet, judge Haiku, the rest the Opus default).
+    assert_eq!(s.job_model(Provider::Anthropic, Job::Chips).unwrap().as_deref(), Some("claude-sonnet-5-5"));
+    assert_eq!(s.job_model(Provider::Anthropic, Job::Ask).unwrap().as_deref(), Some("claude-opus-5-5"));
+    assert_eq!(s.job_model(Provider::Anthropic, Job::ReplyDraft).unwrap().as_deref(), Some("claude-sonnet-5-5"), "chip drafts follow the draft job");
+    let db = s.appdb().unwrap();
+    assert_eq!(db.setting_get::<u64>(crate::settings::registry::AUTO_MAX_REQUESTS_KEY).unwrap(), None, "caps untouched");
+    // "Use recommended models": the preset on and the entries cleared.
+    s.settings_set(AiSettingsInput {
+        model_preset: Some("recommended".into()),
+        job_models: Some(Job::ALL.iter().map(|j| (j.id().to_string(), String::new())).collect()),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(s.job_model(Provider::Anthropic, Job::Ask).unwrap().as_deref(), Some("claude-sonnet-5-5"));
+    assert_eq!(s.job_model(Provider::Anthropic, Job::Chips).unwrap().as_deref(), Some("claude-haiku-5-5"));
+
+    // OpenRouter with no model list: the preset resolves to nothing, the old chain applies.
+    let c = configured("http://127.0.0.1:9");
+    c.ai.settings_set(AiSettingsInput { model_preset: Some("recommended".into()), ..Default::default() }).unwrap();
+    assert_eq!(c.ai.job_model(Provider::Openrouter, Job::Chips).unwrap().as_deref(), Some("test/model"));
+}

@@ -4,6 +4,7 @@
 import { useCommand } from "../../app/keyboard";
 import { showToast } from "../../app/toasts";
 import { useAiStatus } from "./store";
+import { applyRecommendedModels } from "./recommended";
 
 /** `keysActive` false while a shell modal owns the screen: ⇧S says nothing behind it. */
 export function AiHost({ keysActive = true }: { keysActive?: boolean } = {}) {
@@ -18,6 +19,15 @@ export function AiHost({ keysActive = true }: { keysActive?: boolean } = {}) {
     },
     !!status?.configured && keysActive,
     { fallback: true },
+  );
+  // Palette only (no key): the same as Settings › AI › Per job › Use recommended models.
+  useCommand(
+    "ai.useRecommended",
+    () => {
+      void applyRecommendedModels(status);
+      return true;
+    },
+    keysActive,
   );
   return null;
 }

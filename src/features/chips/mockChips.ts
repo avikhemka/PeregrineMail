@@ -398,7 +398,7 @@ export function installChipsMock(d: Deps, aiLog: { action: string; threadId?: st
     seeded.add(threadId);
     const key = d.fixtureOf(threadId);
     if (!key) return;
-    if (key === "po" && (mode === "offline" || mode === "error" || mode === "loading")) return;
+    if (key === "po" && (mode === "offline" || mode === "error" || mode === "loading" || mode === "stream")) return;
     const s = build(threadId, false);
     if (s) stored.set(threadId, s);
   };

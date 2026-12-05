@@ -422,6 +422,7 @@ export const M2_COMMANDS: CommandDef[] = [
 /** M5: AI (AI-1..4, AI-7) and Translate. ai.compose, ai.summarize, ai.ask and ai.translate only list once the active AI provider (OpenRouter or the Claude API) has a key. */
 export const M5_COMMANDS: CommandDef[] = [
   { id: "ai.settings", title: "AI settings", group: "AI" },
+  { id: "ai.useRecommended", title: "Use recommended AI models", group: "AI" },
   { id: "ai.compose", title: "Draft or edit with AI (in the composer)", keys: ["mod+j"], group: "AI" },
   { id: "ai.summarize", title: "Summarise conversation", keys: ["shift+s"], group: "AI" },
   { id: "ai.ask", title: "Ask your inbox…", keys: ["shift+a"], group: "AI" },

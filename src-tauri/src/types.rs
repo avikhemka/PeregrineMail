@@ -790,6 +790,9 @@ pub struct AiStatus {
     /// Answer chips settings (`ai.chips.*`).
     #[serde(default)]
     pub chips: AiChipsSettings,
+    /// `ai.modelPreset`: `"recommended"` or `"custom"` (docs/ai-speed-and-cost.md §6).
+    #[serde(default)]
+    pub model_preset: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -803,6 +806,10 @@ pub struct AiProviderStatus {
     /// Jobs whose chosen model the provider no longer offers: they use the default model.
     #[serde(default)]
     pub stale_jobs: Vec<String>,
+    /// The recommended model of each job on this provider (docs/ai-speed-and-cost.md §6),
+    /// `{job id: model id}`; empty when the provider offers none of them.
+    #[serde(default)]
+    pub recommended: std::collections::BTreeMap<String, String>,
 }
 
 /// USD per token, as decimal strings. Empty = unknown (Claude API models not in the
@@ -849,6 +856,9 @@ pub struct AiSettingsInput {
     /// Answer chips settings to change.
     #[serde(default)]
     pub chips: Option<AiChipsSettingsInput>,
+    /// `"recommended"` or `"custom"` (ai-speed §6.1).
+    #[serde(default)]
+    pub model_preset: Option<String>,
 }
 
 /// `ai_key_set` result: saved, and whether the provider accepted it (the Claude API key is

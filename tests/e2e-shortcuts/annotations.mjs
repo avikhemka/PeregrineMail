@@ -228,6 +228,9 @@ export const COMMANDS = {
     palette: "Settings opens on the AI section",
     "ai-card": "Settings opens on the AI section with the cursor in the key / model field (one dialog, even over Settings); list keys stay inert behind it, Esc closes it",
   }, "ai-card runs openAiSettings (src/features/ai/store.ts), which the Shell routes to Settings → AI"),
+  "ai.useRecommended": c("ai-search-palette", ["palette"], [], {
+    palette: "the recommended models go on (every job without its own choice shows 'Recommended · …' in Settings › AI › Per job) and a toast 'Recommended models are on · Z' shows; Z puts the choices and preset back",
+  }, "palette only, no key (docs/ai-speed-and-cost.md §6.3)"),
   "search.open": c("ai-search-palette", ["list", "thread", "selection", "split", "snoozed", "scheduled", "search"], ["typing", "composer", ...MODALS], "the search field shows in the bar with focus; an open conversation closes; the selection clears", "/ (⌘F too where no conversation is open: thread.find's fallback in the shell)"),
   "palette.open": c("ai-search-palette", ["list", "thread", "search", "selection", "snoozed", "scheduled", "settings", "add-account"], ["typing", "composer", "sheet"], {
     list: "the command palette opens with focus in its input",

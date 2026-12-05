@@ -70,11 +70,11 @@
       "cells": 114
     },
     "ai-search-palette": {
-      "commands": 28,
+      "commands": 29,
       "localKeys": 35,
-      "works": 114,
+      "works": 115,
       "inert": 174,
-      "cells": 288
+      "cells": 289
     },
     "reading-and-misc": {
       "commands": 18,
@@ -84,9 +84,9 @@
       "cells": 90
     },
     "total": {
-      "commands": 95,
+      "commands": 96,
       "localKeys": 77,
-      "cells": 908
+      "cells": 909
     }
   },
   "commands": [
@@ -1728,6 +1728,28 @@
         "ai-card": "Settings opens on the AI section with the cursor in the key / model field (one dialog, even over Settings); list keys stay inert behind it, Esc closes it"
       },
       "notes": "ai-card runs openAiSettings (src/features/ai/store.ts), which the Shell routes to Settings → AI"
+    },
+    {
+      "id": "ai.useRecommended",
+      "title": "Use recommended AI models",
+      "keys": [],
+      "paletteGroup": "AI",
+      "testGroup": "ai-search-palette",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/ai/AiHost.tsx",
+          "enabled": "keysActive"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": {
+        "palette": "the recommended models go on (every job without its own choice shows 'Recommended · …' in Settings › AI › Per job) and a toast 'Recommended models are on · Z' shows; Z puts the choices and preset back"
+      },
+      "notes": "palette only, no key (docs/ai-speed-and-cost.md §6.3)"
     },
     {
       "id": "ai.compose",
