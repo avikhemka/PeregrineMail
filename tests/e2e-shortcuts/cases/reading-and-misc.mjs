@@ -869,6 +869,19 @@ test("Late prompt: ⌘↵ sends it now (a bare Enter does not)", { covers: ["lat
   assert.equal(s.thread, null, "Enter did not also open a conversation");
 });
 
+test("Late prompt: E still opens it when focus is off the dialog (E never reaches the list's Done)", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {
+  await lateArmed(app);
+  const rows0 = (await app.state()).rows.map((x) => x.id);
+  await app.eval(() => {
+    (document.activeElement)?.blur?.();
+    document.body.focus();
+  });
+  await app.press("e");
+  await rUntil(app, (y) => !y.late && /Hi Priya, attached are the final numbers/.test(y.editorText ?? ""), "composer on the held send", 8000);
+  assert.equal(await calls(app, "outbox_send_now"), 0, "not sent");
+  assert.deepEqual((await app.state()).rows.map((x) => x.id), rows0, "no row was marked done");
+});
+
 test("Late prompt: E opens it in the composer", { covers: ["latePrompt.keys@late-prompt"], query: LATE }, async (app) => {
   await lateArmed(app);
   const rows0 = (await app.state()).rows.map((x) => x.id);

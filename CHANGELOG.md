@@ -82,6 +82,7 @@ the change shipped in.
 - `Z` pressed the instant after sending now always takes back the message too, not only the mark done. If it's too late to undo, the conversation stays done. (#28)
 - Sending and marking done from Think later moves you on to the next conversation, like `E`. (#28)
 - A send moved to a later time with Reschedule now shows in Scheduled. (#28)
+- When a scheduled email is held because Peregrine was closed, `E` and `⌘↵` on its prompt now always act on the prompt, even if focus had moved away. `E` can no longer slip through and mark a conversation done. (#28)
 
 ## 0.2.15 — 5 Dec 2026
 
