@@ -206,6 +206,23 @@ export function LatePrompt({ onEdit, composerOpen = false }: { onEdit: (d: Draft
   // here: Keymap.handle runs only `repeat` commands on auto-repeat).
   useCommand("nav.back", () => (!isArmed() ? true : keep()), shown && !!head);
 
+  // The prompt owns its keys while it is up, even when focus is elsewhere (a slow first render,
+  // a click outside, focus restored late by something behind it): E / ⌘↵ must never fall
+  // through to the list (where E is Done). Text fields keep their own typing.
+  const keyRef = useRef<((e: KeyboardEvent) => void) | null>(null);
+  useEffect(() => {
+    if (!shown || !head) return;
+    const onWin = (e: KeyboardEvent) => {
+      const t = e.target as Node | null;
+      if (t && dialogRef.current?.contains(t)) return; // the dialog's own handler runs
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT")) return;
+      keyRef.current?.(e);
+    };
+    window.addEventListener("keydown", onWin, true);
+    return () => window.removeEventListener("keydown", onWin, true);
+  }, [shown, !!head]);
+
   if (!head || !shown) return null;
   const { ev, item } = head;
   const due = ev.sendAt ?? (item ? dueAt(item) : null);
@@ -251,6 +268,18 @@ export function LatePrompt({ onEdit, composerOpen = false }: { onEdit: (d: Draft
       return; // ⌘K, ⌘, … stay app shortcuts
     }
     e.stopPropagation();
+  };
+  // Window-level fallback for E and ⌘↵ (Esc already goes through nav.back).
+  keyRef.current = (e: KeyboardEvent) => {
+    const mod = e.metaKey || e.ctrlKey;
+    const isE = (e.key === "e" || e.key === "E") && !mod && !e.altKey;
+    const isSend = e.key === "Enter" && mod && !e.altKey && !e.shiftKey;
+    if (!isE && !isSend) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (e.repeat || !isArmed()) return;
+    if (isE) doEdit();
+    else doSend();
   };
 
   return (
