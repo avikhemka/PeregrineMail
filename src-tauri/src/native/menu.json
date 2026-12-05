@@ -23,6 +23,9 @@
         { "command": "compose.new", "title": "New Email", "keys": ["c", "mod+n"], "accel": "mod+n" },
         { "action": "mail.check", "title": "Check Mail Now" },
         { "sep": true },
+        { "command": "attachment.save", "title": "Save Attachment", "keys": ["mod+s"] },
+        { "command": "attachment.saveAll", "title": "Save All Attachments", "keys": ["mod+shift+s"] },
+        { "sep": true },
         { "native": "closeWindow" }
       ]
     },

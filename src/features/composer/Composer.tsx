@@ -15,8 +15,11 @@ import { chordFromEvent, displayKeys, isImeKey, keymap } from "../../lib/keys";
 import { accountColor } from "../../lib/format";
 import { formatBytes } from "../../lib/time";
 import { useCommand } from "../../app/keyboard";
-import { IconClip, IconClose, IconFile, IconWarn } from "../../app/icons";
-import { composeApi, errText, reasonText, warningText, type ComposeKind, type DraftPatch, type DraftState, type Identity } from "./api-compose";
+import { IconClip, IconClose, IconWarn } from "../../app/icons";
+import { FileIcon } from "../thread/FileIcon";
+import { preview as quickLook } from "../thread/fileStore";
+import { ATTACH_LIMIT, ATTACH_WARN, fileTip, mb, middleTruncate } from "../../lib/fileKind";
+import { composeApi, errText, reasonText, warningText, type ComposeKind, type DraftAttachment, type DraftPatch, type DraftState, type Identity } from "./api-compose";
 import { createAutosave } from "./autosave";
 import { isInlinePart, markDraftClosed, markDraftOpen } from "./recovery";
 import { Editor, type EditorHandle } from "./Editor";
@@ -40,7 +43,7 @@ import { REMIND_PRESETS, autoRemind, modeText, remindConflictReason, remindConfl
 import { getSetting, useSettings } from "../settings/store";
 import type { RemindOptions } from "../../lib/api";
 import { IconClockSmall } from "../snooze/icons";
-import { MAX_ATTACH, uploadFiles, type LocalAtt } from "./attachments";
+import { MAX_ATTACH, attachHold, attachTotal, chipOf, holdText, mergeChips, twoStepHold, uploadFiles, type LocalAtt } from "./attachments";
 import { closeKind, initialSchedule, sendTime } from "./schedule";
 import { justAnsweredLate } from "../scheduled/answered";
 import { useChipDraft, type ChipComposeInit, type ChipDraftGuard } from "../chips/chipDraft";
@@ -110,7 +113,16 @@ interface Props {
   onSend: (req: SendRequest) => void;
 }
 
-const COMPOSER_COMMANDS = new Set(["composer.send", "composer.sendAlt", "composer.from", "composer.signature", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.remind", "chips.nextFlag"]);
+const COMPOSER_COMMANDS = new Set(["composer.send", "composer.sendAlt", "composer.from", "composer.signature", "composer.discard", "nav.back", "ai.compose", "composer.sendLater", "composer.remind", "chips.nextFlag", "composer.attach", "composer.attachments"]);
+
+/** How long a forwarded original may take to download before its chip offers Retry. */
+const FETCH_GIVE_UP_MS = 90_000;
+const FETCH_POLL_MS = 1500;
+/** While waiting for a forward's original, ask the engine again this often. */
+const FETCH_REASK_MS = 20_000;
+const FWD_QUOTE = '[data-peregrine-quote="forward"]';
+/** Bytes of a draft's inline body images. */
+const inlineTotal = (list: readonly DraftAttachment[]) => list.filter(isInlinePart).reduce((n, a) => n + (a.size || 0), 0);
 
 export function Composer({ init, detail, mine, accounts, onClose, onSend }: Props) {
   const reopen = init.reopen;
@@ -152,7 +164,21 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const sigReturn = useRef<HTMLElement | null>(null);
   const sigCaret = useRef<Range | null>(null);
   // Pasted images are inline parts in the body, not attachment chips.
-  const [atts, setAtts] = useState<LocalAtt[]>(() => (reopen?.attachments ?? []).filter((a) => !isInlinePart(a)).map((a) => ({ ...a, state: "ready" as const })));
+  const [atts, setAtts] = useState<LocalAtt[]>(() => (reopen?.attachments ?? []).filter((a) => !isInlinePart(a)).map(chipOf));
+  // A forward (docs/attachments.md §3.5): files on earlier messages offered as one chip, and
+  // whether the original's body (so its file list) is still downloading.
+  const [earlier, setEarlier] = useState(reopen?.earlierFiles ?? null);
+  const [sourcePending, setSourcePending] = useState(!!reopen?.sourcePending);
+  // The original took too long (the note offers Retry), and whether the quote stayed a preview
+  // because it was edited before the original arrived.
+  const [pendingGaveUp, setPendingGaveUp] = useState(false);
+  const [quotePreview, setQuotePreview] = useState(!!reopen?.quotePreview);
+  /** The backend's quote swaps seen (a bump: swap the editor's quote block too). */
+  const quoteRev = useRef(reopen?.quoteRev ?? 0);
+  // Pasted and forwarded body images count toward the 25 MB like the chips.
+  const [inlineBytes, setInlineBytes] = useState(() => inlineTotal(reopen?.attachments ?? []));
+  /** The two-step ⌘↵ over failed attachments / a pending original: armed by the first press. */
+  const holdArmed = useRef<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(reopen?.saveError ?? null);
   const [save, setSave] = useState<"idle" | "saving" | "saved" | "error">(reopen ? "saved" : "idle");
   const [problem, setProblem] = useState<string | null>(null);
@@ -284,6 +310,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   const adoptServer = useCallback((d: DraftState) => {
     draftRef.current = d;
     setSyncError(d.saveError);
+    setInlineBytes(inlineTotal(d.attachments));
     const cur = fromRef.current;
     if (!touched.current.has("from") && !d.fromPinned) {
       // Not while an AI round streams into the body: rewriting the body would cut the stream
@@ -353,6 +380,12 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           }
         }
         adoptServer(d);
+        // A forward's attachments: chips appear (merged with anything attached meanwhile).
+        if (d.attachments.length) setAtts((list) => mergeChips(d.attachments, list, isInlinePart));
+        setEarlier(d.earlierFiles ?? null);
+        setSourcePending(!!d.sourcePending);
+        setQuotePreview(!!d.quotePreview);
+        quoteRev.current = d.quoteRev ?? 0;
         setSave("saved");
         // Anything typed before the draft existed gets saved now.
         if (touched.current.size) {
@@ -486,9 +519,29 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
       setProblem(`“${bad.email}” isn’t a valid address. Fix or remove it.`);
       return true;
     }
-    if (atts.some((a) => a.state === "uploading")) {
-      setProblem("Still attaching a file — send again in a moment.");
-      return true;
+    // Attachments (§3.5 steps 5, 6): wait for uploads and downloads; refuse over the limit;
+    // failed files or a still-downloading original: the first press says so, the second sends
+    // without them.
+    const hold = attachHold(atts, { sourcePending, gaveUp: pendingGaveUp, quotePreview, inlineBytes });
+    if (hold) {
+      const sig = `${hold.kind}:${hold.kind === "failed" ? hold.names.join("\u0000") : ""}`;
+      const twoStep = twoStepHold(hold);
+      if (!twoStep || holdArmed.current !== sig) {
+        holdArmed.current = twoStep ? sig : null;
+        setProblem(holdText(hold, sendKeys.join("")));
+        return true;
+      }
+      holdArmed.current = null;
+      if (hold.kind === "failed") {
+        // Drop the failed ones; a failed forwarded original is still in the draft: detach it.
+        const bad = atts.filter((a) => a.state === "error");
+        setAtts((list) => list.filter((a) => a.state !== "error"));
+        const known = bad.filter((a) => !a.id.startsWith("tmp-"));
+        if (known.length) {
+          const before = draftPromise;
+          pendingDetach.current = before.then((d) => Promise.all(known.map((a) => composeApi.draftDetach(d.draftId, a.id).catch(() => d)))).then(() => undefined);
+        }
+      }
     }
     if (createError) {
       setProblem(`This draft couldn’t be created: ${createError}`);
@@ -523,6 +576,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
     autosave.schedule(p);
     onSend({
       prepare: async () => {
+        await pendingDetach.current;
         await autosave.flush();
         const d = draftRef.current ?? (await draftPromise);
         return d;
@@ -681,11 +735,106 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   // ── attachments (CMP-6) ──
   // Drops and the file picker give paths (draft_attach copies them into the engine's files
   // dir). Pasted files have no path: their bytes go up with draft_attach_bytes.
-  const adoptAtts = (d: DraftState, done: string[]) =>
-    setAtts((list) => [
-      ...d.attachments.filter((a) => !isInlinePart(a)).map((a) => ({ ...a, state: "ready" as const })),
-      ...list.filter((x) => x.state !== "ready" && !done.includes(x.id)),
-    ]);
+  const adoptAtts = (d: DraftState, done: string[]) => {
+    setAtts((list) => mergeChips(d.attachments, list, isInlinePart, done));
+    setEarlier(d.earlierFiles ?? null);
+    setSourcePending(!!d.sourcePending);
+    setQuotePreview(!!d.quotePreview);
+    setInlineBytes(inlineTotal(d.attachments));
+    swapQuote(d);
+  };
+  /** The original arrived and the backend swapped its preview quote for the full one: swap the
+   *  editor's quote block (only that block, so typing elsewhere stays) and save. */
+  const swapQuote = (d: DraftState) => {
+    const rev = d.quoteRev ?? 0;
+    if (rev <= quoteRev.current) return;
+    quoteRev.current = rev;
+    const el = editor.current?.el();
+    const cur = el?.querySelector(FWD_QUOTE);
+    const tpl = document.createElement("template");
+    tpl.innerHTML = d.bodyHtml;
+    const next = tpl.content.querySelector(FWD_QUOTE);
+    if (!cur || !next) return;
+    cur.replaceWith(next);
+    autosave.schedule({ bodyHtml: cleanBody(editor.current?.getHtml() ?? "") });
+  };
+  const pendingDetach = useRef<Promise<void>>(Promise.resolve());
+  // Forwarded originals still downloading: ask the backend to adopt them every 1.5 s (local
+  // and cheap); after 90 s the chip offers Retry.
+  const fetching = (atts.some((a) => a.state === "fetching") || sourcePending) && !pendingGaveUp;
+  const fetchSince = useRef<number | null>(null);
+  useEffect(() => {
+    if (!fetching) {
+      fetchSince.current = null;
+      return;
+    }
+    fetchSince.current ??= performance.now();
+    let live = true;
+    let lastAsk = performance.now();
+    const t = setInterval(() => {
+      // Ask the engine again now and then: a request sent before its foreground worker was up
+      // is dropped (engine-protocol §3.2).
+      const ask = performance.now() - lastAsk > FETCH_REASK_MS;
+      if (ask) lastAsk = performance.now();
+      // Save typing first, so the backend judges the quote as it is now (see swapQuote).
+      void autosave
+        .flush()
+        .then(() => draftPromise)
+        .then((d) => composeApi.draftRefreshFiles(d.draftId, ask))
+        .then((d) => {
+          if (!live) return;
+          draftRef.current = d;
+          adoptAtts(d, []);
+          const giveUp = (window as { __pgFetchGiveUpMs?: number }).__pgFetchGiveUpMs ?? FETCH_GIVE_UP_MS;
+          if (fetchSince.current !== null && performance.now() - fetchSince.current > giveUp) {
+            setAtts((list) => list.map((a) => (a.state === "fetching" ? { ...a, state: "error", error: "Couldn’t download — Retry" } : a)));
+            if (d.sourcePending) setPendingGaveUp(true);
+          }
+        }, () => {});
+    }, FETCH_POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetching, draftPromise]);
+  /** A failed forwarded original: ask the engine again. */
+  const retryAtt = (a: LocalAtt) => {
+    setAtts((list) => list.map((x) => (x.id === a.id ? { ...x, state: "fetching", error: undefined } : x)));
+    fetchSince.current = performance.now();
+    void draftPromise.then((d) => composeApi.draftRefreshFiles(d.draftId, true)).then((d) => {
+      draftRef.current = d;
+      adoptAtts(d, []);
+    }, () => {});
+  };
+  /** The original never arrived: ask again and wait another round. */
+  const retryPending = () => {
+    setPendingGaveUp(false);
+    holdArmed.current = null;
+    setProblem(null);
+    fetchSince.current = performance.now();
+    void draftPromise.then((d) => composeApi.draftRefreshFiles(d.draftId, true)).then((d) => {
+      draftRef.current = d;
+      adoptAtts(d, []);
+    }, () => {});
+  };
+  /** "+ N from earlier messages". */
+  const addEarlier = () => {
+    const was = earlier;
+    setEarlier(null);
+    touched.current.add("body");
+    void draftPromise.then((d) => composeApi.draftAddThreadFiles(d.draftId)).then(
+      (d) => {
+        draftRef.current = d;
+        adoptAtts(d, []);
+        requestAnimationFrame(() => focusChip(0));
+      },
+      (e) => {
+        setEarlier(was);
+        setProblem(`Couldn’t add the files: ${errText(e)}`);
+      },
+    );
+  };
   const attachPaths = useCallback((paths: string[], sizes: number[] = []) => {
     if (!paths.length) return;
     const temps = paths.map((path, i) => ({
@@ -742,13 +891,72 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   };
   const removeAtt = (a: LocalAtt) => {
     setAtts((list) => list.filter((x) => x.id !== a.id));
-    if (a.state === "ready") {
+    setProblem(null);
+    holdArmed.current = null;
+    if (a.state === "ready" || ((a.state === "fetching" || a.state === "error") && !a.id.startsWith("tmp-"))) {
       void draftPromise
         .then((d) => composeApi.draftDetach(d.draftId, a.id))
         .then((d) => (draftRef.current = d))
         .catch(() => {});
     }
   };
+
+  // ── attachment chips' keys (§3.6) ──
+  const chipEls = () => [...(rootRef.current?.querySelectorAll<HTMLElement>(".cmp-atts .cmp-att-main") ?? [])];
+  const focusChip = (i: number): boolean => {
+    const els = chipEls();
+    const el = els[Math.max(0, Math.min(i, els.length - 1))];
+    if (!el) return false;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: "nearest" });
+    return true;
+  };
+  const backToBody = () => {
+    const el = editor.current?.el();
+    if (el) focusEditorAt(el, lastCaret.current);
+  };
+  /** Quick Look over the draft's attachments, at `a`. */
+  const previewAtt = (a: LocalAtt) => {
+    const ready = atts.filter((x) => x.state === "ready" && x.path);
+    const i = ready.findIndex((x) => x.id === a.id);
+    const d = draftRef.current;
+    if (i < 0 || !d) return;
+    void quickLook(
+      ready.map((x) => ({ kind: "draft" as const, draftId: d.draftId, attachmentId: x.id })),
+      i,
+      (k) => ready.find((x) => k.endsWith(`/${x.id}`))?.filename,
+    );
+  };
+  const chipKey = (e: React.KeyboardEvent, a: LocalAtt, i: number) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || isImeKey(e.nativeEvent)) return;
+    const k = e.key;
+    let handled = true;
+    if (k === "ArrowRight") focusChip(i + 1);
+    else if (k === "ArrowLeft") focusChip(i - 1);
+    else if (k === " ") {
+      if (!e.nativeEvent.repeat) {
+        if (a.state === "error" && !a.id.startsWith("tmp-")) retryAtt(a);
+        else previewAtt(a);
+      }
+    } else if (k === "Backspace" || k === "Delete") {
+      if (!e.nativeEvent.repeat) {
+        const n = chipEls().length;
+        removeAtt(a);
+        requestAnimationFrame(() => (n > 1 ? focusChip(Math.min(i, n - 2)) : backToBody()));
+      }
+    } else if (k === "Escape") backToBody();
+    else if (k === "Enter" && a.state === "error" && !a.id.startsWith("tmp-")) retryAtt(a);
+    else handled = false;
+    if (handled) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+  useCommand("composer.attach", () => {
+    pickFiles();
+    return true;
+  });
+  useCommand("composer.attachments", () => focusChip(0));
 
   // Tauri delivers dropped files as paths (the webview's own drop handler sees no File objects).
   useEffect(() => {
@@ -822,7 +1030,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
   // half: they have ⌘↵ / ⌘⇧↵), and past either end go back to the body at its caret. Driven here, not by the
   // browser's Tab order (WKWebView skips buttons on Tab by default).
   const footerStops = () =>
-    [...(rootRef.current?.querySelectorAll<HTMLElement>(".cmp-foot button:not(.cmp-send, .cmp-send-alt), .cmp-foot select, .cmp-foot input[type=checkbox], .cmp-atts button") ?? [])].filter(
+    [...(rootRef.current?.querySelectorAll<HTMLElement>(".cmp-foot button:not(.cmp-send, .cmp-send-alt), .cmp-foot select, .cmp-foot input[type=checkbox], .cmp-atts .cmp-att-main") ?? [])].filter(
       (el) => !el.closest(".when, .sig-pop, .from-pop, .ai-bar") && !(el as HTMLButtonElement).disabled,
     );
   const footerKey = (e: React.KeyboardEvent): boolean => {
@@ -1019,23 +1227,79 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
         guard={aiGuard}
       />
 
-      {atts.length > 0 && (
-        <ul className="cmp-atts" aria-label="Attachments">
-          {atts.map((a) => (
-            <li
-              key={a.id}
-              className={`cmp-att cmp-att--${a.state}`}
-              data-tip={a.state === "error" ? `${a.filename}: ${a.error}` : `${a.filename}${a.contentType ? ` · ${a.contentType}` : ""}`}
-            >
-              <IconFile size={14} />
-              <span className="cmp-att-name">{a.filename}</span>
-              <span className="cmp-att-size">{a.state === "uploading" ? "Attaching…" : a.state === "error" ? a.error : a.size ? formatBytes(a.size) : ""}</span>
-              <button className="cmp-att-x" onClick={() => removeAtt(a)} data-tip="Remove attachment" aria-label={`Remove ${a.filename}`}>
-                <IconClose size={10} />
-              </button>
-            </li>
-          ))}
-        </ul>
+      {(atts.length > 0 || earlier || sourcePending) && (
+        <div className="cmp-atts-wrap">
+          <ul className="cmp-atts" aria-label="Attachments">
+            {atts.map((a, i) => {
+              const size = a.size ? formatBytes(a.size) : "";
+              const status = a.state === "uploading" ? "Attaching…" : a.state === "fetching" ? "Downloading…" : a.state === "error" ? (a.error ?? "Couldn’t attach") : size;
+              return (
+                <li key={a.id} className={`cmp-att cmp-att--${a.state}`}>
+                  <button
+                    className="cmp-att-main"
+                    data-att-id={a.id}
+                    onClick={() => (a.state === "error" && !a.id.startsWith("tmp-") ? retryAtt(a) : previewAtt(a))}
+                    onKeyDown={(e) => chipKey(e, a, i)}
+                    data-tip={a.state === "error" ? `${a.filename}: ${a.error ?? "couldn’t attach"}` : `${fileTip(a.filename, a.contentType, size)}\nSpace: Quick Look · ⌫: remove`}
+                    aria-label={`${a.filename}${status ? `, ${status}` : ""}`}
+                  >
+                    {a.state === "uploading" || a.state === "fetching" ? <span className="file-spinner" aria-hidden="true" /> : <FileIcon name={a.filename} contentType={a.contentType} size={14} />}
+                    <span className="cmp-att-name">{middleTruncate(a.filename, 28)}</span>
+                    <span className="cmp-att-size">{status}</span>
+                  </button>
+                  <button className="cmp-att-x" tabIndex={-1} onClick={() => removeAtt(a)} data-tip="Remove attachment" aria-label={`Remove ${a.filename}`}>
+                    <IconClose size={10} />
+                  </button>
+                </li>
+              );
+            })}
+            {earlier && (
+              <li className="cmp-att cmp-att--earlier">
+                <button
+                  className="cmp-att-main"
+                  onClick={addEarlier}
+                  onKeyDown={(e) => {
+                    if ((e.key === "Enter" || e.key === " ") && !e.metaKey && !e.ctrlKey && !isImeKey(e.nativeEvent)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!e.nativeEvent.repeat) addEarlier();
+                    } else if (e.key === "ArrowLeft") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      focusChip(atts.length - 1);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      backToBody();
+                    }
+                  }}
+                  data-tip={`${earlier.names.join("\n")}\n${mb(earlier.size)} — add to this forward`}
+                >
+                  <span className="cmp-att-plus" aria-hidden="true">+</span>
+                  <span className="cmp-att-name">
+                    {earlier.count} from earlier message{earlier.count === 1 ? "" : "s"}
+                  </span>
+                </button>
+              </li>
+            )}
+          </ul>
+          {(() => {
+            const total = attachTotal(atts, inlineBytes);
+            if (sourcePending && pendingGaveUp)
+              return (
+                <p className="cmp-atts-note cmp-atts-note--over" role="alert">
+                  Couldn’t download the original message, so its attachments aren’t here.{" "}
+                  <button type="button" className="cmp-atts-retry" onClick={retryPending} data-tip="Ask for the original message again">
+                    Retry
+                  </button>
+                </p>
+              );
+            if (sourcePending) return <p className="cmp-atts-note">Downloading the original message… its attachments will appear here.</p>;
+            if (total > ATTACH_LIMIT) return <p className="cmp-atts-note cmp-atts-note--over" role="alert">These attachments total {mb(total)}. The limit is 25 MB, so remove some to send.</p>;
+            if (total >= ATTACH_WARN) return <p className="cmp-atts-note">{mb(total)} of 25 MB</p>;
+            return null;
+          })()}
+        </div>
       )}
 
       <ChipStatus view={chipView} />
@@ -1146,7 +1410,7 @@ export function Composer({ init, detail, mine, accounts, onClose, onSend }: Prop
           />
         )}
         <span className="cmp-spacer" />
-        <button className="cmp-icon" onClick={pickFiles} data-tip="Attach files — or drop them here, or paste" aria-label="Attach files">
+        <button className="cmp-icon" onClick={pickFiles} data-tip="Attach files — or drop them here, or paste" data-cmd="composer.attach" aria-label="Attach files">
           <IconClip size={15} />
         </button>
         <input

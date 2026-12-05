@@ -84,6 +84,22 @@ identity signature into the library (identical HTML shared). In the composer ⌥
 block (⌘Z undoes it). `settings.json` is version 3 (`signatures` list; identities name theirs).
 Not checked against a real Gmail account or in the packaged app yet.
 
+**Attachments (owner request, 6 Dec 2026, branch `attachments`; design and status
+docs/attachments.md).** A forward shows the attachments it carries (they were sent but never
+shown), keeps body images inline, waits for originals still downloading, offers files on earlier
+messages as one chip, and checks size and missing files before the undo window. In a
+conversation `A` focuses the attachments, `←` / `→` move, Space previews the focused chip, else
+the marked one when it is on screen, else pages (`⇧Space` pages up); Quick Look gets every
+attachment of the conversation; `⌘S` / `⇧⌘S` save into Settings → General's folder (default
+Downloads, never overwriting); Enter opens a read-only quarantined copy, and programs ask first.
+Composer: `⇧⌘A` attach, `⌥⌘A` chips (Space preview, `⌫` remove). Review fixes: a forward of a
+not-downloaded message swaps its preview quote for the full original when it arrives (an edited
+quote is kept and send asks twice), engine files are copied only once complete, body images are
+capped and never silently dropped, the poll re-asks the engine and gives up with Retry, cached
+copies go with a removed account and are swept daily. Not done: the native QLPreviewPanel (still
+`qlmanage -p`, set rotated to open at the current file; the chip cursor does not follow its
+arrows in the app), body-image Quick Look. Not run against real accounts or in the installed app.
+
 **Answer chips (owner request, 5 Dec 2026, branch `answer-chips`; spec docs/answer-chips.md).**
 Under the summary card's "Action for you", up to four decision chips (`1`–`4`, `0` Other…,
 `←` / `→` preview) that write a whole reply in his voice: Reply / Reply all / Forward with the

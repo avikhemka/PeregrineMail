@@ -208,10 +208,10 @@ test("A header button reached with Tab: Enter / Space press it (nothing else run
   assert.equal(st.thread.id, ONE_FILE);
   // The button keeps focus after a keyboard press; Space on it unstars (no Quick Look, no page down).
   assert.equal(await app.eval(() => document.activeElement?.getAttribute("data-command")), "triage.star", "focus stays on the pressed button");
-  const q0 = await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0);
+  const q0 = await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0);
   await app.press("space");
   st = await app.until((x) => x.openFlags && !x.openFlags.headerStar, "Space on the focused Star button unstars");
-  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0), q0, "no Quick Look");
+  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0), q0, "no Quick Look");
   // Enter on a Tab-focused Reply bar button is that button.
   await tabTo(app, 'article.tv .tv-replybar .tv-reply[data-reply="forward"]');
   await app.press("enter");

@@ -417,6 +417,10 @@ export const M2_COMMANDS: CommandDef[] = [
   { id: "composer.from", title: "Change From address", keys: ["mod+shift+f"], group: "Compose" },
   { id: "composer.signature", title: "Change signature…", keys: ["mod+alt+s"], group: "Compose" },
   { id: "composer.discard", title: "Discard draft", keys: ["mod+shift+backspace"], group: "Compose" },
+  // docs/attachments.md §3.6: attach a file, then the chips (← / → move, Space previews,
+  // ⌫ removes, Esc back to the body).
+  { id: "composer.attach", title: "Attach a file…", keys: ["mod+shift+a"], group: "Compose" },
+  { id: "composer.attachments", title: "Go to attachments (in the composer)", keys: ["mod+alt+a"], group: "Compose" },
 ];
 
 /** M5: AI (AI-1..4, AI-7) and Translate. ai.compose, ai.summarize, ai.ask and ai.translate only list once the active AI provider (OpenRouter or the Claude API) has a key. */

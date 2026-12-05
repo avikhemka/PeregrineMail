@@ -248,7 +248,7 @@ test("Holding Space in a long conversation keeps paging; a held Space in the lis
   await sleep(200);
   const after = await tv();
   assert.ok(after.top > 1.5 * (t.step - 40), `a held Space paged more than once (scrollTop ${after.top}, page ${t.step - 40})`);
-  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0), 0, "no Quick Look");
+  assert.equal(await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0), 0, "no Quick Look");
 });
 
 test("Scheduled: ↵ edits, then two quick ⌘↵ presses reschedule it; the next, unopened send stays scheduled", { covers: ["heldKey.once@scheduled", "scheduled.sendNow@scheduled"] }, async (app) => {

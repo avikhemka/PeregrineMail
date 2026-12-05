@@ -164,7 +164,33 @@ if (flag("--remind-only")) {
   process.exit(0);
 }
 if (flag("--sidebar-only")) {
-  await sidebarBench();
+  // Attachments (docs/attachments.md §4): A / → in a conversation with files on two messages
+// (?attach=multi, t5-acc1: 7 messages, the first folded) -> the focused chip painted (focus ring,
+// Space keycap, a folded message expanded on the way). keydown -> post-paint (__pgKeyTimings).
+{
+  const p6 = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await p6.goto(`${base}/?threads=300&newmail=0&splits=0&attach=multi`);
+  await p6.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await sleep(400);
+  await p6.evaluate(() => document.activeElement?.blur?.());
+  const idx = await p6.evaluate(() => [...document.querySelectorAll(".tl [role=option][data-thread-id]")].findIndex((r) => r.getAttribute("data-thread-id") === "t5-acc1"));
+  for (let i = 0; i < idx; i++) await p6.keyboard.press("j");
+  await p6.keyboard.press("Enter");
+  await p6.waitForSelector('article.tv[data-thread-id="t5-acc1"] [data-file-id]');
+  await sleep(400);
+  const hook6 = async (act, settle = 80) => {
+    await p6.evaluate(() => (window.__pgKeyTimings = []));
+    await act();
+    await sleep(settle);
+    return p6.evaluate(() => window.__pgKeyTimings ?? []);
+  };
+  const cursor = [];
+  for (let i = 0; i < 24; i++) cursor.push(...(await hook6(() => p6.keyboard.press(i % 3 === 2 ? "ArrowRight" : "a"))));
+  record("ui.attachment_cursor", cursor.slice(1), 50);
+  await p6.close();
+}
+
+await sidebarBench();
   await browser.close();
   server.close();
   console.log(JSON.stringify(results.metrics, null, 2));

@@ -29,6 +29,8 @@ export const composeApi = {
   draftAttachBytes: api.draftAttachBytes,
   attachPickFiles: api.attachPickFiles,
   draftDetach: api.draftDetach,
+  draftRefreshFiles: api.draftRefreshFiles,
+  draftAddThreadFiles: api.draftAddThreadFiles,
   draftSend: api.draftSend,
   sendUndo: api.sendUndo,
   outboxList: api.outboxList,

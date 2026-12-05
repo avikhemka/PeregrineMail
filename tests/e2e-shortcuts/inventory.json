@@ -38,7 +38,10 @@
     "focus": "Focus mode on the inbox (G F): sidebar and list hidden, one conversation of the walk on screen, the focus bar's 'N left'",
     "focus-end": "Focus mode's end card: nothing undecided ahead (a small inbox walked to its end, ?threads=3), no conversation on screen",
     "think-later": "The Think later view (G L) with conversations on the pile (?pile=3 parks three at start), nothing open",
-    "sidebar": "Focus inside the sidebar (Tab from the page into it, or a rail flyout open), docs/sidebar-redesign.md §8.2"
+    "sidebar": "Focus inside the sidebar (Tab from the page into it, or a rail flyout open), docs/sidebar-redesign.md §8.2",
+    "attachments": "An attachment chip focused in a conversation with files on two messages (?attach=multi, A pressed), docs/attachments.md §3.2",
+    "preview": "The mock's Quick Look stub open over a conversation ([data-mock-preview]; the real QLPreviewPanel is key and takes every key)",
+    "composer-attachments": "A composer attachment chip focused (F on a conversation with files, then ⌥⌘A)"
   },
   "groups": [
     "navigation",
@@ -63,11 +66,11 @@
       "cells": 243
     },
     "compose": {
-      "commands": 13,
-      "localKeys": 28,
-      "works": 52,
-      "inert": 62,
-      "cells": 114
+      "commands": 15,
+      "localKeys": 29,
+      "works": 55,
+      "inert": 66,
+      "cells": 121
     },
     "ai-search-palette": {
       "commands": 28,
@@ -77,16 +80,16 @@
       "cells": 288
     },
     "reading-and-misc": {
-      "commands": 18,
-      "localKeys": 6,
-      "works": 28,
-      "inert": 62,
-      "cells": 90
+      "commands": 26,
+      "localKeys": 8,
+      "works": 41,
+      "inert": 83,
+      "cells": 124
     },
     "total": {
-      "commands": 95,
-      "localKeys": 79,
-      "cells": 913
+      "commands": 105,
+      "localKeys": 82,
+      "cells": 954
     }
   },
   "commands": [
@@ -242,6 +245,92 @@
       "effect": "palette only: unmutes the targets, or toast 'Not muted'"
     },
     {
+      "id": "attachment.focus",
+      "title": "Go to attachments",
+      "keys": [
+        "a"
+      ],
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "attOn && convFiles.length > 0"
+        }
+      ],
+      "works": [
+        "thread",
+        "attachments"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer"
+      ],
+      "effect": {
+        "thread": "focus goes to the first attachment of the current message, else of the nearest message that has one (a folded message expands); the chip shows the focus ring and the Space keycap. No attachment in the conversation: nothing",
+        "attachments": "again: the next attachment across messages, wrapping to the first"
+      },
+      "notes": "A (unbound everywhere else; ⇧A is Ask)"
+    },
+    {
+      "id": "attachment.next",
+      "title": "Next attachment",
+      "keys": [
+        "right"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "attOn"
+        }
+      ],
+      "works": [
+        "attachments"
+      ],
+      "inert": [
+        "thread",
+        "list",
+        "typing",
+        "composer"
+      ],
+      "effect": "→ with a chip focused: the next attachment of the conversation (into the next message, expanding it; wraps). Without a chip focused → does nothing here (answer chips keep the arrows)",
+      "notes": "→ (chips.next declines while focus is in an attachment strip)"
+    },
+    {
+      "id": "attachment.prev",
+      "title": "Previous attachment",
+      "keys": [
+        "left"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "attOn"
+        }
+      ],
+      "works": [
+        "attachments"
+      ],
+      "inert": [
+        "thread",
+        "list",
+        "typing",
+        "composer"
+      ],
+      "effect": "mirror of attachment.next",
+      "notes": "←"
+    },
+    {
       "id": "attachment.quicklook",
       "title": "Quick Look attachment",
       "keys": [
@@ -253,19 +342,117 @@
       "handlers": [
         {
           "at": "src/features/thread/ThreadView.tsx",
-          "enabled": "!!detail && !unsub && keysActive"
+          "enabled": "attOn"
         }
       ],
       "works": [
-        "thread"
+        "thread",
+        "attachments"
       ],
       "inert": [
         "typing",
         "composer",
         "settings"
       ],
-      "effect": "Quick Look opens the focused (else newest) attachment, once per press; with no attachment Space falls through to thread.pageDown",
-      "notes": "Space. In a list Space is thread.open (opens the cursor row, never Quick Look). mock: file_quicklook resolves true with no visible effect, see the report's mock limits."
+      "effect": {
+        "thread": "no chip focused: the marked chip (Space keycap: the current message's first attachment, else the newest open message's) is focused and previewed when it is on screen, with every attachment of the conversation in the panel; off screen Space pages down instead (thread.pageDown); once per press",
+        "attachments": "the focused chip is previewed (the panel opens at it); pressed again on the same chip it closes (toggle); after clicking the eye on file 2, Space toggles file 2, never file 1"
+      },
+      "notes": "Space. In a list Space is thread.open (opens the cursor row, never Quick Look). mock: file_preview records {keys, index} (__peregrineMock.previews()) and draws [data-mock-preview]."
+    },
+    {
+      "id": "attachment.open",
+      "title": "Open attachment",
+      "keys": [],
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "attOn && convFiles.length > 0"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: 'Open attachment' opens the focused (else marked) attachment in its app"
+    },
+    {
+      "id": "attachment.save",
+      "title": "Save attachment",
+      "keys": [
+        "mod+s"
+      ],
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "attOn"
+        }
+      ],
+      "works": [
+        "thread",
+        "attachments"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer"
+      ],
+      "effect": {
+        "thread": "no chip focused: every attachment of the current message is saved to the save folder (Settings › General, default Downloads); toast 'Saved N attachments to Downloads' · Show in Finder",
+        "attachments": "the focused attachment alone is saved; toast 'Saved <name> to Downloads'; a second save of the same name is '<name> (1)'"
+      },
+      "notes": "⌘S. File › Save Attachment."
+    },
+    {
+      "id": "attachment.saveAll",
+      "title": "Save all attachments",
+      "keys": [
+        "mod+shift+s"
+      ],
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "attOn"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer"
+      ],
+      "effect": "every attachment of the conversation (all messages) is saved to the save folder; toast 'Saved N attachments to Downloads'",
+      "notes": "⇧⌘S. File › Save All Attachments."
+    },
+    {
+      "id": "attachment.saveAs",
+      "title": "Save attachment as…",
+      "keys": [],
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "attOn && convFiles.length > 0"
+        }
+      ],
+      "works": [
+        "palette"
+      ],
+      "inert": [],
+      "effect": "palette only: 'Save attachment as…' asks where with the system Save dialog (⌥-click on a chip's Save does the same)"
     },
     {
       "id": "thread.pageDown",
@@ -291,8 +478,35 @@
         "composer",
         "settings"
       ],
-      "effect": "with no attachment to Quick Look, Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open); held, it keeps paging",
+      "effect": "with no attachment chip on screen to preview, Space pages the conversation down (ThreadView scrolls its own scroller: focus is on <body> after a keyboard open); held, it keeps paging",
       "notes": "Space, tried after attachment.quicklook (marked repeat). A held Space that opened the conversation from the list never pages it."
+    },
+    {
+      "id": "thread.pageUp",
+      "title": "Page up",
+      "keys": [
+        "shift+space"
+      ],
+      "heldKeyRepeats": true,
+      "paletteGroup": "Conversation",
+      "testGroup": "reading-and-misc",
+      "definedIn": "src/features/thread/readingCommands.ts",
+      "handlers": [
+        {
+          "at": "src/features/thread/ThreadView.tsx",
+          "enabled": "!!detail && !unsub && keysActive"
+        }
+      ],
+      "works": [
+        "thread"
+      ],
+      "inert": [
+        "list",
+        "typing",
+        "composer"
+      ],
+      "effect": "⇧Space pages the conversation up; held, it keeps paging",
+      "notes": "⇧Space"
     },
     {
       "id": "thread.nextMessage",
@@ -1705,6 +1919,56 @@
       ],
       "effect": "the composer closes, toast 'Draft discarded' with Undo / Z (brings the draft back in a composer); its toast stays when triage keys typed afterwards act on the list, and Z undoes those first, then brings the draft back; the draft is deleted when the undo window closes (it waits while newer actions sit on top); a held ⌘⇧⌫ discards once",
       "notes": "⌘⇧⌫"
+    },
+    {
+      "id": "composer.attach",
+      "title": "Attach a file…",
+      "keys": [
+        "mod+shift+a"
+      ],
+      "paletteGroup": "Compose",
+      "testGroup": "compose",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/composer/Composer.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "composer"
+      ],
+      "inert": [
+        "list",
+        "thread"
+      ],
+      "effect": "⇧⌘A opens the file picker (in the browser the hidden file input; in the app the system Open dialog); the paperclip's tooltip names the key",
+      "notes": "⇧⌘A"
+    },
+    {
+      "id": "composer.attachments",
+      "title": "Go to attachments (in the composer)",
+      "keys": [
+        "mod+alt+a"
+      ],
+      "paletteGroup": "Compose",
+      "testGroup": "compose",
+      "definedIn": "src/lib/keys.ts",
+      "handlers": [
+        {
+          "at": "src/features/composer/Composer.tsx",
+          "enabled": "always"
+        }
+      ],
+      "works": [
+        "composer"
+      ],
+      "inert": [
+        "list",
+        "thread"
+      ],
+      "effect": "⌥⌘A focuses the first attachment chip (a forward's chips are there from the start); with none it does nothing",
+      "notes": "⌥⌘A"
     },
     {
       "id": "ai.settings",
@@ -4285,10 +4549,61 @@
         "enter",
         "escape"
       ],
-      "effect": "Enter confirms (sends the unsubscribe), Esc cancels; every other key is swallowed",
+      "effect": "Enter confirms (sends the unsubscribe), Esc cancels; every other key is swallowed. Opening a program (safe default): Enter and Esc cancel, only Open anyway confirms",
       "source": "src/features/thread/ReadingParts.tsx",
       "works": [
         "confirm-dialog"
+      ],
+      "inert": []
+    },
+    {
+      "id": "attachmentChip.enter",
+      "testGroup": "reading-and-misc",
+      "scope": "attachments",
+      "keys": [
+        "enter"
+      ],
+      "effect": "Enter on a focused attachment chip opens it (a read-only copy in its app); a program (.command) asks first with Cancel as the default (Enter / Esc cancel). With no chip focused Enter stays Reply all",
+      "source": "src/features/thread/ReadingParts.tsx",
+      "works": [
+        "attachments"
+      ],
+      "inert": [
+        "thread"
+      ]
+    },
+    {
+      "id": "previewPanel.keys",
+      "testGroup": "reading-and-misc",
+      "scope": "preview",
+      "keys": [
+        "left",
+        "right",
+        "space",
+        "escape"
+      ],
+      "effect": "the panel holds every attachment of the conversation: ← / → step through them (wrapping) and the focused chip in the conversation follows behind it (expanding a folded message); Space or Esc close it and focus stays on the chip last shown; J, E, # … do nothing while it is open",
+      "source": "src/features/thread/ThreadView.tsx",
+      "works": [
+        "preview"
+      ],
+      "inert": []
+    },
+    {
+      "id": "composerChip.keys",
+      "testGroup": "compose",
+      "scope": "composer-attachments",
+      "keys": [
+        "left",
+        "right",
+        "space",
+        "backspace",
+        "escape"
+      ],
+      "effect": "on a composer attachment chip: ← / → move between chips, Space previews it (the panel holds the draft's attachments), ⌫ removes it (focus to the next chip, or the body), Esc back to the body at its caret (the composer stays open)",
+      "source": "src/features/composer/Composer.tsx",
+      "works": [
+        "composer-attachments"
       ],
       "inert": []
     },
@@ -4536,6 +4851,22 @@
         "mod+n"
       ],
       "accel": "mod+n"
+    },
+    {
+      "menu": "File",
+      "title": "Save Attachment",
+      "command": "attachment.save",
+      "keys": [
+        "mod+s"
+      ]
+    },
+    {
+      "menu": "File",
+      "title": "Save All Attachments",
+      "command": "attachment.saveAll",
+      "keys": [
+        "mod+shift+s"
+      ]
     },
     {
       "menu": "Edit",
