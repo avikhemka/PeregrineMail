@@ -1,13 +1,11 @@
 // Gmail signature import in Settings → Identities: status line, refresh / confirm view,
 // signature size warning, the Outlook hint, and the browser mock of the commands.
 import { describe, expect, it } from "vitest";
-import { renderToStaticMarkup } from "react-dom/server";
-import { GmailImportView, refreshFromGmail } from "./Identities";
+import { refreshFromGmail } from "./identityData";
 import {
   ago,
   formatKB,
   importStatusLine,
-  OUTLOOK_SIGNATURE_HINT,
   SIGNATURE_WARN_BYTES,
   signatureBytes,
   signatureSizeWarning,
@@ -56,32 +54,7 @@ describe("import status line", () => {
   });
 });
 
-describe("GmailImportView", () => {
-  const view = (s: SignatureImportStatus | undefined, confirming: string[] | null = null) =>
-    renderToStaticMarkup(<GmailImportView status={s} confirming={confirming} onRefresh={() => {}} onConfirm={() => {}} onCancel={() => {}} nowMs={NOW} />);
-
-  it("offers Refresh from Gmail with the last import time", () => {
-    const html = view({ ...base, state: "ok", lastImportedAt: NOW / 1000 - 7200 });
-    expect(html).toContain("Refresh from Gmail");
-    expect(html).toContain("Imported from Gmail 2 h ago.");
-    expect(html).not.toContain("disabled");
-  });
-
-  it("disables the button while importing and shows errors as status", () => {
-    expect(view({ ...base, state: "running" })).toMatch(/<button[^>]*disabled=""[^>]*>Importing…<\/button>/);
-    const html = view({ ...base, state: "error", error: { code: "offline", message: "Offline: couldn't reach Gmail." } });
-    expect(html).toContain('class="set-gmail-status is-bad"');
-    expect(html).toContain("couldn&#x27;t reach Gmail");
-  });
-
-  it("confirms before replacing a signature edited here, and notes a kept one", () => {
-    const html = view({ ...base, state: "ok", lastImportedAt: 1 }, ["me@example.com"]);
-    expect(html).toContain("You edited the saved Gmail signature of me@example.com here. Replace it with Gmail’s?");
-    expect(html).toContain("Keep mine");
-    const kept = view({ ...base, state: "ok", lastImportedAt: 1, gmailDiffers: ["me@example.com"] });
-    expect(kept).toContain("Gmail has a different signature for me@example.com; your edited copy was kept.");
-  });
-
+describe("Import from Gmail", () => {
   it("Refresh imports without overwriting first and asks only when Gmail's differs", async () => {
     const calls: boolean[] = [];
     const asked: string[][] = [];
@@ -100,12 +73,6 @@ describe("GmailImportView", () => {
     // A failed import (status undefined) asks nothing either.
     await refreshFromGmail(async () => undefined, (d) => asked.push(d));
     expect(asked).toEqual([]);
-  });
-
-  it("has the Outlook hint text for Microsoft 365 and IMAP accounts", () => {
-    expect(OUTLOOK_SIGNATURE_HINT).toBe(
-      "Paste your Outlook signature into a new saved signature, or pick a saved signature (one from Gmail works too). If your organisation adds signatures on the server, leave it at No signature to avoid two.",
-    );
   });
 });
 

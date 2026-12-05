@@ -58,7 +58,8 @@ import { effectiveView, splitsAsOf, splitsEnabled, stepSplit, useSplits } from "
 import { AiHost } from "../features/ai/AiHost";
 import { nextSnoozed } from "../features/snooze/model";
 import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
-import type { AiFocus, SectionId } from "../features/settings/SettingsPanel";
+import type { AiFocus, SettingsJump } from "../features/settings/SettingsPanel";
+import { lastSection, sectionId, type SectionId } from "../features/settings/registry";
 import { getSetting, useSettings } from "../features/settings/store";
 import { runUpdateNote } from "../features/settings/updateNote";
 import { autoSummaryStore } from "../features/ai/autoSummary";
@@ -242,6 +243,8 @@ export function Shell() {
   const [splitEditor, setSplitEditor] = useState<string | null | false>(false);
   // M6 settings (⌘, and palette); false = closed.
   const [settings, setSettings] = useState<SectionId | false>(false);
+  const [settingsJump, setSettingsJump] = useState<SettingsJump | null>(null);
+  const jumpSeq = useRef(0);
   const [, setSnoozeV] = useState(0);
   useEffect(() => snoozeStore.subscribe(() => setSnoozeV((n) => n + 1)), []);
   useEffect(() => startSnoozeEvents(), []);
@@ -1093,12 +1096,14 @@ export function Shell() {
     return true;
   }, !modal);
   // ── M6: settings. The panel's own handlers (registered later) close it again. ──
-  const openSettings = (s: SectionId) => () => {
+  /** Open Settings on a section (`null`: the last one visited this session), or on a row. */
+  const openSettings = (s: SectionId | null, row?: string) => () => {
     setPalette(false);
     setSheet(null);
     setAdding(false);
     setAiFocus(null);
-    setSettings(s);
+    setSettingsJump(row ? { row, n: ++jumpSeq.current } : null);
+    setSettings(s ?? lastSection());
     return true;
   };
   // AI cards ("AI settings", "Choose a model"), the ⇧A toast and the composer's writing-style
@@ -1112,17 +1117,23 @@ export function Shell() {
         setPalette(false);
         setSheet(null);
         setAdding(false);
+        setSettingsJump(null);
         setAiFocus({ focus, accountId, n: ++aiFocusSeq.current });
         setSettings("ai");
       }),
     [],
   );
-  useCommand("settings.open", openSettings("accounts"));
-  useCommand("settings.shortcuts", openSettings("shortcuts"));
-  useCommand("settings.appearance", openSettings("appearance"));
-  useCommand("settings.identities", openSettings("identities"));
+  useCommand("settings.open", openSettings(null));
   useCommand("settings.accounts", openSettings("accounts"));
+  useCommand("settings.compose", openSettings("compose"));
+  useCommand("settings.identities", openSettings("compose", "compose.signatures"));
+  useCommand("settings.reading", openSettings("reading"));
+  useCommand("settings.notifications", openSettings("notifications"));
+  useCommand("settings.time", openSettings("time"));
+  useCommand("settings.shortcuts", openSettings("shortcuts"));
   useCommand("ai.settings", openSettings("ai"));
+  useCommand("settings.general", openSettings("general"));
+  useCommand("settings.appearance", openSettings("general", "general.theme"));
   useCommand("settings.whatsNew", openSettings("whatsnew"));
   // The first launch of a new version: a quiet "Updated to <v> · What’s new" toast, once.
   const openWhatsNew = useRef(openSettings("whatsnew"));
@@ -1279,7 +1290,7 @@ export function Shell() {
     const t = targetRows();
     return t.length === 1 ? openRemindFor(t[0]) : false;
   }, listKeys);
-  useCommand("settings.reminders", openSettings("sending"));
+  useCommand("settings.reminders", openSettings("time", "time.remindMode"));
   useCommand("snooze.open", () => {
     const rt = remindTarget();
     if (rt) return openRemindFor(rt);
@@ -1716,15 +1727,18 @@ export function Shell() {
       )}
       {settings !== false && (
         <SettingsPanel
-          section={settings}
+          section={sectionId(settings)}
+          jump={settingsJump}
           aiFocus={aiFocus}
           onClose={() => {
             setSettings(false);
             setAiFocus(null);
+            setSettingsJump(null);
           }}
           onAddAccount={() => {
             setSettings(false);
             setAiFocus(null);
+            setSettingsJump(null);
             setAdding(true);
           }}
         />
@@ -1746,6 +1760,7 @@ export function Shell() {
               const a = accountsArr.find((x) => x.id === id);
               if (a) reauthAccount(a);
             },
+            openSetting: (section, row) => void openSettings(section, row)(),
           }}
           onClose={() => setPalette(false)}
         />

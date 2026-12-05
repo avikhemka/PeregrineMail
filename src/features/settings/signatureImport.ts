@@ -63,6 +63,3 @@ export function importStatusLine(s: SignatureImportStatus | undefined, nowMs = D
   const when = s.lastImportedAt ? `Imported from Gmail ${ago(s.lastImportedAt, nowMs)}` : "Imported from Gmail";
   return { text: parts.length ? `${when} · ${parts.join(", ")}.` : `${when}.`, bad: false };
 }
-
-export const OUTLOOK_SIGNATURE_HINT =
-  "Paste your Outlook signature into a new saved signature, or pick a saved signature (one from Gmail works too). If your organisation adds signatures on the server, leave it at No signature to avoid two.";

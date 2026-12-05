@@ -5,6 +5,27 @@ Each version lists what is **New**, what is **Improved**, what was **Fixed**, an
 sometimes a short **Under the hood** list. Numbers like (#12) are the pull requests
 the change shipped in.
 
+## Unreleased
+
+Settings, rebuilt: one line per setting, details on hover, and the rare stuff folded away.
+
+### New
+- Search Settings: `⌘F` (or `/`) inside Settings finds any setting by name, including ones tucked into a fold, and `↵` takes you to it.
+- `⌘K` now has an entry for every Settings section and for common settings ("Settings: Undo send", "Settings: Time zone", "Settings: Load remote images").
+- General has a "Collapse sidebar" switch (still `⌘\`).
+
+### Improved
+- Settings is nine sections instead of eleven, each on a key: `⌘1` Accounts, `⌘2` Compose, `⌘3` Reading, `⌘4` Notifications, `⌘5` Time, `⌘6` Shortcuts, `⌘7` AI, `⌘8` General, `⌘9` What's New. `⌘,` reopens the section you were last in.
+- The explanations under every setting are gone. Hover a setting's name (or rest on it with the keyboard) for a one-line description.
+- Settings you rarely touch sit behind a fold (Advanced, Time words, Exceptions, Per job, Limits). A dot on a closed fold means something inside is changed from its default.
+- Where things moved: signatures, message font, undo send and snippets are together in Compose; names, aliases, From rules and "Your domains" (was Internal domains) are in Accounts; time zone, working hours and reminders are in Time; theme is in General; the "New email from anywhere" hotkey is in Shortcuts; split editing is under Notifications.
+- Time zone offers every zone and follows your Mac by default.
+- AI settings look and behave like the rest of Settings, and every change confirms with a tick or shows its error next to the setting.
+- From the keyboard: `→` moves from the section list into the settings, `↓` / `↑` move between them, `←` goes back.
+
+### Under the hood
+- Settings sections are built from a registry, so a feature adds its settings without editing the Settings panel.
+
 ## 0.2.12 — 5 Dec 2026
 
 Get around a long conversation without the mouse, and see every button's shortcut when you hover it.

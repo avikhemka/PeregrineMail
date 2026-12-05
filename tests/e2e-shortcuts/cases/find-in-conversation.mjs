@@ -393,6 +393,10 @@ test("⌘F does nothing in another field, the composer, the sheet, Settings or t
   await noBar("settings");
   let s = await app.state();
   assert.ok(s.dialogs.includes("Settings") && !s.search, "Settings stays; search not opened");
+  // Inside Settings ⌘F is Settings' own search: Esc leaves it, the next Esc closes Settings.
+  assert.equal(s.focus?.label, "Search settings", "⌘F went to Search settings");
+  await app.press("escape");
+  await app.until((x) => !x.focus?.editable, "Esc leaves Search settings");
   await app.press("escape");
   await app.until((x) => !x.dialogs.length, "settings closed");
   await app.blur();

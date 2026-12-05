@@ -10,14 +10,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api, type AiProvider, type AiStatus } from "../../lib/api";
-import { accountColor } from "../../lib/format";
 import type { AccountLive } from "../../app/data";
 import { describeAiError, type AiErrorView } from "./errors";
 import { providerLabel } from "./settingsForm";
 import { aiBus, openAiSettings, refreshAiStatus } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard } from "./ui";
-import { setSetting, useSettings } from "../settings/store";
+import { Row, Switch, useSetting } from "../settings/ui";
 
 /** The writing-style box of an account (Settings focuses it from the composer link). */
 export const styleBoxId = (accountId: string) => `ai-style-${accountId}`;
@@ -89,80 +88,13 @@ export function StyleLine({ on, hasProfile, accountId }: { on: boolean; hasProfi
   );
 }
 
-/** Settings → AI: one profile per account. */
-export function StyleSettings({
-  accounts,
-  status,
-  provider,
-  autoFocus,
-  focusAccount,
-  initial,
-}: {
-  accounts: AccountLive[];
-  status: AiStatus | null;
-  provider: AiProvider;
-  autoFocus?: boolean;
-  /** With autoFocus: the account whose box gets the cursor (else the first). */
-  focusAccount?: string;
-  /** Tests: profiles already loaded (no `ai_style_get`). */
-  initial?: Record<string, string>;
-}) {
-  const ref = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!autoFocus) return;
-    const box = () =>
-      (focusAccount ? ref.current?.querySelector<HTMLTextAreaElement>(`#${CSS.escape(styleBoxId(focusAccount))}`) : null) ??
-      ref.current?.querySelector<HTMLTextAreaElement>("textarea");
-    (box()?.closest("li") ?? ref.current)?.scrollIntoView({ block: "start" });
-    // That account's box (else the first), once its profile has loaded.
-    const t = setTimeout(() => box()?.focus(), 60);
-    return () => clearTimeout(t);
-  }, [autoFocus, focusAccount]);
-  return (
-    <section className="ai-set-sec" aria-labelledby="ai-style-h" ref={ref}>
-      <h3 id="ai-style-h">Your writing style</h3>
-      <p className="ai-help">
-        Notes on how you write: greetings and sign-offs, length, tone, phrases you use. With “Write in my style” on, an
-        AI draft gets these notes plus up to 12 of your own sent emails (ones to the same people first). “Generate from my
-        sent mail” sends the text of about 36 of your recent sent emails from that account to {providerLabel(provider)} to
-        write the notes for you: quoted text and signatures are removed, but names inside the emails (greetings, people
-        you mention) are included. Nothing is saved until you press Save.
-      </p>
-      <WriteInMyStyle />
-      {accounts.length === 0 ? (
-        <p className="ai-help ai-help--empty">No accounts yet.</p>
-      ) : (
-        <ul className="ai-styles">
-          {accounts.map((a) => (
-            <StyleAccount
-              key={a.id}
-              account={a}
-              enabled={status?.perAccountEnabled[a.id] !== false}
-              provider={provider}
-              initial={initial ? (initial[a.id] ?? "") : undefined}
-            />
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
 /** "Write in my style" (`ai.useWritingStyle`, on by default): the composer bar follows it. */
 export function WriteInMyStyle() {
-  const on = useSettings().values["ai.useWritingStyle"];
+  const s = useSetting("ai.useWritingStyle");
   return (
-    <label className="ai-acc ai-auto-row" data-tip={styleSwitchTitle(true)}>
-      <span className="ai-auto-label">
-        Write in my style
-        <span className="ai-auto-sub">AI drafts use your notes below and a few of your own sent emails. The composer shows “Using your writing style”.</span>
-      </span>
-      <span className="ai-spacer" />
-      <span className="ai-switch ai-switch--only">
-        <input type="checkbox" aria-label="Write in my style" checked={on} onChange={(e) => void setSetting("ai.useWritingStyle", e.target.checked)} />
-        <span className="ai-switch-track" aria-hidden="true" />
-      </span>
-    </label>
+    <Row id="ai.style" state={s.state}>
+      <Switch label="Write in my style" checked={s.value} onChange={(v) => void s.set(v)} />
+    </Row>
   );
 }
 
@@ -219,7 +151,7 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
       const t = await api.aiStyleSet(id, text);
       setSaved(t);
       setText(t);
-      setNote(t ? "Saved. Drafts written in your style follow these notes." : "Removed.");
+      setNote(t ? "Saved" : "Removed");
       void refreshAiStatus();
     } catch (e) {
       const x = e as { code?: string; message?: string };
@@ -243,8 +175,8 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
         setPhase("idle");
         setNote(
           styleLength(t) > STYLE_MAX
-            ? `Written from your sent mail, but longer than ${STYLE_MAX} characters: shorten it, then Save.`
-            : "Written from your sent mail. Read it through, change anything that isn’t you, then Save.",
+            ? `Longer than ${STYLE_MAX} characters: shorten it, then Save.`
+            : "Read it through, then Save.",
         );
       },
       onError: (e) => {
@@ -266,23 +198,17 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
 
   const boxId = styleBoxId(id);
   return (
-    <li className="ai-style">
-      <label className="ai-style-head" htmlFor={boxId}>
-        <span className="acc-dot" style={{ ["--acc" as string]: accountColor(account.color) }} />
-        <span className="ai-acc-email">{account.email}</span>
-        <span className="ai-spacer" />
-        <span className={`ai-style-count${over ? " is-bad" : ""}`} data-tip={`At most ${STYLE_MAX} characters`}>
-          {len.toLocaleString("en-US")} / {STYLE_MAX.toLocaleString("en-US")}
-        </span>
-      </label>
+    <div className="ai-style">
       <textarea
         id={boxId}
-        className={`ai-field ai-style-text${over ? " is-bad" : ""}`}
+        data-jump={`ai.styleNotes:${id}`}
+        className={`set-field ai-style-text${over ? " is-bad" : ""}`}
         rows={6}
         value={text}
         readOnly={phase === "generating" || phase === "loading"}
         aria-busy={phase === "generating" || phase === "loading"}
         aria-invalid={over}
+        aria-label={`Style notes for ${account.email}`}
         placeholder={
           phase === "loading"
             ? "Loading…"
@@ -301,44 +227,55 @@ export function StyleAccount({ account, enabled, provider, initial }: { account:
         }}
       />
       <div className="ai-style-actions">
-        <button className="ai-btn ai-btn--go" onClick={() => void save()} disabled={!canSaveStyle(phase, over, dirty)} data-tip="Save these notes" data-keys="mod+enter">
-          {phase === "saving" ? "Saving…" : "Save"}
-        </button>
-        {dirty && !busy && (
-          <button className="ai-btn ai-btn--quiet" onClick={() => setText(saved)} data-tip="Go back to the saved notes">
-            Revert
-          </button>
+        <span className={`ai-style-count${over ? " is-bad" : ""}`} data-tip={`At most ${STYLE_MAX} characters`}>
+          {len.toLocaleString("en-US")} / {STYLE_MAX.toLocaleString("en-US")}
+        </span>
+        {phase === "generating" ? (
+          <span className="ai-status" role="status">
+            <span className="ai-pulse" aria-hidden="true" />
+            {text ? "Writing…" : "Reading your sent mail…"}
+          </span>
+        ) : (
+          note && !err && (
+            <span className="ai-note" role="status">
+              {note}
+            </span>
+          )
         )}
         <span className="ai-spacer" />
         {phase === "generating" ? (
-          <>
-            <span className="ai-status" role="status">
-              <span className="ai-pulse" aria-hidden="true" />
-              {text ? "Writing your style notes…" : "Reading your sent mail…"}
-            </span>
-            <button className="ai-btn ai-btn--quiet" onClick={stop} data-tip="Stop and keep what was there">
-              Stop
-            </button>
-          </>
+          <button className="set-btn set-btn--quiet" onClick={stop} data-tip="Stop and keep what was there">
+            Stop
+          </button>
         ) : (
           <button
-            className="ai-btn"
+            className="set-btn set-btn--quiet"
             onClick={generate}
             disabled={!enabled || busy}
             data-tip={
               enabled
-                ? `Sends about 36 of your recent sent emails from ${account.email} (quoted text and signatures removed; names in the text included) to ${providerLabel(provider)}`
-                : `AI is off for ${account.email}: turn it on under Accounts to generate`
+                ? `Sends about 36 of your recent sent emails (quotes and signatures removed; names included) to ${providerLabel(provider)}`
+                : `AI is off for ${account.email}`
             }
           >
             Generate from my sent mail
           </button>
         )}
+        {dirty && !busy && (
+          <button className="set-btn set-btn--quiet" onClick={() => setText(saved)} data-tip="Go back to the saved notes">
+            Revert
+          </button>
+        )}
+        <button className="set-btn set-btn--go" onClick={() => void save()} disabled={!canSaveStyle(phase, over, dirty)} data-tip="Save these notes" data-keys="mod+enter">
+          {phase === "saving" ? "Saving…" : "Save"}
+        </button>
       </div>
-      {!enabled && <p className="ai-help">AI is off for this account, so its notes are never sent. Turn it on under Accounts to use them.</p>}
-      {over && <p className="ai-help is-bad" role="alert">Too long by {(len - STYLE_MAX).toLocaleString("en-US")} characters.</p>}
+      {over && (
+        <div className="set-row-err" role="alert">
+          Too long by {(len - STYLE_MAX).toLocaleString("en-US")} characters.
+        </div>
+      )}
       {err && <AiErrorCard err={err} onRetry={generate} compact />}
-      {note && !err && <p className="ai-note" role="status">{note}</p>}
-    </li>
+    </div>
   );
 }

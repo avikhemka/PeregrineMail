@@ -4,6 +4,7 @@
 
 import type { AccountSummary, Mailbox, Participant, SplitSummary, View } from "../../lib/api";
 import type { CommandInfo } from "../../lib/keys";
+import type { SectionId } from "../settings/registry";
 import type { Rankable } from "./fuzzy";
 
 export type ItemKind = "command" | "mailbox" | "split" | "contact" | "recent" | "search";
@@ -28,7 +29,8 @@ export type PaletteAction =
   | { kind: "view"; view: View }
   | { kind: "compose"; to: Participant }
   | { kind: "search"; query: string }
-  | { kind: "reauth"; accountId: string };
+  | { kind: "reauth"; accountId: string }
+  | { kind: "setting"; section: SectionId; row: string };
 
 /** Words that should find a command without being in its title. */
 const ALIASES: Record<string, string> = {
@@ -69,6 +71,21 @@ export function commandItems(cmds: readonly CommandInfo[]): PaletteItem[] {
       keys: c.keys,
       weight: 1,
       action: { kind: "command", id: c.id },
+    }));
+}
+
+/** "Settings: Undo send" for each Settings row marked for the palette: opens Settings on that row. */
+export function settingItems(rows: readonly { id: string; label: string; section: SectionId; keywords?: string[]; palette?: boolean }[]): PaletteItem[] {
+  return rows
+    .filter((r) => r.palette)
+    .map((r) => ({
+      key: `setting:${r.id}`,
+      kind: "command",
+      title: `Settings: ${r.label}`,
+      keywords: ["settings preferences", ...(r.keywords ?? [])].join(" "),
+      tag: "Settings",
+      weight: 0.96,
+      action: { kind: "setting", section: r.section, row: r.id },
     }));
 }
 

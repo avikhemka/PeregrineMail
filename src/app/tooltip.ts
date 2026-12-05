@@ -140,6 +140,14 @@ function render(tip: HTMLElement, label: string, keys: string[]): void {
   }
 }
 
+let showForImpl: ((el: HTMLElement) => void) | null = null;
+
+/** Show `el`'s tip now, without a pointer (Settings: a row control resting under keyboard focus).
+ *  Any key, press or blur hides it again. */
+export function showTipFor(el: HTMLElement): void {
+  showForImpl?.(el);
+}
+
 /** Install the delegated listeners once (main.tsx). Returns an uninstall (tests). */
 export function installTooltips(doc: Document = document): () => void {
   const win = doc.defaultView ?? window;
@@ -312,6 +320,14 @@ export function installTooltips(doc: Document = document): () => void {
     hide();
   };
 
+  showForImpl = (el) => {
+    clearTimer();
+    current = el;
+    suppressed = null;
+    awaitingMove = false;
+    show(el);
+  };
+
   const opts = { capture: true, passive: true } as const;
   doc.addEventListener("pointerover", onOver, opts);
   doc.addEventListener("pointerout", onOut, opts);
@@ -323,6 +339,7 @@ export function installTooltips(doc: Document = document): () => void {
   win.addEventListener("blur", onBlur);
   return () => {
     hide();
+    showForImpl = null;
     doc.removeEventListener("pointerover", onOver, opts);
     doc.removeEventListener("pointerout", onOut, opts);
     doc.removeEventListener("pointermove", onMove, opts);

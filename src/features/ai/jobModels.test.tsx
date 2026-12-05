@@ -75,7 +75,7 @@ describe("per-job model resolution", () => {
   });
 });
 
-describe("Model for each job (Settings → AI)", () => {
+describe("Per job (Settings › AI)", () => {
   const render = (s: AiStatus, p: "openrouter" | "anthropic", models: AiModel[] | null) =>
     renderToStaticMarkup(
       <JobModelsView provider={p} defaultModel={s.providers?.[p]?.defaultModel ?? null} rows={jobRows(s, p, models)} models={models} onPick={() => {}} onReset={() => {}} />,
@@ -83,15 +83,13 @@ describe("Model for each job (Settings → AI)", () => {
 
   it("shows the default, chosen models with their price, and a quiet stale warning", () => {
     const html = render(status(), "openrouter", OR_MODELS);
-    expect(html).toContain("Model for each job");
     expect(html).toContain("Writing drafts");
     expect(html).toContain("Claude Sonnet 4.5");
     expect(html).toContain("$3 in · $15 out");
     expect(html).toContain("Default (GPT-5 Mini)");
     expect(html).toContain("$0.25 in · $2 out");
     expect(html).toContain("OpenRouter no longer offers gone/model; using the default.");
-    expect(html).toContain("Reset all to default");
-    expect(html).toContain("Cheaper, faster models suit automatic summaries");
+    expect(html).toContain(">Reset all<");
   });
 
   it("flags a choice that left the model list even before the backend says so", () => {
@@ -106,7 +104,7 @@ describe("Model for each job (Settings → AI)", () => {
   it("no reset link while every job uses the default", () => {
     const s = status({ providers: { openrouter: { configured: true, defaultModel: "openai/gpt-5-mini" } } });
     const html = render(s, "openrouter", OR_MODELS);
-    expect(html).not.toContain("Reset all to default");
+    expect(html).not.toContain(">Reset all<");
     expect(html.match(/>Default \(GPT-5 Mini\)</g)).toHaveLength(8);
   });
 

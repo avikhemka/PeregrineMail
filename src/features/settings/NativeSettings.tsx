@@ -1,11 +1,12 @@
-// Settings → General, macOS: the global "New Email" shortcut (off until you record one) and the
-// default mail app (Peregrine becomes the mailto: handler only when you click "Make default").
+// macOS rows: the global "New email from anywhere" shortcut (Settings › Shortcuts; off until you
+// record one) and the default mail app (Settings › General; Peregrine becomes the mailto:
+// handler only when you click "Make default").
 
 import { useEffect, useState } from "react";
 import { api, type MailAppStatus } from "../../lib/api";
 import { chordFromEvent, displayKeys, isImeKey } from "../../lib/keys";
 import { validateHotkey } from "./schema";
-import { Row, SaveNote, type SaveState } from "./ui";
+import { RowMenu, Row, useSetting, type SaveState } from "./ui";
 
 /** A keydown while recording → what to do with it. */
 export type RecordStep = { kind: "ignore" } | { kind: "cancel" } | { kind: "set"; chord: string } | { kind: "reject"; reason: string };
@@ -19,46 +20,24 @@ export function recordStep(e: { key: string; code?: string; metaKey?: boolean; c
 }
 
 export function hotkeyLabel(chord: string | null): string {
-  return chord ? displayKeys(chord).join("") : "None";
+  return chord ? displayKeys(chord).join("") : "Off";
 }
 
-export function NewEmailHotkeyView({
-  value,
-  recording,
-  state,
-  onRecord,
-  onClear,
-}: {
-  value: string | null;
-  recording: boolean;
-  state: SaveState;
-  onRecord: () => void;
-  onClear: () => void;
-}) {
+export function NewEmailHotkeyView({ value, recording, state, onRecord, onClear }: { value: string | null; recording: boolean; state: SaveState; onRecord: () => void; onClear: () => void }) {
   return (
-    <Row
-      title="New Email from anywhere"
-      help="A shortcut that works in every app: it opens Peregrine with a new email. Use two of ⌘, ⌃ and ⌥ with a letter or digit (for example ⌃⌥N). Off until you record one."
-      aside={<SaveNote state={state} />}
-    >
-      <span className="set-hotkey">
-        <kbd className="set-hotkey-keys" aria-label="Current shortcut">
-          {recording ? "Press a shortcut…" : hotkeyLabel(value)}
-        </kbd>
-        <button type="button" className="set-btn" onClick={onRecord} aria-pressed={recording}>
-          {recording ? "Cancel" : value ? "Change…" : "Record shortcut…"}
-        </button>
-        {value && !recording && (
-          <button type="button" className="set-btn" onClick={onClear}>
-            Turn off
-          </button>
-        )}
-      </span>
+    <Row id="shortcuts.global" state={state} menu={value && !recording ? <RowMenu label="More for New email from anywhere" items={[{ label: "Turn off", onSelect: onClear }]} /> : undefined}>
+      <kbd className={`set-hotkey${value ? "" : " is-off"}`} aria-label="Current shortcut">
+        {recording ? "Press keys…" : hotkeyLabel(value)}
+      </kbd>
+      <button type="button" className="set-btn" onClick={onRecord} aria-pressed={recording} data-tip={recording ? undefined : "Use two of ⌘ ⌃ ⌥ with a letter or digit"}>
+        {recording ? "Cancel" : value ? "Change" : "Record"}
+      </button>
     </Row>
   );
 }
 
-export function NewEmailHotkey({ value, write, state, fail }: { value: string | null; write: (v: string | null) => Promise<unknown>; state: SaveState; fail: (reason: string) => void }) {
+export function NewEmailHotkey() {
+  const s = useSetting("app.newEmailHotkey");
   const [recording, setRecording] = useState(false);
   useEffect(() => {
     if (!recording) return;
@@ -70,25 +49,21 @@ export function NewEmailHotkey({ value, write, state, fail }: { value: string | 
       const step = recordStep(e);
       if (step.kind === "ignore") return;
       setRecording(false);
-      if (step.kind === "set") void write(step.chord);
-      else if (step.kind === "reject") fail(step.reason);
+      if (step.kind === "set") void s.set(step.chord);
+      else if (step.kind === "reject") s.saver.fail(step.reason);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [recording, write, fail]);
-  return <NewEmailHotkeyView value={value} recording={recording} state={state} onRecord={() => setRecording((r) => !r)} onClear={() => void write(null)} />;
+  }, [recording]); // eslint-disable-line react-hooks/exhaustive-deps
+  return <NewEmailHotkeyView value={s.value} recording={recording} state={s.state} onRecord={() => setRecording((r) => !r)} onClear={() => void s.set(null)} />;
 }
 
 export function DefaultMailAppView({ status, busy, error, onMakeDefault }: { status: MailAppStatus | null; busy: boolean; error: string | null; onMakeDefault: () => void }) {
-  const help = !status
-    ? "Checking…"
-    : status.isDefault
-      ? "Peregrine opens email links (mailto:) from every app."
-      : `Email links (mailto:) open in ${status.current ? appName(status.current) : "no app"}. Make Peregrine the default to write them here.`;
+  const state: SaveState | undefined = error ? { kind: "error", reason: error, n: 1 } : undefined;
   return (
-    <Row title="Default mail app" help={help} aside={error ? <span className="set-note is-bad" role="alert">{error}</span> : undefined}>
+    <Row id="general.defaultMail" state={state} value={status && !status.isDefault && status.current ? `Now ${appName(status.current)}` : undefined}>
       {status?.isDefault ? (
-        <span className="set-note">Peregrine is the default</span>
+        <span className="set-ok">Default</span>
       ) : (
         <button type="button" className="set-btn" disabled={!status || !status.canSet || busy} onClick={onMakeDefault} data-tip={status && !status.canSet ? "Only the installed Peregrine.app can be the default." : undefined}>
           Make default

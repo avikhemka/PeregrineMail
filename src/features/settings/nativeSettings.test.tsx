@@ -37,18 +37,19 @@ describe("global New Email shortcut", () => {
   });
 
   it("shows the current shortcut and the right buttons", () => {
-    expect(hotkeyLabel(null)).toBe("None");
+    expect(hotkeyLabel(null)).toBe("Off");
     expect(hotkeyLabel("ctrl+alt+n")).toBe("⌃⌥N");
     const off = renderToStaticMarkup(<NewEmailHotkeyView value={null} recording={false} state={{ kind: "idle" }} onRecord={() => {}} onClear={() => {}} />);
-    expect(off).toContain("None");
-    expect(off).toContain("Record shortcut…");
-    expect(off).not.toContain("Turn off");
+    expect(off).toContain(">Off<");
+    expect(off).toContain(">Record<");
+    expect(off).not.toContain("More for New email from anywhere");
     const on = renderToStaticMarkup(<NewEmailHotkeyView value="mod+alt+n" recording={false} state={{ kind: "idle" }} onRecord={() => {}} onClear={() => {}} />);
     expect(on).toContain("⌘⌥N");
-    expect(on).toContain("Change…");
-    expect(on).toContain("Turn off");
+    expect(on).toContain(">Change<");
+    // Turn off sits in the row's ⋯ menu.
+    expect(on).toContain('aria-label="More for New email from anywhere"');
     const rec = renderToStaticMarkup(<NewEmailHotkeyView value="mod+alt+n" recording state={{ kind: "idle" }} onRecord={() => {}} onClear={() => {}} />);
-    expect(rec).toContain("Press a shortcut…");
+    expect(rec).toContain("Press keys…");
     expect(rec).toContain("Cancel");
   });
 });
@@ -56,18 +57,17 @@ describe("global New Email shortcut", () => {
 describe("default mail app", () => {
   it("offers Make default only when Peregrine is not the default", () => {
     const other = renderToStaticMarkup(<DefaultMailAppView status={{ isDefault: false, current: "com.apple.mail", canSet: true }} busy={false} error={null} onMakeDefault={() => {}} />);
-    expect(other).toContain("open in Mail");
+    expect(other).toContain("Now Mail");
     expect(other).toMatch(/<button[^>]*>Make default<\/button>/);
     expect(other).not.toMatch(/disabled/);
     const mine = renderToStaticMarkup(<DefaultMailAppView status={{ isDefault: true, current: "com.peregrine.app", canSet: true }} busy={false} error={null} onMakeDefault={() => {}} />);
-    expect(mine).toContain("Peregrine is the default");
+    expect(mine).toContain(">Default<");
     expect(mine).not.toContain("Make default");
     // A dev build (not the installed bundle) cannot be the default.
     const dev = renderToStaticMarkup(<DefaultMailAppView status={{ isDefault: false, current: null, canSet: false }} busy={false} error={null} onMakeDefault={() => {}} />);
     expect(dev).toMatch(/<button[^>]*disabled=""[^>]*>Make default/);
-    expect(dev).toContain("open in no app");
     const loading = renderToStaticMarkup(<DefaultMailAppView status={null} busy={false} error={null} onMakeDefault={() => {}} />);
-    expect(loading).toContain("Checking…");
+    expect(loading).toMatch(/<button[^>]*disabled=""[^>]*>Make default/);
   });
 
   it("names well-known mail apps", () => {

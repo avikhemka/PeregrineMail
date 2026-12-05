@@ -157,7 +157,7 @@ export const COMMANDS = {
     "when-picker": "with the Remind picker open: toggles the mode in its header, 'if no reply' ↔ 'regardless'",
   }, "⌘⇧H and ⌘⌥R (alias). In the Remind picker the field has the caret, so the picker's own onKey runs it."),
   "remind.open": c("triage", ["palette"], [], "palette only: 'Remind me…' opens the Remind picker for the cursor / open conversation; a time sets the bell on its row"),
-  "settings.reminders": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Sending (Scheduling and Reminders)"),
+  "settings.reminders": c("ai-search-palette", ["palette"], [], "palette only ('Settings: Reminders'): Settings opens on Time, on the reminder rows"),
   "composer.from": c("compose", ["composer"], ["list", "thread"], "the From switcher opens (and closes on a second press)", "⌘⇧F"),
   "composer.signature": c("compose", ["composer", "palette"], ["list", "thread"], {
     composer: "the 'Signature for this email' picker opens from any field (and closes on a second press); picking replaces only the signature",
@@ -201,16 +201,21 @@ export const COMMANDS = {
     sheet: "? again closes the sheet (its close key, the user's binding)",
   }, "?"),
   "settings.open": c("ai-search-palette", ["list", "thread", "search", "settings", "sheet", "add-account"], ["typing", "composer"], {
-    list: "Settings opens on Accounts", settings: "⌘, again closes Settings", "add-account": "Add account closes and Settings opens on Accounts in its place (one dialog)", sheet: "the sheet closes and Settings opens on Shortcuts (the sheet's footer advertises ⌘,; the sheet handles the key itself)",
+    list: "Settings opens on the section last visited this session (Accounts the first time)", settings: "⌘, again closes Settings", "add-account": "Add account closes and Settings opens on Accounts in its place (one dialog)", sheet: "the sheet closes and Settings opens on Shortcuts (the sheet's footer advertises ⌘,; the sheet handles the key itself)",
   }, "⌘,"),
   "settings.shortcuts": c("ai-search-palette", ["palette", "sheet"], [], "palette: Settings opens on Shortcuts. Sheet: its 'Change shortcuts' link runs it"),
-  "settings.appearance": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Appearance"),
-  "settings.identities": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Identities"),
+  "settings.appearance": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on General, on the Appearance row"),
+  "settings.identities": c("ai-search-palette", ["palette"], [], "palette only ('Settings: Signatures'): Settings opens on Compose, on the signatures"),
   "settings.accounts": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Accounts"),
+  "settings.compose": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Compose"),
+  "settings.reading": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Reading"),
+  "settings.notifications": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Notifications"),
+  "settings.time": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on Time"),
+  "settings.general": c("ai-search-palette", ["palette"], [], "palette only: Settings opens on General"),
   "settings.whatsNew": c("ai-search-palette", ["palette", "update-note"], [], {
     palette: "Settings opens on What’s New: every version from CHANGELOG.md, newest first, the running one marked 'You’re on this version'",
     "update-note": "the toast's 'What’s new' opens Settings on What’s New; the toast shows once per version (a reload does not bring it back), never on a first run or with 'Show what’s new after updates' off",
-  }, "no key; What’s New is the last section (after General), so ⌘1–⌘0 still jump to the first ten"),
+  }, "no command key; inside Settings What’s New is ⌘9"),
 
   // ── reading and the rest ─────────────────────────────────────────────
   "thread.loadImages": c("reading-and-misc", ["thread"], ["list", "typing", "composer", "settings", "confirm-dialog"], "blocked remote images in the expanded messages load (the 'images blocked' bar goes); with none blocked ⇧I does nothing", "⇧I"),
@@ -298,9 +303,13 @@ export const LOCAL_KEYS = [
   // sheet
   k("sheet.keys", "ai-search-palette", "sheet", ["escape", "?", "down", "up", "pagedown", "pageup", "a", "backspace"], "Esc / ? close; arrows / pages scroll; letters type into the filter (from anywhere in the sheet, and on while held, ⌫ too); every other key is swallowed", "src/features/shortcuts/sheet.ts", 'if (e.key === "Escape") return { kind: "close" }'),
   // settings
-  k("settings.sectionKeys", "ai-search-palette", "settings", ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9", "mod+0"], "⌘1…⌘9, ⌘0 jump to Accounts, Identities, Sending, Reading, Notifications, Appearance, Shortcuts, Splits, AI, General", "src/features/settings/SettingsPanel.tsx", "/^Digit[0-9]$/.test(e.code)"),
-  k("settings.navKeys", "ai-search-palette", "settings", ["j", "k", "down", "up"], "with focus in the section list, J / K / arrows move between sections", "src/features/settings/SettingsPanel.tsx", 'e.key === "ArrowDown" || e.key === "j"'),
-  k("settings.jobModelMenu", "ai-search-palette", "settings", ["down", "up", "enter", "escape"], "Settings → AI → Model for each job: a row's model list opens with the cursor in its search; ↓/↑ move, ↵ picks, Esc closes only the list (focus back on the row, Settings stays open)", "src/features/ai/JobModels.tsx", 'if (e.key === "Escape")'),
+  k("settings.sectionKeys", "ai-search-palette", "settings", ["mod+1", "mod+2", "mod+3", "mod+4", "mod+5", "mod+6", "mod+7", "mod+8", "mod+9", "mod+0"], "⌘1…⌘9 jump to Accounts, Compose, Reading, Notifications, Time, Shortcuts, AI, General, What’s New; ⌘0 does nothing", "src/features/settings/SettingsPanel.tsx", "/^Digit[0-9]$/.test(e.code)"),
+  k("settings.navKeys", "ai-search-palette", "settings", ["j", "k", "down", "up"], "with focus in the section list, J / K / arrows move between sections (wrapping)", "src/features/settings/SettingsPanel.tsx", 'e.key === "ArrowDown" || e.key === "j"'),
+  k("settings.contentKeys", "ai-search-palette", "settings", ["right", "enter", "down", "up", "left"], "→ or ↵ in the section list goes to the first setting; ↓ / ↑ go from setting to setting (not inside a field or an open list); ← goes back to the section list; J / K typed in a field stay in the field", "src/features/settings/SettingsPanel.tsx", 'e.key === "ArrowRight" || e.key === "Enter"'),
+  k("settings.search", "ai-search-palette", "settings", ["mod+f", "/", "down", "up", "enter", "escape"], "⌘F or / (outside a field) focus Search settings; ↓ / ↑ move through the results, ↵ goes to the setting (its fold opens, the row flashes, its control has focus); Esc clears the search, then leaves the field, then closes Settings", "src/features/settings/SettingsPanel.tsx", '(plainMod && e.code === "KeyF")'),
+  k("settings.fold", "ai-search-palette", "settings", ["space", "enter"], "Space / ↵ on a fold (Advanced, Time words, Exceptions…) opens and closes it; it stays as left the next time Settings opens", "src/features/settings/ui.tsx", "onClick={() => setOpen(!open)}"),
+  k("settings.deepLink", "ai-search-palette", "palette", ["enter"], "↵ on a 'Settings: …' row (Settings: Undo send) opens Settings on that setting: its section, its fold open, the row flashing, its control focused", "src/features/palette/Palette.tsx", 'a.kind === "setting"'),
+  k("settings.jobModelMenu", "ai-search-palette", "settings", ["down", "up", "enter", "escape"], "Settings › AI › Per job (a fold): a row's model list opens with the cursor in its search; ↓/↑ move, ↵ picks, Esc closes only the list (focus back on the row, Settings stays open)", "src/features/ai/JobModels.tsx", 'if (e.key === "Escape")'),
   k("settings.recordShortcut", "ai-search-palette", "settings", ["escape", "any"], "recording a binding: every key is captured (a sequence after 900 ms), a held key once; Esc with nothing typed cancels; a click elsewhere, focus in a text field (the search box) or 8 s with no key ends it with nothing bound", "src/features/settings/Shortcuts.tsx", 'e.key === "Escape" && !r.chords.length'),
   // pickers and dialogs
   k("movePicker.keys", "triage", "move-picker", ["down", "up", "ctrl+n", "ctrl+p", "enter", "shift+enter"], "move the active mailbox; Enter moves there; ⇧Enter adds the Gmail label only", "src/features/triage/MovePicker.tsx", "onPick(cur, e.shiftKey && gmailLabel(cur))"),

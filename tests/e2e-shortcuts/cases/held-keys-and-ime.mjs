@@ -515,7 +515,7 @@ test("Search: keys pressed after ↵ but before the results arrive do nothing to
 async function shortcutsSection(app) {
   await app.press("mod+,");
   await app.until((s) => has(s, "Settings"), "Settings");
-  await app.press("mod+7");
+  await app.press("mod+6");
   await app.until((s) => s.settingsSection === "Shortcuts", "Shortcuts");
 }
 

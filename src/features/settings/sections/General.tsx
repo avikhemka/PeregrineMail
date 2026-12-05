@@ -1,0 +1,68 @@
+// Settings › General: appearance, the sidebar, open at login, the default mail app, and (folded)
+// the settings file.
+
+import { showToast } from "../../../app/toasts";
+import { errorText, settingsApi } from "../api";
+import { DefaultMailApp } from "../NativeSettings";
+import { registerSettingsGroup } from "../registry";
+import { useSettings } from "../store";
+import { Fold, Row, Segmented, Switch, useSetting } from "../ui";
+import type { Theme } from "../schema";
+
+registerSettingsGroup({
+  id: "general.main",
+  section: "general",
+  order: 10,
+  rows: [
+    { id: "general.theme", label: "Appearance", tip: "Auto follows macOS.", keywords: ["theme", "dark mode", "light mode"], keys: ["appearance.theme"], palette: true },
+    { id: "general.sidebar", label: "Collapse sidebar", tip: "Shrinks the sidebar to a rail of icons.", keywords: ["layout", "rail"], keys: ["layout.sidebarCollapsed"] },
+    { id: "general.openAtLogin", label: "Open at login", tip: "Scheduled sends, snoozes and reminders only run while Peregrine is open.", keywords: ["startup", "launch", "login items"], keys: ["app.launchAtLogin"], palette: true },
+    { id: "general.defaultMail", label: "Default mail app", tip: "mailto: links open in Peregrine.", keywords: ["mailto", "handler"] },
+    { id: "general.settingsFile", label: "Settings file", tip: "settings.json holds these settings; keys and tokens stay in the Keychain.", keywords: ["settings.json", "backup", "finder"], fold: "general.advanced" },
+  ],
+  render: () => <General />,
+});
+
+function General() {
+  const theme = useSetting("appearance.theme");
+  const sidebar = useSetting("layout.sidebarCollapsed");
+  const login = useSetting("app.launchAtLogin");
+  const { path } = useSettings();
+  return (
+    <>
+      <Row id="general.theme" state={theme.state}>
+        <Segmented<Theme>
+          label="Appearance"
+          value={theme.value}
+          onChange={(v) => void theme.set(v)}
+          options={[
+            { value: "system", label: "Auto" },
+            { value: "light", label: "Light" },
+            { value: "dark", label: "Dark" },
+          ]}
+        />
+      </Row>
+      <Row id="general.sidebar" state={sidebar.state} cmd="layout.toggleSidebar">
+        <Switch label="Collapse sidebar" checked={sidebar.value} onChange={(v) => void sidebar.set(v)} />
+      </Row>
+      <Row id="general.openAtLogin" state={login.state}>
+        <Switch label="Open at login" checked={login.value} onChange={(v) => void login.set(v)} />
+      </Row>
+      <DefaultMailApp />
+      <Fold id="general.advanced" label="Advanced">
+        {() => (
+          <Row id="general.settingsFile">
+            <button
+              type="button"
+              className="set-btn"
+              data-tip={path || undefined}
+              onClick={() => void settingsApi.revealFile().catch((e) => showToast({ text: "Couldn’t show the file", detail: errorText(e), tone: "danger" }))}
+            >
+              Show in Finder
+            </button>
+          </Row>
+        )}
+      </Fold>
+    </>
+  );
+}

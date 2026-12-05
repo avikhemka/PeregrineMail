@@ -473,12 +473,13 @@ test("In a Settings text field Esc leaves the field first, then closes Settings;
   const before = await app.state();
   await app.press("mod+,");
   await app.until((x) => x.dialogs.includes("Settings"), "settings");
-  // Find any text field in Settings (Identities has name/signature fields; AI has the key).
+  // Find any text field in a section (Compose has Undo send; Shortcuts its find box). Not the
+  // Settings search: Esc there clears what was typed first (its own case).
   let ok = false;
-  for (const sec of ["Identities", "AI", "Accounts", "Appearance", "Shortcuts"]) {
+  for (const sec of ["Compose", "Shortcuts"]) {
     await app.click(`.set-nav-item:has-text("${sec}")`).catch(() => {});
     ok = await app.eval(() => {
-      const el = [...document.querySelectorAll(".set-sheet input[type=text], .set-sheet input:not([type]), .set-sheet input[type=search], .set-sheet textarea")].find((e) => e.getClientRects().length && !e.disabled && !e.readOnly);
+      const el = [...document.querySelectorAll(".set-sheet .set-main input[type=text], .set-sheet .set-main input:not([type]), .set-sheet .set-main input[type=search], .set-sheet .set-main textarea")].find((e) => e.getClientRects().length && !e.disabled && !e.readOnly);
       if (!el) return false;
       el.focus();
       return true;
