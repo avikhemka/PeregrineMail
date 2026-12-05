@@ -271,7 +271,17 @@ export const MailFrame = memo(function MailFrame({ html, title, cidFiles, messag
     setHasQuoted(!!doc.querySelector(".pg-quoted"));
     roRef.current?.disconnect();
     if (root) {
-      const ro = new ResizeObserver(measure);
+      // Measure on the next frame, not inside the observer's callback: resizing the frame there
+      // resizes the conversation column (observed by ThreadView) in the same delivery, which
+      // WebKit reports as a "ResizeObserver loop" error under load.
+      let raf = 0;
+      const ro = new ResizeObserver(() => {
+        if (raf) return;
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          measure();
+        });
+      });
       ro.observe(root);
       roRef.current = ro;
     }

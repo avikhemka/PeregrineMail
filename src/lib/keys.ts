@@ -438,7 +438,7 @@ export const M4_COMMANDS: CommandDef[] = [
   { id: "composer.sendLater", title: "Send later…", keys: ["mod+shift+l"], group: "Compose" },
   { id: "composer.remind", title: "Remind me… (again: if no reply / regardless)", keys: ["mod+shift+h", "mod+alt+r"], group: "Compose" },
   { id: "remind.open", title: "Remind me…", group: "Triage" },
-  { id: "settings.reminders", title: "Reminder settings", group: "Settings" },
+  { id: "settings.reminders", title: "Settings: Reminders", group: "Settings" },
   { id: "split.next", title: "Next split", keys: ["tab"], group: "Navigate", repeat: true },
   { id: "split.prev", title: "Previous split", keys: ["shift+tab"], group: "Navigate", repeat: true },
   { id: "splits.edit", title: "Edit splits…", group: "Splits" },
@@ -460,10 +460,15 @@ export const M3_COMMANDS: CommandDef[] = [
 export const M6_COMMANDS: CommandDef[] = [
   { id: "settings.open", title: "Settings", keys: ["mod+,"], group: "General" },
   { id: "help.shortcuts", title: "Keyboard shortcuts", keys: ["?"], group: "General" },
-  { id: "settings.shortcuts", title: "Settings: Keyboard shortcuts", group: "Settings" },
-  { id: "settings.appearance", title: "Settings: Appearance (light / dark)", group: "Settings" },
-  { id: "settings.identities", title: "Settings: Identities and signatures", group: "Settings" },
   { id: "settings.accounts", title: "Settings: Accounts", group: "Settings" },
+  { id: "settings.compose", title: "Settings: Compose", group: "Settings" },
+  { id: "settings.identities", title: "Settings: Signatures", group: "Settings" },
+  { id: "settings.reading", title: "Settings: Reading", group: "Settings" },
+  { id: "settings.notifications", title: "Settings: Notifications", group: "Settings" },
+  { id: "settings.time", title: "Settings: Time", group: "Settings" },
+  { id: "settings.shortcuts", title: "Settings: Keyboard shortcuts", group: "Settings" },
+  { id: "settings.general", title: "Settings: General", group: "Settings" },
+  { id: "settings.appearance", title: "Settings: Appearance (light / dark)", group: "Settings" },
   { id: "settings.whatsNew", title: "What's new in Peregrine", group: "Settings" },
 ];
 

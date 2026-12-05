@@ -1,4 +1,4 @@
-// AI-6 "write in my voice" in the UI: the Settings → AI "Your writing style" section, the
+// AI-6 "write in my voice" in the UI: Settings › AI style notes and "Write in my style", the
 // composer bar's "Using your writing style" line + "Set up your writing style" link, and the browser mock's commands.
 import { describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -18,7 +18,7 @@ vi.mock("./store", async (orig) => {
   };
 });
 
-const { LEGACY_VOICE_KEY, STYLE_MAX, StyleAccount, StyleLine, StyleSettings, WriteInMyStyle, canSaveStyle, hasStyleProfile, migrateVoicePref, styleBoxId, styleLength, styleSwitchTitle } = await import("./style");
+const { LEGACY_VOICE_KEY, STYLE_MAX, StyleAccount, StyleLine, WriteInMyStyle, canSaveStyle, hasStyleProfile, migrateVoicePref, styleBoxId, styleLength, styleSwitchTitle } = await import("./style");
 const { describeAiError } = await import("./errors");
 const { DEFAULTS, validateSetting } = await import("../settings/schema");
 
@@ -108,7 +108,7 @@ describe("writing style line (composer bar)", () => {
   it("Settings → AI shows the Write in my style switch, on by default", () => {
     const html = renderToStaticMarkup(<WriteInMyStyle />);
     expect(html).toContain("Write in my style");
-    expect(html).toMatch(/type="checkbox"[^>]*checked/);
+    expect(html).toMatch(/type="checkbox"[^>]*aria-label="Write in my style"[^>]*checked/);
   });
 
   it("reads profiles from the status per account", () => {
@@ -123,26 +123,21 @@ describe("writing style line (composer bar)", () => {
 describe("Your writing style (Settings → AI)", () => {
   const accounts = [acc("a1", "alex@acme.test"), acc("a2", "alex@contoso.test")];
 
-  it("one box per account, saved text shown, says what Generate sends and where", () => {
-    const html = renderToStaticMarkup(
-      <StyleSettings accounts={accounts} status={status()} provider="anthropic" initial={{ a1: "- You sign off with “Thanks, A”." }} />,
-    );
-    expect(html).toContain("Your writing style");
-    expect(html).toContain("alex@acme.test");
-    expect(html).toContain("alex@contoso.test");
+  it("an account's style notes: the saved text, a count, Generate and Save", () => {
+    const html = renderToStaticMarkup(<StyleAccount account={accounts[0]} enabled provider="anthropic" initial="- You sign off with “Thanks, A”." />);
     expect(html).toContain("- You sign off with “Thanks, A”.");
-    expect(html.match(/<textarea/g)?.length).toBe(2);
+    expect(html).toContain('aria-label="Style notes for alex@acme.test"');
+    expect(html).toContain('data-jump="ai.styleNotes:a1"');
     expect(html).toContain("Generate from my sent mail");
     expect(html).toContain("about 36 of your recent sent emails");
-    expect(html).toContain("to Claude API to write the notes");
-    expect(html).toContain("Nothing is saved until you press Save");
+    expect(html).toContain("to Claude API");
     expect(html).toContain("32 / 2,000");
   });
 
   it("an account with AI off cannot generate", () => {
     const html = renderToStaticMarkup(<StyleAccount account={accounts[1]} enabled={false} provider="openrouter" initial="" />);
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Generate from my sent mail/);
-    expect(html).toContain("AI is off for this account");
+    expect(html).toContain("AI is off for alex@contoso.test");
     const on = renderToStaticMarkup(<StyleAccount account={accounts[0]} enabled provider="openrouter" initial="" />);
     expect(on).not.toMatch(/disabled=""[^>]*>Generate/);
     expect(on).toContain("to OpenRouter");
@@ -159,11 +154,8 @@ describe("Your writing style (Settings → AI)", () => {
 
   it("the disclosure says names inside the emails are sent", () => {
     const html = renderToStaticMarkup(<StyleAccount account={accounts[0]} enabled provider="anthropic" initial="" />);
-    expect(html).toContain("names in the text included");
+    expect(html).toContain("names included");
     expect(html).not.toContain("recipients removed");
-    const sec = renderToStaticMarkup(<StyleSettings accounts={accounts} status={status()} provider="anthropic" initial={{}} />);
-    expect(sec).toContain("names inside the emails");
-    expect(sec).not.toContain("recipients removed");
   });
 
   it("Save is disabled until something changed; too long is flagged", () => {

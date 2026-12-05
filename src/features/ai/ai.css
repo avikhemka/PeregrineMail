@@ -41,7 +41,7 @@
   background: var(--ink-2);
 }
 .ai-btn--go:disabled {
-  background: var(--sunken);
+  background: var(--set-well, var(--sunken));
   border-color: var(--rule);
 }
 .ai-btn--go kbd {
@@ -56,11 +56,6 @@
 }
 .ai-btn--quiet:hover:not(:disabled) {
   color: var(--ink);
-}
-.ai-btn--danger {
-  border-color: var(--state-danger);
-  color: var(--state-danger);
-  background: var(--state-danger-wash);
 }
 
 .ai-icon {
@@ -90,52 +85,6 @@
 }
 
 /* Toggle switch (Write in my style, account flags). */
-.ai-switch {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: var(--text-sm);
-  color: var(--ink-2);
-  white-space: nowrap;
-  user-select: none;
-}
-.ai-switch input {
-  position: absolute;
-  opacity: 0;
-  width: 1px;
-  height: 1px;
-}
-.ai-switch-track {
-  position: relative;
-  flex: none;
-  width: 24px;
-  height: 14px;
-  border-radius: var(--r-pill);
-  background: var(--rule-strong);
-  transition: background var(--dur-2) var(--ease-out);
-}
-.ai-switch-track::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--surface-raised);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
-  transition: transform var(--dur-2) var(--ease-out);
-}
-.ai-switch input:checked + .ai-switch-track {
-  background: var(--link);
-}
-.ai-switch input:checked + .ai-switch-track::after {
-  transform: translateX(10px);
-}
-.ai-switch input:focus-visible + .ai-switch-track {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
 
 /* ── Composer bar (AI-2 / AI-3) ─────────────────────────────────────── */
 
@@ -287,7 +236,7 @@
   padding: 2px;
   gap: 2px;
   border-radius: var(--r-2);
-  background: var(--sunken);
+  background: var(--set-well, var(--sunken));
 }
 .ai-seg-btn {
   height: 20px;
@@ -723,158 +672,35 @@
   height: 11px;
   animation-delay: 120ms;
 }
-/* ── Settings (AI-1, AI-5) ──────────────────────────────────────────── */
-
-.ai-set {
-  width: min(640px, 100%);
-}
-.ai-set .modal-head h2 {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.ai-set-mark {
-  color: var(--link);
-}
-.ai-set-lede {
-  margin: calc(-1 * var(--s-2)) 0 var(--s-4);
-  color: var(--ink-2);
-  font-size: var(--text-md);
-  line-height: var(--leading-read);
-  max-width: 60ch;
-}
-.ai-set-sec {
-  padding: var(--s-4) 0;
-  border-top: 1px solid var(--rule);
-}
-.ai-set-sec h3 {
-  display: flex;
-  align-items: baseline;
-  gap: var(--s-2);
-  margin: 0 0 var(--s-2);
-  font-size: var(--text-2xs);
-  font-weight: var(--weight-semibold);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-caps);
-  color: var(--ink-2);
-}
-.ai-h-aside {
-  margin-left: auto;
-  text-transform: none;
-  letter-spacing: 0;
-  font-size: var(--text-xs);
-  font-weight: var(--weight-regular);
-  color: var(--ink-3);
-}
 .ai-need {
   color: var(--state-warn);
 }
-
-.ai-field {
-  flex: 1;
-  height: 30px;
-  min-width: 0;
-  padding: 0 10px;
-  border-radius: var(--r-2);
-  border: 1px solid var(--rule-strong);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: var(--text-md);
-  outline: none;
-}
-.ai-field:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-wash);
-}
-.ai-field.is-bad {
-  border-color: var(--state-danger);
-}
-.ai-field[type="password"] {
-  font-family: var(--font-mono);
-  letter-spacing: 0.04em;
-}
-
-.ai-key-form {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--s-2);
-}
-.ai-key-form .ai-btn {
-  height: 30px;
-}
-.ai-help {
-  flex-basis: 100%;
-  margin: 2px 0 0;
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  line-height: var(--leading-ui);
-}
-.ai-help.is-bad {
-  color: var(--state-danger);
-}
-.ai-help--empty {
-  margin-top: var(--s-2);
-}
 .ai-note {
-  margin: var(--s-2) 0 0;
   font-size: var(--text-xs);
   color: var(--state-ok);
-}
-
-.ai-key-saved {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  height: 34px;
-  padding: 0 4px 0 12px;
-  border-radius: var(--r-2);
-  background: var(--sunken);
-}
-.ai-key-dots {
-  font-family: var(--font-mono);
-  color: var(--ink-3);
-  letter-spacing: 0.1em;
-}
-.ai-key-state {
-  font-size: var(--text-sm);
-  color: var(--ink-2);
-}
-.ai-key-state::before {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin: 0 6px 1px 4px;
-  border-radius: 50%;
-  background: var(--state-ok);
 }
 
 .ai-model-search {
   display: flex;
   gap: var(--s-1);
   align-items: center;
+  margin-bottom: var(--s-2);
+}
+.ai-model-search .set-field {
+  flex: 1;
+}
+.ai-model-sum-meta {
+  color: var(--ink-3);
 }
 .ai-spin {
   display: inline-grid;
   animation: pg-spin 0.8s linear infinite;
 }
-.ai-model-cols,
 .ai-model {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 64px 150px;
   gap: var(--s-3);
   align-items: center;
-}
-.ai-model-cols {
-  padding: var(--s-3) 10px 4px;
-  font-size: var(--text-2xs);
-  color: var(--ink-3);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-caps);
-}
-.ai-model-cols span:nth-child(n + 2) {
-  text-align: right;
 }
 .ai-models {
   list-style: none;
@@ -940,47 +766,6 @@
 .ai-model--skel .skel {
   height: 10px;
 }
-.ai-model-state {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-3);
-  padding: var(--s-3) 10px;
-  border: 1px dashed var(--rule-strong);
-  border-radius: var(--r-2);
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-}
-.ai-model-state p {
-  margin: 0;
-}
-
-.ai-accs {
-  list-style: none;
-  margin: var(--s-2) 0 0;
-  padding: 0;
-}
-.ai-acc {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  min-height: 34px;
-  padding: 0 4px;
-  border-radius: var(--r-2);
-  font-size: var(--text-md);
-}
-.ai-acc:hover {
-  background: var(--hover);
-}
-.ai-acc-email {
-  color: var(--ink);
-}
-.ai-acc-state {
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  min-width: 22px;
-  text-align: right;
-}
 
 @media (prefers-reduced-motion: reduce) {
   .ai-pulse,
@@ -998,19 +783,9 @@
   .ai-model {
     grid-template-columns: minmax(0, 1fr) 52px 110px;
   }
-  .ai-switch {
-    font-size: 0;
-    gap: 0;
-  }
 }
 
 /* Inside Settings (M6): the host draws the title; the first rule is the section's own. */
-.ai-set--embedded {
-  width: auto;
-}
-.ai-set--embedded .ai-set-lede {
-  margin-top: 0;
-}
 
 /* ── Ask your inbox (AI-7) ─────────────────────────────────────────── */
 
@@ -1211,7 +986,7 @@
   gap: 4px;
   padding: 7px var(--s-4);
   border-top: 1px solid var(--rule);
-  background: var(--sunken);
+  background: var(--set-well, var(--sunken));
   font-size: var(--text-xs);
   color: var(--ink-3);
 }
@@ -1222,117 +997,15 @@
   padding: 2px;
   gap: 2px;
   border-radius: var(--r-2);
-  background: var(--sunken);
+  background: var(--set-well, var(--sunken));
   border: 1px solid var(--rule);
   margin-bottom: 6px;
 }
-.ai-seg-opt {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: calc(var(--r-2) - 2px);
-  background: transparent;
-  color: var(--ink-2);
-  font-size: var(--text-sm);
-  font-weight: var(--weight-medium);
-  cursor: default;
-  transition: background var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
-}
-.ai-seg-opt:hover:not(.is-on) {
-  color: var(--ink);
-}
-.ai-seg-opt.is-on {
-  background: var(--surface-raised);
-  color: var(--ink);
-  box-shadow: 0 0 0 1px var(--rule-strong);
-}
-.ai-seg-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  border: 1px solid var(--ink-4);
-}
-.ai-seg-dot.has-key {
-  border-color: var(--state-ok);
-  background: var(--state-ok);
-}
 
-/* ── Automatic AI (AI-5, AI-8, SPL-6) ─────────────────────────────────── */
-.ai-auto-warn {
-  margin-bottom: var(--s-2);
-  color: var(--ink-2);
-}
-.ai-auto-row {
-  padding: 4px;
-}
-.ai-auto-label {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  color: var(--ink);
-}
-.ai-auto-sub {
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-}
-.ai-auto-limits {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: var(--s-3);
-  margin-top: var(--s-2);
-}
-.ai-auto-num {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-}
-.ai-auto-num .ai-field {
-  width: 120px;
-  flex: none;
-  font-variant-numeric: tabular-nums;
-}
-.ai-auto-check {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  font-size: var(--text-sm);
-  color: var(--ink-2);
-}
-.ai-auto-status {
-  margin-top: var(--s-2);
-  font-variant-numeric: tabular-nums;
-}
-.ai-cats {
-  margin-top: var(--s-3);
-}
-.ai-cats h4 {
-  margin: 0 0 2px;
-  font-size: var(--text-sm);
-  font-weight: var(--weight-semibold);
-  color: var(--ink-2);
-}
-.ai-cat-list {
-  list-style: none;
-  margin: var(--s-2) 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.ai-cat {
-  display: flex;
-  gap: var(--s-2);
-  align-items: center;
-}
+/* ── Settings › AI widgets: the model list, the job menu, categories, style notes ── */
 .ai-cat-name {
-  flex: 0 0 150px;
+  flex: 0 0 150px !important;
+  margin-right: 0 !important;
 }
 .ai-cat-desc {
   flex: 1;
@@ -1356,20 +1029,6 @@
   outline-offset: 2px;
   border-radius: var(--r-1);
 }
-.ai-styles {
-  list-style: none;
-  margin: var(--s-3) 0 0;
-  padding: 0;
-  display: grid;
-  gap: var(--s-4);
-}
-.ai-style-head {
-  display: flex;
-  align-items: center;
-  gap: var(--s-2);
-  margin-bottom: var(--s-1);
-  font-size: var(--text-md);
-}
 .ai-style-count {
   font-size: var(--text-xs);
   color: var(--ink-3);
@@ -1390,7 +1049,7 @@
   box-sizing: border-box;
 }
 .ai-style-text[readonly] {
-  background: var(--sunken);
+  background: var(--set-well, var(--sunken));
 }
 .ai-style-actions {
   display: flex;
@@ -1411,30 +1070,15 @@
 /* ── Model for each job (Settings → AI) ───────────────────────────── */
 .ai-jobs {
   list-style: none;
-  margin: var(--s-2) 0 0;
+  margin: 0;
   padding: 0;
-}
-.ai-job {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
-  align-items: center;
-  gap: 2px var(--s-3);
-  padding: 3px 0;
-}
-.ai-job-label {
-  font-size: var(--text-md);
-  color: var(--ink);
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 .ai-job-pick {
   display: flex;
   align-items: center;
   gap: var(--s-2);
-  min-width: 0;
-  height: 28px;
+  width: 260px;
+  height: 26px;
   padding: 0 8px 0 10px;
   border: 1px solid var(--rule-strong);
   border-radius: var(--r-2);
@@ -1474,18 +1118,6 @@
 .ai-job-price.is-free {
   color: var(--state-ok);
 }
-.ai-job-chev {
-  flex: none;
-  font-size: 10px;
-  color: var(--ink-3);
-}
-.ai-job-warn {
-  grid-column: 2;
-  margin: 0;
-  font-size: var(--text-xs);
-  color: var(--state-warn);
-  overflow-wrap: anywhere;
-}
 .ai-job-pop {
   position: absolute;
   z-index: 5;
@@ -1500,13 +1132,6 @@
   border-radius: var(--r-2);
   background: var(--surface-raised);
   box-shadow: var(--shadow-overlay);
-}
-.ai-job-pop .ai-field {
-  flex: none;
-  height: 28px;
-}
-.ai-job-pop .ai-help {
-  margin: 4px 6px;
 }
 .ai-job-list {
   list-style: none;
@@ -1538,103 +1163,11 @@
   font-size: var(--text-xs);
   color: var(--ink-3);
 }
-@media (max-width: 640px) {
-  .ai-job {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .ai-job-warn {
-    grid-column: 1;
-  }
-  .ai-link.ai-jobs-reset {
-    display: inline;
-  }
-}
+
 
 /* ── Spend (Settings → AI) ─────────────────────────────────────────── */
 .ai-warn {
   color: var(--state-warn);
-}
-.ai-spend-totals {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--s-2);
-}
-.ai-spend-total {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 8px 10px;
-  border-radius: var(--r-2);
-  background: var(--sunken);
-  min-width: 0;
-}
-.ai-spend-label,
-.ai-spend-col-h {
-  font-size: var(--text-2xs);
-  color: var(--ink-3);
-  text-transform: uppercase;
-  letter-spacing: var(--tracking-caps);
-}
-.ai-spend-usd {
-  font-size: var(--text-lg, 17px);
-  font-weight: var(--weight-semibold);
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-.ai-spend-sub {
-  font-size: var(--text-xs);
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-}
-.ai-spend-cols {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--s-4);
-  margin-top: var(--s-3);
-}
-.ai-spend-rows {
-  list-style: none;
-  margin: 4px 0 0;
-  padding: 0;
-}
-.ai-spend-rows li {
-  display: flex;
-  gap: var(--s-2);
-  align-items: baseline;
-  padding: 3px 0;
-  border-bottom: 1px solid var(--rule);
-  font-size: var(--text-sm);
-}
-.ai-spend-rows li:last-child {
-  border-bottom: 0;
-}
-.ai-spend-key {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  color: var(--ink-2);
-}
-.ai-spend-val {
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ai-spend-est {
-  margin-right: 2px;
-  color: var(--ink-4);
-}
-.ai-spend-foot {
-  display: flex;
-  align-items: center;
-  gap: var(--s-3);
-  margin-top: var(--s-2);
-}
-.ai-spend-foot .ai-help {
-  flex: 1;
-  flex-basis: auto;
-  margin: 0;
 }
 
 /* Short windows: while the instruction box is up (focus is in it, not the body) the

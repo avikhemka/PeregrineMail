@@ -16,6 +16,7 @@
 //
 // Knobs: ?settingswarn=1 pretends settings.json had invalid entries at launch.
 //        ?gmailsig=disabled|offline|refused makes the Gmail import fail that way.
+//        ?settingsfail=<key> makes every write to that key fail.
 
 import { DEFAULTS, normalizeAddress, normalizeDomain, validateSetting, type SettingKey, type SettingsValues } from "./schema";
 import type { SignatureImportStatus } from "./signatureImport";
@@ -136,12 +137,21 @@ function entryFor(html: string, name: string): string {
   return s.id;
 }
 
+/** A seeded signature's name: what an owner would call it, not the address it came from. */
+function sigName(email: string): string {
+  const d = email.split("@")[1] ?? "";
+  if (d.startsWith("northwind")) return "Northwind";
+  if (d.startsWith("larkhill")) return "Work";
+  if (d.startsWith("rivera")) return "Personal";
+  return email;
+}
+
 /** Migration 5: seeded signatures become saved ones, once per identity. */
 function seedLibrary(list: MockIdent[]) {
   let changed = false;
   for (const i of list) {
     if (i.id in assigns()) continue;
-    assigns()[i.id] = i.signatureHtml.trim() ? { new: entryFor(i.signatureHtml, i.email), reply: "same" } : { reply: "same" };
+    assigns()[i.id] = i.signatureHtml.trim() ? { new: entryFor(i.signatureHtml, sigName(i.email)), reply: "same" } : { reply: "same" };
     changed = true;
   }
   if (changed) save();
@@ -169,9 +179,9 @@ const invalid = (message: string) => ({ code: "invalid", message });
 const notFound = (message: string) => ({ code: "not-found", message });
 
 const GMAIL_ERRORS: Record<string, { code: string; message: string }> = {
-  disabled: { code: "gmail-api-disabled", message: "Enable the Gmail API in your Google Cloud project (APIs & Services → Library → Gmail API), then Refresh." },
-  offline: { code: "offline", message: "Offline: couldn't reach Gmail. Refresh when you're back online." },
-  refused: { code: "token-refused", message: "Google refused this account's sign-in. Re-authenticate it in Settings → Accounts, then Refresh." },
+  disabled: { code: "gmail-api-disabled", message: "Enable the Gmail API in your Google Cloud project (APIs & Services → Library → Gmail API), then import again." },
+  offline: { code: "offline", message: "Offline: couldn't reach Gmail. Import again when you're back online." },
+  refused: { code: "token-refused", message: "Google refused this account's sign-in. Re-authenticate it in Settings → Accounts, then import again." },
 };
 
 export function installSettingsMock(d: {
@@ -199,6 +209,8 @@ export function installSettingsMock(d: {
     await d.latency(1, 6);
     const k = String(key) as SettingKey;
     if (!(k in DEFAULTS)) throw invalid(`Unknown setting “${k}”`);
+    // ?settingsfail=<key>: writes to that key fail (the inline error state).
+    if (d.params.get("settingsfail") === k) throw { code: "io", message: "Couldn’t save settings.json: the disk is full." };
     const c = validateSetting(k, value);
     if (!c.ok) throw invalid(`${k} ${c.reason}`);
     if (k === "compose.defaultIdentityId" && c.value && !idents().some((i) => i.id === c.value)) throw notFound(`No identity ${c.value}`);

@@ -5,8 +5,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { chordFromEvent, displayKeys, isEditableTarget, isImeKey, keymap, normalizeSequence } from "../../lib/keys";
 import { allConflicts, bindReplacing, bindingProblem, effectiveKeys, findConflicts, knownOverrides, resetCommand, withKeys, type Conflict, type Overrides } from "./keymapEdit";
-import { useSettings } from "./store";
-import { Kbd, SaveNote, useSettingWriter } from "./ui";
+import { setSetting, useSettings } from "./store";
+import { Confirm, Kbd, useSaver, useSettingWriter } from "./ui";
 
 const STEP_MS = 900;
 /** A recording nobody types into ends by itself (no key at all for this long). */
@@ -35,7 +35,6 @@ export function Shortcuts() {
   const [rec, setRec] = useState<Recording | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [problem, setProblem] = useState<{ id: string; text: string } | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const recRef = useRef<Recording | null>(null);
   recRef.current = rec;
@@ -121,49 +120,28 @@ export function Shortcuts() {
   const shown = defs.filter((d) => !query || d.title.toLowerCase().includes(query) || d.id.includes(query) || effectiveKeys(d, overrides).some((k) => displayKeys(k).join("").toLowerCase().includes(query)));
   const groups = new Map<string, typeof defs>();
   for (const d of shown) groups.set(d.group ?? "Other", [...(groups.get(d.group ?? "Other") ?? []), d]);
-  const modified = Object.keys(overrides).length;
 
   return (
     <div className="set-keys">
       <div className="set-keys-bar">
         <input className="set-field set-keys-search" placeholder="Find a command or key" aria-label="Find a command or key" value={q} onChange={(e) => setQ(e.target.value)} />
-        <SaveNote state={writer.state} />
-        <span className="set-spacer" />
-        {modified > 0 &&
-          (confirmReset ? (
-            <span className="set-confirm-inline">
-              Reset {modified} changed {modified === 1 ? "command" : "commands"}?
-              <button
-                className="set-btn set-btn--danger"
-                onClick={() => {
-                  setConfirmReset(false);
-                  void save({});
-                }}
-              >
-                Reset all
-              </button>
-              <button className="set-btn set-btn--quiet" onClick={() => setConfirmReset(false)}>
-                Cancel
-              </button>
-            </span>
-          ) : (
-            <button className="set-btn set-btn--quiet" onClick={() => setConfirmReset(true)} data-tip="Every command back to its default shortcut">
-              Reset to defaults
-            </button>
-          ))}
       </div>
-      <p className="set-help">Click a shortcut and press the new keys. Plain letters can be a sequence: press G, then I. Esc cancels.</p>
+      {writer.state.kind === "error" && (
+        <div className="set-row-err" role="alert">
+          {writer.state.reason}
+        </div>
+      )}
       {shown.length === 0 && (
-        <div className="set-empty">
-          <p>No command matches “{q.trim()}”.</p>
-          <button className="set-btn set-btn--quiet" onClick={() => setQ("")}>
-            Clear search
+        <div className="set-noresult">
+          <span>No match for “{q.trim()}”</span>
+          <button type="button" className="set-link" onClick={() => setQ("")}>
+            Clear
           </button>
         </div>
       )}
       {[...groups].map(([group, list]) => (
         <section key={group} className="set-keys-group">
-          <h4>{group}</h4>
+          <h3 className="set-group-h">{group}</h3>
           <ul>
             {list.map((d) => {
               const keys = effectiveKeys(d, overrides);
@@ -171,7 +149,7 @@ export function Shortcuts() {
               const recording = rec?.id === d.id;
               const warn = warnings.get(d.id);
               return (
-                <li key={d.id} className={`set-key-row${recording ? " is-recording" : ""}${changed ? " is-changed" : ""}`}>
+                <li key={d.id} data-setting-id={`shortcuts.cmd:${d.id}`} className={`set-key-row${recording ? " is-recording" : ""}${changed ? " is-changed" : ""}`}>
                   <div className="set-key-line">
                     <span className="set-key-title" data-tip={d.id}>
                       {changed && <span className="set-key-dot" data-tip="Changed from the default" />}
@@ -186,7 +164,7 @@ export function Shortcuts() {
                       {keys.map((k) =>
                         recording && rec?.replace === k ? null : (
                           <span key={k} className="set-key-chip">
-                            <button className="set-key-btn" onClick={() => start(d.id, k)} data-tip="Click, then press the new keys">
+                            <button className="set-key-btn" onClick={() => start(d.id, k)} data-tip="Click to change.">
                               <Kbd seq={displayKeys(k)} />
                             </button>
                             <button className="set-key-x" onClick={() => void save(withKeys(defs, overrides, d.id, keys.filter((x) => x !== k)))} data-tip={`Remove ${displayKeys(k).join(" ")}`} aria-label={`Remove ${displayKeys(k).join(" ")}`}>
@@ -221,12 +199,12 @@ export function Shortcuts() {
                     </span>
                   </div>
                   {problem?.id === d.id && (
-                    <p className="set-key-msg is-bad" role="alert">
+                    <div className="set-key-msg is-bad" role="alert">
                       {problem.text}
                       <button className="set-btn set-btn--quiet set-btn--tiny" onClick={() => setProblem(null)}>
                         OK
                       </button>
-                    </p>
+                    </div>
                   )}
                   {pending?.id === d.id && (
                     <div className="set-key-msg" role="alert">
@@ -258,5 +236,39 @@ export function Shortcuts() {
         </section>
       ))}
     </div>
+  );
+}
+
+/** Header action: every command back to its default keys, after an inline confirm. */
+export function ResetShortcuts() {
+  const { values } = useSettings();
+  const [confirm, setConfirm] = useState(false);
+  const saver = useSaver();
+  const modified = Object.keys(knownOverrides(keymap.definitions(), values["keys.bindings"])).length;
+  // After a reset the button goes; the ✓ stays for its moment.
+  if (!modified) return saver.state.kind === "ok" ? <span key={saver.state.n} className="set-tick" role="img" aria-label="Saved" /> : null;
+  if (confirm)
+    return (
+      <Confirm
+        text="Reset every shortcut to its default?"
+        action="Reset all"
+        onCancel={() => setConfirm(false)}
+        onConfirm={() => {
+          setConfirm(false);
+          void saver.run(() => setSetting("keys.bindings", {}));
+        }}
+      />
+    );
+  return (
+    <>
+      {saver.state.kind === "error" && (
+        <span className="set-row-err set-head-err" role="alert">
+          {saver.state.reason}
+        </span>
+      )}
+      <button type="button" className="set-btn set-btn--quiet" onClick={() => setConfirm(true)} data-tip={`${modified} changed`}>
+        Reset all…
+      </button>
+    </>
   );
 }

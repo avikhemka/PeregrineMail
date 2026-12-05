@@ -1500,8 +1500,8 @@ test("Paste of web / ChatGPT / Word paragraphs keeps an empty line between them;
 test("Settings signature editor: Match message font rewrites the fonts, and Undo puts them back", async (app) => {
   await app.press("mod+,");
   await app.until((s) => s.dialogs.includes("Settings"), "settings");
-  await app.page.click('.set-nav button:has-text("Identities")');
-  await app.page.click('button[data-tip="Edit this signature"]');
+  await app.press("mod+2"); // Compose: the signatures are its first rows
+  await app.page.click(".set-sig-row .set-row-btn");
   await app.page.waitForSelector(".set-sig-body");
   const before = '<span style="font-family: Geist, Arial; font-size: 15px; letter-spacing: 0.2px;">Best Regards,</span>';
   await app.eval((h) => {
@@ -1512,9 +1512,9 @@ test("Settings signature editor: Match message font rewrites the fonts, and Undo
   assert.match(after, /font-family: Arial, Helvetica, sans-serif/, `message font: ${after}`);
   assert.match(after, /font-size: 14px/, `message size: ${after}`);
   assert.ok(!/letter-spacing/.test(after), after);
-  await app.page.click('.set-help button:has-text("Undo")');
+  await app.page.click('.set-sig-undo button:has-text("Undo")');
   assert.equal(await app.eval(() => document.querySelector(".set-sig-body").innerHTML), before, "Undo restores the signature");
-  assert.equal(await app.eval(() => !!document.querySelector('.set-help button.set-link')), false, "the Undo note goes");
+  assert.equal(await app.eval(() => !!document.querySelector(".set-sig-undo")), false, "the Undo note goes");
 });
 
 test("⌘\\ in the body clears bold and size like ⌘⇧X, and never toggles the sidebar", { covers: ["composer.clearFormat@composer"] }, async (app) => {

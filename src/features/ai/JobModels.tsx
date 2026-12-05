@@ -1,6 +1,6 @@
-// Settings → AI → "Model for each job" (owner request: different models for different jobs).
-// One compact row per job; each opens a small searchable list of the provider's models (the
-// same cached list the default-model picker shows) with "Default (…)" first. Choices are kept
+// Settings › AI › Per job (owner request: different models for different jobs). One row per job;
+// each opens a small searchable list of the provider's models (the same cached list the
+// default-model picker shows) with "Default (…)" first. Choices are kept
 // per provider; a choice the provider no longer offers falls back to the default and the row
 // says so quietly. Model and provider names live only here in Settings.
 
@@ -79,28 +79,30 @@ export function JobModelsView({
   const any = rows.some((r) => r.chosen);
   const def = models?.find((m) => m.id === defaultModel) ?? null;
   return (
-    <section className="ai-set-sec" aria-labelledby="ai-jobs-h">
-      <h3 id="ai-jobs-h">
-        Model for each job
-        {any && (
-          <span className="ai-h-aside">
-            <button className="ai-link ai-jobs-reset" type="button" onClick={onReset} data-tip="Every job uses the default model again">
-              Reset all to default
-            </button>
-          </span>
-        )}
-      </h3>
-      <p className="ai-help">
-        Each job uses the default model unless you pick another. Cheaper, faster models suit automatic summaries and
-        categories; stronger ones suit drafts.
-      </p>
+    <>
       <ul className="ai-jobs">
         {rows.map((r) => (
           <JobModelRow key={r.id} row={r} provider={provider} models={models} defaultModel={defaultModel} defaultInfo={def} onPick={(id) => onPick(r.id, id)} />
         ))}
       </ul>
-      {error && <p className="ai-help is-bad">{error}</p>}
-    </section>
+      {any && (
+        <div className="set-row" data-setting-id="ai.jobsReset">
+          <div className="set-row-line">
+            <span />
+            <span className="set-row-ctl">
+              <button className="set-btn set-btn--quiet ai-jobs-reset" type="button" onClick={onReset} data-tip="Every job uses the default model again">
+                Reset all
+              </button>
+            </span>
+          </div>
+        </div>
+      )}
+      {error && (
+        <div className="set-row-err" role="alert">
+          {error}
+        </div>
+      )}
+    </>
   );
 }
 
@@ -123,16 +125,21 @@ function JobModelRow({
   const btn = useRef<HTMLButtonElement>(null);
   const defaultName = defaultModel ? modelTitle(defaultInfo, defaultModel) : "none chosen";
   const useDefault = !row.chosen || row.stale;
-  const shownName = useDefault ? `Default (${defaultName})` : modelTitle(row.model, row.chosen);
+  // A job on the default model just says so (its name and price are on the Model row above);
+  // only overridden jobs show a model and price, so they stand out.
+  const shownName = useDefault ? "Default" : modelTitle(row.model, row.chosen);
   const close = (refocus: boolean) => {
     setOpen(false);
     if (refocus) btn.current?.focus();
   };
   return (
-    <li className={`ai-job${open ? " is-open" : ""}`}>
-      <span className="ai-job-label" data-tip={row.tip}>
-        {row.label}
+    <li className={`set-row ai-job${open ? " is-open" : ""}`} data-setting-id={`ai.job:${row.id}`}>
+      <div className="set-row-line">
+      <span className="set-row-label ai-job-label" data-tip={row.tip}>
+        <span className="set-row-text">{row.label}</span>
+        <span className="set-i" aria-hidden="true" />
       </span>
+      <span className="set-row-ctl">
       <button
         ref={btn}
         type="button"
@@ -140,22 +147,22 @@ function JobModelRow({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={`${row.label}: ${shownName}`}
-        data-tip={useDefault ? defaultModel ?? undefined : row.chosen ?? undefined}
+        data-tip={useDefault ? `Default: ${defaultName}` : row.chosen ?? undefined}
         // While the list is open the button's mousedown would blur (and close) it and the
         // click reopen it: keep focus in the list so the click closes it instead.
         onMouseDown={(e) => open && e.preventDefault()}
         onClick={() => (open ? close(true) : setOpen(true))}
       >
         <span className="ai-job-model">{shownName}</span>
-        {row.model && <span className={`ai-job-price${isFree(row.model) ? " is-free" : ""}`}>{priceLabel(row.model)}</span>}
-        <span className="ai-job-chev" aria-hidden="true">
-          ▾
-        </span>
+        {!useDefault && row.model && <span className={`ai-job-price${isFree(row.model) ? " is-free" : ""}`}>{priceLabel(row.model)}</span>}
+        <span className="set-select-chev" aria-hidden="true" />
       </button>
+      </span>
+      </div>
       {row.stale && (
-        <p className="ai-job-warn" role="note">
+        <div className="set-row-err is-warn" role="note">
           {PROVIDER_INFO[provider].label} no longer offers {row.chosen}; using the default.
-        </p>
+        </div>
       )}
       {open && <JobModelMenu provider={provider} models={models} current={useDefault ? null : row.chosen} defaultName={defaultName} defaultInfo={defaultInfo} label={row.label} onPick={(id) => (onPick(id), close(true))} onClose={close} />}
     </li>
@@ -238,7 +245,7 @@ function JobModelMenu({
       {searchable && (
         <input
           autoFocus
-          className="ai-field"
+          className="set-field set-pop-search"
           placeholder="Search models"
           aria-label={`Search ${PROVIDER_INFO[provider].label} models for ${label}`}
           value={q}
@@ -249,9 +256,9 @@ function JobModelMenu({
         />
       )}
       {!models ? (
-        <p className="ai-help">Loading models…</p>
+        <div className="set-pop-empty">Loading models…</div>
       ) : options.length === 0 ? (
-        <p className="ai-help">No model matches “{q}”.</p>
+        <div className="set-pop-empty">No match for “{q}”</div>
       ) : (
         <ul className="ai-job-list scroll" role="listbox" aria-label={`Model for ${label}`} tabIndex={searchable ? -1 : 0} ref={list}>
           {options.map((m, i) => {

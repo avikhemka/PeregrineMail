@@ -1,9 +1,9 @@
-// Signature library: Settings → Identities (saved signatures, per-address pickers), the
+// Signature library: Settings › Compose (saved signatures, "Used for" pickers), the
 // composer's "Change signature…" picker and per-kind defaults, and the browser mock.
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Identity } from "../../lib/api";
-import { IdentitySignaturePickers, SignatureLibrary } from "./SignatureLibrary";
+import { IdentitySignaturePickers, SignatureRows } from "./SignatureLibrary";
 import { signaturePreview, sourceLabel } from "./signatureCache";
 import type { Signature } from "./api";
 import { pickerKey, SignaturePicker } from "../composer/SignaturePicker";
@@ -16,52 +16,48 @@ const G: Identity = { id: "g1", accountId: "g", email: "sam@northwind.dev", name
 const M: Identity = { id: "m1", accountId: "m", email: "s@larkhill.co", name: "Sam", signatureHtml: "", replySignatureHtml: GMAIL.html, signatureId: null, replySignatureId: "s-g", replySameAsNew: false, isDefault: false, accountDefault: true };
 const noop = async () => {};
 
-describe("Settings → saved signatures", () => {
-  it("lists every saved signature with its source, a preview and who uses it", () => {
-    const html = renderToStaticMarkup(<SignatureLibrary signatures={[GMAIL, SHORT]} identities={[G, M]} editing={null} setEditing={() => {}} onChanged={noop} />);
-    expect(html).toContain("Saved signatures");
-    expect(html).toContain("Gmail · sam@northwind.dev");
-    expect(html).toContain("From Gmail (sam@northwind.dev)");
-    expect(html).toContain("Saved here");
-    expect(html).toContain("Default for sam@northwind.dev, s@larkhill.co");
-    expect(html).toContain("Not a default for any address");
-    for (const act of ["Edit", "Rename", "Duplicate", "Delete", "+ New signature"]) expect(html).toContain(`>${act}<`);
-    // Preview renders the HTML (pasted image included), not an editor.
-    expect(html).toContain('class="set-sigl-preview"');
-    expect(html).toContain("<b>Sam</b>");
-    expect(html).toContain('src="data:image/png;base64,iVBORw0KGgo="');
+const rows = (signatures: Signature[] | null, editing: string | null = null, identities: Identity[] = [G, M]) =>
+  renderToStaticMarkup(<SignatureRows signatures={signatures} identities={identities} accounts={[]} editing={editing} setEditing={() => {}} onChanged={noop} />);
+
+describe("Settings › Compose › Signatures", () => {
+  it("one row per signature: its name, a Gmail pill for imported ones, a one-line preview, and a ⋯ menu", () => {
+    const html = rows([GMAIL, SHORT]);
+    expect(html).toContain(">Gmail · sam@northwind.dev<");
+    expect(html).toContain('class="set-pill">Gmail<');
+    expect(html).toContain("Sam · Northwind · [image]");
+    expect(html).toContain("— Sam");
+    expect(html).toContain('aria-label="More for Short"');
+    expect(html).toContain("New signature…");
+    // A preview, not an editor, until one is opened.
     expect(html).not.toContain("contentEditable");
   });
 
-  it("opens the rich editor for the signature being edited, with the size warning", () => {
+  it("opens the rich editor in place for the signature being edited, with the size warning", () => {
     const big: Signature = { ...SHORT, html: `<p>x</p><img src="data:image/png;base64,${"A".repeat(60 * 1024)}">` };
-    const html = renderToStaticMarkup(<SignatureLibrary signatures={[big]} identities={[]} editing={big.id} setEditing={() => {}} onChanged={noop} />);
+    const html = rows([big], big.id, []);
     expect(html).toContain(`contentEditable="true"`);
     expect(html).toContain('aria-label="Signature Short"');
-    expect(html).toContain(">Done<");
+    expect(html).toContain('aria-expanded="true"');
     expect(html).toContain("is sent with every email");
   });
 
   it("shows loading and empty states", () => {
-    expect(renderToStaticMarkup(<SignatureLibrary signatures={null} identities={[]} editing={null} setEditing={() => {}} onChanged={noop} />)).toContain("Loading signatures");
-    expect(renderToStaticMarkup(<SignatureLibrary signatures={[]} identities={[]} editing={null} setEditing={() => {}} onChanged={noop} />)).toContain("No saved signatures yet");
+    expect(rows(null)).toContain("Loading signatures");
+    expect(rows([])).toContain("No signatures yet");
   });
 
   it("each address picks new-email and reply defaults from the library", () => {
     const g = renderToStaticMarkup(<IdentitySignaturePickers ident={G} signatures={[GMAIL, SHORT]} onChanged={noop} onEdit={() => {}} />);
-    expect(g).toContain('aria-label="Signature for new emails from sam@northwind.dev"');
-    expect(g).toContain('aria-label="Signature for replies and forwards from sam@northwind.dev"');
-    expect(g).toMatch(/<option value="s-g" selected="">Gmail · sam@northwind.dev<\/option>/);
-    expect(g).toMatch(/<option value="same" selected="">Same as new emails<\/option>/);
-    expect(g).toContain("New signature…");
-    // Microsoft 365: no signature for new mail, the Gmail one for replies.
-    const m = renderToStaticMarkup(<IdentitySignaturePickers ident={M} signatures={[GMAIL, SHORT]} onChanged={noop} onEdit={() => {}} />);
-    expect(m).toMatch(/<option value="" selected="">No signature<\/option>/);
-    const reply = m.slice(m.indexOf("replies and forwards"));
-    expect(reply).toMatch(/<option value="s-g" selected="">/);
+    expect(g).toContain('aria-label="Signature for new emails from sam@northwind.dev: Gmail · sam@northwind.dev"');
+    expect(g).toContain('aria-label="Signature for replies and forwards from sam@northwind.dev: Same as new"');
+    // Microsoft 365: no signature for new mail, the Gmail one for replies; Outlook's tip on the address.
+    const m = renderToStaticMarkup(<IdentitySignaturePickers ident={M} provider="microsoft" signatures={[GMAIL, SHORT]} onChanged={noop} onEdit={() => {}} />);
+    expect(m).toContain('aria-label="Signature for new emails from s@larkhill.co: No signature"');
+    expect(m).toContain('aria-label="Signature for replies and forwards from s@larkhill.co: Gmail · sam@northwind.dev"');
+    expect(m).toContain("Outlook doesn’t share its signature");
     // Replies: none by choice.
     const none = renderToStaticMarkup(<IdentitySignaturePickers ident={{ ...M, replySignatureId: null }} signatures={[GMAIL]} onChanged={noop} onEdit={() => {}} />);
-    expect(none.slice(none.indexOf("replies and forwards"))).toMatch(/<option value="none" selected="">No signature<\/option>/);
+    expect(none).toContain('aria-label="Signature for replies and forwards from s@larkhill.co: No signature"');
   });
 
   it("previews and labels", () => {

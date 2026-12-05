@@ -304,7 +304,8 @@ export function installWorkflowMock(d: Deps): {
     }
     const c = (id: string) => counts.get(id) ?? { unread: 0, total: 0 };
     return [
-      ...splits.map((s) => ({ id: s.id, name: s.name, ...c(s.id), rules: structuredClone(s.rules), error: null })),
+      // ?spliterror=1: the first split's rule can't be read (Settings › Notifications shows it).
+      ...splits.map((s, i) => ({ id: s.id, name: s.name, ...c(s.id), rules: structuredClone(s.rules), error: i === 0 && d.params.get("spliterror") === "1" ? "Rule references a label that no longer exists." : null })),
       { id: "other", name: "Other", ...c("other"), rules: null, error: null },
     ];
   };

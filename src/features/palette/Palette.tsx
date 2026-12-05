@@ -15,7 +15,8 @@ import { quietEnter, useCommand } from "../../app/keyboard";
 import { peekSplits, refreshSplits } from "../splits/useSplits";
 import { loadRecentSearches, recentSearches } from "../search/recent";
 import { recordUse, type Ranked, type UsageMap } from "./fuzzy";
-import { commandItems, contactItems, looksLikeQuery, mailboxItems, reauthItems, recentItems, splitItems, type PaletteAction, type PaletteItem } from "./items";
+import { commandItems, contactItems, looksLikeQuery, mailboxItems, reauthItems, recentItems, settingItems, splitItems, type PaletteAction, type PaletteItem } from "./items";
+import { allRows, onSettingsRegistry, type SectionId } from "../settings/registry";
 import { emptyQueryRows, queryRows, type Row } from "./rows";
 import "./palette.css";
 
@@ -44,6 +45,8 @@ export interface PaletteActions {
   search: (query: string) => void;
   /** ACC-5: start the browser sign-in for an account that needs it. */
   reauth?: (accountId: string) => void;
+  /** Open Settings on one row ("Settings: Undo send"). */
+  openSetting?: (section: SectionId, row: string) => void;
 }
 
 interface Props {
@@ -106,16 +109,27 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
     };
   }, [q]);
 
+  // Settings rows register with the Settings chunk (preloaded at idle); list them once it is in.
+  const [settingsRev, setSettingsRev] = useState(0);
+  const canOpenSetting = !!actions.openSetting;
+  useEffect(() => {
+    if (!canOpenSetting) return;
+    const bump = () => setSettingsRev((n) => n + 1);
+    const off = onSettingsRegistry(bump);
+    void import("../settings/sections").then(bump, () => {});
+    return off;
+  }, [canOpenSetting]);
   const canReauth = !!actions.reauth;
   const base = useMemo(() => {
     const colorOf = (a: AccountSummary) => accountColor(a.color);
     return [
       ...(canReauth ? reauthItems(accounts, colorOf) : []),
       ...commandItems(keymap.commands()),
+      ...(settingsRev ? settingItems(allRows()) : []),
       ...splitItems(splits),
       ...mailboxItems(mailboxes, accounts, colorOf),
     ];
-  }, [mailboxes, accounts, splits, canReauth]);
+  }, [mailboxes, accounts, splits, canReauth, settingsRev]);
   const recentList = useMemo(() => recentItems(recent), [recent]);
 
   const rows = useMemo<Row[]>(() => {
@@ -171,6 +185,7 @@ export function Palette({ mailboxes, accounts, actions, onClose }: Props) {
       else if (a.kind === "view") actions.navigate(a.view);
       else if (a.kind === "compose") actions.composeTo(a.to);
       else if (a.kind === "reauth") actions.reauth?.(a.accountId);
+      else if (a.kind === "setting") actions.openSetting?.(a.section, a.row);
       else actions.search(a.query);
     });
   };

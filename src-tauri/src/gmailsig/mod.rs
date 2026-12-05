@@ -1,4 +1,4 @@
-//! Gmail signature import into the signature library (Settings → Identities, "Refresh from
+//! Gmail signature import into the signature library (Settings › Compose, ⋯ › "Import from
 //! Gmail"; docs/m1-design.md "Signature library").
 //!
 //! `GET gmail/v1/users/me/settings/sendAs` (scope https://mail.google.com/, already granted at
@@ -58,7 +58,7 @@ const STATE_PREFIX: &str = "gmailSignatureImport:";
 use crate::settings::MAX_SIGNATURE;
 
 pub const GMAIL_API_DISABLED: &str =
-    "Enable the Gmail API in your Google Cloud project (APIs & Services → Library → Gmail API), then Refresh.";
+    "Enable the Gmail API in your Google Cloud project (APIs & Services → Library → Gmail API), then import again.";
 
 pub fn state_key(account_id: &str) -> String {
     format!("{STATE_PREFIX}{account_id}")
@@ -77,12 +77,12 @@ impl ImportError {
         Self { code: code.into(), message: message.into() }
     }
     pub fn offline() -> Self {
-        Self::new("offline", "Offline: couldn't reach Gmail. Refresh when you're back online.")
+        Self::new("offline", "Offline: couldn't reach Gmail. Import again when you're back online.")
     }
     pub fn token_refused() -> Self {
         Self::new(
             "token-refused",
-            "Google refused this account's sign-in. Re-authenticate it in Settings → Accounts, then Refresh.",
+            "Google refused this account's sign-in. Re-authenticate it in Settings → Accounts, then import again.",
         )
     }
 }
@@ -239,7 +239,7 @@ pub struct SendAs {
 /// `{"sendAs": [...]}` → entries (missing fields are empty / false).
 pub fn parse_send_as(body: &str) -> Result<Vec<SendAs>, ImportError> {
     let v: Value = serde_json::from_str(body)
-        .map_err(|_| ImportError::new("bad-response", "Gmail returned an unreadable answer. Try Refresh again later."))?;
+        .map_err(|_| ImportError::new("bad-response", "Gmail returned an unreadable answer. Try importing again later."))?;
     let s = |e: &Value, k: &str| e.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let b = |e: &Value, k: &str| e.get(k).and_then(Value::as_bool).unwrap_or(false);
     Ok(v.get("sendAs")
@@ -290,10 +290,10 @@ pub fn gmail_error(status: u16, body: &str) -> ImportError {
         403 if has("accessNotConfigured") || has("SERVICE_DISABLED") => ImportError::new("gmail-api-disabled", GMAIL_API_DISABLED),
         403 if has("insufficientPermissions") || has("ACCESS_TOKEN_SCOPE_INSUFFICIENT") => ImportError::new(
             "scope-missing",
-            "This account's sign-in doesn't include full Gmail access. Re-authenticate it in Settings → Accounts, then Refresh.",
+            "This account's sign-in doesn't include full Gmail access. Re-authenticate it in Settings → Accounts, then import again.",
         ),
         401 => ImportError::token_refused(),
-        429 | 500..=599 => ImportError::new("busy", format!("Gmail is busy (HTTP {status}). Refresh again in a minute.")),
+        429 | 500..=599 => ImportError::new("busy", format!("Gmail is busy (HTTP {status}). Import again in a minute.")),
         _ => {
             let msg = err.get("message").and_then(Value::as_str).unwrap_or("").trim();
             let msg: String = msg.chars().take(200).collect();
@@ -352,7 +352,7 @@ pub struct ImportErrorView {
     pub message: String,
 }
 
-/// What Settings → Identities shows per Google account.
+/// What Settings › Compose shows per Google account.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportStatus {
