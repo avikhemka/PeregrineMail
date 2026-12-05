@@ -11,6 +11,7 @@ import { accountEnabled } from "./settingsForm";
 import { peekAiStatus, summaryCache, type CachedSummary } from "./store";
 import { bodiesKey, resetTranslations, seedLanguages } from "./translate";
 import { resetSummaryRuns } from "./summaryRuns";
+import { resetChips, seedChips } from "../chips/chipsStore";
 
 /** The front-cache entry for a stored summary, given the conversation's non-draft count now. */
 export function cachedFrom(c: NonNullable<AiThreadExtras["summary"]>, nonDraft: number): CachedSummary {
@@ -34,6 +35,7 @@ export function seedExtras(d: ThreadDetail, x: AiThreadExtras): void {
   const nonDraft = d.messages.filter((m) => !m.draft).length;
   if (x.summary) summaryCache.set(d.id, cachedFrom(x.summary, nonDraft));
   seedLanguages(d.id, x.languages, bodiesKey(d.messages));
+  seedChips(d.id, x.chips, nonDraft);
 }
 
 /** The hook: read the extras when AI can be used for the thread's account. */
@@ -55,6 +57,7 @@ if (typeof window !== "undefined") {
     summaryCache.clear();
     resetSummaryRuns();
     resetTranslations();
+    resetChips();
     invalidateAllThreads();
   });
 }

@@ -75,6 +75,8 @@ pub const CONCURRENCY: usize = 2;
 pub const EFFORT_AUTO: Effort = Effort::Low;
 /// The sentence and its "Action for you" verdict line, with room for Devanagari.
 const LINE_MAX_TOKENS: u32 = 200;
+/// Answer chips' lite chips on the line (§7.6): the reply budget rises by this much.
+const LINE_CHIPS_TOKENS: u32 = 160;
 const CATEGORY_MAX_TOKENS: u32 = 60;
 const LINE_THREAD_TOKENS: usize = 6_000;
 const CATEGORY_THREAD_TOKENS: usize = 1_500;
@@ -289,6 +291,27 @@ pub trait AutoSink: Send + Sync {
     fn summaries(&self, thread_ids: Vec<String>);
     /// The full, current classification map (thread id → category id or `none`).
     fn labels(&self, by_thread: HashMap<String, String>);
+    /// Answer chips prepared in the background (`ai.chips.auto`): `ai:chips`.
+    fn chips(&self, _ev: crate::types::AiChipsEvent) {}
+}
+
+/// The chips call's events from the automatic queue: only `ai:chips` goes anywhere.
+struct ChipsOnly(Arc<dyn AutoSink>);
+
+impl super::AiSink for ChipsOnly {
+    fn chunk(&self, _ev: crate::types::AiChunkEvent) {}
+    fn done(&self, _ev: crate::types::AiDoneEvent) {}
+    fn error(&self, ev: crate::types::AiErrorEvent) {
+        log::info!("ai auto: answer chips not prepared: {}", ev.code);
+    }
+    fn chips(&self, ev: crate::types::AiChipsEvent) {
+        self.0.chips(ev);
+    }
+}
+
+/// `reply_state` key of the day's count of background chip sets.
+fn chips_quota_key(now: i64) -> String {
+    format!("auto:chips:{}", local_day(now))
 }
 
 pub struct TauriAutoSink {
@@ -307,6 +330,10 @@ impl AutoSink for TauriAutoSink {
             let _ = self.app.emit(EV_AUTO, AiAutoEvent { kind: "category".into(), thread_ids: Vec::new() });
             let _ = self.app.emit(crate::tray::EVENT_SPLITS_CHANGED, ());
         }
+    }
+    fn chips(&self, ev: crate::types::AiChipsEvent) {
+        use tauri::Emitter;
+        let _ = self.app.emit(super::EV_CHIPS, ev);
     }
 }
 
@@ -398,7 +425,8 @@ struct State {
 }
 
 enum JobKind {
-    Line { version_key: String, message_count: u32, hint: (u32, i64) },
+    /// `chips`: the thread, kept when the line also asks for lite chips (§5.2).
+    Line { version_key: String, message_count: u32, hint: (u32, i64), chips: Option<Box<ThreadDetail>> },
     Category,
 }
 
@@ -417,6 +445,8 @@ pub struct AutoAi {
     sink: Arc<dyn AutoSink>,
     state: Mutex<State>,
     wake: tokio::sync::Notify,
+    /// The mail source the queue runs with (answer chips' background preparations need it).
+    mail: Mutex<Option<Arc<dyn MailSource>>>,
 }
 
 fn local_day(now: i64) -> String {
@@ -426,7 +456,7 @@ fn local_day(now: i64) -> String {
 
 impl AutoAi {
     pub fn new(ai: Arc<AiService>, send: Transport, power: PowerFn, sink: Arc<dyn AutoSink>) -> Arc<Self> {
-        Arc::new(Self { ai, send, power, sink, state: Mutex::new(State::default()), wake: tokio::sync::Notify::new() })
+        Arc::new(Self { ai, send, power, sink, state: Mutex::new(State::default()), wake: tokio::sync::Notify::new(), mail: Mutex::new(None) })
     }
 
     /// Settings, key or mail changed: run a pass soon. `reset` also ends a back-off (a new key
@@ -586,6 +616,8 @@ impl AutoAi {
 
         let sent = jobs.len();
         let mut new_lines = Vec::new();
+        // Answer chips (`ai.chips.auto`): threads whose new line asks him to act.
+        let mut needs_me: Vec<(String, String)> = Vec::new();
         let mut labels_changed = false;
         let mut failure: Option<StreamError> = None;
         let mut rejected: Option<StreamError> = None;
@@ -615,7 +647,13 @@ impl AutoAi {
                         continue;
                     }
                     match job.kind {
-                        JobKind::Line { version_key, message_count, hint } => {
+                        JobKind::Line { version_key, message_count, hint, chips } => {
+                            // Answer chips: the `Chips:` line comes out first (§7.6).
+                            let (text, lite) = super::action::split_chips(&text);
+                            let lite_meta = match (lite, &chips) {
+                                (Some(j), Some(t)) => self.ai.lite_meta(t, &j, mail),
+                                _ => None,
+                            };
                             // The sentence, then its "Action for you" verdict (no detail).
                             let (sentence, action) = super::action::split(&text);
                             let action = action.map(|a| crate::types::AiSummaryAction { detail: String::new(), ..a });
@@ -637,8 +675,11 @@ impl AutoAi {
                                     created_at: now,
                                     action,
                                 };
-                                if let Err(er) = db.ai_cache_put(&e) {
+                                if let Err(er) = db.ai_cache_put_meta(&e, lite_meta.as_deref()) {
                                     log::warn!("ai auto: summary not cached: {er}");
+                                }
+                                if matches!(e.action.as_ref().map(|a| a.action), Some(crate::types::AiActionKind::Yes | crate::types::AiActionKind::Waiting)) {
+                                    needs_me.push((job.thread_id.clone(), job.account_id.clone()));
                                 }
                                 new_lines.push(job.thread_id.clone());
                             }
@@ -704,6 +745,8 @@ impl AutoAi {
         if let Err(e) = db.setting_set(S_USAGE, &usage) {
             log::warn!("ai auto: usage not saved: {e}");
         }
+        // Background chips only after a clean pass: never on the path that just backed off.
+        let clean_pass = failure.is_none() && rejected.is_none();
         {
             let mut s = self.state.lock();
             match &failure {
@@ -733,6 +776,9 @@ impl AutoAi {
         }
         if !new_lines.is_empty() {
             self.sink.summaries(new_lines);
+        }
+        if clean_pass {
+            self.auto_chips(&db, needs_me, now);
         }
         if labels_changed {
             let map = self.state.lock().labels.clone();
@@ -851,10 +897,11 @@ impl AutoAi {
                         new_seen_line.push((r.id.clone(), hint));
                     } else {
                         let owner = owner.get_or_insert_with(|| self.ai.owner(mail));
-                        let prepared = self.prepare_line(p, model, &t, owner);
+                        let chips_on = self.ai.chips_settings().enabled;
+                        let prepared = self.prepare_line(p, model, &t, owner, chips_on);
                         // The list row's count (what the UI compares with), drafts included.
-                        let kind = JobKind::Line { version_key: vk, message_count: r.message_count, hint };
-                        jobs.push(job(&r, kind, prepared, LINE_MAX_TOKENS));
+                        let kind = JobKind::Line { version_key: vk, message_count: r.message_count, hint, chips: chips_on.then(|| Box::new(t.clone())) };
+                        jobs.push(job(&r, kind, prepared, LINE_MAX_TOKENS + if chips_on { LINE_CHIPS_TOKENS } else { 0 }));
                     }
                 }
             }
@@ -908,6 +955,7 @@ impl AutoAi {
             effort: EFFORT_AUTO,
             cache_system: false,
             cache_user_prefix: None,
+            cache_user_second: None,
             length_check: None,
             cache: None,
             json_schema: schema,
@@ -920,12 +968,14 @@ impl AutoAi {
         AiService::thread_budget(self.ai.context_length(p, model), max_tokens, system).min(cap)
     }
 
-    fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail, owner: &super::action::Owner) -> Prepared {
+    fn prepare_line(&self, p: Provider, model: &str, t: &ThreadDetail, owner: &super::action::Owner, chips: bool) -> Prepared {
         let today = super::context::fmt_date(crate::appdb::now_unix());
-        let system = prompts::line_summary_system(&self.ai.summary_language(), owner, &today[..10]);
-        let fit = context::fit_thread(t, self.budget(p, model, LINE_MAX_TOKENS, &system, LINE_THREAD_TOKENS));
+        let system = prompts::line_summary_system_with(&self.ai.summary_language(), owner, &today[..10], chips);
+        // Lite chips (§7.6): ≈ 80 more output tokens; the budget rises by 160.
+        let max_tokens = LINE_MAX_TOKENS + if chips { LINE_CHIPS_TOKENS } else { 0 };
+        let fit = context::fit_thread(t, self.budget(p, model, max_tokens, &system, LINE_THREAD_TOKENS));
         let user = prompts::summarize_user(&fit.text);
-        let mut pr = self.prepared(p, model, system, user, &fit, LINE_MAX_TOKENS, None);
+        let mut pr = self.prepared(p, model, system, user, &fit, max_tokens, None);
         pr.kind = spend::KIND_AUTO_SUMMARY;
         pr.account_id = Some(t.account_id.clone());
         pr
@@ -1031,8 +1081,53 @@ impl AutoAi {
         })
     }
 
+    /// The mail source answer chips' background preparations read (set by [`start`](Self::start)).
+    pub fn set_mail(&self, mail: Arc<dyn MailSource>) {
+        *self.mail.lock() = Some(mail);
+    }
+
+    /// Answer chips, opt-in (`ai.chips.auto`, §5.1): for threads whose new line says the owner
+    /// has to act, the full chips call and its preparation, at most `ai.chips.autoPerDay` a day
+    /// (counted in `reply_state`). Only from a pass that already passed the queue's gates (key,
+    /// caps, battery, account active and enabled). Returns how many were started.
+    fn auto_chips(&self, db: &AppDb, threads: Vec<(String, String)>, now: i64) -> usize {
+        let cfg = self.ai.chips_settings();
+        if !(cfg.enabled && cfg.auto) || threads.is_empty() {
+            return 0;
+        }
+        let Some(mail) = self.mail.lock().clone() else { return 0 };
+        let key = chips_quota_key(now);
+        let mut used: u32 = db.reply_state_get(&key).ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mut started = 0;
+        for (thread_id, account_id) in threads {
+            // The queue's own pacing: no more requests at once than it sends itself.
+            if used >= cfg.auto_per_day || started >= CONCURRENCY {
+                break;
+            }
+            if !mail.account_active(&account_id) || !self.ai.account_enabled(&account_id).unwrap_or(false) {
+                continue;
+            }
+            let args = crate::types::AiChipsArgs { account_id, thread_id, reason: crate::types::AiChipsReason::Summary };
+            // Counted before the request goes (its task gives the place back if it fails), and
+            // only for a request that went: a refusal costs nothing.
+            let _ = db.reply_state_set(&key, &(used + 1).to_string());
+            match self.ai.chips_request_with(&args, mail.clone(), Arc::new(ChipsOnly(self.sink.clone())), Some(key.clone())) {
+                Ok(_) => {
+                    used += 1;
+                    started += 1;
+                }
+                Err(e) => {
+                    let _ = db.reply_state_set(&key, &used.to_string());
+                    log::info!("ai auto: answer chips not requested: {}", e.code);
+                }
+            }
+        }
+        started
+    }
+
     /// Run the queue on its own thread (single-threaded runtime) until the app exits.
     pub fn start(self: &Arc<Self>, mail: Arc<dyn MailSource>) {
+        self.set_mail(mail.clone());
         let me = self.clone();
         let spawned = std::thread::Builder::new().name("ai-auto".into()).spawn(move || {
             let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {

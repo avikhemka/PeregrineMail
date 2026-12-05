@@ -19,11 +19,13 @@ const subscribe = (f: () => void) => {
   return () => void subs.delete(f);
 };
 
-/** The provider Settings shows (picked, else active) and whether it has a key. */
-export function useAiSettingsCtx(): { provider: AiProvider; configured: boolean } {
+/** The provider Settings shows (picked, else active), whether it has a key, and whether the
+ *  backend knows answer chips. */
+export function useAiSettingsCtx(): { provider: AiProvider; configured: boolean; chips: boolean } {
   const status = useAiStatus();
   const p = useSyncExternalStore(subscribe, () => picked, () => picked);
   const provider = p ?? activeProvider(status);
   const configured = providerStatus(status, provider).configured;
-  return useMemo(() => ({ provider, configured }), [provider, configured]);
+  const chips = !!status?.chips;
+  return useMemo(() => ({ provider, configured, chips }), [provider, configured, chips]);
 }

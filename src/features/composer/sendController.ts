@@ -31,6 +31,8 @@ export interface SendHooks {
   restoreDone?: (o: { reopen: boolean }) => void;
   /** The send was taken back (its draft is about to reopen). */
   onUndone?: () => void;
+  /** The message left the undo window (answer chips' "sent" event). Never navigates. */
+  onReleased?: () => void;
 }
 
 interface Live {
@@ -162,7 +164,13 @@ async function reopenFailed(l: Live) {
 }
 
 function release(l: Live) {
+  if (l.released) return;
   l.released = true;
+  try {
+    l.hooks.onReleased?.();
+  } catch {
+    /* a listener's failure never touches the send */
+  }
 }
 
 /** The mark done `action` was undone on its own (Z reached it): it is no longer linked to its

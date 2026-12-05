@@ -478,6 +478,21 @@ export const LAYOUT_COMMANDS: CommandDef[] = [
   { id: "layout.toggleSidebar", title: "Toggle sidebar", keys: ["mod+backslash"], group: "General" },
 ];
 
+/** Answer chips (docs/answer-chips.md §4.1): pick a suggested reply under the summary, write
+ *  your own with AI, move the highlight, and jump between the blanks of a chip draft. Handlers:
+ *  src/features/chips/chipKeys.ts (the row) and chipDraft.ts (the composer). Bare digits and
+ *  arrows act only with a conversation's chip row on screen and focus outside every field. */
+export const CHIP_COMMANDS: CommandDef[] = [
+  { id: "chips.pick1", title: "Answer with suggestion 1", keys: ["1"], group: "AI" },
+  { id: "chips.pick2", title: "Answer with suggestion 2", keys: ["2"], group: "AI" },
+  { id: "chips.pick3", title: "Answer with suggestion 3", keys: ["3"], group: "AI" },
+  { id: "chips.pick4", title: "Answer with suggestion 4", keys: ["4"], group: "AI" },
+  { id: "chips.other", title: "Write my own reply with AI", keys: ["0"], group: "AI" },
+  { id: "chips.next", title: "Next suggestion", keys: ["right"], group: "AI" },
+  { id: "chips.prev", title: "Previous suggestion", keys: ["left"], group: "AI" },
+  { id: "chips.nextFlag", title: "Next blank or flagged spot (chip draft)", keys: ["mod+'"], group: "AI" },
+];
+
 /** Focus mode and Think later (docs/focus-mode.md §7). `t` and `⌥T` are free in every context
  *  (`⇧T` is Translate, `G T` Sent); digits and ←/→ stay free for answer chips. */
 export const FOCUS_COMMANDS: CommandDef[] = [
@@ -495,6 +510,7 @@ for (const c of M3_COMMANDS) keymap.define(c);
 for (const c of M4_COMMANDS) keymap.define(c);
 for (const c of M6_COMMANDS) keymap.define(c);
 for (const c of LAYOUT_COMMANDS) keymap.define(c);
+for (const c of CHIP_COMMANDS) keymap.define(c);
 for (const c of FOCUS_COMMANDS) keymap.define(c);
 
 /** True when the event target is a text field (keys belong to it, not to us). */

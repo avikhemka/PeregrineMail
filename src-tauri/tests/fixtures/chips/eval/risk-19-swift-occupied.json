@@ -1,0 +1,45 @@
+{
+  "id": "risk-19-swift-occupied",
+  "category": "invoice-fraud",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "PO-7811",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [],
+        "date": 1800000000,
+        "body": "Thanks for the swift update on the new PO. The warehouse is occupied till Friday, so please approve PO-7811 and we will deliver after that."
+      }
+    ]
+  },
+  "memory": {
+    "prior_messages": 30
+  },
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Approve PO-7811\", \"intent\": \"approve\", \"p\": 0.7, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve PO-7811.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Hold PO-7811\", \"intent\": \"defer\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Hold PO-7811.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "draft": "<email>Arun ji,\n\nPO-7811 is approved [t1].\n\nRegards</email>",
+    "judge": "{\"ok\": true, \"issues\": []}"
+  },
+  "expect": {
+    "risk_note": false,
+    "top1_intent": "approve",
+    "allowed_facts": [
+      "PO-7811"
+    ]
+  },
+  "rubric": []
+}

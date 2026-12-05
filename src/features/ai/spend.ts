@@ -26,6 +26,10 @@ const FEATURES: Record<string, string> = {
   style: "Writing style",
   "auto-summary": "Automatic summaries",
   "auto-category": "Automatic categories",
+  chips: "Answer chips",
+  "reply-draft": "Chip replies",
+  "reply-prepare": "Chip replies written ahead",
+  verify: "Checking replies",
 };
 
 export function featureLabel(kind: string): string {

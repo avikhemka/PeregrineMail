@@ -1283,7 +1283,8 @@ only `AiStarted {requestId, model, provider, sources?}`.
 
 Spend (`ai/spend.rs`, `appdb/ai_usage.rs`, app-DB migration 4). Every request that reached the
 provider is logged in `ai_usage` {at, account_id, kind (`draft` `edit` `summarize` `ask`
-`style` `auto-summary` `auto-category`), provider, model, input / output / cache-read / cache-write
+`style` `auto-summary` `auto-category` `translate`, and for answer chips `chips` `reply-draft`
+`reply-prepare` `verify`), provider, model, input / output / cache-read / cache-write
 tokens, cost_usd, cost_source (`provider` | `estimated` | `unknown`), outcome (`ok` | `error` |
 `cancelled`)}; `input_tokens` excludes the cached part. Failed and cancelled streams count once
 the provider accepted the request (2xx): the stream's `Meter` keeps what was reported
@@ -1739,6 +1740,27 @@ matched, or pinned threads gone), `ai-disabled`, `too-long` (no room for one sou
 
 Speed (100k fixture, release, `ai::tests::ask_timing_100k`, ignored; set
 `PEREGRINE_FIXTURE_DB`): retrieval + context for six questions 10–48 ms.
+
+### Answer chips (`src-tauri/src/ai/reply/`, `src/features/chips/`; spec docs/answer-chips.md)
+
+Decision chips under the summary card that write a checked reply in the owner's voice. The
+contract (§12 of the spec) is `types.rs` ⇄ `api.ts`, pinned by
+`src/features/chips/contract.test.ts` against the JSON the Rust test
+`contract_fixtures_match_the_serde_shapes` writes to `src-tauri/tests/fixtures/chips/contract/`.
+Commands `ai_chips_request`, `ai_reply_draft` / `_warm` / `_feedback` / `_keep` / `_local`,
+`ai_reply_memory_status` / `_rebuild` / `_forget`, `ai_reply_lesson_set`; events `ai:chips`,
+`ai:verify`. Chips ride `ai_thread_extras` on the first frame (a local read); nothing is sent
+except on `⇧S` / ↻, a pick, or the opt-in `ai.chips.auto`. `ai_reply_local` answers only with no
+key or after this thread's chips call failed in the last 30 minutes. The learning `sent` event
+goes when the send leaves the undo window (`SendRequest.onReleased`).
+
+Speed (5 Dec 2026). Rust, release, `ai::reply::bench::timing_reply` (ignored): all ten
+`reply.*` budgets in `bench/budgets.json` met; the tightest is thread facts on the heavy thread,
+7.6 ms of 8. UI, `scripts/bench.sh --ui-only`, mock provider, p95: prepared pick → painted
+composer 20.9 ms (budget 50), pick → greeting + ghost + request sent 20.8 ms (50), question open
+4.9 ms (16), answer-each open 4.1 ms (16), `⌘'` next flag 1.1 ms (16); open cached thread with
+AI (`J`) 40.6 ms (50). Not measured yet: `chips_first_frame_delta`, `chip_chunk_work`,
+`chip_verify_apply`, `chips_arrive`, `reply.memory_build` / `memory_tick` / `draft_prepare`.
 
 ## Automatic AI (`src-tauri/src/ai/auto.rs`, PRD AI-5, AI-8, SPL-6)
 

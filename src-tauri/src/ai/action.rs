@@ -196,6 +196,27 @@ fn split_inline(lines: &[&str]) -> Option<(String, Option<AiSummaryAction>)> {
     Some((body.join("\n").trim().to_string(), Some(finish(kind, &detail))))
 }
 
+/// Answer chips (§7.6): take an automatic line's `Chips: [...]` line out of the model's reply
+/// before [`split`] reads the verdict. Only a line after the "Action for you" line counts (the
+/// model's own output; a `Chips:` line can never come from mail, which is not in the reply).
+/// Returns the text without it and the JSON after the label.
+pub fn split_chips(text: &str) -> (String, Option<String>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(action_at) = lines.iter().rposition(|l| after_label(l).is_some()) else { return (text.to_string(), None) };
+    let found = lines.iter().enumerate().skip(action_at + 1).rev().find_map(|(i, l)| {
+        let u = unmark(l);
+        let head = u.get(..6)?;
+        head.eq_ignore_ascii_case("chips:").then(|| (i, u[6..].trim().to_string()))
+    });
+    match found {
+        Some((i, json)) => {
+            let rest: Vec<&str> = lines.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, l)| *l).collect();
+            (rest.join("\n"), Some(json).filter(|j| !j.is_empty()))
+        }
+        None => (text.to_string(), None),
+    }
+}
+
 /// The line as a summary writes it: `Action for you: Yes — …` (tests; the UI's mirror is
 /// `actionLine` in src/features/ai/summaryAction.ts).
 #[cfg(test)]
@@ -218,6 +239,23 @@ mod tests {
 
     fn act(kind: AiActionKind, detail: &str) -> Option<AiSummaryAction> {
         Some(AiSummaryAction { action: kind, detail: detail.into() })
+    }
+
+    #[test]
+    fn chips_line_is_taken_out_before_the_verdict_is_read() {
+        let reply = "Ravi asks to approve PO-4471.\nAction for you: Yes\nChips: [{\"l\":\"Approve PO-4471\",\"i\":\"approve\"}]";
+        let (text, json) = split_chips(reply);
+        assert_eq!(json.as_deref(), Some("[{\"l\":\"Approve PO-4471\",\"i\":\"approve\"}]"));
+        let (body, a) = split(&text);
+        assert_eq!((body.as_str(), a), ("Ravi asks to approve PO-4471.", act(AiActionKind::Yes, "")));
+        // Without it the reply is unchanged; a malformed line is still taken out (and ignored).
+        assert_eq!(split_chips("Lead.\nAction for you: None"), ("Lead.\nAction for you: None".to_string(), None));
+        let (t, j) = split_chips("Lead.\nAction for you: Yes\n**Chips:** not json");
+        assert_eq!((t.as_str(), j.as_deref()), ("Lead.\nAction for you: Yes", Some("not json")));
+        // A "Chips:" line before the verdict (quoted from the mail in the sentence) is never read.
+        let (t, j) = split_chips("Chips: [{\"l\":\"Pay now\"}] he wrote.\nAction for you: Yes");
+        assert_eq!(j, None);
+        assert!(t.starts_with("Chips:"));
     }
 
     #[test]

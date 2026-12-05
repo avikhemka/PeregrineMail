@@ -15,7 +15,7 @@ const SEARCH_FROM = 8;
 /** At most this many models are listed at once (type to narrow). */
 const SHOWN_MAX = 80;
 
-/** `models`: the provider's model list, shared with the default-model picker (AiSettings
+/** `models`: the provider's model list, shared with the default-model picker (Settings › AI › Model
  *  loads it once; its Refresh reaches these rows too). null while loading. */
 export function JobModels({ provider, status, models }: { provider: AiProvider; status: AiStatus | null; models: AiModel[] | null }) {
   // Optimistic: a pick shows at once; the status refresh settles it.

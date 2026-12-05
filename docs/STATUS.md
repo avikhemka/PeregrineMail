@@ -75,6 +75,25 @@ identity signature into the library (identical HTML shared). In the composer ⌥
 block (⌘Z undoes it). `settings.json` is version 3 (`signatures` list; identities name theirs).
 Not checked against a real Gmail account or in the packaged app yet.
 
+**Answer chips (owner request, 5 Dec 2026, branch `answer-chips`; spec docs/answer-chips.md).**
+Under the summary card's "Action for you", up to four decision chips (`1`–`4`, `0` Other…,
+`←` / `→` preview) that write a whole reply in his voice: Reply / Reply all / Forward with the
+chip's recipients, at most one question (`ChipQuestion`, ⌘1–⌘3 suggestions with sources), an
+"Answer each" sheet for multi-ask mail, and a prepared (pre-written, pre-checked) top reply that
+inserts with no request. Rust core in `src-tauri/src/ai/reply/` (chips call with strict JSON +
+local validation, thread facts and claims, risk checks, context pack from a local reply memory
+built from sent mail, streamed draft with a cited plan, V1 local claim check, conditional judge
+and one repair, preparation with attach / cancel, learning and calibration, all in the app DB,
+migration 9); commands `ai_chips_request`, `ai_reply_*` and events `ai:chips` / `ai:verify`.
+UI in `src/features/chips/` (row states, keys, composer status line, `⌘'` / `⌥↵` flags, two-step
+send, Settings › AI › Answer chips with what was learned). New jobs `chips`, `reply-draft`,
+`verify` (+ spend kind `reply-prepare`); five `ai.chips.*` settings. Tested against the fake
+provider (cargo), the browser mock (`?chips=1|slow|offline|stale|error|lite|loading`) in vitest
+and both e2e engines, the recorded 15-case eval (`cargo test --lib chips_eval_recorded`) and the
+bench budgets; **not yet with a real key or real mail**. Not done: the 100-case and live evals,
+the personal replay, the `reply.memory_build` / `memory_tick` / `draft_prepare` and four UI
+bench budgets (§22, §23 of the spec), and the fixture generator's reply-pair patterns.
+
 **AI bar v3 (owner request, 4 Dec 2026, branch `ai-bar-v3`).** ⌘J is one card with one
 instruction field in every state. Drafts, selection edits and whole-email edits ("change the
 amount to $4,200 everywhere") are all written in place in the body, inside a region the session

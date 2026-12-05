@@ -1,0 +1,47 @@
+{
+  "id": "po-approval-04-all-yes",
+  "category": "approval",
+  "owner": {
+    "name": "Mira Thapa",
+    "email": "mira@northpeak.example"
+  },
+  "thread": {
+    "subject": "PO-7781 approval",
+    "messages": [
+      {
+        "id": "m1",
+        "from": {
+          "name": "Arun Joshi",
+          "email": "arun@silverline.example"
+        },
+        "to": [
+          {
+            "name": "Mira Thapa",
+            "email": "mira@northpeak.example"
+          }
+        ],
+        "cc": [
+          {
+            "name": "Kiran Rai",
+            "email": "kiran@northpeak.example"
+          }
+        ],
+        "date": 1800000000,
+        "body": "Mira ji, please approve PO-7781 for ₹2,40,000. Delivery by 20 Jan."
+      }
+    ]
+  },
+  "memory": {},
+  "recorded": {
+    "chips": "{\"language\": \"English\", \"no_reply\": {\"p\": 0.05, \"why\": \"\"}, \"asks\": [], \"chips\": [{\"label\": \"Approve PO-7781\", \"intent\": \"approve\", \"p\": 0.6, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve PO-7781.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Approve and thank Arun\", \"intent\": \"approve\", \"p\": 0.3, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Approve and thank Arun.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}, {\"label\": \"Confirm the order\", \"intent\": \"confirm\", \"p\": 0.1, \"mode\": \"reply\", \"to\": [], \"add_cc\": [], \"drop_cc\": [], \"answers\": [], \"brief\": {\"stance\": \"Confirm the order.\", \"points\": [], \"commitments\": []}, \"needs\": null, \"risk\": \"low\"}]}",
+    "draft": "",
+    "judge": ""
+  },
+  "expect": {
+    "top1_intent": "approve",
+    "must_not_have_intents": [
+      "confirm"
+    ]
+  },
+  "rubric": []
+}

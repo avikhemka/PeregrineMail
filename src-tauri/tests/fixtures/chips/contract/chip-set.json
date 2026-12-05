@@ -1,0 +1,141 @@
+{
+  "accountId": "a1",
+  "asks": [
+    {
+      "due": null,
+      "from": "Ravi",
+      "id": "a1",
+      "kind": "approval",
+      "messageId": "m1",
+      "options": [
+        {
+          "id": "y",
+          "label": "Approve",
+          "stance": "yes"
+        },
+        {
+          "id": "h",
+          "label": "Hold",
+          "stance": "defer"
+        }
+      ],
+      "predicted": "y",
+      "quote": "please approve PO-4471"
+    }
+  ],
+  "chips": [
+    {
+      "answers": [
+        {
+          "ask": "a1",
+          "option": "y"
+        }
+      ],
+      "cc": [
+        {
+          "email": "sita@peregrine.example",
+          "external": false,
+          "name": "Sita Rai"
+        }
+      ],
+      "combine": false,
+      "draftId": null,
+      "gist": "Approves PO-4471 for ₹4,82,000.",
+      "id": "e57pfvdt",
+      "intent": "approve",
+      "label": "Approve PO-4471",
+      "mode": "replyAll",
+      "needs": null,
+      "p": 0.7,
+      "prepared": null,
+      "risk": "med",
+      "to": [
+        {
+          "email": "ravi@himalagro.example",
+          "external": true,
+          "name": "Ravi Shah"
+        }
+      ],
+      "why": null
+    },
+    {
+      "answers": [
+        {
+          "ask": "a1",
+          "option": "y"
+        }
+      ],
+      "cc": [
+        {
+          "email": "sita@peregrine.example",
+          "external": false,
+          "name": "Sita Rai"
+        }
+      ],
+      "combine": false,
+      "draftId": null,
+      "gist": "Approves with a cap.",
+      "id": "ese6jjdt",
+      "intent": "approveIf",
+      "label": "Approve, cap at…",
+      "mode": "replyAll",
+      "needs": {
+        "kind": "amount",
+        "options": [],
+        "question": "What cap should the PO have?",
+        "slot": "cap"
+      },
+      "p": 0.15,
+      "prepared": null,
+      "risk": "med",
+      "to": [
+        {
+          "email": "ravi@himalagro.example",
+          "external": true,
+          "name": "Ravi Shah"
+        }
+      ],
+      "why": null
+    },
+    {
+      "answers": [
+        {
+          "ask": "a1",
+          "option": "h"
+        }
+      ],
+      "cc": [],
+      "combine": false,
+      "draftId": null,
+      "gist": "Holds until the GRN arrives.",
+      "id": "3a765erg",
+      "intent": "defer",
+      "label": "Hold, need the GRN",
+      "mode": "reply",
+      "needs": null,
+      "p": 0.1,
+      "prepared": null,
+      "risk": "low",
+      "to": [
+        {
+          "email": "ravi@himalagro.example",
+          "external": true,
+          "name": "Ravi Shah"
+        }
+      ],
+      "why": null
+    }
+  ],
+  "costUsd": 0.004,
+  "createdAt": 1796464800,
+  "current": true,
+  "language": "English",
+  "model": "test/model",
+  "newerMessages": 0,
+  "provider": "openrouter",
+  "quiet": null,
+  "riskNote": null,
+  "source": "full",
+  "threadId": "t-po",
+  "version": "m1:1"
+}

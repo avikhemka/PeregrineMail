@@ -31,6 +31,7 @@ import { aiBus, useAiStatus } from "./store";
 import type { AiRun } from "./stream";
 import { AiErrorCard, IconQuill } from "./ui";
 import { hasStyleProfile, migrateVoicePref, StyleLine } from "./style";
+import { isChipSpot } from "../chips/chipDraft";
 import { setSetting, useSettings } from "../settings/store";
 import "./ai.css";
 
@@ -1030,7 +1031,8 @@ export function AiComposer({ editor, accountId, fromName, threadId, draftId, rec
     const t = r && el ? tails(el) : null;
     const startsInTail = !!(r && t?.first && atOrAfter(t.first, r.startContainer, r.startOffset));
     const inRegion = !!(r && wrappers().some((w) => w.contains(r.commonAncestorContainer)));
-    if (!r || startsInTail || inRegion) {
+    // A chip draft's blank or flag selected by ⌘' (typing replaces it): no quick bar over it.
+    if (!r || startsInTail || inRegion || isChipSpot(r)) {
       quickHide.current = false;
       quickRange.current = null;
       if (quickVisible.current) {

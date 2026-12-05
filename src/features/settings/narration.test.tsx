@@ -19,7 +19,7 @@ const { seedSettings } = await import("./store");
 seedSettings({ values: { ...DEFAULTS }, defaults: { ...DEFAULTS }, path: "", warnings: [] });
 
 const render = (section: (typeof SECTIONS)[number]["id"]) => {
-  const ctx = { accounts, values: DEFAULTS, ai: { configured: true, provider: "openrouter" as const } };
+  const ctx = { accounts, values: DEFAULTS, ai: { configured: true, provider: "openrouter" as const, chips: true } };
   return renderToStaticMarkup(
     <>
       {groupsFor(section, ctx).map((g) => (
