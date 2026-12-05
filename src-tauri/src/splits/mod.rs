@@ -48,6 +48,8 @@ pub struct FocusFeat {
     pub unread: bool,
     /// Lower-cased senders other than the user.
     pub senders: Vec<String>,
+    /// The latest sender who is not the user (lower-cased), for sender batches.
+    pub primary: Option<String>,
 }
 
 pub const OTHER_ID: &str = "other";
@@ -205,16 +207,21 @@ impl SplitEngine {
         self.ai.lock().clone()
     }
 
-    /// Focus order (docs/focus-mode.md §6): per row of `snap` (an id-mode snapshot of any view),
-    /// whether a person wrote it, whether it was addressed To the user, and its senders, from
-    /// the same cached feature rows the splits use (only new or changed threads are read).
-    /// `None` while the mail DB isn't ready; a row without a Thread is `None`.
+    /// Focus order (docs/delight-and-focus.md §3.3): per row of `snap` (an id-mode snapshot of
+    /// any view), whether a person wrote it, whether it was addressed To the user, its senders
+    /// and its latest outside sender, from the same cached feature rows the splits use.
+    ///
+    /// Never all-or-nothing: every id the **last** membership covers takes its slot from it, even
+    /// when that membership is older than the current data version (an engine delta bumps the
+    /// version before the splits refresh). Those slots are version-checked against the Thread
+    /// table in one pass, and only new or changed threads are re-read; ids no membership
+    /// covers (a label, the pile's few) are read up to the focus read cap. Past the cap they
+    /// get `None` (the caller reports `partial`). `None` while the mail DB isn't ready; a row
+    /// without a Thread is `None`.
     pub fn focus_features(&self, db: &Db, snap: &Snapshot) -> Result<Option<Vec<Option<FocusFeat>>>> {
         let me: Vec<String> = (self.me)();
-        // Membership at the current version (the launch warm-up and every inbox / split refresh
-        // compute it): its inbox threads' features are fresh, so they need no reads at all.
         let version = db.data_version()?;
-        let fresh = self.cached.lock().as_ref().filter(|m| Some(m.version) == version).cloned();
+        let last = self.cached.lock().clone();
         let mut store = self.store.lock();
         if store.is_empty()
             && let Some(p) = &self.cache_path
@@ -228,25 +235,41 @@ impl SplitEngine {
         }
         let n = snap.len();
         let mut slots = vec![NONE; n];
+        // Positions the last membership covers (`fresh`: at the current version, so its slots
+        // need no check) and positions it does not.
+        let mut covered: Vec<u32> = Vec::new();
         let mut missing: Vec<u32> = Vec::new();
+        let mut fresh = false;
         // Membership slots are only valid for the store they were computed with (a change of
         // addresses resets it on the next refresh).
-        match fresh.as_ref().filter(|_| store.me_matches(&me)) {
+        match last.as_ref().filter(|_| store.me_matches(&me)) {
             Some(m) => {
+                fresh = Some(m.version) == version;
                 let at: HashMap<&str, u32> =
                     (0..m.inbox.len()).filter_map(|i| m.inbox.id_at(i).map(|id| (id, m.order[i]))).collect();
                 for (i, slot) in slots.iter_mut().enumerate() {
                     match snap.id_at(i).and_then(|id| at.get(id)) {
-                        Some(&s) if s != NONE => *slot = s,
+                        Some(&s) if s != NONE => {
+                            *slot = s;
+                            covered.push(i as u32);
+                        }
                         _ => missing.push(i as u32),
                     }
                 }
             }
             None => missing = (0..n as u32).collect(),
         }
-        // Rows outside the inbox (a label, the pile's few): read their features, but never grow
-        // the shared store by a whole large view (it would hold the splits' lock for the read and
-        // force a full re-read at the next membership). Past the cap they get no feature signals.
+        // A stale membership: version-check its slots (one pass by rowid), re-read the changed.
+        if !fresh && !covered.is_empty() {
+            let sub = snap.subset(&covered, snap.version);
+            let Some(order) = db.with_conn(|c| store.refresh_head(c, &sub, &me))? else { return Ok(None) };
+            for (k, &p) in covered.iter().enumerate() {
+                slots[p as usize] = order.get(k).copied().unwrap_or(NONE);
+            }
+        }
+        // Rows outside the inbox: read their features, but never grow the shared store by a
+        // whole large view (it would hold the splits' lock for the read and force a full
+        // re-read at the next membership). Past the cap they get no feature signals.
         if !missing.is_empty() && missing.len() <= self.focus_read_max {
             let sub = snap.subset(&missing, snap.version);
             let Some(order) = db.with_conn(|c| store.refresh_head(c, &sub, &me))? else { return Ok(None) };
@@ -270,6 +293,7 @@ impl SplitEngine {
                             lmst: f.lmst,
                             unread: f.unread,
                             senders: f.senders.iter().map(|&a| store.addr(a).0.to_string()).collect(),
+                            primary: f.primary.map(|a| store.addr(a).0.to_string()),
                         }
                     })
                 })

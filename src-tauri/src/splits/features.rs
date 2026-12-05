@@ -79,6 +79,9 @@ pub struct Feat {
     pub senders: Box<[u32]>,
     pub rcpts: Box<[u32]>,
     pub cats: Box<[u32]>,
+    /// The latest sender who is not the user (focus's sender batches,
+    /// docs/delight-and-focus.md §2.3).
+    pub primary: Option<u32>,
 }
 
 #[derive(Default)]
@@ -117,8 +120,8 @@ pub struct Store {
     pub last_reread: (usize, usize),
 }
 
-const PERSIST_FORMAT: u32 = 2;
-type PersistFeat = (Box<str>, i64, i64, u32, u8, Box<[u32]>, Box<[u32]>, Box<[u32]>, i64, i64);
+const PERSIST_FORMAT: u32 = 3;
+type PersistFeat = (Box<str>, i64, i64, u32, u8, Box<[u32]>, Box<[u32]>, Box<[u32]>, i64, i64, Option<u32>);
 
 #[derive(Serialize, Deserialize)]
 struct Persist {
@@ -143,7 +146,7 @@ type Extract = (Option<Vec<C>>, Option<Vec<C>>, Option<Vec<C>>, Option<serde_jso
 /// One bulk read of every message in the given threads. The three header paths are the list
 /// headers engine patch 0005 stores at header sync: List-Unsubscribe, List-Id, Precedence.
 pub const MESSAGES_SQL: &str = "SELECT threadId, id, draft,
-        json_extract(data, '$.from', '$.to', '$.cc', '$.hListUnsub', '$.hListId', '$.hPrec')
+        json_extract(data, '$.from', '$.to', '$.cc', '$.hListUnsub', '$.hListId', '$.hPrec'), date
    FROM Message WHERE threadId IN rarray(?1)";
 pub const CATEGORIES_SQL: &str = "SELECT id, value FROM ThreadCategory WHERE id IN rarray(?1)";
 pub const META_BY_ROWID_SQL: &str = "SELECT rowid, id, version, unread, hasAttachments FROM Thread WHERE rowid IN rarray(?1)";
@@ -223,7 +226,7 @@ impl Store {
         for (id, &slot) in &self.index {
             let f = &self.slab[slot as usize];
             let flags = f.unread as u8 | (f.attach as u8) << 1 | (f.list_header as u8) << 2 | (f.list_name as u8) << 3 | (f.direct as u8) << 4;
-            threads.push((id.clone(), f.rowid, f.version, f.account, flags, f.senders.clone(), f.rcpts.clone(), f.cats.clone(), f.lmrt, f.lmst));
+            threads.push((id.clone(), f.rowid, f.version, f.account, flags, f.senders.clone(), f.rcpts.clone(), f.cats.clone(), f.lmrt, f.lmst, f.primary));
         }
         let p = Persist {
             format: PERSIST_FORMAT,
@@ -258,8 +261,8 @@ impl Store {
             s.accounts.intern(a);
         }
         let (na, nc, nacc) = (s.addrs.names.len() as u32, s.cats.names.len() as u32, s.accounts.names.len() as u32);
-        for (id, rowid, version, account, flags, senders, rcpts, cats, lmrt, lmst) in p.threads {
-            if account >= nacc || senders.iter().chain(rcpts.iter()).any(|&a| a >= na) || cats.iter().any(|&c| c >= nc) {
+        for (id, rowid, version, account, flags, senders, rcpts, cats, lmrt, lmst, primary) in p.threads {
+            if account >= nacc || senders.iter().chain(rcpts.iter()).chain(primary.iter()).any(|&a| a >= na) || cats.iter().any(|&c| c >= nc) {
                 return None;
             }
             let slot = s.slab.len() as u32;
@@ -277,6 +280,7 @@ impl Store {
                 senders,
                 rcpts,
                 cats,
+                primary,
             });
             s.index.insert(id, slot);
         }
@@ -406,6 +410,8 @@ impl Store {
             }
         }
         let mut senders: HashMap<&str, Vec<u32>> = HashMap::new();
+        // Latest non-user sender per thread: (message date, address).
+        let mut primary: HashMap<&str, (i64, u32)> = HashMap::new();
         let mut rcpts: HashMap<&str, Vec<u32>> = HashMap::new();
         {
             let mut stmt = c.prepare_cached(MESSAGES_SQL)?;
@@ -429,6 +435,7 @@ impl Store {
                 }
                 let from = from.unwrap_or_default();
                 let from_me = from.iter().any(|p| p.email.as_deref().is_some_and(|e| self.is_me(e)));
+                let date = num(r.get_ref(4)?);
                 for p in &from {
                     if p.name.as_deref().is_some_and(|n| n.to_ascii_lowercase().contains(" via ")) {
                         f.list_name = true;
@@ -436,6 +443,10 @@ impl Store {
                     if let Some(e) = p.email.as_deref().filter(|e| !e.trim().is_empty() && !self.is_me(e)) {
                         let a = self.intern_addr(e);
                         senders.entry(key).or_default().push(a);
+                        let p = primary.entry(key).or_insert((i64::MIN, a));
+                        if date >= p.0 {
+                            *p = (date, a);
+                        }
                     }
                 }
                 let to = to.unwrap_or_default();
@@ -472,6 +483,7 @@ impl Store {
             f.senders = dedup(senders.remove(key));
             f.rcpts = dedup(rcpts.remove(key));
             f.cats = dedup(cats.remove(key));
+            f.primary = primary.remove(key).map(|p| p.1);
             let slot = match self.index.get(key) {
                 Some(&s) => {
                     self.slab[s as usize] = f;

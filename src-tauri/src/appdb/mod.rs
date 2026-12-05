@@ -8,6 +8,7 @@
 
 #![allow(dead_code)] // wired into commands/scheduler by later milestones
 
+pub(crate) mod activity;
 mod ai_cache;
 mod ai_usage;
 mod drafts;
