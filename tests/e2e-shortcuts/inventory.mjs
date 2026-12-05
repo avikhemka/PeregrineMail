@@ -82,8 +82,9 @@ function splitTop(s) {
 const squash = (s) => s.replace(/\s+/g, " ").trim();
 
 // ── 1. command definitions: `{ id: "x", title: "…", keys: [...], group: "…", repeat: true }` in CommandDef arrays ──
+// (a key may itself be "]" or "[": the keys list is read string by string)
 const defs = new Map();
-const DEF = /\{\s*id:\s*"([\w.]+)",\s*title:\s*"((?:[^"\\]|\\.)*)"(?:,\s*keys:\s*\[([^\]]*)\])?(?:,\s*group:\s*"([^"]*)")?(?:,\s*repeat:\s*(true))?\s*\}/g;
+const DEF = /\{\s*id:\s*"([\w.]+)",\s*title:\s*"((?:[^"\\]|\\.)*)"(?:,\s*keys:\s*\[((?:"(?:[^"\\]|\\.)*"|[^\]"])*)\])?(?:,\s*group:\s*"([^"]*)")?(?:,\s*repeat:\s*(true))?\s*\}/g;
 for (const f of files) {
   const src = readFileSync(f, "utf8");
   if (!/CommandDef\[\]/.test(src)) continue;

@@ -153,9 +153,20 @@ function probe() {
         end: !!q(".fx-card--end"),
         loading: !!q(".fx-card--loading"),
         endText: txt(q(".fx-card--end .fx-card-title")),
+        endBody: qa(".fx-card--end .fx-card-body").map(txt).join(" | "),
         keys: !!q(".fx-keys"),
+        // docs/delight-and-focus.md: the section pill, the message slot, the checkpoint card.
+        section: q("[data-focus-section]", bar)?.getAttribute("data-focus-section") ?? null,
+        sectionText: txt(q("[data-focus-section]", bar)),
+        slot: txt(q(".dl-slot", bar)) || null,
+        checkpoint: !!q(".fx-card--checkpoint"),
+        checkpointText: txt(q(".fx-card--checkpoint .fx-card-title")),
       };
     })(),
+    // Progress and celebration: the sidebar's Today line, the inbox chip, a zero state.
+    today: txt(q(".dl-today")),
+    inboxChip: txt(q(".dl-chip strong")),
+    zero: txt(q(".dl-zero .dl-zero-line")),
     // Think later's pile as the UI holds it (dev / e2e builds), and the sidebar's count.
     pile: typeof window.__pgThinkLater === "function" ? window.__pgThinkLater() : null,
     pileCount: (() => {

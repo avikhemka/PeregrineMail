@@ -263,7 +263,13 @@ test(
     const skipped = s.thread.id;
     await app.press("j");
     // Mark the rest done until the end card shows.
-    for (let i = 0; i < inbox.length && !(await app.state()).focusMode.end; i++) {
+    for (let i = 0; i < inbox.length + 2 && !(await app.state()).focusMode.end; i++) {
+      // Smart's checkpoint after this week's sections: J carries on into the backlog.
+      if ((await app.state()).focusMode.checkpoint) {
+        await app.press("j");
+        await app.until((x) => !x.focusMode.checkpoint, "past the checkpoint");
+        continue;
+      }
       const cur = (await app.state()).thread?.id;
       if (!cur) break;
       await app.press("e");

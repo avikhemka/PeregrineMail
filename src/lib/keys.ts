@@ -500,6 +500,11 @@ export const FOCUS_COMMANDS: CommandDef[] = [
   { id: "thinkLater.toggle", title: "Think later (in Think later: back to Inbox)", keys: ["t"], group: "Triage" },
   { id: "thinkLater.until", title: "Think later until…", keys: ["alt+t"], group: "Triage" },
   { id: "go.thinkLater", title: "Go to Think later", keys: ["g l"], group: "Go to" },
+  // docs/delight-and-focus.md §4.4: `[` and `]` are unbound in every other context (⌘[ / ⌘]
+  // are untouched); Your week has no key (the palette, the Today line, the end card).
+  { id: "focus.nextSection", title: "Focus: skip to the next section", keys: ["]"], group: "Navigate" },
+  { id: "focus.prevSection", title: "Focus: back to the previous section", keys: ["["], group: "Navigate" },
+  { id: "progress.open", title: "Show your week", group: "Navigate" },
 ];
 
 /** The app-wide keymap instance. */
