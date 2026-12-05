@@ -31,6 +31,7 @@ pub async fn accounts_list(state: State<'_, AppState>) -> CmdResult<Vec<AccountS
 /// `cancelled` for each of its outbox rows and `snooze:changed`.
 #[tauri::command]
 pub async fn account_remove(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     compose: State<'_, Arc<Compose>>,
     workflow: State<'_, Arc<Workflow>>,
@@ -48,6 +49,7 @@ pub async fn account_remove(
         [workflow.inner().as_ref(), sigimport.inner().as_ref(), settings.inner().as_ref()];
     // Holds thread ids and correspondents of every account; rebuilt on the next inbox read.
     let cache_files = [crate::paths::support_dir().join("splits-features.json")];
+    let attachment_cache = crate::reading::attachment_cache_root(&app);
     let removal = Removal {
         accounts: &state.accounts,
         engine: &state.engine,
@@ -57,6 +59,7 @@ pub async fn account_remove(
         files_root: &compose.files_root,
         engine_dir: &engine_dir,
         cache_files: &cache_files,
+        attachment_cache: Some(&attachment_cache),
     };
     removal.run(&account_id, &json).await.map(|_| ())
 }

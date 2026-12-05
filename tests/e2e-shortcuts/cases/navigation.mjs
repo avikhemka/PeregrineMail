@@ -963,7 +963,7 @@ test("Holding Space in the list opens once: the key repeat never Quick Looks or 
   const target = s.rows.find((r) => r.id === "t3-acc1");
   for (let i = 0; i < target.index; i++) await app.press("j");
   await app.until((x) => x.cursor?.id === "t3-acc1", "cursor on t3-acc1");
-  const q0 = await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0);
+  const q0 = await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0);
   await app.page.keyboard.down("Space");
   for (let i = 0; i < 6; i++) {
     await sleep(40);
@@ -973,11 +973,11 @@ test("Holding Space in the list opens once: the key repeat never Quick Looks or 
   await app.settle();
   s = await app.until((x) => x.thread?.id === "t3-acc1", "Space opened t3-acc1");
   await sleep(200);
-  const q1 = await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0);
+  const q1 = await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0);
   assert.equal(q1, q0, "no Quick Look from the held key's repeat");
   // A fresh Space press in the conversation is Quick Look again.
   await app.press("space");
-  await waitFor(app, async () => ((await app.eval(() => window.__peregrineMock.calls().file_quicklook ?? 0)) > q0 ? true : null), "a new Space press Quick Looks");
+  await waitFor(app, async () => ((await app.eval(() => window.__peregrineMock.calls().file_preview ?? 0)) > q0 ? true : null), "a new Space press Quick Looks");
 });
 
 test("Space opens a search result (and saves the query); Space typed in the search field is a space", { covers: ["thread.open@search", "thread.open@typing"] }, async (app) => {

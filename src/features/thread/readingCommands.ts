@@ -9,10 +9,21 @@ export const READING_COMMANDS: CommandDef[] = [
   { id: "thread.unsubscribe", title: "Unsubscribe", keys: ["shift+u"], group: "Conversation" },
   { id: "thread.mute", title: "Mute conversation", keys: ["m"], group: "Triage" },
   { id: "thread.unmute", title: "Unmute conversation", group: "Triage" },
+  // Attachments (docs/attachments.md §3.2): A goes to the attachments (again: the next one),
+  // ← / → move between them while one has focus (answer chips keep the arrows otherwise), Space
+  // previews the focused one, else the marked one when it is on screen, else pages down.
+  { id: "attachment.focus", title: "Go to attachments", keys: ["a"], group: "Conversation" },
+  { id: "attachment.next", title: "Next attachment", keys: ["right"], group: "Conversation", repeat: true },
+  { id: "attachment.prev", title: "Previous attachment", keys: ["left"], group: "Conversation", repeat: true },
   { id: "attachment.quicklook", title: "Quick Look attachment", keys: ["space"], group: "Conversation" },
+  { id: "attachment.open", title: "Open attachment", group: "Conversation" },
+  { id: "attachment.save", title: "Save attachment", keys: ["mod+s"], group: "Conversation" },
+  { id: "attachment.saveAll", title: "Save all attachments", keys: ["mod+shift+s"], group: "Conversation" },
+  { id: "attachment.saveAs", title: "Save attachment as…", group: "Conversation" },
   // After Quick Look on Space: with no attachment to preview, Space pages the conversation, and
   // a held Space keeps paging (Quick Look itself acts once per press).
   { id: "thread.pageDown", title: "Page down", keys: ["space"], group: "Conversation", repeat: true },
+  { id: "thread.pageUp", title: "Page up", keys: ["shift+space"], group: "Conversation", repeat: true },
   // Inside the open conversation (messageNav.ts). ↑/↓ and J/K move between conversations;
   // ⌥ + the arrows move between the messages of this one (or N / P, single keys like Gmail's
   // and Superhuman's), ⌘↑ / ⌘↓ to its first / latest (the Mac's top / bottom of a document).

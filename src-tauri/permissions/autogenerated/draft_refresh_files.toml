@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-draft-refresh-files"
+description = "Enables the draft_refresh_files command without any pre-configured scope."
+commands.allow = ["draft_refresh_files"]
+
+[[permission]]
+identifier = "deny-draft-refresh-files"
+description = "Denies the draft_refresh_files command without any pre-configured scope."
+commands.deny = ["draft_refresh_files"]
