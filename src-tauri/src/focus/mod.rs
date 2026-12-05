@@ -131,9 +131,17 @@ impl Sec {
         }
     }
 
-    /// The bar's label; a month carries its year when it is not `t0`'s year.
-    pub fn label(&self, year_now: i64) -> String {
+    /// The bar's label; a month carries its year when it is not `t0`'s year. In Smart a month
+    /// is "Backlog · Nov"; in Newest / Oldest (`plain`) it is just the month ("November"),
+    /// since there it holds recent mail too.
+    pub fn label(&self, year_now: i64, plain: bool) -> String {
         const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        const FULL: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+        if let (true, Sec::Month(m)) = (plain, self) {
+            let ym = -m;
+            let (y, mo) = (ym.div_euclid(12), ym.rem_euclid(12) as usize);
+            return if y == year_now { FULL[mo].into() } else { format!("{} {y}", FULL[mo]) };
+        }
         match self {
             Sec::Needs => "Needs you".into(),
             Sec::Today => "New today".into(),
@@ -445,11 +453,18 @@ pub struct FocusQueue {
     pub span: (u32, u32),
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+/// Ids sent with each count (the chip takes the user's own decisions off at once, before the
+/// engine confirms them); the counts stay exact past this.
+pub const COUNT_IDS_MAX: usize = 300;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FocusCounts {
     pub needs: u32,
     pub today: u32,
+    /// The first `COUNT_IDS_MAX` ids of each.
+    pub needs_ids: Vec<String>,
+    pub today_ids: Vec<String>,
 }
 
 fn num(v: rusqlite::types::ValueRef) -> i64 {
@@ -627,6 +642,8 @@ impl Focus {
 
     /// One page of the session's walk of `view` in `order`: the first `limit` conversations
     /// from `from`'s first row (or the start) not in `skip`, not decided and still in the view.
+    /// `include`: ids also returned at their own position in this order, outside the page's
+    /// span (Z of a conversation decided in another order brings it back where it belongs).
     #[allow(clippy::too_many_arguments)]
     pub fn queue(
         &self,
@@ -638,6 +655,7 @@ impl Focus {
         decided: &HashSet<String>,
         limit: usize,
         from: Option<&str>,
+        include: &HashSet<String>,
     ) -> Result<FocusQueue> {
         let empty = FocusQueue { total: 0, version: 0, partial: false, sections: Vec::new(), items: Vec::new(), span: (0, 0) };
         let Some(version) = src.db.data_version()? else { return Ok(empty) };
@@ -665,7 +683,7 @@ impl Focus {
             .sections
             .iter()
             .zip(&left)
-            .map(|(&(s, start, len), &l)| SectionOut { id: s.id(), label: s.label(year), total: len, left: l, start })
+            .map(|(&(s, start, len), &l)| SectionOut { id: s.id(), label: s.label(year, order != Order::Smart), total: len, left: l, start })
             .collect();
         let start = from
             .and_then(|f| sections.iter().find(|s| s.id == f).map(|s| s.start))
@@ -684,6 +702,14 @@ impl Focus {
                 break;
             }
             page.push(p);
+        }
+        if !include.is_empty() {
+            let in_view = |i: u32| current.as_ref().is_none_or(|c| c.contains(routed.rows[i as usize].id.as_str()));
+            for (p, &i) in built.idx.iter().enumerate() {
+                if include.contains(&routed.rows[i as usize].id) && in_view(i) && !page.contains(&p) {
+                    page.push(p);
+                }
+            }
         }
         let keys: Vec<&str> = page.iter().map(|&p| routed.rows[built.idx[p] as usize].id.as_str()).collect();
         let ts: Vec<i64> = page.iter().map(|&p| routed.rows[built.idx[p] as usize].ts).collect();
@@ -730,7 +756,7 @@ impl Focus {
         if let Some((k, c)) = self.counts.lock().as_ref()
             && *k == key
         {
-            return Ok(*c);
+            return Ok(c.clone());
         }
         let Some(snap) = src.db.snapshot_for(view, version)? else { return Ok(FocusCounts::default()) };
         if snap.len() > 0 && snap.id_at(0).is_none() {
@@ -741,12 +767,22 @@ impl Focus {
         let mut c = FocusCounts::default();
         for r in rows.iter() {
             match smart_section(r, &clock) {
-                Sec::Needs => c.needs += 1,
-                Sec::Today => c.today += 1,
+                Sec::Needs => {
+                    c.needs += 1;
+                    if c.needs_ids.len() < COUNT_IDS_MAX {
+                        c.needs_ids.push(r.id.clone());
+                    }
+                }
+                Sec::Today => {
+                    c.today += 1;
+                    if c.today_ids.len() < COUNT_IDS_MAX {
+                        c.today_ids.push(r.id.clone());
+                    }
+                }
                 _ => {}
             }
         }
-        *self.counts.lock() = Some((key, c));
+        *self.counts.lock() = Some((key, c.clone()));
         Ok(c)
     }
 }
@@ -775,14 +811,16 @@ pub async fn focus_queue(
     order: Option<Order>,
     session: SessionArg,
     from: Option<String>,
+    include: Option<Vec<String>>,
 ) -> CmdResult<FocusQueue> {
     let (db, me, splits, trust) = sources_parts(&state, splits.inner(), reading.inner());
     let focus = focus.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let skip: HashSet<String> = skip.into_iter().collect();
         let decided: HashSet<String> = decided.unwrap_or_default().into_iter().collect();
+        let include: HashSet<String> = include.unwrap_or_default().into_iter().collect();
         let src = Sources { db: &db, splits: &splits, appdb: splits.appdb(), trust: &trust, me: &me };
-        focus.queue(&src, &view, &session, order.unwrap_or_default(), &skip, &decided, limit as usize, from.as_deref())
+        focus.queue(&src, &view, &session, order.unwrap_or_default(), &skip, &decided, limit as usize, from.as_deref(), &include)
     })
     .await
     .map_err(|e| CmdError::new("internal", e.to_string()))?

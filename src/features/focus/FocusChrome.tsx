@@ -12,15 +12,15 @@ import { plural } from "../../lib/format";
 import type { FocusOrder, FocusSection } from "./api";
 import { batchChip, signalChips, type FocusSession } from "./session";
 import { focusStore } from "./focusStore";
-import { monthName } from "./routing";
-import { copy, duration, shortDay } from "../delight/copy";
+import { monthName, sessionYear } from "./routing";
+import { copy, duration, reward, shortDay } from "../delight/copy";
 import { MessageSlot } from "../delight/MessageSlot";
 import { Roll } from "../delight/Roll";
 import { HowWeCountButton } from "../delight/HowWeCount";
 import { level, paceLine } from "../delight/momentum";
 import { ledger } from "../delight/ledger";
 import { sessionRows } from "../delight/focusDelight";
-import { refreshSummary, useSummary } from "../delight/summary";
+import { refreshSummary, useSummary, weekCounts } from "../delight/summary";
 import { saved } from "../delight/timeModel";
 import { useSettings } from "../settings/store";
 
@@ -86,7 +86,6 @@ function Rail({ s }: { s: FocusSession }) {
             className={`fx-seg fx-seg--${state}`}
             style={{ flexGrow: g.total }}
             data-tip={copy.railTip(g.label, g.left, g.total)}
-            data-cmd="focus.nextSection"
             data-rail={g.id}
             onMouseDown={(e) => e.preventDefault()}
             onClick={(e) => {
@@ -143,7 +142,12 @@ export function FocusBar({ s, title, order, onOrder }: { s: FocusSession; title:
         <span className="fx-view">{title}</span>
       </div>
       {sec && !loading && (
-        <span className="fx-sec" data-focus-section={sec.id} data-tip={copy.sectionTip(sec.id, sec.label, monthName(sec.id)) + (s.walk.partial && order === "smart" ? ` ${copy.partialTip}` : "")} aria-live="polite">
+        <span
+          className="fx-sec"
+          data-focus-section={sec.id}
+          data-tip={order === "smart" ? copy.sectionTip(sec.id, sec.label, monthName(sec.id, sessionYear(s.arg.t0, s.arg.tzOffsetMin))) + (s.walk.partial ? ` ${copy.partialTip}` : "") : copy.plainSectionTip(order)}
+          aria-live="polite"
+        >
           <span className="fx-sec-label">{sec.label}</span>
           <span className="fx-sec-sep"> · </span>
           <Roll value={secLeft} /> left
@@ -227,6 +231,11 @@ export function FocusLoading() {
   );
 }
 
+/** The comparison baseline setting. */
+function useBaseline(): "mouse" | "shortcuts" | "none" {
+  return useSettings().values["delight.baseline"] ?? "mouse";
+}
+
 /** What this session did, in time bought back (null at baseline "none" or level off). */
 function useSessionSaved(): { secs: number; clicks: number } | null {
   useSyncExternalStore(ledger.subscribe, ledger.getVersion, ledger.getVersion);
@@ -242,7 +251,10 @@ export function FocusCheckpoint({ s }: { s: FocusSession }) {
   const next = s.checkpointNext();
   const skippedEarly = s.earlySkipped();
   const enter = keymap.keysFor("thread.open")[0];
-  const parts = [`${s.decided.size.toLocaleString("en-US")} decided`, st.replied ? `${st.replied.toLocaleString("en-US")} replied` : null, sv && sv.secs >= 0 ? copy.boughtBack(sv.secs) : null].filter(Boolean);
+  const answered = s.decidedIn("needs");
+  // What is true and large leads (§7): decided, people no longer waiting, then time from a
+  // minute up or else the clicks not made.
+  const parts = [`${s.decided.size.toLocaleString("en-US")} decided`, st.replied ? `${st.replied.toLocaleString("en-US")} replied` : null, answered ? copy.peopleAnswered(answered) : null, reward(sv)].filter(Boolean);
   return (
     <div className="fx-card fx-card--checkpoint" role="status" aria-label="Focus checkpoint">
       <p className="fx-card-title">{copy.caughtUp}</p>
@@ -304,6 +316,7 @@ export function FocusEnd({ s, pileCount, inPile, viewTotal, title }: { s: FocusS
     void refreshSummary();
   }, []);
   const sv = useSessionSaved();
+  const baseline = useBaseline();
   const st = s.stats();
   const lvl = level();
   const parts = [
@@ -319,6 +332,9 @@ export function FocusEnd({ s, pileCount, inPile, viewTotal, title }: { s: FocusS
   const isInbox = s.view.kind === "role" && s.view.role === "inbox";
   const zero = left === 0;
   const needsDone = s.walk.sections.some((x) => x.id === "needs") && s.sectionLeft("needs") === 0;
+  // Never "All decided." / "Inbox zero." while something is left: with nothing skipped and
+  // conversations still left, the card says how many and ↵ walks them.
+  const unreached = !zero && !skipped ? left : 0;
   const headline = s.error
     ? "Focus can’t walk this view."
     : zero && s.decided.size
@@ -331,9 +347,17 @@ export function FocusEnd({ s, pileCount, inPile, viewTotal, title }: { s: FocusS
         ? copy.nobodyWaiting
         : skipped
           ? copy.everythingButSkipped
-          : s.decided.size
-            ? copy.allDecided
-            : copy.nothingHere;
+          : unreached
+            ? copy.stillLeft(unreached)
+            : s.decided.size
+              ? copy.allDecided
+              : copy.nothingHere;
+  const answered = s.decidedIn("needs");
+  // The reward at the scale it reads well (§7): time from a minute up, else the clicks not made;
+  // when the session's own time is under a minute, the week's is the time line.
+  const sessionReward = reward(sv);
+  const weekSv = sv && sv.secs < 60 ? saved(weekCounts(summary), baseline) : null;
+  const weekLine = weekSv && weekSv.secs >= 60 ? copy.weekSoFar(duration(weekSv.secs)) : null;
   const full = lvl !== "off" && (s.decided.size >= 5 || zero);
   // Where you are: the inbox over the session and the last 14 days.
   const days = summary?.days ?? [];
@@ -379,10 +403,12 @@ export function FocusEnd({ s, pileCount, inPile, viewTotal, title }: { s: FocusS
       ) : (
         <>
           {parts.length > 0 && <p className="fx-card-body">{parts.join(" · ")}</p>}
-          {full && sv && (
+          {full && sv && (sessionReward || weekLine || answered > 0) && (
             <p className="fx-card-body fx-bought">
-              <strong>{copy.boughtBack(sv.secs)}</strong>
-              {sv.clicks > 0 && ` · ${copy.clicksSaved(sv.clicks)}`} <HowWeCountButton />
+              {sessionReward && <strong>{sessionReward}</strong>}
+              {sv.secs >= 60 && sv.clicks > 0 && ` · ${copy.clicksSaved(sv.clicks)}`}
+              {answered > 0 && `${sessionReward ? " · " : ""}${copy.peopleAnswered(answered)}`}
+              {weekLine && `${sessionReward || answered ? " · " : ""}${weekLine}`} <HowWeCountButton />
             </p>
           )}
           {full && from > 0 && (
@@ -394,10 +420,10 @@ export function FocusEnd({ s, pileCount, inPile, viewTotal, title }: { s: FocusS
           )}
           {full && projection && <p className="fx-card-body fx-proj">{projection}</p>}
           {full && gone && <p className="fx-card-body fx-gone">{gone}</p>}
-          {skipped > 0 && (
-            <button type="button" className="fx-cta" data-tip="Go through the skipped conversations again" data-cmd="thread.open" onClick={(e) => run(e, "thread.open")}>
+          {(skipped > 0 || unreached > 0) && (
+            <button type="button" className="fx-cta" data-tip={skipped > 0 ? "Go through the skipped conversations again" : "Go through the ones still left"} data-cmd="thread.open" onClick={(e) => run(e, "thread.open")}>
               {enter && <kbd>{displayKeys(enter).join(" ")}</kbd>}
-              <span>{copy.goSkipped(skipped)}</span>
+              <span>{skipped > 0 ? copy.goSkipped(skipped) : copy.goLeft(unreached)}</span>
             </button>
           )}
           {!inPile && pileCount > 0 && (

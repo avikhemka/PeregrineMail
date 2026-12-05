@@ -179,11 +179,24 @@ export function installFocusMock(d: Deps): { pile: () => ThinkLaterEntry[]; drop
     const sections: FocusSection[] = r.sections.map((x) => {
       let left = 0;
       for (let p = x.start; p < x.start + x.total; p++) if (live(r!.order[p].id)) left++;
-      return { id: x.id, label: sectionLabel(x.id, year), total: x.total, left, start: x.start };
+      return { id: x.id, label: sectionLabel(x.id, year, order !== "smart"), total: x.total, left, start: x.start };
     });
     const from = args.from ? sections.find((x) => x.id === args.from) : undefined;
     const start = from?.start ?? 0;
     const items: FocusItem[] = [];
+    const itemAt = (p: number): FocusItem => {
+      const row = r!.order[p];
+      const t = d.byId(row.id)!;
+      const b = r!.batch[p];
+      const sender = t.senders.find((x) => x.email.toLowerCase() === row.primary);
+      return {
+        row: d.rowOf(t),
+        pos: p,
+        section: r!.section[p],
+        signals: row.signals,
+        ...(b && row.primary ? { batch: { key: row.primary, label: sender?.name || row.primary.split("@")[0], index: b.index, size: b.size } } : {}),
+      };
+    };
     let end = r.order.length;
     for (let p = start; p < r.order.length; p++) {
       const row = r.order[p];
@@ -192,16 +205,14 @@ export function installFocusMock(d: Deps): { pile: () => ThinkLaterEntry[]; drop
         end = p;
         break;
       }
-      const t = d.byId(row.id)!;
-      const b = r.batch[p];
-      const sender = t.senders.find((x) => x.email.toLowerCase() === row.primary);
-      items.push({
-        row: d.rowOf(t),
-        pos: p,
-        section: r.section[p],
-        signals: row.signals,
-        ...(b && row.primary ? { batch: { key: row.primary, label: sender?.name || row.primary.split("@")[0], index: b.index, size: b.size } } : {}),
-      });
+      items.push(itemAt(p));
+    }
+    // `include`: at their own position, outside the span (Z of one decided in another order).
+    const include = new Set((args.include as string[] | null | undefined) ?? []);
+    if (include.size) {
+      for (let p = 0; p < r.order.length; p++) {
+        if (include.has(r.order[p].id) && current.has(r.order[p].id) && !items.some((x) => x.pos === p)) items.push(itemAt(p));
+      }
     }
     return { total: sections.reduce((n, x) => n + x.left, 0), version: 1, partial: false, sections, items, span: [start, end] };
   });
@@ -214,11 +225,16 @@ export function installFocusMock(d: Deps): { pile: () => ThinkLaterEntry[]; drop
   d.register("focus_counts", async (args) => {
     await d.latency(2, 6);
     const clock = { t0: nowSec(), tzMin: Number(args.tzOffsetMin ?? 0) };
-    const out = { needs: 0, today: 0 };
+    const out = { needs: 0, today: 0, needsIds: [] as string[], todayIds: [] as string[] };
     for (const r of capture(args.view as View, clock)) {
       const s = smartSection(r, clock);
-      if (s === "needs") out.needs++;
-      else if (s === "today") out.today++;
+      if (s === "needs") {
+        out.needs++;
+        if (out.needsIds.length < 300) out.needsIds.push(r.id);
+      } else if (s === "today") {
+        out.today++;
+        if (out.todayIds.length < 300) out.todayIds.push(r.id);
+      }
     }
     return out;
   });

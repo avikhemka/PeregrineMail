@@ -1,6 +1,7 @@
 // The sidebar's Today line (docs/delight-and-focus.md §11.1): "Today 34 handled · ~1 min back",
 // from the in-memory ledger (no bridge call). On the first days of a week with nothing decided
-// yet it reads "Last week …" when last week had 20 or more decisions. Click: Your week.
+// yet it reads "Last week …" when last week had 20 or more decisions; otherwise it waits for the
+// day's first decision. Click: Your week.
 
 import { useSyncExternalStore } from "react";
 import { keymap } from "../../lib/keys";
@@ -43,6 +44,8 @@ export function TodayLine() {
     }
   }
   const n = handled(rows);
+  // Nothing yet today (and no last week to show): no "Today 0 handled" every morning.
+  if (n === 0) return null;
   const s = saved(rows, baseline);
   const back = s && s.secs >= 60 ? duration(s.secs) : null;
   return (

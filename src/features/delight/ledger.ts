@@ -8,7 +8,7 @@
 
 import { getSetting } from "../settings/store";
 import { activityApi, localDay, type ActivitySummary, type CountDelta, type DailyDelta } from "./api";
-import { handled, saved, type CountLike, type Saved } from "./timeModel";
+import { DECISION_KINDS, handled, saved, type CountLike, type Saved } from "./timeModel";
 
 export type Kind = "done" | "trash" | "spam" | "moved" | "muted" | "snoozed" | "thinking" | "replied" | "skipped";
 export type Surface = "focus" | "list" | "thread";
@@ -61,7 +61,12 @@ export class Ledger {
   private timer: ReturnType<typeof setTimeout> | null = null;
   version = 0;
   /** Writes go here (tests swap it). */
-  sink: (b: { day: string; counts: CountDelta[]; daily: DailyDelta }) => void = (b) => void activityApi.bump(b).catch(() => undefined);
+  sink: (b: { day: string; counts: CountDelta[]; daily: DailyDelta }) => void | Promise<unknown> = (b) => activityApi.bump(b).catch(() => undefined);
+  /** Flushes sent (a summary read checks none landed while it ran). */
+  flushes = 0;
+  private lastFlush: Promise<unknown> = Promise.resolve();
+  /** Told what a seed added per "kind|surface|via" (the focus session's base follows it). */
+  onSeed: ((added: Map<string, number>) => void) | null = null;
   /** The clock (tests). */
   now: () => Date = () => new Date();
   /** Whether recording is on (level Off records nothing). */
@@ -174,15 +179,16 @@ export class Ledger {
     this.schedule();
   }
 
-  /** Write what is pending (fire-and-forget). Also asks Rust for an inbox sample. */
-  flush(): void {
+  /** Write what is pending (fire-and-forget; the promise settles when the write did, for a
+   *  summary read that must see it). Also asks Rust for an inbox sample. */
+  flush(): Promise<unknown> {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
     if (!this.dirty || !this.enabled()) {
       this.dirty = false;
-      return;
+      return this.lastFlush;
     }
     const counts: CountDelta[] = [];
     for (const [k, n] of this.pending) {
@@ -194,18 +200,24 @@ export class Ledger {
     this.pending.clear();
     this.daily = { focusSessions: 0, focusMs: 0, caughtUp: false, zeros: 0 };
     this.dirty = false;
-    this.sink({ day: this.day, counts, daily });
+    this.flushes++;
+    this.lastFlush = Promise.resolve(this.sink({ day: this.day, counts, daily })).catch(() => undefined);
+    return this.lastFlush;
   }
 
   /** Seed today's counts from the app DB (launch; what was flushed before this run). */
   seed(s: ActivitySummary): void {
     if (s.today !== this.day) return;
     // What was stored, plus what this run recorded and has not flushed yet.
+    const added = new Map<string, number>();
     for (const r of s.counts) {
       if (r.day !== this.day) continue;
       const k = `${r.kind}|${r.surface}|${r.via}`;
-      this.counts.set(k, Math.max(0, r.n + (this.pending.get(k) ?? 0)));
+      const next = Math.max(0, r.n + (this.pending.get(k) ?? 0));
+      added.set(k, next - (this.counts.get(k) ?? 0));
+      this.counts.set(k, next);
     }
+    this.onSeed?.(added);
     this.emit();
   }
 
@@ -217,6 +229,12 @@ export class Ledger {
       out.push({ kind, surface, via, n });
     }
     return out;
+  }
+
+  /** Whether this conversation has a decision credited today (not taken back). */
+  isDecided(id: string): boolean {
+    for (const k of DECISION_KINDS) if (this.seen.has(`${k}|${id}`)) return true;
+    return false;
   }
 
   /** Conversations handled today. */

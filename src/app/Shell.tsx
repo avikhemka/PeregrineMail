@@ -64,7 +64,7 @@ import { nextSnoozed } from "../features/snooze/model";
 import { onOpenAiSettings, openAiSettings, refreshAiStatus, useAiStatus } from "../features/ai/store";
 import type { AiFocus, SettingsJump } from "../features/settings/SettingsPanel";
 import { lastSection, sectionId, type SectionId } from "../features/settings/registry";
-import { getSetting, setSetting, useSettings } from "../features/settings/store";
+import { getSetting, useSettings } from "../features/settings/store";
 import { runUpdateNote } from "../features/settings/updateNote";
 import { autoSummaryStore } from "../features/ai/autoSummary";
 import { activeProvider, jobModel } from "../features/ai/settingsForm";
@@ -75,9 +75,9 @@ import { focusStore, focusable, useFocus } from "../features/focus/focusStore";
 import { FocusBar, FocusCheckpoint, FocusEnd, FocusKeys, FocusLoading } from "../features/focus/FocusChrome";
 // Progress and celebration (docs/delight-and-focus.md).
 import { currentVia, ledger, type Kind as CreditKind } from "../features/delight/ledger";
-import { installFocusDelight, sessionRows } from "../features/delight/focusDelight";
+import { installFocusDelight, isWholeInbox, sessionRows } from "../features/delight/focusDelight";
 import { applyMotion, level as delightLevel, milestones } from "../features/delight/momentum";
-import { copy as dcopy, duration as dduration } from "../features/delight/copy";
+import { copy as dcopy, reward as dreward } from "../features/delight/copy";
 import { saved as dsaved } from "../features/delight/timeModel";
 import { openPopover, usePopover } from "../features/delight/popovers";
 import { WeekPopover } from "../features/delight/WeekPopover";
@@ -180,8 +180,10 @@ function noticeToast(n: Notice) {
   // toast: nothing was reverted and the task is still queued in the engine (Z still undoes it).
   syncStore.notice(n);
   if (n.kind === "slow") return;
-  // It was put back: the activity credit goes too.
+  // It was put back: the activity credit goes too, and in Focus the walk's decision (the
+  // conversation waits with the skipped ones; the walk stays where it is).
   ledger.reverse(n.threadIds);
+  focusStore.undecide(n.threadIds, { stay: true });
   if (undoToastAction === n.action) {
     dismissToastKey("undo");
     undoToastAction = null;
@@ -1769,7 +1771,8 @@ export function Shell() {
     const recent = userRemoval.current.view === vkey && Date.now() - userRemoval.current.at < 8000;
     if (listTotal === 0 && recent && zeroFor !== vkey) {
       setZeroFor(vkey);
-      ledger.addDaily({ zeros: 1, caughtUp: true });
+      // "Caught up" is the inbox at zero (§6), not any small split or label emptied.
+      ledger.addDaily({ zeros: 1, caughtUp: isWholeInbox(baseView) });
     } else if (listTotal > 0 && zeroFor === vkey) setZeroFor(null);
     if (baseView.kind === "role" && baseView.role === "inbox" && delightLevel() === "full") {
       const hit = milestones.observe(listTotal, { day: localDay(), now: Date.now(), userAction: recent, composing: !!composer });
@@ -1803,7 +1806,7 @@ export function Shell() {
       const nextMonth = s.order === "smart" ? s.walk.sections.find((x) => x.id.startsWith("m:") && s.sectionLeft(x.id) > 0) : undefined;
       showToast({
         key: "focus-summary",
-        text: `Focus: ${dcopy.escToast(s.decided.size, sv && sv.secs >= 60 ? dduration(sv.secs) : null, s.left())}`,
+        text: `Focus: ${dcopy.escToast(s.decided.size, dreward(sv), s.startTotal, s.left())}`,
         detail: nextMonth ? dcopy.nextTime(nextMonth.label) : undefined,
         ttl: 6000,
       });
@@ -1852,14 +1855,14 @@ export function Shell() {
     if (focusOn && focusCurrent && !openId) setOpenId(focusCurrent);
   }, [focusOn, focusCurrent, openId]);
   // Warm the next conversations of the walk (J and every decision open from the cache).
-  const focusAhead = focus ? focus.ahead(3).join(",") : "";
+  // The other orders' resume points too (a click on Newest / Smart paints from the cache).
+  const focusAhead = focus ? [...focus.ahead(3), ...focus.otherHeads()].join(",") : "";
   useEffect(() => {
     if (focusCurrent) warmAround([focusCurrent, ...focusAhead.split(",").filter(Boolean)]);
   }, [focusCurrent, focusAhead]);
-  const setFocusOrder = (o: FocusOrder) => {
-    focusStore.reorder(o);
-    void setSetting("focus.order", o);
-  };
+  // The bar's order toggle is for this session only: G F always opens on the order chosen in
+  // Settings (Smart by default), so a click on Newest never decides where tomorrow starts.
+  const setFocusOrder = (o: FocusOrder) => focusStore.reorder(o);
 
   useCommand("select.toggle", () => {
     toggleCheck(sel.index);

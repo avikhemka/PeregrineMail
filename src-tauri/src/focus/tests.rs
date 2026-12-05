@@ -57,7 +57,7 @@ fn sess(id: &str, t0: i64) -> SessionArg {
 
 fn q(focus: &Focus, src: &Sources, s: &SessionArg, o: Order, skip: &[&str], limit: usize) -> FocusQueue {
     let skip: HashSet<String> = skip.iter().map(|x| x.to_string()).collect();
-    focus.queue(src, &inbox(), s, o, &skip, &HashSet::new(), limit, None).unwrap()
+    focus.queue(src, &inbox(), s, o, &skip, &HashSet::new(), limit, None, &HashSet::new()).unwrap()
 }
 
 fn row(id: &str, when: i64, person: Option<bool>, direct: Option<bool>, waiting: bool, primary: Option<&str>) -> RoutedRow {
@@ -117,8 +117,12 @@ fn sections_assignment() {
         assert_eq!(smart_section(&p("y", oct31_2330 + 31 * 60), &c).id(), "m:2026-11", "tz {tz}");
     }
     // The year is in the label only when it is not t0's year.
-    assert_eq!(Sec::month(2026 * 12 + 7).label(2026), "Backlog · Aug");
-    assert_eq!(Sec::month(2025 * 12 + 7).label(2026), "Backlog · Aug 2025");
+    assert_eq!(Sec::month(2026 * 12 + 7).label(2026, false), "Backlog · Aug");
+    assert_eq!(Sec::month(2025 * 12 + 7).label(2026, false), "Backlog · Aug 2025");
+    // Newest / Oldest: months hold recent mail too, so no "Backlog".
+    assert_eq!(Sec::month(2026 * 12 + 11).label(2026, true), "December");
+    assert_eq!(Sec::month(2025 * 12 + 7).label(2026, true), "August 2025");
+    assert_eq!(Sec::Today.label(2026, true), "New today");
 }
 
 #[test]
@@ -261,15 +265,24 @@ fn queue_pages_a_session_by_section() {
     // `from` starts a page at a section's first row.
     let last = all.sections.last().unwrap();
     let skip: HashSet<String> = HashSet::new();
-    let from = focus.queue(&src, &inbox(), &s, Order::Smart, &skip, &HashSet::new(), 5, Some(&last.id)).unwrap();
+    let from = focus.queue(&src, &inbox(), &s, Order::Smart, &skip, &HashSet::new(), 5, Some(&last.id), &HashSet::new()).unwrap();
     assert_eq!(from.items[0].pos, last.start);
     // Decided conversations leave `left` and the page.
     let decided: HashSet<String> = [all.items[0].row.id.clone()].into();
-    let d = focus.queue(&src, &inbox(), &s, Order::Smart, &skip, &decided, 5, None).unwrap();
+    let d = focus.queue(&src, &inbox(), &s, Order::Smart, &skip, &decided, 5, None, &HashSet::new()).unwrap();
     assert_eq!(d.total, view_total - 1);
     assert_eq!(d.items[0].row.id, all.items[1].row.id);
     let sec0 = &all.sections[0];
     assert_eq!(d.sections[0].left, sec0.left - 1);
+    // `include` returns a conversation at its own position, outside the page's span (Z of one
+    // decided in another order).
+    let far = all.items.last().unwrap();
+    let inc: HashSet<String> = [far.row.id.clone()].into();
+    let p = focus.queue(&src, &inbox(), &s, Order::Smart, &skip, &HashSet::new(), 2, None, &inc).unwrap();
+    assert_eq!(p.items.len(), 3);
+    assert_eq!(p.span, (0, 2));
+    let got = p.items.iter().find(|i| i.row.id == far.row.id).unwrap();
+    assert_eq!((got.pos, &got.section), (far.pos, &far.section));
     // Newest is the view's own order.
     let newest = q(&focus, &src, &s, Order::Newest, &[], 5);
     let list: Vec<String> = e.db.threads_page(&inbox(), 0, 5, &me).unwrap().rows.into_iter().map(|r| r.id).collect();
@@ -368,6 +381,8 @@ fn focus_counts_equal_a_session_opened_now() {
     assert_eq!(counts.needs, total("needs"));
     assert_eq!(counts.today, total("today"));
     assert!(counts.needs + counts.today > 0, "the fixture has recent mail");
+    assert_eq!(counts.needs_ids.len(), (counts.needs as usize).min(COUNT_IDS_MAX), "ids come with the counts");
+    assert_eq!(counts.today_ids.len(), (counts.today as usize).min(COUNT_IDS_MAX));
 }
 
 #[test]
@@ -379,7 +394,7 @@ fn starred_is_refused() {
     let starred = View::Role { role: "starred".into() };
     if e.db.threads_page(&starred, 0, 1, &me).unwrap().total > 0 {
         let none = HashSet::new();
-        assert!(Focus::default().queue(&src, &starred, &sess("x", T0), Order::Smart, &none, &none, 5, None).is_err());
+        assert!(Focus::default().queue(&src, &starred, &sess("x", T0), Order::Smart, &none, &none, 5, None, &HashSet::new()).is_err());
     }
     let _ = &e.mail;
 }
@@ -398,7 +413,7 @@ fn partial_when_a_view_is_past_the_read_cap() {
     let src = Sources { db: &db, splits: &splits, appdb: splits.appdb(), trust: &trust, me: &me };
     // No membership was ever computed and the inbox is past the cap: dates only.
     let none = HashSet::new();
-    let page = Focus::default().queue(&src, &inbox(), &sess("p", T0), Order::Smart, &none, &none, 200, None).unwrap();
+    let page = Focus::default().queue(&src, &inbox(), &sess("p", T0), Order::Smart, &none, &none, 200, None, &HashSet::new()).unwrap();
     assert!(page.partial);
     assert!(page.items.iter().all(|i| i.signals.person.is_none() && i.signals.direct.is_none()));
     assert!(page.total > 0);

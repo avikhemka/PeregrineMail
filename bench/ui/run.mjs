@@ -156,6 +156,16 @@ async function sidebarBench() {
   }
   record("ui.sidebar_load", load, 8);
 }
+// Focus and the delight layer only (their own pages on a 3k mock; Your week on the main page).
+if (flag("--delight-only")) {
+  await page.goto(`${base}/?threads=3000&newmail=0&splits=0`);
+  await page.waitForFunction(() => document.querySelectorAll(".tl .row-main").length > 5, null, { timeout: 60_000 });
+  await delightBench();
+  await browser.close();
+  server.close();
+  console.log(JSON.stringify(results.metrics, null, 2));
+  process.exit(0);
+}
 if (flag("--sidebar-only")) {
   await sidebarBench();
   await browser.close();
@@ -295,7 +305,7 @@ async function delightBench() {
       if (t !== null) full.push(t);
     }
     // Newest (first load), then Smart again (loaded: no request).
-    let t = await paintAfter(p2, () => p2.click(".fx-order-btn:nth-child(2)"), `!document.querySelector(".fx-card--loading") && ${cur}`);
+    let t = await paintAfter(p2, () => p2.click(".fx-order-btn:nth-child(2)"), `document.querySelector(".fx-order-btn.is-on")?.textContent === "Newest" && !document.querySelector(".fx-card--loading") && ${cur}`);
     if (t !== null) reorder.push(t);
     await sleep(150);
     t = await paintAfter(p2, () => p2.click(".fx-order-btn:nth-child(1)"), `document.querySelector(".fx-order-btn.is-on")?.textContent === "Smart" && ${cur}`);
@@ -390,6 +400,10 @@ async function delightBench() {
   const p50 = (xs) => stats(xs).p50 ?? 0;
   results.metrics["ui.delight_overhead"] = { value: +Math.max(0, p50(full) - p50(off)).toFixed(2), budget: 3, note: `E in Focus: p50 at level full ${p50(full)} ms minus level off ${p50(off)} ms (n=${full.length}/${off.length})` };
   console.error(`${"ui.delight_overhead".padEnd(30)} ${results.metrics["ui.delight_overhead"].value} ms (full ${p50(full)} − off ${p50(off)})`);
+  // The tail too: p95 at level full minus level off (a slot line or a ledger flush on a slow key).
+  const p95 = (xs) => stats(xs).p95 ?? 0;
+  results.metrics["ui.delight_overhead_p95"] = { value: +Math.max(0, p95(full) - p95(off)).toFixed(2), budget: 8, note: `E in Focus: p95 at level full ${p95(full)} ms minus level off ${p95(off)} ms (n=${full.length}/${off.length})` };
+  console.error(`${"ui.delight_overhead_p95".padEnd(30)} ${results.metrics["ui.delight_overhead_p95"].value} ms (full ${p95(full)} − off ${p95(off)})`);
 }
 await delightBench();
 await focusList();

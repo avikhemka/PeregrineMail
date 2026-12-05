@@ -66,21 +66,34 @@ function secRank(id: string): number {
   return -(y * 12 + m);
 }
 
-export function sectionLabel(id: string, year: number): string {
+/** The bar's label (Rust's `Sec::label`). `plain`: Newest / Oldest, where a month holds recent
+ *  mail too, so it reads "November", not "Backlog · Nov". */
+export function sectionLabel(id: string, year: number, plain = false): string {
   if (id === "needs") return "Needs you";
   if (id === "today") return "New today";
   if (id === "week") return "This week";
   if (id === "back") return "Back";
   if (id === "pile") return "On the pile";
   const [y, m] = id.slice(2).split("-").map(Number);
+  if (plain) return monthName(id, year) ?? id;
   return y === year ? `Backlog · ${MONTHS[m - 1]}` : `Backlog · ${MONTHS[m - 1]} ${y}`;
 }
 
-/** The month's full name for a section id ("m:2026-08" → "August"). */
-export function monthName(id: string): string | null {
+const FULL_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** The month's full name for a section id ("m:2026-08" → "August"); with `year` given, a month
+ *  of another year carries its year ("August 2025"), so two Augusts never read the same. */
+export function monthName(id: string, year?: number): string | null {
   if (!id.startsWith("m:")) return null;
-  const m = Number(id.slice(7));
-  return ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][m - 1] ?? null;
+  const y = Number(id.slice(2, 6));
+  const name = FULL_MONTHS[Number(id.slice(7)) - 1];
+  if (!name) return null;
+  return year !== undefined && y !== year ? `${name} ${y}` : name;
+}
+
+/** The local year of a session's start (`t0` in ms, offset in minutes). */
+export function sessionYear(t0: number, tzOffsetMin: number): number {
+  return new Date(t0 + tzOffsetMin * 60_000).getUTCFullYear();
 }
 
 function tier(r: RouteRow, sec: string): number {

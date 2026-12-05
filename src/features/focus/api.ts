@@ -67,6 +67,9 @@ export interface FocusSessionArg {
 export interface FocusCounts {
   needs: number;
   today: number;
+  /** The first 300 ids of each (the chip takes the user's own decisions off at once). */
+  needsIds: string[];
+  todayIds: string[];
 }
 
 export type FocusOrder = "smart" | "newest" | "oldest";
@@ -101,8 +104,9 @@ const call = async <T,>(cmd: string, args?: Record<string, unknown>) => (await b
 
 export const focusApi = {
   /** One page of a focus session's walk of `view` (local). `from`: start at that section. */
-  queue: (view: View, session: FocusSessionArg, order: FocusOrder, skip: string[], decided: string[], limit: number, from?: string) =>
-    call<FocusQueue>("focus_queue", { view, session, order, skip, decided, limit, from: from ?? null }),
+  /** `include`: ids also returned at their own position, outside the page's span. */
+  queue: (view: View, session: FocusSessionArg, order: FocusOrder, skip: string[], decided: string[], limit: number, from?: string, include?: string[]) =>
+    call<FocusQueue>("focus_queue", { view, session, order, skip, decided, limit, from: from ?? null, include: include?.length ? include : null }),
   /** The walk ended: the core drops its capture (fire-and-forget). */
   end: (session: string) => call<null>("focus_end", { session }),
   /** The inbox chip's counts (idle time only). */

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { copy, duration, shortDay, zeroLine } from "./copy";
+import { copy, duration, reward, shortDay, zeroLine } from "./copy";
+import { liveCount } from "./InboxChip";
+import { monthName } from "../focus/routing";
 import { Ledger } from "./ledger";
 import { MessageSlot, Milestones, milestoneCrossed, paceGap, paceLine, SLOT_GAP_MS } from "./momentum";
 import { handled, MODEL_ROWS, saved, SHORTCUT_WAIT, TIME_MODEL_V } from "./timeModel";
@@ -70,6 +72,30 @@ describe("ledger (§6)", () => {
     expect(sent).toEqual([]);
     vi.advanceTimersByTime(5000);
     expect(sent).toEqual([{ day: "2026-12-02", counts: [{ kind: "done", surface: "focus", via: "key", n: 2 }], daily: { focusSessions: 0, focusMs: 0, caughtUp: false, zeros: 0 } }]);
+  });
+
+  it("knows what was decided (the chip's decrement); a seed reports what it added", () => {
+    l.record("done", "focus", "key", ["a"]);
+    l.record("replied", "focus", "key", ["b"]);
+    expect(l.isDecided("a")).toBe(true);
+    expect(l.isDecided("b")).toBe(false);
+    l.reverse(["a"], ["done"]);
+    expect(l.isDecided("a")).toBe(false);
+    let added: Map<string, number> | null = null;
+    l.onSeed = (m) => (added = m);
+    l.seed({ today: "2026-12-02", counts: [{ day: "2026-12-02", kind: "done", surface: "focus", via: "key", n: 40 }] } as never);
+    expect(added!.get("done|focus|key")).toBe(40);
+  });
+
+  it("flush settles when the write did (a summary read waits for it)", async () => {
+    let done = false;
+    l.sink = () => new Promise<void>((r) => setTimeout(() => ((done = true), r()), 10));
+    l.record("done", "list", "key", ["a"]);
+    const p = l.flush();
+    expect(l.flushes).toBe(1);
+    vi.advanceTimersByTime(10);
+    await p;
+    expect(done).toBe(true);
   });
 
   it("Z takes the credit back; a redo is never counted twice", () => {
@@ -219,6 +245,32 @@ describe("copy (§13)", () => {
     expect(copy.milestone(1900, null)).toBe("Inbox under 1,900. Lowest since you started using Peregrine.");
     expect(copy.backlogGone(2051, "2 Dec", "~1 h 42 min", 4102)).toBe("Backlog gone. 2,051 conversations since 2 Dec, one decision at a time. ~1 h 42 min and 4,102 clicks you didn’t spend.");
     expect(shortDay("2026-09-03")).toBe("3 Sep");
+  });
+
+  it("grammar: one conversation, one person, a month of another year", () => {
+    expect(copy.monthCleared("October", 1)).toBe("October: cleared. 1 conversation.");
+    expect(copy.needYou(1)).toBe("1 needs you");
+    expect(copy.needYou(12)).toBe("12 need you");
+    expect(copy.peopleAnswered(1)).toBe("1 person no longer waiting on you");
+    expect(monthName("m:2025-08", 2026)).toBe("August 2025");
+    expect(monthName("m:2026-08", 2026)).toBe("August");
+  });
+
+  it("the reward leads with what is large (§7): time from a minute up, else clicks; no '0 min'", () => {
+    expect(reward({ secs: 42, clicks: 28 })).toBe("28 clicks you didn’t make");
+    expect(reward({ secs: 180, clicks: 120 })).toBe("~3 min bought back");
+    expect(reward({ secs: 7, clicks: 0 })).toBeNull();
+    expect(reward(null)).toBeNull();
+    expect(copy.counter(14, 0)).toBe("14 cleared");
+    expect(copy.counter(47, 12)).toBe("47 cleared · 12 min");
+    expect(copy.escToast(9, "18 clicks you didn’t make", 16, 7)).toBe("9 decided · 18 clicks you didn’t make · 7 left");
+    expect(copy.escToast(9, null, 16, 7)).toBe("9 decided · 16 → 7 left");
+  });
+
+  it("the inbox chip takes the user's own decisions off before the engine confirms", () => {
+    const decided = new Set(["a"]);
+    expect(liveCount(3, ["a", "b", "c"], (id) => decided.has(id))).toBe(2);
+    expect(liveCount(1, ["a"], (id) => decided.has(id))).toBe(0);
   });
 });
 

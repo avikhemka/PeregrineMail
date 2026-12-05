@@ -74,6 +74,158 @@ test(
 );
 
 test(
+  "Smart → Newest → J J J → Smart: back on Smart's own conversation (several pages), and Newest's months are not 'Backlog'",
+  { query: { threads: "400" }, timeout: 30_000 },
+  async (app) => {
+    let s = await startFocus(app);
+    for (let i = 0; i < 2; i++) {
+      const cur = s.thread.id;
+      await app.press("e");
+      s = await app.until((x) => x.thread && x.thread.id !== cur, "E: the next one");
+    }
+    const here = s.thread.id;
+    const sec = s.focusMode.section;
+    const left = s.focusMode.left;
+    await app.click(".fx-order-btn:nth-child(2)");
+    s = await app.until((x) => x.focusMode && !x.focusMode.loading && x.thread && x.focusMode.section && x.focusMode.section !== "needs", "Newest: its own first conversation");
+    for (let i = 0; i < 3; i++) {
+      const cur = s.thread.id;
+      await app.press("j");
+      s = await app.until((x) => x.thread && x.thread.id !== cur, "J in Newest");
+    }
+    // ] to a month: in Newest it is just the month, not "Backlog".
+    for (let i = 0; i < 3 && !/^m:/.test(s.focusMode.section ?? ""); i++) {
+      const was = s.focusMode.section;
+      await app.press("]");
+      s = await app.until((x) => x.thread && x.focusMode.section !== was, "] in Newest");
+    }
+    assert.match(s.focusMode.section ?? "", /^m:/, "a month section in Newest");
+    assert.doesNotMatch(s.focusMode.sectionText ?? "", /Backlog/, `Newest's month label: ${s.focusMode.sectionText}`);
+    await app.click(".fx-order-btn:nth-child(1)");
+    s = await app.until((x) => x.focusMode && x.thread?.id === here, "Smart again: Smart's own conversation, not Newest's");
+    assert.equal(s.focusMode.section, sec);
+    assert.equal(s.focusMode.left, left, "left is the same in every order");
+  },
+);
+
+test(
+  "Focus opened in Newest: clicking Smart starts in Needs you (the toggle never changes the next G F)",
+  { init: () => localStorage.setItem("pg.mock.settings", JSON.stringify({ values: { "focus.order": "newest" } })) },
+  async (app) => {
+    await app.press("g f");
+    let s = await app.until((x) => x.focusMode && x.thread && !x.focusMode.loading, "focus in Newest");
+    assert.notEqual(s.focusMode.section, "needs");
+    await app.click(".fx-order-btn:nth-child(1)");
+    s = await app.until((x) => x.focusMode && x.thread && x.focusMode.section === "needs", "Smart: Needs you, from its first conversation");
+    assert.match(s.focusMode.sectionText, /^Needs you · 3 left$/);
+    await app.press("escape");
+    await app.until((x) => !x.focusMode && x.rows.length > 0, "focus left");
+    await app.press("g f");
+    s = await app.until((x) => x.focusMode && x.thread && !x.focusMode.loading, "G F again");
+    assert.equal(await app.eval(() => document.querySelector(".fx-order-btn.is-on")?.textContent), "Newest", "G F opens on the order chosen in Settings");
+  },
+);
+
+test("A click on a rail segment goes to that section's first conversation", {}, async (app) => {
+  let s = await startFocus(app);
+  await app.click('[data-rail="week"]');
+  s = await app.until((x) => x.thread && x.focusMode.section === "week", "the rail: This week");
+  assert.match(s.focusMode.sectionText, /^This week · 6 left$/);
+  const tip = await app.eval(() => document.querySelector('[data-rail="week"]')?.getAttribute("data-cmd"));
+  assert.equal(tip, null, "the rail's tooltip names no key (a click jumps, ] does not)");
+});
+
+test("Focus on the inbox: crossing a milestone says so in the message slot", { query: { threads: "2080" }, timeout: 45_000 }, async (app) => {
+  let s = await startFocus(app);
+  assert.ok(s.focusMode.left >= 200 && s.focusMode.left < 215, `the inbox opens just over 200 (${s.focusMode.left})`);
+  while ((s = await app.state()).focusMode.left >= 200) {
+    // One fact at a time: wait for a section line to fade before the next decision.
+    s = await app.until((x) => !x.focusMode.slot || /Inbox under/.test(x.focusMode.slot), "the slot is free");
+    const cur = s.thread?.id;
+    assert.ok(cur, "a conversation on screen");
+    const left = s.focusMode.left;
+    await app.press("e");
+    await app.until((x) => x.focusMode.left === left - 1, "one fewer");
+  }
+  await app.until((x) => /Inbox under 200\./.test(x.focusMode.slot ?? ""), "Inbox under 200. in the slot (on its own, or after the section line it came with)");
+});
+
+test("The inbox chip counts the decision at once (before the engine confirms)", { query: { threads: "300" } }, async (app) => {
+  let s = await app.until((x) => /need you$/.test(x.inboxChip ?? ""), "the chip: N need you");
+  const n = Number(/^(\d+)/.exec(s.inboxChip)[1]);
+  await startFocus(app);
+  const cur = (await app.state()).thread.id;
+  await app.press("e");
+  await app.until((x) => x.thread && x.thread.id !== cur, "next");
+  await app.press("escape");
+  s = await app.until((x) => !x.focusMode && x.rows.length > 0, "the list");
+  const want = n - 1 === 1 ? "1 needs you" : `${n - 1} need you`;
+  await app.until((x) => x.inboxChip === want, want);
+});
+
+test(
+  "] and [ do nothing in a conversation, in search, on the end card, in the palette and the pickers",
+  { covers: ["focus.nextSection@thread", "focus.prevSection@thread", "focus.nextSection@search", "focus.prevSection@search", "focus.nextSection@focus-end", "focus.prevSection@focus-end", "focus.nextSection@palette", "focus.prevSection@palette", "focus.nextSection@move-picker", "focus.prevSection@move-picker"], query: { threads: "40" }, timeout: 30_000 },
+  async (app) => {
+    const pick = (x) => ({ rows: x.rows.map((r) => r.id).join(","), title: x.title, thread: x.thread?.id ?? null, focus: !!x.focusMode, dialogs: x.dialogs });
+    // A conversation outside Focus.
+    await app.openThread();
+    await app.unchanged(() => app.press("]", "["), pick, "a conversation (] and [ are Focus keys)");
+    // The move picker over it: the brackets are its filter's text.
+    await app.press("l");
+    await app.until((x) => x.dialogs.some((d) => /Move|Label/i.test(d)), "the move picker");
+    await app.press("]", "[");
+    let s = await app.state();
+    assert.equal(s.focusMode, null);
+    assert.ok(s.dialogs.some((d) => /Move|Label/i.test(d)), "still in the picker");
+    await app.press("escape");
+    await app.until((x) => !x.dialogs.some((d) => /Move|Label/i.test(d)), "picker closed");
+    await app.press("escape");
+    await app.until((x) => !x.thread && x.rows.length > 0, "the list");
+    // The palette: typed into its field.
+    await app.press("mod+k");
+    await app.until((x) => x.dialogs.includes("Command palette"), "palette");
+    await app.press("]", "[");
+    s = await app.state();
+    assert.equal(s.focusMode, null);
+    assert.ok(s.dialogs.includes("Command palette"));
+    await app.press("escape");
+    await app.until((x) => !x.dialogs.includes("Command palette"), "palette closed");
+    // Search results.
+    await app.press("/");
+    await app.until((x) => x.search?.focused, "search field");
+    await app.type("a");
+    await app.press("enter");
+    await app.until((x) => x.search && !x.search.focused, "results, out of the field");
+    await app.unchanged(() => app.press("]", "["), pick, "search results");
+    await app.press("escape");
+    await app.until((x) => !x.search && x.rows.length > 0, "the list");
+    // The end card.
+    await app.press("g f");
+    await app.until((x) => x.focusMode && (x.thread || x.focusMode.end), "focus");
+    for (let i = 0; i < 40; i++) {
+      s = await app.state();
+      if (s.focusMode.end) break;
+      if (s.focusMode.checkpoint) {
+        await app.press("enter");
+        await app.until((x) => !x.focusMode.checkpoint, "past the checkpoint");
+        continue;
+      }
+      const cur = s.thread?.id;
+      if (!cur) {
+        await app.settle(50);
+        continue;
+      }
+      await app.press("e");
+      await app.until((x) => x.focusMode.end || x.focusMode.checkpoint || (x.thread && x.thread.id !== cur), "next");
+    }
+    await app.until((x) => x.focusMode.end, "the end card");
+    const pickEnd = (x) => ({ ...bar(x), end: x.focusMode?.end ?? null, endText: x.focusMode?.endText ?? null });
+    await app.unchanged(() => app.press("]", "["), pickEnd, "the end card");
+  },
+);
+
+test(
   "] and [ do nothing in the list, while typing, in the composer and in Settings",
   { covers: ["focus.nextSection@list", "focus.prevSection@list", "focus.nextSection@typing", "focus.prevSection@typing", "focus.nextSection@composer", "focus.prevSection@composer", "focus.nextSection@settings", "focus.prevSection@settings"] },
   async (app) => {
@@ -172,8 +324,10 @@ test("End card: what it bought you, in minutes and clicks you didn’t make", { 
     await app.press("e");
     await app.until((x) => x.focusMode.end || x.focusMode.checkpoint || (x.thread && x.thread.id !== cur), "next");
   }
-  const s = await app.until((x) => x.focusMode.end && /bought back/.test(x.focusMode.endBody), "the end card with time bought back");
-  assert.match(s.focusMode.endBody, /clicks you didn’t make/);
+  // A short session leads with what is large: clicks not made, people no longer waiting; never
+  // "under a minute".
+  const s = await app.until((x) => x.focusMode.end && /clicks you didn’t make/.test(x.focusMode.endBody), "the end card with the clicks not made");
+  assert.doesNotMatch(s.focusMode.endBody, /under a minute/);
   assert.equal(s.focusMode.endText, "Inbox zero.");
 });
 
@@ -195,7 +349,7 @@ test("A view taken to zero by E shows its zero state; the Today line counts it",
   let s = await app.state();
   const n = s.rows.length;
   assert.ok(n > 0 && n < 10, `a small inbox (${n})`);
-  assert.match(s.today ?? "", /^Today 0 handled/);
+  assert.ok(!s.today, `no "Today 0 handled" before the first decision (${s.today})`);
   for (let i = 0; i < n; i++) {
     const before = (await app.state()).rows.length;
     await app.press("e");

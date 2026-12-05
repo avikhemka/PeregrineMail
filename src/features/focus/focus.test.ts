@@ -16,7 +16,7 @@ const row = (id: string): ThreadRow => ({ id, accountId: "a", subject: id, snipp
 type Layout = [string, string[]][];
 
 /** A page of `layout` for positions [from, from + limit), skipping `skip` (as Rust serves it). */
-function page(layout: Layout, opts: { from?: string; limit?: number; skip?: string[]; decided?: string[] } = {}): FocusQueue {
+function page(layout: Layout, opts: { from?: string; limit?: number; skip?: string[]; decided?: string[]; include?: string[] } = {}): FocusQueue {
   const flat: { id: string; section: string; pos: number }[] = [];
   const sections = layout.map(([id, ids]) => {
     const start = flat.length;
@@ -36,6 +36,7 @@ function page(layout: Layout, opts: { from?: string; limit?: number; skip?: stri
     }
     items.push({ row: row(f.id), pos: p, section: f.section, signals: sig() });
   }
+  for (const f of flat) if (opts.include?.includes(f.id) && !items.some((x) => x.pos === f.pos)) items.push({ row: row(f.id), pos: f.pos, section: f.section, signals: sig() });
   return { total: sections.reduce((n, s) => n + s.left, 0), version: 1, partial: false, sections, items, span: [start, end] };
 }
 
@@ -207,7 +208,7 @@ describe("FocusSession", () => {
     expect(n.phase).toBe("walking");
   });
 
-  it("reorder: back to an order already loaded resumes on its conversation; decided and skipped are shared", () => {
+  it("reorder: every order keeps its own cursor; a new order starts at its first undecided; decided and skipped are shared", () => {
     const s = new FocusSession(INBOX, ARG, "smart");
     s.append(page(L1));
     s.decide("a", "done");
@@ -218,15 +219,149 @@ describe("FocusSession", () => {
     expect(s.phase).toBe("loading");
     const newest: Layout = [["today", ["g", "c", "a", "b"]], ["m:2026-11", ["d", "e", "f"]]];
     s.append(page(newest, { decided: ["a"] }), "newest", ["a"]);
-    expect(s.currentId).toBe("c");
+    // Its own head, not the conversation Smart was on (I4).
+    expect(s.currentId).toBe("g");
     expect(s.left()).toBe(6);
-    s.decide("c", "done");
-    expect(s.currentId).toBe("d");
-    // Back to Smart: no request, the next undecided after its saved conversation.
+    s.decide("g", "done");
+    expect(s.currentId).toBe("c");
+    // Back to Smart: no request, Smart's own conversation (I3), not Newest's.
     expect(s.reorder("smart")).toBe(false);
-    expect(s.currentId).toBe("d");
+    expect(s.currentId).toBe("c");
     expect(s.left()).toBe(5);
     expect(s.skipped.has("b")).toBe(true);
+    // And Newest resumes on its own.
+    s.decide("c", "done");
+    expect(s.reorder("newest")).toBe(false);
+    expect(s.currentId).toBe("d");
+  });
+
+  it("reorder: starting in Newest, Smart opens in Needs you even when Newest's conversation is loaded in Smart", () => {
+    const s = new FocusSession(INBOX, ARG, "newest");
+    const newest: Layout = [["today", ["c", "d", "a", "b"]], ["m:2026-11", ["e", "f", "g"]]];
+    s.append(page(newest), "newest");
+    expect(s.currentId).toBe("c");
+    s.reorder("smart");
+    s.append(page(L1), "smart");
+    expect(s.currentSection()?.id).toBe("needs");
+    expect(s.currentId).toBe("a");
+  });
+
+  it("reorder across pages: Smart → Newest → K K → Smart returns to Smart's conversation", () => {
+    // 120 conversations; Smart reverses Newest's order. Pages of 50.
+    const ids = Array.from({ length: 120 }, (_, i) => `t${i}`);
+    const smart: Layout = [["needs", ids.slice(0, 10)], ["today", ids.slice(10, 60)], ["m:2026-11", ids.slice(60)]];
+    const newest: Layout = [["today", [...ids].reverse().slice(0, 70)], ["m:2026-11", [...ids].reverse().slice(70)]];
+    const s = new FocusSession(INBOX, ARG, "smart");
+    s.append(page(smart));
+    for (let i = 0; i < 45; i++) s.decide(s.currentId!, "done");
+    expect(s.currentId).toBe("t45");
+    s.append(page(smart, { skip: s.seenIds(), decided: [...s.decided.keys()] }), "smart", [...s.decided.keys()]);
+    for (let i = 0; i < 10; i++) s.decide(s.currentId!, "done");
+    expect(s.currentId).toBe("t55");
+    expect(s.reorder("newest")).toBe(true);
+    const dec = [...s.decided.keys()];
+    s.append(page(newest, { decided: dec }), "newest", dec);
+    expect(s.currentId).toBe("t119");
+    s.decide("t119", "done");
+    s.decide("t118", "done");
+    s.skip();
+    expect(s.back()).toBe(true);
+    expect(s.back()).toBe(false);
+    expect(s.reorder("smart")).toBe(false);
+    expect(s.currentId).toBe("t55");
+    expect(s.currentSection()?.id).toBe("today");
+  });
+
+  it("the walk wraps: past the end with undecided rows behind the cursor, it goes to the first", () => {
+    const s = new FocusSession(INBOX, ARG, "newest");
+    s.append(page(L1), "newest");
+    // Skipped in Newest, then walked again from Smart's rail: unskipped, but behind Newest's cursor.
+    s.skip();
+    s.skip();
+    expect(s.currentId).toBe("c");
+    s.reorder("smart");
+    s.append(page([["needs", ["a", "b"]], ["today", ["c", "d", "e", "f", "g"]]]), "smart");
+    s.jumpTo("needs");
+    expect(s.currentId).toBe("a");
+    s.reorder("newest");
+    expect(s.currentId).toBe("c");
+    for (const id of ["c", "d", "e", "f", "g"]) s.decide(id, "done");
+    expect(s.phase).toBe("walking");
+    expect(s.currentId).toBe("a");
+    s.decide("a", "done");
+    s.decide("b", "done");
+    expect(s.phase).toBe("ended");
+    expect(s.left()).toBe(0);
+  });
+
+  it("the end card's ↵ reaches what is left even when nothing was skipped", () => {
+    const s = new FocusSession(INBOX, ARG, "smart");
+    s.append(page([["today", ["a", "b"]]]));
+    s.decide("a", "done");
+    s.decide("b", "done");
+    // Rust still counts one more (it was not in any loaded page, e.g. new to the view).
+    s.walk.baseTotal = 3;
+    expect(s.phase).toBe("ended");
+    expect(s.skippedCount()).toBe(0);
+    expect(s.left()).toBe(1);
+    expect(s.revisitSkipped()).toBe(false);
+  });
+
+  it("after a reorder, earlier decisions neither shrink left twice nor break Z", () => {
+    const s = new FocusSession(INBOX, ARG, "smart");
+    s.append(page(L1));
+    s.decide("a", "done");
+    s.decide("b", "done");
+    s.reorder("newest");
+    const newest: Layout = [["today", ["g", "c", "a", "b"]], ["m:2026-11", ["d", "e", "f"]]];
+    s.append(page(newest, { decided: ["a", "b"] }), "newest", ["a", "b"]);
+    expect(s.left()).toBe(5);
+    expect(s.lastDecided()).toBe("b");
+    expect(s.undecide(["b"])).toBe(true);
+    expect(s.left()).toBe(6);
+    // b was never loaded in Newest: the store asks for it by id, and it is current on arrival.
+    expect(s.returning).toBe("b");
+    expect(s.currentId).toBe("g");
+    s.append(page(newest, { skip: s.seenIds(), decided: ["a"], limit: 1, include: ["b"] }), "newest", ["a"]);
+    expect(s.currentId).toBe("b");
+    expect(s.returning).toBeNull();
+    s.decide("b", "done");
+    expect(s.currentId).toBe("d");
+    s.undecide(["b"]);
+    expect(s.currentId).toBe("b");
+    s.reorder("smart");
+    expect(s.left()).toBe(6);
+    expect(s.sectionLeft("needs")).toBe(1);
+  });
+
+  it("section counts of an order go stale after deciding elsewhere until a refresh page lands", () => {
+    const ids = Array.from({ length: 80 }, (_, i) => `t${i}`);
+    const smart: Layout = [["needs", ids.slice(0, 5)], ["m:2026-11", ids.slice(5)]];
+    const newest: Layout = [["m:2026-11", [...ids].reverse()]];
+    const s = new FocusSession(INBOX, ARG, "smart");
+    s.append(page(smart, { limit: 10 }));
+    s.reorder("newest");
+    s.append(page(newest, { limit: 50 }), "newest", []);
+    for (let i = 0; i < 30; i++) s.decide(s.currentId!, "done");
+    s.reorder("smart");
+    // t50..t79 were decided in Newest and are not loaded in Smart.
+    expect(s.sectionsStale()).toBe(true);
+    const dec = [...s.decided.keys()];
+    s.append(page(smart, { skip: s.seenIds(), decided: dec, limit: 1 }), "smart", dec);
+    expect(s.sectionsStale()).toBe(false);
+    expect(s.sectionLeft("m:2026-11")).toBe(45);
+    expect(s.currentId).toBe("t0");
+  });
+
+  it("Z on the checkpoint card earns it again; going on from it spends it", () => {
+    const s = new FocusSession(INBOX, ARG, "smart");
+    s.append(page(L1));
+    for (const id of ["a", "b", "c", "d"]) s.decide(id, "done");
+    expect(s.phase).toBe("checkpoint");
+    s.undecide(["d"]);
+    expect(s.currentId).toBe("d");
+    s.decide("d", "done");
+    expect(s.phase).toBe("checkpoint");
   });
 
   it("a decision on a conversation outside the walk does nothing; failures say why", () => {

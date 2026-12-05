@@ -173,9 +173,16 @@ fn median(mut v: Vec<f64>) -> f64 {
 impl AppDb {
     /// One flush of the UI's ledger (and, at most once a minute, an inbox sample).
     pub fn activity_bump(&self, b: &ActivityBump, sample: Option<InboxSample>, now: i64) -> Result<()> {
-        let Some(day) = parse_day(&b.day) else { return Ok(()) };
-        let day = day_str(day);
+        let Some(dn) = parse_day(&b.day) else { return Ok(()) };
+        let day = day_str(dn);
+        // Retention: once a day, on that day's first flush, in the same write.
+        let prune = self.activity_pruned.fetch_max(dn, std::sync::atomic::Ordering::Relaxed) < dn;
         self.write(|tx| {
+            if prune {
+                let cut = day_str(dn - RETENTION_DAYS);
+                tx.execute("DELETE FROM activity_count WHERE day < ?1", [&cut])?;
+                tx.execute("DELETE FROM activity_day WHERE day < ?1", [&cut])?;
+            }
             for c in &b.counts {
                 if c.n == 0 || !KINDS.contains(&c.kind.as_str()) || !SURFACES.contains(&c.surface.as_str()) || !VIAS.contains(&c.via.as_str()) {
                     continue;
@@ -213,11 +220,10 @@ impl AppDb {
     }
 
     /// The last `days` days up to `today` (local 'YYYY-MM-DD'), with what Your week and the end
-    /// card derive from them. Prunes past the retention first.
+    /// card derive from them. Read-only: retention is applied by the day's first flush.
     pub fn activity_summary(&self, today: &str, days: i64) -> Result<ActivitySummary> {
         let Some(t) = parse_day(today) else { return Ok(ActivitySummary::default()) };
         let today = day_str(t);
-        self.activity_prune(&today)?;
         let from = day_str(t - days.clamp(1, RETENTION_DAYS) + 1);
         self.read(|c| {
             let mut out = ActivitySummary { today: today.clone(), ..Default::default() };
@@ -271,17 +277,6 @@ impl AppDb {
                 active_days: active.len() as u32,
             };
             Ok(out)
-        })
-    }
-
-    /// Drop days older than the retention window (relative to `today`).
-    pub fn activity_prune(&self, today: &str) -> Result<usize> {
-        let Some(t) = parse_day(today) else { return Ok(0) };
-        let cut = day_str(t - RETENTION_DAYS);
-        self.write(|tx| {
-            let a = tx.execute("DELETE FROM activity_count WHERE day < ?1", [&cut])?;
-            let b = tx.execute("DELETE FROM activity_day WHERE day < ?1", [&cut])?;
-            Ok(a + b)
         })
     }
 
@@ -385,6 +380,8 @@ mod tests {
         let today = parse_day("2026-12-02").unwrap();
         db.activity_bump(&bump(&day_str(today - 401), vec![c("done", "list", "key", 1)]), Some(InboxSample { inbox: 5, backlog: 1 }), 1).unwrap();
         db.activity_bump(&bump(&day_str(today - 400), vec![c("done", "list", "key", 1)]), None, 1).unwrap();
+        // Today's first flush prunes (the summary read never writes).
+        db.activity_bump(&bump("2026-12-02", vec![]), None, 1).unwrap();
         let s = db.activity_summary("2026-12-02", 400).unwrap();
         let rows: i64 = db.read(|c| Ok(c.query_row("SELECT COUNT(*) FROM activity_count", [], |r| r.get(0))?)).unwrap();
         assert_eq!(rows, 1, "401 days back is pruned; 400 is kept");

@@ -173,7 +173,8 @@ the user, address lowercased; stored as `primary` in the feature record) are wal
 ```
 focus_queue { view, order, limit, skip: string[],
               session: { id: string /*u64, made by the UI*/, t0: i64 /*ms*/, tzOffsetMin: i32 },
-              from?: string /*section id: page starts at that section's first row*/ }
+              from?: string /*section id: page starts at that section's first row*/,
+              include?: string[] /*also returned at their own pos, outside span (Z of one decided in another order)*/ }
 → { total, version, partial: bool,
     sections: [{ id, label, total /*at t0*/, left /*undecided, not in skip*/, start /*index in this order*/ }],
     items: [{ row, pos /*index in this order*/, section: id,
@@ -181,7 +182,8 @@ focus_queue { view, order, limit, skip: string[],
               batch?: { key, label, index, size } }] }
 
 focus_end    { session: string }                 // drops the snapshot; fire-and-forget
-focus_counts { view, tzOffsetMin } → { needs, today }   // same rules as §2.2; idle-time only (§11.2)
+focus_counts { view, tzOffsetMin } → { needs, today, needsIds, todayIds }   // same rules as §2.2; idle-time only (§11.2);
+                                                     // ids capped at 300 each: the chip takes the user's decisions off at once
 ```
 
 - **Frozen snapshot per session.** `sessions: Mutex<Lru<SessionId, Routed>>`, capacity 4.
@@ -205,7 +207,12 @@ focus_counts { view, tzOffsetMin } → { needs, today }   // same rules as §2.2
 - Per order: `items` (sparse, keyed by `pos`) and `cursor: Map<FocusOrder, threadId>`.
 - `reorder(o)`: save `cursor[old] = currentId`. Switch to `o`. Resume at `cursor[o]` if still
   undecided; else the first undecided conversation after it in `o`; else the first undecided. A
-  return to an order already loaded makes no request.
+  return to an order already loaded makes no request (a one-row page refreshes its section
+  counts afterwards when decisions were made in another order). An order never visited starts
+  at its first undecided conversation; the other order's conversation is never carried over.
+- The bar's order toggle is session-only: `G F` always opens on Settings → Focus order.
+- The walk wraps: past the end with undecided, unskipped rows behind the cursor, it goes to the
+  first of them. The end card never says "All decided." / "Inbox zero." while `left() > 0`.
 - `left()` = `total − decided`, the same in every order. `sectionLeft(id)` decrements locally on a
   decision; it never waits for Rust.
 - `nextSection()` / `prevSection()`: §4.4.
@@ -400,6 +407,13 @@ Constants are rounded **down**.
 **Display rules.** Always "~". Rounded down to whole minutes; under a minute reads "under a minute";
 over an hour "~1 h 40 min". Clicks with thousands separators. Scale check: 2,051 Focus decisions ×
 3 s ≈ **1 h 42 min and about 4,100 clicks**: modest, defensible, and still felt.
+
+**Lead with what is large.** A 15–50-a-day session saves under 3 minutes, so time is never the
+headline below a minute: the checkpoint, the end card and the Esc toast lead with conversations
+decided, people no longer waiting (decisions in Needs you), and the clicks not made (`reward()` in
+`copy.ts`); time shows from 1 min up, or as the week's total ("~15 min bought back this week").
+The bar's counter drops "· 0 min" until there is a minute. With baseline "shortcuts" (no clicks),
+the Esc toast shows the view's count going down ("16 → 7 left").
 
 **How we count** (popover from the ⓘ beside every time figure; also in Settings):
 

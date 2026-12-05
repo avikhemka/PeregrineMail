@@ -27,7 +27,9 @@ export const copy = {
   smartTip: "What needs you first, then today’s and this week’s mail, then the backlog month by month.",
   partialTip: "Sender details aren’t available for this label, so Smart is sorting by date here.",
   railTip: (label: string, left: number, total: number) => `${label}: ${n(left)} left of ${n(total)}`,
-  counter: (cleared: number, mins: number) => `${n(cleared)} cleared · ${n(mins)} min`,
+  /** The bar's session counter; minutes only once there is one ("14 cleared", "47 cleared · 12 min"). */
+  counter: (cleared: number, mins: number) => (mins >= 1 ? `${n(cleared)} cleared · ${n(mins)} min` : `${n(cleared)} cleared`),
+  plainSectionTip: (order: "newest" | "oldest") => (order === "newest" ? "Grouped by when it arrived. Newest first." : "Grouped by when it arrived. Oldest first."),
   paceClear: (mins: number) => `~${Math.max(1, Math.floor(mins))} min to clear`,
   paceHour: (perHour: number) => `~${n(perHour)} an hour`,
 
@@ -35,7 +37,7 @@ export const copy = {
   nobodyWaiting: "Nobody is waiting on you.",
   nextSection: (label: string, left: number) => `Next: ${label} · ${n(left)}`,
   sectionHandled: (label: string, total: number) => (total === 1 ? `${label}: handled.` : `${label}: all ${n(total)} handled.`),
-  monthCleared: (month: string, total: number) => `${month}: cleared. ${n(total)} conversations.`,
+  monthCleared: (month: string, total: number) => `${month}: cleared. ${n(total)} ${total === 1 ? "conversation" : "conversations"}.`,
   clearBackTo: (day: number, monthShort: string) => `Clear back to ${day} ${monthShort}.`,
   inboxUnder: (x: number) => `Inbox under ${n(x)}.`,
   decidedToday: (x: number) => `${n(x)} decided today.`,
@@ -50,6 +52,8 @@ export const copy = {
   splitClear: (name: string) => `${name}: clear.`,
   pileEmpty: "Think later: empty.",
   allDecided: "All decided.",
+  stillLeft: (k: number) => `${n(k)} left.`,
+  goLeft: (k: number) => (k === 1 ? "Go to the one left" : `Go through the ${n(k)} left`),
   nothingHere: "Nothing to decide here.",
   everythingButSkipped: "That’s everything but the ones you skipped.",
   boughtBack: (secs: number) => `${duration(secs)} bought back`,
@@ -60,7 +64,12 @@ export const copy = {
   projection: (minsPerDay: number, span: string) => `At this week’s pace: about ${n(minsPerDay)} min a day for ${span}.`,
   backlogGone: (total: number, since: string, saved: string, clicks: number) =>
     `Backlog gone. ${n(total)} conversations since ${since}, one decision at a time. ${saved} and ${n(clicks)} clicks you didn’t spend.`,
-  escToast: (decided: number, saved: string | null, left: number) => `${n(decided)} decided${saved ? ` · ${saved} bought back` : ""} · ${n(left)} left`,
+  /** Esc after 5+ decisions: what was decided, the reward (time from a minute up, else clicks),
+   *  and what is left; with no reward to name, the view's count going down. */
+  escToast: (decided: number, reward: string | null, from: number, left: number) =>
+    reward ? `${n(decided)} decided · ${reward} · ${n(left)} left` : `${n(decided)} decided · ${n(from)} → ${n(left)} left`,
+  peopleAnswered: (k: number) => (k === 1 ? "1 person no longer waiting on you" : `${n(k)} people no longer waiting on you`),
+  weekSoFar: (saved: string) => `${saved} bought back this week`,
   nextTime: (label: string) => `Next time: ${label}.`,
 
   // Everyday
@@ -75,7 +84,7 @@ export const copy = {
   // Sidebar, chip, week
   todayLine: (handled: number, saved: string | null) => `${n(handled)} handled${saved ? ` · ${saved} back` : ""}`,
   todayTip: "What you got through today. Click for your week.",
-  needYou: (k: number) => `${n(k)} need you`,
+  needYou: (k: number) => (k === 1 ? "1 needs you" : `${n(k)} need you`),
   newToday: (k: number) => `${n(k)} new today`,
   chipTip: "Start Focus: people waiting on you first",
   weekBought: (saved: string) => `${saved} bought back`,
@@ -88,6 +97,16 @@ export const copy = {
     "Compared with keyboard shortcuts in a typical web mail client: only the wait for the next screen is counted, half a second per decision made from the keyboard. Thinking and writing time aren’t. It’s an estimate, and it never leaves this Mac.",
   measured: (ms: number) => `On this Mac, your next conversation opens in ${Math.round(ms)} ms.`,
 };
+
+/** The reward for some decisions, at the scale it reads well (§7): time bought back from a
+ *  minute up; under a minute, the clicks you didn't make (honest and larger); null when the
+ *  baseline counts neither. */
+export function reward(sv: { secs: number; clicks: number } | null): string | null {
+  if (!sv) return null;
+  if (sv.secs >= 60) return copy.boughtBack(sv.secs);
+  if (sv.clicks > 0) return copy.clicksSaved(sv.clicks);
+  return null;
+}
 
 /** The zero-state line for the local hour (deterministic). */
 export function zeroLine(hour: number): string {

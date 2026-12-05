@@ -53,8 +53,8 @@
       "commands": 20,
       "localKeys": 3,
       "works": 90,
-      "inert": 104,
-      "cells": 194
+      "inert": 114,
+      "cells": 204
     },
     "triage": {
       "commands": 18,
@@ -87,7 +87,7 @@
     "total": {
       "commands": 98,
       "localKeys": 77,
-      "cells": 926
+      "cells": 936
     }
   },
   "commands": [
@@ -3200,11 +3200,16 @@
       ],
       "inert": [
         "list",
+        "thread",
+        "search",
         "typing",
         "composer",
         "settings",
+        "palette",
+        "move-picker",
         "confirm-dialog",
-        "focus-checkpoint"
+        "focus-checkpoint",
+        "focus-end"
       ],
       "effect": "the rest of the current section counts as skipped; the section pill (data-focus-section) changes and the conversation on screen is the next section's first",
       "notes": "]"
@@ -3229,11 +3234,16 @@
       ],
       "inert": [
         "list",
+        "thread",
+        "search",
         "typing",
         "composer",
         "settings",
+        "palette",
+        "move-picker",
         "confirm-dialog",
-        "focus-checkpoint"
+        "focus-checkpoint",
+        "focus-end"
       ],
       "effect": "the section pill changes to the previous non-empty section and the conversation on screen is its first undecided one",
       "notes": "["

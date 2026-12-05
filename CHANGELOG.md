@@ -20,13 +20,25 @@ the change shipped in.
 
 ### Improved
 - Focus shows your pace and roughly how long is left, and the count and progress bar move as you go.
-- Switching between Smart, Newest and Oldest in Focus keeps your place.
+- Switching between Smart, Newest and Oldest in Focus keeps your place in each: going back to Smart returns to the conversation you were on in Smart, and an order you haven't opened yet starts at its beginning.
+- The order buttons in the Focus bar change the order for that session only; Focus always opens in the order chosen in Settings.
+- After a short session, Focus leads with what you actually got through: conversations decided, people no longer waiting on you, and the clicks you didn't make. Time saved shows once it's a minute or more, or as your week's total.
+- Getting the inbox under a round number now gets a quiet line in Focus too, where most of a backlog gets cleared.
+- In Newest and Oldest, months read as plain months ("December"), not "Backlog".
+- The inbox's "need you" count goes down the moment you decide something, and checks the server less often while mail is syncing.
+- The sidebar's Today line waits for your first decision of the day instead of showing "0 handled".
 - The reasons shown for each conversation in Focus are now accurate.
 
 ### Fixed
 - Smart order in Focus no longer starts in an unexplained month, or jumps to a different one when you switch to Newest or Oldest and back.
 - Smart order no longer changes because you read a conversation, or because an AI summary arrived.
 - Focus no longer says "Automated" or "Cc or list" about mail when it doesn't know.
+- Focus never says "All decided." or "Inbox zero." while conversations are still left: it goes round to any it passed over, and the last card offers the rest.
+- When a change in Focus doesn't go through and is put back, Focus no longer counts it as done.
+- Undoing on the "caught up on this week" card and deciding again shows the card again.
+- Pressing `Z` in Focus brings the conversation back even when it was decided in another order.
+- "Caught up" in Your week now only counts your inbox, not a small split or label you emptied.
+- Fixed "1 conversations" and "1 need you", and a month from last year is now named with its year.
 
 ## 0.2.17 — 6 Dec 2026
 

@@ -115,11 +115,15 @@ export class FocusSession {
   waitingAt: { pos: number; section: string } | null = null;
   /** §9.1: shown at most once per session; where the walk resumes after it. */
   checkpointShown = false;
+  /** The user went on from the card (↵ into the backlog, or the skipped ones). */
+  private checkpointPassed = false;
   private afterCheckpoint: FocusItem | null = null;
   /** Active time (gaps over IDLE_MS left out) and decision times (pace). */
   activeMs = 0;
   decisionTimes: number[] = [];
   private lastActive: number;
+  /** Z undid a conversation not loaded in the current order: the store loads it by id. */
+  returning: string | null = null;
   /** Ids decided per section (in the order they were decided in). */
   private decidedSection = new Map<string, string>();
 
@@ -158,6 +162,8 @@ export class FocusSession {
     }
     w.items = [...w.byPos.values()].sort((a, b) => a.pos - b.pos);
     w.covered = cover(w.covered, q.span[0], q.span[1]);
+    // Rows asked for by id (`include`) sit outside the span: each covers its own position.
+    for (const it of q.items) if (it.pos < q.span[0] || it.pos >= q.span[1]) w.covered = cover(w.covered, it.pos, it.pos + 1);
     w.sections = q.sections;
     w.length = q.sections.length ? q.sections[q.sections.length - 1].start + q.sections[q.sections.length - 1].total : 0;
     w.partial = q.partial;
@@ -165,6 +171,16 @@ export class FocusSession {
     w.reqDecided = new Set(reqDecided);
     if (this.startTotal === 0 && first) this.startTotal = q.total + this.decided.size;
     if (order !== this.order) return;
+    // Z brought back one that was not loaded in this order: it is current once it is here.
+    if (this.returning && w.posById.has(this.returning) && !this.decided.has(this.returning)) {
+      w.cursorId = this.returning;
+      this.returning = null;
+      this.skipped.delete(w.cursorId);
+      this.phase = "walking";
+      this.waitingAt = null;
+      this.afterCheckpoint = null;
+      return;
+    }
     if (this.phase === "loading" || this.phase === "fetching") {
       const cont = this.phase === "fetching";
       const from = cont ? (this.waitingAt?.pos ?? 0) : this.resumeFrom(w);
@@ -258,11 +274,13 @@ export class FocusSession {
     return { kind: "end" };
   }
 
-  /** Put the walk on the first walkable position at or after `p`. */
+  /** Put the walk on the first walkable position at or after `p`; past the end, it wraps to
+   *  the first walkable one before `p` (rows behind the cursor are never stranded). */
   private seek(p: number, includeSkipped = false, mayCheckpoint = false): void {
     const w = this.walk;
     const prev = this.current;
-    const n = this.next(p, includeSkipped);
+    let n = this.next(p, includeSkipped);
+    if (n.kind === "end" && p > 0) n = this.next(0, includeSkipped);
     if (n.kind === "item") {
       if (mayCheckpoint && this.shouldCheckpoint(prev, n.item)) {
         this.checkpointShown = true;
@@ -503,6 +521,7 @@ export class FocusSession {
     if (this.phase !== "checkpoint") return false;
     const next = this.afterCheckpoint;
     this.afterCheckpoint = null;
+    this.checkpointPassed = true;
     if (!next) {
       this.phase = "ended";
       return true;
@@ -530,6 +549,9 @@ export class FocusSession {
   undecide(ids: string[], opts: { stay?: boolean } = {}): boolean {
     const undone = ids.filter((id) => this.decided.has(id));
     if (!undone.length) return false;
+    // Z on the card (or before going on from it) brings back a row of sections 1-3: deciding it
+    // again earns the card again (§9.1). Once the walk went on past it, it stays shown.
+    if (!this.checkpointPassed && undone.some((id) => EARLY_SECTIONS.has(this.decidedSection.get(id) ?? ""))) this.checkpointShown = false;
     for (const id of undone) {
       this.decided.delete(id);
       this.decidedSection.delete(id);
@@ -540,7 +562,11 @@ export class FocusSession {
     if (opts.stay) return true;
     const w = this.walk;
     const back = undone.map((id) => w.posById.get(id)).filter((p): p is number => p !== undefined);
-    if (!back.length) return true;
+    if (!back.length) {
+      // Decided in another order and never loaded in this one: the store asks for it by id.
+      this.returning = undone.find((id) => this.seen.has(id)) ?? null;
+      return true;
+    }
     const p = Math.min(...back);
     const it = w.byPos.get(p)!;
     this.skipped.delete(it.row.id);
@@ -561,36 +587,73 @@ export class FocusSession {
   revisitSkipped(): boolean {
     const w = this.walk;
     const early = this.phase === "checkpoint";
-    if (early ? this.earlySkipped() === 0 : this.skippedCount() === 0) return false;
+    if (early ? this.earlySkipped() === 0 : this.skippedCount() === 0 && this.left() === 0) return false;
     for (const it of w.items) if (!early || EARLY_SECTIONS.has(it.section)) this.skipped.delete(it.row.id);
     if (!early) this.skipped.clear();
     for (const id of [...w.tails.keys()]) if (!early || EARLY_SECTIONS.has(id)) w.tails.delete(id);
-    if (early) this.checkpointShown = true;
+    if (early) {
+      this.checkpointShown = true;
+      this.checkpointPassed = true;
+    }
     this.afterCheckpoint = null;
     this.seek(0);
     return this.phase === "walking" || this.phase === "fetching";
   }
 
-  /** Save the cursor and switch to another order (the walk's state is shared). True when the
-   *  order has no page yet (the store asks for one). */
+  /** Save this order's cursor and switch to another (the walk's state is shared). Every order
+   *  keeps its own cursor (§3.2, I3): a return resumes on that order's conversation, and an
+   *  order never visited starts at its first undecided one (I4), never on the conversation the
+   *  other order happened to show. True when the order has no page yet (the store asks). */
   reorder(order: FocusOrder): boolean {
     if (order === this.order) return false;
     const w = this.walk;
     const cur = this.current;
     if (cur) w.cursorId = cur.row.id;
-    const anchor = cur?.row.id ?? w.cursorId;
+    else if (this.phase === "checkpoint" && this.afterCheckpoint) w.cursorId = this.afterCheckpoint.row.id;
     this.order = order;
     const nw = this.walk;
     this.afterCheckpoint = null;
+    this.waitingAt = null;
     if (!nw.sections.length) {
-      // Not loaded yet: resume on the same conversation once its page is here.
-      if (anchor && !nw.cursorId) nw.cursorId = anchor;
       this.phase = "loading";
       return true;
     }
-    if (anchor && nw.posById.has(anchor) && !this.decided.has(anchor)) nw.cursorId = anchor;
     this.seek(this.resumeFrom(nw));
     return false;
+  }
+
+  /** Whether the current order's section counts miss decisions made elsewhere: decided ids its
+   *  last page did not know of and that are not loaded here (their section in this order is
+   *  unknown until Rust says). The store then asks for a one-row page to refresh the counts. */
+  sectionsStale(): boolean {
+    const w = this.walk;
+    if (!w.sections.length) return false;
+    for (const id of this.decided.keys()) if (!w.reqDecided.has(id) && !w.posById.has(id)) return true;
+    return false;
+  }
+
+  /** Conversations decided in a section (by the section they were decided in). */
+  decidedIn(section: string): number {
+    let n = 0;
+    for (const [id, s] of this.decidedSection) if (s === section && this.decided.has(id)) n++;
+    return n;
+  }
+
+  /** Where each other loaded order would resume (warmed, so a click on it paints from cache). */
+  otherHeads(): string[] {
+    const out: string[] = [];
+    for (const [o, w] of this.walks) {
+      if (o === this.order || !w.sections.length) continue;
+      const p = this.resumeFrom(w);
+      for (let i = lowerBound(w.items, p); i < w.items.length; i++) {
+        const it = w.items[i];
+        if (!this.decided.has(it.row.id) && !this.skipped.has(it.row.id)) {
+          out.push(it.row.id);
+          break;
+        }
+      }
+    }
+    return out;
   }
 
   /** Ids to warm next (the conversation after the current one and two more). */

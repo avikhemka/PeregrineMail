@@ -5,10 +5,12 @@
 
 import { focusStore, type FocusEvent } from "../focus/focusStore";
 import { EARLY_SECTIONS, type FocusSession } from "../focus/session";
-import { monthName } from "../focus/routing";
+import { monthName, sessionYear } from "../focus/routing";
+import type { View } from "../../lib/api";
+import { localDay } from "./api";
 import { copy } from "./copy";
 import { currentVia, ledger } from "./ledger";
-import { messageSlot } from "./momentum";
+import { messageSlot, milestones } from "./momentum";
 import { noteOpen } from "./summary";
 import type { CountLike } from "./timeModel";
 import { ackKey } from "./ack";
@@ -26,7 +28,7 @@ export function sectionFinishedLine(s: FocusSession, section: string): { text: s
   const nextSec = w.sections.slice(idx + 1).find((x) => s.sectionLeft(x.id) > 0);
   const next = nextSec ? copy.nextSection(nextSec.label, s.sectionLeft(nextSec.id)) : undefined;
   if (section === "needs") return { text: copy.nobodyWaiting, next, pri: 1 };
-  const month = monthName(section);
+  const month = monthName(section, sessionYear(s.arg.t0, s.arg.tzOffsetMin));
   if (month) return { text: copy.monthCleared(month, sec.total), pri: 2 };
   return { text: copy.sectionHandled(sec.label, sec.total), next, pri: 2 };
 }
@@ -41,9 +43,21 @@ export function batchLine(s: FocusSession, id: string): string | null {
   return copy.batchDone(it.batch.size, it.batch.label);
 }
 
+/** The inbox (or an account's inbox: Focus walks a mailbox only when it is one). Milestones and
+ *  "caught up" are about the inbox, never a small split or label taken to zero. */
+export function isWholeInbox(v: View): boolean {
+  return (v.kind === "role" && v.role === "inbox") || v.kind === "mailbox";
+}
+
 let lastHandled = 0;
 /** Today's counts when the session started (the session's own rows are today minus these). */
 let base = new Map<string, number>();
+// A seed that lands after G F (the first summary read) raises today's counts by what was stored
+// before this run: the base rises with it, so the session's own rows stay its own.
+ledger.onSeed = (added) => {
+  if (!focusStore.active) return;
+  for (const [k, d] of added) base.set(k, (base.get(k) ?? 0) + d);
+};
 
 /** What this Focus session recorded (today's counts since it started). */
 export function sessionRows(): CountLike[] {
@@ -97,7 +111,14 @@ function onEvent(e: FocusEvent): void {
       measureOpen();
       const sec = e.section;
       const line = sec ? sectionFinishedLine(s, sec) : null;
-      if (line) messageSlot.offer({ ...line, ids, section: true });
+      // The inbox crossing a milestone downward (§8.4 pri 3, §10): Focus is where a backlog
+      // goes, so it counts here too (and keeps the list's last count current). When the same
+      // decision finished a section, it rides on that line rather than being lost to it.
+      const hit = isWholeInbox(s.view) ? milestones.observe(s.left(), { day: localDay(), now: Date.now(), userAction: true, composing: false }) : null;
+      if (line) {
+        const next = hit !== null ? [line.next, copy.inboxUnder(hit)].filter(Boolean).join(" · ") : line.next;
+        messageSlot.offer({ ...line, next, ids, section: true });
+      } else if (hit !== null) messageSlot.offer({ text: copy.inboxUnder(hit), pri: 3, ids, once: `inbox:${hit}` });
       else {
         const b = batchLine(s, e.id);
         if (b) messageSlot.offer({ text: b, pri: 4, ids });
@@ -108,8 +129,8 @@ function onEvent(e: FocusEvent): void {
         if (lastHandled < t && now >= t) messageSlot.offer({ text: copy.decidedToday(t), pri: 3, ids, once: `day:${t}` });
       }
       lastHandled = now;
-      // Caught up: Smart's sections 1-3 have nothing undecided left (§6 `caught_up`).
-      if (s.order === "smart" && caughtUpMarked !== s.arg.id) {
+      // Caught up: Smart's sections 1-3 of the inbox have nothing undecided left (§6 `caught_up`).
+      if (s.order === "smart" && isWholeInbox(s.view) && caughtUpMarked !== s.arg.id) {
         const early = s.walk.sections.filter((x) => EARLY_SECTIONS.has(x.id));
         if (early.length && early.every((x) => s.sectionLeft(x.id) === 0) && s.decidedEarly() > 0) {
           caughtUpMarked = s.arg.id;

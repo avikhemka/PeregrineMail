@@ -136,8 +136,8 @@ export const COMMANDS = {
   }, "G then F. Search results, Drafts, Reminders, Scheduled, Sent, Trash and Spam answer with a toast ('Focus works on Inbox, a split, a mailbox or Think later')."),
   "go.thinkLater": c("navigation", ["list", "thread", "focus"], ["typing", "composer", "sheet", "settings"], "title becomes Think later (the pile, newest first); from focus it ends the walk first", "G then L"),
   // docs/delight-and-focus.md §4.4
-  "focus.nextSection": c("navigation", ["focus"], ["list", "typing", "composer", "settings", "confirm-dialog", "focus-checkpoint"], "the rest of the current section counts as skipped; the section pill (data-focus-section) changes and the conversation on screen is the next section's first", "]"),
-  "focus.prevSection": c("navigation", ["focus"], ["list", "typing", "composer", "settings", "confirm-dialog", "focus-checkpoint"], "the section pill changes to the previous non-empty section and the conversation on screen is its first undecided one", "["),
+  "focus.nextSection": c("navigation", ["focus"], ["list", "thread", "search", "typing", "composer", "settings", "palette", "move-picker", "confirm-dialog", "focus-checkpoint", "focus-end"], "the rest of the current section counts as skipped; the section pill (data-focus-section) changes and the conversation on screen is the next section's first", "]"),
+  "focus.prevSection": c("navigation", ["focus"], ["list", "thread", "search", "typing", "composer", "settings", "palette", "move-picker", "confirm-dialog", "focus-checkpoint", "focus-end"], "the section pill changes to the previous non-empty section and the conversation on screen is its first undecided one", "["),
   "progress.open": c("reading-and-misc", ["palette"], [], "palette only (Show your week): the Your week dialog opens; Esc closes it"),
 
   // ── triage ────────────────────────────────────────────────────────────
